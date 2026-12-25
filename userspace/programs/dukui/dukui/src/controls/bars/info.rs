@@ -209,6 +209,11 @@ impl AnyWidget for InfoBarWidget {
         // A button that would leave the words too little room goes under
         // them.
         let stacked = cx.len() > 0 && across - beside < LEAST_WORDS;
+        if stacked {
+            // There it has the whole row for its label.
+            let row = Size::new((width - 2.0 * PADDING.width).max(0.0), least);
+            button = cx.measure(0, Constraints::loose(row));
+        }
         let words =
             self.lay_out_words(cx, (if stacked { across } else { across - beside }).max(0.0));
         let height = if stacked {

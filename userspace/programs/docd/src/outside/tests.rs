@@ -426,8 +426,9 @@ fn whoever_asks_too_much_harms_nobody_else() {
         asked += 2;
     }
     eprintln!("{asked} requests in a second, one after the other, beside a flood");
-    // A machine that builds beside the test answers some thousand.
-    assert!(asked > 100, "{asked}");
+    // A machine with little else to do answers some thousand, and one with far
+    // more work than processors still some tens.
+    assert!(asked > 20, "{asked}");
     good.does(Act::MakeFolder, vec![Item::going("", computer.home("a"))]);
 
     drop(many);

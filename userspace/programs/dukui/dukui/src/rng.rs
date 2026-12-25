@@ -6,7 +6,7 @@
 //! from a fixed seed in tests so they draw the same on every run.
 
 /// xoshiro256** (Blackman and Vigna, 2018).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Rng([u64; 4]);
 
 impl Rng {
@@ -45,6 +45,23 @@ impl Rng {
         Rng([next(), next(), next(), next()])
     }
 
+    /// Where it stands, as text that [`Rng::at`] reads.
+    pub(crate) fn state(&self) -> String {
+        self.0.map(|word| format!("{word:016x}")).concat()
+    }
+
+    /// A generator that stands at `state`, or none for text that is none.
+    pub(crate) fn at(state: &str) -> Option<Rng> {
+        let mut words = [0; 4];
+        if state.len() != 64 || !state.is_ascii() {
+            return None;
+        }
+        for (word, digits) in words.iter_mut().zip(state.as_bytes().chunks(16)) {
+            *word = u64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+        }
+        (words != [0; 4]).then_some(Rng(words))
+    }
+
     pub(crate) fn next_u64(&mut self) -> u64 {
         let s = &mut self.0;
         let result = s[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
@@ -74,6 +91,17 @@ mod tests {
         assert_eq!(drawn, (0..4).map(|_| b.next_u64()).collect::<Vec<_>>());
         assert_ne!(drawn[0], drawn[1]);
         assert_ne!(Rng::seeded(8).next_u64(), drawn[0]);
+    }
+
+    #[test]
+    fn a_generator_goes_on_from_the_state_another_wrote() {
+        let mut a = Rng::seeded(7);
+        a.next_u64();
+        let mut b = Rng::at(&a.state()).expect("a state");
+        assert_eq!(a.next_u128(), b.next_u128());
+        for none in ["", "7", &"0".repeat(64), &"g".repeat(64), &"é".repeat(32)] {
+            assert_eq!(Rng::at(none), None, "{none}");
+        }
     }
 
     #[test]

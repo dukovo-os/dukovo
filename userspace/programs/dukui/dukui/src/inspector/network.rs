@@ -98,7 +98,7 @@ pub(crate) fn network(sends: &Sends, chosen: Option<Key>) -> (Outline, Vec<Fact>
                 Fact::new("address", Text::data(&send.to)),
                 Fact::new("uses", Text::data(send.uses)),
                 Fact::new("command", Text::data(send.command)),
-                Fact::new("by", super::commands::by(&send.by)),
+                Fact::new("by", super::steps::by(&send.by)),
                 Fact::new("ran-at", Text::data(&format!("{:?}", send.at))),
             ];
             facts.extend(send.refused.clone().map(|why| Fact::new("refused", why)));

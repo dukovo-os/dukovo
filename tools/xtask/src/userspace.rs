@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::config::Profile;
+use crate::licenses::{Source, TreeEntry, parse_tree_line};
 use crate::ports::{self, Ports};
 use crate::process::{self, step};
 use crate::{Context, Ctx, Error, Result, doctor, patched};
@@ -748,14 +749,16 @@ pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 /// comma-separated list, as Cargo's `--features` takes), so that code no
 /// release image holds is checked all the same. windowd's test input
 /// exists only in test images (ADR 1039), DukUI's `testing` module only in
-/// apps' tests, its widget API only in system apps (ADR 1091), commands
-/// by their IDs only in what sends them (ADR 1023), the desktop's panels
-/// only in desktopd (ADR 1202) and its counting and telling of frames only
-/// in measuring builds, and dukui-text's test fonts only in DukUI's. DukUI's
-/// run together: the custom widget's test needs two, and every other test
-/// runs with them all.
+/// apps' tests, its previews and dukui-host's window of the developer's own
+/// system only in what `dukovo` builds of an app (ADR 1246), its widget API
+/// only in system apps (ADR 1091), commands by their IDs only in what sends
+/// them (ADR 1023), the desktop's panels only in desktopd (ADR 1202) and its
+/// counting and telling of frames only in measuring builds, and dukui-text's
+/// test fonts only in DukUI's. DukUI's run together: the custom widget's
+/// test needs two, and every other test runs with them all.
 pub const TEST_FEATURES: &[(&str, &str)] = &[
-    ("dukui", "testing,unstable-widget-api,unstable-dynamic,shell,measure"),
+    ("dukui", "testing,unstable-widget-api,unstable-dynamic,shell,preview,window,measure"),
+    ("dukui-host", "window"),
     ("dukui-speed", "measure"),
     ("dukui-text", "testing"),
     ("windowd", "test-input"),
@@ -769,6 +772,8 @@ pub const HOST_TESTED: &[&str] = &[
     "actionsd",
     "aids",
     "app-build",
+    "app-icon",
+    "app-watch",
     "atlas",
     "audio",
     "authenticode",
@@ -788,6 +793,7 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui",
     "dukui-driver",
     "dukui-gallery",
+    "dukui-host",
     "dukui-macros",
     "dukui-notes",
     "dukui-platform",
@@ -839,6 +845,7 @@ pub const HOST_TESTED: &[&str] = &[
     "system-release",
     "systools",
     "terminal",
+    "test-machine",
     "touchpad",
     "tuf",
     "uninstall",
@@ -850,6 +857,13 @@ pub const HOST_TESTED: &[&str] = &[
     "zappers",
 ];
 
+/// More such programs, whose tests run apart from the others': each has a
+/// window of the developer's own system, and so that system's Wayland
+/// library. Cargo builds what one command names with the features that any
+/// of them asks for, and through that library, which knows interfaces of C's
+/// alone, no other program's tests could speak Dukovo's own protocols.
+pub const HOST_TESTED_APART: &[&str] = &["dukovo-preview"];
+
 /// The Cargo.lock of the host builds of the programs on Rust's standard
 /// library. They take the crates the ports patch for Radix from
 /// crates.io, so they keep a lock of their own: with one lock for both,
@@ -857,19 +871,20 @@ pub const HOST_TESTED: &[&str] = &[
 /// `ob app` gives it to an app that has no lock.
 pub const HOST_LOCK: &str = "userspace/programs/host/Cargo.lock";
 
-/// A Cargo command for the workspace of programs on Rust's standard
-/// library, building for the host, writing to `target/programs-host`:
-/// for their unit tests, once the crates it patches are in place
-/// ([`patched::PROGRAMS`]).
+/// The Cargo commands for the workspace of programs on Rust's standard
+/// library, building for the host, writing to `target/programs-host`: for
+/// the unit tests of [`HOST_TESTED`] and of [`HOST_TESTED_APART`], once the
+/// crates they patch are in place ([`patched::PROGRAMS`]).
 ///
 /// # Errors
 ///
 /// If a patched crate cannot be made.
-pub fn host_cargo(ctx: &Ctx, subcommand: &str) -> Result<Command> {
-    host_cargo_of(ctx, subcommand, HOST_TESTED)
+pub fn host_cargo(ctx: &Ctx, subcommand: &str) -> Result<[Command; 2]> {
+    let of = |packages| host_cargo_of(ctx, subcommand, packages);
+    Ok([of(HOST_TESTED)?, of(HOST_TESTED_APART)?])
 }
 
-/// [`host_cargo`] for `packages` alone.
+/// One of [`host_cargo`] for `packages` alone.
 ///
 /// # Errors
 ///
@@ -888,6 +903,28 @@ pub fn host_cargo_of(ctx: &Ctx, subcommand: &str, packages: &[&str]) -> Result<C
     Ok(cmd)
 }
 
+/// Builds `packages`, `windowd` among them, optimised and with the window
+/// server's test input (ADR 1039), and gives the folder of the programs.
+/// They are not built where the images' own are: those have no test input,
+/// and it must not get into one. A boot test puts them on a disk of its
+/// own, and `ob sdk --machine` in the SDK's test machine (ADR 1243).
+///
+/// # Errors
+///
+/// If the ports' toolchain or a program does not build.
+pub fn with_test_input(ctx: &Ctx, packages: &[&str]) -> Result<PathBuf> {
+    let toolchain = ports::find_toolchain(ctx)?;
+    let target = ctx.target.join("programs-test-input");
+    forget_stale_programs_in(ctx, &toolchain, &target)?;
+    let mut cmd = std_cargo(ctx, "build", &toolchain)?;
+    cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", "windowd/test-input"]);
+    for package in packages {
+        cmd.args(["-p", package]);
+    }
+    process::run(ctx, &mut cmd)?;
+    Ok(target.join(STD_TARGET_NAME).join("release"))
+}
+
 /// Builds the program `package` of the workspace of programs on Rust's
 /// standard library for Radix, optimised, as it is not one of the
 /// image's, and gives its path: the update server's `catalog-repo`, which
@@ -904,7 +941,7 @@ pub fn std_program(ctx: &Ctx, package: &str) -> Result<PathBuf> {
     let mut cmd = std_cargo(ctx, "build", &ports.toolchain)?;
     cmd.args(["-p", package, "--release"]);
     process::run(ctx, &mut cmd)?;
-    check_patched(ctx, &ports.toolchain)?;
+    check_patched(ctx, &ports.toolchain, &["-p", package])?;
     Ok(ctx.target.join("programs").join(STD_TARGET_NAME).join("release").join(package))
 }
 
@@ -921,37 +958,50 @@ pub fn port_patches(toolchain: &ports::Toolchain) -> Vec<(String, String)> {
     patched
 }
 
-/// Checks that the programs on Rust's standard library take each crate
-/// the ports patch from the port, not from crates.io: Cargo
-/// keeps a version Cargo.lock names that the port has no patch for.
-fn check_patched(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<()> {
-    let patched = port_patches(toolchain);
-    let path = ctx.root.join("userspace/programs/Cargo.lock");
-    let text = std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?;
-    let lock: toml::Value = toml::from_str(&text)
-        .map_err(|err| crate::Error::new(format!("{}: {err}", path.display())))?;
-    for package in lock.get("package").and_then(|p| p.as_array()).into_iter().flatten() {
-        let field = |key: &str| package.get(key).and_then(|v| v.as_str()).unwrap_or_default();
-        let (name, version) = (field("name"), field("version"));
-        if field("source").is_empty() {
-            continue;
-        }
-        let versions: Vec<&str> =
-            patched.iter().filter(|(n, _)| n == name).map(|(_, v)| v.as_str()).collect();
-        if !versions.is_empty() {
-            return Err(crate::Error::new(format!(
-                "userspace/programs uses {name} {version} from crates.io, not the copy \
-                 the ports patch"
-            ))
-            .hint(format!(
-                "the ports patch {name} {}: run `cargo update --manifest-path {STD_MANIFEST} \
-                 -p {name}@{version} --precise {}`",
-                versions.join(" and "),
-                versions[0]
-            )));
-        }
+/// Checks that the programs of a build for Radix take each crate the ports
+/// patch from the port, not from crates.io: Cargo keeps a version
+/// Cargo.lock names that the port has no patch for. `programs` are the
+/// arguments that named them to `cargo build`, their packages and features.
+///
+/// Cargo says what they take, as Cargo.lock alone does not: it also names
+/// the crates that `dukovo` and its preview take on a developer's own
+/// computer, where winit makes the window, with a calloop of its own.
+fn check_patched(ctx: &Ctx, toolchain: &ports::Toolchain, programs: &[&str]) -> Result<()> {
+    let mut cmd = std_cargo(ctx, "tree", toolchain)?;
+    cmd.args(programs);
+    cmd.args(["-e", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}|{l}"]);
+    let output = process::output(ctx, &mut cmd)?;
+    let taken: Vec<TreeEntry> =
+        String::from_utf8_lossy(&output.stdout).lines().filter_map(parse_tree_line).collect();
+    if taken.is_empty() {
+        crate::bail!("`cargo tree` listed no crates for {}", programs.join(" "));
     }
-    Ok(())
+    let patched = port_patches(toolchain);
+    let Some((taken, versions)) = unpatched(&taken, &patched) else { return Ok(()) };
+    let (name, version) = (&taken.name, &taken.version);
+    Err(Error::new(format!(
+        "userspace/programs uses {name} {version} from crates.io, not the copy the ports patch"
+    ))
+    .hint(format!(
+        "the ports patch {name} {}: run `cargo update --manifest-path {STD_MANIFEST} -p \
+         {name}@{version} --precise {}`",
+        versions.join(" and "),
+        versions[0]
+    )))
+}
+
+/// The first of `taken` that comes from crates.io although `patched`, the
+/// names and versions of [`port_patches`], has its name, and the versions
+/// it has of it.
+fn unpatched<'a>(
+    taken: &'a [TreeEntry],
+    patched: &'a [(String, String)],
+) -> Option<(&'a TreeEntry, Vec<&'a str>)> {
+    taken.iter().filter(|entry| entry.source == Source::Registry).find_map(|entry| {
+        let versions: Vec<&str> =
+            patched.iter().filter(|(n, _)| *n == entry.name).map(|(_, v)| v.as_str()).collect();
+        (!versions.is_empty()).then_some((entry, versions))
+    })
 }
 
 /// Where the test image is installed.
@@ -1206,6 +1256,31 @@ fn font_index_bytes(files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
         );
     }
     Ok(font_index::Index::new(faces).write())
+}
+
+/// The font index of the fonts in `folder`, which stands for the system's
+/// folder of fonts on another computer.
+///
+/// # Errors
+///
+/// As for [`font_index_bytes`], and if a folder cannot be read.
+pub fn font_index_of(folder: &Path) -> Result<Vec<u8>> {
+    let mut files = Vec::new();
+    let mut pending = vec![(folder.to_path_buf(), FONTS_DIR.to_string())];
+    while let Some((folder, place)) = pending.pop() {
+        let reading = || format!("reading {}", folder.display());
+        for entry in std::fs::read_dir(&folder).context(reading)? {
+            let path = entry.context(reading)?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let place = format!("{place}/{name}");
+            if path.is_dir() {
+                pending.push((path, place));
+            } else {
+                files.push((place, path));
+            }
+        }
+    }
+    font_index_bytes(&files)
 }
 
 /// Writes the font index of `files` to `out/sysroot` and gives its place
@@ -1468,7 +1543,8 @@ fn build_std(
     let mut cmd = std_cargo(ctx, "build", toolchain)?;
     cmd.args(std_build_args(profile, lab));
     process::run(ctx, &mut cmd)?;
-    check_patched(ctx, toolchain)?;
+    // `cargo tree` knows no `--release`, which changes nothing it lists.
+    check_patched(ctx, toolchain, &std_build_args(Profile::Debug, lab))?;
     let built = ctx.target.join("programs").join(STD_TARGET_NAME).join(profile.dir());
     let mut files = Vec::new();
     for (path, package) in STD_ARCHIVE {
@@ -1785,6 +1861,34 @@ mod tests {
     }
 
     #[test]
+    fn a_program_with_a_window_of_the_developers_system_is_tested_apart() {
+        let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userspace/programs");
+        let read = |folder: &Path| -> toml::Table {
+            toml::from_str(&std::fs::read_to_string(folder.join("Cargo.toml")).unwrap()).unwrap()
+        };
+        let asks = |dependencies: Option<&toml::Value>| {
+            let dukui = dependencies.and_then(|all| all.get("dukui")?.get("features")?.as_array());
+            dukui.is_some_and(|features| features.iter().any(|one| one.as_str() == Some("window")))
+        };
+        let workspace = read(&programs);
+        let members = workspace["workspace"]["members"].as_array().unwrap();
+        let mut with_a_window = Vec::new();
+        for member in members {
+            let manifest = read(&programs.join(member.as_str().unwrap()));
+            let mut systems =
+                manifest.get("target").and_then(toml::Value::as_table).into_iter().flatten();
+            if asks(manifest.get("dependencies"))
+                || systems.any(|(_, system)| asks(system.get("dependencies")))
+            {
+                with_a_window.push(manifest["package"]["name"].as_str().unwrap().to_owned());
+            }
+        }
+        with_a_window.sort();
+        assert_eq!(with_a_window, HOST_TESTED_APART);
+        assert!(HOST_TESTED_APART.iter().all(|name| !HOST_TESTED.contains(name)));
+    }
+
+    #[test]
     fn the_font_index_lists_the_image_s_fonts_and_the_reader_reads_it() {
         let index = font_index::Index::read(&font_index_bytes(&test_fonts()).unwrap()).unwrap();
         let faces: Vec<_> =
@@ -1798,6 +1902,19 @@ mod tests {
         );
         assert!(index.faces()[0].monospace && !index.faces()[1].monospace);
         assert!(index.faces()[1].scripts.contains(b"Arab"));
+    }
+
+    #[test]
+    fn a_folder_of_fonts_has_the_index_the_system_has_of_them() {
+        let (ctx, _) = std_tree("font-index-folder");
+        for (place, font) in test_fonts() {
+            let copy = ctx.root.join(place);
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            std::fs::copy(font, copy).unwrap();
+        }
+        let index = font_index_of(&ctx.root.join(FONTS_DIR)).unwrap();
+        assert_eq!(index, font_index_bytes(&test_fonts()).unwrap());
+        let _ = std::fs::remove_dir_all(&ctx.root);
     }
 
     #[test]
@@ -1952,6 +2069,32 @@ mod tests {
             ]
         );
         assert!(STD_ARCHIVE.contains(&("system/tests/posix/sqlite-test", "sqlite-test")));
+    }
+
+    /// What Cargo says a program for Radix takes, and one for the
+    /// developer's computer, whose window has a calloop of its own.
+    #[test]
+    fn a_crate_the_ports_patch_must_not_come_from_crates_io() {
+        let patched = [("calloop", "0.14.5"), ("nix", "0.30.1"), ("nix", "0.31.3")]
+            .map(|(name, version)| (name.to_string(), version.to_string()));
+        let read = |tree: &str| -> Vec<TreeEntry> {
+            let taken: Vec<TreeEntry> = tree.lines().filter_map(parse_tree_line).collect();
+            assert_eq!(taken.len(), tree.lines().count(), "{tree}");
+            taken
+        };
+        let radix = read(
+            "windowd v1.0.0 (/dukovo/userspace/programs/windowd)|Apache-2.0 OR MIT\n\
+             calloop v0.14.5 (/dukovo/userspace/programs/.radix-rust/crates/calloop-0.14.5)|MIT\n\
+             polling v3.11.0|Apache-2.0 OR MIT\n\
+             polling v3.11.0|Apache-2.0 OR MIT (*)",
+        );
+        assert_eq!(unpatched(&radix, &patched), None);
+        let computer = read("winit v0.30.13|Apache-2.0\ncalloop v0.13.0|MIT (*)");
+        let (taken, versions) = unpatched(&computer, &patched).unwrap();
+        assert_eq!((taken.name.as_str(), taken.version.as_str()), ("calloop", "0.13.0"));
+        assert_eq!(versions, ["0.14.5"]);
+        let nix = read("nix v0.29.0|MIT");
+        assert_eq!(unpatched(&nix, &patched).unwrap().1, ["0.30.1", "0.31.3"]);
     }
 
     #[test]

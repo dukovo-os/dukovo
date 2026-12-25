@@ -424,6 +424,25 @@ fn the_reader_steps_through_thai_by_the_words_ctrl_arrows_stop_at() {
 }
 
 #[test]
+fn a_text_area_told_to_be_taller_than_its_text_fills_the_room() {
+    use crate::controls::tests::{pixel, pixels};
+    use crate::element::IntoElement;
+    use crate::layout::Size;
+    use crate::widget::Length;
+    use crate::window_tree::WindowTree;
+    use crate::window_tree::env::Env;
+
+    let area = crate::text_area("one\ntwo", Command::SetBio).height(Length::Fill);
+    let view: crate::Element<Command> = crate::col![area].into_element();
+    let mut window = WindowTree::new(Env::for_tests());
+    window.show(&view.node);
+    window.layout(Size::new(300.0, 200.0));
+    let shown = pixels(&mut window, 300, 200);
+    // The foot of its box is that of the room it was given.
+    assert_ne!(pixel(&shown, 300, 150, 199), pixel(&shown, 300, 150, 190));
+}
+
+#[test]
 fn the_reader_is_told_a_text_area_holds_several_lines_and_a_field_one() {
     let mut app = account();
     let multiline = reading::tree::State::Multiline;

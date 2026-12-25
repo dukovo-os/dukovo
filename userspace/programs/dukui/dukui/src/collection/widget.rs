@@ -25,6 +25,8 @@ use crate::access;
 use crate::element::{Act, ElementKind};
 use crate::keep::{Kept, RowPlace};
 use crate::key::ElementKey;
+#[cfg(feature = "preview")]
+use crate::layout::PageTurn;
 use crate::layout::{
     Bar, Coasting, Edge, Point, Rect, ScrollOptions, ScrollPosition, Size, TRACK, Told, Vector,
     edge_speed,
@@ -839,6 +841,30 @@ impl ListWidget {
             self.moving_to = Some(edge);
         }
         along
+    }
+
+    /// How much of its rows its height leaves out, in logical pixels.
+    #[cfg(feature = "preview")]
+    pub(crate) fn left_out(&self) -> f64 {
+        self.limit
+    }
+
+    /// Shows other rows. Returns whether they are others.
+    #[cfg(feature = "preview")]
+    pub(crate) fn turn_page(&mut self, turn: PageTurn) -> bool {
+        let to = turn.from(self.offset, self.limit, self.viewport.height);
+        if let Some(to) = to {
+            self.coasting.rested();
+            self.move_to(to);
+        }
+        to.is_some()
+    }
+
+    /// The child that is the header at the top, over the rows that scroll
+    /// under it, if one is.
+    #[cfg(feature = "preview")]
+    pub(crate) fn header_at_top(&self) -> Option<usize> {
+        self.pinned
     }
 
     /// The height of the header pinned above `entry`, which hides what is

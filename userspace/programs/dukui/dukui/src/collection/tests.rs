@@ -136,6 +136,7 @@ enum Activates {
 struct Options {
     single: bool,
     named: bool,
+    letters_act: bool,
     sections: bool,
     collapsible: bool,
     initially_folded: bool,
@@ -283,6 +284,9 @@ impl Component for Notes {
         }
         if options.named {
             notes = notes.row_name(|_: &Notes, id: &u32| note_name(*id));
+        }
+        if options.letters_act {
+            notes = notes.letters_act();
         }
         if options.reports {
             notes = notes.on_visible(Note::Seen).on_near_end(Note::NearEnd);
@@ -934,6 +938,15 @@ fn a_press_on_a_row_during_a_search_is_for_that_row() {
 }
 
 #[test]
+fn letters_that_act_find_no_row() {
+    let mut app = showing(30, Options { named: true, letters_act: true, ..Options::default() });
+    app.click(Role::ListItem, "Note 1");
+    app.type_text("note 25");
+    // The space is none in a word, and takes the choice back.
+    assert_eq!(selected(&mut app), [0; 0]);
+}
+
+#[test]
 fn without_row_name_letters_typed_find_among_the_rows_described_by_their_read_names() {
     let mut app = showing(200, Options::default());
     app.click(Role::ListItem, "Note 3");
@@ -1516,4 +1529,50 @@ impl Component for Untitled {
 fn rows_the_apps_data_names_alike_pass_the_screen_readers_rules() {
     let mut app = TestApp::showing(Untitled);
     app.check_accessibility();
+}
+
+/// Prices, each an item that is no key: a number with a fraction cannot be.
+struct Prices {
+    selection: Selection<u32>,
+}
+
+type Price = (u32, f64);
+
+impl Component for Prices {
+    type Command = Note;
+
+    fn view(&self) -> Element<Note> {
+        let prices = |_: &Prices| vec![(1_u32, 2.5_f64), (2, 0.1)];
+        let words = |_: &Prices, price: &Price| text(Text::data(&price.1.to_string()));
+        col([
+            list(prices, words)
+                .key_by(|price| price.0)
+                .selection(&self.selection, Note::Select)
+                .accessible_name(Text::verbatim("List"))
+                .height(Length::Fixed(80.0)),
+            table(prices, [table_column(Text::verbatim("Price"), words)])
+                .key_by(|price| price.0)
+                .selection(&self.selection, Note::Select)
+                .accessible_name(Text::verbatim("Table"))
+                .height(Length::Fixed(80.0)),
+        ])
+    }
+
+    fn run(&mut self, command: Note, _: &mut Cx<Prices>) {
+        if let Note::Select(change) = command {
+            self.selection.apply(change);
+            HELD.with_borrow_mut(|held| {
+                held.selected = self.selection.only().copied().into_iter().collect();
+            });
+        }
+    }
+}
+
+#[test]
+fn items_that_are_no_keys_are_keyed_by_a_part_of_them() {
+    let mut app = TestApp::showing(Prices { selection: Selection::default() });
+    app.click(Role::ListItem, "0.1");
+    assert_eq!(held().selected, [2]);
+    app.click(Role::RowHeader, "2.5");
+    assert_eq!(held().selected, [1]);
 }

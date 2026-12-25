@@ -17,6 +17,17 @@ uninstall-removing = Removing it…
 uninstall-password = An administrator's password is asked for first.
 uninstall-done = { $app } was removed
 
+## The same for an app that runs from its developer's folder
+
+# Without the size of its data, or the folder, the words leave it out.
+uninstall-developed = Remove
+uninstall-developed-asks = Remove { $app }?
+uninstall-developed-go = Remove it
+uninstall-developed-goes = Its own data ({ $size }) and your answers to its questions go.
+uninstall-developed-goes-unmeasured = Its own data and your answers to its questions go.
+uninstall-developed-stays = The folder { $folder } stays as it is, and `dukovo run` brings the app back.
+uninstall-developed-stays-somewhere = Its folder stays as it is, and `dukovo run` brings the app back.
+
 ## Why it was not done
 
 uninstall-silent = The app service did not answer: { $why }.

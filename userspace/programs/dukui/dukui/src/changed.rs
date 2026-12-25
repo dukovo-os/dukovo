@@ -60,6 +60,8 @@ impl<K> Changed<K> {
     }
 }
 
+crate::recording::kept::own_record!(Changed<K: crate::encoding::Value, Clone, Eq> { all, own, undo; value keys });
+
 #[cfg(test)]
 mod tests {
     use super::Changed;

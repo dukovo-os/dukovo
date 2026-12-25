@@ -25,7 +25,7 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::look::{
-    Face, Shown, Touch, button_face, control_height, from_start, same_act, spoken_shortcut,
+    Face, Shown, Touch, button_face, control_height, face_ink, from_start, paint_on_face, same_act,
     two_stops,
 };
 use crate::access::{self, Action, Role, State};
@@ -201,7 +201,7 @@ impl ToggleWidget {
 
     fn read(&mut self, env: &Env) {
         self.label = env.label(&*self.kind.shown.command);
-        self.shortcut = spoken_shortcut(&*self.kind.shown.command);
+        self.shortcut = env.spoken_shortcut(&*self.kind.shown.command);
         self.tooltip = env.command_attribute(&*self.kind.shown.command, "tooltip");
         self.shown = Shown::of(env, &self.kind.change);
     }
@@ -325,6 +325,8 @@ impl AnyWidget for ToggleWidget {
         }
         if self.has_content {
             node.read_content_as_value();
+        } else {
+            node.show_name();
         }
         match &self.shown.reason {
             Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),
@@ -348,7 +350,7 @@ impl ToggleWidget {
         };
         button_face(cx, painter, bounds, face, false);
         if self.has_content {
-            cx.paint_children(painter);
+            paint_on_face(cx, painter, face);
             return;
         }
         let Some(laid) = &self.text else { return };
@@ -356,10 +358,7 @@ impl ToggleWidget {
         let start = ((bounds.width() - width) / 2.0).round().max(10.0);
         let x = from_start(bounds, cx.direction(), start, width);
         let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-        // The pressed face of high contrast is yellow, which takes black text.
-        let ink =
-            if cx.high_contrast() && face == Face::Pressed { Token::OnAccent } else { Token::Text };
-        laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+        laid.paint(painter, Point::new(x, top), face_ink(cx, face, true), Antialias::Gray);
     }
 
     /// Draws the label and the indicator `draw` makes, which are at the

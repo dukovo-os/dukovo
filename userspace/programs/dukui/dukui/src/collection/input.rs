@@ -394,6 +394,9 @@ impl ListWidget {
     /// Starts or goes on with typing to find, for a letter typed with no
     /// modifier but Shift.
     fn typed(&mut self, cx: &mut EventCx<'_>, key: &KeyEvent) -> Handled {
+        if self.source.letters_act() {
+            return Handled::No;
+        }
         let held = key.modifiers();
         let Some(text) = key.text().filter(|text| !text.is_empty()) else {
             return Handled::No;

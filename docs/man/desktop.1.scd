@@ -497,6 +497,10 @@ keyboard, shows a menu. A line that cannot be done is left out.
   *Remove from the desktop*, and whether to *Start it when I sign in*;
   *App details*, *Uninstall...*, or for a launcher of the person's own
   *Change...*, *Remove*.
+- An app that runs from its developer's folder (*APPS*), in either place:
+  *Open*, and on the taskbar *New window* while it is open; its tasks;
+  the pins, and *Add to* or *Remove from the desktop*; *Remove it...*;
+  *Close window*.
 - An app in *Recent*: *Open*, *Pin to Super menu*, *Remove from this
   list*, *Clear the list*.
 - A place: *Open*, for a folder *Open in Terminal*, *Remove from Super
@@ -540,7 +544,9 @@ An app that everyone has goes for all of them, takes an administrator,
 whose password is asked for at the system's own prompt (*PASSWORDS AND
 QUESTIONS*), and leaves each person's settings and data. An app that is
 open is asked to close first, and is removed once it has. A guest
-removes no apps.
+removes no apps. *Remove it...* takes an app that runs from its
+developer's folder out of the menus, with its own data and the answers to
+its questions, and leaves the folder as it is.
 
 The desktop's own notice shows over the Super button, on the main screen.
 The first time it says how to begin, or, to a person who used the
@@ -575,6 +581,14 @@ connection, and never from the program (ADR 0840):
   kept apart (*ELEVATED WINDOWS*).
 
 A program of any other account is turned away.
+
+An app that runs from its developer's folder (*bundle*(1), DEVELOPING)
+stands beside the installed one of its name, and the desktop marks it
+wherever it shows: a wrench on its icon, *(developing)* behind its name and
+in the titles of its windows, and in the Super menu its folder as the
+second line. The ID that *bundled*(8) gave it says what it is, so no app
+leaves the mark out or takes it. *System*, *For developers* in
+*settings*(1) lists these apps.
 
 A bundle's command is started in the desktop as anywhere: by its name,
 or with *bundle run*. The programs of at most 64 runs have a way to a

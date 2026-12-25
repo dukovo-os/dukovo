@@ -232,6 +232,23 @@ fn place_icon(desk: &Desk, place: &Place) -> Element<SuperCommand> {
     icon::decorative(named).width(Length::Fixed(22.0)).height(Length::Fixed(22.0))
 }
 
+/// The menu of `entries`, made when it opens: every row has one, and most are
+/// never opened. Its lines come back as [`SuperCommand::Act`].
+fn menu_of(
+    entries: impl Fn(&Desk) -> Vec<Entry> + 'static,
+) -> impl Fn(&SuperMenu) -> dukui::menu::Menu<SuperCommand> + 'static {
+    move |menu| {
+        let desk = menu.desk.get();
+        lines::menu(&desk, entries(&desk), SuperCommand::Act)
+    }
+}
+
+/// The menu of the app `app`.
+fn app_menu(app: &str) -> impl Fn(&SuperMenu) -> dukui::menu::Menu<SuperCommand> + 'static + use<> {
+    let app = app.to_owned();
+    menu_of(move |desk| menus::app(&app, desk.apps(), desk.settings(), desk.rules()))
+}
+
 /// The lines of `entries` one after the other, without those in submenus.
 fn flat(entries: Vec<Entry>) -> Vec<Line> {
     let lines = entries.into_iter().filter_map(|entry| match entry {
@@ -379,11 +396,6 @@ impl SuperMenu {
             .item(chosen, place)
     }
 
-    /// The menu of `entries`, whose lines come back as [`SuperCommand::Act`].
-    fn menu_of(&self, entries: Vec<Entry>) -> dukui::menu::Menu<SuperCommand> {
-        lines::menu(&self.desk.get(), entries, SuperCommand::Act)
-    }
-
     /// The person's picture and name, which open the account's menu, unless
     /// they are hidden.
     fn name(&self) -> Option<Element<SuperCommand>> {
@@ -408,7 +420,7 @@ impl SuperMenu {
             .opens(false)
             .holds([inside.spacing(0.0).align(Align::Center)])
             .height(Length::Fixed(NAME))
-            .context_menu(self.menu_of(menus::account()))
+            .context_menu(menu_of(|_| menus::account()))
             .id(Item::Name);
         Some(if narrow { plate } else { plate.width(Length::Fill) })
     }
@@ -441,7 +453,6 @@ impl SuperMenu {
         let desk = self.desk.get();
         let item = Item::Place(place.clone());
         let plate = self.opener(Face::Place, &item, name.clone(), at);
-        let menu = self.menu_of(menus::place(place, desk.apps(), desk.settings(), desk.rules()));
         let element = if self.menu.size().narrow {
             plate.holds([place_icon(&desk, place)]).width(Length::Fixed(34.0)).tooltip(name)
         } else {
@@ -461,6 +472,9 @@ impl SuperMenu {
                 SuperCommand::Place(moved, onto.clone())
             })
         };
+        let place = place.clone();
+        let menu =
+            menu_of(move |desk| menus::place(&place, desk.apps(), desk.settings(), desk.rules()));
         element.height(Length::Fixed(29.0)).context_menu(menu).id(item)
     }
 
@@ -484,7 +498,7 @@ impl SuperMenu {
             let inside = row![beside(10.0), words(ask.name()), beside(10.0)];
             let power = button(Item::Power, inside.spacing(0.0).align(Align::Center), None);
             let more = button(Item::PowerMenu, arrow(Way::On, Token::Text), Some(24.0))
-                .context_menu(self.menu_of(menus::power(self.desk.get().update_waits())));
+                .context_menu(menu_of(|desk| menus::power(desk.update_waits())));
             row![power, more].spacing(0.0)
         });
         row![button(Item::Lock, lock, Some(28.0)), power].spacing(8.0).align(Align::Center)
@@ -519,13 +533,12 @@ impl SuperMenu {
         .align(Align::Center)
         .width(Length::Fill)
         .height(Length::Fill);
-        let desk = self.desk.get();
         let all_apps = match self.menu.view() {
             View::Home => self.menu.model().list_only,
             View::All => true,
             View::Search | View::Details(_) => false,
         };
-        let empty = self.menu_of(menus::empty_part(desk.settings(), desk.rules(), all_apps));
+        let empty = menu_of(move |desk| menus::empty_part(desk.settings(), desk.rules(), all_apps));
         let panel =
             panel.width(Length::Fill).height(Length::Fill).context_menu(empty).id(Part::Empty);
         let sheet = col![

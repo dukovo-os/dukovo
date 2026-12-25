@@ -175,3 +175,10 @@ impl fmt::Display for EditError {
 }
 
 impl Error for EditError {}
+
+crate::recording::kept::own_record!(Edit { ranges, kind, starts_new_step });
+
+crate::recording::kept::own_variants!(EditKind {
+    Typing, Delete, Paste, Cut, Drop, Replace, Completion, Check, InputMethod, Dictation;
+    Format(standard)
+});

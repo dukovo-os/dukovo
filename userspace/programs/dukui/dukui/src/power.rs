@@ -201,6 +201,10 @@ pub(crate) fn hold(power: Power) -> bool {
     POWER.replace(power) != power
 }
 
+crate::recording::kept::own_variants!(PowerSource { Mains, Battery });
+crate::recording::kept::own_variants!(Thermal { Nominal, Fair, Serious, Critical });
+crate::recording::kept::own_record!(Power { source, charge, saving, thermal });
+
 #[cfg(test)]
 mod tests {
     use super::*;

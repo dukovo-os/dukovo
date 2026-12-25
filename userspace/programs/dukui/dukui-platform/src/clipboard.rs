@@ -18,14 +18,20 @@
 //! read and fill. The window server's is in `wayland::clipboard`.
 
 use std::fmt;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, PipeReader, PipeWriter, Write};
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+use std::time::Instant;
 
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 use sysapi::fd::set_nonblocking;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 use sysapi::poll::{PollFd, poll};
 
 use crate::PlatformError;
@@ -40,6 +46,7 @@ const SENSITIVE_VALUE: &[u8] = b"secret";
 
 /// One kind of what is on the clipboard, with its bytes.
 #[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Content {
     /// The kind, as a MIME type: `text/plain;charset=utf-8`.
     pub mime: String,
@@ -50,6 +57,7 @@ pub struct Content {
 /// What a program puts on the clipboard: the same thing in each kind it
 /// can be read as.
 #[derive(Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Offer {
     /// The kinds, in the order the program prefers them read.
     pub contents: Vec<Content>,
@@ -118,7 +126,7 @@ pub trait Clipboard: fmt::Debug + Send + Sync {
     ///
     /// When the clipboard holds no such kind, the window server lacks a
     /// clipboard or is gone, or no pipe can be made.
-    fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError>;
+    fn receive(&self, mime: &str) -> Result<PipeReader, PlatformError>;
 }
 
 /// The clipboard of a platform that has none.
@@ -136,7 +144,7 @@ impl Clipboard for Lacking {
         Vec::new()
     }
 
-    fn receive(&self, _mime: &str) -> Result<OwnedFd, PlatformError> {
+    fn receive(&self, _mime: &str) -> Result<PipeReader, PlatformError> {
         Err(PlatformError::Lacks("a clipboard"))
     }
 }
@@ -148,10 +156,10 @@ impl Clipboard for Lacking {
 /// # Errors
 ///
 /// When the pipe or the thread cannot be made.
-pub(crate) fn pipe_with(bytes: Arc<[u8]>) -> io::Result<OwnedFd> {
+pub(crate) fn pipe_with(bytes: Arc<[u8]>) -> io::Result<PipeReader> {
     let (reader, writer) = io::pipe()?;
-    serve(writer.into(), bytes)?;
-    Ok(reader.into())
+    serve(writer, bytes)?;
+    Ok(reader)
 }
 
 /// How long a reader has to take the whole of what it asked for: as long as
@@ -183,7 +191,7 @@ impl Readers {
     }
 
     /// As [`serve`], one of these.
-    fn serve(&'static self, writer: OwnedFd, bytes: Arc<[u8]>) -> io::Result<()> {
+    fn serve(&'static self, writer: PipeWriter, bytes: Arc<[u8]>) -> io::Result<()> {
         let reader = self.one_more().ok_or_else(|| {
             let why = format!("{SERVED_MOST} readers of the clipboard are served already");
             io::Error::new(io::ErrorKind::ResourceBusy, why)
@@ -213,14 +221,16 @@ impl Drop for Reader {
 /// # Errors
 ///
 /// When the thread cannot be made, or that many are served.
-pub(crate) fn serve(writer: OwnedFd, bytes: Arc<[u8]>) -> io::Result<()> {
+pub(crate) fn serve(writer: PipeWriter, bytes: Arc<[u8]>) -> io::Result<()> {
     SERVED.serve(writer, bytes)
 }
 
 /// Writes `bytes` into the pipe `writer`, whose reader has `within` for
 /// them all, and closes it.
-fn write_within(writer: OwnedFd, mut bytes: &[u8], within: Duration) -> io::Result<()> {
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+fn write_within(writer: PipeWriter, mut bytes: &[u8], within: Duration) -> io::Result<()> {
     let until = Instant::now() + within;
+    let writer = OwnedFd::from(writer);
     set_nonblocking(&writer, true)?;
     let mut pipe = File::from(writer);
     while !bytes.is_empty() {
@@ -243,6 +253,14 @@ fn write_within(writer: OwnedFd, mut bytes: &[u8], within: Duration) -> io::Resu
             _ => Err(error),
         })?;
     }
+    Ok(())
+}
+
+/// Writes `bytes` into the pipe `writer` and closes it. On a developer's
+/// system the reader is the app itself, which takes as long as it needs.
+#[cfg(not(any(target_os = "linux", target_os = "radix")))]
+fn write_within(mut writer: PipeWriter, bytes: &[u8], _within: Duration) -> io::Result<()> {
+    writer.write_all(bytes)?;
     Ok(())
 }
 
@@ -274,7 +292,7 @@ struct Inner {
     later: bool,
     /// The pastes that wait: each pipe, with the kind it asked for and
     /// the generation it asked of.
-    asked: Vec<(OwnedFd, String, u64)>,
+    asked: Vec<(PipeWriter, String, u64)>,
     /// Whether every selection is refused, as windowd's primary
     /// selection is while middle-click paste is off.
     refusing: bool,
@@ -380,7 +398,7 @@ impl Clipboard for Memory {
         self.inner().offer.as_ref().map_or_default(Offer::kinds)
     }
 
-    fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError> {
+    fn receive(&self, mime: &str) -> Result<PipeReader, PlatformError> {
         let mut inner = self.inner();
         let bytes = inner.offer.as_ref().and_then(|offer| offer.bytes(mime));
         let bytes = bytes.ok_or_else(|| {
@@ -392,8 +410,8 @@ impl Clipboard for Memory {
         if inner.later {
             let (reader, writer) = io::pipe()?;
             let generation = inner.generation;
-            inner.asked.push((writer.into(), mime.to_owned(), generation));
-            return Ok(reader.into());
+            inner.asked.push((writer, mime.to_owned(), generation));
+            return Ok(reader);
         }
         drop(inner);
         Ok(pipe_with(bytes)?)
@@ -411,9 +429,9 @@ mod tests {
         Offer { contents: vec![content], sensitive: false }
     }
 
-    fn read(fd: OwnedFd) -> Vec<u8> {
+    fn read(mut pipe: PipeReader) -> Vec<u8> {
         let mut bytes = Vec::new();
-        std::fs::File::from(fd).read_to_end(&mut bytes).unwrap();
+        pipe.read_to_end(&mut bytes).unwrap();
         bytes
     }
 
@@ -433,7 +451,7 @@ mod tests {
     fn a_reader_that_reads_nothing_is_given_up_after_its_time_and_one_that_is_gone_at_once() {
         let more_than_a_pipe_holds = vec![7_u8; 1 << 20];
         let write = |writer: io::PipeWriter, within| {
-            let done = write_within(writer.into(), &more_than_a_pipe_holds, within);
+            let done = write_within(writer, &more_than_a_pipe_holds, within);
             done.unwrap_err().kind()
         };
         let (mut reader, writer) = io::pipe().unwrap();
@@ -453,10 +471,10 @@ mod tests {
         let big: Arc<[u8]> = vec![7_u8; 1 << 20].into();
         let asks = || {
             let (reader, writer) = io::pipe().unwrap();
-            let served = READERS.serve(writer.into(), Arc::clone(&big)).is_ok();
-            (OwnedFd::from(reader), served)
+            let served = READERS.serve(writer, Arc::clone(&big)).is_ok();
+            (reader, served)
         };
-        let mut held: Vec<OwnedFd> = Vec::new();
+        let mut held: Vec<PipeReader> = Vec::new();
         for _ in 0..SERVED_MOST {
             let (reader, served) = asks();
             assert!(served);

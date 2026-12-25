@@ -228,6 +228,34 @@ pub fn asks_more(before: &str, now: &str) -> Result<Vec<String>> {
 /// If `metadata` is not as `cargo metadata` writes it, or a license file
 /// cannot be read.
 pub fn licenses(metadata: &Value, package: &str, sdk: &Path) -> Result<String> {
+    let mut text = "The crates this app is made of, with their licenses.\n".to_string();
+    let mut told = BTreeSet::new();
+    for krate in crates(metadata, package, &|_| false)? {
+        crate_license(&mut text, krate)?;
+        let word = |key: &str| krate[key].as_str().unwrap_or_default();
+        told.insert(format!("{}-{}", word("name"), word("version")));
+        if text.len() > LICENSES_MAX {
+            return Err(Error::new("the licenses of the app's crates take more than 8 MiB"));
+        }
+    }
+    linked_licenses(&mut text, &sdk.join("licenses"), &told)?;
+    Ok(text)
+}
+
+/// The crates that go into the program of the app `package`, as `cargo
+/// metadata` describes each in `metadata`, by their names. The packages of
+/// the developer's workspace are not among them, nor the crates that only
+/// the tests and the build of a package use, nor those that `is_left_out` holds
+/// for, with what they alone use.
+///
+/// # Errors
+///
+/// If `metadata` is not as `cargo metadata` writes it.
+pub fn crates<'m>(
+    metadata: &'m Value,
+    package: &str,
+    is_left_out: &dyn Fn(&Value) -> bool,
+) -> Result<Vec<&'m Value>> {
     let wrong = || Error::new("`cargo metadata` wrote what this program cannot read");
     let packages: BTreeMap<&str, &Value> = metadata["packages"]
         .as_array()
@@ -261,6 +289,7 @@ pub fn licenses(metadata: &Value, package: &str, sdk: &Path) -> Result<String> {
                 .is_some_and(|kinds| kinds.iter().any(|kind| kind["kind"].is_null()));
             if let Some(next) = dep["pkg"].as_str()
                 && normal
+                && !packages.get(next).is_some_and(|krate| is_left_out(krate))
                 && reached.insert(next)
             {
                 pending.push_back(next);
@@ -273,18 +302,7 @@ pub fn licenses(metadata: &Value, package: &str, sdk: &Path) -> Result<String> {
         .filter_map(|id| packages.get(id).copied())
         .collect();
     crates.sort_by_key(|krate| (krate["name"].as_str(), krate["version"].as_str()));
-    let mut text = "The crates this app is made of, with their licenses.\n".to_string();
-    let mut told = BTreeSet::new();
-    for krate in crates {
-        crate_license(&mut text, krate)?;
-        let word = |key: &str| krate[key].as_str().unwrap_or_default();
-        told.insert(format!("{}-{}", word("name"), word("version")));
-        if text.len() > LICENSES_MAX {
-            return Err(Error::new("the licenses of the app's crates take more than 8 MiB"));
-        }
-    }
-    linked_licenses(&mut text, &sdk.join("licenses"), &told)?;
-    Ok(text)
+    Ok(crates)
 }
 
 /// Adds to `text` what the SDK's `licenses` folder holds of the code that is
@@ -349,9 +367,33 @@ fn crate_license(text: &mut String, krate: &Value) -> Result<()> {
     let version = krate["version"].as_str().unwrap_or("?");
     let license = krate["license"].as_str().unwrap_or("see the file below");
     let _ = write!(text, "\n\n{name} {version}: {license}\n");
-    let Some(folder) = krate["manifest_path"].as_str().and_then(|p| Path::new(p).parent()) else {
-        return Ok(());
-    };
+    let Some(folder) = folder_of(krate) else { return Ok(()) };
+    let holder = folder.canonicalize().context(|| format!("reading {}", folder.display()))?;
+    for path in license_files(krate)? {
+        let led = path.canonicalize().context(|| format!("reading {}", path.display()))?;
+        let name = name_of(&led).to_lowercase();
+        if !led.starts_with(&holder) && !LICENSE_FILES.iter().any(|start| name.starts_with(start)) {
+            let _ = write!(text, "\n--- {}: outside its folder\n", name_of(&path));
+            continue;
+        }
+        license_text(text, &path)?;
+    }
+    Ok(())
+}
+
+/// The folder of a crate of `cargo metadata`.
+fn folder_of(krate: &Value) -> Option<&Path> {
+    Path::new(krate["manifest_path"].as_str()?).parent()
+}
+
+/// The files of a crate of `cargo metadata` that have its license: those in
+/// its folder that are called as one, and the one that it names.
+///
+/// # Errors
+///
+/// If its folder cannot be read.
+pub fn license_files(krate: &Value) -> Result<BTreeSet<PathBuf>> {
+    let Some(folder) = folder_of(krate) else { return Ok(BTreeSet::new()) };
     let mut files = BTreeSet::new();
     let entries = std::fs::read_dir(folder).context(|| format!("reading {}", folder.display()))?;
     for entry in entries {
@@ -362,17 +404,7 @@ fn crate_license(text: &mut String, krate: &Value) -> Result<()> {
         }
     }
     files.extend(krate["license_file"].as_str().map(|file| folder.join(file)));
-    let holder = folder.canonicalize().context(|| format!("reading {}", folder.display()))?;
-    for path in files {
-        let led = path.canonicalize().context(|| format!("reading {}", path.display()))?;
-        let name = name_of(&led).to_lowercase();
-        if !led.starts_with(&holder) && !LICENSE_FILES.iter().any(|start| name.starts_with(start)) {
-            let _ = write!(text, "\n--- {}: outside its folder\n", name_of(&path));
-            continue;
-        }
-        license_text(text, &path)?;
-    }
-    Ok(())
+    Ok(files)
 }
 
 /// The name of the file `path`, without its folder.

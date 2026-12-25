@@ -209,6 +209,12 @@ pub struct Crash {
     /// The report's number, once reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<u64>,
+    /// Where in the program it was, then the return addresses of the
+    /// callers, each as an address of the program's file: the developer of
+    /// an app that runs from its folder is told the lines of code by them.
+    /// Frames of other files are left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<u64>,
 }
 
 /// A person's changes to a draft reportd keeps, against the draft as it

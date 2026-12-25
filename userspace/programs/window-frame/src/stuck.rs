@@ -188,6 +188,7 @@ fn draw_frame(set: Set<'_>, said: &Said<'_>, placed: &Placed, hot: bool, canvas:
         active: true,
         icon: None,
         elevated: false,
+        developed: false,
         edited: false,
         kept: false,
         lit: LitButtons::on(hot.then_some(layout::Button::Close)),

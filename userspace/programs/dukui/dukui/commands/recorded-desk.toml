@@ -1,0 +1,57 @@
+format = 1
+prefix = "recorded-desk"
+
+[internal.type]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.add]
+
+[internal.load]
+args = [{ name = "fails", type = "bool" }]
+
+[internal.loaded]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.look]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.tick]
+args = [{ name = "value", type = "date-time" }]
+value = "value"
+
+[internal.heard]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.choose]
+
+[internal.chosen]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.locate]
+
+[internal.located]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.pick]
+
+[internal.picked]
+args = [{ name = "value", type = "option", of = "string" }]
+value = "value"
+
+[internal.tell]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.another]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.leave]
+
+[internal.draw]

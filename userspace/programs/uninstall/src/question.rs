@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What the dialog that uninstalls an app holds and says.
+//! What the dialog that uninstalls an app, or removes one that runs from its
+//! developer's folder, holds and says.
 //!
 //! An app that is open closes first, and nothing is removed before it has:
 //! its question about unsaved work is the person's to answer, for as long as
@@ -38,6 +39,9 @@ pub struct Question {
     pub others: Vec<String>,
     /// Whether it is installed for everyone.
     pub everyones: bool,
+    /// The folder it runs from, if it was not installed: empty where that is
+    /// not known.
+    pub developed: Option<String>,
     /// What becomes of the person's settings and data.
     pub data: Data,
     /// What bundled knows of it, once it said so.
@@ -58,19 +62,39 @@ impl Question {
     #[must_use]
     pub fn new(name: String, bundle: String, others: Vec<String>, everyones: bool) -> Question {
         let (data, stage) = (Data::Keep, Stage::Asks);
-        Question { name, bundle, others, everyones, data, facts: None, stage }
+        Question { name, bundle, others, everyones, developed: None, data, facts: None, stage }
     }
 
-    /// The dialog's title, and what its button is called.
+    /// The question for an app that runs from its developer's `folder`, as
+    /// people read it, or from one that is not known if it is empty. The
+    /// folder stays, and bundled keeps nothing else of such an app.
     #[must_use]
-    pub fn title() -> Text {
-        t!("uninstall")
+    pub fn from_folder(self, folder: String) -> Question {
+        Question { developed: Some(folder), data: Data::Delete, ..self }
+    }
+
+    /// The dialog's title.
+    #[must_use]
+    pub fn title(&self) -> Text {
+        if self.developed.is_some() { t!("uninstall-developed") } else { t!("uninstall") }
+    }
+
+    /// What the button is called that uninstalls an app, or removes one that
+    /// is `developed`.
+    #[must_use]
+    pub fn button_label(developed: bool) -> Text {
+        if developed { t!("uninstall-developed-go") } else { t!("uninstall") }
     }
 
     /// What it asks.
     #[must_use]
     pub fn heading(&self) -> Text {
-        t!("uninstall-asks", app = Text::data(&self.name))
+        let app = Text::data(&self.name);
+        if self.developed.is_some() {
+            t!("uninstall-developed-asks", app = app)
+        } else {
+            t!("uninstall-asks", app = app)
+        }
     }
 
     /// Goes to `stage`; what a screen reader is to say then, if that is
@@ -110,12 +134,15 @@ impl Question {
         if let Some(said) = self.said() {
             return vec![text(said).into_element()];
         }
-        let size = self.facts.as_ref().map(|facts| {
-            text(t!("uninstall-takes", size = format::bytes(facts.size))).caption().into_element()
-        });
         let others = (!self.others.is_empty()).then(|| {
             let apps = Text::data(&self.others.join(", "));
             text(t!("uninstall-others", apps = apps)).into_element()
+        });
+        if let Some(folder) = &self.developed {
+            return others.into_iter().chain(self.says_of_developed(folder)).collect();
+        }
+        let size = self.facts.as_ref().map(|facts| {
+            text(t!("uninstall-takes", size = format::bytes(facts.size))).caption().into_element()
         });
         let again = self.facts.as_ref().filter(|facts| facts.in_catalog).map(|_| {
             let bundle = Text::data(&self.bundle);
@@ -129,6 +156,21 @@ impl Question {
         [others, size, Some(data), again].into_iter().flatten().collect()
     }
 
+    /// What goes with an app that runs from its developer's `folder`, and
+    /// what stays.
+    fn says_of_developed<C: Commands>(&self, folder: &str) -> [Element<C>; 2] {
+        let goes = match self.facts.as_ref().and_then(|facts| facts.data) {
+            Some(size) => t!("uninstall-developed-goes", size = format::bytes(size)),
+            None => t!("uninstall-developed-goes-unmeasured"),
+        };
+        let stays = if folder.is_empty() {
+            t!("uninstall-developed-stays-somewhere")
+        } else {
+            t!("uninstall-developed-stays", folder = Text::data(folder))
+        };
+        [goes, stays].map(|said| text(said).into_element())
+    }
+
     /// The button that uninstalls it by the command `go`, with the shield
     /// when an administrator is asked.
     #[must_use]
@@ -139,7 +181,9 @@ impl Question {
         }
         let shield =
             icon::decorative("shield").width(Length::Fixed(16.0)).height(Length::Fixed(16.0));
-        go.content(row![shield, text(Question::title())].spacing(6.0).align(Align::Center))
+        go.content(
+            row![shield, text(Question::button_label(false))].spacing(6.0).align(Align::Center),
+        )
     }
 
     /// What the choice of the data is called.
@@ -185,6 +229,15 @@ mod tests {
         let failed = question.go_to(Stage::Failed(Text::data("it is in use")));
         assert_eq!(english(failed.as_ref()), "it is in use");
         assert_eq!(english(Some(&question.done())), "Meander was removed");
+    }
+
+    #[test]
+    fn an_app_in_the_making_is_removed_with_its_data_and_not_uninstalled() {
+        let question = question(false).from_folder("~/meander".into());
+        assert_eq!(question.data, Data::Delete);
+        assert_eq!(english(Some(&question.title())), "Remove");
+        assert_eq!(english(Some(&question.heading())), "Remove Meander?");
+        assert_eq!(english(Some(&Question::button_label(true))), "Remove it");
     }
 
     #[test]

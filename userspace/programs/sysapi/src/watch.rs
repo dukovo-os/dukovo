@@ -120,10 +120,11 @@ impl Watch {
     }
 
     /// Watches the names in the folder at `path` as [`Watch::folder`] does,
-    /// and what is written to the files in it, their times and rights: for
-    /// a list that shows sizes and dates. A file that a program writes to
-    /// all the time tells of itself all the time, so whoever watches takes
-    /// the changes in turns.
+    /// and what is written to the files in it, their times and rights, but
+    /// not what is in the folders in it. A file that is written is told with
+    /// its name, as [`Changed::Of`]. One that a program writes to all the
+    /// time tells of itself all the time, so whoever watches takes the
+    /// changes in turns.
     ///
     /// # Errors
     ///
@@ -344,6 +345,21 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert_eq!(both.changes().unwrap(), [of(watched, "plans")]);
         assert_eq!(names.changes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_folder_with_its_files_tells_nothing_of_the_folders_in_it() {
+        let folder = Folder::new("files");
+        fs::write(folder.0.join("plans"), "one").unwrap();
+        fs::create_dir(folder.0.join("below")).unwrap();
+        let watch = Watch::new().unwrap();
+        let watched = watch.folder_and_files(&folder.0).unwrap();
+        fs::write(folder.0.join("plans"), "two").unwrap();
+        assert_eq!(watch.changes().unwrap(), [of(watched, "plans")]);
+        fs::write(folder.0.join("below/notes"), "one").unwrap();
+        assert_eq!(watch.changes().unwrap(), []);
+        fs::write(folder.0.join("notes"), "one").unwrap();
+        assert_eq!(watch.changes().unwrap(), [of(watched, "notes")]);
     }
 
     #[test]

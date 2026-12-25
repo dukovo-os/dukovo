@@ -399,16 +399,58 @@ impl<'a> Painter<'a> {
         to.to_kurbo().as_coeffs()
     }
 
+    /// Calls `draw` to draw words, which `words` tells of, given what puts a
+    /// rectangle of the painter's space in the scene. Words that draw
+    /// nothing are not kept.
+    #[cfg(feature = "testing")]
+    pub fn words(
+        &mut self,
+        words: impl FnOnce(&dyn Fn(Rect) -> Rect) -> crate::words::Words,
+        draw: impl FnOnce(&mut Painter<'_>),
+    ) {
+        let from = self.scene.items.len();
+        draw(self);
+        let items = from..self.scene.items.len();
+        if items.is_empty() {
+            return;
+        }
+        let (transform, stretch) = (self.transform.to_kurbo(), self.stretch());
+        let to_scene = move |rect: Rect| {
+            let own = kurbo::Rect::new(rect.left(), rect.top(), rect.right(), rect.bottom());
+            let bounds = transform.transform_rect_bbox(own);
+            Rect::from_points(Point::new(bounds.x0, bounds.y0), Point::new(bounds.x1, bounds.y1))
+        };
+        let scene = &mut *self.scene;
+        let (by, clip, own_clip) = (scene.by, scene.clip(0), scene.clip(scene.around));
+        let words = words(&to_scene);
+        let size = words.size * stretch;
+        scene.words.push(crate::words::Words { items, by, clip, own_clip, size, ..words });
+    }
+
+    /// Calls `f` to draw what the words in it say was drawn by `number`.
+    #[cfg(feature = "testing")]
+    pub fn drawn_by(&mut self, number: u64, f: impl FnOnce(&mut Painter<'_>)) {
+        let around = (self.scene.by, self.scene.around);
+        (self.scene.by, self.scene.around) = (number, self.scene.open.len());
+        f(self);
+        (self.scene.by, self.scene.around) = around;
+    }
+
     /// The transform from the painter's space to device pixels.
     fn device(&self) -> Transform {
         self.transform.then(&Transform::scale(self.scene.scale()))
     }
 
-    /// Device pixels to a logical length, which the transform stretches by the
-    /// square root of its determinant's size.
+    /// Device pixels to a logical length.
     fn length_scale(&self) -> f64 {
+        self.stretch() * self.scene.scale()
+    }
+
+    /// How much longer the transform makes a length: the square root of its
+    /// determinant's size.
+    fn stretch(&self) -> f64 {
         let [a, b, c, d, ..] = self.transform.to_kurbo().as_coeffs();
-        (a * d - b * c).abs().sqrt() * self.scene.scale()
+        (a * d - b * c).abs().sqrt()
     }
 
     fn group(&mut self, kind: GroupKind, f: impl FnOnce(&mut Painter<'_>)) {

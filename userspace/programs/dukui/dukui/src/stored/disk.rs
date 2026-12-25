@@ -152,8 +152,7 @@ impl Disk {
             Ok(table) => table,
             Err(why) => return self.damaged(&mut last, &why),
         };
-        let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
-        let marks = table.remove(MARKS).map_or_else(Vec::new, |marks| saved_marks(marks, &name));
+        let marks = self.take_marks(&mut table);
         let old = Value::Table(table);
         match decode::read::<T>(old.clone()) {
             Ok(value) => {
@@ -166,6 +165,57 @@ impl Disk {
             Err(Unread::Newer) => self.left_alone(&mut last, &Unread::Newer),
             Err(Unread::Damaged(why)) => self.damaged(&mut last, &why),
         }
+    }
+
+    /// Reads `text` as the file's content, and touches no file: a recording
+    /// says what the file held then. One that is damaged is as one that was
+    /// not there, for the app that was recorded renamed it aside.
+    pub(crate) fn load_text<T: DeserializeOwned>(
+        &self,
+        text: &str,
+        encode: impl FnOnce(&T) -> Tree,
+    ) -> Loaded<T> {
+        let Ok(mut table) = text.parse::<Table>() else { return Loaded::nothing() };
+        let marks = self.take_marks(&mut table);
+        let old = Value::Table(table);
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        match decode::read::<T>(old.clone()) {
+            Ok(value) => {
+                last.unknown = Unknown::of(old, encode(&value));
+                Loaded { value: Some(value), foreign: false, marks, set_aside: None }
+            }
+            Err(Unread::Newer) => self.left_alone(&mut last, &Unread::Newer),
+            Err(Unread::Damaged(_)) => Loaded::nothing(),
+        }
+    }
+
+    /// Takes the file as it is now for what was last written, once the
+    /// recording of the app that wrote it was played. Returns whether there
+    /// is one.
+    pub(crate) fn take_over(&self) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.digest = match read_bytes(&self.path) {
+            Ok(bytes) => Some(digest(&bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+            // As in `load`: it may be a good one, which nothing replaces.
+            Err(error) => {
+                self.left_alone::<()>(&mut last, &error);
+                None
+            }
+        };
+        true
+    }
+
+    /// The file as text, for a recording to have what the app began with.
+    /// None for one that is not there, or that the app cannot read either.
+    pub(crate) fn text(&self) -> Option<String> {
+        String::from_utf8(read_bytes(&self.path).ok()?).ok()
+    }
+
+    /// The marks in `table`, which holds them no more.
+    fn take_marks(&self, table: &mut Table) -> Vec<SavedMark> {
+        let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
+        table.remove(MARKS).map_or_else(Vec::new, |marks| saved_marks(marks, &name))
     }
 
     /// Leaves the file as it is for as long as the app runs.

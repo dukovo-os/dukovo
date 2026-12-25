@@ -39,6 +39,9 @@ keymap = { path = "../keymap" }
 # started (ADR 1203).
 launchers = { path = "../launchers" }
 libc = "0.2.191"
+# Which bundle IDs are of apps that run from their developers' folders (ADR
+# 1244).
+manifest = { path = "../manifest", features = ["bundle"] }
 # The files of the pictures of the screen (ADR 1211).
 png = "0.18.1"
 radix-abi = { path = "../../../kernel/abi" }
@@ -85,7 +88,7 @@ display-pattern = { path = "../display-pattern" }
 dukui-driver = { path = "../dukui/dukui-driver" }
 # DukUI's Wayland platform, which a test connects to the desktop as an
 # app does.
-dukui-platform = { path = "../dukui/dukui-platform" }
+dukui-platform = { path = "../dukui/dukui-platform", features = ["wayland"] }
 # The display layer itself, which the tests draw through with stand-in
 # cards, so that the kernel's own code checks what windowd asks for.
 radix-display = { path = "../../../kernel/lib/display" }

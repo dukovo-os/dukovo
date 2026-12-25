@@ -25,15 +25,11 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 use window_frame::theme::Scheme;
-use window_frame::{Canvas, Colour, Layout, Rect, Shape, Zoom};
+use window_frame::veil::hatch;
+use window_frame::{Layout, Rect, Shape};
 
 use super::{Framed, Windows, stuck};
 use crate::picture::Picture;
-
-/// How many points apart the stripes of the hatch that veils a window's
-/// content in high contrast are, and how wide each black stripe is.
-const HATCH_EVERY: i32 = 8;
-const HATCH_STRIPE: i32 = 2;
 
 /// What lies over a window's content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,24 +99,6 @@ fn around(layout: &Layout) -> Rect {
     let (right, bottom) =
         (content.right().max(region.right()), content.bottom().max(region.bottom()));
     Rect::new(x, y, right - x, bottom - y)
-}
-
-/// Draws over `rect` the hatch that veils a window's content in high
-/// contrast, for a screen at `zoom`: black stripes that run down to the
-/// left, each with a white line beside it, so that they show on any
-/// content, and leave most of it to be seen between them.
-fn hatch(canvas: &mut Canvas<'_>, rect: Rect, zoom: Zoom) {
-    canvas.clear();
-    let every = zoom.pixels(HATCH_EVERY).max(3);
-    let (black, white) = (zoom.pixels(HATCH_STRIPE).max(1), zoom.pixels(1).max(1));
-    for y in rect.y..rect.bottom() {
-        let mut x = rect.x - (rect.x + y).rem_euclid(every);
-        while x < rect.right() {
-            canvas.fill(Rect::new(x, y, black, 1), Colour::BLACK);
-            canvas.fill(Rect::new(x + black, y, white, 1), Colour::WHITE);
-            x += every;
-        }
-    }
 }
 
 /// Where the corner of a dialog `size` wide and high goes that is

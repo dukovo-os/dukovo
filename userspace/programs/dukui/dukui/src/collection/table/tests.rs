@@ -585,6 +585,15 @@ fn a_sort_key_of_another_type_than_the_sort_value_is_a_bug() {
     let _ = table(Folder::ids, columns).sort(Sorts::by(Order::Name), Files::Sort);
 }
 
+#[test]
+fn a_table_knows_the_line_that_made_it() {
+    let columns = [table_column(Text::verbatim("Name"), Folder::name)];
+    let line = line!() + 1;
+    let files = table(Folder::ids, columns);
+    let made: Element<Files> = files.into_element();
+    assert!(made.node.made.place().is_none_or(|made| made.line() == line), "{line}");
+}
+
 fn with_aids() -> TestApp {
     showing(Options { sections: true, aids: true, ..Options::default() })
 }

@@ -6,18 +6,23 @@
 //! for byte with the PNG file kept beside a test.
 //!
 //! `DUKUI_BLESS=1` in the environment writes the files again; a changed
-//! image is reviewed as any other change is. A scene that does not match
-//! is written to the test's temporary folder, and the failure names both
-//! files. [`Golden::finish`] reports every failure of a test at once.
+//! image is reviewed as any other change is. A scene that does not match is
+//! kept in a folder the test names, with a copy that has a frame around each
+//! place that differs, and the failure names the files. [`Golden::finish`]
+//! reports every failure of a test at once.
 //!
 //! The harness is for DukUI's tests and for apps' own: it needs the
 //! `testing` feature, which draws at the scalar SIMD level.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use vello_common::fearless_simd::Level;
 
+use crate::kept::{KEEP, Kept, PICTURES, shown};
+use crate::picture::Differs;
+pub use crate::picture::{Picture, save};
 use crate::scene::Scene;
 use crate::tiles::{CallingThread, Pixels, Renderer, TileWorkers};
 
@@ -44,17 +49,6 @@ impl TileWorkers for Threads {
             work();
         });
     }
-}
-
-/// A scene's pixels: RGBA, 8 bits a channel, row after row.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Picture {
-    /// Its width in device pixels.
-    pub width: u16,
-    /// Its height in device pixels.
-    pub height: u16,
-    /// Its pixels.
-    pub data: Vec<u8>,
 }
 
 impl Picture {
@@ -152,8 +146,13 @@ pub struct Golden {
     folder: PathBuf,
     kept: PathBuf,
     bless: bool,
+    /// They are of an app's own test, whose developer has `dukovo`.
+    of_app: bool,
     renderer: Renderer,
-    failures: Vec<String>,
+    /// Those that were drawn in two ways.
+    unsteady: Vec<String>,
+    /// Those that are not as they were: the name and what is said of it.
+    differing: Vec<(String, String)>,
 }
 
 impl Golden {
@@ -166,9 +165,19 @@ impl Golden {
             folder: folder.into(),
             kept: kept.into(),
             bless: std::env::var_os("DUKUI_BLESS").is_some_and(|value| value == "1"),
+            of_app: false,
             renderer: scalar_renderer(),
-            failures: Vec::new(),
+            unsteady: Vec::new(),
+            differing: Vec::new(),
         }
+    }
+
+    /// As [`Golden::new`], for a test of an app's own: a failure says what
+    /// its developer types to take the picture as it is drawn, and none
+    /// fails for a picture when [`PICTURES`] says so.
+    #[must_use]
+    pub fn of_app(folder: impl Into<PathBuf>, kept: impl Into<PathBuf>) -> Golden {
+        Golden { of_app: true, ..Golden::new(folder, kept) }
     }
 
     /// Draws `scene` for a window of `width` by `height` logical pixels on
@@ -190,6 +199,10 @@ impl Golden {
     /// As [`Golden::check`] for an image that `render` makes with the
     /// renderer and the workers it is given: several scenes drawn into
     /// one sheet, say.
+    ///
+    /// # Panics
+    ///
+    /// When a picture cannot be written.
     pub fn check_with(
         &mut self,
         name: &str,
@@ -199,20 +212,20 @@ impl Golden {
         let one = render(&self.renderer, &CallingThread);
         for &count in thread_counts {
             if render(&self.renderer, &Threads(count)) != one {
-                self.failures.push(format!("{name}: {count} threads drew other bytes than one"));
+                self.unsteady.push(format!("{name}: {count} threads drew other bytes than one"));
             }
         }
         let path = self.folder.join(format!("{name}.png"));
-        if self.bless {
-            write_png(&path, &one);
-        } else if read_png(&path).as_ref() != Some(&one) {
-            let kept = self.kept.join(format!("{name}.png"));
-            write_png(&kept, &one);
-            self.failures.push(format!(
-                "{name}: drawn as {}, not as {}",
-                kept.display(),
-                path.display()
-            ));
+        let kept = Kept::of(&self.kept, name);
+        let said = if self.bless {
+            write(&one, &path);
+            None
+        } else {
+            compared(&path, &one, &kept)
+        };
+        match said {
+            Some(said) => self.differing.push((name.to_owned(), format!("{name}: {said}"))),
+            None => forget(&kept),
         }
     }
 
@@ -222,51 +235,72 @@ impl Golden {
     ///
     /// If any image failed to match, naming each.
     pub fn finish(self) {
-        assert!(
-            self.failures.is_empty(),
-            "{}\nDUKUI_BLESS=1 writes the images again",
-            self.failures.join("\n")
-        );
+        let kept = std::env::var_os(PICTURES).is_some_and(|value| value == KEEP);
+        if let Some(failure) = self.failure(kept) {
+            panic!("{failure}");
+        }
+    }
+
+    /// Why the test fails, if it does. Where `kept`, somebody else looks at
+    /// the pictures of an app that differ.
+    fn failure(self, kept: bool) -> Option<String> {
+        let mut failures = self.unsteady;
+        if !(self.of_app && kept)
+            && let Some((first, _)) = self.differing.first()
+        {
+            let how = match (self.of_app, self.differing.len()) {
+                (false, _) => "DUKUI_BLESS=1 writes the images again".to_owned(),
+                (true, 1) => format!("If that is right, `dukovo test --accept {first}` takes it."),
+                (true, _) => "If that is right, `dukovo test --accept NAME` takes those whose \
+                              names begin so, and `dukovo test --accept` all of them."
+                    .to_owned(),
+            };
+            failures.extend(self.differing.into_iter().map(|(_, said)| said));
+            failures.push(how);
+        }
+        (!failures.is_empty()).then(|| failures.join("\n"))
     }
 }
 
-fn write_png(path: &Path, picture: &Picture) {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).unwrap_or_else(|why| panic!("{}: {why}", folder.display()));
-    }
-    let file =
-        std::fs::File::create(path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
-    let mut encoder = png::Encoder::new(
-        std::io::BufWriter::new(file),
-        picture.width.into(),
-        picture.height.into(),
-    );
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::High);
-    encoder
-        .write_header()
-        .and_then(|mut writer| writer.write_image_data(&picture.data))
-        .expect("the PNG is written");
-}
-
-fn read_png(path: &Path) -> Option<Picture> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().ok()?;
-    let mut data = vec![0; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut data).ok()?;
-    assert_eq!((info.color_type, info.bit_depth), (png::ColorType::Rgba, png::BitDepth::Eight));
-    data.truncate(info.buffer_size());
-    Some(Picture {
-        width: u16::try_from(info.width).ok()?,
-        height: u16::try_from(info.height).ok()?,
-        data,
+/// Compares `drawn` with the picture in the file `path`, and if it is not
+/// that one leaves it in `kept` and says so.
+fn compared(path: &Path, drawn: &Picture, kept: &Kept) -> Option<String> {
+    let before = Picture::read(path);
+    let differs = match &before {
+        Ok(before) => Some(Differs::between(before, drawn)?),
+        Err(_) => None,
+    };
+    forget(kept);
+    write(drawn, &kept.now);
+    let line = |what: &str, path: &Path| format!("\n  {what:<8} {}", shown(path).display());
+    let (was, now) = (line("before", path), line("now", &kept.now));
+    Some(match (before, differs) {
+        (Ok(_), Some(differs)) => {
+            write(&differs.shown_on(drawn), &kept.differs);
+            format!("{differs}{was}{now}{}", line("differs", &kept.differs))
+        }
+        (Err(why), _) if why.kind() != io::ErrorKind::NotFound => {
+            format!("its picture does not read: {why}{was}{now}")
+        }
+        _ => format!("there is no picture of it yet{now}"),
     })
+}
+
+/// Removes what an earlier run left in `kept`.
+fn forget(kept: &Kept) {
+    // A picture that stays is compared once more by whoever looks at it.
+    let _ = kept.remove();
+}
+
+fn write(picture: &Picture, path: &Path) {
+    picture.write(path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Picture;
+    use std::fs;
+
+    use super::*;
 
     fn panel(shade: u8) -> Picture {
         Picture { width: 2, height: 1, data: [shade, shade, shade, 255].repeat(2) }
@@ -290,5 +324,78 @@ mod tests {
         let at = |x: usize, y: usize| sheet.data[(y * usize::from(sheet.width) + x) * 4];
         assert_eq!((at(4, 4), at(12, 4)), (9, 1));
         assert_eq!(at(12, 5), 0x80, "under the smaller panel");
+    }
+
+    /// Folders of a test's own: of its images, and of what it leaves.
+    fn folders(name: &str) -> (PathBuf, PathBuf) {
+        let all = std::env::temp_dir().join(format!("dukui-golden-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&all);
+        (all.join("tests"), all.join("kept"))
+    }
+
+    /// Why a test of an app's that draws `pictures` fails.
+    fn failure(folders: &(PathBuf, PathBuf), pictures: &[(&str, u8)], kept: bool) -> String {
+        let mut golden = Golden::of_app(&folders.0, &folders.1);
+        for (name, shade) in pictures {
+            golden.check_with(name, &[], |_, _| panel(*shade));
+        }
+        golden.failure(kept).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_picture_that_differs_is_left_beside_what_differs_until_it_matches() {
+        let folders = folders("differs");
+        let (before, now) = (folders.0.join("row.png"), folders.1.join("row.png"));
+        let differs = folders.1.join("row.differs.png");
+        panel(1).write(&before).unwrap();
+        assert_eq!(failure(&folders, &[("row", 1)], false), "");
+        assert_eq!(
+            failure(&folders, &[("row", 200)], false),
+            format!(
+                "row: 1 place, 100 percent\n  before   {}\n  now      {}\n  differs  {}\nIf that \
+                 is right, `dukovo test --accept row` takes it.",
+                before.display(),
+                now.display(),
+                differs.display()
+            )
+        );
+        assert_eq!(Picture::read(&now).unwrap(), panel(200));
+        assert!(differs.is_file());
+        assert_eq!(failure(&folders, &[("row", 1)], false), "");
+        assert!(!now.exists() && !differs.exists(), "it is as it was again");
+        fs::remove_dir_all(folders.0.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_picture_there_is_none_of_fails_and_is_not_written_beside_the_test() {
+        let folders = folders("missing");
+        let said = failure(&folders, &[("row", 1), ("row-light", 2)], false);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines[0], "row: there is no picture of it yet");
+        assert_eq!(lines[1], format!("  now      {}", folders.1.join("row.png").display()));
+        assert_eq!(lines[2], "row-light: there is no picture of it yet");
+        assert!(lines[4].ends_with("`dukovo test --accept` all of them."), "{said}");
+        assert!(!folders.0.exists());
+        fs::create_dir_all(&folders.0).unwrap();
+        fs::write(folders.0.join("row.png"), "version https://git-lfs.github.com").unwrap();
+        let said = failure(&folders, &[("row", 1)], false);
+        assert!(said.starts_with("row: its picture does not read: "), "{said}");
+        fs::remove_dir_all(folders.0.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn pictures_somebody_else_looks_at_are_left_and_fail_no_test() {
+        let folders = folders("kept");
+        assert_eq!(failure(&folders, &[("row", 1)], true), "");
+        assert!(folders.1.join("row.png").is_file());
+        // A picture that is drawn in two ways is wrong whoever looks.
+        let mut golden = Golden::of_app(&folders.0, &folders.1);
+        let shades = std::cell::Cell::new(0);
+        golden.check_with("row", &[2], |_, _| {
+            shades.set(shades.get() + 1);
+            panel(shades.get())
+        });
+        assert_eq!(golden.failure(true).unwrap(), "row: 2 threads drew other bytes than one");
+        fs::remove_dir_all(folders.0.parent().unwrap()).unwrap();
     }
 }

@@ -210,6 +210,16 @@ impl TestApp {
         self.press_button(at, Button::Secondary, Modifiers::NONE);
     }
 
+    /// The same while `modifiers` are held.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::click`].
+    pub fn right_click_with(&mut self, role: Role, name: &str, modifiers: Modifiers) {
+        let at = self.middle_of(role, name);
+        self.press_button(at, Button::Secondary, modifiers);
+    }
+
     /// Clicks the element of `role` named `name` with the middle button:
     /// on a text control, while middle-click paste is on, it pastes the
     /// primary selection where it lands.

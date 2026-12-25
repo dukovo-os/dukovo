@@ -11,8 +11,7 @@
 //! (`read`), since the program that holds the clipboard may be slow, and
 //! arrive as the command the paste's `make` builds.
 
-use std::io::Read;
-use std::os::fd::OwnedFd;
+use std::io::{PipeReader, Read};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -45,7 +44,7 @@ pub(crate) struct Ask {
 pub(crate) struct Reading {
     kind: DataKind,
     mime: String,
-    pipe: OwnedFd,
+    pipe: PipeReader,
 }
 
 /// What one `run` or `start` copied and asked to paste, and what holds
@@ -150,7 +149,7 @@ pub(crate) fn ask(port: &dyn Clipboard, kinds: &[DataKind]) -> Result<Reading, P
 pub(crate) fn read_from(reading: Reading) -> Result<ClipboardData, PasteError> {
     let Reading { kind, mime, pipe } = reading;
     let mut bytes = Vec::new();
-    let mut file = std::fs::File::from(pipe).take(READ_MOST + 1);
+    let mut file = pipe.take(READ_MOST + 1);
     file.read_to_end(&mut bytes).map_err(|_| PasteError::Unreadable)?;
     // windowd answers a paste it refuses by closing the pipe unwritten.
     if bytes.is_empty() {

@@ -255,6 +255,7 @@ fn ending(say: Say, asked: &Asked, files: &[(String, String)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::templates::SAMPLES;
     use super::*;
     use crate::cli;
     use crate::project::tests::{listing, scratch};
@@ -308,6 +309,31 @@ mod tests {
         }
         assert_eq!(folders[3], ["README.md", "bundle.toml", "files/", "files/wallpaper.svg"]);
         assert!(!left.iter().any(|path| path.contains("partial")), "{left:?}");
+    }
+
+    /// A developer's `cargo fmt` finds no settings of this tree's, and has
+    /// nothing to change, however long the project's name and ID are.
+    #[test]
+    fn a_new_project_is_as_cargo_fmt_writes_it() {
+        let here = scratch("formatted");
+        fs::write(here.join("rustfmt.toml"), "").unwrap();
+        let kinds = Kind::ALL.iter().filter(|kind| kind.has_program());
+        let mut lines: Vec<String> = kinds.map(|kind| format!("--kind {}", kind.name())).collect();
+        lines.extend(SAMPLES.iter().map(|sample| format!("--from {}", sample.name)));
+        let mut rustfmt = Program::new("rustfmt");
+        rustfmt.args(["--check", "--edition", "2024"]);
+        for (at, line) in lines.iter().enumerate() {
+            for (name, id) in [
+                ("a", "me.a"),
+                ("an-app-with-a-long-name", "org.example.publisher.with.a.long.name"),
+            ] {
+                let line = format!("new {name}{at} {line} --id {id}{at}");
+                rustfmt.arg(written(&here, &line).join("src/main.rs"));
+            }
+        }
+        let said = rustfmt.output().unwrap();
+        let _ = fs::remove_dir_all(&here);
+        assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stdout));
     }
 
     #[test]

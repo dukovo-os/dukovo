@@ -36,13 +36,13 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool, details_fit: bool) -> Element<A
     let pictures: Vec<_> = pictures.collect();
     let details = details_fit.then(|| {
         let line = Line { icon: Some("details-pane"), ..around.line(Does::Details) };
-        entry(&Part::Line(line), &about).icon_only()
+        entry(&Part::Line(line), &about).icon_only().keep_visible()
     });
     let rule = (!pictures.is_empty()).then(separator);
     command_bar![places, lines, rule, pictures]
-        .at_end(views(&around).icon("view-list-details").icon_only())
-        .at_end(details)
-        .at_end(help(&around).icon("help-browser").icon_only())
+        .end(views(&around).icon("view-list-details").icon_only().keep_visible())
+        .end(details)
+        .end(help(&around).icon("help-browser").icon_only().keep_visible())
         .into_element()
 }
 

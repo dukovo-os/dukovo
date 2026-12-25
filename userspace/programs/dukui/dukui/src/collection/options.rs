@@ -15,13 +15,7 @@
 /// returns.
 macro_rules! list_options {
     ($builder:ident { $($extra:ident),* }) => {
-        impl<T, I, K, S> $builder<T, I, K, S>
-        where
-            T: $crate::Component,
-            I: Clone + PartialEq + 'static,
-            K: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + Send + Sync + 'static,
-            S: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + Send + Sync + 'static,
-        {
+        impl<T: $crate::Component, I, K, S> $builder<T, I, K, S> {
             /// Keys the items by `key_of`, as a list's `.key_by` does.
             #[must_use]
             pub fn key_by<K2>(self, key_of: impl Fn(&I) -> K2 + 'static) -> $builder<T, I, K2, S>
@@ -30,7 +24,15 @@ macro_rules! list_options {
             {
                 $builder { list: self.list.key_by(key_of), $($extra: self.$extra),* }
             }
+        }
 
+        impl<T, I, K, S> $builder<T, I, K, S>
+        where
+            T: $crate::Component,
+            I: Clone + PartialEq + 'static,
+            K: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + Send + Sync + 'static,
+            S: ::std::hash::Hash + Eq + Clone + ::std::fmt::Debug + Send + Sync + 'static,
+        {
             /// The items' version, as a list's `.version`.
             #[must_use]
             pub fn version(self, version: u64) -> $builder<T, I, K, S> {

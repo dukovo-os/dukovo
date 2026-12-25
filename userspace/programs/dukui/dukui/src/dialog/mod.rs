@@ -139,7 +139,9 @@ impl<C> Dialog<C> {
 
     /// The command Escape, the dialog's close button and DukUI's own Cancel
     /// send. It may be an internal command, since the control that sends it
-    /// is DukUI's own. A dialog with none has no Cancel.
+    /// is DukUI's own. A dialog with none has no Cancel, and one with a
+    /// button that sends the same command has none beside it: Escape then
+    /// does what that button says.
     #[must_use]
     pub fn on_cancel<G: Commands>(mut self, command: G) -> Dialog<C>
     where
@@ -228,16 +230,19 @@ impl<C> Dialog<C> {
     /// What the dialog shows and what its dismissal does.
     pub(crate) fn into_open(self) -> Open {
         let dismissal = self.cancel.clone().map(Press::Act);
+        let is_a_button =
+            |cancel: &Act| self.buttons.iter().any(|choice| choice.command.same(&*cancel.command));
+        let own_cancel = self.cancel.filter(|cancel| !is_a_button(cancel));
         let order = order(
             self.buttons.iter().map(|choice| (&*choice.command, choice.primary)),
-            self.cancel.is_some(),
+            own_cancel.is_some(),
         );
         let mut buttons: Vec<Element<C>> = Vec::new();
         for index in &order.listed {
             let choice = &self.buttons[*index];
             buttons.push((choice.make)(order.default == Default::Button(*index)));
         }
-        if let Some(cancel) = &self.cancel {
+        if let Some(cancel) = &own_cancel {
             buttons.push(parts::own_button(
                 self.cancel_words.unwrap_or_else(|| Text::message("dukui-dialog-cancel")),
                 Press::Act(cancel.clone()),
@@ -249,7 +254,7 @@ impl<C> Dialog<C> {
                 let at = order.listed.iter().position(|listed| *listed == index);
                 (Some(Press::Act(self.buttons[index].act.clone())), at)
             }
-            Default::Cancel => (self.cancel.clone().map(Press::Act), Some(buttons.len() - 1)),
+            Default::Cancel => (own_cancel.map(Press::Act), Some(buttons.len() - 1)),
             Default::None => (None, None),
         };
         let name = self.main.clone();

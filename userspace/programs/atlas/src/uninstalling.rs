@@ -64,7 +64,7 @@ impl OnUninstall {
     pub fn words(&self) -> Option<Text> {
         match self {
             OnUninstall::Data(_) => Some(Question::data_label()),
-            OnUninstall::Go { .. } => Some(Question::title()),
+            OnUninstall::Go { .. } => Some(Question::button_label(false)),
             OnUninstall::Leave => Some(t!("atlas-reply-cancel")),
             _ => None,
         }

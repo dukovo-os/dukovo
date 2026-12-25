@@ -46,7 +46,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Transform};
 use smithay::wayland::seat::WaylandFocus;
 
-use window_frame::{Colour, Shape, Theme};
+use window_frame::{Colour, Shape, Theme, veil};
 use window_protocols::shell::Layer;
 
 use crate::banners::Banners;
@@ -295,10 +295,6 @@ const PIECES: usize = 16;
 /// own edges are, and how wide the line around it is, in points.
 const PREVIEW_INSET: i32 = 8;
 const PREVIEW_LINE: i32 = 2;
-
-/// How much of a window's content the dim over it covers while a modal
-/// dialog of the window shows, of 255.
-const VEIL_COVER: u8 = 110;
 
 /// How much of what is under a preview its inside covers, of 255.
 const PREVIEW_COVER: u8 = 110;
@@ -794,7 +790,7 @@ fn window(
     match framed.veil() {
         Some((_, Some(hatch))) => pieces.push(own(renderer, hatch)?),
         Some((id, None)) => {
-            let dim = Colour::BLACK.covering(VEIL_COVER);
+            let dim = Colour::BLACK.covering(veil::COVER);
             pieces.push(filled(id, fit.rect(drawn.content), dim, onto));
         }
         None => {}

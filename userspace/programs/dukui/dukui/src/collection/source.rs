@@ -129,6 +129,11 @@ pub(crate) trait ListSource {
     /// item's name.
     fn names_rows(&self) -> bool;
 
+    /// Whether letters are the window's shortcuts, and find no row.
+    fn letters_act(&self) -> bool {
+        false
+    }
+
     /// The key the row of item `index` is keyed by.
     fn key(&self, snapshot: &Snapshot, index: usize) -> ElementKey;
 
@@ -674,6 +679,8 @@ pub(crate) struct Source<T, C, I, K, S> {
     pub(crate) selection: Option<Selected<K, C>>,
     pub(crate) selecting: Selecting,
     pub(crate) single: bool,
+    /// Letters are the window's shortcuts, and find no row.
+    pub(crate) letters_act: bool,
     pub(crate) on_activate: Option<Activation<T, K, C>>,
     pub(crate) on_middle: Option<Make<K, Option<C>>>,
     pub(crate) sections: Option<SectionsSource<T, C, S>>,
@@ -959,6 +966,10 @@ where
 
     fn names_rows(&self) -> bool {
         self.row_name.is_some()
+    }
+
+    fn letters_act(&self) -> bool {
+        self.letters_act
     }
 
     fn key(&self, snapshot: &Snapshot, index: usize) -> ElementKey {

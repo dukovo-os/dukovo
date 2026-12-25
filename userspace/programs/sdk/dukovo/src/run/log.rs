@@ -11,16 +11,16 @@
 
 use std::collections::VecDeque;
 use std::io::Write as _;
-use std::path::Path;
 
 use dkv::develop::{LINE_MOST, News};
+use serde::Deserialize;
 use serde_json::json;
 
-use crate::advice::{Advice, Refusal};
+use crate::advice::Refusal;
 use crate::machine::Stream;
 use crate::outside::Lines;
-use crate::permissions::Asked;
-use crate::run::advice;
+use crate::played::{self, Played};
+use crate::run::{advice, recorded};
 use crate::say::{Say, Tone, printable};
 use crate::times;
 
@@ -29,6 +29,12 @@ use crate::times;
 const TEXT_MOST: usize = 4096;
 /// The last lines of a run that a report of a bad end holds.
 const KEPT: usize = 200;
+/// The line in which an app says that it reads its words and pictures anew
+/// when it is sent SIGUSR1 (`dukui`'s `app::told`), which ends any other.
+const HEARS: &str = "dukovo-hears: SIGUSR1";
+/// The start of the line in which an app says that its first window shows
+/// (`dukui`'s `app::desktop`). JSON follows.
+const SHOWN: &str = "dukovo-shown: ";
 /// The message of a panic is a few lines at most.
 const WHY_MOST: usize = 2000;
 
@@ -50,31 +56,54 @@ pub struct Outcome {
     pub started: bool,
     /// How it ended, if the news said.
     pub end: Option<End>,
-    /// What the runs, this one with them, show of its permissions.
-    pub advice: Advice,
+    /// What it showed of the app's permissions, after the runs before it.
+    pub seen: advice::Seen,
     /// The last lines of the run.
     pub log: Vec<String>,
+    /// How far the app played the recording it began with.
+    pub played: Option<Played>,
+    /// Why the app's next version cannot go on where it stood.
+    pub unkept: Option<String>,
+    /// Whether the app said that it hears what `dukovo` tells it.
+    pub heard: bool,
 }
 
 /// The app that is run, as far as showing its news goes.
-#[derive(Clone, Copy, Debug)]
-pub struct Shown<'a> {
+#[derive(Clone, Debug)]
+pub struct Shown {
     /// Where it runs, as news names it.
-    pub machine: &'a str,
+    pub machine: String,
     /// Whether it is a command, whose output is its own.
     pub command: bool,
-    /// The program, whose lines a refusal is in; none if it was not built
-    /// here.
-    pub program: Option<&'a Path>,
-    /// What it asks for; empty if that is not known.
-    pub asked: &'a [Asked],
+    /// Whether it is told elsewhere that the app starts, shows itself and
+    /// goes on where another stood.
+    pub told: bool,
+    /// Whether it was asked for its recording, or to begin with one: only
+    /// then does what it says of that count, and what it asks for.
+    pub asked: bool,
+}
+
+/// An app's first window, as the app says it.
+#[derive(Clone, Copy, Debug, Deserialize)]
+struct FirstFrame {
+    /// How long after its start the app drew it.
+    after_ms: u32,
+    width: u32,
+    height: u32,
+}
+
+impl FirstFrame {
+    /// What `line` of an app's standard error says of it, if it does.
+    fn read(line: &str) -> Option<FirstFrame> {
+        serde_json::from_str(line.strip_prefix(SHOWN)?).ok()
+    }
 }
 
 /// Shows a run's news as it comes.
 #[derive(Debug)]
-pub struct Log<'a> {
+pub struct Log {
     say: Say,
-    app: Shown<'a>,
+    app: Shown,
     /// The lines of `bundle develop`'s own outputs.
     news: Lines,
     errors: Lines,
@@ -83,26 +112,74 @@ pub struct Log<'a> {
     err: Lines,
     seen: advice::Seen,
     started: bool,
+    shown: bool,
     end: Option<End>,
+    played: Option<Played>,
+    unkept: Option<String>,
+    /// The test that it asks for.
+    test: Option<recorded::Asked>,
+    /// The process that hands signals on to the app.
+    process: Option<u32>,
+    /// Whether the app says that it hears SIGUSR1.
+    hears: bool,
     kept: VecDeque<String>,
 }
 
-impl<'a> Log<'a> {
-    /// Nothing heard yet of a run of `app`, after the runs `before` showed.
+impl Log {
+    /// Nothing heard yet of a run of `app`, whose permissions `seen` follows.
     #[must_use]
-    pub fn new(say: Say, app: Shown<'a>, before: Advice) -> Log<'a> {
+    pub fn new(say: Say, app: Shown, seen: advice::Seen) -> Log {
+        let err = Lines::new(TEXT_MOST);
+        let err = if app.asked { err.longer(recorded::ASKS, recorded::LONGEST) } else { err };
         Log {
             say,
             app,
             news: Lines::new(LINE_MOST),
             errors: Lines::new(TEXT_MOST),
             out: Lines::new(TEXT_MOST),
-            err: Lines::new(TEXT_MOST),
-            seen: advice::Seen::new(app.program.unwrap_or(Path::new("")), app.asked, before),
+            err,
+            seen,
             started: false,
+            shown: false,
             end: None,
+            played: None,
+            unkept: None,
+            test: None,
+            process: None,
+            hears: false,
             kept: VecDeque::new(),
         }
+    }
+
+    /// Whether the app has started.
+    #[must_use]
+    pub fn has_started(&self) -> bool {
+        self.started
+    }
+
+    /// Whether the app's window is there, as far as somebody says so. An app
+    /// that hears what it is told has opened it.
+    #[must_use]
+    pub fn has_shown(&self) -> bool {
+        self.shown || self.hears
+    }
+
+    /// How far the app played the recording it began with, once it said so.
+    #[must_use]
+    pub fn played(&self) -> Option<&Played> {
+        self.played.as_ref()
+    }
+
+    /// The process to send SIGUSR1 to, by which the app reads its words and
+    /// pictures anew. None while the app does not say that it hears it.
+    #[must_use]
+    pub fn hears(&self) -> Option<u32> {
+        self.process.filter(|_| self.hears)
+    }
+
+    /// The test that the app asked for since this was last called.
+    pub fn take_test(&mut self) -> Option<recorded::Asked> {
+        self.test.take()
     }
 
     /// Takes in what `bundle develop` wrote on `stream`.
@@ -133,8 +210,11 @@ impl<'a> Log<'a> {
         Outcome {
             started: self.started,
             end: self.end,
-            advice: self.seen.end(),
+            seen: self.seen,
             log: self.kept.into(),
+            played: self.played,
+            unkept: self.unkept,
+            heard: self.hears,
         }
     }
 
@@ -144,8 +224,12 @@ impl<'a> Log<'a> {
             self.on_refused(&refusal);
         }
         match news {
-            News::Started { id, .. } => self.on_started(&id),
-            News::Shown { after_ms, width, height } => self.on_shown(after_ms, width, height),
+            News::Started { id, process, .. } => {
+                self.process = process;
+                // One that was started again by itself has yet to say so.
+                (self.shown, self.hears, self.played) = (false, false, None);
+                self.on_started(&id);
+            }
             News::Out { text } => self.text(Stream::Out, &text),
             News::Err { text } => self.text(Stream::Err, &text),
             News::Refused(_) => {}
@@ -161,7 +245,7 @@ impl<'a> Log<'a> {
 
     fn on_started(&mut self, id: &str) {
         self.started = true;
-        if self.app.command {
+        if self.app.command || self.app.told {
             return;
         }
         let id = printable(id, TEXT_MOST);
@@ -174,10 +258,14 @@ impl<'a> Log<'a> {
         );
     }
 
-    fn on_shown(&mut self, after_ms: u32, width: u32, height: u32) {
+    fn on_shown(&mut self, FirstFrame { after_ms, width, height }: FirstFrame) {
+        self.shown = true;
         let text = format!("window open, {width} by {height}, first frame after {after_ms} ms");
         let clock = times::clock(times::now());
         self.keep(format!("{clock}  {text}"));
+        if self.app.told {
+            return;
+        }
         self.say.lines(&self.say.tone(Tone::Faint, &format!("{clock}  {text}")));
         self.say.object(&json!({
             "kind": "shown", "time": clock,
@@ -223,9 +311,41 @@ impl<'a> Log<'a> {
 
     /// Shows a line the app wrote.
     fn show(&mut self, stream: Stream, line: &str) {
+        let of_the_past = self.app.asked && stream == Stream::Err;
+        if of_the_past && let Some(test) = recorded::Asked::read(line, self.say) {
+            self.test = test;
+            return;
+        }
         let line = plain_but_tabs(line);
+        // Once: a second one is the app's own words.
+        if stream == Stream::Err
+            && !self.app.command
+            && !self.shown
+            && let Some(first) = FirstFrame::read(&line)
+        {
+            self.on_shown(first);
+            return;
+        }
+        if of_the_past && line == HEARS {
+            self.hears = true;
+            return;
+        }
         let clock = times::clock(times::now());
         self.keep(format!("{clock}  {line}"));
+        if of_the_past
+            && self.played.is_none()
+            && let Some(played) = Played::read(&line)
+        {
+            if !self.app.told {
+                played.say(self.say);
+            }
+            self.played = Some(played);
+            return;
+        }
+        if of_the_past && let Some(why) = played::unkept(&line) {
+            self.unkept = Some(why);
+            return;
+        }
         let kind = match stream {
             Stream::Out => "out",
             Stream::Err => "err",
@@ -274,20 +394,30 @@ fn plain_but_tabs(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use dkv::develop::Refused;
 
     use super::*;
-    use crate::advice::Place;
+    use crate::advice::{Advice, Place};
     use crate::say::{Form, hold};
 
-    const APP: Shown<'static> =
-        Shown { machine: "the test machine", command: false, program: None, asked: &[] };
+    /// What an app writes when its window opens.
+    const SHOWS: &str = "dukovo-shown: {\"after_ms\":41,\"width\":760,\"height\":480}\n";
+
+    fn app() -> Shown {
+        Shown { machine: "the test machine".into(), command: false, told: false, asked: false }
+    }
+
+    fn seen() -> advice::Seen {
+        advice::Seen::new(Path::new(""), &[], Advice::default())
+    }
 
     /// What a run of `app` shows and gives when it hears `news`, one line
     /// each.
-    fn heard(app: Shown<'_>, news: &[News]) -> (Outcome, Vec<String>) {
+    fn heard(app: Shown, news: &[News]) -> (Outcome, Vec<String>) {
         hold(|| {
-            let mut log = Log::new(Say::uncolored(Form::Lines), app, Advice::default());
+            let mut log = Log::new(Say::uncolored(Form::Lines), app, seen());
             for one in news {
                 log.hear(Stream::Out, format!("{}\n", one.line()).as_bytes());
             }
@@ -300,6 +430,7 @@ mod tests {
             id: "org.example.notes.dev".into(),
             name: "Notes".into(),
             version: "0.1.0".into(),
+            process: None,
         }
     }
 
@@ -321,11 +452,11 @@ mod tests {
     fn a_run_says_that_it_runs_when_its_window_opens_and_what_the_app_writes() {
         let news = [
             started(),
-            News::Shown { after_ms: 41, width: 760, height: 480 },
+            News::Err { text: SHOWS.into() },
             News::Out { text: "one\ntw".into() },
             News::Out { text: "o\u{1b}[2J\tx".into() },
         ];
-        let (outcome, said) = heard(APP, &news);
+        let (outcome, said) = heard(app(), &news);
         assert_eq!(said[0], "running  org.example.notes on the test machine. Ctrl+C stops it");
         assert_eq!(after_time(&said[1]), "window open, 760 by 480, first frame after 41 ms");
         assert_eq!(after_time(&said[2]), "one");
@@ -336,13 +467,32 @@ mod tests {
     }
 
     #[test]
+    fn the_window_is_said_once_for_each_start_and_never_of_a_command() {
+        let shows = || News::Err { text: SHOWS.into() };
+        let words = |app, news: &[News]| {
+            let said = heard(app, news).1;
+            said.iter().map(|line| after_time(line).to_owned()).collect::<Vec<_>>()
+        };
+        let window = "window open, 760 by 480, first frame after 41 ms";
+        let said = words(app(), &[shows(), shows(), started(), shows()]);
+        let runs = "org.example.notes on the test machine. Ctrl+C stops it";
+        assert_eq!(said, [window, SHOWS.trim_end(), runs, window]);
+        assert_eq!(words(app(), &[News::Out { text: SHOWS.into() }]), [SHOWS.trim_end()]);
+        let no_json = "dukovo-shown: soon";
+        assert_eq!(words(app(), &[News::Err { text: format!("{no_json}\n") }]), [no_json]);
+        let command = Shown { command: true, ..app() };
+        assert!(FirstFrame::read(SHOWS.trim_end()).is_some());
+        assert_eq!(words(command, &[News::Out { text: SHOWS.into() }]), [SHOWS.trim_end()]);
+    }
+
+    #[test]
     fn a_refusal_is_said_as_it_happens_and_one_a_person_chose_is_not() {
         let news = [
             refused(Some("network.outbound"), false),
             refused(Some("network.local"), true),
             refused(None, false),
         ];
-        let (_, said) = heard(APP, &news);
+        let (_, said) = heard(app(), &news);
         assert_eq!(said.len(), 1, "{said:?}");
         assert_eq!(
             after_time(&said[0]),
@@ -357,7 +507,7 @@ mod tests {
         let refusal = Refusal { permission, words, count: 1, place };
         let said = |form| {
             let say = Say::uncolored(form);
-            hold(|| Log::new(say, APP, Advice::default()).on_refused(&refusal)).1.concat()
+            hold(|| Log::new(say, app(), seen()).on_refused(&refusal)).1.concat()
         };
         assert_eq!(
             after_time(&said(Form::Lines)),
@@ -369,7 +519,7 @@ mod tests {
 
     #[test]
     fn a_command_is_heard_in_its_own_words_without_times() {
-        let command = Shown { command: true, ..APP };
+        let command = Shown { command: true, ..app() };
         let news = [started(), News::Out { text: "42\n".into() }];
         assert_eq!(heard(command, &news).1, ["42"]);
     }
@@ -383,13 +533,13 @@ mod tests {
             refused: Vec::new(),
             used: vec!["display".into()],
         };
-        let (outcome, said) = heard(APP, &[started(), ended]);
+        let (outcome, said) = heard(app(), &[started(), ended]);
         let why = outcome.end.and_then(|end| end.why);
         assert_eq!(why.as_deref(), Some("panicked: no \nsecond line"));
-        assert_eq!(outcome.advice.runs.len(), 1);
+        assert_eq!(outcome.seen.end().runs.len(), 1);
         assert_eq!(said.len(), 1);
         let (outcome, _) = hold(|| {
-            let mut log = Log::new(Say::uncolored(Form::Quiet), APP, Advice::default());
+            let mut log = Log::new(Say::uncolored(Form::Quiet), app(), seen());
             log.hear(Stream::Out, b"{\"kind\":\"sang\"}\nno JSON\n");
             log.finish()
         });

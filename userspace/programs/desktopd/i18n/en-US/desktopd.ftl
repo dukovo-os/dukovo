@@ -146,6 +146,10 @@ unpin-from-menu = Unpin from Super menu
 pin-to-taskbar = Pin to the taskbar
 unpin-from-taskbar = Unpin from the taskbar
 uninstall-line = Uninstall...
+# The line of an app that runs from its developer's folder and was never
+# installed.
+remove-developed-line = Remove it...
+new-window = New window
 forget = Remove from this list
 clear-list = Clear the list
 show-pinned = Show pinned

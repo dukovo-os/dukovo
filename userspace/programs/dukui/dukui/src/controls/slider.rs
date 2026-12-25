@@ -48,7 +48,7 @@ use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
-use super::look::{Shown, control_height, four_stops, from_start, spoken_shortcut, two_stops};
+use super::look::{Shown, control_height, four_stops, from_start, two_stops};
 use crate::Text;
 use crate::access::{self, Action, Role};
 use crate::command::{Commands, SetsValue, Uses, label_message};
@@ -517,7 +517,7 @@ impl SliderWidget {
     }
 
     fn read(&mut self, env: &Env) {
-        self.shortcut = spoken_shortcut(&*self.kind.shown.command);
+        self.shortcut = env.spoken_shortcut(&*self.kind.shown.command);
         self.shown = Shown::of(env, &self.kind.shown);
     }
 

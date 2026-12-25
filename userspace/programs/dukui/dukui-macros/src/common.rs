@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn the_icon_index_parses_and_names_the_set() {
-        assert_eq!(icon_names().len(), 192);
+        assert_eq!(icon_names().len(), 193);
         assert!(icon_names().contains("go-previous"));
         assert!(icon_names().iter().all(|name| is_kebab(name) || name.contains('+')));
     }

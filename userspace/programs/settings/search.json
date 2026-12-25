@@ -30,6 +30,12 @@
     "words": "disk drive space room free full capacity usb stick eject recycle bin clean up See what uses space What Atlas keeps Empty the Trash Trash Delete for good after ⁨7⁩ days ⁨30⁩ days ⁨90⁩ days Never recycle bin empty by itself automatically days"
   },
   {
+    "group": "System",
+    "id": "developers",
+    "title": "For developers",
+    "words": "developer mode sideload unsigned sdk signing key own apps folder Developing apps here Your developer key"
+  },
+  {
     "group": "Personalize",
     "id": "wallpaper",
     "title": "Wallpaper",

@@ -35,8 +35,8 @@ use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::controls::form::label_of;
 use crate::controls::look::{
-    Face, LookState, Shown, Touch, at_start, button_face, control_height, from_start, paint_icon,
-    paint_triangle, same_act, underline,
+    Face, LookState, Shown, Touch, at_start, button_face, control_height, face_ink, from_start,
+    paint_icon, paint_triangle, same_act, underline,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
@@ -841,7 +841,6 @@ impl AnyWidget for ButtonWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = control_height(cx.inherited.tokens, cx.control_size());
-        let least = cx.token_size("control-size.button-width");
         if self.label.is_empty() {
             self.label = cx.env().text(&self.kind.label);
         }
@@ -862,7 +861,7 @@ impl AnyWidget for ButtonWidget {
                     None => 2.0 * BAR_PADDING + words + BAR_ARROW,
                 }
             }
-            _ => (words + 2.0 * PADDING + ARROW).max(least),
+            _ => (words + 2.0 * PADDING + ARROW).max(cx.token_size("control-size.button-width")),
         };
         self.text = Some(laid);
         self.size = room.fit(Size::new(width, height));
@@ -875,7 +874,9 @@ impl AnyWidget for ButtonWidget {
         let open = self.shell.is_open();
         let face = |touch: Touch| if open { Face::Pressed } else { touch.face() };
         let edge = Self::arrow_width();
-        let mut ink = cx.color(if self.shown.available { Token::Text } else { Token::Muted });
+        let available = self.shown.available;
+        // The words' and the arrow's, which are on two faces when split.
+        let mut inks = [face(self.touch); 2].map(|face| face_ink(cx, face, available));
         let arrow_left = from_start(bounds, direction, bounds.width() - edge, edge);
         if self.kind.split.is_some() {
             let main_left = from_start(bounds, direction, 0.0, bounds.width() - edge);
@@ -887,12 +888,13 @@ impl AnyWidget for ButtonWidget {
                 Rect::new(Point::new(arrow_left, bounds.top()), Size::new(edge, bounds.height()));
             button_face(cx, painter, main, face(self.touch), false);
             button_face(cx, painter, arrow, face(self.arrow), false);
+            inks[1] = face_ink(cx, face(self.arrow), available);
         } else if self.kind.shape != Shape::Button {
             let state =
                 LookState { hovered: self.touch.hovered, selected: open, ..LookState::default() };
             cx.item(painter, state, bounds);
-            if self.shown.available {
-                ink = cx.item_ink(state);
+            if available {
+                inks = [cx.item_ink(state); 2];
             }
         } else {
             button_face(cx, painter, bounds, face(self.touch), false);
@@ -902,7 +904,7 @@ impl AnyWidget for ButtonWidget {
             for at in [-1.0, 0.0, 1.0] {
                 let x = middle.x + at * (DOT + DOT_GAP) - DOT / 2.0;
                 let place = Rect::new(Point::new(x, middle.y - DOT / 2.0), Size::new(DOT, DOT));
-                painter.fill(&RoundedRect::new(place, DOT / 2.0), ink);
+                painter.fill(&RoundedRect::new(place, DOT / 2.0), inks[0]);
             }
             return;
         }
@@ -920,19 +922,19 @@ impl AnyWidget for ButtonWidget {
         if let Some(laid) = self.text.as_ref().filter(|_| !bare) {
             let x = from_start(bounds, direction, start, laid.size().width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-            laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
+            laid.paint(painter, Point::new(x, top), inks[0], Antialias::Gray);
         }
         let middle = from_start(bounds, direction, bounds.width() - arrow_from_end, 0.0);
         let middle = Point::new(middle, bounds.center().y);
         if in_bar {
-            return paint_triangle(painter, middle, false, ink);
+            return paint_triangle(painter, middle, false, inks[1]);
         }
         let mut chevron = Path::new();
         chevron.move_to(Point::new(middle.x - 3.5, middle.y - 1.5));
         chevron.line_to(Point::new(middle.x, middle.y + 2.0));
         chevron.line_to(Point::new(middle.x + 3.5, middle.y - 1.5));
         let style = StrokeStyle::new(1.5).cap(Cap::Round).join(Join::Round);
-        painter.stroke(&chevron, ink, &style);
+        painter.stroke(&chevron, inks[1], &style);
     }
 
     fn focus(&self) -> Focus {
@@ -1013,6 +1015,9 @@ impl AnyWidget for ButtonWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::PopupButton);
         node.set_name(Text::from(self.label.clone()));
+        if !matches!(self.kind.shape, Shape::Dots | Shape::InBar { bare: true, .. }) {
+            node.show_name();
+        }
         node.set_state(if self.shell.is_open() { State::Expanded } else { State::Collapsed });
         node.add_action(Action::Expand);
         // The arrow opens the menu though the button's own command cannot

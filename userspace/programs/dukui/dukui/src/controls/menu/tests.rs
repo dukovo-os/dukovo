@@ -14,6 +14,7 @@ use std::time::Duration;
 use dukui_platform::Modifiers;
 use dukui_render::tiles::{CallingThread, Pixels, Renderer};
 
+use super::menu_button;
 use super::spec::Link;
 use super::widget::content;
 use crate::access::{Action, Role};
@@ -307,6 +308,37 @@ fn radio_items_show_the_choice_made_and_send_the_one_pressed() {
     app.click(Role::RadioMenuItem, "Date");
     assert_eq!(ran(), vec![NoteCommand::Sort(Order::Date)]);
     assert!(app.surfaces().is_empty(), "an item of a submenu closes every menu");
+}
+
+/// A menu whose choices have the words the view gives them.
+struct Counted;
+
+impl Component for Counted {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let words = [(Order::Title, "Titles, 3"), (Order::Date, "Dates, 1")];
+        let words = words.map(|(order, words)| (order, Text::verbatim(words)));
+        let menu = menu![
+            Text::verbatim("Sort"),
+            super::radio_items_of(Order::Date, words, NoteCommand::Sort)
+        ];
+        menu_button(Text::verbatim("Sort"), menu).into_element()
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Counted>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn radio_items_can_have_words_of_their_own() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Counted);
+    app.click(Role::PopupButton, "Sort");
+    assert!(app.find(Role::RadioMenuItem, "Dates, 1").is_checked());
+    app.click(Role::RadioMenuItem, "Titles, 3");
+    assert_eq!(ran(), [NoteCommand::Sort(Order::Title)]);
 }
 
 /// How long the pointer is on an item in these tests: a little more than
@@ -1076,6 +1108,7 @@ fn drawn_menu(direction: Direction) -> WindowTree {
         entries.push(menu::submenu_of(Text::verbatim("More"), |more| {
             more.push(menu::item(Files));
         }));
+        entries.push(menu::item(Standard::Close));
     });
     let mut env = Env::for_tests();
     env.direction = direction;
@@ -1086,9 +1119,9 @@ fn drawn_menu(direction: Direction) -> WindowTree {
 }
 
 #[test]
-fn a_menu_s_rows_are_25_high_and_a_shortcut_with_super_is_read_with_its_item() {
+fn a_menu_s_rows_are_25_high_and_each_item_is_read_with_its_shortcut() {
     let mut window = drawn_menu(Direction::LeftToRight);
-    for item in [0, 2] {
+    for item in [0, 2, 3] {
         assert_eq!(window.node(&[item]).expect("an item").place.height(), 25.0);
     }
     let mut nodes = window.access_nodes();
@@ -1097,7 +1130,7 @@ fn a_menu_s_rows_are_25_high_and_a_shortcut_with_super_is_read_with_its_item() {
         shortcuts.extend(node.node.shortcut().map(str::to_owned));
         nodes.extend(node.children);
     }
-    assert_eq!(shortcuts, ["Super+E"]);
+    assert_eq!(shortcuts, ["Control+W", "Super+E"], "from the end");
 }
 
 #[test]

@@ -58,17 +58,17 @@ pub mod placement;
 pub mod present;
 pub mod shell;
 pub mod text_input;
+#[cfg(any(target_os = "radix", feature = "wayland"))]
 pub mod wayland;
 
 use std::fmt;
 use std::io;
-use std::os::fd::BorrowedFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use access::{PIECE_MOST, WHOLE_MOST, as_read};
+pub use access::{AsRead, PIECE_MOST, WHOLE_MOST, as_read};
 pub use clipboard::{Clipboard, Content, Offer};
-pub use event_loop::{EventLoop, Source, Timer, Waker, Woke};
+pub use event_loop::{Descriptor, EventLoop, Source, Timer, Wait, Waker, Woke};
 pub use global_shortcuts::{Shortcut, Why};
 pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
@@ -78,17 +78,20 @@ use shell::{Panel, PanelManner, PanelPlace, ShellEvent, ShellRequest};
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
 };
+#[cfg(any(target_os = "radix", feature = "wayland"))]
 pub use wayland::Wayland;
 pub use window_protocols::look::{Measurement, Temperature};
 
 /// A window of the app's, by the number its platform gave it, which is
 /// not given again while the platform lasts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowId(pub u32);
 
 /// A size in points: what a window is laid out in, before the
 /// screen's scale makes pixels of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Size {
     /// How wide.
     pub width: u32,
@@ -108,6 +111,7 @@ impl Size {
 
 /// A rectangle of a window's pixels: what changed of a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rect {
     /// The left edge, from the window's left.
     pub x: u32,
@@ -135,6 +139,7 @@ pub struct Spots {
 
 /// What a window asks of its size and shape beyond its size.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Limits {
     /// The least size its content can be laid out in, if it has one.
     pub min: Option<Size>,
@@ -421,6 +426,7 @@ pub struct Frame<'a> {
 /// The shape of the pointer over a window, as the person's cursor theme
 /// draws each (`wp_cursor_shape_v1`'s shapes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CursorShape {
     /// The arrow.
     #[default]
@@ -457,6 +463,7 @@ pub enum CursorShape {
 
 /// A button of a pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Button {
     /// The primary button, usually the left.
     Primary,
@@ -474,6 +481,7 @@ pub enum Button {
 
 /// What a pointer did over a window.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PointerKind {
     /// It came onto the window.
     Enter,
@@ -511,6 +519,7 @@ pub enum PointerKind {
 /// stick's, are told as `Update` and, for the second, an `End` that
 /// follows it at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ScrollPhase {
     /// The fingers began to move.
     Begin,
@@ -555,6 +564,7 @@ pub struct FrameTiming {
 
 /// Which of the desktop's schemes shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Scheme {
     /// Light things on dark grounds.
     #[default]
@@ -568,6 +578,7 @@ pub enum Scheme {
 /// How an output's pixels are striped, which decides whether text can be
 /// drawn in the colors of the stripes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Subpixel {
     /// Not striped, or not known: text is drawn in gray.
     #[default]
@@ -585,6 +596,7 @@ pub enum Subpixel {
 /// The window color a person chose, which the frames of windows and the
 /// desktop's panels take. No app paints a window of its own with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowColor {
     /// Red, green and blue.
     pub rgb: [u8; 3],
@@ -602,6 +614,7 @@ impl Default for WindowColor {
 /// The person's look, as the window server tells every app
 /// (`dukovo_look_v1`, ADR 1024).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Look {
     /// The theme's tokens for the scheme that shows, in the compact form
     /// `dukui-tokens` reads (dukovo-look(7)); empty until they come.
@@ -933,7 +946,7 @@ pub const NAME_MOST: usize = 255;
 /// Where an app's windows live: the window server, or no screen at all.
 ///
 /// The UI thread calls it in a cycle, through [`EventLoop::wait_with`]:
-/// [`Platform::prepare`], a wait on [`Platform::fd`] with what else the
+/// [`Platform::prepare`], a wait on [`Platform::wait`] with what else the
 /// thread waits for, [`Platform::ready`], then [`Platform::events`]; in
 /// between, it opens windows and hands over frames.
 ///
@@ -956,8 +969,13 @@ pub trait Platform {
     /// When the window server is gone.
     fn prepare(&mut self) -> Result<Interest, PlatformError>;
 
-    /// The descriptor the event loop waits on, if the platform has one.
-    fn fd(&self) -> Option<BorrowedFd<'_>>;
+    /// What the event loop waits on for the platform.
+    fn wait(&self) -> Wait<'_>;
+
+    /// Gives the platform what wakes the loop that waits for it, before
+    /// its first wait: one whose [`Platform::wait`] is [`Wait::Waker`] says
+    /// with it that it has events.
+    fn wake_with(&mut self, _waker: Waker) {}
 
     /// When the platform is to be called again whatever comes, as for a
     /// key that repeats while it is held.
@@ -1120,6 +1138,24 @@ pub trait Platform {
     /// the platform knows it: no popup is larger.
     fn screen(&self) -> Option<Size> {
         None
+    }
+
+    /// The size, in points, no window is larger than as it opens, if the
+    /// platform knows it: the screen's, or that of the room a stage in a
+    /// window of another system can have.
+    fn window_most(&self) -> Option<Size> {
+        self.screen()
+    }
+
+    /// Has the frame of `window` show `icon` of the system's set in place of
+    /// the app's own, as a window has it that is a tool's and not the app's.
+    /// Dukovo's frames show no app's icon yet, so its platform does nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    fn set_icon(&mut self, _window: WindowId, _icon: &str) -> Result<(), PlatformError> {
+        Ok(())
     }
 
     /// Hands over the window's next frame, drawn for the window's last

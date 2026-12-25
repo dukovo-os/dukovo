@@ -14,7 +14,6 @@
 use std::fmt;
 use std::hash::Hash;
 use std::ops::RangeInclusive;
-use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui_platform::Claim;
@@ -98,7 +97,7 @@ impl<K: Serialize + Hash + Eq + Clone + fmt::Debug + 'static> WindowKey for K {
 /// A file is known by where it is, as its [`FileToken`](crate::FileToken).
 impl WindowKey for FileRef {
     fn exact_text(&self) -> Option<String> {
-        Some(uri::escaped(self.path().as_os_str().as_bytes()))
+        Some(uri::escaped(self.path().as_os_str().as_encoded_bytes()))
     }
 }
 

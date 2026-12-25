@@ -388,6 +388,7 @@ where
         if self.shared.menu_lacks_layout() {
             menu::warn_of_no_layout(std::any::type_name::<T>());
         }
+        let made = self.list.made;
         let parts = self.list.into_parts();
         self.shared.leave_room(parts.look.inset);
         let source: Rc<dyn ListSource> = Rc::new(Rows { list: parts.source });
@@ -401,5 +402,6 @@ where
         let head = HeadKind::element(&self.shared, cells);
         let children = vec![head, rows];
         Element::new(Kind::Widget(Rc::new(TableKind { shared: self.shared })), children, false)
+            .made(made)
     }
 }

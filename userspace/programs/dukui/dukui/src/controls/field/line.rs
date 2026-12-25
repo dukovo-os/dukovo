@@ -35,9 +35,7 @@ use dukui_text::edit::{Changes, Selection, graphemes};
 use dukui_text::{Laid, TextAlign, TextStyle};
 use dukui_tokens::Token;
 
-use super::super::look::{
-    Shown, control_height, from_start, paint_cross, same_act, spoken_shortcut,
-};
+use super::super::look::{Shown, control_height, from_start, paint_cross, same_act};
 use super::draft::DraftSteps;
 use super::frame::{
     AREA_LINES, DRAFT_PAD, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, free_before, ink,
@@ -360,6 +358,7 @@ where
 /// # Panics
 ///
 /// As [`text_field`].
+#[track_caller]
 pub fn combo_field<C, G, T, M>(
     value: &str,
     make: impl Fn(String) -> G,
@@ -795,7 +794,7 @@ impl<V: Value> LineWidget<V> {
 
     fn read(&mut self, env: &Env) {
         self.label = env.label(&*self.kind.shown.command);
-        self.shortcut = spoken_shortcut(&*self.kind.shown.command);
+        self.shortcut = env.spoken_shortcut(&*self.kind.shown.command);
         self.shown = Shown::of(env, &self.kind.shown);
     }
 
@@ -1169,6 +1168,9 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             let view = self.text_view(tall, direction, line);
             let height = self.input.height_for(cx, &self.text, view, most);
             size.height = height.max(AREA_LINES * line) + 2.0 * PAD_Y;
+            // One told to be taller than its text fills that room, so that
+            // its box is where the pointer and the focus find it.
+            size.height = size.height.max(room.min.height - spare);
         }
         if area && most.is_finite() {
             size.height = size.height.min(most.max(line + 2.0 * PAD_Y));

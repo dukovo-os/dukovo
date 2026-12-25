@@ -28,6 +28,14 @@ pub struct DateTime(Timestamp);
 #[derive(Clone, Debug)]
 pub struct DateTimeError(jiff::Error);
 
+impl From<SystemTime> for DateTime {
+    /// The time `time` of the computer's clock, or a file's, held within the
+    /// instants there are.
+    fn from(time: SystemTime) -> DateTime {
+        DateTime::of_system(time)
+    }
+}
+
 impl DateTime {
     /// The instant now, by the system's clock.
     pub(crate) fn now() -> DateTime {
@@ -172,13 +180,6 @@ impl fmt::Display for DateTime {
     }
 }
 
-/// A file's time, held within the instants there are.
-impl From<SystemTime> for DateTime {
-    fn from(time: SystemTime) -> DateTime {
-        DateTime::of_system(time)
-    }
-}
-
 /// The instant as a file's time.
 impl From<DateTime> for SystemTime {
     fn from(instant: DateTime) -> SystemTime {
@@ -212,7 +213,7 @@ as_text!(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
 
     use super::DateTime;
 
@@ -235,5 +236,11 @@ mod tests {
         assert_eq!(earlier.since(later), Duration::ZERO);
         assert_eq!(earlier.checked_add(Duration::from_millis(1500)), Some(later));
         assert_eq!(at("9999-12-30T00:00:00Z").checked_add(Duration::from_hours(48)), None);
+    }
+
+    #[test]
+    fn a_time_of_the_system_s_is_the_same_instant() {
+        let saved = SystemTime::UNIX_EPOCH + Duration::from_millis(1_500);
+        assert_eq!(DateTime::from(saved), at("1970-01-01T00:00:01.5Z"));
     }
 }

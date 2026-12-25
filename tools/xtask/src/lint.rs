@@ -90,9 +90,10 @@ pub fn lint(ctx: &Ctx) -> Result<()> {
     }
 
     step("Running Clippy on the host tests of the programs on Rust's standard library");
-    let mut cmd = userspace::host_cargo(ctx, "clippy")?;
-    cmd.args(["--all-targets", "--", "-D", "warnings"]);
-    process::run(ctx, &mut cmd)?;
+    for mut cmd in userspace::host_cargo(ctx, "clippy")? {
+        cmd.args(["--all-targets", "--", "-D", "warnings"]);
+        process::run(ctx, &mut cmd)?;
+    }
     for (package, feature) in userspace::TEST_FEATURES {
         step(&format!("Running Clippy on {package} with the features {feature}"));
         let mut cmd = userspace::host_cargo_of(ctx, "clippy", &[package])?;

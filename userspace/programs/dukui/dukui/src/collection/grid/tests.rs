@@ -40,6 +40,7 @@ enum Icon {
     Open(u32),
     Seen(Visible<u32>),
     Hide(u32),
+    Columns(usize),
 }
 
 impl Commands for Icon {
@@ -49,6 +50,7 @@ impl Commands for Icon {
             Icon::Open(_) => "icon.open",
             Icon::Seen(_) => "icon.seen",
             Icon::Hide(_) => "icon.hide",
+            Icon::Columns(_) => "icon.columns",
         }
     }
 
@@ -140,6 +142,7 @@ impl Component for Icons {
             Icon::Open(id) => HELD.with_borrow_mut(|held| held.opened.push(id)),
             Icon::Seen(visible) => HELD.with_borrow_mut(|held| held.seen.push(visible)),
             Icon::Hide(id) => self.ids = self.ids.iter().copied().filter(|at| *at != id).collect(),
+            Icon::Columns(columns) => self.columns = columns,
         }
     }
 }
@@ -484,4 +487,21 @@ fn the_keyboard_s_cell_follows_its_item_as_others_come_and_go_before_it() {
     app.run(Icon::Hide(6));
     app.press("Right");
     assert_eq!(held().selected, [8]);
+}
+
+#[test]
+fn a_grid_that_gets_other_columns_shows_every_item_in_them() {
+    let mut app = showing(7, 3, Options::default());
+    app.click(Role::GridCell, "Icon 5");
+    for columns in [1_usize, 2, 3] {
+        app.run(Icon::Columns(columns));
+        let first = corner(&mut app, 1);
+        for id in 2..=7_u32 {
+            let at = corner(&mut app, id);
+            let starts_a_row = (id as usize - 1).is_multiple_of(columns);
+            assert_eq!(at.0 == first.0, starts_a_row, "{id} of {columns} columns");
+        }
+    }
+    app.press("Down");
+    assert_eq!(held().selected, [7], "the last row has only that one");
 }

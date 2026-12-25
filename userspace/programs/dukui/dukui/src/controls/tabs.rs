@@ -36,7 +36,9 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::badge;
-use super::look::{Shown, Touch, button_face, control_height, from_start, same_act};
+use super::look::{
+    Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
+};
 use crate::Choices;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses, label_message};
@@ -112,13 +114,32 @@ where
         variants.len(),
         tabs.len()
     );
-    let route = C::route();
     let shown = make(value.clone());
     debug_assert!(
         shown.clone().with_value(value.clone()) == shown,
         "the `make` of the tabs for {shown:?} does more than place its argument in the command's \
          value field"
     );
+    tabs_among(variants, value, make, tabs, None)
+}
+
+/// The tabs of [`tabs`], for the values `variants`: DukUI's own windows are
+/// no part of what an app's messages name. `aside` stands at the end of the
+/// strip, which leaves it its room.
+pub(crate) fn tabs_among<'a, C, G, V>(
+    variants: &[V],
+    value: &V,
+    make: impl Fn(V) -> G,
+    tabs: Vec<Tab<'a, C>>,
+    aside: Option<Element<C>>,
+) -> Element<C>
+where
+    C: Uses<G>,
+    G: Commands,
+    V: Clone + PartialEq,
+{
+    let route = C::route();
+    let shown = make(value.clone());
     let count = tabs.len();
     let gate = Act::new(Rc::new(shown), route);
     let mut strip = Vec::with_capacity(count);
@@ -156,8 +177,16 @@ where
     let panel =
         Element::new(Kind::Widget(Rc::new(PanelKind { name })), page.into_iter().collect(), false);
     let root = RootKind { gate, acts, chosen };
-    Element::new(Kind::Widget(Rc::new(root)), vec![list, panel], false)
+    Element::new(
+        Kind::Widget(Rc::new(root)),
+        [list, panel].into_iter().chain(aside).collect(),
+        false,
+    )
 }
+
+/// Where what stands beside the strip is among the tabs' children, after
+/// the strip and the page.
+const ASIDE: usize = 2;
 
 /// The key of the page of the tab at a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -189,13 +218,19 @@ impl ElementKind for RootKind {
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(RootWidget { kind: self.clone(), shown: Shown::of(cx.env, &self.gate) })
+        Box::new(RootWidget {
+            kind: self.clone(),
+            shown: Shown::of(cx.env, &self.gate),
+            strip: 0.0,
+        })
     }
 }
 
 struct RootWidget {
     kind: RootKind,
     shown: Shown,
+    /// How tall the strip is.
+    strip: f64,
 }
 
 impl RootWidget {
@@ -222,17 +257,30 @@ impl AnyWidget for RootWidget {
             min: Size::new(width, 0.0),
             max: Size::new(room.max.width, room.max.height),
         };
-        let strip = cx.measure(0, loose);
+        let aside = (cx.len() > ASIDE).then(|| cx.measure(ASIDE, room.loosen()));
+        let kept = aside.map_or(0.0, |aside| aside.width);
+        let strip = cx.measure(0, loose.deflate(kept, 0.0));
         cx.place(0, Point::new(0.0, 0.0), strip);
+        self.strip = strip.height;
+        if let Some(aside) = aside {
+            // Its padding may reach over the strip's edges.
+            let middle = (strip.height - aside.height) / 2.0;
+            cx.place(ASIDE, Point::new(strip.width, middle), aside);
+        }
         let below = (room.max.height - strip.height).max(0.0);
         let page_room =
             Constraints { min: Size::new(width, 0.0), max: Size::new(room.max.width, below) };
         let page = cx.measure(1, page_room);
         cx.place(1, Point::new(0.0, strip.height), page);
-        room.fit(Size::new(strip.width.max(page.width), strip.height + page.height))
+        room.fit(Size::new((strip.width + kept).max(page.width), strip.height + page.height))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        if cx.len() > ASIDE {
+            // The strip draws the line under itself, which goes on under
+            // what stands beside it.
+            paint_rule(cx, painter, self.strip);
+        }
         cx.paint_children(painter);
     }
 
@@ -343,13 +391,7 @@ impl AnyWidget for ListWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let bounds = cx.bounds();
-        let line = 1.0 + f64::from(cx.high_contrast());
-        let rule = Rect::new(
-            Point::new(bounds.left(), bounds.bottom() - line),
-            Size::new(bounds.width(), line),
-        );
-        painter.fill(&rule, cx.color(Token::Control));
+        paint_rule(cx, painter, cx.bounds().height());
         // The shown tab is drawn last, over the line under it.
         let raised = self.kind.chosen;
         (0..cx.len())
@@ -529,8 +571,9 @@ impl AnyWidget for ItemWidget {
             let direction = cx.direction();
             let x = from_start(bounds, direction, PADDING, laid.size().width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-            let ink = if self.shown.available { Token::Text } else { Token::Muted };
-            laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+            let face = if self.kind.on { Face::Rest } else { self.touch.face() };
+            let ink = face_ink(cx, face, self.shown.available);
+            laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
             if let Some(count) = &self.badge {
                 let start = PADDING + laid.size().width + badge::GAP;
                 let left = from_start(bounds, direction, start, badge::width(count));
@@ -641,6 +684,18 @@ mod drag_tests;
 mod golden;
 
 /// The widest a tab may be so that the tabs, whose own widths are
+/// Paints the line under the strip, which is `height` tall from the top of
+/// the widget's bounds.
+fn paint_rule(cx: &PaintCx<'_>, painter: &mut Painter<'_>, height: f64) {
+    let bounds = cx.bounds();
+    let line = 1.0 + f64::from(cx.high_contrast());
+    let rule = Rect::new(
+        Point::new(bounds.left(), bounds.top() + height - line),
+        Size::new(bounds.width(), line),
+    );
+    painter.fill(&rule, cx.color(Token::Control));
+}
+
 /// `natural`, fit in `free`: the longest are cut to it, the others keep
 /// their length. Infinite when they fit as they are.
 fn widest_that_fits(natural: &[f64], free: f64) -> f64 {

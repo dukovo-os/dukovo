@@ -146,8 +146,10 @@ fn read_languages(root: &Path, into: &mut BTreeMap<LanguageIdentifier, Vec<Strin
     }
 }
 
-/// Which way the language of the BCP 47 tag `tag` reads.
-fn reads(tag: &str) -> Direction {
+/// Which way the language of the BCP 47 tag `tag` reads: its script's way
+/// when the tag names a script, the script its language takes in its
+/// region when that differs, else its language's.
+pub fn direction_of(tag: &str) -> Direction {
     let right_to_left = dukui_tokens::script::reads_from_the_right(tag);
     if right_to_left { Direction::RightToLeft } else { Direction::LeftToRight }
 }
@@ -210,15 +212,17 @@ impl Translations {
                 let shown_in = formatting_language(&requested, formats.as_ref(), language);
                 let words = bundle(
                     language.clone(),
-                    &shown_in,
+                    // A test language changes the words, wherever the
+                    // person's numbers are written.
+                    &formatting_language(&requested, None, language),
                     std::iter::once(english_terms.as_str()).chain(files),
                 );
                 Written { words, shown_in }
             })
             .collect();
         let first = requested.first().cloned().unwrap_or_else(english);
-        let shown_in = formats.clone().unwrap_or(first);
-        let builtin = Written { words: bundle(english(), &shown_in, [DUKUI_ENGLISH]), shown_in };
+        let words = bundle(english(), &first, [DUKUI_ENGLISH]);
+        let builtin = Written { words, shown_in: formats.clone().unwrap_or(first) };
         Translations {
             requested,
             formats,
@@ -292,7 +296,9 @@ impl Translations {
 
     /// The direction the person's first language reads.
     pub(crate) fn direction(&self) -> Direction {
-        self.requested.first().map_or(Direction::LeftToRight, |first| reads(&first.to_string()))
+        self.requested
+            .first()
+            .map_or(Direction::LeftToRight, |first| direction_of(&first.to_string()))
     }
 
     /// The person's languages, most wanted first.
@@ -361,7 +367,8 @@ impl Translations {
     fn embedded(&self, source: &'static str) -> Rc<Written> {
         Rc::clone(self.embedded.borrow_mut().entry(source).or_insert_with(|| {
             let shown_in = self.formatting_language();
-            Rc::new(Written { words: bundle(english(), &shown_in, [source]), shown_in })
+            let first = self.requested.first().cloned().unwrap_or_else(english);
+            Rc::new(Written { words: bundle(english(), &first, [source]), shown_in })
         }))
     }
 }
@@ -397,13 +404,14 @@ fn format_value(value: &FluentValue, intls: &IntlLangMemoizer) -> Option<String>
 
 /// A bundle of messages in `language`, which picks their plural forms,
 /// holding `files`, later files over earlier ones, with Fluent's built-in
-/// functions (`NUMBER`). A test language `shown_in` changes the words.
+/// functions (`NUMBER`). Where the person's own tag of it, `asked`, is a test
+/// language, that changes the words.
 fn bundle<'a>(
     language: LanguageIdentifier,
-    shown_in: &LanguageIdentifier,
+    asked: &LanguageIdentifier,
     files: impl IntoIterator<Item = &'a str>,
 ) -> Bundle {
-    let transform = pseudo::transform(shown_in);
+    let transform = pseudo::transform(asked);
     let mut bundle = FluentBundle::new(vec![language]);
     // Arguments go between isolation marks, so a name in Arabic cannot
     // reorder an English sentence (section 43.5).

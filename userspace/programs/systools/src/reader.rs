@@ -238,11 +238,12 @@ pub enum Line {
     Status,
 }
 
-/// `text` as readerd speaks it: control characters as spaces, and spaces
-/// run together.
+/// `text` as readerd speaks it: control characters as spaces, spaces run
+/// together, and none of the marks that only say which way a part of a line
+/// reads, which Fluent puts around each name in a message.
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
+    for c in text.chars().filter(|c| !matches!(c, '\u{2066}'..='\u{2069}')) {
         let c = if c.is_control() { ' ' } else { c };
         if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
             continue;
@@ -991,6 +992,8 @@ mod tests {
     #[test]
     fn lines_are_read_and_their_text_cleaned() {
         assert_eq!(Line::parse("say  Hello,\tworld "), Some(Line::Say("Hello, world".to_string())));
+        let named = Line::parse("say Remove \u{2068}Notes\u{2069}, button");
+        assert_eq!(named, Some(Line::Say("Remove Notes, button".to_string())));
         assert_eq!(
             Line::parse("trusted Password for elevate:"),
             Some(Line::Trusted("Password for elevate:".to_string()))

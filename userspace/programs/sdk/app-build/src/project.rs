@@ -25,7 +25,7 @@ use crate::error::read;
 use crate::{Context, Error, Result};
 
 /// Where a bundle keeps its icon, without the file's extension.
-const ICON_AT: &str = "resources/app";
+pub const ICON_AT: &str = "resources/app";
 
 /// The biggest Fluent file read for translations.
 const FLUENT_MAX: u64 = 1 << 20;

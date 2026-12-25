@@ -23,7 +23,7 @@ use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{
-    Face, Shown, Touch, button_face, control_height, from_start, same_act, text_options,
+    Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act, text_options,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::host::NoticeAnswer;
@@ -129,13 +129,14 @@ impl AnyWidget for OwnButton {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        button_face(cx, painter, bounds, self.touch.face(), self.kind.primary);
+        let face = self.touch.face();
+        button_face(cx, painter, bounds, face, self.kind.primary);
         let Some(laid) = &self.laid else { return };
         let width = laid.size().width;
         let x =
             from_start(bounds, cx.direction(), ((bounds.width() - width) / 2.0).max(0.0), width);
         let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-        laid.paint(painter, Point::new(x, top), cx.color(Token::Text), Antialias::Gray);
+        laid.paint(painter, Point::new(x, top), face_ink(cx, face, true), Antialias::Gray);
     }
 
     fn focus(&self) -> Focus {
@@ -250,8 +251,12 @@ impl AnyWidget for CommandLink {
             for (index, laid) in self.lines.iter().enumerate() {
                 let width = laid.size().width;
                 let x = from_start(bounds, cx.direction(), LINK_ACROSS, width);
-                let color = if index == 0 { Token::Link } else { Token::Muted };
-                laid.paint(painter, Point::new(x, top), cx.color(color), Antialias::Gray);
+                let ink = match face {
+                    Face::Pressed if cx.high_contrast() => face_ink(cx, face, true),
+                    _ if index == 0 => cx.color(Token::Link),
+                    _ => cx.color(Token::Muted),
+                };
+                laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
                 top += laid.size().height;
             }
         });

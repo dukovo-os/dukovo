@@ -28,6 +28,7 @@ use crate::access_keys::AccessKey;
 use crate::command::{AnyCommand, label_message};
 use crate::i18n::{self, Catalog, Translations};
 use crate::image::{DEFAULT_BUDGET, Pictures};
+use crate::keymap::{self, Keymap};
 use crate::style::{ControlSize, Scheme};
 use crate::time::settings::locale_and_extensions;
 
@@ -90,6 +91,17 @@ impl Shared {
             icons: Rc::new(IconSet::for_tests()),
             pictures: Rc::new(Pictures::new(None, DEFAULT_BUDGET)),
         }
+    }
+
+    /// Has the app's words be `catalog`'s, in the same languages, and its
+    /// pictures be read anew.
+    pub(crate) fn read_again(&mut self, catalog: Catalog) {
+        i18n::carry(&catalog);
+        self.catalog = Rc::new(catalog);
+        let languages: Vec<String> =
+            self.translations.languages().iter().map(ToString::to_string).collect();
+        self.translate(&languages, self.translations.formats().cloned());
+        self.pictures = Rc::new(self.pictures.anew());
     }
 
     /// Translates into `languages` (BCP 47, most wanted first), unless
@@ -178,6 +190,8 @@ pub(crate) struct Env {
     pub(crate) icons: Rc<IconSet>,
     /// The app's pictures and their cache.
     pub(crate) pictures: Rc<Pictures>,
+    /// The keys that reach the commands.
+    pub(crate) keymap: Keymap,
     /// How many pictures of windows and desktops the window's tree holds
     /// (`shell::pictures`), which stays with the tree when its environment
     /// changes.
@@ -213,6 +227,7 @@ impl Env {
             translations: Rc::clone(&shared.translations),
             icons: Rc::clone(&shared.icons),
             pictures: Rc::clone(&shared.pictures),
+            keymap: Keymap::default(),
             #[cfg(any(test, feature = "shell"))]
             picture_widgets: Rc::default(),
             states: None,
@@ -287,6 +302,12 @@ impl Env {
     /// as its message's ID (`note-pin`).
     pub(crate) fn label(&self, command: &dyn AnyCommand) -> String {
         self.text(&label_message(command))
+    }
+
+    /// The first shortcut of `command` as the screen reader says it after a
+    /// control's role ("Increment, button, Control+Up", section 5).
+    pub(crate) fn spoken_shortcut(&self, command: &dyn AnyCommand) -> Option<String> {
+        self.keymap.first(command).map(|keys| keymap::spoken(&keys))
     }
 
     /// `command`'s attribute `name` (`tooltip`, `keywords`, `undo`,

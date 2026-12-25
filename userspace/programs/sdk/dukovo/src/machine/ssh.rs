@@ -29,7 +29,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 use crate::machine::sftp::Sftp;
-use crate::machine::{Stream, quoted};
+use crate::machine::{Stop, Stream, quoted};
 
 /// How long a server may take to answer a connection.
 pub const ANSWER_TIME: Duration = Duration::from_secs(15);
@@ -396,7 +396,7 @@ impl Client {
         &self,
         words: &[String],
         hear: &mut dyn FnMut(Stream, &[u8]),
-        stop: &mut mpsc::Receiver<()>,
+        stop: &mut Stop,
     ) -> Result<i32> {
         self.stopped.store(false, Ordering::Relaxed);
         self.block_on(async {
@@ -455,16 +455,6 @@ impl Client {
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }
-
-    /// [`Client::run_until`], with Ctrl+C here as what stops it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Client::run_until`].
-    pub fn run(&self, words: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32> {
-        let mut stop = ctrl_c();
-        self.run_until(words, hear, &mut stop)
-    }
 }
 
 /// The line that runs `words` until its input ends ([`UNTIL_INPUT_ENDS`]).
@@ -478,10 +468,54 @@ static STOPPING: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
 /// The thread that hears Ctrl+C, started once.
 static HEARING: OnceLock<()> = OnceLock::new();
 
-/// Hears Ctrl+C from here on: what it gives receives one `()` for each
-/// while it is kept. Once it is dropped, Ctrl+C ends `dukovo`, as it does
-/// before the first call.
-pub(super) fn ctrl_c() -> mpsc::Receiver<()> {
+/// What asks `dukovo` to end: Ctrl+C, and where there are signals, SIGTERM
+/// and SIGHUP, which comes as the terminal closes. Programs that it runs in
+/// process groups of their own hear none of them.
+struct AsksToEnd {
+    #[cfg(unix)]
+    signals: [(i32, tokio::signal::unix::Signal); 3],
+}
+
+impl AsksToEnd {
+    #[cfg(unix)]
+    fn hear() -> std::io::Result<AsksToEnd> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let heard = |kind: SignalKind| signal(kind).map(|signal| (kind.as_raw_value(), signal));
+        let signals = [
+            heard(SignalKind::interrupt())?,
+            heard(SignalKind::terminate())?,
+            heard(SignalKind::hangup())?,
+        ];
+        Ok(AsksToEnd { signals })
+    }
+
+    #[cfg(not(unix))]
+    fn hear() -> std::io::Result<AsksToEnd> {
+        Ok(AsksToEnd {})
+    }
+
+    /// Waits for the next, and gives its signal's number. None when no more
+    /// can come.
+    #[cfg(unix)]
+    async fn next(&mut self) -> Option<i32> {
+        let [(first, interrupts), (second, terminates), (third, hangs_up)] = &mut self.signals;
+        tokio::select! {
+            heard = interrupts.recv() => heard.map(|()| *first),
+            heard = terminates.recv() => heard.map(|()| *second),
+            heard = hangs_up.recv() => heard.map(|()| *third),
+        }
+    }
+
+    #[cfg(not(unix))]
+    async fn next(&mut self) -> Option<i32> {
+        tokio::signal::ctrl_c().await.ok().map(|()| 2)
+    }
+}
+
+/// Hears Ctrl+C from here on, SIGTERM and SIGHUP: what it gives receives one
+/// `()` for each while it is kept. Once it is dropped, each ends `dukovo`, as
+/// it does before the first call.
+pub fn ctrl_c() -> Stop {
     let (sender, receiver) = mpsc::channel(2);
     *STOPPING.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
     HEARING.get_or_init(|| {
@@ -491,14 +525,15 @@ pub(super) fn ctrl_c() -> mpsc::Receiver<()> {
                 return;
             };
             runtime.block_on(async {
-                while tokio::signal::ctrl_c().await.is_ok() {
+                let Ok(mut asks) = AsksToEnd::hear() else { return };
+                while let Some(signal) = asks.next().await {
                     let running = STOPPING.lock().unwrap_or_else(PoisonError::into_inner);
                     let heard = running.as_ref().is_some_and(|sender| {
                         !matches!(sender.try_send(()), Err(mpsc::error::TrySendError::Closed(())))
                     });
                     if !heard {
-                        // 128 and SIGINT's number, as a shell says it.
-                        std::process::exit(130);
+                        // As a shell says it.
+                        std::process::exit(128 + signal);
                     }
                 }
             });

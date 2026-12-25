@@ -19,7 +19,7 @@ use dukui::shell::Picture;
 use dukui::style::Color;
 use dukui_render::icon::SYSTEM_ICONS;
 
-use crate::apps::{App, Apps, fetch_icon, read_icon};
+use crate::apps::{App, Apps};
 use crate::title_icons::{self, Titles};
 
 /// The color a button glows in whose icon has none of its own.
@@ -87,8 +87,8 @@ impl File {
 
     fn read(&self, bundled: &Path) -> io::Result<Vec<u8>> {
         match self {
-            File::System(path) => read_icon(path),
-            File::Bundle { id, file } => fetch_icon(bundled, id, file),
+            File::System(path) => app_icon::read(path),
+            File::Bundle { id, file } => app_icon::fetch(bundled, id, file),
         }
     }
 }

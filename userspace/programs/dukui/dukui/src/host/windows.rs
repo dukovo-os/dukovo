@@ -44,6 +44,7 @@ use crate::inspector::Switches;
 use crate::inspector::record::SystemValue;
 use crate::keep;
 use crate::log;
+use crate::recording::batch::OwnKind;
 use crate::render::{RenderThread, Report};
 use crate::runtime::Runtime;
 #[cfg(feature = "testing")]
@@ -134,6 +135,7 @@ impl<P: Platform> AppHost<P> {
         clock: fn() -> u64,
     ) -> Result<AppHost<P>, PlatformError> {
         let event_loop = EventLoop::new()?;
+        platform.wake_with(event_loop.waker());
         let (render, reports) = render_with(platform.presenter()?, &event_loop)?;
         runtime.wake_with(event_loop.waker());
         runtime.measure_by(clock);
@@ -160,6 +162,7 @@ impl<P: Platform> AppHost<P> {
             new_window: false,
             preferences: false,
             inspector: None,
+            past: None,
             switches: Switches::default(),
             machine: Machine::default(),
             #[cfg(feature = "testing")]
@@ -184,7 +187,10 @@ impl<P: Platform> AppHost<P> {
             leaving: None,
             serving: None,
             service: Service::default(),
+            first: None,
             inspecting: None,
+            beside: None,
+            past_played: None,
             peeked: 0,
             #[cfg(feature = "testing")]
             selected: None,
@@ -236,6 +242,7 @@ impl<P: Platform> AppHost<P> {
         let mut window = match WindowHost::open(&mut self.app, public, root, owner, (&base, spec)) {
             Ok(window) => window,
             Err(error) => {
+                self.app.runtime.note_close(root);
                 self.app.runtime.close_root(root);
                 context::window_gone(public);
                 self.windows_changed();
@@ -276,6 +283,12 @@ impl<P: Platform> AppHost<P> {
         if context::take_windows_read() {
             self.app.runtime.rebuild_every_view(SystemValue::Windows);
         }
+    }
+
+    /// How many batches ran a command.
+    #[cfg(feature = "testing")]
+    pub(crate) fn batches(&self) -> u64 {
+        self.app.batches
     }
 
     /// Whether a component of a window that can be seen draws an animation
@@ -349,7 +362,21 @@ impl<P: Platform> AppHost<P> {
     /// When there is no window server for too long, or the render thread
     /// fails.
     pub(crate) fn run(&mut self) -> Result<(), PlatformError> {
-        while self.open_count() > 0 || self.goes_on_unseen() || self.is_desktop() {
+        self.run_with(|_| true)
+    }
+
+    /// Runs the app as [`AppHost::run`] does, and calls `before` before each
+    /// wait, which says whether the app goes on.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppHost::run`]'s.
+    pub(crate) fn run_with(
+        &mut self,
+        mut before: impl FnMut(&mut Self) -> bool,
+    ) -> Result<(), PlatformError> {
+        while before(self) && (self.open_count() > 0 || self.goes_on_unseen() || self.is_desktop())
+        {
             let left = self.wake_in();
             self.wait(Instant::now() + left)?;
             self.turn()?;
@@ -358,6 +385,23 @@ impl<P: Platform> AppHost<P> {
             self.save_at_quit();
         }
         self.finish()
+    }
+
+    /// What wakes the app's loop, for a thread that has something for it.
+    pub(crate) fn waker(&self) -> dukui_platform::Waker {
+        self.app.event_loop.waker()
+    }
+
+    /// Reads the app's words anew, from `catalog`, and its pictures from
+    /// their files, and shows both.
+    pub(crate) fn read_again(&mut self, catalog: crate::i18n::Catalog) {
+        self.app.shared.read_again(catalog);
+        for window in &mut self.windows {
+            window.enter();
+            window.retheme(&mut self.app);
+            window.carry_out_effects(&mut self.app);
+        }
+        self.app.runtime.rebuild_every_view(SystemValue::Look);
     }
 
     /// How long the loop may sleep: not at all while the last turn left
@@ -447,6 +491,7 @@ impl<P: Platform> AppHost<P> {
         }
         self.turn_inspector(now);
         self.answer_service(now);
+        self.turn_first_frame(now);
         self.turn_closing();
         self.turn_quiet(now);
         self.turn_leaving(now);
@@ -621,13 +666,13 @@ impl<P: Platform> AppHost<P> {
             match ask {
                 AppAsk::Quit => self.close_every_window(),
                 AppAsk::NewWindow => {
-                    or_logged(self.open_own(|own| Some(&own.first), Some(Claim::Person)));
+                    or_logged(self.open_own(OwnKind::First, Some(Claim::Person)));
                 }
                 AppAsk::Preferences => {
-                    or_logged(self.open_own(|own| own.preferences.as_ref(), Some(Claim::Person)));
+                    or_logged(self.open_own(OwnKind::Preferences, Some(Claim::Person)));
                 }
                 AppAsk::About => {
-                    or_logged(self.open_own(|own| Some(&own.about), Some(Claim::Person)));
+                    or_logged(self.open_own(OwnKind::About, Some(Claim::Person)));
                 }
                 AppAsk::Restore => self.restore_held(),
                 AppAsk::Restart => self.restart(),
@@ -638,9 +683,10 @@ impl<P: Platform> AppHost<P> {
 
     /// Opens, brings forward or closes a window as `call` asks, from a
     /// component of the window whose root is `from`.
-    fn carry_out(&mut self, from: InstanceId, call: WindowCall) {
+    pub(super) fn carry_out(&mut self, from: InstanceId, call: WindowCall) {
         match call {
             WindowCall::Open { id, make, spec, origin } => {
+                self.app.runtime.note_open_asked();
                 let root = make(&mut self.app.runtime);
                 let owner = spec.owned.then_some(from);
                 let claim = Some(claim_of(&origin));
@@ -662,7 +708,8 @@ impl<P: Platform> AppHost<P> {
             WindowCall::Close(None) => {
                 if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
                     window.enter();
-                    window.close(&mut self.app);
+                    // The app does so by itself when a recording is played.
+                    window.end(&mut self.app);
                 }
             }
             WindowCall::Close(Some(id)) => {
@@ -930,6 +977,10 @@ impl WindowHost {
     /// with none the window closes, unless it is a panel that stays on its
     /// screen, as the taskbar does.
     pub(super) fn ask_close<P: Platform>(&mut self, app: &mut Common<P>) {
+        if app.past_in(self.root).is_some() {
+            // The app's code runs no more.
+            return self.close(app);
+        }
         if let Some(view) = self.view.clone() {
             let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
             let reachable = self.reachable_from(app, &view, &focus);
@@ -1061,7 +1112,7 @@ impl WindowHost {
     pub(super) fn take_first_size<P: Platform>(&mut self, app: &mut Common<P>) {
         let text_size = self.tree.env().text_size;
         if !self.configured {
-            self.size = self.sizes.first(text_size, app.platform.screen());
+            self.size = self.sizes.first(text_size, app.platform.window_most());
         }
     }
 

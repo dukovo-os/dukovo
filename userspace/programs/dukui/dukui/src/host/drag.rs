@@ -320,11 +320,15 @@ fn effect(operation: DropOperation) -> DropEffect {
 }
 
 impl WindowHost {
-    /// What names each element with `.drag` from which no Cut, Copy or
+    /// The serial of each element with `.drag` from which no Cut, Copy or
     /// Move To command is reached by keyboard, in the view, a menu or a
-    /// shortcut: every drag has such a twin (section 16.4), which the
-    /// accessibility check asks for.
-    pub(crate) fn drags_without_twin<P: Platform>(&mut self, app: &mut Common<P>) -> Vec<String> {
+    /// shortcut, and what names it, or where it is in points: every drag
+    /// has such a twin (section 16.4), which the accessibility check asks
+    /// for.
+    pub(crate) fn drags_without_twin<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+    ) -> Vec<(u64, String)> {
         use super::keys::Reached;
         use crate::{Commands, Standard};
         let Some(view) = self.view.clone() else { return Vec::new() };
@@ -343,11 +347,18 @@ impl WindowHost {
             })
         });
         let named = |host: &mut Self, path: Vec<usize>| {
-            host.tree
-                .name_at(&path)
-                .map_or_else(|| format!("the element at {path:?}"), |name| format!("{name:?}"))
+            let name = match host.tree.name_at(&path) {
+                Some(name) => format!("{name:?}"),
+                None => {
+                    let text_size = host.tree.env().text_size;
+                    let corner = host.tree.window_place(&path)?.origin;
+                    let points = |logical: f64| (logical * text_size).round();
+                    format!("the element at {},{}", points(corner.x), points(corner.y))
+                }
+            };
+            Some((host.tree.serial_at(&path)?, name))
         };
-        sources.into_iter().map(|path| named(self, path)).collect()
+        sources.into_iter().filter_map(|path| named(self, path)).collect()
     }
 
     /// The press of `button` that `chain` was given in the window, at `at`

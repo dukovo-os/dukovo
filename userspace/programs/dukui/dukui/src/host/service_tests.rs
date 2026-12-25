@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use dukui_actions_protocol::{
@@ -18,6 +19,7 @@ use dukui_platform::{
 };
 use serde_json::{Value, json};
 
+use super::first::FirstFrame;
 use super::opening::Opens;
 use super::windows::Opening;
 use super::{AppHost, OwnWindow, OwnWindows};
@@ -257,6 +259,33 @@ fn a_call_ends_once_the_frame_that_shows_it_is_on_the_screen() {
     assert!(is_end_of(&says[0], 1), "{says:?}");
     // The render thread told of the frame: the call did not give up on it.
     assert!(host.windows[0].shown.drawn > 0 && clock() < then + 250 * MS);
+}
+
+#[test]
+fn the_app_s_first_frame_is_told_of_once() {
+    let mut host = app();
+    let told = Rc::new(Cell::new(Vec::new()));
+    let tell = Rc::clone(&told);
+    let started = clock();
+    NOW.set(started + 41 * MS);
+    host.tell_first_frame(started, move |first| {
+        tell.set([tell.take(), vec![first]].concat());
+    });
+    host.turn().unwrap();
+    assert_eq!(told.take(), [], "it has no window yet");
+
+    open(&mut host, page());
+    let size = host.windows[0].size;
+    // The clock is at rest, and the render thread at work.
+    let first = (0..10_000).find_map(|_| {
+        host.turn().unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        told.take().pop()
+    });
+    assert_eq!(first, Some(FirstFrame { after_ms: 41, size }));
+    open(&mut host, page());
+    settle(&mut host);
+    assert_eq!(told.take(), [], "it is told of once");
 }
 
 #[test]
