@@ -165,6 +165,18 @@ impl Talk for Said {
     }
 }
 
+/// Whoever opens a pipe waits for one who writes to it.
+#[test]
+fn reading_ahead_opens_files_alone() {
+    let folder = Folder::new("ahead");
+    fs::write(folder.at("a"), "a").unwrap();
+    symlink("a", folder.at("link")).unwrap();
+    sysapi::fs::make_fifo(folder.at("pipe").as_ref(), 0o700).unwrap();
+    let at = Dir::open(&folder.at("")).unwrap();
+    let next = ["pipe", "link", "gone", "a"].map(|name| Ahead { folder: &at, name, at: 0 });
+    System.read_ahead(&next, 1, &AtomicBool::new(false));
+}
+
 #[test]
 fn a_copy_of_real_files_is_whole_and_an_undo_puts_it_in_the_trash() {
     let folder = Folder::new("copy");
