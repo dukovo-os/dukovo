@@ -53,6 +53,9 @@ const LISTENING_MOST: usize = KEPT;
 /// The most pixels across a notification's picture is kept at.
 const PICTURE_SIDE: u16 = 256;
 
+/// Who says that a picture of the screen was saved: windowd.
+const SCREEN_PICTURES: &str = "Pictures of the screen";
+
 /// How long a banner shows whose sender and person did not say.
 const SHOWN: Duration = Duration::from_secs(6);
 
@@ -340,7 +343,7 @@ impl Notes {
             "Battery" => "battery",
             work::APP => "folder-copy",
             phones::PHONE => "phone",
-            phones::CAMERA => "camera-photo",
+            phones::CAMERA | SCREEN_PICTURES => "camera-photo",
             phones::PLAYER => "music",
             room::APP => "drive-harddisk-solidstate",
             _ if note.urgency == Urgency::Critical => "dialog-warning",
