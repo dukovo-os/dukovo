@@ -18,7 +18,7 @@ use crate::inspector::network::Sends;
 use crate::inspector::record::{Because, Ended, Ran, Recorder, SystemValue, Via, written};
 
 /// The kinds of element a menu is made of, whose commands came by it.
-const MENUS: [&str; 4] = ["menu", "menu_item", "menu_bar", "context_menu"];
+const MENUS: [&str; 5] = ["menu", "menu_item", "menu_icon", "menu_bar", "context_menu"];
 
 /// A command that is running and will be recorded.
 pub(super) struct Recording {

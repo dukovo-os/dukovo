@@ -829,7 +829,7 @@ impl WindowHost {
                 self.surfaces.modal_opened |= layer.modal();
                 self.tree.focus_dialog(&[FIRST + index]);
             } else {
-                self.tree.focus_within(&[FIRST + index]);
+                self.tree.focus_popup(&[FIRST + index]);
                 // A menu that a key opened shows where the next key goes on
                 // from.
                 if self.keys.used {

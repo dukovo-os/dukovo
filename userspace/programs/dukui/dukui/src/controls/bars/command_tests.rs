@@ -11,13 +11,13 @@ use std::cell::RefCell;
 use super::KeepVisible;
 use crate::access::Role;
 use crate::controls::menu::item;
-use crate::controls::menu::{Menu, check_item, radio_items, separator, submenu};
+use crate::controls::menu::{Menu, check_item, radio_items, separator, submenu, submenu_of};
 use crate::element::{Element, IntoElement};
 use crate::testing::{Ending, TestApp};
 use crate::window_tree::env::Direction;
 use crate::{
-    App, Attributes, CommandArg, CommandState, Commands, Component, Cx, SetsValue, Text, col,
-    command_bar,
+    App, Attributes, CommandArg, CommandState, Commands, Component, Cx, SetsValue, Text, button,
+    col, command_bar,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -403,6 +403,43 @@ fn a_press_on_an_entry_sends_its_command() {
     let mut app = app_of(Shape::Plain);
     app.click(Role::Button, "Rename");
     assert_eq!(ran(), vec![Cmd::Rename]);
+}
+
+/// What the person works in, a button here, under a bar with a menu.
+struct Work;
+
+impl Component for Work {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let bar = command_bar![
+            item(Cmd::Rename),
+            submenu_of(Text::verbatim("New"), |new| new.push(item(Cmd::NewFolder))),
+        ];
+        col![bar, button(Cmd::Share)].into_element()
+    }
+
+    fn run(&mut self, command: Cmd, _cx: &mut Cx<Work>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn a_press_in_the_bar_leaves_the_keyboard_where_the_person_works() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Work);
+    let there = Some("Share with".to_owned());
+    app.click(Role::Button, "Share with");
+    assert_eq!(focused(&mut app), there);
+    app.click(Role::Button, "Rename");
+    assert_eq!(focused(&mut app), there);
+    app.click(Role::PopupButton, "New");
+    app.press("Escape");
+    assert_eq!(focused(&mut app), there, "with the menu closed");
+    app.click(Role::PopupButton, "New");
+    app.click(Role::MenuItem, "New folder");
+    assert_eq!(focused(&mut app), there, "with a line of it chosen");
+    assert_eq!(ran(), [Cmd::Share, Cmd::Rename, Cmd::NewFolder]);
 }
 
 #[test]

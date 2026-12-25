@@ -63,6 +63,9 @@ const DOT: f64 = 3.0;
 const DOT_GAP: f64 = 3.0;
 const DOTS_PADDING: f64 = 6.0;
 
+/// What is higher than this is an area and no row or control.
+const AREA: f64 = 160.0;
+
 /// The menu an element shows while it is open, and the state every
 /// element that opens one shares.
 #[derive(Default)]
@@ -940,6 +943,10 @@ impl AnyWidget for ButtonWidget {
         Focus::Stop
     }
 
+    fn passes_focus_on(&self) -> bool {
+        matches!(self.kind.shape, Shape::InBar { .. })
+    }
+
     fn wants_window(&self) -> bool {
         true
     }
@@ -1115,10 +1122,13 @@ struct ContextWidget {
 }
 
 impl ContextWidget {
-    /// What a menu asked by key opens below: what has the focus inside (a
-    /// list's row), else the element.
-    fn keyed_at(&self, cx: &EventCx<'_>) -> Rect {
-        cx.target().unwrap_or_else(|| Rect::new(Point::default(), self.size))
+    /// What a menu asked by key opens at, and whether below it: what has the
+    /// focus inside (a list's row), else the element. In an area, as a list
+    /// with no row chosen is, it opens at the top: below one there is seldom
+    /// room, and over it are the window's own controls.
+    fn keyed_at(&self, cx: &EventCx<'_>) -> (Rect, bool) {
+        let at = cx.target().unwrap_or_else(|| Rect::new(Point::default(), self.size));
+        (at, at.height() <= AREA)
     }
 }
 
@@ -1202,10 +1212,10 @@ impl AnyWidget for ContextWidget {
                 return Handled::Yes;
             }
             Event::Pointer(pointer) if asks_for_menu(event) => {
-                Some(Rect::new(pointer.position(), Size::default()))
+                Some((Rect::new(pointer.position(), Size::default()), false))
             }
             Event::Key(_) | Event::Action(_) if asks_for_menu(event) => Some(self.keyed_at(cx)),
-            Event::MenuAt(at) => Some(Rect::new(*at, Size::default())),
+            Event::MenuAt(at) => Some((Rect::new(*at, Size::default()), false)),
             _ => None,
         };
         let pressed = matches!(event, Event::Pointer(_) | Event::MenuAt(_));
@@ -1213,10 +1223,10 @@ impl AnyWidget for ContextWidget {
             Some(on_nothing) => pressed && on_nothing.get(),
             None => true,
         };
-        let Some(at) = asked.filter(|_| wanted && !self.kind.empty) else {
+        let Some(asked) = asked.filter(|_| wanted && !self.kind.empty) else {
             return Handled::No;
         };
-        (self.at, self.below) = (at, !pressed);
+        (self.at, self.below) = asked;
         self.shell.open(self.kind.menu.entries(), &self.translations);
         cx.relayout();
         Handled::Yes
