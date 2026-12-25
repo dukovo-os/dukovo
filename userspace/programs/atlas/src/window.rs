@@ -267,7 +267,7 @@ impl Atlas {
             two_sides: self.halves().are_two(),
             sidebar: kept.sidebar,
             details: kept.details,
-            preview: kept.preview,
+            preview: self.has_preview(),
             recent_row: kept.home_row,
             closed_tabs: self.tabs.can_reopen(),
             favorites: &common.files().sidebar.favorites,

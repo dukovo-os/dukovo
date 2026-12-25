@@ -7,7 +7,7 @@
 use dukui::TextAlign;
 use dukui::prelude::*;
 use dukui::sheet;
-use file_kit::menus::{Around, Does, Part};
+use file_kit::menus::{Around, Does, Line, Part};
 use file_kit::names;
 use file_types::Class;
 use file_work::apps::{Along, How};
@@ -20,8 +20,8 @@ use crate::common::Common;
 use crate::history::Along as Way;
 use crate::look::{Ground, Inset, ground};
 use crate::menu::entry;
-use crate::parts;
 use crate::window::Atlas;
+use crate::{parts, preview};
 
 /// The field for the name, for the focus.
 pub(super) const NAME: &str = "atlas.chooser.name";
@@ -30,6 +30,8 @@ pub(super) const REPLACE: &str = "atlas.chooser.replace";
 
 /// How narrow a chooser is, in points, whose sidebar is a menu.
 const NARROW: f64 = 540.0;
+/// How wide the field for what to look for is in one.
+const SEARCH: f64 = 110.0;
 /// How wide the words before a field are.
 const WORDS: f64 = 90.0;
 
@@ -60,9 +62,19 @@ fn title(chooser: &Chooser) -> Text {
 fn within(atlas: &Atlas, room: dukui::Room) -> Element<AtlasCommand> {
     let Some(chooser) = atlas.chooser.as_deref() else { return Element::empty() };
     let is_wide = room.width() >= NARROW;
-    let files = pane(parts::folder(atlas, atlas.used())).min_width(200.0);
-    let sides = is_wide.then(|| parts::sidebar(atlas).key("sidebar"));
-    let sides = split(sides.into_iter().chain([files.key("folder")])).id("atlas.chooser.sides");
+    let shown = atlas.used();
+    let files = match shown.search() {
+        Some(search) => parts::found(atlas, shown, search),
+        None => parts::folder(atlas, shown),
+    };
+    let files = pane(files).min_width(200.0);
+    let sidebar = is_wide.then(|| parts::sidebar(atlas).key("sidebar"));
+    let preview = chooser.has_preview().then(|| {
+        let preview = preview::pane(atlas).width(Length::Fixed(parts::PREVIEW_LEAST));
+        pane(preview).min_width(parts::PREVIEW_LEAST).key("preview")
+    });
+    let sides = sidebar.into_iter().chain([files.key("folder")]).chain(preview);
+    let sides = split(sides).id("atlas.chooser.sides");
     col![
         text(title(chooser)).heading().single_line(),
         way(atlas, is_wide),
@@ -74,8 +86,9 @@ fn within(atlas: &Atlas, room: dukui::Room) -> Element<AtlasCommand> {
     .into_element()
 }
 
-/// Back, Forward and the address, with a new folder and the views behind
-/// them, and before them the places if there is no sidebar.
+/// Back, Forward and the address, with a new folder, the views, the preview
+/// and the field for what to look for behind them, and before them the
+/// places if there is no sidebar.
 fn way(atlas: &Atlas, has_sidebar: bool) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let pane = atlas.used();
@@ -83,11 +96,16 @@ fn way(atlas: &Atlas, has_sidebar: bool) -> Element<AtlasCommand> {
     let places = (!has_sidebar).then(|| parts::places(atlas).icon("sidebar-pane").icon_only());
     let new = entry(&Part::Line(around.line(Does::NewFolder)), &About::Chosen).icon_only();
     let views = views(&around).icon("view-list-details").icon_only();
+    let preview = Line { icon: Some("preview-pane"), ..around.line(Does::PreviewPane) };
+    let preview = entry(&Part::Line(preview), &About::Chosen).icon_only();
+    let search = parts::field(atlas, pane);
+    let search = if has_sidebar { search } else { search.width(Length::Fixed(SEARCH)) };
     row![
         parts::ball(atlas, pane, Way::Back),
         parts::ball(atlas, pane, Way::Forward),
         parts::address(atlas, pane),
-        command_bar![places, new, views].inline(),
+        command_bar![places, new, views, preview].inline(),
+        search,
     ]
     .spacing(Space::Related)
     .align(Align::Center)

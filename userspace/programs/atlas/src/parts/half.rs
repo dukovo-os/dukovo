@@ -11,6 +11,7 @@ use file_kit::list::Count;
 use file_kit::menus::Part;
 use file_kit::names;
 use file_kit::places::Where;
+use file_kit::search::Search;
 use settings_file::files::Look;
 
 use super::{address, drops, earlier, name_of, search, trouble};
@@ -30,12 +31,7 @@ pub fn half(atlas: &Atlas, pane: &Pane, two: bool, recent: bool) -> Element<Atla
     let address = two.then(|| Inset::of(4.0, 6.0).around(address::address(atlas, pane)));
     let trash = (*pane.place() == Where::Trash).then(|| special::trash_line(atlas, pane));
     let half = match pane.search() {
-        Some(search) => col![
-            address,
-            search::chips(atlas, pane, search),
-            folder(atlas, pane),
-            search::foot(atlas, pane, search),
-        ],
+        Some(search) => col![address, found(atlas, pane, search).height(Length::Fill)],
         None => {
             let head = match pane.was() {
                 Some(was) => earlier::band(atlas, pane, was),
@@ -53,6 +49,18 @@ pub fn half(atlas: &Atlas, pane: &Pane, two: bool, recent: bool) -> Element<Atla
     } else {
         half
     }
+}
+
+/// What `pane` found for `search`, between the buttons that say more of the
+/// search and what there is to say of it.
+pub(crate) fn found(atlas: &Atlas, pane: &Pane, search: &Search) -> Element<AtlasCommand> {
+    col![
+        search::chips(atlas, pane, search),
+        folder(atlas, pane),
+        search::foot(atlas, pane, search),
+    ]
+    .spacing(0.0)
+    .into_element()
 }
 
 /// What is in the folder of `pane`, without its name.

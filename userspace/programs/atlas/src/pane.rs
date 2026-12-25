@@ -301,7 +301,7 @@ impl Pane {
     /// The view that it is to have of the place it is at.
     fn view_here(&self, with: With<'_>) -> View {
         let view = match with.chooser {
-            Some(chooser) => chooser.view().clone(),
+            Some(chooser) => chooser.view(self.place()).clone(),
             None => with.common.view(self.place()),
         };
         match self.visit {

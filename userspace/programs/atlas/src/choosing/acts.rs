@@ -195,9 +195,14 @@ impl Atlas {
     /// one shown.
     pub(super) fn folder_to_give(&self) -> Option<String> {
         let pane = self.used();
-        let Where::Folder(shown) = pane.place() else { return None };
         let chosen = pane.chosen_items().into_iter().find(|item| item.is_folder());
-        Some(chosen.map_or_else(|| shown.clone(), |item| item.path(shown)))
+        match pane.place() {
+            Where::Folder(shown) => {
+                Some(chosen.map_or_else(|| shown.clone(), |item| item.path(shown)))
+            }
+            Where::Search(_) | Where::Recent => chosen.map(|item| item.path("/")),
+            _ => None,
+        }
     }
 
     /// The person is done: looks at what they chose, unless it is a folder

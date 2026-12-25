@@ -33,9 +33,8 @@ impl Atlas {
             }
             pane.show_as(view.clone(), cx);
             match &mut self.chooser {
-                // It has one view wherever the person looks, and Atlas's own
-                // stay as they are.
-                Some(chooser) => *chooser.view_mut() = view,
+                // Atlas's own views stay as they are.
+                Some(chooser) => *chooser.view_mut(&place) = view,
                 None => {
                     cx.send(&self.common, CommonCommand::Keep(place, view));
                 }
@@ -136,8 +135,13 @@ impl Atlas {
     }
 
     pub(super) fn toggle_preview(&mut self, cx: &mut Cx<Atlas>) {
-        let show = !self.kept.get().preview;
-        cx.send(&self.kept, KeptCommand::Preview(show));
+        match &mut self.chooser {
+            Some(chooser) => chooser.toggle_preview(),
+            None => {
+                let show = !self.kept.get().preview;
+                cx.send(&self.kept, KeptCommand::Preview(show));
+            }
+        }
     }
 
     pub(super) fn toggle_recent_row(&mut self, cx: &mut Cx<Atlas>) {

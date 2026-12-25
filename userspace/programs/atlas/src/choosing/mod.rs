@@ -17,6 +17,7 @@
 //! [`Does::is_for_chooser`]: file_kit::menus::Does::is_for_chooser
 
 mod acts;
+mod looks;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -30,16 +31,15 @@ use dukui::subscription::{self, Subscription};
 use file_kit::kinds;
 use file_kit::list::{Only, What};
 use file_kit::names;
-use file_kit::order::{Column, Groups, Order};
 use file_kit::places::Where;
-use file_kit::views::{self, View};
+use file_kit::views::View;
 use file_kit::work::{Failure, Told, WithEnd};
 use file_types::Class;
 use file_work::apps::{Along, Choosing, How, Kind};
 use file_work::names::stem_and_ending;
-use settings_file::files::Look;
 
 use self::acts::Found;
+use self::looks::Looks;
 use crate::commands::AtlasCommand;
 use crate::common::Common;
 use crate::halves::Halves;
@@ -54,8 +54,6 @@ pub(crate) const LINK: &str = "choose";
 /// How large the window opens, in points, and how small it can be made.
 const SIZE: (f64, f64) = (640.0, 560.0);
 const LEAST: (f64, f64) = (420.0, 320.0);
-/// How large pictures are to be chosen by, in points.
-const PICTURES: u16 = 112;
 /// How long the window waits to hear what it is for. docd knows it before
 /// the link is opened.
 const WAITS: Duration = Duration::from_secs(1);
@@ -159,8 +157,9 @@ pub struct Chooser {
     /// The list of kinds, and which of them is chosen there.
     list: Vec<Shown>,
     shows: usize,
-    /// How it shows the files, wherever the person goes.
-    view: View,
+    looks: Looks,
+    /// Whether the preview shows beside the files.
+    preview: bool,
     /// The name to save under.
     name: String,
     foot: Foot,
@@ -192,7 +191,8 @@ impl Chooser {
         let is_pictures = class(&choose.kinds) == Some(Class::Picture);
         Chooser {
             number,
-            view: view(common, is_pictures && !matches!(choose.how, How::Save(_))),
+            looks: Looks::new(common, is_pictures && !matches!(choose.how, How::Save(_))),
+            preview: false,
             how: choose.how,
             title: choose.title,
             app,
@@ -206,15 +206,28 @@ impl Chooser {
         }
     }
 
-    /// How it shows the files.
+    /// How it shows the files of `place`.
     #[must_use]
-    pub fn view(&self) -> &View {
-        &self.view
+    pub fn view(&self, place: &Where) -> &View {
+        self.looks.of(place)
     }
 
     /// The same, to be changed.
-    pub fn view_mut(&mut self) -> &mut View {
-        &mut self.view
+    pub fn view_mut(&mut self, place: &Where) -> &mut View {
+        self.looks.of_mut(place)
+    }
+
+    /// Whether the preview shows beside the files. Another chooser begins
+    /// without it, whatever the person has in the windows of Atlas, since
+    /// there is little room beside the files.
+    #[must_use]
+    pub fn has_preview(&self) -> bool {
+        self.preview
+    }
+
+    /// Shows the preview, or hides it.
+    pub fn toggle_preview(&mut self) {
+        self.preview = !self.preview;
     }
 
     /// Which files it shows.
@@ -304,18 +317,6 @@ fn class(kinds: &[Kind]) -> Option<Class> {
         endings.map(|ending| kinds::of(&format!("a.{ending}"), What::File, None).class());
     let first = classes.next()?;
     classes.all(|class| class == first).then_some(first)
-}
-
-/// How a chooser shows files at first: pictures by themselves, and others
-/// as rows with what tells them apart.
-fn view(common: &Common, pictures: bool) -> View {
-    let first = views::first(&Where::Computer, common.files(), common.places());
-    let order = Order { groups: Groups::No, ..first.order };
-    if pictures {
-        return View { order, ..first }.looking(Look::Large).sized(PICTURES);
-    }
-    let columns = vec![Column::Name, Column::Changed, Column::Size];
-    View { order, columns, ..first }.looking(Look::Details)
 }
 
 /// Where the person begins: in the folder that docd names, or else in the

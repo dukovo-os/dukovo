@@ -29,9 +29,10 @@ use crate::window::Atlas;
 pub(crate) use address::address;
 pub(crate) use bar::places;
 pub(crate) use drops::{carried, drag_preview};
-pub(crate) use half::folder;
+pub(crate) use half::{folder, found};
 pub(crate) use header::ball;
 pub(crate) use notices::troubles;
+pub(crate) use search::field;
 pub(crate) use sidebar::sidebar;
 pub(crate) use trouble::{instead, nothing_here};
 
@@ -52,7 +53,7 @@ const WIDE: f64 = 900.0;
 /// How wide the preview is until somebody makes it wider, and the least it can
 /// be, in points.
 const PREVIEW: f64 = 200.0;
-const PREVIEW_LEAST: f64 = 160.0;
+pub(crate) const PREVIEW_LEAST: f64 = 160.0;
 
 /// The window `atlas`.
 pub fn window(atlas: &Atlas) -> Element<AtlasCommand> {
@@ -70,7 +71,7 @@ fn within(atlas: &Atlas, room: dukui::Room) -> Element<AtlasCommand> {
     let (is_wide, is_high) = (room.width() >= NARROW, room.height() >= LOW);
     let has_side = room.width() >= WIDE;
     // The last of the columns is the preview already.
-    let shows_side = kept.preview && has_side && atlas.used().view().look != Look::Columns;
+    let shows_side = atlas.has_preview() && has_side && atlas.used().view().look != Look::Columns;
     let details = is_high.then_some(Does::Details);
     let button = if has_side { Some(Does::PreviewPane) } else { details };
     let sides = Sides {

@@ -163,10 +163,16 @@ impl Peeks for Atlas {
 }
 
 impl Atlas {
+    /// Whether the person wants the preview at the side of the files.
+    pub(crate) fn has_preview(&self) -> bool {
+        let of_window = || self.kept.get().preview;
+        self.chooser.as_ref().map_or_else(of_window, |chooser| chooser.has_preview())
+    }
+
     /// Looks into the file that is chosen, while something shows that.
     pub(crate) fn follow_chosen(&mut self, cx: &mut Cx<Atlas>) {
         let pane = self.used();
-        let shows = self.kept.get().preview || pane.view().look == Look::Columns;
+        let shows = self.has_preview() || pane.view().look == Look::Columns;
         let chosen = if shows { pane.chosen_items() } else { Vec::new() };
         let subject = match &chosen[..] {
             [item] if *pane.place() != Where::Computer => {

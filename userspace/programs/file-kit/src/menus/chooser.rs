@@ -21,6 +21,8 @@ impl Does {
                 | Does::Go(_)
                 | Does::Open
                 | Does::Preview
+                | Does::PreviewPane
+                | Does::Search
                 | Does::ShowTarget
                 | Does::Cut
                 | Does::Copy

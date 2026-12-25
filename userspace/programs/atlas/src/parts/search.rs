@@ -91,7 +91,7 @@ pub fn chips(atlas: &Atlas, pane: &Pane, search: &Search) -> Element<AtlasComman
     let of_files = row![choices(pane, kind), choices(pane, changed), choices(pane, size), inside];
     let all = wrap![within, of_files.spacing(6.0)].spacing(18.0).line_spacing(6.0);
     let is_kept = atlas.common.get().kept_search(search).is_some();
-    let keep = (!is_kept && !question.is_empty())
+    let keep = (!is_kept && !question.is_empty() && atlas.chooser.is_none())
         .then(|| link(t!("atlas-search-keep"), says(id, OnSearch::Keep)));
     let line = row![all.width(Length::Fill).shrink_priority(1), keep];
     let line = line.spacing(Space::Related).align(Align::Center);

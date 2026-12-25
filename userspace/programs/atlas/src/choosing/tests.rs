@@ -3,11 +3,20 @@
 
 //! The chooser, played against a docd that has one program waiting for it.
 
+use std::time::{Duration, Instant};
+
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::{Modifiers, TestApp};
-use file_work::apps::{Along, Answer, Choose, Choosing, How, Kind, Manage};
+use file_kit::search::Finder;
+use file_work::apps::{Along, Answer, Choose, Choosing, How, Kind, Manage, Recent};
 use file_work::ask::{self, Ask};
+use file_work::plan::Moment;
+use file_work::said::Group;
+use finding::ask::{Answer as Finds, Ask as Asks};
+use finding::class::Class;
+use finding::order::Why;
+use finding::testing::{done, findd, row};
 
 use super::of_number;
 use crate::kept::Kept;
@@ -55,9 +64,35 @@ fn chooser(home: &Scratch, asked: Choosing) -> (TestApp, Played) {
     chooser_with(home, asked, Vec::new())
 }
 
-/// The same where `along` goes along with what is chosen.
+/// The same where `along` goes along with what is chosen. A picture, a text
+/// and a folder were opened lately, in this order, and any word finds them.
 fn chooser_with(home: &Scratch, asked: Choosing, along: Vec<Along>) -> (TestApp, Played) {
+    let lately = [("pictures/fog.png", 3), ("documents/notes.txt", 2), ("documents/taxes", 1)];
+    let recent = lately.map(|(name, at)| {
+        let at = Moment(1_577_361_600 + at, 0);
+        Recent { path: home.path(name), at, times: 1, app: None }
+    });
+    let folders = ["pictures", "documents"].map(|name| home.path(name));
+    findd(home.path(".find"), move |ask| match ask {
+        Asks::Find(_) => {
+            let rows = vec![
+                row(&folders[0], "fog.png", Why::Begins),
+                row(&folders[1], "notes.txt", Why::Begins),
+                finding::ask::Row {
+                    class: Class::Folder,
+                    ..row(&folders[1], "taxes", Why::Begins)
+                },
+            ];
+            vec![(0, Finds::Found(rows)), done(3)]
+        }
+        _ => Vec::new(),
+    });
     let docd = Played::new(home, move |ask| match ask {
+        Ask::Manage(Manage::Recents) => vec![ask::Answer::App(Answer::Recents)],
+        Ask::Manage(Manage::Recent { .. }) => {
+            let rows = Group { rows: recent.to_vec(), more: false };
+            vec![ask::Answer::App(Answer::Recent(rows))]
+        }
         Ask::Manage(Manage::Choosing { chooser: NUMBER }) => {
             vec![ask::Answer::App(Answer::Choosing(Box::new(asked.clone())))]
         }
@@ -67,7 +102,9 @@ fn chooser_with(home: &Scratch, asked: Choosing, along: Vec<Along>) -> (TestApp,
         Ask::Manage(Manage::Chosen { .. }) => vec![ask::Answer::App(Answer::Ok)],
         _ => Vec::new(),
     });
-    let common = home.common().served_by(file_kit::work::Docd::new(&docd.socket));
+    let finder = Finder::at(home.path(".find"), home.path(""));
+    let common = home.common().with_finder(finder);
+    let common = common.served_by(file_kit::work::Docd::new(&docd.socket));
     let app = App::new("org.dukovo.atlas.test")
         .model_with(move || common)
         .model_with(|| Pictured::new(Shared::of_app()))
@@ -223,6 +260,84 @@ fn a_folder_is_chosen_by_being_in_it() {
     app.click(Role::Button, "Choose this folder");
     app.settle();
     assert_eq!(chosen(&docd), [home.path("documents/taxes")]);
+}
+
+/// Runs `app` until something with `role` is called `name`.
+fn until(app: &mut TestApp, role: Role, name: &str) {
+    let begun = Instant::now();
+    while !app.has(role, name) {
+        assert!(begun.elapsed() < Duration::from_secs(10), "{name:?} does not come");
+        std::thread::sleep(Duration::from_millis(5));
+        app.settle();
+    }
+}
+
+#[test]
+fn a_picture_is_found_by_its_name_and_other_files_stay_away() {
+    let home = home();
+    let (mut app, docd) = chooser(&home, asks(How::One, pictures()));
+    app.press("ctrl+f");
+    app.type_text("fo");
+    until(&mut app, Role::GridCell, "fog.png");
+    app.expect_none(Role::GridCell, "notes.txt");
+    app.check_accessibility();
+    app.press("enter");
+    app.settle();
+    app.press("enter");
+    app.settle();
+    assert_eq!(chosen(&docd), [home.path("pictures/fog.png")]);
+}
+
+#[test]
+fn a_folder_that_was_found_is_the_choice() {
+    let home = home();
+    let (mut app, docd) = chooser(&home, asks(How::Folder, Vec::new()));
+    app.press("ctrl+f");
+    app.type_text("tax");
+    until(&mut app, Role::ListItem, "taxes");
+    app.expect_none(Role::ListItem, "notes.txt");
+    assert!(!app.find(Role::Button, "Choose this folder").is_enabled());
+    app.click(Role::ListItem, "taxes");
+    app.settle();
+    app.click(Role::Button, "Choose this folder");
+    app.settle();
+    assert_eq!(chosen(&docd), [home.path("documents/taxes")]);
+}
+
+#[test]
+fn the_recent_files_have_an_order_of_their_own_which_no_folder_takes() {
+    let home = home();
+    let (mut app, docd) = chooser(&home, asks(How::Many, texts()));
+    app.click(Role::ComboBox, "Show");
+    app.click(Role::ListItem, "All files");
+    app.settle();
+    app.click(Role::TreeItem, "Recent");
+    until(&mut app, Role::Row, "fog.png");
+    app.expect(Role::ColumnHeader, "Opened");
+    app.check_accessibility();
+    app.press("alt+left");
+    until(&mut app, Role::Row, "readme.md");
+    app.expect_none(Role::ColumnHeader, "Opened");
+    app.press("alt+right");
+    until(&mut app, Role::Row, "fog.png");
+    app.double_click(Role::Row, "fog.png");
+    app.settle();
+    assert_eq!(chosen(&docd), [home.path("pictures/fog.png")]);
+}
+
+#[test]
+fn the_preview_shows_beside_the_files_for_this_choice_alone() {
+    let home = home();
+    let (mut app, _docd) = chooser(&home, asks(How::One, pictures()));
+    app.expect_none(Role::Group, "Preview");
+    app.click(Role::ToggleButton, "Preview pane");
+    app.click(Role::GridCell, "coast.jpg");
+    app.settle();
+    app.find(Role::Group, "Preview").find_containing(Role::Label, "coast.jpg");
+    app.check_accessibility();
+    app.press("f7");
+    app.settle();
+    app.expect_none(Role::Group, "Preview");
 }
 
 #[test]
