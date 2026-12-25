@@ -464,7 +464,7 @@ impl Shell {
         let lets = !elevated(window) && self.title_bars.lets(&app_of(toplevel));
         let shared = bar.asked() && lets;
         let wanted = if shared { Bar::Shared } else { Bar::Full };
-        if !bar.owes(wanted, tone) {
+        if !bar.owes(&theme, wanted, tone) {
             return;
         }
         let grows = match (bar.told(), wanted) {
