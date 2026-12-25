@@ -26,13 +26,6 @@ impl<K, S, X> Order<K, S, X> {
     pub(super) fn new() -> Order<K, S, X> {
         Order { keys: Keys::new(), sort_keys: HashMap::new(), sections: Vec::new() }
     }
-
-    pub(super) fn sort_key(&self, key: &K) -> Option<&S>
-    where
-        K: Hash + Eq,
-    {
-        self.sort_keys.get(key)
-    }
 }
 
 impl<K: Hash + Eq + Clone, S: Ord, X: PartialEq> Order<K, S, X> {
@@ -80,8 +73,29 @@ impl<K: Hash + Eq + Clone, S: Ord, X: PartialEq> Order<K, S, X> {
     }
 
     /// The position `sort_key` has, or would have, in the order.
-    pub(super) fn place(&self, sort_key: &S) -> usize {
+    fn place(&self, sort_key: &S) -> usize {
         self.keys.partition_point(|held| self.sort_keys[held] < *sort_key)
+    }
+
+    /// The position of `key`, or `None` when it is not in the order.
+    pub(super) fn position(&self, key: &K) -> Option<usize> {
+        let sort_key = self.sort_keys.get(key)?;
+        // What `follow` added is not where its sort key puts it, and may
+        // lead the search for another key astray.
+        let anywhere = || self.keys.iter().position(|held| held == key);
+        self.found(key, sort_key).or_else(anywhere)
+    }
+
+    /// The position of `key` if it is where `sort_key` puts it.
+    fn found(&self, key: &K, sort_key: &S) -> Option<usize> {
+        // Keys whose sort keys are equal (an app's bug, which `apply`
+        // reports) stand together: the key is found among them.
+        let mut at = self.place(sort_key);
+        while self.keys.get(at).is_some_and(|held| held != key && self.sort_keys[held] == *sort_key)
+        {
+            at += 1;
+        }
+        (self.keys.get(at) == Some(key)).then_some(at)
     }
 
     /// Makes `key` hold the sort key `new`, or leave the order for `None`,
@@ -90,6 +104,10 @@ impl<K: Hash + Eq + Clone, S: Ord, X: PartialEq> Order<K, S, X> {
         match (self.sort_keys.get(key), &new) {
             (None, None) => return,
             (Some(old), Some(new)) if old == new => return,
+            (Some(old), _) => debug_assert!(
+                self.found(key, old).is_some(),
+                "the key is not where its sort key puts it"
+            ),
             _ => {}
         }
         self.remove(key, section_of);
@@ -106,18 +124,32 @@ impl<K: Hash + Eq + Clone, S: Ord, X: PartialEq> Order<K, S, X> {
         }
     }
 
+    /// As [`apply`](Self::apply), but while another order is on its way that
+    /// `new` may belong to. Sort keys of two orders may contradict each
+    /// other (the same names, one order turned), so none of them says where
+    /// the other's keys go: what is new stands at the end of its section,
+    /// and what has changed stays where it is.
+    pub(super) fn follow(&mut self, key: &K, new: Option<S>, section_of: SectionOf<'_, S, X>) {
+        let Some(sort_key) = new else { return self.remove(key, section_of) };
+        if self.sort_keys.contains_key(key) {
+            return;
+        }
+        let section = section_of(&sort_key);
+        let slot = self.sections.iter().position(|(held, _)| *held == section);
+        let slot = slot.unwrap_or_else(|| {
+            self.sections.push((section, 0));
+            self.sections.len() - 1
+        });
+        let at = self.sections[..=slot].iter().map(|(_, count)| count).sum();
+        self.sections[slot].1 += 1;
+        self.keys.insert(at, key.clone());
+        self.sort_keys.insert(key.clone(), sort_key);
+    }
+
     /// Takes `key` out of the order if it is in it.
     fn remove(&mut self, key: &K, section_of: SectionOf<'_, S, X>) {
-        let Some(sort_key) = self.sort_keys.get(key) else { return };
-        // Keys whose sort keys are equal (an app's bug, which `insert`
-        // reports) stand together: the key is found among them.
-        let mut at = self.place(sort_key);
-        while self.keys.get(at).is_some_and(|held| held != key && self.sort_keys[held] == *sort_key)
-        {
-            at += 1;
-        }
-        debug_assert!(self.keys.get(at) == Some(key), "the key is not where its sort key puts it");
-        let section = section_of(sort_key);
+        let Some(at) = self.position(key) else { return };
+        let section = section_of(&self.sort_keys[key]);
         self.keys.remove(at);
         self.sort_keys.remove(key);
         let slot = self.section_slot(&section);

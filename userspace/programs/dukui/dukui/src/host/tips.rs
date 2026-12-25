@@ -438,7 +438,18 @@ impl WindowHost {
         self.surface_layer_of(&self.tree.find(&shown.element)?, false)
     }
 
-    /// The surface of the tip or the details of `element`, below it.
+    /// The side of the element at `path` its tip is on: below it, but above
+    /// an icon in a menu, whose first line it would cover there.
+    fn side_of(&self, path: &[usize]) -> Edge {
+        let node = self.view.as_ref().and_then(|view| node_at(view, path));
+        let over = |node: &Node| match &node.kind {
+            Kind::Widget(kind) => kind.name() == "menu_icon",
+            _ => false,
+        };
+        if node.is_some_and(over) { Edge::Top } else { Edge::Bottom }
+    }
+
+    /// The surface of the tip or the details of `element`, beside it.
     fn declared(
         &self,
         element: &NodeRef,
@@ -447,9 +458,10 @@ impl WindowHost {
         version: u64,
     ) -> Option<Declared> {
         let owner = self.tree.find(element)?;
+        let side = self.side_of(&owner);
         Some(Declared {
             // The gap is in the anchor, as the emoji picker's is.
-            anchor: with_gap(self.tree.place_of(&owner)?, Edge::Bottom, GAP),
+            anchor: with_gap(self.tree.place_of(&owner)?, side, GAP),
             serial: self.tree.serial_at(&owner)?,
             owner,
             surface: Surface {
@@ -457,8 +469,8 @@ impl WindowHost {
                 version,
                 kind: SurfaceKind::Popup {
                     anchor: None,
-                    anchor_edge: Edge::Bottom,
-                    gravity: Edge::Bottom,
+                    anchor_edge: side,
+                    gravity: side,
                     offset: (0.0, 0.0),
                     grab: grab == Grab::Yes,
                     pointer: grab != Grab::No,

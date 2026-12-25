@@ -19,7 +19,7 @@ use super::widget::content;
 use crate::access::{Action, Role};
 use crate::element::{Element, IntoElement};
 use crate::i18n::Translations;
-use crate::layout::{Rect, Size};
+use crate::layout::{Length, Rect, Size};
 use crate::testing::TestApp;
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::{Direction, Env};
@@ -716,6 +716,31 @@ fn a_context_menu_opened_by_key_starts_at_the_elements_bottom_start_corner() {
         let (at, edge) = if rtl { (popup_right, left + width) } else { (popup_left, left) };
         assert!(at.abs_diff(edge) <= 1, "rtl {rtl}: {at} for {edge}");
     }
+}
+
+/// An element as high as a list, low in its window.
+struct High;
+
+impl Component for High {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let list = button(NoteCommand::Share).height(Length::Fixed(300.0));
+        let menu = crate::context_menu![menu::item(NoteCommand::Archive)];
+        col![text(Text::verbatim("The window's own")), list.context_menu(menu)]
+    }
+
+    fn run(&mut self, _command: NoteCommand, _cx: &mut Cx<High>) {}
+}
+
+#[test]
+fn a_context_menu_opened_by_key_in_an_area_starts_at_its_top() {
+    let mut app = TestApp::showing(High);
+    let [left, top, ..] = app.find(Role::Button, "Share").place().expect("laid out");
+    app.press("Tab");
+    app.press("Shift+F10");
+    let [popup_left, popup_top, ..] = popup_edges(&mut app);
+    assert_eq!((popup_left, popup_top), (left, top));
 }
 
 #[test]

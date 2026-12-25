@@ -239,6 +239,8 @@ pub(crate) trait AnyWidget: Any {
     /// Whether a press on it leaves the keyboard to the widget it is part
     /// of, the nearest around it with an [`entry`](AnyWidget::entry): a
     /// table's header, since the keys typed after a sort are for the rows.
+    /// With none around it the keyboard stays where it was, as after a press
+    /// in a command bar, whose commands are for what the person works in.
     /// Tab still reaches it.
     fn passes_focus_on(&self) -> bool {
         false

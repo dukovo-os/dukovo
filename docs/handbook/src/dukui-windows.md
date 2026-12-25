@@ -74,7 +74,11 @@ Help menus ready made:
 ```
 
 `command_bar![..]` is a row of commands, and those that do not fit go in a
-More menu. The command palette and the shortcuts window list an app's
+More menu. A press in it leaves the keyboard where the person works, so
+that the next arrow key goes on in the list the command changed. A context
+menu may begin with a row of icons for the commands used most; opened by
+key, it is on its first line with words, and the arrow up leads to the
+icons. The command palette and the shortcuts window list an app's
 commands with no work of the app's; see dukui(7).
 
 ## What is stored and comes back

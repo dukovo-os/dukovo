@@ -307,3 +307,29 @@ fn a_large_folder_is_sorted_beside_the_window() {
     let expected = (0..count).map(|n| format!("File {n}"));
     assert!(drawn.iter().map(ToString::to_string).eq(expected));
 }
+
+#[test]
+fn a_large_folder_that_is_being_sorted_another_way_takes_changes() {
+    let count = AT_ONCE * 3;
+    let mut app = TestApp::showing(Window::sorted(Order::default()));
+    app.settle();
+    let numbered = |n| Arc::new(file(&format!("File {n}")));
+    let changes = (0..count).map(|n| Change::Here(numbered(n))).collect();
+    app.run(Command::Hear(News(Arc::new(Told::Rows { turn: 0, changes }))));
+    app.settle();
+
+    // The order is made beside the window: what follows comes in meanwhile.
+    app.run(Command::Sort(Order { down: true, ..Order::default() }));
+    let written = (0..count).step_by(7).map(|n| {
+        let facts = Some(Box::new(facts(n as u64, 5)));
+        Change::Here(Arc::new(Item { facts, ..file(&format!("File {n}")) }))
+    });
+    let written = written.chain([Change::Here(numbered(count))]).collect();
+    app.run(Command::Hear(News(Arc::new(Told::Rows { turn: 0, changes: written }))));
+    let gone = (0..count).step_by(5).map(|n| format!("File {n}").as_str().into()).collect();
+    app.run(Command::TakeOut(gone));
+    app.settle();
+    let drawn = DRAWN.with_borrow(Keys::clone);
+    let expected = (0..=count).rev().filter(|n| *n == count || n % 5 != 0);
+    assert!(drawn.iter().map(ToString::to_string).eq(expected.map(|n| format!("File {n}"))));
+}

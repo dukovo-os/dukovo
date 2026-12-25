@@ -35,7 +35,9 @@ scroll stay with an item when others are added or removed.
 ## Keeping a long list in order
 
 `Sorted` keeps keys in order with their sections, and places one changed
-item without sorting the rest. `rebuild_later` sorts on a worker thread:
+item without sorting the rest. `rebuild_later` sorts on a worker thread. The
+old order shows until the new one lands, and an `update` meanwhile answers
+with the new one's sort keys:
 
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui-notes/src/listing.rs:list}}

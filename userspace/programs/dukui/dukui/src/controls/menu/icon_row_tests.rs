@@ -56,6 +56,7 @@ impl Commands for Do {
     }
 }
 
+/// One file, in the middle of its window.
 struct Files;
 
 thread_local! {
@@ -76,7 +77,7 @@ impl Component for Files {
             })
             .icon("view-grid"),
         ];
-        col![button(Do::File).context_menu(menu)].into_element()
+        col![button(Do::File).context_menu(menu)].padding(200.0).into_element()
     }
 
     fn run(&mut self, command: Do, _cx: &mut Cx<Files>) {
@@ -99,6 +100,15 @@ fn open() -> TestApp {
     app
 }
 
+/// The window with the menu open, by the key for it.
+fn open_by_key() -> TestApp {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Files);
+    app.press("Tab");
+    app.press("Shift+F10");
+    app
+}
+
 fn focused(app: &mut TestApp) -> String {
     app.focused().map_or_else(String::new, |found| found.text())
 }
@@ -113,6 +123,19 @@ fn the_icons_stand_in_one_row_over_the_width_of_the_menu() {
     assert!(cut[0] < trash[0] && trash[0] < copy[0]);
     assert!((copy[0] + copy[2] - (open[0] + open[2])).abs() <= 1, "{copy:?} over {open:?}");
     assert!(open[1] > cut[1] + cut[3], "the line is between them");
+}
+
+#[test]
+fn a_menu_that_a_key_opened_is_on_its_first_line_with_the_row_one_step_up() {
+    let mut app = open_by_key();
+    assert_eq!(focused(&mut app), "Open");
+    app.advance(Duration::from_secs(2));
+    assert_eq!(app.surfaces().len(), 1, "no tip lies over the menu");
+    app.press("Up");
+    assert_eq!(focused(&mut app), "Cut");
+    app.press("Down");
+    app.press("Enter");
+    assert_eq!(RAN.with_borrow(Clone::clone), [Do::Open]);
 }
 
 #[test]
@@ -162,6 +185,9 @@ fn an_icon_has_its_words_and_keys_as_its_tip_and_what_is_dimmed_its_reason() {
     app.advance(Duration::from_secs(2));
     assert_eq!(app.surfaces().len(), 2, "the menu and the tip");
     app.expect(Role::Label, "Cut (Ctrl+X)");
+    let mut top = |role, words| app.find(role, words).place().expect("it shows")[1];
+    let (tip, icon) = (top(Role::Label, "Cut (Ctrl+X)"), top(Role::MenuItem, "Cut"));
+    assert!(tip < icon, "it covers no line of the menu");
     app.hover(Role::MenuItem, "Move to Trash");
     app.advance(Duration::from_secs(2));
     app.expect(Role::Label, "It belongs to the system");

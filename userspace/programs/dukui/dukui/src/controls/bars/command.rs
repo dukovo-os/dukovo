@@ -968,6 +968,10 @@ impl AnyWidget for ItemWidget {
         if self.shown.available { Focus::Stop } else { Focus::None }
     }
 
+    fn passes_focus_on(&self) -> bool {
+        true
+    }
+
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
         if touched.changed {

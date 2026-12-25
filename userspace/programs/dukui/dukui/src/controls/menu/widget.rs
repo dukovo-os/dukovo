@@ -117,6 +117,12 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
             tile: spec.is_tile(),
         })
         .collect();
+    // What a person most often wants is the first line, as opening a file is,
+    // and a row of icons over it is one step up.
+    let begins = slots
+        .first()
+        .filter(|first| first.tile)
+        .and_then(|_| slots.iter().position(|slot| slot.selectable && !slot.tile));
     let slots = Rc::new(slots);
     let mut seen = HashMap::new();
     let items: Vec<Element<()>> = specs
@@ -146,7 +152,10 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
             // A ring around it would lie over its neighbors and the menu's
             // edge.
             Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
-                .modified(|m| m.own_ring = true)
+                .modified(|m| {
+                    m.own_ring = true;
+                    m.initial_focus = begins == Some(index);
+                })
                 .key((name, words, *occurrence))
         })
         .collect();
@@ -236,16 +245,17 @@ impl MenuWidget {
         }
     }
 
-    /// Moves the focus along the row of icons that the item with the focus
-    /// is in: from the one that is lit, or else to the end where a row
-    /// begins that way. Answers false for one that is in none.
+    /// Moves the focus along the row of icons that the lit item is in, or
+    /// with none lit to the end where a row at the top begins that way.
+    /// Answers false where there is no such row.
     fn step_along(&self, cx: &mut EventCx<'_>, forward: bool) -> bool {
         let slots = &self.kind.slots;
         let Some(focused) = cx.via_child() else { return false };
         let lit = lit(&self.kind.link, focused, cx);
-        let Some(from) = Some(lit.unwrap_or(focused)).filter(|from| slots[*from].tile) else {
+        let from = lit.unwrap_or(0);
+        if !slots[from].tile {
             return false;
-        };
+        }
         let row = row_of(slots, from);
         let mut on = match (lit, forward) {
             (Some(lit), true) => lit + 1..row.end,
@@ -264,7 +274,7 @@ impl MenuWidget {
 /// The item of the menu of `link` that is lit as a key comes: the one the
 /// pointer moved to since the last key, or else the one with the focus, if
 /// keys were used. A menu that a press opened has the focus on its first
-/// item, and nothing says so.
+/// line, and nothing says so.
 fn lit(link: &Link, focused: usize, cx: &EventCx<'_>) -> Option<usize> {
     link.pointed().map(|(on, _)| on).or(cx.ring_shown.then_some(focused))
 }
@@ -451,7 +461,7 @@ impl ItemKind {
 
 impl ElementKind for ItemKind {
     fn name(&self) -> &'static str {
-        "menu_item"
+        if self.spec.is_tile() { "menu_icon" } else { "menu_item" }
     }
 
     /// The words of an icon that has none beside it, and for any item why it

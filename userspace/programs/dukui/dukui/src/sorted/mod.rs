@@ -152,8 +152,12 @@ impl<K: Hash + Eq + Clone, S: Ord, X: PartialEq> Sorted<K, S, X> {
 
     /// Asks `key_of` again for each key of `keys`, and moves, adds or
     /// removes it, in O(log n) for each. A key `key_of` answers `None`
-    /// for leaves the order. While a `rebuild_later` runs, its answers also
-    /// apply to the order that lands.
+    /// for leaves the order.
+    ///
+    /// While a `rebuild_later` runs, `key_of` answers for the order that is
+    /// to land, and its answers apply to that one. In the order shown until
+    /// then a key that is new stands at the end of its section, and one
+    /// whose sort key is another stays where it is.
     pub fn update(
         &mut self,
         keys: impl IntoIterator<Item = impl Borrow<K>>,
@@ -167,16 +171,17 @@ impl<K: Hash + Eq + Clone, S: Ord, X: PartialEq> Sorted<K, S, X> {
             let new = key_of(key);
             if let Some(pending) = &self.rebuilding {
                 pending.answer(key, new.clone());
+                self.order.follow(key, new, &*self.section_of);
+            } else {
+                self.order.apply(key, new, &*self.section_of);
             }
-            self.order.apply(key, new, &*self.section_of);
         }
     }
 
     /// The position of `key`, or `None` when it is not in the order.
     #[must_use]
     pub fn position(&self, key: &K) -> Option<usize> {
-        let shown = self.shown();
-        shown.sort_key(key).map(|sort_key| shown.place(sort_key))
+        self.shown().position(key)
     }
 }
 

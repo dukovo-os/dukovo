@@ -218,6 +218,37 @@ fn a_change_to_a_layer_s_scene_changes_only_where_it_shows() {
 }
 
 #[test]
+fn a_layer_that_comes_or_goes_between_others_changes_its_own_place_alone() {
+    let mut composer = composer();
+    let mut buffer = blank();
+    let red = squares(Color::rgb8(200, 40, 40), (120, 80));
+    let green = squares(Color::rgb8(40, 200, 40), (120, 80));
+    set(&mut composer, LIST, list(0..600, 600));
+    set(&mut composer, CARD, spec((120, 80), red));
+    composer.apply(Change::Order(vec![LIST, CARD]), 0);
+    frame(&mut composer, 0, Mode::Layers, &mut buffer);
+
+    set(&mut composer, HEADER, spec((120, 80), Arc::clone(&green)));
+    jump(&mut composer, HEADER, Property::Y, 40.0);
+    composer.apply(Change::Order(vec![LIST, HEADER, CARD]), 0);
+    let come = frame(&mut composer, 0, Mode::Layers, &mut buffer).damage;
+    let place = view_of(&composer, HEADER);
+    assert_eq!(come.rects(), [place]);
+    let mut anew = blank();
+    let all = Damage::all(WINDOW.0, WINDOW.1);
+    composer.draw(renderer(), &mut pixels(&mut anew), &all, Mode::Layers, &CallingThread);
+    assert!(buffer == anew, "the card still covers the one that came");
+
+    composer.apply(Change::Remove(HEADER), 0);
+    composer.apply(Change::Order(vec![LIST, CARD]), 0);
+    assert_eq!(frame(&mut composer, 0, Mode::Layers, &mut buffer).damage.rects(), [place]);
+
+    composer.apply(Change::Order(vec![CARD, LIST]), 0);
+    let turned = frame(&mut composer, 0, Mode::Layers, &mut buffer).damage;
+    assert_eq!(turned.bounds(), Some(view_of(&composer, LIST)));
+}
+
+#[test]
 fn a_scroll_layer_shows_its_rows_at_the_offset_from_its_ring_as_drawn_flat() {
     let length = 5_000;
     let mut drawn = Vec::new();

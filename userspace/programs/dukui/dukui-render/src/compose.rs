@@ -246,12 +246,18 @@ impl Composer {
                 }
             }
             Change::Order(order) => {
-                if order != self.order {
+                // A layer that comes or goes changes its own place alone, as
+                // a list's headers do at each scroll: only those that were
+                // there before can change which of them covers another.
+                let of_before = |order: &[LayerId]| -> Vec<LayerId> {
+                    order.iter().copied().filter(|id| self.placed.contains_key(id)).collect()
+                };
+                if of_before(&order) != of_before(&self.order) {
                     for placed in self.placed.values().filter(|placed| placed.shows()) {
                         self.pending.add(placed.clip);
                     }
-                    self.order = order;
                 }
+                self.order = order;
             }
         }
     }
