@@ -66,7 +66,7 @@ use radix_uacpi::Node;
 use radix_uacpi::power::Fields as _;
 
 use super::handed;
-use super::queue::{Op, Outcome};
+use super::queue::{Op, Outcome, SERVING};
 use super::removable::{self, DriveRef, FormatError, Kind, SIZE_720K, SIZE_1440K, Size, Track};
 use super::{Entry, Name, register};
 use crate::Arch;
@@ -353,7 +353,10 @@ fn controller_main(_: usize) {
         let mut next = sched::now_ns().saturating_add(IDLE_NS);
         for slot in &mut units {
             let Some(unit) = slot else { continue };
-            match unit.tend(&mut hardware) {
+            let serving = SERVING.on();
+            let tended = unit.tend(&mut hardware);
+            drop(serving);
+            match tended {
                 Tended::Wanted(at) => next = next.min(at),
                 Tended::Absent => {
                     unit.absent();
