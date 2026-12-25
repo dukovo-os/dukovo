@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, fchown};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use acl::{ACCESS, DEFAULT};
@@ -19,9 +20,11 @@ use sysapi::dir::Dir;
 use sysapi::fs::Time;
 use sysapi::mounts::Mount;
 
-use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights};
+use crate::files::{Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights};
 use crate::why::error;
 
+/// How much is read ahead at once.
+const READ_AHEAD: usize = 1 << 20;
 /// The largest file FAT holds: its sizes have 32 bits.
 const FAT_FILE_MAX: u64 = (1 << 32) - 1;
 
@@ -151,6 +154,26 @@ impl Files for System {
             match file.read_at(to, at) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 read => return read,
+            }
+        }
+    }
+
+    fn read_ahead(&self, next: &[Ahead<'_, System>], most: u64, enough: &AtomicBool) {
+        let mut buffer = vec![0; READ_AHEAD];
+        let mut left = most;
+        for &Ahead { folder, name, mut at } in next {
+            if !matches!(self.facts(folder, name), Ok(Some(facts)) if facts.kind == Kind::File) {
+                continue;
+            }
+            let Ok(file) = self.open(folder, name) else { continue };
+            loop {
+                if left == 0 || enough.load(Ordering::Relaxed) {
+                    return;
+                }
+                let piece = usize::try_from(left).unwrap_or(READ_AHEAD).min(READ_AHEAD);
+                let Ok(read @ 1..) = self.read(&file, at, &mut buffer[..piece]) else { break };
+                at += read as u64;
+                left = left.saturating_sub(read as u64);
             }
         }
     }

@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use file_work::names::Names;
@@ -164,6 +165,16 @@ impl<F: Files + ?Sized> Clone for Held<'_, F> {
 
 impl<F: Files + ?Sized> Copy for Held<'_, F> {}
 
+/// A file that is read soon, from the byte `at` on.
+pub struct Ahead<'a, F: Files + ?Sized> {
+    /// The folder it is in.
+    pub folder: &'a F::Folder,
+    /// Its name there.
+    pub name: &'a str,
+    /// The first byte of it that is read.
+    pub at: u64,
+}
+
 /// The calls.
 ///
 /// Each fails with what the system says, by its error's number.
@@ -246,6 +257,10 @@ pub trait Files: Sync {
     fn write(&self, file: &Self::File, at: u64, bytes: &[u8]) -> io::Result<()>;
     /// Makes the file this long.
     fn set_size(&self, file: &Self::File, size: u64) -> io::Result<()>;
+    /// Has the system take what is `next` into its memory, where the reads
+    /// of it then find it: `most` bytes at the most, and until it is
+    /// `enough`. What cannot be read is passed over.
+    fn read_ahead(&self, next: &[Ahead<'_, Self>], most: u64, enough: &AtomicBool);
     /// Has the next read of the file come from the drive, not from memory.
     fn forget(&self, file: &Self::File) -> io::Result<()>;
     /// Gives `to` the data of `from` without copying it.
