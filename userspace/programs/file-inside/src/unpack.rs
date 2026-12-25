@@ -21,7 +21,6 @@ use file_work::lines::LINE_MAX;
 use serde::{Deserialize, Serialize};
 use sysapi::deadline::Deadline;
 
-use crate::check::PATH_MAX;
 use crate::reads::FILE_WORKER;
 use crate::words::{Ask, Question};
 use crate::worker::Worker;
@@ -220,8 +219,9 @@ impl Unpacking {
         let fits = match &out {
             Out::Bytes { count, .. } => self.is_in_file && *count <= PIECE_MAX,
             Out::End(_) => self.is_in_file,
-            Out::Thing(thing) => !self.is_in_file && is_sound(thing),
-            Out::Holds(_) | Out::Over(_) => !self.is_in_file,
+            // Any name goes on: an archive is not refused for one that no
+            // file can have. Whoever makes the files leaves that one out.
+            Out::Thing(_) | Out::Holds(_) | Out::Over(_) => !self.is_in_file,
         };
         if !fits {
             return Err(io::ErrorKind::InvalidData.into());
@@ -262,16 +262,6 @@ impl Unpacking {
     }
 }
 
-/// Whether the system could have such names at all.
-fn is_sound(thing: &Thing) -> bool {
-    let fits = |path: &str| path.len() <= PATH_MAX && !path.contains('\0');
-    fits(&thing.path)
-        && match &thing.what {
-            What::Link(to) | What::Same(to) => fits(to),
-            What::File | What::Folder | What::Special => true,
-        }
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::{ErrorKind, Write};
@@ -281,7 +271,7 @@ mod tests {
     use file_work::inside::Holds;
     use file_work::lines;
 
-    use super::{Failed, Out, PATH_MAX, PIECE_MAX, Piece, Thing, Unpacking, What};
+    use super::{Failed, Out, PIECE_MAX, Piece, Thing, Unpacking, What};
 
     fn file(path: &str) -> Out {
         Out::Thing(Thing { path: path.into(), ..Thing::default() })
@@ -349,16 +339,12 @@ mod tests {
     #[test]
     fn what_no_worker_says_ends_it() {
         let bytes = Out::Bytes { count: 1, taken: 0 };
-        let to = What::Link("\0".into());
         for said in [
             vec![(bytes.clone(), 1)],
             vec![(Out::End(None), 0)],
             vec![(file("a"), 0), (file("b"), 0)],
             vec![(file("a"), 0), (Out::Over(None), 0)],
             vec![(file("a"), 0), (Out::Bytes { count: PIECE_MAX + 1, taken: 0 }, 0)],
-            vec![(file("a\0"), 0)],
-            vec![(file(&"a".repeat(PATH_MAX + 1)), 0)],
-            vec![(Out::Thing(Thing { path: "a".into(), what: to, ..Thing::default() }), 0)],
             vec![(file("a"), 1), (Out::End(None), 0)],
         ] {
             assert_eq!(hear(said.clone()), Err(ErrorKind::InvalidData), "{said:?}");

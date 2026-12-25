@@ -196,6 +196,16 @@ fn nothing_in_an_archive_leads_out_of_its_folder() {
 }
 
 #[test]
+fn a_name_that_no_file_can_have_becomes_one_that_it_can() {
+    let long = "x".repeat(5000);
+    let made = archive().file("a\0b", "1").file(&long, "2").file("c\0/d", "3").over(None);
+    let (list, came) = unpacked(made);
+    let cut = format!("a/{} = 2", "x".repeat(255));
+    assert_eq!(list, ["a/", "a/a_b = 1", "a/c_/", "a/c_/d = 3", &cut]);
+    assert_eq!(bad(&came), []);
+}
+
+#[test]
 fn what_comes_twice_is_there_once_as_it_came_last() {
     let made = archive()
         .file("a", "old")

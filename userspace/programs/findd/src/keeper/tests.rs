@@ -266,8 +266,7 @@ fn a_damaged_index_is_built_again_and_says_so_until_it_is_whole() {
     trial.wait_until("another", |_, _| trial.shared.database() == Some(2));
     trial.wait_for(&["a.txt"]);
     trial.tell(Word::Again(Some(trial.path("").to_str().unwrap().trim_end_matches('/').into())));
-    trial.wait_for(&["a.txt"]);
-    assert_eq!(trial.with("tax"), ["a.txt"]);
+    trial.wait_until("its words again", |_, _| trial.with("tax") == ["a.txt"]);
 }
 
 /// Changes at random by another thread leave the index as the folders are.

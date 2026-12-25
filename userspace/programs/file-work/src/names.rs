@@ -93,24 +93,29 @@ impl Names {
     /// gets one behind its first part. None when it takes `name` as it is.
     #[must_use]
     pub fn instead(self, name: &str) -> Option<String> {
-        if self.check(name).is_ok() {
-            return None;
+        let mut why = self.check(name).err()?;
+        let mut instead = name.to_owned();
+        // One change can call for another: a name that is cut may end in a
+        // space.
+        loop {
+            match why {
+                Refused::Character(c) => instead = instead.replace(c, "_"),
+                Refused::Long => instead = fitted(&instead, "", "", NAME_MAX),
+                Refused::Empty => instead.push('_'),
+                Refused::Dots | Refused::End => {
+                    instead.pop();
+                    instead.push('_');
+                }
+                Refused::Device => {
+                    let at = instead.find('.').unwrap_or(instead.len());
+                    instead.insert(at, '_');
+                }
+            }
+            match self.check(&instead) {
+                Ok(()) => return Some(instead),
+                Err(another) => why = another,
+            }
         }
-        let refuses =
-            |c: char| matches!(c, '/' | '\0') || self == Names::Windows && windows_refuses(c);
-        let mut instead: String = name.chars().map(|c| if refuses(c) { '_' } else { c }).collect();
-        if matches!(self.check(&instead), Err(Refused::End | Refused::Dots)) {
-            instead.pop();
-            instead.push('_');
-        }
-        if self.check(&instead) == Err(Refused::Device) {
-            let at = instead.find('.').unwrap_or(instead.len());
-            instead.insert(at, '_');
-        }
-        if instead.is_empty() {
-            instead.push('_');
-        }
-        Some(fitted(&instead, "", "", NAME_MAX))
     }
 }
 
@@ -142,7 +147,7 @@ pub fn next(name: &str, folder: bool) -> String {
 pub fn next_within(name: &str, folder: bool, max: usize) -> String {
     let (stem, ending) = if folder { (name, "") } else { stem_and_ending(name) };
     let (stem, number) = numbered(stem);
-    fitted(stem, &format!(" ({})", number.saturating_add(1)), ending, max)
+    fitted(stem, &format!(" ({})", number + 1), ending, max)
 }
 
 /// The stem before the number that [`next`] gave it, and that number: 1
@@ -152,7 +157,9 @@ fn numbered(stem: &str) -> (&str, u32) {
         let (before, number) = rest.rsplit_once(" (")?;
         let plain = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
         let number: u32 = number.parse().ok().filter(|_| plain)?;
-        (number >= 2 && !before.is_empty()).then_some((before, number))
+        // The largest number has no next one: it is part of the name.
+        let is_ours = (2..u32::MAX).contains(&number) && !before.is_empty();
+        is_ours.then_some((before, number))
     });
     parted.unwrap_or((stem, 1))
 }
@@ -247,7 +254,7 @@ mod tests {
             ("report (+3).txt", false, "report (+3) (2).txt"),
             ("(2)", false, "(2) (2)"),
             ("v1.2", true, "v1.2 (2)"),
-            ("report (4294967295)", false, "report (4294967295)"),
+            ("report (4294967295)", false, "report (4294967295) (2)"),
         ] {
             assert_eq!(next(name, folder), then, "{name}");
         }
@@ -324,5 +331,12 @@ mod tests {
             }
         }
         assert_eq!(Names::Any.instead("a:b"), None);
+        // One that is cut where a space is, and one that a device's name is
+        // the start of.
+        let cut = format!("{} and more", "x".repeat(NAME_MAX - 1));
+        assert_eq!(Names::Windows.instead(&cut), Some("x".repeat(NAME_MAX - 1) + "_"));
+        let device = format!("con.{}", "x".repeat(NAME_MAX));
+        let instead = Names::Windows.instead(&device).unwrap();
+        assert!(instead.starts_with("con_.x") && instead.len() == NAME_MAX, "{instead}");
     }
 }

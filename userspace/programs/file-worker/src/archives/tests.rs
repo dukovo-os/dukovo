@@ -531,8 +531,8 @@ fn every_packing_of_a_stream_is_undone() {
     let summed = *b"\x28\xb5\x2f\xfd\x24\x05\x29\0\0hello\xa3\x6d\x9f\x88";
     hello("a.zst", &summed, "a");
     let broken = summed.map(|byte| if byte == b'e' { b'a' } else { byte });
-    let things = all("a.zst", &broken, None).unwrap();
-    assert_eq!(things[0].1, Err(Failed::Damaged));
+    // One so short is read to its end before anything is said of it.
+    assert_eq!(all("a.zst", &broken, None).unwrap_err(), Failed::Damaged);
     // A window of 2 GiB.
     let vast = all("a.zst", b"\x28\xb5\x2f\xfd\0\xa8\x29\0\0hello", None);
     assert_eq!(vast.unwrap_err(), Failed::TooLarge);
