@@ -82,7 +82,7 @@ use radix_sync::SpinLock;
 use super::handed;
 use super::ide::IdeLink;
 use super::optical_port::{DiscReads, Gone, OpticalPort};
-use super::queue::{self, Controller, Disk, Op, Outcome, Volume};
+use super::queue::{self, Controller, Disk, Op, Outcome, SERVING, Volume};
 use super::removable::{self, Asked, CommandError, Disc, Drive, DriveRef, Kind};
 use super::{Entry, Ident, Name, Size, register};
 use crate::sched::{self, Options, Policy, ThreadRef};
@@ -792,9 +792,11 @@ impl OpticalDrive {
                 self.stopped();
                 return;
             }
+            let serving = SERVING.on();
             self.link.settle();
             let served = self.serve_one();
             let next = self.tend(sched::now_ns());
+            drop(serving);
             if !served {
                 let idle = sched::now_ns().saturating_add(IDLE_NS);
                 sched::block_until(idle.min(next), "optical");

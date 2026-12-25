@@ -546,7 +546,7 @@ mod tests {
         let (reader, served) = asks();
         assert!(!served);
         assert_eq!(read(reader), b"");
-        assert_eq!(read(held.pop().unwrap()).len(), big.len());
+        assert_eq!(read(held.pop().unwrap()).len(), big.get().len());
         // The thread closes the pipe a moment before it counts itself out.
         let until = Instant::now() + Duration::from_secs(10);
         while !asks().1 {

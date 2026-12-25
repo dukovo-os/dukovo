@@ -116,6 +116,9 @@ pub(crate) struct Held {
     serial: Option<u64>,
     /// The serials of the nodes on the way to it, from the window's root.
     above: Vec<u64>,
+    /// The serial that the first node made by the last view shown has, or
+    /// one before it.
+    pub(super) made_from: u64,
     /// For a group, by its node's serial: its focused item's path under it.
     pub(super) remembered: HashMap<u64, Vec<usize>>,
     /// How many `remembered` may hold before the groups that have gone
@@ -401,10 +404,13 @@ impl WindowTree {
         };
         let depth = (1..old.len()).rev().find(stays)?;
         let new = &old[..=depth];
-        if group_above(root, new).is_some() {
+        let put = placed_at(root, new)?;
+        // One that showed before only moved up, as the next card does when
+        // the one above it is removed.
+        if put.serial < self.focus.made_from || group_above(root, new).is_some() {
             return None;
         }
-        first_of(placed_at(root, new)?, new, takes_asked)
+        first_of(put, new, takes_asked)
     }
 
     /// Finds the focused node again after a view was shown. Where it has
