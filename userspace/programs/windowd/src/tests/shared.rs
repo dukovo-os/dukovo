@@ -4,6 +4,8 @@
 //! A title bar shared with a window's program (ADR 0720), the person's
 //! say in it, and a program that asks who decorates its window.
 
+use std::time::Duration;
+
 use input::abi::{BTN_LEFT, KEY_ENTER, KEY_LEFTALT, KEY_SPACE, KEY_UP};
 use window_frame::panel::Entry;
 use window_frame::{Bar, Layout, Rect, Shape, Theme};
@@ -248,6 +250,23 @@ fn a_window_that_keeps_its_full_bar_after_sharing_it_is_told_the_bar_is_full() {
         client.bar().unwrap()
     });
     assert_eq!(said.map(|said| said.mode), Some(window_test::Mode::Full));
+}
+
+#[test]
+fn a_window_that_keeps_its_full_bar_from_the_first_has_the_size_its_program_chose() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.ask(&program, |client| {
+        client.open(Open { keeps_bar: true, ..Open::default() }).unwrap();
+        assert_eq!(client.bar().unwrap(), Some(FULL_BAR));
+        while let Ok(heard) = client.heard(Duration::ZERO) {
+            assert!(!matches!(heard, Heard::Size { .. }), "{heard:?}");
+        }
+    });
+    world.show(&program, FULL, 7);
+    let (layout, corner) = framed(FULL);
+    world.shows_frame(&layout, corner, &look(true));
+    world.shows_own(&layout, corner, 7);
 }
 
 #[test]

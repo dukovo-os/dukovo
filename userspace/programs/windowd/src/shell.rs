@@ -475,9 +475,11 @@ impl Shell {
         bar.tell(&self.display, &theme, wanted, tone);
         // The frame of a window whose program chose its size stays too: with
         // the whole bar over the rows it has drawn, the bar's among them, it
-        // would reach past its area.
+        // would reach past its area. One that has drawn nothing yet still
+        // has its size to choose.
         let has_drawn_bar = bar.drawn().0 == Bar::Shared;
         let own = (has_drawn_bar && grows < 0).then(|| window.geometry().size);
+        let own = own.filter(|size| !size.is_empty());
         toplevel.with_pending_state(|state| {
             state.size = state.size.or(own);
             if let Some(size) = &mut state.size {
