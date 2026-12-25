@@ -39,7 +39,7 @@ impl Runner {
         runner.write(
             "repository/app/bundle.toml",
             "id = \"org.example.dunes\"\nname = \"Dunes\"\nkind = \"files\"\n\
-             version = \"1.0.0\"\nsdk = \"1.0\"\n",
+             version = \"1.0.0\"\nsdk = \"1.0\"\n[files]\nfolders = [\"share\"]\n",
         );
         runner.write("repository/app/share/dunes.txt", "sand\n");
         for name in ["path", "env", "output", "summary"] {

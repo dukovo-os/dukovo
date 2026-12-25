@@ -47,11 +47,12 @@ const NEWS: &str = "A dune at night.";
 const FILES: [&str; 3] = ["dunes.dkv", "test.dkv", "back.dkv"];
 
 /// Serves the disk's first file at https://127.0.0.1:8443/, with a
-/// certificate of an authority made here, which nobody trusts yet.
+/// certificate of an authority made here, which nobody trusts yet. The files
+/// are in alice's home, since each account has a /tmp of its own.
 const WEB: &str = r"set -eu
-mkdir -p /tmp/web
-cp /volumes/vdb/dunes.dkv /tmp/web/
-cd /tmp/web
+mkdir -p /users/alice/web
+cp /volumes/vdb/dunes.dkv /users/alice/web/
+cd /users/alice/web
 for name in ca server; do
 	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out $name.key 2>/dev/null
 done
@@ -76,7 +77,7 @@ echo 'the page is served'
 /// file of its own takes the place of the link to the system's, as
 /// dukovo-certificates(7) says.
 const TRUSTED: &str = "cd /system/settings/ssl/certs && cat \
-    /system/resources/certificates/ca-certificates.crt /tmp/web/ca.pem >new.crt && \
+    /system/resources/certificates/ca-certificates.crt /users/alice/web/ca.pem >new.crt && \
     chmod 644 new.crt && mv new.crt ca-certificates.crt";
 
 const DISKS: &[Disk] = &[
@@ -196,7 +197,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
         &format!(
             "id = \"{ID}\"\nname = \"Dunes\"\nsummary = \"Backgrounds of sand\"\n\
              kind = \"files\"\nversion = \"1.0.0\"\nsdk = \"{}\"\nlicense = \"CC0-1.0\"\n\
-             publisher = \"Alex Example\"\n\n[publish]\nto = \"../published\"\n\
+             publisher = \"Alex Example\"\n\n[files]\nfolders = [\"share\"]\n\n[publish]\nto = \"../published\"\n\
              address = \"{ADDRESS}\"\nkey = \"{}\"\n",
             crate::sdk::number(),
             key.public().encoded()

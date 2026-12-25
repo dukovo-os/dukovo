@@ -123,7 +123,8 @@ for an app built in the tree.
 	*folders*, a list of folders of the project that go into the bundle as
 	they are, such as _"sounds"_. A folder of the bundle that *dukovo*
 	fills itself (_bin_, _resources_, _i18n_, _skills_ and _licenses_) is
-	not one of them.
+	not one of them. A bundle of the kind *files* needs one with a file in
+	it, or skills.
 
 *actions* = _table_
 	What the app offers AI clients that no command says: its

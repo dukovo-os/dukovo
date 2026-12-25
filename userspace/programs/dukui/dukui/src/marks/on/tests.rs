@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use std::os::fd::AsFd;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sysapi::marks::Mark;
 
 use super::*;
+use crate::render::{Timelines, Window};
 
-/// The marks that `work` leaves in a pipe, which a test of its own process
-/// has: the pipe is the whole program's, so all of them are in one test.
+/// The marks that `work` leaves in a pipe. The pipe is the whole program's,
+/// so all of them are in one test, and those of other tests' threads are
+/// left out.
 fn marks_of(reads: &OwnedFd, work: impl FnOnce()) -> Vec<(u8, String, u64, u64)> {
     work();
     let mut bytes = vec![0; 1 << 16];
@@ -17,11 +20,18 @@ fn marks_of(reads: &OwnedFd, work: impl FnOnce()) -> Vec<(u8, String, u64, u64)>
     let (mut bytes, mut marks) = (&bytes[..read], Vec::new());
     while let Some((mark, size)) = marks::read(bytes) {
         bytes = &bytes[size..];
-        marks.push(match mark {
-            Mark::Span(span) => (span.doing, span.name.into(), span.frame, span.start_ns),
-            Mark::Frame(frame) => (100, String::new(), frame.number, frame.shown_ns),
-            Mark::Lost(count) => (200, String::new(), count.into(), 0),
-        });
+        let (thread, told) = match mark {
+            Mark::Span(span) => {
+                (span.thread, (span.doing, span.name.into(), span.frame, span.start_ns))
+            }
+            Mark::Frame(frame) => {
+                (frame.thread, (100, String::new(), frame.number, frame.shown_ns))
+            }
+            Mark::Lost(_) => continue,
+        };
+        if thread == sysapi::process::thread() {
+            marks.push(told);
+        }
     }
     marks
 }
@@ -67,4 +77,21 @@ fn spans_come_when_the_outermost_ends_and_nothing_comes_untraced() {
     assert_eq!(drawn.2, shown.2, "the drawing and the frame have one number");
     assert_ne!(shown.2, gone.2, "a frame of another window has another");
     assert_eq!(gone.3, 0, "a frame that never showed has no time");
+
+    // The window closes with a frame that nobody said anything of yet, and
+    // with one that was not drawn.
+    let timelines = Timelines::default();
+    let mut window = Window::new(first, Arc::clone(&timelines));
+    for record in [
+        Record { number: 7, presented: Some(90), ..Record::default() },
+        Record { number: 8, discarded: true, ..Record::default() },
+        Record { number: 9, ..Record::default() },
+    ] {
+        timelines.lock().unwrap().get_mut(&first).unwrap().push(record);
+    }
+    window.frame(crate::render::Frame::new((8, 8), 1.0, (1, 2)));
+    let marks = marks_of(&reads, || drop(window));
+    let numbers: Vec<(u8, u64, u64)> = marks.iter().map(|mark| (mark.0, mark.2, mark.3)).collect();
+    assert_eq!(numbers, [(100, numbered(first, 9), 0), (100, numbered(first, 1), 0)]);
+    assert!(timelines.lock().unwrap().is_empty());
 }

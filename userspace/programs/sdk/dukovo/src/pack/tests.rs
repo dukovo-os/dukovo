@@ -62,9 +62,12 @@ fn files_without_an_sdk_are_told_to_name_it() {
     let scratch = scratch("no-sdk");
     std::fs::write(
         scratch.0.join("bundle.toml"),
-        "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\nversion = \"1.0.0\"\n",
+        "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\nversion = \"1.0.0\"\n\
+         [files]\nfolders = [\"fonts\"]\n",
     )
     .unwrap();
+    std::fs::create_dir(scratch.0.join("fonts")).unwrap();
+    std::fs::write(scratch.0.join("fonts/one"), "1").unwrap();
     let env = Env {
         say: Say::uncolored(Form::Quiet),
         home: Home::in_folder(&scratch.0.join("home")),

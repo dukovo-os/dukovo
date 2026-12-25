@@ -72,7 +72,7 @@ bundle sign slow >$L 2>&1 || fails 'the folder is not signed'
 echo 'sdk-trace: calls' >$L
 traced --trace
 echo 'sdk-trace: calls and data' >$L
-traced --data
+traced '--trace --data'
 "#;
 
 /// What the host reads, in this order: the script's own markers, and what
@@ -149,7 +149,7 @@ mod tests {
         let checked = std::process::Command::new("sh").args(["-n", "-c", SCRIPT]).output().unwrap();
         assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
         for said in SAYS.iter().filter(|said| said.starts_with("sdk-trace: ")) {
-            assert!(SCRIPT.contains(&format!("echo '{said}' >$L\ntraced --")), "{said}");
+            assert!(SCRIPT.contains(&format!("echo '{said}' >$L\ntraced ")), "{said}");
         }
         assert!(SCRIPT.contains(&format!("bundle unpack $D/{BUNDLE}")));
         assert!(SCRIPT.contains("echo 'hello from a file' >"));

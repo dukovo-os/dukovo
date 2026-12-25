@@ -90,6 +90,11 @@ impl Timeline {
         self.records.iter()
     }
 
+    /// The frames of which nothing was heard yet, oldest first.
+    pub(crate) fn unheard(&self) -> impl Iterator<Item = &Record> {
+        self.records.iter().filter(|record| record.presented.is_none() && !record.discarded)
+    }
+
     fn find(&mut self, number: u64) -> Option<&mut Record> {
         self.records.iter_mut().rev().find(|record| record.number == number)
     }
@@ -114,5 +119,7 @@ mod tests {
         timeline.presented(1, 5);
         let last: Vec<&Record> = timeline.records().rev().take(3).collect();
         assert!(!last[0].missed() && last[1].missed() && last[2].discarded);
+        assert_eq!(timeline.unheard().last().map(|record| record.number), Some(296));
+        assert_eq!(timeline.unheard().count(), KEPT - 3);
     }
 }
