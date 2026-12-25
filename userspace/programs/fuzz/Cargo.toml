@@ -47,6 +47,7 @@ mcp = { path = "../mcp" }
 moxcms = { version = "0.9.3", default-features = false }
 notifications = { path = "../notifications" }
 png = "0.18.1"
+radix-abi = { path = "../../../kernel/abi" }
 radix-bpf = { path = "../../../kernel/lib/bpf" }
 radix-linux = { path = "../../../kernel/lib/linux" }
 ring = "0.17.14"
