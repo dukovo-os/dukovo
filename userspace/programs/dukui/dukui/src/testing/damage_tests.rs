@@ -11,7 +11,9 @@ use crate::element::{Element, IntoElement};
 use crate::render::Frame;
 use crate::render::frames::{REFRESH, Rig};
 use crate::testing::TestApp;
-use crate::{Attributes, Commands, Component, Cx, SetsValue, Text, col, text, text_field};
+use crate::{
+    Attributes, Commands, Component, Cx, Keys, SetsValue, Text, col, list, text, text_field,
+};
 
 /// The window's size in points, which are pixels here.
 const SIZE: (u32, u32) = (600, 400);
@@ -65,7 +67,7 @@ impl Component for Sign {
     }
 }
 
-/// The sign's window, drawn twice: as the app hands it over, and all of
+/// A window, drawn twice: as the app hands it over, and all of
 /// it at each frame.
 struct Drawn {
     app: TestApp,
@@ -76,7 +78,10 @@ struct Drawn {
 
 impl Drawn {
     fn new() -> Drawn {
-        let mut app = TestApp::showing(Sign { name: String::new() });
+        Drawn::of(TestApp::showing(Sign { name: String::new() }))
+    }
+
+    fn of(mut app: TestApp) -> Drawn {
         app.settle();
         app.engine_mut().host.shown_mut().keep_frames();
         // The first frame at a new size is all of the window.
@@ -157,4 +162,39 @@ fn what_a_new_line_moves_is_drawn_and_nothing_beside_it() {
     sign.app.type_text("m");
     let drawn = sign.draw();
     assert!(drawn > 0 && drawn < whole / 2, "{drawn} of {whole} pixels");
+}
+
+/// A list of which one row says what the name is.
+struct Signs(Sign);
+
+impl Component for Signs {
+    type Command = Rename;
+
+    fn view(&self) -> Element<Rename> {
+        let rows = |_: &Signs| (0..100).collect::<Keys<u32>>();
+        list(rows, |signs: &Signs, row| match row {
+            5 => text(Text::data(&signs.0.name)),
+            row => text(Text::data(&format!("Row {row}"))),
+        })
+        .accessible_name(Text::verbatim("Signs"))
+        .into_element()
+    }
+
+    fn run(&mut self, Rename(name): Rename, _cx: &mut Cx<Signs>) {
+        self.0.name = name;
+    }
+}
+
+#[test]
+fn a_row_that_changes_is_drawn_and_not_the_list_around_it() {
+    let whole = u64::from(SIZE.0) * u64::from(SIZE.1);
+    let mut signs = Drawn::of(TestApp::showing(Signs(Sign { name: "Ada".into() })));
+    // The list has taken in the rows beside its view after this one.
+    signs.app.run(Rename("Bo".into()));
+    signs.draw();
+    for name in ["Cy", "Di", "Ed"] {
+        signs.app.run(Rename(name.into()));
+        let drawn = signs.draw();
+        assert!(drawn > 0 && drawn < whole / 20, "{name} drew {drawn} of {whole} pixels");
+    }
 }

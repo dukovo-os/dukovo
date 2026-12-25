@@ -1343,6 +1343,21 @@ fn a_change_among_a_million_rows_of_a_table_costs_work_for_the_change_alone() {
 }
 
 #[test]
+fn a_change_among_a_million_items_with_none_selected_costs_work_for_the_change_alone() {
+    for table in [false, true] {
+        let items: Keys<Counted> = (0..1_000_000).map(Counted).collect();
+        let mut app = TestApp::showing(Million { items, selection: Selection::default(), table });
+        app.resize(400, 300);
+        for command in [Many::Insert(3), Many::Replace(0), Many::Remove(1), Many::Touch] {
+            KEY_WORK.with(|work| work.set([0; 3]));
+            app.run(command.clone());
+            let work: usize = KEY_WORK.with(Cell::get).iter().sum();
+            assert!(work < 6_000, "{command:?} took {work}, in a table: {table}");
+        }
+    }
+}
+
+#[test]
 fn a_million_items_changed_under_a_selection_cost_work_for_the_change_alone() {
     let items: Keys<Counted> = (0..1_000_000).map(Counted).collect();
     let mut app =
