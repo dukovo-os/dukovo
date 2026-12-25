@@ -216,7 +216,7 @@ type = "u64"
 The built-in types are *bool*, *i8* to *i128*, *u8* to *u128*, *f32*,
 *f64*, *decimal*, *string*, *char*, *duration*, *date*, *time*,
 *date-time*, *time-zone*, *weekday*, *hour-cycle*, *color*, *point*,
-*vector*, *url*, *secret*, *file-ref*, *keys*, *edit*,
+*vector*, *url*, *secret*, *quoted*, *file-ref*, *keys*, *edit*,
 *rich-text*, *rich-edit*, *option*, *list*, *tuple* and *native*, and the
 types DukUI's own controls and calls hand a command.
 
@@ -225,6 +225,12 @@ A wrapper is written with *of*: *{ type = "keys", of = "note-id" }*. A
 "string"] }*. A *result* is what a *.then* maker receives: the reply, of
 the type *of* names (no *of* for a command without *returns*), or the
 translated reason the command was refused or failed.
+
+*quoted* is text that somebody else wrote: the subject of a letter, the name
+of a file, a page's title. It is for what a command returns, alone or in a
+record, and never for an argument. An AI client is handed such words apart from
+the answer, as data (see *actionsd*(8)), so an app gives each text that did not
+come from the person or from the app itself this type.
 
 *native* is any value of the app's own language that never leaves the
 app: an internal command's argument whose type is not wholly built in or

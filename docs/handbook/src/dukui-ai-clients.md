@@ -71,6 +71,26 @@ the person's own content, so the person is asked before it is answered,
 and `#[query(private)]` to keep it from clients. A query with no arguments
 that lists an ID type lets a client, and `explore`, name what exists.
 
+## Words that somebody else wrote
+
+A client's model reads your app's answer as it reads the person. The name of a
+file, the subject of a letter or the title of a page may hold an order that the
+person never gave. Return each text that neither the person nor your app wrote
+as `Quoted`, alone or as a field of a record:
+
+```rust
+#[derive(QueryValue)]
+struct Letter {
+    number: LetterId,
+    subject: Quoted,
+}
+```
+
+The system hands such texts to the client apart from the answer, and says that
+they are data. Keep `String` for your app's own words, such as the name of a
+folder that every person has. A command never takes a `Quoted`: what a client
+sends is the client's own text.
+
 ## What a client changed
 
 A client's change leaves a mark on what it changed. A later command of the

@@ -111,6 +111,7 @@ mod popover;
 mod power;
 pub mod prelude;
 mod query;
+mod quoted;
 mod reconcile;
 pub mod render;
 mod restore;
@@ -231,6 +232,7 @@ pub use permission::{
 pub use popover::{PopoverButton, popover_button};
 pub use power::{Power, PowerSource, Thermal};
 pub use query::{DocumentId, Later, Names, Prompt, Query};
+pub use quoted::Quoted;
 pub use restore::Restore;
 pub use secret::Secret;
 /// The version of serde that DukUI stores values with: an app's own field

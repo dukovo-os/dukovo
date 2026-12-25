@@ -13,7 +13,6 @@ use mcp::connection::Key;
 use mcp::content::Block;
 use mcp::prompt::{PromptMessage, Role};
 use mcp::protocol::Reply;
-use mcp::resource::{Body, Contents};
 use mcp::server::Failure;
 use serde_json::Value;
 
@@ -196,13 +195,9 @@ impl Desk {
             let why = Failure::Internal(result::text(&answered));
             return self.answer(view, prompting.key, Err(why));
         }
-        let text = answered.structured.map_or_else(String::new, |value| value.to_string());
-        prompting.bytes += text.len();
-        let contents = Contents {
-            uri: std::mem::take(&mut prompting.uri),
-            mime_type: Some(resource::JSON.into()),
-            body: Body::Text(text),
-        };
+        let uri = std::mem::take(&mut prompting.uri);
+        let contents = result::contents(uri, action, &answered);
+        prompting.bytes += result::text(&answered).len();
         let content = Block::Embedded(contents);
         prompting.messages.push(PromptMessage { role: Role::User, content });
         if prompting.bytes > BYTES_MOST {

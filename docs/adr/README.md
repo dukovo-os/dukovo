@@ -237,3 +237,4 @@ their pull requests conflicted.
 | [1234](1234-one-folder-of-each-computer-is-for-everyone-on-it.md) | One folder of each computer is for everyone on it | Accepted |
 | [1264](1264-what-is-put-into-a-shared-folder-is-for-its-people.md) | What is put into a shared folder is for its people | Accepted |
 | [1265](1265-share-set-serves-a-folder-to-the-networks-the-computer-is-on.md) | `share set` serves a folder to the networks the computer is on | Accepted |
+| [1267](1267-the-words-of-other-people-reach-an-ai-client-as-data.md) | The words of other people reach an AI client as data | Accepted |
