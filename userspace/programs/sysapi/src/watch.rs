@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn a_folder_with_its_files_tells_nothing_of_the_folders_in_it() {
-        let folder = Folder::new("files");
+        let folder = Folder::new("below");
         fs::write(folder.0.join("plans"), "one").unwrap();
         fs::create_dir(folder.0.join("below")).unwrap();
         let watch = Watch::new().unwrap();
