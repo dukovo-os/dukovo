@@ -3,6 +3,7 @@
 
 //! The program as the `cargo` of an SDK's toolchain, which an editor starts,
 //! with a script of a shell in place of Rust's own.
+#![forbid(unsafe_code)]
 #![cfg(unix)]
 
 use std::io::Write as _;
