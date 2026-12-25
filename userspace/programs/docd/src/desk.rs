@@ -20,6 +20,9 @@ pub struct Conn(pub u64);
 /// does not answer keeps a thread each.
 const LOOKS_MAX: usize = 8;
 
+/// The most bytes of an AI client's name.
+const CLIENT_MAX: usize = 200;
+
 /// How many lines in a row that make no sense end a connection.
 const MISTAKES_MAX: u8 = 3;
 
@@ -137,6 +140,7 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
     };
     let has_ledger = work.ledger.is_some();
     let sound = is_act
+        && work.client.as_ref().is_none_or(|name| is_client(name))
         && items.iter().all(|item| is_sound(&work.act, item))
         && items.iter().filter_map(|item| item.entry.as_ref()).all(|entry| {
             // One that nobody would write down is a mistake.
@@ -148,6 +152,11 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
             .is_none_or(|name| matches!(work.act, Act::Copy | Act::Move) && ledger::is_name(name))
         && (!items.is_empty() || work.items.more);
     if sound { Ok(()) } else { Err(Refusal::Words) }
+}
+
+/// Whether an AI client can go by this name, which stands in a line of a menu.
+fn is_client(name: &str) -> bool {
+    !name.is_empty() && name.len() <= CLIENT_MAX && !name.contains(char::is_control)
 }
 
 fn is_sound(act: &Act, item: &Item) -> bool {
@@ -182,12 +191,12 @@ mod tests {
     use file_work::ledger;
     use file_work::plan::{Act, Item, Rights};
 
-    use super::{Desk, Open, check};
+    use super::{CLIENT_MAX, Desk, Open, check};
     use crate::who::Who;
 
     fn work(act: Act, items: &[Item]) -> Work {
         let items = Items { items: items.to_vec(), more: false };
-        Work { act, items, check: false, ledger: None }
+        Work { act, items, check: false, ledger: None, client: None }
     }
 
     #[test]
@@ -209,6 +218,18 @@ mod tests {
             work(Act::Copy, photos, item(&"a".repeat(ledger::ENTRY_MAX + 1))),
         ] {
             assert_eq!(refused, Err(Refusal::Words));
+        }
+    }
+
+    #[test]
+    fn a_client_goes_by_a_name_that_stands_in_a_line() {
+        let work = |name: &str| {
+            let work = work(Act::Copy, &[Item::going("/a/b", "/c/d")]);
+            check(&Work { client: Some(name.into()), ..work })
+        };
+        assert_eq!(work("Helper of Dana"), Ok(()));
+        for refused in ["", "one\ntwo", &"a".repeat(CLIENT_MAX + 1)] {
+            assert_eq!(work(refused), Err(Refusal::Words));
         }
     }
 

@@ -427,6 +427,7 @@ impl Photos {
             items: Items { items, more: false },
             check: goal.check || goal.delete_after,
             ledger: Some(LEDGER.to_owned()),
+            client: None,
         };
         Some(BringIn { folder: goal.folder.clone(), folders, work })
     }

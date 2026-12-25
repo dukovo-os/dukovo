@@ -197,7 +197,7 @@ impl Service {
         let Some(desk) = self.desks.get_mut(&conn) else { return Ok(()) };
         let Some(Open::Gathers(work)) = desk.opened(id) else { return Err(Refusal::Words) };
         let (act, ledger) = (work.act.clone(), work.ledger.clone());
-        let further = Work { act, items, check: false, ledger };
+        let further = Work { act, items, check: false, ledger, client: None };
         let is_long = work.items.items.len() + further.items.items.len() > ITEMS_MAX;
         let sound = if is_long { Err(Refusal::TooLong) } else { check(&further) };
         let more = further.items.more;
@@ -218,6 +218,7 @@ impl Service {
         let password = work.act.take_password();
         let mut order = self.items(work.act, work.items.items);
         order.plan.check = work.check;
+        order.client = work.client;
         order.plan.ledger = work.ledger.map(|name| ledger::path(&self.person.home, &name));
         let number = self.work((conn, id), order, For::New)?;
         if let Some(job) = self.jobs.get_mut(number) {

@@ -20,7 +20,7 @@ use crate::places::Places;
 use crate::scratch::{next, said};
 
 fn doing(id: u64, act: Act) -> Doing {
-    Doing { id, act, count: 1, first: "a".into(), from: None, to: None }
+    Doing { id, act, count: 1, first: "a".into(), from: None, to: None, client: None }
 }
 
 /// `done` files were done, and `left` were left out.
@@ -435,6 +435,8 @@ fn what_is_done_and_what_was_left_out_is_said_in_words() {
     let trashed = act(Act::Trash, 1, None);
     assert_eq!(said(&words::done(&trashed, &places)), "a.txt moved to the Trash");
     assert_eq!(said(&words::undo(&trashed)), "Undo moving a.txt to the Trash");
+    let by_client = Doing { client: Some("Helper".into()), ..trashed };
+    assert_eq!(said(&words::undo(&by_client)), "Undo moving a.txt to the Trash (Helper)");
     let some = |left: Vec<Left>| End { left, ended: ended(212, 2), ..*end(0) };
     let left = |why| self::left("/a", why);
     let words = |end: &End| said(&words::ended(&copied, end, &places));

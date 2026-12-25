@@ -115,7 +115,7 @@ impl World {
 
     fn does_work(&mut self, id: u32, act: Act, items: Vec<Item>) {
         let items = Items { items, more: false };
-        self.asks(ONE, id, Ask::Do(Work { act, items, check: false, ledger: None }));
+        self.asks(ONE, id, Ask::Do(Work { act, items, check: false, ledger: None, client: None }));
     }
 
     /// Copies `/a` to `/b`.
@@ -211,6 +211,28 @@ fn end(answers: &[Answer]) -> &End {
 }
 
 #[test]
+fn what_is_done_for_a_client_says_so_while_it_runs_and_in_undo() {
+    let mut world = World::new();
+    world.asks(TWO, 1, Ask::Jobs);
+    world.asks(TWO, 2, Ask::Back);
+    let items = Items { items: vec![Item::going("/a", "/b")], more: false };
+    let client = Some("Helper".to_owned());
+    let work = Work { act: Act::Copy, items, check: false, ledger: None, client: client.clone() };
+    world.asks(ONE, 1, Ask::Do(work));
+    world.on(1, "sda");
+    world.says(1, Report::Steps(vec![made("/b")]));
+    world.pass(Duration::from_secs(1));
+    let jobs = world.answers(TWO, 1);
+    let Some(Answer::Row(row)) = jobs.last() else { panic!("{jobs:?}") };
+    assert_eq!(row.doing.client, client);
+    world.says(1, Report::Ended(ended(0)));
+    world.hears(Heard::Over { job: 1 });
+    let back = world.answers(TWO, 2);
+    let Some(Answer::Back(back)) = back.last() else { panic!("{back:?}") };
+    assert_eq!(back.undo.as_ref().unwrap().client, client);
+}
+
+#[test]
 fn work_that_is_done_at_once_is_in_no_list() {
     let mut world = World::new();
     world.asks(TWO, 1, Ask::Jobs);
@@ -236,6 +258,7 @@ fn work_that_is_done_at_once_is_in_no_list() {
         first: "/a".into(),
         from: Some("/".into()),
         to: Some("/".into()),
+        client: None,
     };
     assert_eq!((&back.undo, &back.redo), (&Some(doing), &None));
     assert_eq!(world.does(), []);
@@ -270,7 +293,8 @@ fn a_ledger_is_in_the_home_and_what_is_tried_again_goes_into_it() {
     let mut world = World::new();
     let item = Item { entry: Some("x".into()), ..Item::going("/a/x", "/b/x") };
     let items = Items { items: vec![item.clone()], more: false };
-    let work = Work { act: Act::Move, items, check: true, ledger: Some("photos".into()) };
+    let work =
+        Work { act: Act::Move, items, check: true, ledger: Some("photos".into()), client: None };
     world.asks(ONE, 1, Ask::Do(work));
     let ledger = Some(file_work::ledger::path(&world.service.person.home, "photos"));
     let does = world.does();
@@ -718,7 +742,13 @@ fn whoever_makes_no_sense_is_refused() {
 fn items_come_in_lines_of_their_own() {
     let mut world = World::new();
     let items = |path: &str, more| Items { items: vec![Item::new(path)], more };
-    let work = Work { act: Act::Trash, items: items("/a", true), check: false, ledger: None };
+    let work = Work {
+        act: Act::Trash,
+        items: items("/a", true),
+        check: false,
+        ledger: None,
+        client: None,
+    };
     world.asks(ONE, 1, Ask::Do(work.clone()));
     world.asks(ONE, 1, Ask::Items(items("/b", true)));
     assert_eq!(world.does(), []);

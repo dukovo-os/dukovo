@@ -366,8 +366,15 @@ fn ctrl_z_undoes_what_was_done_last_in_any_window() {
         Ask::Undo { .. } => vec![done(None, Vec::new())],
         _ => Vec::new(),
     });
-    let last =
-        Doing { id: 3, act: Act::Move, count: 1, first: "a.txt".into(), from: None, to: None };
+    let last = Doing {
+        id: 3,
+        act: Act::Move,
+        count: 1,
+        first: "a.txt".into(),
+        from: None,
+        to: None,
+        client: None,
+    };
     let back = Back { undo: Some(last), redo: None };
     files.stage.app.run(DesktopFilesCommand::Back(Box::new(back)));
     files.click("old.txt");

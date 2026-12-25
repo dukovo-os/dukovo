@@ -513,6 +513,9 @@ file-kit-act-last = the last change
 file-kit-undo = Undo { $what }
 file-kit-redo = Redo { $what }
 
+# Any of the lines above, of what was done for an AI client, by its name.
+file-kit-for-client = { $what } ({ $client })
+
 ## What was done, in the bar at the bottom and in notices
 
 file-kit-done-copy = { $count ->

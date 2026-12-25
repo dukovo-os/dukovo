@@ -291,7 +291,7 @@ impl Play {
 
 fn work(act: Act) -> Ask {
     let items = file_work::ask::Items { items: vec![Item::new("/a")], more: false };
-    Ask::Do(file_work::ask::Work { act, items, check: false, ledger: None })
+    Ask::Do(file_work::ask::Work { act, items, check: false, ledger: None, client: None })
 }
 
 #[test]

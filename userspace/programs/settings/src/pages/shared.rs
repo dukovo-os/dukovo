@@ -336,7 +336,7 @@ impl Shares {
             Step::Ended(end) => {
                 let act = Act::Share(BTreeMap::default());
                 let (count, first) = (end.ended.of, path.to_owned());
-                let doing = Doing { id: 0, act, count, first, from: None, to: None };
+                let doing = Doing { id: 0, act, count, first, from: None, to: None, client: None };
                 self.trouble = Some(words::ended(&doing, &end, &self.known_places()));
             }
             Step::Refused(failure) if failure.is_canceled() => {}

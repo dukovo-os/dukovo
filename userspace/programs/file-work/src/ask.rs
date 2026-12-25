@@ -150,6 +150,10 @@ pub struct Work {
     /// for a copy or a move, by its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger: Option<String>,
+    /// The AI client whose call it is done for, by the name that the person
+    /// knows it by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 impl Work {
@@ -353,6 +357,9 @@ pub struct Doing {
     /// The folder they go to, or what the one item becomes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// The AI client whose call it is done for ([`Work::client`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 impl Doing {
@@ -373,6 +380,7 @@ impl Doing {
             first: named.and_then(split).map_or_default(|(_, name)| name.to_owned()),
             from: first.and_then(|item| above(&item.path)),
             to: to.and_then(|to| if whole { Some(to.to_owned()) } else { above(to) }),
+            client: None,
         }
     }
 }
@@ -479,7 +487,7 @@ mod tests {
     fn the_words_are_these() {
         let line = |ask: Ask| serde_json::to_string(&Asked { id: 7, ask }).unwrap();
         let items = Items { items: vec![Item::going("/a", "/b")], more: false };
-        let work = Work { act: Act::Copy, items, check: false, ledger: None };
+        let work = Work { act: Act::Copy, items, check: false, ledger: None, client: None };
         let said = r#"{"id":7,"ask":{"do":{"do":"copy","items":[{"path":"/a","to":"/b"}]}}}"#;
         assert_eq!(line(Ask::Do(work.clone())), said);
         let asked: Asked = serde_json::from_str(said).unwrap();

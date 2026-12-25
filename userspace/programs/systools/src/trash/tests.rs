@@ -53,11 +53,19 @@ fn end(done: u64, stayed: u64, left: Vec<Left>) -> Answer {
 
 fn throws(path: &str) -> Ask {
     let items = Items { items: vec![Item::new(path)], more: false };
-    Ask::Do(Work { act: Act::Trash, items, check: false, ledger: None })
+    Ask::Do(Work { act: Act::Trash, items, check: false, ledger: None, client: None })
 }
 
 fn row(id: u64, state: State) -> Answer {
-    let doing = Doing { id, act: Act::Trash, count: 1, first: "/a".into(), from: None, to: None };
+    let doing = Doing {
+        id,
+        act: Act::Trash,
+        count: 1,
+        first: "/a".into(),
+        from: None,
+        to: None,
+        client: None,
+    };
     Answer::Row(Box::new(Job {
         doing,
         back: false,

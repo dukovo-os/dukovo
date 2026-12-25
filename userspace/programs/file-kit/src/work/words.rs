@@ -42,6 +42,21 @@ fn folder(path: Option<&String>, places: &Places) -> Text {
 /// SANDISK", "Copying film.mkv to SANDISK".
 #[must_use]
 pub fn doing(row: &Row, places: &Places) -> Text {
+    for_client(&row.doing, under_way(row, places))
+}
+
+/// `what`, with the name of the AI client that it is done for: "Moving a.txt
+/// to Letters (Helper)".
+fn for_client(doing: &Doing, what: Text) -> Text {
+    match &doing.client {
+        Some(client) => {
+            t!("file-kit-for-client", what = what, client = names::shown(client).into_owned())
+        }
+        None => what,
+    }
+}
+
+fn under_way(row: &Row, places: &Places) -> Text {
     let doing = &row.doing;
     let (count, name) = (doing.count, first(doing));
     if row.back {
@@ -102,13 +117,13 @@ fn undone(doing: &Doing) -> Text {
 /// The line of a menu that undoes it: "Undo moving 3 items".
 #[must_use]
 pub fn undo(doing: &Doing) -> Text {
-    t!("file-kit-undo", what = undone(doing))
+    for_client(doing, t!("file-kit-undo", what = undone(doing)))
 }
 
 /// The line of a menu that does it again: "Redo moving 3 items".
 #[must_use]
 pub fn redo(doing: &Doing) -> Text {
-    t!("file-kit-redo", what = undone(doing))
+    for_client(doing, t!("file-kit-redo", what = undone(doing)))
 }
 
 /// What the bar at the bottom of a window says once something was done:

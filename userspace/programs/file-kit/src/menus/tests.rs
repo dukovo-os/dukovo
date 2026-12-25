@@ -151,7 +151,15 @@ fn the_empty_part_offers_what_can_be_made_there_and_says_why_not() {
 #[test]
 fn undo_says_what_it_undoes() {
     let window = Window::in_folder("/users/dana", []);
-    let undo = Doing { id: 1, act: Act::Move, count: 3, first: "a".into(), from: None, to: None };
+    let undo = Doing {
+        id: 1,
+        act: Act::Move,
+        count: 3,
+        first: "a".into(),
+        from: None,
+        to: None,
+        client: None,
+    };
     let around = window.around();
     assert!(line(&around.menu(), &Does::Undo).refusal.is_some());
     let menu = Around { undo: Some(&undo), ..around }.menu();

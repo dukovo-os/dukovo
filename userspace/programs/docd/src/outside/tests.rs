@@ -280,7 +280,7 @@ impl Program {
 
     fn does(&mut self, act: Act, items: Vec<Item>) -> End {
         let items = Items { items, more: false };
-        self.done(Ask::Do(Work { act, items, check: false, ledger: None }))
+        self.done(Ask::Do(Work { act, items, check: false, ledger: None, client: None }))
     }
 
     fn done(&mut self, ask: Ask) -> End {
@@ -393,6 +393,7 @@ fn an_administrator_is_asked_through_authd() {
         items: Items { items: vec![Item::new(&*a)], more: false },
         check: false,
         ledger: None,
+        client: None,
     }));
     let Answered { answer: Answer::Job(job), .. } = program.hears() else { panic!() };
     let Answer::Ended(end) = program.end(id) else { panic!() };
@@ -439,6 +440,7 @@ fn a_large_job_is_offered_again_after_a_sign_out() {
         items: Items { items: vec![Item::going(&*a, &*b)], more: false },
         check: true,
         ledger: None,
+        client: None,
     };
     let jobs = program.asks(Ask::Jobs);
     program.asks(Ask::Do(work));

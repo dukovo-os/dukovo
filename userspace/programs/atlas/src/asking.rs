@@ -203,6 +203,7 @@ mod tests {
             first: "a".into(),
             from: Some("/users/dana".into()),
             to: Some(to.into()),
+            client: None,
         };
         Row {
             doing,

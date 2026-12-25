@@ -676,12 +676,12 @@ impl Service {
     }
 
     fn items(&self, act: Act, items: Vec<Item>) -> Order {
-        Order { plan: Plan::new(act, self.person.clone()), items, steps: Vec::new() }
+        Order { plan: Plan::new(act, self.person.clone()), items, steps: Vec::new(), client: None }
     }
 
     fn steps(&self, steps: Vec<Step>, going_on: bool) -> Order {
         let plan = Plan { going_on, ..Plan::new(Act::Undo, self.person.clone()) };
-        Order { plan, items: Vec::new(), steps }
+        Order { plan, items: Vec::new(), steps, client: None }
     }
 
     /// Has every job end, since the person signed out. What is written down

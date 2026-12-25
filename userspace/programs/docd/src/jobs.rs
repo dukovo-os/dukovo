@@ -38,6 +38,8 @@ pub struct Order {
     pub items: Vec<Item>,
     /// The steps to undo.
     pub steps: Vec<Step>,
+    /// The AI client that it is done for.
+    pub client: Option<String>,
 }
 
 /// What a job is for.
@@ -346,6 +348,7 @@ pub fn doing(id: u64, order: &Order) -> Doing {
         first: items.first().and_then(path).unwrap_or_default(),
         from: common(&path),
         to: if named { items[0].to.clone() } else { common(&|item| item.to.clone()) },
+        client: order.client.clone(),
     }
 }
 

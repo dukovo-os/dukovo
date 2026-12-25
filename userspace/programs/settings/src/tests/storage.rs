@@ -128,7 +128,7 @@ fn is_emptying(ask: &Ask) -> bool {
 }
 
 fn doing(id: u64, act: Act) -> Doing {
-    Doing { id, act, count: 5, first: "a".into(), from: None, to: None }
+    Doing { id, act, count: 5, first: "a".into(), from: None, to: None, client: None }
 }
 
 /// The job with the number 7, which empties the Trash and has done `done` of

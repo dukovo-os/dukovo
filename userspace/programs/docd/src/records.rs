@@ -214,7 +214,7 @@ impl Records {
         let _: Record = from.first()?;
         let plan: Plan = from.first()?;
         check(&plan)?;
-        let mut order = Order { plan, items: Vec::new(), steps: Vec::new() };
+        let mut order = Order { plan, items: Vec::new(), steps: Vec::new(), client: None };
         order.plan.going_on = true;
         loop {
             match from.read()?.ok_or_else(cut_short)? {
@@ -329,7 +329,7 @@ mod tests {
         let person = Person { uid: 1000, home: "/users/dana".into() };
         let item = |at| Item { free: true, ..Item::going(format!("/a/{at}"), format!("/b/{at}")) };
         let items = (0..items).map(item).collect();
-        Order { plan: Plan::new(Act::Copy, person), items, steps: Vec::new() }
+        Order { plan: Plan::new(Act::Copy, person), items, steps: Vec::new(), client: None }
     }
 
     fn record(order: &Order) -> Record {

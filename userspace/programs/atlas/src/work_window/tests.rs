@@ -176,6 +176,7 @@ fn row(id: u64, state: State) -> Row {
             first: "a.jpg".into(),
             from: Some("/users/dana/pictures".into()),
             to: Some("/media/SANDISK".into()),
+            client: None,
         },
         back: false,
         administrator: false,

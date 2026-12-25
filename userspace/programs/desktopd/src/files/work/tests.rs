@@ -48,6 +48,7 @@ fn copy(id: u64, to: &str, state: State) -> Row {
         first: "/users/dana/pictures/a.jpg".into(),
         from: Some("/users/dana/pictures".into()),
         to: Some(to.into()),
+        client: None,
     };
     let progress = Some(Done { done: 120, of: 214, ..Done::default() });
     let (began, left) = (Moment::default(), 0);
