@@ -23,11 +23,6 @@ fn copies_path(app: &mut TestApp) -> bool {
     is_there
 }
 
-/// Whether what has the keyboard is a row as wide as its list.
-fn is_row(app: &mut TestApp) -> bool {
-    app.focused().and_then(|item| item.place()).is_some_and(|[_, _, width, _]| width > 400)
-}
-
 #[test]
 fn a_menu_has_no_line_that_the_person_took_out_of_it() {
     let home = home();
@@ -43,16 +38,21 @@ fn a_menu_has_no_line_that_the_person_took_out_of_it() {
 #[test]
 fn an_open_window_has_the_first_view_again_when_the_views_are_forgotten_elsewhere() {
     let home = home();
-    let folder = home.path("documents");
-    let own =
-        serde_json::json!({"folders": [{"path": folder, "look": "large-icons", "by": "name"}]});
-    home.write(views::FILE, &own.to_string());
     let mut app = atlas(&home, "documents");
-    app.press("home");
-    assert!(!is_row(&mut app), "the folder has icons");
-    home.write(views::FILE, r#"{"folders": []}"#);
+    app.press("ctrl+l");
+    app.type_text(&home.path("documents/letters"));
+    app.press("enter");
+    app.expect(Role::Row, "anna.txt");
+    app.press("ctrl+1");
+    app.expect_none(Role::ColumnHeader, "Name");
+    // The keyboard is with the window of Settings.
+    app.window(0).set_focused(false);
     wait_for(&mut app, "it keeps the view", |app| {
-        app.press("home");
-        is_row(app)
+        home.write(views::FILE, r#"{"folders": []}"#);
+        app.has(Role::ColumnHeader, "Name")
     });
+    app.window(0).set_focused(true);
+    // It comes back to the files and not to the header above them.
+    app.press("a");
+    assert_eq!(app.focused().map(|row| row.text()).as_deref(), Some("anna.txt"));
 }

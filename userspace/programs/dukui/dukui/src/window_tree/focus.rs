@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::reconcile::Retained;
+use crate::reconcile::{Retained, coming_serial};
 #[cfg(any(test, feature = "shell"))]
 use crate::widget::AnyWidget;
 use crate::window_tree::WindowTree;
@@ -116,9 +116,10 @@ pub(crate) struct Held {
     serial: Option<u64>,
     /// The serials of the nodes on the way to it, from the window's root.
     above: Vec<u64>,
-    /// The serial that the first node made by the last view shown has, or
-    /// one before it.
-    pub(super) made_from: u64,
+    /// The serial that the first node has which was made since the focus was
+    /// last put or looked for. A window shows more than one view between
+    /// two looks where a list is filled with the rows that came into sight.
+    made_from: u64,
     /// For a group, by its node's serial: its focused item's path under it.
     pub(super) remembered: HashMap<u64, Vec<usize>>,
     /// How many `remembered` may hold before the groups that have gone
@@ -385,6 +386,7 @@ impl WindowTree {
 
     /// Notes that the focus is at `path`, and which nodes are on the way.
     fn note_focus(&mut self, path: Option<Vec<usize>>) {
+        self.focus.made_from = coming_serial();
         let serial_of = |node: &Retained| node.serial;
         self.focus.serial = path.as_deref().and_then(|path| self.retained(path)).map(serial_of);
         let above = path.iter().flat_map(|path| (0..path.len()).map(|depth| &path[..depth]));
@@ -421,6 +423,12 @@ impl WindowTree {
     /// stop inside the nearest node around it that holds one. Returns the
     /// move when the focus is somewhere else now.
     pub(crate) fn refocus(&mut self) -> Option<Moved> {
+        let moved = self.find_focus_again();
+        self.focus.made_from = coming_serial();
+        moved
+    }
+
+    fn find_focus_again(&mut self) -> Option<Moved> {
         let (Some(root), Some(serial), Some(old)) =
             (self.root.as_ref(), self.focus.serial, self.focus.path.clone())
         else {
