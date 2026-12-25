@@ -102,7 +102,12 @@ impl World {
         (kinds, picture): (&'static [&'static str], Option<Picture>),
     ) {
         self.holds_button(program, at);
-        self.ask(program, move |client| client.drag_as(kinds, "carried", picture).unwrap());
+        // A pointer that moves before the desktop has read this carries
+        // nothing.
+        self.ask(program, move |client| {
+            client.drag_as(kinds, "carried", picture).unwrap();
+            client.caught_up().unwrap();
+        });
     }
 
     /// The next thing of a drag `program` hears, with its place in
