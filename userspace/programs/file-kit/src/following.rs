@@ -145,7 +145,35 @@ impl Watching {
         }
     }
 
+    /// Reads `file`, one of those that are watched. [`Watching::wait`] tells
+    /// when it holds something else than this.
+    pub(crate) fn text(&mut self, file: &Path) -> Option<&str> {
+        self.watched.look();
+        self.watched.text(file)
+    }
+
     fn now(&self) -> u64 {
         u64::try_from(self.began.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::Scratch;
+
+    #[test]
+    fn a_file_that_goes_back_to_what_it_held_before_it_was_read_is_told_of() {
+        let scratch = Scratch::new();
+        let file = std::path::PathBuf::from(scratch.path("views.json"));
+        std::fs::write(&file, "one").unwrap();
+        let mut watching = Watching::new([file.as_path()]);
+        std::fs::write(&file, "two").unwrap();
+        assert_eq!(watching.text(&file), Some("two"));
+        std::fs::write(&file, "one").unwrap();
+        let (bell, (to, _news)) = (Bell::new().unwrap(), unbounded_channel::<()>());
+        let end = Instant::now() + Duration::from_secs(20);
+        assert_eq!(watching.wait(&bell, &to, Some(end)), Woken::Changed);
+        assert_eq!(watching.text(&file), Some("one"));
     }
 }
