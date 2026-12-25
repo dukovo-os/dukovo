@@ -185,6 +185,43 @@ fn a_still_frame_changes_nothing_and_a_moving_layer_changes_where_it_was_and_is(
 }
 
 #[test]
+fn a_layer_that_draws_nothing_costs_nothing_and_those_in_it_fade_with_it() {
+    let nothing = || spec((200, 100), Arc::new(Scene::new(1.0)));
+    let card = squares(Color::rgb8(9, 9, 9), (100, 50));
+    let mut composer = composer();
+    let mut buffer = blank();
+    set(&mut composer, HEADER, nothing());
+    frame(&mut composer, 0, Mode::Layers, &mut buffer);
+    // It fades, moves and turns, and there is nothing to draw.
+    jump(&mut composer, HEADER, Property::Opacity, 0.5);
+    jump(&mut composer, HEADER, Property::Rotation, 0.3);
+    assert!(composer.sample(FRAME).damage.is_empty());
+    assert!(!composer.make_next(renderer(), &CallingThread));
+    assert_eq!((composer.made(), composer.bytes()), (0, 0));
+    // What it holds shows where it is, as much as it does.
+    jump(&mut composer, HEADER, Property::Rotation, 0.0);
+    jump(&mut composer, HEADER, Property::X, 40.0);
+    set(&mut composer, CARD, Spec { parent: Some(HEADER), ..spec((100, 50), Arc::clone(&card)) });
+    let shown = frame(&mut composer, 2 * FRAME, Mode::Layers, &mut buffer);
+    let place = PixelRect { x: 40, y: 0, width: 100, height: 50 };
+    assert_eq!(shown.damage.rects(), [place]);
+    let faded = Piece { opacity: 0.5, ..scene_at(&card, (40, 0), Some(place)) };
+    assert!(buffer == reference(&composer.base, &[faded]));
+    // Once it draws something, all of it may change, and again once it
+    // stops.
+    let all = PixelRect { x: 40, y: 0, width: 200, height: 100 };
+    set(&mut composer, HEADER, spec((200, 100), squares(Color::rgb8(200, 9, 9), (200, 100))));
+    let drawn = frame(&mut composer, 3 * FRAME, Mode::Layers, &mut buffer);
+    assert_eq!(drawn.damage.bounds(), Some(all));
+    set(&mut composer, HEADER, nothing());
+    let gone = frame(&mut composer, 4 * FRAME, Mode::Layers, &mut buffer);
+    assert_eq!(gone.damage.bounds(), Some(all));
+    assert!(buffer == reference(&composer.base, &[faded]));
+    composer.trim_unseen();
+    assert_eq!(composer.made(), 1, "the card");
+}
+
+#[test]
 fn a_change_to_a_layer_s_scene_changes_only_where_it_shows() {
     let square = |color| {
         let all = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 50.0));

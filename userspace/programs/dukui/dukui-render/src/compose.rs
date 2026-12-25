@@ -106,18 +106,30 @@ struct Placed {
     clip: PixelRect,
     /// A scroll layer's offset, in whole rows.
     scroll: i64,
+    /// Whether it draws nothing itself. The layers in it may.
+    blank: bool,
 }
 
 impl Placed {
-    /// Whether it shows at all.
+    /// Whether it shows, or the layers in it, at all.
     fn shows(&self) -> bool {
         !self.clip.is_empty() && self.opacity > 0.0
     }
+
+    /// Whether pixels of its own show.
+    fn draws(&self) -> bool {
+        self.shows() && !self.blank
+    }
+
+    /// The window's pixels that its own may change.
+    fn covers(&self) -> PixelRect {
+        if self.draws() { self.clip } else { PixelRect::default() }
+    }
 }
 
-/// Whether the layer `id` showed at the frame that gave `placed`.
-fn shows(placed: &BTreeMap<LayerId, Placed>, id: LayerId) -> bool {
-    placed.get(&id).is_some_and(Placed::shows)
+/// Whether pixels of the layer `id` showed at the frame that gave `placed`.
+fn draws(placed: &BTreeMap<LayerId, Placed>, id: LayerId) -> bool {
+    placed.get(&id).is_some_and(Placed::draws)
 }
 
 /// A window's base and layers, composed into its frames.
@@ -253,8 +265,8 @@ impl Composer {
                     order.iter().copied().filter(|id| self.placed.contains_key(id)).collect()
                 };
                 if of_before(&order) != of_before(&self.order) {
-                    for placed in self.placed.values().filter(|placed| placed.shows()) {
-                        self.pending.add(placed.clip);
+                    for placed in self.placed.values() {
+                        self.pending.add(placed.covers());
                     }
                 }
                 self.order = order;
@@ -277,12 +289,9 @@ impl Composer {
         let mut damage = std::mem::take(&mut self.pending);
         let placed: BTreeMap<LayerId, Placed> =
             self.order.iter().filter_map(|&id| Some((id, self.place(id, 0)?))).collect();
-        // Where a layer that does not show was or is, nothing changes.
-        let shown =
-            |placed: &Placed| if placed.shows() { placed.clip } else { PixelRect::default() };
         for (id, was) in &self.placed {
             if !placed.contains_key(id) {
-                damage.add(shown(was));
+                damage.add(was.covers());
             }
         }
         let mut wants = Vec::new();
@@ -290,15 +299,15 @@ impl Composer {
             let layer = &self.layers[id];
             match self.placed.get(id) {
                 Some(was) if was == now && !layer.all_changed => {
-                    if now.shows() {
+                    if now.draws() {
                         damage.join(&changed_in_window(layer, now));
                     }
                 }
                 Some(was) => {
-                    damage.add(shown(was));
-                    damage.add(shown(now));
+                    damage.add(was.covers());
+                    damage.add(now.covers());
                 }
-                None => damage.add(shown(now)),
+                None => damage.add(now.covers()),
             }
             if let Some(scrolling) = &layer.spec.scrolling {
                 let view = i64::from(layer.spec.size.1);
@@ -347,7 +356,7 @@ impl Composer {
             let (Some(layer), Some(placed)) = (self.layers.get_mut(id), self.placed.get(id)) else {
                 continue;
             };
-            if placed.shows() {
+            if placed.draws() {
                 let tools = Tools { renderer, workers, pool: &mut self.pool, reach: self.reach };
                 make(layer, placed, mode, tools);
             }
@@ -399,7 +408,9 @@ impl Composer {
             let content = Content::Group { members: 0 };
             stack.push(Piece { content, clip: Some(placed.clip), opacity });
         }
-        pieces(layer, placed, if grouped { 1.0 } else { opacity }, stack);
+        if !placed.blank {
+            pieces(layer, placed, if grouped { 1.0 } else { opacity }, stack);
+        }
         for child in children {
             self.stack_of(*child, inside, stack);
         }
@@ -466,7 +477,7 @@ impl Composer {
     /// low.
     pub fn trim_unseen(&mut self) {
         for (id, layer) in &mut self.layers {
-            if !shows(&self.placed, *id) {
+            if !draws(&self.placed, *id) {
                 drop(layer.take_pixels());
             }
         }
@@ -476,7 +487,7 @@ impl Composer {
     /// The bytes [`Composer::trim_unseen`] gives back.
     #[must_use]
     pub fn unseen_bytes(&self) -> usize {
-        let unseen = self.layers.iter().filter(|(id, _)| !shows(&self.placed, **id));
+        let unseen = self.layers.iter().filter(|(id, _)| !draws(&self.placed, **id));
         unseen.map(|(_, layer)| layer.bytes()).sum::<usize>() + self.pool.bytes()
     }
 
@@ -505,7 +516,7 @@ impl Composer {
         let (Some(layer), Some(placed)) = (self.layers.get(&id), self.placed.get(&id)) else {
             return false;
         };
-        if !placed.shows() {
+        if !placed.draws() {
             return false;
         }
         let Some(scrolling) = &layer.spec.scrolling else { return layer.picture.is_none() };
@@ -562,7 +573,9 @@ impl Composer {
         let clip = around(&transform, shown).intersect(&within).unwrap_or_default();
         let opacity = layer.value(Property::Opacity).clamp(0.0, 1.0) as f32;
         let opacity = opacity * parent.map_or(1.0, |(placed, _)| placed.opacity);
-        Some(Placed { transform, whole: whole(&transform), opacity, clip, scroll: layer.scroll() })
+        let whole = whole(&transform);
+        let (scroll, blank) = (layer.scroll(), layer.is_blank());
+        Some(Placed { transform, whole, opacity, clip, scroll, blank })
     }
 }
 
