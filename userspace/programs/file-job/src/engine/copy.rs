@@ -9,17 +9,17 @@
 use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use file_work::names;
 use file_work::plan::{Item, Moment, Seen, Step};
 use file_work::said::{NotKept, Report, Why};
+use file_work::{names, split};
 
 use super::clashes::Over;
 use super::moves::How;
 use super::{At, DEPTH_MAX, Done, Halt, Job, Next, Place, goes_into_itself};
-use crate::files::{Dress, Facts, Files, Held, Kind};
+use crate::files::{Ahead, Dress, Facts, Files, Held, Kind};
 use crate::talk::Talk;
 use crate::why::{because, is_unsupported};
 
@@ -181,6 +181,13 @@ impl Crew {
     }
 }
 
+/// A folder that is being copied.
+pub(super) struct Coming<F: Files> {
+    from: At<F>,
+    /// The names in it that are still to come, the next one last.
+    names: Vec<String>,
+}
+
 /// Why a file's content was not copied.
 enum Fault {
     Io(io::Error),
@@ -332,11 +339,21 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     fn copy_all(
         &mut self,
         from: &At<F>,
-        names: Vec<String>,
+        mut names: Vec<String>,
         at: &At<F>,
         covered: bool,
     ) -> Done<()> {
-        for name in names {
+        names.reverse();
+        self.coming.push(Coming { from: Arc::clone(from), names });
+        let done = self.copy_names(from, at, covered);
+        self.coming.pop();
+        done
+    }
+
+    /// Copies what is still to come of the folder `from`, the innermost one,
+    /// to `at`.
+    fn copy_names(&mut self, from: &At<F>, at: &At<F>, covered: bool) -> Done<()> {
+        while let Some(name) = self.coming.last_mut().and_then(|coming| coming.names.pop()) {
             self.listen()?;
             let path = from.path_of(&name);
             let facts = self.tried(&path, None, |files| files.facts(&from.folder, &name))?;
@@ -853,10 +870,12 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let (bytes, written) = (self.pace.bytes, self.batch.written);
         let rules = self.rules();
         let files = self.files;
+        let mut at = 0;
         let copied = copy_part(files, part, &rules, &mut Vec::new(), &mut |piece| {
+            at += piece;
             self.wrote(piece);
             if self.batch.fleeting && self.batch.written >= HOLDS.1 {
-                files.write_out(&part.into.folder)?;
+                self.write_out(&part.into, Some((part, at)))?;
                 self.written_out();
             }
             self.listen().map_err(Fault::Halt)
@@ -868,6 +887,40 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             Err(Fault::Halt(halt)) => Err(halt),
             copied => Ok(copied),
         }
+    }
+
+    /// Has the drive of `into` written out. Meanwhile the system reads what
+    /// is copied next, the rest of the file of `now` first, so that the drive
+    /// does not stand still until that is read.
+    fn write_out(&self, into: &At<F>, now: Option<(&Part<F>, u64)>) -> io::Result<()> {
+        let source = |dev| self.drives.get(&dev).map(|(_, drive)| &drive.source);
+        let apart = |from: &At<F>| source(from.id.0) != source(into.id.0);
+        let now = now.filter(|(part, _)| apart(&part.from)).map(|(part, at)| Ahead {
+            folder: &part.from.folder,
+            name: &part.name,
+            at,
+        });
+        let folders = self.coming.iter().rev().filter(|coming| apart(&coming.from));
+        let inside = folders.flat_map(|Coming { from, names }| {
+            names.iter().rev().map(|name| Ahead { folder: &from.folder, name, at: 0 })
+        });
+        let items = self.items.get(self.next..).unwrap_or_default().iter();
+        let items = items.map_while(|item| {
+            let (folder, name) = split(&item.path)?;
+            let from = self.places.iter().find(|at| at.path == folder && apart(at))?;
+            Some(Ahead { folder: &from.folder, name, at: 0 })
+        });
+        let next: Vec<_> = now.into_iter().chain(inside).chain(items).take(HOLDS.0).collect();
+        if next.is_empty() {
+            return self.files.write_out(&into.folder);
+        }
+        let written = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| self.files.read_ahead(&next, HOLDS.1, &written));
+            let done = self.files.write_out(&into.folder);
+            written.store(true, Ordering::Relaxed);
+            done
+        })
     }
 
     fn rules(&self) -> CopyRules {
@@ -924,7 +977,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             End::Dress(_) => None,
         });
         let Some(into) = into else { return Ok(true) };
-        let Err(e) = self.files.write_out(&into.folder) else {
+        let Err(e) = self.write_out(&into, None) else {
             self.written_out();
             return Ok(true);
         };

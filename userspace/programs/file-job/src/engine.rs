@@ -39,7 +39,7 @@ mod trash;
 mod undo;
 
 use clashes::{Met, PutAway};
-use copy::{Batch, Crew, To};
+use copy::{Batch, Coming, Crew, To};
 use moves::{Away, Carried};
 use trash::Bin;
 
@@ -184,6 +184,11 @@ pub struct Job<'a, F: Files, T: Talk> {
     bins: HashMap<u64, Option<Arc<Bin<F>>>>,
     batch: Batch<F>,
     crew: Crew,
+    /// The plan's items, and which of them is next.
+    items: &'a [Item],
+    next: usize,
+    /// The folders that are being copied, outermost first.
+    coming: Vec<Coming<F>>,
     /// The folders being written into, outermost first.
     chain: Vec<(u64, u64)>,
     hashes: RandomState,
@@ -269,6 +274,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             bins: HashMap::new(),
             batch: Batch::default(),
             crew: Crew::default(),
+            items: &[],
+            next: 0,
+            coming: Vec::new(),
             chain: Vec::new(),
             hashes: RandomState::new(),
             given: HashMap::new(),
@@ -309,12 +317,12 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     }
 
     /// Does the plan with `items`, or undoes `steps`, and says how it ended.
-    pub fn run(mut self, items: &[Item], steps: Vec<Step>) {
+    pub fn run(mut self, items: &'a [Item], steps: Vec<Step>) {
         let done = self.work(items, steps);
         self.end(done);
     }
 
-    fn work(&mut self, items: &[Item], steps: Vec<Step>) -> Done<()> {
+    fn work(&mut self, items: &'a [Item], steps: Vec<Step>) -> Done<()> {
         if self.plan.going_on || self.plan.clearing {
             self.clear(items, &steps)?;
         }
@@ -323,7 +331,10 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             Act::Undo => self.undo(steps),
             Act::Look => self.look(items),
             Act::Empty => self.empty(items),
-            _ => self.act(items),
+            _ => {
+                self.items = items;
+                self.act(items)
+            }
         }
     }
 
@@ -358,6 +369,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     fn round(&mut self, items: &[Item], done: &mut usize) -> Done<()> {
         for (at, item) in items.iter().enumerate().skip(*done) {
             self.listen()?;
+            self.next = at + 1;
             self.item(item)?;
             if self.is_settled() {
                 *done = at + 1;

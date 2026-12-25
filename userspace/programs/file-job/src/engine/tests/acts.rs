@@ -558,6 +558,37 @@ impl<F: FnMut(&mut Computer, usize)> Talk for Nobody<'_, F> {
     }
 }
 
+/// The rest of the file first, then what else is in the folders around it,
+/// then the items after.
+#[test]
+fn what_is_copied_next_is_read_while_a_stick_is_written_out() {
+    let mut computer = computer(1);
+    computer.put("/users/dana/in/a", What::File(vec![b'a'; 100]));
+    computer.put("/users/dana/in/far/b", What::File(vec![b'b'; 70]));
+    computer.put("/users/dana/in/z", file("z"));
+    computer.put("/users/dana/last", file("last"));
+    computer.put("/volumes/STICK/there", What::Folder(BTreeMap::new()));
+    let ahead = |computer: &Computer, from: &str, to: &str| {
+        let going = |name: &str| Item::going(format!("{from}/{name}"), format!("{to}/{name}"));
+        let model = Model::new(computer.clone());
+        let came = run(&model, &plan(Act::Copy), &[going("in"), going("last")], Choice::LeaveOut);
+        assert!(came.left.is_empty(), "{:?}", came.left);
+        let mut after = model.now().clone();
+        (std::mem::take(&mut after.ahead), after)
+    };
+    let (read, computer) = ahead(&computer, "/users/dana", STICK);
+    let names = |at: usize| -> Vec<(&str, u64)> {
+        read[at].iter().map(|(name, from)| (name.as_str(), *from)).collect()
+    };
+    assert_eq!(names(0), [("a", 66), ("far", 0), ("z", 0), ("last", 0)]);
+    assert_eq!(names(1), [("b", 30), ("z", 0), ("last", 0)]);
+    assert_eq!(names(2), [("last", 0)]);
+    assert_eq!(read.len(), 3);
+    // A drive that is read and written by turns would only be slower.
+    let (read, _) = ahead(&computer, STICK, &format!("{STICK}/there"));
+    assert_eq!(read, [] as [Vec<(String, u64)>; 0]);
+}
+
 #[test]
 fn a_job_goes_on_by_itself_once_the_very_drive_is_back() {
     let mut computer = computer(1);

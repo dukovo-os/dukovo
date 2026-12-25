@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -16,7 +17,7 @@ use file_work::said::NotKept;
 
 pub use others::{ELSEWHERE, Others};
 
-use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights, reach};
+use crate::files::{Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights, reach};
 use crate::why::error;
 
 mod others;
@@ -138,6 +139,8 @@ pub struct Computer {
     /// The folders that are not the person's: nothing in them can be made,
     /// renamed or removed.
     closed: BTreeSet<(u64, u64)>,
+    /// What was read ahead each time: the names, and from which byte on.
+    pub ahead: Vec<Vec<(String, u64)>>,
 }
 
 /// The files, and the computer as it was when the power went.
@@ -164,6 +167,7 @@ impl Computer {
             rng,
             now: 1000,
             closed: BTreeSet::new(),
+            ahead: Vec::new(),
         }
     }
 
@@ -853,6 +857,11 @@ impl Files for Model {
         let len = rest.len().min(to.len()).min(6);
         to[..len].copy_from_slice(&rest[..len]);
         Ok(len)
+    }
+
+    fn read_ahead(&self, next: &[Ahead<'_, Model>], _: u64, _: &AtomicBool) {
+        let next = next.iter().map(|next| (next.name.to_owned(), next.at));
+        self.now().ahead.push(next.collect());
     }
 
     fn write(&self, file: &Handle, at: u64, bytes: &[u8]) -> io::Result<()> {
