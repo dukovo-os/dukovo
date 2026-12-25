@@ -207,9 +207,8 @@ pub use controls::{
     Picture, Presence, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, Toggle,
     TokenField, TokenLook, Words, avatar, avatar_stack, button, calendar, canvas, card, choice,
     choices, combo_field, double_tap_at, facts, image, keys_label, link, meter, next_keys,
-    number_field,
-    password_field, pen_gesture, progress, search_field, slider, status_page, stepper, swatch,
-    text, text_area, text_editor, text_field, toggle, token_field,
+    number_field, password_field, pen_gesture, progress, search_field, slider, status_page,
+    stepper, swatch, text, text_area, text_editor, text_field, toggle, token_field,
 };
 pub use controls::{
     CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, Page, Tab,
