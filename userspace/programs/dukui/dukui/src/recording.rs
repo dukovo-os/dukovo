@@ -42,6 +42,13 @@ use serde::{Deserialize, Serialize};
 use crate::DateTime;
 use crate::keep::Place;
 
+/// Whether this build of DukUI keeps what enters an app: a debug build does,
+/// and one for tests. An app's commands can be written down and read back in
+/// its debug builds alone (`dukui-macros`), so in a release build a past would
+/// be of no use. Each way to one asks here first, and the compiler leaves out
+/// of the program what is then never reached.
+pub(crate) const KEPT: bool = cfg!(any(debug_assertions, test, feature = "testing"));
+
 /// The largest file read as a recording: twice what one holds.
 const LARGEST: u64 = 128 << 20;
 

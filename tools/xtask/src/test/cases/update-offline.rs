@@ -26,7 +26,7 @@ pub const CASE: Case = Case {
     cpu_model: None,
     qemu: &[],
     script: update_offline,
-    disks: &[update_file_disk(512 * 1024, "UPDATEFILE")],
+    disks: &[update_file_disk(1024 * 1024, "UPDATEFILE")],
     second: None,
 };
 

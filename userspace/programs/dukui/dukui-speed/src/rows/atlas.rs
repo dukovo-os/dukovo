@@ -91,7 +91,7 @@ pub(super) const ROWS: &[Row] = &[
         name: "folder_100000",
         about: "a folder of 100,000 files opened and left again",
         play: Play::Own {
-            ways: &[Way::Timed],
+            ways: &[Way::Timed, Way::Frames],
             measure: |stage, way, report| folder(stage, way, report, 100_000),
         },
     },
@@ -263,7 +263,7 @@ fn folder(stage: &mut Stage, way: Way, report: &mut Report, count: u32) -> Resul
     }
     // What is still to be read of a large folder is told in pieces, and each
     // may put other files on the screen.
-    time(stage, report, act, back, |screens| screens.first().copied())
+    time(stage, report, act, back, first_screen)
 }
 
 /// The clicks are on the headers of the columns. The folder is left and
@@ -289,8 +289,7 @@ fn sort(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> 
     if way != Way::Timed {
         return steps(stage, way, report, READ, in_turn(act, back));
     }
-    // The order stands with the last of them.
-    time(stage, report, act, back, |screens| screens.last().copied())
+    time(stage, report, act, back, last_screen)
 }
 
 /// A step of `act` and `back`, each with the time to end.
@@ -306,14 +305,14 @@ fn in_turn(
 }
 
 /// Does `act` and then `back`, over and over. Says the time from before `act`
-/// to the commit of the frame that `chosen` takes of those with a screen of
-/// files.
+/// to the commit of the frame that `chosen` takes of those that came, before
+/// which so many nodes were laid out.
 fn time(
     stage: &mut Stage,
     report: &mut Report,
     act: impl Fn(&mut Stage) -> Result<(), String>,
     back: impl Fn(&mut Stage) -> Result<(), String>,
-    chosen: impl Fn(&[Frame]) -> Option<Frame>,
+    chosen: impl Fn(&[Frame], u64) -> Option<Frame>,
 ) -> Result<(), String> {
     let mut times = Vec::new();
     let mut before = 0;
@@ -324,7 +323,7 @@ fn time(
         act(stage)?;
         std::thread::sleep(READ);
         let frames = told(stage)?;
-        let shown = chosen(&screens(&frames, before));
+        let shown = chosen(&frames, before);
         let shown = shown.ok_or_else(|| format!("no screen of files came in {READ:?}"))?;
         before = frames.last().map_or(before, |frame| frame.counts.nodes);
         // The first time the names are drawn that all later ones find ready.
@@ -337,17 +336,24 @@ fn time(
     Ok(())
 }
 
-/// Those of `frames` that show a screen of files anew, where `before` nodes
-/// were laid out before the first.
-fn screens(frames: &[Frame], mut before: u64) -> Vec<Frame> {
-    let mut screens = Vec::new();
+/// The first of `frames` by which a screen of files was laid out, where
+/// `before` nodes were laid out before all of them. It can take more than
+/// one: a frame shows the names that are read, and the next their dates.
+fn first_screen(frames: &[Frame], before: u64) -> Option<Frame> {
+    frames.iter().find(|frame| frame.counts.nodes.saturating_sub(before) >= SCREEN).copied()
+}
+
+/// The last of `frames` that alone laid out a screen of files anew: the one
+/// with which the order stands.
+fn last_screen(frames: &[Frame], mut before: u64) -> Option<Frame> {
+    let mut last = None;
     for frame in frames {
         if frame.counts.nodes.saturating_sub(before) >= SCREEN {
-            screens.push(*frame);
+            last = Some(*frame);
         }
         before = frame.counts.nodes;
     }
-    screens
+    last
 }
 
 /// The files in the view that the keys `view` choose, where each has the role
@@ -509,11 +515,13 @@ mod tests {
     }
 
     #[test]
-    fn a_screen_of_files_is_told_by_what_was_laid_out_for_the_frame_alone() {
-        let few = SCREEN / 3;
-        let frames = [few, few + SCREEN, 2 * few + SCREEN, 2 * few + 2 * SCREEN].map(frame);
-        let shown = |before| screens(&frames, before).iter().map(|it| it.counts.nodes).collect();
-        let all: Vec<u64> = shown(0);
-        assert_eq!(all, [few + SCREEN, 2 * few + 2 * SCREEN]);
+    fn a_screen_of_files_may_come_in_two_frames_and_an_order_stands_with_one() {
+        let half = SCREEN / 2;
+        let frames = [half, SCREEN, 2 * SCREEN, 2 * SCREEN + half].map(frame);
+        let nodes = |frame: Option<Frame>| frame.map(|frame| frame.counts.nodes);
+        assert_eq!(nodes(first_screen(&frames, 0)), Some(SCREEN));
+        assert_eq!(nodes(last_screen(&frames, 0)), Some(2 * SCREEN));
+        assert_eq!(nodes(first_screen(&frames[..1], 0)), None);
+        assert_eq!(nodes(last_screen(&frames[..2], 0)), None);
     }
 }
