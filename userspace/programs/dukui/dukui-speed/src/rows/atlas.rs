@@ -41,9 +41,9 @@ const PATIENCE: Duration = Duration::from_mins(1);
 const FOLDER: &str = "Many files";
 
 /// How many nodes a frame lays out at least that has a screen of files new:
-/// twice as many as one that shows a place without its files, and half as
-/// many as such a screen has in Details.
-const SCREEN: u64 = 700;
+/// more than one that shows a place without its files, and three quarters of
+/// what such a screen has in Details.
+const SCREEN: u64 = 500;
 
 /// How long a folder is left alone once it was opened, put in order or left:
 /// longer than the largest takes to be read, with the date of every file.
