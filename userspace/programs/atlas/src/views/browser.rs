@@ -16,7 +16,7 @@ use file_kit::places::Where;
 use super::{cells, grouped, named, rows, says};
 use crate::commands::{AtlasCommand, OnList};
 use crate::listed::{ListId, Listed};
-use crate::look::{Inset, Sign, column, sign};
+use crate::look::{Sign, column, sign};
 use crate::pane::Pane;
 use crate::parts;
 use crate::preview;
@@ -72,7 +72,7 @@ fn cell(atlas: &Atlas, id: ListId, key: &Name) -> Element<AtlasCommand> {
         name.shrink_priority(1),
         goes_on.then(|| sign(Sign::Beneath, 8.0, Token::Muted)),
     ];
-    Inset::of(2.0, 6.0).around(line.spacing(6.0).align(Align::Center))
+    line.spacing(6.0).align(Align::Center).padding(Inset::of(2.0, 6.0))
 }
 
 /// What stands in a column with no rows.
@@ -89,7 +89,7 @@ fn nothing(folder: &Folder) -> Element<AtlasCommand> {
         _ => t!("atlas-unreadable"),
     };
     let words = text(words).caption().text_align(TextAlign::Center).width(Length::Fill);
-    Inset::of(12.0, 8.0).around(words)
+    words.padding(Inset::of(12.0, 8.0))
 }
 
 /// What the chosen file `item` of the list `list` is, with what is inside it.
@@ -98,7 +98,7 @@ fn about(
     list: ListId,
     item: &Arc<Item>,
 ) -> BrowserColumn<AtlasCommand, Option<Where>> {
-    let about = Inset::of(10.0, 10.0).around(preview::about(list, item));
+    let about = preview::about(list, item).padding(10.0);
     let about = about.height(Length::Fill);
     browser_column(None, about).label(cells::name_of(atlas, list, item)).width(WIDTH)
 }

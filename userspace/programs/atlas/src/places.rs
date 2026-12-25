@@ -16,7 +16,7 @@ use file_work::phones::{Kind, Phone};
 
 use crate::commands::{About, AtlasCommand, OnList};
 use crate::common::Common;
-use crate::look::{Face, Ground, Inset, ground, press, room, sized, toned, used};
+use crate::look::{Face, Ground, ground, press, room, sized, used};
 use crate::network::page;
 use crate::pane::{Pane, PaneId};
 use crate::parts::goes_out;
@@ -168,7 +168,7 @@ pub(crate) fn drawn(
     let card = row![icon, lines];
     let card = card.spacing(11.0).align(Align::Center);
     // As high as the highest beside it.
-    ground(Ground::Card { chosen }, Inset::of(9.0, 11.0).around(card)).height(Length::Fill)
+    ground(Ground::Card { chosen }, card.padding(Inset::of(9.0, 11.0))).height(Length::Fill)
 }
 
 /// `command` as a link, by its words.
@@ -186,7 +186,7 @@ fn pressed(face: Face, command: AtlasCommand) -> crate::look::Press<AtlasCommand
 fn line(drive: &Drive, units: Units) -> Element<AtlasCommand> {
     let words = drive.line(units);
     if drive.is_nearly_full() {
-        toned(words, TextStyle::caption(), Token::Warn)
+        text(words).caption().color(Token::Warn).into_element()
     } else {
         text(words).caption().into_element()
     }
@@ -271,7 +271,7 @@ pub fn trash_line(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         sized(icon::decorative("dialog-information"), 15.0),
         wrap![text(stays), change].spacing(Space::Related).width(Length::Fill),
     ];
-    ground(Ground::Head, Inset::of(7.0, 14.0).around(line.spacing(9.0).align(Align::Center)))
+    ground(Ground::Head, line.spacing(9.0).align(Align::Center).padding(Inset::of(7.0, 14.0)))
 }
 
 #[cfg(test)]

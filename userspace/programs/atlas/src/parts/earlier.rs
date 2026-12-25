@@ -11,7 +11,7 @@ use file_kit::earlier::{Was, months};
 use file_kit::places::Where;
 
 use crate::commands::{AtlasCommand, Said};
-use crate::look::{Face, Ground, Inset, Stop, Stops, ground, press, stops, toned};
+use crate::look::{Face, Ground, Stop, Stops, ground, press, stops};
 use crate::pane::Pane;
 use crate::window::Atlas;
 
@@ -19,9 +19,9 @@ use crate::window::Atlas;
 pub fn band(atlas: &Atlas, pane: &Pane, was: &Was) -> Element<AtlasCommand> {
     let when = t!("atlas-earlier-when", when = was.words(atlas.now));
     let said = wrap![
-        toned(when, TextStyle::body().weight(Weight::Semibold), Token::Text),
-        toned(t!("atlas-earlier-may"), TextStyle::body(), Token::Muted),
-        toned(t!("atlas-earlier-may-not"), TextStyle::body(), Token::Muted),
+        text(when).style(TextStyle::body().weight(Weight::Semibold)).color(Token::Text),
+        text(t!("atlas-earlier-may")).color(Token::Muted),
+        text(t!("atlas-earlier-may-not")).color(Token::Muted),
     ]
     .spacing(Space::Tight)
     .line_spacing(0.0)
@@ -31,7 +31,7 @@ pub fn band(atlas: &Atlas, pane: &Pane, was: &Was) -> Element<AtlasCommand> {
     let content =
         col![row![said, back].spacing(Space::Related).align(Align::Start), line(atlas, pane, was)]
             .spacing(Space::Related);
-    ground(Ground::Past, Inset { top: 9.0, end: 14.0, bottom: 9.0, start: 14.0 }.around(content))
+    ground(Ground::Past, content.padding(Inset::of(9.0, 14.0)))
 }
 
 /// What goes to the folder as it is.

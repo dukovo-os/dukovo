@@ -24,7 +24,7 @@ use crate::apps::Installed;
 use crate::commands::{AtlasCommand, OnList};
 use crate::common::Common;
 use crate::listed::ListId;
-use crate::look::{Inset, app_icon, framed, sized, tag, toned};
+use crate::look::{app_icon, framed, sized, tag};
 use crate::window::Atlas;
 use crate::words;
 
@@ -239,6 +239,7 @@ impl Atlas {
 /// The heading `words` of a group of files or drives, which the list draws
 /// with an arrow and a line.
 pub fn heading(words: Text) -> Element<AtlasCommand> {
-    let words = toned(words, TextStyle::body().weight(Weight::Semibold), Token::Instruction);
-    Inset { top: 7.0, bottom: 3.0, ..Inset::default() }.around(words)
+    let words =
+        text(words).style(TextStyle::body().weight(Weight::Semibold)).color(Token::Instruction);
+    words.padding(Inset::of(7.0, 0.0).bottom(3.0))
 }

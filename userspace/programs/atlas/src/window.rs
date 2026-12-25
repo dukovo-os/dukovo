@@ -57,6 +57,11 @@ const SIZE: (f64, f64) = (980.0, 620.0);
 /// How small it can be made: every command can still be reached.
 const LEAST: (f64, f64) = (360.0, 240.0);
 
+/// How long the work that a sheet waits for goes on before the sheet shows
+/// it: most of it is quick, and a sheet that comes and goes at once is only
+/// a flash to the person.
+pub const QUIET: Duration = Duration::from_millis(400);
+
 /// A sheet of the window, with more in it than a question and its answers.
 #[derive(Clone, Debug)]
 pub enum Sheet {

@@ -27,8 +27,7 @@ use file_work::split;
 
 use crate::commands::{About, AtlasCommand};
 use crate::pane::{Left, PaneId};
-use crate::quiet::Quiet;
-use crate::window::{Atlas, Sheet};
+use crate::window::{Atlas, QUIET, Sheet};
 
 mod view;
 
@@ -61,8 +60,8 @@ pub enum OnConnecting {
     NotSame,
     /// Tries once more what failed.
     TryAgain,
-    /// Nothing was heard yet, and it is this time.
-    Waits(DateTime),
+    /// Nothing was heard for a while.
+    Waits,
     /// Escape, or Cancel.
     Leave,
     /// This was answered to the question with this number.
@@ -86,7 +85,7 @@ impl OnConnecting {
             OnConnecting::NotSame => t!("atlas-connect-not-same"),
             OnConnecting::TryAgain | OnConnecting::Again(_) => t!("atlas-connect-again"),
             OnConnecting::Leave => t!("atlas-reply-cancel"),
-            OnConnecting::To(..) | OnConnecting::Waits(_) | OnConnecting::Said(..) => return None,
+            OnConnecting::To(..) | OnConnecting::Waits | OnConnecting::Said(..) => return None,
         })
     }
 }
@@ -122,7 +121,7 @@ enum Waits {
     /// It does not.
     No,
     /// It was asked only now, and nothing shows of that.
-    Quietly(Quiet),
+    Quietly,
     /// It takes a while, which shows.
     Long,
 }
@@ -350,11 +349,9 @@ impl Connecting {
         }
     }
 
-    /// It waits at `now` as well.
-    fn still_waits(&mut self, now: DateTime) {
-        if let Waits::Quietly(quiet) = self.waits
-            && quiet.is_over(now)
-        {
+    /// It has waited for a while.
+    fn still_waits(&mut self) {
+        if self.waits == Waits::Quietly {
             self.waits = Waits::Long;
         }
     }
@@ -362,8 +359,9 @@ impl Connecting {
     /// What tells the sheet that it takes a while.
     #[must_use]
     pub fn waits(&self) -> Option<Subscription<AtlasCommand>> {
-        let is_quiet = matches!(self.waits, Waits::Quietly(_));
-        is_quiet.then(|| Quiet::looks(|now| AtlasCommand::Connecting(OnConnecting::Waits(now))))
+        let waits = after(QUIET, |_| AtlasCommand::Connecting(OnConnecting::Waits));
+        // Each question has a while of its own.
+        (self.waits == Waits::Quietly).then(|| waits.key(self.question))
     }
 }
 
@@ -442,7 +440,7 @@ impl Atlas {
         let Some(Sheet::Connect(sheet)) = &mut self.sheet else { return };
         let Some(connect) = sheet.connect.clone() else { return };
         sheet.question = next_question();
-        sheet.waits = Waits::Quietly(Quiet::from(cx.now()));
+        sheet.waits = Waits::Quietly;
         let question = sheet.question;
         let ask =
             if is_computer(&connect.to) { Ask::Shares(connect) } else { Ask::Connect(connect) };
@@ -486,7 +484,7 @@ impl Atlas {
                 self.sheet = None;
                 cx.cancel(Open);
             }
-            OnConnecting::Waits(now) => sheet.still_waits(now),
+            OnConnecting::Waits => sheet.still_waits(),
             OnConnecting::Said(question, _) if question != sheet.question => {}
             OnConnecting::Said(_, say) => match sheet.hear(say) {
                 Heard::Shown => sheet.heard = sheet.question,

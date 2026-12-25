@@ -40,11 +40,14 @@ use crate::commands::AtlasCommand;
 use crate::common::{Common, CommonCommand};
 use crate::inside;
 use crate::listed::ListId;
-use crate::look::{self, Inset, framed, sized};
+use crate::look::{self, framed, sized};
 use crate::pictured::Pictured;
 use crate::window::Atlas;
 use crate::words;
 
+/// How high the foot of the window is at least, with a button in it or with
+/// none.
+const FOOT: f64 = 46.0;
 /// How large the window opens, in points.
 const SIZE: (f64, f64) = (728.0, 648.0);
 /// How small it can be made.
@@ -431,7 +434,7 @@ impl Preview {
             (!facts.is_empty()).then(|| parts::facts(facts)),
         ];
         let card = row![picture, about.spacing(Space::Tight).shrink_priority(1)];
-        Some(Inset::of(16.0, 16.0).around(card.spacing(14.0).align(Align::Center)))
+        Some(card.spacing(14.0).align(Align::Center).padding(16.0))
     }
 
     /// "Shell script, 1 KB".
@@ -456,7 +459,7 @@ impl Preview {
         let chooses = self.from.as_ref().is_some_and(|from| from.chooses);
         let ways = if can_open && !chooses { self.ways_out() } else { Vec::new() };
         let line = row![start.width(Length::Fill).shrink_priority(1), row(ways)];
-        look::foot(line.align(Align::Center).spacing(Space::Unrelated).min_height(28.0))
+        look::foot(line.align(Align::Center).spacing(Space::Unrelated).min_height(FOOT))
     }
 
     /// The buttons at the foot: what unpacks an archive, or else the apps that

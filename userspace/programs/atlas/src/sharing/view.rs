@@ -13,7 +13,7 @@ use file_work::split;
 
 use super::{NetworkLevel, OnSharing, Sharing, bad_name, says};
 use crate::commands::{AtlasCommand, Choice};
-use crate::look::{Inset, sized};
+use crate::look::sized;
 use crate::properties::PropertiesLevel;
 use crate::properties::parts::framed;
 use file_kit::sharing::Folder;
@@ -33,7 +33,7 @@ const NAME: f64 = 220.0;
 
 /// One row of a frame.
 fn boxed(row: impl IntoElement<AtlasCommand>) -> Element<AtlasCommand> {
-    Inset::of(8.0, 10.0).around(row)
+    row.padding(Inset::of(8.0, 10.0))
 }
 
 /// The name of a folder, as it is shown.

@@ -15,7 +15,7 @@ use super::{address, name_of, search};
 use crate::commands::{About, AtlasCommand, OnTab, Said};
 use crate::halves::Halves;
 use crate::history::Along;
-use crate::look::{Face, Inset, Sign, press, sign, sized};
+use crate::look::{Face, Sign, press, sign, sized};
 use crate::pane::Pane;
 use crate::tabs::Tab;
 use crate::window::Atlas;
@@ -47,7 +47,7 @@ pub fn tabs(atlas: &Atlas) -> Element<AtlasCommand> {
     row.push(
         press(Face::Sign, words, more)
             .by_pointer()
-            .holds(Inset::of(6.0, 6.0).around(sign(Sign::Plus, SIGN, Token::Text)))
+            .holds(row![sign(Sign::Plus, SIGN, Token::Text)].padding(6.0))
             .key("more"),
     );
     row![dukui::layout::row(row).spacing(2.0).align(Align::End), spacer()]
@@ -65,16 +65,14 @@ fn tab(atlas: &Atlas, tab: &Tab<Halves>) -> Element<AtlasCommand> {
     let close = (!tab.pinned).then(|| {
         let words = t!("atlas-close-tab", name = name.clone());
         let close = AtlasCommand::Tab(id, OnTab::Close);
-        press(Face::Sign, words, close).by_pointer().holds(Inset::of(3.0, 3.0).around(sign(
-            Sign::Cross,
-            SIGN,
-            Token::Muted,
-        )))
+        press(Face::Sign, words, close)
+            .by_pointer()
+            .holds(row![sign(Sign::Cross, SIGN, Token::Muted)].padding(3.0))
     });
     let content = row![sized(icon::decorative(icon), TAB_ICON), words, close]
         .spacing(Space::Label)
         .align(Align::Center);
-    let content = Inset::of(0.0, TAB.1).around(content);
+    let content = content.padding(Inset::of(0.0, TAB.1));
     let turn = |by: isize| AtlasCommand::Tab(atlas.tabs.beside(id, by), OnTab::Show);
     press(Face::Tab { shown }, name.clone(), AtlasCommand::Tab(id, OnTab::Show))
         .middle(AtlasCommand::Tab(id, OnTab::Close))
@@ -109,7 +107,7 @@ pub fn header(atlas: &Atlas) -> Element<AtlasCommand> {
         search::field(atlas, pane),
     ];
     let row = row.spacing(Space::Related).align(Align::Center);
-    Inset { top: 0.0, end: 2.0, bottom: 5.0, start: 2.0 }.around(row).extend_glass()
+    row.padding(Inset::of(0.0, 2.0).bottom(5.0)).extend_glass()
 }
 
 fn both_names(atlas: &Atlas) -> Element<AtlasCommand> {

@@ -8,7 +8,6 @@ use file_work::network::Secret as Typed_;
 
 use super::*;
 use crate::network::tests::{Stage, place};
-use crate::quiet::QUIET;
 use crate::scratch::Scratch;
 
 /// A window at the home, which has a folder that every place leads to.
@@ -163,12 +162,11 @@ fn a_place_that_waits_is_connected_to_before_the_pane_goes_there() {
 fn it_shows_only_after_a_while_that_a_pressed_place_is_connected_to() {
     let Typed::Folder(to) = Typed::read("smb://nas/media") else { panic!() };
     let mut sheet = Connecting::to(PaneId(1), to, None, None);
-    let begun = DateTime::from(std::time::SystemTime::UNIX_EPOCH);
-    sheet.waits = Waits::Quietly(Quiet::from(begun));
-    sheet.still_waits(begun);
+    sheet.waits = Waits::Quietly;
+    assert!(sheet.waits().is_some());
     assert!(sheet.dialog().is_none());
     assert!(!sheet.state(&OnConnecting::TryAgain).is_available(), "it is asked for already");
-    sheet.still_waits(begun.plus(QUIET));
+    sheet.still_waits();
     assert!(sheet.dialog().is_some());
     assert!(sheet.waits().is_none(), "it says so once");
 }

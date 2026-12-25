@@ -17,7 +17,7 @@ use file_work::phones::Photo;
 use super::{BringIn, Looking, PhotosCommand, Size, goal};
 use crate::commands::{AtlasCommand, MenuOf};
 use crate::listed::ListId;
-use crate::look::{Face, Ground, Inset, Sign, ends, foot, ground, press, sign, sized, toned};
+use crate::look::{Face, Ground, Sign, foot, ground, press, sign, sized};
 use crate::pane::{Pane, PaneId};
 use crate::window::Atlas;
 use crate::words::none;
@@ -112,7 +112,7 @@ impl Page<'_> {
 
     /// The name of the phone, what is new on it, and which photos show.
     fn head(&self) -> Element<AtlasCommand> {
-        let name = toned(Text::data(&self.name()), TextStyle::category(), Token::Instruction);
+        let name = text(Text::data(&self.name())).category().color(Token::Instruction);
         let line = text(self.line()).caption().single_line().width(Length::Fill);
         let shows_all = self.of.photos.shows_all();
         let shown = PhotosCommand::ShowAll(shows_all).words().unwrap_or_else(none);
@@ -126,9 +126,9 @@ impl Page<'_> {
             }
         }));
         let below = row![line, shown].spacing(Space::Related).align(Align::End);
-        let head = col![name.heading_level(1), below].spacing(Space::Tight);
-        let room = Inset { top: 8.0, end: AROUND, bottom: 6.0, start: AROUND };
-        ground(Ground::Head, room.around(head))
+        let head = col![name.into_element().heading_level(1), below].spacing(Space::Tight);
+        let room = Inset::of(8.0, AROUND).bottom(6.0);
+        ground(Ground::Head, head.padding(room))
     }
 
     /// "38 new since December 1, 164 MB · 1,204 came in before".
@@ -167,7 +167,7 @@ impl Page<'_> {
         let words = text(words).width(Length::Fill);
         let line = row![sized(icon::decorative("dialog-warning"), 16.0), words, again];
         let line = line.spacing(Space::Related).align(Align::Center);
-        Some(ground(Ground::Head, Inset::of(7.0, AROUND).around(line)))
+        Some(ground(Ground::Head, line.padding(Inset::of(7.0, AROUND))))
     }
 
     /// The photos by day.
@@ -237,11 +237,15 @@ impl Page<'_> {
             (photos, videos) => t!("atlas-photos-count-both", photos = photos, videos = videos),
         };
         let style = TextStyle::body().weight(Weight::Semibold);
-        let count = toned(count, TextStyle::body(), Token::Muted);
+        let count = text(count).color(Token::Muted);
         let rule = ground(Ground::Rule, Element::empty().height(Length::Fixed(1.0)));
-        let line = row![toned(words, style, Token::Instruction), count, rule.width(Length::Fill)];
+        let line = row![
+            text(words).style(style).color(Token::Instruction),
+            count,
+            rule.width(Length::Fill)
+        ];
         let line = line.spacing(Space::Related).align(Align::Center);
-        Inset { bottom: 2.0, ..Inset::default() }.around(line)
+        line.padding(Inset::default().bottom(2.0))
     }
 
     /// The photo with the key `key`.
@@ -298,7 +302,8 @@ impl Page<'_> {
         ];
         let buttons = buttons.spacing(Space::Related).align(Align::Center);
         let above = wrap![folder, self.folders(habits.folders)].spacing(Space::Related);
-        let rows = col![above, ends(delete, buttons)].spacing(Space::Related).width(Length::Fill);
+        let rows =
+            col![above, row_ends(delete, buttons)].spacing(Space::Related).width(Length::Fill);
         // The word stands beside the first of the rows, which begin behind it.
         let to = row![text(t!("atlas-photos-to"))].align(Align::Center);
         let to = to.height(Length::Fixed(ROW));

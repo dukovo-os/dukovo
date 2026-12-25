@@ -39,7 +39,6 @@ use file_kit::work::{Docd, Failure, Step};
 
 use crate::asking::Asker;
 use crate::common::Common;
-use crate::look::Inset;
 use crate::paths;
 use crate::questions::Reply;
 use earlier::Versions;
@@ -553,8 +552,8 @@ impl Properties {
         ];
         let tabs = tabs(&self.page, PropertiesCommand::Show, pages);
         let tabs = tabs.height(Length::Fill);
-        let top = Inset { top: 8.0, end: 0.0, bottom: 0.0, start: 0.0 };
-        col![top.around(tabs).height(Length::Fill), foot()].spacing(0.0)
+        let top = Inset::default().top(8.0);
+        col![tabs.padding(top).height(Length::Fill), foot()].spacing(0.0)
     }
 
     /// A page with what it has to say first, which scrolls.
@@ -569,7 +568,7 @@ impl Properties {
     fn framed(&self, content: Element<PropertiesCommand>) -> Element<PropertiesCommand> {
         let trouble =
             self.trouble.clone().map(|why| info_bar(InfoKind::Warning, why).into_element());
-        let inside = Inset { top: 13.0, end: 16.0, bottom: 13.0, start: 16.0 }.around(content);
+        let inside = content.padding(Inset::of(13.0, 16.0));
         col![trouble, inside].spacing(0.0).width(Length::Fill)
     }
 

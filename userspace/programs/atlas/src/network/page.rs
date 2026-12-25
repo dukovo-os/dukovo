@@ -18,7 +18,7 @@ use file_work::network::{Computer, Place, State};
 use crate::commands::{About, AtlasCommand, OnList, Said};
 use crate::common::Common;
 use crate::connecting::OnConnecting;
-use crate::look::{Ground, Inset, ground, used};
+use crate::look::{Ground, ground, used};
 use crate::pane::{Pane, PaneId};
 use crate::places::{BAR, CARD, GAP, drawn, link, pictured};
 use crate::views::cells::heading;
@@ -197,7 +197,7 @@ fn of_computer(computer: &Computer, chosen: bool) -> Element<AtlasCommand> {
     ];
     let card =
         row![pictured(words::icon(computer)), lines.spacing(Space::Tight).width(Length::Fill),];
-    let card = Inset::of(9.0, 11.0).around(card.spacing(11.0).align(Align::Center));
+    let card = card.spacing(11.0).align(Align::Center).padding(Inset::of(9.0, 11.0));
     if chosen { ground(Ground::Card { chosen }, card).height(Length::Fill) } else { card }
 }
 

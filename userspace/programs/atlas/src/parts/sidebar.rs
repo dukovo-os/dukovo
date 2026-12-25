@@ -18,7 +18,7 @@ use file_work::places::EVERYONE;
 use super::name_at;
 use crate::commands::{About, AtlasCommand};
 use crate::common::Common;
-use crate::look::{Face, Inset, Sign, press, room, sign, sized, used};
+use crate::look::{Face, Sign, press, room, sign, sized, used};
 use crate::sidebar::{OnSidebar, Row, favorite_words, group, is_new, place_of, row_of};
 use crate::window::Atlas;
 use crate::words;
@@ -57,7 +57,7 @@ pub fn sidebar(atlas: &Atlas) -> Pane<AtlasCommand> {
                 .map(|_| AtlasCommand::Sidebar(OnSidebar::Press(row.clone())))
         });
     let tree = tree.into_element().accessible_name(t!("atlas-sidebar"));
-    pane(Inset::of(8.0, 4.0).around(tree).width(Length::Fixed(WIDTH)))
+    pane(tree.padding(Inset::of(8.0, 4.0)).width(Length::Fixed(WIDTH)))
         .min_width(LEAST)
         .title(t!("atlas-sidebar"))
 }
@@ -183,17 +183,13 @@ impl Atlas {
             _ => None,
         };
         let whole = match room {
-            Some(bar) => {
-                col![line, Inset { start: 22.0, end: 4.0, bottom: 3.0, top: 0.0 }.around(bar)]
-                    .spacing(1.0)
-            }
+            Some(bar) => col![line, bar.padding(Inset::default().end(4.0).bottom(3.0).start(22.0))]
+                .spacing(1.0),
             None => line,
         };
         // A group stands a little apart from the one above it.
         let above = if is_heading && *row != Row::Favorites { 6.0 } else { 2.0 };
-        Inset { top: above, bottom: 2.0, ..Inset::default() }
-            .around(whole)
-            .context_menu(self.side_menu(row))
+        whole.padding(Inset::of(above, 0.0).bottom(2.0)).context_menu(self.side_menu(row))
     }
 
     /// What stands at the end of `row`.
@@ -207,7 +203,7 @@ impl Atlas {
                     AtlasCommand::Sidebar(OnSidebar::Add),
                 );
                 let words = add.message().unwrap_or_else(words::none);
-                let plus = Inset::of(3.5, 3.5).around(sign(Sign::Plus, 9.0, Token::Muted));
+                let plus = row![sign(Sign::Plus, 9.0, Token::Muted)].padding(3.5);
                 Some(press(Face::Framed, words.clone(), add).holds(plus).tooltip(words))
             }
             Row::Folder(path) if is_new(path, &common, &self.kept.get()) => {
@@ -231,7 +227,7 @@ impl Atlas {
                 let count = self.sidebar.in_trash();
                 (count > 0).then(|| {
                     let count = text(dukui::format::number(count)).caption();
-                    Inset { end: 4.0, ..Inset::default() }.around(count)
+                    count.padding(Inset::default().end(4.0))
                 })
             }
             _ => None,
@@ -279,7 +275,7 @@ impl Atlas {
 /// The sign that sends `command`, which has a drive or a phone let go of.
 pub(crate) fn goes_out(command: AtlasCommand) -> Element<AtlasCommand> {
     let words = command.message().unwrap_or_else(words::none);
-    let picture = Inset::of(2.0, 2.0).around(sign(Sign::Eject, 11.0, Token::Muted));
+    let picture = row![sign(Sign::Eject, 11.0, Token::Muted)].padding(2.0);
     press(Face::Sign, words.clone(), command).holds(picture).tooltip(words)
 }
 

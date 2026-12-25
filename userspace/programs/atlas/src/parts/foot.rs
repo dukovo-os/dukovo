@@ -18,7 +18,7 @@ use file_kit::places::Where;
 use super::name_of;
 use crate::commands::AtlasCommand;
 use crate::listed::ListId;
-use crate::look::{Ground, Inset, ground, pairs, sized};
+use crate::look::{Ground, ground, pairs, sized};
 use crate::pane::Pane;
 use crate::places;
 use crate::views::cells;
@@ -38,7 +38,7 @@ pub fn foot(atlas: &Atlas) -> Element<AtlasCommand> {
         [item] => of_item(atlas, pane.list(), item),
         several => of_several(atlas, pane, several.len()),
     };
-    let inside = Inset::of(6.0, 14.0).around(content);
+    let inside = content.padding(Inset::of(6.0, 14.0));
     ground(Ground::Foot, inside).width(Length::Fill).accessible_name(t!("atlas-details"))
 }
 

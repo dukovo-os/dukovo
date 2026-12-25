@@ -50,7 +50,6 @@ mod preview;
 mod programs;
 mod properties;
 mod questions;
-mod quiet;
 mod recent_row;
 mod rename_many;
 #[cfg(test)]

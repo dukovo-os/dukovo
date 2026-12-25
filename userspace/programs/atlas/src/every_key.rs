@@ -19,7 +19,7 @@ use dukui::widget::{
 use file_kit::menus::Does;
 
 use crate::commands::AtlasCommand;
-use crate::look::{Ground, Inset, ground};
+use crate::look::{Ground, ground};
 
 /// The size the window opens at, in points.
 const SIZE: (f64, f64) = (1040.0, 670.0);
@@ -239,7 +239,7 @@ impl Row {
         ]
         .spacing(Space::Related)
         .align(Align::Center);
-        col![Inset::of(2.5, 0.0).around(line), rule()].spacing(0.0)
+        col![line.padding(Inset::of(2.5, 0.0)), rule()].spacing(0.0)
     }
 }
 
@@ -382,11 +382,11 @@ impl Component for EveryKey {
         ]
         .spacing(Space::Related)
         .align(Align::Center);
-        let body = Inset::of(14.0, 18.0).around(self.columns());
+        let body = self.columns().padding(Inset::of(14.0, 18.0));
         col![
-            ground(Ground::Head, Inset::of(12.0, 18.0).around(head)).width(Length::Fill),
+            ground(Ground::Head, head.padding(Inset::of(12.0, 18.0))).width(Length::Fill),
             scroll(body).into_element().height(Length::Fill).width(Length::Fill),
-            ground(Ground::Foot, Inset::of(9.0, 13.0).around(foot)).width(Length::Fill),
+            ground(Ground::Foot, foot.padding(Inset::of(9.0, 13.0))).width(Length::Fill),
         ]
         .window_title(title)
     }

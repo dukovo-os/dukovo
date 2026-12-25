@@ -23,7 +23,7 @@ use file_kit::views::View;
 use crate::commands::{About, AtlasCommand};
 use crate::kept::KeptCommand;
 use crate::listed::Listed;
-use crate::look::{Face, Ground, Inset, Sign, ground, high_as, press, sign, toned};
+use crate::look::{Face, Ground, Sign, ground, press, sign};
 use crate::pane::{Pane, PaneId, With};
 use crate::preview::Preview;
 use crate::views::cells;
@@ -60,16 +60,17 @@ pub fn recent_row(atlas: &Atlas, pane: &Pane) -> Option<Element<AtlasCommand>> {
     let first = atlas.last_opened(1).first().filter(|_| atlas.has_row(pane)).cloned()?;
     let id = pane.id();
     let words = t!("atlas-recent-row");
-    let title =
-        toned(words.clone(), TextStyle::body().weight(Weight::Semibold), Token::Instruction);
+    let title = text(words.clone())
+        .style(TextStyle::body().weight(Weight::Semibold))
+        .color(Token::Instruction);
     let hide = press(Face::Sign, t!("atlas-recent-row-hide"), AtlasCommand::Lately(OnLately::Hide));
-    let hide = hide.holds(Inset::of(4.0, 4.0).around(sign(Sign::Cross, 8.0, Token::Muted)));
+    let hide = hide.holds(row![sign(Sign::Cross, 8.0, Token::Muted)].padding(4.0));
     let head = row![title.width(Length::Fill), hide].align(Align::Center);
     let files = responsive(move |atlas: &Atlas, room: Room| files(atlas, id, room.width()));
-    let inset = Inset { top: 6.0, end: 10.0, bottom: 0.0, start: 14.0 };
-    let one = Inset::of(EDGE, EDGE).around(file(atlas, &first));
-    let files = high_as(one, files.accessible_name(words));
-    let row = col![inset.around(head), files].spacing(0.0);
+    let inset = Inset::default().top(6.0).end(10.0).start(14.0);
+    let one = row![file(atlas, &first)].padding(EDGE);
+    let files = files.accessible_name(words).height_of(one);
+    let row = col![head.padding(inset), files].spacing(0.0);
     Some(ground(Ground::Head, row))
 }
 
@@ -109,7 +110,7 @@ fn file(atlas: &Atlas, key: &Name) -> Element<AtlasCommand> {
         item.opened.map(|at| text(day(names::instant(at), atlas.now)).caption().single_line()),
     ];
     let file = file.spacing(2.0).align(Align::Center);
-    let file = Inset { top: 4.0, end: 4.0, bottom: 4.0, start: 4.0 }.around(file);
+    let file = file.padding(4.0);
     file.tooltip(cells::tip(atlas, list.id(), item))
 }
 

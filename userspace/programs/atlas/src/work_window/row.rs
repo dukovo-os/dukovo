@@ -14,7 +14,6 @@ use super::block::Block;
 use super::left::LeftOut;
 use super::{Note, WorkCommand, WorkWindow, details, left, separator_line};
 use crate::common::Common;
-use crate::look::{Inset, toned};
 
 /// The most a bar shows of work that is not over: it is full only when the
 /// work is done, and then it is gone.
@@ -28,7 +27,7 @@ impl WorkWindow {
         let unknown = Note::default();
         let note = self.notes.get(&job).unwrap_or(&unknown);
         let state = words::state(row, common.places());
-        let state = toned(state, TextStyle::body().size(13.5), Token::Instruction);
+        let state = text(state).style(TextStyle::body().size(13.5)).color(Token::Instruction);
         let bar = bar_of(row).map(|(done, held)| {
             progress(done.min(MOST)).paused(held).into_element().width(Length::Fill)
         });
@@ -47,7 +46,7 @@ impl WorkWindow {
                 .spacing(Space::Tight),
             under(row, note, &common),
         ];
-        let content = Inset::of(10.0, 14.0).around(content.spacing(Space::Related));
+        let content = content.spacing(Space::Related).padding(Inset::of(10.0, 14.0));
         let content = col![content, separator_line()].spacing(0.0);
         Block::holding(job, doing, content)
     }

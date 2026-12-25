@@ -19,7 +19,7 @@ use file_work::plan::Moment;
 
 use super::peek::{OnPeek, Peek, Peeks, Seen};
 use super::shelves::Shelf;
-use crate::look::{Inset, sized, toned};
+use crate::look::sized;
 use crate::words;
 
 /// How far each folder of an archive moves what is in it in, in points.
@@ -30,8 +30,6 @@ const ICON: f64 = 16.0;
 const DAY: f64 = 128.0;
 /// And its size.
 const SIZE: f64 = 64.0;
-/// How wide what a fact is of is, in points.
-const LABEL: f64 = 68.0;
 
 /// The text of what `peek` looks at, if it is one, with its colors; `front`
 /// is selected. A reader hears it as the text of `name`.
@@ -48,11 +46,11 @@ where
     let editor = editor.read_only(true).flat().colored(colors(said)).chosen(front);
     let editor = if said.code { editor.mono() } else { editor };
     let editor = editor.accessible_name(name);
-    let end = said.more.then(|| Inset::of(4.0, 12.0).around(quiet(t!("atlas-preview-text-more"))));
+    let end = said.more.then(|| quiet(t!("atlas-preview-text-more")).padding(Inset::of(4.0, 12.0)));
     let editor = editor.width(Length::Fill).height(Length::Fill);
     // The bar at its end stays at the edge.
-    let inset = Inset { top: 5.0, end: 0.0, bottom: 0.0, start: 8.0 };
-    Some(col![inset.around(editor).height(Length::Fill), end].spacing(0.0))
+    let inset = Inset::default().top(5.0).start(8.0);
+    Some(col![editor.padding(inset).height(Length::Fill), end].spacing(0.0))
 }
 
 /// The colors of the parts of `text`.
@@ -104,7 +102,7 @@ pub fn holds<T: Peeks>(
     let listed = peek.inside()?.names.len() as u64;
     let left = of.things.saturating_sub(listed);
     let end = (left > 0)
-        .then(|| Inset::of(4.0, 12.0).around(quiet(t!("atlas-preview-holds-more", count = left))));
+        .then(|| quiet(t!("atlas-preview-holds-more", count = left)).padding(Inset::of(4.0, 12.0)));
     Some(col![rows.accessible_name(name).height(Length::Fill), end].spacing(0.0))
 }
 
@@ -123,13 +121,13 @@ fn row_of<C: Commands>(shelf: &Shelf, now: DateTime, units: Units) -> Element<C>
         said(size, SIZE),
     ];
     let start = 10.0 + STEP * shelf.depth as f64;
-    let inset = Inset { top: 3.0, end: 10.0, bottom: 3.0, start };
-    inset.around(line.spacing(Space::Related).align(Align::Center))
+    let inset = Inset::of(3.0, start).end(10.0);
+    line.spacing(Space::Related).align(Align::Center).padding(inset)
 }
 
 /// A line that says less than what it is beside.
 pub fn quiet<C: Commands>(words: Text) -> Element<C> {
-    toned(words, TextStyle::body(), Token::Muted)
+    text(words).color(Token::Muted).into_element()
 }
 
 /// A name, as it stands over what is said of it.
@@ -139,11 +137,7 @@ pub fn strong<C: Commands>(name: Text) -> Element<C> {
 
 /// Facts, each with what it is of, one under the other.
 pub fn facts<C: Commands>(facts: Vec<(Text, Text)>) -> Element<C> {
-    let rows = facts.into_iter().enumerate().map(|(at, (label, value))| {
-        let value = text(value).max_lines(2);
-        [quiet(label).key((at, "label")), value.key((at, "value"))]
-    });
-    grid([Length::Fixed(LABEL), Length::Fill]).rows(rows).spacing(0.0)
+    dukui::facts(facts.into_iter().map(|(label, value)| (label, text(value).max_lines(2))))
 }
 
 /// How much is in the folder that `peek` looks at, and its newest file, as

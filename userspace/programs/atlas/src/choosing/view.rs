@@ -18,7 +18,7 @@ use super::{Accepts, Chooser, Foot, OnChoosing, Shown, kind_words};
 use crate::commands::{About, AtlasCommand};
 use crate::common::Common;
 use crate::history::Along as Way;
-use crate::look::{Ground, Inset, ground};
+use crate::look::{Ground, ground};
 use crate::menu::entry;
 use crate::window::Atlas;
 use crate::{parts, preview};
@@ -201,7 +201,7 @@ fn question(atlas: &Atlas, taken: &Taken) -> Element<AtlasCommand> {
         button(says(OnChoosing::Back)),
     ];
     let content = content.spacing(Space::Related).align(Align::Center);
-    ground(Ground::Asks, Inset::of(7.0, 12.0).around(content))
+    ground(Ground::Asks, content.padding(Inset::of(7.0, 12.0)))
 }
 
 /// What the program gets, if it sees nothing else.

@@ -27,7 +27,7 @@ use super::window::{From, Preview};
 use crate::commands::AtlasCommand;
 use crate::inside;
 use crate::listed::ListId;
-use crate::look::{Ground, Inset, ground, print, sized};
+use crate::look::{Ground, ground, print, sized};
 use crate::views::cells;
 use crate::window::Atlas;
 use crate::words;
@@ -62,7 +62,7 @@ pub fn pane(atlas: &Atlas) -> Element<AtlasCommand> {
             stack![words.center()].width(Length::Fill).height(Length::Fill)
         }
     };
-    let content = Inset::of(INSET, INSET).around(content).height(Length::Fill);
+    let content = content.padding(INSET).height(Length::Fill);
     ground(Ground::Side, content).height(Length::Fill).accessible_name(t!("atlas-preview"))
 }
 
@@ -106,7 +106,7 @@ fn picture(
     let pictured = atlas.pictured.get();
     let small = || pictured.get(&atlas.listed(list)?.path_of(item)?);
     let shown = match peek.and_then(Peek::picture).or_else(small) {
-        Some(picture) => print(picture, Size::new(room.width, room.height * SHARE)),
+        Some(picture) => print(picture).max_width(room.width).max_height(room.height * SHARE),
         None => match atlas.app(&atlas.common.get(), list, item) {
             Some(_) => cells::icon_of(atlas, list, item, ICON),
             None => sized(icon::decorative(kinds::icon(item)), ICON),
