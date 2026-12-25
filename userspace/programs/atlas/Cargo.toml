@@ -32,6 +32,8 @@ libc = "0.2.191"
 manifest = { path = "../manifest", features = ["bundle"] }
 # What Atlas remembers of the page that brings in photos.
 serde = { version = "1.0.229", features = ["derive"] }
+# The numbers that AI clients have of files, on the disk.
+serde_json = "1.0.140"
 settings-file = { path = "../settings-file" }
 # RustCrypto's SHA-256 (MIT OR Apache-2.0), the checksum of a file.
 sha2 = { version = "0.10.9", default-features = false }
@@ -40,8 +42,6 @@ sysapi = { path = "../sysapi" }
 uninstall = { path = "../uninstall" }
 
 [dev-dependencies]
-# What a docd that a test plays hears and answers.
-serde_json = "1.0.140"
 # Windows driven without a window server, with golden pictures.
 dukui = { path = "../dukui/dukui", features = ["shell", "testing", "unstable-widget-api"] }
 file-versions = { path = "../file-versions", features = ["testing"] }

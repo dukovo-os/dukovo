@@ -29,6 +29,7 @@ use finding::text::PlainText;
 use finding::walk::{self, Look};
 use sysapi::poll::{PollFd, poll_until};
 
+pub use self::first::Firsts;
 use self::rows::Rows;
 use super::Phase;
 use super::line::{Errand, Line, Over};

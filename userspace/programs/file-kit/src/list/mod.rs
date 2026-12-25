@@ -51,6 +51,7 @@ mod looking;
 mod named;
 mod news;
 mod only;
+mod page;
 mod reader;
 #[cfg(test)]
 mod reader_tests;
@@ -72,16 +73,18 @@ use crate::order::{Group, Order, Rank, Ranking};
 use crate::search::{Finder, Progress, Search};
 use crate::work::{Docd, Failure};
 
-pub(crate) use by_docd::local_time;
+pub use by_docd::local_time;
+pub use by_findd::Firsts;
 pub use counting::inside;
 use fitting::Pattern;
 pub use item::{Access, Facts, Found, FoundIn, InTrash, Inside, Item, Leads, May, There, What};
 use line::Line;
-pub use named::at;
+pub use named::{at, in_full};
 pub use news::News;
 use news::Told;
 use only::Shows;
 pub use only::{Only, ends};
+pub use page::{Page, hidden_in, is_hidden, page};
 use rows::Rows;
 
 /// The most changed rows that are put in their places at once. More are

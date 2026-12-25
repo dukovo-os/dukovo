@@ -37,8 +37,9 @@ mod thread;
 mod thrown;
 pub mod words;
 
+use std::future::poll_fn;
 use std::path::PathBuf;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker, ready};
 use std::thread::{Thread, current, park_timeout};
@@ -148,21 +149,28 @@ impl<T> Told<T> {
     /// Waits `at_most` this long for the next answer, for what a window
     /// cannot be made without.
     pub fn wait(&mut self, at_most: Duration) -> Option<T> {
-        let until = Instant::now() + at_most;
-        let waker = Waker::from(Arc::new(Waits(current())));
-        let mut context = Context::from_waker(&waker);
-        loop {
-            if let Poll::Ready(answer) = self.answers.poll_recv(&mut context) {
-                return answer;
-            }
-            let left = until.checked_duration_since(Instant::now())?;
-            park_timeout(left);
-        }
+        wait_for(poll_fn(|context| self.answers.poll_recv(context)), at_most).flatten()
     }
 
     /// The same, with None at the end, once docd says no more.
     pub fn with_end(self) -> WithEnd<T> {
         WithEnd(Some(self))
+    }
+}
+
+/// Waits `at_most` this long for the answer to what docd is `asked`, on a
+/// thread that may.
+pub fn wait_for<T>(asked: impl Future<Output = T>, at_most: Duration) -> Option<T> {
+    let until = Instant::now() + at_most;
+    let waker = Waker::from(Arc::new(Waits(current())));
+    let mut context = Context::from_waker(&waker);
+    let mut asked = pin!(asked);
+    loop {
+        if let Poll::Ready(answer) = asked.as_mut().poll(&mut context) {
+            return Some(answer);
+        }
+        let left = until.checked_duration_since(Instant::now())?;
+        park_timeout(left);
     }
 }
 
@@ -221,7 +229,13 @@ impl Docd {
     /// The same, with each copy read back from the drive and compared if
     /// `check` says so.
     pub fn act_checked(&self, act: Act, items: Vec<Item>, check: bool) -> Told<Step> {
-        self.work(Work { act, items: Items { items, more: false }, check, ledger: None })
+        self.work(Work {
+            act,
+            items: Items { items, more: false },
+            check,
+            ledger: None,
+            client: None,
+        })
     }
 
     /// Does `work`, with all there is to say of it.
@@ -262,6 +276,12 @@ impl Docd {
         self.0.said(Say { job, say }).await
     }
 
+    /// The same for who does not wait to hear whether docd took it, as the
+    /// job may be over by then.
+    pub fn tell(&self, job: u64, say: Saying) {
+        self.0.tell(Say { job, say });
+    }
+
     /// The names that were taken in the job with the number `job`.
     ///
     /// # Errors
@@ -293,7 +313,11 @@ impl Docd {
     }
 
     /// What is in the Trash of each drive.
-    pub(crate) async fn trashed(&self) -> Result<Vec<Trashed>, Failure> {
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not say.
+    pub async fn trashed(&self) -> Result<Vec<Trashed>, Failure> {
         self.0.trash().await
     }
 

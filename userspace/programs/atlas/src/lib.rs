@@ -22,6 +22,7 @@ mod asked;
 mod asking;
 mod bring_in;
 mod choosing;
+mod clients;
 pub mod commands;
 pub mod common;
 mod connecting;

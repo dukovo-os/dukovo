@@ -31,6 +31,7 @@ use file_kit::search::Search;
 use file_work::split;
 
 use crate::address::path;
+use crate::clients::Files;
 use crate::commands::AtlasCommand;
 use crate::common::Common;
 use crate::halves::Halves;
@@ -50,7 +51,8 @@ const BY_SIZE: &str = "by-size";
 const BRING_IN: &str = "bring-in";
 
 /// Runs Atlas until its last window is closed, and longer while a drive is
-/// being ejected: what comes of that is still to be told.
+/// being ejected or an AI client has work done: what comes of that is still
+/// to be told.
 ///
 /// # Errors
 ///
@@ -64,6 +66,7 @@ pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
     App::new(ID)
         .model_with(common)
         .model_with(|| Pictured::new(Shared::of_app()))
+        .model_with(|| Files::new(Shared::of_app()))
         .stored::<Kept>()
         .window(|| Atlas::first().window())
         .opens_links(|link| Atlas::of_link(link).map(Atlas::window))
@@ -93,7 +96,7 @@ pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
         })
         .opens_links(|link| (own(link)? == choosing::LINK).then(|| choosing::of_link(link))?)
         .on_open(AtlasCommand::Came)
-        .stays_while(|common: &Common| common.asking().any_eject())
+        .stays_while(Files::has_work)
 }
 
 /// What `link` names, if it is one of Atlas's own.

@@ -31,7 +31,8 @@ use dukui::{Commands, Subscription, Text, t};
 use file_work::drives::{Drive as Said, Kind, List, State, Whose};
 
 pub use asking::{ask, ask_at, refused};
-pub(crate) use mounts::{Mounts, is_attached_at};
+pub use mounts::Mounts;
+pub(crate) use mounts::is_attached_at;
 
 use crate::following::{Caller, Following};
 use crate::menus::Goal;

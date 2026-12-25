@@ -27,3 +27,5 @@ tasks = [
 # connects to another computer, for Settings.
 pages = ["choose", "names", "password", "following", "recent", "connect"]
 links = "atlas"
+# What AI clients know it by (actionsd(8)).
+app = "org.dukovo.atlas"

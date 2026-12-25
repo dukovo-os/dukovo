@@ -1176,3 +1176,76 @@ atlas-line-everyone = Files here are for { $people ->
 }
 atlas-shared-empty = Nobody shares a folder with you
 atlas-shared-empty-why = A folder that somebody here shares with you is listed here.
+
+# What AI clients can do with files. A card asks the person: "Helper wants
+# Atlas to: Move plan.txt to Letters", or, for a look, "Helper wants to read
+# from Atlas: the names in Documents".
+files-show = Show
+    .card = Show { $file }
+files-open = Open
+    .card = Open { $file }
+files-new-folder = New folder
+    .card = Make the folder { $name } in { $folder }
+files-rename = Rename
+    .card = Rename { $file } to { $name }
+files-copy = Copy
+    .card = Copy { $files } to { $folder }
+files-move = Move
+    .card = Move { $files } to { $folder }
+files-trash = Move to the Trash
+    .card = Put { $files } in the Trash
+files-put-back = Put back
+    .card = Put { $files } back where it was
+files-compress = Compress
+    .card = Pack { $files } into the ZIP file { $name }
+files-query-places = Read where your folders are
+    .card = where your folders are
+files-query-drives = Read which drives there are
+    .card = which drives there are
+files-query-at = Look for a file at a path
+    .card = what is at { $path }
+files-query-list = Read the names in a folder
+    .card = { $from ->
+        [none] the names in { $folder }
+       *[other] the names in { $folder }, from number { $from } on
+    }
+files-query-details = Read the details of a file
+    .card = the details of { $file }
+files-query-search = Search for files
+    .card = { $folder ->
+        [none] the files that { $words } finds
+       *[other] the files in { $folder } that { $words } finds
+    }
+files-query-trashed = Read what is in the Trash
+    .card = what is in the Trash
+
+# The folders on such a card.
+atlas-client-card-from = From
+atlas-client-card-to = To
+# In Undo and in the list of work, for one that gave no name.
+atlas-client-nameless = AI client
+
+# What a client hears.
+atlas-client-hidden = This is hidden, and Atlas shows AI clients nothing that is hidden.
+atlas-client-far = This is on another computer or a phone. Atlas lets AI clients use the files of this computer alone.
+atlas-client-outside = This is not among the person's own files, in the folder For everyone or on a drive. Atlas lets AI clients use those alone.
+atlas-client-no-number = No file has this number. The numbers are those that the lists and searches gave. Ask again for the folder that it is in.
+atlas-client-changed = This file is no longer there, or another one has its place. List the folder again.
+atlas-client-in-trash = This is in the Trash. Put it back first.
+atlas-client-not-in-trash = This is not in the Trash.
+atlas-client-there = It is in that folder already.
+atlas-client-dot = A name cannot begin with a dot: the file would be hidden.
+atlas-client-no-files = Say which files.
+atlas-client-too-many = This is more than { $most } files. Ask for fewer at a time.
+atlas-client-busy = Atlas has as much work for AI clients as it does at once. Wait until some of it is done.
+atlas-client-administrator = This needs an administrator. The person can do it in Atlas.
+atlas-client-fails = It could not be done.
+atlas-client-stopped = The person stopped it.
+atlas-client-acts = This is a program, a script or an app to install, which Atlas starts for the person alone.
+atlas-client-no-folder = This is not a folder.
+atlas-client-no-app = No app opens files of this kind.
+atlas-client-folder = This is a folder. Show it, or list what is in it.
+atlas-client-no-search = The search does not answer. Try again in a moment, or list the folder.
+atlas-client-progress = { $done } of { $of } done
+atlas-client-queued = It waits for other work to be done
+atlas-client-waits = It waits for the person, who sees why in the window with the work

@@ -1,0 +1,154 @@
+format = 1
+prefix = "files"
+owner = "model"
+
+[commands.show]
+flags = ["view", "local", "long"]
+description = "Shows a file or a folder to the person, in a window of Atlas."
+args = [{ name = "file", type = "file-id", description = "Its number." }]
+
+[commands.open]
+flags = ["local", "long"]
+description = "Opens a file with the app that opens its kind. A program or a script is not started."
+args = [{ name = "file", type = "file-id", description = "Its number." }]
+
+[commands.new-folder]
+flags = ["local"]
+description = "Makes a new folder. Where the name is taken it gets a number behind it, as in all of these."
+args = [{ name = "folder", type = "file-id", description = "The number of the folder that it goes in." }, { name = "name", type = "string", description = "Its name." }]
+returns = "client-done"
+
+[commands.rename]
+flags = ["local"]
+description = "Gives a file or a folder another name."
+args = [{ name = "file", type = "file-id", description = "Its number." }, { name = "name", type = "string", description = "The new name, with its ending." }]
+returns = "client-done"
+
+[commands.copy]
+flags = ["local", "long"]
+description = "Copies files and folders into a folder."
+args = [{ name = "files", type = "list", of = "file-id", description = "Their numbers, 200 at the most." }, { name = "folder", type = "file-id", description = "The number of the folder." }]
+returns = "client-done"
+
+[commands.move]
+flags = ["local", "long"]
+description = "Moves files and folders into a folder."
+args = [{ name = "files", type = "list", of = "file-id", description = "Their numbers, 200 at the most." }, { name = "folder", type = "file-id", description = "The number of the folder." }]
+returns = "client-done"
+
+[commands.trash]
+flags = ["local", "long"]
+description = "Puts files and folders in the Trash. They can be put back."
+args = [{ name = "files", type = "list", of = "file-id", description = "Their numbers, 200 at the most." }]
+returns = "client-done"
+
+[commands.put-back]
+flags = ["local", "long"]
+description = "Puts files and folders in the Trash back to where they were."
+args = [{ name = "files", type = "list", of = "file-id", description = "Their numbers, as the list of the Trash gave them." }]
+returns = "client-done"
+
+[commands.compress]
+flags = ["local", "long"]
+description = "Packs files and folders into a ZIP file beside the first of them."
+args = [{ name = "files", type = "list", of = "file-id", description = "Their numbers, 200 at the most." }, { name = "name", type = "string", description = "The name of the ZIP file." }]
+returns = "client-done"
+
+[internal.goes-on]
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[internal.done]
+args = [{ name = "0", type = "u32" }, { name = "1", type = "result", of = "client-done" }]
+
+[internal.opened]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.found]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.opens]
+args = [{ name = "value", type = "result", of = "string" }]
+value = "value"
+
+[queries.places]
+description = "The folders that every person has, such as Documents and Downloads, and how many drives there are."
+returns = "client-places"
+
+[queries.drives]
+flags = ["sensitive", "local"]
+description = "The drives of this computer."
+returns = { type = "list", of = "client-drive" }
+
+[queries.at]
+flags = ["sensitive", "local"]
+description = "The file or folder at a path that the person said, such as ~/documents/plan.txt."
+args = [{ name = "path", type = "string" }]
+returns = "client-file"
+
+[queries.list]
+flags = ["sensitive", "local"]
+description = "What is in a folder, 200 rows at a time."
+args = [{ name = "folder", type = "file-id" }, { name = "from", type = "option", of = "u32" }]
+returns = "client-folder"
+
+[queries.details]
+flags = ["sensitive", "local"]
+description = "All that is known of a file or folder, but not what is in it."
+args = [{ name = "file", type = "file-id" }]
+returns = "client-details"
+
+[queries.search]
+flags = ["sensitive", "local"]
+description = "The files in a folder, however deep, or in the whole home, whose name or content has some words."
+args = [{ name = "words", type = "string" }, { name = "folder", type = "option", of = "file-id" }]
+returns = "client-matches"
+
+[queries.trashed]
+flags = ["sensitive", "local"]
+description = "What is in the Trash, 200 at the most, the last first."
+returns = "client-trash"
+
+[types.client-details]
+fields = [{ name = "name", type = "quoted" }, { name = "folder", type = "quoted" }, { name = "kind", type = "string" }, { name = "size", type = "option", of = "u64" }, { name = "changed", type = "option", of = "date-time" }, { name = "made", type = "option", of = "date-time" }, { name = "owner", type = "quoted" }, { name = "may-open", type = "bool" }, { name = "may-change", type = "bool" }, { name = "came-from", type = "option", of = "quoted" }, { name = "leads-to", type = "option", of = "quoted" }]
+
+[types.client-done]
+fields = [{ name = "files", type = "list", of = "client-made" }, { name = "left", type = "list", of = "client-left" }, { name = "stopped", type = "bool" }]
+
+[types.client-drive]
+fields = [{ name = "folder", type = "option", of = "file-id" }, { name = "name", type = "quoted" }, { name = "kind", type = "string" }, { name = "size", type = "option", of = "u64" }, { name = "free", type = "option", of = "u64" }]
+
+[types.client-file]
+fields = [{ name = "file", type = "file-id" }, { name = "name", type = "quoted" }, { name = "kind", type = "string" }, { name = "size", type = "option", of = "u64" }, { name = "changed", type = "option", of = "date-time" }]
+
+[types.client-folder]
+fields = [{ name = "files", type = "list", of = "client-file" }, { name = "of", type = "u32" }, { name = "next", type = "option", of = "u32" }]
+
+[types.client-left]
+fields = [{ name = "name", type = "quoted" }, { name = "why", type = "string" }]
+
+[types.client-made]
+fields = [{ name = "file", type = "file-id" }, { name = "name", type = "quoted" }]
+
+[types.client-match]
+fields = [{ name = "file", type = "file-id" }, { name = "name", type = "quoted" }, { name = "folder", type = "quoted" }, { name = "kind", type = "string" }, { name = "size", type = "option", of = "u64" }, { name = "changed", type = "option", of = "date-time" }, { name = "line", type = "option", of = "quoted" }]
+
+[types.client-matches]
+fields = [{ name = "files", type = "list", of = "client-match" }, { name = "whole", type = "bool" }]
+
+[types.client-place]
+fields = [{ name = "folder", type = "file-id" }, { name = "name", type = "string" }]
+
+[types.client-places]
+fields = [{ name = "places", type = "list", of = "client-place" }, { name = "drives", type = "u32" }]
+
+[types.client-trash]
+fields = [{ name = "files", type = "list", of = "client-trashed" }, { name = "of", type = "u32" }]
+
+[types.client-trashed]
+fields = [{ name = "file", type = "file-id" }, { name = "name", type = "quoted" }, { name = "from", type = "quoted" }, { name = "is-folder", type = "bool" }, { name = "size", type = "option", of = "u64" }, { name = "thrown", type = "option", of = "date-time" }]
+
+[types.file-id]
+type = "u32"

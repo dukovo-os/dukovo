@@ -130,6 +130,11 @@ impl Client {
         answer.await.unwrap_or(Err(Failure::NoService))
     }
 
+    pub(super) fn tell(&self, say: Say) {
+        let (sender, _) = oneshot::channel();
+        self.request(Ask::Say(say), Sink::Said(sender));
+    }
+
     pub(super) async fn clashes(&self, job: u64) -> Result<Vec<Clash>, Failure> {
         let (sender, answer) = oneshot::channel();
         self.request(Ask::Clashes { job }, Sink::Clashes((Vec::new(), sender)));

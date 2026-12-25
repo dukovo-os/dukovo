@@ -237,5 +237,7 @@ their pull requests conflicted.
 | [1234](1234-one-folder-of-each-computer-is-for-everyone-on-it.md) | One folder of each computer is for everyone on it | Accepted |
 | [1264](1264-what-is-put-into-a-shared-folder-is-for-its-people.md) | What is put into a shared folder is for its people | Accepted |
 | [1265](1265-share-set-serves-a-folder-to-the-networks-the-computer-is-on.md) | `share set` serves a folder to the networks the computer is on | Accepted |
+| [1266](1266-a-program-of-the-system-is-used-by-ai-clients-as-an-app-is-and-proves-itself-by-the-process-that-connects.md) | A program of the system is used by AI clients as an app is, and proves itself by the process that connects | Accepted |
 | [1267](1267-the-words-of-other-people-reach-an-ai-client-as-data.md) | The words of other people reach an AI client as data | Accepted |
+| [1268](1268-an-ai-client-works-on-files-by-numbers-within-what-the-person-sees-of-their-own.md) | An AI client works on files by numbers, within what the person sees of their own | Accepted |
 | [1269](1269-what-the-desktop-opens-by-itself-opens-behind-the-window-in-use.md) | What the desktop opens by itself opens behind the window in use | Accepted |

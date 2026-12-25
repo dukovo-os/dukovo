@@ -44,7 +44,7 @@ pub struct EveryKey {
 #[commands(prefix = "atlas-keys")]
 pub enum KeysCommand {
     /// Closes the window.
-    #[command(shortcut = "Escape")]
+    #[command(not_scriptable, shortcut = "Escape")]
     Close,
     /// Something was typed to find.
     #[command(internal)]

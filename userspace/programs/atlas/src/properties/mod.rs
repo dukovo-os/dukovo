@@ -177,9 +177,10 @@ pub struct Properties {
 #[commands(prefix = "atlas-properties")]
 pub enum PropertiesCommand {
     /// Closes the window.
-    #[command(shortcut = "escape")]
+    #[command(not_scriptable, shortcut = "escape")]
     Close,
     /// Shows this page.
+    #[command(not_scriptable)]
     Show(PropertiesPage),
     /// The disk was read.
     #[command(internal)]
@@ -246,8 +247,10 @@ pub enum PropertiesCommand {
     #[command(internal)]
     PointedTo(Option<String>),
     /// Shows in Atlas what the link leads to.
+    #[command(not_scriptable)]
     ShowTarget,
     /// What a line of the list may do.
+    #[command(not_scriptable)]
     Level {
         /// Whom the line is about.
         whom: PropertiesWhom,
@@ -256,13 +259,16 @@ pub enum PropertiesCommand {
         value: PropertiesLevel,
     },
     /// Whether the file may be run as a program.
+    #[command(not_scriptable)]
     Run(bool),
     /// Whether changes go to everything inside the folder too.
+    #[command(not_scriptable)]
     Inside(bool),
     /// Folds the detailed rights out, or in.
     #[command(internal)]
     Detailed(bool),
     /// One of the nine detailed rights.
+    #[command(not_scriptable)]
     Bit {
         /// Which.
         bit: u64,
@@ -271,12 +277,16 @@ pub enum PropertiesCommand {
         value: bool,
     },
     /// Asks who is to be added to the list.
+    #[command(not_scriptable)]
     AddPerson,
     /// This one of those that can be added.
+    #[command(not_scriptable)]
     Pick(PropertiesWhom),
     /// Adds the one that was picked.
+    #[command(not_scriptable)]
     Add,
     /// Closes the dialog in front.
+    #[command(not_scriptable)]
     Cancel,
     /// Docd told of work with this number.
     #[command(internal)]
@@ -285,6 +295,7 @@ pub enum PropertiesCommand {
     #[command(internal)]
     Told(Result<(), Failure>),
     /// Ejects the drive, after the questions there may be.
+    #[command(not_scriptable)]
     Eject,
     /// An answer to the question in front, with the words on its button.
     #[command(internal)]
@@ -293,6 +304,7 @@ pub enum PropertiesCommand {
     #[command(internal)]
     AskEmpty,
     /// Lets everyone here use the drive, or only the person.
+    #[command(not_scriptable)]
     Everyone(bool),
     /// The versions of the file from before, or why they cannot be read.
     #[command(internal)]
@@ -301,16 +313,19 @@ pub enum PropertiesCommand {
     #[command(internal)]
     PickVersion(SelectionChange<String>),
     /// Puts the version that is chosen in the place of the file.
+    #[command(not_scriptable)]
     PutVersionBack,
     /// It goes back by this work.
     #[command(internal)]
     Return(Result<Back, Text>),
     /// Shows what is in the version that is chosen.
+    #[command(not_scriptable)]
     PreviewVersion,
     /// That is this file, which is from before if it says when.
     #[command(internal)]
     ShowVersion(Option<Arc<Item>>, Option<Was>),
     /// Asks for a folder to copy the version to that is chosen.
+    #[command(not_scriptable)]
     CopyVersion,
     /// The version at the path goes into this folder, if one was chosen.
     #[command(internal)]
@@ -327,8 +342,10 @@ pub enum PropertiesCommand {
         is_answered: bool,
     },
     /// Undoes the act with this number.
+    #[command(not_scriptable)]
     TakeBack(u64),
     /// Opens the settings that say what is copied, and how often.
+    #[command(not_scriptable)]
     StorageSettings,
 }
 

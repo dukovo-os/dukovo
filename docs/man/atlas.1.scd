@@ -91,6 +91,26 @@ An app that opens or saves a file shows a window of Atlas over its own. The app
 hears only of what you choose there, and keeps it in its hands until you take it
 back in *settings*(1), on the page _Default apps_.
 
+# AI CLIENTS
+
+A program that acts for you, which you let use Atlas (*actions*(1)), can look at
+your files and work on them: list folders, search, read the details of a file,
+show a file to you, open one with its app, make folders, rename, copy, move,
+pack into a ZIP, and put files in the Trash and back. A card asks you before
+each look and each change, and names the files and their folders. The window
+with the running work shows what takes longer, where you can stop it, and
+_Ctrl+Z_ in Atlas takes it back.
+
+A client reaches your home, the folder For everyone and drives. It has nothing
+that is hidden and nothing that is on another computer or a phone. It cannot
+read what is in a file through Atlas, empty the Trash, delete for good, change
+who may use a file, share, or eject a drive, and nothing it asks for opens the
+administrator's prompt. Where a name is taken, what it makes gets a number
+behind its name.
+
+Atlas has to be opened from the desktop for this. One that was started in a
+terminal answers no client.
+
 # KEYS
 
 _Ctrl+?_ opens a window with every key that does something in Atlas. The
@@ -123,8 +143,12 @@ _{old}_ for the name it had. The ending of a name stays.
 _~/.local/state/files/_
 	The views of folders and the folders opened lately.
 
+_$XDG_RUNTIME_DIR/atlas/numbers_
+	The numbers by which AI clients name files, until you sign out.
+
 # SEE ALSO
 
-*desktop*(1), *open*(1), *settings*(1), *files.json*(5), *docd*(8), *launchers*(5)
+*actions*(1), *desktop*(1), *open*(1), *settings*(1), *files.json*(5),
+*actionsd*(8), *docd*(8), *launchers*(5)
 
 The handbook's chapter "Your files" tells how to use it.

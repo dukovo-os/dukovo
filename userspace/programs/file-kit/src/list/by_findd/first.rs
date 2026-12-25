@@ -2,15 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The first files that some words find, asked for once: for a list that has
-//! room for a few and is made anew with each letter, as the Super menu's is.
+//! room for a few and is made anew with each letter, as the Super menu's is,
+//! and for an AI client, which shows none.
 
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use file_work::split;
-use finding::ask::{Answer, Ask, Find, Inside, Row as File};
-use finding::client::connect;
+use finding::ask::{Answer, Ask, Find, Inside, LINES_MOST, Row as File};
+use finding::client::{Answers, Asks, connect};
+use finding::lines::Line;
 use finding::order::Why;
 use finding::question::Question;
 use sysapi::poll::wait_readable;
@@ -24,6 +26,18 @@ use crate::search::Finder;
 /// How long findd(8) has to answer. It knows the index by heart, so one that
 /// takes longer has something wrong with it.
 const PATIENCE: Duration = Duration::from_secs(3);
+/// How long it has where it may have to walk through a folder. Whoever asked
+/// has what was found by then.
+const WALKS: Duration = Duration::from_secs(7);
+
+/// What was found in a folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Firsts {
+    /// The files, the best first.
+    pub rows: Vec<Arc<Item>>,
+    /// Whether there was the time to look at all of the folder.
+    pub whole: bool,
+}
 
 impl Finder {
     /// The files of the index that `typed` finds, the best first and no more
@@ -46,34 +60,126 @@ impl Finder {
         }
         let find =
             Find { question, folders: Vec::new(), inside: Inside::Index, hidden: false, most };
-        let mut files = self.ask(find, &goes_on)?;
-        files.sort_by_cached_key(|file| file.rank(&[]));
-        let mut eye = Eye::new(Language::of_person());
-        eye.look_around("/");
-        let mut folders = Folders::default();
-        let rows = files.iter().take_while(|_| goes_on());
-        Ok(rows.filter_map(|file| row(&mut eye, &mut folders, file)).map(Arc::new).collect())
+        let mut asked = Asked::new(self, PATIENCE)?;
+        let found = asked.files(find, &goes_on)?;
+        if !found.whole && goes_on() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(rows(&found, &[], &goes_on))
     }
 
-    /// What findd answers to `find`.
-    fn ask(&self, find: Find, goes_on: &impl Fn() -> bool) -> io::Result<Vec<File>> {
-        let until = Instant::now() + PATIENCE;
-        let (mut asks, mut answers) = connect(&self.socket)?;
-        asks.ask(Ask::Find(find))?;
-        let mut files = Vec::new();
-        while goes_on() {
-            let left = until.saturating_duration_since(Instant::now());
-            if !answers.has_more() && !wait_readable(&answers, left)? {
-                return Err(io::ErrorKind::TimedOut.into());
+    /// The files in `folder`, however deep, that `typed` finds, the best
+    /// first and no more than `most`, each with the line of it that has the
+    /// words, if they are inside. Nothing hidden is among them. It waits for
+    /// findd and the disk, some seconds in a folder that is in no index.
+    ///
+    /// # Errors
+    ///
+    /// When there is no findd, or it does not answer.
+    pub fn first_in(&self, folder: &str, typed: &str, most: u32) -> io::Result<Firsts> {
+        let question = Question::read(typed);
+        if question.is_empty() {
+            return Ok(Firsts { rows: Vec::new(), whole: true });
+        }
+        let folders = vec![folder.to_owned()];
+        let find = Find {
+            question: question.clone(),
+            folders: folders.clone(),
+            inside: Inside::Index,
+            hidden: false,
+            most,
+        };
+        let mut asked = Asked::new(self, WALKS)?;
+        let found = asked.files(find, &|| true)?;
+        let mut rows = rows(&found, &folders, &|| true);
+        let inside = |row: &&mut Arc<Item>| {
+            row.found.as_ref().is_some_and(|found| found.at == FoundIn::Inside)
+        };
+        let mut read: Vec<&mut Arc<Item>> =
+            rows.iter_mut().filter(inside).take(LINES_MOST).collect();
+        if found.whole && !read.is_empty() {
+            let paths = read.iter().map(|row| row.key.to_string()).collect();
+            // A file whose line is not known was found all the same.
+            let lines = asked.lines(question, paths).unwrap_or_default();
+            for (row, line) in read.iter_mut().zip(lines) {
+                let row = Arc::make_mut(row);
+                row.found =
+                    row.found.as_ref().map(|found| Arc::new(Found { line, ..Found::clone(found) }));
             }
-            match answers.next().ok_or(io::ErrorKind::UnexpectedEof)??.answer {
-                Answer::Found(found) => files.extend(found),
-                Answer::Done(_) => return Ok(files),
+        }
+        Ok(Firsts { rows, whole: found.whole })
+    }
+}
+
+/// The rows of what was `found` in `folders`, the best first.
+fn rows(found: &Files, folders: &[String], goes_on: &impl Fn() -> bool) -> Vec<Arc<Item>> {
+    let mut files: Vec<&File> = found.files.iter().collect();
+    files.sort_by_cached_key(|file| file.rank(folders));
+    let mut eye = Eye::new(Language::of_person());
+    eye.look_around("/");
+    let mut opened = Folders::default();
+    let files = files.into_iter().take_while(|_| goes_on());
+    files.filter_map(|file| row(&mut eye, &mut opened, file)).map(Arc::new).collect()
+}
+
+/// What findd found.
+#[derive(Default)]
+struct Files {
+    files: Vec<File>,
+    whole: bool,
+}
+
+/// A connection to findd that asks one thing after the other until its time
+/// is over.
+struct Asked {
+    asks: Asks,
+    answers: Answers,
+    until: Instant,
+}
+
+impl Asked {
+    fn new(finder: &Finder, patience: Duration) -> io::Result<Asked> {
+        let (asks, answers) = connect(&finder.socket)?;
+        Ok(Asked { asks, answers, until: Instant::now() + patience })
+    }
+
+    /// The next answer, or none once the time is over.
+    fn next(&mut self) -> io::Result<Option<Answer>> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if !self.answers.has_more() && !wait_readable(&self.answers, left)? {
+            return Ok(None);
+        }
+        Ok(Some(self.answers.next().ok_or(io::ErrorKind::UnexpectedEof)??.answer))
+    }
+
+    /// The files of `find` that findd names while there is time and
+    /// `goes_on` says so.
+    fn files(&mut self, find: Find, goes_on: &impl Fn() -> bool) -> io::Result<Files> {
+        self.asks.ask(Ask::Find(find))?;
+        let mut found = Files::default();
+        while goes_on() {
+            let Some(answer) = self.next()? else { return Ok(found) };
+            match answer {
+                Answer::Found(files) => found.files.extend(files),
+                Answer::Done(_) => return Ok(Files { whole: true, ..found }),
                 Answer::Refused => return Err(io::ErrorKind::InvalidInput.into()),
                 Answer::Looking { .. } | Answer::Lines(_) | Answer::Status(_) => {}
             }
         }
-        Ok(Vec::new())
+        Ok(Files::default())
+    }
+
+    /// The lines of the files at `paths` that have the words of `question`.
+    fn lines(&mut self, question: Question, paths: Vec<String>) -> io::Result<Vec<Option<Line>>> {
+        self.asks.ask(Ask::Lines { question, paths })?;
+        while let Some(answer) = self.next()? {
+            match answer {
+                Answer::Lines(lines) => return Ok(lines),
+                Answer::Refused => return Err(io::ErrorKind::InvalidInput.into()),
+                _ => {}
+            }
+        }
+        Err(io::ErrorKind::TimedOut.into())
     }
 }
 
@@ -138,6 +244,39 @@ mod tests {
         ];
         assert_eq!(said, expected);
         assert!(first.iter().all(|item| item.access().is_some_and(|access| access.may.change)));
+    }
+
+    #[test]
+    fn the_first_files_of_a_folder_have_the_line_with_the_words() {
+        let folder = Scratch::new();
+        folder.write("notes.txt", "pay the tax");
+        folder.write("tax.txt", "1234");
+        let top = folder.path("");
+        let top = top.trim_end_matches('/').to_owned();
+        let within = top.clone();
+        let finder = finder(&folder, move |ask| match ask {
+            Ask::Find(find) => {
+                assert_eq!(find.folders, [&*top]);
+                let files =
+                    vec![row(&top, "notes.txt", Why::Inside), row(&top, "tax.txt", Why::Same)];
+                vec![(0, Answer::Found(files)), done(2)]
+            }
+            Ask::Lines { paths, .. } => {
+                assert_eq!(*paths, [format!("{top}/notes.txt")]);
+                let line = Line { text: "pay the tax".into(), hits: Vec::new() };
+                vec![(0, Answer::Lines(vec![Some(line)]))]
+            }
+            _ => panic!("{ask:?}"),
+        });
+        let first = finder.first_in(&within, "tax", 5).unwrap();
+        let line = |item: &Arc<Item>| {
+            let line = item.found.as_ref()?.line.as_ref()?;
+            Some(line.text.clone())
+        };
+        let said: Vec<_> = first.rows.iter().map(|item| (&*item.name, line(item))).collect();
+        assert_eq!(said, [("tax.txt", None), ("notes.txt", Some("pay the tax".into()))]);
+        assert!(first.whole);
+        assert_eq!(finder.first_in(&within, " ", 5).unwrap().rows, Vec::new());
     }
 
     #[test]

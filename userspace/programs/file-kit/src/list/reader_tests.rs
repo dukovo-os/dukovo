@@ -487,8 +487,15 @@ fn the_trash_is_what_docd_says_with_the_names_things_had() {
     assert_eq!(window.rows["/nowhere/files/b"].size(), Some(7), "and docd says how large it is");
     // Something was put back: docd says that another act is the last, and
     // is asked again.
-    let doing =
-        Doing { id: 2, act: Act::PutBack, count: 1, first: "b".into(), from: None, to: None };
+    let doing = Doing {
+        id: 2,
+        act: Act::PutBack,
+        count: 1,
+        first: "b".into(),
+        from: None,
+        to: None,
+        client: None,
+    };
     played.answer(back, Answer::Back(Box::new(Back { undo: Some(doing), redo: None })));
     let trash = played.asked_for(&Ask::Trash);
     let rows = vec![trashed(&at, Some("/users/dana/a.txt"))];
