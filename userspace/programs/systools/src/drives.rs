@@ -56,8 +56,10 @@ struct Part {
     parttype: Option<String>,
     /// It refuses writes itself.
     refuses: bool,
-    /// Where it is mounted for people: at `/`, or at `/volumes`.
+    /// Its mount that people use, as [`people_use`] finds it.
     mount: Option<Mount>,
+    /// Dukovo is on it.
+    is_systems: bool,
     /// It is mounted elsewhere, or used in another way.
     is_used: bool,
     found: Option<Filesystem>,
@@ -73,11 +75,8 @@ impl Part {
         let disk = eject::disk_of(name).to_owned();
         let of_disk = |what: &str| probe::block_text(&disk, what);
         let own: Vec<&Mount> = mounts.iter().filter(|mount| mount.source == name).collect();
-        let is_shown = |mount: &&&Mount| {
-            let path = df::mount_path(mount);
-            path == Path::new("/") || path.parent() == Some(Path::new("/volumes"))
-        };
-        let mount = own.iter().find(is_shown).map(|mount| (*mount).clone());
+        let (mount, is_systems) = people_use(&own);
+        let mount = mount.cloned();
         let found = probe::reader(name).and_then(|mut read| probe::filesystem(&mut read));
         let is_locked = found.as_ref().is_some_and(|found| found.kind == "BitLocker");
         let is_asleep = mount.as_ref().is_some_and(|mount| {
@@ -94,6 +93,7 @@ impl Part {
             refuses: probe::block_text(name, "ro").as_deref() == Some("1"),
             is_used: mount.is_none() && !own.is_empty(),
             mount,
+            is_systems,
             description: is_locked.then(|| Locked::open(name).ok()?.description()).flatten(),
             is_asleep,
             found,
@@ -103,8 +103,7 @@ impl Part {
 
     /// What it is.
     fn kind(&self) -> Kind {
-        let at_root = |mount: &Mount| df::mount_path(mount) == Path::new("/");
-        if self.mount.as_ref().is_some_and(at_root) {
+        if self.is_systems {
             Kind::System
         } else if self.is_disc {
             Kind::Disc
@@ -136,7 +135,11 @@ impl Part {
             }
             None => State::Unreadable,
         };
-        let place = self.mount.as_ref().map(df::mount_path);
+        // The folders of the system's disk make up the whole tree.
+        let place = match kind {
+            Kind::System => Some(PathBuf::from("/")),
+            _ => self.mount.as_ref().map(df::mount_path),
+        };
         let name = match &place {
             _ if kind == Kind::System => None,
             Some(place) => Some(place.file_name()?.to_string_lossy().into_owned()),
@@ -148,17 +151,20 @@ impl Part {
                 Some(volumed::place_for(label, &self.device, |name| taken.contains(name)))
             }
         };
-        let format = match &self.mount {
-            Some(mount) => volumed::KINDS.iter().find(|(kind, _)| *kind == mount.kind.as_bytes()),
-            None => None,
-        };
+        let format = self.mount.as_ref().and_then(|mount| {
+            let known = volumed::KINDS.iter().find(|(kind, _)| *kind == mount.kind.as_bytes())?.1;
+            // How large a file can be on it, and in how many names, is a
+            // matter of which FAT it is.
+            let version = found.map(|found| &*found.version).filter(|_| known == "FAT");
+            Some(version.filter(|version| version.starts_with(known)).unwrap_or(known).to_owned())
+        });
         Some(Drive {
             name,
             device: self.device.clone(),
             place: place.map(|place| place.to_string_lossy().into_owned()),
             kind,
             state,
-            format: format.map(|(_, said)| (*said).to_owned()),
+            format,
             size: self.size,
             maker: self.maker.clone(),
             number: found.and_then(|found| found.uuid.clone()),
@@ -169,6 +175,22 @@ impl Part {
             },
         })
     }
+}
+
+/// Which of the mounts `own` of one device people use, and whether it is
+/// the device that Dukovo is on.
+///
+/// `/` itself is in memory where Dukovo is installed: Spark mounts each part
+/// of the system's disk at a folder of its own, `/system` to be read only,
+/// and the whole disk in `/volumes` as well. What people can do with it is
+/// what they can do in `/users`.
+fn people_use<'a>(own: &[&'a Mount]) -> (Option<&'a Mount>, bool) {
+    let at = |path: &str| own.iter().copied().find(|it| df::mount_path(it) == Path::new(path));
+    if let Some(systems) = at("/").or_else(|| at("/system")) {
+        return (at("/users").or(Some(systems)), true);
+    }
+    let in_volumes = |mount: &Mount| df::mount_path(mount).parent() == Some(Path::new("/volumes"));
+    (own.iter().copied().find(|mount| in_volumes(mount)), false)
 }
 
 /// Whether the Windows on the NTFS volume mounted at `place` is asleep on
@@ -488,7 +510,7 @@ mod tests {
             owner,
             unwritten: false,
         };
-        Part { mount: Some(mount), ..part }
+        Part { mount: Some(mount), is_systems: at == "/", ..part }
     }
 
     fn holding(part: Part, kind: &'static str, label: Option<&str>) -> Part {
@@ -525,8 +547,46 @@ mod tests {
                 (Some("HOLIDAY-sdc1"), Kind::Usb, State::Unreadable, Whose::Files),
             ]
         );
+        assert_eq!(drives[0].place.as_deref(), Some("/"));
         assert_eq!(drives[3].format.as_deref(), Some("exFAT"));
         assert_eq!(drives[3].place.as_deref(), Some("/volumes/HOLIDAY"));
+    }
+
+    #[test]
+    fn the_system_s_disk_is_known_by_the_folders_it_is_mounted_at() {
+        let used = |mounts: &str, device: &str| {
+            let mounts = proc::parse_mounts(mounts.as_bytes());
+            let own: Vec<&Mount> = mounts.iter().filter(|mount| mount.source == device).collect();
+            let (mount, is_systems) = people_use(&own);
+            (mount.map(|mount| (df::mount_path(mount), mount.read_only)), is_systems)
+        };
+        let installed = "tmpfs / tmpfs rw\n\
+                         sda5 /volumes/sda5 btrfs rw\n\
+                         sda5 /system btrfs ro\n\
+                         sda5 /system/settings btrfs rw\n\
+                         sda5 /users btrfs rw\n\
+                         sdb1 /volumes/HOLIDAY exfat rw\n\
+                         sdc1 /shared ext4 rw\n";
+        assert_eq!(used(installed, "sda5"), (Some(("/users".into(), false)), true));
+        assert_eq!(used(installed, "sdb1"), (Some(("/volumes/HOLIDAY".into(), false)), false));
+        assert_eq!(used(installed, "sdc1"), (None, false), "it is used, but not by its name");
+        assert_eq!(used("sda2 / ext4 rw\n", "sda2"), (Some(("/".into(), false)), true));
+        let live = "tmpfs / tmpfs rw\n\
+                    bootfs /system bootfs ro\n\
+                    sda1 /volumes/sda1 iso9660 ro\n";
+        assert_eq!(used(live, "sda1"), (Some(("/volumes/sda1".into(), true)), false));
+    }
+
+    #[test]
+    fn a_fat_is_said_with_its_size() {
+        let format = |kind: &str, version: &str| {
+            let part = mounted(part("sdb1", "sdb", "usb"), "/volumes/A", kind, None);
+            let found = Filesystem { version: version.into(), ..Filesystem::default() };
+            Part { found: Some(found), ..part }.drive(&BTreeSet::new()).unwrap().format
+        };
+        assert_eq!(format("fat", "FAT32").as_deref(), Some("FAT32"));
+        assert_eq!(format("fat", "").as_deref(), Some("FAT"));
+        assert_eq!(format("exfat", "1.0").as_deref(), Some("exFAT"));
     }
 
     #[test]
