@@ -13,7 +13,8 @@ use dukui::{Attributes, Commands, Weight};
 use notifications::{Does, Group, Notification, Progress, Request, Show};
 
 use super::super::{app_icon, leave, lines};
-use crate::desk::{Desk, DeskCommand};
+use crate::desk::{Desk, DeskCommand, WorkCommand};
+use crate::files::Opens;
 use crate::icons::Side;
 use crate::look::{Face, Ground, Stroke, aside, ground, plate, small_cross, strokes};
 use crate::menus::{self, Icon, Line};
@@ -434,12 +435,26 @@ pub(in crate::panels) fn press<T: Component>(
         cx.send(desk, DeskCommand::Show(window));
     }
     match plan.does {
-        // Until there is a file manager the terminal shows a folder.
         Some(Does::OpenFolder(folder)) => {
-            start("terminal".to_owned(), Some(folder.into()), desk, cx);
+            cx.send(desk, DeskCommand::Do(Opens::Folder(folder.into()).into()));
         }
         Some(Does::Eject(name)) => {
             cx.send(desk, DeskCommand::Eject(name));
+        }
+        Some(Does::OpenBySize(folder)) => {
+            cx.send(desk, DeskCommand::Do(Opens::BySize(folder.into()).into()));
+        }
+        Some(Does::EmptyTrash) => {
+            cx.send(desk, DeskCommand::Do(Opens::EmptyTrash.into()));
+        }
+        Some(Does::ShowWork) => {
+            cx.send(desk, DeskCommand::Do(Opens::Work.into()));
+        }
+        Some(Does::GoOn(job)) => {
+            cx.send(desk, DeskCommand::Work(WorkCommand::GoOn(job)));
+        }
+        Some(Does::LeaveIt(job)) => {
+            cx.send(desk, DeskCommand::Work(WorkCommand::LeaveIt(job)));
         }
         Some(Does::UpdateNow | Does::UpdateTonight) | None => {}
     }

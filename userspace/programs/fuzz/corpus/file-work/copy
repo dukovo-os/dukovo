@@ -1,0 +1,1 @@
+{"id": 1, "ask": {"do": {"do": "copy", "check": true, "items": [             {"path": "/home/dana/a.txt", "to": "/volumes/STICK/a.txt", "free": true}]}}}

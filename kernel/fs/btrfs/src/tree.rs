@@ -19,6 +19,7 @@
 
 use radix_sync::Mutex;
 use radix_vfs::mem::{self, KArc, KVec};
+use radix_vfs::unwritten::Held;
 use radix_vfs::{Error, Result};
 
 use crate::csum::CSUM_SIZE;
@@ -238,6 +239,9 @@ struct Cached {
     /// The running transaction's blocks, by address: never dropped, and
     /// found before `entries` (ADR 0129).
     dirty: KVec<(u64, KArc<Block>)>,
+    /// The bytes of the blocks in `dirty`, which nothing can drop before
+    /// they are written.
+    unwritten: Held,
     hand: usize,
     /// The most blocks kept.
     limit: usize,
@@ -252,7 +256,13 @@ impl Blocks {
     /// An empty cache of up to `limit` blocks.
     pub fn with_limit(limit: usize) -> Blocks {
         let limit = limit.max(1);
-        let cached = Cached { entries: mem::vec(), dirty: mem::vec(), hand: 0, limit };
+        let cached = Cached {
+            entries: mem::vec(),
+            dirty: mem::vec(),
+            unwritten: Held::new(),
+            hand: 0,
+            limit,
+        };
         Blocks { blocks: Mutex::new(cached) }
     }
 
@@ -277,7 +287,11 @@ impl Blocks {
         }
         match cached.dirty.binary_search_by_key(&block.bytenr, |e| e.0) {
             Ok(at) => cached.dirty[at].1 = block,
-            Err(at) => mem::insert(&mut cached.dirty, at, (block.bytenr, block))?,
+            Err(at) => {
+                let bytes = block.bytes.len();
+                mem::insert(&mut cached.dirty, at, (block.bytenr, block))?;
+                cached.unwritten.add(bytes);
+            }
         }
         Ok(())
     }
@@ -287,7 +301,9 @@ impl Blocks {
     pub(crate) fn take_dirty(&self, bytenr: u64) -> Option<KArc<Block>> {
         let mut cached = self.blocks.lock();
         let at = cached.dirty.binary_search_by_key(&bytenr, |e| e.0).ok()?;
-        Some(cached.dirty.remove(at).1)
+        let block = cached.dirty.remove(at).1;
+        cached.unwritten.less(block.bytes.len());
+        Some(block)
     }
 
     /// Runs `f` on the running transaction's block at `bytenr`, to change
@@ -317,9 +333,17 @@ impl Blocks {
         self.blocks.lock().dirty.binary_search_by_key(&bytenr, |e| e.0).is_ok()
     }
 
-    /// Takes every block of the running transaction out, by address.
-    pub(crate) fn take_all_dirty(&self) -> KVec<(u64, KArc<Block>)> {
-        core::mem::replace(&mut self.blocks.lock().dirty, mem::vec())
+    /// Takes every block of the running transaction out, by address, with
+    /// the count of their bytes, to be kept until they are written.
+    pub(crate) fn take_all_dirty(&self) -> (KVec<(u64, KArc<Block>)>, Held) {
+        let mut cached = self.blocks.lock();
+        let blocks = core::mem::replace(&mut cached.dirty, mem::vec());
+        (blocks, cached.unwritten.take())
+    }
+
+    /// The bytes of the running transaction's blocks.
+    pub(crate) fn unwritten(&self) -> usize {
+        self.blocks.lock().unwritten.bytes()
     }
 
     fn put(&self, block: &KArc<Block>) {

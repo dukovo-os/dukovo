@@ -15,7 +15,7 @@ use settings_file::desktop::{DESKTOPS_MOST, DesktopsButton};
 
 use super::super::views::parts::{Takes, surface};
 use super::area::{WORDS, line};
-use super::{Part, Taskbar, TaskbarCommand, fixed, gap, point, space, with_keys};
+use super::{Part, Taskbar, TaskbarCommand, fixed, gap, menu_of, point, space, with_keys};
 use crate::desk::Desk;
 use crate::look::{Face, plate, toned};
 use crate::menus::{self, Action, Entry, RowAct};
@@ -106,15 +106,18 @@ impl Taskbar {
             let long = long(count) + 2.0 * SIDE;
             if down { (dots, DEEP, long) } else { (dots, long, DEEP) }
         };
-        let names = (0..count).map(|at| desk.desktop_name(self.screen, at)).collect();
-        let menu = menus::desktops(self.screen, names, row.shown, DESKTOPS_MOST);
+        let shows = row.shown;
+        let menu = menu_of(move |bar, desk| {
+            let names = (0..count).map(|at| desk.desktop_name(bar.screen, at)).collect();
+            menus::desktops(bar.screen, names, shows, DESKTOPS_MOST)
+        });
         let button = plate(Face::Tray, tip.clone(), TaskbarCommand::Overview)
             .in_points(point())
             .holds([mark])
             .width(fixed(width))
             .height(fixed(height))
             .tooltip(tip)
-            .context_menu(super::lines::menu(&desk, menu, TaskbarCommand::Act))
+            .context_menu(menu)
             .id(Part::Desktops);
         let takes = Takes {
             keys: Vec::new(),

@@ -11,10 +11,12 @@
 //! tiles' look and places are the frame library's
 //! ([`window_frame::tiles`]).
 
+use std::rc::Rc;
+
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::tiles::{self, Face, Fit, Grid};
-use window_frame::{Rect, Zoom, panel};
+use window_frame::{AppIcon, Rect, Zoom, panel};
 
 use crate::look::Dress;
 use crate::picker::neighbor;
@@ -67,6 +69,8 @@ impl Boxed {
 struct Listed {
     window: Window,
     title: String,
+    /// Its app's icon, as large as the tile's.
+    icon: Option<Rc<AppIcon>>,
     elevated: bool,
 }
 
@@ -76,7 +80,12 @@ pub type ReadTile<'a> = (&'a Window, &'a str, Rectangle<i32, Logical>, bool);
 
 /// What the tiles say of the windows `listed`.
 fn faces(listed: &[Listed]) -> Vec<Face<'_>> {
-    listed.iter().map(|listed| Face { title: &listed.title, elevated: listed.elevated }).collect()
+    let faces = listed.iter().map(|listed| Face {
+        title: &listed.title,
+        icon: listed.icon.as_deref(),
+        elevated: listed.elevated,
+    });
+    faces.collect()
 }
 
 /// The offer that shows.
@@ -106,8 +115,9 @@ impl Offers {
             .map(|framed| {
                 let title = framed.title_shown();
                 let title = if title.is_empty() { UNTITLED.into() } else { title };
+                let icon = framed.icon_at(dress.theme.zoomed(zoom).icon_side);
                 let elevated = elevated(&framed.window);
-                Listed { window: framed.window.clone(), title: title.into_owned(), elevated }
+                Listed { window: framed.window.clone(), title: title.into_owned(), icon, elevated }
             })
             .collect();
         let (theme, letters) = (&dress.theme, &*dress.letters);

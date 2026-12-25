@@ -252,7 +252,8 @@ impl<C: Commands> Effects<C> {
             .collect()
     }
 
-    /// The keys of type `K` given to `cx.reveal`, in order.
+    /// The keys of type `K` given to `cx.reveal` and `cx.scroll_to_row`, in
+    /// order.
     #[must_use]
     pub fn reveals<K: Clone + 'static>(&self) -> Vec<K> {
         self.ui

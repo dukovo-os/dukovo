@@ -239,6 +239,29 @@ pub struct WindowOptions {
     pub claim: Option<Claim>,
 }
 
+/// What takes the answer to [`Platform::find_window`]: whether there is a
+/// window. It is dropped where no answer comes.
+pub struct WindowAnswer(Box<dyn FnOnce(bool)>);
+
+impl WindowAnswer {
+    /// An answer that `takes` takes.
+    #[must_use]
+    pub fn new(takes: impl FnOnce(bool) + 'static) -> WindowAnswer {
+        WindowAnswer(Box::new(takes))
+    }
+
+    /// Gives the answer.
+    pub fn give(self, has: bool) {
+        (self.0)(has);
+    }
+}
+
+impl fmt::Debug for WindowAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WindowAnswer")
+    }
+}
+
 /// On whose behalf an app brings a window of its own forward. The window
 /// server gives the keyboard to a window the person asked for, and shows
 /// any other behind the window they work in, so that what they type next
@@ -303,6 +326,60 @@ pub enum Role {
     Panel(Panel),
 }
 
+/// The room a shared title bar leaves the app, in points: how high the bar
+/// is, and the columns at its left and right that stay the window server's,
+/// for the icon and for the buttons with a strip to move the window by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BarRoom {
+    /// The rows of the title bar.
+    pub height: u32,
+    /// The window server's columns at the left.
+    pub left: u32,
+    /// The window server's columns at the right.
+    pub right: u32,
+}
+
+/// What the window's frame leaves to the app (DukUI design, sections 7.2
+/// and 7.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameState {
+    /// The title bar's room, from a window server that shares title bars,
+    /// whether it shares this one or not.
+    pub bar: Option<BarRoom>,
+    /// The title bar lies over the window's own top rows, as many as the
+    /// bar is high, and the app draws a part of it
+    /// ([`OverFrame::region`]). Otherwise the bar is above the window.
+    pub shared: bool,
+    /// The frame goes on under the rows the app names
+    /// ([`OverFrame::rows`]).
+    pub goes_on: bool,
+}
+
+/// What the app draws over the window's frame, in points from the window's
+/// corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OverFrame {
+    /// The part of a shared title bar the app draws.
+    pub region: Option<Area>,
+    /// How many rows right below the title bar the frame goes on under.
+    pub rows: u32,
+}
+
+/// What the person does with the window's frame in a part of it the app
+/// draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameAct {
+    /// They drag it: the window moves with the pointer until its button is
+    /// let go.
+    Move,
+    /// They double-clicked: the window fills its screen's work area, or is
+    /// as it was.
+    ToggleMaximized,
+    /// They ask for the window's menu, at this place in the window's
+    /// points.
+    Menu(i32, i32),
+}
+
 /// How the window server has a window be, beside its size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowState {
@@ -325,6 +402,8 @@ pub struct WindowState {
     /// The window server keeps it above the person's other windows: the
     /// app asked, or the person chose Keep on top.
     pub above: bool,
+    /// What its frame leaves to the app.
+    pub frame: FrameState,
 }
 
 /// What a frame shows: the window's pixels, as premultiplied BGRA in
@@ -944,6 +1023,32 @@ pub trait Platform {
     /// way to ask does nothing.
     fn wants_service(&mut self) {}
 
+    /// Asks whether the process of the number `process`, or the nearest one
+    /// above it that has any, has a window that the person can be shown by
+    /// [`Platform::show_window_of`]. The app's own windows are none. What
+    /// the window server says goes to `answer`, which is dropped where
+    /// there is none to come: the app is one that may not ask, as in a
+    /// sandbox, or the window server is gone.
+    ///
+    /// # Errors
+    ///
+    /// When the window server cannot be asked.
+    fn find_window(&mut self, process: u64, answer: WindowAnswer) -> Result<(), PlatformError> {
+        drop((process, answer));
+        Ok(())
+    }
+
+    /// Shows the person that window, with the keyboard, if there is one by
+    /// now: as they asked, by the last key, button or act of their screen
+    /// reader's that the app was told of, no more than a second ago.
+    ///
+    /// # Errors
+    ///
+    /// When the window server cannot be asked.
+    fn show_window_of(&mut self, _process: u64) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("the windows of other programs"))
+    }
+
     /// The number of `window`'s surface on the app's connection to the
     /// window server, by which another program that knows the app's process
     /// names the window to it. None while the window is not open.
@@ -1203,6 +1308,37 @@ pub trait Platform {
     /// As [`Platform::set_limits`].
     fn set_hints(&mut self, _window: WindowId, _hints: Hints) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("a window's hints"))
+    }
+
+    /// Asks for the window to draw a part of its title bar, or to leave
+    /// the bar to the window server, as it is at first. The window server
+    /// answers with a configure when that changes ([`FrameState::shared`]):
+    /// the person may have turned shared title bars off.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn share_title_bar(&mut self, _window: WindowId, _share: bool) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a title bar that is shared"))
+    }
+
+    /// Says what the window draws over its frame from its next frame on.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_over_frame(&mut self, _window: WindowId, _over: OverFrame) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a frame the app draws over"))
+    }
+
+    /// Carries out what the person did with the frame where the app draws
+    /// over it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn act_on_frame(&mut self, _window: WindowId, _act: FrameAct) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a frame the app draws over"))
     }
 
     /// Shows how far something in the window is on its taskbar button, from

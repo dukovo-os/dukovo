@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::label::{self, Format, Refused};
 use crate::table::{End, New, Scheme, Table};
 use crate::{Device, Guid, Kind, Rng, exfat, fat, fatck, layout, types};
 
@@ -845,4 +846,162 @@ fn a_file_of_the_same_length_is_written_where_it_is() {
     let (ok, text) = run("fsck.fat", &["-n", image.path()]);
     assert!(ok, "{text}");
     assert_eq!(crate::esp::read_file(image.device(512), "boot/grub", 4096), Ok(None));
+}
+
+/// Gives the volume on `image` the labels `labels`, one after the other,
+/// and looks at each with blkid and with the format's own `check`.
+fn rename(image: &Image, format: Format, labels: &[(&str, &str)], check: (&str, &[&str])) {
+    let device = image.device(512);
+    for (label, kept) in labels {
+        label::set(&device, format, label).unwrap();
+        let (_, said) = run("blkid", &["-p", "-o", "value", "-s", "LABEL", image.path()]);
+        assert_eq!(said.trim_end_matches('\n'), *kept, "{format:?}");
+        let args = [check.1, &[image.path()]].concat();
+        let (sound, said) = run(check.0, &args);
+        assert!(sound, "{format:?} called {label:?}: {said}");
+    }
+}
+
+/// A volume that the host's `make` made on `bytes`.
+fn made(bytes: u64, make: &str, args: &[&str]) -> Image {
+    let image = Image::new(bytes);
+    let (done, said) = run(make, &[args, &[image.path()]].concat());
+    assert!(done, "{make}: {said}");
+    image
+}
+
+#[test]
+fn a_fat_volume_is_called_something_else() {
+    let labels = [("Holiday 1", "HOLIDAY 1"), ("B", "B"), ("ELEVEN CHAR", "ELEVEN CHAR")];
+    for (bytes, bits) in [(4 << 20, "12"), (32 << 20, "16"), (64 << 20, "32")] {
+        for named in [&["-n", "OLD"][..], &[]] {
+            let image = made(bytes, "mkfs.fat", &[&["-F", bits], named].concat());
+            rename(&image, Format::Fat, &labels, ("fsck.fat", &["-n"]));
+            // Windows and mtools read the entry in the top folder.
+            let (_, said) = run("mlabel", &["-s", "-i", image.path(), "::"]);
+            assert!(said.contains("is ELEVEN CHAR"), "{said}");
+        }
+    }
+}
+
+#[test]
+fn a_label_takes_a_free_place_of_a_full_top_folder() {
+    let image = made(4 << 20, "mkfs.fat", &["-F", "12", "-r", "16", "-n", "BOOT"]);
+    let device = image.device(512);
+    let mut boot = vec![0; 512];
+    device.read_at(0, &mut boot).unwrap();
+    let bpb = fat::Bpb::parse(&boot).unwrap();
+    let top = u64::from(bpb.reserved + bpb.fats * bpb.fat_sectors) * 512;
+    let file = |name: u8| {
+        let mut entry = [b' '; 32];
+        entry[0] = name;
+        entry[11..].fill(0);
+        entry
+    };
+    let put = |n: u64, entry: [u8; 32]| device.write_at(top + 32 * n, &entry).unwrap();
+    let get = |n: u64| {
+        let mut entry = [0; 32];
+        device.read_at(top + 32 * n, &mut entry).unwrap();
+        entry
+    };
+    let read = |boot: &[u8]| {
+        label::of_fat(boot, &mut |at, len| {
+            let mut bytes = vec![0; len];
+            device.read_at(at, &mut bytes).ok().map(|()| bytes)
+        })
+    };
+    // The end of the folder moves on past the label, though what is behind
+    // it was never cleared.
+    put(0, file(b'A'));
+    put(1, [0; 32]);
+    put(2, file(b'X'));
+    label::set(&device, Format::Fat, "one").unwrap();
+    assert_eq!((&get(1)[..4], get(2)), (&b"ONE "[..], [0; 32]));
+    assert_eq!(read(&boot).as_deref(), Some("ONE"));
+    // Full of files, it has no label, and the boot sector's is changed.
+    for n in 0..16 {
+        put(n, file(b'A' + n as u8));
+    }
+    label::set(&device, Format::Fat, "two").unwrap();
+    assert_eq!(read(&boot), None);
+    device.read_at(0, &mut boot).unwrap();
+    assert_eq!(&boot[43..54], b"TWO        ");
+    assert_eq!(get(15), file(b'P'));
+    // A file that was deleted leaves its place.
+    put(7, file(0xe5));
+    label::set(&device, Format::Fat, "three").unwrap();
+    assert_eq!(&get(7)[..12], b"THREE      \x08");
+}
+
+#[test]
+fn an_exfat_volume_is_called_something_else() {
+    for named in [&["-L", "OLD"][..], &[]] {
+        let image = made(64 << 20, "mkfs.exfat", named);
+        let labels = [("Été \u{1f600} 2026", "Été \u{1f600} 2026"), ("b", "b")];
+        rename(&image, Format::Exfat, &labels, ("fsck.exfat", &["-n"]));
+    }
+}
+
+#[cfg(feature = "ntfs")]
+#[test]
+fn an_ntfs_volume_is_called_something_else() {
+    let long = "A name of 32 characters, just so";
+    for named in [&["-L", "OLD"][..], &[]] {
+        let image = made(32 << 20, "mkntfs", &[&["-F", "-Q"], named].concat());
+        let labels = [("Été", "Été"), (long, long), ("b", "b")];
+        rename(&image, Format::Ntfs, &labels, ("ntfsfix", &["-n"]));
+        let (_, said) = run("ntfslabel", &[image.path()]);
+        assert_eq!(said.trim_end(), "b");
+        assert!(crate::ntfs::check(&image.device(512)).unwrap().sound());
+    }
+}
+
+#[cfg(feature = "btrfs")]
+#[test]
+fn a_btrfs_volume_is_called_something_else() {
+    let long = "x".repeat(255);
+    for sum in ["crc32c", "xxhash", "sha256", "blake2"] {
+        // Large enough for the second superblock.
+        let image = made(128 << 20, "mkfs.btrfs", &["-q", "-L", "old", "--csum", sum]);
+        let labels = [("Été", "Été"), (long.as_str(), long.as_str())];
+        rename(&image, Format::Btrfs, &labels, ("btrfs", &["check", "--readonly"]));
+        let copy = ["inspect-internal", "dump-super", "-s", "1", image.path()];
+        let (_, said) = run("btrfs", &copy);
+        assert!(said.contains(&long) && said.contains("[match]"), "{said}");
+    }
+}
+
+#[test]
+fn an_ext4_volume_is_called_something_else() {
+    for features in ["metadata_csum", "^metadata_csum"] {
+        let args = ["-q", "-F", "-t", "ext4", "-O", features, "-L", "old"];
+        let image = made(16 << 20, "mke2fs", &args);
+        let labels = [("Été", "Été"), ("sixteen letters.", "sixteen letters.")];
+        rename(&image, Format::Ext4, &labels, ("e2fsck", &["-f", "-n"]));
+        // One whose journal was not written back keeps its name.
+        let device = image.device(512);
+        let mut flags = [0; 4];
+        device.read_at(1024 + 0x60, &mut flags).unwrap();
+        flags[0] |= 4;
+        device.write_at(1024 + 0x60, &flags).unwrap();
+        assert!(matches!(label::set(&device, Format::Ext4, "a"), Err(Refused::Kept(_))));
+    }
+}
+
+#[test]
+fn a_label_its_format_cannot_keep_is_refused_before_anything_is_written() {
+    let refused = |format: Format, label| format.takes(label).unwrap_err();
+    assert_eq!(refused(Format::Fat, "twelve chars"), Refused::TooLong(11));
+    assert_eq!(refused(Format::Fat, "a.b"), Refused::Character('.'));
+    assert_eq!(refused(Format::Fat, "Été"), Refused::Character('É'));
+    assert_eq!(refused(Format::Exfat, "1234567890\u{1f600}"), Refused::TooLong(10));
+    assert_eq!(refused(Format::Exfat, "a:b"), Refused::Character(':'));
+    assert_eq!(refused(Format::Ext4, "ééééééééé"), Refused::TooLong(8));
+    assert_eq!(refused(Format::Ext4, "a\nb"), Refused::Character('\n'));
+    let image = Image::new(1 << 20);
+    let device = image.device(512);
+    for format in [Format::Fat, Format::Exfat, Format::Ext4] {
+        assert!(matches!(label::set(&device, format, "a"), Err(Refused::Failed(_))));
+        assert!(label::set(&device, format, " ").is_err());
+    }
 }

@@ -10,6 +10,7 @@ pub mod containers;
 pub mod display;
 pub mod drawing;
 pub mod fields;
+pub mod files;
 pub mod lists;
 #[path = "../../../dukui/tests/custom_widget/rating.rs"]
 mod rating;

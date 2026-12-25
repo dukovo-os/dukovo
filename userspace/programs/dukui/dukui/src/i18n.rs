@@ -29,6 +29,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -250,6 +251,40 @@ impl Translations {
             Parts::Words(_) => None,
             Parts::Message { id, english, args } => self.lookup(id, english, args, Some(name)),
         }
+    }
+
+    /// Where in `shown`, which is `text` formatted, the texts are that it is
+    /// filled in with, in the order they stand there. Fluent puts a mark
+    /// around each value (see [`bundle`]); its numbers are left out.
+    pub(crate) fn filled_in(&self, text: &Text, shown: &str) -> Vec<Range<usize>> {
+        let Parts::Message { args, .. } = text.parts() else { return Vec::new() };
+        let texts: Vec<String> = args
+            .iter()
+            .filter_map(|(_, arg)| match arg {
+                Arg::Text(text) => Some(self.format(text)),
+                Arg::Integer(_) | Arg::Number(_) => None,
+            })
+            .collect();
+        let mut ranges = Vec::new();
+        let (mut depth, mut from) = (0_usize, 0);
+        for (at, letter) in shown.char_indices() {
+            match letter {
+                '\u{2068}' => {
+                    if depth == 0 {
+                        from = at + letter.len_utf8();
+                    }
+                    depth += 1;
+                }
+                '\u{2069}' if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0 && texts.iter().any(|text| *text == shown[from..at]) {
+                        ranges.push(from..at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        ranges
     }
 
     /// The direction the person's first language reads.

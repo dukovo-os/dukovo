@@ -16,9 +16,10 @@
 //!
 //! A status page is for a whole page or pane, such as a folder with
 //! nothing in it, a search that found nothing or a lost connection: an
-//! icon, a heading, a description and one command's button, centered in
-//! the room the page has. A list keeps its own `.empty(..)`. It is read as
-//! a group whose first node is the heading.
+//! icon, a heading, a description and its commands' buttons, centered in
+//! the room the page has. A room too low for all of it leaves the icon out.
+//! A list keeps its own `.empty(..)`. It is read as a group whose first
+//! node is the heading.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -38,8 +39,8 @@ use crate::layout::{Align, Arrangement, arrange};
 use crate::render::Painter;
 use crate::style::{Corner, Elevation, Outline};
 use crate::widget::{
-    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
-    UpdateCx,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, Length,
+    PaintCx, UpdateCx,
 };
 
 /// Room between a card's edge and its content.
@@ -47,6 +48,10 @@ const CARD_PADDING: f64 = 12.0;
 
 /// Room between a status page's edge and its content.
 const PAGE_PADDING: f64 = 24.0;
+
+/// How large a status page's icon is, and how much of it shows.
+const PAGE_ICON: f64 = 38.0;
+const PAGE_ICON_OPACITY: f64 = 0.85;
 
 /// Room between a status page's parts.
 const PAGE_SPACING: f64 = 8.0;
@@ -103,7 +108,8 @@ pub struct StatusPage<C> {
     icon: String,
     title: Text,
     description: Option<Text>,
-    command: Option<Element<C>>,
+    /// The first is the one that most people want.
+    commands: Vec<Element<C>>,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -120,7 +126,7 @@ pub fn status_page<C>(icon: &str, title: impl Into<Text>) -> StatusPage<C> {
         icon: icon.to_owned(),
         title: title.into(),
         description: None,
-        command: None,
+        commands: Vec::new(),
         made: MadeAt::here(),
     }
 }
@@ -133,14 +139,16 @@ impl<C> StatusPage<C> {
         self
     }
 
-    /// Adds the button of `command`, the page's one way forward: "Try
-    /// again", "Add a Folder".
+    /// Adds the button of `command`, the page's way forward: "Try again",
+    /// "Add a Folder". Those of further ones stand beside it, plainer.
     #[must_use]
     pub fn command<G: Commands>(mut self, command: G) -> StatusPage<C>
     where
         C: Uses<G>,
     {
-        self.command = Some(button::<C, G>(command).primary().into_element());
+        let button = button::<C, G>(command);
+        let button = if self.commands.is_empty() { button.primary() } else { button };
+        self.commands.push(button.into_element());
         self
     }
 }
@@ -148,17 +156,49 @@ impl<C> StatusPage<C> {
 impl<C: 'static> IntoElement<C> for StatusPage<C> {
     fn into_element(self) -> Element<C> {
         let made = self.made;
-        let mut parts: Vec<Element<C>> =
-            vec![crate::icon::decorative(&self.icon), text(self.title).heading().into_element()];
+        let icon = crate::icon::decorative(&self.icon)
+            .width(Length::Fixed(PAGE_ICON))
+            .height(Length::Fixed(PAGE_ICON))
+            .opacity(PAGE_ICON_OPACITY);
+        let mut parts: Vec<Element<C>> = vec![text(self.title).heading().into_element()];
         if let Some(description) = self.description {
             let words: Words = text(description).caption().text_align(crate::TextAlign::Center);
             parts.push(words.into_element().max_width(DESCRIPTION_WIDTH));
         }
-        parts.extend(self.command);
+        if !self.commands.is_empty() {
+            parts.push(arrange(Arrangement::Wrap, self.commands).spacing(PAGE_SPACING));
+        }
         let content = arrange(Arrangement::Col, parts).align(Align::Center).spacing(PAGE_SPACING);
         let kind = PanelKind { act: None, page: true };
-        Element::new(Kind::Widget(Rc::new(kind)), vec![content], false).made(made)
+        Element::new(Kind::Widget(Rc::new(kind)), vec![content, icon], false).made(made)
     }
+}
+
+/// Lays a page's message out in the middle of the room, all of which the
+/// page takes: the words and the buttons, and the icon over them where the
+/// room is high enough.
+fn lay_out_page(cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+    let around = 2.0 * PAGE_PADDING;
+    let inner = Size::new((room.max.width - around).max(0.0), room.max.height);
+    let content = cx.measure(0, Constraints::loose(inner));
+    let over = PAGE_ICON + PAGE_SPACING;
+    let with_icon = content.height + over;
+    let has_icon = with_icon + 2.0 * PAGE_SPACING <= room.max.height;
+    let height = if has_icon { with_icon } else { content.height };
+    let fills = |given: f64, wants: f64| if given.is_finite() { given } else { wants };
+    let size = room.fit(Size::new(
+        fills(room.max.width, content.width.max(PAGE_ICON) + around),
+        fills(room.max.height, height + around),
+    ));
+    let left = |width: f64| ((size.width - width) / 2.0).max(0.0);
+    let mut top = ((size.height - height) / 2.0).max(0.0);
+    if has_icon {
+        let icon = cx.measure(1, Constraints::tight(Size::new(PAGE_ICON, PAGE_ICON)));
+        cx.place(1, Point::new(left(icon.width), top), icon);
+        top += over;
+    }
+    cx.place(0, Point::new(left(content.width), top), content);
+    size
 }
 
 #[derive(Clone)]
@@ -219,34 +259,15 @@ impl AnyWidget for Panel {
         if cx.len() == 0 {
             return room.fit(Size::new(0.0, 0.0));
         }
-        let pad = if self.kind.page { PAGE_PADDING } else { CARD_PADDING };
-        let inner = Size::new(
-            (room.max.width - 2.0 * pad).max(0.0),
-            (room.max.height - 2.0 * pad).max(0.0),
-        );
+        if self.kind.page {
+            return lay_out_page(cx, room);
+        }
+        let around = 2.0 * CARD_PADDING;
+        let inner =
+            Size::new((room.max.width - around).max(0.0), (room.max.height - around).max(0.0));
         let content = cx.measure(0, Constraints::loose(inner));
-        let wanted = Size::new(content.width + 2.0 * pad, content.height + 2.0 * pad);
-        let size = if self.kind.page {
-            // A page takes the room it is given, and its content sits in
-            // the middle of it.
-            let fills = |given: f64, wants: f64| if given.is_finite() { given } else { wants };
-            room.fit(Size::new(
-                fills(room.max.width, wanted.width),
-                fills(room.max.height, wanted.height),
-            ))
-        } else {
-            room.fit(wanted)
-        };
-        let at = if self.kind.page {
-            Point::new(
-                ((size.width - content.width) / 2.0).max(0.0),
-                ((size.height - content.height) / 2.0).max(0.0),
-            )
-        } else {
-            Point::new(pad, pad)
-        };
-        cx.place(0, at, content);
-        size
+        cx.place(0, Point::new(CARD_PADDING, CARD_PADDING), content);
+        room.fit(Size::new(content.width + around, content.height + around))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {

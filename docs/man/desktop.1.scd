@@ -353,18 +353,20 @@ opens the Super menu over it, and closes it again. So does a press
 anywhere else. It opens at the top, with an empty search field.
 
 At the left are the person's picture and name, which open a menu of
-*Lock*, *Switch user* and *Sign out*; the places, which as built are
-*Settings* and *Help*, the manual, and can have *Run*, which opens the Run
-box; and at the foot *Lock* and the power button with an
-arrow. The power button does what *super_menu.power_button* says
+*Lock*, *Switch user* and *Sign out*; the places; and at the foot *Lock*
+and the power button with an arrow. The power button does what *super_menu.power_button* says
 (*desktop.json*(5)), *Shut down* as built, and the arrow lists *Lock*,
 *Switch user*, *Sign out*, *Sleep*, *Restart* and *Shut down*. While a
 system update waits, it lists *Update and restart* for an administrator,
 over *Restart*, unless the computer installs it by itself tonight.
 
-The places are the person's to choose, on the Super menu's page of
-*settings*(1). In the menu a place is dragged onto another to take its
-place in the order, and a right press takes it out.
+The places as built are *Home*, *Documents*, *Pictures*, *Music*,
+*Downloads* and *Computer*, which open there in the file manager, then
+*Settings* and *Help*, the manual. They can have *Run*, which opens the
+Run box, and any other folder. They are the person's to choose, on the
+Super menu's page of *settings*(1). In the menu a place is dragged onto
+another to take its place in the order, and a right press takes it out.
+More of them than there is room for scroll.
 
 At the right are the search field and:
 
@@ -459,6 +461,12 @@ keyboard, shows a menu. A line that cannot be done is left out.
   same; *Pin to the taskbar* or *Unpin from the taskbar*; *App details*, or
   for a launcher of the person's own *Change...*; *Close window*, or
   *Close all* _N_ *windows*.
+- The button of Atlas, the file manager: up to ten of the person's
+  favorites that are folders, under *Pinned*; the last five folders they
+  opened, under *Recent folders*; *Show running work* and *Empty the
+  Trash...*, under *Tasks*; and *New window* with the other lines of a
+  button. The favorites are the sidebar's of its windows
+  (*files.json*(5)).
 - An empty part of the taskbar: *See every window*; *Show the desktop*;
   *Arrange the windows*, with the layouts that suit the screen
   (*SNAPPING*). One lays the windows that show there into its zones, the
@@ -495,7 +503,8 @@ keyboard, shows a menu. A line that cannot be done is left out.
   *Close window*.
 - An app in *Recent*: *Open*, *Pin to Super menu*, *Remove from this
   list*, *Clear the list*.
-- A place: *Open*, *Remove from Super menu*, *Choose places...*.
+- A place: *Open*, for a folder *Open in Terminal*, *Remove from Super
+  menu*, *Choose places...*.
 - An empty part of the Super menu: whether to show *Pinned*, *Recent* and
   *All apps*; in the list of all apps, *Add a program...*, which opens an
   empty row on the page Added by you of *settings*(1); *Super menu
@@ -542,10 +551,11 @@ its questions, and leaves the folder as it is.
 The desktop's own notice shows over the Super button, on the main screen.
 The first time it says how to begin, or, to a person who used the
 desktop before it had a taskbar, what moved, with *See every key*, which
-opens this page. It goes when it is closed or the Super menu opens. When
-something asked for was not done, it says *That did not work* and why,
-for 15 seconds. A question that waits for an answer comes back once
-another notice that took its place is gone. After a program of the person's own is removed, it says
+opens this page. It goes when it is closed or the Super menu opens, and
+how to begin also goes when a window opens. When something asked for was
+not done, it says *That did not work* and why, for 15 seconds. A question
+that waits for an answer comes back once another notice that took its
+place is gone. After a program of the person's own is removed, it says
 that the program was removed and no longer is in the Super menu or on the
 taskbar, with *Undo*, for 10 seconds. It never takes the keyboard by
 itself.
@@ -744,6 +754,25 @@ whose sender the kernel says acted for the person's account or for
 root's. Another person's program puts no words on this person's
 screens. Those sent before the desktop started do not show.
 
+# FILES BEING WORKED ON
+
+*docd*(8) copies, moves and deletes for the person, whether or not a window
+of Atlas is open. While it does, Atlas has a button on the taskbar, which
+shows how far all of the work is. The desktop sends the person a
+notification, unless a window of Atlas is in front and says it already,
+when
+
+- work that took 10 seconds or longer has ended, with *Open*, and with *Eject*
+  for a drive that nothing uses any more;
+- work has waited for 5 seconds for the person, as a drive is gone or a
+  name is taken, until it goes on;
+- work was cut off by a crash or a power cut, with *Go on* and *Leave it*.
+
+Once a day for as long as the main disk is almost full, a notification says
+how much room it has left and how much the Trash would give back, with *See
+what uses space* and *Empty the Trash...*. The desktop deletes nothing by
+itself.
+
 # THE CENTER
 
 The center stands beside the screen's edge over the taskbar, as high as the
@@ -808,7 +837,7 @@ left. The volume, the power mode and the eject of a volume are asked of
 A USB stick or disk, a memory card or a disc that is put in is mounted and
 told of in a notification with *Open* and *Eject* (*volumed*(8)). While one
 is there, its sign in the notification area lists them, each with its free
-room, *Open*, which opens a terminal in its folder, and *Eject*. A
+room, *Open*, which opens its folder in Atlas, and *Eject*. A
 notification says when it can be pulled out, which programs still use it,
 or that it is still being written, where that takes longer. A USB disk
 with several volumes is ejected whole, from any of them.
@@ -1254,12 +1283,15 @@ letter.
 *Super+Shift+1* to *Super+Shift+9*
 	Opens a new window of that button's app.
 
+*Super+E*
+	Opens a window of Atlas, the file manager, another one each time.
+
 *Super+T*, *Super+B*
 	Gives the keyboard to the taskbar's buttons; to the desktop's own
 	notice, while one shows, and else to the notification area. These,
-	*Super+S*, *Super+X*, *Super+R*, *Super+I*, *Super+V*, *Super+N* and
-	the digits are the program's that has the keyboard while no shell takes
-	them.
+	*Super+S*, *Super+X*, *Super+R*, *Super+E*, *Super+I*, *Super+V*,
+	*Super+N* and the digits are the program's that has the keyboard while
+	no shell takes them.
 
 *Super+D*
 	Clears the desk: each window that shows, on every screen, slides past

@@ -50,7 +50,10 @@ password.
   got what the person did in another way: its global shortcut, a drop, a
   close from the taskbar, an action of the screen reader. It works once, for 30
   seconds, and no longer after the person presses something in a third
-  program. A window shown with any other token opens behind the active one
+  program or goes to a window of one, as with Alt+Tab. An event from
+  before they went is no reason for a new token: the window with a long
+  copy's progress, which comes a moment after the paste, does not take the
+  keyboard from the app they went to. A window shown with any other token opens behind the active one
   and does not take the keyboard. A window that names no token opens in
   front, as before.
 - **DukUI asks on behalf of who began the work.** A window opened or

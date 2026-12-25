@@ -11,12 +11,12 @@
 //! does not come back: [`FlowState`] says what it waits for.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Runtime, Spawner, tasks};
 use crate::chain::{Chain, WorkOf};
 use crate::context::{self, Reads};
-use crate::ids::Address;
+use crate::ids::{Address, InstanceId};
 use crate::subscription::stream::{Connection, Flow, Flowed};
 use crate::subscription::{
     Backoff, Delivery, ErasedSubscription, Options, Source, SubscriptionIdentity,
@@ -54,6 +54,8 @@ struct Running {
     /// The backoff as the app gave it, and as it stands.
     backoff: Option<(Backoff, Backoff)>,
     state: FlowState,
+    /// Until when its window's next frame waits for its first item.
+    holds: Option<Instant>,
 }
 
 /// The app's streams, in the order they started.
@@ -106,6 +108,7 @@ impl Runtime {
             reads: reads.clone(),
             backoff: subscription.reconnect.clone().map(|backoff| (backoff.clone(), backoff)),
             state: FlowState::Unseen,
+            holds: subscription.options.hold.map(|hold| Instant::now() + hold),
         });
         self.connect_flow(self.flows.running.len() - 1);
     }
@@ -250,6 +253,7 @@ impl Runtime {
                 self.tell_of_flow(at, Connection::Open);
             }
             Flowed::Item(item) => {
+                flow.holds = None;
                 let (owner, identity) = (flow.owner, flow.identity.clone());
                 self.queue_made(owner, &identity, Delivery::Item(item));
             }
@@ -347,6 +351,23 @@ impl Runtime {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Until when the next frame waits for the first items of streams that
+    /// run for the windows `shown` has.
+    pub(crate) fn frame_held(&self, shown: impl Fn(InstanceId) -> bool) -> Option<Instant> {
+        let holding = self.flows.running.iter().filter(|flow| flow.holds.is_some());
+        let waits = |flow: &&Running| {
+            flow.state.task().is_some() && self.window_of(flow.owner).is_some_and(&shown)
+        };
+        holding.filter(waits).filter_map(|flow| flow.holds).max()
+    }
+
+    /// No frame waits any longer.
+    pub(crate) fn release_frames(&mut self) {
+        for flow in &mut self.flows.running {
+            flow.holds = None;
         }
     }
 

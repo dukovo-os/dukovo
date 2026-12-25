@@ -25,6 +25,7 @@
 //! - An item expands in one place and not another: the widget keeps the
 //!   expansion in its snapshot unless `.expanded` gave it to the app.
 
+mod arranging;
 mod branches;
 mod builder;
 mod children;
@@ -40,3 +41,4 @@ mod tests;
 pub(crate) use branches::Branches;
 pub use builder::{Tree, tree};
 pub use children::{ChildrenMethod, IntoTreeChildren, TreeAnswer, TreeChildren};
+pub(super) use row::{narrowed, paint_arrow};

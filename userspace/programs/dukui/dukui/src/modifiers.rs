@@ -108,6 +108,8 @@ pub(crate) struct Modifiers {
     pub(crate) panel_place: Option<PanelPlace>,
     /// What `.panel_manner(..)` says.
     pub(crate) panel_manner: Option<PanelManner>,
+    /// Whether the window's notes stand over its foot (`.holds_notes()`).
+    pub(crate) holds_notes: bool,
     /// Whether `.own_focus_ring()` keeps the focus ring from it.
     pub(crate) own_ring: bool,
 }

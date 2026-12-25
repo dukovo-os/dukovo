@@ -189,6 +189,22 @@ fn a_look_that_is_asked_for_is_at_once_and_leaves_nothing_to_tell() {
 }
 
 #[test]
+fn files_without_a_watch_are_looked_at_every_few_seconds_until_there_is_one() {
+    let place = Place::new("refused");
+    let mut watched = place.watched();
+    // As where the kernel gives the person no more of them.
+    watched.heard = None;
+    assert_eq!(watched.due(), Some(0), "it has to be told the time");
+    fs::write(place.system(), "{}").unwrap();
+    assert_eq!(watched.changed(5), NONE);
+    assert_eq!(watched.due(), Some(5 + UNWATCHED_NS));
+    assert_eq!(watched.changed(6), NONE);
+    assert_eq!(watched.changed(5 + UNWATCHED_NS), [place.system()]);
+    assert!(watched.waited_on().is_some(), "and the look asks for one again");
+    assert_eq!(watched.due(), None);
+}
+
+#[test]
 fn a_folder_is_told_when_a_file_in_it_is_made_written_or_removed() {
     let place = Place::new("folder");
     let folder = place.0.join("home/.local/share/launchers");

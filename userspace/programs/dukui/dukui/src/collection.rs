@@ -12,9 +12,16 @@
 //! heights, the keyboard's row and its sections' folds; the app keeps the
 //! [`Selection`], which each click and key changes by a [`SelectionChange`].
 
+mod arranging;
+mod browser;
+mod busy;
+mod checks;
+mod choice;
+mod described;
 mod drag;
 mod entries;
 mod find;
+mod frame;
 mod grid;
 mod heights;
 mod index;
@@ -25,40 +32,68 @@ mod marks;
 mod moves;
 mod options;
 mod paint;
+mod press;
 mod rename;
+mod reorder;
 mod reveal;
 mod row;
+mod row_edit;
+mod selecting;
 mod selection;
+mod sizing;
 mod source;
+mod space;
+mod state;
 mod table;
 mod tree;
 mod visible;
 mod widget;
 
 #[cfg(all(test, feature = "testing"))]
+mod arranged_drag_tests;
+#[cfg(all(test, feature = "testing"))]
 mod badge_tests;
+#[cfg(all(test, feature = "testing"))]
+mod busy_tests;
+#[cfg(all(test, feature = "testing"))]
+mod choosing_tests;
+#[cfg(all(test, feature = "testing"))]
+mod described_tests;
 #[cfg(all(test, feature = "testing"))]
 mod drag_tests;
 #[cfg(all(test, feature = "testing"))]
+mod rename_shapes_tests;
+#[cfg(all(test, feature = "testing"))]
 mod rename_tests;
 #[cfg(all(test, feature = "testing"))]
+mod repeat_tests;
+#[cfg(all(test, feature = "testing"))]
 mod scrolling_tests;
+#[cfg(all(test, feature = "testing"))]
+mod sizing_tests;
 #[cfg(all(test, feature = "testing"))]
 mod sorted_tests;
 #[cfg(all(test, feature = "testing"))]
 mod tests;
+#[cfg(all(test, feature = "testing"))]
+mod views_tests;
 
+pub use browser::{BrowserColumn, ColumnBrowser, browser_column, column_browser};
 pub(crate) use entries::Entry;
 pub(crate) use find::Found;
-pub use grid::{GridList, grid_list};
+pub use grid::{GridColumns, GridFlow, GridList, grid_list};
 pub(crate) use list::{Filled, ListKind};
 pub use list::{List, list};
 pub use marks::{MarkKind, ScrollMark};
 pub use moves::{Move, Place};
-pub(crate) use rename::{first_text, with_field};
+pub(crate) use rename::{first_texts, with_field};
 pub(crate) use row::RowKind;
+pub use row_edit::{RowEdit, row_edit};
+pub use selecting::Selecting;
 pub use selection::{Selection, SelectionChange};
 pub use source::{Activate, IntoItems, IntoSections, Items, ItemsMethod, SectionsMethod};
+pub(crate) use source::{ListSource, Snapshot};
+pub use state::RowState;
 pub(crate) use table::list_of as table_list;
 pub use table::{
     ColumnLayout, MOST_SORTS, Sort, Sorts, Table, TableColumn, table, table_column, table_copy,

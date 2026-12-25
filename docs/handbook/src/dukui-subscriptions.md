@@ -60,6 +60,12 @@ again after a failure or an end, waiting longer each time, and sends each
 
 For the stream of a service's client, use `service(client, make)`.
 
+A press that opens something read from the disk would show one frame
+without it. `.hold_frame(wait)` has the window's next frame wait for the
+stream's first item, `wait` at most: 15 milliseconds are one refresh of the
+display, are enough for a folder of a thousand files, and no person sees
+them. What takes longer shows the app's own "Loading".
+
 ## Energy
 
 While none of a component's windows can be seen, its timers pause and its

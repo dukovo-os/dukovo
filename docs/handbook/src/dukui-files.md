@@ -79,8 +79,14 @@ and `links()`.
 {{#include ../../../userspace/programs/sdk/examples/src/guides/files.rs:open}}
 ```
 
-An app is one process: a second launch hands its files to the one that runs.
-In a test, `open_files` and `open_link` play the person.
+`.opens_links(open)` gives a window to each link that `open` returns one for, as for a page of
+the app that has a window of its own. It is called once for each kind of window. Arguments that
+begin with `-` are the app's own, from `std::env::args_os`; after `--` everything is a file.
+
+An app is one process: a second launch hands its files and links to the one that runs, and ends.
+With neither, it opens a new window, or brings forward the one window of a `.single_window()` app.
+In a test, `app.open_files([&file])` and `app.open_link(address, Origin::Person)` play the person,
+and start the app where nothing did before. `app.launch_again()` is a launch with neither.
 
 ## Pictures
 

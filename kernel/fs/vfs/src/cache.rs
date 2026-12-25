@@ -54,8 +54,8 @@ const PAGE: u64 = PAGE_SIZE as u64;
 static DIRTY: AtomicUsize = AtomicUsize::new(0);
 
 /// How many pages of files on disks wait in the page cache to be written
-/// back, over every file: what the kernel holds writers to, so that
-/// unwritten data cannot fill memory (as Linux's `dirty_ratio`). Pages of
+/// back, over every file: the part of [`crate::unwritten::pages`], which the
+/// kernel holds writers to, that is the contents of files. Pages of
 /// files with no disk, such as tmpfs's, are not counted: they have
 /// nowhere to go.
 pub fn dirty_pages() -> usize {
@@ -236,6 +236,23 @@ struct State {
 }
 
 impl State {
+    /// Drops up to `max` clean pages, and returns how many went.
+    fn shrink(&mut self, max: usize) -> usize {
+        let mut dropped = 0;
+        self.pages.retain(
+            |_, slot| {
+                if dropped < max && !slot.dirty {
+                    dropped += 1;
+                    false
+                } else {
+                    true
+                }
+            },
+            drop,
+        );
+        dropped
+    }
+
     /// Notes `pages` made dirty, counting them in [`dirty_pages`] if the
     /// file is on a disk.
     fn dirtied(&mut self, pages: usize, backing: &dyn Backing) {
@@ -749,19 +766,16 @@ impl FileCache {
             return 0;
         }
         let Some(mut state) = self.state.try_lock() else { return 0 };
-        let mut dropped = 0;
-        state.pages.retain(
-            |_, slot| {
-                if dropped < max && !slot.dirty {
-                    dropped += 1;
-                    false
-                } else {
-                    true
-                }
-            },
-            drop,
-        );
-        dropped
+        state.shrink(max)
+    }
+
+    /// Drops every page that the disk has, for the next read to come from
+    /// there. Unlike [`FileCache::shrink`] it waits for whoever has the
+    /// cache.
+    pub fn forget(&self, backing: &dyn Backing) {
+        if backing.persistent() {
+            self.state.lock().shrink(usize::MAX);
+        }
     }
 }
 

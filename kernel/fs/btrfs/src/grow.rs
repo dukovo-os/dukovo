@@ -32,7 +32,7 @@ use radix_vfs::{Error, Result};
 use crate::chunk::{Chunk, Stripe, kind};
 use crate::cow::Writer;
 use crate::format::{Key, item, tree, u64_at};
-use crate::space::{self, Ranges};
+use crate::space::{self, Ranges, Space};
 use crate::tree::{Cursor, MAX_LEVEL};
 use crate::volume::{DEV_ITEMS, MAX_DISKS, Volume};
 
@@ -84,6 +84,26 @@ const CHANGE_PATHS: u64 = 8;
 
 /// The most chunks made to find room for one change.
 const MAX_NEW: usize = 4;
+
+/// The bytes of waiting data for each byte of metadata that writing it back
+/// may take. A page that is an extent of its own takes the most: its file
+/// extent item, its extent item and its checksum are 160 bytes, and twice
+/// that in leaves that have just split.
+const DATA_SHARE: u64 = 8;
+
+/// What a change needs metadata's room for, so that whatever was accepted
+/// before still finds room after it (ADRs 0131 and 1262).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Wants {
+    /// To add or change something.
+    Change,
+    /// To let this many bytes of data wait to be written back.
+    Wait(u64),
+    /// To write back what was accepted before.
+    WriteBack,
+    /// To free more than it takes: removing, cutting.
+    Free,
+}
 
 fn put_u64(bytes: &mut [u8], at: usize, value: u64) {
     bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
@@ -326,18 +346,18 @@ impl Writer {
     /// blocks it and the commit after it may copy: each path a copy and a
     /// split, down from the highest level. It makes metadata chunks if it
     /// must, and commits if what the last commit freed would make room.
-    /// A change that frees space (`freeing`: removing, cutting) needs room
-    /// only for the commit, so that a full filesystem can always be made
-    /// less full, as on Linux.
+    /// What needs the least, freeing space, can always be done on a full
+    /// filesystem, as on Linux.
     ///
     /// Fails with [`Error::NoSpace`] when there is no room, before the
     /// change starts, so it fails whole.
-    pub(crate) fn make_room(&mut self, volume: &Volume, freeing: bool) -> Result<()> {
-        let need = self.room_needed(volume, freeing);
+    pub(crate) fn make_room(&mut self, volume: &Volume, wants: Wants) -> Result<()> {
+        let need = self.room_needed(volume, wants);
         for _ in 0..MAX_NEW {
             if self.space.free_bytes(kind::METADATA) >= need {
                 return Ok(());
             }
+            self.keep_promises(volume)?;
             match self.new_chunk(volume, kind::METADATA, 0) {
                 Ok(()) => {}
                 Err(Error::NoSpace) => break,
@@ -350,6 +370,20 @@ impl Writer {
             self.commit(volume)?;
         }
         if self.space.free_bytes(kind::METADATA) >= need { Ok(()) } else { Err(Error::NoSpace) }
+    }
+
+    /// Makes the data chunks that the data which waits will need, before a
+    /// metadata chunk takes the device's last unallocated bytes.
+    fn keep_promises(&mut self, volume: &Volume) -> Result<()> {
+        let holds = |space: &Space| space.free_bytes(kind::DATA) + space.pinned_bytes(kind::DATA);
+        while holds(&self.space) < self.waiting {
+            match self.new_chunk(volume, kind::DATA, 0) {
+                Ok(()) => {}
+                Err(Error::NoSpace) => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// Makes sure, before a change to the chunk tree, that the system
@@ -370,15 +404,31 @@ impl Writer {
     /// The metadata a change needs free before it starts: room for each
     /// path of blocks it and the commit after it may copy, a copy and a
     /// split down from the highest level, and for the extent tree's item
-    /// of each block made or freed.
-    fn room_needed(&self, volume: &Volume, freeing: bool) -> u64 {
+    /// of each block made or freed. A change that adds something leaves
+    /// room for what waits to be written back.
+    fn room_needed(&self, volume: &Volume, wants: Wants) -> u64 {
         let nodesize = u64::from(volume.superblock().nodesize);
         let path = nodesize * 2 * u64::from(MAX_LEVEL);
-        let mut need = path * COMMIT_PATHS + nodesize * (self.changes.len() as u64 / 64 + 1);
-        if !freeing {
-            need += path * CHANGE_PATHS;
+        let commit = path * COMMIT_PATHS + nodesize * (self.changes.len() as u64 / 64 + 1);
+        commit
+            + match wants {
+                Wants::Free => 0,
+                Wants::WriteBack => path * CHANGE_PATHS,
+                Wants::Change => 2 * path * CHANGE_PATHS + self.waiting / DATA_SHARE,
+                Wants::Wait(bytes) => 2 * path * CHANGE_PATHS + bytes / DATA_SHARE,
+            }
+    }
+
+    /// The bytes of data that may wait to be written back: those that the
+    /// metadata block groups there are have room for the items of. Where
+    /// data and metadata share block groups, [`Writer::room`] leaves that
+    /// room, and this is no limit.
+    pub(crate) fn may_wait(&self, volume: &Volume) -> u64 {
+        if self.space.flags_for(kind::DATA).is_some_and(|flags| flags & kind::METADATA != 0) {
+            return u64::MAX;
         }
-        need
+        let room = self.space.free_bytes(kind::METADATA) + self.space.pinned_bytes(kind::METADATA);
+        room.saturating_sub(self.room_needed(volume, Wants::Wait(0))).saturating_mul(DATA_SHARE)
     }
 
     /// The bytes `want` may still take: free now, free once the commit is
@@ -402,7 +452,7 @@ impl Writer {
         }
         let room = room + if n >= layout.min { layout.room(&mut free[..n]) } else { 0 };
         if want == kind::DATA && flags & kind::METADATA != 0 {
-            let kept = 2 * self.room_needed(volume, false) + room / 32;
+            let kept = 2 * self.room_needed(volume, Wants::WriteBack) + room / 32;
             return Ok(room.saturating_sub(kept));
         }
         Ok(room)

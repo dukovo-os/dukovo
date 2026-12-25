@@ -31,6 +31,7 @@ use dukui_render::damage::Damage;
 use dukui_render::layer::{Change, Constraint, LayerId, Property, Scrolling, Section, Spec, Track};
 use dukui_render::motion::Motion;
 use dukui_render::scene::Scene;
+use dukui_render::tiles::PixelRect;
 
 /// A list's or a scroll's layers in one paint, in device pixels.
 #[derive(Clone, Debug)]
@@ -596,10 +597,29 @@ fn set(
 
 /// The pixels of the scene of `spec`, of a layer that was `last`, that look
 /// different: none when any may, as in a layer of another size, or whose
-/// scene has other rows.
+/// scene has none of the rows it had.
+///
+/// Rows that the last scene had not are different in all of their width:
+/// what the render thread drew of them before is long past.
 fn changed(last: &Spec, spec: &Spec) -> Option<Damage> {
-    let in_place = last.size == spec.size && last.scrolling == spec.scrolling;
-    if in_place { spec.scene.changes_from(&last.scene) } else { None }
+    if last.size != spec.size {
+        return None;
+    }
+    let (Some(was), Some(is)) = (&last.scrolling, &spec.scrolling) else {
+        let never_scrolls = last.scrolling.is_none() && spec.scrolling.is_none();
+        return never_scrolls.then(|| spec.scene.changes_from(&last.scene)).flatten();
+    };
+    let (was, rows) = (&was.recorded, &is.recorded);
+    if was.start >= rows.end || rows.start >= was.end {
+        return None;
+    }
+    let down = i32::try_from(i64::from(was.start) - i64::from(rows.start)).ok()?;
+    let mut changed = spec.scene.changes_from_moved(&last.scene, down)?;
+    for come in [rows.start..was.start, was.end..rows.end].iter().filter(|rows| !rows.is_empty()) {
+        let row = |at: u32| i64::from(at) - i64::from(rows.start);
+        changed.add(PixelRect::spanning(0, row(come.start), spec.size.0.into(), row(come.end)));
+    }
+    Some(changed)
 }
 
 /// Whether two specs make the same layer: the same pixels, in the same
@@ -612,6 +632,9 @@ fn same(one: &Spec, other: &Spec) -> bool {
         && one.scrolling == other.scrolling
         && one.constraint == other.constraint
 }
+
+#[cfg(test)]
+mod recorded_tests;
 
 #[cfg(test)]
 mod tests {

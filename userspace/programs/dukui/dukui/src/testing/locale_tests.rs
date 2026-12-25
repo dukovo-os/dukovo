@@ -143,3 +143,32 @@ fn the_decimal_point_is_the_one_numbers_are_written_with() {
     app.expect(Role::Label, "2.5");
     app.expect(Role::Label, "Point .");
 }
+
+/// Writes a number down with each press, as an app does the name of a new
+/// folder.
+#[derive(Default)]
+struct Writer {
+    written: String,
+}
+
+impl Component for Writer {
+    type Command = Command;
+
+    fn view(&self) -> Element<Command> {
+        col![text(Text::data(&self.written)), button(Command::Inbox)].into_element()
+    }
+
+    fn run(&mut self, Command::Inbox: Command, cx: &mut Cx<Writer>) {
+        self.written = cx.words(&format::number(1234));
+    }
+}
+
+#[test]
+fn what_an_app_writes_down_is_in_the_person_s_language() {
+    let mut app = TestApp::showing(Writer::default());
+    app.click(Role::Button, "Inbox");
+    app.expect(Role::Label, "1,234");
+    app.set_languages(&["de-DE"], "");
+    app.click(Role::Button, "Inbox");
+    app.expect(Role::Label, "1.234");
+}

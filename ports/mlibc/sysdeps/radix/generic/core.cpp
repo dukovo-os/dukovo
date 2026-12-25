@@ -608,6 +608,11 @@ int Sysdeps<Sysconf>::operator()(int num, long *ret) {
 		}
 		return 0;
 	}
+	// What exec takes. xargs and find put as many names into one command
+	// as this allows, and exec refuses the command if it says too much.
+	case _SC_ARG_MAX:
+		*ret = RADIX_PROCESS_EXEC_MAX;
+		return 0;
 	case _SC_OPEN_MAX:
 		*ret = radix::files_limit();
 		return 0;

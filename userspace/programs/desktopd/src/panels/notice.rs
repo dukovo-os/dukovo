@@ -12,6 +12,7 @@ use dukui::shell::{self, How, PanelPlace, ScreenId, ShellEvent, ShellKeyKind};
 use dukui::style::{Border, Corner, Token};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands, Weight, keys_label};
+use uninstall::was_removed;
 
 use super::lay::{self, Over};
 use super::{EDGE, beside, over, own_picture, points};
@@ -118,7 +119,7 @@ fn place(desk: &Desk, screen: ScreenId) -> PanelPlace {
 
 /// That the launcher `gone` was removed.
 fn removed(gone: &Gone) -> Text {
-    t!("removed", app = Text::data(&gone.own.name))
+    was_removed(&gone.own.name)
 }
 
 /// `line` in the weight of a title.

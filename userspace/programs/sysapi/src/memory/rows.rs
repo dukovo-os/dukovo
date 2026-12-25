@@ -71,11 +71,20 @@ impl RowWriter {
 /// Whether a pass of `bytes` is written with non-temporal stores.
 #[cfg(target_arch = "x86_64")]
 fn streams(bytes: usize) -> bool {
-    static CACHE: OnceLock<Option<usize>> = OnceLock::new();
-    match *CACHE.get_or_init(last_level_cache) {
+    match cache() {
         Some(cache) => bytes > cache / 2,
         None => true,
     }
+}
+
+/// The size [`last_level_cache`] gave the first time it was asked for.
+/// Some processors have two last-level caches of different sizes, and
+/// CPUID tells of the one beside the CPU it runs on, so a second reading
+/// could give another size.
+#[cfg(target_arch = "x86_64")]
+fn cache() -> Option<usize> {
+    static CACHE: OnceLock<Option<usize>> = OnceLock::new();
+    *CACHE.get_or_init(last_level_cache)
 }
 
 /// Whether a pass of `bytes` is written with non-temporal stores: never,
@@ -202,7 +211,7 @@ mod tests {
     #[test]
     fn a_pass_larger_than_half_the_cache_skips_it_and_a_small_one_does_not() {
         assert!(RowWriter::for_pass(usize::MAX).streams());
-        if let Some(cache) = last_level_cache() {
+        if let Some(cache) = cache() {
             assert!(cache >= 64 * 1024, "a last-level cache of {cache} bytes");
             assert!(!RowWriter::for_pass(cache / 2).streams());
             assert!(RowWriter::for_pass(cache / 2 + 1).streams());

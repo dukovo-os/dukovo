@@ -27,8 +27,22 @@ const WORD_MOST: usize = 128;
 
 /// The places that the system has in the Super menu, in their order, each
 /// with whether it shows as built. The desktop draws them and Settings
-/// lists them, each with [`Places::all`].
-pub const SYSTEM_PLACES: [(&str, bool); 3] = [("settings", true), ("help", true), ("run", false)];
+/// lists them, each with [`Places::all`]. All before `computer` are folders
+/// of the person's home, or the home itself.
+pub const SYSTEM_PLACES: [(&str, bool); 9] = [
+    ("home", true),
+    ("documents", true),
+    ("pictures", true),
+    ("music", true),
+    ("downloads", true),
+    ("computer", true),
+    ("settings", true),
+    ("help", true),
+    ("run", false),
+];
+
+/// The last of the system's folders, which those that a person adds follow.
+const LAST_FOLDER: &str = "downloads";
 
 /// Whether `text` is a word that names a menu, a line of one or a place of
 /// the system's. A task's line has its task's ID after a colon.
@@ -113,10 +127,17 @@ impl Places {
                 }
             };
         }
-        // A folder that was added and never moved comes last of all.
+        // A folder that was added and never moved follows the system's
+        // folders and those that follow them already.
+        let last = all.iter().position(|(its, _)| its == LAST_FOLDER);
+        let mut after = last.map_or(all.len(), |last| {
+            let next = &all[last + 1..];
+            last + 1 + next.iter().take_while(|(its, _)| its.starts_with('/')).count()
+        });
         for place in self.added.iter().filter(|place| place.starts_with('/')) {
             if !is_systems(place) && !all.iter().any(|(its, _)| its == place) {
-                all.push((place.clone(), shows(place, true)));
+                all.insert(after, (place.clone(), shows(place, true)));
+                after += 1;
             }
         }
         all
@@ -249,7 +270,8 @@ impl Reading<'_> {
 mod tests {
     use super::*;
 
-    const SYSTEM: [(&str, bool); 3] = SYSTEM_PLACES;
+    /// A system with no folder.
+    const SYSTEM: [(&str, bool); 3] = [("settings", true), ("help", true), ("run", false)];
 
     fn list(words: &[&str]) -> Vec<String> {
         words.iter().map(|&word| word.to_owned()).collect()
@@ -293,5 +315,20 @@ mod tests {
     fn a_folder_in_the_order_that_was_not_added_is_none() {
         let places = Places { order: list(&["/data", "gone", "help"]), ..Places::default() };
         assert_eq!(places.shown(&SYSTEM), ["settings", "help"]);
+    }
+
+    #[test]
+    fn folders_that_are_added_follow_the_system_s_folders_one_after_the_other() {
+        let shown = |places: &Places| places.shown(&SYSTEM_PLACES).join(" ");
+        let mut places = Places { added: list(&["/a", "/b"]), ..Places::default() };
+        assert_eq!(
+            shown(&places),
+            "home documents pictures music downloads /a /b computer settings help"
+        );
+        places.show("downloads", true, false);
+        assert_eq!(shown(&places), "home documents pictures music /a /b computer settings help");
+        // One that has its place keeps it, and the next goes behind it.
+        places.order = list(&["home", "downloads", "/b", "computer", "documents"]);
+        assert_eq!(shown(&places), "home /b /a computer settings help documents pictures music");
     }
 }

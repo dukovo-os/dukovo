@@ -739,7 +739,7 @@ impl WindowTree {
             .element_layers
             .iter()
             .map(|layer| layer.serial)
-            .filter(|serial| *serial != super::OVERLAY)
+            .filter(|serial| serial & super::paint::OVER == 0)
             .collect();
     }
 

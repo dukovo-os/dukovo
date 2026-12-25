@@ -18,14 +18,28 @@ use std::sync::Arc;
 
 use dukui_render::geometry::Transform;
 use dukui_render::scene::Scene;
+use dukui_tokens::Token;
 
-use crate::layout::{Point, Rect, Vector, paint_bar, pixels, record, rows, thumb_layer};
+use crate::controls::look::LookState;
+use crate::layout::{Point, Rect, Size, Vector, paint_bar, pixels, record, rows, thumb_layer};
 use crate::render::{Follower, Follows, Painter, ScrollLayer, StrokeStyle};
 use crate::widget::PaintCx;
 use crate::window_tree::paint::Scrolls;
 
 use super::entries::Entry;
+use super::selecting::Selecting;
 use super::widget::ListWidget;
+
+/// What the number of the ring's layer differs by from that of the list's
+/// node, which the frame's layer has.
+const RING_LAYER: u64 = 1 << 62;
+
+/// How thick the line under a row is.
+const RULE: f64 = 1.0;
+
+/// How far past its place a row may draw, as the ring around a button in it
+/// that has the focus does.
+const REACH: f64 = 8.0;
 
 impl ListWidget {
     /// Draws everything into the window's scene.
@@ -43,6 +57,8 @@ impl ListWidget {
         self.paint_ticks(cx, painter);
         self.paint_highlight(cx, painter);
         self.paint_parts(cx, painter);
+        self.paint_own_ring(cx, painter);
+        self.paint_frame(cx, painter);
     }
 
     /// Draws the rows into the list's scroll layer, each header and the
@@ -83,27 +99,50 @@ impl ListWidget {
             marks: self.tick_layers(cx),
             index: self.index_layer(cx),
         });
+        self.paint_own_ring(cx, painter);
+        self.paint_frame(cx, painter);
     }
 
     /// Draws the selection's ground, the rows, and the keyboard's row's
     /// ring: but the pinned header, and in a scroll layer (`layered`) every
     /// header, which have layers or are drawn over the rows.
     fn paint_rows(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, layered: bool) {
+        self.paint_rules(cx, painter);
         let selected = |child: usize| match (&self.snapshot, self.shown.get(child)) {
             (Some(snapshot), Some(Entry::Item(index))) => self.source.selected(snapshot, *index),
             _ => false,
         };
-        for child in (0..self.shown.len().min(cx.len())).filter(|child| selected(*child)) {
-            if let Some(place) = cx.child_place(child) {
-                painter.fill(&place, cx.color_named("selection"));
-            }
+        for child in 0..self.shown.len().min(cx.len()) {
+            let Some(place) = cx.child_place(child) else { continue };
+            let hovered = self.hovered.filter(|(entry, _)| self.shown.get(child) == Some(entry));
+            let state = LookState {
+                selected: selected(child),
+                hovered: hovered.is_some(),
+                ..LookState::default()
+            };
+            let cell = hovered.map_or(0, |(_, cell)| cell);
+            cx.item(painter, state, self.cell_place(place, cell));
         }
         let apart = |child: usize| {
             Some(child) == self.pinned
                 || (layered && matches!(self.shown.get(child), Some(Entry::Header(_))))
         };
+        // The layer has the rows that scroll into view, and the window's
+        // scene those in view.
+        let view = cx.bounds().outset(REACH);
+        let cells = self.source.grid().is_some();
         for child in (0..self.row_children(cx)).filter(|child| !apart(*child)) {
-            cx.paint_child_of_item(child, selected(child), painter);
+            let Some(place) = cx.child_place(child) else { continue };
+            if !layered && place.intersect(&view).is_none() {
+                continue;
+            }
+            // Each cell of a grid's row repeats what it holds by itself.
+            if cells {
+                cx.paint_child_of_item(child, selected(child), painter);
+            } else {
+                cx.repeat_child_of_item(child, selected(child), painter);
+            }
+            self.paint_checks(cx, painter, child, place);
         }
         if let Some(entry) = self.keyboard_entry()
             && let Some(child) = self.child_of(entry)
@@ -113,13 +152,47 @@ impl ListWidget {
         }
     }
 
+    /// Draws the line under each row that `.ruled` asks for, beneath the
+    /// ground of a row that is selected.
+    fn paint_rules(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+        if !self.look.ruled || self.sideways.on {
+            return;
+        }
+        let color = cx.color(Token::Border);
+        let rows = self.shown.iter().take(cx.len()).enumerate();
+        for (child, _) in rows.filter(|(_, entry)| matches!(entry, Entry::Item(_))) {
+            let Some(place) = cx.child_place(child) else { continue };
+            let bottom = place.bottom() - self.across.gap;
+            let line =
+                Rect::new(Point::new(place.left(), bottom - RULE), Size::new(place.width(), RULE));
+            painter.fill(&line, color);
+        }
+    }
+
+    /// Draws the ring of a collection that has the keyboard while none of
+    /// its rows does, inside its edges, where rows and the edges of a
+    /// window are close to it. Else the window draws it around the list.
+    fn paint_own_ring(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+        let Selecting { frame, marked, .. } = self.source.selecting();
+        if !frame || marked || !cx.ringed() || self.keyboard_entry().is_some() {
+            return;
+        }
+        let bounds = cx.bounds();
+        let color = cx.color_named("focus");
+        let area = (cx.serial() ^ RING_LAYER, bounds);
+        cx.paint_over(painter, area, |painter| {
+            painter.stroke(&bounds.inset(1.0), color, &StrokeStyle::new(2.0));
+        });
+    }
+
     /// Draws the keyboard's ring around `child`, while the list shows it.
     fn paint_ring(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, child: usize) {
         if cx.ringed()
             && self.keyboard_entry().is_some_and(|entry| self.child_of(entry) == Some(child))
             && let Some(place) = cx.child_place(child)
         {
-            let ring = self.cell_rect(place, cx.direction()).inset(1.0);
+            let cell = self.focused_cell().unwrap_or(0);
+            let ring = self.cell_place(place, cell).inset(1.0);
             painter.stroke(&ring, cx.color_named("focus"), &StrokeStyle::new(2.0));
         }
     }
@@ -147,8 +220,13 @@ impl ListWidget {
             .or_else(|| runs().max_by_key(|run| run.len()));
         let (top, bottom) = match band {
             Some([first, .., last] | [first @ last]) => {
-                let last_top = self.entries.top(*last);
-                (self.entries.top(*first), last_top + self.entries.height(*last))
+                let bottom = self.entries.top(*last) + self.entries.height(*last);
+                // The room before the first entry and behind the last is
+                // drawn with them: a view of it would wait for its rows
+                // else.
+                let top = if *first == 0 { 0.0 } else { self.entries.top(*first) };
+                let is_last = *last + 1 == self.entries.len();
+                (top, if is_last { self.entries.total() } else { bottom })
             }
             _ => (self.offset, self.offset),
         };
@@ -172,11 +250,11 @@ impl ListWidget {
             });
         }
         let start = self.entries.top(at) * scale;
-        let end = self.entries.next_header_top(at).unwrap_or(self.entries.total()) * scale;
+        let end = self.entries.next_header_top(at).unwrap_or(self.entries.bottom()) * scale;
         Some(Follower {
             scene: Arc::new(scene),
             size: (pixels(place.width() * scale), pixels(place.height() * scale)),
-            x: 0.0,
+            x: (place.left() - cx.bounds().left()) * scale,
             follows: Follows::Pinned { start, end },
         })
     }
@@ -185,6 +263,6 @@ impl ListWidget {
 /// Draws a header over an opaque ground, so the rows scroll under it
 /// where it is pinned.
 fn paint_header(cx: &PaintCx<'_>, painter: &mut Painter<'_>, child: usize, place: Rect) {
-    painter.fill(&place, cx.color(dukui_tokens::Token::Background));
+    painter.fill(&place, cx.color(Token::Background));
     cx.paint_child(child, painter);
 }

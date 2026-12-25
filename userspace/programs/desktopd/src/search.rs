@@ -8,9 +8,10 @@
 //! name, of a keyword or as initials; failing that anywhere in a word; and
 //! failing that, for a word of four letters or more, with one letter wrong,
 //! missing or swapped with its neighbor. Results come by the kind of match,
-//! then by how often the person opened them after typing that text, by how
-//! often and how lately at all, apps before windows before actions, by name
-//! and by ID, so that the order is the same each time. A page of Settings is
+//! then by how often the person opened them after typing that text, what is
+//! called just that before the rest, by how often and how lately at all, apps
+//! before windows before actions, by name and by ID, so that the order is the
+//! same each time. A page of Settings is
 //! never the best match while an app matches as well as it does, and one that
 //! has the words in its title comes before one that has them on it.
 //!
@@ -23,6 +24,7 @@ use std::cmp::Ordering;
 use std::ops::Range;
 
 use crate::apps::Apps;
+use crate::files::{self, ATLAS};
 use crate::settings_pages::Page;
 use crate::text::Language;
 use crate::usage::{Score, Usage};
@@ -345,6 +347,11 @@ impl Entry {
         }
     }
 
+    /// Whether its name is `typed` and no more.
+    fn is_called(&self, typed: &[Vec<char>]) -> bool {
+        self.phrase.words.iter().map(|word| self.phrase.word(word)).eq(typed.iter())
+    }
+
     /// How well every word of `typed` matches, and which letters of the
     /// name.
     fn matched(&self, typed: &[Vec<char>]) -> Option<(Kind, Vec<usize>)> {
@@ -390,6 +397,8 @@ impl Entry {
 struct Found<'a> {
     kind: Kind,
     score: Score,
+    /// Whether its name is what was typed and no more.
+    whole: bool,
     entry: &'a Entry,
     letters: Vec<usize>,
 }
@@ -405,6 +414,7 @@ impl Found<'_> {
         self.kind
             .cmp(&other.kind)
             .then_with(|| other.score.typed.cmp(&self.score.typed))
+            .then_with(|| other.whole.cmp(&self.whole))
             .then_with(|| self.is_on_a_page().cmp(&other.is_on_a_page()))
             .then_with(|| other.score.weight.total_cmp(&self.score.weight))
             // A window is often found by its app's name alone, where the
@@ -451,7 +461,7 @@ impl Index {
         index
     }
 
-    /// The apps are `apps`.
+    /// The apps are `apps`, each with its tasks that need no folder.
     pub fn set_apps(&mut self, apps: &Apps) {
         let language = &self.language;
         self.apps.clear();
@@ -460,7 +470,8 @@ impl Index {
             let keywords = || l.keywords.iter().map(String::as_str);
             let target = Target::App(l.id.clone());
             self.apps.push(Entry::new(target, &l.id, &l.name, keywords(), language));
-            for task in &l.tasks {
+            let is_whole = |task: &str| l.id != ATLAS || !files::is_about_a_folder(task);
+            for task in l.tasks.iter().filter(|task| is_whole(&task.id)) {
                 let target = Target::Task { app: l.id.clone(), task: task.id.clone() };
                 let more = [l.name.as_str()].into_iter().chain(keywords());
                 self.apps.push(Entry::new(target, &l.id, &task.name, more, language));
@@ -567,7 +578,7 @@ impl Index {
             .filter_map(|entry| {
                 let (kind, letters) = entry.matched(typed)?;
                 let score = usage.score(&entry.id, text, now);
-                Some(Found { kind, score, entry, letters })
+                Some(Found { kind, score, whole: entry.is_called(typed), entry, letters })
             })
             .collect();
         found.sort_by(Found::order);

@@ -20,7 +20,7 @@ pub(super) struct Sizes {
     /// The size, in points, the app gives a window that asks for none.
     app: Option<Size>,
     first: Option<(f64, f64)>,
-    min: Option<(f64, f64)>,
+    pub(super) min: Option<(f64, f64)>,
     max: Option<(f64, f64)>,
     aspect: Option<f64>,
     /// The room windowd has for the window, in points, once it said so.
@@ -43,8 +43,19 @@ impl Sizes {
 
     /// The window's limits at `text_size`.
     pub(super) fn limits(&self, text_size: f64) -> Limits {
-        let side = |side: Option<(f64, f64)>| side.map(|side| points(side, text_size));
-        Limits { min: side(self.min), max: side(self.max), aspect: self.aspect }
+        self.limits_with(text_size, 0)
+    }
+
+    /// The same with `rows` rows of a title bar's above what the window
+    /// asks for. The least size is no larger than the room: what a window
+    /// needs in large text would else lie under the taskbar.
+    pub(super) fn limits_with(&self, text_size: f64, rows: u32) -> Limits {
+        let side = |side: Option<(f64, f64)>| {
+            let size = points(side?, text_size);
+            Some(Size { height: size.height.saturating_add(rows), ..size })
+        };
+        let within_room = |least| self.room.map_or(least, |room| smaller(least, room));
+        Limits { min: side(self.min).map(within_room), max: side(self.max), aspect: self.aspect }
     }
 
     /// The size the window opens at with `text_size`, within its limits:
@@ -54,10 +65,7 @@ impl Sizes {
     pub(super) fn first(&self, text_size: f64, screen: Option<Size>) -> Size {
         let within_room = |side| {
             let asked = points(side, text_size);
-            self.room.or(screen).map_or(asked, |room| Size {
-                width: asked.width.min(room.width),
-                height: asked.height.min(room.height),
-            })
+            self.room.or(screen).map_or(asked, |room| smaller(asked, room))
         };
         let size = match (self.first, self.app) {
             (None, Some(app)) => app,
@@ -65,6 +73,11 @@ impl Sizes {
         };
         self.limits(text_size).fit(size)
     }
+}
+
+/// `size` with no side longer than `most` has.
+fn smaller(size: Size, most: Size) -> Size {
+    Size { width: size.width.min(most.width), height: size.height.min(most.height) }
 }
 
 /// `side`, in logical pixels, as whole points at `text_size`, at least one
@@ -116,6 +129,9 @@ mod tests {
         let screen = Some(size(1280, 760));
         assert_eq!(asks.first(1.0, screen), size(1000, 600));
         assert_eq!(asks.first(1.5, screen), size(1270, 680));
+        // Nor does it need more than that in large text.
+        let needs = Sizes { min: Some((900.0, 400.0)), ..asks };
+        assert_eq!(needs.limits(1.5).min, Some(size(1270, 600)));
     }
 
     #[test]

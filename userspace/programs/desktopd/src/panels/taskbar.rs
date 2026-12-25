@@ -39,7 +39,7 @@ use super::{
 };
 use crate::desk::{Desk, DeskCommand, PreviewCommand, Said};
 use crate::look::{Asked, Face, Ground, Under, asked, ground, plate};
-use crate::menus::{self, Action, Line};
+use crate::menus::{self, Action, Entry, Line};
 use crate::notes::Notes;
 use crate::pictures::Own;
 use crate::preferences::Bar;
@@ -114,7 +114,7 @@ pub(super) enum TaskbarCommand {
     HiddenSigns,
     /// Copy the address of the computer.
     CopyAddress(IpAddr),
-    /// Open a terminal in the volume of this name.
+    /// Open the volume of this name in Atlas.
     OpenVolume(String),
     /// Make the volume of this name safe to pull out.
     Eject(String),
@@ -387,7 +387,6 @@ impl Taskbar {
         };
         let side = fixed(across);
         let pictures = pictures.map(|own| own_picture(&desk, own).width(side).height(side));
-        let menu = menus::orb(desk.apps(), desk.settings(), desk.rules());
         let place = fixed(f64::from(measures.orb_place()));
         let (width, height) =
             if measures.is_side() { (Length::Fill, place) } else { (place, Length::Fill) };
@@ -400,7 +399,7 @@ impl Taskbar {
             .height(height)
             .tooltip(with_keys(t!("super-menu"), desk.keys().shown("super_menu")));
         asked(orb, &self.asked)
-            .context_menu(lines::menu(&desk, menu, TaskbarCommand::Act))
+            .context_menu(menu_of(|_, desk| menus::orb(desk.apps(), desk.settings(), desk.rules())))
             .id(Part::Orb)
     }
 
@@ -421,11 +420,7 @@ impl Taskbar {
             .width(width)
             .height(height)
             .tooltip(with_keys(t!("show-desktop"), desk.keys().shown("clear")))
-            .context_menu(lines::menu(
-                &desk,
-                menus::strip(desk.settings(), desk.rules()),
-                TaskbarCommand::Act,
-            ))
+            .context_menu(menu_of(|_, desk| menus::strip(desk.settings(), desk.rules())))
     }
 
     /// Whether `key` is for this one: it was pressed on its screen, or goes
@@ -475,7 +470,10 @@ impl Taskbar {
             }
             ShellKeyKind::Clipboard => copies::open(self.screen, &self.desk, cx),
             // The desk presses these.
-            ShellKeyKind::App | ShellKeyKind::NewWindow | ShellKeyKind::Own => {}
+            ShellKeyKind::App
+            | ShellKeyKind::NewWindow
+            | ShellKeyKind::Files
+            | ShellKeyKind::Own => {}
             ShellKeyKind::Switch
             | ShellKeyKind::SwitchApp
             | ShellKeyKind::Spread
@@ -660,6 +658,17 @@ impl Taskbar {
     }
 }
 
+/// The menu of `entries`, made when it opens: a taskbar is drawn for every
+/// title and every minute, and Atlas alone has a line for each folder.
+fn menu_of(
+    entries: impl Fn(&Taskbar, &Desk) -> Vec<Entry> + 'static,
+) -> impl Fn(&Taskbar) -> Menu<TaskbarCommand> + 'static {
+    move |bar| {
+        let desk = bar.desk.get();
+        lines::menu(&desk, entries(bar, &desk), TaskbarCommand::Act)
+    }
+}
+
 /// Where `bar` lies.
 fn bar_place(bar: &Taskbar) -> shell::PanelPlace {
     if !bar.is_there() {
@@ -694,7 +703,7 @@ impl Component for Taskbar {
         ground(Ground::Bar { edge: measures.edge, transparency }, bar)
             .width(Length::Fill)
             .height(Length::Fill)
-            .context_menu(lines::menu(&desk, self.bar_menu(&desk), TaskbarCommand::Act))
+            .context_menu(menu_of(Taskbar::bar_menu))
             .panel_place(bar_place(self))
             .panel_manner(self.manner())
     }
@@ -783,7 +792,9 @@ impl Component for Taskbar {
             TaskbarCommand::CopyAddress(address) => {
                 cx.copy(ClipboardData::text(address.to_string()));
             }
-            TaskbarCommand::OpenVolume(name) => lists::open(&name, &self.quick, cx),
+            TaskbarCommand::OpenVolume(name) => {
+                lists::open(&name, &self.quick, &self.desk, cx);
+            }
             TaskbarCommand::Eject(name) => {
                 cx.send(&self.desk, DeskCommand::Eject(name));
             }

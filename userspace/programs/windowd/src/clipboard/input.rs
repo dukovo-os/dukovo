@@ -127,10 +127,12 @@ impl Inputs {
         self.last_press = Some((program.clone(), now_ns));
     }
 
-    /// Whether `program` was brought an act of the person's in the last
-    /// [`PASTE_WINDOW`] before `now_ns`.
-    pub fn brought_lately(&self, program: &ClientId, now_ns: u64) -> bool {
-        self.brought_at(program, now_ns).is_some()
+    /// At `now_ns` the person went to a window of `program` with no event
+    /// that it is sent: they chose it from the list of windows or pressed
+    /// its frame. They are at work there, and what the program they left
+    /// was sent before is no reason for a window of its to come forward.
+    pub fn went_to(&mut self, program: &ClientId, now_ns: u64) {
+        self.last_press = Some((program.clone(), now_ns));
     }
 
     /// When `program` was last brought an act of the person's, if that was
@@ -167,10 +169,15 @@ impl Inputs {
     /// Whether `serial` is that of a key or button event `program` was
     /// sent in the last [`PASTE_WINDOW`] before `now_ns`.
     pub fn carries(&self, program: &ClientId, serial: u32, now_ns: u64) -> bool {
-        let Some(sent) = self.programs.iter().find(|sent| sent.program == *program) else {
-            return false;
-        };
-        sent.serials.iter().any(|&(was, at)| was == serial && within(at, now_ns))
+        self.carried_at(program, serial, now_ns).is_some()
+    }
+
+    /// When `program` was sent the key or button event `serial`, if that was
+    /// in the last [`PASTE_WINDOW`] before `now_ns`.
+    pub fn carried_at(&self, program: &ClientId, serial: u32, now_ns: u64) -> Option<u64> {
+        let sent = self.programs.iter().find(|sent| sent.program == *program)?;
+        let event = sent.serials.iter().find(|(was, at)| *was == serial && within(*at, now_ns));
+        event.map(|&(_, at)| at)
     }
 }
 
@@ -281,9 +288,9 @@ mod tests {
         let mut inputs = Inputs::default();
         let (first, second) = two();
         inputs.brought(&first, 1_000);
-        assert!(inputs.brought_lately(&first, 1_000 + PASTE_WINDOW_NS));
-        assert!(!inputs.brought_lately(&first, 1_001 + PASTE_WINDOW_NS));
-        assert!(!inputs.brought_lately(&second, 1_000));
+        assert_eq!(inputs.brought_at(&first, 1_000 + PASTE_WINDOW_NS), Some(1_000));
+        assert_eq!(inputs.brought_at(&first, 1_001 + PASTE_WINDOW_NS), None);
+        assert_eq!(inputs.brought_at(&second, 1_000), None);
         assert!(!inputs.pressed_lately(&first, 1_000));
         // The person is at work in that program.
         assert_eq!(inputs.pressed_since(999), Some(&first));
@@ -301,7 +308,7 @@ mod tests {
         inputs.scrolled(&over, 5_000);
         assert!(!inputs.take_scroll(&over, 5_001 + PASTE_WINDOW_NS), "it is late");
         inputs.scrolled(&over, 9_000);
-        assert!(!inputs.pressed_lately(&over, 9_000) && !inputs.brought_lately(&over, 9_000));
+        assert!(!inputs.pressed_lately(&over, 9_000) && inputs.brought_at(&over, 9_000).is_none());
         assert_eq!(inputs.pressed_since(0), None);
     }
 

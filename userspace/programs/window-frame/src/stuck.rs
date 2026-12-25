@@ -186,6 +186,7 @@ fn draw_frame(set: Set<'_>, said: &Said<'_>, placed: &Placed, hot: bool, canvas:
         title: title.trim_start(),
         acting: None,
         active: true,
+        icon: None,
         elevated: false,
         developed: false,
         edited: false,

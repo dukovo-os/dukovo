@@ -44,7 +44,7 @@ use crate::desktop_icons::pointer::Held;
 use crate::desktop_icons::{Deed, Icon, Key, Surface};
 use crate::icons::Side;
 use crate::look::{Ground, ground, words};
-use crate::menus::{self, Action, IconsAct, Line};
+use crate::menus::{self, Action, Entry, IconsAct, Line};
 
 /// The room of the line that offers to undo a removal.
 const UNDO: Size = Size::new(300.0, 40.0);
@@ -456,9 +456,11 @@ impl Desktop {
             position: (n + 1, icons.len()),
         };
         let with = if chosen { self.surface.chosen(icons) } else { vec![id.to_owned()] };
-        let menu = menus::desktop::icon(&with, desk.apps(), desk.settings(), desk.rules());
+        let menu = menu_of(move |desk| {
+            menus::desktop::icon(&with, desk.apps(), desk.settings(), desk.rules())
+        });
         cell(shown, picture(desk, id), name(words))
-            .context_menu(lines::menu(desk, menu, DesktopCommand::Act))
+            .context_menu(menu)
             .id(Part::Icon(n))
             .key(id.to_owned())
     }
@@ -524,6 +526,16 @@ impl Desktop {
     }
 }
 
+/// The menu of `entries`, made when it opens: every icon has one.
+fn menu_of(
+    entries: impl Fn(&Desk) -> Vec<Entry> + 'static,
+) -> impl Fn(&Desktop) -> Menu<DesktopCommand> + 'static {
+    move |desktop| {
+        let desk = desktop.desk.get();
+        lines::menu(&desk, entries(&desk), DesktopCommand::Act)
+    }
+}
+
 /// The picture of the icon of `launcher`.
 fn picture(desk: &Desk, launcher: &str) -> Element<DesktopCommand> {
     let size = desk.icon_settings().size;
@@ -554,13 +566,14 @@ impl Component for Desktop {
             mirrored: self.mirrored.clone(),
         };
         let ground = surface(field, list(t!("desktop-list"), boxes(size, true, placed)));
-        let menu = menus::desktop::ground(desk.apps(), desk.settings(), desk.rules());
+        let menu =
+            menu_of(|desk| menus::desktop::ground(desk.apps(), desk.settings(), desk.rules()));
         ground
             .drag(Desktop::carry)
             .drag_preview(Desktop::copies)
             .drop(&[DataKind::own::<Moved>(), DataKind::own::<Dragged>()], DesktopCommand::Drop)
             .drop_unmarked()
-            .context_menu(lines::menu(&desk, menu, DesktopCommand::Act))
+            .context_menu(menu)
             .id(Part::Ground)
     }
 

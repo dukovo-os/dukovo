@@ -5,7 +5,7 @@
 //! one made in answer to the person's input gives its window the
 //! keyboard, and every other shows its window behind theirs.
 
-use input::abi::{KEY_F4, KEY_LEFTALT, KEY_LEFTSHIFT};
+use input::abi::{KEY_F4, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_TAB};
 use window_test::{Heard, Open};
 
 use super::who::quiet_app;
@@ -143,6 +143,21 @@ fn a_token_made_before_the_person_went_to_a_third_program_leaves_the_keyboard_th
     world.types_into(&third);
     world.comes_forward(&back, token);
     assert!(world.works_in(&back));
+}
+
+#[test]
+fn a_window_that_comes_after_the_person_went_to_another_leaves_the_keyboard_there() {
+    let mut world = World::one_screen();
+    let (back, front) = two(&mut world);
+    // A key in the front window has its program open one a moment later. The
+    // person has gone to the other window meanwhile, with the list of windows.
+    world.types_into(&front);
+    let serial = world.ask(&front, |client| client.input_serial());
+    world.chord(KEY_LEFTALT, KEY_TAB);
+    assert!(world.works_in(&back));
+    let token = world.ask(&front, move |client| client.token(serial).unwrap());
+    world.opens_with(&front, token, 3);
+    assert!(world.works_in(&back) && !world.works_in(&front));
 }
 
 #[test]

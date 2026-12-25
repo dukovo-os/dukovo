@@ -111,7 +111,7 @@ fn tuned(mut said: impl Read, ended: &Receiver<ExitStatus>) -> Result<String, St
 /// that of the bundle whose run it is in, by authd's own notes, which no
 /// program can claim, else that of the nearest system launcher's program it
 /// is or was started by, as a shell is by the terminal.
-fn app_of(process: u64, uid: u32) -> Option<String> {
+pub(super) fn app_of(process: u64, uid: u32) -> Option<String> {
     let read = |at| proc::process(at).ok().map(|p| (p.name, p.parent));
     let ran = |at| run_notes::read(Path::new(run_notes::FOLDER), at, uid).map(|note| note.id);
     match bundle_of(process, read, ran) {
@@ -204,8 +204,8 @@ fn notice(
             };
             Some(told(name, format!("{name} can be pulled out"), body, uid))
         }
-        Err(Unpulled::Busy { volume, programs }) => {
-            let title = eject::still_use(programs, volume);
+        Err(Unpulled::Busy { volume, users }) => {
+            let title = eject::still_use(users, volume);
             let mut body = "Close it there, then eject it again.".to_string();
             if volume != name {
                 body = format!("It is on the same disk as {name}. {body}");
@@ -224,16 +224,23 @@ fn notice(
     }
 }
 
-/// Ejects the volume `name` for the account `uid`, whom notices tell of a
-/// disk that writes long and of what came of it: the answer to sessiond.
-fn ejected(name: &str, uid: u32) -> Result<String, String> {
-    let eject = || eject::for_desktop(name, |process| app_of(process, uid));
+/// Has `eject` take out the volume `name` for the account `uid`, whom notices
+/// tell of a disk that writes long and of what came of it: what `eject`
+/// returned. A program that asked and shows by itself why it was not done
+/// `says_why`, so a notice does only where that took long.
+pub(super) fn ejected(
+    name: &str,
+    uid: u32,
+    says_why: bool,
+    eject: impl FnOnce() -> Result<Vec<String>, Unpulled>,
+) -> Result<Vec<String>, Unpulled> {
     let (pulled, took_long) = said_if_long(WRITES_LONG, || tell(writes(name, uid)), eject);
     // What was said before and is not so any more: that a volume that went
     // along is in use, from an eject before, and that this one is written to,
     // where what came of it is said of another.
     let mut settled = pulled.as_ref().map_or_default(Clone::clone);
-    if let Some(notice) = notice(name, &pulled, took_long, uid) {
+    let is_told = pulled.is_ok() || took_long || !says_why;
+    if let Some(notice) = notice(name, &pulled, took_long, uid).filter(|_| is_told) {
         if took_long && notice.key != Some(key(name)) {
             settled.push(name.to_string());
         }
@@ -244,7 +251,7 @@ fn ejected(name: &str, uid: u32) -> Result<String, String> {
             eprintln!("authd: cannot take back a notice of an eject: {}", fail.message);
         }
     }
-    pulled.map(|_| format!("{name} can be pulled out.")).map_err(Unpulled::words)
+    pulled
 }
 
 /// Does `work`, and `says` so where it takes longer than `most`: what came of
@@ -338,7 +345,11 @@ impl Authd {
         let name = name.to_string();
         // The person has a notice that says so by then.
         let late = Answer::Done(format!("{name} is still being written."));
-        self.later(i, now, turn, late, move || ejected(&name, uid))
+        self.later(i, now, turn, late, move || {
+            let eject = || eject::for_desktop(&name, |process| app_of(process, uid));
+            let pulled = ejected(&name, uid, false, eject);
+            pulled.map(|_| format!("{name} can be pulled out.")).map_err(Unpulled::words)
+        })
     }
 
     /// Does `work`, whose place among the others `turn` is, on a thread of
@@ -375,6 +386,8 @@ impl Authd {
 #[cfg(test)]
 mod tests {
     use std::os::unix::process::ExitStatusExt;
+
+    use file_work::drives::User;
 
     use super::*;
 
@@ -421,10 +434,9 @@ mod tests {
             (Some("USB"), Some("eject/HOLIDAY"))
         );
         assert_eq!((done.to, done.actions), (vec![1000], vec![]));
-        let busy = |volume: &str| {
-            let programs = vec!["terminal".to_string()];
-            Err(Unpulled::Busy { volume: volume.to_string(), programs })
-        };
+        let terminal = || vec![User { name: "terminal".into(), process: 1 }];
+        let busy =
+            |volume: &str| Err(Unpulled::Busy { volume: volume.to_string(), users: terminal() });
         let still = notice("HOLIDAY", &busy("HOLIDAY"), false, 1000).unwrap();
         assert_eq!(still.title, "Terminal still uses HOLIDAY");
         assert_eq!(still.body, "Close it there, then eject it again.");
@@ -449,8 +461,8 @@ mod tests {
         assert_eq!(body(&["MEDIA"]), format!("{written} MEDIA on the same disk was ejected too."));
         let more = format!("{written} A, B and C on the same disk were ejected too.");
         assert_eq!(body(&["A", "B", "C"]), more);
-        let programs = vec!["terminal".to_string()];
-        let busy = Err(Unpulled::Busy { volume: "MEDIA".to_string(), programs });
+        let users = vec![User { name: "terminal".into(), process: 1 }];
+        let busy = Err(Unpulled::Busy { volume: "MEDIA".to_string(), users });
         let still = notice("BACKUP", &busy, false, 1000).unwrap();
         assert_eq!(still.title, "Terminal still uses MEDIA");
         let same = "It is on the same disk as BACKUP. Close it there, then eject it again.";

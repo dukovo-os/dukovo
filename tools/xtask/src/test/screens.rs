@@ -506,6 +506,8 @@ impl Watch {
                     lit,
                     pressed: None,
                     kept: false,
+                    // The test's own program has no launcher.
+                    icon: None,
                 };
                 self.frame(screen, rect, shape, &look)?;
                 self.windows.insert(title.clone(), (*rect, *maximized));

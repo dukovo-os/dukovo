@@ -35,9 +35,11 @@ message needs a `.confirm` attribute, which is the question.
 ## Menus and the command bar
 
 `menu_bar!` holds menus, with the File, Edit and Help menus ready made. `command_bar!` is a
-row of commands, and those that do not fit go into a More menu. `.context_menu(..)` gives the
-menu of a right click, the Menu key or a long press. An item takes its label, icon and
-shortcut from its command.
+row of commands and of `submenu(..)`s, with those of `.end(..)` at its other end. Those that do
+not fit go into a More menu, the ones at the end first, unless they are `.keep_visible()`. A
+press in the bar leaves the keyboard where the person works. `.context_menu(..)` gives the menu
+of a right click, the Menu key or a long press, and may begin with a row of icons for the
+commands used most. An item takes its label, icon and shortcut from its command.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:menus}}

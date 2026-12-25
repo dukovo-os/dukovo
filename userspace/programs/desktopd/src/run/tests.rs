@@ -226,6 +226,23 @@ fn what_no_program_is_called_is_said_and_a_path_is_not_judged() {
 }
 
 #[test]
+fn a_line_that_is_one_path_says_whose() {
+    let there = There::new();
+    let path = |line: &str| {
+        let Wanted::Command(command, _) = there.wanted(line) else { panic!("{line}") };
+        Asked { command, ..asked(1, line) }.path(Path::new("/users/ana"))
+    };
+    let is = |path: &str| Some(PathBuf::from(path));
+    assert_eq!(path("/shared/plans"), is("/shared/plans"));
+    assert_eq!(path("music/"), is("/users/ana/music/"));
+    assert_eq!(path("'~/My files'"), is("/users/ana/My files"));
+    assert_eq!(path("~"), is("/users/ana"));
+    assert_eq!(path("~bo/music"), is("/users/ana/~bo/music"));
+    assert_eq!(path("./b.sh fast"), None);
+    assert_eq!(path("log"), None);
+}
+
+#[test]
 fn what_only_a_shell_does_is_refused_in_words() {
     let there = There::new();
     for line in ["log | head", "log > a", "log $HOME", "A=1 log"] {

@@ -271,6 +271,16 @@ pub struct Action {
 pub enum Does {
     /// Opens the folder.
     OpenFolder(String),
+    /// Opens the folder with what takes the most room in it first.
+    OpenBySize(String),
+    /// Asks whether to empty the Trash.
+    EmptyTrash,
+    /// Shows the work on files that runs, waits or ended (docd(8)).
+    ShowWork,
+    /// Goes on with the work of this number, which was cut off.
+    GoOn(u64),
+    /// Leaves the work of this number as it was cut off.
+    LeaveIt(u64),
     /// Makes the volume of this name safe to pull out.
     Eject(String),
     /// Puts the updates that wait into place, and starts the computer again

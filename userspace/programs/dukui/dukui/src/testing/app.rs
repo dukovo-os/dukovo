@@ -124,6 +124,7 @@ thread_local! {
 /// started last on this thread, in nanoseconds. [`TestApp::set_now`] does not
 /// move it, and no clock of the system is part of it, so a model that counts
 /// spans on it is tested the same way at every run, also as the clock is set.
+/// The app's windows count theirs on it: how long a tooltip or a submenu waits.
 #[must_use]
 pub fn advanced() -> u64 {
     ADVANCED.with(Cell::get)
@@ -532,10 +533,14 @@ impl TestApp {
     }
 
     /// The next moment something of the app comes by itself: a timer, the
-    /// person's midnight, or a frame of an animation the app draws.
+    /// person's midnight, a frame of an animation the app draws, or a step
+    /// of a drag that rests or scrolls what is under it.
     fn next_stop(&mut self) -> Option<DateTime> {
+        let now = self.clock.get();
         let engine = self.engine.as_mut()?;
+        let step = engine.host.drag_wakes_in().and_then(|step| now.checked_add(step));
         let wakes = engine.host.runtime_mut().wakes_at();
+        let wakes = step.map_or(wakes, |step| step.min(wakes));
         if !engine.host.wants_frames() {
             return Some(wakes);
         }
@@ -651,6 +656,27 @@ impl TestApp {
         self.start();
         let screen = dukui_platform::Area { x: -left, y: -top, width, height };
         self.engine_mut().host.platform_mut().set_screen(screen);
+    }
+
+    /// Has the window server say, before the next size it gives the window,
+    /// that the window shows whole on its screen beside the taskbar where it
+    /// is no larger than `width` by `height` points.
+    pub(super) fn set_room(&mut self, width: u32, height: u32) {
+        self.start();
+        let engine = self.engine_mut();
+        let room = Event::Room { window: engine.window(), size: Size { width, height } };
+        engine.host.platform_mut().push(room);
+    }
+
+    /// Has the person let the app share its windows' title bars, as they do
+    /// unless they turned that off, or not, as a test starts. The content
+    /// of `.title_bar(..)` is then in a bar 36 points high, over the
+    /// window's top rows, and the frame goes on under `.extend_glass()`.
+    pub fn share_title_bars(&mut self, shared: bool) {
+        let bar = dukui_platform::BarRoom { height: 36, left: 30, right: 226 };
+        self.show();
+        self.engine_mut().host.platform_mut().set_title_bars(shared.then_some(bar));
+        self.settle();
     }
 
     /// The popups and dialogs the window's widgets show, in the order
@@ -943,6 +969,8 @@ impl TestApp {
             frames_clock,
         )
         .unwrap_or_else(|error| panic!("the test's app could not start: {error}"));
+        // Only the test's own clock moves what a window measures.
+        host.runtime_mut().measure_by(advanced);
         // Element motions run on the test's animation clock, flat on the
         // UI thread, so a snapshot draws them where that clock has them.
         host.platform_mut().push(Event::Look(self.look.clone()));
@@ -1018,6 +1046,21 @@ impl TestApp {
         self.settle_work();
     }
 
+    /// Has the window draw the next frame that is due, if one is or what
+    /// was sent to it asks for one, for a test of what each frame does.
+    /// Returns whether another follows.
+    #[cfg(test)]
+    pub(crate) fn next_frame(&mut self) -> bool {
+        self.turn();
+        let engine = self.engine_mut();
+        let now = engine.now();
+        if let Some(due) = engine.host.due() {
+            engine.pass(due.saturating_sub(now));
+            return true;
+        }
+        engine.host.behind()
+    }
+
     /// The layers the window's lists draw into, painted as the next
     /// frame would paint them, for a test of what the render thread is
     /// given.
@@ -1029,6 +1072,35 @@ impl TestApp {
         // The scene is the window's; the test reads only the layers.
         drop(tree.paint());
         tree.take_scroll_layers()
+    }
+
+    /// The pictures of the window and of the layers its lists draw into,
+    /// first as the next frame would draw them and then with everything
+    /// drawn anew, which look alike.
+    #[cfg(test)]
+    pub(crate) fn drawn_twice(&mut self) -> [Vec<dukui_render::golden::Picture>; 2] {
+        use dukui_render::{golden, tiles::CallingThread};
+
+        let (_, window) = self.scene();
+        let tree = self.engine_mut().host.shown_mut().tree_mut();
+        tree.set_layered(true);
+        let renderer = golden::scalar_renderer();
+        [false, true].map(|anew| {
+            let scene = if anew { tree.paint_anew() } else { tree.paint() };
+            let layers = tree.take_scroll_layers();
+            let layers = layers.iter().map(|layer| {
+                let size = (f64::from(layer.size.0), layer.recorded.len() as f64);
+                (&*layer.content, size)
+            });
+            let scale = scene.scale();
+            std::iter::once((&scene, (window.0 * scale, window.1 * scale)))
+                .chain(layers)
+                .map(|(scene, (width, height))| {
+                    let (width, height) = (width / scene.scale(), height / scene.scale());
+                    golden::draw(scene, width, height, &renderer, &CallingThread)
+                })
+                .collect()
+        })
     }
 
     /// The running app.
@@ -1153,11 +1225,8 @@ impl TestApp {
         engine.host.set_direction(direction);
         let size = Size { width, height };
         // A panel has the size its place gives it.
-        if !engine.host.is_desktop() && engine.host.shown().size() != size {
-            let state = WindowState { active: true, ..WindowState::default() };
-            let (size, scale) = (Some(size), self.scale);
-            let configure = Event::Configure { window, size, state, scale, serial: None };
-            engine.host.platform_mut().push(configure);
+        if !engine.host.is_desktop() {
+            engine.host.platform_mut().set_size(window, size);
         }
     }
 

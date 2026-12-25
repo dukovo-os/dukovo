@@ -147,6 +147,34 @@ fn a_command_that_is_not_there_is_said_in_the_box() {
 }
 
 #[test]
+fn a_folder_that_is_typed_opens_in_atlas_and_closes_the_box() {
+    for line in ["Backups", "~/Backups", "./Backups/", "~"] {
+        let mut stage = opened();
+        stage.app.type_text(line);
+        stage.app.press("Enter");
+        stage.app.settle();
+        let asked = stage.asked();
+        assert!(!asked.iter().any(|asked| matches!(asked, ShellRequest::Run { .. })), "{line}");
+        let opens = asked.into_iter().find_map(|request| match request {
+            ShellRequest::Launch { launcher, task, folder, .. } => Some((launcher, task, folder)),
+            _ => None,
+        });
+        // A name without a slash is a program's.
+        if line == "Backups" {
+            assert_eq!((opens, stage.open()), (None, 3));
+            assert_eq!(said_of(&mut stage), "There is no program called Backups.");
+            continue;
+        }
+        let folder = if line == "~" { stage.home.clone() } else { stage.home.join("Backups") };
+        let (launcher, task, opened) = opens.unwrap();
+        assert_eq!((launcher.as_str(), task.as_deref()), ("atlas", Some("here")), "{line}");
+        assert_eq!(opened, Some(folder));
+        assert_eq!(stage.open(), 2, "the box closes");
+        assert_eq!(kept(&mut stage)[0], line);
+    }
+}
+
+#[test]
 fn enter_starts_what_is_typed_once_and_the_box_closes_when_it_started() {
     let mut stage = opened();
     stage.app.type_text("./backup-photos.sh 'a b'");

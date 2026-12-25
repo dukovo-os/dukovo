@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::Sorted;
+use super::order::Order;
 
 /// The sort key of an item whose key is its number: the order is the
 /// numbers'.
@@ -259,4 +260,39 @@ fn an_item_that_shares_its_sort_key_leaves_the_order_as_itself() {
     assert_eq!(sorted.keys().to_vec(), [1, 3]);
     sorted.update([3], |_| None);
     assert_eq!(sorted.keys().to_vec(), [1]);
+}
+
+/// The sort key of a number in the order that has the highest first.
+fn turned(key: u32) -> i64 {
+    -i64::from(key)
+}
+
+#[test]
+fn an_order_that_another_follows_takes_keys_with_the_other_s_sort_keys() {
+    let section = |_: &i64| ();
+    let mut order =
+        Order::build((1..=9).filter(|key| *key != 5), &|key| Some(i64::from(*key)), &section);
+    order.follow(&5, Some(turned(5)), &section);
+    order.follow(&2, Some(turned(2)), &section);
+    assert_eq!(order.keys.to_vec(), [1, 2, 3, 4, 6, 7, 8, 9, 5]);
+    for left in [9, 5, 1, 2, 8, 3, 4, 7, 6] {
+        assert_eq!(order.keys.iter().position(|key| *key == left), order.position(&left));
+        order.follow(&left, None, &section);
+        assert_eq!(order.position(&left), None);
+    }
+    assert!(order.sections.is_empty());
+}
+
+#[test]
+fn what_is_new_to_an_order_that_another_follows_joins_its_section() {
+    let section = |sort_key: &(u8, u32)| sort_key.0;
+    let mut order = Order::build(
+        vec![10, 11, 20, 21].into_iter(),
+        &|key| Some(((*key / 10) as u8, *key)),
+        &section,
+    );
+    order.follow(&12, Some((1, 0)), &section);
+    order.follow(&30, Some((3, 0)), &section);
+    assert_eq!(order.keys.to_vec(), [10, 11, 12, 20, 21, 30]);
+    assert_eq!(order.sections, [(1, 3), (2, 2), (3, 1)]);
 }

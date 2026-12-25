@@ -48,6 +48,11 @@ fn lists() -> App {
 }
 
 #[dukui::preview]
+fn files() -> App {
+    app(PageName::Files)
+}
+
+#[dukui::preview]
 fn containers() -> App {
     app(PageName::Containers)
 }

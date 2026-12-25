@@ -266,6 +266,10 @@ static void finding(void) {
 	OUTPUT("a b\0c\0", "a b c\n", "/bin/xargs", "-0", "/bin/echo");
 	OUTPUT("x\ny\n", "<x>\n<y>\n", "/bin/xargs", "-I", "{}", "/bin/echo", "<{}>");
 	OUTPUT("", "", "/bin/xargs", "-r", "/bin/echo", "never");
+	// More names than one command takes, which xargs gives to several.
+	OUTPUT("", "100000\n", "/bin/sh", "-c",
+			"/bin/seq -f name-%06g 100000 | /bin/xargs /bin/printf '%s\\n' | "
+			"/bin/wc -l");
 	STATUS(0, "/bin/rm", "-r", "/tmp/find");
 }
 

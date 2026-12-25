@@ -55,9 +55,9 @@ const PREFIX: &str = "update-from-";
 const BIOS_SUFFIX: &str = "-bios";
 
 /// The size of the disk that holds the full repository of this build, in
-/// KiB: the slot of a system is a few hundred MiB at most, since the whole
-/// root is [`image::ROOT_BYTES`] and holds two slots.
-const FULL_KIB: u64 = 512 * 1024;
+/// KiB: the slot of a system is a few hundred MiB, and its files take more
+/// on the disk, which counts in whole clusters.
+const FULL_KIB: u64 = 1024 * 1024;
 
 /// The room after the fixture's partitions on the disk the machine boots,
 /// which the fill grows the root over: a root of [`image::ROOT_BYTES`]

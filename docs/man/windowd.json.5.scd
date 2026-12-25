@@ -859,7 +859,7 @@ nothing is changed as built:
 ```
 {
   "keys": {
-    "changed": {"clear": "Super+E", "notices_close": ""},
+    "changed": {"clear": "Super+Home", "notices_close": ""},
     "own": [
       {"keys": "Super+F2", "launcher": "terminal"},
       {"keys": "Super+F3", "launcher": "org.example.notes/main", "task": "new"}
@@ -925,6 +925,7 @@ super_menu        Super
 search            Super+S
 orb_menu          Super+X
 run               Super+R
+files             Super+E
 settings          Super+I
 clipboard         Super+V
 app               Super+1 to Super+9

@@ -8,6 +8,8 @@
 
 use std::time::Duration;
 
+use dukui_platform::Event;
+
 use super::{TestApp, TestPower};
 use crate::access::Role;
 use crate::element::{Element, IntoElement};
@@ -337,6 +339,18 @@ fn a_permission_and_an_update_are_heard_once_each() {
     app.set_installed_version("2.1.0");
     app.set_installed_version("2.1.0");
     app.expect(Role::Label, "Heard permission Camera, updated 2.1.0");
+}
+
+#[test]
+fn an_app_is_told_when_the_person_comes_back_from_another_program() {
+    let mut app = agenda("2026-12-22T18:00:00Z");
+    let window = app.engine().window();
+    app.engine_mut().host.platform_mut().push(Event::Focus { window, focused: true });
+    app.expect(Role::Label, "Heard ");
+    app.go_and_come_back();
+    app.expect(Role::Label, "Heard returned");
+    app.go_and_come_back();
+    app.expect(Role::Label, "Heard returned, returned");
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -119,6 +119,13 @@ pub fn month_year(day: Day) -> Text {
     Text::message("dukui-format-month-year").arg("when", midnight_utc(day))
 }
 
+/// The month and day of `day` without its year, for a day of this year:
+/// `December 9`.
+#[must_use]
+pub fn long_month_day(day: Day) -> Text {
+    Text::message("dukui-format-month-day-long").arg("when", midnight_utc(day))
+}
+
 /// What a `DATETIME` call shows of its instant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Shape {
@@ -127,7 +134,7 @@ enum Shape {
     Time(Precision),
     Weekday(Width),
     MonthYear,
-    MonthDay,
+    MonthDay(Width),
 }
 
 /// Whether a time shows seconds.
@@ -194,8 +201,8 @@ fn named<'a>(options: &'a FluentArgs, key: &str) -> Option<&'a str> {
 }
 
 /// The shape the options of a `DATETIME` call ask for: a style of date
-/// and of time, a weekday alone, a year, month and day in digits, or a
-/// month and year.
+/// and of time, a weekday alone, a year, month and day in digits, a month
+/// and year, or a month and day.
 fn shape_of(options: &FluentArgs) -> Option<Shape> {
     let date_style = named(options, "dateStyle").and_then(|style| match style {
         "short" => Some(DateStyle::Short),
@@ -224,7 +231,8 @@ fn shape_of(options: &FluentArgs) -> Option<Shape> {
     let (month, day) = (named(options, "month"), named(options, "day"));
     match (named(options, "year"), month, day) {
         (Some(_), Some("numeric"), Some(_)) => Some(Shape::Date(DateStyle::Digits)),
-        (_, Some(_), Some(_)) => Some(Shape::MonthDay),
+        (_, Some("long"), Some(_)) => Some(Shape::MonthDay(Width::Long)),
+        (_, Some(_), Some(_)) => Some(Shape::MonthDay(Width::Short)),
         (Some(_), Some(_), None) => Some(Shape::MonthYear),
         _ => None,
     }
@@ -287,6 +295,14 @@ enum Formatter {
     Weekday(DateTimeFormatter<E>),
     MonthYear(DateTimeFormatter<YM>),
     MonthDay(DateTimeFormatter<MD>),
+}
+
+/// How ICU calls `width`.
+fn length_of(width: Width) -> Length {
+    match width {
+        Width::Long => Length::Long,
+        Width::Short => Length::Medium,
+    }
 }
 
 /// A formatter, and the order the person writes a date in digits in.
@@ -462,19 +478,15 @@ impl Formatter {
                 Formatter::Time(NoCalendarFormatter::try_new(preferences, fields).ok()?)
             }
             Shape::Weekday(width) => {
-                let length = match width {
-                    Width::Long => Length::Long,
-                    Width::Short => Length::Medium,
-                };
-                Formatter::Weekday(
-                    DateTimeFormatter::try_new(preferences, E::for_length(length)).ok()?,
-                )
-            }
-            Shape::MonthDay => {
-                Formatter::MonthDay(DateTimeFormatter::try_new(preferences, MD::medium()).ok()?)
+                let fields = E::for_length(length_of(width));
+                Formatter::Weekday(DateTimeFormatter::try_new(preferences, fields).ok()?)
             }
             Shape::MonthYear => {
                 Formatter::MonthYear(DateTimeFormatter::try_new(preferences, YM::long()).ok()?)
+            }
+            Shape::MonthDay(width) => {
+                let fields = MD::for_length(length_of(width));
+                Formatter::MonthDay(DateTimeFormatter::try_new(preferences, fields).ok()?)
             }
         })
     }

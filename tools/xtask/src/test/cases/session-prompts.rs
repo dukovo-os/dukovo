@@ -60,10 +60,17 @@ fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
     set_up(vm, case, 0, &["screen-off = 0", "sign-in-screen-off = 0"])
 }
 
+/// Waits until the screens show the people and sessiond hears the keyboard,
+/// which inputd may hand out only a moment later: a key before that is lost.
+pub(super) fn people_in_front(vm: &mut Vm) -> Result<(), String> {
+    vm.expect("sessiond: the screens show the people")?;
+    vm.expect_anywhere("sessiond: inputd is back: ")
+}
+
 /// Alice signs in at her tile, the first, once the people show after the
 /// start: her session's number.
 pub(super) fn alice_in_front(vm: &mut Vm) -> Result<u64, String> {
-    vm.expect("sessiond: the screens show the people")?;
+    people_in_front(vm)?;
     alice_signs_in(vm)
 }
 
@@ -111,6 +118,13 @@ fn prompts(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 /// terminal's process.
 pub(super) fn terminal(vm: &mut Vm, alice: u64) -> Result<u64, String> {
     vm.press(&["ctrl-alt-t"])?;
+    next_terminal(vm, alice)
+}
+
+/// The next terminal of alice's session, as [`terminal`] has it. The session
+/// of a person who never chose anything begins with one, and a test that
+/// goes back to its terminal by the taskbar must have no second.
+pub(super) fn next_terminal(vm: &mut Vm, alice: u64) -> Result<u64, String> {
     vm.expect(&format!("sessiond: session {alice} has a new terminal: process "))?;
     let process = rest_of_line(vm)?;
     let process = process.parse().map_err(|_| format!("the terminal is process `{process}`"))?;

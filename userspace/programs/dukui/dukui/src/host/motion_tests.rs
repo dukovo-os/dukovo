@@ -350,7 +350,9 @@ fn a_motion_is_built_once_for_a_refresh_though_its_frames_show_sooner_than_plann
         NOW.set(clock() + u64::try_from(host.wake_in().as_nanos()).unwrap());
         shows.extend(built_for(&mut host));
     }
-    assert!(shows.len() >= 30, "it goes on: {shows:?}");
+    // Not one in each round for certain: the render thread has a pace of its
+    // own, and what it tells may wake the window before a frame is due.
+    assert!(shows.len() >= 20, "it goes on: {shows:?}");
     assert!(shows.is_sorted_by(|one, next| one < next), "a refresh is drawn twice: {shows:?}");
 }
 

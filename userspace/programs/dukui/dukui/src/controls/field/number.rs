@@ -464,6 +464,7 @@ impl LineKind<String> {
             align: TextAlign::Start,
             unit: None,
             suggestions: None,
+            tab_completes: false,
         }
     }
 }

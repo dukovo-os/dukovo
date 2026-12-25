@@ -11,7 +11,8 @@
 //! AccessKit's requests. AccessKit's text runs are no nodes of version 2:
 //! the runs of a text become its `lines`, the runs a `next_on_line`
 //! joins making one row, and a selection in them its `caret` and
-//! `selection`. Both platforms use it: the Wayland one sends what it
+//! `selection`. Words that no widget holds, as what an app announces, come
+//! as a live node whose ID version 2 cannot write, and become its `say`. Both platforms use it: the Wayland one sends what it
 //! writes in pieces ([`pieces`]), and the one with no screen keeps it as
 //! the reader would.
 //!
@@ -26,7 +27,7 @@ use accesskit::{
     TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use reading::tree::{
-    Action, Command, LINES_MOST, Live, Node, Range, Relations, Role, State, Tree, Update,
+    Action, Command, LINES_MOST, Live, Node, Range, Relations, Role, Say, State, Tree, Update,
 };
 use window_protocols::accessibility::{self, ARGUMENT_MOST, PIECES_MOST, UPDATE_MOST};
 
@@ -55,10 +56,21 @@ struct Rows {
 }
 
 /// The number version 2 names the node `id` by, which is the same: an ID
-/// that does not fit one is not DukUI's adapter's, and such a node is not
-/// sent.
+/// that does not fit one is no widget's, and such a node is not sent.
 fn number(id: NodeId) -> Option<u32> {
     u32::try_from(id.0).ok()
+}
+
+/// The words to say that the changed node `id` holds, when it is a live node
+/// that is no widget's: version 2 has a place of its own for them.
+fn announced(id: NodeId, node: &accesskit::Node) -> Option<Say> {
+    let now = match node.live()? {
+        Heard::Off => return None,
+        Heard::Polite => false,
+        Heard::Assertive => true,
+    };
+    let text = node.label().filter(|text| !text.is_empty() && number(id).is_none())?;
+    Some(Say { text: text.to_owned(), now })
 }
 
 /// A count as version 2 writes it, which no tree a reader keeps reaches
@@ -90,6 +102,7 @@ impl Described {
             self.root = Some(tree.root);
         }
         let changed: HashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
+        let say = update.nodes.iter().filter_map(|(id, node)| announced(*id, node)).collect();
         self.nodes.extend(update.nodes);
         let order = self.prune();
         let owners: HashSet<NodeId> = order
@@ -108,7 +121,7 @@ impl Described {
             root: self.root.filter(|_| whole).and_then(number),
             focus: moved.then_some(update.focus).and_then(number),
             nodes,
-            say: Vec::new(),
+            say,
         }
     }
 
@@ -556,7 +569,8 @@ impl Listener {
         }
         self.owed = false;
         let update = self.described.apply(update);
-        if update.root.is_none() && update.focus.is_none() && update.nodes.is_empty() {
+        let silent = update.nodes.is_empty() && update.say.is_empty();
+        if update.root.is_none() && update.focus.is_none() && silent {
             return None;
         }
         let (bytes, left_out) = fitted(update, most);

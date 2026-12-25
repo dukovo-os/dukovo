@@ -12,6 +12,7 @@
 //! [`grid`] where they lie in their box, and [`draw`] draws the box. A
 //! canvas may hold several boxes, so [`draw`] clears nothing.
 
+use crate::app_icon::AppIcon;
 use crate::canvas::{Canvas, Rect, all_round};
 use crate::draw::{ADMINISTRATOR, icon, shield};
 use crate::letters::{Letters, middle, words};
@@ -55,6 +56,9 @@ pub struct Grid {
 pub struct Face<'a> {
     /// The window's title.
     pub title: &'a str,
+    /// The icon of its app, as large as the theme's icons are, if it has
+    /// one.
+    pub icon: Option<&'a AppIcon>,
     /// Whether an administrator's program drew it, which has the shield
     /// for an icon.
     pub elevated: bool,
@@ -125,10 +129,10 @@ pub fn grid(theme: &Theme, letters: &dyn Letters, fit: Fit, faces: &[Face<'_>]) 
 
 /// Draws the window's icon with its corner at `at`.
 fn mark(theme: &Theme, face: Face<'_>, at: (i32, i32), canvas: &mut Canvas<'_>) {
-    if face.elevated {
-        shield(canvas, theme, at, true);
-    } else {
-        icon(canvas, theme, at);
+    match face.icon {
+        _ if face.elevated => shield(canvas, theme, at, true),
+        Some(own) => own.draw(canvas, at),
+        None => icon(canvas, theme, at),
     }
 }
 
@@ -207,6 +211,11 @@ mod tests {
     use crate::draw::tests::at;
     use crate::letters::Fixed;
 
+    const FACES: [Face<'static>; 2] = [
+        Face { title: "One", icon: None, elevated: false },
+        Face { title: "Two", icon: None, elevated: true },
+    ];
+
     fn fitted(room: (i32, i32), count: usize) -> Option<Fit> {
         fit(&Theme::basic(), &Fixed::new(), room, count)
     }
@@ -248,13 +257,12 @@ mod tests {
     fn a_box_is_solid_and_the_chosen_tile_is_lit_beside_another_box() {
         let (theme, letters) = (Theme::basic(), Fixed::new());
         let fit = fitted((500, 800), 2).unwrap();
-        let faces = [Face { title: "One", elevated: false }, Face { title: "Two", elevated: true }];
-        let grid = grid(&theme, &letters, fit, &faces);
+        let grid = grid(&theme, &letters, fit, &FACES);
         let rect = Rect::new(0, 0, 2 * grid.size.0 + 20, grid.size.1);
         let mut pixels = vec![0; Canvas::bytes_of(&rect)];
         let canvas = &mut Canvas::over(rect, &mut pixels);
-        draw(&theme, &letters, ((0, 0), &grid), &faces, Some(1), canvas);
-        draw(&theme, &letters, ((grid.size.0 + 20, 0), &grid), &faces, None, canvas);
+        draw(&theme, &letters, ((0, 0), &grid), &FACES, Some(1), canvas);
+        draw(&theme, &letters, ((grid.size.0 + 20, 0), &grid), &FACES, None, canvas);
         let lit = theme.panel.chosen;
         let lit = [lit.red, lit.green, lit.blue, 255];
         let second = grid.tiles[1].rect;
@@ -270,16 +278,35 @@ mod tests {
     }
 
     #[test]
+    fn a_tile_shows_its_app_s_icon_beside_the_title_and_in_its_picture_s_middle() {
+        let (theme, letters) = (Theme::basic(), Fixed::new());
+        let side = theme.icon_side;
+        let red = [0, 0, 255, 255].repeat((side * side) as usize);
+        let own = AppIcon::new(side, red).unwrap();
+        let grid = grid(&theme, &letters, fitted((500, 800), 2).unwrap(), &FACES);
+        let faces = FACES.map(|face| Face { icon: Some(&own), ..face });
+        let rect = Rect::new(0, 0, grid.size.0, grid.size.1);
+        let mut pixels = vec![0; Canvas::bytes_of(&rect)];
+        draw(&theme, &letters, ((0, 0), &grid), &faces, None, &mut Canvas::over(rect, &mut pixels));
+        let shown = |tile: Tile| {
+            let places = (tile.rect.y..tile.rect.bottom())
+                .flat_map(|y| (tile.rect.x..tile.rect.right()).map(move |x| (x, y)));
+            places.filter(|(x, y)| at(&pixels, rect, *x, *y) == [255, 0, 0, 255]).count()
+        };
+        assert_eq!(shown(grid.tiles[0]), 2 * (side * side) as usize);
+        assert_eq!(shown(grid.tiles[1]), 0, "an administrator's has the shield");
+    }
+
+    #[test]
     fn an_administrators_tile_has_the_word_under_a_shorter_picture() {
         let (theme, letters) = (Theme::basic(), Fixed::new());
         let fit = fitted((500, 800), 2).unwrap();
-        let faces = [Face { title: "One", elevated: false }, Face { title: "Two", elevated: true }];
-        let grid = grid(&theme, &letters, fit, &faces);
+        let grid = grid(&theme, &letters, fit, &FACES);
         let [own, elevated] = [grid.tiles[0], grid.tiles[1]];
         assert_eq!(own.picture.h - elevated.picture.h, word_rows(&theme, &letters));
         let rect = Rect::new(0, 0, grid.size.0, grid.size.1);
         let mut pixels = vec![0; Canvas::bytes_of(&rect)];
-        draw(&theme, &letters, ((0, 0), &grid), &faces, None, &mut Canvas::over(rect, &mut pixels));
+        draw(&theme, &letters, ((0, 0), &grid), &FACES, None, &mut Canvas::over(rect, &mut pixels));
         let colour = word_colour(&theme, false);
         let colour = [colour.red, colour.green, colour.blue, 255];
         let has = |tile: Tile| {
