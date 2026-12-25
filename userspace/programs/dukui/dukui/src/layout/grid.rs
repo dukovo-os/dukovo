@@ -227,6 +227,27 @@ fn natural_widths(
     natural
 }
 
+/// The first lines of the cells of a grid's row that go by them
+/// ([`Align::Baseline`]): how much is above the line they share, and how much
+/// below it.
+#[derive(Clone, Copy, Default)]
+struct FirstLines {
+    above: f64,
+    below: f64,
+}
+
+impl FirstLines {
+    /// Takes in a cell `height` high, whose first line is so far `down`.
+    fn add(&mut self, down: f64, height: f64) {
+        self.above = self.above.max(down);
+        self.below = self.below.max(height - down);
+    }
+
+    fn height(self) -> f64 {
+        self.above + self.below
+    }
+}
+
 /// Lays a grid of `lengths` out, its rows of children starting at
 /// `starts`.
 fn lay_out_columns(
@@ -248,6 +269,7 @@ fn lay_out_columns(
 
     let rows = cells.iter().map(|cell| cell.row + cell.rows).max().unwrap_or(0);
     let mut heights = vec![0.0_f64; rows];
+    let mut lines = vec![FirstLines::default(); rows];
     let mut sizes = Vec::with_capacity(cells.len());
     for (index, cell) in cells.iter().enumerate() {
         let width = spanned(&widths, cell.column, cell.columns, column_gap);
@@ -258,8 +280,12 @@ fn lay_out_columns(
         let cell_room =
             Constraints { min: Size::new(low, 0.0), max: Size::new(width, f64::INFINITY) };
         let size = cx.measure(index, cell_room);
-        if cell.rows == 1 {
-            heights[cell.row] = heights[cell.row].max(size.height);
+        let row = cell.row;
+        if let Some(down) = first_line(cx, index, *cell) {
+            lines[row].add(down, size.height);
+            heights[row] = heights[row].max(lines[row].height());
+        } else if cell.rows == 1 {
+            heights[row] = heights[row].max(size.height);
         }
         sizes.push(size);
     }
@@ -274,15 +300,26 @@ fn lay_out_columns(
         let width = spanned(&widths, cell.column, cell.columns, column_gap);
         let height = spanned(&heights, cell.row, cell.rows, row_gap);
         let align = cx.child(index).cell_align.unwrap_or(Align::Stretch);
-        let origin = Point::new(
-            xs[cell.column] + align.offset(width, size.width),
-            ys[cell.row] + Align::Center.offset(height, size.height),
-        );
-        cx.place(index, origin, *size);
+        let down = match first_line(cx, index, *cell) {
+            Some(down) => {
+                let lines = lines[cell.row];
+                Align::Center.offset(height, lines.height()) + lines.above - down
+            }
+            None => Align::Center.offset(height, size.height),
+        };
+        let across = xs[cell.column] + align.offset(width, size.width);
+        cx.place(index, Point::new(across, ys[cell.row] + down), *size);
     }
     let width = widths.iter().sum::<f64>() + column_gap * (columns - 1) as f64;
     let height = heights.iter().sum::<f64>() + row_gap * rows.saturating_sub(1) as f64;
     room.grow(Size::new(width, height))
+}
+
+/// How far down the first line of the cell of child `index` is, if the cell
+/// goes by that and has one.
+fn first_line(cx: &LayoutCx<'_>, index: usize, cell: Cell) -> Option<f64> {
+    let goes_by_it = cell.rows == 1 && cx.child(index).cell_align == Some(Align::Baseline);
+    goes_by_it.then(|| cx.child_baseline(index)).flatten()
 }
 
 /// Lays `grid_auto`'s tiles out in columns at least `least` wide.

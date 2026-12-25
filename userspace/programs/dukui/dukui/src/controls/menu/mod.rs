@@ -20,6 +20,7 @@
 mod make;
 mod opener;
 mod panel;
+mod rolls;
 mod spec;
 mod widget;
 
@@ -49,3 +50,6 @@ mod golden;
 
 #[cfg(all(test, feature = "testing"))]
 mod icon_row_tests;
+
+#[cfg(all(test, feature = "testing"))]
+mod roll_tests;

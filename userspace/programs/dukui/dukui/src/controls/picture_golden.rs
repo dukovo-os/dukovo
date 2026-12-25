@@ -61,6 +61,23 @@ fn pictures_in_their_variants() {
 }
 
 #[test]
+fn prints_in_their_variants() {
+    let sized = |fit: Fit, side: f64| {
+        let print = image(flag(), Text::verbatim("A flag")).framed().fit(fit);
+        print.width(Length::Fixed(side)).height(Length::Fixed(side))
+    };
+    let view: E = row![
+        sized(Fit::Contain, 48.0),
+        sized(Fit::Cover, 48.0),
+        // Too small for the dark line.
+        sized(Fit::Cover, 24.0),
+    ]
+    .padding(8.0)
+    .spacing(8.0);
+    sheets("picture-framed", Size::new(160.0, 64.0), &view);
+}
+
+#[test]
 fn an_animated_picture_at_rest_in_its_variants() {
     let view: E = col![
         image(ImageSource::asset("spin"), Text::verbatim("Spinning")),

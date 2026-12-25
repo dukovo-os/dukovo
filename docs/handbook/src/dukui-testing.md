@@ -25,6 +25,8 @@ starts a whole `App`, with its models and windows.
 
 - `find(role, name)` gives an element, with `value()`, `description()`,
   `items()`, `is_enabled()`, `reason()` and `is_checked()`.
+- `find_nth(role, name, at)` gives one of several with the same name,
+  counted from 0.
 - `expect(role, name)` and `expect_none(role, name)` assert.
 - `has(role, name)` says whether it is there, for a test that waits for
   something from outside.

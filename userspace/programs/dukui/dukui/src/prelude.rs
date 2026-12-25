@@ -20,9 +20,9 @@ pub use crate::feedback::Sound;
 pub use crate::format::{DateStyle, NameStyle, PersonName, Width};
 pub use crate::image::{Image, ImageFailure, ImageSource};
 pub use crate::layout::{
-    Align, Anchor, Children, Circle, Constraints, Gap, Grid, Layout, Length, Line, Path, Point,
-    Rect, RoundedRect, Scroll, ScrollPosition, Shape, Size, Snap, Space, Split, Transform, Vector,
-    grid, grid_auto, layout, scroll, spacer,
+    Align, Anchor, Children, Circle, Constraints, Gap, Grid, Inset, Layout, Length, Line, Path,
+    Point, Rect, RoundedRect, Scroll, ScrollPosition, Shape, Size, Snap, Space, Split, Transform,
+    Vector, grid, grid_auto, layout, row_ends, scroll, spacer,
 };
 pub use crate::menu::{
     ContextMenu, Menu, MenuBar, check_item, heading, item, menu_button, radio_item, radio_items,
@@ -46,14 +46,14 @@ pub use crate::{
     Selection, SelectionChange, SetsValue, Settings, SettingsPage, Shared, SizeClass, Sort, Sorted,
     Sorts, Standard, Stored, Subscriptions, Suggestion, SystemEvent, Tabbing, TaskEnd, Text,
     TextStyle, TokenLook, TreeChildren, TrimLevel, Url, Uses, Window, WindowId, WindowKind,
-    adaptive, app, at, avatar, avatar_stack, breadcrumb, browser_column, button, button_row,
+    adaptive, after, app, at, avatar, avatar_stack, breadcrumb, browser_column, button, button_row,
     calendar, canvas, card, changed_keys, changes, choice, choices, col, collate, column_browser,
-    combo_field, command_bar, context_menu, dialog, disclosure, double_tap_at, every, form, format,
-    frames, grid_list, icon, image, info_bar, keys_label, list, menu, menu_bar, meter, nav_group,
-    nav_item, nav_pane, nav_pane_within, nav_section, next_keys, number_field, pages, pane, part,
-    password_field, pen_gesture, popover_button, progress, prompts, queries, render, responsive,
-    row, row_edit, search_field, section, service, slider, split, stack, status_bar, status_page,
-    stepper, submenu, subscription, subscriptions, swatch, system, t, tab, table, table_column,
-    tabs, task_dialog, text, text_area, text_editor, text_field, toggle, token_field, tree, watch,
-    wrap,
+    combo_field, command_bar, context_menu, dialog, disclosure, double_tap_at, every, facts, form,
+    format, frames, grid_list, icon, image, info_bar, keys_label, list, menu, menu_bar, meter,
+    nav_group, nav_item, nav_pane, nav_pane_within, nav_section, next_keys, number_field, pages,
+    pane, part, password_field, pen_gesture, popover_button, progress, prompts, queries, render,
+    responsive, row, row_edit, search_field, section, service, slider, split, stack, status_bar,
+    status_page, stepper, submenu, subscription, subscriptions, swatch, system, t, tab, table,
+    table_column, tabs, task_dialog, text, text_area, text_editor, text_field, toggle, token_field,
+    tree, watch, wrap,
 };

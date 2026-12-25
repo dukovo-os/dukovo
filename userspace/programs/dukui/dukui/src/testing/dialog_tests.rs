@@ -218,7 +218,7 @@ impl Component for Editor {
         col![
             text(Text::verbatim("Editor")),
             button(Doc::Close),
-            button(Doc::Danger),
+            button(Doc::Danger).tooltip(Text::verbatim("Asks first")),
             button(Doc::Erase),
             button(Doc::Trash),
             button(Doc::Copy)

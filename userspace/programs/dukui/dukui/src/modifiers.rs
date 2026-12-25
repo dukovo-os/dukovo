@@ -17,14 +17,14 @@ use dukui_platform::shell::{PanelManner, PanelPlace};
 
 use crate::Text;
 use crate::element::{Act, Node};
-use crate::layout::{Align, Gap, Length, Point, Transform, Vector};
+use crate::layout::{Align, Gap, Inset, Length, Point, Transform, Vector};
 use crate::motion::{Motion, Transition};
 use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
 
 /// The modifiers of one element. The default changes nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Modifiers {
-    pub(crate) padding: Option<Gap>,
+    pub(crate) padding: Option<Inset>,
     /// The gap between a container's children.
     pub(crate) spacing: Option<Gap>,
     /// The gap between a wrap's lines, or a grid's rows.

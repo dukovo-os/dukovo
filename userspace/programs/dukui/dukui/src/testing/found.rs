@@ -228,6 +228,32 @@ impl TestApp {
         self.one(scope, Search { role, name: Match::Containing(text) })
     }
 
+    /// The element of `role` whose whole name is `name`, where the window has
+    /// several: the one at `at` in the reading order, counted from 0. The
+    /// second of two rows' buttons is `find_nth(Role::Button, "Remove", 1)`.
+    /// Where the elements are what a test is about, give each a name or an ID
+    /// of its own.
+    ///
+    /// # Panics
+    ///
+    /// When the window has not so many.
+    pub fn find_nth(&mut self, role: Role, name: &str, at: usize) -> Found<'_> {
+        self.show();
+        let node = self.window_node();
+        let scope = Scope { node, itself: true, named: "in the window" };
+        let search = Search { role, name: Match::Whole(name) };
+        let tree = self.tree();
+        let found = search_in(tree, scope, search);
+        let Some(&id) = found.get(at) else {
+            panic!(
+                "{} of {search} in the window, and number {at}, from 0, is wanted; it holds:{}",
+                found.len(),
+                outline(tree, node)
+            );
+        };
+        Found { app: self, id, what: format!("{search}, number {at}") }
+    }
+
     /// Passes when the window has exactly one element of `role` named
     /// `name`.
     ///
@@ -737,6 +763,9 @@ mod tests {
 
     use super::*;
     use crate::inspector::read::role_name;
+    use crate::{
+        Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col, text,
+    };
 
     /// A reader's tree of `nodes`, the first its root and its focus.
     fn tree_of(nodes: Vec<Node>) -> Tree {
@@ -777,6 +806,53 @@ mod tests {
         assert_eq!(reader_role(Role::ListItem), Reader::Item);
         assert_eq!(role_name(Reader::Item), "Role::ListItem");
         assert_eq!(role_name(Reader::Terminal), "a node read as Terminal");
+    }
+
+    /// What was pressed, by its row.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Remove(usize);
+
+    impl Commands for Remove {
+        fn id(&self) -> &'static str {
+            "found.remove"
+        }
+
+        fn attributes(&self) -> Attributes {
+            Attributes::new()
+        }
+
+        fn message(&self) -> Option<Text> {
+            Some(Text::verbatim("Remove"))
+        }
+    }
+
+    /// Three rows, each with a button that has the same name.
+    struct Rows(Option<usize>);
+
+    impl Component for Rows {
+        type Command = Remove;
+
+        fn view(&self) -> Element<Remove> {
+            let removed = self.0.map(|row| text(Text::from(format!("Row {row} went"))));
+            col![removed, col((0..3).map(|row| button(Remove(row)).key(row)))].into_element()
+        }
+
+        fn run(&mut self, Remove(row): Remove, _cx: &mut Cx<Rows>) {
+            self.0 = Some(row);
+        }
+    }
+
+    #[test]
+    fn one_of_several_with_a_name_is_found_by_its_place() {
+        let mut app = TestApp::showing(Rows(None));
+        app.find_nth(Role::Button, "Remove", 1).perform(Action::Default);
+        app.expect(Role::Label, "Row 1 went");
+    }
+
+    #[test]
+    #[should_panic(expected = "3 of")]
+    fn one_past_the_last_with_a_name_is_not_found() {
+        TestApp::showing(Rows(None)).find_nth(Role::Button, "Remove", 3);
     }
 
     #[test]

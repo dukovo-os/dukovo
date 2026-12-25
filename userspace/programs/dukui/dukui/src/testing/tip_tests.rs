@@ -176,11 +176,37 @@ fn a_tooltip_shows_after_the_rest_as_a_popup_that_takes_no_input() {
 }
 
 #[test]
-fn a_command_with_a_tooltip_shows_it_and_one_without_shows_its_label() {
+fn a_command_with_a_tooltip_shows_it() {
     let mut app = app();
     app.hover(Role::Button, "Export");
     app.advance(MS(600));
     app.expect(Role::Label, "Export the notes as a file");
+}
+
+/// A button of a command that has a label and no more to say.
+struct Plain {
+    icon_only: bool,
+}
+
+impl Component for Plain {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        let button = button(Act::Write);
+        if self.icon_only { button.icon_only().into_element() } else { button.into_element() }
+    }
+
+    fn run(&mut self, _command: Act, _cx: &mut Cx<Plain>) {}
+}
+
+#[test]
+fn a_label_shows_as_a_tooltip_only_where_the_button_does_not_show_it() {
+    for icon_only in [true, false] {
+        let mut app = TestApp::showing(Plain { icon_only });
+        app.hover(Role::Button, "Write");
+        app.advance(MS(600));
+        assert_eq!(app.surfaces().len(), usize::from(icon_only));
+    }
 }
 
 #[test]

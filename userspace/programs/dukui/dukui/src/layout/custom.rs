@@ -131,6 +131,14 @@ where
     Element::new(Kind::Widget(Rc::new(kind)), children, true)
 }
 
+/// The two elements `parts`, which stay what they are from view to view and
+/// so need no keys, arranged by `layout`.
+#[track_caller]
+pub(super) fn two<C>(layout: impl Layout + 'static, parts: [Element<C>; 2]) -> Element<C> {
+    let kind = CustomKind { layout: Rc::new(layout) };
+    Element::new(Kind::Widget(Rc::new(kind)), parts.into(), false)
+}
+
 struct CustomKind {
     layout: Rc<dyn Layout>,
 }

@@ -31,6 +31,7 @@ pub(crate) mod canvas;
 mod card;
 mod choice;
 mod disclosure;
+mod facts;
 mod field;
 mod form;
 mod keys_label;
@@ -78,6 +79,7 @@ pub use card::{Card, StatusPage, card, status_page};
 pub(crate) use choice::list::RowKind as ChoiceRow;
 pub use choice::{Choice, Several, choice, choices};
 pub use disclosure::disclosure;
+pub use facts::facts;
 pub(crate) use field::{Draft, draft_field};
 pub use field::{
     Editor, Field, NumberField, Suggestion, TokenField, TokenLook, combo_field, number_field,
