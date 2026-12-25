@@ -56,9 +56,9 @@ client.
 
 A press that opens something read from the disk would show one frame
 without it. `.hold_frame(wait)` has the window's next frame wait for the
-stream's first item, `wait` at most: 8 milliseconds are enough for a folder
-of a few thousand files, and no person sees them. What takes longer shows
-the app's own "Loading".
+stream's first item, `wait` at most: 15 milliseconds are one refresh of the
+display, are enough for a folder of a thousand files, and no person sees
+them. What takes longer shows the app's own "Loading".
 
 ## Tasks
 

@@ -82,9 +82,9 @@ use rows::Rows;
 const AT_ONCE: usize = 1_000;
 
 /// How long the window that opens a folder waits for its files before it
-/// shows it without them. The thread that reads it tells those of a folder
-/// of a few thousand within 5 ms.
-const HOLD: Duration = Duration::from_millis(8);
+/// shows it without them: about one refresh of the display. The thread that
+/// reads it tells those of a small one after 5 ms, on a slow processor too.
+const HOLD: Duration = Duration::from_millis(15);
 
 /// Counts the folders this program opened, for a number that no two have.
 static OPENED: AtomicU64 = AtomicU64::new(0);
