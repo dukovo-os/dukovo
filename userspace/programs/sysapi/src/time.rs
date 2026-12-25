@@ -3,7 +3,8 @@
 
 //! Time on the calendar in the system's time zone, as the C library keeps
 //! it (localtime_r(3), mktime(3) and strftime(3), which read TZ and the
-//! zone files), and the monotonic clock in nanoseconds.
+//! zone files), and the clocks of the system and of a thread's work in
+//! nanoseconds.
 
 use std::ffi::CString;
 use std::io;
@@ -186,9 +187,34 @@ pub fn monotonic_ns() -> u64 {
     seconds * 1_000_000_000 + nanoseconds
 }
 
+/// The processor time the calling thread has used, in nanoseconds
+/// (CLOCK_THREAD_CPUTIME_ID): the time it ran, in the program and in
+/// the kernel for it, and none of the time it waited.
+#[must_use]
+#[inline]
+pub fn thread_cpu_ns() -> u64 {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: clock_gettime fills the timespec it is given; a thread's
+    // own clock is always there.
+    let _ = checked(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut now) });
+    let seconds = u64::try_from(now.tv_sec).unwrap_or(0);
+    let nanoseconds = u64::try_from(now.tv_nsec).unwrap_or(0);
+    seconds * 1_000_000_000 + nanoseconds
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Civil, format, from_local, monotonic_ns, utc, utc_offset};
+    use super::{Civil, format, from_local, monotonic_ns, thread_cpu_ns, utc, utc_offset};
+
+    #[test]
+    fn a_thread_that_sleeps_uses_no_processor_time() {
+        let (began, used) = (monotonic_ns(), thread_cpu_ns());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let (took, slept) = (monotonic_ns() - began, thread_cpu_ns() - used);
+        assert!(slept < took / 2, "{slept} of {took} ns");
+        let used = thread_cpu_ns();
+        while thread_cpu_ns() == used {}
+    }
 
     #[test]
     fn the_zone_is_a_whole_number_of_minutes_east_of_utc_within_a_day() {

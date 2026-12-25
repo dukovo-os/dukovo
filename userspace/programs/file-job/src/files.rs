@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::time::Duration;
 
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
@@ -282,6 +283,9 @@ pub trait Files: Sync {
     /// The day and time on the wall, as a Trash writes it:
     /// `2026-12-23T17:04:09`.
     fn wall_clock(&self) -> String;
+    /// How long the calling thread has worked, without the time that it
+    /// waited, as for a drive.
+    fn worked(&self) -> Duration;
     /// A number nobody can guess, for the name of a file that is not yet
     /// whole.
     fn random(&self) -> u32;
