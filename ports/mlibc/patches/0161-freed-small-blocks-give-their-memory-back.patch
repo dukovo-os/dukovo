@@ -1,0 +1,411 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The memory of small blocks that were freed goes back to the system
+(ADR 1340). frigg's slab_pool never unmaps a slab, and gave none of its
+memory back either, so a program that once needed much kept all of it
+for good: the file manager held 97 MiB after it had left a folder of
+100,000 files, of which it used 22.
+
+A slab is used a page at a time, or an object at a time where that is
+larger, and knows which of these units have memory. When three quarters
+of the objects that its memory has room for are free, the slab is
+sparse: the units in which none is handed out go back with
+MADV_DONTNEED, and their objects leave the slab's list of freed ones.
+That comes again each time half of the objects left are freed. So a few
+objects that stay hold their own pages, and not a quarter of a megabyte
+each.
+
+The 32 slabs that became sparse last keep their memory, 8 MiB at most,
+and go on being handed out: a program that frees and allocates up to
+that over and over takes no page fault, as before. Meant for upstream,
+in frigg.
+
+--- a/options/internal/generic/allocator.cpp
++++ b/options/internal/generic/allocator.cpp
+@@ -1,5 +1,6 @@
+ 
+ #include <string.h>
++#include <sys/mman.h>
+ 
+ #include <bits/ensure.h>
+ #include <frg/eternal.hpp>
+@@ -44,8 +45,15 @@
+ 	__ensure(!mlibc::sysdep<AnonFree>((void *)address, length));
+ }
+ 
+-// Slabs never go back to the system: the pool unmaps only blocks too
+-// large for a slab. So a slab need not be a mapping of its own, and it
++// The memory reads as zeros when it is next used. If the system refuses,
++// it stays as it is, and is the pool's to use all the same.
++void VirtualAllocator::release(uintptr_t address, size_t length) {
++	(void)mlibc::sysdep_or_enosys<Madvise>((void *)address, length, MADV_DONTNEED);
++}
++
++// Slabs are never unmapped: the pool unmaps only blocks too large for a
++// slab, and gives back the memory in a slab that nothing uses, but not its
++// addresses (release). So a slab need not be a mapping of its own, and it
+ // is cut from a chunk of eight: a program that uses five sizes of object
+ // makes one mmap where it made five, and the kernel keeps one region for
+ // them where it kept five.
+--- a/options/internal/include/mlibc/allocator.hpp
++++ b/options/internal/include/mlibc/allocator.hpp
+@@ -17,6 +17,9 @@
+ 
+ 	uintptr_t map_slab(size_t length, size_t align);
+ 
++	// Gives back the memory of a part of a slab, whose addresses stay.
++	void release(uintptr_t address, size_t length);
++
+ private:
+ 	uintptr_t _slabs = 0;
+ };
+--- a/subprojects/frigg/include/frg/slab.hpp
++++ b/subprojects/frigg/include/frg/slab.hpp
+@@ -100,6 +100,9 @@
+ template<typename Policy>
+ using policy_map_slab_t = decltype(std::declval<Policy>().map_slab(size_t(0), size_t(0)));
+ 
++template<typename Policy>
++using policy_release_t = decltype(std::declval<Policy>().release(uintptr_t(0), size_t(0)));
++
+ // Common configuration for slab allocators (slab_pool and shared_slab_pool).
+ template<typename Policy>
+ struct slab_policy_traits {
+@@ -279,6 +282,17 @@
+ 		large
+ 	};
+ 
++	// The size of a slab's units for the objects of bucket `index`: a page,
++	// or an object when that is larger, and at most 64 of them make a slab.
++	static constexpr size_t unit_size(int index) {
++		return frg::max(frg::max(page_size, slabsize / 64), policy_traits::bucket_to_size(index));
++	}
++
++	// The bits of all units of a slab but the first.
++	static constexpr uint64_t units_after_first(int index) {
++		return ~uint64_t(0) >> (64 - slabsize / unit_size(index)) & ~uint64_t(1);
++	}
++
+ 	// By frame we mean either a slab_frame or a large memory object.
+ 	// Frames are stored in a tree to allow fast lookup by in-frame addresses.
+ 	struct frame {
+@@ -315,20 +329,41 @@
+ 	struct slab_frame : frame {
+ 		slab_frame(uintptr_t address_, size_t length_, int index_)
+ 		: frame{frame_type::slab, address_, length_},
+-				index{index_}, num_reserved{0}, available{nullptr},
+-				fresh{address_} { }
++				index{index_}, num_reserved{0}, sparse{0}, num_touched{1},
++				available{nullptr}, fresh{address_},
++				fresh_end{start() + unit_size(index_)},
++				untouched{units_after_first(index_)}, sparse_since{0} { }
+ 
+ 		slab_frame(const slab_frame &) = delete;
+ 
+ 		slab_frame &operator= (const slab_frame &) = delete;
+ 
++		// Where the slab starts, with this frame.
++		uintptr_t start() const {
++			return reinterpret_cast<uintptr_t>(this);
++		}
++
+ 		const int index;
++		// Objects handed out and not freed since.
+ 		unsigned int num_reserved;
++		// With fewer objects than this handed out the slab is sparse. 0 while
++		// it is so already, or has too little memory to give any back.
++		unsigned int sparse;
++		// How many units have memory, with the first, which holds the frame.
++		unsigned int num_touched;
+ 		// Objects freed since they were handed out.
+ 		freelist *available;
+-		// The first object never handed out; those from here to the end
+-		// are untouched, so a new slab takes memory only as it is used.
++		// The slab is used a unit at a time (unit_size), so it takes memory
++		// only as it needs it. The objects from `fresh` to `fresh_end` are
++		// the rest of the unit begun last.
+ 		uintptr_t fresh;
++		uintptr_t fresh_end;
++		// The units with no memory, a bit for each: they were never begun,
++		// or gave theirs back (thin_out_).
++		uint64_t untouched;
++		// Which of the slabs that became sparse it was (_sparseCount), or 0
++		// once all of its memory was in use again.
++		uint64_t sparse_since;
+ 		rbtree_hook partial_hook;
+ 	};
+ 
+@@ -372,8 +407,7 @@
+ 
+ 	// Whether the slab has an object left: a freed one or a fresh one.
+ 	static bool has_room_(slab_frame *slb) {
+-		size_t item_size = policy_traits::bucket_to_size(slb->index);
+-		return slb->available || slb->address + slb->length - slb->fresh >= item_size;
++		return slb->available || slb->fresh != slb->fresh_end || slb->untouched;
+ 	}
+ 
+ 	// Takes an object out of a slab with room: a freed one first, which
+@@ -386,7 +420,8 @@
+ 				FRG_ASSERT(!"slab_pool corruption. Possible write to unallocated object");
+ 			slb->available = object->link;
+ 		}else{
+-			FRG_ASSERT(has_room_(slb));
++			if(slb->fresh == slb->fresh_end)
++				begin_unit_(slb);
+ 			if constexpr (slab::has_poisoning_support<Policy>)
+ 				_plcy.unpoison(reinterpret_cast<void *>(slb->fresh), sizeof(freelist));
+ 			object = new (reinterpret_cast<void *>(slb->fresh)) freelist;
+@@ -396,6 +431,42 @@
+ 		return object;
+ 	}
+ 
++	// Has the slab hand out the objects of its next unit without memory. All
++	// objects of the others are handed out.
++	void begin_unit_(slab_frame *slb) {
++		FRG_ASSERT(slb->untouched);
++		size_t unit = unit_size(slb->index);
++		slb->fresh = slb->start() + __builtin_ctzll(slb->untouched) * unit;
++		slb->fresh_end = slb->fresh + unit;
++		slb->untouched &= slb->untouched - 1;
++		slb->num_touched++;
++		all_in_use_(slb);
++	}
++
++	// Notes that the slab has no freed object: all the memory it has is in
++	// use, so it is sparse once three quarters of that are not.
++	void all_in_use_(slab_frame *slb) {
++		slb->sparse_since = 0;
++		size_t objects = unit_size(slb->index) / policy_traits::bucket_to_size(slb->index);
++		slb->sparse = is_worth_thinning_(slb) ? slb->num_touched * objects / 4 : 0;
++	}
++
++	// Takes the slab, which has no object left, out of its bucket. Called
++	// with the bucket's lock held.
++	void detach_full_(bucket *bkt, slab_frame *slb) {
++		all_in_use_(slb);
++		bkt->partial_tree.remove(slb);
++		bkt->head_slb = bkt->partial_tree.first();
++	}
++
++	// Lets the bucket hand out objects of the slab. Called with the bucket's
++	// lock held.
++	void attach_slab_(bucket *bkt, slab_frame *slb) {
++		bkt->partial_tree.insert(slb);
++		if(!bkt->head_slb || slb->address < bkt->head_slb->address)
++			bkt->head_slb = slb;
++	}
++
+ 	bool reallocate_in_slab_(slab_frame *slb, void *p, size_t new_size) {
+ 		size_t item_size = policy_traits::bucket_to_size(slb->index);
+ 		FRG_ASSERT(slb->contains(p));
+@@ -428,19 +499,120 @@
+ 
+ 		auto bkt = &_bkts[slb->index];
+ 		unique_lock<Mutex> bucket_guard(bkt->bucket_mutex);
++		bool is_sparse = put_in_slab_(bkt, slb, object);
++		bucket_guard.unlock();
++		if(is_sparse)
++			keep_sparse_(slb);
++	}
++
++	// Puts the freed object back into its slab, and returns whether that is
++	// sparse now, for keep_sparse_. Called with the bucket's lock held.
++	bool put_in_slab_(bucket *bkt, slab_frame *slb, freelist *object) {
++		bool reinsert_into_bucket = !has_room_(slb);
++		FRG_ASSERT(slb->num_reserved);
++
++		FRG_ASSERT(!slb->available || slb->contains(slb->available));
++		object->link = slb->available;
++		slb->available = object;
++
++		if(reinsert_into_bucket)
++			attach_slab_(bkt, slb);
++		if(--slb->num_reserved >= slb->sparse)
++			return false;
++		slb->sparse = 0;
++		return true;
++	}
++
++	//--------------------------------------------------------------------------------------
++	// Memory given back from slabs.
++	//--------------------------------------------------------------------------------------
++
++	// A program that once needed much, as one that showed a folder of 100,000
++	// files, would keep all of that memory for good: slabs are never unmapped,
++	// and a few objects that stay are enough to hold most of them. So a slab
++	// that was full and has a quarter of its objects left gives the units
++	// back in which nothing is left, and again each time that half of those
++	// objects went. It walks its freed objects for that, which are at most a
++	// few times as many as were freed since it last did.
++	//
++	// The slabs that became sparse last keep their memory until as many
++	// others did, 8 MiB at most: a program that frees and allocates the same
++	// amount over and over would take a page fault for each page of it every
++	// time.
++	static constexpr size_t kept_sparse = 32;
++
++	// Whether the slab has enough memory to give some back: a quarter of
++	// what a slab can have.
++	static bool is_worth_thinning_(slab_frame *slb) {
++		return is_detected_v<policy_release_t, Policy>
++				&& slb->num_touched * unit_size(slb->index) >= slabsize / 4;
++	}
++
++	// Keeps the slab, which became sparse, as it is for now, and thins out
++	// the one that was kept longest if it is sparse still.
++	[[gnu::noinline]] void keep_sparse_(slab_frame *slb) {
++		slab_frame *oldest;
++		uint64_t since;
+ 		{
+-			bool reinsert_into_bucket = !has_room_(slb);
+-			FRG_ASSERT(slb->num_reserved);
++			unique_lock<Mutex> tree_guard(_tree_mutex);
++			unique_lock<Mutex> bucket_guard(_bkts[slb->index].bucket_mutex);
++			auto count = ++_sparseCount;
++			slb->sparse_since = count;
++			oldest = _sparse[count % kept_sparse];
++			_sparse[count % kept_sparse] = slb;
++			since = count - kept_sparse;
++		}
++		if(!oldest)
++			return;
++		unique_lock<Mutex> bucket_guard(_bkts[oldest->index].bucket_mutex);
++		if(oldest->sparse_since == since)
++			thin_out_(oldest);
++	}
++
++	// Gives back the units of the slab in which no object is handed out.
++	// Called with the bucket's lock held.
++	void thin_out_(slab_frame *slb) {
++		if constexpr (is_detected_v<policy_release_t, Policy>) {
++			size_t unit = unit_size(slb->index);
++			size_t objects = unit / policy_traits::bucket_to_size(slb->index);
++			auto unit_of = [&](freelist *object) {
++				FRG_ASSERT(slb->contains(object));
++				return (reinterpret_cast<uintptr_t>(object) - slb->start()) / unit;
++			};
++
++			size_t free_in[64] = {};
++			for(auto object = slb->available; object; object = object->link) {
++				if(free_in[unit_of(object)]++ == objects)
++					FRG_ASSERT(!"slab_pool corruption. Possible double free");
++			}
++			// The first unit has the frame, and stays.
++			uint64_t empty = 0;
++			for(size_t i = 1; i < slabsize / unit; i++) {
++				if(free_in[i] == objects)
++					empty |= uint64_t(1) << i;
++			}
++
++			auto link = &slb->available;
++			while(auto object = *link) {
++				if(empty >> unit_of(object) & 1) {
++					*link = object->link;
++					if constexpr (slab::has_poisoning_support<Policy>)
++						_plcy.poison(object, sizeof(freelist));
++				}else{
++					link = &object->link;
++				}
++			}
+ 
+-			FRG_ASSERT(!slb->available || slb->contains(slb->available));
+-			object->link = slb->available;
+-			slb->available = object;
+-
+-			if(reinsert_into_bucket) {
+-				bkt->partial_tree.insert(slb);
+-				if(!bkt->head_slb || slb->address < bkt->head_slb->address)
+-					bkt->head_slb = slb;
++			slb->untouched |= empty;
++			while(empty) {
++				size_t first = __builtin_ctzll(empty);
++				size_t count = 0;
++				while(first + count < 64 && empty >> (first + count) & 1)
++					empty &= ~(uint64_t(1) << (first + count++));
++				_plcy.release(slb->start() + first * unit, count * unit);
++				slb->num_touched -= count;
+ 			}
++			slb->sparse = is_worth_thinning_(slb) ? slb->num_reserved / 2 : 0;
+ 		}
+ 	}
+ 
+@@ -596,6 +768,10 @@
+ 	frame *_kept[kept_blocks] = {};
+ 	size_t _keptCount = 0;
+ 	size_t _keptBytes = 0;
++	// The slabs that became sparse last, and how many ever did. Guarded by
++	// _tree_mutex.
++	slab_frame *_sparse[kept_sparse] = {};
++	uint64_t _sparseCount = 0;
+ 	bucket _bkts[policy_traits::num_buckets];
+ };
+ 
+@@ -633,10 +809,8 @@
+ 
+ 			object = take_from_slab_(slb);
+ 
+-			if(!has_room_(slb)) {
+-				bkt->partial_tree.remove(slb);
+-				bkt->head_slb = bkt->partial_tree.first();
+-			}
++			if(!has_room_(slb))
++				detach_full_(bkt, slb);
+ 		}else{
+ 			// Call into the Policy without holding locks.
+ 			bucket_guard.unlock();
+@@ -658,9 +832,7 @@
+ 			bucket_guard.lock();
+ 
+ 			FRG_ASSERT(has_room_(slb));
+-			bkt->partial_tree.insert(slb);
+-			if(!bkt->head_slb || slb->address < bkt->head_slb->address)
+-				bkt->head_slb = slb;
++			attach_slab_(bkt, slb);
+ 		}
+ 
+ 		bucket_guard.unlock();
+@@ -879,17 +1051,13 @@
+ 			tree_guard.unlock();
+ 
+ 			bucket_guard.lock();
+-			bkt->partial_tree.insert(slb);
+-			if(!bkt->head_slb || slb->address < bkt->head_slb->address)
+-				bkt->head_slb = slb;
++			attach_slab_(bkt, slb);
+ 			continue;
+ 		}
+ 
+ 		auto object = take_from_slab_(slb);
+-		if(!has_room_(slb)) {
+-			bkt->partial_tree.remove(slb);
+-			bkt->head_slb = bkt->partial_tree.first();
+-		}
++		if(!has_room_(slb))
++			detach_full_(bkt, slb);
+ 		object->~freelist();
+ 		if constexpr (slab::has_poisoning_support<Policy>) {
+ 			_plcy.poison(object, sizeof(freelist));
+@@ -933,18 +1101,10 @@
+ 		FRG_ASSERT(slb->contains(blocks[i]));
+ 		FRG_ASSERT(!enable_checking || !((address - slb->address) % item_size));
+ 
+-		auto object = new (blocks[i]) freelist;
+-		bool reinsert_into_bucket = !has_room_(slb);
+-		FRG_ASSERT(slb->num_reserved);
+-
+-		FRG_ASSERT(!slb->available || slb->contains(slb->available));
+-		object->link = slb->available;
+-		slb->available = object;
+-
+-		if(reinsert_into_bucket) {
+-			bkt->partial_tree.insert(slb);
+-			if(!bkt->head_slb || slb->address < bkt->head_slb->address)
+-				bkt->head_slb = slb;
++		if(put_in_slab_(bkt, slb, new (blocks[i]) freelist)) {
++			bucket_guard.unlock();
++			keep_sparse_(slb);
++			bucket_guard.lock();
+ 		}
+ 	}
+ 	bucket_guard.unlock();

@@ -14,7 +14,8 @@
 // a stream whose command ended unread closes without a word; and a block
 // that realloc shrinks a long way gives back what it no longer needs, as
 // CPython's pipe reads want; and each thread's cache of freed blocks
-// (ADR 0657); and the large blocks kept after free (ADR 0810).
+// (ADR 0657); and the large blocks kept after free (ADR 0810); and the
+// memory of small ones that goes back to the system (ADR 1340).
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -287,6 +288,81 @@ static void kept_blocks(void) {
 	if(kept > 8)
 		fprintf(stderr, "library: %ld pages kept of a block of 17 MiB\n", kept);
 	CHECK(before > 0 && kept <= 8);
+}
+
+// The memory of small blocks that were freed goes back to the system,
+// though a few blocks among them stay, but for what the last 8 MiB of them
+// took: that is there for a program that frees and allocates the same
+// amount over and over (ADR 1340).
+static void gives_back(void) {
+	enum { SIZE = 256, BLOCKS = (32 << 20) / SIZE, STAYS = 512, ROUND = (4 << 20) / SIZE };
+	static unsigned char *blocks[BLOCKS];
+	memset_(blocks, 0, sizeof(blocks));
+	long before = check_anonymous_pages();
+	int missing = 0;
+	for(int i = 0; i < BLOCKS; i++) {
+		blocks[i] = malloc_(SIZE);
+		if(blocks[i])
+			memset_(blocks[i], i / STAYS, SIZE);
+		else
+			missing++;
+	}
+	CHECK(missing == 0);
+	// One in 512 stays: two in each of the 129 slabs.
+	for(int i = 0; i < BLOCKS; i++) {
+		if(i % STAYS) {
+			free(blocks[i]);
+			blocks[i] = NULL;
+		}
+	}
+	long left = check_anonymous_pages() - before;
+	// The pages of 32 slabs, and in the others one for each block that
+	// stays and at most two for the slab itself: 2562 of the 8192 there were.
+	enum { MOST = 32 * 64 + BLOCKS / STAYS + 2 * 129 };
+	if(left > MOST)
+		fprintf(stderr, "library: %ld pages left of 32 MiB in small blocks\n", left);
+	CHECK(before > 0 && left <= MOST);
+
+	// What went back is there to be had again, and no block that stayed is
+	// handed out a second time.
+	for(int i = 0; i < BLOCKS; i++) {
+		if(i % STAYS == 0)
+			continue;
+		blocks[i] = malloc_(SIZE);
+		if(blocks[i])
+			memset_(blocks[i], 0xee, SIZE);
+		else
+			missing++;
+	}
+	CHECK(missing == 0);
+	int changed = 0;
+	for(int i = 0; i < BLOCKS; i++) {
+		int is = i % STAYS ? 0xee : i / STAYS;
+		for(int j = 0; blocks[i] && j < SIZE; j++)
+			changed += blocks[i][j] != (unsigned char)is;
+	}
+	CHECK(changed == 0);
+	for(int i = 0; i < BLOCKS; i++)
+		free(blocks[i]);
+
+	// 4 MiB freed and allocated again take no page fault once they were
+	// there.
+	long faults = 0;
+	for(int round = 0; round < 4; round++) {
+		if(round == 1)
+			faults = check_page_faults();
+		for(int i = 0; i < ROUND; i++) {
+			blocks[i] = malloc_(SIZE);
+			if(blocks[i])
+				memset_(blocks[i], round, SIZE);
+		}
+		for(int i = 0; i < ROUND; i++)
+			free(blocks[i]);
+	}
+	faults = check_page_faults() - faults;
+	if(faults > 8)
+		fprintf(stderr, "library: %ld page faults for blocks that were there before\n", faults);
+	CHECK(faults <= 8);
 }
 
 // Each thread's cache of freed blocks (ADR 0657). Threads allocate and
@@ -935,6 +1011,7 @@ int main(void) {
 	RUN(allocations);
 	RUN(shrinks);
 	RUN(kept_blocks);
+	RUN(gives_back);
 	RUN(thread_caches);
 	RUN(environment);
 	RUN(popens);
