@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 // POSIX threads: creating and joining them, mutexes and condition
-// variables, thread-local storage, detached threads, signals to a
-// thread, a heap that the child of a fork can use, thread names,
-// descriptors two threads open at once, the memory of threads that have
-// ended, which the process gets back, and a process that exits while
-// another of its threads spins.
+// variables, whose signals all arrive, thread-local storage, detached
+// threads, signals to a thread, a heap that the child of a fork can use,
+// thread names, descriptors two threads open at once, the memory of
+// threads that have ended, which the process gets back, and a process that
+// exits while another of its threads spins.
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -93,6 +93,141 @@ static void conditions(void) {
 	CHECK(pthread_mutex_trylock(&lock) == 0);
 	CHECK(pthread_mutex_trylock(&lock) == EBUSY);
 	pthread_mutex_unlock(&lock);
+}
+
+enum { GIVERS = 2, TAKERS = 4, GIVEN = 20000, TAKEN = GIVERS * GIVEN / TAKERS };
+
+// Things that some threads give and others take, with a signal for each.
+static struct {
+	pthread_mutex_t lock;
+	pthread_cond_t some;
+	int there;
+	atomic_int finished;
+} hand = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0};
+
+static void *gives(void *argument) {
+	(void)argument;
+	for(int i = 0; i < GIVEN; i++) {
+		pthread_mutex_lock(&hand.lock);
+		hand.there++;
+		pthread_mutex_unlock(&hand.lock);
+		// With the lock free, a taker may come between.
+		pthread_cond_signal(&hand.some);
+		// The takers catch up, and wait.
+		if(i % 4 == 0)
+			sched_yield();
+	}
+	return NULL;
+}
+
+// Takes its share. If `argument` is set, its waits end by their time too.
+static void *takes(void *argument) {
+	for(int i = 0; i < TAKEN; i++) {
+		pthread_mutex_lock(&hand.lock);
+		while(!hand.there) {
+			struct timespec until;
+			clock_gettime(CLOCK_REALTIME, &until);
+			until.tv_nsec += 50000;
+			if(until.tv_nsec >= 1000000000) {
+				until.tv_sec++;
+				until.tv_nsec -= 1000000000;
+			}
+			if(argument)
+				pthread_cond_timedwait(&hand.some, &hand.lock, &until);
+			else
+				pthread_cond_wait(&hand.some, &hand.lock);
+		}
+		hand.there--;
+		pthread_mutex_unlock(&hand.lock);
+	}
+	atomic_fetch_add(&hand.finished, 1);
+	return NULL;
+}
+
+// No signal is lost: as many things are taken as were given, and a taker
+// that slept through its signal would wait for good.
+static void signals_arrive(void) {
+	pthread_t givers[GIVERS], takers[TAKERS];
+	for(intptr_t i = 0; i < TAKERS; i++)
+		CHECK(pthread_create(&takers[i], NULL, takes, (void *)(i % 2)) == 0);
+	for(int i = 0; i < GIVERS; i++)
+		CHECK(pthread_create(&givers[i], NULL, gives, NULL) == 0);
+	for(int i = 0; i < GIVERS; i++)
+		CHECK(pthread_join(givers[i], NULL) == 0);
+	for(int i = 0; i < 20000 && atomic_load(&hand.finished) < TAKERS; i++)
+		check_sleep_ms(1);
+	CHECK(atomic_load(&hand.finished) == TAKERS);
+	if(atomic_load(&hand.finished) < TAKERS)
+		return;
+	for(int i = 0; i < TAKERS; i++)
+		CHECK(pthread_join(takers[i], NULL) == 0);
+	CHECK(hand.there == 0);
+}
+
+enum { SLEEPERS = 4, BEDS = 200, OTHERS = 0xa5 };
+
+struct bed {
+	pthread_mutex_t lock;
+	pthread_cond_t morning;
+	int asleep;
+	int up;
+};
+
+static void *sleeps(void *argument) {
+	struct bed *bed = argument;
+	pthread_mutex_lock(&bed->lock);
+	bed->asleep++;
+	while(!bed->up)
+		pthread_cond_wait(&bed->morning, &bed->lock);
+	pthread_mutex_unlock(&bed->lock);
+	return NULL;
+}
+
+// A condition is its owner's again as soon as those that wait on it are
+// woken, and its memory something else's: they write nothing to it as they
+// leave.
+static void conditions_end(void) {
+	for(int round = 0; round < BEDS; round++) {
+		struct bed bed = {.lock = PTHREAD_MUTEX_INITIALIZER, .morning = PTHREAD_COND_INITIALIZER};
+		pthread_t threads[SLEEPERS];
+		for(int i = 0; i < SLEEPERS; i++)
+			CHECK(pthread_create(&threads[i], NULL, sleeps, &bed) == 0);
+		pthread_mutex_lock(&bed.lock);
+		while(bed.asleep < SLEEPERS) {
+			pthread_mutex_unlock(&bed.lock);
+			sched_yield();
+			pthread_mutex_lock(&bed.lock);
+		}
+		bed.up = 1;
+		CHECK(pthread_cond_broadcast(&bed.morning) == 0);
+		CHECK(pthread_cond_destroy(&bed.morning) == 0);
+		memset(&bed.morning, OTHERS, sizeof(bed.morning));
+		pthread_mutex_unlock(&bed.lock);
+		for(int i = 0; i < SLEEPERS; i++)
+			CHECK(pthread_join(threads[i], NULL) == 0);
+		unsigned char *bytes = (unsigned char *)&bed.morning;
+		for(size_t i = 0; i < sizeof(bed.morning); i++)
+			CHECK(bytes[i] == OTHERS);
+	}
+}
+
+// A condition counts its signals in its first four bytes. One that brings
+// the count from its last number to 0 wakes too.
+static void signals_wrap(void) {
+	struct bed bed = {.lock = PTHREAD_MUTEX_INITIALIZER, .morning = PTHREAD_COND_INITIALIZER};
+	memset(&bed.morning, 0xff, sizeof(uint32_t));
+	pthread_t thread;
+	CHECK(pthread_create(&thread, NULL, sleeps, &bed) == 0);
+	pthread_mutex_lock(&bed.lock);
+	while(!bed.asleep) {
+		pthread_mutex_unlock(&bed.lock);
+		check_sleep_ms(1);
+		pthread_mutex_lock(&bed.lock);
+	}
+	bed.up = 1;
+	CHECK(pthread_cond_signal(&bed.morning) == 0);
+	pthread_mutex_unlock(&bed.lock);
+	CHECK(pthread_join(thread, NULL) == 0);
 }
 
 static atomic_int detached_ran;
@@ -483,6 +618,9 @@ int main(void) {
 	check_start("thread");
 	RUN(counts);
 	RUN(conditions);
+	RUN(signals_arrive);
+	RUN(conditions_end);
+	RUN(signals_wrap);
 	RUN(lives);
 	RUN(signals);
 	RUN(forking);

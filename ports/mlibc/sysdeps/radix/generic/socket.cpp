@@ -367,15 +367,6 @@ uint64_t unix_kind(uint32_t slot) {
 	return r.value;
 }
 
-// Whether Unix socket `slot` asks for the credentials of what it receives
-// (SO_PASSCRED). What is no Unix socket does not.
-bool passes_credentials(uint32_t slot) {
-	struct radix_file_socket_option_results r;
-	if(radix_file_socket_option(slot, RADIX_SOCKET_OPTION_PASS_CREDENTIALS, false, 0, &r))
-		return false;
-	return r.value != 0;
-}
-
 bool is_inet(uint32_t slot, int *type = nullptr);
 int inet_name(uint32_t slot, bool peer, struct sockaddr *addr, socklen_t max, socklen_t *actual);
 
@@ -480,12 +471,13 @@ int rights_of(const struct msghdr *hdr, uint32_t *slots, size_t *count) {
 // Fills `hdr`'s control buffer with what came with the bytes, as Linux
 // does: first, if the socket asks for them (SO_PASSCRED), one
 // SCM_CREDENTIALS message, a struct ucred of the sender; then one
-// SCM_RIGHTS message holding the descriptors `files` got, if any came,
-// which had the room the credentials left (MSG_CTRUNC if some were lost).
-// MSG_CTRUNC too if the buffer has no room for the credentials. The
-// length it gives is at most the buffer's, as Linux's is when the buffer
-// has no room for the last message's padding.
-void give_control(struct msghdr *hdr, const Received &files) {
+// SCM_RIGHTS message holding the descriptors `files` got, if any came.
+// Those that the room after the credentials does not hold are closed, and
+// MSG_CTRUNC says that some were lost, here or before. It does too if the
+// buffer has no room for the credentials. The length it gives is at most
+// the buffer's, as Linux's is when the buffer has no room for the last
+// message's padding.
+void give_control(struct msghdr *hdr, Received &files) {
 	size_t room = hdr->msg_control ? hdr->msg_controllen : 0;
 	auto control = static_cast<unsigned char *>(hdr->msg_control);
 	hdr->msg_controllen = 0;
@@ -493,12 +485,16 @@ void give_control(struct msghdr *hdr, const Received &files) {
 		hdr->msg_flags |= MSG_CTRUNC;
 	size_t used = 0;
 	if(files.credentials) {
-		// The descriptors had the room left after the credentials, unless
-		// SO_PASSCRED was set after the receive asked for it.
-		size_t needs = files.count
-				? CMSG_SPACE(sizeof(struct ucred)) + CMSG_LEN(files.count * sizeof(int))
-				: CMSG_LEN(sizeof(struct ucred));
-		if(room < needs) {
+		// The receive said that the socket asks for them, with descriptors
+		// for the whole buffer: a call to ask before it would cost every
+		// message, and few have more descriptors than fit.
+		size_t before = CMSG_SPACE(sizeof(struct ucred)) + CMSG_LEN(0);
+		size_t fit = room > before ? (room - before) / sizeof(int) : 0;
+		while(files.count > fit) {
+			radix::close_fd(static_cast<int>(files.slots[--files.count] - radix::FD_BASE));
+			hdr->msg_flags |= MSG_CTRUNC;
+		}
+		if(room < CMSG_LEN(sizeof(struct ucred))) {
 			hdr->msg_flags |= MSG_CTRUNC;
 		} else {
 			struct ucred cred;
@@ -1918,16 +1914,11 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 	bool kind = (flags & (MSG_TRUNC | MSG_WAITALL)) || !sum;
 	if((asks || kind) && is_inet(slot, &type))
 		return inet();
-	// Room for as many descriptors as the control buffer holds after the
-	// credentials, which come first if the socket asks for them, as on
-	// Linux: those with nowhere to go are closed, and MSG_CTRUNC says so.
+	// Room for as many descriptors as the control buffer holds: those with
+	// nowhere to go are closed, and MSG_CTRUNC says so, as on Linux.
 	uint32_t slots[RADIX_FILE_SEND_FILES_MAX];
 	Received files = {slots, 0, 0, false};
 	size_t control = hdr->msg_control ? hdr->msg_controllen : 0;
-	if(control && passes_credentials(slot)) {
-		size_t credentials = CMSG_SPACE(sizeof(struct ucred));
-		control -= control < credentials ? control : credentials;
-	}
 	if(control >= CMSG_LEN(sizeof(int))) {
 		files.room = (control - CMSG_LEN(0)) / sizeof(int);
 		if(files.room > RADIX_FILE_SEND_FILES_MAX)
