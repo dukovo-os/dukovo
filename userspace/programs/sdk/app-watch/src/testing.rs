@@ -20,8 +20,7 @@ pub(crate) struct Scratch(PathBuf);
 impl Scratch {
     pub(crate) fn new(name: &str) -> Scratch {
         let name = format!("app-watch-{name}-{}", std::process::id());
-        // macOS reaches its folder for passing files through a link.
-        let folder = std::env::temp_dir().canonicalize().unwrap().join(name);
+        let folder = plain(std::env::temp_dir().canonicalize().unwrap()).join(name);
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         Scratch(folder)
@@ -48,6 +47,17 @@ impl Scratch {
         self.write(name, text);
         let file = fs::File::options().write(true).open(self.at(name)).unwrap();
         file.set_modified(SystemTime::now() - Duration::from_mins(1)).unwrap();
+    }
+}
+
+/// The real path `real` in the form that Cargo gives its paths in. macOS
+/// reaches its folder for passing files through a link, and Windows by a
+/// shortened name, so tests ask for the real one, which Windows gives with
+/// `\\?\` before it.
+fn plain(real: PathBuf) -> PathBuf {
+    match real.to_str().and_then(|real| real.strip_prefix(r"\\?\")) {
+        Some(rest) if cfg!(windows) => rest.into(),
+        _ => real,
     }
 }
 
