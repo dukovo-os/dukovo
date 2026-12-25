@@ -110,9 +110,9 @@ pub const CASE: Case = Case {
 };
 
 /// The keys on a card, from the button that says no: allow it.
-const ALLOW: &[&str] = &["left", "ret"];
+pub(super) const ALLOW: &[&str] = &["left", "ret"];
 /// Refuse it.
-const REFUSE: &[&str] = &["ret"];
+pub(super) const REFUSE: &[&str] = &["ret"];
 /// Tick the box that has the action not asked about again, and allow it.
 const RELAX: &[&str] = &["left", "left", "left", "spc", "right", "right", "ret"];
 /// Refuse it and stop asking.

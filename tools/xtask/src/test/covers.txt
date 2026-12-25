@@ -52,6 +52,12 @@ app-data userspace/programs/systools/src/bundles/ userspace/programs/systools/sr
 app-data userspace/programs/systools/src/snap.rs kernel/fs/btrfs/ kernel/fs/vfs/
 app-data userspace/programs/actions/ userspace/programs/actionsd/ userspace/programs/consent/
 app-data userspace/programs/nukesh/src/typed.rs userspace/programs/windowd/src/consent/
+atlas-client userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
+atlas-client userspace/programs/file-kit/ userspace/programs/file-work/ userspace/programs/launchers/
+atlas-client userspace/programs/systools/src/bundled/ userspace/programs/systools/src/started_by.rs
+atlas-client userspace/programs/actionsd/ userspace/programs/window-test/ userspace/launchers/
+atlas-client userspace/programs/dukui/dukui/src/launch/ userspace/programs/dukui/dukui/src/host/
+atlas-client tools/xtask/src/bundles/system.rs
 atlas-drives userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/at_screen.rs
 atlas-drives userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/eject.rs
 atlas-drives userspace/programs/systools/src/findmnt.rs userspace/programs/sysapi/src/watch.rs

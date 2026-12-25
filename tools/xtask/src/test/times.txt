@@ -56,6 +56,7 @@ aer 112
 aml-off 30
 ansible 121
 app-data 559
+atlas-client 240
 atlas-drives 260
 atlas-files 420
 atlas-find 150
