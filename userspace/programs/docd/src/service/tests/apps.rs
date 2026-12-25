@@ -451,6 +451,12 @@ fn an_app_trashes_what_it_may_change_and_hears_of_its_own_paths() {
     let all =
         ["/documents/1/work/x", "/documents/1/work/y", "/documents/2/a.txt", "/documents/1/work"];
     world.asks_app(DRAW, 1, apps::Ask::Trash { files: files(&all) });
+    let tasks = world.tasks();
+    let [(DRAW, 1, Task::Trash { found, left })] = &tasks[..] else { panic!("{tasks:?}") };
+    // Whether a link is on the way is looked at first.
+    let named = found.iter().map(|(found, called)| (found.place(), called.clone())).collect();
+    let came = Came::Trash { named, left: left.clone() };
+    world.hears(Heard::Came { conn: DRAW, id: 1, came });
     let started = std::mem::take(&mut world.does);
     let [Does::Start { job, order }] = &started[..] else { panic!("{started:?}") };
     assert_eq!(order.items, [Item::new(home("work/x")), Item::new(home("work/y"))]);

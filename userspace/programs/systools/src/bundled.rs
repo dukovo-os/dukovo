@@ -569,6 +569,8 @@ struct How<'a> {
     facts: bool,
     /// The SHA-256, in hex, of the only file that is installed.
     only: Option<&'a str>,
+    /// The file is the asker's, who can write to it all the while.
+    handed: bool,
 }
 
 impl How<'_> {
@@ -658,7 +660,11 @@ fn install(
     let working = working_name("installing")?;
     places.make(&working, 0o700).map_err(|e| format!("{path}/{working}: {e}"))?;
     let to = Unpacking { place, places: &places, path: &path, working: &working };
-    let result = install_in(shared, talk, asker, archive, &to, how);
+    let result = if how.handed {
+        own_copy(&places, archive).and_then(|copy| install_in(shared, talk, asker, &copy, &to, how))
+    } else {
+        install_in(shared, talk, asker, archive, &to, how)
+    };
     if result.is_err() {
         let _ = places.remove_tree(&working, 0);
     }
@@ -672,6 +678,35 @@ struct Unpacking<'a> {
     places: &'a Dir,
     path: &'a str,
     working: &'a str,
+}
+
+/// A copy of `archive` without a name, on the drive that holds `places`.
+/// What is unpacked and what is hashed are the same bytes then, whatever
+/// is written to the file meanwhile. The two share their data where the
+/// drive can do that.
+fn own_copy(places: &Dir, archive: &File) -> Result<File, String> {
+    let failed = |e: io::Error| format!("the copy of it that is installed: {e}");
+    let facts = archive.metadata().map_err(failed)?;
+    if !facts.is_file() {
+        return Err("a bundle is a file".into());
+    }
+    let name = working_name("installing")?;
+    let mut to = File::from(places.create_new(&name, 0o600).map_err(failed)?);
+    let copy = places.open_at(&name, false);
+    places.unlink(&name).map_err(failed)?;
+    let copy = File::from(copy.map_err(failed)?);
+    if sysapi::fs::clone_data(&to, archive).is_err() {
+        // What comes out of it needs as much room again. And a file can say
+        // that it is longer than any drive.
+        let room = places.statvfs().map_err(failed)?;
+        if facts.len() > room.f_bavail * room.f_frsize / 2 {
+            return Err("there is not enough room to install it".into());
+        }
+        let mut from = archive.try_clone().map_err(failed)?;
+        io::Seek::rewind(&mut from).map_err(failed)?;
+        io::copy(&mut from.take(facts.len()), &mut to).map_err(failed)?;
+    }
+    Ok(copy)
 }
 
 /// The SHA-256, in hex, and length of `archive`, read from its start.
@@ -5177,6 +5212,7 @@ fn install_tonight(shared: &Shared, want: &tonight::Want) {
         sheet_only: false,
         facts: false,
         only: None,
+        handed: false,
     };
     let result = File::open(&file)
         .map_err(|e| format!("{}: {e}", file.display()))
@@ -5289,6 +5325,7 @@ fn tonight_ask(
                 sheet_only: false,
                 facts: false,
                 only: None,
+                handed: false,
             };
             let result = File::open(file).map_err(|e| format!("{}: {e}", file.display())).and_then(
                 |archive| install(shared, Some(&mut *connection), 0, &archive, true, how),
@@ -5827,7 +5864,8 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
         Err(why) => Err(why),
         Ok(Request::Install { everyone, yes, facts, sha256 }) => match fds.pop() {
             Some(fd) if fds.is_empty() => {
-                let how = How { yes, facts, only: sha256.as_deref(), ..How::default() };
+                let only = sha256.as_deref();
+                let how = How { yes, facts, only, handed: true, ..How::default() };
                 install(shared, Some(&mut connection), asker, &File::from(fd), everyone, how)
             }
             _ => Err("an install request comes with its archive, and nothing else".into()),
@@ -6501,6 +6539,30 @@ mod tests {
         }
         let dir = Dir::open(path.to_str().unwrap()).unwrap();
         (path, dir)
+    }
+
+    #[test]
+    fn what_is_written_to_a_file_while_it_is_installed_is_not_in_its_copy() {
+        let (path, dir) = places("copy", &[]);
+        let file = path.join("app.dkv");
+        fs::write(&file, "as it was looked at").unwrap();
+        let mut archive = File::open(&file).unwrap();
+        // The place in the file is shared with whoever sent the descriptor.
+        archive.read_exact(&mut [0; 3]).unwrap();
+        let copy = own_copy(&dir, &archive).unwrap();
+        let was = archive_hash(&archive).unwrap();
+        fs::write(&file, "another").unwrap();
+        assert_eq!(archive_hash(&copy).unwrap(), was);
+        assert_ne!(archive_hash(&archive).unwrap(), was);
+        assert_eq!(dir.names().unwrap(), ["app.dkv"], "the copy has no name");
+        // One that says it is longer than the drive has room for is shared
+        // or refused, and never written out.
+        File::options().write(true).open(&file).unwrap().set_len(1 << 43).unwrap();
+        if let Err(why) = own_copy(&dir, &archive) {
+            assert!(why.contains("room"), "{why}");
+        }
+        assert!(own_copy(&dir, &File::open(&path).unwrap()).unwrap_err().contains("is a file"));
+        fs::remove_dir_all(path).unwrap();
     }
 
     /// A home's `app-data` in a folder of a test, with the data and the

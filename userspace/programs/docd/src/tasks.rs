@@ -13,6 +13,8 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::Arc;
 
+use file_job::files::reach;
+use file_job::system::System;
 use file_job::why::why;
 use file_work::apps::{Answer, How, Opens, Refused, With};
 use file_work::ask::{self, Answered};
@@ -23,7 +25,9 @@ use file_work::split;
 use folder_server::Begins;
 
 use crate::documents::{RUNS, Tree, remove_copy, serve};
+use crate::guarded::Guarded;
 use crate::handing::{Given, Handing, MADE_MAX, Wants};
+use crate::hands::Found;
 use crate::opening::Named;
 use crate::outbox::Outbox;
 use crate::outside::real;
@@ -59,6 +63,13 @@ pub enum Task {
         /// program that asked cannot.
         desktop: bool,
     },
+    /// Looks which files of an app can go to the Trash ([`Came::Trash`]).
+    Trash {
+        /// Each with what the app calls it.
+        found: Vec<(Found, String)>,
+        /// Those that it may not remove, and why.
+        left: Vec<(String, Refused)>,
+    },
     /// Which apps open the file at this path.
     Openers(String),
     /// What goes along with files that the person may choose for this app.
@@ -91,6 +102,13 @@ pub enum Came {
     Made(Result<Vec<tickets::File>, Refused>),
     /// The apps to start.
     Opens(Result<Opens, Refused>),
+    /// What goes to the Trash.
+    Trash {
+        /// Each real path, and what the app calls it.
+        named: Vec<(String, String)>,
+        /// What stays, and why.
+        left: Vec<(String, Refused)>,
+    },
 }
 
 /// The request a task is for.
@@ -133,13 +151,16 @@ impl Handing {
                 // An app has said where a file is by what is in its hands,
                 // and no link leads further.
                 let files = if app.is_none() { really(files) } else { self.anew(files) };
-                let opens = files.and_then(|files| self.opened(files, with.as_ref(), read_only));
+                let by = app.map(|app| &app.key);
+                let opens =
+                    files.and_then(|files| self.opened(files, with.as_ref(), read_only, by));
                 if desktop {
                     return Some(Came::Opens(opens));
                 }
                 request.answer(opens.map_or_else(Answer::Refused, Answer::Opens));
                 return None;
             }
+            Task::Trash { found, left } => return Some(self.to_trash(found, left)),
             Task::Openers(file) => {
                 let openers = self.openers(&real(&file));
                 request.answer(openers.map_or_else(Answer::Refused, Answer::Openers));
@@ -263,11 +284,39 @@ impl Handing {
     /// goes when the app does.
     fn anew(&self, files: Vec<Named>) -> Result<Vec<Named>, Refused> {
         let mut left = MADE_MAX;
-        let anew = |Named { named, file }: Named| {
-            let file = if file.copy { self.copy_again(&file.place, &mut left)? } else { file };
-            Ok(Named { named, file })
-        };
-        files.into_iter().map(anew).collect()
+        let mut anew: Vec<Named> = Vec::with_capacity(files.len());
+        for Named { named, file } in files {
+            let file = if file.copy { self.copy_again(&file.place, &mut left) } else { Ok(file) };
+            match file {
+                Ok(file) => anew.push(Named { named, file }),
+                Err(why) => {
+                    let made = anew.iter().filter(|named| named.file.copy);
+                    made.for_each(|named| remove_copy(&named.file.place));
+                    return Err(why);
+                }
+            }
+        }
+        Ok(anew)
+    }
+
+    /// Which of the files `found` go to the Trash. The work follows a link
+    /// on the way to a file, as a person means it to; an app gets no further
+    /// by one than what it was handed.
+    fn to_trash(&self, found: Vec<(Found, String)>, mut left: Vec<(String, Refused)>) -> Came {
+        let guarded = Guarded::of(&self.common.home, &self.common.state);
+        let mut named = Vec::with_capacity(found.len());
+        for (found, called) in found {
+            let place = found.place();
+            let is_reached = || split(&place).map(|(folder, _)| reach(&System, folder));
+            if guarded.holds(&found.entry.place, &place) {
+                left.push((called, Refused::NotYours));
+            } else if let Some(Err(error)) = is_reached() {
+                left.push((called, Refused::Failed(why(&error))));
+            } else {
+                named.push((place, called));
+            }
+        }
+        Came::Trash { named, left }
     }
 
     fn copy_again(&self, place: &str, left: &mut u64) -> Result<tickets::File, Refused> {
@@ -281,9 +330,10 @@ impl Handing {
         files: Vec<Named>,
         with: Option<&With>,
         read_only: bool,
+        by: Option<&AppKey>,
     ) -> Result<Opens, Refused> {
         let copies: Vec<Named> = files.iter().filter(|named| named.file.copy).cloned().collect();
-        let opens = self.open(files, with, read_only);
+        let opens = self.open(files, with, read_only, by);
         let is_left = |named: &str| {
             opens.as_ref().map_or(true, |opens| opens.left.iter().any(|left| left.file == named))
         };

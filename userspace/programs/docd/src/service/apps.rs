@@ -75,6 +75,8 @@ pub(super) struct Trashing {
     named: Vec<(String, String)>,
     /// What it may not.
     left: Vec<(String, Refused)>,
+    /// Whether the program sees where the files are.
+    is_outside: bool,
 }
 
 /// What there is of all this.
@@ -351,6 +353,16 @@ impl Service {
         let answer = match came {
             Came::Made(Ok(files)) => self.give_ticket(asker, files),
             Came::Opens(Ok(opens)) => self.start_apps(opens),
+            Came::Trash { named, left } => {
+                // The work waits under the same number.
+                self.close(conn, id);
+                let begun = self.has_room().map_err(Not::from);
+                let begun = begun.and_then(|()| self.begin_trash(asker, named, left));
+                if let Err(why) = self.or_refused(asker, begun) {
+                    self.tell_app(asker, apps::Answer::Refused(refused_for(&why)));
+                }
+                return;
+            }
             Came::Made(Err(why)) | Came::Opens(Err(why)) => apps::Answer::Refused(why),
         };
         self.tell_app(asker, answer);
@@ -449,37 +461,54 @@ impl Service {
 
     fn trash(&mut self, asker: Asker, who: &Who, files: Vec<String>) -> Result<(), Not> {
         self.has_room()?;
-        let (mut named, mut left) = (Vec::new(), Vec::new());
-        for path in files {
-            match self.apps.file(who, &path) {
-                // What was handed over whole stays where it is: an app
-                // removes what is in it.
-                Ok(file) if file.change && !file.copy && self.is_to_trash(who, &path) => {
-                    named.push((file.place, path));
+        if who.app().is_some() {
+            let (mut found, mut left) = (Vec::new(), Vec::new());
+            for path in files {
+                match self.apps.found(who, &path) {
+                    // What was handed over whole stays where it is: an app
+                    // removes what is in it.
+                    Ok(it)
+                        if it.entry.change
+                            && !it.entry.copy
+                            && (!it.entry.folder || !it.beneath.is_empty()) =>
+                    {
+                        found.push((it, path));
+                    }
+                    _ => left.push((path, Refused::NotYours)),
                 }
-                Ok(_) | Err(Not::Refused(_)) => left.push((path, Refused::NotYours)),
-                Err(why) => return Err(why),
             }
+            if found.is_empty() {
+                return self.begin_trash(asker, Vec::new(), left);
+            }
+            return self.task(asker, Task::Trash { found, left });
         }
+        let named = files.into_iter().map(|path| Ok((self.apps.file(who, &path)?.place, path)));
+        let named = named.collect::<Result<Vec<_>, Not>>()?;
+        self.begin_trash(asker, named, Vec::new())
+    }
+
+    /// Moves to the Trash what is at the real paths in `named`, each with
+    /// what the program calls it, and tells it of those `left` as well.
+    fn begin_trash(
+        &mut self,
+        asker: Asker,
+        named: Vec<(String, String)>,
+        left: Vec<(String, Refused)>,
+    ) -> Result<(), Not> {
         if named.is_empty() {
             self.tell_app(asker, apps::Answer::Left(left));
             return Ok(());
         }
         let items = named.iter().map(|(place, _)| Item::new(place)).collect();
         let order = self.items(Act::Trash, items);
-        self.apps.trashes.insert(asker, Trashing { named, left });
+        let is_outside = self.desks.get(&asker.0).is_some_and(|desk| desk.who.app().is_none());
+        self.apps.trashes.insert(asker, Trashing { named, left, is_outside });
         let work = self.work(asker, order, For::New);
         if work.is_err() {
             self.apps.trashes.remove(&asker);
         }
         work?;
         Ok(())
-    }
-
-    fn is_to_trash(&self, who: &Who, path: &str) -> bool {
-        let found = self.apps.found(who, path);
-        who.app().is_none()
-            || found.is_ok_and(|found| !found.entry.folder || !found.beneath.is_empty())
     }
 
     /// `answer`, which is about work, in the words of the request that it is
@@ -493,10 +522,7 @@ impl Service {
                 }
                 Answer::Refused(why) => {
                     self.apps.trashes.remove(&asker);
-                    apps::Answer::Refused(match why {
-                        Refusal::TooMany | Refusal::TooLong => Refused::TooMany,
-                        _ => Refused::Failed(Why::Denied),
-                    })
+                    apps::Answer::Refused(refused_for(&why))
                 }
                 Answer::App(answer) => answer,
                 _ => return None,
@@ -633,16 +659,27 @@ impl Service {
     }
 }
 
+/// What an app is told when work was refused for `why`.
+fn refused_for(why: &Refusal) -> Refused {
+    match why {
+        Refusal::TooMany | Refusal::TooLong => Refused::TooMany,
+        _ => Refused::Failed(Why::Denied),
+    }
+}
+
 impl Trashing {
     /// What the program is told once the work ended as `end` says.
     fn left(self, end: &End) -> Vec<(String, Refused)> {
         let mut left = self.left;
         for row in &end.left {
             let of = self.named.iter().find(|(place, _)| is_in(&row.path, place));
-            if let Some((place, named)) = of {
-                let path = format!("{named}{}", &row.path[place.len()..]);
-                left.push((path, Refused::Failed(row.why.clone())));
-            }
+            let path = match of {
+                Some((place, named)) => format!("{named}{}", &row.path[place.len()..]),
+                // A program outside a sandbox may have named it by a link.
+                None if self.is_outside => row.path.clone(),
+                None => continue,
+            };
+            left.push((path, Refused::Failed(row.why.clone())));
         }
         left
     }

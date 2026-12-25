@@ -19,7 +19,7 @@ use launchers::openers::{self, Opener, Openers, Step};
 use super::*;
 use crate::bundled::Bundled;
 use crate::documents::{Common, tidy};
-use crate::hands::Hands;
+use crate::hands::{Entry, Hands};
 use crate::kept::Changed;
 use crate::kept::tests::Folder;
 use crate::recent::Recents;
@@ -311,6 +311,22 @@ fn a_file_that_an_app_makes_for_a_drag_is_a_copy_of_its_own() {
 }
 
 #[test]
+fn a_copy_that_cannot_be_made_leaves_none_of_the_others() {
+    let world = World::new("anew");
+    world.write("mine", "drawn");
+    let copy = |name: &str| {
+        let file = tickets::File { copy: true, ..world.file(name) };
+        Named { named: world.path(name), file }
+    };
+    let left = || fs::read_dir(world.path(".local/state/files/copies")).unwrap().count();
+    assert_eq!(world.handing.anew(vec![copy("mine")]).unwrap().len(), 1);
+    assert_eq!(left(), 1);
+    let refused = world.handing.anew(vec![copy("mine"), copy("gone")]).unwrap_err();
+    assert!(matches!(refused, Refused::Failed(_)), "{refused:?}");
+    assert_eq!(left(), 1);
+}
+
+#[test]
 fn each_file_goes_to_the_app_that_opens_it() {
     let world = World::new("opens");
     world.write("a.png", b"\x89PNG\r\n\x1a\n");
@@ -407,6 +423,60 @@ fn a_film_brings_its_subtitles_and_a_project_its_folder() {
         (rows[0].place.as_ref(), &texts[..]),
         (Some(&world.path("film/a.mp4")), &["x".to_owned()][..])
     );
+}
+
+#[test]
+fn an_app_gets_no_folder_and_nothing_else_by_opening_its_own_file() {
+    let world = World::new("own");
+    for name in ["film/a.mp4", "film/a.srt"] {
+        world.write(name, "x");
+    }
+    let opens = |with: &str| world.opens(&app("org.draw"), &["film/a.mp4"], Some(with)).starts;
+    let alone = |with: &str| {
+        let path = opens(with)[0].files[0].clone();
+        let key = AppKey { id: with.into(), key: "0a".into() };
+        let found = world.handing.common.hands.find(&key, &path).unwrap();
+        assert!(!found.entry.folder && found.entry.along.is_empty(), "{found:?}");
+    };
+    alone("org.cut");
+    alone("org.play");
+    // What it has itself it can hand on.
+    let folder = tickets::File { place: world.path("film"), change: true, copy: false };
+    world.does(&app("org.draw"), Task::Give(vec![folder]), Vec::new());
+    assert_eq!(opens("org.cut")[0].files[0].matches('/').count(), 4, "the folder came along");
+}
+
+#[test]
+fn an_app_moves_to_the_trash_only_what_it_reaches_without_a_link() {
+    let world = World::new("trash");
+    for folder in ["work", "secret"] {
+        fs::create_dir(world.path(folder)).unwrap();
+    }
+    world.write("work/a", "x");
+    world.write("secret/key", "x");
+    symlink(world.path("secret"), world.path("work/link")).unwrap();
+    let entry = Entry {
+        place: world.path("work"),
+        folder: true,
+        change: true,
+        along: Vec::new(),
+        used: NOW,
+        copy: false,
+    };
+    let found = |beneath: &str| {
+        let called = format!("/documents/1/work/{beneath}");
+        (Found { number: 1, entry: entry.clone(), beneath: beneath.into() }, called)
+    };
+    let task = Task::Trash {
+        found: vec![found("a"), found("link/key"), found("link")],
+        left: vec![("/documents/2/x".into(), Refused::NotYours)],
+    };
+    let (came, ..) = world.does(&app("org.draw"), task, Vec::new());
+    let Some(Came::Trash { named, left }) = came else { panic!("{came:?}") };
+    let of = |name: &str| (world.path(name), format!("/documents/1/{name}"));
+    assert_eq!(named, [of("work/a"), of("work/link")]);
+    let left: Vec<_> = left.iter().map(|(path, _)| &**path).collect();
+    assert_eq!(left, ["/documents/2/x", "/documents/1/work/link/key"]);
 }
 
 #[test]

@@ -18,6 +18,8 @@
 //! - A folder does not show what programs keep for themselves in the
 //!   person's home, `~/.ssh` or `~/.config`, unless the person chose that
 //!   very folder, and never docd's own ([`Common::is_hidden`]).
+//! - What the desktop runs or goes by it may read and not change, wherever
+//!   the person keeps that ([`Guarded`]).
 //! - It sees no pipe, socket or device, sets no set-ID bit, and gives no file
 //!   to anybody else. There are no extended attributes: what a file has of
 //!   them stays when it is saved, and with it where it came from.
@@ -50,6 +52,7 @@ use sysapi::dir::{Dir, c_name};
 use sysapi::fs::Time;
 
 use self::nodes::{Is, Nodes};
+use crate::guarded::Guarded;
 use crate::hands::{Entry, Hands, number};
 use crate::recent::Recents;
 use crate::who::App;
@@ -137,6 +140,8 @@ impl Common {
 pub struct Tree {
     common: Common,
     app: App,
+    /// What it changes in no folder that it was handed.
+    guarded: Guarded,
     /// The folder for what the app makes beside its files. It goes with the
     /// tree.
     store: PathBuf,
@@ -174,9 +179,11 @@ impl Tree {
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&store)?;
         common.hands.begins(&app);
+        let guarded = Guarded::of(&common.home, &common.state);
         Ok(Tree {
             common,
             app,
+            guarded,
             store,
             made: BTreeMap::new(),
             made_last: 0,
@@ -228,7 +235,7 @@ impl Tree {
         };
         let entry = self.entry(number)?;
         let first = names.pop().unwrap_or_default();
-        let Some(entry) = entry.of(first) else {
+        let Some(mut entry) = entry.of(first) else {
             let made = self.made.get(&(number, first.to_owned())).ok_or_else(missing)?;
             if !names.is_empty() {
                 return Err(error(libc::ENOTDIR));
@@ -241,6 +248,7 @@ impl Tree {
         if self.common.is_hidden(&entry, &path) {
             return Err(missing());
         }
+        entry.change &= !self.guarded.keeps(&entry.place, &path);
         let (folder, name) = split(&path).ok_or_else(|| error(libc::EINVAL))?;
         let (folder, name) = (reach(&System, folder)?, name.to_owned());
         Ok(Place { number, entry, folder, name, path, made: false })
@@ -250,6 +258,14 @@ impl Tree {
     fn place_to_change(&self, parent: u64, name: &str) -> io::Result<Place> {
         let place = self.place_in(parent, name)?;
         if place.entry.change { Ok(place) } else { Err(denied()) }
+    }
+
+    /// As [`Tree::place_to_change`], for one who takes the name away or
+    /// gives it to something else.
+    fn place_to_move(&self, parent: u64, name: &str) -> io::Result<Place> {
+        let place = self.place_to_change(parent, name)?;
+        let is_held = !place.made && self.guarded.holds(&place.entry.place, &place.path);
+        if is_held { Err(denied()) } else { Ok(place) }
     }
 
     /// What the app is told of a file with `facts`: that nobody may change
@@ -556,7 +572,7 @@ impl Tree {
     /// EACCES where the app may change nothing, EPERM for the folder itself
     /// that it was handed, and what removing it fails with.
     pub fn remove(&mut self, parent: u64, name: &str, folder: bool) -> io::Result<()> {
-        let place = self.place_to_change(parent, name)?;
+        let place = self.place_to_move(parent, name)?;
         if folder {
             if matches!(self.nodes.is(parent), Some(Is::Number(_))) {
                 return Err(never());
@@ -582,7 +598,7 @@ impl Tree {
     /// thing itself, EEXIST for a name that is taken and not to be replaced,
     /// and what renaming fails with.
     pub fn rename(&mut self, from: (u64, &str), to: (u64, &str), replace: bool) -> io::Result<()> {
-        let source = self.place_to_change(from.0, from.1)?;
+        let source = self.place_to_move(from.0, from.1)?;
         let facts = self::facts(&source)?;
         let is_beside = matches!(self.nodes.is(to.0), Some(Is::Number(_)));
         if !source.made {
@@ -594,7 +610,7 @@ impl Tree {
             if is_beside {
                 return Err(error(libc::EXDEV));
             }
-            let target = self.place_to_change(to.0, to.1)?;
+            let target = self.place_to_move(to.0, to.1)?;
             if target.number != source.number {
                 return Err(error(libc::EXDEV));
             }
@@ -716,7 +732,10 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.store);
+        // What could not be put back is tried again by the next docd.
+        if save::put_back(&self.store) {
+            let _ = fs::remove_dir_all(&self.store);
+        }
         for copy in self.common.hands.ended(self.app.run) {
             save::remove_copy(&copy);
         }

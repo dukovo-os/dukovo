@@ -99,7 +99,9 @@ Container services run _/applications/io.podman.podman/bin/podman_ (ADR
 
 # INSTALLING
 
-The archive comes with the request, as a descriptor. bundled makes a
+The archive comes with the request, as a descriptor. bundled takes a copy
+of its own first, so that nothing written to the file meanwhile is
+installed unseen; on the same drive the copy costs no room. It makes a
 folder of its own, _.installing-RANDOM_, mode 0700, in the place's
 folder, and unpacks the archive into it with the confined unpacker of
 *bundle*(1), which holds only the archive and that folder. Then it checks

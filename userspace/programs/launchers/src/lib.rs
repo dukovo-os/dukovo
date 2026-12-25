@@ -23,7 +23,8 @@
 //! [`own`] reads and writes, and [`run`] is a command of theirs on its way
 //! to authd(8), which starts it.
 //!
-//! Which of them open a kind of files is in [`openers`].
+//! Which of them open a kind of files is in [`openers`]. No app changes what
+//! is in [`trusted`].
 //!
 //! What goes wrong shows in the system log, which `log` shows: a reader
 //! names each file it passes over, and bundled each bundle.
@@ -34,6 +35,7 @@ pub mod openers;
 pub mod own;
 pub mod run;
 mod system;
+pub mod trusted;
 
 use std::io::{self, BufRead, Read};
 

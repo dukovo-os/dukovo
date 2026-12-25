@@ -4,7 +4,6 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -21,7 +20,6 @@ use file_work::wire::Reader;
 use sysapi::memory::is_sealed;
 
 use super::kept::Kept;
-use super::source::leads_to;
 use super::{Looks, Queue, Told, Wanted};
 use crate::desk::Conn;
 
@@ -269,26 +267,6 @@ fn what_is_away_never_takes_all_the_threads() {
     assert_eq!(queue.next(), Some(1));
     queue.waiting.pop_back();
     assert_eq!(queue.next(), None);
-}
-
-#[test]
-fn a_link_to_another_computer_is_known_without_asking_it() {
-    let scratch = Scratch::new("links");
-    let top = scratch.folder.to_str().unwrap();
-    let file = scratch.file("a.png", "");
-    let link = |name: &str, to: &str| {
-        symlink(to, scratch.folder.join(name)).unwrap();
-        format!("{top}/{name}")
-    };
-    // Nothing is at `server`, as with one that does not answer.
-    let server = format!("{top}/server");
-    let leads = |path: &str| leads_to(path, |at| at.starts_with(&server));
-    let share = link("share", &format!("{server}/share"));
-    assert!(leads(&format!("{share}/c.png")));
-    assert!(leads(&link("b.png", "none/.././share/b.png")));
-    for here in [file, link("own.png", "a.png"), link("round", "round"), format!("{top}/none")] {
-        assert!(!leads(&here), "{here}");
-    }
 }
 
 #[test]

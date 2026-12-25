@@ -158,11 +158,7 @@ pub fn all_request(at: At) -> String {
 /// none takes back what was chosen for them, for `everyone` or the person
 /// who asks, with its newline. There are at most [`CHOSEN_MAX`].
 #[must_use]
-pub fn choose_request(
-    kinds: &[impl AsRef<str>],
-    launcher: Option<&str>,
-    everyone: bool,
-) -> String {
+pub fn choose_request(kinds: &[impl AsRef<str>], launcher: Option<&str>, everyone: bool) -> String {
     let whose = if everyone { "everyone" } else { "me" };
     let mut request = launcher.map_or_else(
         || format!("unchoose\t{whose}"),

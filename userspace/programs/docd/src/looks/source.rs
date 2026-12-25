@@ -11,9 +11,10 @@ use std::path::Path;
 use file_job::files::Files;
 use file_job::system::System;
 use file_work::inside::Nothing;
-use file_work::{join, split};
+use file_work::split;
 
 use super::kept::Key;
+use crate::way::way;
 
 /// Where a file is, as far as its picture goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,50 +62,11 @@ impl Ours {
     }
 }
 
-/// How many links are followed on the way to a file, as the kernel does.
-const LINKS_MAX: usize = 40;
-
 /// Whether links on the way of `path` lead to another computer, which is
 /// asked nothing for that: one that is off never answers.
 #[must_use]
 pub fn leads_away(path: &str) -> bool {
-    leads_to(path, |at| System.drive(at).remote)
-}
-
-/// Whether links on the way of `path` lead to a place that `is_there`.
-pub(super) fn leads_to(path: &str, is_there: impl Fn(&str) -> bool) -> bool {
-    let parts = |path: &str| path.split('/').rev().map(str::to_owned).collect::<Vec<_>>();
-    let mut rest = parts(path);
-    let (mut at, mut links) = (String::from("/"), 0);
-    while let Some(part) = rest.pop() {
-        match &*part {
-            "" | "." => continue,
-            ".." => {
-                at = split(&at).map_or_else(|| "/".to_owned(), |(folder, _)| folder.to_owned());
-                continue;
-            }
-            _ => {}
-        }
-        let next = join(&at, &part);
-        // The place that was asked for is known by its path already.
-        if links > 0 && is_there(&next) {
-            return true;
-        }
-        match fs::read_link(&next) {
-            Ok(target) => {
-                links += 1;
-                let Some(target) = target.to_str().filter(|_| links <= LINKS_MAX) else {
-                    return false;
-                };
-                if target.starts_with('/') {
-                    "/".clone_into(&mut at);
-                }
-                rest.extend(parts(target));
-            }
-            Err(_) => at = next,
-        }
-    }
-    false
+    way(path, |at| System.drive(at).remote).is_none()
 }
 
 /// A file to read the inside of.

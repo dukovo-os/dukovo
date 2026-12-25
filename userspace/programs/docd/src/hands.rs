@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use file_work::apps::{self, DOCUMENTS};
 use file_work::plan::Moment;
-use file_work::{is_plain, join, split};
+use file_work::{is_in, is_plain, join, split};
 use serde::{Deserialize, Serialize};
 
 use crate::kept::Changed;
@@ -80,6 +80,19 @@ impl Entry {
             used: self.used,
             copy: self.copy,
         })
+    }
+
+    /// Whether whoever has it has the file or folder at `place` with it, and
+    /// may change that if it is to `change`.
+    #[must_use]
+    pub fn has(&self, place: &str, change: bool) -> bool {
+        if self.folder {
+            return is_in(place, &self.place) && (self.change || !change);
+        }
+        let (Some((folder, name)), Some((own, _))) = (split(place), split(&self.place)) else {
+            return false;
+        };
+        folder == own && self.of(name).is_some_and(|is| is.change || !change)
     }
 
     /// Where the app finds it as number `number`.
@@ -261,6 +274,15 @@ impl Hands {
     #[must_use]
     pub fn entry(&self, key: &AppKey, number: u64) -> Option<Entry> {
         self.table().apps.get(key)?.files.get(&number).cloned()
+    }
+
+    /// Whether the app with this key has the person's file or folder at
+    /// `place`, and may change it if it is to `change`.
+    #[must_use]
+    pub fn has(&self, key: &AppKey, place: &str, change: bool) -> bool {
+        let table = self.table();
+        let mut files = table.apps.get(key).into_iter().flat_map(|has| has.files.values());
+        files.any(|entry| !entry.copy && entry.has(place, change))
     }
 
     /// The file an app names by the path at which it finds it.

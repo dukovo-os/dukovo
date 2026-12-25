@@ -510,8 +510,9 @@ impl Outside {
         };
         let is_person = |who: &Who| matches!(who, Who::Person(_));
         let app = |who: &Who| who.app().map(|app| app.key.clone());
+        let is_same = |other: &Who| !is_person(other) && app(other) == app(who);
         count(&|other| is_person(other) == is_person(who)) < CONNS_MAX
-            && (is_person(who) || count(&|other| app(other) == app(who)) < APP_CONNS_MAX)
+            && (is_person(who) || count(&is_same) < APP_CONNS_MAX)
     }
 
     // What the service wants done.
