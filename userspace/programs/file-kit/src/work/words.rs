@@ -369,3 +369,11 @@ pub fn limits(limits: &Limits, to: &str, places: &Places, units: Units) -> Vec<T
 pub fn delete_question(count: u64, first: &str) -> Text {
     t!("file-kit-delete-question", count = count, name = names::shown(first).into_owned())
 }
+
+/// What stands below [`delete_question`]: "budget.ods and 2 more. This cannot
+/// be undone.", or the end of it alone where the question has the name.
+#[must_use]
+pub fn delete_question_more(count: u64, first: &str) -> Text {
+    let (more, name) = (count.saturating_sub(1), names::shown(first).into_owned());
+    t!("file-kit-delete-question-more", more = more, name = name)
+}

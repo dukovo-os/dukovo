@@ -691,6 +691,10 @@ file-kit-delete-question = { $count ->
     [1] Delete { $name } for good?
    *[other] Delete { $count } items for good?
 }
+file-kit-delete-question-more = { $more ->
+    [0] This cannot be undone.
+   *[other] { $name } and { $more } more. This cannot be undone.
+}
 
 ## What a drop does, beside the pointer
 

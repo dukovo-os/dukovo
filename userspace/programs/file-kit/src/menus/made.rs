@@ -389,7 +389,7 @@ impl Around<'_> {
         parts.push(Part::More {
             id: "panes",
             words: t!("file-kit-line-panes"),
-            icon: None,
+            icon: Some("details-pane"),
             parts: self.parts([Does::Sidebar, Does::Details]),
         });
         parts.push(self.part(Does::ShowWork));

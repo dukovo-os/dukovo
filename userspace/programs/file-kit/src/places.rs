@@ -17,7 +17,7 @@ use crate::names;
 /// Where drives are attached.
 pub(crate) const VOLUMES: &str = "/volumes";
 /// Where the homes are.
-const USERS: &str = "/users";
+pub(crate) const USERS: &str = "/users";
 
 /// Somewhere a window can be.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

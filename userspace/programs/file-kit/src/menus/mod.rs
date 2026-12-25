@@ -307,7 +307,7 @@ does! {
     /// Turns the menu into a list of its lines to choose from.
     EditMenu, "edit-menu", None, [];
     /// Shows the work that is under way.
-    ShowWork, "show-work", None, [];
+    ShowWork, "show-work", Some("folder-copy"), [];
     /// Opens the settings of Atlas.
     Settings, "settings", Some("preferences-system"), [];
     /// Shows every key.

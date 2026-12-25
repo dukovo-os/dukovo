@@ -24,6 +24,7 @@ use std::convert::Infallible;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -385,7 +386,11 @@ impl<'a> Reader<'a> {
     /// Tells what the person may do in the folder and what room there is.
     fn tell_about(&mut self, at: &At) -> Result<(), Over> {
         self.about_at = None;
-        let room = at.dir.statvfs().ok().map(|stats| Room::of(&stats));
+        let room = match self.path.as_str() {
+            // It can be on no disk itself, and have the main disk's parts in it.
+            path @ "/" => Room::at(Path::new(path)),
+            _ => at.dir.statvfs().ok().map(|stats| Room::of(&stats)),
+        };
         let about = (may(&self.path, What::Folder), room.filter(|room| room.total > 0));
         if self.about.replace(about) == Some(about) {
             return Ok(());

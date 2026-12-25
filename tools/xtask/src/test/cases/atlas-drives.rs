@@ -17,15 +17,17 @@
 //!
 //! At console 2 bob writes a file to each of his four and reads it back;
 //! each is his alone (his number and mode 0700), and findmnt gives the
-//! owner among the options. At console 1 alice, without elevate, is
-//! refused what he wrote and a name that is not there alike, and may make
-//! no file there; sdc she still reads. Then she makes a stick with a number
-//! she knows everyone's, in files.json(5): plugged in with bob at the
-//! screen, it is not his but all may write it, as she does without elevate.
-//! label(1) calls it something else, and it comes back at the place of its
-//! new name with its file on it. She ejects the four sticks with elevate, as
-//! before; they are pulled out, and the host reads the file from each, with
-//! the checks of dosfstools and exfatprogs passed.
+//! owner among the options. The list of drives (file-work's `Drives`) has the
+//! disk Dukovo is on as the system's, at `/`, and says which FAT a stick has.
+//! At console 1 alice, without elevate, is refused what he wrote and a name
+//! that is not there alike, and may make no file there; sdc she still
+//! reads. Then she makes a stick with a number she knows everyone's, in
+//! files.json(5): plugged in with bob at the screen, it is not his but all
+//! may write it, as she does without elevate. label(1) calls it something
+//! else, and it comes back at the place of its new name with its file on
+//! it. She ejects the four sticks with elevate, as before; they are pulled
+//! out, and the host reads the file from each, with the checks of dosfstools
+//! and exfatprogs passed.
 //!
 //! Not checked here: a drive that stays its owner's when another person
 //! takes the screen, and one inside the machine, which stays as it is, both
@@ -264,7 +266,9 @@ fn bob_writes(vm: &mut Vm) -> Result<(), String> {
     let write = "clear; for v in ATSTART PLUGFAT PLUGEXFAT PLUGNTFS; do \
                  echo \"by $(whoami)\" > /volumes/$v/note; \
                  echo \"$v $(cat /volumes/$v/note) $(stat -c '%u %a' /volumes/$v)\"; done; \
-                 findmnt -n -o OPTIONS /volumes/PLUGNTFS";
+                 findmnt -n -o OPTIONS /volumes/PLUGNTFS; \
+                 grep -o '\"place\":\"/\",\"kind\":\"[a-z]*\"' /system/live/disk/drives.json; \
+                 grep -o '\"format\":\"FAT[0-9]*\"' /system/live/disk/drives.json";
     run_within(vm, write, 60)?;
     vm.expect_screen(&[
         "ATSTART by bob 1001 700",
@@ -272,6 +276,8 @@ fn bob_writes(vm: &mut Vm) -> Result<(), String> {
         "PLUGEXFAT by bob 1001 700",
         "PLUGNTFS by bob 1001 700",
         "rw,owner=1001",
+        "\"place\":\"/\",\"kind\":\"system\"",
+        "\"format\":\"FAT16\"",
     ])
 }
 

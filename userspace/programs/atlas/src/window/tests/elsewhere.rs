@@ -15,7 +15,8 @@ fn copies_path(app: &mut TestApp) -> bool {
     app.press("shift+f10");
     // It is the fifth from the end, before the favorites and what every
     // menu ends with.
-    for _ in 0..5 {
+    app.press("end");
+    for _ in 0..4 {
         app.press("up");
     }
     let is_there = app.focused().is_some_and(|line| line.text() == "Copy path");

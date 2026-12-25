@@ -131,14 +131,11 @@ fn line(drive: &Drive, units: Units) -> Element<AtlasCommand> {
 /// matter: "up to 4 GB each".
 #[must_use]
 pub fn largest_file(drive: &Drive) -> Option<Text> {
-    let largest: u64 = match drive.said.format.as_deref()? {
-        "FAT32" => 1 << 32,
-        "FAT16" => 1 << 31,
-        "FAT12" => 32 << 20,
-        _ => return None,
-    };
+    // A FAT of another size is on a drive no larger than such a file.
+    const LARGEST: u64 = 1 << 32;
+    let matters = drive.said.format.as_deref() == Some("FAT32") && drive.said.size > LARGEST;
     // The format counts in 1,024s, whatever the person has chosen.
-    Some(t!("atlas-up-to-each", size = names::size(largest, Units::Binary)))
+    matters.then(|| t!("atlas-up-to-each", size = names::size(LARGEST, Units::Binary)))
 }
 
 /// What the details say of `drive` beside its name and its room.
@@ -190,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_format_that_takes_small_files_alone_is_worth_a_word() {
-        let drive = |format: &str| Drive {
+        let drive = |format: &str, gigabytes: u64| Drive {
             said: Said {
                 name: Some("SANDISK".into()),
                 device: "sdb1".into(),
@@ -198,7 +195,7 @@ mod tests {
                 kind: Kind::Usb,
                 state: State::Open,
                 format: Some(format.into()),
-                size: 0,
+                size: gigabytes << 30,
                 maker: None,
                 number: None,
                 whose: Whose::Files,
@@ -207,9 +204,12 @@ mod tests {
             other: None,
         };
         let marks = ['\u{2068}', '\u{2069}'];
-        let says =
-            |format: &str| Some(largest_file(&drive(format))?.in_english().replace(marks, ""));
-        assert_eq!(says("FAT32").as_deref(), Some("up to 4 GiB each"));
-        assert_eq!(says("exFAT"), None);
+        let says = |format: &str, gigabytes: u64| {
+            let said = largest_file(&drive(format, gigabytes))?;
+            Some(said.in_english().replace(marks, ""))
+        };
+        assert_eq!(says("FAT32", 32).as_deref(), Some("up to 4 GiB each"));
+        assert_eq!(says("FAT32", 1), None, "no such file has room on it");
+        assert_eq!(says("exFAT", 32), None);
     }
 }

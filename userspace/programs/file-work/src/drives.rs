@@ -86,7 +86,8 @@ pub struct Drive {
     pub name: Option<String>,
     /// Its name in `/devices`, such as `sdb1`.
     pub device: String,
-    /// Where it is mounted, if it is.
+    /// Where it is mounted, if it is: `/` for the system's, whose folders
+    /// make up the whole tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<String>,
     /// What it is.

@@ -36,7 +36,7 @@ pub(crate) use mounts::{Mounts, is_attached_at};
 use crate::following::{Caller, Following};
 use crate::menus::Goal;
 use crate::names::{self, Units};
-use crate::places::Place;
+use crate::places::{Place, USERS};
 
 /// How much room a drive has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,10 +65,14 @@ impl Room {
     }
 
     /// The room on the drive that has the folder `path`; none if that does
-    /// not say.
+    /// not say. For `/` it is the main disk's: where Dukovo is installed the
+    /// folder itself is in memory, and the parts of the disk are mounted in
+    /// it.
     #[must_use]
     pub fn at(path: &Path) -> Option<Room> {
-        sysapi::fs::statvfs(path).ok().map(|stats| Room::of(&stats))
+        let room = |path: &Path| sysapi::fs::statvfs(path).ok().map(|stats| Room::of(&stats));
+        let homes = if path == Path::new("/") { room(Path::new(USERS)) } else { None };
+        homes.or_else(|| room(path))
     }
 
     /// What statvfs(3) says.

@@ -93,7 +93,7 @@ impl Atlas {
         self.zoomed(self.used().id(), steps, cx);
     }
 
-    /// The icons get the size `points`, from the slider.
+    /// The icons get the size `points`, from two fingers.
     pub(crate) fn sized(&mut self, id: PaneId, points: f64, cx: &mut Cx<Atlas>) {
         let points = points.round().clamp(f64::from(*POINTS.start()), f64::from(*POINTS.end()));
         self.show(id, |view| view.sized(points as u16), cx);

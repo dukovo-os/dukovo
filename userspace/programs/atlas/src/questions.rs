@@ -307,7 +307,8 @@ impl Question {
             }
             Question::Chosen { count, first, .. } => {
                 let large = words::delete_question(*count, first);
-                say("edit-delete", large, Some(t!("atlas-ask-no-undo")), vec![Reply::Delete])
+                let below = words::delete_question_more(*count, first);
+                say("dialog-warning", large, Some(below), vec![Reply::Delete])
             }
             Question::Empty { drive, there } => {
                 let large = match drive {

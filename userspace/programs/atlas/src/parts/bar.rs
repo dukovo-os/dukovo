@@ -57,7 +57,7 @@ fn in_words(part: &Part) -> Part {
     part
 }
 
-/// The menu of views, with the slider for the sizes between them.
+/// The menu of views.
 fn views(around: &file_kit::menus::Around<'_>) -> menu::Entry<AtlasCommand> {
     menu::submenu_of(t!("atlas-views"), |entries| {
         put(&around.views().parts, &About::Chosen, entries);
