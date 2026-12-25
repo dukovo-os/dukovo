@@ -54,7 +54,7 @@ fn quarters(world: &mut World, program: &Program, size: (u32, u32), colors: [[u8
 }
 
 /// Has the desktop go on until nothing is due any more: the picture of a
-/// window that has just changed twice waits for its time.
+/// window or a desktop that has just changed twice waits for its time.
 fn rests(world: &mut World) {
     world.all_pong();
     while world.desktop.due(world.now()).is_some() {
@@ -422,9 +422,11 @@ fn a_picture_of_a_desktop_has_its_wallpaper_and_its_windows_and_no_panel() {
         move |client: &mut Client| client.paper(0, EVERY_DESKTOP, Paper::of((1024, 768), seed))
     };
     desk.does(&mut world, papers(1));
+    rests(&mut world);
     assert_ne!(world.colour(120, 40), BACKGROUND);
     let before = world.colour(120, 40);
     desk.does(&mut world, papers(2));
+    rests(&mut world);
     assert_ne!(world.colour(120, 40), before);
     desk.pictures(&mut world, panel, &[whole(PictureOf::Desktop(0))]);
     has(&mut world, of_screen(left + 12, top + 12), RED);
