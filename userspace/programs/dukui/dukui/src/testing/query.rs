@@ -12,6 +12,7 @@ use serde_json::{Map, Value as Json};
 use super::TestApp;
 use crate::actions::Answer;
 use crate::encoding::Value;
+use crate::task::Making;
 
 /// How long a test waits for an answer that comes later, as a client does.
 const ANSWER_MOST: Duration = Duration::from_secs(10);
@@ -90,9 +91,11 @@ impl TestApp {
 }
 
 /// Waits for an answer a task makes.
-fn waited(
-    task: std::pin::Pin<Box<dyn Future<Output = Result<Json, String>> + Send>>,
-) -> Result<Json, String> {
+fn waited(making: Making<Result<Json, String>>) -> Result<Json, String> {
+    let task = match making {
+        Making::Awaits(task) => task,
+        Making::Blocks(work) => return work(),
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

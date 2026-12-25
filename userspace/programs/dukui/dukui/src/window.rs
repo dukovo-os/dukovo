@@ -437,11 +437,12 @@ fn size_of(option: &str, width: f64, height: f64) -> (f64, f64) {
 /// Starts a window's root component in the app's runtime.
 pub(crate) type MakeRoot = Box<dyn FnOnce(&mut Runtime) -> InstanceId>;
 
-/// What a component asked of the app's windows, which the app host
+/// What a component or a model asked of the app's windows, which the app host
 /// carries out once the batch that asked has run.
 pub(crate) enum WindowCall {
     /// Opens the window `id`, whose root `make` starts. Its owner, for an
-    /// `.owned()` window, is the window of the component that asked.
+    /// `.owned()` window, is the window of the component that asked; a
+    /// model has none.
     Open { id: WindowId, make: MakeRoot, spec: WindowSpec, origin: Origin },
     /// Brings the open window `id` forward. In front only in a chain
     /// the person began, as a window that opens

@@ -867,29 +867,37 @@ pub struct ModelCx<T> {
 shared_calls!(Cx, Component);
 shared_calls!(ModelCx, Model);
 
+impl CxCore {
+    /// Asks for `window`, or for the open one with its `.unique` key to come
+    /// forward.
+    fn open_window<C: Component>(&mut self, window: impl IntoWindow<C>) -> WindowId {
+        let origin = self.chain.origin().clone();
+        let (component, spec) = window.into_window().into_parts();
+        let kind = TypeId::of::<C>();
+        if let Some(key) = &spec.unique
+            && let Some(id) = context::unique_window(kind, key)
+        {
+            self.ui.push(UiCall::Window(WindowCall::Focus { id, origin }));
+            return id;
+        }
+        let id = WindowId::new();
+        context::window_asked(id, kind, spec.unique.clone());
+        // What a client's command makes a window of is the client's.
+        let marks = self.chain.leaves(self.what(), self.now);
+        let make: MakeRoot =
+            Box::new(move |runtime| runtime.made_with(marks, |made| made.open_root(component)));
+        self.ui.push(UiCall::Window(WindowCall::Open { id, make, spec, origin }));
+        id
+    }
+}
+
 impl<T: Component> Cx<T> {
     /// Opens `window` and returns its ID; for a `.unique` key that is
     /// already open, brings that window forward and returns its ID, making
     /// nothing new (section 7.2). The window opens once the batch is done;
     /// an `.owned()` one belongs to this component's window.
     pub fn open_window<C: Component>(&mut self, window: impl IntoWindow<C>) -> WindowId {
-        let origin = self.core.chain.origin().clone();
-        let (component, spec) = window.into_window().into_parts();
-        let kind = TypeId::of::<C>();
-        if let Some(key) = &spec.unique
-            && let Some(id) = context::unique_window(kind, key)
-        {
-            self.core.ui.push(UiCall::Window(WindowCall::Focus { id, origin }));
-            return id;
-        }
-        let id = WindowId::new();
-        context::window_asked(id, kind, spec.unique.clone());
-        // What a client's command makes a window of is the client's.
-        let marks = self.core.chain.leaves(self.core.what(), self.core.now);
-        let make: MakeRoot =
-            Box::new(move |runtime| runtime.made_with(marks, |made| made.open_root(component)));
-        self.core.ui.push(UiCall::Window(WindowCall::Open { id, make, spec, origin }));
-        id
+        self.core.open_window(window)
     }
 
     /// Brings the window `id` forward, if it is open.
@@ -1109,6 +1117,15 @@ impl<T: Component> Cx<T> {
 }
 
 impl<T: Model> ModelCx<T> {
+    /// Opens `window` and returns its ID, as
+    /// [`Cx::open_window`] does: for a command that a client, a widget or a
+    /// notification's button sends, which finds no window of the app open. A
+    /// window that no person asked for opens behind the one in front, and an
+    /// `.owned()` one belongs to no other.
+    pub fn open_window<C: Component>(&mut self, window: impl IntoWindow<C>) -> WindowId {
+        self.core.open_window(window)
+    }
+
     /// Says this command changed the item of `key`, for `changed_keys`
     /// subscribers and for a client's mark (section 18.2).
     pub fn touched<K>(&mut self, key: K)

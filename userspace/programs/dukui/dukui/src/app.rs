@@ -517,7 +517,7 @@ impl App {
             ));
         };
         let request = Request::of_this_process();
-        let serving = match joined(&id, &request) {
+        let serving = match joined(&id, &request, in_bundle) {
             Ok(Some(Joined::HandedOver)) => return Ok(()),
             Ok(Some(Joined::App(serving))) => Some(serving),
             Ok(None) => None,
@@ -659,9 +659,12 @@ fn start_again(in_bundle: bool) {
 /// Finds out whether this process is the app `id`, or hands `request` to
 /// the one that is. None where nothing can tell, as outside a session: the
 /// app then runs beside any other of its ID.
-fn joined(id: &str, request: &Request) -> std::io::Result<Option<Joined>> {
+fn joined(id: &str, request: &Request, in_bundle: bool) -> std::io::Result<Option<Joined>> {
+    let service = single::Service::of(in_bundle);
     match single::folder() {
-        Ok(Some(folder)) => single::join(&folder, id, request, single::PATIENCE).map(Some),
+        Ok(Some(folder)) => {
+            single::join(&folder, id, request, &service, single::PATIENCE).map(Some)
+        }
         Ok(None) => Ok(None),
         Err(error) => {
             log::info(format_args!("the app cannot tell whether it runs already: {error}"));

@@ -168,15 +168,12 @@ impl<P: Platform> AppHost<P> {
     /// When the window server lacks what a window needs.
     pub(crate) fn open_first(
         &mut self,
-        mut own: OwnWindows,
+        own: OwnWindows,
         mut request: Request,
     ) -> Result<(), PlatformError> {
         let claim = request.claim();
         let windows = own.opens.windows_of(&mut request.opened);
-        self.saving = Saving::new(mem::take(&mut own.restorers));
-        self.app.new_window = !own.single;
-        self.app.preferences = own.preferences.is_some();
-        self.own = Some(own);
+        self.has_own(own);
         let sent = !request.opened.is_empty();
         // The window of what the launch opens comes in front of those that
         // open again. With no claim to give, a window can only be opened in
@@ -200,6 +197,14 @@ impl<P: Platform> AppHost<P> {
             self.inspect(first.public, false);
         }
         Ok(())
+    }
+
+    /// The windows of the app's own are those of `own` from now on.
+    pub(super) fn has_own(&mut self, mut own: OwnWindows) {
+        self.saving = Saving::new(mem::take(&mut own.restorers));
+        self.app.new_window = !own.single;
+        self.app.preferences = own.preferences.is_some();
+        self.own = Some(own);
     }
 
     /// Whether the app opens with windows of the component of type

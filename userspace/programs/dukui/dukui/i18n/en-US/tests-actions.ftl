@@ -95,6 +95,7 @@ memo-file = File
 memo-help = Help
 memo-import = Import
 memo-fetch = Fetch
+memo-show = Show
 post-send = Send
 post-deliver = Deliver
 post-empty-tray = Empty the tray

@@ -321,6 +321,25 @@ pub(crate) type OnProgress = Box<dyn FnMut(Report) -> Box<dyn AnyCommand>>;
 /// Makes the owner's command from a task's end without a result.
 pub(crate) type OnEnd = Box<dyn FnOnce(TaskEnd) -> Box<dyn AnyCommand>>;
 
+/// What makes one value on another thread, for work of DukUI's own and a
+/// query's answer.
+pub enum Making<O> {
+    /// A future, on the async runtime.
+    Awaits(Pin<Box<dyn Future<Output = O> + Send>>),
+    /// A closure that waits in the kernel, on the blocking pool.
+    Blocks(Box<dyn FnOnce() -> O + Send>),
+}
+
+impl<O: 'static> Making<O> {
+    /// The same with what `make` makes of the value, on the same thread.
+    pub(crate) fn then<P>(self, make: impl FnOnce(O) -> P + Send + 'static) -> Making<P> {
+        match self {
+            Making::Awaits(task) => Making::Awaits(Box::pin(async move { make(task.await) })),
+            Making::Blocks(work) => Making::Blocks(Box::new(move || make(work()))),
+        }
+    }
+}
+
 /// A task as `run` or `start` spawned it, before the runtime takes it.
 pub(crate) struct TaskRecord {
     pub(crate) begin: Begin,
@@ -410,15 +429,17 @@ impl TaskRecord {
         TaskRecord::new(begin, make_landing::<C, O, V>(land), reports_progress)
     }
 
-    /// A task of DukUI's own, which awaits `work` and hands its output to
-    /// `land`: no command of the app's hears it.
+    /// A task of DukUI's own, which hands what `work` makes to `land`: no
+    /// command of the app's hears it.
     pub(crate) fn own<O: Send + 'static>(
-        work: Pin<Box<dyn Future<Output = O> + Send>>,
+        work: Making<O>,
         land: impl FnOnce(O) + 'static,
     ) -> TaskRecord {
-        let begin: Begin = Box::new(move |_| {
-            Work::Async(Box::pin(async move { Box::new(work.await) as Box<dyn Any + Send> }))
-        });
+        let begin: Begin =
+            Box::new(move |_| match work.then(|output| Box::new(output) as Box<dyn Any + Send>) {
+                Making::Awaits(task) => Work::Async(task),
+                Making::Blocks(work) => Work::Blocking(work),
+            });
         let make = Make::Once(Box::new(move |output: Box<dyn Any + Send>| {
             land(unbox::<O>(output));
             None

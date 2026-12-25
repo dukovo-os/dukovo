@@ -71,6 +71,16 @@ the person's own content, so the person is asked before it is answered,
 and `#[query(private)]` to keep it from clients. A query with no arguments
 that lists an ID type lets a client, and `explore`, name what exists.
 
+A query that has to wait returns a `Later<T>`, and has ten seconds:
+`Later::spawn(..)` awaits a future, and `Later::spawn_blocking(..)` reads
+files or asks a service on a thread that may wait.
+
+## Windows
+
+A model answers with no window open: the app is started for a client without
+one. Where a command has something to show, its model opens a window with
+`cx.open_window(..)`. It opens behind the window that the person uses.
+
 ## Words that somebody else wrote
 
 A client's model reads your app's answer as it reads the person. The name of a

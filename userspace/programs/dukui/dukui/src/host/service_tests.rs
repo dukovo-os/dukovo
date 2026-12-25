@@ -424,7 +424,8 @@ fn folder(test: &str) -> PathBuf {
 }
 
 fn join(folder: &Path, request: &Request) -> Joined {
-    single::join(folder, "org.dukovo.test", request, Duration::from_secs(10)).unwrap()
+    let service = single::Service::Brought;
+    single::join(folder, "org.dukovo.test", request, &service, Duration::from_secs(10)).unwrap()
 }
 
 /// Has launches reach `host` through a socket in `folder`.
@@ -607,6 +608,51 @@ fn an_app_started_for_a_client_tells_of_the_marks_on_the_windows_it_does_not_ope
     let root = host.windows[0].root;
     assert_eq!(host.app.runtime.with_component(root, page), Some(Some(3)));
     assert_eq!(ended(far.hears()), [41]);
+    drop(host);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// How many boards each open page of `host` has, the one opened first at the
+/// start: a page that a client asked for has two.
+fn boards(host: &mut AppHost<Headless>) -> Vec<usize> {
+    let roots: Vec<_> = host.windows.iter().filter(|w| w.open).map(|w| w.root).collect();
+    let boards =
+        |page: &dyn std::any::Any| page.downcast_ref::<Page>().map(|page| page.boards.len());
+    let found = roots.into_iter().map(|root| host.app.runtime.with_component(root, boards));
+    found.flatten().flatten().collect()
+}
+
+#[test]
+fn a_window_that_a_model_opens_for_a_client_is_the_only_new_one() {
+    let mut host = quiet();
+    let (mut far, _) = connect(&mut host);
+    far.say(&call(1, "memo.show", json!({})));
+    assert!(heard(&mut host, &mut far).iter().any(|said| is_end_of(said, 1)));
+    settle(&mut host);
+    assert_eq!(boards(&mut host), [2], "the app's first window is for the person's launch");
+    // The next one is beside it.
+    far.say(&call(2, "memo.show", json!({})));
+    settle(&mut host);
+    assert_eq!(boards(&mut host), [2, 2]);
+    // The app is the person's by now, who goes on without the client.
+    far.hang_up();
+    settle(&mut host);
+    assert!(host.leaving.is_none());
+}
+
+#[test]
+fn a_window_for_a_client_leaves_none_of_the_last_run_s_behind() {
+    let folder = folder("beside");
+    let list = folder.join(".dukui").join("windows.toml");
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    let saved = "[[windows]]\ncomponent = \"Page\"\nname = \"page\"\n[windows.saved]\nzoom = 3\n";
+    std::fs::write(&list, saved).unwrap();
+    let mut host = app_of(started_in(true, Folders::in_data(folder.clone())));
+    host.open_quietly(OwnWindows { restorers: vec![Restorer::of::<Page>()], ..own() });
+    let (mut far, _) = connect(&mut host);
+    far.say(&call(1, "memo.show", json!({})));
+    settle(&mut host);
+    assert_eq!(boards(&mut host), [1, 2]);
     drop(host);
     std::fs::remove_dir_all(&folder).unwrap();
 }
