@@ -22,9 +22,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dukui_platform::Waker;
 use notifications::{
-    Action, BODY_MAX, BURST, Client, Kind, LABEL_MAX, PICTURE_MAX, Picture, Progress, Repeat,
-    Request, SOCKET, Send, TITLE_MAX, Told, Urgency as WireUrgency, WINDOW, When,
+    Action, BODY_MAX, BURST, Kind, LABEL_MAX, PICTURE_MAX, Picture, Progress, Repeat, Request,
+    SOCKET, Send, TITLE_MAX, Urgency as WireUrgency, WINDOW, When,
 };
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+use notifications::{Client, Told};
 
 use super::{Notice, NotificationPicture, NotifyAt, Recurrence, Urgency};
 use crate::image::pictures::Reader;

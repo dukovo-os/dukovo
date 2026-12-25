@@ -25,7 +25,9 @@ use std::io::{self, PipeReader, PipeWriter, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+use std::time::Instant;
 
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 use sysapi::fd::set_nonblocking;
