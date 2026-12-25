@@ -104,6 +104,17 @@ impl Ring {
         self.held.fill(None);
     }
 
+    /// Forgets each band that has a row outside the content's rows `rows`.
+    pub(crate) fn forget_outside(&mut self, rows: &Range<u32>) {
+        let within = |band: u32| {
+            let its = rows_of(band, u32::MAX);
+            rows.start <= its.start && its.end <= rows.end
+        };
+        for held in &mut self.held {
+            held.take_if(|band| !within(*band));
+        }
+    }
+
     /// Draws each band of `bands` it does not hold whose rows `scene` has.
     /// The scene's row 0 is the content's row `recorded.start`, and it has
     /// the content's rows `recorded` of `length`. Returns whether it holds
@@ -241,6 +252,24 @@ impl Ring {
             }
         }
         runs
+    }
+
+    /// The content rows `rows` that are in no band it holds, in runs from
+    /// the top.
+    pub(crate) fn gaps(&self, rows: Range<u32>) -> Vec<Range<u32>> {
+        let mut gaps: Vec<Range<u32>> = Vec::new();
+        for band in rows.start / BAND..rows.end.div_ceil(BAND) {
+            if self.holds(band) {
+                continue;
+            }
+            let its = rows_of(band, rows.end);
+            let start = its.start.max(rows.start);
+            match gaps.last_mut() {
+                Some(gap) if gap.end == start => gap.end = its.end,
+                _ => gaps.push(start..its.end),
+            }
+        }
+        gaps
     }
 
     /// Whether it holds `band`.

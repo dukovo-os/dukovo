@@ -89,8 +89,14 @@ fn damage(old: &[Part], new: &[Part]) -> Damage {
 /// The damage between scenes of `old` and `new`, which holds each pixel in
 /// which pictures of the size `sides` differ.
 fn damage_on(sides: (u16, u16), old: &[Part], new: &[Part]) -> Damage {
-    let (old_scene, new_scene) = (scene(old), scene(new));
-    let damage = new_scene.changes_from(&old_scene).unwrap();
+    damage_moved(sides, old, 0, new)
+}
+
+/// The same, where the scene of `old` is `down` pixels further down.
+fn damage_moved(sides: (u16, u16), old: &[Part], down: i32, new: &[Part]) -> Damage {
+    let new_scene = scene(new);
+    let damage = new_scene.changes_from_moved(&scene(old), down).unwrap();
+    let old_scene = scene(&[Part::Moved((0, down), old.to_vec())]);
     let (before, after) = (drawn(&old_scene, sides), drawn(&new_scene, sides));
     let (before, after) = (before.as_chunks::<4>().0, after.as_chunks::<4>().0);
     let pixels = before.iter().zip(after);
@@ -216,6 +222,51 @@ fn a_change_in_what_is_drawn_moved_is_damaged_where_it_shows() {
     // From (50, 40) on, with a pixel around it for soft edges.
     let place = PixelRect { x: 49, y: 39, width: 14, height: 12 };
     assert!(place.contains(rect), "{rect:?}");
+}
+
+/// The scene that `parts` make `down` pixels further down, as a list that
+/// is recorded from a row further up has the rows it had drawn already.
+fn further_down(parts: &[Part], down: i32) -> Vec<Part> {
+    let further = |part: &Part| match part {
+        Part::Moved((x, y), inside) => Part::Moved((*x, y + down), inside.clone()),
+        Part::Shape { round, place, color } => {
+            let place = *place + vello_common::kurbo::Vec2::new(0.0, f64::from(down));
+            Part::Shape { round: *round, place, color: *color }
+        }
+        part => Part::Moved((0, down), vec![part.clone()]),
+    };
+    parts.iter().map(further).collect()
+}
+
+#[test]
+fn rows_that_are_further_down_with_all_others_are_the_same_rows() {
+    let row = |at: i32| Part::Moved((0, 12 * at), vec![square(4.0, 0.0), square(20.0, 1.0)]);
+    let old: Vec<Part> = [square(40.0, 30.0)].into_iter().chain((0..4).map(row)).collect();
+    let mut new = further_down(&old, 24);
+    assert!(damage_moved(SIDES, &old, 24, &new).is_empty());
+    // Two rows come before them, and one goes.
+    new.splice(1..1, [row(0), row(1)]);
+    new.pop();
+    let damage = damage_moved(SIDES, &old, 24, &new);
+    // The bounds of a shape are up to a pixel wider than it.
+    let rows: Vec<(u16, u32)> = damage.rects().iter().map(|rect| (rect.y, rect.bottom())).collect();
+    assert!(rows.iter().all(|(top, bottom)| *bottom <= 25 || *top >= 59), "{rows:?}");
+    // And those that stay where they were are others.
+    assert!(!damage_moved(SIDES, &old, 24, &old).is_empty());
+}
+
+#[test]
+fn every_pixel_that_differs_from_a_scene_further_down_is_in_the_damage() {
+    let mut dice = Dice(0x2545_f491_4f6c_dd1d);
+    for _ in 0..400 {
+        let old = dice.parts(2, 8);
+        let down = dice.below(21) as i32 - 10;
+        let mut new = further_down(&old, down);
+        for _ in 0..dice.below(3) {
+            dice.change(&mut new, 2);
+        }
+        damage_moved(SMALL, &old, down, &new);
+    }
 }
 
 #[test]

@@ -26,9 +26,14 @@ enum Shape {
     List,
     Icons,
     Down,
+    /// More to a quarter of a screen than are but a few.
+    Small,
 }
 
-const SHAPES: [Shape; 3] = [Shape::List, Shape::Icons, Shape::Down];
+const SHAPES: [Shape; 4] = [Shape::List, Shape::Icons, Shape::Down, Shape::Small];
+
+/// How many items a frame describes at the least.
+const FEW: usize = 100;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Work {
@@ -51,7 +56,8 @@ impl Commands for Work {
 }
 
 /// Files 40 pixels tall in a window of 400 by 800: 20 to a screen of the
-/// list, 4 to a row of the grid, and 20 to a column.
+/// list, 4 to a row of the grid, and 20 to a column. Small ones are 10 pixels
+/// tall and 20 to a row.
 struct Files {
     shape: Shape,
     chosen: Selection<u32>,
@@ -76,7 +82,8 @@ impl Files {
 
     fn row(&self, file: &u32) -> Element<Work> {
         DESCRIBED.with_borrow_mut(|described| described.push(*file));
-        row![text(Text::from(file.to_string()))].height(Length::Fixed(40.0)).into_element()
+        let height = if self.shape == Shape::Small { 10.0 } else { 40.0 };
+        row![text(Text::from(file.to_string()))].height(Length::Fixed(height)).into_element()
     }
 }
 
@@ -84,13 +91,14 @@ impl Component for Files {
     type Command = Work;
 
     fn view(&self) -> Element<Work> {
-        let icons = || grid_list(Files::ids, Files::row).columns(GridColumns::Fill(90.0));
+        let wide = if self.shape == Shape::Small { 20.0 } else { 90.0 };
+        let icons = || grid_list(Files::ids, Files::row).columns(GridColumns::Fill(wide));
         match self.shape {
             Shape::List => list(Files::ids, Files::row)
                 .selection(&self.chosen, Work::Choose)
                 .on_activate(Work::Go)
                 .into_element(),
-            Shape::Icons => {
+            Shape::Icons | Shape::Small => {
                 icons().selection(&self.chosen, Work::Choose).on_activate(Work::Go).into_element()
             }
             Shape::Down => icons()
@@ -133,13 +141,22 @@ fn view_and_step(shape: Shape) -> (usize, usize) {
         Shape::List => (21, 5),
         Shape::Icons => (4 * 21, 4 * 5),
         Shape::Down => (20 * 5, 20),
+        Shape::Small => (20 * 81, 20 * 20),
     }
 }
 
-/// The frames of a view that has nothing described, in the middle.
+/// The frames of a view that has nothing described, in the middle: each
+/// describes a few files at the least, as long as there are any.
 fn view_then_steps(shape: Shape) -> Vec<usize> {
     let (view, step) = view_and_step(shape);
-    std::iter::once(view).chain([step; 8]).collect()
+    let mut left = view + 8 * step;
+    let mut frames = Vec::new();
+    while left > 0 {
+        let part = if frames.is_empty() { view } else { step };
+        frames.push(part.max(FEW).min(left));
+        left -= frames[frames.len() - 1];
+    }
+    frames
 }
 
 /// Presses `times` times on a file, with no frame between them, and gives
@@ -168,17 +185,16 @@ fn a_jump_describes_what_is_in_view_and_then_a_part_with_each_frame() {
 }
 
 #[test]
-fn a_scroll_describes_a_part_a_screen_ahead_when_a_whole_one_is_due() {
+fn a_scroll_describes_what_is_a_screen_ahead_once_some_of_it_is_missing() {
     for shape in SHAPES {
         let mut app = Files::show(shape);
         scroll(&mut app, 50_000.0);
         let (_, step) = view_and_step(shape);
-        // Half of a quarter of a screen.
-        let by = if shape == Shape::Down { 50.0 } else { 100.0 };
-        for _ in 0..4 {
-            assert!(scroll(&mut app, by).is_empty(), "{shape:?}: less than a part");
-            assert_eq!(scroll(&mut app, by), [step], "{shape:?}");
-        }
+        // A quarter of a screen, a few pixels at a time.
+        let screen = if shape == Shape::Down { 400.0 } else { 800.0 };
+        let frames: Vec<usize> = (0..20).flat_map(|_| scroll(&mut app, screen / 80.0)).collect();
+        assert!((1..=2).contains(&frames.len()), "{shape:?}: {frames:?}");
+        assert!(frames.iter().sum::<usize>() >= step / 2, "{shape:?}: {frames:?}");
     }
 }
 
@@ -193,8 +209,9 @@ fn another_folder_is_described_as_a_jump_is() {
         app.advance(Duration::from_secs(1));
         assert!(DESCRIBED.take().is_empty(), "{shape:?}: nothing changes meanwhile");
         let frames = click(&mut app, 2);
-        assert!(frames[0] <= view + step, "{shape:?}: {frames:?}");
-        assert!(frames[1..].iter().all(|files| *files == step), "{shape:?}: {frames:?}");
+        // The first describes what is in view, and may take the next part.
+        assert!(frames[0] <= view.max(FEW) + step.max(FEW), "{shape:?}: {frames:?}");
+        assert!(frames[1..].iter().all(|files| *files <= step.max(FEW)), "{shape:?}: {frames:?}");
         assert_eq!(frames.iter().sum::<usize>(), all, "{shape:?}: {frames:?}");
     }
 }
@@ -205,6 +222,10 @@ fn the_first_look_describes_few_rows_to_learn_their_height() {
         Files::show(shape);
         let (view, step) = view_and_step(shape);
         let (first, wanted) = (FIRST.take(), view + 4 * step);
-        assert!((wanted..wanted / 4 * 5).contains(&first), "{shape:?}: {first} for {wanted}");
+        // Less than a part may be left for a scroll to take in.
+        assert!(
+            (wanted - step / 2..wanted / 4 * 5).contains(&first),
+            "{shape:?}: {first} for {wanted}"
+        );
     }
 }

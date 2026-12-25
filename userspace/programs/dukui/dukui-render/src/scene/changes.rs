@@ -30,15 +30,28 @@ const LOOK_AHEAD: usize = 32;
 /// scenes as changed: far more than the rectangles a damage keeps apart.
 const MOST_PLACES: usize = 64;
 
+/// How far apart, in pixels, two edges may be that are one but for the
+/// rounding of the sums they come from.
+const ROUNDING: f64 = 1e-6;
+
 impl Scene {
     /// The pixels where it may look different from `last`: none when they
     /// were recorded at different scales, where any may.
     #[must_use]
     pub fn changes_from(&self, last: &Scene) -> Option<Damage> {
+        self.changes_from_moved(last, 0)
+    }
+
+    /// The pixels where it may look different from `last` with all of it
+    /// `down` pixels further down, as [`Scene::changes_from`] has them: a
+    /// list's rows recorded from a row further up are the same rows. What
+    /// is not told to be the same there counts as changed.
+    #[must_use]
+    pub fn changes_from_moved(&self, last: &Scene, down: i32) -> Option<Damage> {
         if self.scale.to_bits() != last.scale.to_bits() {
             return None;
         }
-        let mut found = Changes { damage: Damage::new(), places: MOST_PLACES, by: (0, 0) };
+        let mut found = Changes { damage: Damage::new(), places: MOST_PLACES, by: (0, 0), down };
         found.walk(Members::of(last.items()), Members::of(self.items()), None);
         Some(found.damage)
     }
@@ -64,11 +77,14 @@ impl<'s> Member<'s> {
         }
     }
 
-    /// Whether both draw the same.
-    fn alike(self, other: Member<'_>) -> bool {
+    /// Whether it draws, `down` pixels further down, what `other` does.
+    fn alike(self, other: Member<'_>, down: i32) -> bool {
         let own = &self.items[self.at..self.after()];
         let others = &other.items[other.at..other.after()];
-        own.len() == others.len() && own.iter().zip(others).all(|(one, other)| same(one, other))
+        let ([first, own @ ..], [other, others @ ..]) = (own, others) else { return false };
+        own.len() == others.len()
+            && same_moved(first, other, down)
+            && own.iter().zip(others).all(|(one, other)| same(one, other))
     }
 }
 
@@ -113,6 +129,9 @@ struct Changes {
     places: usize,
     /// How far the groups that the walk is inside move what they hold.
     by: (i32, i32),
+    /// How far down the members of the old scene are to be moved: those of
+    /// no group, and else none.
+    down: i32,
 }
 
 impl Changes {
@@ -123,7 +142,7 @@ impl Changes {
         loop {
             let (after_old, after_new) = (old, new);
             match (old.next(), new.next()) {
-                (Some(was), Some(is)) if was.alike(is) => {}
+                (Some(was), Some(is)) if was.alike(is, self.down) => {}
                 (None, None) => return,
                 _ => {
                     let (old_goes_on, new_goes_on) = self.goes_on(after_old, after_new);
@@ -151,7 +170,7 @@ impl Changes {
         for passed in 1..LOOK_AHEAD {
             for gone in 0..=passed {
                 if let (Some(one), Some(other)) = (was.get(gone), is.get(passed - gone))
-                    && one.alike(*other)
+                    && one.alike(*other, self.down)
                 {
                     return (Members { at: one.at, ..old }, Members { at: other.at, ..new });
                 }
@@ -168,20 +187,22 @@ impl Changes {
             if let (Some(was), Some(is)) = pair
                 && let (Item::Begin(before), Item::Begin(after)) = (was.item(), is.item())
                 && self.places > 0
-                && keeps_places(&before.kind, &after.kind)
+                && keeps_places(&before.kind, &after.kind, self.down)
             {
-                let around = self.by;
-                let both = before.bounds.union(after.bounds).shifted(around.0, around.1);
+                let (around, down) = (self.by, std::mem::take(&mut self.down));
+                let both = before.bounds.shifted(0, down).union(after.bounds);
+                let both = both.shifted(around.0, around.1);
                 let within = within.map_or(both, |within| within.intersect(both));
                 if let GroupKind::Moved { by: (x, y) } = after.kind {
                     self.by = (around.0.saturating_add(x), around.1.saturating_add(y));
                 }
                 let old = Members::inside(was.items, was.at, before);
                 self.walk(old, Members::inside(is.items, is.at, after), Some(within));
-                self.by = around;
+                (self.by, self.down) = (around, down);
                 continue;
             }
             let [was, is] = [pair.0, pair.1].map(|member| member.map(|it| it.item().bounds()));
+            let was = was.map(|bounds| bounds.shifted(0, self.down));
             match (was, is) {
                 (None, None) => return,
                 (Some(was), Some(is)) if was.meets(is) => self.touch(was.union(is), within),
@@ -202,10 +223,52 @@ impl Changes {
     }
 }
 
-/// Whether groups of the two kinds do the same to their contents, each
-/// pixel of which counts for that pixel alone: a blur's do not.
-fn keeps_places(one: &GroupKind, other: &GroupKind) -> bool {
-    !matches!(one, GroupKind::Blur { .. }) && same_kind(one, other)
+/// Whether groups of the two kinds do the same to their contents, the first
+/// `down` pixels further down, and each pixel of those counts for that pixel
+/// alone: a blur's do not.
+fn keeps_places(one: &GroupKind, other: &GroupKind, down: i32) -> bool {
+    !matches!(one, GroupKind::Blur { .. }) && same_kind_moved(one, other, down)
+}
+
+/// Whether `one` draws, `down` pixels further down, what `other` does, as
+/// far as that is told: of a group whose contents are the same, and of a
+/// rectangle in one color.
+fn same_moved(one: &Item, other: &Item, down: i32) -> bool {
+    if down == 0 {
+        return same(one, other);
+    }
+    match (one, other) {
+        (Item::Fill(one, _), Item::Fill(other, _)) => {
+            let (Geometry::Rect(place), Geometry::Rect(at)) = (&one.geometry, &other.geometry)
+            else {
+                return false;
+            };
+            let off = [
+                place.x0 - at.x0,
+                place.x1 - at.x1,
+                place.y0 + f64::from(down) - at.y0,
+                place.y1 + f64::from(down) - at.y1,
+            ];
+            off.iter().all(|off| off.abs() < ROUNDING)
+                && matches!(
+                    (&one.brush, &other.brush),
+                    (Brush::Solid(one), Brush::Solid(other)) if one.components == other.components
+                )
+        }
+        (Item::Begin(one), Item::Begin(other)) => same_kind_moved(&one.kind, &other.kind, down),
+        _ => false,
+    }
+}
+
+/// Whether a group of the kind `one` does to what it holds, `down` pixels
+/// further down, what one of the kind `other` does.
+fn same_kind_moved(one: &GroupKind, other: &GroupKind, down: i32) -> bool {
+    match (one, other) {
+        (GroupKind::Moved { by: (x, y) }, GroupKind::Moved { by }) => {
+            (*x, y.saturating_add(down)) == *by
+        }
+        _ => down == 0 && same_kind(one, other),
+    }
 }
 
 /// Whether two items draw the same. Two groups do if they do the same to

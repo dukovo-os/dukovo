@@ -10,11 +10,14 @@
 //! first look of a folder, or a jump to its end, late by several. So each
 //! frame takes in a [`STEP`] beside what is described, on the side that has
 //! less, until both have a screen; a scroll that moves less than that with
-//! each frame never comes to a row that is not there.
+//! each frame never comes to a row that is not there. Where that is but a
+//! [`FEW`] items, as in most lists, they come in one frame, with what is in
+//! view: a frame of a few more costs less than another one.
 //!
-//! A scroll takes the next step when a whole one is due, and not with each
-//! row: a frame with other rows is laid out and drawn as a whole, and one
-//! with the same rows only moves them.
+//! A scroll takes the next step once some of a screen beside it is missing,
+//! and not with each row: a frame with other rows lays the list out, and one
+//! with the same rows only moves them. It is no later than the render thread
+//! asks for rows ([`MISSING`]), which would ask in vain at each frame.
 //!
 //! A scroll that shows blanks for a frame has outrun the steps. Rows that
 //! are described anew at each frame, while nothing moves, are ones whose
@@ -24,11 +27,18 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
+use dukui_render::compose::MISSING;
+
 use super::entries::Entry;
 use super::widget::{EntryKey, ListWidget};
 
 /// How much of a screen one frame takes in beside what is described.
 const STEP: f64 = 0.25;
+
+/// How many items a frame describes at the least, where so many are left: a
+/// screen of a list and the one before and after it. That takes a small part
+/// of a frame.
+const FEW: usize = 100;
 
 /// How many rows a list describes to learn how tall they are, before its
 /// first layout: more than most short lists have, whose first fill is their
@@ -112,25 +122,46 @@ impl ListWidget {
         let Some(view) = view else { return most };
         let has = self.described_at();
         let mut window = described_around(&view, &most, &has);
-        if self.described.steps && view.clone().all(&has) {
-            self.step_beside(&mut window, &view, &most);
+        let come = |entries: Range<usize>| -> usize {
+            entries.filter(|at| !has(*at)).map(|at| self.items_of(at)).sum()
+        };
+        let mut comes = come(view.clone());
+        if comes == 0 {
+            if !self.described.steps {
+                return window;
+            }
+            self.step_beside(&mut window, &view, &most, STEP * self.viewport.height);
+            comes = come(window.clone());
+        }
+        while comes < FEW && window != most {
+            let was = window.clone();
+            self.step_beside(&mut window, &view, &most, 0.0);
+            comes += come(window.start..was.start) + come(was.end..window.end);
         }
         window
     }
 
+    /// How many items the entry at a position shows: those of a grid's row.
+    fn items_of(&self, at: usize) -> usize {
+        match (self.entries.entry(at), self.source.grid(), &self.snapshot) {
+            (Entry::Item(row), Some(grid), Some(snapshot)) => grid.held(snapshot, row),
+            _ => 1,
+        }
+    }
+
     /// Whether so much beside the view is not described that a step is due:
-    /// a whole one, or what is left before the first entry or after the
-    /// last.
+    /// what a scroll may miss, or what is left before the first entry or
+    /// after the last.
     fn is_step_due(&self, has: impl Fn(usize) -> bool) -> bool {
         let (view, most) = self.reach();
         let Some(view) = view else { return !most.clone().all(has) };
         let window = described_around(&view, &most, has);
-        let step = STEP * self.viewport.height;
+        let missing = self.viewport.height / f64::from(MISSING);
         let lacks = |from: usize, to: usize| self.entries.top(to) - self.entries.top(from);
         let before = lacks(most.start, window.start);
         let after = lacks(window.end, most.end);
-        before >= step
-            || after >= step
+        before >= missing
+            || after >= missing
             || before > 0.0 && most.start == 0
             || after > 0.0 && most.end == self.entries.len()
     }
@@ -151,10 +182,16 @@ impl ListWidget {
         (Some(from..until(self.offset + screen)), first..until(self.offset + 2.0 * screen))
     }
 
-    /// Takes a step into `window`, on the side of `view` that has less
-    /// described and is not at the end of `most`.
-    fn step_beside(&self, window: &mut Range<usize>, view: &Range<usize>, most: &Range<usize>) {
-        let step = STEP * self.viewport.height;
+    /// Takes entries of `step` pixels together into `window`, and one at the
+    /// least, on the side of `view` that has less described and is not at
+    /// the end of `most`.
+    fn step_beside(
+        &self,
+        window: &mut Range<usize>,
+        view: &Range<usize>,
+        most: &Range<usize>,
+        step: f64,
+    ) {
         let top = |at: usize| self.entries.top(at);
         let before = (window.start > most.start).then(|| top(view.start) - top(window.start));
         let after = (window.end < most.end).then(|| top(window.end) - top(view.end));
