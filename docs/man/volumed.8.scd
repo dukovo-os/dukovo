@@ -54,9 +54,8 @@ When a disk is pulled out, volumed unmounts what is mounted at
 _/volumes_ from it and its partitions, including what Spark mounted
 there at boot, and removes the directories, also while a program has a file
 on it open: the disk finds its place free when it comes back. Unmount a
-volume with
-*eject*(1) before pulling its disk out, so that what it holds is
-written first.
+volume with *eject*(1) before pulling its disk out, so that what it holds
+is written first.
 
 A drive whose medium comes and goes, such as a card reader's slot
 (_/kernel/block/_*drive*_/removable_ is *1*, ADR 0430), stays when its

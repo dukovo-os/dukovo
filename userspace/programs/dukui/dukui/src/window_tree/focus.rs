@@ -114,6 +114,8 @@ pub(super) const REMEMBERED: usize = 64;
 pub(crate) struct Held {
     pub(crate) path: Option<Vec<usize>>,
     serial: Option<u64>,
+    /// The serials of the nodes on the way to it, from the window's root.
+    above: Vec<u64>,
     /// For a group, by its node's serial: its focused item's path under it.
     pub(super) remembered: HashMap<u64, Vec<usize>>,
     /// How many `remembered` may hold before the groups that have gone
@@ -177,9 +179,7 @@ impl WindowTree {
         }
         self.repaint_focus();
         let from = self.focus.path.take();
-        let serial = path.as_deref().and_then(|path| self.retained(path)).map(|node| node.serial);
-        self.focus.serial = serial;
-        self.focus.path.clone_from(&path);
+        self.note_focus(path.clone());
         if let Some(path) = &path {
             self.remember(path);
             // What takes the focus scrolls into sight (section 11.6).
@@ -380,9 +380,37 @@ impl WindowTree {
         marked
     }
 
+    /// Notes that the focus is at `path`, and which nodes are on the way.
+    fn note_focus(&mut self, path: Option<Vec<usize>>) {
+        let serial_of = |node: &Retained| node.serial;
+        self.focus.serial = path.as_deref().and_then(|path| self.retained(path)).map(serial_of);
+        let above = path.iter().flat_map(|path| (0..path.len()).map(|depth| &path[..depth]));
+        self.focus.above = above.map_while(|path| self.retained(path)).map(serial_of).collect();
+        self.focus.path = path;
+    }
+
+    /// Where the focus goes when it was at `old`, in something that another
+    /// widget replaced as a whole, as a table does a list: to what `cx.focus`
+    /// goes to in the new one, which is not always its first stop. None
+    /// where only an item of a group has left the view, or a surface closed.
+    fn replacing(&self, old: &[usize]) -> Option<Vec<usize>> {
+        let root = self.root.as_ref()?;
+        let stays = |depth: &usize| {
+            placed_at(root, &old[..*depth]).map(|node| node.serial)
+                == self.focus.above.get(*depth).copied()
+        };
+        let depth = (1..old.len()).rev().find(stays)?;
+        let new = &old[..=depth];
+        if group_above(root, new).is_some() {
+            return None;
+        }
+        first_of(placed_at(root, new)?, new, takes_asked)
+    }
+
     /// Finds the focused node again after a view was shown. Where it has
     /// gone, the focus moves to what took its place (section 16.1): in a
-    /// group, the item now at its place or the one before; elsewhere the
+    /// new widget at the place of the one it was in, what that gives it to;
+    /// in a group, the item now at its place or the one before; elsewhere the
     /// next stop among its siblings, else the one before, else the first
     /// stop inside the nearest node around it that holds one. Returns the
     /// move when the focus is somewhere else now.
@@ -393,18 +421,15 @@ impl WindowTree {
             return None;
         };
         if let Some(path) = find_serial(root, serial) {
-            let moved = path != old;
-            self.focus.path = Some(path);
-            if moved {
+            if path != old {
+                self.note_focus(Some(path));
                 self.repaint_focus();
             }
             return None;
         }
-        let target = self.taking_place(&old);
+        let target = self.replacing(&old).or_else(|| self.taking_place(&old));
         self.repaint_focus();
-        self.focus.serial =
-            target.as_deref().and_then(|path| self.retained(path)).map(|node| node.serial);
-        self.focus.path.clone_from(&target);
+        self.note_focus(target.clone());
         if let Some(path) = &target {
             self.remember(path);
         }

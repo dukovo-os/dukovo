@@ -870,6 +870,44 @@ fn letters_typed_together_find_the_first_item_whose_name_starts_with_them() {
     app.expect(Role::ListItem, "Note 15");
 }
 
+/// A list of so many notes that the search for "note 199999", which was typed
+/// on its first row, goes on for many frames.
+fn searching() -> TestApp {
+    let mut app = showing(200_000, Options { named: true, button: true, ..Options::default() });
+    app.click(Role::ListItem, "Note 1");
+    app.press("n o t e Space 1 9 9 9 9 9");
+    assert_ne!(selected(&mut app), [199_999], "the search goes on");
+    app
+}
+
+#[test]
+fn what_is_done_during_a_search_is_done_to_the_item_whose_name_was_typed() {
+    let mut app = searching();
+    app.press("Shift+Down");
+    assert_eq!(selected(&mut app), [199_999, 200_000]);
+    drop(app);
+
+    let mut app = searching();
+    app.press("Enter");
+    assert_eq!(held().opened, [199_999]);
+    drop(app);
+
+    let mut app = searching();
+    app.click(Role::Button, "Next pane");
+    assert_eq!(selected(&mut app), [199_999]);
+}
+
+#[test]
+fn a_press_on_a_row_during_a_search_is_for_that_row() {
+    let mut app = searching();
+    // The first of the letters found this one on the way.
+    let shown = selected(&mut app);
+    app.click(Role::ListItem, &note_name(shown[0]));
+    assert_eq!(selected(&mut app), shown);
+    app.settle();
+    assert_eq!(selected(&mut app), shown, "the search is over");
+}
+
 #[test]
 fn without_row_name_letters_typed_find_among_the_rows_described_by_their_read_names() {
     let mut app = showing(200, Options::default());

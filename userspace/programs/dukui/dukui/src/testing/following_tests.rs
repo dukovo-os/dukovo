@@ -12,10 +12,11 @@ use dukui_platform::{Button, PointerKind, Role as Shell};
 
 use super::{Modifiers, TestApp};
 use crate::access::Role;
-use crate::collection::list;
+use crate::collection::{Sorts, grid_list, list, table, table_column};
 use crate::drag::{DataKind, DragData, DropData, DropOperation};
 use crate::element::{Element, IntoElement};
 use crate::layout::{Arrangement, arrange};
+use crate::widget::Length;
 use crate::window_tree::access::AccessNode;
 use crate::{
     Attributes, CommandState, Commands, Component, Cx, Keys, SetsValue, Standard, Text, button,
@@ -188,6 +189,35 @@ fn sure(window: &Window) -> Option<crate::Dialog<Desk>> {
 fn rows(window: &Window) -> Element<Desk> {
     let rows = window.rows.iter().map(|row| button(Desk::Row(*row)).key(*row));
     arrange(Arrangement::Col, rows).into_element()
+}
+
+#[test]
+fn the_focus_goes_to_the_rows_of_what_replaces_a_list_and_not_to_its_header() {
+    let mut app = showing(|window| {
+        let words = |_: &Window, row: &u32| text(Text::data(&format!("Row {row}")));
+        let rows = |window: &Window| window.rows.clone();
+        let files = if window.open {
+            let name = table_column(Text::verbatim("Name"), words).sort_key("name");
+            table(rows, [name]).sort(Sorts::by("name"), |_| Desk::Done).into_element()
+        } else {
+            grid_list(rows, words).into_element()
+        };
+        col![button(Desk::Ask), files.id("files").height(Length::Fixed(200.0))].into_element()
+    });
+    app.click(Role::GridCell, "Row 2");
+    for (open, what) in [(true, Role::Row), (false, Role::GridCell)] {
+        app.run(Desk::Open(open));
+        app.settle();
+        app.press("Down");
+        let now = focused(&mut app).unwrap_or_default();
+        assert!(app.has(what, &now), "the focus is on {now:?}, which is no {what:?}");
+    }
+    // Behind the list the focus is where it was.
+    app.press("Shift+Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("Ask"));
+    app.run(Desk::Open(true));
+    app.settle();
+    assert_eq!(focused(&mut app).as_deref(), Some("Ask"));
 }
 
 #[test]

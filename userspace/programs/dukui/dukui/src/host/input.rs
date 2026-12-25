@@ -255,6 +255,11 @@ impl WindowHost {
         {
             return;
         }
+        let text_size = self.tree.env().text_size;
+        let at = Point::new(event.x / text_size, event.y / text_size);
+        if matches!(event.kind, PointerKind::Button { pressed: true, .. }) {
+            self.find_before_press(app, in_window.then_some(at));
+        }
         self.lay_out(app);
         if self.list_pointer(app, event) {
             return;
@@ -273,9 +278,7 @@ impl WindowHost {
         {
             return;
         }
-        let text_size = self.tree.env().text_size;
         let widget_event = self.pointer.complete(Event::from_platform(event, text_size));
-        let at = Point::new(event.x / text_size, event.y / text_size);
         if self.drag_pointer(app, event, at, &widget_event, in_window) {
             return;
         }
@@ -408,6 +411,11 @@ impl WindowHost {
         down: bool,
         time: Duration,
     ) {
+        if down {
+            let text_size = self.tree.env().text_size;
+            let at = Point::new(x / text_size, y / text_size);
+            self.find_before_press(app, (window == self.id).then_some(at));
+        }
         self.lay_out(app);
         self.tree.show_ring(false);
         self.keys.used = false;

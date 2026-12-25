@@ -31,6 +31,7 @@ use super::desktop_games::{MACHINE, said};
 use super::desktop_glance::changed;
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::desktop_usb::plugged;
+use super::desktop_windows::{SCREEN, point};
 use super::session_prompts::{rest_of_line, terminal};
 use super::session_sign_in::powers_off;
 
@@ -72,6 +73,9 @@ const THROWN: &str = ".local/share/Trash/files";
 /// a folder at the least, and between two looks at the same one at the most.
 const ANOTHER_VIEW: usize = 10;
 const SAME_VIEW: usize = 4;
+
+/// Where the pointer is on nothing that lights up: at the screen's right edge.
+const BESIDE: (i32, i32) = (SCREEN.0 - 2, SCREEN.1 / 2);
 
 /// The places of the Super menu from the top, and what the window is called
 /// that each opens.
@@ -264,6 +268,8 @@ fn shows_in_atlas(vm: &mut Vm, alice: u64) -> Result<(), String> {
     keys(vm, &["alt-tab"])?;
 
     opens_atlas(vm, alice)?;
+    // The row under the pointer is lit, which no picture is to show.
+    point(vm, BESIDE)?;
     goes_to(vm, "~/looks")?;
     let first = vm.screenshot()?;
     keys(vm, &["ctrl-1"])?;

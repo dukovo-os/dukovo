@@ -189,6 +189,7 @@ impl Keys {
 impl WindowHost {
     /// Sends `key` where section 16.2 says, and runs what it reaches.
     pub(super) fn key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) {
+        self.find_before_key(app, key);
         self.lay_out(app);
         let escape = key.pressed && key.key == Key::Named(Named::Escape);
         if escape {

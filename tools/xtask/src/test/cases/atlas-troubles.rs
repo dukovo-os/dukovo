@@ -15,7 +15,7 @@
 use super::super::*;
 use super::atlas_files::{
     DISKS, SHOWS, STICK, at_full_speed, copies_slowly, goes_on, is_whole, keys, on_the_disk,
-    opens_atlas, writes_large,
+    on_the_disk_beside_work, opens_atlas, to_the_terminal, writes_large,
 };
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::desktop_usb::{plugged, pulled};
@@ -66,10 +66,10 @@ fn without_its_stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
     std::thread::sleep(BEFORE_IT_GOES);
     pulled(vm, "stick1")?;
     let told = format!("notifications | grep -q '{STICK} was pulled out too soon'");
-    on_the_disk(vm, "told", &told, "true")?;
+    on_the_disk_beside_work(vm, "told", &told, "true")?;
     plugged(vm, case, "again")?;
     let halves = format!("ls -A /volumes/{STICK} | grep -c part");
-    on_the_disk(vm, "whole, and halves", &is_whole("one"), &halves)?;
+    on_the_disk_beside_work(vm, "whole, and halves", &is_whole("one"), &halves)?;
     vm.expect("0")?;
 
     // Atlas is still in the folder that went away.
@@ -92,7 +92,6 @@ fn without_its_service(vm: &mut Vm) -> Result<(), String> {
     copies_slowly(vm, "two", "again")?;
     vm.expect("alice: docd is killed: 0")?;
     at_full_speed(vm, "again")?;
-    vm.press(&["alt-tab"])?;
-    std::thread::sleep(SHOWS);
+    to_the_terminal(vm)?;
     goes_on(vm, "two")
 }
