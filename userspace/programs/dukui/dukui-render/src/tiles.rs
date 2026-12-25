@@ -295,19 +295,20 @@ impl Renderer {
         let pixels: u64 = parts.iter().map(|part| part.area.area()).sum();
         let alone = tuned("alone", CALLING_THREAD_TILES) * u64::from(TILE) * u64::from(TILE);
         let workers: &dyn TileWorkers = if pixels <= alone { &CallingThread } else { workers };
-        let area = parts.iter().fold(Bounds::EMPTY, |all, part| all.union(part.bounds()));
         let canvas = Bounds { x0: 0, y0: 0, x1: i32::from(width), y1: i32::from(height) };
+        let bounds = stack::bounds_of_pieces(stack);
         let prepared: Vec<Prepared> = stack
             .iter()
-            .map(|piece| match piece.content {
+            .zip(&bounds)
+            .map(|(piece, &shown)| match piece.content {
                 Content::Scene { scene, at } => {
                     let shift = |bounds: Bounds| bounds.shifted(-at.0, -at.1);
-                    self.prepare(scene, shift(area), shift(canvas), workers)
+                    let areas = Areas::of(&parts, shown, shift);
+                    self.prepare(scene, &areas, shift(canvas), workers)
                 }
                 Content::Picture { .. } | Content::Group { .. } => Prepared::default(),
             })
             .collect();
-        let bounds = stack::bounds_of_pieces(stack);
         let touched = bounds.iter().fold(Bounds::EMPTY, |all, piece| all.union(*piece));
 
         let (stride, order) = (target.stride, target.order);
@@ -386,8 +387,9 @@ impl Renderer {
                 }
                 continue;
             }
+            let shown = bounds[at];
             at += 1;
-            if !bounds[at - 1].meets(area) {
+            if !shown.meets(area) {
                 continue;
             }
             let opened = stack::open(context, piece, origin);
@@ -398,7 +400,7 @@ impl Renderer {
                         items,
                         prepared,
                         origin: (origin.0 - at.0, origin.1 - at.1),
-                        area: area.shifted(-at.0, -at.1),
+                        area: area.intersect(shown).shifted(-at.0, -at.1),
                         masks: MaskTools {
                             tools: &mut *mask,
                             settings: self.settings(),
@@ -430,19 +432,19 @@ impl Renderer {
         context.reset();
     }
 
-    /// Makes what the pixels of `area` need before any tile: glyph runs
+    /// Makes what the pixels of `areas` need before any tile: glyph runs
     /// placed and shadows drawn apart, all at once on `workers`, then
     /// blurred groups drawn apart from the innermost, since a group draws
     /// what is inside it.
     fn prepare(
         &self,
         scene: &Scene,
-        area: Bounds,
+        areas: &Areas,
         canvas: Bounds,
         workers: &dyn TileWorkers,
     ) -> Prepared {
         let items = scene.items();
-        let Needed { shadows, blurs, runs } = needed(items, area);
+        let Needed { shadows, blurs, runs } = needed(items, areas);
         let mut prepared = Prepared::default();
         if shadows.is_empty() && blurs.is_empty() && runs.is_empty() {
             return prepared;
@@ -827,7 +829,39 @@ fn back(bounds: Bounds, by: (i32, i32)) -> Bounds {
     bounds.shifted(by.0.saturating_neg(), by.1.saturating_neg())
 }
 
-/// What `area`'s pixels need made before the tiles, by index in drawing
+/// The pixels a draw needs of a scene, in the scene's own: what is between
+/// two places that changed is not drawn, so nothing is made for it.
+#[derive(Debug)]
+struct Areas {
+    /// The smallest rectangle that holds them all.
+    all: Bounds,
+    /// Each of them, or none where they fill `all`.
+    each: Vec<Bounds>,
+}
+
+impl Areas {
+    /// What `parts` draw of the pixels `shown`, each as `shift` brings it
+    /// into the scene.
+    fn of(parts: &[Part], shown: Bounds, shift: impl Fn(Bounds) -> Bounds) -> Areas {
+        let of_part = |part: &Part| part.bounds().intersect(shown);
+        let drawn = parts.iter().map(of_part).filter(|area| !area.is_empty());
+        let mut each: Vec<Bounds> = drawn.map(shift).collect();
+        let all = each.iter().fold(Bounds::EMPTY, |all, area| all.union(*area));
+        let pixels = |area: &Bounds| u64::from(area.width()) * u64::from(area.height());
+        if each.iter().map(pixels).sum::<u64>() >= pixels(&all) {
+            each.clear();
+        }
+        Areas { all, each }
+    }
+
+    /// Whether something at `bounds`, drawn moved by `by`, touches one.
+    fn meet(&self, bounds: Bounds, by: (i32, i32)) -> bool {
+        let touches = |area: &Bounds| bounds.meets(back(*area, by));
+        touches(&self.all) && (self.each.is_empty() || self.each.iter().any(touches))
+    }
+}
+
+/// What the pixels drawn need made before the tiles, by index in drawing
 /// order: the shadows and blurs each with how far it is drawn moved.
 #[derive(Debug, Default)]
 struct Needed {
@@ -836,10 +870,10 @@ struct Needed {
     runs: Vec<usize>,
 }
 
-/// The shadows, blurred groups and glyph runs whose pixels `area` needs:
-/// those that meet it, and those inside a needed blurred group, which is
+/// The shadows, blurred groups and glyph runs whose pixels `areas` need:
+/// those that meet one, and those inside a needed blurred group, which is
 /// drawn whole.
-fn needed(items: &[Item], area: Bounds) -> Needed {
+fn needed(items: &[Item], areas: &Areas) -> Needed {
     let mut needed = Needed::default();
     // The ends of the needed blurred groups the walk is inside, and of the
     // moved ones, each with how far what is around it is moved.
@@ -853,7 +887,7 @@ fn needed(items: &[Item], area: Bounds) -> Needed {
         while let Some((_, around)) = moved.pop_if(|(end, _)| index > *end) {
             by = around;
         }
-        let wanted = !inside.is_empty() || item.bounds().meets(back(area, by));
+        let wanted = !inside.is_empty() || areas.meet(item.bounds(), by);
         match item {
             Item::Shadow(..) if wanted => needed.shadows.push((index, by)),
             Item::Glyphs(..) if wanted => needed.runs.push(index),

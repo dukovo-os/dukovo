@@ -9,7 +9,7 @@ use vello_common::fearless_simd::Level;
 use vello_common::kurbo::{BezPath, Circle, Point, Rect, RoundedRect, Shape as _};
 use vello_common::peniko::{self, Fill as FillRule};
 
-use super::{PixelRect, Pixels, Renderer, TILE, TileWorkers, parts_of};
+use super::{Areas, PixelRect, Pixels, Renderer, TILE, TileWorkers, needed, parts_of};
 use crate::glyph::tests::run;
 use crate::glyph::{Antialias, Subpixel};
 use crate::scene::{BlendMode, Bounds, Brush, Fill, Geometry, GroupKind, Scene, Shadow};
@@ -164,6 +164,29 @@ fn damage_is_cut_into_the_tiles_parts() {
     );
     assert_eq!(areas(&[rect(8, 8, 4, 4), rect(12, 8, 4, 4)]), [rect(8, 8, 8, 4)]);
     assert_eq!(areas(&[rect(250, 0, 10, 4)]), [rect(248, 0, 8, 4), rect(256, 0, 4, 4)]);
+}
+
+#[test]
+fn nothing_is_made_for_what_is_between_the_places_that_changed() {
+    let mut scene = Scene::new(1.0);
+    for corner in [20.0, 250.0, 480.0_f32] {
+        scene.begin(GroupKind::Blur { sigma: 3.0 });
+        scene.glyphs(run("halo", corner, corner, Antialias::Gray));
+        scene.end();
+        scene.glyphs(run("halo", corner, corner, Antialias::Gray));
+    }
+    let blurs_and_runs = |damage: &[PixelRect], shown: Bounds| {
+        let areas = Areas::of(&parts_of(damage, WIDTH, HEIGHT), shown, |area| area);
+        let needed = needed(scene.items(), &areas);
+        (needed.blurs.len(), needed.runs.len())
+    };
+    let all = Bounds { x0: 0, y0: 0, x1: WIDTH.into(), y1: HEIGHT.into() };
+    let [first, last] = [10, 470].map(|at| PixelRect { x: at, y: at, width: 30, height: 20 });
+    assert_eq!(blurs_and_runs(&[PixelRect::sized(WIDTH, HEIGHT)], all), (3, 6));
+    assert_eq!(blurs_and_runs(&[first, last], all), (2, 4));
+    // Nor for what the view of a scroll cuts off.
+    assert_eq!(blurs_and_runs(&[first, last], Bounds { y1: 300, ..all }), (1, 2));
+    assert_eq!(blurs_and_runs(&[first], Bounds { y0: 300, ..all }), (0, 0));
 }
 
 #[test]
