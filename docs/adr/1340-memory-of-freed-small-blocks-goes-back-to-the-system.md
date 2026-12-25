@@ -38,7 +38,9 @@ A slab gives back the pages in which nothing is left
   so that the others get the chance to empty.
 - **A unit in which nothing is left is idle.** Once a quarter of a slab is
   idle, or half of the memory it has, its idle units give their memory
-  back with `MADV_DONTNEED`. Their addresses stay the slab's.
+  back with `MADV_DONTNEED`, one call for each run of them. Their
+  addresses stay the slab's. They are taken out of it meanwhile, so that
+  no thread that allocates waits for the kernel.
 - **The 32 slabs that came to that last keep their memory**, 8 MiB at
   most, whatever the size of their blocks. The next one has the one kept
   longest give its own back.
@@ -68,16 +70,23 @@ from before it.
 
 ## Consequences
 
-- A program that needed much once is small again afterwards. What it keeps
-  of freed memory is at most 8 MiB of small blocks and 16 MiB of large
-  ones (ADR 0810), the first page of each slab, and less than a quarter
-  of each slab that is in use.
-- `malloc` and `free` take as long as before for a program that frees and
-  allocates up to 8 MiB over and over: a block out of a thread's cache
-  takes the same path, and one that goes through a slab a twentieth to a
-  tenth more instructions. One that does so with more takes a page fault for
-  each page of the rest, as it does with glibc.
+- A program that needed much once is small again afterwards. Of what it
+  freed it keeps the idle pages of 32 slabs (8 MiB at most) and 16 MiB of
+  large blocks (ADR 0810), less than a quarter of each other slab, the
+  first page of each, and every page in which a block is still in use: 64
+  MiB of which one block in each page stays are 64 MiB as before.
+- A program that frees and allocates what 32 slabs hold over and over takes
+  no page fault for it, as before. That is 8 MiB if few sizes fill them.
+  One that uses more slabs takes a page fault for each page that went
+  back, and one that frees in no order gives back most of them.
+- A `malloc` and a `free` out of a thread's cache take the same path as
+  before. Those that go through a slab take a twentieth to an eighth more
+  instructions.
 - A block that was freed may read as zeros instead of what it held. A
   program that reads one is as wrong as before, and may fail sooner.
-- A block that is freed twice ends the program when no other block of its
-  unit is in use, where the whole slab had to be without one.
+- A block that is freed twice, past the thread's cache, which catches
+  most, counts as two: its page can go back while another block in it is
+  in use, which then reads as zeros. Before, the block was handed out
+  twice. To find it, each page's list would have to be walked before it
+  goes back, which made a `free` in a random order take two to three times
+  as long.

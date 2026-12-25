@@ -17,9 +17,9 @@ Nothing is searched: a malloc or free looks at one unit, as it looked at
 one slab before.
 
 The 32 slabs that came to that last keep their memory, 8 MiB at most,
-and go on being handed out: a program that frees and allocates up to
-that over and over takes no page fault, as before. Meant for upstream,
-in frigg.
+and go on being handed out: a program that frees and allocates that much
+over and over takes no page fault, as before. No lock is held while
+memory goes back. Meant for upstream, in frigg.
 
 --- a/options/internal/generic/allocator.cpp
 +++ b/options/internal/generic/allocator.cpp
@@ -72,7 +72,16 @@ in frigg.
  // Common configuration for slab allocators (slab_pool and shared_slab_pool).
  template<typename Policy>
  struct slab_policy_traits {
-@@ -279,6 +282,15 @@
+@@ -258,6 +261,8 @@
+ 			"Superblock size must be a multiple of the page size");
+ 	static_assert(!(slabsize & (page_size - 1)),
+ 			"Slab size must be a multiple of the page size");
++	static_assert(!(slabsize & (slabsize - 1)), "Slab size must be a power of two");
++	static_assert(!policy_traits::small_step_exp, "The sizes of objects must be powers of two");
+ 
+ 	// TODO: Refactor the huge frame padding.
+ 	static constexpr size_t huge_padding = page_size;
+@@ -279,6 +284,15 @@
  		large
  	};
  
@@ -88,14 +97,14 @@ in frigg.
  	// By frame we mean either a slab_frame or a large memory object.
  	// Frames are stored in a tree to allow fast lookup by in-frame addresses.
  	struct frame {
-@@ -315,22 +327,61 @@
+@@ -315,22 +329,64 @@
  	struct slab_frame : frame {
  		slab_frame(uintptr_t address_, size_t length_, int index_)
  		: frame{frame_type::slab, address_, length_},
 -				index{index_}, num_reserved{0}, available{nullptr},
 -				fresh{address_} { }
 +				index{index_}, shift{static_cast<unsigned int>(unit_shift(index_))},
-+				num_used{1}, num_idle{0},
++				num_used{1}, num_idle{0}, kept{false},
 +				untouched{~uint64_t(0) >> (64 - num_units()) & ~uint64_t(1)},
 +				with_freed{0}, idle{0}, fresh{address_},
 +				fresh_end{start() + (size_t(1) << shift)} {
@@ -129,9 +138,12 @@ in frigg.
 +		// A unit is this power of two (unit_shift).
 +		const unsigned int shift;
 +		// How many units have an object handed out, and how many bits `idle`
-+		// has. All others have no memory.
++		// has. All others have no memory, or are giving it back.
 +		unsigned int num_used;
 +		unsigned int num_idle;
++		// Whether it is among the slabs that keep their idle units
++		// (keep_idle_), or about to be.
++		bool kept;
 +		// A bit for each unit without memory: it was never begun, or gave
 +		// its memory back.
 +		uint64_t untouched;
@@ -157,24 +169,24 @@ in frigg.
  
  	struct frame_less {
  		bool operator() (const frame &a, const frame &b) {
-@@ -372,30 +423,74 @@
+@@ -372,30 +428,75 @@
  
  	// Whether the slab has an object left: a freed one or a fresh one.
  	static bool has_room_(slab_frame *slb) {
 -		size_t item_size = policy_traits::bucket_to_size(slb->index);
 -		return slb->available || slb->address + slb->length - slb->fresh >= item_size;
 +		return slb->with_freed || slb->fresh != slb->fresh_end || slb->untouched;
++	}
++
++	// The object of the unit that was freed last.
++	static freelist *last_freed_(slab_frame *slb, size_t unit) {
++		return reinterpret_cast<freelist *>(slb->start()
++				+ slb->units[unit].freed * sizeof(freelist));
  	}
  
 -	// Takes an object out of a slab with room: a freed one first, which
 -	// is likelier to be in the cache, else the next fresh one.
-+	// The object of the unit that was freed last.
-+	static freelist *first_freed_(slab_frame *slb, size_t unit) {
-+		return reinterpret_cast<freelist *>(slb->start()
-+				+ slb->units[unit].freed * sizeof(freelist));
-+	}
-+
-+	static void set_first_freed_(slab_frame *slb, size_t unit, freelist *object) {
++	static void set_last_freed_(slab_frame *slb, size_t unit, freelist *object) {
 +		size_t offset = reinterpret_cast<uintptr_t>(object) - slb->start();
 +		slb->units[unit].freed = offset / sizeof(freelist);
 +	}
@@ -193,11 +205,12 @@ in frigg.
 +		size_t unit;
 +		if(slb->with_freed) {
 +			unit = __builtin_ctzll(slb->with_freed);
-+			object = first_freed_(slb, unit);
++			object = last_freed_(slb, unit);
 +			if(object->link) {
-+				if(slb->unit_of(reinterpret_cast<uintptr_t>(object->link)) != unit)
++				auto link = reinterpret_cast<uintptr_t>(object->link);
++				if(slb->unit_of(link) != unit || link < slb->address)
 +					FRG_ASSERT(!"slab_pool corruption. Possible write to unallocated object");
-+				set_first_freed_(slb, unit, object->link);
++				set_last_freed_(slb, unit, object->link);
 +			}else{
 +				slb->with_freed &= slb->with_freed - 1;
 +			}
@@ -243,22 +256,18 @@ in frigg.
  	bool reallocate_in_slab_(slab_frame *slb, void *p, size_t new_size) {
  		size_t item_size = policy_traits::bucket_to_size(slb->index);
  		FRG_ASSERT(slb->contains(p));
-@@ -428,18 +523,113 @@
+@@ -428,19 +529,118 @@
  
  		auto bkt = &_bkts[slb->index];
  		unique_lock<Mutex> bucket_guard(bkt->bucket_mutex);
--		{
--			bool reinsert_into_bucket = !has_room_(slb);
--			FRG_ASSERT(slb->num_reserved);
-+		bool has_much_idle = put_in_slab_(bkt, slb, object);
++		bool is_kept_now = put_in_slab_(bkt, slb, object);
 +		bucket_guard.unlock();
-+		if(has_much_idle)
++		if(is_kept_now)
 +			keep_idle_(slb);
 +	}
 +
-+	// Puts the freed object back into its slab. Returns whether that has much
-+	// idle memory from now on, for keep_idle_. Called with the bucket's lock
-+	// held.
++	// Puts the freed object back into its slab. Returns whether keep_idle_ is
++	// to be called for that. Called with the bucket's lock held.
 +	bool put_in_slab_(bucket *bkt, slab_frame *slb, freelist *object) {
 +		bool reinsert_into_bucket = !has_room_(slb);
 +		size_t unit = slb->unit_of(reinterpret_cast<uintptr_t>(object));
@@ -266,8 +275,8 @@ in frigg.
 +		FRG_ASSERT(slb->units[unit].used);
 +
 +		if(slb->with_freed & bit)
-+			object->link = first_freed_(slb, unit);
-+		set_first_freed_(slb, unit, object);
++			object->link = last_freed_(slb, unit);
++		set_last_freed_(slb, unit, object);
 +		slb->with_freed |= bit;
 +
 +		if(reinsert_into_bucket)
@@ -276,15 +285,17 @@ in frigg.
 +	}
 +
 +	// Notes that no object of the unit is handed out any more. Returns
-+	// whether the slab has much idle memory only from now on.
++	// whether keep_idle_ is to be called for the slab.
 +	[[gnu::noinline]] bool begin_idle_(slab_frame *slb, size_t unit) {
 +		if(!unit)
 +			FRG_ASSERT(!"slab_pool corruption. Possible double free");
-+		bool had_much_idle = has_much_idle_(slb);
 +		slb->num_used--;
 +		slb->idle |= uint64_t(1) << unit;
 +		slb->num_idle++;
-+		return !had_much_idle && has_much_idle_(slb);
++		if(slb->kept || !has_much_idle_(slb))
++			return false;
++		slb->kept = true;
++		return true;
 +	}
 +
 +	//--------------------------------------------------------------------------------------
@@ -297,16 +308,51 @@ in frigg.
 +	// gives the units back in which nothing is left, once those are a quarter
 +	// of the slab or half of its memory. Fewer are not worth the call.
 +	//
-+	// The slabs that came to that last keep their memory, 8 MiB at most: a
-+	// program that frees and allocates the same amount over and over would
-+	// take a page fault for each page of it every time.
-+	static constexpr size_t idle_slabs = 32;
++	// The slabs that came to that last keep their memory: a program that
++	// frees and allocates the same amount over and over would take a page
++	// fault for each page of it every time.
++	static constexpr size_t kept_slabs = 32;
 +
 +	// Whether the slab's idle units are worth giving back.
 +	static bool has_much_idle_(slab_frame *slb) {
 +		return is_detected_v<policy_release_t, Policy>
-+				&& (slb->num_idle >= slb->num_units() / 4 || slb->num_idle >= slb->num_used);
++				&& (slb->num_idle * 4 >= slb->num_units() || slb->num_idle >= slb->num_used);
 +	}
++
++	// Has the slab, which came to have much idle memory, keep that for now,
++	// and the one that was kept longest give its own back.
++	[[gnu::noinline]] void keep_idle_(slab_frame *slb) {
++		slab_frame *oldest;
+ 		{
+-			bool reinsert_into_bucket = !has_room_(slb);
+-			FRG_ASSERT(slb->num_reserved);
++			unique_lock<Mutex> tree_guard(_tree_mutex);
++			oldest = _keptSlabs[_nextKept];
++			_keptSlabs[_nextKept] = slb;
++			_nextKept = (_nextKept + 1) % kept_slabs;
++		}
++		if(oldest)
++			give_back_(oldest);
++	}
++
++	// Gives back the memory of the slab's idle units if it still has many.
++	void give_back_(slab_frame *slb) {
++		if constexpr (is_detected_v<policy_release_t, Policy>) {
++			auto bkt = &_bkts[slb->index];
++			unique_lock<Mutex> bucket_guard(bkt->bucket_mutex);
++			slb->kept = false;
++			if(!has_much_idle_(slb))
++				return;
++			uint64_t idle = slb->idle;
++			slb->idle = 0;
++			slb->num_idle = 0;
++			slb->with_freed &= ~idle;
++			// The rest of the unit begun last goes with it.
++			if(idle >> slb->unit_of(slb->fresh_end - 1) & 1)
++				slb->fresh = slb->fresh_end;
++			if(!has_room_(slb))
++				detach_full_(bkt, slb);
++			bucket_guard.unlock();
  
 -			FRG_ASSERT(!slb->available || slb->contains(slb->available));
 -			object->link = slb->available;
@@ -316,70 +362,41 @@ in frigg.
 -				bkt->partial_tree.insert(slb);
 -				if(!bkt->head_slb || slb->address < bkt->head_slb->address)
 -					bkt->head_slb = slb;
-+	// Has the slab, which came to have much idle memory, keep that for now,
-+	// and the one that was kept longest give its own back.
-+	[[gnu::noinline]] void keep_idle_(slab_frame *slb) {
-+		slab_frame *oldest = nullptr;
-+		{
-+			unique_lock<Mutex> tree_guard(_tree_mutex);
-+			size_t at = 0;
-+			while(at < _idleCount && _idle[at] != slb)
-+				at++;
-+			if(at == idle_slabs) {
-+				at = 0;
-+				oldest = _idle[at];
-+			}else if(at == _idleCount) {
-+				_idleCount++;
-+			}
-+			for(; at + 1 < _idleCount; at++)
-+				_idle[at] = _idle[at + 1];
-+			_idle[at] = slb;
-+		}
-+		if(!oldest)
-+			return;
-+		unique_lock<Mutex> bucket_guard(_bkts[oldest->index].bucket_mutex);
-+		if(has_much_idle_(oldest))
-+			give_back_(oldest);
-+	}
-+
-+	// Gives back the memory of the slab's idle units. Called with the
-+	// bucket's lock held.
-+	void give_back_(slab_frame *slb) {
-+		if constexpr (is_detected_v<policy_release_t, Policy>) {
-+			uint64_t idle = slb->idle;
-+			slb->idle = 0;
-+			slb->num_idle = 0;
-+			slb->with_freed &= ~idle;
-+			slb->untouched |= idle;
-+			// The rest of the unit begun last goes with it.
-+			if(idle >> slb->unit_of(slb->fresh_end - 1) & 1)
-+				slb->fresh = slb->fresh_end;
-+
-+			while(idle) {
-+				size_t first = __builtin_ctzll(idle);
++			// The units are this thread's alone meanwhile, so that no other
++			// waits for the system. The child of a fork that comes just
++			// then never uses them again.
++			for(uint64_t left = idle; left;) {
++				size_t first = __builtin_ctzll(left);
 +				size_t count = 0;
-+				while(first + count < 64 && idle >> (first + count) & 1)
-+					idle &= ~(uint64_t(1) << (first + count++));
++				while(first + count < 64 && left >> (first + count) & 1)
++					left &= ~(uint64_t(1) << (first + count++));
 +				uintptr_t address = slb->start() + (first << slb->shift);
 +				size_t length = count << slb->shift;
 +				if constexpr (slab::has_poisoning_support<Policy>)
 +					_plcy.poison(reinterpret_cast<void *>(address), length);
 +				_plcy.release(address, length);
  			}
++
++			bucket_guard.lock();
++			bool reinsert_into_bucket = !has_room_(slb);
++			slb->untouched |= idle;
++			if(reinsert_into_bucket)
++				attach_slab_(bkt, slb);
  		}
  	}
-@@ -596,6 +786,10 @@
+ 
+@@ -596,6 +796,10 @@
  	frame *_kept[kept_blocks] = {};
  	size_t _keptCount = 0;
  	size_t _keptBytes = 0;
-+	// The slabs that keep their idle units, the one kept longest first
-+	// (keep_idle_). Guarded by _tree_mutex.
-+	slab_frame *_idle[idle_slabs] = {};
-+	size_t _idleCount = 0;
++	// The slabs that keep their idle units (keep_idle_), and the place of
++	// the one kept longest, which the next one takes. Guarded by _tree_mutex.
++	slab_frame *_keptSlabs[kept_slabs] = {};
++	size_t _nextKept = 0;
  	bucket _bkts[policy_traits::num_buckets];
  };
  
-@@ -633,10 +827,8 @@
+@@ -633,10 +837,8 @@
  
  			object = take_from_slab_(slb);
  
@@ -392,7 +409,7 @@ in frigg.
  		}else{
  			// Call into the Policy without holding locks.
  			bucket_guard.unlock();
-@@ -658,9 +850,7 @@
+@@ -658,9 +860,7 @@
  			bucket_guard.lock();
  
  			FRG_ASSERT(has_room_(slb));
@@ -403,7 +420,7 @@ in frigg.
  		}
  
  		bucket_guard.unlock();
-@@ -879,17 +1069,13 @@
+@@ -879,17 +1079,13 @@
  			tree_guard.unlock();
  
  			bucket_guard.lock();
@@ -424,7 +441,7 @@ in frigg.
  		object->~freelist();
  		if constexpr (slab::has_poisoning_support<Policy>) {
  			_plcy.poison(object, sizeof(freelist));
-@@ -933,18 +1119,10 @@
+@@ -933,18 +1129,10 @@
  		FRG_ASSERT(slb->contains(blocks[i]));
  		FRG_ASSERT(!enable_checking || !((address - slb->address) % item_size));
  
@@ -447,7 +464,7 @@ in frigg.
  		}
  	}
  	bucket_guard.unlock();
-@@ -1103,10 +1281,12 @@
+@@ -1103,10 +1291,12 @@
  		auto bkt = &_bkts[slb->index];
  		unique_lock<Mutex> slab_guard(bkt->bucket_mutex);
  
@@ -456,7 +473,7 @@ in frigg.
 -			FRG_ASSERT(slb->contains(object));
 -			object = object->link;
 +		for(size_t unit = 0; unit < slb->num_units(); unit++) {
-+			auto object = slb->with_freed >> unit & 1 ? first_freed_(slb, unit) : nullptr;
++			auto object = slb->with_freed >> unit & 1 ? last_freed_(slb, unit) : nullptr;
 +			while(object) {
 +				FRG_ASSERT(slb->unit_of(reinterpret_cast<uintptr_t>(object)) == unit);
 +				object = object->link;
