@@ -43,7 +43,7 @@ use crate::host::AppHost;
 use crate::inspector;
 use crate::launch::Request;
 use crate::recording::play::GoesOn;
-use crate::recording::{Played, Recording};
+use crate::recording::{COMPONENT_ID, Played, Recording};
 use crate::stored::store::OWN;
 
 /// Where an app that ends for its next version leaves its recording, in
@@ -134,6 +134,12 @@ impl Asked {
                 Error::new(format!("{id} could not start from the recording {file}"), why)
             })?;
             let stands = given(PAST).is_some_and(|value| value == "1");
+            if recording.is_of_component() && id != COMPONENT_ID && !stands {
+                eprintln!(
+                    "{id}: a test or a preview recorded one component of it, whose steps the \
+                     app plays from its own beginning"
+                );
+            }
             return Ok(Asked { plays: Some((recording, to.flatten())), stands, ..plain });
         }
         let Some(version) = for_next else { return Ok(plain) };
@@ -371,6 +377,16 @@ mod tests {
         recording("org.example.other").save(&file).unwrap();
         let error = data.asks(&[("DUKUI_REPLAY", name)]).err().unwrap();
         assert!(format!("{error:?}").contains("a recording of org.example.other"), "{error:?}");
+    }
+
+    #[test]
+    fn what_a_component_recorded_by_itself_is_played_by_its_app() {
+        let data = Data::new("component");
+        let file = data.0.join("one.jsonl");
+        TestApp::showing(Page).recording().save(&file).unwrap();
+        let (recording, _) =
+            data.asks(&[("DUKUI_REPLAY", file.to_str().unwrap())]).unwrap().plays.unwrap();
+        assert!(recording.is_of_component());
     }
 
     #[test]

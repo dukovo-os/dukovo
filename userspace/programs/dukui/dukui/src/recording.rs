@@ -45,6 +45,10 @@ use crate::keep::Place;
 /// The largest file read as a recording: twice what one holds.
 const LARGEST: u64 = 128 << 20;
 
+/// The ID of the app that `TestApp::showing` makes around a component, as a
+/// test or a preview of one does.
+pub(crate) const COMPONENT_ID: &str = "org.dukovo.test";
+
 /// What entered an app while it ran, by which the app is brought to the
 /// same state again.
 ///
@@ -97,14 +101,27 @@ impl Recording {
         Recording::parse(&text).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))
     }
 
-    /// The recording at `path`, if it can be read and is one of the app `id`,
+    /// The recording at `path`, if it can be read and the app `id` plays it,
     /// or else why not, as a sentence for the developer with no period.
     pub(crate) fn of_app(id: &str, path: &Path) -> Result<Recording, String> {
         let recording = Recording::read(path).map_err(|error| error.to_string())?;
-        if recording.app() != id {
+        if !recording.is_for(id) {
             return Err(format!("it is a recording of {}", recording.app()));
         }
         Ok(recording)
+    }
+
+    /// Whether the app `id` plays it: the recording is its own, or either of
+    /// them is a component by itself ([`COMPONENT_ID`]), which has no app to
+    /// name. Whether its steps fit is seen as they are played.
+    pub(crate) fn is_for(&self, id: &str) -> bool {
+        self.app() == id || self.is_of_component() || id == COMPONENT_ID
+    }
+
+    /// Whether it is of a component that a test or a preview showed by
+    /// itself.
+    pub(crate) fn is_of_component(&self) -> bool {
+        self.app() == COMPONENT_ID
     }
 
     pub(crate) fn parse(text: &str) -> Result<Recording, String> {

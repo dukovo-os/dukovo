@@ -158,7 +158,9 @@ played   6 steps
 ```
 
 The app opens as it stood when it failed, and goes on from there. `--to 5`
-stops one step before.
+stops one step before. It also plays what a test or a preview recorded of one
+component by itself. The app then plays the steps from its own beginning, so a
+component that was given other data there can end in another state here.
 
 One seed tries one way through the app. To try many, give the tests time:
 

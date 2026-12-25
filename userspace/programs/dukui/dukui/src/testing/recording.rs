@@ -35,6 +35,10 @@ impl TestApp {
     /// recording has ended, and no file is read. The app's window opens
     /// after it, and the test's clock stands where the recording ends.
     ///
+    /// The recording may also be of one component of the app that
+    /// [`TestApp::showing`] showed by itself, and such a component plays what
+    /// its app recorded. Each begins as the test makes it.
+    ///
     /// ```no_run
     /// # use dukui::testing::TestApp;
     /// # use dukui::Recording;
@@ -59,7 +63,8 @@ impl TestApp {
         let Some(app) = &mut self.waiting else {
             panic!("the app runs already, and a recording is played as it starts");
         };
-        assert_eq!(recording.app(), app.id, "the recording is of another app");
+        let (of, id) = (recording.app(), &app.id);
+        assert!(recording.is_for(id), "the recording is of another app: {of}, and this is {id}");
         app.begin = Begin::Played(recording.clone(), until);
         self.clock.set(recording.last_at());
         self.start();
