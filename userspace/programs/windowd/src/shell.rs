@@ -477,7 +477,7 @@ impl Shell {
         // the whole bar over the rows it has drawn, the bar's among them, it
         // would reach past its area.
         let has_drawn_bar = bar.drawn().0 == Bar::Shared;
-        let own = Some(window.geometry().size).filter(|_| has_drawn_bar && grows < 0);
+        let own = (has_drawn_bar && grows < 0).then(|| window.geometry().size);
         toplevel.with_pending_state(|state| {
             state.size = state.size.or(own);
             if let Some(size) = &mut state.size {
