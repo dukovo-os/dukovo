@@ -12,6 +12,10 @@
 //! less, until both have a screen; a scroll that moves less than that with
 //! each frame never comes to a row that is not there.
 //!
+//! A scroll takes the next step when a whole one is due, and not with each
+//! row: a frame with other rows is laid out and drawn as a whole, and one
+//! with the same rows only moves them.
+//!
 //! A scroll that shows blanks for a frame has outrun the steps. Rows that
 //! are described anew at each frame, while nothing moves, are ones whose
 //! place among those wanted changes from fill to fill: see
@@ -40,7 +44,7 @@ pub(super) struct Described {
     /// Whether what is in view has a row that no child shows, as the last
     /// layout found.
     lacks: bool,
-    /// Whether a screen beside the view is not all described yet.
+    /// Whether a step beside the view is due.
     behind: bool,
     /// Whether the next fill takes in a step beside what is described.
     steps: bool,
@@ -107,14 +111,28 @@ impl ListWidget {
         let (view, most) = self.reach();
         let Some(view) = view else { return most };
         let has = self.described_at();
-        let whole = view.clone().all(&has);
-        let start = (most.start..view.start).rev().take_while(|at| has(*at)).last();
-        let end = (view.end..most.end).take_while(|at| has(*at)).last();
-        let mut window = start.unwrap_or(view.start)..end.map_or(view.end, |at| at + 1);
-        if whole && self.described.steps {
+        let mut window = described_around(&view, &most, &has);
+        if self.described.steps && view.clone().all(&has) {
             self.step_beside(&mut window, &view, &most);
         }
         window
+    }
+
+    /// Whether so much beside the view is not described that a step is due:
+    /// a whole one, or what is left before the first entry or after the
+    /// last.
+    fn is_step_due(&self, has: impl Fn(usize) -> bool) -> bool {
+        let (view, most) = self.reach();
+        let Some(view) = view else { return !most.clone().all(has) };
+        let window = described_around(&view, &most, has);
+        let step = STEP * self.viewport.height;
+        let lacks = |from: usize, to: usize| self.entries.top(to) - self.entries.top(from);
+        let before = lacks(most.start, window.start);
+        let after = lacks(window.end, most.end);
+        before >= step
+            || after >= step
+            || before > 0.0 && most.start == 0
+            || after > 0.0 && most.end == self.entries.len()
     }
 
     /// The entries in view, once a layout has found how tall the view and a
@@ -191,7 +209,7 @@ impl ListWidget {
             let wanted = self.wanted();
             let mut places = wanted.iter().filter_map(|entry| self.entries.index_of(*entry));
             let lacks = places.any(|at| !has(at));
-            (lacks, !self.index.zoom.out && !self.reach().1.all(has))
+            (lacks, !self.index.zoom.out && self.is_step_due(has))
         };
         self.described.lacks = lacks;
         self.described.behind = behind;
@@ -214,4 +232,16 @@ impl ListWidget {
     pub(crate) fn take_step(&mut self) {
         self.described.steps = self.described.behind && !self.described.lacks;
     }
+}
+
+/// The entries next to each other around `view`, and within `most`, that
+/// `has` says are described, with all of `view`.
+fn described_around(
+    view: &Range<usize>,
+    most: &Range<usize>,
+    has: impl Fn(usize) -> bool,
+) -> Range<usize> {
+    let start = (most.start..view.start).rev().take_while(|at| has(*at)).last();
+    let end = (view.end..most.end).take_while(|at| has(*at)).last();
+    start.unwrap_or(view.start)..end.map_or(view.end, |at| at + 1)
 }

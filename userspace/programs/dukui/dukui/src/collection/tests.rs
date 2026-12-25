@@ -548,6 +548,25 @@ fn the_wheel_scrolls_the_list_and_the_rows_it_reaches_are_described() {
     app.expect_none(Role::ListItem, "Note 1");
 }
 
+/// A frame that takes in rows lays the list out and draws it as a whole, so
+/// a slow scroll has most of its frames without one.
+#[test]
+fn a_slow_scroll_takes_in_rows_a_step_at_a_time() {
+    let mut app = showing(1_000, Options::default());
+    app.settle();
+    rows_described();
+    let frames = 60;
+    let with_rows = (0..frames)
+        .filter(|_| {
+            app.scroll(Role::List, "Notes", Vector::new(0.0, 12.0));
+            rows_described() > 0
+        })
+        .count();
+    app.expect_none(Role::ListItem, "Note 1");
+    assert!(with_rows > 0, "the scroll came to rows beyond the first");
+    assert!(with_rows <= frames / 4, "{with_rows} of {frames} frames described rows");
+}
+
 #[test]
 fn arrows_past_the_view_scroll_the_keyboard_s_row_into_sight() {
     let mut app = showing(1_000, Options::default());
@@ -1155,8 +1174,10 @@ fn a_list_draws_its_rows_into_a_scroll_layer_with_a_layer_for_each_header_and_it
     );
     let thumb = list.thumb.as_ref().expect("the bar shows");
     assert!(matches!(thumb.follows, Follows::Thumb(_)));
-    // The rows recorded run a screen past each side of the view.
-    assert!(list.recorded.start < 300 && list.recorded.end > 300 + 2 * view, "{:?}", list.recorded);
+    // The rows recorded run a screen past each side of the view, but for
+    // less than the quarter that the next step takes in.
+    let ahead = 300 + 2 * view - view / 4;
+    assert!(list.recorded.start < 300 && list.recorded.end > ahead, "{:?}", list.recorded);
 }
 
 #[test]
