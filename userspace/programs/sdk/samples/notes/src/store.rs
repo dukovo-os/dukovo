@@ -43,7 +43,10 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
         }
     }
     numbers.sort_unstable_by(|a, b| b.cmp(a));
-    let mut loaded = Loaded { last: numbers.first().copied().unwrap_or(0), ..Loaded::default() };
+    let mut loaded = Loaded {
+        last: numbers.first().copied().unwrap_or(0),
+        ..Loaded::default()
+    };
     for number in numbers.into_iter().take(MOST_NOTES) {
         match read(&path_of(folder, number)) {
             Ok(text) => {

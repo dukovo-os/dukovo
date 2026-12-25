@@ -39,6 +39,7 @@ use dukui::{icon, image};
 
 use crate::desk::Desk;
 use crate::icons::Side;
+use crate::look::{self, Face, plate};
 use crate::notes::Notes;
 use crate::pictures::Own;
 use crate::quick::Quick;
@@ -60,10 +61,12 @@ pub fn desktop(desk: Desk) -> App {
     ];
     let updates = desk.person().administrator;
     let notifyd = desk.places().notifyd.clone();
+    let mut notes = Notes::new(windows, updates, notifyd);
+    notes.steady = desk.steady();
     App::new(ID)
         .model(desk)
         .model(quick)
-        .model(Notes::new(windows, updates, notifyd))
+        .model(notes)
         .shell(|screen| taskbar::on(screen.id))
         .shell(|screen| desktop::on(screen.id))
 }
@@ -92,6 +95,12 @@ fn over(screen: ScreenId, name: &'static str, place: PanelPlace) -> Panel {
 /// `width` of room beside what comes next.
 fn beside<C>(width: f64) -> Element<C> {
     spacer().width(Length::Fixed(width))
+}
+
+/// A link that is pressed: `words`, which send `press`.
+fn pressed_link<C: Commands>(words: Text, press: C) -> Element<C> {
+    let inside = row![beside(3.0), look::link(words.clone()), beside(3.0)].spacing(0.0);
+    plate(Face::Item, words, press).holds([inside])
 }
 
 /// The desktop's own picture `own`, at its size.

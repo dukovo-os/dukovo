@@ -277,6 +277,7 @@ lock-heading = Lock
 lock-screen = Lock the screen
 lock-on-lid = Lock when I close the lid, and whenever it sleeps
 lock-on-sleep = Lock whenever it sleeps
+lock-really = { $after } this computer locks, whatever longer time is chosen.
 lock-most = At most { $minutes ->
     [one] 1 minute
    *[other] { $minutes } minutes
@@ -731,8 +732,8 @@ does-switch = Switch windows
 does-switch-back = Switch windows, the other way
 does-switch-app = Switch the windows of this app
 does-switch-app-back = Switch the windows of this app, the other way
-does-spread = Every window side by side
-does-spread-app = The windows of this app side by side
+does-spread = See every window
+does-spread-app = See the windows of this app
 does-look-through = See the desktop through the windows, while held
 does-close = Close the window
 does-window-menu = The window's menu
@@ -756,7 +757,7 @@ does-search = Search in the Super menu
 does-orb-menu = The Super button's menu
 does-run = Run a command
 does-settings = Settings
-does-clipboard = What was copied before
+does-clipboard = Clipboard history
 does-app = An app of the taskbar, by its place
 does-new-window = A new window of that app
 does-taskbar = To the taskbar's buttons

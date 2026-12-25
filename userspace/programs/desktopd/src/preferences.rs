@@ -361,14 +361,16 @@ impl Preferences {
 
     /// The last [`Write`] ended, with `change` if it was done. After the
     /// last one the settings are as the files have them, so that what could
-    /// not be written shows no longer. Says what else is wrong in them.
-    pub fn wrote(&mut self, change: Option<&Change>) -> Vec<String> {
+    /// not be written shows no longer. Says, as [`Preferences::changed`]
+    /// does, whether they are other than before and what else is wrong in
+    /// them.
+    pub fn wrote(&mut self, change: Option<&Change>) -> (bool, Vec<String>) {
         self.writing = false;
         if let Some(change) = change {
             // It is no news.
             self.watched.wrote(&self.person, change);
         }
-        if self.writes() { Vec::new() } else { self.again().1 }
+        if self.writes() { (false, Vec::new()) } else { self.again() }
     }
 
     /// Has the key `within`.`key` be as `value` makes it of the settings,
@@ -786,6 +788,16 @@ mod tests {
             assert_eq!(pin.is_err(), name == "comma", "what the person asked for is said");
             assert_eq!(fs::read_to_string(set.file()).unwrap() == text, name == "comma");
         }
+    }
+
+    #[test]
+    fn what_another_wrote_during_a_write_of_the_desks_is_said_to_be_other() {
+        let (mut set, _) = files("meanwhile", "{}", "{}");
+        set.pin(Pins::Taskbar, "a/x").unwrap();
+        let change = set.next_write().unwrap().write().unwrap();
+        let text = fs::read_to_string(set.file()).unwrap();
+        fs::write(set.file(), text.replacen('{', r#"{"icons": {"show": false}, "#, 1)).unwrap();
+        assert!(set.wrote(change.as_ref()).0);
     }
 
     #[test]

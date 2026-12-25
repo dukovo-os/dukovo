@@ -287,8 +287,19 @@ impl Copies {
         self.pasted
     }
 
+    /// Whether the pin of the copy `id` can be changed: one more is refused
+    /// where the pinned ones would leave no place for what is copied next.
+    #[must_use]
+    pub fn may_pin(&self, id: u64) -> bool {
+        let pinned = self.history.iter().flatten().filter(|entry| entry.pinned).count();
+        self.entry(id).is_some_and(|entry| entry.pinned) || pinned + 1 < ENTRIES_MOST
+    }
+
     /// Pins the copy `id`, or lets it go with the others again.
     pub fn pin(&mut self, id: u64) {
+        if !self.may_pin(id) {
+            return;
+        }
         let entries = self.history.iter_mut().flatten();
         entries.filter(|entry| entry.id == id).for_each(|entry| entry.pinned = !entry.pinned);
     }

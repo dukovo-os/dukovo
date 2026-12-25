@@ -11,6 +11,7 @@ use dukui::prelude::*;
 use dukui::subscription::every;
 use dukui::{Attributes, TextAlign};
 use serde_json::{Value, json};
+use settings_file::windows;
 
 use super::colors::in_contrast;
 use super::{Group, Page};
@@ -78,7 +79,7 @@ fn seeing() -> Vec<Row> {
             t!("color-filter"),
             [
                 ("none", t!("filter-none")),
-                ("red-green", t!("filter-weak-green")),
+                (windows::FIRST_FILTER, t!("filter-weak-green")),
                 ("red-green-weak-red", t!("filter-weak-red")),
                 ("blue-yellow", t!("filter-weak-blue")),
                 ("grayscale", t!("filter-grayscale")),
@@ -312,7 +313,7 @@ const LOOKS: Duration = Duration::from_secs(3);
 enum ReaderCommand {
     Read(Option<bool>, Voice),
     Look,
-    Seen(Option<bool>),
+    Seen(Option<bool>, Voice),
     Turn(bool),
     Mark(bool),
     Turned(Option<bool>, Result<(), Text>),
@@ -327,7 +328,7 @@ impl Commands for ReaderCommand {
         match self {
             ReaderCommand::Read(..) => "reader.read",
             ReaderCommand::Look => "reader.look",
-            ReaderCommand::Seen(_) => "reader.seen",
+            ReaderCommand::Seen(..) => "reader.seen",
             ReaderCommand::Turn(_) => "reader.turn",
             ReaderCommand::Mark(_) => "reader.mark",
             ReaderCommand::Turned(..) => "reader.turned",
@@ -342,7 +343,7 @@ impl Commands for ReaderCommand {
         match self {
             ReaderCommand::Read(..)
             | ReaderCommand::Look
-            | ReaderCommand::Seen(_)
+            | ReaderCommand::Seen(..)
             | ReaderCommand::Turned(..)
             | ReaderCommand::Saved(..) => Attributes::new().internal(),
             _ => Attributes::new(),
@@ -527,13 +528,23 @@ impl Component for Reader {
             }
             ReaderCommand::Look => {
                 let computer = self.store.get().computer().clone();
-                cx.spawn_blocking(move || host::reader_on(&computer), ReaderCommand::Seen);
+                cx.spawn_blocking(
+                    move || (host::reader_on(&computer), host::voice(&computer)),
+                    |(on, voice)| ReaderCommand::Seen(on, voice),
+                );
             }
             // Without an answer, as while sessiond starts again, the switch
             // stays as it was.
-            ReaderCommand::Seen(on) => {
+            ReaderCommand::Seen(on, voice) => {
                 if !self.turning {
                     self.on = on.or(self.on);
+                }
+                // What the person picked and did not save stays picked.
+                if !self.saving && self.saved.is_some() {
+                    if self.saved.as_ref() == Some(&self.shown) {
+                        self.shown = voice.clone();
+                    }
+                    self.saved = Some(voice);
                 }
             }
             ReaderCommand::Turn(on) => {
@@ -573,10 +584,12 @@ impl Component for Reader {
             }
             ReaderCommand::Saved(voice, done) => {
                 (self.saving, self.trouble) = (false, None);
-                if let Outcome::Failed(why) = done {
-                    self.refused(why, cx);
+                match done {
+                    Outcome::Done => self.shown = voice.clone(),
+                    Outcome::Canceled => {}
+                    Outcome::Failed(why) => self.refused(why, cx),
                 }
-                (self.shown, self.saved) = (voice.clone(), Some(voice));
+                self.saved = Some(voice);
             }
         }
     }

@@ -20,7 +20,10 @@ fn a_task_is_added_found_by_the_filter_and_finished() {
     app.expect_none(Role::Row, "Water the plants");
     app.click(Role::Row, "Call the bakery");
     app.click(Role::Button, "Finish");
-    assert!(!app.find(Role::Button, "Finish").is_enabled(), "it is done already");
+    assert!(
+        !app.find(Role::Button, "Finish").is_enabled(),
+        "it is done already"
+    );
     let kept = app.stored::<Tasks>();
     assert_eq!(kept.tasks.len(), 2);
     assert!(kept.tasks[1].done && !kept.tasks[0].done);

@@ -60,7 +60,7 @@ impl Desk {
 
     /// When the history has something to drop next.
     pub(super) fn copies_due(&self) -> Option<DateTime> {
-        self.copies.due(self.copies_stay(), Desk::copies_now(self.clock.time_of(self.now)))
+        self.copies.due(self.copies_stay(), Desk::copies_now(self.clock.wall))
     }
 
     /// The window server told how the last copy is.
@@ -144,7 +144,12 @@ impl Desk {
                 cx.ask_shell(ShellRequest::OfferCopy { offer, instead: None });
                 self.copies.holds(contents);
             }
-            CopiesCommand::Pin(id) => self.copies.pin(id),
+            CopiesCommand::Pin(id) => {
+                if !self.copies.may_pin(id) {
+                    self.refused(t!("copies-pins-full"));
+                }
+                self.copies.pin(id);
+            }
             CopiesCommand::Remove(id) => self.remove_copies(Some(id), cx),
             CopiesCommand::Clear => self.remove_copies(None, cx),
         }

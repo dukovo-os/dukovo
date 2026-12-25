@@ -45,6 +45,7 @@ use display::abi::{
     CARD_SHARED_PAGES, DisplayEvent, EVENT_BACK, EVENT_BEAT, EVENT_FAILED, EVENT_FRONT,
     EVENT_OVERFLOW, EVENT_SCREEN, EVENT_SHOWN, FORMAT_ARGB8888, FORMAT_XRGB8888, NEWEST_WINS,
     NO_WAIT, NOW, PLANE_CHANGED, PLANE_HOT_SPOT, PLANE_PICTURE, PLANE_PIPE, PLANE_POINTER,
+    REASON_NO_THING, REASON_UNPLUGGED,
 };
 use display::outputs::{self, Found};
 use display::wire::{self, ChangeBytes};
@@ -377,6 +378,13 @@ fn in_back(made: &Result<(), Unmade>) -> bool {
     matches!(made, Err(Unmade::Failed(error)) if error.raw_os_error() == Some(libc::EBUSY))
 }
 
+/// Whether a change that was refused for `reason` was for a screen that has
+/// no monitor any more, or for a card that is gone: the event that says so is
+/// on its way.
+fn is_gone(reason: u32) -> bool {
+    matches!(reason, REASON_UNPLUGGED | REASON_NO_THING)
+}
+
 /// A change's failure, as the screens'.
 fn unmade(unmade: Unmade) -> Failed {
     match unmade {
@@ -400,6 +408,13 @@ pub struct Screens<L: Link> {
     /// sessiond lends it the front. Frames alone show nothing then, so
     /// the front's coming arranges the screens again.
     unset: bool,
+    /// Whether a monitor went that a screen here still shows on. The layer
+    /// refuses each change until the screens are arranged without it, for
+    /// which its event is on the way: no frame is drawn before that.
+    outdated: bool,
+    /// The pictures and values of screens that went, which the layer keeps
+    /// while the state it was last given has them.
+    unused: Vec<u32>,
     /// The cookie of the last change.
     cookie: u64,
     /// Which screen the pointer was last put on.
@@ -433,6 +448,8 @@ where
             shown: Vec::new(),
             front: true,
             unset: false,
+            outdated: false,
+            unused: Vec::new(),
             cookie: 0,
             pointed: None,
             filter: None,
@@ -616,6 +633,7 @@ where
         set: &ScreensSet,
     ) -> Result<Vec<String>, Failed> {
         let mut said = Vec::new();
+        self.outdated = false;
         let screens_before = shell.windows.screens();
         let mut found = Found::read(&self.holder)?;
         let named = self.choose(&mut found, set, &mut said)?;
@@ -687,16 +705,29 @@ where
             picturing: None,
         };
         self.first_frames(renderer, &scene)?;
-        // The change above stopped showing them.
         for mut gone in before {
             gone.waiting.discard();
             let pointer = gone.pointer.iter().flat_map(|pointer| pointer.pictures.numbers());
             let own = gone.pictures.numbers().chain(pointer).chain(gone.direct.numbers());
-            for number in own.chain([gone.mode_value]) {
-                self.holder.drop_object(number)?;
+            self.unused.extend(own.chain([gone.mode_value]));
+        }
+        self.drop_unused()?;
+        Ok(said)
+    }
+
+    /// Lets go of what the screens that went had. The change of the first
+    /// frames stopped showing it; where that one was not made, it is let go
+    /// of after the next.
+    fn drop_unused(&mut self) -> io::Result<()> {
+        for number in core::mem::take(&mut self.unused) {
+            match self.holder.drop_object(number) {
+                Err(error) if error.raw_os_error() == Some(libc::EBUSY) => {
+                    self.unused.push(number);
+                }
+                dropped => dropped?,
             }
         }
-        Ok(said)
+        Ok(())
     }
 
     /// The name and the monitor of every screen a monitor is plugged into,
@@ -867,7 +898,16 @@ where
             self.front = false;
             return Ok(());
         }
+        self.outdated = matches!(made, Err(Unmade::Refused { reason, .. }) if is_gone(reason));
+        if self.outdated {
+            return Ok(());
+        }
         made.map_err(unmade)
+    }
+
+    /// Whether a frame that is drawn shows.
+    fn shows(&self) -> bool {
+        self.front && !self.outdated
     }
 
     /// What `event` of the layer's means: the screens take from it what
@@ -972,7 +1012,7 @@ where
     /// When the next frame is to be drawn, on the monotonic clock, if
     /// one is due.
     pub fn due(&mut self, now_ns: u64) -> Option<u64> {
-        if !self.front {
+        if !self.shows() {
             return None;
         }
         self.shown.iter_mut().filter_map(|screen| screen.pace.due(now_ns)).min()
@@ -981,7 +1021,7 @@ where
     /// The output of each screen that [`Screens::draw`] draws a frame for at
     /// `now_ns`.
     pub fn drawn_at(&mut self, now_ns: u64) -> Vec<Output> {
-        let shown = if self.front { &mut self.shown[..] } else { &mut [] };
+        let shown = if self.shows() { &mut self.shown[..] } else { &mut [] };
         let due = |screen: &mut Screen<L>| {
             let is_due = screen.pace.due(now_ns).is_some_and(|due| due <= now_ns);
             is_due.then(|| screen.output.clone())
@@ -1002,7 +1042,7 @@ where
         pointing: &Pointing<'_>,
         now_ns: u64,
     ) -> Result<(), Failed> {
-        if !self.front {
+        if !self.shows() {
             return Ok(());
         }
         let on = self.on(pointing.at);
@@ -1026,6 +1066,12 @@ where
                     // The layer's event that says so is on its way.
                     self.shown[at].lost();
                     self.front = false;
+                    return Ok(());
+                }
+                Err(Failed::Refused(_, reason)) if is_gone(reason) => {
+                    // As in `first_frames`: the event arranges the screens.
+                    self.shown[at].lost();
+                    self.outdated = true;
                     return Ok(());
                 }
                 Err(failed) => {
@@ -1065,7 +1111,7 @@ where
     /// Whether the screen the place `at` of the desktop is on has had a
     /// frame drawn since anything it shows last changed.
     pub fn is_drawn(&self, at: Point<f64, Logical>) -> bool {
-        self.front && self.on(at).is_some_and(|at| !self.shown[at].pace.is_stale())
+        self.shows() && self.on(at).is_some_and(|at| !self.shown[at].pace.is_stale())
     }
 
     /// The place nearest to `at` that is on a screen.

@@ -26,13 +26,17 @@ use crate::identity::{self, Maps};
 use crate::kit::{self, Kit};
 use crate::patches::{self, Settled, toml_text};
 use crate::toolchain::{self, compiler_name};
-use crate::{Context, Error, Result, TARGET, lock};
+use crate::{Context, Error, Result, TARGET, given};
 
 /// The variable that makes `dukovo` run rustc for Cargo, and holds the
 /// [`Maps`] of the build.
 pub const MAPS: &str = "DUKOVO_RUSTC_MAPS";
 /// The wrapper Cargo would have run rustc through otherwise.
 pub const NEXT: &str = "DUKOVO_RUSTC_NEXT_WRAPPER";
+
+/// The variable that says to the Cargo of the SDK's toolchain that it is
+/// given the SDK's crates already ([`crate::as_cargo`]).
+pub(crate) const GIVEN: &str = "DUKOVO_CARGO_GIVEN";
 
 /// What the project's folder is called in what a build writes.
 pub const APP: &str = "/app";
@@ -175,21 +179,9 @@ impl Cargo<'_> {
     /// `subcommand` on the app's package, given DukUI.
     #[must_use]
     pub fn host(&self, subcommand: &str) -> Command {
-        let mut given = self.kit.given();
-        let lock = self.package.workspace.join(kit::LOCK);
-        if !lock.exists() {
-            // An app that is tested before it is built takes the crates the
-            // SDK was tried with too, and not the newest there are. If it
-            // cannot, `subcommand` says why.
-            let _ = self.begin_lock(&lock);
-            let mut settles = self.plain("metadata");
-            settles.args(["--format-version", "1"]).args(patches::configs(&given));
-            let _ = settles.stdin(Stdio::null()).output();
-        }
-        // Cargo warns of each crate it is given that the app does not use.
-        if let Ok(lock) = std::fs::read_to_string(&lock) {
-            given = patches::reached(&given, &lock, &self.package.name).unwrap_or(given);
-        }
+        // An app that is tested before it is built takes the crates the SDK
+        // was tried with too, and not the newest there are.
+        let given = given::given(self.kit, &self.package.workspace, true, |sub| self.plain(sub));
         let mut cmd = self.plain(subcommand);
         cmd.args(patches::configs(&given));
         cmd
@@ -288,9 +280,10 @@ impl Cargo<'_> {
     pub fn settle(&self, say: &dyn Fn(&str)) -> Result<Crates> {
         let lock = self.package.workspace.join(kit::LOCK);
         if !lock.exists() {
-            self.begin_lock(&lock)?;
+            given::begin_lock(self.kit, &self.package.workspace)?;
         }
-        let (given, changed) = (self.kit.given(), self.kit.changed());
+        let given = given::offered(self.kit, &self.package.workspace);
+        let changed = self.kit.changed();
         let arguments = patches::configs(&given);
         let patches = (&*given, &*changed);
         let settled = patches::settle(&lock, &self.package.name, patches, say, |subcommand| {
@@ -319,18 +312,6 @@ impl Cargo<'_> {
             write(&note, &from.unwrap_or_default())?;
         }
         Ok(ours)
-    }
-
-    /// Writes the lock the app begins with, the one the SDK was tried with:
-    /// Cargo keeps the entries the app uses, adds its own and drops the
-    /// rest. A crate the app changes itself is left out of it, since Cargo
-    /// takes a `[patch]` of another version than the lock's for one that is
-    /// not used.
-    fn begin_lock(&self, lock: &Path) -> Result<()> {
-        let own = patches::own(&read(&self.package.workspace.join("Cargo.toml"))?);
-        let ours = self.kit.folder.join(kit::LOCK);
-        let text = lock::without(&read(&ours)?, &own).context(|| ours.display().to_string())?;
-        write(lock, &text)
     }
 
     /// Takes away what was built with another package of the same SDK, or
@@ -401,7 +382,7 @@ impl Cargo<'_> {
     /// through this program.
     fn plain(&self, subcommand: &str) -> Command {
         let mut cmd = Command::new("cargo");
-        cmd.arg(subcommand).arg("--manifest-path").arg(&self.package.manifest);
+        cmd.arg(subcommand).arg("--manifest-path").arg(&self.package.manifest).env(GIVEN, "1");
         if let Some(next) = std::env::var_os("RUSTC_WRAPPER").filter(|next| !next.is_empty()) {
             cmd.env(NEXT, next);
         }
@@ -588,11 +569,11 @@ mod tests {
     fn a_new_lock_holds_the_sdks_versions_but_of_a_crate_the_app_changes_itself() {
         let scratch = Scratch::new("lock");
         let lock = scratch.package.workspace.join(kit::LOCK);
-        scratch.cargo().begin_lock(&lock).unwrap();
+        given::begin_lock(&scratch.kit, &scratch.package.workspace).unwrap();
         let text = read(&lock).unwrap();
         assert!(text.contains("\"mio\"") && text.contains("\"serde\""), "{text}");
         write(&scratch.package.manifest, "[patch.crates-io]\nmio = { path = \"mio\" }\n").unwrap();
-        scratch.cargo().begin_lock(&lock).unwrap();
+        given::begin_lock(&scratch.kit, &scratch.package.workspace).unwrap();
         let text = read(&lock).unwrap();
         assert!(!text.contains("\"mio\"") && text.contains("\"serde\""), "{text}");
     }

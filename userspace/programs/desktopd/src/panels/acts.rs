@@ -28,6 +28,8 @@ pub(super) fn act<T: Component>(
         Action::Details(id) => super_menu::open(&At::Details(id), screen, desk, cx),
         Action::Uninstall(id) => remove::open(id, screen, desk, cx),
         Action::Run => run::open(screen, desk, cx),
+        Action::UpdateAndRestart => leave::open_to_update(screen, desk, cx),
+        Action::RunLine { line, terminal } => run::start(&line, terminal, screen, desk, cx),
         Action::Edit(menu, lines) => edit::open(menu, lines, screen, None, desk, cx),
         Action::Session(ask) if leave::asks_first(ask) => leave::open(ask, screen, desk, cx),
         Action::EveryWindow => views::spread(screen, desk, cx),

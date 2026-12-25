@@ -174,7 +174,7 @@ mod windows_tests;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-pub use app::{TestApp, TestWindow};
+pub use app::{TestApp, TestWindow, advanced};
 pub use chains::{ChainMark, ChainRecord, OpenedLink};
 pub use dukui_text::Direction;
 pub use effects::{Effects, SpawnedTask};

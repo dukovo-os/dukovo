@@ -346,6 +346,14 @@ fn the_person_gives_an_application_the_full_bar_from_the_window_menu_and_takes_i
     // asked to draw its window so. The choice is there to be kept in
     // the person's settings, once.
     assert_eq!(world.ask(&program, |client| client.bar().unwrap()), Some(FULL_BAR));
+    // Its frame stays as high as it was: the program chose the size, and
+    // draws fewer rows for the bar's.
+    let heard = world.told(&program);
+    let last = heard.iter().rev().find_map(|heard| match heard {
+        Heard::Size { width, height, .. } => Some((*width as u32, *height as u32)),
+        _ => None,
+    });
+    assert_eq!(last, Some(FULL), "{heard:?}");
     assert_eq!(world.desktop.chosen(), [(APP.to_owned(), false)]);
     assert!(world.desktop.chosen().is_empty());
     world.show(&program, FULL, 8);

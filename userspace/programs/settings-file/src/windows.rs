@@ -34,6 +34,10 @@ pub const SYSTEM: &str = "/system/settings/windowd.json";
 /// The person's own, below their home folder.
 pub const PERSONAL: &str = ".config/windowd.json";
 
+/// The color filter that Settings lists first, which the switch of the color
+/// filters turns on where none was chosen.
+pub const FIRST_FILTER: &str = "red-green";
+
 /// What a key takes, with what it is as built.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Takes {

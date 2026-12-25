@@ -130,10 +130,20 @@ fn as_built(settings: &Settings, apps: bool) -> Vec<(Change, Change)> {
 }
 
 /// Puts back what of the page is notifyd's, and gives what undoes that.
-fn put_back(socket: &Path, apps: bool) -> Result<Vec<Change>, Text> {
-    let (changes, undoes) = as_built(&hear(socket)?, apps).into_iter().unzip();
-    make(socket, changes)?;
-    Ok(undoes)
+/// What was done before a refusal can be undone like the rest.
+fn put_back(socket: &Path, apps: bool) -> (Vec<Change>, Option<Text>) {
+    let settings = match hear(socket) {
+        Ok(settings) => settings,
+        Err(why) => return (Vec::new(), Some(why)),
+    };
+    let mut undoes = Vec::new();
+    for (change, undo) in as_built(&settings, apps) {
+        if let Err(why) = make(socket, vec![change]) {
+            return (undoes, Some(why));
+        }
+        undoes.push(undo);
+    }
+    (undoes, None)
 }
 
 fn undo(socket: &Path, changes: Vec<Change>) -> Result<(), Text> {

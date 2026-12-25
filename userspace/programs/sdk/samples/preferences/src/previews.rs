@@ -5,7 +5,10 @@ use super::*;
 
 /// The app with `glasses` counted.
 fn counted(glasses: u32) -> App {
-    app().window(move || Water { glasses, ..Water::new() })
+    app().window(move || Water {
+        glasses,
+        ..Water::new()
+    })
 }
 
 #[dukui::preview]

@@ -5,9 +5,7 @@
 //! column is where reading starts, so that the caller swaps the arrows to
 //! the sides in a language read from the right.
 
-use std::time::Duration;
-
-use dukui::prelude::DateTime;
+use std::time::{Duration, Instant};
 
 use super::{Deed, Icon, Surface};
 
@@ -63,7 +61,7 @@ pub enum Key {
 
 /// The letters typed a moment ago.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Typed(Option<(String, DateTime)>);
+pub struct Typed(Option<(String, Instant)>);
 
 /// The order of the grid: down the first column, then the next.
 fn order(icon: &Icon) -> (f64, f64) {
@@ -127,7 +125,7 @@ impl Surface {
 
     /// Does what `key` asks at `now`, with Shift held if `shift`: what is
     /// not the model's own to do.
-    pub fn key(&mut self, key: &Key, shift: bool, icons: &[Icon], now: DateTime) -> Option<Deed> {
+    pub fn key(&mut self, key: &Key, shift: bool, icons: &[Icon], now: Instant) -> Option<Deed> {
         let focused = self.focus.as_deref();
         let focused = focused.and_then(|id| icons.iter().find(|icon| icon.launcher() == id));
         let id = |icon: &Icon| icon.launcher().to_owned();
@@ -197,8 +195,9 @@ impl Surface {
     }
 
     /// Jumps to a name that starts with what was typed in the last moment.
-    fn jump(&mut self, letters: &str, icons: &[Icon], now: DateTime) {
-        let before = self.typed.0.take().filter(|(_, then)| now.since(*then) <= WORD);
+    fn jump(&mut self, letters: &str, icons: &[Icon], now: Instant) {
+        let before =
+            self.typed.0.take().filter(|(_, then)| now.saturating_duration_since(*then) <= WORD);
         let mut word = before.map_or_else(String::new, |(word, _)| word);
         let fresh = word.is_empty();
         word.extend(letters.chars().flat_map(char::to_lowercase));

@@ -481,7 +481,7 @@ mod tests {
                 !path.split('/').any(|part| part == "target" || part == ".tests")
                     && !path.ends_with("Cargo.lock")
                     && !path.ends_with('/')
-                    && path != ".gitattributes"
+                    && ![".gitattributes", "rustfmt.toml"].contains(&path.as_str())
             })
             .collect();
         let mut listed: Vec<String> = SAMPLES

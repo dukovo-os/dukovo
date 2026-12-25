@@ -9,6 +9,7 @@ use dukui::prelude::*;
 use dukui::shell::ScreenId;
 use dukui::widget::KeyCode;
 use dukui::{Attributes, CommandState, Commands};
+use std::time::Instant;
 
 use crate::desk::{Desk, DeskCommand, DesktopCommand};
 use crate::desktop_icons::edit::Change;
@@ -77,15 +78,16 @@ impl SetsValue<String> for AddCommand {
 struct Add {
     desk: Shared<Desk>,
     typed: String,
-    /// The place of the chosen app in the list.
-    chosen: usize,
+    /// The ID of the chosen app; none while it is the first of the list. A
+    /// place would name another app once one is installed or removed.
+    chosen: Option<String>,
     /// The last press on an app, for a second one to add it.
-    last: Option<(usize, DateTime)>,
+    last: Option<(String, Instant)>,
 }
 
 /// Opens the dialog on `screen`.
 pub(super) fn open<T: Component>(screen: ScreenId, desk: &Shared<Desk>, cx: &mut Cx<T>) {
-    let add = Add { desk: desk.clone(), typed: String::new(), chosen: 0, last: None };
+    let add = Add { desk: desk.clone(), typed: String::new(), chosen: None, last: None };
     let panel = dialog::panel(&desk.get(), screen, "add", false);
     cx.open_window(Window::new(add).panel(panel).unique("add"));
 }
@@ -105,10 +107,19 @@ fn said(desk: &Desk, id: &str, name: &str) -> Text {
 }
 
 impl Add {
+    /// The place of the chosen app in `found`, if it is still there.
+    fn place(&self, found: &[(String, String)]) -> Option<usize> {
+        match &self.chosen {
+            Some(chosen) => found.iter().position(|(id, _)| id == chosen),
+            None => (!found.is_empty()).then_some(0),
+        }
+    }
+
     /// The ID of the chosen app, if the list has one.
     fn pick(&self) -> Option<String> {
         let found = self.desk.get().apps_named(&self.typed);
-        found.into_iter().nth(self.chosen).map(|(id, _)| id)
+        let at = self.place(&found)?;
+        found.into_iter().nth(at).map(|(id, _)| id)
     }
 
     fn go(&self, cx: &mut Cx<Add>) {
@@ -121,7 +132,12 @@ impl Add {
     }
 
     /// The line of the app `id`, which is number `at` of `of`.
-    fn line(&self, desk: &Desk, at: usize, of: usize, id: &str, name: &str) -> Element<AddCommand> {
+    fn line(
+        desk: &Desk,
+        (at, of, chosen): (usize, usize, bool),
+        id: &str,
+        name: &str,
+    ) -> Element<AddCommand> {
         let marked = there(desk, id).then(|| text(t!("on-the-desktop")).caption().into_element());
         let words = text(Text::data(name)).into_element().width(Length::Fill);
         let content = dukui::row(
@@ -135,7 +151,7 @@ impl Add {
             window: at as u64,
             face: Face::Line,
             name: said(desk, id, name),
-            chosen: at == self.chosen,
+            chosen,
             position: Some((at + 1, of)),
             acts: Acts { hover: None, press: AddCommand::Press, middle: None, menu: None },
         };
@@ -146,12 +162,14 @@ impl Add {
     /// says it, as the focus stays in the field.
     fn moved(&self, cx: &mut Cx<Add>) {
         let desk = self.desk.get();
-        let Some((id, name)) = desk.apps_named(&self.typed).into_iter().nth(self.chosen) else {
+        let found = desk.apps_named(&self.typed);
+        let Some((at, (id, name))) = self.place(&found).and_then(|at| Some((at, found.get(at)?)))
+        else {
             cx.announce(t!("nothing-found"));
             return;
         };
-        cx.announce(said(&desk, &id, &name));
-        cx.scroll_into_sight(self.chosen);
+        cx.announce(said(&desk, id, name));
+        cx.scroll_into_sight(at);
     }
 }
 
@@ -162,8 +180,10 @@ impl Component for Add {
         let desk = self.desk.get();
         let found = desk.apps_named(&self.typed);
         let of = found.len();
+        let chosen = self.place(&found);
         let lines = found.iter().enumerate();
-        let lines = lines.map(|(at, (id, name))| self.line(&desk, at, of, id, name));
+        let lines =
+            lines.map(|(at, (id, name))| Add::line(&desk, (at, of, chosen == Some(at)), id, name));
         let list = dukui::col(lines).spacing(1.0).width(Length::Fill);
         let list = listed(t!("all-apps"), list.into_element());
         let field = text_field(&self.typed, AddCommand::Typed)
@@ -198,27 +218,29 @@ impl Component for Add {
     fn run(&mut self, command: AddCommand, cx: &mut Cx<Add>) {
         match command {
             AddCommand::Typed(typed) => {
-                (self.typed, self.chosen) = (typed, 0);
+                (self.typed, self.chosen) = (typed, None);
                 self.moved(cx);
             }
             AddCommand::Step(by) => {
-                let last = self.desk.get().apps_named(&self.typed).len().saturating_sub(1);
-                let to = self.chosen.saturating_add_signed(by as isize);
-                self.chosen = to.min(last);
+                let found = self.desk.get().apps_named(&self.typed);
+                let at = self.place(&found).unwrap_or(0).saturating_add_signed(by as isize);
+                let at = at.min(found.len().saturating_sub(1));
+                self.chosen = found.into_iter().nth(at).map(|(id, _)| id);
                 self.moved(cx);
             }
             AddCommand::Press(at) => {
                 let at = usize::try_from(at).unwrap_or(usize::MAX);
-                let now = cx.now();
-                let twice = self
-                    .last
-                    .take()
-                    .is_some_and(|(last, then)| last == at && now.since(then) <= DOUBLE_PRESS);
-                self.chosen = at;
+                let found = self.desk.get().apps_named(&self.typed);
+                let Some((id, _)) = found.into_iter().nth(at) else { return };
+                let now = self.desk.get().steady().now();
+                let twice = self.last.take().is_some_and(|(last, then)| {
+                    last == id && now.saturating_duration_since(then) <= DOUBLE_PRESS
+                });
+                self.chosen = Some(id.clone());
                 if twice {
                     self.go(cx);
                 } else {
-                    self.last = Some((at, now));
+                    self.last = Some((id, now));
                 }
             }
             AddCommand::Go => self.go(cx),

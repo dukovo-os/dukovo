@@ -112,7 +112,10 @@ impl Notes {
 
     fn row(&self, note: u32) -> Element<NotesCommand> {
         let title = title_of(&self.notes[&note]);
-        text(title.clone()).single_line().tooltip(title).padding(Space::Related)
+        text(title.clone())
+            .single_line()
+            .tooltip(title)
+            .padding(Space::Related)
     }
 
     fn editor(&self) -> Element<NotesCommand> {
@@ -143,7 +146,10 @@ impl Component for Notes {
     fn view(&self) -> Element<NotesCommand> {
         let problems = col![
             self.error.as_ref().map(|reason| {
-                info_bar(InfoKind::Error, t!("notes-disk-error", reason = Text::data(reason)))
+                info_bar(
+                    InfoKind::Error,
+                    t!("notes-disk-error", reason = Text::data(reason)),
+                )
             }),
             (self.unread > 0)
                 .then(|| { info_bar(InfoKind::Warning, t!("notes-unread", count = self.unread)) }),
@@ -200,7 +206,11 @@ impl Component for Notes {
             }
             NotesCommand::Select(change) => self.selection.apply(change),
             NotesCommand::Loaded(found) => match found.into_inner() {
-                Ok(Loaded { notes, last, unread }) => {
+                Ok(Loaded {
+                    notes,
+                    last,
+                    unread,
+                }) => {
                     self.notes = notes;
                     self.last = last;
                     self.unread = unread;
@@ -239,7 +249,10 @@ impl Component for Notes {
 }
 
 fn notes() -> App {
-    App::new("org.example.notes").window(Notes::default).single_window()
+    App::new("org.example.notes")
+        // The notes are in one window: New Window opens no other.
+        .window(Notes::default)
+        .single_window()
 }
 
 fn main() -> dukui::Result {

@@ -7,9 +7,9 @@
 //! server's drag, of which only its end comes here ([`super::grid`]).
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use dukui::layout::{Point, Rect, Size};
-use dukui::prelude::DateTime;
 
 use super::{Deed, Icon, Surface};
 use crate::overview::DOUBLE_PRESS;
@@ -38,7 +38,7 @@ enum Press {
 pub struct Pointer {
     press: Option<Press>,
     /// The last press on an icon, for a second one to open it.
-    last: Option<(String, DateTime)>,
+    last: Option<(String, Instant)>,
 }
 
 impl Pointer {
@@ -130,7 +130,7 @@ impl Surface {
 
     /// The button came up over the icon `hit`, or over none, at `now`;
     /// with `one_press` one press opens.
-    pub fn up(&mut self, hit: Option<&str>, now: DateTime, one_press: bool) -> Option<Deed> {
+    pub fn up(&mut self, hit: Option<&str>, now: Instant, one_press: bool) -> Option<Deed> {
         let press = self.pointer.press.take()?;
         let Press::Icon { launcher, held } = press else { return None };
         if hit != Some(launcher.as_str()) || held.control || held.shift {
@@ -139,8 +139,9 @@ impl Surface {
         // One of several that is pressed without a drag is chosen alone.
         self.only(&launcher);
         let last = self.pointer.last.take();
-        let twice =
-            last.is_some_and(|(id, then)| id == launcher && now.since(then) <= DOUBLE_PRESS);
+        let twice = last.is_some_and(|(id, then)| {
+            id == launcher && now.saturating_duration_since(then) <= DOUBLE_PRESS
+        });
         if one_press || twice {
             return Some(Deed::Open(vec![launcher]));
         }

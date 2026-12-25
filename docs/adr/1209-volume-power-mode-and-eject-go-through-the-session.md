@@ -32,7 +32,11 @@ server's link, and nobody behind or over SSH does.
   and a profile an administrator chose that is no mode's stays.
 - **Eject.** authd unmounts a volume of volumed(8)'s list, as eject(1)
   does, and tells that person alone, in a notification, that it can be
-  pulled out or which programs still use it.
+  pulled out or which programs still use it. A USB disk is pulled out whole,
+  so its other volumes go with the one that is named: "can be pulled out" is
+  said of a disk with nothing mounted. One that is mounted elsewhere too, as
+  the one that the system runs from is, is not ejected. Where a disk writes for more than a few seconds, the notification
+  says to leave it plugged in, and changes once all is written.
 
 ## Consequences
 
@@ -40,6 +44,9 @@ server's link, and nobody behind or over SSH does.
   profile or the disks: it can ask only what sessiond takes, while its
   person is in front.
 - sessiond never waits for audiod or for a disk that still writes.
+- sessiond's socket is open to every account, so an account has a bound on its
+  connections, and some places are only for root and for the session in front:
+  nobody behind can keep the volume or the lock from the person who is there.
 - volumed's notice that a disk was pulled out too soon goes by what the
   kernel says of the mount, that the disk never saw some of its changes. It
   reads no other account's open files for it, and says nothing of a disk

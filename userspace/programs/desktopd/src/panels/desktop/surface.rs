@@ -24,6 +24,7 @@ use dukui::widget::{
 use super::DesktopCommand;
 use crate::desktop_icons::pointer::Held;
 use crate::desktop_icons::{Arrow, Key};
+use crate::look::letter;
 
 /// What the desktop's ground knows.
 #[derive(Clone, Debug)]
@@ -75,8 +76,8 @@ pub(super) fn key_of(key: &KeyEvent, right_to_left: bool) -> Option<(Key, bool)>
     }
     let found = match key.code() {
         KeyCode::Enter | KeyCode::NumpadEnter if held.alt && !held.control => Key::Details,
-        KeyCode::KeyA if held.control && !held.alt => Key::All,
-        KeyCode::KeyZ if held.control && !held.alt && !held.shift => Key::Undo,
+        _ if letter(key) == Some('a') && held.control && !held.alt => Key::All,
+        _ if letter(key) == Some('z') && held.control && !held.alt && !held.shift => Key::Undo,
         KeyCode::Space if !held.alt => Key::Choose,
         _ if held.alt || held.control => return None,
         KeyCode::Home => Key::Home,

@@ -23,6 +23,7 @@ use super::*;
 use crate::desk::{DeskCommand, Follows};
 use crate::machine::{Battery, Machine, Network, Volume};
 use crate::person::{Person, Places};
+use crate::steady::Steady;
 
 mod bar;
 mod copies;
@@ -129,14 +130,16 @@ impl Stage {
             bundled: home.join("bundled"),
             sessiond: home.join("sessiond"),
             notifyd: Some(home.join("notifyd")).filter(|socket| socket.exists()),
+            updates: home.join("updates-told"),
             programs: vec![home.join("commands"), home.join("bin")],
             commands: home.join("commands"),
             runtime: Some(home.join(".run")),
             started: crate::startup::Started { session: 1, server: 1 },
             home: home.clone(),
         };
-        let mut app =
-            TestApp::new(desktop(Desk::new(person, places, Follows::Nothing(Box::new(machine)))));
+        let mut desk = Desk::new(person, places, Follows::Nothing(Box::new(machine)));
+        desk.count_on(Steady::by(dukui::testing::advanced));
+        let mut app = TestApp::new(desktop(desk));
         app.tell_shell(ShellEvent::Session(ShellSession { front: true, ..Default::default() }));
         Stage { app, home }
     }
@@ -428,4 +431,15 @@ fn a_desktop_with_a_picture_of_its_own_is_given_it_over_that_of_all() {
     let of: Vec<_> = given.iter().map(|&(desktop, color, _)| (desktop, color)).collect();
     assert_eq!(of, [(EVERY_DESKTOP, 0x10_2a4c), (0, 0xff_0000)]);
     assert_eq!(given[1].2, 0, "it comes at once");
+}
+
+#[test]
+fn the_systems_startup_apps_start_when_bundled_lists_nothing_in_time() {
+    let mut stage =
+        Stage::with(r#"{"session": {"startup": ["terminal", "org.example.zed/main"]}}"#);
+    stage.app.advance(Duration::from_secs(9));
+    assert_eq!(stage.launched(), []);
+    stage.app.advance(Duration::from_secs(3));
+    stage.app.settle();
+    assert_eq!(stage.launched(), [("terminal".to_owned(), How::Quiet)]);
 }

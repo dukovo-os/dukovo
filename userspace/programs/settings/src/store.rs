@@ -51,6 +51,11 @@ use crate::machine::Machine;
 /// second at the most.
 const PACE: Duration = Duration::from_millis(100);
 
+/// The color filter, and whether it is on, which quick settings and the
+/// desktop's keys turn.
+pub(crate) const FILTER: Key = Key::Windows("colors.filter");
+pub(crate) const FILTERS_ON: Key = Key::Windows("colors.on");
+
 /// A row's change of a key.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Changes {
@@ -705,11 +710,18 @@ impl Store {
     }
 
     fn set(&mut self, key: Key, value: Value, now: DateTime) {
-        if self.is_fixed(key) || self.value(key) == value {
+        // A filter that is chosen is to show, also where it was turned off.
+        let shows = key == FILTER && value != "none" && !self.is_fixed(FILTERS_ON);
+        let as_is = self.value(key) == value && (!shows || self.value(FILTERS_ON) == json!(true));
+        if self.is_fixed(key) || as_is {
             return;
         }
         let number = value.is_number();
-        let does = Does::Puts(vec![(key, Some(value))]);
+        let mut puts = vec![(key, Some(value))];
+        if shows {
+            puts.push((FILTERS_ON, Some(json!(true))));
+        }
+        let does = Does::Puts(puts);
         if self.paced.as_ref().is_some_and(|write| !does.replaces(&write.does)) {
             self.end_wait();
         }

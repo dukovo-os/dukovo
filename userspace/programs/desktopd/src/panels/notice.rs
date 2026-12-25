@@ -44,6 +44,8 @@ enum NoticeCommand {
     Told(ShellEvent),
     /// It showed for long enough.
     Late,
+    /// The system told of a change.
+    System(SystemEvent),
     /// Show the manual's page of the desktop's keys.
     Keys,
     /// Put back what was removed.
@@ -62,6 +64,7 @@ impl Commands for NoticeCommand {
             NoticeCommand::Look => "notice.look",
             NoticeCommand::Told(_) => "notice.told",
             NoticeCommand::Late => "notice.late",
+            NoticeCommand::System(_) => "notice.system",
             NoticeCommand::Keys => "notice.keys",
             NoticeCommand::Undo => "notice.undo",
             NoticeCommand::OpenThem => "notice.open-them",
@@ -311,6 +314,10 @@ impl Component for Notice {
                 }
             }
             NoticeCommand::Told(_) => {}
+            // The notice's time begins again, as its timer is one of the
+            // wall clock.
+            NoticeCommand::System(SystemEvent::ClockChanged) => self.since = cx.now(),
+            NoticeCommand::System(_) => {}
             NoticeCommand::Late | NoticeCommand::Close => {
                 cx.send(&self.desk, DeskCommand::Read);
             }
@@ -362,6 +369,7 @@ impl Component for Notice {
         subscriptions![
             changes(&self.desk, NoticeCommand::Look),
             shell::events(NoticeCommand::Told),
+            system::events(NoticeCommand::System),
             shown.map(|shown| at(until(shown), |_| NoticeCommand::Late)),
         ]
     }

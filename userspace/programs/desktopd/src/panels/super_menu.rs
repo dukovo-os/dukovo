@@ -17,6 +17,7 @@ use dukui::prelude::*;
 use dukui::shell::{Panel, PanelPlace, ScreenId};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands, icon};
+use notifications::{Change, Request, Switch};
 
 use super::lay::Over;
 use super::{
@@ -26,9 +27,11 @@ use crate::desk::{Desk, DeskCommand, Open, from_seconds};
 use crate::icons::Side;
 use crate::look::{Face, Ground, Plate, Stroke, Way, arrow, ground, plate, strokes, words};
 use crate::menus::{self, Action, Entry, Icon, Line};
+use crate::notes::{Notes, NotesCommand};
 use crate::pictures::Own;
 use crate::preferences::Pins;
 use crate::search::Results;
+use crate::search::Target;
 use crate::super_menu::{
     Area, Group, Item, Key, MARGIN, Menu, Outcome, PLACES, Size as Sizes, Tile, View, size,
 };
@@ -142,6 +145,7 @@ struct DraggedPlace {
 /// The Super menu while it is open.
 pub(super) struct SuperMenu {
     desk: Shared<Desk>,
+    notes: Shared<Notes>,
     screen: ScreenId,
     /// Which opening of the menu this is.
     number: u64,
@@ -173,6 +177,7 @@ fn on(
     let place = place(&held, screen, menu.size());
     let mut shown = SuperMenu {
         desk: desk.clone(),
+        notes: Shared::of_app(),
         screen,
         number,
         menu,
@@ -233,6 +238,17 @@ impl SuperMenu {
         }
     }
 
+    /// The command that shows large, where one is offered.
+    fn large_line(&self) -> Option<String> {
+        if !self.menu.size().large {
+            return None;
+        }
+        match &self.menu.results().get(self.menu.result()?)?.hit.target {
+            Target::Run(line) => Some(line.clone()),
+            _ => None,
+        }
+    }
+
     /// Finds what is chosen, how many rows show, and what can be done with
     /// the app that shows large. Returns the app.
     fn settle(&mut self) -> Option<String> {
@@ -248,6 +264,9 @@ impl SuperMenu {
             }
             lines
         });
+        if let Some(line) = self.large_line() {
+            self.actions = flat(menus::run_line(&line));
+        }
         self.menu.set_actions(self.actions.len());
         self.menu.set_page(self.page());
         self.chosen = self.menu.chosen();
@@ -438,7 +457,7 @@ impl SuperMenu {
             let inside = row![beside(10.0), words(ask.name()), beside(10.0)];
             let power = button(Item::Power, inside.spacing(0.0).align(Align::Center), None);
             let more = button(Item::PowerMenu, arrow(Way::On, Token::Text), Some(24.0))
-                .context_menu(self.menu_of(menus::power()));
+                .context_menu(self.menu_of(menus::power(self.desk.get().update_waits())));
             row![power, more].spacing(0.0)
         });
         row![button(Item::Lock, lock, Some(28.0)), power].spacing(8.0).align(Align::Center)
@@ -514,6 +533,17 @@ impl SuperMenu {
             }
             Outcome::DarkTheme => {
                 cx.send(&desk, DeskCommand::DarkTheme);
+            }
+            // What the tile of quick settings asks.
+            Outcome::DoNotDisturb => {
+                let on = self.notes.get().quiet();
+                let switch = if on { Switch::Off } else { Switch::On };
+                let change = Change::DoNotDisturb(switch);
+                cx.send(&self.notes, NotesCommand::Ask(Request::Set { change }));
+            }
+            Outcome::RunLine(line) => {
+                let run = Action::RunLine { line, terminal: false };
+                acts::act(run, self.screen, &desk, cx);
             }
             Outcome::Run => acts::act(Action::Run, self.screen, &desk, cx),
             Outcome::Settings(page) => {
@@ -603,6 +633,12 @@ impl SuperMenu {
             }
         };
         cx.announce(said);
+        // Where a command alone is offered, that nothing was found is heard
+        // after it.
+        let rows = self.menu.results();
+        if !rows.is_empty() && rows.iter().all(|row| matches!(row.hit.target, Target::Run(_))) {
+            cx.announce(t!("nothing-found"));
+        }
     }
 
     /// Asks for the large icon of `app` and, for "App details", for what
@@ -770,6 +806,12 @@ impl Component for SuperMenu {
                 };
                 let found = self.search();
                 self.menu.refresh(model, size, &found);
+                // "App details" of an app that went would stay empty.
+                if let View::Details(id) = self.menu.view()
+                    && self.desk.get().apps().get(id).is_none()
+                {
+                    self.menu.leave_details();
+                }
                 self.settle();
             }
             // What is not known is not shown.

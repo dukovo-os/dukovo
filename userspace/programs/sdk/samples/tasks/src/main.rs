@@ -68,8 +68,11 @@ impl TasksWindow {
     fn listed(&self) -> Keys<u32> {
         let tasks = self.tasks.get();
         let wanted = self.filter.to_lowercase();
-        let mut listed: Vec<&Task> =
-            tasks.tasks.iter().filter(|task| task.title.to_lowercase().contains(&wanted)).collect();
+        let mut listed: Vec<&Task> = tasks
+            .tasks
+            .iter()
+            .filter(|task| task.title.to_lowercase().contains(&wanted))
+            .collect();
         listed.sort_by(|a, b| {
             self.sorts.compare(a, b, |column, a, b| match column {
                 Column::Title => a.title.cmp(&b.title),
@@ -108,12 +111,18 @@ impl TasksWindow {
             TasksWindow::listed,
             [
                 table_column(t!("tasks-title"), |window: &TasksWindow, number: &u32| {
-                    text(window.title(*number)).single_line().tooltip(window.title(*number))
+                    text(window.title(*number))
+                        .single_line()
+                        .tooltip(window.title(*number))
                 })
                 .width(Length::Share(2))
                 .sort_key(Column::Title),
                 table_column(t!("tasks-added"), |window: &TasksWindow, number: &u32| {
-                    let added = window.tasks.get().task(*number).map(|task| task.added.date());
+                    let added = window
+                        .tasks
+                        .get()
+                        .task(*number)
+                        .map(|task| task.added.date());
                     text(added.map_or_else(
                         || Text::data(""),
                         |date| format::date(date, DateStyle::Medium),
@@ -152,8 +161,12 @@ impl Component for TasksWindow {
             search_field(&self.filter, TasksCommand::SetFilter),
             self.table(),
             wrap![
-                button(TaskCommand::Finish { tasks: selected.clone() }),
-                button(TaskCommand::Reopen { tasks: selected.clone() }),
+                button(TaskCommand::Finish {
+                    tasks: selected.clone()
+                }),
+                button(TaskCommand::Reopen {
+                    tasks: selected.clone()
+                }),
                 button(TaskCommand::Delete { tasks: selected }),
                 button(TaskCommand::ClearFinished),
             ],

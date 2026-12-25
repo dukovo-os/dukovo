@@ -128,8 +128,8 @@ fn sessiond_starts_what_a_launcher_names_and_its_answer_reaches_desktopd() {
     world.desktop.sessiond_is_there(true);
     let [serial, another] = [(); 2].map(|()| desktopd.serial(&mut world));
     desktopd.shell.launch(70, NOTES, "new", "", How::Person, serial).unwrap();
-    // One serial covers one start.
-    desktopd.shell.launch(71, NOTES, "", "", How::Person, serial).unwrap();
+    // Without the person's serial a program opens behind.
+    desktopd.shell.launch(71, NOTES, "", "", How::Person, 0).unwrap();
     desktopd.shell.launch(72, "logs", "boot", "", How::Person, 0).unwrap();
     desktopd.shell.launch(73, "terminal", "", "", How::Administrator, another).unwrap();
     desktopd.catches_up(&mut world);
@@ -164,6 +164,22 @@ fn sessiond_starts_what_a_launcher_names_and_its_answer_reaches_desktopd() {
     assert_eq!(desktopd.told(&mut world), [refused(72, gone), refused(73, gone)]);
     world.desktop.app_started(numbers[2], Ok(41));
     assert_eq!(desktopd.told(&mut world), []);
+}
+
+#[test]
+fn one_press_starts_every_chosen_icon_for_the_person_and_nothing_as_the_administrator() {
+    let (mut world, desktopd) = with_launchers();
+    let serial = desktopd.serial(&mut world);
+    for (token, launcher) in [(70, NOTES), (71, "logs"), (72, NOTES)] {
+        desktopd.shell.launch(token, launcher, "", "", How::Person, serial).unwrap();
+    }
+    desktopd.shell.launch(73, "logs", "", "", How::Administrator, serial).unwrap();
+    desktopd.catches_up(&mut world);
+    let starts = world.desktop.take_launches();
+    assert_eq!(starts.len(), 3);
+    assert!(starts.iter().all(|start| start.by_person), "{starts:?}");
+    let why = "Only the person can start something as the administrator.".to_owned();
+    assert_eq!(desktopd.told(&mut world), [Told::NotLaunched { token: 73, why }]);
 }
 
 #[test]
@@ -525,18 +541,19 @@ fn a_command_that_may_not_run_is_refused_with_words_and_none_runs_without_the_pe
 }
 
 #[test]
-fn one_serial_starts_one_command() {
+fn one_press_starts_the_commands_of_every_chosen_icon() {
     let (mut world, desktopd) = with_launchers();
     let serial = desktopd.serial(&mut world);
     let file = backup().seal().unwrap();
     for token in [70, 71] {
         runs(&desktopd, token, &file, "", serial);
     }
-    let told = desktopd.told(&mut world);
-    assert!(matches!(&told[..], [Told::NotLaunched { token: 71, .. }]), "{told:?}");
+    assert_eq!(desktopd.told(&mut world), []);
     let starts = world.desktop.take_launches();
-    let [start] = &starts[..] else { panic!("{starts:?}") };
-    assert_eq!((&start.command, start.by_person), (&Some(backup()), true));
+    assert_eq!(starts.len(), 2);
+    for start in starts {
+        assert_eq!((start.command, start.by_person), (Some(backup()), true));
+    }
 }
 
 #[test]

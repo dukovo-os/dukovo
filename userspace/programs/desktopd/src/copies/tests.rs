@@ -399,3 +399,16 @@ fn nothing_that_was_copied_is_in_what_the_copies_print() {
     let printed = format!("{copies:?} {:?}", text("hunter2"));
     assert!(!printed.contains("hunter2"), "{printed}");
 }
+
+#[test]
+fn a_pin_that_would_leave_no_place_for_the_next_copy_is_refused() {
+    let mut copies = on();
+    for number in 1..=ENTRIES_MOST {
+        copies_text(&mut copies, number as u32, &number.to_string(), 0);
+        let newest = id(&copies, &number.to_string());
+        assert_eq!(copies.may_pin(newest), number < ENTRIES_MOST);
+        copies.pin(newest);
+    }
+    copies_text(&mut copies, 99, "next", 0);
+    assert!(texts(&copies).contains(&"next".into()));
+}

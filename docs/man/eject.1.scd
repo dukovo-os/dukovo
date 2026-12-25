@@ -18,7 +18,9 @@ out everything it holds, and removes its directory, so that its disk can
 be pulled out safely (ADR 0163). The _volume_ is its label or name
 under _/volumes_ (as *volumed*(8) or Spark mounted it), its path, or a
 disk or partition by its name or its path in _/devices_; a disk's name
-unmounts each of its partitions' volumes.
+unmounts each of its partitions' volumes. A disk on USB is pulled out
+whole, so a volume of it takes the disk's others along, unless the disk is
+mounted elsewhere too, as the one that the system runs from is.
 
 ```
 $ eject DUKOVOUSB
@@ -75,13 +77,17 @@ $ eject CAMERA
 $ eject mmcblk0
 ```
 
-The person in front of a graphical session ejects a volume of *volumed*(8)'s
-list without being an administrator, by the desktop or by *eject* _NAME_
-on *sessiond*(8)'s socket (ADR 1209), which has *authd*(8) do as eject
-does. The answer is _NAME_ *can be pulled out.*, or, where it is in use,
-which programs use it, as _Terminal_ *still uses* _NAME_*.* A
-notification says the same, and where the volume is in use offers *Eject
-again*. A program is named by its app's name, or else by its process's.
+The person in front of a graphical session ejects a volume of
+*volumed*(8)'s list without being an administrator, by the desktop or by
+*eject* _NAME_ on *sessiond*(8)'s socket (ADR 1209), which has
+*authd*(8) do as eject does. The answer is _NAME_ *can be pulled out.*,
+or, where it is in use, which programs use it, as _Terminal_ *still
+uses* _NAME_*.* A notification says the same, names the other volumes
+that went along, and where a volume is in use offers *Eject again*. A
+program is named by its app's name, or else by its process's. Where
+writing takes longer than three seconds, a notification says to leave
+the disk plugged in until then. A volume on a disk that is mounted
+elsewhere too, as the one that the system runs from is, is not ejected so.
 
 # OPTIONS
 
@@ -90,14 +96,13 @@ again*. A program is named by its app's name, or else by its process's.
 
 # EXIT STATUS
 
-0 when every volume named was unmounted, and every drive's medium
-ejected; 1 when none is mounted at _/volumes_ and nothing named is a
-drive, when one could not be unmounted (a file on it is open, or what it
-holds could not be written), when a drive could not eject (its medium or
-a partition of it is in use outside _/volumes_, as swap or a volume
-unlocked, its disc is being burned, or the drive did not answer), or for
-a mistake in the command
-line.
+0 when every volume named was unmounted, with the others of a disk that
+goes whole, and every drive's medium ejected; 1 when none is mounted at
+_/volumes_ and nothing named is a drive, when one could not be unmounted
+(a file on it is open, or what it holds could not be written), when a
+drive could not eject (its medium or a partition of it is in use outside
+_/volumes_, as swap or a volume unlocked, its disc is being burned, or
+the drive did not answer), or for a mistake in the command line.
 
 # SEE ALSO
 

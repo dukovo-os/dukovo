@@ -35,6 +35,11 @@ impl Moving {
     pub fn due(&self) -> Option<DateTime> {
         self.due
     }
+
+    /// Has the keys rest anew from `now`, if the places are still to be sent.
+    pub(super) fn restart(&mut self, now: DateTime) {
+        self.due = self.due.map(|_| now.plus(REST));
+    }
 }
 
 impl Desktop {

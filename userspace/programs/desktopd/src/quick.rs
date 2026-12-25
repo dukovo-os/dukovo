@@ -29,7 +29,10 @@ use dukui::prelude::*;
 use dukui::shell::ScreenId;
 use dukui::{Attributes, ModelCommands, Sender};
 use serde_json::{Value, json};
+use settings_file::before::{self, Kept};
 use settings_file::desktop::{Desktop, TILES, Whose};
+use settings_file::hours::minute_of_day;
+use settings_file::windows::{FIRST_FILTER, Windows};
 use settings_file::{Watched, change, with};
 use supplies::mode::{Mode, Now};
 use sysapi::poll::{PollFd, poll};
@@ -54,9 +57,17 @@ const WORDS_MOST: usize = 200;
 /// For how long what uses power is counted while its list is open.
 const COUNTS_FOR: Duration = Duration::from_secs(3);
 
-/// Where the theme that high contrast took the place of is kept, below the
-/// person's home folder.
-const BEFORE: &str = ".local/state/desktopd/theme-before-contrast";
+/// The keys of windowd.json(5) that the quick settings change.
+const WINDOW_KEYS: [&str; 8] = [
+    "tint.on",
+    "tint.warmth",
+    "look.theme",
+    "look.size",
+    "keyboard.sticky_keys",
+    "magnifier.on",
+    "colors.on",
+    "colors.filter",
+];
 
 /// A switch of the quick settings that is a key of windowd.json(5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,22 +109,15 @@ impl Switch {
         }
     }
 
-    fn key(self) -> (&'static str, &'static str) {
+    /// The key of windowd.json(5) that it turns.
+    fn key(self) -> &'static str {
         match self {
-            Switch::NightLight => ("tint", "on"),
-            Switch::Contrast => ("look", "theme"),
-            Switch::LargeText => ("look", "size"),
-            Switch::StickyKeys => ("keyboard", "sticky_keys"),
-            Switch::Magnifier => ("magnifier", "on"),
-            Switch::Filters => ("colors", "on"),
-        }
-    }
-
-    fn value(self, on: bool) -> Value {
-        match self {
-            Switch::Contrast => if on { "high-contrast" } else { "dark" }.into(),
-            Switch::LargeText => if on { "larger" } else { "normal" }.into(),
-            _ => on.into(),
+            Switch::NightLight => "tint.on",
+            Switch::Contrast => "look.theme",
+            Switch::LargeText => "look.size",
+            Switch::StickyKeys => "keyboard.sticky_keys",
+            Switch::Magnifier => "magnifier.on",
+            Switch::Filters => "colors.on",
         }
     }
 
@@ -271,8 +275,15 @@ struct Settings {
     /// The minutes of the day the night light begins and ends at.
     night_from: Option<u16>,
     night_to: Option<u16>,
-    /// `tint.warmth`, where it is set.
+    /// `tint.warmth`.
     warmth: Option<u64>,
+    /// Those of [`WINDOW_KEYS`] that the system's file fixes.
+    fixed: Vec<&'static str>,
+    /// Whether a color filter is chosen.
+    filtered: bool,
+    /// `look.theme` and `look.size`, to see them change.
+    theme: String,
+    size: String,
     /// What desktop.json(5) sets, or none before it was read.
     desktop: Option<Desktop>,
 }
@@ -336,8 +347,8 @@ pub struct Sources {
     pub cards: PathBuf,
     /// The kernel's processes.
     pub processes: PathBuf,
-    /// Where the theme before high contrast is kept.
-    pub before: PathBuf,
+    /// The person's home folder, where what a switch replaced is kept.
+    pub home: PathBuf,
 }
 
 impl Sources {
@@ -362,7 +373,7 @@ impl Sources {
             desktop: places.home.join(settings_file::desktop::PERSONAL),
             cards: at("/kernel/class/net", "net"),
             processes: at("/processes", "processes"),
-            before: places.home.join(BEFORE),
+            home: places.home.clone(),
         }
     }
 
@@ -372,31 +383,27 @@ impl Sources {
         let volumes = text(&self.volumes)
             .and_then(|text| volumes::read(&text).map_err(|why| log::say(&why)).ok())
             .unwrap_or_default();
-        let settings: Vec<Value> = [&self.personal, &self.system]
-            .into_iter()
-            .filter_map(|path| serde_json::from_str(&text(path)?).ok())
-            .collect();
-        let value =
-            |section: &str, key: &str| settings.iter().find_map(|file| file.get(section)?.get(key));
+        let windows = Windows::read(&self.system, Some(&self.personal));
+        let word = |key: &str| windows.value(key).as_str().unwrap_or_default().to_owned();
+        let filtered = word("colors.filter") != "none";
         let mut on = Switch::AIDS.to_vec();
         on.push(Switch::NightLight);
-        on.retain(|switch| {
-            let (section, key) = switch.key();
-            value(section, key).is_some_and(|value| switch.is_on(value))
+        // A filter that is on with none chosen changes nothing.
+        on.retain(|&switch| {
+            switch.is_on(&windows.value(switch.key())) && (switch != Switch::Filters || filtered)
         });
-        let minute_of = |key: &str| {
-            let (hour, minute) = value("tint", key)?.as_str()?.split_once(':')?;
-            let minute =
-                hour.parse::<u16>().ok()?.checked_mul(60)?.checked_add(minute.parse().ok()?)?;
-            (minute < 24 * 60).then_some(minute)
-        };
+        let minute_of = |key: &str| windows.value(key).as_str().and_then(minute_of_day);
         // What is wrong in it is said when it is read for the desktop.
         let (desktop, _) = Desktop::read(&self.desktop_system, Some(&self.desktop));
         let settings = Settings {
             on,
-            night_from: minute_of("from"),
-            night_to: minute_of("to"),
-            warmth: value("tint", "warmth").and_then(Value::as_u64),
+            night_from: minute_of("tint.from"),
+            night_to: minute_of("tint.to"),
+            warmth: windows.value("tint.warmth").as_u64(),
+            fixed: WINDOW_KEYS.into_iter().filter(|key| windows.is_fixed(key)).collect(),
+            filtered,
+            theme: word("look.theme"),
+            size: word("look.size"),
             desktop: Some(desktop),
         };
         Files {
@@ -457,6 +464,10 @@ pub enum QuickCommand {
     Begin,
     /// Read the files again.
     Look,
+    /// Read how bright the backlight is, which tells nobody of a change.
+    Backlight,
+    /// It was read.
+    Lit(Option<u8>),
     /// They were read.
     Files(Box<Files>),
     /// The panel opened: read all, and ask for the power mode.
@@ -493,8 +504,10 @@ pub enum QuickCommand {
     Rooms(BTreeMap<String, Room>),
     /// A request was answered with words, or refused.
     Answered(Asker, Result<String, Text>),
-    /// Ask for the power mode at the start, for the battery's menu.
-    FirstPower,
+    /// Ask for the power mode, which nobody is told of if it is refused.
+    ReadPower,
+    /// The power mode, if it was told.
+    PowerRead(Option<Now>),
     /// Turn the night light or the dark theme on, or off.
     On(Tile, bool),
     /// The night light this warm.
@@ -520,6 +533,8 @@ impl Commands for QuickCommand {
         match self {
             QuickCommand::Begin => "quick.begin",
             QuickCommand::Look => "quick.look",
+            QuickCommand::Backlight => "quick.backlight",
+            QuickCommand::Lit(_) => "quick.lit",
             QuickCommand::Files(_) => "quick.files",
             QuickCommand::Opened => "quick.opened",
             QuickCommand::Volume(_) => "quick.volume",
@@ -538,7 +553,8 @@ impl Commands for QuickCommand {
             QuickCommand::ReadRooms => "quick.read-rooms",
             QuickCommand::Rooms(_) => "quick.rooms",
             QuickCommand::Answered(..) => "quick.answered",
-            QuickCommand::FirstPower => "quick.first-power",
+            QuickCommand::ReadPower => "quick.read-power",
+            QuickCommand::PowerRead(_) => "quick.power-read",
             QuickCommand::On(..) => "quick.on",
             QuickCommand::Warmth(_) => "quick.warmth",
             QuickCommand::Show(..) => "quick.show",
@@ -691,6 +707,22 @@ impl Quick {
     #[must_use]
     pub fn is_on(&self, switch: Switch) -> bool {
         self.files.settings.on.contains(&switch)
+    }
+
+    /// Whether the system's file fixes what the switch turns, or what it
+    /// would have to choose to turn on.
+    #[must_use]
+    pub fn is_fixed(&self, switch: Switch) -> bool {
+        let settings = &self.files.settings;
+        let chooses = switch == Switch::Filters && !settings.filtered;
+        settings.fixed.contains(&switch.key())
+            || chooses && settings.fixed.contains(&"colors.filter")
+    }
+
+    /// Whether the system's file fixes how warm the night light is.
+    #[must_use]
+    pub fn warmth_fixed(&self) -> bool {
+        self.files.settings.fixed.contains(&"tint.warmth")
     }
 
     /// The minute of the day the night light begins at, if it has hours.
@@ -852,19 +884,83 @@ impl Quick {
         }
     }
 
-    /// Writes a key of the person's windowd.json(5).
-    fn window_key(
-        &mut self,
-        section: &'static str,
-        key: &'static str,
-        value: Value,
-        cx: &mut ModelCx<Quick>,
-    ) {
+    /// Whether the system's file fixes `key`, which is then said.
+    fn refuses(&mut self, key: &str, cx: &mut ModelCx<Quick>) -> bool {
+        if !self.files.settings.fixed.contains(&key) {
+            return false;
+        }
+        let file = self.sources.system.display().to_string();
+        let name = Text::data(key);
+        self.refused(Asker::Settings, t!("setting-fixed", name = name, file = file), cx);
+        true
+    }
+
+    /// Writes keys of the person's windowd.json(5), in one change.
+    fn window_keys(&mut self, keys: Vec<(&'static str, Value)>, cx: &mut ModelCx<Quick>) {
         let path = self.sources.personal.clone();
         let write = move || {
-            change(&path, |before| with(before, &[section], key, &value).map(Some)).map(|_| ())
+            let edit = |before: Option<&str>| {
+                let mut text = before.map(str::to_owned);
+                for (name, value) in &keys {
+                    let (section, key) = name.split_once('.').unwrap_or_default();
+                    text = Some(with(text.as_deref(), &[section], key, value)?);
+                }
+                Ok(text)
+            };
+            change(&path, edit).map(|_| ())
         };
         self.write(Box::new(write), cx);
+    }
+
+    /// Turns a switch, unless what it turns is fixed.
+    fn flip(&mut self, switch: Switch, on: bool, cx: &mut ModelCx<Quick>) {
+        if self.refuses(switch.key(), cx) {
+            return;
+        }
+        let chooses = switch == Switch::Filters && on && !self.files.settings.filtered;
+        if chooses && self.refuses("colors.filter", cx) {
+            return;
+        }
+        self.files.settings.on.retain(|s| *s != switch);
+        if on {
+            self.files.settings.on.push(switch);
+        }
+        match switch {
+            Switch::Contrast => self.turn(Kept::Theme, on, cx),
+            Switch::LargeText => self.turn(Kept::Size, !on, cx),
+            _ if chooses => {
+                self.files.settings.filtered = true;
+                let keys = vec![("colors.filter", FIRST_FILTER.into()), ("colors.on", true.into())];
+                self.window_keys(keys, cx);
+                let name = t!("filter-weak-green");
+                self.said.insert(Asker::Settings, t!("filter-chosen", name = name));
+            }
+            _ => self.window_keys(vec![(switch.key(), on.into())], cx),
+        }
+    }
+
+    /// Has the key of `kept` be the word that replaces, if `away`, or what
+    /// that replaced.
+    fn turn(&mut self, kept: Kept, away: bool, cx: &mut ModelCx<Quick>) {
+        let sources = self.sources.clone();
+        self.write(Box::new(move || turn(&sources, kept, away)), cx);
+    }
+
+    /// Keeps the memories of what the switches replaced true to a change
+    /// that anything made of the files.
+    fn follow_replaced(&self, before: &Settings) {
+        let after = &self.files.settings;
+        for (kept, from, to) in
+            [(Kept::Theme, &before.theme, &after.theme), (Kept::Size, &before.size, &after.size)]
+        {
+            // Only what leaves: whoever turns a switch has remembered what
+            // was there, which these files may have been read before.
+            if from == kept.away()
+                && let Err(why) = before::changed(&self.sources.home, kept, from, to)
+            {
+                log::say(&format!("what {} replaced is not kept: {why}", kept.key()));
+            }
+        }
     }
 
     fn read_rooms(&self, cx: &mut ModelCx<Quick>) {
@@ -920,13 +1016,6 @@ impl Quick {
         self.said.insert(asker, why);
     }
 
-    /// Writes high contrast on, or what there was before it.
-    fn contrast(&mut self, on: bool, cx: &mut ModelCx<Quick>) {
-        let (path, before) = (self.sources.personal.clone(), self.sources.before.clone());
-        let dark = self.sources.system.clone();
-        self.write(Box::new(move || contrast(&path, &dark, &before, on)), cx);
-    }
-
     fn count_uses(&mut self, cx: &mut ModelCx<Quick>) {
         self.uses.clear();
         let processes = self.sources.processes.clone();
@@ -947,32 +1036,23 @@ impl Quick {
     }
 }
 
-/// Writes high contrast in windowd.json at `personal`, keeping at `before`
-/// the theme it takes the place of, or writes that theme again: the one of
-/// `system`'s file, or the dark one, where nothing was kept.
-fn contrast(personal: &Path, system: &Path, before: &Path, on: bool) -> Result<(), String> {
-    let theme_of = |path: &Path| {
-        let file: Value = serde_json::from_str(&text(path)?).ok()?;
-        Some(file.get("look")?.get("theme")?.as_str()?.to_owned())
-    };
-    let theme = if on {
-        let was = theme_of(personal).or_else(|| theme_of(system));
-        if let Some(was) = was.filter(|was| was == "light") {
-            let folder = before.parent().unwrap_or(before);
-            fs::create_dir_all(folder)
-                .and_then(|()| fs::write(before, was))
-                .map_err(|e| format!("{}: {e}", before.display()))?;
-        } else {
-            // What is kept of a time before this one is not of this one.
-            let _ = fs::remove_file(before);
-        }
-        "high-contrast"
-    } else if text(before).as_deref() == Some("light") {
-        "light"
+/// Writes the key of `kept` in the person's windowd.json(5): the word that
+/// replaces, if `away`, or else what that replaced.
+fn turn(sources: &Sources, kept: Kept, away: bool) -> Result<(), String> {
+    let windows = Windows::read(&sources.system, Some(&sources.personal));
+    let from = windows.value(kept.key());
+    let from = from.as_str().unwrap_or_default();
+    let to = if away {
+        kept.away()
+    } else if from == kept.away() {
+        kept.back(&sources.home)
     } else {
-        "dark"
+        return Ok(());
     };
-    change(personal, |was| with(was, &["look"], "theme", &theme.into()).map(Some)).map(|_| ())
+    before::changed(&sources.home, kept, from, to)
+        .map_err(|why| format!("what {} replaced is not kept: {why}", kept.key()))?;
+    let (section, key) = kept.key().split_once('.').unwrap_or_default();
+    change(&sources.personal, |was| with(was, &[section], key, &to.into()).map(Some)).map(|_| ())
 }
 
 /// sessiond's words, cut to what can be shown.
@@ -1067,19 +1147,23 @@ impl Model for Quick {
                         log::say(&format!("the sound and the volumes are not watched: {why}"));
                     }
                 }
-                cx.run_next(QuickCommand::FirstPower);
+                cx.run_next(QuickCommand::ReadPower);
             }
-            QuickCommand::FirstPower => {
+            QuickCommand::ReadPower => {
                 let socket = self.sources.sessiond.clone();
                 cx.spawn_blocking(
-                    move || power(&socket, "power-mode"),
-                    // Nothing was asked for, so a refusal is nobody's news.
-                    |now: Result<Now, Text>| {
-                        now.map_or(QuickCommand::Look, |now| QuickCommand::PowerIs(Ok(now)))
-                    },
+                    move || power(&socket, "power-mode").ok(),
+                    QuickCommand::PowerRead,
                 );
             }
+            QuickCommand::PowerRead(None) => {}
             QuickCommand::Look => self.look(cx),
+            QuickCommand::Backlight => {
+                let backlights = self.sources.backlights.clone();
+                cx.spawn_blocking(move || brightness(&backlights), QuickCommand::Lit)
+                    .latest("backlight");
+            }
+            QuickCommand::Lit(percent) => self.files.brightness = percent,
             QuickCommand::Files(files) => {
                 let settings = std::mem::take(&mut self.files.settings);
                 self.files = *files;
@@ -1087,6 +1171,8 @@ impl Model for Quick {
                 // undone for a moment.
                 if self.writes.behind() {
                     self.files.settings = settings;
+                } else {
+                    self.follow_replaced(&settings);
                 }
             }
             QuickCommand::Wrote(done) => {
@@ -1103,7 +1189,7 @@ impl Model for Quick {
                 self.unfolded = None;
                 self.said.clear();
                 self.look(cx);
-                self.ask_power("power-mode".into(), cx);
+                cx.run_next(QuickCommand::ReadPower);
             }
             QuickCommand::Volume(value) => {
                 self.said.remove(&Asker::Sound);
@@ -1134,26 +1220,17 @@ impl Model for Quick {
                     self.ask(Asker::Sound, line, t!("sound-volume"), cx);
                 }
             }
-            QuickCommand::Flip(switch, on) => {
-                self.files.settings.on.retain(|s| *s != switch);
-                if on {
-                    self.files.settings.on.push(switch);
-                }
-                if switch == Switch::Contrast {
-                    self.contrast(on, cx);
-                } else {
-                    let (section, key) = switch.key();
-                    self.window_key(section, key, switch.value(on), cx);
-                }
-            }
+            QuickCommand::Flip(switch, on) => self.flip(switch, on, cx),
             QuickCommand::On(Tile::Night, on) => {
                 cx.run_next(QuickCommand::Flip(Switch::NightLight, on));
             }
             QuickCommand::On(Tile::Dark, on) => cx.run_next(QuickCommand::Dark(on)),
             QuickCommand::On(..) => {}
             QuickCommand::Warmth(warmth) => {
-                self.files.settings.warmth = Some(warmth.value().into());
-                self.window_key("tint", "warmth", warmth.value().into(), cx);
+                if !self.refuses("tint.warmth", cx) {
+                    self.files.settings.warmth = Some(warmth.value().into());
+                    self.window_keys(vec![("tint.warmth", warmth.value().into())], cx);
+                }
             }
             QuickCommand::Show(tile, shown) => self.tiles(
                 |names| {
@@ -1194,7 +1271,9 @@ impl Model for Quick {
             QuickCommand::Uses(uses) => self.uses = uses,
             QuickCommand::Dark(dark) => {
                 let theme = if dark { "dark" } else { "light" };
-                self.window_key("look", "theme", theme.into(), cx);
+                if !self.refuses("look.theme", cx) {
+                    self.window_keys(vec![("look.theme", theme.into())], cx);
+                }
             }
             QuickCommand::NextMode => {
                 if let Some(now) = self.power.as_ref().filter(|now| now.may_change)
@@ -1207,7 +1286,9 @@ impl Model for Quick {
                 self.said.remove(&Asker::Power);
                 self.ask_power(format!("power-mode {}", mode.name()), cx);
             }
-            QuickCommand::PowerIs(Ok(now)) => self.power = Some(now),
+            QuickCommand::PowerIs(Ok(now)) | QuickCommand::PowerRead(Some(now)) => {
+                self.power = Some(now);
+            }
             QuickCommand::PowerIs(Err(why)) => self.refused(Asker::Power, why, cx),
             QuickCommand::Unfold(list) => {
                 self.unfolded = list;

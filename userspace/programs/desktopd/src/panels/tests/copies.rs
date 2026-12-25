@@ -418,3 +418,15 @@ fn escape_closes_the_panel_with_nothing_pasted() {
     assert_eq!(stage.open(), 2);
     assert!(stage.asked().is_empty());
 }
+
+#[test]
+fn ctrl_enter_on_a_copy_without_text_does_nothing() {
+    let mut stage = opened();
+    stage.app.press("Down");
+    stage.app.press("Down");
+    stage.app.press("Ctrl+Enter");
+    stage.app.settle();
+    assert!(!stage.asked().iter().any(|asked| matches!(asked, ShellRequest::Paste(_))));
+    stage.app.press("Enter");
+    assert!(pasted(&mut stage).bytes("image/png").is_some());
+}

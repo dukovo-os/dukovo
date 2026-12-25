@@ -100,9 +100,9 @@ fn run(listener: TcpListener) {
 
 fn main() -> io::Result<()> {
     let port = match std::env::var("PORT") {
-        Ok(text) => {
-            text.parse().map_err(|_| io::Error::other(format!("PORT `{text}` is no port")))?
-        }
+        Ok(text) => text
+            .parse()
+            .map_err(|_| io::Error::other(format!("PORT `{text}` is no port")))?,
         Err(_) => PORT,
     };
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
@@ -144,8 +144,14 @@ mod tests {
     fn what_is_not_there_and_what_is_no_get_are_refused() {
         let address = started();
         let status = |request: &str| ask(address, request).lines().next().unwrap().to_string();
-        assert_eq!(status("GET /none HTTP/1.1\r\n\r\n"), "HTTP/1.1 404 Not Found");
-        assert_eq!(status("POST / HTTP/1.1\r\n\r\n"), "HTTP/1.1 405 Method Not Allowed");
+        assert_eq!(
+            status("GET /none HTTP/1.1\r\n\r\n"),
+            "HTTP/1.1 404 Not Found"
+        );
+        assert_eq!(
+            status("POST / HTTP/1.1\r\n\r\n"),
+            "HTTP/1.1 405 Method Not Allowed"
+        );
         assert_eq!(status("hello\r\n\r\n"), "HTTP/1.1 400 Bad Request");
         assert_eq!(answer("GET /?name=a HTTP/1.0").status, "200 OK");
     }
@@ -153,8 +159,9 @@ mod tests {
     #[test]
     fn a_client_that_says_nothing_holds_up_nobody() {
         let address = started();
-        let idle: Vec<TcpStream> =
-            (0..WORKERS - 1).map(|_| TcpStream::connect(address).unwrap()).collect();
+        let idle: Vec<TcpStream> = (0..WORKERS - 1)
+            .map(|_| TcpStream::connect(address).unwrap())
+            .collect();
         assert!(ask(address, "GET / HTTP/1.1\r\n\r\n").contains("Hello"));
         drop(idle);
     }
