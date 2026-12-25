@@ -149,38 +149,9 @@ impl Cpu for Arch {
 
     fn backtrace(frame_pointer: usize, out: &mut [usize]) -> usize {
         let cpu = percpu::current();
-        let mut fp = frame_pointer;
-        let mut count = 0;
-        while count < out.len() {
-            let Some(stack) = cpu.stack_containing(fp) else { break };
-            if !fp.is_multiple_of(8) || fp + 16 > stack.end {
-                break;
-            }
-            // SAFETY: `fp` and `fp + 8` lie inside one of this CPU's kernel
-            // stacks, which are mapped for the kernel's whole life, or the
-            // running thread's, which stays mapped while it runs (checked
-            // above); volatile reads of them have no side effects.
-            let (next, return_address) = unsafe {
-                (
-                    core::ptr::read_volatile(fp as *const usize),
-                    core::ptr::read_volatile((fp + 8) as *const usize),
-                )
-            };
-            // The outermost frame returns into the boot trampoline, which
-            // is not kernel code; a corrupt record points anywhere.
-            if !paging::is_kernel_text(return_address) {
-                break;
-            }
-            out[count] = return_address;
-            count += 1;
-            // Frames move up the stack; a frame record pointing down or
-            // sideways on the same stack ends the walk.
-            if next <= fp && cpu.stack_containing(next) == Some(stack.clone()) {
-                break;
-            }
-            fp = next;
-        }
-        count
+        // SAFETY: this CPU's kernel stacks are mapped for the kernel's whole
+        // life, and the running thread's while it runs.
+        unsafe { thread::walk_frames(frame_pointer, out, |at| cpu.stack_containing(at)) }
     }
 
     fn read_stack(
@@ -893,6 +864,10 @@ impl Threads for Arch {
         context.stack()
     }
 
+    fn context_backtrace(context: &Self::Context, out: &mut [usize]) -> usize {
+        context.backtrace(out)
+    }
+
     fn set_preempt_handler(handler: fn()) {
         interrupts::set_preempt_handler(handler);
     }
@@ -1578,6 +1553,10 @@ impl Platform for Arch {
 
     fn set_nmi_handler(handler: fn() -> bool) {
         interrupts::set_nmi_handler(handler);
+    }
+
+    fn set_unexpected_nmi_handler(handler: fn()) {
+        interrupts::set_unexpected_nmi_handler(handler);
     }
 
     fn reset() -> ! {

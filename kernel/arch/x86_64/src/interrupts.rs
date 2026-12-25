@@ -68,6 +68,8 @@ pub const VECTOR_PING: u8 = 0x40;
 pub const VECTOR_TLB: u8 = 0x41;
 /// Vector of the reschedule IPI.
 pub const VECTOR_RESCHEDULE: u8 = 0x42;
+/// Vector of the interrupt a CPU sends itself after an NMI nothing expected.
+pub const VECTOR_AFTER_NMI: u8 = 0x43;
 /// First vector the legacy PICs are remapped to (they stay masked).
 pub const VECTOR_PIC_BASE: u8 = 0x20;
 /// Vector of the interrupts for corrected machine-check errors: Intel's
@@ -539,6 +541,14 @@ pub fn set_nmi_handler(handler: fn() -> bool) {
     let _ = NMI_HANDLER.set(handler);
 }
 
+/// What the interrupt after an NMI nothing expected calls.
+static UNEXPECTED_NMI_HANDLER: Once<fn()> = Once::new();
+
+/// Registers its function (`Platform::set_unexpected_nmi_handler`).
+pub fn set_unexpected_nmi_handler(handler: fn()) {
+    let _ = UNEXPECTED_NMI_HANDLER.set(handler);
+}
+
 /// The function called on the way back to a preemptible thread.
 static PREEMPT_HANDLER: Once<fn()> = Once::new();
 
@@ -690,6 +700,12 @@ fn handle(vector: u8, frame: &mut TrapFrame) {
             crate::apic::end_of_interrupt();
             crate::paging::serve_shootdown();
         }
+        VECTOR_AFTER_NMI => {
+            if let Some(handler) = UNEXPECTED_NMI_HANDLER.get() {
+                handler();
+            }
+            crate::apic::end_of_interrupt();
+        }
         VECTOR_CORRECTED_ERROR => {
             crate::mce::on_corrected_interrupt();
             crate::apic::end_of_interrupt();
@@ -776,8 +792,12 @@ fn nmi(frame: &TrapFrame) {
     if NMI_HANDLER.get().is_some_and(|handler| handler()) {
         return;
     }
-    // Logging could deadlock on a lock this CPU holds, so only record it.
+    // Logging could deadlock on a lock this CPU holds, so only record it,
+    // and leave the rest to an interrupt.
     radix_klog::tracepoint!("nmi.unexpected", frame.rip);
+    if UNEXPECTED_NMI_HANDLER.get().is_some() {
+        crate::apic::send_self_from_nmi(VECTOR_AFTER_NMI);
+    }
 }
 
 fn breakpoint(frame: &mut TrapFrame) {

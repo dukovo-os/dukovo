@@ -588,6 +588,66 @@ impl Context {
     pub fn stack(&self) -> Range<usize> {
         self.stack.clone()
     }
+
+    /// See [`radix_hal::Threads::context_backtrace`].
+    pub fn backtrace(&self, out: &mut [usize]) -> usize {
+        if self.is_running() {
+            return 0;
+        }
+        // The switch pushed RBP right after the address it returns to, so
+        // the two are a frame record like any other, above the five
+        // registers pushed after them.
+        let record = block_word(self.block, RSP).load(Ordering::Relaxed) as usize + 5 * 8;
+        // SAFETY: the context, which the caller holds, keeps its stack
+        // mapped.
+        unsafe {
+            walk_frames(record, out, |at| self.stack.contains(&at).then(|| self.stack.clone()))
+        }
+    }
+}
+
+/// Follows the frame records from the one at `frame_pointer`, each on the
+/// stack `stack_of` answers for its address, and stores the address each
+/// returns to in `out`. Returns how many it stored.
+///
+/// # Safety
+///
+/// The stacks `stack_of` answers must stay mapped until this returns.
+pub unsafe fn walk_frames(
+    frame_pointer: usize,
+    out: &mut [usize],
+    stack_of: impl Fn(usize) -> Option<Range<usize>>,
+) -> usize {
+    let mut fp = frame_pointer;
+    let mut count = 0;
+    while count < out.len() {
+        let Some(stack) = stack_of(fp) else { break };
+        if !fp.is_multiple_of(8) || fp + 16 > stack.end {
+            break;
+        }
+        // SAFETY: `fp` and `fp + 8` lie inside a stack that stays mapped, as
+        // the caller promises; volatile reads of them have no side effects.
+        let (next, return_address) = unsafe {
+            (
+                core::ptr::read_volatile(fp as *const usize),
+                core::ptr::read_volatile((fp + 8) as *const usize),
+            )
+        };
+        // The outermost frame returns into the boot trampoline, which is
+        // not kernel code; a corrupt record points anywhere.
+        if !paging::is_kernel_text(return_address) {
+            break;
+        }
+        out[count] = return_address;
+        count += 1;
+        // Frames move up the stack; a frame record pointing down or
+        // sideways on the same stack ends the walk.
+        if next <= fp && stack_of(next) == Some(stack) {
+            break;
+        }
+        fp = next;
+    }
+    count
 }
 
 impl Drop for Context {

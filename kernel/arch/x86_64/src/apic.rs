@@ -341,6 +341,28 @@ pub fn send_fixed(dest: u32, vector: u8) {
     send(dest, u32::from(vector));
 }
 
+/// Sends interrupt `vector` to this CPU from its NMI handler, which may
+/// have interrupted [`send`] and so cannot wait for its lock. The shorthand
+/// "self" needs no destination, so the one an interrupted `send` has written
+/// stays.
+pub fn send_self_from_nmi(vector: u8) {
+    let low = 0x0004_0000 | u32::from(vector);
+    match MODE.get() {
+        // SAFETY: x2APIC mode is on, and the shorthand names the target.
+        Some(Mode::X2Apic) => unsafe { cpu::wrmsr(0x830, u64::from(low)) },
+        Some(Mode::XApic(_)) => {
+            while read(reg::ICR_LOW) & ICR_PENDING != 0 {
+                cpu::pause();
+            }
+            write(reg::ICR_LOW, low);
+            while read(reg::ICR_LOW) & ICR_PENDING != 0 {
+                cpu::pause();
+            }
+        }
+        None => {}
+    }
+}
+
 /// Sends INIT to `dest`, which resets it into wait-for-SIPI.
 pub fn send_init(dest: u32) {
     // Level-triggered assert, then (xAPIC only) de-assert, as the MP

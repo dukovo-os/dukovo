@@ -48,6 +48,8 @@ frame. On return it restores the registers and executes `iretq`.
 | 0x30 | local APIC timer | counts a tick on this CPU, EOI |
 | 0x40 | ping IPI | counts a ping, EOI |
 | 0x41 | TLB flush IPI | carries out a pending TLB shootdown (`memory.md`) |
+| 0x42 | reschedule IPI | counted, EOI; the way out of the interrupt switches threads |
+| 0x43 | the CPU itself, after an NMI nothing expected | wakes the `power` thread, which logs where each thread waits (ADR 0947), EOI |
 | 0xFE | local APIC error | reads and clears the error status, trace point |
 | 0xFF | local APIC spurious | ignored, no EOI |
 | others | nothing should send them | trace point `irq.unexpected`, EOI |
@@ -76,7 +78,9 @@ Every exception in kernel code is fatal except two:
   `set_breakpoint_handler` (`kdb` when booted with `kdb`) and returns to
   the instruction after the breakpoint.
 - **NMI** halts the CPU when the panic path is stopping CPUs (`STOPPING`).
-  Otherwise it is recorded as `nmi.unexpected` and ignored.
+  Otherwise the firmware's error reports are read (ADR 0662), and one that
+  brought none is recorded as `nmi.unexpected` and followed by interrupt
+  0x43, which may take locks where an NMI may not.
 
 A fatal exception builds a `Fault` (all registers, CR2, CR3, CR4, the error
 code), stores it for the panic handler, and panics with a message naming

@@ -189,13 +189,18 @@ pub fn finish_events() {
 }
 
 /// Powers the machine off through uACPI, if it runs: `_PTS(5)`, then S5.
-/// Returns only if the machine stayed on.
+/// Returns only if the machine stayed on. While one thread hangs in the
+/// firmware's preparation, another that ends the machine goes without it.
 pub fn power_off() {
+    static PREPARING: AtomicBool = AtomicBool::new(false);
     if !running() {
         return;
     }
-    if let Err(err) = radix_uacpi::prepare_sleep(SleepState::Off) {
-        warn!("ACPI: the firmware's preparation to power off failed: {err}");
+    if !PREPARING.swap(true, Ordering::AcqRel) {
+        if let Err(err) = radix_uacpi::prepare_sleep(SleepState::Off) {
+            warn!("ACPI: the firmware's preparation to power off failed: {err}");
+        }
+        PREPARING.store(false, Ordering::Release);
     }
     info!("Power: powering off (ACPI S5, through uACPI)");
     // The serial thread sends no more once the machine is off.

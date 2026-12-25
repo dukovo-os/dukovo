@@ -89,9 +89,12 @@ pub use control::{HEALTH_SIZE, LINE, TEST_SIZE};
 const MAX_CONTROLLERS: usize = 4;
 /// The most volumes and pass-through disks of one controller.
 const MAX_DISKS: usize = 32;
-/// How long a management command may take: a large cache takes a while
-/// to write out.
+/// How long a management command may take.
 const MANAGE_TIMEOUT_MS: u64 = 60_000;
+/// How long a controller may take to write its cache out before the machine
+/// ends, as long as Linux's `megaraid_sas` gives it: several GiB go to disks
+/// with platters.
+const FLUSH_TIMEOUT_MS: u64 = 180_000;
 /// How long a health query of a disk may take.
 const QUERY_TIMEOUT_MS: u64 = 10_000;
 /// How often a waiter for a management command takes the replies itself.
@@ -500,6 +503,8 @@ impl Adapter {
             }
             shared.manage = Some(context);
         }
+        // For the end of the machine, which waits while a command is out.
+        let _in_hand = queue::InHand::new();
         let deadline = sched::now_ns().saturating_add(timeout_ms.saturating_mul(1_000_000));
         loop {
             let step = sched::now_ns().saturating_add(STEP_NS).min(deadline);
@@ -1138,16 +1143,24 @@ pub fn shutdown() {
         }
         let manage = adapter.manage.lock();
         let steps = [
-            (opcode::CTRL_CACHE_FLUSH, mbox::cache_flush(), "its cache could not be written out"),
-            (opcode::CTRL_SHUTDOWN, mbox::shutdown(false), "it did not shut down"),
-        ];
-        for (opcode, mailbox, what) in steps {
-            let answer = adapter.run(
-                &manage.memory,
-                Moves::Nothing,
+            (
+                opcode::CTRL_CACHE_FLUSH,
+                mbox::cache_flush(),
+                FLUSH_TIMEOUT_MS,
+                "its cache could not be written out",
+            ),
+            (
+                opcode::CTRL_SHUTDOWN,
+                mbox::shutdown(false),
                 MANAGE_TIMEOUT_MS,
-                |raid, runs, direction| raid.submit_dcmd(opcode, &mailbox, runs, direction),
-            );
+                "it did not shut down",
+            ),
+        ];
+        for (opcode, mailbox, timeout_ms, what) in steps {
+            let answer =
+                adapter.run(&manage.memory, Moves::Nothing, timeout_ms, |raid, runs, direction| {
+                    raid.submit_dcmd(opcode, &mailbox, runs, direction)
+                });
             match answer {
                 Ok(answer) if answer.good() => {}
                 Ok(answer) => {

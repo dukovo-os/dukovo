@@ -1061,7 +1061,7 @@ them to *init*, and the kernel does not read them.
 	*breakpoint*, *mm-stress*, *stack-overflow*, *smep*, *smap*, *tlb*,
 	*msr*, *caps*, *fpu*, *sched-fair*, *sched-rt*, *sched-pi*, *sched-balance*,
 	*sched-hand-on*, *lockdep*, *rcu*, *oom*, *user*, *ipc*, *fuzz*, *iommu*,
-	*net*, *bench* or *ps2-pad*.
+	*net*, *bench*, *ps2-pad*, *stuck-end* or *slow-end*.
 	See *radix-debug*(7). *ob test* uses these. The first program does
 	not start after a self-test, unless *init-after-selftest* is given.
 	Refused under Secure Boot (see *LOCKDOWN*).
