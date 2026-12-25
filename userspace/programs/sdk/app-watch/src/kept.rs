@@ -234,8 +234,12 @@ mod tests {
         assert!(first[0].is_file(), "the second took nothing of the first's");
         assert_ne!(one.folder, two.folder);
         drop(one);
-        let three = Kept::new(&folder.at("watch"), Held::default()).unwrap();
-        assert!(three.folder.ends_with("0"), "a folder is taken again");
+        // A program that another test starts has the lock until it runs.
+        let is_taken_again = (0..1000).any(|_| {
+            thread::sleep(PAUSE);
+            Kept::new(&folder.at("watch"), Held::default()).unwrap().folder.ends_with("0")
+        });
+        assert!(is_taken_again, "a folder is taken again");
     }
 
     #[cfg(target_os = "linux")]

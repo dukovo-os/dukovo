@@ -33,7 +33,7 @@ const READ_MOST: u64 = 1 << 20;
 const CLOCK_TICK: Duration = Duration::from_secs(2);
 /// How far the clock of the other systems' files is behind at most: each
 /// counts at the beat of its timer, which is 15.6 ms on Windows.
-const FINE_TICK: Duration = Duration::from_millis(20);
+pub(crate) const FINE_TICK: Duration = Duration::from_millis(20);
 
 /// What a file holds, as far as telling it from what it held before goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
