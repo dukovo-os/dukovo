@@ -80,6 +80,10 @@ where
     if let Some(own) = desktop.screens_put_back() {
         files.put_screens_back(own);
     }
+    if let Some(screens) = desktop.screens_as_built() {
+        let screens: Vec<_> = screens.iter().map(|(name, at)| (&**name, &**at)).collect();
+        files.put_screens_back(files.own_screens().without(&screens));
+    }
     for (app, lets) in desktop.chosen() {
         files.keep_app(app, lets);
     }

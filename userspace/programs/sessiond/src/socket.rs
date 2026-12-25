@@ -15,8 +15,10 @@
 //!   own window server (`main.rs`).
 //!
 //! Neither waits for a client: a client that says nothing within
-//! [`REQUEST_TIME`] is let go, and the clients in all and of one process
-//! are few.
+//! [`REQUEST_TIME`] is let go, and the clients in all, of one process and
+//! of one account are few. Some places are the system's and the session in
+//! front's alone, whose desktop asks for the volume or to lock the screen
+//! whatever others do, the person's own programs outside it included.
 
 use std::io::{ErrorKind, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -44,6 +46,12 @@ pub const REQUEST_TIME: u64 = 5_000_000_000;
 /// The most clients at once, and of one process.
 const CLIENTS_MOST: usize = 32;
 const OF_ONE_MOST: usize = 4;
+
+/// The places among them that root alone takes, those that it and the
+/// session in front do, and the most that one account has of the others.
+const FOR_ROOT: usize = 4;
+const FOR_FRONT: usize = 8;
+const OF_ACCOUNT_MOST: usize = 12;
 
 /// The longest request, with its newline.
 const LINE_MAX: usize = 256;
@@ -337,15 +345,15 @@ impl Listening {
     }
 
     /// Takes the connections that came, and the lines that came whole,
-    /// by `now`; lets go of clients whose time is up.
-    fn take(&mut self, now: u64) -> Vec<usize> {
+    /// by `now`, while the session `front` is in front; lets go of clients
+    /// whose time is up.
+    fn take(&mut self, front: Option<Number>, now: u64) -> Vec<usize> {
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     let peer = Peer::of(&stream);
-                    let of_one =
-                        self.clients.iter().filter(|c| c.peer.process == peer.process).count();
-                    if self.clients.len() >= CLIENTS_MOST || of_one >= OF_ONE_MOST {
+                    let there: Vec<Peer> = self.clients.iter().map(|c| c.peer).collect();
+                    if !has_place(&there, peer, front) {
                         // Said if it takes it; the connection closes either way.
                         let _ = (&stream).write_all(b"no sessiond has too many clients\n");
                         continue;
@@ -395,9 +403,9 @@ impl Listening {
         whole
     }
 
-    /// The requests heard by `now`.
-    pub fn requests(&mut self, now: u64) -> Vec<Heard> {
-        let whole = self.take(now);
+    /// The requests heard by `now`, while the session `front` is in front.
+    pub fn requests(&mut self, front: Option<Number>, now: u64) -> Vec<Heard> {
+        let whole = self.take(front, now);
         let mut heard = Vec::new();
         for at in whole {
             let client = &mut self.clients[at];
@@ -423,9 +431,10 @@ impl Listening {
         Some(self.clients.remove(at).stream)
     }
 
-    /// The window servers that said `up` with their holder by `now`.
-    pub fn arrivals(&mut self, now: u64) -> Vec<Arrived> {
-        let whole = self.take(now);
+    /// The window servers that said `up` with their holder by `now`, while
+    /// the session `front` is in front.
+    pub fn arrivals(&mut self, front: Option<Number>, now: u64) -> Vec<Arrived> {
+        let whole = self.take(front, now);
         let mut arrived = Vec::new();
         for at in whole.into_iter().rev() {
             let client = self.clients.remove(at);
@@ -443,6 +452,26 @@ impl Listening {
         }
         arrived
     }
+}
+
+/// Whether `peer` has a place beside the clients that are `there`, while the
+/// session `front` is in front. With none in front, as while each session's
+/// window server comes back to a sessiond that started again, every session on
+/// the screens counts as it.
+fn has_place(there: &[Peer], peer: Peer, front: Option<Number>) -> bool {
+    let count = |same: fn(&Peer, &Peer) -> bool| there.iter().filter(|c| same(c, &peer)).count();
+    if count(|one, other| one.process == other.process) >= OF_ONE_MOST {
+        return false;
+    }
+    if peer.is_root() {
+        return there.len() < CLIENTS_MOST;
+    }
+    let for_all = CLIENTS_MOST - FOR_ROOT;
+    if peer.screen().is_some_and(|screen| front.is_none_or(|front| front == screen)) {
+        return there.len() < for_all;
+    }
+    let of_account = count(|one, other| one.user == other.user);
+    there.len() < for_all - FOR_FRONT && of_account < OF_ACCOUNT_MOST
 }
 
 /// Reads what `client` wrote, at most `size` bytes a read, keeping at
@@ -472,6 +501,39 @@ mod tests {
     use std::io::Read;
 
     use super::*;
+
+    #[test]
+    fn nobody_in_the_background_takes_every_place() {
+        let of = |user: u32, process: u64, login: u64| Peer {
+            process,
+            user,
+            login,
+            kind: Some(LoginKind::Screen),
+        };
+        let mut there = Vec::new();
+        let fill = |there: &mut Vec<Peer>, user: u32, login: u64, front: Option<Number>| {
+            let before = there.len();
+            for process in 0..20 {
+                let peer = of(user, login * 100 + process, login);
+                while has_place(there, peer, front) {
+                    there.push(peer);
+                }
+            }
+            there.len() - before
+        };
+        // The person's own programs outside their session are no other.
+        assert_eq!(fill(&mut there, 1000, 39, Some(40)), OF_ACCOUNT_MOST);
+        let others = CLIENTS_MOST - FOR_ROOT - FOR_FRONT;
+        assert_eq!(fill(&mut there, 1001, 41, Some(40)), others - OF_ACCOUNT_MOST);
+        assert_eq!(fill(&mut there, 1002, 42, Some(40)), 0);
+        assert_eq!(fill(&mut there, 1003, 43, None), FOR_FRONT, "nobody is in front");
+        there.truncate(others);
+        assert_eq!(fill(&mut there, 1000, 40, Some(40)), FOR_FRONT);
+        assert_eq!(fill(&mut there, 0, 0, Some(40)), FOR_ROOT);
+        let one = there[0];
+        assert!(has_place(&[one; OF_ONE_MOST - 1], one, None));
+        assert!(!has_place(&[one; OF_ONE_MOST], one, None), "a process has fewer");
+    }
 
     #[test]
     fn requests_are_parsed_and_read_back() {
@@ -561,11 +623,11 @@ mod tests {
         let path = folder.join("socket");
         let mut listening = Listening::bind(path.to_str().unwrap(), false).unwrap();
         let mut client = UnixStream::connect(&path).unwrap();
-        assert!(listening.requests(0).is_empty());
+        assert!(listening.requests(None, 0).is_empty());
         client.write_all(b"lo").unwrap();
-        assert!(listening.requests(1).is_empty());
+        assert!(listening.requests(None, 1).is_empty());
         client.write_all(b"ck\n").unwrap();
-        let heard = listening.requests(2);
+        let heard = listening.requests(None, 2);
         assert_eq!(heard.len(), 1);
         assert_eq!(heard[0].request, Ok(Request::Lock));
         listening.answer(heard[0].id, &Answer::Done("locked".into()));
@@ -574,9 +636,9 @@ mod tests {
         assert_eq!(answer, "ok locked\n");
         // A client that says nothing in time is let go.
         let mut quiet = UnixStream::connect(&path).unwrap();
-        listening.requests(3);
+        listening.requests(None, 3);
         assert_eq!(listening.due(), Some(3 + REQUEST_TIME));
-        listening.requests(3 + REQUEST_TIME);
+        listening.requests(None, 3 + REQUEST_TIME);
         let mut nothing = Vec::new();
         quiet.read_to_end(&mut nothing).unwrap();
         assert!(nothing.is_empty());

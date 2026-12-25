@@ -28,14 +28,10 @@ use smithay::reexports::wayland_server::backend::protocol::Argument;
 use sysapi::time::monotonic_ns;
 use window_protocols::shell::{FOLDER_MOST, How, ID_MOST, manager, session};
 
-use super::serials::Use;
+use super::serials::{STARTS_MOST, Use};
 use super::started::{First, TERMINAL};
 use super::{Desktopd, Fault, cleaned, text_of};
 use crate::shell::Shell;
-
-/// The most starts that wait for their answer at a time: more than a
-/// person can ask for before the first is answered.
-const WAITS_MOST: usize = 16;
 
 /// How long a start waits for its answer, which says that the program
 /// runs: longer than one takes to come from a slow disk.
@@ -246,7 +242,7 @@ impl Desktopd {
             return Err("There is no app of that name.");
         }
         let how = How::of(asked.how).ok_or("An app cannot be started that way.")?;
-        if self.launches.waiting.len() == WAITS_MOST {
+        if self.launches.waiting.len() == STARTS_MOST {
             return Err("Too many apps are being started.");
         }
         Ok((how, Command::unseal(&asked.command)?))
@@ -282,7 +278,7 @@ impl Desktopd {
         if !folder.is_empty() && !of_system {
             return Err("Only the system's own programs start in a folder.");
         }
-        if self.launches.waiting.len() == WAITS_MOST {
+        if self.launches.waiting.len() == STARTS_MOST {
             return Err("Too many apps are being started.");
         }
         Ok((how, known.terminal))
@@ -309,7 +305,9 @@ pub fn ask(shell: &mut Shell, asked: Asked<'_>) -> Result<(), Fault> {
     };
     // What starts quietly spends nothing of the person's and opens behind.
     let quiet = how == How::Quiet;
-    let by_person = !quiet && shell.person_asked(asked.serial, Use::Request);
+    // The administrator's password is asked for once for each act.
+    let what = if how == How::Administrator { Use::Request } else { Use::Starting };
+    let by_person = !quiet && shell.person_asked(asked.serial, what);
     let how = if quiet { How::Person } else { how };
     if how == How::Administrator && !by_person {
         // The question for a password never comes up by itself.
@@ -348,13 +346,14 @@ pub fn ask_run(shell: &mut Shell, asked: &AskedRun<'_>) -> Result<(), Fault> {
     let now_ns = monotonic_ns();
     shell.desktopd.answer_late(now_ns);
     let may = shell.desktopd.may_run(asked, launcher).and_then(|(how, command)| {
+        let what = if how == How::Administrator { Use::Request } else { Use::Starting };
         let may = if how == How::Quiet {
             let home = std::env::var_os("HOME").map(PathBuf::from);
             let folder = home.map(|home| home.join(launchers::own::PERSONAL));
             let folder = shell.desktopd.own_launchers.as_ref().or(folder.as_ref());
             folder.is_some_and(|folder| is_saved(folder, launcher, &command, asked.terminal))
         } else {
-            shell.person_asked(asked.serial, Use::Request)
+            shell.person_asked(asked.serial, what)
         };
         may.then_some((how, command)).ok_or("Only the person can start a command of their own.")
     });

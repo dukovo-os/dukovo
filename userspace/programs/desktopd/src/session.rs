@@ -8,6 +8,7 @@
 //! people signed in, how an administrator shuts down all the same. `service
 //! status sessiond` says whether it runs and what its log says.
 
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -94,7 +95,7 @@ impl Ask {
             Action::Sleep => Some(Ask::Sleep),
             Action::Restart => Some(Ask::Restart),
             Action::ShutDown => Some(Ask::ShutDown),
-            Action::DarkTheme | Action::Run => None,
+            Action::DarkTheme | Action::DoNotDisturb | Action::Run => None,
         }
     }
 }
@@ -152,10 +153,11 @@ pub fn ask(socket: &Path, ask: Ask) -> Result<(), Text> {
     }
 }
 
-/// Whether `why` says that programs still use the volume `name`.
-fn in_use(why: &str, name: &str) -> bool {
-    [" still uses ", " still use "].iter().any(|uses| why.ends_with(&format!("{uses}{name}.")))
-        || why == format!("{name} is still in use.")
+/// Whether `why` says that programs still use a volume: the one that was to
+/// be ejected or another of its disk.
+fn in_use(why: &str) -> bool {
+    [" still uses ", " still use "].iter().any(|uses| why.contains(uses))
+        || why.ends_with(" is still in use.")
 }
 
 /// Asks sessiond at `socket` to make the volume `name` safe to pull out. It
@@ -185,7 +187,7 @@ pub fn eject(socket: &Path, name: &str) -> Result<(), Text> {
     match said {
         Ok(line) if !line.is_empty() => match Answer::decode(&line) {
             Answer::Done(_) => Ok(()),
-            Answer::Refused(why) if in_use(&why, name) => Ok(()),
+            Answer::Refused(why) if in_use(&why) => Ok(()),
             Answer::Refused(why) => Err(refused(&why)),
         },
         _ => Err(t!("eject-gone")),
@@ -204,6 +206,28 @@ pub fn start(
 ) -> io::Result<()> {
     thread::Builder::new().name("session".into()).spawn(move || heard(ask(&socket, request)))?;
     Ok(())
+}
+
+/// The most of updated's list that is read: far more than the apps of a
+/// machine fill.
+const UPDATES_MOST: u64 = 64 * 1024;
+
+/// Whether the list `told` of updated(8), one item a line, has a system
+/// update that waits for the person. An app's item begins with an ID, which
+/// has a dot, and a system's with a name, which has none. A line that begins
+/// with "tonight " means that the computer restarts for it by itself. A list
+/// that cannot be read has none.
+#[must_use]
+pub fn update_waits(told: &Path) -> bool {
+    let mut text = String::new();
+    let read = File::open(told).and_then(|file| file.take(UPDATES_MOST).read_to_string(&mut text));
+    let system = |line: &str| {
+        let first = line.split(' ').next();
+        first.is_some_and(|first| !first.is_empty() && !first.contains('.'))
+    };
+    read.is_ok()
+        && !text.lines().any(|line| line.starts_with("tonight "))
+        && text.lines().any(system)
 }
 
 #[cfg(test)]
@@ -287,9 +311,8 @@ mod tests {
             "A, B and 3 more still use HOLIDAY.",
             "HOLIDAY is still in use.",
         ] {
-            assert!(in_use(why, "HOLIDAY"), "{why}");
+            assert!(in_use(why), "{why}");
         }
-        assert!(!in_use("there is no such volume to pull out", "HOLIDAY"));
-        assert!(!in_use("Terminal still uses CAMERA.", "HOLIDAY"));
+        assert!(!in_use("there is no such volume to pull out"));
     }
 }

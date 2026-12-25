@@ -3,7 +3,8 @@
 
 //! Where Spread puts the windows: near where they are, made smaller and
 //! pushed apart until none covers another, or in rows when that does not
-//! work. Also which window an arrow goes to.
+//! work or would show them much smaller than rows do. Also which window an
+//! arrow goes to.
 
 use dukui::layout::{Point, Rect, Size};
 
@@ -20,10 +21,13 @@ const ROUNDS: usize = 8;
 /// faster.
 const PUSHED_MOST: usize = 12;
 
-/// What the factor is multiplied by to try again, and the share of the
-/// largest one below which rows are better than smaller windows.
+/// What the factor is multiplied by to try again.
 const SMALLER: f64 = 0.9;
-const LEAST: f64 = 0.4;
+
+/// How large the windows that are pushed apart are at least, as a share of
+/// what the best rows would make them: near its place a window is found
+/// again, which is worth a little size and not much of it.
+const AS_ROWS: f64 = 0.8;
 
 /// How far two boxes can reach into each other and still count as apart, for
 /// the rounding of the arithmetic.
@@ -61,8 +65,12 @@ pub fn places(room: Rect, windows: &[Shape]) -> Vec<Rect> {
     let mut order: Vec<usize> = (0..windows.len()).collect();
     order.sort_by(|&a, &b| reading(&shapes[a], windows[a].id, &shapes[b], windows[b].id));
     let sorted: Vec<Rect> = order.iter().map(|&at| shapes[at]).collect();
-    let pushed = (sorted.len() <= PUSHED_MOST).then(|| pushed(room, &sorted)).flatten();
-    let placed = pushed.unwrap_or_else(|| rows(room, &sorted));
+    let rows = best_rows(room, &sorted);
+    let pushed = (sorted.len() <= PUSHED_MOST)
+        .then(|| pushed(room, &sorted, rows.factor * AS_ROWS))
+        .flatten();
+    let placed = pushed
+        .unwrap_or_else(|| laid(room, &sorted, &rows.lines, rows.factor, rows.gap, rows.label));
     let mut places = vec![Rect::default(); windows.len()];
     for (&at, place) in order.iter().zip(placed) {
         places[at] = place;
@@ -88,14 +96,14 @@ fn reading(a: &Rect, a_id: u64, b: &Rect, b_id: u64) -> std::cmp::Ordering {
 }
 
 /// The windows made smaller by one factor about their middles and pushed
-/// apart, or none if no factor settles it.
-fn pushed(room: Rect, shapes: &[Rect]) -> Option<Vec<Rect>> {
+/// apart, or none if no factor of at least `least` settles it.
+fn pushed(room: Rect, shapes: &[Rect], least: f64) -> Option<Vec<Rect>> {
     let largest = shapes.iter().fold(1.0, |most: f64, shape| {
         most.min(room.width() / shape.width())
             .min((room.height() - LABEL).max(1.0) / shape.height())
     });
     let mut factor = largest;
-    while factor >= largest * LEAST {
+    while factor >= least {
         let mut boxes: Vec<Rect> = shapes.iter().map(|shape| boxed(room, shape, factor)).collect();
         for _ in 0..ROUNDS {
             push(room, &mut boxes);
@@ -183,10 +191,17 @@ fn moved(room: Rect, place: Rect, x: f64, y: f64) -> Rect {
     kept(room, Rect::new(Point::new(place.left() + x, place.top() + y), place.size))
 }
 
-/// Rows of `shapes` that are in reading order: as many rows as let the
-/// windows be largest. The gaps and labels give way in a room so small that
-/// they alone would fill it.
-fn rows(room: Rect, shapes: &[Rect]) -> Vec<Rect> {
+/// How `shapes`, which are in reading order, lie in rows.
+struct Rows {
+    lines: Vec<Vec<usize>>,
+    factor: f64,
+    gap: f64,
+    label: f64,
+}
+
+/// As many rows as let the windows be largest. The gaps and labels give way
+/// in a room so small that they alone would fill it.
+fn best_rows(room: Rect, shapes: &[Rect]) -> Rows {
     let (mut gap, mut label) = (GAP, LABEL);
     loop {
         let best = (1..=shapes.len())
@@ -197,8 +212,10 @@ fn rows(room: Rect, shapes: &[Rect]) -> Vec<Rect> {
             })
             .max_by(|a, b| a.0.total_cmp(&b.0));
         match best {
-            Some((factor, lines)) => return laid(room, shapes, &lines, factor, gap, label),
-            None if shapes.is_empty() => return Vec::new(),
+            Some((factor, lines)) => return Rows { lines, factor, gap, label },
+            None if shapes.is_empty() => {
+                return Rows { lines: Vec::new(), factor: 1.0, gap, label };
+            }
             None => (gap, label) = (gap / 2.0, label / 2.0),
         }
     }

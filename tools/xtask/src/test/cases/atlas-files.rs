@@ -31,7 +31,7 @@ use super::desktop_glance::changed;
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::desktop_windows::{CARD_AND_TABLET, click, hold, point};
 use super::help_session::as_root;
-use super::session_prompts::{CARD_SHOWS, terminal};
+use super::session_prompts::{CARD_SHOWS, next_terminal};
 use super::session_sign_in::{ALICE_PASSWORD, powers_off};
 
 /// Dukovo's root, as session-sign-in has it, and the stick.
@@ -128,7 +128,7 @@ pub(super) fn writes_large(vm: &mut Vm, name: &str) -> Result<(), String> {
 
 fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
-    terminal(vm, alice)?;
+    next_terminal(vm, alice)?;
     vm.type_text(&format!(
         "mkdir -p w/from w/to; for i in 1 2 3; do echo $i >w/from/$i.txt; done; {}; \
          logger made $?\n",
@@ -473,7 +473,7 @@ fn cut_off(vm: &mut Vm) -> Result<(), String> {
     vm.monitor("system_reset")?;
 
     let (alice, _) = alice_has_a_desktop(vm)?;
-    terminal(vm, alice)?;
+    next_terminal(vm, alice)?;
     let place = format!("/volumes/{STICK}/large.bin");
     vm.type_text(&format!("[ ! -e {place} ]; logger \"half a copy has no name: $?\"\n"))?;
     vm.expect("alice: half a copy has no name: 0")?;

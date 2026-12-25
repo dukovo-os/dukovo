@@ -51,7 +51,7 @@ Btrfs.
 - **When.** The `swap` thread wakes every second while an area is on:
   while free memory is under 1/32 of RAM, it swaps out until it is over
   1/16. The out-of-memory policy asks it too, after the page cache and
-  before it stops a domain (step 0), and waits up to 200 ms for pages to
+  before it stops a domain (step 0), and waits up to a second for pages to
   go: up to 1/16 of RAM free, and at least 256 pages. Swapping out writes
   to disks, so it is never done inside an allocation.
 - **A fault lets go first.** A fault holds its space's regions locked,

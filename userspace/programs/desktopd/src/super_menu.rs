@@ -20,7 +20,7 @@ use window_protocols::shell::How;
 
 use crate::apps::Apps;
 use crate::files::{ATLAS, COMPUTER, Opens};
-use crate::search::{Action, Hit, Results, Target};
+use crate::search::{Action, Hit, Kind, Results, Target};
 use crate::session::Ask;
 use crate::text::Language;
 use crate::usage::Usage;
@@ -461,7 +461,7 @@ impl Group {
             Target::Action(_) => Some(Group::Actions),
             Target::File(_) | Target::AllFiles(_) => Some(Group::Files),
             Target::Setting(_) => Some(Group::Settings),
-            Target::Sum(_) => None,
+            Target::Sum(_) | Target::Run(_) => None,
         }
     }
 
@@ -639,8 +639,12 @@ pub enum Outcome {
     Act(usize),
     /// Turn the dark theme on or off.
     DarkTheme,
+    /// Turn do not disturb on or off.
+    DoNotDisturb,
     /// Open the Run box.
     Run,
+    /// Start this line as the Run box does.
+    RunLine(String),
     /// Open this page of Settings.
     Settings(String),
     /// Copy a sum's result.
@@ -853,8 +857,20 @@ impl Menu {
         } else {
             self.found = results.clone();
             self.results = result_rows(results, None);
+            self.offer_run();
             self.go(View::Search);
         }
+    }
+
+    /// Where nothing is found, offers what is typed as a command.
+    fn offer_run(&mut self) {
+        let line = &self.query;
+        if !self.results.is_empty() || !crate::run::may_be_run(line) {
+            return;
+        }
+        let target = Target::Run(line.clone());
+        let hit = Hit { target, name: line.clone(), kind: Kind::Start, matched: Vec::new() };
+        self.results.push(Row { hit, heading: None, best: false });
     }
 
     /// Forgets what was typed and found.
@@ -879,6 +895,13 @@ impl Menu {
         self.result = 0;
         if self.area != Area::Groups {
             self.back_to_field();
+        }
+    }
+
+    /// Leaves "App details" for what showed before, as when its app went.
+    pub fn leave_details(&mut self) {
+        if matches!(self.view, View::Details(_)) {
+            self.back();
         }
     }
 
@@ -933,8 +956,14 @@ impl Menu {
         if self.view == View::Search {
             self.found = results.clone();
             self.results = result_rows(results, self.only);
+            self.offer_run();
             let still = |row: &Row| Some(&row.hit.target) == result.as_ref();
-            self.result = self.results.iter().position(still).unwrap_or(0);
+            let found = self.results.iter().position(still);
+            self.result = found.unwrap_or(0);
+            // What could be done with one that went is not done with another.
+            if result.is_some() && found.is_none() && self.area == Area::Actions {
+                self.back_to_field();
+            }
             if self.area == Area::Field {
                 self.at = self.result;
                 return;
@@ -1144,7 +1173,9 @@ fn hit(hit: &Hit, key: Key) -> Outcome {
         Target::File(path) => Outcome::File(path.clone()),
         Target::AllFiles(typed) => Outcome::AllFiles(typed.clone()),
         Target::Action(Action::Run) => Outcome::Run,
-        // The one action more that is not the session's is the dark theme.
+        Target::Action(Action::DoNotDisturb) => Outcome::DoNotDisturb,
+        Target::Run(line) => Outcome::RunLine(line.clone()),
+        // The one action left that is not the session's is the dark theme.
         Target::Action(action) => Ask::of(*action).map_or(Outcome::DarkTheme, Outcome::Session),
     }
 }

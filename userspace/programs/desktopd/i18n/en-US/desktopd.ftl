@@ -140,6 +140,8 @@ changed-when = Changed { $when }
 dark-on = On. Enter turns it off
 dark-off = Off. Enter turns it on
 sum-hint = Enter copies it
+run-as-command = Run it as a command
+in-a-terminal = In a terminal
 copied = Copied
 
 # What is known of an app.
@@ -235,6 +237,7 @@ copies-row = { $what }, from { $app }, { $when }
 copies-row-plain = { $what }, { $when }
 copies-row-pinned = { $row }, pinned
 copies-is-pinned = Pinned
+copies-pins-full = No more can be pinned: nothing new would be kept. Unpin one first.
 copies-is-unpinned = Unpinned
 copies-is-removed = Removed
 copies-none = What you copy from now on shows here.
@@ -255,6 +258,7 @@ close = Close
 # Before everyone's work ends.
 shut-down-asks = Shut down this computer?
 restart-asks = Restart this computer?
+update-and-restart = Update and restart
 update-restart-asks = Update and restart this computer?
 leave-says = Your apps are asked to save first. Nothing is lost without asking you.
 
@@ -388,6 +392,8 @@ pin-to-atlas = Pin to Atlas
 change-wallpaper = Change wallpaper...
 display-settings = Display settings
 desktop-settings = Desktop settings
+theme-settings = Theme settings
+accessibility-settings = Accessibility settings
 look-through = Rest here to look through
 notification-settings = Notification settings
 desktop-list = Desktop
@@ -419,6 +425,9 @@ larger-text = Larger text
 sticky-keys = Sticky keys
 magnifier = Magnifier
 color-filters = Color filters
+filter-weak-green = Red and green, weak green
+filter-chosen = Color filter: { $name }.
+fixed = Set by this computer's administrator
 on = On
 off = Off
 connected = Connected
@@ -492,6 +501,10 @@ dismiss-of = Dismiss { $title }
 send = Send
 reply-to = Reply
 and-more = and { $count } more
+reminders-passed = { $count ->
+    [one] 1 reminder passed while you were away
+   *[other] { $count } reminders passed while you were away
+}
 quiet-over = { $count ->
     [one] One notification came while you were not to be disturbed
    *[other] { $count } notifications came while you were not to be disturbed

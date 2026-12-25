@@ -8,6 +8,8 @@
 
 use super::*;
 use crate::look::{link, small_heading};
+use crate::pictures::Own;
+use crate::run::Wanted;
 use crate::search::Hit;
 use crate::super_menu::{Heading, Row};
 
@@ -36,7 +38,8 @@ pub(super) fn app_of(hit: &Hit) -> Option<&str> {
         | Target::Sum(_)
         | Target::Setting(_)
         | Target::File(_)
-        | Target::AllFiles(_) => None,
+        | Target::AllFiles(_)
+        | Target::Run(_) => None,
     }
 }
 
@@ -51,7 +54,7 @@ pub(super) fn has_menu(hit: &Hit) -> bool {
 /// The icon of what the session does, or the desktop.
 fn icon_of_action(action: crate::search::Action) -> &'static str {
     use crate::search::Action::{
-        DarkTheme, Lock, Restart, Run, ShutDown, SignOut, Sleep, SwitchUser,
+        DarkTheme, DoNotDisturb, Lock, Restart, Run, ShutDown, SignOut, Sleep, SwitchUser,
     };
     match action {
         Lock => "lock",
@@ -59,6 +62,8 @@ fn icon_of_action(action: crate::search::Action) -> &'static str {
         SignOut => "go-next",
         Restart => "view-refresh",
         DarkTheme => "paint",
+        // The tile's own picture stands for it where one shows.
+        DoNotDisturb => "notifications",
         Run => "terminal",
         Sleep | ShutDown => "computer",
     }
@@ -91,6 +96,7 @@ fn centered(parts: impl IntoIterator<Item = Element<SuperCommand>>) -> Element<S
 fn words_of(hit: &Hit) -> Text {
     match &hit.target {
         Target::AllFiles(typed) => t!("all-files-with", words = Text::data(typed.trim())),
+        Target::Run(_) => t!("run-as-command"),
         _ => Text::data(&hit.name),
     }
 }
@@ -110,7 +116,16 @@ impl SuperMenu {
             Target::Action(crate::search::Action::DarkTheme) => {
                 Some(if desk.dark() { t!("dark-on") } else { t!("dark-off") })
             }
+            Target::Action(crate::search::Action::DoNotDisturb) => {
+                Some(if self.notes.get().quiet() { t!("dark-on") } else { t!("dark-off") })
+            }
             Target::Action(_) => None,
+            // The line is typed into a terminal, unless its program is
+            // known to open a window.
+            Target::Run(line) => {
+                let window = matches!(desk.wanted(line), Wanted::Command(_, false));
+                (!window).then(|| t!("in-a-terminal"))
+            }
             Target::Setting(id) => desk.page(id).map(|page| Text::data(&page.group)),
             Target::File(path) => self.file(path).map(|(item, _)| self.file_line(&item, is_best)),
             Target::AllFiles(_) => Some(t!("in-atlas")),
@@ -135,7 +150,13 @@ impl SuperMenu {
     fn icon_for(&self, hit: &Hit, side: Side, size: f64) -> Element<SuperCommand> {
         let desk = self.desk.get();
         match &hit.target {
+            Target::Action(crate::search::Action::DoNotDisturb) => {
+                super::super::own_picture(&desk, Own::Quiet)
+                    .width(Length::Fixed(size))
+                    .height(Length::Fixed(size))
+            }
             Target::Action(action) => picture(icon_of_action(*action), size),
+            Target::Run(_) => picture("utilities-terminal", size),
             Target::Sum(_) => picture("accessories-calculator", size),
             Target::AllFiles(_) => picture("edit-find", size),
             Target::File(path) => {
@@ -168,10 +189,13 @@ impl SuperMenu {
             }
             parts.push(self.result(at, row, of).key((at, false)));
         }
-        if parts.is_empty() && !self.found.are_coming() {
+        // A command is offered only where nothing is found.
+        let nothing = results.iter().all(|row| matches!(row.hit.target, Target::Run(_)));
+        if nothing && !self.found.are_coming() {
             let words =
                 text(t!("nothing-found")).style(TextStyle::body().weight(dukui::Weight::Semibold));
-            parts.push(row![beside(6.0), words].spacing(0.0).key((0, false)));
+            let words = row![beside(6.0), words].spacing(0.0).align(Align::Center);
+            parts.insert(0, words.height(Length::Fixed(28.0)).key((results.len(), true)));
         }
         let list = dukui::col(parts).spacing(UNDER).padding(6.0).width(Length::Fill);
         let list = scroll(list).into_element().height(Length::Fill);
@@ -236,7 +260,7 @@ impl SuperMenu {
         let name = if let Target::AllFiles(_) = hit.target {
             link(words_of(hit)).into_element()
         } else {
-            text(Text::data(&hit.name))
+            text(words_of(hit))
                 .style(style)
                 .marked(hit.matched.iter().cloned(), dukui::Mark::Strong)
                 .marked(hit.matched.iter().cloned(), dukui::Mark::Underline)
@@ -259,6 +283,7 @@ impl SuperMenu {
             Target::Action(_) | Target::Sum(_) | Target::Setting(_) | Target::AllFiles(_) => {
                 self.menu_of(Vec::new())
             }
+            Target::Run(line) => self.menu_of(menus::run_line(line)),
         };
         let element = plate
             .holds([inside.spacing(0.0).align(Align::Center).width(Length::Fill)])
@@ -291,7 +316,12 @@ impl SuperMenu {
             Some(name.max_lines(2).into_element()),
             kind,
         ];
-        centered(parts.into_iter().flatten()).padding(14.0)
+        let actions = matches!(hit.target, Target::Run(_)).then(|| {
+            let actions = self.actions.iter().enumerate().map(|(at, line)| self.action(at, line));
+            dukui::col(actions).spacing(1.0).width(Length::Fill).into_element()
+        });
+        let parts = parts.into_iter().chain([actions]).flatten();
+        centered(parts).padding(14.0)
     }
 
     /// The app `id`, large, with what can be done with it.

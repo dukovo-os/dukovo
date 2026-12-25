@@ -113,6 +113,18 @@ thread_local! {
     /// the monotonic clock: the waits for frames it skipped. Each
     /// `TestApp` keeps its own, and sets it here before its host runs.
     static AHEAD: Cell<u64> = const { Cell::new(0) };
+    /// What [`advanced`] reads.
+    static ADVANCED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How far [`TestApp::advance`] has moved the clock of the app that the test
+/// started last on this thread, in nanoseconds. [`TestApp::set_now`] does not
+/// move it, and no clock of the system is part of it, so a model that counts
+/// spans on it is tested the same way at every run, also as the clock is set.
+/// The app's windows count theirs on it: how long a tooltip or a submenu waits.
+#[must_use]
+pub fn advanced() -> u64 {
+    ADVANCED.with(Cell::get)
 }
 
 /// The frames' clock: the monotonic clock and the waits skipped.
@@ -476,6 +488,8 @@ impl TestApp {
     fn move_on(&mut self, by: Duration) {
         let later = self.clock.get().checked_add(by);
         self.clock.set(later.expect("it is no later than the end of the way"));
+        let way = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
+        ADVANCED.set(ADVANCED.get().saturating_add(way));
         if let Some(engine) = &mut self.engine {
             let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
             let last = engine.animation / REFRESH;
@@ -841,6 +855,7 @@ impl TestApp {
             runtime.stand_in(key);
         }
         AHEAD.set(0);
+        ADVANCED.set(0);
         let platform = if panels.is_empty() {
             Headless::default()
         } else {
@@ -854,6 +869,8 @@ impl TestApp {
             frames_clock,
         )
         .unwrap_or_else(|error| panic!("the test's app could not start: {error}"));
+        // Only the test's own clock moves what a window measures.
+        host.runtime_mut().measure_by(advanced);
         // Element motions run on the test's animation clock, flat on the
         // UI thread, so a snapshot draws them where that clock has them.
         host.platform_mut().push(Event::Look(self.look.clone()));

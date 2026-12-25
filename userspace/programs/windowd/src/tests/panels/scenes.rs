@@ -556,15 +556,18 @@ fn a_view_is_over_as_desktopd_ends_or_hangs() {
 }
 
 /// How many frames of the motion that `viewed` begins show plates, and how
-/// many do not, on a machine that takes `lag_ns` longer for each.
+/// many do not, on a machine that takes `lag_ns` longer for each frame.
 fn plates_shown(viewed: &mut Viewed, lag_ns: u64) -> (usize, usize) {
     is_heard(&mut viewed.world, &viewed.desktopd);
     let screen = viewed.screen();
     let (color, _) = plates::colors(&Theme::basic(), false);
     let (mut plates, mut others) = (0, 0);
     while viewed.world.desktop.shell().windows.views.moves_on(&screen) {
+        let showed = viewed.world.showed();
         viewed.world.turn();
-        viewed.world.kernel.borrow_mut().pass(lag_ns);
+        if viewed.world.showed() > showed {
+            viewed.world.kernel.borrow_mut().pass(lag_ns);
+        }
         let is_plate = viewed.shot().count([color.red, color.green, color.blue]) > 40_000;
         *(if is_plate { &mut plates } else { &mut others }) += 1;
     }

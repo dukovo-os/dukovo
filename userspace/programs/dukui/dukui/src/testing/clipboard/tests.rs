@@ -375,6 +375,17 @@ fn a_secret_is_sensitive_and_leaves_the_clipboard_after_its_expiry_unless_replac
 }
 
 #[test]
+fn a_clock_that_is_set_back_does_not_keep_a_secret_on_the_clipboard() {
+    let mut app = app("hunter2");
+    app.click(Role::Button, "Copy Secret");
+    app.set_now("1999-12-31T00:00:00Z".parse().expect("an instant"));
+    app.advance(Duration::from_secs(89));
+    assert!(app.clipboard().is_some());
+    app.advance(Duration::from_secs(2));
+    assert_eq!(app.clipboard(), None);
+}
+
+#[test]
 fn a_copy_that_is_not_sensitive_stays() {
     let mut app = app("plain");
     app.click(Role::Button, "Copy");

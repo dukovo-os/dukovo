@@ -291,6 +291,15 @@ impl Show {
     /// Does `deed` with the copy `id`.
     fn deed(&mut self, deed: Deed, id: u64, cx: &mut Cx<Show>) {
         match deed {
+            // As in the menu: without text there is nothing to paste as
+            // plain, though the key is taken all the same.
+            Deed::PastePlain
+                if !self
+                    .desk
+                    .get()
+                    .copies()
+                    .entry(id)
+                    .is_some_and(|entry| entry.taken.contents.has_text()) => {}
             Deed::Paste | Deed::PastePlain => {
                 // One request is good for one press, and one paste is
                 // answered at once.
@@ -304,9 +313,18 @@ impl Show {
                 cx.close_window();
             }
             Deed::Pin | Deed::Unpin => {
-                let pinned = self.desk.get().copies().entry(id).is_some_and(|entry| entry.pinned);
+                let (pinned, may) = {
+                    let desk = self.desk.get();
+                    let copies = desk.copies();
+                    (copies.entry(id).is_some_and(|entry| entry.pinned), copies.may_pin(id))
+                };
                 self.ask(CopiesCommand::Pin(id), cx);
-                cx.announce(if pinned { t!("copies-is-unpinned") } else { t!("copies-is-pinned") });
+                // A pin that is refused is said by the desk.
+                if may {
+                    let said =
+                        if pinned { t!("copies-is-unpinned") } else { t!("copies-is-pinned") };
+                    cx.announce(said);
+                }
             }
             Deed::Remove => {
                 // The next one is chosen, as in any list, or the one before.

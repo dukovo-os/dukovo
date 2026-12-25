@@ -73,7 +73,7 @@ impl Rig {
     fn pass(&mut self, by: u64) -> bool {
         self.now += by;
         let banners = self.banners.clone().into_iter();
-        let changed = self.cards.settle(self.now, &self.dress, self.on, banners);
+        let changed = self.cards.settle(self.now, &self.dress, || self.on, banners);
         self.cards.drawn(self.now);
         changed
     }

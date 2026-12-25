@@ -72,6 +72,8 @@ pub(super) enum DesktopCommand {
     Open(Id),
     /// A line of a menu was chosen.
     Act(Line),
+    /// The system told of a change.
+    System(SystemEvent),
     /// The field of the name holds this.
     Name(String),
     /// Keep the name.
@@ -123,6 +125,7 @@ impl Commands for DesktopCommand {
             DesktopCommand::LeaveName => "desktop.leave-name",
             DesktopCommand::Undo => "desktop.undo",
             DesktopCommand::Due => "desktop.due",
+            DesktopCommand::System(_) => "desktop.system",
             DesktopCommand::Rested => "desktop.rested",
             DesktopCommand::Drop(_) => "desktop.drop",
             DesktopCommand::DropOn(..) => "desktop.drop-on",
@@ -274,7 +277,7 @@ impl Desktop {
             return;
         }
         let icons = self.icons(&self.desk.get());
-        let now = cx.now();
+        let now = self.desk.get().steady().now();
         let deed = self.surface.key(key, shift, &icons, now, &|name| cx.words(name));
         let moves =
             matches!(key, Key::Arrow(_) | Key::Walk(_) | Key::Home | Key::End | Key::Letters(_));
@@ -366,8 +369,11 @@ impl Component for Desktop {
                 self.surface.moved(at, &icons);
             }
             DesktopCommand::Up(hit) => {
-                let one_press = self.desk.get().icon_settings().one_press;
-                if let Some(deed) = self.surface.up(hit.as_ref(), cx.now(), one_press) {
+                let (one_press, now) = {
+                    let desk = self.desk.get();
+                    (desk.icon_settings().one_press, desk.steady().now())
+                };
+                if let Some(deed) = self.surface.up(hit.as_ref(), now, one_press) {
                     self.deed(deed, cx);
                 }
             }
@@ -393,6 +399,15 @@ impl Component for Desktop {
             // It did its work above.
             DesktopCommand::Rested => {}
             DesktopCommand::Due => self.surface.expire(cx.now()),
+            // A span that runs as the clock is set begins again, as its
+            // timer is one of the wall clock.
+            DesktopCommand::System(SystemEvent::ClockChanged) => {
+                self.surface.restart_undo(cx.now());
+                if let Some(moving) = &mut self.moving {
+                    moving.restart(cx.now());
+                }
+            }
+            DesktopCommand::System(_) => {}
             DesktopCommand::Drop(data) => self.dropped(&data, cx),
             DesktopCommand::DropOn(id, data) => self.dropped_on(&id, &data, cx),
             DesktopCommand::Files(news) => self.heard(news, cx),
@@ -415,6 +430,7 @@ impl Component for Desktop {
         let rests = self.moving.as_ref().and_then(Moving::due);
         subscriptions![
             shell::events(DesktopCommand::Told),
+            system::events(DesktopCommand::System),
             changes(&self.desk, DesktopCommand::Look),
             changes(&self.files, DesktopCommand::Look),
             self.folder.as_ref().map(|folder| folder.news(DesktopCommand::Files)),

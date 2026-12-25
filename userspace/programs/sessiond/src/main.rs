@@ -1479,7 +1479,7 @@ impl Sessiond {
 
     /// The requests that came to sessiond's socket.
     fn heard_requests(&mut self, now: u64) {
-        for heard in self.requests.requests(now) {
+        for heard in self.requests.requests(self.sessions.front(), now) {
             let answer = match heard.request {
                 Ok(request) => self.request(request, heard.peer, heard.id, now),
                 Err(why) => Some(Answer::Refused(why)),
@@ -1728,7 +1728,7 @@ impl Sessiond {
 
     /// The window servers that came to the screens socket.
     fn heard_screens(&mut self, now: u64) {
-        for arrived in self.screens.arrivals(now) {
+        for arrived in self.screens.arrivals(self.sessions.front(), now) {
             let process = arrived.peer.process;
             match self.arrival(&arrived) {
                 Ok((number, name)) => {
