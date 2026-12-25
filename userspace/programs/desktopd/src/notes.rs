@@ -17,6 +17,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Instant;
 
 use dukui::image::Image;
 use dukui::prelude::*;
@@ -34,6 +35,7 @@ use crate::log;
 use crate::menus::Icon;
 use crate::pictures::Portrait;
 use crate::preferences::banner_seconds;
+use crate::steady::Steady;
 use crate::text::english;
 
 /// How many banners show at once, as the design has it.
@@ -58,8 +60,9 @@ const WAITING_MOST: usize = 64;
 /// The longest wait between two asks for the connection.
 const RETRY_MOST: Duration = Duration::from_secs(60);
 
-/// How often the banners' time is counted down.
-const TICK: Duration = Duration::from_millis(250);
+/// A banner with less than this left goes with the wake that finds it so,
+/// rather than asking for one more.
+const SOON: Duration = Duration::from_millis(1);
 
 /// What reaches the model.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +81,8 @@ pub enum NotesCommand {
     Ask(Request),
     /// Time passed.
     Tick,
+    /// The system told of a change.
+    System(SystemEvent),
     /// The pointer or the keyboard is in the banner of this notification, or
     /// no longer.
     Held(u64, bool),
@@ -103,6 +108,7 @@ impl Commands for NotesCommand {
             NotesCommand::Ended(_) => "notes.ended",
             NotesCommand::Ask(_) => "notes.ask",
             NotesCommand::Tick => "notes.tick",
+            NotesCommand::System(_) => "notes.system",
             NotesCommand::Held(..) => "notes.held",
             NotesCommand::Away(_) => "notes.away",
             NotesCommand::CenterOpened(_) => "notes.center-opened",
@@ -182,10 +188,18 @@ pub struct Notes {
     /// The center, while it is open.
     center: Option<WindowId>,
     /// When it closed last.
-    closed: Option<DateTime>,
+    closed: Option<Instant>,
     /// The banners that the pointer or the keyboard is in.
     held: Vec<u64>,
-    ticked: Option<DateTime>,
+    /// Since when the time of the banners runs, if it does.
+    ticked: Option<Instant>,
+    /// When the first of them is over, on the wall clock, for the timer.
+    due: Option<DateTime>,
+    /// The clock that the spans are measured on.
+    pub(crate) steady: Steady,
+    /// The reminders that passed while the person was away, until the
+    /// center shows them or is cleared.
+    passed: u32,
     front: bool,
     full_screen: bool,
     /// What notifyd was told last of a window that fills a screen, on this
@@ -234,6 +248,13 @@ impl Notes {
         self.missed
     }
 
+    /// How many reminders passed while the person was away, for the line
+    /// in the center that says so.
+    #[must_use]
+    pub fn passed(&self) -> u32 {
+        self.passed
+    }
+
     /// Whether do not disturb is on.
     #[must_use]
     pub fn quiet(&self) -> bool {
@@ -253,11 +274,13 @@ impl Notes {
         self.center.filter(|window| system::window_is_open(*window))
     }
 
-    /// Whether the center closed just before `now`, by the press that now
+    /// Whether the center has just closed, by the press that now
     /// asks to open it.
     #[must_use]
-    pub fn just_closed(&self, now: DateTime) -> bool {
-        self.closed.is_some_and(|at| now.since(at) < Duration::from_millis(100))
+    pub fn just_closed(&self) -> bool {
+        let now = self.steady.now();
+        let since = |at| now.saturating_duration_since(at);
+        self.closed.is_some_and(|at| since(at) < Duration::from_millis(100))
     }
 
     /// The picture of the notification `id`, once it is decoded.
@@ -445,6 +468,7 @@ impl Notes {
                 self.show(0, Some(shown));
                 says.push(ShellRequest::Say(english(&t!("quiet-over", count = count))));
             }
+            Told::Missed(count) => self.passed = self.passed.saturating_add(count),
             Told::Picture { id, .. } if heard.picture.is_empty() => {
                 self.pictures.remove(&id);
             }
@@ -471,7 +495,7 @@ impl Notes {
         self.pictures.remove(&id);
         keep(&mut self.kept, note);
         let in_center = self.center().is_some();
-        let shows = banner && !in_center && (!self.full_screen || urgent);
+        let shows = banner && !in_center;
         if shows {
             let new = !self.banners.iter().any(|b| b.id == id);
             self.show(id, (!endless).then_some(seconds));
@@ -513,6 +537,7 @@ impl Notes {
             Request::Press { id, .. } | Request::Reply { id, .. } => self.gone(&[*id]),
             Request::Clear { ids } => self.gone(ids),
             Request::ClearAll => {
+                self.passed = 0;
                 let ids = self.done();
                 self.gone(&ids);
             }
@@ -541,9 +566,29 @@ impl Notes {
             None => true,
             Some(left) => {
                 *left = left.saturating_sub(passed);
-                !left.is_zero()
+                *left >= SOON
             }
         });
+    }
+
+    /// How long until the first banner is over.
+    fn next_over(&self) -> Option<Duration> {
+        self.banners.iter().filter_map(|banner| banner.left).min()
+    }
+
+    /// Counts off the banners the time that ran since the last command.
+    fn count_off(&mut self) {
+        if let Some(since) = self.ticked.take() {
+            self.pass(self.steady.now().saturating_duration_since(since));
+        }
+    }
+
+    /// Has the time of the banners run from here on, if it is to, and sets
+    /// the timer at `wall` for the first of them that is over.
+    fn wake(&mut self, wall: DateTime) {
+        let left = self.next_over().filter(|_| self.counts());
+        self.ticked = left.map(|_| self.steady.now());
+        self.due = left.map(|left| wall.plus(left));
     }
 
     /// Whether a banner's time runs.
@@ -688,21 +733,27 @@ impl Notes {
                         && !window.is(state::MINIMIZED)
                         && (shown || list.desktops.is_empty())
                 });
-                if full != self.full_screen {
-                    self.full_screen = full;
-                    if full {
-                        let critical = |b: &Banner| {
-                            self.get(b.id).is_some_and(|n| n.urgency == Urgency::Critical)
-                        };
-                        let kept: Vec<Banner> =
-                            self.banners.iter().copied().filter(critical).collect();
-                        self.banners = kept;
-                    }
-                    self.tell_full_screen();
-                }
+                self.fills(full);
             }
             _ => {}
         }
+    }
+
+    /// Takes in whether a window fills a screen. Which notification then
+    /// shows as a banner is notifyd's word; of those that are up, only the
+    /// critical ones stay, where the person has that switched on.
+    pub fn fills(&mut self, full: bool) {
+        if full == self.full_screen {
+            return;
+        }
+        self.full_screen = full;
+        if full && self.settings.do_not_disturb.full_screen {
+            let critical =
+                |b: &Banner| self.get(b.id).is_some_and(|n| n.urgency == Urgency::Critical);
+            let kept: Vec<Banner> = self.banners.iter().copied().filter(critical).collect();
+            self.banners = kept;
+        }
+        self.tell_full_screen();
     }
 
     /// Tells notifyd whether a window fills a screen, if it was told
@@ -769,14 +820,10 @@ pub fn choose(app: Group, show: Show) -> Request {
     Request::Set { change: Change::Show { app, show } }
 }
 
-impl Model for Notes {
-    type Command = NotesCommand;
-
-    fn start(&self, cx: &mut ModelCx<Notes>) {
-        cx.run_next(NotesCommand::Begin);
-    }
-
-    fn run(&mut self, command: NotesCommand, cx: &mut ModelCx<Notes>) {
+impl Notes {
+    /// Does what `command` asks, but for what each command does of the
+    /// banners' time.
+    fn take_in(&mut self, command: NotesCommand, cx: &mut ModelCx<Notes>) {
         match command {
             NotesCommand::Begin => {
                 self.retry_at = None;
@@ -807,7 +854,7 @@ impl Model for Notes {
                     );
                     return;
                 }
-                let came = matches!(heard.told, Told::Notification(_));
+                let came = matches!(heard.told, Told::Notification(_) | Told::Ready);
                 let (says, wants) = self.hear(heard, shown_for(self.seconds));
                 // What comes into the open center is seen there.
                 if came && self.loading.is_none() && self.center().is_some() {
@@ -825,12 +872,13 @@ impl Model for Notes {
                 }
             }
             NotesCommand::Ask(request) => self.ask_or_wait(request),
-            NotesCommand::Tick => {
-                let now = cx.now();
-                let passed = self.ticked.map_or(TICK, |then| now.since(then)).min(TICK);
-                self.ticked = Some(now);
-                self.pass(passed);
+            // The time was counted off above.
+            NotesCommand::Tick => {}
+            // The timer of a retry is one of the wall clock.
+            NotesCommand::System(SystemEvent::ClockChanged) => {
+                self.retry_at = self.retry_at.map(|_| cx.now().plus(self.retry));
             }
+            NotesCommand::System(_) => {}
             NotesCommand::Held(id, held) => {
                 self.held.retain(|other| *other != id);
                 if held {
@@ -846,7 +894,8 @@ impl Model for Notes {
             NotesCommand::CenterClosed(window) => {
                 if self.center == Some(window) {
                     self.center = None;
-                    self.closed = Some(cx.now());
+                    self.passed = 0;
+                    self.closed = Some(self.steady.now());
                 }
             }
             NotesCommand::Want(ids) => self.fetch(&ids),
@@ -859,17 +908,29 @@ impl Model for Notes {
                 Err(why) => log::say(&format!("a notification's picture: {why}")),
             },
         }
+    }
+}
+
+impl Model for Notes {
+    type Command = NotesCommand;
+
+    fn start(&self, cx: &mut ModelCx<Notes>) {
+        cx.run_next(NotesCommand::Begin);
+    }
+
+    fn run(&mut self, command: NotesCommand, cx: &mut ModelCx<Notes>) {
+        self.count_off();
+        self.take_in(command, cx);
         // A banner that went never says that the person left it.
         self.held.retain(|id| self.banners.iter().any(|banner| banner.id == *id));
-        if !self.counts() {
-            self.ticked = None;
-        }
+        self.wake(cx.now());
     }
 
     fn subscriptions(&self) -> Subscriptions<NotesCommand> {
         subscriptions![
             shell::events(NotesCommand::Told),
-            self.counts().then(|| every(TICK, |_| NotesCommand::Tick)),
+            self.due.map(|due| at(due, |_| NotesCommand::Tick)),
+            system::events(NotesCommand::System),
             self.retry_at.map(|due| at(due, |_| NotesCommand::Begin).in_background()),
         ]
     }

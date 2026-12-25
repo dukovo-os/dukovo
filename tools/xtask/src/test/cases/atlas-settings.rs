@@ -173,7 +173,7 @@ fn empties_and_ejects(vm: &mut Vm, case: &Case) -> Result<(), String> {
     let told = format!("notifications | grep -q '{STICK} can be pulled out'");
     on_the_disk(vm, "ejected", &told, "true")?;
     vm.monitor("device_del stick1")?;
-    plugged(vm, case, "again")?;
+    plugged(vm, case, "again", STICK)?;
     let there = format!("[ -d /volumes/{STICK} ]");
     on_the_disk(vm, "there", &there, &format!("find /volumes/{STICK} -name old.bin | wc -l"))?;
     match count(vm)? {

@@ -40,7 +40,7 @@ use settings_file::windows::{self, Takes};
 
 use crate::key::{Key, word_of};
 use crate::look::{Face, Sample, press, title};
-use crate::store::{Changes, Store, StoreCommand, hundredths, rounded};
+use crate::store::{Changes, FILTER, FILTERS_ON, Store, StoreCommand, hundredths, rounded};
 use crate::window::{Frame, WindowCommand};
 
 /// The column of the labels, and the room between it and the controls.
@@ -487,6 +487,8 @@ impl Row {
         match &self.kind {
             Kind::Heading(_) | Kind::Note(_) | Kind::Said(_) | Kind::Link { .. } => Vec::new(),
             Kind::Flags { flags, .. } => flags.iter().map(|(key, _)| *key).collect(),
+            // Choosing a filter turns the filters on too.
+            Kind::Choice { key: FILTER, .. } => vec![FILTER, FILTERS_ON],
             Kind::Choice { key, .. } | Kind::Faces { key, .. } => vec![*key],
             Kind::Slider(slide) => vec![slide.key],
             Kind::Own(own) => own.keys.clone(),

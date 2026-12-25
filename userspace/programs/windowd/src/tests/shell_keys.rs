@@ -6,9 +6,9 @@
 //! is not there or hangs.
 
 use input::abi::{
-    KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_ENTER, KEY_ESC, KEY_F4, KEY_F9, KEY_GRAVE,
-    KEY_J, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N, KEY_S, KEY_SPACE, KEY_T,
-    KEY_TAB, KEY_U, KEY_W, KEY_X, KEY_Y,
+    BTN_LEFT, KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_ENTER, KEY_ESC, KEY_F4, KEY_F9,
+    KEY_GRAVE, KEY_J, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N, KEY_S, KEY_SPACE,
+    KEY_T, KEY_TAB, KEY_U, KEY_W, KEY_X, KEY_Y,
 };
 use window_frame::consent::Spot;
 use window_protocols::client::ShellTold as Told;
@@ -22,7 +22,7 @@ use super::laid::settings;
 use super::moving::{Shot, is_at_rest};
 use super::shell_windows::told;
 use super::shortcuts::proposes;
-use super::{Program, World};
+use super::{Program, World, framed};
 use crate::shell_protocol::HANGS_NS;
 
 const SUPER: &[u16] = &[KEY_LEFTMETA];
@@ -559,6 +559,25 @@ fn super_and_space_held_looks_through_the_windows_until_either_key_is_let_go() {
         assert_eq!((sent(&mut world, &desktopd), lists(&world)), (Vec::new(), false));
         assert_eq!(typed(&mut world, &program), Vec::<u16>::new());
     }
+}
+
+#[test]
+fn no_view_opens_over_a_window_that_the_pointer_has_hold_of() {
+    let mut world = World::one_screen();
+    let _letter = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    sent(&mut world, &desktopd);
+    let (_, (left, top)) = framed((320, 200));
+    world.point(left + 60, top + 12);
+    world.button(BTN_LEFT, true);
+    world.point(left + 80, top + 32);
+    chord(&mut world, SUPER, KEY_W);
+    chord(&mut world, SUPER, KEY_TAB);
+    chord(&mut world, SUPER, KEY_N);
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Center, 0)]);
+    world.button(BTN_LEFT, false);
+    chord(&mut world, SUPER, KEY_W);
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Spread, 0)]);
 }
 
 #[test]

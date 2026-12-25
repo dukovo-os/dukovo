@@ -531,8 +531,9 @@ had from before:
 /users/ada/.config/desktop.json: `wallpaper.picture` is fixed in /system/settings/desktop.json, and stays as it is there
 ```
 
-A launcher or a screen of a list that is written wrongly is left out, and the
-others stay. A file that is not JSON is said so and is as if it were not
+A launcher or a screen of a list that is written wrongly is left out,
+and the others stay. An empty or all blank file is as one that is not
+there. A file that is not JSON is said so and is as if it were not
 there, and no program writes into it.
 
 # FILES

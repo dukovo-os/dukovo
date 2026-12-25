@@ -180,6 +180,8 @@ pub struct FakeKernel {
     card: (u32, Rc<FakeCard>),
     /// The time on the clock that stamps the layer's events.
     pub now: u64,
+    /// The screen that loses its monitor just before the next change comes.
+    pub goes: Option<usize>,
 }
 
 fn mode(width: u32, height: u32) -> Mode {
@@ -228,7 +230,15 @@ impl FakeKernel {
             Some(card.clone())
         });
         assert!(made.is_ok());
-        FakeKernel { layer, card: (id, card), now: 0 }
+        FakeKernel { layer, card: (id, card), now: 0, goes: None }
+    }
+
+    /// How many pictures the desktop has made and not let go of.
+    pub fn pictures(&mut self) -> usize {
+        let me = self.layer.holder_of(DESKTOP, false).unwrap();
+        let holder = self.layer.holder(me).unwrap();
+        // Numbers are given from 1 on, those let go of first.
+        (1..=256).filter(|&number| holder.picture_ref(number).is_some()).count()
     }
 
     /// Lets `ns` pass, with each beat of the card that falls in it.
@@ -363,6 +373,9 @@ impl FakeKernel {
                 holder.drop_object(argument as u32).map(|()| 0)
             }
             CHANGE => {
+                if let Some(index) = self.goes.take() {
+                    self.found(index, None);
+                }
                 let asked = kernel::ChangeRequest::read(buffer).ok_or_else(invalid)?;
                 let how = Asked::of(&asked);
                 if how.now && !how.check_only {

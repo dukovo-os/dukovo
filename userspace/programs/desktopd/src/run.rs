@@ -340,6 +340,15 @@ pub struct Known<'a> {
     pub language: &'a Language,
 }
 
+/// Whether the box could start `line` at all: it has words that need no
+/// shell, and what a command may hold.
+#[must_use]
+pub fn may_be_run(line: &str) -> bool {
+    nukesh::words(line).is_ok_and(|words| {
+        !words.is_empty() && Command { folder: String::new(), words }.check().is_ok()
+    })
+}
+
 impl Known<'_> {
     /// What the box offers for `line`: what ran before, then the apps, the
     /// programs and the paths that go on from it. An empty line has what ran

@@ -124,7 +124,8 @@ impl Desk {
         });
         let due = self.work.watch.due().filter(|_| !self.atlas_is_in_front());
         let due = due.map(|due| {
-            at(self.clock.time_of(due), |_| DeskCommand::Work(WorkCommand::Due)).in_background()
+            at(self.clock.time_of(due, self.now), |_| DeskCommand::Work(WorkCommand::Due))
+                .in_background()
         });
         let room = is_system
             .then(|| every(room::EVERY, |_| DeskCommand::Work(WorkCommand::Room)).in_background());

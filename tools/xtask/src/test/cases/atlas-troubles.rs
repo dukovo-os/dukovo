@@ -67,7 +67,7 @@ fn without_its_stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
     pulled(vm, "stick1")?;
     let told = format!("notifications | grep -q '{STICK} was pulled out too soon'");
     on_the_disk_beside_work(vm, "told", &told, "true")?;
-    plugged(vm, case, "again")?;
+    plugged(vm, case, "again", STICK)?;
     let halves = format!("ls -A /volumes/{STICK} | grep -c part");
     on_the_disk_beside_work(vm, "whole, and halves", &is_whole("one"), &halves)?;
     vm.expect("0")?;

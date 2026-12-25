@@ -29,8 +29,8 @@ use std::io::{self, PipeReader, PipeWriter, Read as _, Write as _};
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use notifications::{Action, Answer, Client, Kind, PICTURE_MAX, Request, Send, Told};
 use sysapi::poll::{PollFd, poll};
@@ -48,6 +48,11 @@ const SMALL_WIDTH: u32 = 480;
 
 /// How long notifyd has to number a notification.
 const ANSWER_TIME: Duration = Duration::from_secs(5);
+
+/// How long the end of the desktop waits for the pictures that are not saved
+/// yet: longer than those of large screens take, and with what else the end
+/// waits for less than the keeper gives it.
+const FINISH_MOST: Duration = Duration::from_secs(2);
 
 /// Whom the notifications are from, as they say it.
 const APP: &str = "Pictures of the screen";
@@ -208,6 +213,22 @@ impl Saver {
         // in the channel either.
         let _ = self.copied.read(&mut bytes);
         self.copies.try_iter().last()
+    }
+
+    /// Ends the thread once it has saved the pictures that wait, for which it
+    /// has [`FINISH_MOST`]. Returns whether it has.
+    pub fn finish(self) -> bool {
+        let Saver { jobs, wake, copies, copied: _ } = self;
+        drop((jobs, wake));
+        let until = Instant::now() + FINISH_MOST;
+        loop {
+            // The thread holds the other end for as long as it runs.
+            match copies.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => return true,
+                Err(RecvTimeoutError::Timeout) => return false,
+            }
+        }
     }
 }
 

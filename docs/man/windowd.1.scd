@@ -799,7 +799,7 @@ and the apps' (*GLOBAL SHORTCUTS*) too. Not among them are:
 - the secure key, Ctrl+Alt+Delete;
 - Ctrl+Alt+F1 to Ctrl+Alt+F12, which switch the console;
 - Super+Esc, which gives the desktop its keys back;
-- Ctrl+Alt+Shift+R, which puts the screens back;
+- Ctrl+Alt+Shift+R, which puts the screens back (*windowd.json*(5));
 - the screen reader's keys, while it is on (*reader*(1));
 - any key while the session is locked, or while a card or something else
   of windowd's own has the keyboard.

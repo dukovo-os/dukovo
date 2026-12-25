@@ -143,3 +143,11 @@ fn an_arrow_goes_to_the_nearest_window_that_way() {
     assert_eq!(next(&places, 0, Direction::Up), None);
     assert_eq!(next(&places, 9, Direction::Up), None);
 }
+
+#[test]
+fn two_windows_that_overlap_lie_side_by_side_rather_than_small() {
+    let windows = [shape(1, 100.0, 100.0, 900.0, 600.0), shape(2, 140.0, 130.0, 900.0, 600.0)];
+    let places = places(rect(0.0, 0.0, 1280.0, 760.0), &windows);
+    assert!(places.iter().all(|place| place.width() / 900.0 > 0.5), "{places:?}");
+    assert!(places[0].right() <= places[1].left(), "{places:?}");
+}

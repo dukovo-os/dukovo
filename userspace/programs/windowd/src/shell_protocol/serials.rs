@@ -7,8 +7,9 @@
 //! to it by its serial. The serial is good when the event was one that
 //! the desktop was sent in the last second, as the clipboard's rule counts
 //! ([`Inputs`]), and it is good for one [`Use`]: a desktop that goes wrong
-//! and repeats a request does nothing twice, and none of its timers raises
-//! a window or closes one.
+//! and repeats a request raises nothing twice, and none of its timers does.
+//! Closing windows and starting apps alone may repeat, for one press that
+//! asks for several.
 //!
 //! A step of the wheel has no serial. Over a surface of the desktop's it
 //! lets one request alone, to go to another desktop of a screen
@@ -34,6 +35,34 @@ pub enum Use {
     /// Closing windows, as many as the person asked to close at once: the
     /// serial stays good for closing more of them, and for nothing else.
     Closing,
+    /// Starting programs, [`STARTS_MOST`] at most, as with several icons of
+    /// the desktop chosen: the serial stays good for starting more of them,
+    /// and for nothing else.
+    Starting,
+}
+
+/// The most programs that one act of the person starts, which is also how
+/// many starts may wait for their answer at a time.
+pub const STARTS_MOST: usize = 16;
+
+/// What a serial was spent on, and how many times.
+#[derive(Clone, Copy, Debug)]
+struct Spending {
+    on: Use,
+    times: usize,
+}
+
+impl Spending {
+    /// Whether the serial is good for `what` once more.
+    fn again(&mut self, what: Use) -> bool {
+        self.times += 1;
+        self.on == what
+            && match what {
+                Use::Request => false,
+                Use::Closing => true,
+                Use::Starting => self.times <= STARTS_MOST,
+            }
+    }
 }
 
 /// The serials that led to something already.
@@ -41,9 +70,9 @@ pub enum Use {
 pub struct Spent {
     /// Each with when it did and on what it was spent, for as long as it
     /// would be good.
-    serials: Vec<(u32, u64, Use)>,
+    serials: Vec<(u32, u64, Spending)>,
     /// When the act was that last did, and on what it was spent.
-    act: Option<(u64, Use)>,
+    act: Option<(u64, Spending)>,
 }
 
 impl Spent {
@@ -59,23 +88,23 @@ impl Spent {
         what: Use,
         now_ns: u64,
     ) -> bool {
-        let again = |was: Use| (was, what) == (Use::Closing, Use::Closing);
+        let first = Spending { on: what, times: 1 };
         if serial == ACT {
             let Some(act) = inputs.brought_at(program, now_ns) else { return false };
-            if let Some((_, was)) = self.act.filter(|&(at, _)| at == act) {
-                return again(was);
+            if let Some((_, was)) = self.act.as_mut().filter(|(at, _)| *at == act) {
+                return was.again(what);
             }
-            self.act = Some((act, what));
+            self.act = Some((act, first));
             return true;
         }
         self.serials.retain(|&(_, at, _)| now_ns.saturating_sub(at) <= PASTE_WINDOW_NS);
         if !inputs.carries(program, serial, now_ns) {
             return false;
         }
-        if let Some(&(.., was)) = self.serials.iter().find(|&&(was, ..)| was == serial) {
-            return again(was);
+        if let Some((.., was)) = self.serials.iter_mut().find(|(was, ..)| *was == serial) {
+            return was.again(what);
         }
-        self.serials.push((serial, now_ns, what));
+        self.serials.push((serial, now_ns, first));
         true
     }
 }
@@ -118,6 +147,24 @@ mod tests {
         assert!(!take(7, 1_001), "it is spent");
         assert!(!take(8, 1_001 + PASTE_WINDOW_NS), "it is late");
         assert!(take(8, 1_000 + PASTE_WINDOW_NS));
+    }
+
+    #[test]
+    fn one_act_starts_as_many_programs_as_it_asks_for_and_does_nothing_else() {
+        let (desktop, _other) = two();
+        let (mut inputs, mut spent) = (Inputs::default(), Spent::default());
+        inputs.sent(&desktop, 7, true, 1_000);
+        let mut take = |what, now| spent.take(&inputs, &desktop, 7, what, now);
+        assert!(take(Use::Starting, 1_000));
+        assert!(take(Use::Starting, 1_001));
+        assert!(!take(Use::Request, 1_001));
+        assert!(!take(Use::Closing, 1_001));
+        assert!(!take(Use::Starting, 1_001 + PASTE_WINDOW_NS), "it is late");
+        inputs.sent(&desktop, 8, true, 2_000);
+        let starts = (0..2 * STARTS_MOST)
+            .filter(|_| spent.take(&inputs, &desktop, 8, Use::Starting, 2_000))
+            .count();
+        assert_eq!(starts, STARTS_MOST);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use desktop_keys::Table;
 use dukui::prelude::*;
 use dukui::shell::{
     self, EVERY_DESKTOP, How, Picture, ScreenId, ShellDesktops, ShellEvent, ShellKey, ShellKeyKind,
-    ShellList, ShellLook, ShellRequest, ShellSession,
+    ShellList, ShellLook, ShellRequest, ShellSession, state,
 };
 use dukui::{Attributes, ModelCommands, Sender};
 use launchers::{Launcher, System};
@@ -50,6 +50,7 @@ use crate::search::{self, Index, Results};
 use crate::session::{self, Ask};
 use crate::settings_pages::{self, Page};
 use crate::startup::{APPS_MOST, EVERY, RETURNS_WITHIN, Startup};
+use crate::steady::Steady;
 use crate::taskbar::ink::Ink;
 use crate::taskbar::measure::{Free, Measures};
 use crate::taskbar::{self, Button, Deed, History, Press};
@@ -165,6 +166,8 @@ pub enum DeskCommand {
     Begin,
     /// The window server told something.
     Told(ShellEvent),
+    /// bundled has had its time to list the apps.
+    ListLate,
     /// bundled told the list of the apps, or why it does not.
     Apps(Result<Vec<Launcher>, String>),
     /// The pages of Settings were read, or were not, and why.
@@ -319,6 +322,7 @@ impl Commands for DeskCommand {
             DeskCommand::Begin => "desk.begin",
             DeskCommand::Told(_) => "desk.told",
             DeskCommand::Apps(_) => "desk.apps",
+            DeskCommand::ListLate => "desk.list-late",
             DeskCommand::Pages(_) => "desk.pages",
             DeskCommand::Icons(_) => "desk.icons",
             DeskCommand::Portrait(_) => "desk.portrait",
@@ -373,19 +377,21 @@ impl ModelCommands for DeskCommand {
     type Model = Desk;
 }
 
-/// The app's clock as the models count on it, from when the desk began.
+/// The two clocks of the desk. The models count on the steady one; a timer
+/// is set on the wall one, by how the two stood at the last command.
 #[derive(Clone, Copy, Debug)]
 struct Clock {
-    began: (Instant, DateTime),
+    steady: Steady,
+    began: Instant,
+    /// What the wall clock showed at the last command.
+    wall: DateTime,
 }
 
 impl Clock {
-    fn at(self, now: DateTime) -> Instant {
-        self.began.0 + now.since(self.began.1)
-    }
-
-    fn time_of(self, at: Instant) -> DateTime {
-        self.began.1.plus(at.saturating_duration_since(self.began.0))
+    /// The wall time at which the steady clock, `now` at the last command,
+    /// reaches `at`.
+    fn time_of(self, at: Instant, now: Instant) -> DateTime {
+        self.wall.plus(at.saturating_duration_since(now))
     }
 }
 
@@ -397,6 +403,10 @@ pub enum Follows {
     /// Nothing, as in a test: the machine is always in this state.
     Nothing(Box<Machine>),
 }
+
+/// How long the sign-in waits for bundled's first list before it starts what
+/// is known without it.
+const LIST_WITHIN: Duration = Duration::from_secs(10);
 
 /// What the panels show and act on.
 #[derive(Debug)]
@@ -432,6 +442,8 @@ pub struct Desk {
     startup: Startup,
     /// Whether bundled answered, with its list or without.
     apps_listed: bool,
+    /// Whether the sign-in waits for that list no more.
+    list_late: bool,
     /// The window server's settings, and the desktop's keys by them.
     windows: Windows,
     keys: Table,
@@ -468,6 +480,9 @@ pub struct Desk {
     unanswered: Option<Vec<String>>,
     /// The bundles that the person removed and that are not there again.
     removed: Vec<String>,
+    /// Whether a system update waits for a restart that the person may ask
+    /// for.
+    update_waits: bool,
     /// What came of removing a bundle, for the dialog that asked for it. The
     /// desk removes it, as the dialog goes when its screen does.
     removals: HashMap<String, Result<(), Text>>,
@@ -552,7 +567,9 @@ impl Desk {
         let cache = Some(places.home.join(wallpaper::CACHE));
         let painter = Painter::new(places.wallpapers.clone(), cache);
         let language = Language::new(&system::locale().to_string());
-        let began = (Instant::now(), system::now());
+        let steady = Steady::default();
+        let now = steady.now();
+        let clock = Clock { steady, began: now, wall: system::now() };
         let said = first_time::due(&places.home).map(Said::First);
         let mut desk = Desk {
             index: Index::new(&Apps::default(), &language),
@@ -561,7 +578,7 @@ impl Desk {
             follows,
             plain: false,
             language,
-            clock: Clock { began },
+            clock,
             follow: None,
             settings_looked: None,
             preferences,
@@ -576,6 +593,7 @@ impl Desk {
             copies: Copies::default(),
             startup,
             apps_listed: false,
+            list_late: false,
             keys: windows.key_table(),
             windows,
             apps: Apps::default(),
@@ -589,11 +607,12 @@ impl Desk {
             session: ShellSession::default(),
             list: Arc::default(),
             history: History::default(),
-            now: began.0,
+            now,
             machine: Machine::default(),
             launches: HashMap::new(),
             launched: 0,
             removed: Vec::new(),
+            update_waits: false,
             removals: HashMap::new(),
             painter: Arc::new(Mutex::new(painter)),
             hung: HashMap::new(),
@@ -787,12 +806,41 @@ impl Desk {
         self.openings + 1
     }
 
-    /// Whether a press of the Super button at `now` only closes the menu,
+    /// Whether a press of the Super button only closes the menu,
     /// which the window server had closed as the button went down.
     #[must_use]
-    pub fn just_closed(&self, now: DateTime) -> bool {
+    pub fn just_closed(&self) -> bool {
         let closed = self.super_menu.err().flatten();
-        closed.is_some_and(|at| self.clock.at(now).saturating_duration_since(at) < ONE_PRESS)
+        let now = self.clock.steady.now();
+        closed.is_some_and(|at| now.saturating_duration_since(at) < ONE_PRESS)
+    }
+
+    /// Whether the power menu offers "Update and restart": a system update
+    /// waits, and the person is an administrator.
+    #[must_use]
+    pub fn update_waits(&self) -> bool {
+        self.update_waits
+    }
+
+    /// Reads whether a system update waits.
+    fn look_for_update(&mut self) {
+        let waits = || session::update_waits(&self.places.updates);
+        self.update_waits = self.person.administrator && waits();
+    }
+
+    /// The clock that spans are measured on.
+    #[must_use]
+    pub fn steady(&self) -> Steady {
+        self.clock.steady
+    }
+
+    /// Has the desk, which has run no command yet, count on the clock of a
+    /// test's app, which starts at zero.
+    #[cfg(test)]
+    pub(crate) fn count_on(&mut self, steady: Steady) {
+        let now = steady.zero();
+        self.clock = Clock { steady, began: now, ..self.clock };
+        self.now = now;
     }
 
     /// The screen `id`, while it is there.
@@ -822,7 +870,8 @@ impl Desk {
     #[must_use]
     pub fn rules(&self) -> Rules {
         let (administrator, uninstall) = (self.person.administrator, !self.person.guest);
-        Rules { administrator, uninstall, settings: self.opens_settings() }
+        let (settings, update) = (self.opens_settings(), self.update_waits);
+        Rules { administrator, uninstall, settings, update }
     }
 
     /// Whether `screen` has a taskbar, which the person can have on the main
@@ -911,14 +960,45 @@ impl Desk {
     /// with reduced motion.
     #[must_use]
     pub fn busy_phase(&self) -> f32 {
-        let since = self.now.saturating_duration_since(self.clock.began.0);
+        let since = self.now.saturating_duration_since(self.clock.began);
         busy_at(since, system::accessibility().reduce_motion())
     }
 
     /// Whether a button moves, as a window says that it is busy.
     fn moves(&self) -> bool {
-        let busy = |window: &shell::ShellWindow| window.progress.0 == Progress::Busy;
-        self.list.windows.iter().any(busy) && !system::accessibility().reduce_motion()
+        !system::accessibility().reduce_motion() && self.shows_busy()
+    }
+
+    /// Whether a taskbar that can be seen shows the button of a busy window.
+    fn shows_busy(&self) -> bool {
+        let busy: Vec<u64> = (self.list.windows.iter())
+            .filter(|window| window.progress.0 == Progress::Busy)
+            .map(|window| window.id)
+            .collect();
+        // Which buttons there are takes long to work out, and this is asked
+        // after every command.
+        if busy.is_empty() {
+            return false;
+        }
+        // Only a button that can be seen: a bar that hides is taken as away,
+        // as is one under a window that fills its screen.
+        let filled = |screen: ScreenId| {
+            self.list.windows.iter().any(|window| {
+                let shown = |d: &ShellDesktops| {
+                    Some(d.screen) == window.screen && d.shown == window.desktop
+                };
+                window.screen == Some(screen)
+                    && window.is(state::FULLSCREEN)
+                    && !window.is(state::MINIMIZED)
+                    && (self.list.desktops.is_empty() || self.list.desktops.iter().any(shown))
+            })
+        };
+        let seen = |screen: ScreenId| self.has_bar(screen) && !filled(screen);
+        !self.settings().taskbar.hide
+            && self.screens.iter().filter(|screen| seen(screen.id)).any(|screen| {
+                let buttons = self.buttons(screen.id);
+                buttons.iter().any(|button| button.windows.iter().any(|id| busy.contains(id)))
+            })
     }
 
     /// What the person's folders are called, and where they are.
@@ -1206,6 +1286,8 @@ impl Desk {
             | Action::AllApps
             | Action::Search
             | Action::Run
+            | Action::RunLine { .. }
+            | Action::UpdateAndRestart
             | Action::CopyTime
             | Action::Edit(..)
             | Action::Notes(_)
@@ -1245,12 +1327,14 @@ impl Desk {
             Ok(change) => (change, Ok(())),
             Err(why) => (None, Err(why.into())),
         };
-        log_all(self.preferences.wrote(change.as_ref()));
+        let (other, wrong) = self.preferences.wrote(change.as_ref());
+        log_all(wrong);
         self.changed(done, cx);
         // The files were read again, with what another wrote meanwhile.
+        if other {
+            self.follow_change(cx);
+        }
         self.name_desktops(cx);
-        // Another program may have changed the wallpaper meanwhile.
-        self.hang(cx);
     }
 
     /// Unpins `gone` and the apps of the bundles that the person removed.
@@ -1277,6 +1361,14 @@ impl Desk {
             && let Err(why) = self.preferences.change_icons(IconChange::Remove(off, Vec::new()))
         {
             log::say(&english(&why));
+        }
+        let starts: Vec<String> = self.settings().session.startup.clone();
+        let off = self.settings().session.startup_off.clone();
+        for id in starts.iter().chain(&off).filter(|id| gone.contains(id) || removed(id)) {
+            // One that is fixed for everyone stays, and is not shown.
+            if let Err(why) = self.preferences.start_at_sign_in(id, false) {
+                log::say(&english(&why));
+            }
         }
         self.changed(Ok(()), cx);
     }
@@ -1474,6 +1566,14 @@ impl Desk {
         }
     }
 
+    /// Follows settings that another program wrote.
+    fn follow_change(&mut self, cx: &mut ModelCx<Desk>) {
+        self.draw_desktop(cx);
+        self.hang(cx);
+        // The views go by settings too.
+        self.view_windows(cx);
+    }
+
     /// The list of the apps is `bundles`, whole.
     fn listed(&mut self, bundles: Vec<Launcher>, cx: &mut ModelCx<Desk>) {
         let changes = self.join(&bundles);
@@ -1497,10 +1597,7 @@ impl Desk {
         self.windows = Windows::read(&self.places.windows, Some(&own));
         self.keys = self.windows.key_table();
         if other {
-            self.draw_desktop(cx);
-            self.hang(cx);
-            // The views go by settings too.
-            self.view_windows(cx);
+            self.follow_change(cx);
         }
         if self.preferences.take_edited() {
             self.names.retry();
@@ -1598,11 +1695,11 @@ impl Model for Desk {
     }
 
     fn run(&mut self, command: DeskCommand, cx: &mut ModelCx<Desk>) {
-        self.now = self.clock.at(cx.now());
+        self.now = self.clock.steady.now();
+        self.clock.wall = cx.now();
         self.follow_copies(cx.now());
         match command {
             DeskCommand::Begin => {
-                self.clock.began = (self.now, cx.now());
                 if let Err(why) = self.begin(cx) {
                     log::say(&format!(
                         "the desktop does not follow the apps or the settings: {why}"
@@ -1614,6 +1711,7 @@ impl Model for Desk {
                 self.apps_listed = true;
                 self.listed(list, cx);
             }
+            DeskCommand::ListLate => self.list_late = true,
             DeskCommand::Apps(Err(why)) => {
                 self.apps_listed = true;
                 log::say(&why);
@@ -1644,6 +1742,7 @@ impl Model for Desk {
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
             DeskCommand::Slides(command) => self.slides_command(command, cx),
             DeskCommand::Look => {
+                self.look_for_update();
                 if let Follows::Nothing(machine) = &self.follows {
                     self.machine = Machine::clone(machine);
                 } else {
@@ -1737,6 +1836,7 @@ impl Model for Desk {
                 if !matches!(self.said, Some(Said::OpenAgain(_))) {
                     self.read(cx);
                 }
+                self.look_for_update();
             }
             DeskCommand::Closed(number) if number == self.openings => {
                 self.super_menu = Err(Some(self.now));
@@ -1756,10 +1856,11 @@ impl Model for Desk {
 
     fn subscriptions(&self) -> Subscriptions<DeskCommand> {
         let starting = self.shows() && (self.history.give_up_at().is_some() || self.moves());
-        let keep = self.usage.save_at(self.now).map(|due| self.clock.time_of(due));
+        let keep = self.usage.save_at(self.now).map(|due| self.clock.time_of(due, self.now));
         let slide = self.slides_due();
         let times = [self.previews.due(), self.strip.due()];
-        let previews = times.into_iter().flatten().min().map(|due| self.clock.time_of(due));
+        let previews =
+            times.into_iter().flatten().min().map(|due| self.clock.time_of(due, self.now));
         let [work, waits, room] = self.work_subscriptions();
         subscriptions![
             work,
@@ -1772,8 +1873,12 @@ impl Model for Desk {
             starting.then(|| every(FILLS_EVERY, |_| DeskCommand::Starting)),
             (self.startup.waiting() && self.shows())
                 .then(|| every(EVERY, |_| DeskCommand::Startup(StartupCommand::Next))),
+            (!self.apps_listed && !self.list_late && self.startup.finds()).then(|| {
+                let by = self.clock.time_of(self.clock.began + LIST_WITHIN, self.now);
+                at(by, |_| DeskCommand::ListLate).in_background().key("list-late")
+            }),
             self.startup.returns().then(|| {
-                let by = self.clock.began.1.plus(RETURNS_WITHIN);
+                let by = self.clock.time_of(self.clock.began + RETURNS_WITHIN, self.now);
                 at(by, |_| DeskCommand::Startup(StartupCommand::Returned)).in_background()
             }),
             keep.map(|due| at(due, |_| DeskCommand::Keep).in_background()),
@@ -1846,6 +1951,7 @@ mod tests {
     fn desk(home: &Path) -> Desk {
         let nowhere = home.join("nowhere");
         let places = Places {
+            updates: home.join("updates-told"),
             home: home.to_owned(),
             settings: nowhere.clone(),
             windows: nowhere.clone(),
@@ -1863,6 +1969,29 @@ mod tests {
         let shown = crate::super_menu::Person::default();
         let person = Person { uid: 1000, shown, administrator: false, guest: false };
         Desk::new(person, places, Follows::TheSystem)
+    }
+
+    #[test]
+    fn a_busy_window_wakes_the_desk_only_while_a_taskbar_shows_it() {
+        let home = crate::scratch::folder("busy-seen");
+        let mut desk = desk(&home);
+        desk.screens = vec![dukui::testing::screen(1)];
+        let mut list = ShellList::default();
+        let busy = shell::ShellWindow {
+            id: 1,
+            screen: Some(ScreenId(1)),
+            program: "a".into(),
+            progress: (Progress::Busy, 0),
+            ..shell::ShellWindow::default()
+        };
+        list.windows = vec![busy.clone()];
+        desk.history.windows(&list.windows, desk.now);
+        desk.list = Arc::new(list.clone());
+        assert!(desk.shows_busy());
+        let over = shell::ShellWindow { id: 2, state: state::FULLSCREEN, ..busy };
+        list.windows.push(over);
+        desk.list = Arc::new(list);
+        assert!(!desk.shows_busy(), "its taskbar is under a window");
     }
 
     #[test]
@@ -1908,11 +2037,11 @@ mod tests {
     fn a_press_of_the_super_button_only_closes_the_menu_it_closed() {
         let home = crate::scratch::folder("just-closed");
         let mut desk = desk(&home);
-        let now = desk.clock.began.1.plus(Duration::from_secs(60));
-        assert!(!desk.just_closed(now), "it never was open");
-        desk.super_menu = Err(Some(desk.clock.at(now)));
-        assert!(desk.just_closed(now));
-        assert!(!desk.just_closed(now.plus(ONE_PRESS)));
+        assert!(!desk.just_closed(), "it never was open");
+        desk.super_menu = Err(Some(desk.clock.steady.now()));
+        assert!(desk.just_closed());
+        desk.super_menu = Err(desk.clock.steady.now().checked_sub(ONE_PRESS));
+        assert!(!desk.just_closed());
         std::fs::remove_dir_all(home).unwrap();
     }
 }

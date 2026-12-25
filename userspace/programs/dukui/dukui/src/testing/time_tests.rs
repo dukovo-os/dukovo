@@ -148,3 +148,24 @@ fn the_wake_for_midnight_follows_the_persons_zone() {
     app.expect(Role::Label, "Today 2026-12-12");
     assert_eq!(app.engine_mut().host.wake_in(), Duration::from_secs(60));
 }
+
+#[test]
+fn the_advanced_clock_goes_with_advance_and_not_with_set_now() {
+    let mut app = TestApp::showing(Idle);
+    app.set_now(instant("2030-01-01T00:00:00Z"));
+    assert_eq!(super::advanced(), 0);
+    app.advance(Duration::from_secs(2));
+    assert_eq!(super::advanced(), 2_000_000_000);
+}
+
+struct Idle;
+
+impl Component for Idle {
+    type Command = DayCommand;
+
+    fn view(&self) -> Element<DayCommand> {
+        text(Text::data("Idle")).into_element()
+    }
+
+    fn run(&mut self, _: DayCommand, _: &mut Cx<Idle>) {}
+}

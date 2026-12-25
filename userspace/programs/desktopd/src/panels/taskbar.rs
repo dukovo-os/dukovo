@@ -124,6 +124,8 @@ pub(super) enum TaskbarCommand {
     Clients,
     /// The newest AI client's name has shown long enough.
     Named,
+    /// The system told of a change.
+    System(SystemEvent),
 }
 
 impl Commands for TaskbarCommand {
@@ -159,6 +161,7 @@ impl Commands for TaskbarCommand {
             TaskbarCommand::Nothing(_) => "taskbar.nothing",
             TaskbarCommand::Clients => "taskbar.clients",
             TaskbarCommand::Named => "taskbar.named",
+            TaskbarCommand::System(_) => "taskbar.system",
         }
     }
 
@@ -711,7 +714,7 @@ impl Component for Taskbar {
         let screen = self.screen;
         match command {
             TaskbarCommand::Orb => {
-                if !self.desk.get().just_closed(cx.now()) {
+                if !self.desk.get().just_closed() {
                     self.open_or_close(cx);
                 }
             }
@@ -759,6 +762,13 @@ impl Component for Taskbar {
             }
             TaskbarCommand::Told(_) => {}
             TaskbarCommand::Named => (self.acting.named, self.acting.until) = (false, None),
+            // A span that runs as the clock is set begins again, as its
+            // timer is one of the wall clock.
+            TaskbarCommand::System(SystemEvent::ClockChanged) => {
+                self.rests = self.rests.map(|_| cx.now() + RESTS);
+                self.acting.until = self.acting.until.map(|_| cx.now() + NAMED_FOR);
+            }
+            TaskbarCommand::System(_) => {}
             TaskbarCommand::Center => self.center(cx),
             TaskbarCommand::Volumes => {
                 lists::volumes(screen, &self.quick, &self.desk, cx);
@@ -803,6 +813,7 @@ impl Component for Taskbar {
         let ticks = if self.settings().seconds { 1 } else { 60 };
         subscriptions![
             shell::events(TaskbarCommand::Told),
+            system::events(TaskbarCommand::System),
             self.is_there().then(|| every(Duration::from_secs(ticks), TaskbarCommand::Tick)),
             self.rests.map(|due| at(due, |_| TaskbarCommand::Rested)),
             changes(&self.desk, TaskbarCommand::Look),

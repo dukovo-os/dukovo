@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use settings_file::desktop::Edge;
+use std::sync::LazyLock;
+use std::time::Instant;
 
 use super::*;
 use crate::taskbar::measure::Free;
@@ -29,9 +31,9 @@ fn open(windows: u64, desktops: u32) -> Overview {
     Overview::open(area(1), contents(windows, desktops, 0), 1.0)
 }
 
-fn at(seconds: u64) -> DateTime {
-    let began: DateTime = "2026-12-23T09:00:00Z".parse().unwrap();
-    began.plus(Duration::from_millis(seconds))
+fn at(millis: u64) -> Instant {
+    static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+    *BEGAN + Duration::from_millis(millis)
 }
 
 /// What was asked, in short.

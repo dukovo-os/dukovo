@@ -4,7 +4,8 @@
 //! eject(1): unmounts a volume at `/volumes`, writing out what it holds
 //! first, so that its disk can be pulled out (ADR 0163), as util-linux's
 //! eject does with a mount point or a device. A disk's name unmounts each
-//! of its partitions'.
+//! of its partitions'. A USB disk is pulled out whole, so a volume of it
+//! takes the disk's others along (ADR 1209).
 //!
 //! On a drive whose medium comes and goes, such as a card reader's slot
 //! (ADR 0430), it unmounts every volume of the medium, as util-linux's
@@ -60,6 +61,40 @@ fn is_drive(name: &str) -> bool {
     probe::block_text(name, "removable").as_deref() == Some("1")
 }
 
+/// Whether the disk `name` is taken out with all that is on it: the medium
+/// of a drive, or a disk on USB, few of which say that they come and go.
+fn goes_whole(name: &str) -> bool {
+    is_drive(name) || probe::block_text(name, "transport").as_deref() == Some("usb")
+}
+
+/// Where `disk` is mounted by `mounts` besides `/volumes`, if it is, as the
+/// disk that the system runs from is at `/system`: ejecting its volumes makes
+/// it no safer to pull out.
+fn elsewhere(mounts: &[Mount], disk: &str, disk_of: impl Fn(&str) -> &str) -> Option<PathBuf> {
+    let its = mounts.iter().filter(|mount| disk_of(&mount.source) == disk);
+    its.map(df::mount_path).find(|path| !path.starts_with("/volumes"))
+}
+
+/// Adds to the volumes `chosen` of `mounts` the others of their disks, as
+/// `disk_of` has it, that go `whole`.
+fn with_their_disks<'a>(
+    mounts: &'a [Mount],
+    chosen: &mut Vec<&'a Mount>,
+    disk_of: impl Fn(&str) -> &str,
+    whole: impl Fn(&str) -> bool,
+) {
+    let named: Vec<&str> = chosen.iter().map(|mount| disk_of(&mount.source)).collect();
+    let along = mounts.iter().filter(|mount| {
+        let disk = disk_of(&mount.source);
+        named.contains(&disk) && whole(disk)
+    });
+    for mount in along {
+        if !chosen.iter().any(|chose| std::ptr::eq(*chose, mount)) {
+            chosen.push(mount);
+        }
+    }
+}
+
 /// Ejects the medium of the drive `disk`, as volumed(8) does too when an
 /// optical drive's eject button is pressed.
 pub fn eject(disk: &str) -> Result<(), String> {
@@ -106,12 +141,17 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// Unmounts the volumes `what` names, and ejects the media of those on
-/// drives, telling `said` of each step. An error has the place of the
-/// volume that could not be unmounted, if that is what failed.
-fn take_out(what: &str, said: &mut dyn FnMut(String)) -> Result<(), (Option<PathBuf>, String)> {
-    let mounts = volumed::volume_mounts()
-        .map_err(|e| (None, format!("/processes/mounts: {}", util::strip_os_error(&e))))?;
+/// Unmounts the volumes `what` names, with the others of a disk that goes
+/// whole, and ejects the media of those on drives, telling `said` of each
+/// step: the places it unmounted. An error has the place of the volume that
+/// could not be unmounted, if that is what failed.
+fn take_out(
+    what: &str,
+    said: &mut dyn FnMut(String),
+) -> Result<Vec<PathBuf>, (Option<PathBuf>, String)> {
+    let unread = |e| (None, format!("/processes/mounts: {}", util::strip_os_error(&e)));
+    let everywhere = proc::mounts().map_err(unread)?;
+    let mounts = volumed::volumes_of(&everywhere);
     let mut chosen = named(&mounts, what);
     let mut disks: Vec<&str> = chosen.iter().map(|mount| disk_of(&mount.source)).collect();
     // A drive named with nothing of it mounted is ejected all the same.
@@ -125,13 +165,11 @@ fn take_out(what: &str, said: &mut dyn FnMut(String)) -> Result<(), (Option<Path
     disks.sort_unstable();
     disks.dedup();
     let drives: Vec<&str> = disks.into_iter().filter(|disk| is_drive(disk)).collect();
-    // A drive's medium goes whole: every volume on it is unmounted.
-    for mount in &mounts {
-        let on_drive = drives.contains(&disk_of(&mount.source));
-        if on_drive && !chosen.iter().any(|chose| std::ptr::eq(*chose, mount)) {
-            chosen.push(mount);
-        }
-    }
+    // The volumes of a disk that is in use elsewhere are not all of it: it is
+    // not pulled out, and those that nobody named stay.
+    let whole = |disk: &str| goes_whole(disk) && elsewhere(&everywhere, disk, disk_of).is_none();
+    with_their_disks(&mounts, &mut chosen, disk_of, whole);
+    let mut unmounted = Vec::new();
     for mount in chosen {
         let path = df::mount_path(mount);
         said(format!("unmounting {} (/devices/{})", path.display(), mount.source));
@@ -139,12 +177,13 @@ fn take_out(what: &str, said: &mut dyn FnMut(String)) -> Result<(), (Option<Path
             let why = format!("{}: cannot unmount: {why}", path.display());
             return Err((Some(path), why));
         }
+        unmounted.push(path);
     }
     for drive in drives {
         said(format!("ejecting the medium of /devices/{drive}"));
         eject(drive).map_err(|why| (None, format!("{drive}: cannot eject: {why}")))?;
     }
-    Ok(())
+    Ok(unmounted)
 }
 
 /// The programs that have something beneath one of `places` open, or work in
@@ -190,63 +229,115 @@ pub(crate) fn still_use(users: &[User], volume: &str) -> String {
 
 /// Why a volume cannot be pulled out yet.
 pub(crate) enum Unpulled {
-    /// These programs still use it.
-    Busy(Vec<User>),
+    /// `volume`, which is it or another of its disk, is still in use by the
+    /// programs `users`.
+    Busy { volume: String, users: Vec<User> },
     /// Another reason, in words.
     Other(String),
 }
 
 impl Unpulled {
-    /// What to say of the volume `name`.
-    pub(crate) fn words(self, name: &str) -> String {
+    /// What to say.
+    pub(crate) fn words(self) -> String {
         match self {
-            Unpulled::Busy(programs) => still_use(&programs, name),
+            Unpulled::Busy { volume, users } => still_use(&users, &volume),
             Unpulled::Other(why) => why,
         }
     }
 }
 
+/// The name of the volume at `place`.
+fn name_at(place: &Path) -> String {
+    place.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 /// Ejects the volume `name` of volumed's list, for the desktop (ADR
-/// 1209). `app` gives a process's app's name, if it is one's.
-pub(crate) fn for_desktop(name: &str, app: impl Fn(u64) -> Option<String>) -> Result<(), Unpulled> {
+/// 1209), and the others of its disk, whose names it returns. `app` gives a
+/// process's app's name, if it is one's.
+pub(crate) fn for_desktop(
+    name: &str,
+    app: impl Fn(u64) -> Option<String>,
+) -> Result<Vec<String>, Unpulled> {
     let listed = drives::listed().unwrap_or_default();
     let Some(drive) = listed.carried().find(|drive| drive.called() == name) else {
         return Err(Unpulled::Other("there is no such volume to pull out".to_string()));
     };
-    whole(&drive.device, app)
+    whole(drive, app)
 }
 
-/// Makes the disk that the disk, partition or unlocked volume `device` is on
-/// safe to pull out: unmounts each of its volumes, and ejects its medium if
-/// it comes and goes. While a program uses one of them, none is unmounted.
-/// `app` gives a process's app's name, if it is one's.
-pub(crate) fn whole(device: &str, app: impl Fn(u64) -> Option<String>) -> Result<(), Unpulled> {
-    let disk = disk_of(device);
-    let mounts = volumed::volume_mounts().map_err(|e| Unpulled::Other(util::strip_os_error(&e)))?;
-    let on_it = mounts.iter().filter(|mount| disk_of(&mount.source) == disk);
-    let places: Vec<PathBuf> = on_it.map(df::mount_path).collect();
+/// Makes the disk that `drive` is on safe to pull out: unmounts each of its
+/// volumes, and ejects its medium if it comes and goes. Returns the names of
+/// the others. While a program uses one of them, none is unmounted. `app`
+/// gives a process's app's name, if it is one's.
+pub(crate) fn whole(
+    drive: &Drive,
+    app: impl Fn(u64) -> Option<String>,
+) -> Result<Vec<String>, Unpulled> {
+    let disk = disk_of(&drive.device);
+    let everywhere = proc::mounts().map_err(|err| Unpulled::Other(util::strip_os_error(&err)))?;
+    if let Some(at) = elsewhere(&everywhere, disk, disk_of) {
+        let (name, at) = (drive.called(), at.display());
+        return Err(Unpulled::Other(format!("The disk of {name} is in use at {at} too.")));
+    }
+    let volumes = volumed::volumes_of(&everywhere);
+    let on_it = volumes.iter().filter(|mount| disk_of(&mount.source) == disk);
+    let mut places: Vec<PathBuf> = on_it.map(df::mount_path).collect();
     // A locked disk, or one that nothing can read, has none.
     if places.is_empty() && !is_drive(disk) {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let users = |places: &[PathBuf]| users(places, &app);
-    match users(&places) {
-        busy if !busy.is_empty() => return Err(Unpulled::Busy(busy)),
-        _ => {}
+    // The person hears first of the one they asked for.
+    places.sort_by_key(|place| name_at(place) != drive.called());
+    let busy = |place: &PathBuf| {
+        let users = users(std::slice::from_ref(place), &app);
+        let volume = name_at(place);
+        (!users.is_empty()).then_some(Unpulled::Busy { volume, users })
+    };
+    if let Some(busy) = places.iter().find_map(busy) {
+        return Err(busy);
     }
+    let names = places.iter().map(|place| name_at(place));
+    let others = names.filter(|name| name != drive.called()).collect();
     // A program can have opened something since.
-    take_out(&format!("/devices/{disk}"), &mut |_| {}).map_err(|(busy, why)| match busy {
-        Some(place) => match users(&[place]) {
-            none if none.is_empty() => Unpulled::Other(why),
-            busy => Unpulled::Busy(busy),
-        },
-        None => Unpulled::Other(why),
-    })
+    take_out(&format!("/devices/{disk}"), &mut |_| {})
+        .map(|_| others)
+        .map_err(|(place, why)| place.as_ref().and_then(busy).unwrap_or(Unpulled::Other(why)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_volume_takes_the_others_of_a_disk_that_goes_whole_along() {
+        let mounts = proc::parse_mounts(
+            b"sda3 / btrfs rw\nsdb1 /volumes/BACKUP exfat rw\nsdb2 /volumes/MEDIA exfat rw\n\
+              sdc1 /volumes/OTHER exfat rw\nsdd1 /volumes/INSIDE exfat rw\n\
+              sdd2 /volumes/BESIDE exfat rw\n",
+        );
+        let ejected = |what: &str| {
+            let mut chosen = named(&mounts, what);
+            let on_usb = |disk: &str| ["sdb", "sdc"].contains(&disk);
+            with_their_disks(&mounts, &mut chosen, probe::disk_of, on_usb);
+            chosen.iter().map(|mount| name_at(&df::mount_path(mount))).collect::<Vec<_>>()
+        };
+        assert_eq!(ejected("MEDIA"), ["MEDIA", "BACKUP"]);
+        assert_eq!(ejected("sdb"), ["BACKUP", "MEDIA"]);
+        assert_eq!(ejected("OTHER"), ["OTHER"]);
+        // A disk that stays in the machine loses only what is asked for.
+        assert_eq!(ejected("INSIDE"), ["INSIDE"]);
+    }
+
+    #[test]
+    fn a_disk_in_use_elsewhere_is_known() {
+        let mounts = proc::parse_mounts(
+            b"sda3 /volumes/sda3 btrfs rw\nsda3 /system btrfs ro\nsda4 /volumes/DATA exfat rw\n\
+              sdb1 /volumes/STICK exfat rw\n",
+        );
+        let at = |disk: &str| elsewhere(&mounts, disk, probe::disk_of);
+        assert_eq!(at("sda"), Some(PathBuf::from("/system")));
+        assert_eq!((at("sdb"), at("sdc")), (None, None));
+    }
 
     #[test]
     fn a_volume_in_use_names_two_programs_and_counts_the_rest() {

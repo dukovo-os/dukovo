@@ -34,6 +34,7 @@ use accounts::managed::{AiActions, Installs, MANAGERS_MAX, Place, Preset, RulesC
 use accounts::request::{self, Answer, InstallCheck};
 use accounts::{FIRST_SERVICE, LAST_SERVICE, User};
 use jiff::tz::TimeZone;
+use notifications::Send;
 use serde::{Deserialize, Serialize};
 
 use super::asks::{self, Ask, Asks, Install, State, What};
@@ -519,28 +520,45 @@ fn file_ask(files: &Files, user: &User, rules: &Rules, what: What) -> Answer {
     };
     let wall = wall_now();
     asks.tidy(wall);
-    let (words, about) = (ask_words(&what), ask_about(&what));
-    // Asked again, it is the ask that waits, which its managers were told
-    // of: they are not told again.
-    let again = asks.waiting_for(user.uid, &what);
+    let words = ask_words(&what);
+    // Asked again, it is the ask that waits.
+    let (name, waits) = (&user.name, asks.waiting_for(user.uid, &what));
     let id = match asks.file(user.uid, what, wall) {
         Ok(id) => id,
         Err(why) => return Answer::Refused(why),
     };
+    let again = waits == Some(id);
+    let tells = !again || asks.tells_again(id, wall);
+    let told = asks.get(id).map(|ask| ask_told(name, ask, rules.managers.clone()));
     if let Err(why) = asks.write() {
         return Answer::Refused(why);
     }
-    if again == Some(id) {
-        return Answer::Done(format!("{}{id}", request::ASKED));
+    if !again {
+        audit!("{name} ({}) asks {words}: ask {id}", user.uid);
+        let managers = names(files, &rules.managers);
+        let text = format!("{name} asks {words}: user answer {id} yes, or no (ask {id})");
+        add_notices(&managers, &text);
     }
-    let name = &user.name;
-    audit!("{name} ({}) asks {words}: ask {id}", user.uid);
-    let managers = names(files, &rules.managers);
-    let text = format!("{name} asks {words}: user answer {id} yes, or no (ask {id})");
-    add_notices(&managers, &text);
-    let asks = format!("{name} asks {words}");
-    family::send(family::ask_notice(id, rules.managers.clone(), &asks, about));
+    if tells && let Some(told) = told {
+        family::send(told);
+    }
     Answer::Done(format!("{}{id}", request::ASKED))
+}
+
+/// The notification for `managers` of `ask`, which the account `name` asks:
+/// by what waits, which may be more minutes than it asked for just now.
+fn ask_told(name: &str, ask: &Ask, managers: Vec<u32>) -> Send {
+    let words = format!("{name} asks {}", ask_words(&ask.what));
+    family::ask_notice(ask.id, managers, &words, ask_about(&ask.what))
+}
+
+/// The notification of the ask `id` for the manager `account` alone, if it
+/// waits.
+pub(super) fn waits_for(id: u64, account: u32) -> Option<Send> {
+    let asks = Asks::read().ok()?;
+    let ask = asks.get(id).filter(|ask| ask.state == State::Waiting)?;
+    let name = names(&Files::read().ok()?, &[ask.account]).pop()?;
+    Some(ask_told(&name, ask, vec![account]))
 }
 
 /// Whether the person a bundle is to be installed for may install it:

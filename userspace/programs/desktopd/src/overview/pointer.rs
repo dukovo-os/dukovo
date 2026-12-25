@@ -6,8 +6,8 @@
 //! row.
 
 use dukui::layout::{Point, Rect, Size};
-use dukui::prelude::DateTime;
 use dukui::shell::ShellRequest;
+use std::time::Instant;
 
 use super::{Choice, Contents, DOUBLE_PRESS, Overview, place};
 
@@ -89,7 +89,7 @@ pub(super) struct Pointer {
     rest: Option<Point>,
     moved: bool,
     /// The last press on a name, for a second one to type it.
-    name_pressed: Option<(u32, DateTime)>,
+    name_pressed: Option<(u32, Instant)>,
 }
 
 impl Pointer {
@@ -254,7 +254,7 @@ impl Overview {
         }
     }
 
-    pub(super) fn up(&mut self, at: At, now: DateTime) -> Vec<ShellRequest> {
+    pub(super) fn up(&mut self, at: At, now: Instant) -> Vec<ShellRequest> {
         let Some(held) = self.pointer.held.take() else { return Vec::new() };
         if held.dragged {
             return self.dropped(held.thing, at);
@@ -318,7 +318,7 @@ impl Overview {
         &mut self,
         thing: Thing,
         button: Button,
-        now: DateTime,
+        now: Instant,
     ) -> Vec<ShellRequest> {
         if button == Button::Middle {
             return match thing {
@@ -342,12 +342,11 @@ impl Overview {
     }
 
     /// One press on a name chooses its desktop, and a second one types it.
-    fn press_name(&mut self, at: usize, now: DateTime) {
+    fn press_name(&mut self, at: usize, now: Instant) {
         let Some(number) = self.contents.desktops.get(at).map(|d| d.number) else { return };
-        let again = self
-            .pointer
-            .name_pressed
-            .is_some_and(|(last, then)| last == number && now.since(then) <= DOUBLE_PRESS);
+        let again = self.pointer.name_pressed.is_some_and(|(last, then)| {
+            last == number && now.saturating_duration_since(then) <= DOUBLE_PRESS
+        });
         if again {
             self.pointer.name_pressed = None;
             self.name(at);

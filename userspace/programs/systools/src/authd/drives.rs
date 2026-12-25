@@ -585,10 +585,15 @@ pub(super) fn does(args: &mut Args) -> Result<i32, Fail> {
         return Err(util::fail(format!("{uid} asks for {asked} of {of}: this is for authd alone")));
     };
     let link = link()?;
-    let done = drives::act(&ask, &drive, uid, |process| desktop::app_of(process, uid));
-    if let (Ok(()), Ask::Eject { name }) = (&done, &ask) {
-        desktop::tell_of_eject(name, &Ok(()), uid);
-    }
+    let called = |process| desktop::app_of(process, uid);
+    let done = match ask {
+        Ask::Eject { .. } => drives::can_leave(&drive).and_then(|()| {
+            let eject = || eject::whole(&drive, called);
+            let pulled = desktop::ejected(drive.called(), uid, true, eject);
+            pulled.map(drop).map_err(drives::unpulled)
+        }),
+        _ => drives::act(&ask, &drive, uid, called),
+    };
     let answer = done.map_or_else(|refused| no(&refused), |()| Answer::Done(String::new()));
     // The program that asked may be gone, and nobody else is to be told.
     let _ = (&link).write_all(answer.encode().as_bytes());

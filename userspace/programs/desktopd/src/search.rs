@@ -62,13 +62,15 @@ pub enum Action {
     ShutDown,
     /// Turn the dark theme on or off.
     DarkTheme,
+    /// Turn do not disturb on or off.
+    DoNotDisturb,
     /// Open the Run box.
     Run,
 }
 
 impl Action {
     /// Every action.
-    pub const ALL: [Action; 8] = [
+    pub const ALL: [Action; 9] = [
         Action::Lock,
         Action::SwitchUser,
         Action::SignOut,
@@ -76,6 +78,7 @@ impl Action {
         Action::Restart,
         Action::ShutDown,
         Action::DarkTheme,
+        Action::DoNotDisturb,
         Action::Run,
     ];
 
@@ -90,6 +93,7 @@ impl Action {
             Action::Restart => "action:restart",
             Action::ShutDown => "action:shut-down",
             Action::DarkTheme => "action:dark-theme",
+            Action::DoNotDisturb => "action:do-not-disturb",
             Action::Run => "action:run",
         }
     }
@@ -105,6 +109,7 @@ impl Action {
             Action::Restart => "Restart",
             Action::ShutDown => "Shut down",
             Action::DarkTheme => "Dark theme",
+            Action::DoNotDisturb => "Do not disturb",
             Action::Run => "Run",
         }
     }
@@ -120,6 +125,7 @@ impl Action {
             Action::Restart => &["reboot"],
             Action::ShutDown => &["power off", "turn off"],
             Action::DarkTheme => &["light", "night", "appearance", "colors"],
+            Action::DoNotDisturb => &["quiet", "mute notifications", "focus"],
             Action::Run => &["command", "execute", "program"],
         }
     }
@@ -156,6 +162,8 @@ pub enum Target {
     Setting(String),
     /// A sum, with what it comes to, which Enter copies.
     Sum(String),
+    /// The typed text as a command, offered where nothing is found.
+    Run(String),
 }
 
 /// How well a result matches, the best first.
@@ -332,7 +340,7 @@ impl Entry {
     /// The place of its group: apps, then windows, then actions.
     fn group(&self) -> u8 {
         match self.target {
-            Target::App(_) | Target::Task { .. } | Target::Sum(_) => 0,
+            Target::App(_) | Target::Task { .. } | Target::Sum(_) | Target::Run(_) => 0,
             Target::Window(_) => 1,
             Target::Action(_) => 2,
             Target::Setting(_) => 3,

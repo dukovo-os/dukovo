@@ -134,6 +134,7 @@ fn key(target: &Target) -> String {
         Target::Task { app, task } => format!("{app}#{task}"),
         Target::Window(id) => format!("window:{id}"),
         Target::Action(action) => action.id().into(),
+        Target::Run(line) => line.clone(),
         Target::Sum(value) => format!("={value}"),
         Target::Setting(page) => format!("setting:{page}"),
     }
