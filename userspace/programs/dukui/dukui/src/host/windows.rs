@@ -478,6 +478,7 @@ impl<P: Platform> AppHost<P> {
         self.turn_memory(woke);
         self.run_first_batch();
         self.settle_windows();
+        self.hold_frames();
         let now = (self.app.clock)();
         self.turn_connection(now)?;
         self.turn_saving(now);
@@ -548,6 +549,27 @@ impl<P: Platform> AppHost<P> {
                 return;
             }
             self.run_batch();
+        }
+    }
+
+    /// Runs what the streams that just started give at once, before the
+    /// windows build their frames ([`hold_frame`]).
+    ///
+    /// [`hold_frame`]: crate::Subscription::hold_frame
+    fn hold_frames(&mut self) {
+        loop {
+            let windows = &self.windows;
+            let shown = |root| windows.iter().any(|it| it.root == root && it.drawn.is_some());
+            let Some(until) = self.app.runtime.frame_held(shown) else { return };
+            let told = self.app.runtime.wait_for_tasks(until);
+            if told {
+                self.run_batch();
+                self.settle_windows();
+            }
+            // Other tasks may have more to tell without an end.
+            if !told || Instant::now() >= until {
+                return self.app.runtime.release_frames();
+            }
         }
     }
 

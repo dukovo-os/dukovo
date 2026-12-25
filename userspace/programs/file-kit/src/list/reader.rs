@@ -5,10 +5,10 @@
 //!
 //! It knows the rows as the window has them, and tells only what differs.
 //! It reads the names first and tells them as they come, a small folder in
-//! one piece and with its facts; then it asks for the facts of the rows on
-//! the screen, and for those of all others if the order needs them. From
-//! then on it sleeps until the folder changes ([`watching`]) or the window
-//! wants something ([`line`]).
+//! one piece and with the facts of its first files; then it asks for the
+//! facts of the rows on the screen, and for those of all others if the
+//! order needs them. From then on it sleeps until the folder changes
+//! ([`watching`]) or the window wants something ([`line`]).
 //!
 //! It keeps the folder open only while it works: an open folder would keep
 //! its drive from being ejected.
@@ -43,9 +43,13 @@ use super::{Phase, Source, by_docd};
 use crate::drives::Room;
 use crate::names::Name;
 
-/// How long a folder is read before the names that were found are shown. A
-/// folder that is read by then appears in one piece, with its facts.
-const FIRST: Duration = Duration::from_millis(20);
+/// How long a folder is read before the names that were found are shown. One
+/// that is read by then appears in one piece. The window has shown one frame
+/// without them by then, and they are in the next.
+const FIRST: Duration = Duration::from_millis(12);
+/// How long of that the facts of its first files may take. The first frame
+/// waits a little longer than this for the files (`HOLD`).
+const FACTS: Duration = Duration::from_millis(5);
 /// The longest time between two pieces of a large folder.
 const LONGEST: Duration = Duration::from_millis(400);
 /// How long the thread asks for facts before it tells them and looks at
@@ -422,7 +426,13 @@ impl<'a> Reader<'a> {
             }
         }
         if !told && !far {
-            self.ask_first(at, &met, began + FIRST);
+            self.sort_by_name(&mut met);
+            let asked = self.ask_first(at, &met, began + FACTS);
+            let mut later = met[asked..].to_vec();
+            self.tell_rows(turn, met)?;
+            // What the person scrolls to next has its facts too.
+            later.truncate(self.ask_first(at, &later, began + FIRST));
+            met = later;
         }
         self.tell_rows(turn, met)?;
         self.leave_out(turn)?;
@@ -463,25 +473,31 @@ impl<'a> Reader<'a> {
         self.eye.item(Arc::clone(name), Arc::clone(name), what, hidden)
     }
 
-    /// Asks for the facts of a few of the rows `names`, and of as many more
-    /// as can be until `until`: those that stand first in a list by name
-    /// before others.
-    fn ask_first(&mut self, at: &At, names: &[Name], until: Instant) {
-        let mut rows: Vec<&Arc<Item>> =
-            names.iter().filter_map(|name| Some(&self.rows.get(name)?.item)).collect();
-        let place = |item: &&Arc<Item>| (item.what != What::Folder, Arc::clone(&item.sort_key));
-        if rows.len() > CLOCK_EVERY {
-            rows.sort_by_cached_key(place);
+    /// Puts the rows `names` in the order of a list by name, if they are too
+    /// many to ask for the facts of all at once.
+    fn sort_by_name(&self, names: &mut [Name]) {
+        if names.len() > CLOCK_EVERY {
+            names.sort_by_cached_key(|name| {
+                let item = self.rows.get(name).map(|row| &row.item);
+                item.map(|item| (item.what != What::Folder, Arc::clone(&item.sort_key)))
+            });
         }
-        let names: Vec<Name> = rows.into_iter().map(|item| Arc::clone(&item.key)).collect();
+    }
+
+    /// Asks for the facts of a few of the rows `names`, and of as many more
+    /// as can be until `until`. Returns how many it asked for.
+    fn ask_first(&mut self, at: &At, names: &[Name], until: Instant) -> usize {
+        let mut asked = 0;
         for names in names.chunks(CLOCK_EVERY) {
             for name in names {
                 self.ask_one(at, name, false);
             }
+            asked += names.len();
             if Instant::now() >= until {
-                return;
+                break;
             }
         }
+        asked
     }
 
     /// Tells the window of the rows `names` as they are now.

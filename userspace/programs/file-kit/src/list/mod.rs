@@ -57,6 +57,7 @@ mod watching;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use dukui::{Commands, Component, Cx, DateTime, Keys, Sorted, Subscription, Visible};
 use file_work::said::Why;
@@ -79,6 +80,11 @@ use rows::Rows;
 /// The most changed rows that are put in their places at once. More are
 /// sorted on the pool of threads, and are in their places a moment later.
 const AT_ONCE: usize = 1_000;
+
+/// How long the window that opens a folder waits for its files before it
+/// shows it without them. The thread that reads it tells those of a folder
+/// of a few thousand within 5 ms.
+const HOLD: Duration = Duration::from_millis(8);
 
 /// Counts the folders this program opened, for a number that no two have.
 static OPENED: AtomicU64 = AtomicU64::new(0);
@@ -264,6 +270,7 @@ impl Folder {
             line::start(&line, source.clone())
         })
         .map(make)
+        .hold_frame(HOLD)
     }
 
     /// Takes in what was found.

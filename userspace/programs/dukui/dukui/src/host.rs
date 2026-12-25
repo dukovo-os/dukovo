@@ -54,6 +54,8 @@ mod guard_list_tests;
 mod guard_popup_tests;
 #[cfg(test)]
 mod guard_tests;
+#[cfg(test)]
+mod hold_tests;
 mod input;
 mod inspecting;
 pub(crate) mod keys;

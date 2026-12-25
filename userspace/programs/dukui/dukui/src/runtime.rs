@@ -2112,8 +2112,8 @@ impl Runtime {
         }
     }
 
-    /// Waits until a task hands something back, or until `deadline`.
-    #[cfg(test)]
+    /// Waits until a task hands something back, or until `deadline`; returns
+    /// whether one did.
     pub(crate) fn wait_for_tasks(&self, deadline: std::time::Instant) -> bool {
         self.tasks.inbox().wait_until(deadline)
     }
