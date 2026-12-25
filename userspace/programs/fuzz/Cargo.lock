@@ -2879,6 +2879,7 @@ dependencies = [
  "moxcms",
  "notifications",
  "png",
+ "radix-abi",
  "radix-bpf",
  "radix-linux",
  "ring",
