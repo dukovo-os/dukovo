@@ -94,9 +94,6 @@ somebody leaves it out.
 
 - An app runs slower while it is watched, most of all one that makes many
   small calls. The status line says by how much.
-- The kernel remembers what the stacks of an app's threads held at their
-  last calls, 16 KiB for each of 16 threads, for as long as the trace
-  lasts. A call then costs what changed on its stack, not all there is.
 - A process has one trace. While `dukovo trace` runs, `rtrace` cannot look
   at the app, and the app's refusals are not explained as `dukovo run`
   explains them (ADR 1245).
