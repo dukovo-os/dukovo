@@ -33,7 +33,8 @@ pub struct ListId(u64);
 pub struct Listed {
     id: ListId,
     place: Where,
-    /// None for the drives, which are no files, and while the pane rests.
+    /// None for the drives and for other computers, which are no files, and
+    /// while the pane rests.
     rows: Option<Folder>,
     /// What is chosen, by the keys of the rows.
     pub chosen: Selection<Name>,
@@ -76,6 +77,7 @@ impl Listed {
             Where::Earlier(was) => Some(Folder::new(was.path(), setup)),
             Where::Trash => Some(Folder::trash(common.docd().clone(), setup)),
             Where::Recent => Some(Folder::recent(common.docd().clone(), setup)),
+            Where::Shared => Some(Folder::shared(common.shared_file().into(), setup)),
             Where::Search(search) => {
                 Some(Folder::search(common.finder().clone(), Arc::clone(search), setup))
             }
@@ -84,7 +86,7 @@ impl Listed {
                 common.drives().ask_room();
                 None
             }
-            Where::Photos(_) => None,
+            Where::Photos(_) | Where::Network => None,
         };
     }
 

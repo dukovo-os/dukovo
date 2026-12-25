@@ -60,7 +60,7 @@ impl Atlas {
     ) {
         let name = self.common.get().places().words(&phone);
         match done {
-            Ok(()) => self.leave(&[phone], cx),
+            Ok(()) => self.leave(&[phone], &Where::Computer, cx),
             // It was unplugged meanwhile.
             Err(Why::Missing) => {}
             Err(Why::InUse) => self.trouble = Some(t!("atlas-phone-in-use", name = name)),

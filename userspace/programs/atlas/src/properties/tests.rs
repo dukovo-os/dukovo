@@ -49,7 +49,7 @@ fn accounts(scratch: &Scratch) -> Accounts {
         "alex:x:1000:1000::/users/alex:/s\ndana:x:1001:1001:Dana:/users/dana:/s\n",
     );
     scratch.write("group", "alex:x:1000:\ndana:x:1001:\n");
-    Accounts { passwd: scratch.path("passwd"), group: scratch.path("group") }
+    Accounts { passwd: scratch.path("passwd").into(), group: scratch.path("group").into() }
 }
 
 /// The window about `of` over the files of `scratch`, asking docd at

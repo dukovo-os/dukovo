@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What every window of Atlas shares: the person's settings of files, the
-//! views of their folders and the folders used last, the drives, the
-//! connection to docd with the work under way, and what was cut.
+//! views of their folders and the folders used last, the drives, the places
+//! on other computers, what people here share, the connection to docd with
+//! the work under way, and what was cut.
 //!
 //! Each window holds the same `Shared<Common>`. A window asks for a change
 //! with a [`CommonCommand`]; it counts at once, in every window, and is
@@ -20,15 +21,17 @@ use dukui::{FileRef, Notification};
 use file_kit::Language;
 use file_kit::drag::Dragged;
 use file_kit::drives::{self, Drive, Drives, Room};
+use file_kit::household::{self, Household};
 use file_kit::lately::{self, Lately};
 use file_kit::list::{Only, Setup};
 use file_kit::menus::Menu;
 use file_kit::menus::{Template, own_templates};
 use file_kit::names::Units;
 use file_kit::naming;
+use file_kit::network::Network;
 use file_kit::opening::Table;
 use file_kit::phones::{self, Phones};
-use file_kit::places::{Places, Where, phone_of};
+use file_kit::places::{Places, Where, network_of, phone_of};
 use file_kit::search::Finder;
 use file_kit::settings::{self, Change, Settings};
 use file_kit::views::{self, View, Views};
@@ -36,12 +39,16 @@ use file_kit::work::{Docd, Jobs, JobsNews, Step};
 use file_work::apps::With;
 use file_work::ask::Back;
 use file_work::drives::{Ask, Refused};
+use file_work::network::{Computer, Place};
 use file_work::phones::Phone;
+use file_work::places::EVERYONE;
+use file_work::shared::Off;
 use launchers::openers::Opener;
 use settings_file::files::{Files, Look, When};
 
 use crate::apps::{self, Apps};
 use crate::asking::{self, Asked, Asking, At};
+use crate::network::Others;
 use crate::pane::Pane;
 use crate::plugged::{self, Plugged};
 
@@ -64,6 +71,11 @@ pub struct Common {
     /// What the drives are asked for.
     asking: Asking,
     plugged: Plugged,
+    /// The other computers.
+    others: Others,
+    /// Where it is read who is here, and what is shared.
+    household_files: household::Files,
+    household: Arc<Household>,
     /// The name of this computer.
     computer: String,
     jobs: Jobs,
@@ -143,9 +155,22 @@ pub enum CommonCommand {
     /// The phones and cameras that are there changed.
     #[command(internal)]
     Phones(phones::News),
-    /// The phone whose folder this is said how much room it has.
+    /// The phone or the place on another computer whose folder this is said
+    /// how much room it has.
     #[command(internal)]
-    PhoneRoom(String, Option<Room>),
+    Room(String, Option<Room>),
+    /// The places on other computers that the person keeps changed.
+    #[command(internal)]
+    Kept(Arc<[Place]>),
+    /// remote-files said how the places on other computers stand.
+    #[command(internal)]
+    Places(Arc<[Place]>),
+    /// These computers share files.
+    #[command(internal)]
+    Computers(Arc<[Computer]>),
+    /// Who is here changed, or what they share with each other.
+    #[command(internal)]
+    Household(Arc<Household>),
     /// The work under way changed.
     #[command(internal)]
     Jobs(JobsNews),
@@ -180,6 +205,7 @@ impl Common {
     /// whose number is `uid`. It reads a few small files.
     #[must_use]
     pub fn new(places: Places, uid: u32) -> Common {
+        let computer = sysapi::system::host_name().unwrap_or_default();
         Common {
             settings: Settings::read(&places),
             views: Views::read(&places),
@@ -191,7 +217,10 @@ impl Common {
             finder: Finder::of(uid, places.home()),
             asking: Asking::default(),
             plugged: Plugged::new(uid),
-            computer: sysapi::system::host_name().unwrap_or_default(),
+            others: Others::new(Network::of(uid, places.home(), &computer)),
+            household_files: household::Files::of(uid),
+            household: Arc::default(),
+            computer,
             language: Language::of_person(),
             places,
             docd: Docd::of(uid),
@@ -223,6 +252,18 @@ impl Common {
     #[cfg(test)]
     pub(crate) fn with_finder(self, finder: Finder) -> Common {
         Common { finder, ..self }
+    }
+
+    /// The same with other computers as `network` tells of them.
+    #[cfg(test)]
+    pub(crate) fn with_network(self, network: Network) -> Common {
+        Common { others: Others::new(network), ..self }
+    }
+
+    /// The same with the people and the shares that `files` tell of.
+    #[cfg(test)]
+    pub(crate) fn with_household(self, files: household::Files) -> Common {
+        Common { household_files: files, ..self }
     }
 
     /// The same with a bundled that answers at `socket`.
@@ -332,10 +373,35 @@ impl Common {
         self.drives.all().iter().find(|drive| drive.path() == Some(path))
     }
 
-    /// Whether the folder at `path` is the top one of a drive or of a phone.
+    /// Whether the folder at `path` is the top one of a drive or of a phone,
+    /// or the one for everyone, over which is This computer.
     #[must_use]
     pub fn is_top(&self, path: &str) -> bool {
-        self.top_of_drive(path).is_some() || phone_of(path) == Some(path)
+        self.top_of_drive(path).is_some() || phone_of(path) == Some(path) || path == EVERYONE
+    }
+
+    /// The places on other computers, and those computers.
+    #[must_use]
+    pub fn others(&self) -> &Others {
+        &self.others
+    }
+
+    /// Who is here, and what they share with each other.
+    #[must_use]
+    pub fn household(&self) -> &Household {
+        &self.household
+    }
+
+    /// Whether the person may connect to other computers.
+    #[must_use]
+    pub fn may_connect(&self) -> bool {
+        !self.household.is_off(Off::Connecting)
+    }
+
+    /// The file that says what is shared.
+    #[must_use]
+    pub fn shared_file(&self) -> &Path {
+        &self.household_files.shared
     }
 
     /// The drive that is chosen in `pane`, if that shows the drives.
@@ -397,10 +463,26 @@ impl Common {
         }
     }
 
-    /// The room on the phone whose folder is `path`, if it said that.
+    /// The room on the phone or the place on another computer whose folder is
+    /// `path`, if it said that.
     #[must_use]
-    pub fn room_on_phone(&self, path: &str) -> Option<Room> {
-        self.plugged.room(path)
+    pub fn room_on(&self, path: &str) -> Option<Room> {
+        self.plugged.room(path).or_else(|| self.others.room(path))
+    }
+
+    /// The place on another computer that is chosen in `pane`, if that shows
+    /// Network.
+    #[must_use]
+    pub fn place_chosen(&self, pane: &Pane) -> Option<&Place> {
+        let chosen = pane.chosen().first().filter(|_| *pane.place() == Where::Network)?;
+        self.others.place(chosen)
+    }
+
+    /// The other computer that is chosen there.
+    #[must_use]
+    pub fn computer_chosen(&self, pane: &Pane) -> Option<&Computer> {
+        let chosen = pane.chosen().first().filter(|_| *pane.place() == Where::Network)?;
+        self.others.computer(chosen)
     }
 
     /// Whether files are being copied from the folder `path` or to it.
@@ -612,12 +694,12 @@ impl Common {
     }
 }
 
-/// Asks the phones whose folders these are for their room.
-fn ask_for_room(phones: Vec<String>, cx: &mut ModelCx<Common>) {
-    for path in phones {
-        let (of, key) = (path.clone(), ("atlas.phone-room", path.clone()));
+/// Asks the phones and the places whose folders these are for their room.
+fn ask_for_room(paths: Vec<String>, cx: &mut ModelCx<Common>) {
+    for path in paths {
+        let (of, key) = (path.clone(), ("atlas.room", path.clone()));
         let ask = move || Room::at(Path::new(&of));
-        cx.spawn_blocking(ask, move |room| CommonCommand::PhoneRoom(path, room)).replacing(key);
+        cx.spawn_blocking(ask, move |room| CommonCommand::Room(path, room)).replacing(key);
     }
 }
 
@@ -704,7 +786,20 @@ impl Model for Common {
                 let came = self.plugged.hear(news);
                 ask_for_room(came, cx);
             }
-            CommonCommand::PhoneRoom(path, room) => self.plugged.told(path, room),
+            CommonCommand::Room(path, room) if network_of(&path).is_some() => {
+                self.others.told(path, room);
+            }
+            CommonCommand::Room(path, room) => self.plugged.told(path, room),
+            CommonCommand::Kept(kept) => {
+                self.others.kept(&kept);
+                self.places.connected(self.others.places());
+            }
+            CommonCommand::Places(places) => {
+                self.places.connected(&places);
+                ask_for_room(self.others.stand(places), cx);
+            }
+            CommonCommand::Computers(found) => self.others.found(found),
+            CommonCommand::Household(household) => self.household = household,
             CommonCommand::Jobs(news) => {
                 self.jobs.hear(news);
                 self.drives.ask_room();
@@ -747,6 +842,8 @@ impl Model for Common {
             phones.map(CommonCommand::Phones),
             jobs.map(CommonCommand::Jobs),
             back.map(|back| CommonCommand::Back(Box::new(back))),
+            self.others.network().kept(CommonCommand::Kept),
+            household::news(&self.household_files, CommonCommand::Household),
         ];
         let apps = self.apps.folders();
         let apps = apps.map(|folder| watch(folder, |_| CommonCommand::AppsChanged));

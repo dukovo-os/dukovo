@@ -16,9 +16,11 @@
 
 mod address;
 mod computers;
+mod kept;
 
 pub use address::{Address, Kind, Typed};
 pub use computers::{Computer, Computers, WATCH};
+pub use kept::{KEPT, Kept, KeptList};
 
 use std::fmt;
 use std::net::IpAddr;
@@ -44,7 +46,9 @@ pub enum Ask {
     /// them: [`Say::Places`], until the connection ends.
     Places,
     /// What the computer that `to` leads to shares: [`Say::Shares`], or what
-    /// [`Ask::Connect`] may say in place of `Connected`.
+    /// [`Ask::Connect`] may say in place of `Connected`. Each is in
+    /// [`Address::computer`] from then on, and is no place among those of
+    /// [`Ask::Places`] before somebody looked into it.
     Shares(Connect),
     /// Connecting to a folder of another computer: [`Say::Connected`], or
     /// one of [`Say::SignIn`], [`Say::Passphrase`] and [`Say::HostKey`],

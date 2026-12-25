@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use file_work::network::{Address, Kind, Secret, Share, Why};
-use file_work::served::Folder;
 use folder_server::{ANSWER_MAX, FileType, Files, KEEPS, ROOT};
 use sftp::SftpFs;
 use smb::{Account, Fault, Shown, SmbFs};
@@ -136,13 +135,6 @@ fn smb_trouble(fault: &Fault, is_guest: bool) -> Trouble {
     }
 }
 
-/// Where the place of `address` is seen: `/network/nas/media`.
-#[must_use]
-pub fn path_of(address: &Address) -> Option<String> {
-    let names = address.names()?;
-    Some(names.iter().fold(Folder::Network.path(), |path, name| file_work::join(&path, name)))
-}
-
 impl Connector {
     /// Connects to the place that `way` leads to.
     ///
@@ -151,7 +143,7 @@ impl Connector {
     /// What the computer or the person has to say first, or why it fails.
     pub fn open(&self, way: &Way, given: &Given<'_>) -> Result<Opened, Trouble> {
         let until = Instant::now() + ANSWER_MAX;
-        let seen_at = path_of(&way.address).map(PathBuf::from);
+        let seen_at = way.address.path().map(PathBuf::from);
         match way.address.kind {
             Kind::Smb => {
                 let account = self.account(way, given, until)?;

@@ -18,7 +18,6 @@ use file_kit::list::Item;
 use file_kit::menus::Does;
 use file_kit::names::Name;
 use file_kit::order::Column;
-use file_kit::places::Where;
 use file_work::apps::With;
 use settings_file::files::Look;
 
@@ -175,7 +174,7 @@ impl Atlas {
         let shows = self.has_preview() || pane.view().look == Look::Columns;
         let chosen = if shows { pane.chosen_items() } else { Vec::new() };
         let subject = match &chosen[..] {
-            [item] if *pane.place() != Where::Computer => {
+            [item] if pane.rows().is_some() => {
                 let path = item.path(pane.path().unwrap_or("/"));
                 Some(Subject { path, item: Arc::clone(item) })
             }

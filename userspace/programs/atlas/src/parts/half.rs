@@ -12,6 +12,7 @@ use file_kit::menus::Part;
 use file_kit::names;
 use file_kit::places::Where;
 use file_kit::search::Search;
+use file_work::places::EVERYONE;
 use settings_file::files::Look;
 
 use super::{address, drops, earlier, name_of, search, trouble};
@@ -19,6 +20,7 @@ use crate::bring_in;
 use crate::commands::{About, AtlasCommand, MenuOf};
 use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, toned};
 use crate::menu::put;
+use crate::network::page;
 use crate::pane::Pane;
 use crate::places as special;
 use crate::recent_row::recent_row;
@@ -75,8 +77,10 @@ pub(crate) fn folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
 }
 
 fn content(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
-    if *pane.place() == Where::Computer {
-        return special::computer(atlas, pane);
+    match pane.place() {
+        Where::Computer => return special::computer(atlas, pane),
+        Where::Network => return page::page(atlas, pane),
+        _ => {}
     }
     let Some(rows) = pane.rows() else { return Element::empty() };
     // In Columns only the folder's own column has what is the matter.
@@ -130,7 +134,7 @@ fn sorts(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
 fn line(atlas: &Atlas, pane: &Pane) -> Text {
     let common = atlas.common.get();
     let Some(rows) = pane.rows() else {
-        return special::computer_line(&common);
+        return special::line_of(pane.place(), &common);
     };
     if !rows.phase().has_rows() {
         return words::none();
@@ -140,6 +144,9 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
     let chosen = pane.chosen().len();
     if *pane.place() == Where::Recent && chosen == 0 {
         return t!("atlas-line-recent");
+    }
+    if pane.path() == Some(EVERYONE) && chosen == 0 {
+        return t!("atlas-line-everyone", people = common.household().people.persons());
     }
     if chosen > 0 {
         let of = rows.count_of(pane.chosen().keys().iter());

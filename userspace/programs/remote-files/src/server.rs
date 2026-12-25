@@ -17,7 +17,7 @@ use file_work::network::{Address, Ask, Connect, Kind, Say, SignIn, Why};
 use folder_server::{Tree, Who};
 use sysapi::poll::{PollFd, poll};
 
-use crate::connect::{Connector, Given, Way, look_for, path_of};
+use crate::connect::{Connector, Given, Way, look_for};
 use crate::places::Places;
 use crate::secrets::{passphrase_of, password_of};
 use crate::trouble::Trouble;
@@ -168,7 +168,14 @@ impl Server {
     fn shares(&self, ask: &Connect) -> Say {
         let way = self.way(ask);
         let shares = self.signing_in(ask, &way, |given| self.connector.shares(&way, given));
-        shares.map_or_else(|said| said, Say::Shares)
+        match shares {
+            Ok(shares) => {
+                let addresses: Vec<_> = shares.iter().map(|share| share.address.clone()).collect();
+                self.places.offer(&way.address, &addresses);
+                Say::Shares(shares)
+            }
+            Err(said) => said,
+        }
     }
 
     /// Connects to where `ask` leads, unless `has_left` says that nobody
@@ -176,7 +183,7 @@ impl Server {
     fn connect(&self, ask: &Connect, has_left: impl FnOnce() -> bool) -> Say {
         let way = self.way(ask);
         let kind = way.address.kind;
-        if path_of(&way.address).is_none() {
+        if way.address.path().is_none() {
             return Say::Failed(Why::NoFolder);
         }
         let stands = self.places.stands(&way.address).filter(|_| ask.sign_in.is_none());

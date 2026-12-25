@@ -85,6 +85,8 @@ impl Target<'_> {
             Where::Administrator(_)
             | Where::Computer
             | Where::Recent
+            | Where::Shared
+            | Where::Network
             | Where::Search(_)
             | Where::Earlier(_)
             | Where::Photos(_) => None,

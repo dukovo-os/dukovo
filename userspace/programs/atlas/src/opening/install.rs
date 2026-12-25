@@ -13,7 +13,6 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use dukui::Subscription;
 use dukui::prelude::*;
@@ -26,6 +25,7 @@ use super::OnOpening;
 use crate::commands::AtlasCommand;
 use crate::common::Common;
 use crate::look::{Ground, Inset, ground};
+use crate::quiet::Quiet;
 use crate::window::{Atlas, Sheet};
 use crate::words::plain_day;
 
@@ -37,9 +37,6 @@ const ICON: f64 = 36.0;
 const SMALL: f64 = 18.0;
 /// The highest that the list of what it may do is, in points.
 const HIGHEST: f64 = 208.0;
-/// How long the file is looked at before the sheet says so: most are done
-/// sooner, and show at once what they are.
-const LOOK_AFTER: Duration = Duration::from_millis(400);
 
 /// The permissions with which an app sees files that nobody handed it,
 /// beside those of files.
@@ -73,8 +70,8 @@ pub struct Installing {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Stage {
-    /// bundled unpacks and checks it, for a while already or not.
-    Looks { long: bool },
+    /// bundled unpacks and checks it, and nothing shows of that at first.
+    Looks(Option<Quiet>),
     /// This can be installed.
     Offers(Box<Offer>),
     /// It is being installed.
@@ -88,8 +85,8 @@ enum Stage {
 /// What is said in the sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OnInstall {
-    /// Looking at the file takes a while.
-    TakesLong,
+    /// The file is still looked at, and it is this time.
+    Looks(DateTime),
     /// What the file of the sheet with this number is, or why it is nothing
     /// to install.
     Offered(u64, Result<(Box<Offer>, Option<Question>), Text>),
@@ -136,7 +133,7 @@ impl Installing {
     pub fn state(&self, said: &OnInstall) -> CommandState {
         match (&self.stage, said) {
             (Stage::Installs(_), _) => CommandState::unavailable(t!("atlas-install-under-way")),
-            (Stage::Looks { .. }, OnInstall::Go(_)) => {
+            (Stage::Looks(_), OnInstall::Go(_)) => {
                 CommandState::unavailable(t!("atlas-install-looks-still"))
             }
             _ => CommandState::available(),
@@ -146,16 +143,16 @@ impl Installing {
     /// What it waits for as long as the file is looked at.
     #[must_use]
     pub fn looks(&self) -> Option<Subscription<AtlasCommand>> {
-        let is_new = self.stage == Stage::Looks { long: false };
-        is_new.then(|| every(LOOK_AFTER, |_| says(OnInstall::TakesLong)))
+        let is_quiet = matches!(self.stage, Stage::Looks(Some(_)));
+        is_quiet.then(|| Quiet::looks(|now| says(OnInstall::Looks(now))))
     }
 
     /// The sheet's window, once there is something to say.
     #[must_use]
     pub fn dialog(&self, common: &Common) -> Option<Dialog<AtlasCommand>> {
         match &self.stage {
-            Stage::Looks { long: false } => None,
-            Stage::Looks { long: true } => {
+            Stage::Looks(Some(_)) => None,
+            Stage::Looks(None) => {
                 let name = file_work::split(&self.path).map_or(&*self.path, |(_, name)| name);
                 let name = names::shown(name).into_owned();
                 let leave = says(OnInstall::Leave { close: false });
@@ -285,7 +282,7 @@ impl Atlas {
         };
         cx.spawn_blocking(look, move |offered| says(OnInstall::Offered(number, offered)))
             .replacing("install.look");
-        let stage = Stage::Looks { long: false };
+        let stage = Stage::Looks(Some(Quiet::from(cx.now())));
         let whose = InstallFor::Me;
         self.sheet = Some(Sheet::Install(Installing {
             number,
@@ -301,9 +298,9 @@ impl Atlas {
     pub(super) fn installing(&mut self, said: OnInstall, cx: &mut Cx<Atlas>) {
         let Some(Sheet::Install(sheet)) = &mut self.sheet else { return };
         match said {
-            OnInstall::TakesLong => {
-                if let Stage::Looks { long } = &mut sheet.stage {
-                    *long = true;
+            OnInstall::Looks(now) => {
+                if let Stage::Looks(quiet) = &mut sheet.stage {
+                    quiet.take_if(|quiet| quiet.is_over(now));
                 }
             }
             OnInstall::Offered(number, Ok((offer, question))) if number == sheet.number => {

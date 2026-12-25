@@ -39,6 +39,9 @@ const SEARCH_COLUMNS: [Column; 6] =
 const RECENT_COLUMNS: [Column; 6] =
     [Column::Opened, Column::Name, Column::Folder, Column::Changed, Column::Kind, Column::Size];
 
+/// Those of the folders that others share.
+const SHARED_COLUMNS: [Column; 3] = [Column::Name, Column::Owner, Column::Changed];
+
 /// The groups, in the order of the menu.
 const GROUPS: [Groups; 5] = [Groups::No, Groups::Name, Groups::Kind, Groups::Day, Groups::Size];
 
@@ -48,6 +51,7 @@ fn columns(at: &Where) -> &'static [Column] {
         Where::Trash => &TRASH_COLUMNS,
         Where::Search(_) => &SEARCH_COLUMNS,
         Where::Recent => &RECENT_COLUMNS,
+        Where::Shared => &SHARED_COLUMNS,
         _ => &COLUMNS,
     }
 }
@@ -74,6 +78,7 @@ impl Around<'_> {
             (Where::Computer, _) if self.drive.is_some() => self.drive(),
             (Where::Computer, _) if self.phone.is_some() => self.phone(),
             (Where::Computer, _) => self.computer(),
+            (Where::Network, _) => self.network(),
             (_, []) => self.empty_part(),
             (_, [_]) => self.one(),
             _ => self.several(),
@@ -279,6 +284,10 @@ impl Around<'_> {
             parts.extend(self.parts([Does::Undo, Does::SelectAll]));
             return Menu { name: "search-empty-part", row: Vec::new(), parts };
         }
+        if *self.at == Where::Shared {
+            parts.push(self.part(Does::SelectAll));
+            return Menu { name: "shared-empty-part", row: Vec::new(), parts };
+        }
         if *self.at == Where::Recent {
             parts.extend(self.parts([Does::Undo, Does::SelectAll]));
             parts.push(Part::Rule);
@@ -423,6 +432,44 @@ impl Around<'_> {
         parts.extend(self.brings_in());
         parts.push(self.part(Does::Disconnect));
         Menu { name: "phone", row: Vec::new(), parts }
+    }
+
+    /// The menu of Network: of the place or the computer that is chosen
+    /// there, or of its empty part.
+    fn network(&self) -> Menu {
+        if self.place.is_some() {
+            return self.place();
+        }
+        if self.computer.is_some() {
+            let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+            parts.extend([Part::Rule, self.part(Does::CopyAddress)]);
+            return Menu { name: "other-computer", row: Vec::new(), parts };
+        }
+        let parts = self.parts([Does::Connect, Does::ReadAgain]);
+        Menu { name: "network-empty-part", row: Vec::new(), parts }
+    }
+
+    /// The menu of a place on another computer, in Network and in the
+    /// sidebar.
+    #[must_use]
+    pub fn place(&self) -> Menu {
+        let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        parts.push(Part::Rule);
+        parts.push(self.part(Does::Disconnect));
+        parts.extend(match self.place {
+            Some(place) if place.is_kept => self.parts([Does::RenameHere, Does::Forget]),
+            _ => self.parts([Does::KeepPlace]),
+        });
+        parts.extend([Part::Rule, self.part(Does::CopyAddress)]);
+        Menu { name: "network-place", row: Vec::new(), parts }
+    }
+
+    /// The menu of Network's heading in the sidebar.
+    #[must_use]
+    pub fn sidebar_network(&self) -> Menu {
+        let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        parts.extend([Part::Rule, self.part(Does::Connect)]);
+        Menu { name: "sidebar-network", row: Vec::new(), parts }
     }
 
     /// Whether there is a phone whose photos can be brought in. What plays
@@ -580,6 +627,16 @@ impl Around<'_> {
                     parts.push(self.part(Does::Disconnect));
                 }
             }
+            Where::Network => {
+                if self.place.is_some() || self.computer.is_some() {
+                    parts.extend(self.of_pressed([Does::Open]));
+                }
+                parts.push(self.part(Does::Connect));
+                if self.place.is_some() {
+                    parts.push(self.part(Does::Disconnect));
+                }
+            }
+            Where::Shared => parts.extend(has_chosen.then(|| self.opens())),
             Where::Search(_) => parts.push(self.shows_in_its_folder()),
             Where::Recent => {
                 parts.extend(has_chosen.then(|| self.opens()));

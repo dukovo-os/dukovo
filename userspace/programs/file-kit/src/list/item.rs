@@ -176,7 +176,8 @@ impl Found {
 pub struct Item {
     /// What the row is known by, in the list, the selection and commands:
     /// its name, or its path where the list gathers files of many folders:
-    /// in the Trash, in a search and among the recent files.
+    /// in the Trash, in a search, among the recent files and among the
+    /// folders of others.
     pub key: Name,
     /// Its name. [`names::shown`](crate::names::shown) makes it safe to
     /// show.
@@ -232,10 +233,10 @@ impl Item {
     }
 
     /// Whether it is a row among files of many folders, each at the path
-    /// that is its key.
+    /// that is its key. No name has a slash.
     #[must_use]
     pub fn is_gathered(&self) -> bool {
-        self.found.is_some() || self.opened.is_some()
+        self.trashed.is_none() && self.key.starts_with('/')
     }
 
     /// Its path in `folder`.

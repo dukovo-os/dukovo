@@ -1050,3 +1050,75 @@ atlas-photos-under-way = Files are being copied from it now
 atlas-photos-none-chosen = No photo is chosen
 atlas-photos-open = Open the folder
 atlas-photos-no-folder = The folder for them could not be made. { $why }
+
+# Other computers: the page Network.
+atlas-network-places = Places you keep
+atlas-network-computers = Computers on this network
+atlas-network-line = { $computers ->
+    [one] { $computers } computer found
+   *[other] { $computers } computers found
+}, { $places ->
+    [one] { $places } place kept
+   *[other] { $places } places kept
+}
+atlas-network-looks = Looking for computers, { $places ->
+    [one] { $places } place kept
+   *[other] { $places } places kept
+}
+atlas-network-nothing = No computers found on this network
+atlas-network-nothing-how = Connect to one by its name.
+atlas-network-stands = { $place }, { $stands }
+atlas-network-connect = Connect to a computer…
+atlas-network-offline = This computer is not on a network
+atlas-network-offline-how = Your places are here again once it is.
+atlas-network-off = You cannot connect to other computers
+atlas-network-off-how = Whoever manages your account turned this off.
+atlas-network-room = { $room }, { $protocol }
+atlas-place-not-kept = { $place } is not kept: { $why }
+atlas-place-not-left = { $place } is still connected: { $why }
+atlas-place-not-forgotten = { $place } is still kept: { $why }
+atlas-name-place = Name for this place
+atlas-name-place-here = Only you see it. The folder on the other computer keeps its name.
+atlas-place-asks = { $computer } asks who you are
+atlas-place-away = { $computer } is not reachable now
+atlas-place-away-why = It may be asleep, off, or on another network. Your place stays where it is.
+atlas-place-gone = You are not connected to { $place }
+
+# The sheet that connects to another computer.
+atlas-connect-title = Connect to another computer
+atlas-connect-address = Address
+atlas-connect-keep = Keep it in the sidebar
+atlas-connect-keep-which = Type which folder of the computer to keep
+atlas-connect-go = Connect
+atlas-connect-waits = Connecting to { $computer }…
+atlas-connect-waits-already = It is being connected to
+atlas-connect-failed = { $computer } could not be connected to
+atlas-connect-again = Try again
+atlas-connect-who = { $computer } asks who you are
+atlas-connect-name = Name
+atlas-connect-no-name = Type your name there
+atlas-connect-password = Password
+atlas-connect-wrong = The name or the password is not right
+atlas-connect-remember = Keep it in my keyring
+atlas-connect-sign-in = Sign in
+atlas-connect-guest = Connect as a guest
+atlas-connect-guest-open = As a guest, others on the network can read and change what you send.
+atlas-connect-sealed = Your SSH key asks for its passphrase
+atlas-connect-sealed-which = The key is { $key }.
+atlas-connect-passphrase = Passphrase
+atlas-connect-wrong-passphrase = This passphrase does not open the key
+atlas-connect-new = You have not met { $computer } before
+atlas-connect-compare = This is its { $kind } key. Compare it with the one shown on { $computer } itself.
+atlas-connect-same = It is the same, connect
+atlas-connect-not-same = Do not connect
+atlas-network-address = Address
+atlas-closed-there = The other computer lets you see that this folder is there, and not what is in it.
+
+# What people of this computer share with each other.
+atlas-column-shared-by = Shared by
+atlas-line-everyone = Files here are for { $people ->
+    [one] you alone, as nobody else has an account on this computer
+   *[other] all { $people } people of this computer
+}
+atlas-shared-empty = Nobody shares a folder with you
+atlas-shared-empty-why = A folder that somebody here shares with you is listed here.

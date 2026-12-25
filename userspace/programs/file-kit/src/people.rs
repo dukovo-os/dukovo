@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The accounts of this computer, as far as the window says them: what
-//! people and groups are called, who is in a group, and who can be added to
-//! an access list. The files of the accounts are only read; where a name is
+//! The accounts of this computer, as far as a window says them: what people
+//! and groups are called, who is in a group, and who can be added to an
+//! access list. The files of the accounts are only read; where a name is
 //! missing, its number shows in its place.
 
 use std::fs;
+use std::path::Path;
 
 use accounts::{Group, User};
 use file_work::plan::Whom;
@@ -24,7 +25,7 @@ impl People {
     /// Reads the accounts from the files `passwd` and `group`. What cannot be
     /// read is as if it were not there.
     #[must_use]
-    pub fn read(passwd: &str, group: &str) -> People {
+    pub fn read(passwd: &Path, group: &Path) -> People {
         let text = |path| fs::read_to_string(path).unwrap_or_default();
         People::parse(&text(passwd), &text(group))
     }
@@ -64,11 +65,20 @@ impl People {
         self.group(gid).map_or_else(|| gid.to_string(), |group| group.name.clone())
     }
 
+    /// How many people have an account here. The guest is one of them while
+    /// they are signed in.
+    #[must_use]
+    pub fn persons(&self) -> usize {
+        self.users.iter().filter(|user| user.is_person()).count()
+    }
+
     /// The numbers of the people in the group `gid`, whose own group it is
     /// or who are listed in it.
     fn members(&self, gid: u32) -> Vec<u32> {
-        let listed = self.group(gid).map_or_default(|group| &group.members[..]);
-        let in_it = |user: &&User| user.gid == gid || listed.contains(&user.name);
+        let group = self.group(gid);
+        let in_it = |user: &&User| {
+            user.gid == gid || group.is_some_and(|group| accounts::is_member(user, group))
+        };
         self.users.iter().filter(in_it).map(|user| user.uid).collect()
     }
 
@@ -88,7 +98,7 @@ impl People {
     #[must_use]
     pub fn groups_of(&self, uid: u32) -> Vec<u32> {
         let Some(user) = self.user(uid) else { return Vec::new() };
-        let listed = self.groups.iter().filter(|group| group.members.contains(&user.name));
+        let listed = self.groups.iter().filter(|group| accounts::is_member(user, group));
         std::iter::once(user.gid).chain(listed.map(|group| group.gid)).collect()
     }
 
@@ -112,7 +122,7 @@ mod tests {
     use super::People;
 
     /// Three people, of whom two are in the group family.
-    pub(super) fn household() -> People {
+    fn household() -> People {
         let passwd = "root:x:0:0:System:/users/root:/s\n\
                       alex:x:1000:1000::/users/alex:/s\n\
                       dana:x:1001:1001:Dana,,,:/users/dana:/s\n\
@@ -128,6 +138,7 @@ mod tests {
         assert_eq!(people.person(1001), "Dana");
         assert_eq!(people.person(4000), "4000");
         assert_eq!(people.group_name(50), "family");
+        assert_eq!(people.persons(), 3);
         assert_eq!(people.count(50), 2);
         assert!(people.is_private(1000, 1000));
         assert!(!people.is_private(50, 1000));

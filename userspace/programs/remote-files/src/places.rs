@@ -10,34 +10,16 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use file_work::network::{Address, Place, State, Why};
+use file_work::network::{Address, Kept, KeptList, Place, State, Why};
 use folder_server::{Followers, PlaceId, Tree};
-use serde::{Deserialize, Serialize};
 
-use crate::connect::{Connector, Given, Opened, Way, path_of};
+use crate::connect::{Connector, Given, Opened, Way};
 use crate::later::{Later, Standing};
 use crate::secrets::password_of;
 
 /// The most places there can be, and bytes of the file with those kept.
 const PLACES_MAX: usize = 256;
 const FILE_MAX: u64 = 1 << 20;
-
-/// A place that is kept, as it is written down. It has no password.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Kept {
-    address: Address,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    at: Option<std::net::IpAddr>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    is_guest: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct List {
-    places: Vec<Kept>,
-}
 
 /// The file with the places that are kept.
 #[derive(Clone, Debug)]
@@ -46,11 +28,11 @@ struct Written {
 }
 
 impl Written {
-    fn read(&self) -> io::Result<List> {
+    fn read(&self) -> io::Result<KeptList> {
         let mut text = String::new();
         match File::open(&self.path) {
             Ok(file) => file.take(FILE_MAX).read_to_string(&mut text)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(List::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(KeptList::default()),
             Err(error) => return Err(error),
         };
         serde_json::from_str(&text).map_err(io::Error::from)
@@ -88,6 +70,14 @@ struct Held {
     kept: Option<Kept>,
 }
 
+impl Held {
+    /// Whether nobody chose it yet: its computer said that it shares this
+    /// folder ([`Places::offer`]).
+    fn is_offered(&self) -> bool {
+        self.kept.is_none() && !self.standing.was_reached()
+    }
+}
+
 /// All places. A clone has the same ones.
 #[derive(Clone)]
 pub struct Places {
@@ -114,7 +104,7 @@ impl Places {
         let list = written.read().unwrap_or_else(|error| {
             // It stays as it is, and nothing is kept until it can be read.
             crate::report(&format!("the places that are kept cannot be read: {error}"));
-            List::default()
+            KeptList::default()
         });
         let places = Places {
             tree,
@@ -142,7 +132,8 @@ impl Places {
         &self.followers
     }
 
-    /// The places as they are told.
+    /// The places as they are told: those that the person keeps or looked
+    /// into.
     #[must_use]
     pub fn all(&self) -> Vec<Place> {
         let held = self.held();
@@ -158,7 +149,7 @@ impl Places {
                 is_encrypted: stands.is_encrypted,
             }
         };
-        held.iter().map(place).collect()
+        held.iter().filter(|held| !held.is_offered()).map(place).collect()
     }
 
     /// The path of the place of `address` and the person's home there, if it
@@ -194,6 +185,38 @@ impl Places {
         Way { address: place, ..known }
     }
 
+    /// Puts the folders that a computer shares, at `addresses`, into its
+    /// folder, to be connected to when somebody looks into them. Those it
+    /// shared before and does not now are taken away.
+    pub fn offer(&self, computer: &Address, addresses: &[Address]) {
+        let ways: Vec<Way> = addresses.iter().map(|address| self.way(address)).collect();
+        let mut held = self.held();
+        let is_shared =
+            |address: &Address| ways.iter().any(|way| way.address.is_same_place(address));
+        held.retain(|held| {
+            let address = &held.way.address;
+            let is_over =
+                held.is_offered() && is_same_computer(address, computer) && !is_shared(address);
+            if is_over {
+                self.tree.take_away(held.id);
+            }
+            !is_over
+        });
+        for way in ways {
+            let is_there = held.iter().any(|held| held.way.address.is_same_place(&way.address));
+            if !is_there && held.len() < PLACES_MAX {
+                self.put(&mut held, way, None, None);
+            }
+        }
+    }
+
+    /// The paths of the folders that are offered.
+    #[cfg(test)]
+    pub(crate) fn offered(&self) -> Vec<String> {
+        let held = self.held();
+        held.iter().filter(|held| held.is_offered()).map(|held| held.path.clone()).collect()
+    }
+
     /// Remembers that the person signed in to a computer as `way` says.
     pub fn signed_in(&self, way: &Way) {
         let mut computers = self.computers.lock().unwrap_or_else(PoisonError::into_inner);
@@ -225,7 +248,7 @@ impl Places {
         let connect = Box::new(move || connector.open(&its, &Given::default()));
         let files = Later::new(self.connector.owner, standing.clone(), connect);
         let id = self.tree.put(&names, Box::new(files))?;
-        let path = path_of(&way.address)?;
+        let path = way.address.path()?;
         held.push(Held { way, path: path.clone(), id, standing, home, kept });
         Some(path)
     }
@@ -360,6 +383,6 @@ impl Places {
     /// not written down.
     #[must_use]
     pub fn has_passing(&self) -> bool {
-        self.held().iter().any(|held| held.kept.is_none())
+        self.held().iter().any(|held| held.kept.is_none() && !held.is_offered())
     }
 }

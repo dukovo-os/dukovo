@@ -55,8 +55,24 @@ args = [{ name = "0", type = "string" }, { name = "1", type = "native" }]
 args = [{ name = "value", type = "native" }]
 value = "value"
 
-[internal.phone-room]
+[internal.room]
 args = [{ name = "0", type = "string" }, { name = "1", type = "native" }]
+
+[internal.kept]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.places]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.computers]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.household]
+args = [{ name = "value", type = "native" }]
+value = "value"
 
 [internal.jobs]
 args = [{ name = "value", type = "native" }]

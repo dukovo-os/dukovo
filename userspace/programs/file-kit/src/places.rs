@@ -12,7 +12,9 @@
 use std::sync::Arc;
 
 use dukui::{Text, t};
+use file_work::network;
 use file_work::phones::{Kind, Phone};
+use file_work::places::EVERYONE;
 use file_work::served::Folder;
 use file_work::{is_in, join};
 
@@ -26,6 +28,12 @@ pub(crate) const VOLUMES: &str = "/volumes";
 const PHONES: &str = "/phones";
 /// Where the homes are.
 const USERS: &str = "/users";
+
+/// The folder with the places on other computers.
+pub const NETWORK: &str = "/network";
+
+/// The icon of a place on another computer.
+pub const SERVER: &str = "network-server";
 
 /// The icons of a phone and of a camera.
 const PHONE: &str = "phone";
@@ -45,6 +53,11 @@ pub enum Where {
     Trash,
     /// At the files that were opened or saved lately.
     Recent,
+    /// At the folders that others who use this computer share with the
+    /// person.
+    Shared,
+    /// At the other computers that share files, and the places on them.
+    Network,
     /// At the files that this finds.
     Search(Arc<Search>),
     /// In a folder as it was at a moment, in which nothing can be changed.
@@ -57,7 +70,7 @@ impl Where {
     /// Whether it gathers files that lie in folders of their own anywhere.
     #[must_use]
     pub fn gathers(&self) -> bool {
-        matches!(self, Where::Search(_) | Where::Recent)
+        matches!(self, Where::Search(_) | Where::Recent | Where::Shared)
     }
 
     /// Where the folder is read that this is, whoever looks at it and as of
@@ -70,6 +83,8 @@ impl Where {
             Where::Computer
             | Where::Trash
             | Where::Recent
+            | Where::Shared
+            | Where::Network
             | Where::Search(_)
             | Where::Photos(_) => None,
         }
@@ -86,6 +101,8 @@ impl Where {
             Where::Computer
             | Where::Trash
             | Where::Recent
+            | Where::Shared
+            | Where::Network
             | Where::Search(_)
             | Where::Photos(_) => None,
         }
@@ -127,6 +144,10 @@ pub enum Place {
     Snapshots,
     /// The drives that are plugged in.
     Volumes,
+    /// The folder of everybody with an account here.
+    Everyone,
+    /// The places on other computers.
+    Network,
     /// The phones and cameras that are.
     Phones,
     /// What runs, as files.
@@ -157,6 +178,8 @@ impl Place {
             Place::Snapshots => t!("file-kit-place-snapshots"),
             Place::Volumes => t!("file-kit-place-volumes"),
             Place::Phones => t!("file-kit-place-phones"),
+            Place::Everyone => t!("file-kit-place-everyone"),
+            Place::Network => t!("file-kit-place-network"),
             Place::Processes => t!("file-kit-place-processes"),
             Place::Devices => t!("file-kit-place-devices"),
         }
@@ -173,6 +196,7 @@ impl Place {
             Place::Snapshots => t!("file-kit-place-snapshots-line"),
             Place::Volumes => t!("file-kit-place-volumes-line"),
             Place::Phones => t!("file-kit-place-phones-line"),
+            Place::Network => t!("file-kit-place-network-line"),
             Place::Processes => t!("file-kit-place-processes-line"),
             Place::Devices => t!("file-kit-place-devices-line"),
             _ => return None,
@@ -217,6 +241,8 @@ impl Place {
             Place::Snapshots => "folder-snapshots",
             Place::Volumes => "drive-removable-media-usb",
             Place::Phones => PHONE,
+            Place::Everyone => "folder-publicshare",
+            Place::Network => "network-workgroup",
             Place::Processes => "utilities-system-monitor",
             Place::Devices => "disks",
         }
@@ -247,6 +273,7 @@ impl Place {
             "snapshots" => Place::Snapshots,
             "volumes" => Place::Volumes,
             "phones" => Place::Phones,
+            "network" => Place::Network,
             "processes" => Place::Processes,
             "devices" => Place::Devices,
             _ => return None,
@@ -269,6 +296,9 @@ pub struct Places {
     home: String,
     /// The folders of the cameras that are plugged in.
     cameras: Arc<[String]>,
+    /// The places on other computers that the person gave a name, by their
+    /// paths.
+    named: Arc<[(String, String)]>,
 }
 
 impl Places {
@@ -276,7 +306,7 @@ impl Places {
     /// a slash at its end.
     #[must_use]
     pub fn new(home: impl Into<String>) -> Places {
-        Places { home: home.into(), cameras: Arc::default() }
+        Places { home: home.into(), cameras: Arc::default(), named: Arc::default() }
     }
 
     /// Takes in which phones and cameras are plugged in, since a camera has
@@ -284,6 +314,14 @@ impl Places {
     pub fn plugged_in(&mut self, phones: &[Phone]) {
         let cameras = phones.iter().filter(|phone| phone.kind == Kind::Camera);
         self.cameras = cameras.map(|camera| camera.path.clone()).collect();
+    }
+
+    /// Takes in which places on other computers there are, for the names
+    /// that the person gave them.
+    pub fn connected(&mut self, places: &[network::Place]) {
+        let named =
+            places.iter().filter_map(|place| Some((place.path.clone(), place.name.clone()?)));
+        self.named = named.collect();
     }
 
     /// The person's home.
@@ -323,6 +361,9 @@ impl Places {
         if folder == self.home {
             return Place::in_home(name);
         }
+        if file_work::split(EVERYONE) == Some((folder, name)) {
+            return Some(Place::Everyone);
+        }
         Place::at_the_top(name).filter(|_| folder == "/")
     }
 
@@ -330,8 +371,12 @@ impl Places {
     /// the person for the home, and else its own name, safe to show.
     #[must_use]
     pub fn words(&self, path: &str) -> Text {
+        if let Some((_, name)) = self.named.iter().find(|(named, _)| named == path) {
+            return Text::from(names::shown(name).into_owned());
+        }
         match self.place(path) {
             Some(place) if place != Place::Home => place.words(),
+            _ if network_of(path) == Some(path) => place_on_network(path),
             _ => {
                 let name = file_work::split(path).map_or(path, |(_, name)| name);
                 Text::from(names::shown(name).into_owned())
@@ -357,19 +402,29 @@ impl Places {
             Some((VOLUMES, _)) => "drive-removable-media-usb",
             Some((PHONES, _)) if self.cameras.iter().any(|camera| camera == path) => CAMERA,
             Some((PHONES, _)) => PHONE,
+            _ if network_of(path) == Some(path) => SERVER,
             Some((USERS, _)) => "user-home",
             _ => "folder",
         }
     }
 
     /// The steps to the folder `path`: from the home for what is in it, from
-    /// Computer for what is on a drive or a phone that was plugged in, and
-    /// else from the main disk.
+    /// Computer for what is on a drive or a phone that was plugged in, from
+    /// Network for what is on another computer, and else from the main disk.
     #[must_use]
     pub fn steps(&self, path: &str) -> Vec<Step> {
         let mut steps = Vec::new();
         let start = if is_in(path, &self.home) {
             self.home.as_str()
+        } else if is_in(path, EVERYONE) {
+            EVERYONE
+        } else if is_in(path, NETWORK) {
+            steps.push(Step { to: Where::Network, words: network() });
+            let Some(place) = network_of(path) else {
+                steps.extend((path != NETWORK).then(|| self.step(path)));
+                return steps;
+            };
+            place
         } else if let Some(drive) = drive_of(path) {
             steps.push(Step { to: Where::Computer, words: computer() });
             drive
@@ -401,10 +456,36 @@ impl Places {
 }
 
 /// The folder of the drive or the phone that `path` is on, if that was
-/// plugged in.
+/// plugged in, or of the place on another computer.
 #[must_use]
 pub fn drive_of(path: &str) -> Option<&str> {
-    beneath(path, VOLUMES).or_else(|| phone_of(path))
+    beneath(path, VOLUMES).or_else(|| phone_of(path)).or_else(|| network_of(path))
+}
+
+/// The folder of the place on another computer that `path` is on:
+/// `/network/nas/media` with Windows file sharing, whose computers each
+/// have a folder with their shares, and `/network/nas:` with others.
+#[must_use]
+pub fn network_of(path: &str) -> Option<&str> {
+    let computer = beneath(path, NETWORK)?;
+    if computer.ends_with(':') { Some(computer) } else { beneath(path, computer) }
+}
+
+/// What the place at `path`, a [`network_of`], is called before the person
+/// gives it a name.
+fn place_on_network(path: &str) -> Text {
+    let names = path[NETWORK.len() + 1..].split_once('/');
+    let shown = |name: &str| names::shown(name).into_owned();
+    if let Some((computer, share)) = names {
+        return t!("file-kit-network-share", share = shown(share), computer = shown(computer));
+    }
+    let computer = path[NETWORK.len() + 1..].trim_end_matches(':');
+    match computer.rsplit_once('@') {
+        Some((user, computer)) => {
+            t!("file-kit-network-share", share = shown(user), computer = shown(computer))
+        }
+        None => t!("file-kit-network-nfs", computer = shown(computer)),
+    }
 }
 
 /// The folder of the phone or the camera that `path` is on, if it is on one.
@@ -437,6 +518,18 @@ pub fn phones() -> Text {
 #[must_use]
 pub fn computer() -> Text {
     t!("file-kit-place-computer")
+}
+
+/// The words for the other computers and the places on them.
+#[must_use]
+pub fn network() -> Text {
+    t!("file-kit-place-network")
+}
+
+/// The words for the folders that others here share with the person.
+#[must_use]
+pub fn shared() -> Text {
+    t!("file-kit-place-shared-with-me")
 }
 
 /// The words for the files that were opened or saved lately.
@@ -514,6 +607,39 @@ mod tests {
         assert_eq!(said(&places.drive_words("/users/dana")), "Main disk");
         assert_eq!(drive_of("/volumes"), None);
         assert_eq!(drive_of("/volumes/"), None);
+    }
+
+    #[test]
+    fn a_place_on_another_computer_is_found_from_the_network_on() {
+        let mut places = Places::new("/users/dana");
+        let steps = |places: &Places, path: &str| -> Vec<String> {
+            places.steps(path).iter().map(|step| said(&step.words)).collect()
+        };
+        let share = "/network/nas/media";
+        assert_eq!(
+            steps(&places, "/network/nas/media/Films"),
+            ["Network", "media on nas", "Films"]
+        );
+        assert_eq!(steps(&places, "/network/nas"), ["Network", "nas"]);
+        assert_eq!(steps(&places, "/network"), ["Network"]);
+        assert_eq!(steps(&places, "/network/dana@nas:/srv"), ["Network", "dana on nas", "srv"]);
+        assert_eq!(said(&places.words("/network/nas:")), "nas, by NFS");
+        assert_eq!(network_of("/network/nas/media/Films/a"), Some(share));
+        assert_eq!(network_of("/network/nas:/srv/a"), Some("/network/nas:"));
+        assert_eq!((network_of("/network/nas"), network_of("/networks/a/b")), (None, None));
+        assert_eq!((places.icon(share), places.icon("/network/nas")), (SERVER, "folder"));
+        assert!(!places.same_drive(share, "/network/nas/backups"));
+        assert!(!has_trash(share));
+        let text = r#"{"address":{"kind":"smb","host":"nas","folder":["media"]},"name":"Films"}"#;
+        let kept: file_work::network::Kept = serde_json::from_str(text).unwrap();
+        places.connected(&[kept.place().unwrap()]);
+        assert_eq!(steps(&places, share), ["Network", "Films"]);
+    }
+
+    #[test]
+    fn the_folder_for_everyone_is_where_its_steps_begin() {
+        assert_eq!(steps("/shared/everyone/Holiday"), ["For everyone", "Holiday"]);
+        assert_eq!(steps("/shared/web"), ["Main disk", "Shared", "web"]);
     }
 
     #[test]

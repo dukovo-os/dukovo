@@ -237,7 +237,7 @@ impl Atlas {
                 Some(Where::Folder(folder.path(path)))
             }
             (Where::Folder(path), _) => Some(Where::Folder(path.clone())),
-            (Where::Search(_) | Where::Recent, Place::On(key)) => {
+            (Where::Search(_) | Where::Recent | Where::Shared, Place::On(key)) => {
                 let folder = listed.get(key).filter(|item| item.is_folder())?;
                 Some(Where::Folder(folder.key.to_string()))
             }
@@ -246,6 +246,8 @@ impl Atlas {
                 Where::Computer
                 | Where::Administrator(_)
                 | Where::Recent
+                | Where::Shared
+                | Where::Network
                 | Where::Search(_)
                 | Where::Earlier(_)
                 | Where::Photos(_),
@@ -273,6 +275,8 @@ impl Atlas {
             Where::Administrator(_)
             | Where::Computer
             | Where::Recent
+            | Where::Shared
+            | Where::Network
             | Where::Search(_)
             | Where::Earlier(_)
             | Where::Photos(_) => {}

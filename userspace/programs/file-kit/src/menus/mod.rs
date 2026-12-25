@@ -351,8 +351,18 @@ does! {
     WhatUsesSpace, "what-uses-space", None, [];
     /// Shows the photos of the phone by day, to bring some in.
     BringIn, "bring-in", Some("camera-photo"), [];
-    /// Lets go of the phone, so that it can be unplugged.
+    /// Lets go of the phone, so that it can be unplugged, or of the place on
+    /// another computer.
     Disconnect, "disconnect", Some("media-eject"), [];
+
+    /// Asks for the address of a folder on another computer.
+    Connect, "connect", Some("network-workgroup"), ["Ctrl+Shift+K"];
+    /// Has the place on another computer there again after the next sign-in.
+    KeepPlace, "keep-place", Some("starred"), [];
+    /// Leaves the place on another computer, and forgets its password.
+    Forget, "forget", Some("list-remove"), [];
+    /// Copies the address that other computers know it by.
+    CopyAddress, "copy-address", Some("edit-copy"), [];
 
     /// Shows what is known of it.
     Properties, "properties", Some("document-properties"), ["Alt+Enter"];
@@ -551,6 +561,10 @@ fn plain_words(does: &Does) -> Text {
         Does::WhatUsesSpace => t!("file-kit-line-what-uses-space"),
         Does::BringIn => t!("file-kit-line-bring-in"),
         Does::Disconnect => Action::Disconnect.words(),
+        Does::Connect => t!("file-kit-line-connect"),
+        Does::KeepPlace => t!("file-kit-line-keep-place"),
+        Does::Forget => t!("file-kit-line-forget"),
+        Does::CopyAddress => t!("file-kit-line-copy-address"),
         Does::Properties => t!("file-kit-line-properties"),
         Does::FolderProperties => t!("file-kit-line-folder-properties"),
         Does::EditMenu => t!("file-kit-line-edit-menu"),

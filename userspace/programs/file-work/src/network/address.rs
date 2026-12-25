@@ -9,6 +9,8 @@ use std::net::Ipv6Addr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::served::Folder;
+
 /// How files are had from another computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -343,6 +345,22 @@ impl Address {
             Kind::Nfs => Some(vec![format!("{server}:")]),
             Kind::Sftp => Some(vec![format!("{}@{server}:", self.user.as_ref()?)]),
         }
+    }
+
+    /// Where the place that this folder is in is seen: `/network/nas/media`.
+    /// None where it has no [`names`](Address::names).
+    #[must_use]
+    pub fn path(&self) -> Option<String> {
+        let names = self.names()?;
+        Some(names.iter().fold(Folder::Network.path(), |path, name| crate::join(&path, name)))
+    }
+
+    /// The folder with the shares of the computer, `/network/nas`, for
+    /// Windows file sharing. The others have no such folder.
+    #[must_use]
+    pub fn computer(&self) -> Option<String> {
+        let is_smb = self.kind == Kind::Smb;
+        is_smb.then(|| crate::join(&Folder::Network.path(), &self.server()))
     }
 
     /// Whether both are in one place. SMB's shares are the same in capital

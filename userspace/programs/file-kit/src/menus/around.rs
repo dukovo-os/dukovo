@@ -8,9 +8,11 @@ use std::sync::Arc;
 
 use dukui::{Text, t};
 use file_work::ask::Doing;
+use file_work::network::{Computer, Place, State};
 use file_work::phones::Phone;
 use file_work::places::{Keeper, closed, in_the_way, is_app, names_apart};
 use file_work::plan::{Act, Item as Planned};
+use file_work::shared::Off;
 use launchers::openers::Opener;
 use settings_file::files::Look;
 
@@ -57,6 +59,13 @@ pub struct Around<'a> {
     pub phone: Option<&'a Phone>,
     /// Whether files are being copied from that one, or to it.
     pub phone_works: bool,
+    /// The place on another computer that is chosen in Network, or was
+    /// pressed there or in the sidebar.
+    pub place: Option<&'a Place>,
+    /// The other computer that is chosen in Network, or was pressed there.
+    pub computer: Option<&'a Computer>,
+    /// What the person's managers keep them from.
+    pub off: &'a [Off],
     /// How many rows there are.
     pub rows: usize,
     /// The apps that open what is chosen, the one that does so by itself
@@ -107,6 +116,9 @@ impl<'a> Around<'a> {
             drive: None,
             phone: None,
             phone_works: false,
+            place: None,
+            computer: None,
+            off: &[],
             rows: 0,
             openers: &[],
             pasting: Pasting::Nothing,
@@ -214,6 +226,12 @@ impl<'a> Around<'a> {
             }
             Does::RenameDrive if self.drive.is_some_and(Drive::is_read_only) => {
                 self.drive.and_then(Drive::note)
+            }
+            Does::Connect if self.off.contains(&Off::Connecting) => {
+                Some(t!("file-kit-cannot-managers"))
+            }
+            Does::Disconnect if self.place.is_some_and(|place| place.state != State::Connected) => {
+                Some(t!("file-kit-cannot-not-connected"))
             }
             // A phone does one thing at a time.
             Does::Disconnect | Does::Rename if self.phone_works => {
@@ -344,6 +362,8 @@ impl<'a> Around<'a> {
             Where::Computer
             | Where::Trash
             | Where::Recent
+            | Where::Shared
+            | Where::Network
             | Where::Search(_)
             | Where::Photos(_) => Some(t!("file-kit-cannot-here")),
         }

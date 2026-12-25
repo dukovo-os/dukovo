@@ -84,6 +84,8 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         Where::Computer => vec![Step { to: Where::Computer, words: places::computer() }],
         Where::Trash => vec![Step { to: Where::Trash, words: places::trash() }],
         Where::Recent => vec![Step { to: Where::Recent, words: places::recent() }],
+        Where::Shared => vec![Step { to: Where::Shared, words: places::shared() }],
+        Where::Network => vec![Step { to: Where::Network, words: places::network() }],
         place @ Where::Search(search) => {
             vec![Step { to: place.clone(), words: search.address(common.places()) }]
         }
@@ -124,9 +126,16 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
                 Some(arrow(pane, at + 1, words, beneath, Some(to.clone())))
             }
             Where::Computer => Some(arrow(pane, at + 1, t!("atlas-drives"), drives(), None)),
+            Where::Network => {
+                let there = menu::Menu::untitled(|entries| {
+                    entries.push(choices(pane, on_network(&common)));
+                });
+                Some(arrow(pane, at + 1, words, there, None))
+            }
             Where::Administrator(_)
             | Where::Trash
             | Where::Recent
+            | Where::Shared
             | Where::Search(_)
             | Where::Photos(_) => None,
         };
@@ -192,8 +201,8 @@ pub(super) fn choices(
     places.into_iter().map(line).collect()
 }
 
-/// Where one can begin: the home, the recent files, the drives, the phones
-/// and, but in a chooser, the Trash.
+/// Where one can begin: the home, the recent files, the drives, the phones,
+/// other computers and, but in a chooser, the Trash.
 pub(super) fn first_places(atlas: &Atlas) -> Vec<(Text, &'static str, Where)> {
     let common = &*atlas.common.get();
     let home = Where::Folder(common.places().home().to_owned());
@@ -203,7 +212,16 @@ pub(super) fn first_places(atlas: &Atlas) -> Vec<(Text, &'static str, Where)> {
     };
     let trash = atlas.chooser.is_none().then(|| named(Where::Trash));
     let first = [named(home), named(Where::Recent), named(Where::Computer)];
-    first.into_iter().chain(drives(common)).chain(trash).collect()
+    let network = common.may_connect().then(|| named(Where::Network));
+    first.into_iter().chain(drives(common)).chain(network).chain(trash).collect()
+}
+
+/// The places on other computers.
+fn on_network(common: &Common) -> impl Iterator<Item = (Text, &'static str, Where)> {
+    common.others().places().iter().map(|place| {
+        let (places, path) = (common.places(), &place.path);
+        (places.words(path), places.icon(path), Where::Folder(path.clone()))
+    })
 }
 
 /// The drives that can be looked into, and the phones.

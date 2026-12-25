@@ -176,6 +176,33 @@ fn a_windows_share_is_connected_to_with_a_password_that_is_kept() {
 }
 
 #[test]
+fn what_a_computer_shares_is_in_its_folder_and_no_place_before_it_is_opened() {
+    let network = Network::new("offered");
+    fs::write(network.home().join("a"), "").unwrap();
+    let at = smbd::testing::serve(&network.home()).unwrap();
+    let ask = Connect {
+        sign_in: password("alice", smbd::testing::PASSWORD, false),
+        ..to_address(&format!("smb://{at}"))
+    };
+    let Say::Shares(found) = network.ask(&Ask::Shares(ask.clone())) else { panic!() };
+    let folder = file_work::join(&ask.to.computer().unwrap(), &found[0].name);
+    assert_eq!(network.places.offered(), [&*folder]);
+    assert_eq!(network.places.all(), []);
+    assert!(!network.places.has_passing());
+    // The way that the person signed in is known by now.
+    assert_eq!(
+        network.connect(&format!("smb://{at}/{}", found[0].name), None),
+        Say::Connected(folder)
+    );
+    assert_eq!(network.places.offered(), [""; 0]);
+    assert_eq!(network.only().state, State::Connected);
+    // It says so again, and the open one stays.
+    network.ask(&Ask::Shares(ask));
+    assert_eq!(network.only().state, State::Connected);
+    assert!(network.places.has_passing());
+}
+
+#[test]
 fn a_kept_place_is_there_after_the_next_sign_in_until_it_is_forgotten() {
     let network = Network::new("kept");
     fs::write(network.home().join("a"), "").unwrap();

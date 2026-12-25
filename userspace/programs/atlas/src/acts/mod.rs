@@ -146,14 +146,24 @@ impl Atlas {
 
             Does::AddFavorite => self.add_favorites(about, cx),
             Does::RemoveFavorite => self.remove_favorites(about, cx),
-            Does::RenameHere => self.rename_favorite(about, cx),
+            Does::RenameHere => match self.place_of(about) {
+                Some(path) => self.ask_place_name(path, cx),
+                None => self.rename_favorite(about, cx),
+            },
             Does::HideFromSidebar => self.hide_from_sidebar(about, cx),
             Does::Eject => self.eject(about, cx),
             Does::Unlock => self.unlock(about, cx),
             Does::RenameDrive => self.rename_drive(about, cx),
             Does::WhatUsesSpace => self.what_uses_space(about, cx),
             Does::BringIn => self.photos_of_phone(about, cx),
-            Does::Disconnect => self.disconnect(about, cx),
+            Does::Disconnect => match self.place_of(about) {
+                Some(path) => self.leave_place(path, cx),
+                None => self.disconnect(about, cx),
+            },
+            Does::Connect => self.connect(),
+            Does::KeepPlace => self.keep_place(about, cx),
+            Does::Forget => self.forget_place(about, cx),
+            Does::CopyAddress => self.copy_address(about, cx),
 
             Does::EarlierVersions => self.earlier_versions(cx),
             Does::Properties => self.properties(about, cx),

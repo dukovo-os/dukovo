@@ -41,6 +41,8 @@ pub fn own(name: &str, home: &str) -> Option<Where> {
         "computer" => Where::Computer,
         "trash" => Where::Trash,
         "recent" => Where::Recent,
+        "shared" => Where::Shared,
+        "network" => Where::Network,
         _ => return None,
     })
 }

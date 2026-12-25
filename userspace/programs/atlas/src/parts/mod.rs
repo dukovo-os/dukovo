@@ -20,7 +20,7 @@ pub(crate) use sidebar::goes_out;
 
 use dukui::prelude::*;
 use file_kit::menus::Does;
-use file_kit::places::{self, Places, Where};
+use file_kit::places::{self, NETWORK, Places, Where};
 use settings_file::files::Look;
 
 use crate::commands::{AtlasCommand, MenuOf};
@@ -162,6 +162,8 @@ pub(crate) fn name_at(at: &Where, names: &Places, now: DateTime) -> (Text, &'sta
         Where::Computer => (places::computer(), "computer"),
         Where::Trash => (places::trash(), "user-trash"),
         Where::Recent => (places::recent(), "text-x-generic"),
+        Where::Shared => (places::shared(), "system-users"),
+        Where::Network => (places::network(), names.icon(NETWORK)),
         Where::Search(search) => (search.title(names), "edit-find"),
         Where::Earlier(was) => {
             let path = was.now();

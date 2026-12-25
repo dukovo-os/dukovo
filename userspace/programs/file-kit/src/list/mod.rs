@@ -58,6 +58,7 @@ mod rows;
 mod watching;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -182,6 +183,9 @@ pub(crate) enum Source {
     Trash(Docd),
     /// The files that were used lately.
     Recent(Docd),
+    /// The folders that others share with the person, as this file of
+    /// authd's lists them.
+    Shared(Arc<Path>),
     /// What findd finds.
     Search(Finder),
 }
@@ -243,6 +247,13 @@ impl Folder {
         Folder::of(Source::Recent(docd), setup)
     }
 
+    /// The folders that others here share with the person, as the file at
+    /// `list` has them ([`file_work::shared`]).
+    #[must_use]
+    pub fn shared(list: Arc<Path>, setup: Setup) -> Folder {
+        Folder::of(Source::Shared(list), setup)
+    }
+
     /// The files that fit `search`, wherever they are. Hidden ones among
     /// them are shown, since they were asked for.
     #[must_use]
@@ -298,7 +309,7 @@ impl Folder {
     pub fn path(&self) -> Option<&str> {
         match &self.source {
             Source::Folder(path) | Source::Administrator(path, _) => Some(path),
-            Source::Trash(_) | Source::Recent(_) | Source::Search(_) => None,
+            Source::Trash(_) | Source::Recent(_) | Source::Shared(_) | Source::Search(_) => None,
         }
     }
 

@@ -13,6 +13,7 @@ use file_kit::drives::Drive;
 use file_kit::menus::{Around, Does, Menu};
 use file_kit::places::{self, Where};
 use file_kit::sidebar::of_home;
+use file_work::places::EVERYONE;
 
 use super::name_at;
 use crate::commands::{About, AtlasCommand};
@@ -64,7 +65,7 @@ pub fn sidebar(atlas: &Atlas) -> Pane<AtlasCommand> {
 /// The rows whose rows show.
 fn unfolded(atlas: &Atlas) -> Keys<Row> {
     let kept = atlas.kept.get();
-    let groups = [Row::Favorites, Row::Home, Row::Computer].into_iter();
+    let groups = [Row::Favorites, Row::Home, Row::Computer, Row::Network].into_iter();
     let groups = groups.filter(|row| {
         group(row).is_some_and(|name| !kept.folded.iter().any(|folded| folded == name))
     });
@@ -74,8 +75,10 @@ fn unfolded(atlas: &Atlas) -> Keys<Row> {
 
 /// The groups and the Trash, in which nothing is chosen for a program.
 fn side_rows(atlas: &Atlas) -> Keys<Row> {
+    let network = atlas.common.get().may_connect().then_some(Row::Network);
     let trash = atlas.chooser.is_none().then_some(Row::Trash);
-    [Row::Favorites, Row::Home, Row::Computer].into_iter().chain(trash).collect()
+    let groups = [Row::Favorites, Row::Home, Row::Computer];
+    groups.into_iter().chain(network).chain(trash).collect()
 }
 
 impl Atlas {
@@ -104,7 +107,16 @@ impl Atlas {
                 let drives = drives.map(|drive| Row::Drive(drive.said.device.as_str().into()));
                 let phones = common.phones_there().unwrap_or_default().iter();
                 let phones = phones.map(|phone| Row::Phone(phone.path.as_str().into()));
-                TreeChildren::Keys(drives.chain(phones).collect())
+                let household = common.household();
+                let everyone = household.is_shared().then_some(Row::Everyone);
+                let is_there = *self.used().place() == Where::Shared;
+                let shared = !household.shares.with_me.is_empty() || is_there;
+                let shared = shared.then_some(Row::Shared);
+                TreeChildren::Keys(drives.chain(phones).chain(everyone).chain(shared).collect())
+            }
+            Row::Network => {
+                let places = common.others().places().iter();
+                TreeChildren::Keys(places.map(|its| Row::Place(its.path.as_str().into())).collect())
             }
             Row::Folder(path) if self.sidebar.is_open(path) => {
                 self.sidebar.folders(path).map_or(TreeChildren::Loading, folders)
@@ -115,7 +127,10 @@ impl Atlas {
             | Row::Favorite(_)
             | Row::Search(_)
             | Row::Drive(_)
-            | Row::Phone(_) => TreeChildren::None,
+            | Row::Phone(_)
+            | Row::Everyone
+            | Row::Shared
+            | Row::Place(_) => TreeChildren::None,
         }
     }
 
@@ -133,7 +148,10 @@ impl Atlas {
             Row::Recent => name_at(&Where::Recent, common.places(), self.now),
             Row::Favorite(path) => (favorite_words(path, &common), common.places().icon(path)),
             Row::Search(name) => (Text::data(name), "edit-find"),
-            Row::Folder(path) | Row::Phone(path) => {
+            Row::Shared => name_at(&Where::Shared, common.places(), self.now),
+            Row::Network => name_at(&Where::Network, common.places(), self.now),
+            Row::Everyone => (common.places().words(EVERYONE), common.places().icon(EVERYONE)),
+            Row::Folder(path) | Row::Phone(path) | Row::Place(path) => {
                 (common.places().words(path), common.places().icon(path))
             }
             Row::Drive(device) => match common.drive(device) {
@@ -159,8 +177,8 @@ impl Atlas {
         let common = self.common.get();
         let room = match row {
             Row::Drive(device) => common.drive(device).and_then(|drive| below(drive, &common)),
-            Row::Phone(path) => common
-                .room_on_phone(path)
+            Row::Phone(path) | Row::Place(path) => common
+                .room_on(path)
                 .map(|room| used(room, room.is_nearly_full()).height(Length::Fixed(BAR))),
             _ => None,
         };
@@ -236,6 +254,8 @@ impl Atlas {
             Row::Favorite(_) => around.favorite(),
             Row::Search(_) => around.kept_search(),
             Row::Phone(path) => self.around_phone(&common, path).phone(),
+            Row::Network => around.sidebar_network(),
+            Row::Place(path) => Around { place: common.others().place(path), ..around }.place(),
             _ => around.sidebar_folder(),
         };
         self.context(&common, menu, &About::Place(place))

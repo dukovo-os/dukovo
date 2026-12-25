@@ -19,7 +19,6 @@ mod facts;
 mod front;
 mod general;
 mod parts;
-mod people;
 mod rights;
 mod several;
 mod work;
@@ -27,6 +26,7 @@ mod work;
 #[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use dukui::clipboard::{ClipboardData, PasteError};
@@ -34,6 +34,7 @@ use dukui::prelude::*;
 use file_kit::earlier::{Back, Past, Version, Was};
 use file_kit::list::{Folder, Inside, Item, News};
 use file_kit::names;
+use file_kit::people::People;
 use file_kit::places::Where;
 use file_kit::work::{Docd, Failure, Step};
 
@@ -46,7 +47,6 @@ use access::Bit;
 use earlier::Versions;
 use facts::Thing;
 use front::Front;
-use people::People;
 use rights::{PropertiesLevel, PropertiesWhom};
 
 /// What the window is about.
@@ -129,8 +129,8 @@ pub struct Read {
 /// The files of the accounts.
 #[derive(Clone, Debug)]
 struct Accounts {
-    passwd: String,
-    group: String,
+    passwd: PathBuf,
+    group: PathBuf,
 }
 
 /// The window.

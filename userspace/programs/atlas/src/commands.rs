@@ -38,8 +38,10 @@ use crate::address::field::Astray;
 use crate::app::Asked;
 use crate::bring_in::PhotosCommand;
 use crate::choosing::OnChoosing;
+use crate::connecting::OnConnecting;
 use crate::history::Along;
 use crate::listed::ListId;
+use crate::network::OnNetwork;
 use crate::opening::OnOpening;
 use crate::opening::install::{InstallFor, OnInstall};
 use crate::opening::with::OnWith;
@@ -125,6 +127,10 @@ pub enum AtlasCommand {
     Uninstalling(OnUninstall),
     /// Something of files that are opened, or of a sheet for that.
     Opening(OnOpening),
+    /// Something of other computers.
+    Network(OnNetwork),
+    /// Something in the sheet that connects to one.
+    Connecting(OnConnecting),
     /// Something in the preview of a file.
     Previewed(OnPreview),
     /// Something came back from the look into the file that is chosen.
@@ -409,6 +415,8 @@ impl Commands for AtlasCommand {
             AtlasCommand::Uninstalling(_) => "atlas.uninstalling",
             AtlasCommand::Photos(..) => "atlas.photos",
             AtlasCommand::Opening(_) => "atlas.opening",
+            AtlasCommand::Network(_) => "atlas.network",
+            AtlasCommand::Connecting(_) => "atlas.connecting",
             AtlasCommand::Previewed(_) => "atlas.previewed",
             AtlasCommand::Peek(_) => "atlas.peek",
             AtlasCommand::Papered(_) => "atlas.papered",
@@ -476,6 +484,7 @@ impl Commands for AtlasCommand {
                 return if asks { attributes.icon("shield") } else { attributes };
             }
             AtlasCommand::Packing(_) => return Attributes::new(),
+            AtlasCommand::Connecting(said) if said.words().is_some() => return Attributes::new(),
             AtlasCommand::Choosing(OnChoosing::Cancel) => {
                 return Attributes::new().shortcuts(&["Escape"]);
             }
@@ -510,6 +519,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Photos(_, said) => said.words(),
             AtlasCommand::Uninstalling(said) => said.words(),
             AtlasCommand::Opening(said) => said.words(),
+            AtlasCommand::Connecting(said) => said.words(),
             AtlasCommand::Choosing(said) => said.words(),
             AtlasCommand::StopWork(_) => Some(t!("atlas-stop")),
             AtlasCommand::TakeBack(_) => Some(t!("atlas-take-back")),
@@ -551,6 +561,12 @@ impl SetsValue<String> for AtlasCommand {
             AtlasCommand::Opening(OnOpening::With(OnWith::Find(_))) => {
                 AtlasCommand::Opening(OnOpening::With(OnWith::Find(value)))
             }
+            AtlasCommand::Connecting(OnConnecting::Typed(_)) => {
+                AtlasCommand::Connecting(OnConnecting::Typed(value))
+            }
+            AtlasCommand::Connecting(OnConnecting::Name(_)) => {
+                AtlasCommand::Connecting(OnConnecting::Name(value))
+            }
             AtlasCommand::Choosing(_) => AtlasCommand::Choosing(OnChoosing::Name(value)),
             other => other,
         }
@@ -574,6 +590,12 @@ impl SetsValue<bool> for AtlasCommand {
             }
             AtlasCommand::Packing(OnPacking::Throw(_)) => {
                 return AtlasCommand::Packing(OnPacking::Throw(value));
+            }
+            AtlasCommand::Connecting(OnConnecting::Keep(_)) => {
+                return AtlasCommand::Connecting(OnConnecting::Keep(value));
+            }
+            AtlasCommand::Connecting(OnConnecting::Remember(_)) => {
+                return AtlasCommand::Connecting(OnConnecting::Remember(value));
             }
             AtlasCommand::Opening(OnOpening::With(OnWith::Always(_, words))) => {
                 OnOpening::With(OnWith::Always(value, words))
@@ -605,7 +627,10 @@ impl SetsValue<ArchiveKind> for AtlasCommand {
 
 impl SetsValue<Secret> for AtlasCommand {
     fn with_value(self, value: Secret) -> AtlasCommand {
-        AtlasCommand::Packing(OnPacking::Password(value))
+        match self {
+            AtlasCommand::Connecting(_) => AtlasCommand::Connecting(OnConnecting::Password(value)),
+            _ => AtlasCommand::Packing(OnPacking::Password(value)),
+        }
     }
 }
 

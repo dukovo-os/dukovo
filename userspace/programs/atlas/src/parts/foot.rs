@@ -10,6 +10,7 @@ use dukui::prelude::*;
 use dukui::{TextStyle, Weight};
 use file_kit::list::{Count, Item};
 use file_kit::names;
+use file_kit::network::words as network;
 use file_kit::order::Column;
 use file_kit::phones;
 use file_kit::places::Where;
@@ -143,13 +144,26 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     }
     if let (Where::Computer, Some(phone)) = (pane.place(), common.phone_at(pane)) {
         let icon = common.places().icon(&phone.path);
-        let free = common.room_on_phone(&phone.path).map(|room| places::free(room, &common));
+        let free = common.room_on(&phone.path).map(|room| places::free(room, &common));
         let (name, kind) = (common.places().words(&phone.path), phones::words::kind(phone));
         let facts = Facts { first: free.into_iter().collect(), ..Facts::default() };
         return put(icon, name, kind, facts);
     }
+    if let Some(place) = common.place_chosen(pane) {
+        let free = common.room_on(&place.path).map(|room| places::free(room, &common));
+        let address = (t!("atlas-network-address"), Text::data(&place.address.to_string()));
+        let facts =
+            Facts { first: free.into_iter().chain([address]).collect(), ..Facts::default() };
+        let stands = network::stands(place).unwrap_or_else(words::none);
+        let (name, icon) = (common.places().words(&place.path), common.places().icon(&place.path));
+        return put(icon, name, stands, facts);
+    }
+    if let Some(computer) = common.computer_chosen(pane) {
+        let name = Text::data(&names::shown(&computer.name));
+        return put(network::icon(computer), name, network::offers(computer), Facts::default());
+    }
     let Some(rows) = pane.rows() else {
-        return put(icon, name, places::computer_line(&common), Facts::default());
+        return put(icon, name, places::line_of(pane.place(), &common), Facts::default());
     };
     if !rows.phase().has_rows() {
         return put(icon, name, words::none(), Facts::default());

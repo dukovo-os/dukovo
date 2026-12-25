@@ -366,10 +366,10 @@ impl Pane {
         }
     }
 
-    /// Goes to the drives, of a pane that rests.
-    pub fn step_out(&mut self) {
-        self.history.go(Where::Computer, self.left());
-        self.own = Listed::unread(Where::Computer);
+    /// Goes to `to`, of a pane that rests.
+    pub fn step_out(&mut self, to: &Where) {
+        self.history.go(to.clone(), self.left());
+        self.own = Listed::unread(to.clone());
         self.coming = Some(Left::default());
     }
 
@@ -405,8 +405,7 @@ impl Pane {
         }
     }
 
-    /// Shows what `typed` fits, of what is in the Trash or was opened lately:
-    /// no other place is sifted.
+    /// Shows what `typed` fits, where the pane [is sifted](Self::is_sifted).
     pub fn sift(&mut self, typed: String, cx: &mut Cx<Atlas>) {
         if self.is_sifted() && self.sifted != typed {
             self.own.show_only(Only::fitting(&typed), cx);
@@ -418,7 +417,7 @@ impl Pane {
     /// that are there: they lie in many folders, and all are known.
     #[must_use]
     pub fn is_sifted(&self) -> bool {
-        matches!(self.place(), Where::Trash | Where::Recent)
+        matches!(self.place(), Where::Trash | Where::Recent | Where::Shared | Where::Network)
     }
 
     /// What is typed that the rows of such a place are to fit.

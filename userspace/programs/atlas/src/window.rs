@@ -29,6 +29,7 @@ use crate::asking::Asker;
 use crate::choosing::{self, Chooser, OnChoosing};
 use crate::commands::{About, AtlasCommand, Notice, OnList, OnSheet, Said};
 use crate::common::{Common, CommonCommand};
+use crate::connecting::Connecting;
 use crate::halves::Halves;
 use crate::kept::{Kept, KeptCommand};
 use crate::listed::Listed;
@@ -70,6 +71,8 @@ pub enum Sheet {
     With(OpenWith),
     /// Whether the app in a file is to be installed.
     Install(Installing),
+    /// How a folder of another computer is connected to.
+    Connect(Connecting),
 }
 
 /// One window.
@@ -245,8 +248,16 @@ impl Atlas {
         }
     }
 
-    /// The pane `id` goes to `to`, which is to be as `coming` says.
+    /// The pane `id` goes to `to`, which is to be as `coming` says: at once,
+    /// or when the place on another computer that it is on is connected.
     pub(crate) fn go(&mut self, id: PaneId, to: Where, coming: Left, cx: &mut Cx<Atlas>) {
+        if !self.connects_first(id, &to, &coming, cx) {
+            self.arrive(id, to, coming, cx);
+        }
+    }
+
+    /// The pane `id` is at `to` from now on, which is to be as `coming` says.
+    pub(crate) fn arrive(&mut self, id: PaneId, to: Where, coming: Left, cx: &mut Cx<Atlas>) {
         cx.send(&self.common, CommonCommand::Opened(to.clone()));
         self.on_pane(id, |pane, with| pane.go(to, coming, with, cx));
     }
@@ -285,6 +296,9 @@ impl Atlas {
             drive: common.drive_chosen(pane),
             phone,
             phone_works: phone.is_some_and(|phone| common.is_worked_on(&phone.path)),
+            place: common.place_chosen(pane),
+            computer: common.computer_chosen(pane),
+            off: &common.household().shares.off,
             alone: self.tabs.count() == 1,
             ..Around::new(common.places(), pane.place(), pane.view())
         }
@@ -431,6 +445,8 @@ impl Atlas {
                 }
             }
             AtlasCommand::Uninstalling(said) => self.uninstalling(said, cx),
+            AtlasCommand::Network(said) => self.on_network(said, cx),
+            AtlasCommand::Connecting(said) => self.connecting(said, cx),
             AtlasCommand::Opening(said) => self.opened(said, cx),
             AtlasCommand::Previewed(said) => self.previewed(said, cx),
             AtlasCommand::Peek(said) => self.peek.hear(said),
@@ -497,6 +513,9 @@ impl Component for Atlas {
         match (command, &self.sheet) {
             (AtlasCommand::Uninstalling(_), Some(Sheet::Uninstall(sheet))) => return sheet.state(),
             (AtlasCommand::Packing(said), Some(Sheet::Pack(sheet))) => return sheet.state(said),
+            (AtlasCommand::Connecting(said), Some(Sheet::Connect(sheet))) => {
+                return sheet.state(said);
+            }
             (AtlasCommand::Opening(OnOpening::With(said)), Some(Sheet::With(sheet))) => {
                 return sheet.state(said);
             }
@@ -536,6 +555,7 @@ impl Component for Atlas {
             match &self.sheet {
                 Some(Sheet::Uninstall(sheet)) => sheet.looks(),
                 Some(Sheet::Install(sheet)) => sheet.looks(),
+                Some(Sheet::Connect(sheet)) => sheet.waits(),
                 _ => None,
             },
             self.chooser_waits(),
@@ -551,6 +571,7 @@ impl Component for Atlas {
             .chain(looks)
             .chain(lately)
             .chain(self.photo_looks())
+            .chain(self.network_news())
             .fold(all, Subscriptions::add)
     }
 }
@@ -569,6 +590,7 @@ impl Atlas {
                 Sheet::Uninstall(sheet) => Some(sheet.dialog()),
                 Sheet::With(sheet) => Some(sheet.dialog()),
                 Sheet::Install(sheet) => sheet.dialog(&common),
+                Sheet::Connect(sheet) => sheet.dialog(),
             })
         })
     }

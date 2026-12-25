@@ -46,6 +46,9 @@ impl Atlas {
     /// The paths of what is chosen.
     pub(crate) fn chosen_paths(&self) -> Vec<String> {
         let pane = self.used();
+        if let Some(place) = self.place_of(&About::Chosen) {
+            return vec![place];
+        }
         let folder = pane.path().unwrap_or("/");
         pane.chosen_items().iter().map(|item| item.path(folder)).collect()
     }

@@ -28,6 +28,7 @@ use super::{Habits, PhotosCommand, Size};
 use crate::commands::{AtlasCommand, Said};
 use crate::kept::Kept;
 use crate::pane::{Left, PaneId};
+use crate::pictured::Pictured;
 use crate::scratch::Scratch;
 use crate::window::Atlas;
 
@@ -106,6 +107,7 @@ impl Stage {
         let tell = Arc::clone(&pane);
         let app = App::new("org.dukovo.atlas.test")
             .model_with(move || common)
+            .model_with(|| Pictured::new(Shared::of_app()))
             .model_with(Kept::default)
             .window(move || {
                 let atlas = Atlas::at(Where::Photos(PIXEL.into()), Left::default());

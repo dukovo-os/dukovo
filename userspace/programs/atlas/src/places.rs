@@ -17,6 +17,7 @@ use file_work::phones::{Kind, Phone};
 use crate::commands::{About, AtlasCommand, OnList};
 use crate::common::Common;
 use crate::look::{Face, Ground, Inset, ground, press, room, sized, toned, used};
+use crate::network::page;
 use crate::pane::{Pane, PaneId};
 use crate::parts::goes_out;
 use crate::views::cells::heading;
@@ -24,11 +25,11 @@ use crate::window::Atlas;
 use crate::words;
 
 /// How wide a card is at the least, in points, its icon, and the bar.
-const CARD: f64 = 216.0;
-const ICON: f64 = 44.0;
-const BAR: f64 = 10.0;
+pub(crate) const CARD: f64 = 216.0;
+pub(crate) const ICON: f64 = 44.0;
+pub(crate) const BAR: f64 = 10.0;
 /// The room between two cards.
-const GAP: f64 = 8.0;
+pub(crate) const GAP: f64 = 8.0;
 
 /// The groups of the cards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -119,7 +120,7 @@ fn card(atlas: &Atlas, id: PaneId, key: &Name) -> Element<AtlasCommand> {
     let line = leaves
         .map_or_else(|| line(drive, common.units()), |why| text(why).caption().into_element());
     let below = [room(drive).map(|bar| bar.height(Length::Fixed(BAR))), Some(line), next];
-    drawn(chosen, drive.icon(), drive.words(), eject, below)
+    drawn(chosen, pictured(drive.icon()), drive.words(), eject, below)
 }
 
 /// The card of `phone`. One that is locked says what to do on it.
@@ -128,7 +129,7 @@ fn of_phone(atlas: &Atlas, phone: &Phone, chosen: bool) -> Element<AtlasCommand>
     let around = atlas.around_phone(&common, &phone.path);
     let about = About::Place(Where::Folder(phone.path.clone()));
     let does = |does| AtlasCommand::line(&around.line(does), &about);
-    let free = common.room_on_phone(&phone.path);
+    let free = common.room_on(&phone.path);
     let says = match free {
         _ if around.phone_works => Some(t!("atlas-phone-works")),
         _ if !phone.is_open => phones::words::closed(phone).map(|(title, _)| title),
@@ -141,13 +142,19 @@ fn of_phone(atlas: &Atlas, phone: &Phone, chosen: bool) -> Element<AtlasCommand>
     ];
     let away = (!around.phone_works).then(|| goes_out(does(Does::Disconnect)));
     let places = common.places();
-    drawn(chosen, places.icon(&phone.path), places.words(&phone.path), away, below)
+    let icon = pictured(places.icon(&phone.path));
+    drawn(chosen, icon, places.words(&phone.path), away, below)
+}
+
+/// The icon `name` as large as it is on a card.
+pub(crate) fn pictured(name: &'static str) -> Element<AtlasCommand> {
+    sized(icon::decorative(name), ICON)
 }
 
 /// A card: an icon, the name with a sign behind it, and the lines `below`.
-fn drawn(
+pub(crate) fn drawn(
     chosen: bool,
-    icon: &'static str,
+    icon: Element<AtlasCommand>,
     name: Text,
     behind: Option<Element<AtlasCommand>>,
     below: [Option<Element<AtlasCommand>>; 3],
@@ -157,14 +164,14 @@ fn drawn(
     let head = row![name, behind].spacing(Space::Tight).align(Align::Center);
     let [first, second, third] = below;
     let lines = col![head, first, second, third].spacing(Space::Tight).width(Length::Fill);
-    let card = row![sized(icon::decorative(icon), ICON), lines];
+    let card = row![icon, lines];
     let card = card.spacing(11.0).align(Align::Center);
     // As high as the highest beside it.
     ground(Ground::Card { chosen }, Inset::of(9.0, 11.0).around(card)).height(Length::Fill)
 }
 
 /// `command` as a link, by its words.
-fn link(command: AtlasCommand) -> Element<AtlasCommand> {
+pub(crate) fn link(command: AtlasCommand) -> Element<AtlasCommand> {
     let words = command.message().unwrap_or_else(words::none);
     row![pressed(Face::Step, command).holds(text(words).link())].into_element()
 }
@@ -184,9 +191,14 @@ fn line(drive: &Drive, units: Units) -> Element<AtlasCommand> {
     }
 }
 
-/// How many drives there are, and phones and cameras: "3 drives, 1 phone".
+/// How many things there are at `place`, which has no files.
 #[must_use]
-pub fn computer_line(common: &Common) -> Text {
+pub fn line_of(place: &Where, common: &Common) -> Text {
+    if *place == Where::Network { page::line(common) } else { computer_line(common) }
+}
+
+/// How many drives there are, and phones and cameras: "3 drives, 1 phone".
+fn computer_line(common: &Common) -> Text {
     let phones = common.phones_there().unwrap_or_default();
     let count = |is_it: fn(Kind) -> bool| phones.iter().filter(|one| is_it(one.kind)).count();
     let all = [

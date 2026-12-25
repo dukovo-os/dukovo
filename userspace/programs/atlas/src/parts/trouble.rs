@@ -10,11 +10,14 @@ use file_kit::list::{Folder, Phase};
 use file_kit::menus::{Does, Line};
 use file_kit::names;
 use file_kit::phones;
-use file_kit::places::{Where, phone_of};
+use file_kit::places::{SERVER, Where, phone_of};
 use file_kit::search::{Search, Within};
 use file_kit::work::words;
+use file_work::network::State;
 
 use crate::commands::{About, AtlasCommand, Said};
+use crate::connecting::OnConnecting;
+use crate::network;
 use crate::pane::Pane;
 use crate::parts::name_at;
 use crate::programs;
@@ -23,6 +26,9 @@ use crate::window::Atlas;
 
 /// What shows in place of the rows of `pane`, if they cannot be there.
 pub fn instead(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<Element<AtlasCommand>> {
+    if let Some(page) = not_reached(atlas, pane, rows) {
+        return Some(page.into_element());
+    }
     let again = || command(atlas, pane, Does::ReadAgain);
     let page = match rows.phase() {
         Phase::Reading | Phase::Ready => return None,
@@ -35,6 +41,10 @@ pub fn instead(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<Element<Atla
                 AtlasCommand::Pane(pane.id(), Said::Stop),
             )),
         Phase::Stopped => status_page("network-server", t!("atlas-stopped")).command(again()),
+        // Nobody here is an administrator there.
+        Phase::Closed { .. } if network::is_at(pane.place()) => {
+            status_page("dialog-blocked", t!("atlas-closed")).description(t!("atlas-closed-there"))
+        }
         Phase::Closed { owner } => {
             let path = pane.path().unwrap_or("/").to_owned();
             let look = AtlasCommand::Pane(pane.id(), Said::Go(Where::Administrator(path)));
@@ -69,6 +79,39 @@ pub fn instead(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<Element<Atla
         }
     };
     Some(page.into_element())
+}
+
+/// A folder on another computer that is not reached: it asks who the person
+/// is, or is away, or nobody is connected to it any more.
+fn not_reached(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<StatusPage<AtlasCommand>> {
+    if matches!(rows.phase(), Phase::Reading | Phase::Ready | Phase::Waiting) {
+        return None;
+    }
+    let path = pane.path().filter(|_| network::is_at(pane.place()))?;
+    let common = atlas.common.get();
+    let again = |said: &OnConnecting| {
+        let words = said.words().unwrap_or_else(crate::words::none);
+        let again = AtlasCommand::Connecting(OnConnecting::Again(pane.id()));
+        AtlasCommand::choice(words, None, again)
+    };
+    let Some(place) = common.others().place_of(path) else {
+        let name = common.places().words(path);
+        return Some(status_page(SERVER, t!("atlas-place-gone", place = name)));
+    };
+    let computer = names::shown(&place.address.host).into_owned();
+    match place.state {
+        State::AsksWho => Some(
+            status_page("lock", t!("atlas-place-asks", computer = computer))
+                .command(again(&OnConnecting::SignIn)),
+        ),
+        State::Unreachable => Some(
+            status_page(SERVER, t!("atlas-place-away", computer = computer))
+                .description(t!("atlas-place-away-why"))
+                .command(again(&OnConnecting::TryAgain)),
+        ),
+        // Whatever it is, it is a matter of that folder.
+        State::Waiting | State::Connected => None,
+    }
 }
 
 /// A folder that is gone: with its drive, into the Trash, or nobody knows
@@ -137,6 +180,9 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         nothing_opened(atlas)
     } else if *pane.place() == Where::Trash {
         status_page("user-trash", t!("atlas-trash-empty"))
+    } else if *pane.place() == Where::Shared {
+        status_page("system-users", t!("atlas-shared-empty"))
+            .description(t!("atlas-shared-empty-why"))
     } else if rows.hidden_count() > 0 && !rows.shows_hidden() {
         let show = named(atlas, pane, Does::ShowHidden, t!("atlas-show-them"));
         status_page("folder", t!("atlas-only-hidden"))

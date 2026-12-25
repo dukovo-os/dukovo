@@ -79,6 +79,12 @@ impl Standing {
         Stands { state: inner.state, protocol, is_encrypted: inner.is_encrypted }
     }
 
+    /// Whether it was ever connected.
+    #[must_use]
+    pub fn was_reached(&self) -> bool {
+        self.lock().has_files
+    }
+
     /// Hands the place `opened` to go on with. Gives it back if the place
     /// has files already.
     ///
