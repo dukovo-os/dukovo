@@ -266,7 +266,11 @@ impl WindowHost {
         to: Address,
         command: Box<dyn AnyCommand>,
     ) {
-        if self.guard.holds_back_command(&*command, (app.clock)()) {
+        let now = (app.clock)();
+        if self.guard.came_too_soon(now) {
+            return guard::say_too_soon(&*command);
+        }
+        if self.guard.holds_back_command(&*command, now) {
             return guard::say_held_back(&*command);
         }
         if command.attributes().confirm {

@@ -189,8 +189,14 @@ impl Runtime {
         }
         match files {
             Ok(files) => self.answer_away(window, files),
-            // Another program of the app's has one over the same window.
-            Err(NotDone::Refused(Refused::Busy)) => self.answer_away(window, Vec::new()),
+            // Another program of the app's has one over the same window, or
+            // the desktop's did open and what was chosen there is gone since.
+            // DukUI's own would show an app in a sandbox none of the
+            // person's files.
+            Err(why @ NotDone::Refused(Refused::Busy | Refused::Failed(_))) => {
+                log::info(format_args!("nothing was chosen: {why}"));
+                self.answer_away(window, Vec::new());
+            }
             Err(why) => self.choose_here(window, &why),
         }
     }

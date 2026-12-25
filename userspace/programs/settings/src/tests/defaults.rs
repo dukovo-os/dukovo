@@ -180,3 +180,24 @@ fn the_files_of_an_app_are_taken_back_after_a_question() {
     assert!(docd.has().held.is_empty());
     stage.app.expect_none(Role::Link, "Take back...");
 }
+
+/// The time after which the page asks again.
+const NEXT: Duration = Duration::from_secs(3);
+
+#[test]
+fn what_the_apps_have_stays_known_when_docd_does_not_say_it_again() {
+    let (mut stage, _choices, docd) = on_page(|_, docd| {
+        docd.has().held = vec![held("plan.png")];
+    });
+    docd.has().held_is_kept_back = true;
+    stage.app.advance(NEXT);
+    stage.app.settle();
+    let silent = "Which files the apps can use is not known";
+    stage.app.find_containing(Role::Alert, silent);
+    stage.app.expect(Role::Link, "Take back...");
+    // It is said once, and not again at each question.
+    stage.app.click(Role::Button, "Close");
+    stage.app.advance(NEXT);
+    stage.app.settle();
+    stage.app.expect_none(Role::Button, "Close");
+}

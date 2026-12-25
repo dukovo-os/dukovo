@@ -371,6 +371,10 @@ impl<C: Component> Window<C> {
     /// that window's title bar and has neither a frame nor a ground: its view
     /// is a [`sheet`](crate::sheet).
     ///
+    /// For half a second after it shows and has the keyboard, what the
+    /// person presses and types runs no command: it was meant for the other
+    /// program. What they type into a control stays, and Escape works.
+    ///
     /// The window server takes this from the person's own programs, and from
     /// no app in a sandbox. Without it, and once the other window is gone,
     /// the window stands by itself.

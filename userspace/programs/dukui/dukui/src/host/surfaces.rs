@@ -1004,6 +1004,7 @@ impl WindowHost {
                 // widget for it: only once none has it did it leave.
                 if focused {
                     self.surfaces.keyboard = Some(window);
+                    self.guard.keyboard_came((app.clock)());
                     self.tree.keyboard_away(false);
                     self.tell_focus_within(app);
                 } else if self.surfaces.keyboard.is_none_or(|had| had == window) {

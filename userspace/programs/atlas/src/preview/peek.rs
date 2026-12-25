@@ -96,6 +96,9 @@ pub struct Peek {
     usual: u32,
     /// The number of the look: an answer to an earlier one is late.
     look: u64,
+    /// Held by the look for the newest file of a folder, which ends once
+    /// this one lets go of it.
+    looks: Arc<()>,
 }
 
 impl Peek {
@@ -112,6 +115,7 @@ impl Peek {
             side,
             usual: side,
             look: 0,
+            looks: Arc::default(),
         }
     }
 
@@ -198,6 +202,7 @@ impl Peek {
 
     fn look<T: Peeks>(&mut self, docd: &Docd, cx: &mut Cx<T>) {
         self.look += 1;
+        self.looks = Arc::default();
         cx.cancel("peek");
         cx.cancel("peek-sum");
         cx.cancel("peek-newest");
@@ -209,7 +214,9 @@ impl Peek {
             }
             cx.stream(list::inside(vec![path.clone()]), |sum| T::peeked(OnPeek::Counted(sum)))
                 .replacing("peek-sum");
-            cx.spawn_blocking(move || newest(&path), |newest| T::peeked(OnPeek::Newest(newest)))
+            let looks = Arc::downgrade(&self.looks);
+            let look = move || newest(&path, || looks.strong_count() > 0);
+            cx.spawn_blocking(look, |newest| T::peeked(OnPeek::Newest(newest)))
                 .replacing("peek-newest");
             return;
         }
@@ -269,10 +276,14 @@ impl Peek {
 }
 
 /// The file right in the folder at `path` that was changed last, and when.
-/// Hidden ones do not count, as nobody sees them.
-fn newest(path: &str) -> Option<(Name, Moment)> {
+/// Hidden ones do not count, as nobody sees them. None once `goes_on` says
+/// no, as a folder can have a million files.
+fn newest(path: &str, goes_on: impl Fn() -> bool) -> Option<(Name, Moment)> {
     let mut newest: Option<(Name, Moment)> = None;
     for entry in std::fs::read_dir(path).ok()?.flatten() {
+        if !goes_on() {
+            return None;
+        }
         let Ok(name) = entry.file_name().into_string() else { continue };
         let Ok(about) = entry.metadata() else { continue };
         if name.starts_with('.') || about.is_dir() {

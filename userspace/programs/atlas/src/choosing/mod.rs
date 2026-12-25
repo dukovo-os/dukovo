@@ -30,7 +30,7 @@ use dukui::prelude::*;
 use dukui::subscription::{self, Subscription};
 use file_kit::kinds;
 use file_kit::list::{Only, What};
-use file_kit::names;
+use file_kit::names::{self, Name};
 use file_kit::places::Where;
 use file_kit::views::View;
 use file_kit::work::{Failure, Told, WithEnd};
@@ -45,6 +45,7 @@ use crate::common::Common;
 use crate::halves::Halves;
 use crate::kept::Kept;
 use crate::pane::{Left, Pane};
+use crate::paths;
 use crate::window::Atlas;
 
 pub(crate) use view::window;
@@ -78,10 +79,10 @@ pub enum OnChoosing {
     KeepBoth(String),
     /// Back from the question whether to replace a file.
     Back,
-    /// What is where the choice leads.
-    Found(Found),
-    /// docd took the choice, or did not.
-    Taken(Result<(), Failure>),
+    /// What is where the choice with this number leads.
+    Found(u64, Found),
+    /// docd took it, or did not.
+    Taken(u64, Result<(), Failure>),
     /// What goes along with the files at these paths.
     Along(Vec<String>, Vec<Along>),
     /// The program no longer waits.
@@ -163,6 +164,12 @@ pub struct Chooser {
     /// The name to save under.
     name: String,
     foot: Foot,
+    /// The number of what the person chose last, which is another one as soon
+    /// as they turn to something else. What was looked up for the one before
+    /// comes too late then.
+    choice: u64,
+    /// The place and the rows in it that this is about.
+    about: (Where, Keys<Name>),
     /// What goes along with what is chosen, once docd said that.
     along: Vec<Along>,
     /// What the window was made of, which goes on until the program waits no
@@ -171,7 +178,7 @@ pub struct Chooser {
 }
 
 impl Chooser {
-    fn new(number: u64, asked: Choosing, common: &Common) -> Chooser {
+    fn new(number: u64, asked: Choosing, begins: Where, common: &Common) -> Chooser {
         let Choosing { choose, app, .. } = asked;
         let each = (0..choose.kinds.len()).map(Shown::Kind);
         let list: Vec<_> = match &choose.how {
@@ -201,6 +208,8 @@ impl Chooser {
             shows: of_name.unwrap_or(0),
             name,
             foot: Foot::Buttons,
+            choice: 0,
+            about: (begins, Keys::new()),
             along: Vec::new(),
             waits: Rc::default(),
         }
@@ -276,6 +285,15 @@ impl Chooser {
         }
     }
 
+    /// The person is at something else than what they chose: no question about
+    /// that is left. What is on its way to the program goes there.
+    fn thinks_again(&mut self) {
+        self.choice += 1;
+        if self.foot != Foot::Sent {
+            self.foot = Foot::Buttons;
+        }
+    }
+
     /// `name` was typed. The kind follows an ending that is one of a kind.
     fn named(&mut self, name: String) {
         let has =
@@ -286,7 +304,7 @@ impl Chooser {
             self.shows = at;
         }
         self.name = name;
-        self.foot = Foot::Buttons;
+        self.thinks_again();
     }
 
     /// The entry at `at` of the list of kinds was chosen. The ending of the
@@ -297,11 +315,12 @@ impl Chooser {
         if self.saves()
             && let Some((kind, ending)) = ending
             && !has_ending(&self.name, kind)
+            && !self.name.trim().is_empty()
         {
             let (stem, _) = stem_and_ending(&self.name);
             self.name = format!("{stem}.{ending}");
         }
-        self.foot = Foot::Buttons;
+        self.thinks_again();
     }
 }
 
@@ -319,8 +338,8 @@ fn class(kinds: &[Kind]) -> Option<Class> {
     classes.all(|class| class == first).then_some(first)
 }
 
-/// Where the person begins: in the folder that docd names, or else in the
-/// one that what is asked for is usually in.
+/// Where the person begins: in the folder that docd names, if it is still
+/// there, or else in the one that what is asked for is usually in.
 fn begins(asked: &Choosing, common: &Common) -> Where {
     let word = match class(&asked.choose.kinds) {
         Some(Class::Picture) => "pictures",
@@ -328,8 +347,9 @@ fn begins(asked: &Choosing, common: &Common) -> Where {
         Some(Class::Video) => "videos",
         _ => "documents",
     };
-    let usual = || common.places().of_word(word).filter(|path| std::path::Path::new(path).is_dir());
-    let folder = asked.folder.clone().or_else(usual);
+    let folder = asked.folder.clone().filter(|path| paths::is_folder(path));
+    let folder =
+        folder.or_else(|| common.places().of_word(word).filter(|path| paths::is_folder(path)));
     Where::Folder(folder.unwrap_or_else(|| common.places().home().to_owned()))
 }
 
@@ -346,7 +366,8 @@ impl Atlas {
         let over = asked.choose.window.clone();
         let (place, chooser) = {
             let common = common.get();
-            (begins(&asked, &common), Chooser::new(number, asked, &common))
+            let place = begins(&asked, &common);
+            (place.clone(), Chooser::new(number, asked, place, &common))
         };
         *chooser.waits.borrow_mut() = Some(waits.with_end());
         let pane = Pane::at(place, Left::default(), &common.get());

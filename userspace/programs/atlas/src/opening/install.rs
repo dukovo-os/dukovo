@@ -153,7 +153,7 @@ impl Installing {
             Stage::Looks { long: false } => None,
             Stage::Looks { long: true } => {
                 let name = file_work::split(&self.path).map_or(&*self.path, |(_, name)| name);
-                let name = names::shown(name).into_owned();
+                let name = shown(name);
                 let leave = says(OnInstall::Leave { close: false });
                 Some(
                     task_dialog(t!("atlas-install-looks", name = name))
@@ -172,7 +172,7 @@ impl Installing {
                     .cancel_by_default(),
             ),
             Stage::Failed(name, why) => Some(
-                task_dialog(t!("atlas-install-failed", name = &**name))
+                task_dialog(t!("atlas-install-failed", name = shown(name)))
                     .icon("dialog-error")
                     .content(why.clone())
                     .on_cancel(says(OnInstall::Leave { close: true })),
@@ -185,14 +185,15 @@ impl Installing {
         let picture = |name, size| {
             icon::decorative(name).width(Length::Fixed(size)).height(Length::Fixed(size))
         };
-        let name = t!("atlas-install-name", name = &*offer.name, version = &*offer.version);
+        let name =
+            t!("atlas-install-name", name = shown(&offer.name), version = shown(&offer.version));
         let from = from(offer, common);
         let words = col![text(name).heading(), text(from).caption()].spacing(Space::Tight);
         let head = row![picture("package-x-bundle", ICON), words.width(Length::Fill)]
             .spacing(Space::Related)
             .align(Align::Center);
         let update = offer.installed.as_ref().filter(|now| **now != offer.version);
-        let update = update.map(|now| text(t!("atlas-install-update", now = &**now)));
+        let update = update.map(|now| text(t!("atlas-install-update", now = shown(now))));
         let may = col(may(offer).into_iter().enumerate().map(|(at, (name, lets, why))| {
             let why = why.map(|why| text(why).caption());
             row![picture(name, SMALL), col![text(lets), why].width(Length::Fill)]
@@ -220,19 +221,31 @@ impl Installing {
             toggle(self.trash, |trash| says(OnInstall::Trash(trash))),
             under_way,
         ];
-        dialog(content.spacing(Space::Related))
+        let sheet = dialog(content.spacing(Space::Related))
             .width(WIDTH)
             .button(says(OnInstall::Go(self.whose)))
-            .on_cancel(says(OnInstall::Leave { close: false }))
+            .on_cancel(says(OnInstall::Leave { close: false }));
+        match offer.trust {
+            // Enter pressed too soon installs nothing whose maker is unknown.
+            Trust::New | Trust::Other => sheet.cancel_by_default(),
+            Trust::Catalog(_) | Trust::Own | Trust::Known(_) => sheet,
+        }
     }
+}
+
+/// `words` that the app says of itself, with a box for each character that
+/// nobody sees.
+fn shown(words: &str) -> String {
+    names::shown(words).into_owned()
 }
 
 /// Whose app it is, how that is known, and how large it is.
 fn from(offer: &Offer, common: &Common) -> Text {
-    let publisher = &*offer.publisher;
+    let publisher = shown(&offer.publisher);
     let from = match &offer.trust {
         Trust::Catalog(catalog) => {
-            t!("atlas-install-from-catalog", publisher = publisher, catalog = &**catalog)
+            let catalog = shown(catalog);
+            t!("atlas-install-from-catalog", publisher = publisher, catalog = catalog)
         }
         Trust::Own => t!("atlas-install-from-own"),
         Trust::Known(Some(since)) => {
@@ -257,7 +270,7 @@ fn may(offer: &Offer) -> Vec<(&'static str, Text, Option<Text>)> {
             _ if SEES_ALL.contains(&&**name) => "folder",
             _ => "dialog-success",
         };
-        (icon, Text::data(lets), why.as_ref().map(|why| Text::data(why)))
+        (icon, Text::data(lets), why.as_ref().map(|why| Text::data(&shown(why))))
     };
     let sees = |May { name, .. }: &May| name.starts_with("files.") || SEES_ALL.contains(&&**name);
     let keeps = ("dialog-success", t!("atlas-install-may-keep"), None);
@@ -345,7 +358,7 @@ impl Atlas {
             return;
         };
         if let Stage::Installs(offer) = stage {
-            cx.show_note(t!("atlas-install-done", name = offer.name));
+            cx.show_note(t!("atlas-install-done", name = shown(&offer.name)));
         }
         if trash {
             self.ask(&Act::Trash, vec![Planned::new(path)], cx);

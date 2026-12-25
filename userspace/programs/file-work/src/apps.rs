@@ -20,7 +20,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::plan::Moment;
+use crate::plan::{Moment, Seen};
 use crate::said::{Group, Why};
 
 /// Where a confined app finds the files it was handed.
@@ -153,12 +153,19 @@ pub enum Manage {
         /// The files' real paths.
         files: Vec<String>,
     },
-    /// What the person chose in it: answered with [`Answer::Ok`].
+    /// What the person chose in it: answered with [`Answer::Ok`] once it can
+    /// be handed over, and with why not else. The chooser goes on then, for
+    /// them to choose again.
     Chosen {
         /// The chooser.
         chooser: u64,
         /// The files' real paths. One to save to need not be there.
         files: Vec<String>,
+        /// The file that they said is to be replaced, as it was then. One
+        /// that is another by now is not replaced ([`Why::Changed`]), and
+        /// with none here nothing may be in the place ([`Why::Taken`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        over: Option<Seen>,
     },
     /// Serves what a new app has in its hands on the connection of a FUSE
     /// filesystem, whose descriptor comes with the line: the runner asks it

@@ -97,8 +97,8 @@ enum DefaultsCommand {
     Tick,
     /// What opens what, or why bundled does not say.
     Opened(Result<Table, Text>),
-    /// What the apps have in their hands. Without a docd that is nothing.
-    Held(Vec<Held>),
+    /// What the apps have in their hands, or why docd does not say.
+    Held(Result<Vec<Held>, Failure>),
     /// The app with this launcher is to open what a task is about, or one of
     /// the words that are no app.
     Task(Task, String),
@@ -189,8 +189,32 @@ struct Defaults {
     question: Option<String>,
     /// What went wrong last, until the person has read it.
     trouble: Option<Text>,
-    /// Whether bundled gives no answer, which is said once.
+    bundled_says: Says,
+    docd_says: Says,
+}
+
+/// How it stands with the answers of one of the two that the page asks.
+struct Says {
+    /// Whether one is still to come. The page then does not ask again, or a
+    /// slow one would never be heard.
+    comes: bool,
+    /// Whether the last question had none, which the page says once.
     silent: bool,
+}
+
+impl Says {
+    /// Whether the page is to ask now, as it does then.
+    fn asks(&mut self) -> bool {
+        !std::mem::replace(&mut self.comes, true)
+    }
+
+    /// Something came: an answer, or none for this reason, which is returned
+    /// when the person is to read it.
+    fn came(&mut self, trouble: Option<Text>) -> Option<Text> {
+        self.comes = false;
+        let was_silent = std::mem::replace(&mut self.silent, trouble.is_some());
+        trouble.filter(|_| !was_silent)
+    }
 }
 
 impl Defaults {
@@ -204,7 +228,9 @@ impl Defaults {
             asked: String::new(),
             question: None,
             trouble: None,
-            silent: false,
+            // The page asks both as it opens.
+            bundled_says: Says { comes: true, silent: false },
+            docd_says: Says { comes: true, silent: false },
         }
     }
 
@@ -212,13 +238,26 @@ impl Defaults {
         Places::new(self.store.get().home().to_string_lossy())
     }
 
-    /// Asks bundled what opens what, and docd what the apps have.
-    fn ask(&self, cx: &mut Cx<Defaults>) {
+    /// Asks both anew, as something was changed: an answer that is still to
+    /// come may be of the time before.
+    fn ask_anew(&mut self, cx: &mut Cx<Defaults>) {
+        self.bundled_says.comes = true;
+        self.docd_says.comes = true;
+        self.ask_bundled(cx);
+        self.ask_docd(cx);
+    }
+
+    /// Asks bundled what opens what.
+    fn ask_bundled(&self, cx: &mut Cx<Defaults>) {
         let socket = self.store.get().at().bundled.clone();
         let read = move || read(&socket);
         cx.spawn_blocking(read, DefaultsCommand::Opened).replacing("default-apps.opened");
+    }
+
+    /// Asks docd what the apps have.
+    fn ask_docd(&self, cx: &mut Cx<Defaults>) {
         let docd = self.docd.clone();
-        let held = async move { docd.held(None).await.unwrap_or_default() };
+        let held = async move { docd.held(None).await };
         cx.spawn(held, DefaultsCommand::Held).replacing("default-apps.held");
     }
 
@@ -243,7 +282,8 @@ impl Component for Defaults {
     type Command = DefaultsCommand;
 
     fn start(&self, cx: &mut Cx<Defaults>) {
-        self.ask(cx);
+        self.ask_bundled(cx);
+        self.ask_docd(cx);
     }
 
     fn view(&self) -> Element<DefaultsCommand> {
@@ -272,17 +312,27 @@ impl Component for Defaults {
 
     fn run(&mut self, command: DefaultsCommand, cx: &mut Cx<Defaults>) {
         match command {
-            DefaultsCommand::Tick => self.ask(cx),
-            DefaultsCommand::Opened(Ok(table)) => {
-                self.silent = false;
-                self.table = Some(table);
-            }
-            DefaultsCommand::Opened(Err(why)) => {
-                if !std::mem::replace(&mut self.silent, true) {
-                    self.trouble = Some(why);
+            DefaultsCommand::Tick => {
+                if self.bundled_says.asks() {
+                    self.ask_bundled(cx);
+                }
+                if self.docd_says.asks() {
+                    self.ask_docd(cx);
                 }
             }
-            DefaultsCommand::Held(held) => {
+            DefaultsCommand::Opened(answer) => {
+                let trouble = self.bundled_says.came(answer.as_ref().err().cloned());
+                self.trouble = trouble.or(self.trouble.take());
+                self.table = answer.ok().or(self.table.take());
+            }
+            DefaultsCommand::Held(answer) => {
+                let trouble = answer.as_ref().err().map(|why| {
+                    t!("defaults-held-silent", why = words::refused(why, &self.places()))
+                });
+                let trouble = self.docd_says.came(trouble);
+                self.trouble = trouble.or(self.trouble.take());
+                // What was known stays, so that it can still be taken back.
+                let Ok(held) = answer else { return };
                 self.held = held;
                 let is_there = |app: &String| self.held.iter().any(|held| held.app == *app);
                 self.question.take_if(|app| !is_there(app));
@@ -300,7 +350,7 @@ impl Component for Defaults {
                 if let Err(why) = done {
                     self.trouble = Some(why);
                 }
-                self.ask(cx);
+                self.ask_anew(cx);
             }
             DefaultsCommand::Find(asked) => self.asked = asked,
             DefaultsCommand::Of(app) => {
@@ -318,10 +368,30 @@ impl Component for Defaults {
                 if let Err(why) = done {
                     self.trouble = Some(words::refused(&why, &self.places()));
                 }
-                self.ask(cx);
+                self.ask_anew(cx);
             }
             DefaultsCommand::Leave => self.question = None,
             DefaultsCommand::Dismiss => self.trouble = None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dukui::Text;
+
+    use super::Says;
+
+    #[test]
+    fn one_that_takes_its_time_is_not_asked_again_and_its_silence_is_said_once() {
+        let mut says = Says { comes: true, silent: false };
+        assert!(!says.asks());
+        let why = || Some(Text::verbatim("it is busy"));
+        assert_eq!(says.came(why()), why());
+        assert!(says.asks() && !says.asks());
+        assert_eq!(says.came(why()), None);
+        assert!(says.asks());
+        assert_eq!(says.came(None), None);
+        assert_eq!(says.came(why()), why());
     }
 }

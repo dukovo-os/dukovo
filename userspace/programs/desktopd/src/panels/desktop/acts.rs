@@ -34,7 +34,8 @@ use crate::menus::{self, Action, IconsAct, Line};
 use crate::panels::acts;
 use crate::panels::super_menu::{self, At as MenuAt};
 
-/// How many files open at once without a question, which Atlas asks.
+/// How many files and folders open at once without a question, which Atlas
+/// asks.
 const AT_ONCE: usize = 15;
 
 impl Desktop {
@@ -142,7 +143,7 @@ impl Desktop {
 
     /// Opens what `ids` are.
     fn open_icons(&mut self, ids: Vec<Id>, cx: &mut Cx<Desktop>) {
-        let (mut apps, mut documents) = (Vec::new(), Vec::new());
+        let (mut apps, mut items) = (Vec::new(), Vec::new());
         let files = self.files.get();
         let folder = files.folder();
         let mut windows = Vec::new();
@@ -160,21 +161,22 @@ impl Desktop {
                 Id::Computer => self.open(Opens::Computer, cx),
                 Id::Trash => self.open(Opens::Trash, cx),
                 Id::File(name) => {
-                    let Some(item) = self.item(&name) else { continue };
-                    if item.is_folder() {
-                        window(&item.path(&folder));
-                    } else {
-                        documents.push(Arc::clone(item));
-                    }
+                    items.extend(self.item(&name).cloned());
                 }
             }
         }
+        if items.len() <= AT_ONCE {
+            let is_folder = |item: &Arc<Item>| item.is_folder();
+            let (folders, documents): (Vec<_>, Vec<_>) = items.into_iter().partition(is_folder);
+            folders.iter().for_each(|item| window(&item.path(&folder)));
+            items = documents;
+        }
         let looked_into = |item: &Arc<Item>| files.openers().is_looked_into(item.kind);
-        let are_archives = !documents.is_empty() && documents.iter().all(looked_into);
+        let are_archives = !items.is_empty() && items.iter().all(looked_into);
         drop(files);
-        let paths: Vec<String> = documents.iter().map(|item| item.path(&folder)).collect();
+        let paths: Vec<String> = items.iter().map(|item| item.path(&folder)).collect();
         let is_broken = |item: &Arc<Item>| item.kind == Kind::BrokenLink;
-        if documents.len() + windows.len() > AT_ONCE || documents.iter().any(is_broken) {
+        if items.len() > AT_ONCE || items.iter().any(is_broken) {
             // Of a link that leads nowhere it says so, and of many it asks.
             self.have_atlas(&Does::Open, &paths, cx);
         } else if are_archives {
@@ -182,7 +184,7 @@ impl Desktop {
         } else {
             self.open_files(paths, None, cx);
         }
-        for window in windows.into_iter().take(AT_ONCE) {
+        for window in windows {
             self.open(window, cx);
         }
         if !apps.is_empty() {

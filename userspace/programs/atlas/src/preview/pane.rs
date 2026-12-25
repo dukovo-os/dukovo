@@ -229,9 +229,7 @@ impl Atlas {
 
     fn does_with(&mut self, does: Does, item: &Arc<Item>, path: String, cx: &mut Cx<Atlas>) {
         match does {
-            Does::Open if self.chooser.is_some() => {
-                self.open_in_chooser(&[Arc::clone(&item.key)], cx);
-            }
+            Does::Open if self.chooser.is_some() => self.open_previewed(item, path, cx),
             Does::Open => {
                 if let Some(file) = self.open_one(item, path, true, cx) {
                     self.hand_over(vec![file], None, cx);

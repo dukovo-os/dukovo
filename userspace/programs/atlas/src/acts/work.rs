@@ -6,7 +6,7 @@
 //! redo, and files that are dropped.
 
 use dukui::drag::{DataKind, DropData, DropOffer, DropOperation};
-use dukui::{Cx, Place, Text};
+use dukui::{Cx, Place, Text, t};
 use file_kit::asking::Asking;
 use file_kit::drag::{self, Target};
 use file_kit::earlier;
@@ -256,6 +256,9 @@ impl Atlas {
     /// Files were dropped on `target`: with the other button, the person is
     /// asked what becomes of them there.
     pub(crate) fn drop_on(&mut self, target: &Where, data: &DropData, cx: &mut Cx<Atlas>) {
+        if self.is_led_by(data.kinds()) {
+            return self.go_to_files(&paste::paths_of(data), cx);
+        }
         match target {
             Where::Trash => {
                 let items = paste::paths_of(data).into_iter().map(Planned::new).collect();
@@ -276,15 +279,28 @@ impl Atlas {
         }
     }
 
+    /// Whether a drop of these `kinds` leads to the files, wherever it is: in
+    /// a chooser the files of another program are what the person means to
+    /// choose, and none is moved.
+    fn is_led_by(&self, kinds: &[DataKind]) -> bool {
+        self.chooser.is_some() && !kinds.contains(&DataKind::own::<Vec<String>>())
+    }
+
     /// What a drop of what is being dragged would do on `target`, for the
     /// pointer.
     pub(crate) fn takes(&self, target: &Where, offer: &DropOffer) -> Option<DropOperation> {
+        if self.is_led_by(offer.kinds()) {
+            return Some(DropOperation::Copy);
+        }
         self.drop_does(target, offer)?.ok().map(drag::Does::operation)
     }
 
     /// What is said at the pointer of a drop on `target`: "Move to
     /// Receipts", or why it cannot be dropped there.
     pub(crate) fn drop_words(&self, target: &Where, offer: &DropOffer) -> Option<Text> {
+        if self.is_led_by(offer.kinds()) {
+            return Some(t!("atlas-chooser-goes-to"));
+        }
         match self.drop_does(target, offer)? {
             Ok(does) => Some(drag::words(does, Target::of(target)?, self.common.get().places())),
             Err(why) => why,

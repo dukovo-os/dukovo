@@ -13,7 +13,9 @@
 //! **A chooser** is a request of the program that asks and one of the window
 //! that shows it. The desktop starts the window, and has
 //! [`STARTS_WITHIN`] to; either side ends it by closing its request or by
-//! going away, and nothing was chosen then.
+//! going away, and nothing was chosen then. What the person chose is looked
+//! at before the window hears that it was taken, so that they can choose
+//! again if it cannot be handed over.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -23,9 +25,10 @@ use file_work::apps::{
     OPEN_AT_ONCE, Offer, Offered, Opens, Refused,
 };
 use file_work::ask::{Answer, End, Refusal};
-use file_work::plan::{Act, Item};
+use file_work::plan::{Act, Item, Seen};
 use file_work::said::{Group, Why};
 use file_work::{is_in, is_plain};
+use manifest::unseen::seen;
 
 use super::{Does, Service};
 use crate::desk::{Conn, Open};
@@ -41,7 +44,8 @@ use crate::who::Who;
 /// How long the desktop has to show a chooser that it was told to start.
 const STARTS_WITHIN: Duration = Duration::from_secs(10);
 
-/// How many choosers one connection has at the most.
+/// How many choosers one app has at the most, or one program outside a
+/// sandbox.
 const CHOOSERS_MAX: usize = 8;
 
 /// The most characters of what a program calls a window or a kind of file.
@@ -61,7 +65,7 @@ type Asker = (Conn, u32);
 pub(super) struct Chooser {
     asker: Asker,
     /// What was asked for, with the real path of its folder.
-    choose: Choose,
+    pub(super) choose: Choose,
     /// The request of the window that shows it, once that is there.
     window: Option<Asker>,
     /// Until when it has to be there.
@@ -322,9 +326,9 @@ impl Service {
                 }
                 Ok(())
             }
-            Manage::Chosen { chooser, files } => {
+            Manage::Chosen { chooser, files, over } => {
                 are_plain(&files)?;
-                self.chosen(asker, chooser, files)
+                self.chosen(asker, chooser, files, over)
             }
             Manage::Documents { process, before } => {
                 self.open(asker.0, asker.1, Open::Looks)?;
@@ -353,6 +357,7 @@ impl Service {
         let answer = match came {
             Came::Made(Ok(files)) => self.give_ticket(asker, files),
             Came::Opens(Ok(opens)) => self.start_apps(opens),
+            Came::Checked { chooser, files: Ok(files) } => self.hand_chosen(asker, chooser, files),
             Came::Trash { named, left } => {
                 // The work waits under the same number.
                 self.close(conn, id);
@@ -363,7 +368,9 @@ impl Service {
                 }
                 return;
             }
-            Came::Made(Err(why)) | Came::Opens(Err(why)) => apps::Answer::Refused(why),
+            Came::Made(Err(why))
+            | Came::Opens(Err(why))
+            | Came::Checked { files: Err(why), .. } => apps::Answer::Refused(why),
         };
         self.tell_app(asker, answer);
         self.close(conn, id);
@@ -550,9 +557,19 @@ impl Service {
         } else if let Some(app) = who.app() {
             choose.folder = self.apps.common.hands.chose_in(&app.key);
         }
-        let theirs = self.apps.choosers.values().filter(|chooser| chooser.asker.0 == asker.0);
-        let is_busy = theirs.clone().any(|chooser| chooser.choose.window == choose.window);
-        if is_busy || theirs.count() >= CHOOSERS_MAX {
+        // An app can ask by more connections than one.
+        let app = |conn: Conn| {
+            let app = self.desks.get(&conn).and_then(|desk| desk.who.app());
+            app.map(|app| &app.key)
+        };
+        let is_theirs = |chooser: &&Chooser| {
+            let conn = chooser.asker.0;
+            conn == asker.0 || who.app().is_some_and(|its| app(conn) == Some(&its.key))
+        };
+        let mut choosers = self.apps.choosers.values();
+        if choosers.clone().filter(is_theirs).count() >= CHOOSERS_MAX
+            || choosers.any(|chooser| chooser.choose.window == choose.window)
+        {
             return Err(Refused::Busy.into());
         }
         let Some(&desktop) = self.apps.desktops.last() else {
@@ -587,15 +604,36 @@ impl Service {
         Ok(())
     }
 
-    /// Takes what the person chose.
-    fn chosen(&mut self, asker: Asker, number: u64, files: Vec<String>) -> Result<(), Not> {
+    /// The chooser `number`, if the program of `asker` shows it.
+    fn shown_by(&self, asker: Asker, number: u64) -> Result<&Chooser, Refused> {
         let is_its = |chooser: &&Chooser| chooser.window.is_some_and(|window| window.0 == asker.0);
-        let chooser = self.apps.choosers.get(&number).filter(is_its).ok_or(Refused::NotYours)?;
-        let how = chooser.choose.how.clone();
+        self.apps.choosers.get(&number).filter(is_its).ok_or(Refused::NotYours)
+    }
+
+    /// Takes what the person chose, with the file that they said is to be
+    /// replaced.
+    fn chosen(
+        &mut self,
+        asker: Asker,
+        chooser: u64,
+        files: Vec<String>,
+        over: Option<Seen>,
+    ) -> Result<(), Not> {
+        let how = self.shown_by(asker, chooser)?.choose.how.clone();
         if files.is_empty() || files.len() > 1 && how != How::Many {
             return Err(Refusal::Words.into());
         }
-        self.tell_app(asker, apps::Answer::Ok);
+        self.task(asker, Task::Check { chooser, how, files, over })
+    }
+
+    /// Hands over what was chosen in the chooser `number`, whose window is
+    /// told that it can close.
+    fn hand_chosen(&mut self, asker: Asker, number: u64, files: Vec<String>) -> apps::Answer {
+        let how = match self.shown_by(asker, number) {
+            Ok(chooser) => chooser.choose.how.clone(),
+            // Whoever asked went meanwhile.
+            Err(why) => return apps::Answer::Refused(why),
+        };
         if let Some(asker) = self.end_chooser(number) {
             // The request that waited for the person now waits for a thread.
             self.close(asker.0, asker.1);
@@ -603,7 +641,7 @@ impl Service {
                 self.tell_app(asker, apps::Answer::Refused(Refused::TooMany));
             }
         }
-        Ok(())
+        apps::Answer::Ok
     }
 
     /// Ends a chooser, closes its window and gives who asked for it.
@@ -689,11 +727,11 @@ impl Trashing {
 fn sound(choose: Choose) -> Option<Choose> {
     let is_name =
         |name: &str| !name.is_empty() && name.len() <= NAME_MAX && !name.contains(['/', '\0']);
-    let words =
-        |words: &str| words.chars().filter(|c| !c.is_control()).take(WORDS_MAX).collect::<String>();
+    // What no one sees could have a name read as another, or end otherwise.
+    let words = |words: &str| seen(words).chars().take(WORDS_MAX).collect::<String>();
     let how = match choose.how {
         How::Save(name) if !name.is_empty() && !is_name(&name) => return None,
-        How::Save(name) => How::Save(words(&name)),
+        How::Save(name) => How::Save(seen(&name)),
         how => how,
     };
     let is_kind = |kind: &Kind| {

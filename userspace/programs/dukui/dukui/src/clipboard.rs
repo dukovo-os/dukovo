@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use dukui_platform::clipboard::Bytes;
 use dukui_platform::{Content, Offer};
-use window_protocols::drag::{FILES_KIND, FILES_TO_CHANGE};
+use window_protocols::drag::{CUT_KIND, FILES_KIND, FILES_TO_CHANGE, MAIN_DISK_KIND};
 
 pub(crate) use exchange::{Calls, Exchange, Piped, Reading, ask, brought, read, read_from};
 
@@ -99,8 +99,8 @@ impl DataKind {
             DataKind::Rich => &["text/html"],
             DataKind::Image => &["image/png"],
             DataKind::Files => &[URIS],
-            DataKind::Cut => &["application/x-dukovo-cut"],
-            DataKind::MainDisk => &["application/x-dukovo-main-disk"],
+            DataKind::Cut => &[CUT_KIND],
+            DataKind::MainDisk => &[MAIN_DISK_KIND],
             DataKind::Own(_) => &[],
         }
     }

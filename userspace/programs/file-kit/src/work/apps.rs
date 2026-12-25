@@ -11,6 +11,7 @@
 use file_work::apps::{
     Along, Answer, Choosing, Held, Manage, Open, Openers, Opens, Recent, Refused, Start,
 };
+use file_work::plan::Seen;
 use file_work::said::Group;
 
 use super::{Docd, Failure, Told};
@@ -116,14 +117,19 @@ impl Docd {
     }
 
     /// The person chose the files at `paths` in the chooser with the number
-    /// `chooser`.
+    /// `chooser`, one to save to in place of the file `over`.
     ///
     /// # Errors
     ///
     /// Why docd did not take them.
-    pub async fn chosen(&self, chooser: u64, paths: Vec<String>) -> Result<(), Failure> {
+    pub async fn chosen(
+        &self,
+        chooser: u64,
+        paths: Vec<String>,
+        over: Option<Seen>,
+    ) -> Result<(), Failure> {
         self.0
-            .manage(Manage::Chosen { chooser, files: paths })
+            .manage(Manage::Chosen { chooser, files: paths, over })
             .await
             .and_then(|answer| done(&answer))
     }

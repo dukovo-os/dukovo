@@ -421,6 +421,26 @@ fn what_does_not_fit_is_behind_one_icon_that_says_how_many() {
     assert!(last > 0);
 }
 
+#[test]
+fn many_folders_wait_for_atlas_s_question_and_none_is_left_out() {
+    let mut files = shown(FILES, does_it);
+    for number in 0..20 {
+        fs::create_dir(files.path(&format!("desktop/folder-{number:02}"))).unwrap();
+    }
+    files.shows("folder-19");
+    files.stage.asked();
+    files.click("Letters");
+    files.stage.app.press("Ctrl+A");
+    files.stage.app.press("Enter");
+    files.stage.app.settle();
+    // There is no Atlas where the tests run.
+    files.stage.app.window(DESKTOP + 1);
+    files.stage.app.find_containing(Role::Label, "Atlas could not be started");
+    let asked = files.stage.asked();
+    let opens = |asked: &ShellRequest| matches!(asked, ShellRequest::Launch { .. });
+    assert!(!asked.iter().any(opens), "{asked:?}");
+}
+
 /// The desktop's files, where "Notes" and the terminal open text.
 fn with_openers() -> Files {
     let mut files = shown(

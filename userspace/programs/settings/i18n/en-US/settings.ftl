@@ -680,6 +680,7 @@ defaults-take-back-note = { $files }. What { $app } has open now it can read unt
 defaults-take-back-so = Take back
 defaults-leave = Leave them
 defaults-silent = What opens files is not known: { $why }
+defaults-held-silent = Which files the apps can use is not known: { $why }
 
 ## Startup apps
 

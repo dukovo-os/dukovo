@@ -241,6 +241,39 @@ fn a_place_to_save_to_need_not_be_there_and_a_folder_is_one() {
 }
 
 #[test]
+fn what_is_chosen_is_looked_at_before_the_chooser_closes() {
+    let world = World::new("check");
+    let check = |how: How, name: &str, over: Option<Seen>| {
+        let task = Task::Check { chooser: 3, how, files: vec![world.path(name)], over };
+        let (came, answers, _) = world.does(&PERSON, task, Vec::new());
+        assert!(answers.is_empty());
+        let Some(Came::Checked { chooser: 3, files }) = came else { panic!("{came:?}") };
+        files.map(|files| assert_eq!(files, [world.path(name)])).err()
+    };
+    let failed = |why| Some(Refused::Failed(why));
+    world.write("film/a.txt", "a");
+    assert_eq!(check(How::One, "film/a.txt", None), None);
+    assert_eq!(check(How::One, "film/gone.txt", None), failed(Why::Missing));
+    assert_eq!(check(How::Folder, "film/a.txt", None), failed(Why::Missing));
+    assert_eq!(check(How::Folder, "film", None), None);
+
+    let save = || How::Save("a".into());
+    let seen = || Some(Seen::from(&fs::metadata(world.path("film/a.txt")).unwrap()));
+    assert_eq!(check(save(), "film/new.txt", None), None);
+    // One that came while the person looked is not replaced unasked, nor one
+    // that has something else in it by now.
+    assert_eq!(check(save(), "film/a.txt", None), failed(Why::Taken));
+    let was = seen();
+    assert_eq!(check(save(), "film/a.txt", was), None);
+    world.write("film/a.txt", "longer");
+    assert_eq!(check(save(), "film/a.txt", was), failed(Why::Changed));
+    assert_eq!(check(save(), "film/a.txt", seen()), None);
+    fs::remove_file(world.path("film/a.txt")).unwrap();
+    assert_eq!(check(save(), "film/a.txt", was), None);
+    assert!(world.handing.common.hands.held(|_| true).is_empty(), "nothing is handed over");
+}
+
+#[test]
 fn some_things_are_in_nobodys_hands() {
     let world = World::new("never");
     let state = world.write(".local/state/files/recent.json", "[]");

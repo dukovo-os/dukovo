@@ -8,7 +8,7 @@ use std::fs::{File, Permissions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
@@ -25,6 +25,7 @@ use file_work::plan::Act;
 use launchers::Launcher;
 use launchers::openers::{Opener, Openers, Step};
 
+use super::First;
 use crate::common::Common;
 use crate::kept::Kept;
 use crate::pane::Left;
@@ -310,4 +311,26 @@ fn an_app_that_cannot_be_installed_says_why() {
     app.expect(Role::Label, "Its signature does not match what is inside.");
     app.press("enter");
     app.expect_none(Role::Heading, "This app cannot be installed");
+}
+
+#[test]
+fn an_app_whose_maker_nobody_knows_is_not_installed_by_enter() {
+    let home = home();
+    let docd = opens_nothing(&home, a_bundle);
+    let known = r#"{"kind": "bound", "since": "2026-10-09T08:00:00Z"}"#;
+    let facts = meander("null").replace(known, r#"{"kind": "unknown"}"#);
+    let facts = facts.replace(r#""Meander""#, r#""Bank\u202emoc""#);
+    let (mut app, told) = sheet(&home, &docd, facts);
+    app.expect(Role::Heading, "Bank□moc 1.3.0");
+    app.press("enter");
+    app.settle();
+    assert_eq!(told.recv_timeout(PATIENCE).unwrap(), "", "it hears no yes");
+}
+
+#[test]
+fn a_pipe_in_the_place_of_a_file_keeps_nobody_waiting() {
+    let home = home();
+    let pipe = home.path("documents/pipe");
+    sysapi::fs::make_fifo(Path::new(&pipe), 0o600).unwrap();
+    assert_eq!(First::read(pipe).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
 }

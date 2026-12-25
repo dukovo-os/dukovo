@@ -99,8 +99,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dukui_platform::{
-    CursorShape, Event, EventLoop, Hints, Look, Platform, PlatformError, PointerKind, Role, Size,
-    WindowId, WindowOptions, WindowState,
+    CursorShape, Event, EventLoop, Hints, Key, Look, Named, Platform, PlatformError, PointerKind,
+    Role, Size, WindowId, WindowOptions, WindowState,
 };
 use dukui_render::damage::Damage;
 use dukui_render::geometry;
@@ -504,7 +504,7 @@ impl WindowHost {
             view: None,
             states: Rc::default(),
             asked: app.batches,
-            guard: Guard::default(),
+            guard: if spec.over.is_some() { Guard::over_another() } else { Guard::default() },
             layering: Layering::default(),
             base: None,
             layered: true,
@@ -767,7 +767,8 @@ impl WindowHost {
                 self.ask_close(app);
             }
             Event::Key(key) => {
-                self.guard.arrives(Some(By::Key));
+                let is_escape = key.key == Key::Named(Named::Escape);
+                self.guard.arrives(Some(if is_escape { By::Escape } else { By::Key }));
                 self.input.get_or_insert(nanos(key.time));
                 if key.pressed {
                     app.runtime.person_input();
@@ -1272,7 +1273,9 @@ impl WindowHost {
         }
         self.resized = false;
         if self.drawn.is_none() {
-            self.drawn = Some((app.clock)());
+            let now = (app.clock)();
+            self.drawn = Some(now);
+            self.guard.first_drawn(now);
         }
         app.render.put(self.id, frame);
         self.draw_surfaces(app, (start, end), &damaged);

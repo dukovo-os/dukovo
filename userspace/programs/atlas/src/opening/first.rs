@@ -7,6 +7,7 @@
 
 use std::fs::File;
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 
 use dukui::prelude::*;
 use file_kit::kinds::{self, Kind};
@@ -48,8 +49,12 @@ impl First {
     /// When it cannot be read.
     pub fn read(path: String) -> io::Result<First> {
         let name = split(&path).map_or(path.as_str(), |(_, name)| name).to_owned();
-        let file = File::open(&path)?;
+        // It may be a pipe by now, which keeps whoever opens it waiting.
+        let file = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&path)?;
         let facts = file.metadata()?;
+        if !facts.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let look = Look::at(system(), &file, &name)?;
         Ok(First {
             kind: look.kind.map_or_else(|| kinds::of(&name, What::File, None), Kind::Known),
