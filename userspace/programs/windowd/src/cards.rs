@@ -324,13 +324,13 @@ impl Cards {
     }
 
     /// Shows, takes away and draws anew what is due at `now_ns`: a new card
-    /// on the screen `on`, with `banners` on the desktop. Returns whether
-    /// anything looks different.
+    /// on the screen that `on` finds, with `banners` on the desktop. Returns
+    /// whether anything looks different.
     pub fn settle(
         &mut self,
         now_ns: u64,
         dress: &Dress,
-        on: On,
+        on: impl FnOnce() -> On,
         banners: impl Iterator<Item = Rectangle<i32, Logical>>,
     ) -> bool {
         self.note_banners(now_ns, banners.collect());
@@ -343,7 +343,7 @@ impl Cards {
             && !self.away
             && let Some(next) = self.queue.next()
         {
-            self.show(now_ns, dress, on, next);
+            self.show(now_ns, dress, on(), next);
             changed = true;
         }
         if self.look(now_ns) | std::mem::take(&mut self.read) {

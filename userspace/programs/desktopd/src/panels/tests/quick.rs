@@ -260,6 +260,13 @@ fn each_list_unfolds_in_place_of_the_tiles() {
 }
 
 #[test]
+fn the_menu_of_a_tile_looks_as_drawn() {
+    both("menu-tile", lists, |stage| {
+        stage.app.right_click(Role::ToggleButton, "Night light");
+    });
+}
+
+#[test]
 fn the_arrow_after_the_words_opens_the_list_and_the_tile_still_acts() {
     let (mut stage, asked) = open();
     stage.app.click(Role::Button, "Power mode");
@@ -268,6 +275,11 @@ fn the_arrow_after_the_words_opens_the_list_and_the_tile_still_acts() {
     stage.app.click(Role::PopupButton, "Power mode: more");
     stage.app.expect(Role::Label, "Using the most power");
     stage.app.click(Role::Button, "Back");
+    stage.app.click(Role::PopupButton, "Night light: more");
+    stage.app.expect(Role::Label, "Warmth");
+    stage.app.expect_none(Role::Label, "On until you turn it off");
+    stage.app.click(Role::Button, "Back");
+    stage.app.click(Role::ToggleButton, "Night light");
     stage.app.click(Role::PopupButton, "Night light: more");
     stage.app.expect(Role::Label, "On until you turn it off");
 }
@@ -304,6 +316,7 @@ fn a_tile_is_taken_off_from_its_menu_and_the_gear_chooses_and_orders_them() {
     center(&mut stage);
     stage.app.expect_none(Role::ToggleButton, "Do not disturb");
     stage.app.right_click(Role::ToggleButton, "Dark theme");
+    stage.app.expect(Role::MenuItem, "Theme settings");
     stage.app.click(Role::MenuItem, "Take this tile off");
     stage.app.expect_none(Role::ToggleButton, "Dark theme");
     assert_eq!(
@@ -534,4 +547,129 @@ fn the_reader_hears_how_a_tile_is_once() {
     let (mut stage, _) = open();
     stage.app.expect(Role::ToggleButton, "Night light");
     stage.app.expect_none(Role::Label, "Off");
+}
+
+/// The person's windowd.json, once all is written.
+fn windows_of(stage: &mut Stage) -> serde_json::Value {
+    stage.app.settle();
+    let text = fs::read(stage.home.join(".config/windowd.json")).unwrap_or_default();
+    serde_json::from_slice(&text).unwrap_or_default()
+}
+
+#[test]
+fn what_the_administrator_fixed_is_dimmed_and_a_flip_that_comes_anyway_writes_nothing() {
+    let (mut stage, _) = accepting();
+    let fixed = r#"{"fixed": ["tint.on", "look.theme"]}"#;
+    fs::write(stage.home.join("windowd-system.json"), fixed).unwrap();
+    center(&mut stage);
+    let why = "Set by this computer's administrator";
+    for tile in ["Night light", "Dark theme"] {
+        assert_eq!(stage.app.find(Role::ToggleButton, tile).description(), why);
+    }
+    stage.app.run(QuickCommand::Flip(Switch::NightLight, true));
+    stage.app.run(QuickCommand::Dark(false));
+    stage.app.run(QuickCommand::Flip(Switch::Contrast, true));
+    assert_eq!(windows_of(&mut stage), serde_json::Value::Null);
+    stage.app.find_containing(Role::Label, "look.theme is set for everyone");
+}
+
+#[test]
+fn the_night_light_says_when_it_comes_only_while_it_is_on_and_outside_its_hours() {
+    let (mut stage, _) = open();
+    let windows = stage.home.join(".config/windowd.json");
+    fs::create_dir_all(windows.parent().unwrap()).unwrap();
+    let mut says = |tint: &str| {
+        fs::write(&windows, format!(r#"{{"tint": {tint}}}"#)).unwrap();
+        stage.app.run(QuickCommand::Look);
+        stage.app.settle();
+        stage.app.find(Role::ToggleButton, "Night light").description()
+    };
+    assert_eq!(says(r#"{"on": false, "from": "21:00", "to": "06:00"}"#), "Off");
+    assert_eq!(says(r#"{"on": true}"#), "On");
+    assert_eq!(says(r#"{"on": true, "from": "00:00", "to": "23:59"}"#), "On");
+    let waits = says(r#"{"on": true, "from": "03:00", "to": "03:01"}"#);
+    assert!(waits.starts_with("At "), "{waits}");
+}
+
+#[test]
+fn the_color_filters_are_on_only_with_a_filter_and_the_switch_chooses_one_if_none_is() {
+    let (mut stage, _) = open();
+    let windows = stage.home.join(".config/windowd.json");
+    fs::create_dir_all(windows.parent().unwrap()).unwrap();
+    fs::write(&windows, r#"{"colors": {"filter": "grayscale"}}"#).unwrap();
+    stage.app.run(QuickCommand::Unfold(Some(List::Aids)));
+    stage.app.run(QuickCommand::Look);
+    stage.app.settle();
+    stage.app.click(Role::CheckBox, "Color filters");
+    assert_eq!(windows_of(&mut stage)["colors"]["on"], false);
+    fs::write(&windows, "").unwrap();
+    stage.app.run(QuickCommand::Look);
+    stage.app.settle();
+    stage.app.click(Role::CheckBox, "Color filters");
+    let file = windows_of(&mut stage);
+    assert_eq!(file["colors"], serde_json::json!({"filter": "red-green", "on": true}));
+    stage.app.expect(Role::Label, "Color filter: Red and green, weak green.");
+}
+
+#[test]
+fn what_high_contrast_and_larger_text_replaced_comes_back() {
+    let (mut stage, _) = open();
+    let windows = stage.home.join(".config/windowd.json");
+    fs::create_dir_all(windows.parent().unwrap()).unwrap();
+    fs::write(&windows, r#"{"look": {"theme": "by-time", "size": "largest"}}"#).unwrap();
+    for (switch, key, was) in
+        [(Switch::Contrast, "theme", "by-time"), (Switch::LargeText, "size", "largest")]
+    {
+        let first = switch == Switch::Contrast;
+        stage.app.run(QuickCommand::Flip(switch, first));
+        assert_ne!(windows_of(&mut stage)["look"][key], was);
+        stage.app.run(QuickCommand::Flip(switch, !first));
+        assert_eq!(windows_of(&mut stage)["look"][key], was);
+    }
+    // Turned off elsewhere, the memory goes, and does not come back later.
+    stage.app.run(QuickCommand::Flip(Switch::Contrast, true));
+    windows_of(&mut stage);
+    stage.app.run(QuickCommand::Look);
+    stage.app.settle();
+    fs::write(&windows, r#"{"look": {"theme": "dark"}}"#).unwrap();
+    stage.app.run(QuickCommand::Look);
+    stage.app.settle();
+    fs::write(&windows, r#"{"look": {"theme": "high-contrast"}}"#).unwrap();
+    stage.app.run(QuickCommand::Look);
+    stage.app.settle();
+    stage.app.run(QuickCommand::Flip(Switch::Contrast, false));
+    assert_eq!(windows_of(&mut stage)["look"]["theme"], "dark");
+}
+
+#[test]
+fn the_brightness_follows_the_backlight_while_the_center_shows_it() {
+    let (mut stage, _) = open();
+    stage.app.expect(Role::Label, "80%");
+    fs::write(stage.home.join("backlight/panel/actual_brightness"), "101").unwrap();
+    stage.app.advance(Duration::from_millis(600));
+    stage.app.settle();
+    stage.app.expect(Role::Label, "100%");
+}
+
+#[test]
+fn a_center_that_opens_without_sessiond_shows_no_refusal_that_nobody_asked_for() {
+    let mut stage = stage();
+    sessiond(&stage, |_| "no sessiond is away\n");
+    center(&mut stage);
+    stage.app.settle();
+    stage.app.expect(Role::ToggleButton, "Night light");
+    stage.app.expect_none(Role::Label, "Power mode: sessiond is away");
+}
+
+#[test]
+fn a_long_list_of_outputs_scrolls_and_leaves_the_month_its_place() {
+    let (mut stage, _) = open();
+    let outputs: Vec<String> =
+        (0..20).map(|n| format!(r#"{{"name":"o{n}","label":"Output {n}"}}"#)).collect();
+    let sound = format!(r#"{{"percent":60,"muted":false,"outputs":[{}]}}"#, outputs.join(","));
+    fs::write(stage.home.join("state.json"), sound).unwrap();
+    stage.app.run(QuickCommand::Unfold(Some(List::Outputs)));
+    stage.app.run(QuickCommand::Look);
+    stage.app.settle();
+    stage.app.snapshot("center-outputs-long");
 }

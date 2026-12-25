@@ -92,6 +92,9 @@ where
                     self.do_switch(done, now_ns);
                 }
             }
+            // A view would move the windows from under the pointer that has
+            // hold of one.
+            (key, _) if is_view(key) && self.manager.drags() => {}
             (key, number) => {
                 self.shell.drives.swipe.asked_otherwise();
                 self.send_key((key, number), own_of(key), output, now_ns);

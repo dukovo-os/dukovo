@@ -654,6 +654,7 @@ where
             self.end_drives(now_ns);
         }
         if locked {
+            self.manager.buttons_let_go(&mut self.shell, |_| false);
             self.manager.put_away_sheet(&mut self.shell);
         }
         self.shell.suspend(locked);
@@ -1005,7 +1006,7 @@ where
             Aid::MouseKeys => self.turn_mouse_keys(now_ns),
             Aid::CloseNotices => self.close_notices(now_ns),
             Aid::Touchpads => self.pads_turned = true,
-            Aid::ScreensBack => self.put_screens_back(),
+            Aid::ScreensBack => self.rescue_screens(now_ns),
             Aid::Card => {
                 let dress = self.shell.windows.dress().clone();
                 if self.shell.cards.take_keyboard(&dress) {
@@ -2298,7 +2299,9 @@ where
                 self.shell.changed.windows = true;
             }
             Some(Kept::Drag) => self.shell.end_drag(),
-            Some(Kept::PutBack) => self.put_screens_back(),
+            Some(Kept::PutBack) => {
+                self.put_screens_back_at(time_ns);
+            }
             Some(Kept::Picture(_) | Kept::Marking { .. }) if self.picturing.driven => {}
             Some(Kept::Picture(of)) => self.take_picture(screen_picture::Asked::Shot(of)),
             Some(Kept::Marking { shift, ctrl }) => self.marking_key(time_ns, code, shift, ctrl),
@@ -2335,7 +2338,7 @@ where
     fn settle_cards(&mut self) {
         self.settle_card_keys();
         let (locked, front) = (self.locked, self.screens.front());
-        let (dress, on) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        let (dress, pointer) = (self.shell.windows.dress().clone(), self.shell.pointer_at());
         let now_ns = monotonic_ns();
         let trial = self.trial_card();
         // The trial's card alone shows on every screen. The magnifier may
@@ -2344,7 +2347,9 @@ where
             self.set_every_screen();
         }
         let mut tried = None;
-        let Shell { cards, shortcuts, consents, sessions, changed, .. } = &mut self.shell;
+        let Shell { windows, cards, shortcuts, consents, sessions, changed, .. } = &mut self.shell;
+        // Asked for a new card alone, as this runs at every turn.
+        let on = || windows.on_at(pointer);
         shortcuts.set_session(locked, front);
         cards.set_away(locked || !front || self.picturing.marks());
         let mut told = cards.take_told();
@@ -2391,7 +2396,11 @@ where
     fn settle_acting(&mut self) {
         let Shell { windows, consents, desktopd, changed, .. } = &mut self.shell;
         consents.acting.settle(monotonic_ns());
-        changed.windows |= windows.mark_acting(|surfaces| consents.acting.in_window(surfaces));
+        // Most of the time no client acts, and this runs at every turn.
+        if consents.acting.has_marks() || windows.has_acting_marks() {
+            let acting = |surfaces: &[WlSurface]| consents.acting.in_window(surfaces);
+            changed.windows |= windows.mark_acting(acting);
+        }
         desktopd.tell_acting(consents);
         self.settle_status();
     }
@@ -2999,6 +3008,7 @@ where
         self.drives_let_go(&held, time_ns);
         self.kept.retain(|code| since.contains(code));
         self.on_banner.retain(|code| since.contains(code));
+        self.manager.buttons_let_go(&mut self.shell, |code| since.contains(&code));
         if since.is_empty() {
             self.shell.cards.let_go();
             (self.pinch_ctrl, self.scrolling) = (false, [false; 2]);

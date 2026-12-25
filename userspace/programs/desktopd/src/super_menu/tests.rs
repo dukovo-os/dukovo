@@ -281,7 +281,7 @@ fn typing_shows_rows_that_enter_opens_with_the_first_chosen() {
     assert_eq!(shown.key(Key::Enter), Outcome::Copy("432".into()));
     shown.typed("dark theme", &found("dark theme"));
     assert_eq!(shown.key(Key::Enter), Outcome::DarkTheme);
-    shown.typed("qqqq", &found("qqqq"));
+    shown.typed("qqqq |", &found("qqqq |"));
     assert_eq!((shown.results().len(), shown.key(Key::Enter)), (0, Outcome::Moved));
 }
 
@@ -437,4 +437,39 @@ fn without_the_person_the_column_starts_with_the_places() {
         let rows = Menu::open(model.clone(), size(width, 1040)).rows(Area::Places);
         assert_eq!(rows[..rows.len() - 1], first[..], "{width}");
     }
+}
+
+#[test]
+fn do_not_disturb_is_found_by_its_words_and_enter_turns_it() {
+    let mut shown = menu(1280);
+    for words in ["do not disturb", "quiet", "mute notifications", "focus"] {
+        shown.typed(words, &found(words));
+        assert_eq!(shown.key(Key::Enter), Outcome::DoNotDisturb, "{words}");
+    }
+}
+
+#[test]
+fn where_nothing_is_found_enter_runs_what_is_typed_unless_the_run_box_cannot() {
+    let mut shown = menu(1280);
+    shown.typed("qqqq now", &found("qqqq now"));
+    assert_eq!(shown.key(Key::Enter), Outcome::RunLine("qqqq now".into()));
+    for line in ["qqqq | zzzz", "qqqq \"open"] {
+        shown.typed(line, &found(line));
+        assert_eq!((shown.results().len(), shown.key(Key::Enter)), (0, Outcome::Moved), "{line}");
+    }
+}
+
+#[test]
+fn the_keyboard_leaves_the_actions_of_a_result_that_went_and_the_details_of_an_app() {
+    let mut shown = menu(1280);
+    shown.typed("dark theme", &found("dark theme"));
+    shown.set_actions(2);
+    shown.key(Key::Tab);
+    assert_eq!(shown.area(), Area::Actions);
+    let (model, size) = (shown.model().clone(), shown.size());
+    shown.refresh(model, size, &found("18*24"));
+    assert_eq!(shown.area(), Area::Field);
+    shown.details("a/x");
+    shown.leave_details();
+    assert_eq!(*shown.view(), View::Search);
 }

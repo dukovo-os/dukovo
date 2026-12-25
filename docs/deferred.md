@@ -555,7 +555,7 @@ These come from finished work; the releases themselves are in the
 | A copy kept when its program destroys its source as it quits, and in types besides text, HTML, PNG and lists of files (ADR 1206) | A source that is destroyed is a copy taken back as far as windowd can tell; a type of one program's own is of use to that program alone | A need |
 | `clipboard.read` given while the app runs holds from its next start (ADR 0841) | The runner names the grant once, as it brings the app's socket | A need |
 | `wp_security_context_v1` served beside the runners' socket (ADR 0841) | `bundle` speaks no Wayland; the protocol is for a sandbox engine that does, and can be served from the same list of sockets | A port: a sandbox engine that speaks it |
-| The permission `background`, to keep running when its windows are closed (ADR 0842) | Nothing in Phase 20 ends a program whose windows are closed | Phase 25, with the desktop's shell |
+| The permission `background`, to keep running when its windows are closed (ADR 0842) | Nothing ends a program whose windows are closed | Phase 28, with status items |
 | Capture and injected input leaving an elevated window out of what an ordinary program is given (ADR 0843) | windowd serves neither yet; each checks its target when it comes. What windows hold is passed to the desktop's own reader and to no other program (ADR 0881) | Phase 27 (`input.control`, with the permission service), Phase 24c (`screen.capture`) |
 | A screen reader other than Dukovo's own in the desktop: the reader's protocol is offered to the reader windowd starts and to no other program (ADR 0881) | Whoever has it reads every window, an administrator's too; an interface for other assistive programs is designed with the first that asks | A need |
 | A character that no key of the layout types, typed from a braille display in the desktop: it is dropped (ADR 0882) | windowd types a display's keys as the keyboard's; text that is no key needs the input-method protocol | Phase 27, with the input-method protocol |
@@ -721,7 +721,7 @@ the gaps its design's review rounds left to phases after Phase 25.
 | `Effects::windows`, `notifications`, `motion` and `prints` (DukUI design, section 23.1), which give what a command run alone asked of its window and the system | `TestApp` shows the windows and the notifications; `cx.motion` and printing are not built | The first test of a command alone that needs one |
 | A boot test in which `desktop-reader` reads a DukUI window (DukUI design, section 46.1): `dukui-reader-v2` has it read `window-test`, and DukUI's own cases read the tree with `dukui-driver` | Both ends speak version 2 of the protocol and each is tested | The first DukUI app on the image |
 | The parts of DukUI's design (section 46.2) that Phase 24 builds: the host backend for Linux, macOS and Windows with live preview and hot reload; recording and replaying commands; printing's API, `pdf::write` and pictures of any view; `dukui.wit`, the element stream and elements built by ID; the other languages' kits | They come once Rust's own API has been used in real apps | Phase 24a (the host backend, preview, recording and printing), Phase 24b (`dukui.wit`, the element stream and the other languages) |
-| The parts that Phase 25 builds: status items; `keeps_running`; desktop widgets | They need `desktopd`, which has its panels, the taskbar, the Super menu and search (ADRs 1200 to 1204) | Phase 25, and Phase 28 for widgets and status items |
+| Status items, `keeps_running` and desktop widgets | They need places of their own in the taskbar and on the desktop, which `desktopd` (ADRs 1200 to 1204) does not give to apps | Phase 28 |
 | An app that asks to start when the person signs in: the permission `start-at-login` is given and nothing starts the app (ADR 0224). The person marks it in its menu or in Settings, and `desktop.json` holds that (ADR 1207) | An app that starts by itself is the person's choice; an app's own ask needs its words and its place in Settings' list | A need |
 | The words that the Super menu's search finds the session's actions by ("log out", "reboot"), the actions' names among the results, and the words said of a battery, in the person's language (ADR 1204) | They are English beside the desktop's translation file: the search folds names with its index, and the battery's words are shared with the consoles | The desktop's first translation |
 | A rule of a managed account that keeps an app from being removed (ADR 1110), and the desktop's menus without "Uninstall..." for it | There is no such rule, and bundled has to hold the person's own `bundle remove` to it first | A need |
@@ -1108,6 +1108,17 @@ machine asks for them.
 | The banner of a change that is being tried naming the AI client that asked for it: the journal's row and the task do, and the Security page's script is at its size budget | ADR 0690 |
 | What only a screen reader is told (`.sr-only`) held inside the scrolling box of every page, as the AI clients page holds its own: on a page whose table has such a caption below the window's end, the Overview at 1280 by 800 for one, the document is taller than its window and scrolls into nothing. One rule on the shell's page box does it for all pages, and moves what each page's menus and popovers are placed against, so each page is looked at first | Lab test `web-console/clients` |
 | The `show` request of sessiond's socket checking that the asker's console is the one in front, not only that the asker is in a console login session: consoled does not say which console shows, and a person at another console can ask for no more than the graphical console | ADR 1137 |
+
+### The desktop
+
+| Item | Source |
+| --- | --- |
+| The menus of the taskbar's buttons made as they open: each is worked out, with the keys it shows, at every rebuild of the taskbar, about 80,000 instructions for menus that nobody opened. It wants a menu in DukUI whose lines are made as it opens, for every app | ADR 1201 |
+| The words of the taskbar laid out once: they are laid out in the light and the dark ink, as which one is drawn is known only while drawing (`desktopd`'s `look/toned.rs`) | ADR 1201 |
+| The rows `desktop_rest` and `spread` of the speed gate differ between runs by up to 6 and 5 percent; the gate counts a row that is over a second time. What sets them apart is not found | ADR 0724 |
+| "NAME can be pulled out" taken back when the volume is plugged in again: it stands in the center, under the newer "NAME is ready". *authd* sent it, and only its sender takes a notification back; *volumed*, which sees the volume come, is another | ADR 1209 |
+| A program of a person's own whose process is called as one of the system's apps, such as `terminal`, shows its notifications under that app's name and icon: the kernel says a process's name, which its starter chose, and not the file it runs. It reaches that person alone, whose programs can do more than that already | ADR 1205 |
+| The icon of the app in a window's title bar, which shows a general one: the window server draws the bar, and only the desktop's shell has the icons of the apps | ADR 1200 |
 
 ### Not scheduled
 

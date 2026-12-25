@@ -137,6 +137,22 @@ fn files(folder: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn the_end_of_the_desktop_waits_for_the_pictures_that_are_not_saved_yet() {
+    // Nobody hears the notifications: the socket is gone.
+    let (home, listener) = home("finish");
+    drop(listener);
+    fs::remove_file(home.join("socket")).unwrap();
+    let mut saver = Saver::start(home.clone(), home.join("socket"), false).unwrap();
+    for shade in [1, 2] {
+        let pixels = pixels((640, 480), [shade; 3]);
+        assert!(saver.save(Taken { pixels, left_out: 0, folder: "~/shots".into() }));
+    }
+    assert!(saver.finish());
+    assert_eq!(files(&home.join("shots")).len(), 2);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn a_picture_is_copied_and_saved_and_its_buttons_copy_it_again_and_delete_it() {
     let (home, listener) = home("buttons");
     let mut saver = Saver::start(home.clone(), home.join("socket"), false).unwrap();

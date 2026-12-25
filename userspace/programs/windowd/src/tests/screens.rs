@@ -240,6 +240,62 @@ fn the_layout_for_the_screens_there_are_says_where_each_is() {
 }
 
 #[test]
+fn a_monitor_that_goes_before_a_frame_of_another_screen_ends_nothing() {
+    let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
+    let program = world.program();
+    world.settle();
+    // The second's monitor goes as the first screen's frame is due, with
+    // the window that comes.
+    world.kernel.borrow_mut().goes = Some(1);
+    let before = world.showed();
+    world.show(&program, (160, 100), 5);
+    world.settle();
+    assert_eq!(world.kernel.borrow().goes, None);
+    assert_eq!(told(&mut world, &program).len(), 1);
+    let shown = world.showed_since(before);
+    assert!(shown.iter().any(|showed| showed.pipe == 0), "{shown:?}");
+    // The one screen draws on, and shows what comes after.
+    let before = world.showed();
+    let now = world.now();
+    world.desktop.moved(now, 5, 5);
+    world.settle();
+    assert!(world.showed() > before);
+}
+
+#[test]
+fn a_monitor_that_goes_as_the_screens_are_arranged_ends_nothing() {
+    let mut world = World::new(&[Some((1024, 768)), Some((800, 600)), Some((640, 480))], false);
+    let program = world.program();
+    world.settle();
+    let of_three = world.kernel.borrow_mut().pictures();
+    // The third goes, and the second amid the arranging that follows.
+    world.kernel.borrow_mut().found(2, None);
+    world.kernel.borrow_mut().goes = Some(1);
+    world.settle();
+    assert_eq!(told(&mut world, &program).len(), 1);
+    assert_eq!(world.kernel.borrow().running(), [(1024, 768)]);
+    // What the two had is let go of, and one that comes back shows.
+    assert_eq!(world.kernel.borrow_mut().pictures() * 3, of_three);
+    world.kernel.borrow_mut().found(1, Some((800, 600)));
+    world.settle();
+    assert_eq!(told(&mut world, &program).len(), 2);
+}
+
+#[test]
+fn a_monitor_that_goes_while_a_console_is_in_front_ends_nothing() {
+    let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
+    let program = world.program();
+    world.settle();
+    world.kernel.borrow_mut().lend(false);
+    world.settle();
+    world.kernel.borrow_mut().found(1, None);
+    world.settle();
+    world.kernel.borrow_mut().lend(true);
+    world.settle();
+    assert_eq!(told(&mut world, &program).len(), 1);
+}
+
+#[test]
 fn the_keys_for_the_scale_keep_how_the_screens_stand_to_each_other() {
     let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
     let program = world.program();

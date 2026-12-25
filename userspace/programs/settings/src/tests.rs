@@ -25,6 +25,7 @@ use notifications::{
     Switch, Told, Why,
 };
 use serde_json::{Value, json};
+use settings_file::before::Kept;
 
 use crate::app;
 use crate::computer::tests::program;
@@ -1804,6 +1805,8 @@ fn the_theme_that_high_contrast_took_the_place_of_comes_back() {
         stage.app.click(Role::CheckBox, "High contrast");
         stage.app.settle();
         assert_eq!(stage.folder.has(theme), Some(json!("high-contrast")));
+        // Quick settings read the same memory.
+        assert_eq!(Kept::Theme.back(stage.folder.path()), before);
         // Also in a window that is opened later.
         let mut app = stage.app.restarted(Ending::Quit, crate::app(stage.folder.files(), false));
         app.resize(1040, 690);
@@ -2446,6 +2449,7 @@ fn a_box_of_an_icon_is_ticked_while_the_icon_shows_and_unknown_words_stay() {
     assert!(stage.app.find(Role::CheckBox, "Network").is_checked());
     assert!(stage.app.find(Role::CheckBox, "Volume").is_checked());
     assert!(!stage.app.find(Role::CheckBox, "Battery").is_checked());
+    stage.app.expect(Role::CheckBox, "Show how full it is");
     let key = Key::Desktop("taskbar.hidden_icons");
     stage.app.click(Role::CheckBox, "Network");
     stage.app.settle();
@@ -2475,7 +2479,7 @@ fn a_machine_with_no_icon_to_hide_has_no_row_for_them() {
     fs::create_dir_all(folder.files().computer.outputs.join("default")).unwrap();
     let mut stage = Stage::opened(folder);
     stage.app.expect(Role::CheckBox, "Show the date");
-    for name in ["Network", "Volume", "Battery"] {
+    for name in ["Network", "Volume", "Battery", "Show how full it is"] {
         stage.app.expect_none(Role::CheckBox, name);
     }
 }
@@ -2808,4 +2812,137 @@ fn a_person_who_may_not_change_the_power_mode_sees_it_dimmed_with_why() {
     let saver = stage.app.find(Role::RadioButton, "Saver");
     assert!(!saver.is_enabled());
     assert_eq!(saver.reason(), "Only an administrator may change the power mode");
+}
+
+#[test]
+fn a_filter_that_is_chosen_is_turned_on_and_off_again_with_the_page_put_back() {
+    let folder = Folder::with("", "");
+    fs::write(&folder.files().windows.1, r#"{"colors": {"on": false}}"#).unwrap();
+    let mut stage = Stage::opened(folder);
+    stage.go("Accessibility");
+    stage.app.resize(1040, 1400);
+    let (filter, on) = (Key::Windows("colors.filter"), Key::Windows("colors.on"));
+    stage.app.click(Role::ComboBox, "Colors I tell apart poorly");
+    stage.app.click(Role::ListItem, "Gray only");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(filter), Some(json!("grayscale")));
+    assert_eq!(stage.folder.has(on), Some(json!(true)));
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    assert_eq!((stage.folder.has(filter), stage.folder.has(on)), (None, None));
+}
+
+#[test]
+fn the_voice_that_was_picked_stays_picked_after_a_question_that_was_closed() {
+    let mut stage = Stage::on_machine("Accessibility", "");
+    stage.app.resize(1040, 1400);
+    let elevate = stage.folder.files().computer.elevate;
+    program(&elevate, "echo 'elevate: no password was typed' >&2; exit 1");
+    stage.app.click(Role::ComboBox, "Voice");
+    stage.app.click(Role::ListItem, "German");
+    stage.app.click(Role::Button, "Save voice and speed");
+    stage.app.settle();
+    // Also once the page asks again.
+    stage.app.advance(Duration::from_secs(3));
+    stage.app.settle();
+    assert!(stage.app.find(Role::ComboBox, "Voice").value().contains("German"));
+    assert!(stage.app.find(Role::Button, "Save voice and speed").is_enabled());
+}
+
+#[test]
+fn a_startup_app_s_switch_is_dimmed_where_what_is_off_is_fixed() {
+    let folder = Folder::with(STARTUP, r#"{"fixed": ["session.startup_off"]}"#);
+    own_programs(&folder);
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    stage.go("Startup apps");
+    assert!(!stage.app.find(Role::Switch, "Notes server").is_enabled());
+    assert!(stage.app.find(Role::Button, "Remove Notes server").is_enabled());
+}
+
+#[test]
+fn what_the_computer_says_is_asked_again_while_its_page_shows() {
+    let folder = Folder::with("", "");
+    laptop(&folder, "exit 0");
+    let paths = folder.files().computer;
+    program(&paths.session, "exit 1");
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    stage.go("Power and lock");
+    stage.app.expect_none(Role::Label, "When the lid closes");
+    // The service answers again, and a lock time above its most is set.
+    let says = SESSION_SAYS.replace("\"lock_after_most\": null", "\"lock_after_most\": 120");
+    program(&paths.session, &format!("cat <<'END'\n{says}\nEND"));
+    stage.app.advance(Duration::from_secs(3));
+    stage.app.settle();
+    stage.app.expect(Role::Label, "When the lid closes");
+    let really = "After 2 minutes this computer locks, whatever longer time is chosen.";
+    stage.app.expect(Role::Label, really);
+    stage.go("Date and time");
+    assert!(stage.app.find(Role::CheckBox, "Set the clock over the network").is_checked());
+    program(&paths.timedatectl, "echo 'NTP service: inactive'");
+    stage.app.advance(Duration::from_secs(10));
+    stage.app.settle();
+    assert!(!stage.app.find(Role::CheckBox, "Set the clock over the network").is_checked());
+    stage.go("Keyboard");
+    fs::write(&paths.keyboard, "layout = de\n").unwrap();
+    stage.app.advance(Duration::from_secs(3));
+    stage.app.settle();
+    assert!(stage.app.find(Role::ComboBox, "Layout").value().contains("German"));
+}
+
+#[test]
+fn a_putting_back_that_notifyd_refuses_is_said_at_the_foot_and_what_was_done_is_undone() {
+    let mut held = None;
+    let mut stage = on_page("Notifications", "", |folder| {
+        let settings = Arc::new(Mutex::new((false, History::Off)));
+        let kept = Arc::clone(&settings);
+        // Puts back the first change and refuses the next.
+        served(&folder.files().computer.notifyd, move |line| {
+            let mut kept = kept.lock().unwrap();
+            let told = match serde_json::from_str(line).unwrap() {
+                Request::Settings => {
+                    let mut all = Settings::default();
+                    all.do_not_disturb.full_screen = kept.0;
+                    all.history = kept.1;
+                    Told::Settings(Box::new(all))
+                }
+                Request::Set { change: Change::FullScreen(on) } => {
+                    kept.0 = on;
+                    Told::Done
+                }
+                _ => Told::Error("the disk is full".into()),
+            };
+            serde_json::to_string(&told).unwrap()
+        });
+        held = Some(settings);
+    });
+    let held = held.unwrap();
+    stage.app.resize(1040, 1000);
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Put back");
+    stage.app.settle();
+    stage.app.expect(Role::Label, "This was not changed. the disk is full");
+    assert!(held.lock().unwrap().0);
+    stage.app.click(Role::Link, "Undo");
+    stage.app.settle();
+    assert!(!held.lock().unwrap().0);
+}
+
+#[test]
+fn a_window_on_the_smallest_screen_has_the_page_s_name_and_all_of_the_page() {
+    let mut stage = Stage::on_machine("Accessibility", "");
+    stage.app.resize(600, 400);
+    stage.app.settle();
+    stage.app.snapshot("accessibility-600");
+    stage.app.resize(1040, 690);
+    stage.go("Power and lock");
+    stage.app.resize(600, 400);
+    stage.app.settle();
+    stage.app.snapshot("power-600");
 }

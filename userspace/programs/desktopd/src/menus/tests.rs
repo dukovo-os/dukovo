@@ -45,7 +45,7 @@ fn apps() -> Apps {
 }
 
 fn rules() -> Rules {
-    Rules { administrator: true, uninstall: true, settings: true }
+    Rules { administrator: true, uninstall: true, settings: true, update: false }
 }
 
 /// The IDs of the lines, a separator as "-", tasks left out.
@@ -363,7 +363,7 @@ fn a_buttons_menu_has_the_tasks_the_app_and_its_windows() {
     });
     assert_eq!(lines.filter(|id| id.starts_with("task:")).count(), TASKS_MOST);
     assert_eq!(found(&menu, "open").icon, own);
-    assert_eq!(found(&menu, "close").icon, None);
+    assert_eq!(found(&menu, "close").icon, Some(Icon::Set("list-remove")));
     assert_eq!(english(&found(&menu, "close").words), "Close all 3 windows");
     assert_eq!(english(&found(&menu_of(Some("a/x"), 1), "close").words), "Close window");
     let pinned = menu_of(Some("terminal"), 0);
@@ -544,7 +544,7 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
         place(Place::Help, &places_apps(), &desktop, rules),
         empty_part(&desktop, rules, true),
         account(),
-        power(),
+        power(false),
         orb(&apps, &desktop, rules),
         bar(&desktop, rules),
         clock(&desktop, rules, true),
@@ -554,6 +554,7 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
         desktops(ScreenId(1), vec![Text::data("d")], 0, 16),
         bell(false, rules),
         quiet(false),
+        Tile::ALL.iter().filter_map(|tile| tile_settings(*tile, rules)).map(Entry::Line).collect(),
     ];
     let mut pages: Vec<String> = menus.iter().flat_map(|menu| pages_of(menu)).collect();
     pages.sort();
@@ -564,8 +565,10 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
     assert_eq!(
         pages,
         [
+            "accessibility",
             &own,
             &empty_row,
+            "colors",
             "desktop",
             "display",
             "notifications",

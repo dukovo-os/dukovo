@@ -251,6 +251,57 @@ fn the_key_puts_the_screens_back_as_they_were_before_the_last_change_without_a_t
     taps(&mut world, &AID, KEY_R);
     assert_eq!(screens(&mut world, &program)[0].scale, 1);
     assert_eq!(world.desktop.screens_put_back(), None);
+    assert_eq!(world.desktop.screens_as_built(), None, "they are as they are built");
+}
+
+#[test]
+fn the_keys_pressed_again_before_the_monitor_shows_take_nothing_that_was_kept() {
+    for goes_back_by_itself in [false, true] {
+        let (mut world, program) = two();
+        set(&mut world, r#"{"screens": {"virtio0/0": {"scale": 2}}}"#);
+        changes(&mut world, r#"{"screens": {"virtio0/0": {"scale": 2, "turn": 90}}}"#);
+        if goes_back_by_itself {
+            pass(&mut world, 15 * SECOND);
+        } else {
+            taps(&mut world, &AID, KEY_R);
+        }
+        let first = |world: &mut World| {
+            let first = &screens(world, &program)[0];
+            (first.turned, first.scale)
+        };
+        assert_eq!(first(&mut world), (0, 2));
+        pass(&mut world, SECOND);
+        taps(&mut world, &AID, KEY_R);
+        assert_eq!(first(&mut world), (0, 2));
+        assert_eq!(world.desktop.screens_as_built(), None);
+        // One who still sees nothing after a while means it.
+        pass(&mut world, 5 * SECOND);
+        taps(&mut world, &AID, KEY_R);
+        assert_eq!(first(&mut world), (0, 1));
+        assert!(world.desktop.screens_as_built().is_some());
+    }
+}
+
+#[test]
+fn the_key_has_the_screens_as_built_where_there_is_no_change_to_undo() {
+    let (mut world, program) = two();
+    // As a desktop that starts finds it, with a screen that is not there.
+    let text = r#"{"screens": {"virtio0/0": {"turn": 90, "scale": 2}, "virtio0/1": {"use": false},
+            "Other": {"scale": 2}},
+        "layouts": [{"screens": {"virtio0/0": [0, 0]}}, {"screens": {"Other": [0, 0]}}]}"#;
+    set(&mut world, text);
+    assert_eq!(turned(&mut world, &program), QUARTER);
+    taps(&mut world, &AID, KEY_R);
+    let shown = screens(&mut world, &program);
+    assert_eq!(shown.iter().map(|its| (its.turned, its.scale)).collect::<Vec<_>>(), [(0, 1); 2]);
+    assert_eq!(card(&mut world), Vec::<String>::new());
+    let built = world.desktop.screens_as_built().unwrap();
+    let built: Vec<_> = built.iter().map(|(name, at)| (&**name, &**at)).collect();
+    let own = OwnScreens::from_text("", text).unwrap().without(&built);
+    let other = r#"{"screens": {"Other": {"scale": 2}},
+        "layouts": [{"screens": {"Other": [0, 0]}}]}"#;
+    assert_eq!(own, OwnScreens::from_text("", other).unwrap());
+    assert_eq!(own.without(&[("Other", "")]), OwnScreens::default());
 }
 
 #[test]

@@ -122,7 +122,9 @@ fn rows() -> Vec<Row> {
             (Desktop("taskbar.seconds"), t!("clock-seconds")),
         ])
         .label(t!("clock")),
-        ticks([(Desktop("taskbar.battery_percent"), t!("battery-percent"))]).label(t!("battery")),
+        ticks([(Desktop("taskbar.battery_percent"), t!("battery-percent"))])
+            .label(t!("battery"))
+            .only_with(|store| store.area_icons().contains(&AreaIcon::Battery)),
     ]
 }
 

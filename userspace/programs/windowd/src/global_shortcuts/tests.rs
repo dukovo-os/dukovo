@@ -173,7 +173,7 @@ impl Rig {
             }
             self.shortcuts.settle(self.now, &self.dress, &mut self.cards);
             let none = std::iter::empty();
-            if !self.cards.settle(self.now, &self.dress, self.on, none) && done {
+            if !self.cards.settle(self.now, &self.dress, || self.on, none) && done {
                 break;
             }
         }

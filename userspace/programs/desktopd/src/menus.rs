@@ -31,6 +31,7 @@ pub use desktop::IconsAct;
 use crate::apps::{App, Apps};
 use crate::pictures::Own;
 use crate::preferences::{Bar, Part, Pins};
+use crate::quick::Tile;
 use crate::session::Ask;
 use crate::startup::APPS_MOST;
 use crate::super_menu::Place;
@@ -147,6 +148,8 @@ pub struct Rules {
     pub uninstall: bool,
     /// Whether there is a Settings program to open a page of.
     pub settings: bool,
+    /// Whether a system update waits that they may restart into.
+    pub update: bool,
 }
 
 /// What is done with the desktops of a screen, each named by its place in
@@ -201,6 +204,15 @@ pub enum Action {
     Startup(String, bool),
     /// Open the Run box.
     Run,
+    /// Ask before the computer restarts into the update that waits.
+    UpdateAndRestart,
+    /// Start a line in the Run box, which says what becomes of it.
+    RunLine {
+        /// The line, as it was typed.
+        line: String,
+        /// Whether in a terminal that stays.
+        terminal: bool,
+    },
     /// Open this page of Settings.
     Settings(String),
     /// Show this window.
@@ -279,7 +291,8 @@ impl Action {
             Action::Pin(..) | Action::Unpin(..) => "pin",
             Action::Details(_) => "dialog-information",
             Action::Uninstall(_) => "edit-delete",
-            Action::Forget(_)
+            Action::Close(_)
+            | Action::Forget(_)
             | Action::Remove(_)
             | Action::RemovePlace(_)
             | Action::Notes(NoteAsk::Remove(_))
@@ -300,9 +313,10 @@ impl Action {
             Action::Start { app, task: Some(_), .. } => return Some(Icon::App(app.clone())),
             Action::Icons(act) => return act.icon().map(Icon::Set),
             Action::Raise(_)
-            | Action::Close(_)
             | Action::ClearRecent
             | Action::Run
+            | Action::RunLine { .. }
+            | Action::UpdateAndRestart
             | Action::Startup(..)
             | Action::Show(..)
             | Action::Bar(_)
@@ -602,6 +616,20 @@ pub fn recent(id: &str, apps: &Apps, desktop: &Desktop) -> Vec<Entry> {
     ])
 }
 
+/// What can be done with `line`, offered as a command where a search finds
+/// nothing.
+#[must_use]
+pub fn run_line(command: &str) -> Vec<Entry> {
+    let run = |id: &str, words: Text, icon, terminal: bool| {
+        let action = Action::RunLine { line: command.to_owned(), terminal };
+        Entry::Line(Line { icon: Some(Icon::Set(icon)), ..line(id, words, action) })
+    };
+    vec![
+        run("run", t!("run"), "folder-open", false),
+        run("run-in-terminal", t!("run-in-terminal"), "terminal", true),
+    ]
+}
+
 /// The menu of a place of the Super menu.
 #[must_use]
 pub fn place(place: Place, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
@@ -666,11 +694,15 @@ pub fn account() -> Vec<Entry> {
 
 /// The menu of the power button's arrow.
 #[must_use]
-pub fn power() -> Vec<Entry> {
-    joined([
-        asks(&[Ask::Lock, Ask::SwitchUser, Ask::SignOut]),
-        asks(&[Ask::Sleep, Ask::Restart, Ask::ShutDown]),
-    ])
+pub fn power(update: bool) -> Vec<Entry> {
+    let mut machine = asks(&[Ask::Sleep, Ask::Restart, Ask::ShutDown]);
+    if update {
+        let action = Action::UpdateAndRestart;
+        let line = line("update-and-restart", t!("update-and-restart"), action);
+        // Just above "Restart".
+        machine.insert(1.min(machine.len()), line);
+    }
+    joined([asks(&[Ask::Lock, Ask::SwitchUser, Ask::SignOut]), machine])
 }
 
 /// The menu of the Super button, and of Super+X.
@@ -706,7 +738,7 @@ pub fn orb(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
         keys: None,
         icon: None,
         action: None,
-        submenu: power(),
+        submenu: power(rules.update),
     };
     let groups = vec![
         vec![line("apps", t!("all-apps"), Action::AllApps)],
@@ -995,6 +1027,21 @@ pub fn notification(
 #[must_use]
 pub fn notification_settings(rules: Rules) -> Option<Line> {
     page("notification-settings", t!("notification-settings"), "notifications", rules)
+}
+
+/// The line that opens the page where what `tile` turns is set. The network
+/// has no page.
+#[must_use]
+pub fn tile_settings(tile: Tile, rules: Rules) -> Option<Line> {
+    let (id, words, its) = match tile {
+        Tile::Quiet => return notification_settings(rules),
+        Tile::Night => ("display-settings", t!("display-settings"), "display"),
+        Tile::Dark => ("theme-settings", t!("theme-settings"), "colors"),
+        Tile::Aids => ("aids-settings", t!("accessibility-settings"), "accessibility"),
+        Tile::Power => ("power-options", t!("power-options"), "power"),
+        Tile::Network => return None,
+    };
+    page(id, words, its, rules)
 }
 
 /// `menu` with [`notification_settings`] as its last line.

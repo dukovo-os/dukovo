@@ -358,7 +358,9 @@ At the left are the person's picture and name, which open a menu of
 box; and at the foot *Lock* and the power button with an
 arrow. The power button does what *super_menu.power_button* says
 (*desktop.json*(5)), *Shut down* as built, and the arrow lists *Lock*,
-*Switch user*, *Sign out*, *Sleep*, *Restart* and *Shut down*.
+*Switch user*, *Sign out*, *Sleep*, *Restart* and *Shut down*. While a
+system update waits, it lists *Update and restart* for an administrator,
+over *Restart*, unless the computer installs it by itself tonight.
 
 The places are the person's to choose, on the Super menu's page of
 *settings*(1). In the menu a place is dragged onto another to take its
@@ -387,9 +389,10 @@ Typing anywhere in the Super menu searches. It looks at this computer
 only (ADR 1204): at apps and their tasks, at the titles of the open
 windows, at the pages of *settings*(1) by their titles and the words on
 them, and at what the session does, which is *Lock*, *Switch user*,
-*Sign out*, *Sleep*, *Restart*, *Shut down*, *Dark theme* and *Run*. A text such
-as _18\*24_ is also worked out, with _+_, _-_, _\*_, _/_, _%_, _^_ and
-parentheses, and *Enter* copies the result.
+*Sign out*, *Sleep*, *Restart*, *Shut down*, *Dark theme*, *Do not
+disturb* and *Run*. A text such as _18\*24_ is also worked out, with
+_+_, _-_, _\*_, _/_, _%_, _^_ and parentheses, and *Enter* copies the
+result.
 
 Every word typed must match, in any order: at the start of a word of the
 name or of a keyword, or as initials, as _sm_ for _System monitor_;
@@ -399,12 +402,14 @@ Case and accents do not matter. Results come by how they match, then by
 what the person opened after typing the same text, then by what they
 open often and lately.
 
-The best match comes first and larger, and the others stand under *Apps*,
-*Open windows*, *Settings* and *Actions*. A page of Settings is never the
-best match while an app matches as well. Buttons over the results show one group
-alone when there is more than one. Where there is room, the chosen app is
-shown large beside the list, with what its right press offers. When
-nothing matches, the menu says *Nothing here is called that.*
+The best match comes first and larger, and the others stand under
+*Apps*, *Open windows*, *Settings* and *Actions*. A page of Settings is
+never the best match while an app matches as well. Buttons over the
+results show one group alone when there is more than one. Where there is
+room, the chosen app is shown large beside the list, with what its right
+press offers. When nothing matches, the menu says *Nothing here is
+called that.* and offers to run the text as a command, which *Enter*
+does as the Run box would, or to run it in a terminal.
 
 # THE DESKTOP
 
@@ -633,7 +638,8 @@ is off until it is turned on, in the panel that *Super+V* opens or on
 the page Clipboard of Settings (*settings*(1)). It keeps the last 50
 copies, of at most 64 MiB together, each for as many hours as
 *clipboard.hours* says (*desktop.json*(5)). A copy that is pinned stays
-until the person signs out. Turning the history off empties it at once.
+until the person signs out; at most 49 can be, so that what is copied
+next is kept. Turning the history off empties it at once.
 
 The panel opens beside the text cursor, or in the middle of the screen
 when the window does not say where that is:
@@ -680,20 +686,22 @@ The desktop shows the notifications *notifyd*(8) passes on, as those of
 icon, the name of the program that sent it, its title in bold and up
 to three lines of its body.
 
-In a graphical session with its taskbar the shell, *desktopd*(8), shows them
-and keeps them in its center (*THE CENTER*). Its banners stand beside the
-notification area, at the bottom right, or at the bottom left in a language
-written from right to left: at most three, the newest lowest. One whose
-sender asked for no time stays 6 seconds, or what
+In a graphical session with its taskbar the shell, *desktopd*(8), shows
+them and keeps them in its center (*THE CENTER*). Its banners stand
+beside the notification area, at the bottom right, or at the bottom left
+in a language written from right to left: at most three, the newest
+lowest. One whose sender asked for no time stays 6 seconds, or what
 *notifications.timeout_seconds* says (*windowd.json*(5)), longer with
-larger text or more time to react, and while the pointer or the keyboard is
-in it. A critical one stays until it is answered. A banner has its
-sender's buttons and its field for a reply, which has the keyboard from a
-press in it. Its ✕, or a swipe, puts it into the center. While the center is open none shows, and over a window that
-fills a screen only a critical one does. The first notifications of an app
-also ask *Keep these?*: *Keep*, *Quietly*, which keeps them to the center,
-or *Turn off* (ADR 1208). A right press on one offers its buttons, the same
-three choices, *Remove* and *Remove all from this app*.
+larger text or more time to react, and while the pointer or the keyboard
+is in it. A critical one stays until it is answered. A banner has its
+sender's buttons and its field for a reply, which has the keyboard from
+a press in it. Its ✕, or a swipe, puts it into the center. While the
+center is open none shows, and over a window that fills a screen only a
+critical one does, unless that is switched off on the Notifications page
+of *settings*(1). The first notifications of an app also ask *Keep
+these?*: *Keep*, *Quietly*, which keeps them to the center, or *Turn
+off* (ADR 1208). A right press on one offers its buttons, the same three
+choices, *Remove* and *Remove all from this app*.
 
 What follows is how the desktop shows them itself while no shell does, or
 one that hangs.
@@ -730,12 +738,14 @@ of the network, the volume and the battery open it; the same, *Esc* or a
 press elsewhere closes it. From the top it has the quick settings, the
 notifications and the month.
 
-The notifications are listed by sender, the one with the newest first. More
-than three of a sender are folded into one line with their number, which a
-press unfolds. The ✕ of one, or *Delete*, is done with it, and *Clear all*
-with all of them. The month shows today's date; its arrows and the wheel go
-to other months, and its menu goes back to today, copies the date and shows
-the week numbers.
+The notifications are listed by sender, the one with the newest first.
+More than three of a sender are folded into one line with their number,
+which a press unfolds. Over them a line says how many reminders passed
+while you were away, until the center was closed or cleared. The ✕ of
+one, or *Delete*, is done with it, and *Clear all* with all of them. The
+month shows today's date; its arrows and the wheel go to other months,
+and its menu goes back to today, copies the date and shows the week
+numbers.
 
 # QUICK SETTINGS
 
@@ -747,15 +757,18 @@ that choice *Notification settings* opens their page of *settings*(1):
 	morning* and *Off*.
 
 *Night light*
-	The screen tint, on or off (*SCREEN TINT*). Its arrow has how warm it
-	is, and says its hours.
+	The screen tint, on or off (*SCREEN TINT*). While it is on and outside
+	its hours, the tile says when it comes. Its arrow has how warm it is,
+	and says its hours.
 
 *Dark theme*
 	The dark or the light scheme.
 
 *Accessibility*
 	Lists the magnifier, high contrast, large text, sticky keys and color
-	filters.
+	filters. Turning high contrast or large text back gives the theme or
+	the size that it took the place of. Where no color filter is chosen,
+	the switch chooses the one for weak green and says so.
 
 *Power mode*
 	A press goes to the next of saver, balanced and full speed. Its arrow
@@ -765,6 +778,9 @@ that choice *Notification settings* opens their page of *settings*(1):
 *Network*
 	Lists each network card and WireGuard tunnel with its state and
 	address. An administrator changes them with *network*(8).
+
+A switch of a setting that the system's *windowd.json*(5) lists as fixed is
+dimmed: "Set by this computer's administrator".
 
 A tile that the computer cannot have does not show. The gear, or a tile's
 menu, chooses the tiles and their order (*center.tiles*,
@@ -779,8 +795,9 @@ A USB stick or disk, a memory card or a disc that is put in is mounted and
 told of in a notification with *Open* and *Eject* (*volumed*(8)). While one
 is there, its sign in the notification area lists them, each with its free
 room, *Open*, which opens a terminal in its folder, and *Eject*. A
-notification says when it can be pulled out, or which programs still use
-it.
+notification says when it can be pulled out, which programs still use it,
+or that it is still being written, where that takes longer. A USB disk
+with several volumes is ejected whole, from any of them.
 
 # SCREEN READER
 
@@ -1070,7 +1087,10 @@ runs, as the person's graphical session starts their command.
 When the desktop is up, the apps of *Open my apps again* start and then
 your startup apps, one every 200 ms, behind the windows and without
 taking the keyboard, none twice. An app that is gone or may not be
-started is passed over.
+started is passed over. Where the list of the installed apps does not
+come within 10 seconds, the startup apps of the system start, and the
+others once it has come. An app that is uninstalled is taken from the
+startup apps.
 
 *Start it when I sign in* in an app's menu, or *Apps*, *Startup apps*
 in *settings*(1), says which apps start. An app cannot add itself.
@@ -1333,7 +1353,11 @@ The touchpad key, *Super+Ctrl+F24*
 *Ctrl+Alt+Shift+R*
 	Puts the screens back as they were before the last change of the
 	session, for a screen that shows nothing (*windowd.json*(5),
-	*SCREENS*). While a change waits to be kept, *Esc* does the same.
+	*SCREENS*). With no change to put back, every screen shows as it is
+	built: turned no way, and at its own size and scale. For five seconds
+	after the screens went back, while a monitor may not show it yet, the
+	keys do nothing more. While a change waits to be kept, *Esc* does the
+	same as the first.
 
 *Super+N*
 	Opens the center with the notifications, or puts it away. So does a
