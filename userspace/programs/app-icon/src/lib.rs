@@ -9,6 +9,7 @@
 //! the wrench on the icon of an app that runs from its developer's folder
 //! (ADR 1244). Whether an app is one is [`launchers::is_developed`]'s to
 //! say, by its ID, and never the app's.
+#![forbid(unsafe_code)]
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
