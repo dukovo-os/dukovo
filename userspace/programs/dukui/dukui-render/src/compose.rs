@@ -49,6 +49,11 @@ fn held(property: Property, value: f64) -> Option<f64> {
 /// rounding: of its view, its offset and its content, each to whole rows.
 const ROUNDING: i64 = 4;
 
+/// The part of the rows ahead of a scroll that may be missing before more
+/// are asked for: one in so many. The UI thread records more no later than
+/// that, or it would be asked at each frame.
+pub const MISSING: u16 = 8;
+
 /// The rows beyond the view of a scroll layer `view` rows tall that are
 /// recorded and drawn ahead of need, on each side: the view's own height,
 /// which is what the UI thread records, and at most `reach`.
@@ -299,7 +304,8 @@ impl Composer {
                 // missing: a scroll has them recorded a few times a view and
                 // not at each frame, and rounding never asks for a row more
                 // than the UI thread records.
-                let needed = rows((ahead - (ahead / 8).max(ROUNDING)).max(0));
+                let missing = (ahead / i64::from(MISSING)).max(ROUNDING);
+                let needed = rows((ahead - missing).max(0));
                 let recorded = &scrolling.recorded;
                 if needed.start < recorded.start || needed.end > recorded.end {
                     wants.push((*id, rows(ahead)));
@@ -648,24 +654,36 @@ fn pieces<'a>(layer: &'a Layer, placed: &Placed, opacity: f32, stack: &mut Vec<P
         }
         return;
     };
+    let recorded = &scrolling.recorded;
+    let from_scene = placed.whole.map(|(x, y)| {
+        // The scene's row 0 is the content's row `recorded.start`.
+        let top = i64::from(y) + i64::from(recorded.start) - placed.scroll;
+        Content::Scene { scene, at: (x, i32::try_from(top).unwrap_or(i32::MAX)) }
+    });
     let Some(ring) = &layer.ring else {
-        if let Some((x, y)) = placed.whole {
-            // The scene's row 0 is the content's row `recorded.start`.
-            let top = i64::from(y) + i64::from(scrolling.recorded.start) - placed.scroll;
-            let at = (x, i32::try_from(top).unwrap_or(i32::MAX));
-            stack.push(Piece { content: Content::Scene { scene, at }, clip, opacity });
-        }
+        stack.extend(from_scene.map(|content| Piece { content, clip, opacity }));
         return;
     };
     let width = f64::from(layer.spec.size.0);
+    let shown = |rows: &Range<u32>| {
+        let [top, bottom] = [rows.start, rows.end].map(|row| i64::from(row) - placed.scroll);
+        around(&placed.transform, (0.0, top as f64, width, bottom as f64)).intersect(&placed.clip)
+    };
+    // A band that the scene has only a part of, as at the ends of the rows
+    // that a jump has recorded first, is not in the ring: what there is of
+    // it shows from the scene.
+    if let Some(content) = from_scene {
+        for gap in ring.gaps(layer.rows_in_view()) {
+            let rows = gap.start.max(recorded.start)..gap.end.min(recorded.end);
+            let Some(clip) = shown(&rows).filter(|_| !rows.is_empty()) else { continue };
+            stack.push(Piece { content, clip: Some(clip), opacity });
+        }
+    }
     for run in ring.runs(layer.rows_in_view()) {
         // The ring's row r holds the content's row r + shift, at the view's row r + shift - scroll.
         let down = (run.shift - placed.scroll) as f64;
         let transform = Transform::translate(Vector::new(0.0, down)).then(&placed.transform);
-        let rows =
-            (i64::from(run.rows.start) - placed.scroll, i64::from(run.rows.end) - placed.scroll);
-        let shown = around(&placed.transform, (0.0, rows.0 as f64, width, rows.1 as f64));
-        let Some(clip) = shown.intersect(&placed.clip) else { continue };
+        let Some(clip) = shown(&run.rows) else { continue };
         let content = Content::Picture { picture: ring.picture(), transform };
         stack.push(Piece { content, clip: Some(clip), opacity });
     }

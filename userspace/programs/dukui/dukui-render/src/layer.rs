@@ -148,7 +148,9 @@ pub struct Scrolling {
     /// Its rows.
     pub length: u32,
     /// The rows the layer's scene has. A row outside them that the scene
-    /// no longer has is unchanged unless a change names all of the scene.
+    /// no longer has is unchanged, until the scene has it again, unless a
+    /// change names all of the scene or the content has another length: then
+    /// the row may be elsewhere.
     pub recorded: Range<u32>,
 }
 
@@ -262,8 +264,8 @@ impl Layer {
     /// It takes `spec`, whose scene changed where `changed` says, or all
     /// over. A scroll layer whose scene records other rows than before
     /// keeps what its old scene had not drawn yet, moved to the new
-    /// scene's rows, and shows again where it is: rows it now has, or
-    /// no longer has, may be in view.
+    /// scene's rows. It shows again where it is if a row in view is one it
+    /// now has or no longer has.
     pub(crate) fn set(&mut self, spec: Spec, changed: Option<Damage>) {
         let resettle = spec.size != self.spec.size || spec.scene.scale() != self.spec.scene.scale();
         let recorded =
@@ -271,7 +273,17 @@ impl Layer {
         if recorded(&spec) != recorded(&self.spec) {
             self.stale = self.spec.carried(&self.stale, &spec);
             self.changed = self.spec.carried(&self.changed, &spec);
-            self.all_changed = true;
+            let view = self.rows_in_view();
+            let has = |spec: &Spec| {
+                recorded(spec).is_some_and(|rows| rows.start <= view.start && view.end <= rows.end)
+            };
+            self.all_changed |= !(has(&self.spec) && has(&spec));
+        }
+        if let (Some(ring), Some(was), Some(is)) =
+            (&mut self.ring, &self.spec.scrolling, &spec.scrolling)
+            && was.length != is.length
+        {
+            ring.forget_outside(&is.recorded);
         }
         self.spec = spec;
         if resettle {
