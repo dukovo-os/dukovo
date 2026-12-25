@@ -453,7 +453,8 @@ the build, a *warning* or a *note* does not.
 
 *argument-name*
 	Error: an argument's name is not in kebab case. Names that begin with
-	*\_* are DukUI's.
+	*\_* are DukUI's. A field with no name of an internal command has its
+	place for one, *0* for the first.
 
 *type-unknown*
 	Error: a command, a query or a prompt that is not internal has a type
