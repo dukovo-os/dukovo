@@ -98,7 +98,6 @@ any other computer.
   there, with its changed crates under names of our own, takes names that a
   person registers.
 - A new Rust that calls its `cargo` another way may need a change of the
-  stand-in before the SDK can move to it. A test starts the real one through
-  it.
+  stand-in before the SDK can move to it.
 - The package does not depend on the developer's computer, so one is made
   for every system.

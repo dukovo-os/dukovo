@@ -145,7 +145,8 @@ mod tests {
 
     #[test]
     fn a_workspace_asks_for_what_any_package_of_it_takes_from_a_registry() {
-        let from_a_registry = r#"{"name":"dukui","source":"registry+https://example.org","req":"^1"}"#;
+        let from_a_registry =
+            r#"{"name":"dukui","source":"registry+https://example.org","req":"^1"}"#;
         let from_a_folder = r#"{"name":"dukui","source":null,"req":"*","path":"/w/dukui"}"#;
         assert!(workspace(from_a_registry).asks_for("dukui"));
         assert!(!workspace(from_a_registry).asks_for("resvg"));

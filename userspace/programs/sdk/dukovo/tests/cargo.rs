@@ -29,7 +29,8 @@ struct Computer(PathBuf);
 
 impl Computer {
     fn new(name: &str) -> Computer {
-        let folder = std::env::temp_dir().join(format!("dukovo-cargo-{name}-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("dukovo-cargo-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir(&folder).unwrap();
         // As a program is told its own folder: with every link followed.

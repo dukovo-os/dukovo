@@ -255,8 +255,8 @@ fn ending(say: Say, asked: &Asked, files: &[(String, String)]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::templates::SAMPLES;
+    use super::*;
     use crate::cli;
     use crate::project::tests::{listing, scratch};
     use crate::say::Form;
@@ -318,8 +318,7 @@ mod tests {
         let here = scratch("formatted");
         fs::write(here.join("rustfmt.toml"), "").unwrap();
         let kinds = Kind::ALL.iter().filter(|kind| kind.has_program());
-        let mut lines: Vec<String> =
-            kinds.map(|kind| format!("--kind {}", kind.name())).collect();
+        let mut lines: Vec<String> = kinds.map(|kind| format!("--kind {}", kind.name())).collect();
         lines.extend(SAMPLES.iter().map(|sample| format!("--from {}", sample.name)));
         let mut rustfmt = Program::new("rustfmt");
         rustfmt.args(["--check", "--edition", "2024"]);
