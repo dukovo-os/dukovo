@@ -30,12 +30,14 @@ mod date_time;
 mod defaults;
 mod desktop;
 mod display;
+mod folders;
 mod keyboard;
 mod layouts;
 mod mouse;
 mod notifications;
 mod power;
 mod search;
+mod shared;
 mod shortcuts;
 mod startup;
 mod storage;
@@ -59,6 +61,7 @@ pub const PAGES: &[Page] = &[
     mouse::PAGE,
     keyboard::PAGE,
     shortcuts::PAGE,
+    shared::PAGE,
     atlas::PAGE,
     defaults::PAGE,
     startup::PAGE,
@@ -77,6 +80,8 @@ pub enum Group {
     Personalize,
     /// What the person moves and types with.
     Devices,
+    /// Other computers.
+    Network,
     /// The programs.
     Apps,
     /// Finding files, a page of its own.
@@ -90,10 +95,11 @@ pub enum Group {
 impl Group {
     /// The groups, in the order of the tree. One without a page does not
     /// show.
-    pub const ALL: [Group; 7] = [
+    pub const ALL: [Group; 8] = [
         Group::System,
         Group::Personalize,
         Group::Devices,
+        Group::Network,
         Group::Apps,
         Group::Search,
         Group::DateAndTime,
@@ -107,6 +113,7 @@ impl Group {
             Group::System => t!("group-system"),
             Group::Personalize => t!("group-personalize"),
             Group::Devices => t!("group-devices"),
+            Group::Network => t!("group-network"),
             Group::Apps => t!("group-apps"),
             Group::Search => t!("group-search"),
             Group::DateAndTime => t!("group-date-and-time"),
@@ -121,6 +128,7 @@ impl Group {
             Group::System => "computer",
             Group::Personalize => "image-x-generic",
             Group::Devices => "input-mouse",
+            Group::Network => "network-workgroup",
             Group::Apps => "software-store",
             Group::Search => "edit-find",
             Group::DateAndTime => "clock",

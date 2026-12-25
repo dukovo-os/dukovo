@@ -57,8 +57,13 @@ window-protocols = { path = "../window-protocols" }
 [dev-dependencies]
 # The window driven without a window server, with golden pictures of it.
 dukui = { path = "../dukui/dukui", features = ["testing", "unstable-widget-api"] }
-# A findd that says what a test wants.
+# The rights of a folder that a test shares.
+acl = { path = "../acl" }
+# A docd that says what a test wants, and a findd.
+file-work = { path = "../file-work", features = ["testing"] }
 finding = { path = "../finding", features = ["testing"] }
+# The file of the folders that are shared on the network.
+manifest = { path = "../manifest" }
 
 [lints]
 workspace = true

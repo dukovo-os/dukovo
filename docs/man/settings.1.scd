@@ -236,6 +236,18 @@ with no row.
 	so (*windowd.json*(5), *keys*). "Find a shortcut" takes what a key
 	does, or the keys themselves.
 
+*shared-folders*
+	The folders of this computer that others can come to, on the network
+	or with an account here, and who can do what with each. "Change" opens
+	Atlas's window for sharing, and "End" ends all of it: people here lose
+	their rights to the folder, which "Undo" gives back, and an
+	administrator is asked for a folder that is shared on the network
+	(*share*(1)). "Set your sharing password..." asks for the password that
+	other computers sign in with, beside your name. Under them are the
+	places on other computers that you keep, with how you sign in to each.
+	"Forget" forgets the place and its password; nothing on the other
+	computer changes.
+
 *atlas*
 	Atlas, the file manager (*files.json*(5)): what a new window shows,
 	where folders open that other programs show, how things are opened,

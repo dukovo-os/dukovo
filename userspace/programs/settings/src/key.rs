@@ -142,7 +142,7 @@ impl Files {
             times: home.join(TIMES),
             bundled: BUNDLED.into(),
             home: home.into(),
-            computer: Computer::of_the_system(),
+            computer: Computer::of_the_system(home),
         }
     }
 
