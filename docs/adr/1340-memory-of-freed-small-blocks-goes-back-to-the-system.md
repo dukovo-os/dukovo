@@ -32,20 +32,18 @@ A slab gives back the pages in which nothing is left
 (`ports/mlibc/patches/0161-freed-small-blocks-give-their-memory-back.patch`).
 
 - **A slab is used by units**: a page, or one block where blocks are
-  larger than that. It knows which of its units have memory, and begins
-  one only when all blocks of the others are handed out.
-- **A slab is sparse once three quarters of the blocks that its memory
-  has room for are free.** It then looks through its freed blocks, drops
-  those of every unit in which none is in use, and gives the memory of
-  these units back with `MADV_DONTNEED`. Their addresses stay the
-  slab's. It looks again when half of the blocks left are freed.
-- **The 32 slabs that became sparse last keep their memory**, 8 MiB at
-  most, whatever the size of their blocks. The next one that becomes
-  sparse has the one kept longest give its own back, unless that is in
-  full use again.
-- **A slab with less than 64 KiB is left alone.**
+  larger than that. It has a list of freed blocks and a count of those in
+  use for each unit, and begins one only when all blocks of the others are
+  handed out. `malloc` takes from the lowest unit that has a freed block,
+  so that the others get the chance to empty.
+- **A unit in which nothing is left is idle.** Once a quarter of a slab is
+  idle, or half of the memory it has, its idle units give their memory
+  back with `MADV_DONTNEED`. Their addresses stay the slab's.
+- **The 32 slabs that came to that last keep their memory**, 8 MiB at
+  most, whatever the size of their blocks. The next one has the one kept
+  longest give its own back.
 
-In the trial the same program had 51 MiB after the folder, 33 of them
+In the trial the same program had 43 MiB after the folder, 33 of them
 from before it.
 
 ## Alternatives
@@ -53,11 +51,12 @@ from before it.
 - **Unmapping slabs that are empty.** Eight slabs are one mapping
   (`0093-slabs-from-one-mapping.patch`), so that a small program makes few
   system calls. And most of what is free is in slabs that are not empty.
-- **A list of freed blocks for each page**, as mimalloc has. No walk
-  through the freed blocks would be needed, but `malloc` would have to
-  find a page with room each time that one is used up, and a slab's frame
-  would be ten times as large. The walk is paid for by at least as many
-  frees.
+- **One list of freed blocks for the slab**, as before, looked through for
+  empty units once most blocks are free. The lock of the block's size is
+  held meanwhile. In a trial that freed 64 MiB of 64-byte blocks in a
+  random order each `free` took nine times as long, and another thread
+  waited up to a tenth of a second. A list for each unit costs 256 bytes
+  of each slab.
 - **Giving memory back after a while**, as jemalloc and mimalloc do. It
   needs a clock read at `free`, and a thread or a timer for a program
   that is at rest, which is the one that should have given it back.
@@ -69,12 +68,16 @@ from before it.
 
 ## Consequences
 
-- A program that needed much once is small again afterwards, but for 8
-  MiB of small blocks and 16 MiB of large ones (ADR 0810) at most.
+- A program that needed much once is small again afterwards. What it keeps
+  of freed memory is at most 8 MiB of small blocks and 16 MiB of large
+  ones (ADR 0810), the first page of each slab, and less than a quarter
+  of each slab that is in use.
 - `malloc` and `free` take as long as before for a program that frees and
-  allocates up to 8 MiB over and over. One that does so with more takes a
-  page fault for each page of the rest, as it does with glibc.
+  allocates up to 8 MiB over and over: a block out of a thread's cache
+  takes the same path, and one that goes through a slab a twentieth to a
+  tenth more instructions. One that does so with more takes a page fault for
+  each page of the rest, as it does with glibc.
 - A block that was freed may read as zeros instead of what it held. A
   program that reads one is as wrong as before, and may fail sooner.
-- A block that is freed twice can be noticed when its slab is looked
-  through, and ends the program then.
+- A block that is freed twice ends the program when no other block of its
+  unit is in use, where the whole slab had to be without one.

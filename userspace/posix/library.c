@@ -290,12 +290,34 @@ static void kept_blocks(void) {
 	CHECK(before > 0 && kept <= 8);
 }
 
+// Frees `blocks` in a shuffled order, but for one in `stays`, or all of
+// them if that is 0.
+static void free_shuffled(unsigned char **blocks, int count, int stays) {
+	static int order[1 << 17];
+	unsigned int random = 1;
+	for(int i = 0; i < count; i++) {
+		random = random * 1664525 + 1013904223;
+		int other = (int)((unsigned long)random * (unsigned long)(i + 1) >> 32);
+		order[i] = order[other];
+		order[other] = i;
+	}
+	for(int i = 0; i < count; i++) {
+		int at = order[i];
+		if(stays && at % stays == 0)
+			continue;
+		free(blocks[at]);
+		blocks[at] = NULL;
+	}
+}
+
 // The memory of small blocks that were freed goes back to the system,
 // though a few blocks among them stay, but for what the last 8 MiB of them
 // took: that is there for a program that frees and allocates the same
 // amount over and over (ADR 1340).
 static void gives_back(void) {
-	enum { SIZE = 256, BLOCKS = (32 << 20) / SIZE, STAYS = 512, ROUND = (4 << 20) / SIZE };
+	// An eighth of the pages of all blocks. Freed in no order the slabs give
+	// their memory back bit by bit, so even the last of them keep little.
+	enum { SIZE = 256, BLOCKS = (32 << 20) / SIZE, STAYS = 512, MOST = 1024 };
 	static unsigned char *blocks[BLOCKS];
 	memset_(blocks, 0, sizeof(blocks));
 	long before = check_anonymous_pages();
@@ -308,17 +330,9 @@ static void gives_back(void) {
 			missing++;
 	}
 	CHECK(missing == 0);
-	// One in 512 stays: two in each of the 129 slabs.
-	for(int i = 0; i < BLOCKS; i++) {
-		if(i % STAYS) {
-			free(blocks[i]);
-			blocks[i] = NULL;
-		}
-	}
+	// Two blocks stay in each slab, and so do their pages.
+	free_shuffled(blocks, BLOCKS, STAYS);
 	long left = check_anonymous_pages() - before;
-	// The pages of 32 slabs, and in the others one for each block that
-	// stays and at most two for the slab itself: 2562 of the 8192 there were.
-	enum { MOST = 32 * 64 + BLOCKS / STAYS + 2 * 129 };
 	if(left > MOST)
 		fprintf(stderr, "library: %ld pages left of 32 MiB in small blocks\n", left);
 	CHECK(before > 0 && left <= MOST);
@@ -342,22 +356,41 @@ static void gives_back(void) {
 			changed += blocks[i][j] != (unsigned char)is;
 	}
 	CHECK(changed == 0);
-	for(int i = 0; i < BLOCKS; i++)
-		free(blocks[i]);
 
-	// 4 MiB freed and allocated again take no page fault once they were
-	// there.
+	// Without any block, too, nearly all of it goes back.
+	free_shuffled(blocks, BLOCKS, 0);
+	left = check_anonymous_pages() - before;
+	if(left > MOST)
+		fprintf(stderr, "library: %ld pages left of 32 MiB when all was freed\n", left);
+	CHECK(left <= MOST);
+}
+
+// Small blocks freed and allocated again take no page fault once they were
+// there, up to 8 MiB of them: not when one slab is used up and freed many
+// times over while the others wait for their turn either (ADR 1340).
+static void keeps_the_last(void) {
+	enum { SIZE = 1024, BLOCKS = (4 << 20) / SIZE, PAGE = 4096, FEW = 75 };
+	static unsigned char *blocks[BLOCKS];
 	long faults = 0;
-	for(int round = 0; round < 4; round++) {
-		if(round == 1)
+	for(int round = 0; round < 6; round++) {
+		if(round == 3)
 			faults = check_page_faults();
-		for(int i = 0; i < ROUND; i++) {
+		for(int i = 0; i < BLOCKS; i++) {
 			blocks[i] = malloc_(SIZE);
 			if(blocks[i])
 				memset_(blocks[i], round, SIZE);
 		}
-		for(int i = 0; i < ROUND; i++)
+		for(int i = 0; i < BLOCKS; i++)
 			free(blocks[i]);
+		for(int wave = 0; wave < 40; wave++) {
+			for(int i = 0; i < FEW; i++) {
+				blocks[i] = malloc_(PAGE);
+				if(blocks[i])
+					memset_(blocks[i], wave, PAGE);
+			}
+			for(int i = 0; i < FEW; i++)
+				free(blocks[i]);
+		}
 	}
 	faults = check_page_faults() - faults;
 	if(faults > 8)
@@ -1012,6 +1045,7 @@ int main(void) {
 	RUN(shrinks);
 	RUN(kept_blocks);
 	RUN(gives_back);
+	RUN(keeps_the_last);
 	RUN(thread_caches);
 	RUN(environment);
 	RUN(popens);
