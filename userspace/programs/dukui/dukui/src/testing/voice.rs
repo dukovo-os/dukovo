@@ -95,6 +95,13 @@ impl TestApp {
             .collect()
     }
 
+    /// What the reader heard of them in the window the person is in, as it
+    /// came to the reader.
+    pub(crate) fn heard(&self) -> Vec<&str> {
+        let heard = self.engine().host.platform().heard(self.reader_window());
+        heard.iter().map(|say| say.text.as_str()).collect()
+    }
+
     /// The stops a switch scan visits, in order: each group that holds a
     /// control, then the controls in it, in the focus order (section
     /// 17.7).
