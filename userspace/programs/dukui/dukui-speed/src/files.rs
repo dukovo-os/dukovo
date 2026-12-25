@@ -58,6 +58,12 @@ fn modified(number: u32) -> Duration {
     OLDEST + Duration::from_secs(u64::from(number) * STEP % YEARS)
 }
 
+/// The name of the file that was changed last, of `count`.
+#[must_use]
+pub fn newest(count: u32) -> String {
+    name((1..=count).max_by_key(|number| modified(*number)).unwrap_or(1))
+}
+
 /// Makes `home` one that a person has used, with more in it than a window
 /// shows.
 ///
