@@ -316,6 +316,8 @@ pub struct Service {
     history: History,
     /// What is in the hands of apps, and on its way there.
     apps: Apps,
+    /// The highest number that a job had which is off the list now.
+    gone: Option<u64>,
     /// Whether what undo and redo would do is another now.
     back_changed: bool,
     /// The jobs whose rows are others now.
@@ -353,6 +355,7 @@ impl Service {
             last: 0,
             history: History::default(),
             apps: Apps::new(common),
+            gone: None,
             back_changed: false,
             changed: BTreeSet::new(),
             renews: None,
@@ -643,6 +646,7 @@ impl Service {
         let job = self.jobs.remove(number)?;
         self.changed.remove(&number);
         if job.shown {
+            self.gone = self.gone.max(Some(number));
             self.tell(&Open::Jobs, &Answer::NoRow(number));
         }
         Some(job)

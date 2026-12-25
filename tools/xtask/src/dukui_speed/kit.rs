@@ -23,19 +23,18 @@ const MEASURED_TARGET: &str = "programs-measured";
 /// The package of the program that measures, and of its apps.
 const PACKAGE: &str = "dukui-speed";
 
-/// The desktop that some rows have, in both sorts, and the feature that
-/// builds it. It has the parts of DukUI that only a desktop uses, so it is
-/// built after the apps, which are not to carry them.
-const DESKTOP: &str = "speed-desktop";
-const DESKTOP_FEATURE: &str = "dukui-speed/desktop";
+/// The programs of the system that some rows have, in both sorts: Atlas with
+/// the docd it works with, and the desktop. They have the parts of DukUI that
+/// only a desktop uses, so they are built after the apps, which are not to
+/// carry them.
+const OF_THE_DESKTOP: [&str; 3] = ["speed-atlas", "speed-desktop", "speed-docd"];
+const THEIR_FEATURES: &str = "dukui-speed/atlas,dukui-speed/desktop";
 
-/// The apps, in both sorts, with the docd that Atlas works with.
-const APPS: [&str; 11] = [
-    "speed-atlas",
+/// The apps, in both sorts.
+const APPS: [&str; 9] = [
     "speed-canvas",
     "speed-clock",
     "speed-counter",
-    "speed-docd",
     "speed-editor",
     "speed-motion",
     "speed-notes",
@@ -70,7 +69,9 @@ pub const SERVICES_FOLDER: &str = "services";
 pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
     let apps = ["-p", "windowd", "-p", PACKAGE];
     let shipped = build(ctx, SHIPPED_TARGET, &apps, "windowd/test-input")?;
-    build(ctx, SHIPPED_TARGET, &["-p", PACKAGE, "--bin", DESKTOP], DESKTOP_FEATURE)?;
+    let mut apart = vec!["-p", PACKAGE];
+    apart.extend(OF_THE_DESKTOP.iter().flat_map(|program| ["--bin", program]));
+    build(ctx, SHIPPED_TARGET, &apart, THEIR_FEATURES)?;
     let measured = build(ctx, MEASURED_TARGET, &["-p", PACKAGE], "dukui-speed/measure")?;
     if dir.exists() {
         std::fs::remove_dir_all(dir).context(|| format!("removing {}", dir.display()))?;
@@ -81,7 +82,7 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
     }
     copy(&shipped.join("windowd"), &dir.join("windowd"))?;
     copy(&measured.join(PACKAGE), &dir.join(PACKAGE))?;
-    for app in APPS.into_iter().chain([DESKTOP]) {
+    for app in APPS.into_iter().chain(OF_THE_DESKTOP) {
         copy(&shipped.join(app), &dir.join(SHIPPED).join(app))?;
         copy(&measured.join(app), &dir.join(MEASURED).join(app))?;
     }

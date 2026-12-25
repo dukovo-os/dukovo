@@ -57,7 +57,7 @@ These have a new window of their own each time:
 	open.
 
 With *atlas://by-size* beside them, folders open with the largest first.
-*atlas://choose/*_N_, *atlas://names/*_N_, *atlas://following* and
+*atlas://choose/*_N_, *atlas://names/*_N_, *atlas://following/*_N_ and
 *atlas://do/*... are for the desktop, which opens the chooser of files and what
 *docd*(8) has to ask the person by them.
 

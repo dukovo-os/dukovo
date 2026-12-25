@@ -15,6 +15,7 @@ use file_work::said::Why;
 use crate::content::Draft;
 use crate::names::Name;
 use crate::places::Where;
+use crate::work::Jobs;
 
 /// Work that was asked for.
 #[derive(Clone, Debug, PartialEq)]
@@ -154,13 +155,14 @@ impl Working {
         }
     }
 
-    /// Whether the window with the work opens for the work with the number
-    /// `number`, now that it takes a while: for files that go, their rows
-    /// say so, and there is nothing to choose.
-    pub fn shows_in_window(&self, number: u64) -> bool {
-        let asked = self.all.iter().find(|(other, _)| *other == number).map(|(_, asked)| asked);
-        let goes = |act: &Act| matches!(act, Act::Delete | Act::Empty | Act::Trash);
-        asked.is_some_and(|asked| !goes(&asked.doing.act))
+    /// The job that the window with the work opens for, if it does, now that
+    /// the work with the number `number` takes a while. For files that go,
+    /// their rows say so, and there is nothing to choose. The list of `jobs`
+    /// comes by itself, and may already say that this one is over.
+    pub fn opens_window_for(&self, number: u64, jobs: &Jobs) -> Option<u64> {
+        let (_, asked) = self.all.iter().find(|(other, _)| *other == number)?;
+        let goes = matches!(asked.doing.act, Act::Delete | Act::Empty | Act::Trash);
+        asked.job.filter(|job| !goes && !jobs.is_off(*job))
     }
 
     /// Whether what is there under the names that the work with the number
@@ -189,12 +191,13 @@ impl Working {
 
 #[cfg(test)]
 mod tests {
-    use file_work::ask::End;
-    use file_work::plan::Act;
+    use file_work::ask::{Doing, End, Row, State};
+    use file_work::plan::{Act, Moment};
     use file_work::said::{Checked, Ended, How, Left, Why};
 
     use super::{Asked, Working};
     use crate::places::Where;
+    use crate::work::{Jobs, JobsNews};
 
     fn asked(act: &Act) -> Asked {
         Asked::new(act, &[], Where::Folder("/users/dana".into()))
@@ -218,15 +221,40 @@ mod tests {
 
     #[test]
     fn a_copy_has_a_window_and_files_that_go_say_so_in_their_rows() {
+        let jobs = Jobs::default();
         let mut working = Working::default();
         let copy = working.add(asked(&Act::Copy));
-        assert!(working.shows_in_window(copy));
-        for act in [Act::Trash, Act::Delete, Act::Empty] {
+        working.began(copy, 7);
+        assert_eq!(working.opens_window_for(copy, &jobs), Some(7));
+        for (act, job) in [(Act::Trash, 8), (Act::Delete, 9), (Act::Empty, 10)] {
             let number = working.add(asked(&act));
-            assert!(!working.shows_in_window(number), "{act:?}");
+            working.began(number, job);
+            assert_eq!(working.opens_window_for(number, &jobs), None, "{act:?}");
         }
         assert!(working.ended(copy).is_some());
-        assert!(!working.shows_in_window(copy), "it ended in this moment");
+        assert_eq!(working.opens_window_for(copy, &jobs), None, "it ended in this moment");
+    }
+
+    #[test]
+    fn no_window_opens_for_a_copy_that_is_off_the_list() {
+        let mut jobs = Jobs::default();
+        let mut working = Working::default();
+        let copy = working.add(asked(&Act::Copy));
+        working.began(copy, 7);
+        let row = Row {
+            doing: Doing { id: 7, ..asked(&Act::Copy).doing },
+            back: false,
+            administrator: false,
+            check: false,
+            began: Moment(0, 0),
+            state: State::Running,
+            progress: None,
+            left: 0,
+        };
+        jobs.hear(JobsNews::Row(Box::new(row)));
+        assert_eq!(working.opens_window_for(copy, &jobs), Some(7));
+        jobs.hear(JobsNews::Off(7));
+        assert_eq!(working.opens_window_for(copy, &jobs), None);
     }
 
     #[test]

@@ -46,10 +46,8 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool, side: Option<Does>) -> Element<
     });
     let rule = (!pictures.is_empty()).then(separator);
     // Little can be done in a folder as it was, and its band says what.
-    let help = pane
-        .was()
-        .is_none()
-        .then(|| help(&around).icon("help-browser").icon_only().keep_visible());
+    let help =
+        pane.was().is_none().then(|| help(&around).icon("help-browser").icon_only().keep_visible());
     command_bar![places, lines, rule, pictures]
         .end(views(&around).icon("view-list-details").icon_only().keep_visible())
         .end(side)

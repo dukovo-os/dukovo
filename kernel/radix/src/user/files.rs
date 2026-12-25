@@ -1347,7 +1347,7 @@ fn answer_directory(
             let at = resolve(&who, &dir.at, path.as_str()?, a.flags)?;
             set_times(&who, &at, a.accessed, a.modified)?;
             if notify::watched() {
-                notices::changed(vfs()?, &who, &dir.at, path.as_str()?, &at, IN_ATTRIB);
+                notices::changed(vfs()?, &who, dir, path.as_str()?, &at, IN_ATTRIB);
             }
             answer(label, 0, [0; 8])
         }
@@ -1360,7 +1360,7 @@ fn answer_directory(
             let at = resolve(&who, &dir.at, path.as_str()?, a.flags)?;
             set_access(&me, &who, &at, a.owner, a.group, a.mode)?;
             if notify::watched() {
-                notices::changed(vfs()?, &who, &dir.at, path.as_str()?, &at, IN_ATTRIB);
+                notices::changed(vfs()?, &who, dir, path.as_str()?, &at, IN_ATTRIB);
             }
             answer(label, 0, [0; 8])
         }
@@ -1388,7 +1388,7 @@ fn answer_directory(
             at.node.set_size(a.size).map_err(fs::status)?;
             drop(writer);
             if notify::watched() {
-                notices::changed(vfs()?, &who, &dir.at, path.as_str()?, &at, IN_MODIFY);
+                notices::changed(vfs()?, &who, dir, path.as_str()?, &at, IN_MODIFY);
             }
             answer(label, 0, [0; 8])
         }
@@ -2900,7 +2900,7 @@ fn attribute_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) 
             let at = resolve(&who, &dir.at, path.as_str()?, follow)?;
             attributes::set(&who, &at, name.bytes(), &value, how).map_err(attribute_status)?;
             if notify::watched() {
-                notices::changed(vfs()?, &who, &dir.at, path.as_str()?, &at, IN_ATTRIB);
+                notices::changed(vfs()?, &who, dir, path.as_str()?, &at, IN_ATTRIB);
             }
             answer(label, 0, [0; 8])
         }
@@ -2925,7 +2925,7 @@ fn attribute_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) 
             let at = resolve(&who, &dir.at, path.as_str()?, a.flags)?;
             attributes::remove(&who, &at, name.bytes()).map_err(attribute_status)?;
             if notify::watched() {
-                notices::changed(vfs()?, &who, &dir.at, path.as_str()?, &at, IN_ATTRIB);
+                notices::changed(vfs()?, &who, dir, path.as_str()?, &at, IN_ATTRIB);
             }
             answer(label, 0, [0; 8])
         }

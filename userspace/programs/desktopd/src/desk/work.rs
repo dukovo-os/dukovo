@@ -17,7 +17,7 @@ use file_kit::menus::Does;
 use file_kit::opening;
 use file_kit::places::Places;
 use file_kit::wallpaper;
-use file_kit::work::{Docd, Failure, JobsNews, Starts, words};
+use file_kit::work::{Docd, Failure, Jobs, JobsNews, Starts, words};
 use file_work::apps::{Open, Opens, Recent, Start, With};
 use file_work::ask::Saying;
 use notifications::Request;
@@ -112,6 +112,10 @@ impl Work {
 
     pub(super) fn docd(&self) -> &Docd {
         &self.docd
+    }
+
+    pub(super) fn jobs(&self) -> &Jobs {
+        self.watch.jobs()
     }
 
     pub(super) fn share(&self) -> Option<(Progress, u32)> {

@@ -20,7 +20,7 @@ use dukui::shell::{
 };
 use dukui::{Attributes, ModelCommands, Sender};
 use file_kit::list::Item;
-use file_kit::work::Docd;
+use file_kit::work::{Docd, Jobs};
 use file_work::apps::With;
 use launchers::{Launcher, System};
 use settings_file::Change;
@@ -694,6 +694,12 @@ impl Desk {
     #[must_use]
     pub fn docd(&self) -> &Docd {
         self.work.docd()
+    }
+
+    /// The work that docd does.
+    #[must_use]
+    pub fn jobs(&self) -> &Jobs {
+        self.work.jobs()
     }
 
     /// What it follows.

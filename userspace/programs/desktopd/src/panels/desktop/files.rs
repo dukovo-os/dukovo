@@ -318,8 +318,9 @@ impl Desktop {
                 return;
             }
             Step::GoesOn => {
-                if self.working.shows_in_window(number) {
-                    self.open(Opens::Following, cx);
+                let job = self.working.opens_window_for(number, self.desk.get().jobs());
+                if let Some(job) = job {
+                    self.open(Opens::Following(job), cx);
                 }
                 return;
             }
