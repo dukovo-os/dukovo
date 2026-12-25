@@ -42,10 +42,13 @@ const VERSIONS: [&str; 2] = ["first.dkv", "second.dkv"];
 /// The script the desktop runs. `retried` runs the driver until it finds
 /// what it looks for, and `heard` waits for a line of what the app wrote to
 /// `$O`; each a minute at the most. Only what each step ends with goes on.
+/// An administrator reads what the app left, `$LEFT`: no other program of
+/// alice's reaches an app's data (ADR 1099).
 const SCRIPT: &str = r#"D=/volumes/vdb
 L=/devices/kmsg
 O=$HOME/app.said
 F=$HOME/driver.said
+LEFT=/users/.app-data/1000/counter-dev/.dukui/recording.jsonl
 fails() { echo "sdk-watch: $*" >$L; cat $O $F >$L; exit 1; }
 heard() { n=0; until grep -qs "$1" $O; do n=$((n + 1)); [ $n -gt 300 ] && fails "no $1"; sleep 0.2; done; echo "sdk-watch: heard $1" >$L; }
 retried() { n=0; until $D/dukui-driver "$@" >$F 2>&1; do n=$((n + 1)); [ $n -gt 120 ] && fails "no $*"; sleep 0.5; done; cat $F >$L; }
@@ -81,7 +84,7 @@ echo 'sdk-watch: replay' >$L
 heard 'dukovo-hears: SIGUSR1'
 kill $app
 wait $app
-cp app-data/counter-dev/.dukui/recording.jsonl counter/recording.jsonl || fails 'no recording is left'
+echo 'queen of hearts' | elevate -S cat $LEFT >counter/recording.jsonl 2>$F || fails 'no recording is left'
 bundle sign counter >$L 2>&1 || fails 'the recording is not signed'
 runs DUKUI_REPLAY=recording.jsonl DUKUI_REPLAY_TO=1
 retried find heading Number: 10
