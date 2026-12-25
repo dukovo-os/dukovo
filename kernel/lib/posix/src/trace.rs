@@ -84,12 +84,20 @@ pub fn maps_to_run(label: u32, args: &[u64]) -> bool {
         && args.get(2).is_some_and(|rights| rights & Rights::EXECUTE.bits() != 0)
 }
 
+/// How many words of a stack are looked at together, a bit for each.
+pub const GROUP: usize = 64;
+
+/// How many of them are compared with those of the call before at once.
+const LINE: usize = 8;
+
+/// Words of a stack that lie at a multiple of their length.
+pub type Group = [[u8; 8]; GROUP];
+
 /// The words of a stack that unwinding it can need.
 pub struct Words {
     /// The first address a program runs at, and the end of the last.
     pub code: (u64, u64),
-    /// The first address of the stack, a multiple of 8, and the end of the
-    /// part looked at.
+    /// The stack pointer, a multiple of 8, and the end of the stack.
     pub stack: (u64, u64),
 }
 
@@ -97,27 +105,141 @@ impl Words {
     /// How far up a word's place is in what [`Words::keep`] leaves.
     const PLACE_SHIFT: u32 = 48;
 
-    /// Keeps those of `words`, the stack from its byte `at` on, that point
-    /// into the code or into the stack: return addresses, and the frame
-    /// pointers functions saved, among whatever else looks like them. They
-    /// come to the front in their order, each with its place on the stack in
-    /// its high 16 bits. Returns how many they are; what is behind them
-    /// means nothing.
-    pub fn keep(&self, at: u64, words: &mut [[u8; 8]]) -> usize {
-        let within = |word: u64, (start, end): (u64, u64)| {
-            word.wrapping_sub(start) < end.saturating_sub(start)
-        };
-        let mut kept = 0;
-        for (from, place) in (0..words.len()).zip(at / 8..) {
-            let word = u64::from_le_bytes(words[from]);
-            // Every word is written, and the next one goes over it if it is
-            // not kept: a processor cannot guess which are, and this is done
-            // for each call of a traced program.
-            words[kept] = (place << Self::PLACE_SHIFT | word).to_le_bytes();
-            kept += usize::from(within(word, self.code) | within(word, self.stack));
+    /// Keeps those of `words`, the memory from address `at` on, that are on
+    /// the stack and point into the code or up the stack: return addresses,
+    /// and the frame pointers functions saved, among whatever else looks
+    /// like them. They come to the front in their order, each with its place
+    /// on the stack in its high 16 bits. Returns how many they are; what is
+    /// behind them means nothing.
+    ///
+    /// `at` is a multiple of a [`Group`]'s length, and so is that of
+    /// `words`: more is not looked at. `seen` is what the thread's stack
+    /// held at its calls before.
+    pub fn keep<S: AsMut<[Looked]>>(
+        &self,
+        seen: &mut Seen<S>,
+        at: u64,
+        words: &mut [[u8; 8]],
+    ) -> usize {
+        let (sp, _) = self.stack;
+        seen.lead_to(self.code, self.whole_stack());
+        let mut count = 0;
+        for from in (0..words.len()).step_by(GROUP) {
+            let Some(group) = words[from..].first_chunk() else { break };
+            let group_at = at + size_of_val(&words[..from]) as u64;
+            // What is below the stack pointer is of calls that returned.
+            let below = (sp.saturating_sub(group_at) / 8) as u32;
+            let mut leads = seen.look(group_at, group) & u64::MAX.checked_shl(below).unwrap_or(0);
+            while leads != 0 {
+                let bit = leads.trailing_zeros();
+                leads &= leads - 1;
+                let word = u64::from_le_bytes(words[from + bit as usize]);
+                let place = (group_at + 8 * u64::from(bit) - sp) / 8;
+                // The next one goes over it if it points down the stack.
+                words[count] = (place << Self::PLACE_SHIFT | word).to_le_bytes();
+                count += usize::from(within(word, self.code) | within(word, self.stack));
+            }
         }
-        kept
+        count
     }
+
+    /// A part of the stack that `stack` is in, and that stays the same while
+    /// the thread calls and returns.
+    fn whole_stack(&self) -> (u64, u64) {
+        const STEP: u64 = 1 << 20;
+        let (sp, end) = self.stack;
+        (end.saturating_sub(end.saturating_sub(sp).next_multiple_of(STEP)), end)
+    }
+}
+
+/// Whether `word` is an address from `start` up to `end`.
+fn within(word: u64, (start, end): (u64, u64)) -> bool {
+    word.wrapping_sub(start) < end.saturating_sub(start)
+}
+
+/// What the stack of a thread held as its calls were looked at, and which
+/// words of it lead somewhere. From one call of a program to the next most of
+/// its stack stays as it is, and telling that is several times quicker than
+/// looking at every word, which is done for each call of a traced program.
+pub struct Seen<S> {
+    /// The groups of words, each at the place its address gives it. One
+    /// without a place is looked at anew each time.
+    groups: S,
+    /// Where they lead to.
+    code: (u64, u64),
+    stack: (u64, u64),
+}
+
+/// A group of words of a stack that was looked at.
+#[derive(Clone, Copy)]
+pub struct Looked {
+    words: Group,
+    /// Which of them lead into the code or the stack: a bit for each, the
+    /// lowest for the first.
+    leads: u64,
+}
+
+impl Looked {
+    /// One to begin with.
+    pub const NONE: Looked = Looked { words: [[0; 8]; GROUP], leads: 0 };
+    /// How many of them [`Seen`] uses: what 16 KiB of memory hold, and
+    /// nearly as much of a stack.
+    pub const MOST: usize = 16384 / size_of::<Looked>();
+}
+
+impl<S: AsMut<[Looked]>> Seen<S> {
+    /// Nothing seen yet: `groups` are [`Looked::MOST`], or none to remember
+    /// nothing.
+    pub fn new(groups: S) -> Seen<S> {
+        Seen { groups, code: (0, 0), stack: (0, 0) }
+    }
+
+    /// The code and the stack are at `code` and `stack` from now on.
+    fn lead_to(&mut self, code: (u64, u64), stack: (u64, u64)) {
+        if (self.code, self.stack) == (code, stack) {
+            return;
+        }
+        (self.code, self.stack) = (code, stack);
+        for group in self.groups.as_mut() {
+            group.leads = leading(&group.words, code, stack);
+        }
+    }
+
+    /// Which words of `group`, which is at the address `at`, lead into the
+    /// code or the stack: a bit for each, the lowest for the first.
+    fn look(&mut self, at: u64, group: &Group) -> u64 {
+        let (code, stack) = (self.code, self.stack);
+        let place = (at / size_of::<Group>() as u64) as usize % Looked::MOST;
+        let Some(seen) = self.groups.as_mut().get_mut(place) else {
+            return leading(group, code, stack);
+        };
+        let lines = group.as_chunks::<LINE>().0.iter();
+        let lines = lines.zip(seen.words.as_chunks_mut::<LINE>().0);
+        for (n, (line, before)) in lines.enumerate() {
+            // Compared as numbers, which needs no call.
+            let same = line
+                .iter()
+                .zip(&*before)
+                .all(|(word, before)| u64::from_le_bytes(*word) == u64::from_le_bytes(*before));
+            if !same {
+                *before = *line;
+                let of_line = u64::from(u8::MAX) << (LINE * n);
+                let leads = leading(line, code, stack) << (LINE * n);
+                seen.leads = seen.leads & !of_line | leads;
+            }
+        }
+        seen.leads
+    }
+}
+
+/// Which of `words`, 64 at most, point into `code` or `stack`: a bit for
+/// each, the lowest for the first. A processor cannot guess which do, so
+/// nothing depends on it.
+fn leading(words: &[[u8; 8]], code: (u64, u64), stack: (u64, u64)) -> u64 {
+    words.iter().rev().fold(0, |leads, word| {
+        let word = u64::from_le_bytes(*word);
+        leads << 1 | u64::from(within(word, code) | within(word, stack))
+    })
 }
 
 /// One number for the parts of what a trace tells of once: FNV-1a over
@@ -175,6 +297,12 @@ impl<S: AsMut<[u64]>> Told<S> {
 
 #[cfg(test)]
 mod tests {
+    use std::vec;
+    use std::vec::Vec;
+
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+
     use super::*;
 
     #[test]
@@ -237,28 +365,98 @@ mod tests {
         assert!(!maps_to_run(address_space::MAP_FILE, &[0, 4096]));
     }
 
-    #[test]
-    fn of_a_stack_only_what_points_into_the_code_or_the_stack_is_kept() {
-        let words = Words { code: (0x40_0000, 0x50_0000), stack: (0x7f00_0000, 0x7f00_1000) };
-        let stack: [u64; 7] =
-            [7, 0x40_0000, 0x50_0000, 0x7f00_0010, 0x7f00_1000, u64::MAX, 0x4f_ffff];
-        let kept = |words: &Words, at: u64, stack: &[u64]| {
-            let mut stack: std::vec::Vec<_> = stack.iter().map(|word| word.to_le_bytes()).collect();
-            let count = words.keep(at, &mut stack);
-            let parts = |word: &[u8; 8]| {
-                let word = u64::from_le_bytes(*word);
-                (word >> 48, word & 0xffff_ffff_ffff)
-            };
-            stack[..count].iter().map(parts).collect::<std::vec::Vec<_>>()
+    /// The memory from address `at` on.
+    type Memory = (u64, Vec<u64>);
+
+    /// What of `memory` is kept, as places on the stack and words.
+    fn kept(words: &Words, seen: &mut Seen<&mut [Looked]>, memory: &Memory) -> Vec<(u64, u64)> {
+        let (at, memory) = memory;
+        let mut memory: Vec<_> = memory.iter().map(|word| word.to_le_bytes()).collect();
+        let count = words.keep(seen, *at, &mut memory);
+        let parts = |word: &[u8; 8]| {
+            let word = u64::from_le_bytes(*word);
+            (word >> 48, word & 0xffff_ffff_ffff)
         };
-        // The part starts 16 bytes up the stack.
-        let found = [(3, 0x40_0000), (5, 0x7f00_0010), (8, 0x4f_ffff)];
-        assert_eq!(kept(&words, 16, &stack), found);
-        assert_eq!(kept(&words, 16, &stack[..4]), found[..2]);
-        // All, and none: nothing is known of the code yet.
-        assert_eq!(kept(&words, 0, &[0x40_0000; 3]), [0, 1, 2].map(|at| (at, 0x40_0000)));
+        memory[..count].iter().map(parts).collect()
+    }
+
+    /// The same by the rule alone.
+    fn by_the_rule(words: &Words, (at, memory): &Memory) -> Vec<(u64, u64)> {
+        let (sp, end) = words.stack;
+        let points =
+            |word: &u64| (words.code.0..words.code.1).contains(word) || (sp..end).contains(word);
+        let placed = (*at..).step_by(8).zip(memory);
+        let kept = placed.filter(|(address, word)| *address >= sp && points(word));
+        kept.map(|(address, word)| ((address - sp) / 8, *word)).collect()
+    }
+
+    #[test]
+    fn of_a_stack_only_what_points_into_the_code_or_up_the_stack_is_kept() {
+        let words = Words { code: (0x40_0000, 0x50_0000), stack: (0x7f00_0010, 0x7f00_1000) };
+        let mut memory = [0; GROUP];
+        // The first two are below the stack pointer.
+        memory[..9].copy_from_slice(&[
+            0x40_0000,
+            0x40_0000,
+            7,
+            0x40_0000,
+            0x50_0000,
+            0x7f00_0010,
+            0x7f00_0008,
+            0x7f00_1000,
+            0x4f_ffff,
+        ]);
+        let memory = (0x7f00_0000, memory.to_vec());
+        let found = [(1, 0x40_0000), (3, 0x7f00_0010), (6, 0x4f_ffff)];
+        let mut groups = [Looked::NONE; Looked::MOST];
+        let mut seen = Seen::new(&mut groups[..]);
+        for _ in 0..2 {
+            assert_eq!(kept(&words, &mut seen, &memory), found);
+        }
+        assert_eq!(kept(&words, &mut Seen::new(&mut []), &memory), found);
+        // Nothing is known of the code yet, and the stack is none.
         let unknown = Words { code: (0, 0), stack: (0x7f00_1000, 0x7f00_0000) };
-        assert_eq!(kept(&unknown, 0, &stack), []);
+        assert_eq!(kept(&unknown, &mut seen, &memory), []);
+        // Of less than a group nothing is looked at.
+        assert_eq!(kept(&words, &mut seen, &(memory.0, memory.1[..63].to_vec())), []);
+    }
+
+    proptest! {
+        #[test]
+        fn what_was_seen_before_changes_nothing_of_what_is_kept(
+            calls in vec(
+                (
+                    // How deep the stack is, where the code ends, and what of
+                    // the memory changes: words at their places.
+                    0u64..0x5000,
+                    prop_oneof![9 => Just(0x50_0000u64), 1 => 0x40_0000u64..0x60_0000],
+                    vec((0usize..2560, prop_oneof![
+                        Just(0u64),
+                        0x3f_fff0..0x50_0010u64,
+                        0x7f00_0000..0x7f00_5100u64,
+                    ]), 0..40),
+                ),
+                1..30,
+            ),
+        ) {
+            const TOP: u64 = 0x7f00_5000;
+            let mut memory = vec![0u64; 2560];
+            let mut groups = [Looked::NONE; Looked::MOST];
+            let mut seen = Seen::new(&mut groups[..]);
+            for (deep, code_end, changes) in calls {
+                for (place, word) in changes {
+                    memory[place] = word;
+                }
+                let sp = TOP - deep / 8 * 8;
+                let words = Words { code: (0x40_0000, code_end), stack: (sp, TOP) };
+                let at = sp / 512 * 512;
+                let from = ((at - (TOP - 0x5000)) / 8) as usize;
+                let part = (at, memory[from..].to_vec());
+                let found = kept(&words, &mut seen, &part);
+                prop_assert_eq!(&found, &by_the_rule(&words, &part));
+                prop_assert_eq!(&found, &kept(&words, &mut Seen::new(&mut []), &part));
+            }
+        }
     }
 
     #[test]

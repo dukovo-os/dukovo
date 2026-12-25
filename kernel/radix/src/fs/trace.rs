@@ -53,7 +53,7 @@ use radix_abi::trace::{
 use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
 use radix_mm::Kmalloc;
-use radix_posix::trace::{self as rules, Told, Words};
+use radix_posix::trace::{self as rules, Group, Looked, Seen, Told, Words};
 use radix_sync::SpinLock;
 use radix_vfs::{KArc, Slice};
 
@@ -80,6 +80,11 @@ const _: () = assert!(TRACE_RECORD_MAX.is_multiple_of(8));
 
 /// How much of a stack is read at a time for the words of it in a record.
 const STACK_PART: usize = 2048;
+const _: () = assert!(STACK_PART.is_multiple_of(size_of::<Group>()));
+
+/// How many threads of a process a trace remembers the stacks of, 16 KiB for
+/// each. Of more threads than that some are looked at whole at each call.
+const STACKS_MOST: usize = 16;
 
 /// The bytes that say where a call was made in a trace of all calls,
 /// without mappings, and the part of the stack that is looked at behind the
@@ -140,6 +145,60 @@ struct Code {
     end: AtomicU64,
     /// Whether the files are to be looked for again, and told of.
     moved: AtomicBool,
+    /// What the stacks of the process's threads held at their last calls, by
+    /// the thread's number. One is taken out while its thread looks at its
+    /// stack. A leaf lock, held for one look at the list, which has room for
+    /// [`STACKS_MOST`].
+    stacks: SpinLock<alloc::vec::Vec<(u64, Option<Stack>), Kmalloc>>,
+}
+
+/// What a thread's stack held.
+type Stack = Seen<alloc::vec::Vec<Looked, Kmalloc>>;
+
+impl Code {
+    /// Code that is still to be looked for.
+    fn new() -> Result<Code, Status> {
+        let mut stacks = alloc::vec::Vec::new_in(heap());
+        stacks.try_reserve_exact(STACKS_MOST).map_err(|_| Kernel::NoMemory.status(0))?;
+        Ok(Code {
+            start: AtomicU64::new(0),
+            end: AtomicU64::new(0),
+            moved: AtomicBool::new(true),
+            stacks: SpinLock::new(stacks),
+        })
+    }
+
+    /// Takes what the stack of the thread `thread` held at its last call;
+    /// nothing for its first, and one that remembers nothing without memory.
+    fn take_stack(&self, thread: u64) -> Stack {
+        let mut stacks = self.stacks.lock();
+        let held = stacks.iter_mut().find(|(of, _)| *of == thread);
+        if let Some(held) = held.and_then(|(_, stack)| stack.take()) {
+            return held;
+        }
+        drop(stacks);
+        let looked = radix_mm::bytes::filled(Looked::NONE, Looked::MOST, heap());
+        Seen::new(looked.unwrap_or_else(|_| alloc::vec::Vec::new_in(heap())))
+    }
+
+    /// Puts back what the stack of the thread `thread` holds now.
+    fn put_stack(&self, thread: u64, stack: Stack) {
+        let mut stacks = self.stacks.lock();
+        let gone = match stacks.iter_mut().find(|(of, _)| *of == thread) {
+            Some((_, place)) => place.replace(stack),
+            None => match stacks.push_within_capacity((thread, Some(stack))) {
+                Ok(_) => None,
+                Err(held) => {
+                    // The other thread ended, or has to begin anew.
+                    let place = thread as usize % stacks.len();
+                    core::mem::replace(&mut stacks[place], held).1
+                }
+            },
+        };
+        // Its memory goes once the lock does.
+        drop(stacks);
+        drop(gone);
+    }
 }
 
 /// Room for `most` keys.
@@ -257,8 +316,7 @@ fn begin_trace(
         let of = if flags.contains(TraceFlags::REFUSED) {
             CallersOf::Refusals(keys(TRACE_CALLERS_MAX)?)
         } else {
-            let (start, end) = (AtomicU64::new(0), AtomicU64::new(0));
-            CallersOf::Calls(Code { start, end, moved: AtomicBool::new(true) })
+            CallersOf::Calls(Code::new()?)
         };
         Some(Callers { process: target.number(), user: user.process.user(), of })
     } else {
@@ -660,18 +718,22 @@ fn put_words(
     let words_at = at + TraceCaller::SIZE + mappings * Mapping::SIZE;
     bytes.truncate(words_at);
     zeros(bytes, words_at);
-    let most = sp.saturating_add(TRACE_STACK_MAX);
-    let end = user.space().region_end(sp).unwrap_or(sp).min(most);
+    let top = user.space().region_end(sp).unwrap_or(sp);
     let words = Words {
         code: (code.start.load(Ordering::Relaxed), code.end.load(Ordering::Relaxed)),
-        stack: (sp, end),
+        stack: (sp, top),
     };
+    // It is looked at in whole groups of words, the first of which may begin
+    // below the stack pointer, on the same page.
+    let mut from = sp - sp % size_of::<Group>() as u64;
+    let end = top.min(from.saturating_add(TRACE_STACK_MAX));
     // The words are looked at where they stay, behind those kept before
     // them, for which room was made above.
-    zeros(bytes, words_at + (MOST * size_of::<u64>()).min((end - sp) as usize) + STACK_PART);
+    zeros(bytes, words_at + (MOST * size_of::<u64>()).min((end - from) as usize) + STACK_PART);
     let (place, _) = bytes[words_at..].as_chunks_mut::<{ size_of::<u64>() }>();
     let mut count = 0;
-    let mut from = sp;
+    let thread = running_id();
+    let mut seen = code.take_stack(thread);
     // A stack pointer that is none leads nowhere.
     while sp.is_multiple_of(8) && from < end && count < MOST {
         let part = STACK_PART.min((end - from) as usize);
@@ -680,9 +742,10 @@ fn put_words(
         if !Arch::copy_from_user(part.as_flattened_mut(), from) {
             break;
         }
-        count = MOST.min(count + words.keep(from - sp, part));
+        count = MOST.min(count + words.keep(&mut seen, from, part));
         from += STACK_PART as u64;
     }
+    code.put_stack(thread, seen);
     bytes.truncate(words_at + count * size_of::<u64>());
     put_caller(&mut bytes[at..], registers, spent_ns, [mappings, 0, count]);
     bytes.len() - at
