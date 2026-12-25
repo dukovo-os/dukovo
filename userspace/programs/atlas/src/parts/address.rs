@@ -139,6 +139,8 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
             | Where::Search(_)
             | Where::Photos(_) => None,
         };
+        // Where there is no room for both, the name ends sooner.
+        let behind = behind.map(|arrow| arrow.shrink_priority(1));
         row(row![self::step(atlas, pane, step), behind]).key(at)
     });
     let empty = said(pane, OnAddress::Edit);

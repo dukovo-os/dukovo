@@ -5,7 +5,8 @@
 
 use dukui::access::Role;
 use dukui::prelude::*;
-use dukui::testing::TestApp;
+use dukui::testing::{TestApp, Variants};
+use dukui::widget::Direction;
 use file_kit::places::Where;
 
 use crate::kept::Kept;
@@ -54,6 +55,18 @@ fn numbered_names_show_beside_the_old_ones_as_they_are_typed() {
     app.expect(Role::ListItem, "a.txt becomes Lake 1.txt");
     app.expect(Role::ListItem, "b.txt becomes Lake 2.txt");
     assert!(can_rename(&mut app, 2));
+}
+
+#[test]
+fn the_sheet_looks_as_drawn_and_fits_a_small_screen() {
+    let scratch = Scratch::new();
+    let mut app = sheet(&scratch, &["IMG_1.jpg", "IMG_2.jpg", "IMG_3.jpg"]);
+    typed(&mut app, "Name", "At the lake {n}");
+    app.settle();
+    app.find(Role::Dialog, "Rename 3 items").snapshot("rename-many");
+    app.resize(640, 480);
+    let large = Variants::one(Scheme::Light, 200, Direction::LeftToRight);
+    app.snapshot_in("rename-many-small", large);
 }
 
 #[test]

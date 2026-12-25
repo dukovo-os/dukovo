@@ -135,7 +135,7 @@ impl Stage {
     }
 
     /// These computers share files from now on.
-    fn computers(&mut self, computers: &[Computer]) {
+    pub(crate) fn computers(&mut self, computers: &[Computer]) {
         let key = ("file-kit.computers", self.home.network());
         let mut stream = self.app.stream(key);
         stream.connect();
@@ -181,7 +181,7 @@ pub(crate) fn place(typed: &str, state: State) -> Place {
     }
 }
 
-fn computer(name: &str, offers: Kind, is_windows: bool) -> Computer {
+pub(crate) fn computer(name: &str, offers: Kind, is_windows: bool) -> Computer {
     let host = name.split(' ').next().unwrap().to_lowercase();
     Computer { name: name.into(), host, at: None, is_windows, offers: vec![(offers, None)] }
 }

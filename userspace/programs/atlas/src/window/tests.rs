@@ -413,6 +413,21 @@ mod two_folders {
     }
 
     #[test]
+    fn the_arrow_behind_a_long_name_stays_whole() {
+        let home = home();
+        let name = "What we wrote to each other in the years before the war";
+        home.folder(name);
+        let mut app = atlas(&home, name);
+        let arrow = format!("Folders in {name}");
+        let whole = app.find(Role::PopupButton, &arrow).place().unwrap();
+        app.press("Ctrl+\\");
+        app.resize(700, 480);
+        app.settle();
+        let beside = app.find_nth(Role::PopupButton, &arrow, 0).place().unwrap();
+        assert_eq!(beside[2], whole[2]);
+    }
+
+    #[test]
     fn a_narrow_list_lets_the_kind_go_first_and_the_name_never() {
         let home = home();
         let mut app = atlas(&home, "documents/letters");

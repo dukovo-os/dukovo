@@ -24,7 +24,7 @@ atlas-close-tab = Close { $name }
 # The address.
 atlas-steps-above = The folders above
 atlas-folders-in = Folders in { $name }
-atlas-places = Places
+atlas-places = Go to a place
 atlas-drives = Drives
 atlas-address-nothing = Type where to go, such as ~/documents
 atlas-address-no-folder = Atlas cannot open addresses that begin with “{ $kind }”

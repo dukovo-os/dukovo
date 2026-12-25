@@ -7,7 +7,7 @@ use dukui::access::Role;
 use file_work::network::Secret as Typed_;
 
 use super::*;
-use crate::network::tests::{Stage, place};
+use crate::network::tests::{Stage, computer, place};
 use crate::scratch::Scratch;
 
 /// A window at the home, which has a folder that every place leads to.
@@ -69,6 +69,55 @@ fn an_address_leads_to_a_folder_once_the_computer_knows_who_it_is() {
     stage.wait("not there", |stage| stage.title() == "films");
     stage.app.expect(Role::Row, "heat.mkv");
     stage.app.expect_none(Role::Heading, "nas asks who you are");
+}
+
+/// The keys of the boot test atlas-network: from the page Network to a
+/// computer that asks who somebody is, and by an address to one that is new.
+#[test]
+fn keys_alone_lead_to_a_computer() {
+    let mut stage = stage();
+    stage.app.press("ctrl+l");
+    stage.app.type_text("network\n");
+    stage.wait("not on the page", |stage| stage.title() == "Network");
+    stage.computers(&[computer("nas", Kind::Smb, false)]);
+    stage.app.type_text("nas");
+    let asks =
+        |name: &str| Say::SignIn { name: name.into(), is_wrong: name == "dana", guests: false };
+    stage.other.says(asks("alex"));
+    stage.app.press("enter");
+    waits_for(&mut stage, Role::Heading, "nas asks who you are");
+    stage.app.press("shift+tab");
+    stage.app.press("ctrl+a");
+    stage.app.type_text("dana\tnot the password");
+    stage.other.says(asks("dana"));
+    stage.app.press("enter");
+    stage.wait("not asked", |stage| stage.other.asked().len() == 2);
+    stage.wait("not said", |stage| {
+        let field = stage.app.find(Role::PasswordField, "Password");
+        field.description().contains("The name or the password is not right")
+    });
+    stage.app.type_text("beyond the mirror");
+    connected(&mut stage);
+    stage.app.press("enter");
+    stage.wait("not there", |stage| stage.title() == "films");
+    let password = Typed_("beyond the mirror".into());
+    let sign_in = SignIn::Name { name: "dana".into(), password, keep: true };
+    assert_eq!(stage.other.connects().sign_in, Some(sign_in));
+
+    stage.app.press("ctrl+l");
+    stage.app.type_text("sftp://dana@nas\n");
+    let new = Say::HostKey { fingerprint: "SHA256:q7Xv9dKe".into(), kind: "ED25519".into() };
+    stage.other.says(new);
+    waits_for(&mut stage, Role::Heading, "You have not met nas before");
+    stage.app.press("tab");
+    stage.other.says(asks("dana"));
+    stage.app.press("enter");
+    waits_for(&mut stage, Role::Heading, "nas asks who you are");
+    assert_eq!(stage.other.connects().host_key.as_deref(), Some("SHA256:q7Xv9dKe"));
+    stage.app.type_text("painted roses");
+    connected(&mut stage);
+    stage.app.press("enter");
+    stage.wait("not there", |stage| !stage.app.has(Role::Heading, "nas asks who you are"));
 }
 
 #[test]
