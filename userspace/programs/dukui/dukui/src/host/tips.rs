@@ -139,19 +139,24 @@ impl WindowHost {
         if !matches!(kind.name(), "button" | "toggle" | "split_button" | "command_bar_icon") {
             return None;
         }
-        self.command_tip(kind.command()?)
+        self.command_tip(kind.command()?, kind.shows_label() && node.children.is_empty())
     }
 
     /// What a control placed with `act` says: its command's tooltip, or its
-    /// label, and its first shortcut.
-    fn command_tip(&self, act: &Act) -> Option<Tip> {
+    /// label, and its first shortcut. Where the control `shows` the label, a
+    /// tip that has no more to say than that does not come.
+    fn command_tip(&self, act: &Act, shows: bool) -> Option<Tip> {
         let command = &*act.command;
         if command.attributes().internal || command.message().is_none() {
             return None;
         }
         let env = self.tree.env();
-        let words = env.command_attribute(command, "tooltip").unwrap_or_else(|| env.label(command));
+        let more = env.command_attribute(command, "tooltip");
         let keys = command_keys(&self.keys.keymap, command, command.attributes().shortcuts);
+        if shows && more.is_none() && keys.is_empty() {
+            return None;
+        }
+        let words = more.unwrap_or_else(|| env.label(command));
         Some(Tip::Words(match keys.first() {
             Some(keys) => format!("{words} ({})", keymap::spelled(keys)),
             None => words,

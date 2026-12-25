@@ -54,34 +54,12 @@ pub enum Mark {
     Code,
 }
 
-/// Which text token a role draws in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
-    Body,
-    Instruction,
-    Category,
-    Caption,
-    Link,
-}
-
-impl Tone {
-    fn token(self) -> Token {
-        match self {
-            Tone::Body => Token::Text,
-            Tone::Instruction => Token::Instruction,
-            Tone::Category => Token::Category,
-            Tone::Caption => Token::Muted,
-            Tone::Link => Token::Link,
-        }
-    }
-}
-
 /// What a text is, as the view describes it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WordsKind {
     text: Text,
     style: TextStyle,
-    tone: Tone,
+    color: Token,
     level: Option<u8>,
     options: Options,
     marks: Vec<(Range<usize>, Mark)>,
@@ -108,7 +86,7 @@ pub fn text(words: impl Into<Text>) -> Words {
     let kind = WordsKind {
         text: words.into(),
         style: TextStyle::body(),
-        tone: Tone::Body,
+        color: Token::Text,
         level: None,
         options: Options::default(),
         marks: Vec::new(),
@@ -118,9 +96,9 @@ pub fn text(words: impl Into<Text>) -> Words {
 }
 
 impl Words {
-    fn role(mut self, style: TextStyle, tone: Tone, level: Option<u8>) -> Words {
+    fn role(mut self, style: TextStyle, color: Token, level: Option<u8>) -> Words {
         self.0.style = style;
-        self.0.tone = tone;
+        self.0.color = color;
         self.0.level = level;
         self
     }
@@ -129,58 +107,58 @@ impl Words {
     /// screen reader.
     #[must_use]
     pub fn heading(self) -> Words {
-        self.role(TextStyle::heading(), Tone::Instruction, Some(1))
+        self.role(TextStyle::heading(), Token::Instruction, Some(1))
     }
 
     /// The main instruction as a heading of `level`, from 1, for the
     /// deeper headings of long pages.
     #[must_use]
     pub fn heading_level(self, level: u8) -> Words {
-        self.role(TextStyle::heading(), Tone::Instruction, Some(level.max(1)))
+        self.role(TextStyle::heading(), Token::Instruction, Some(level.max(1)))
     }
 
     /// A group header (15/20).
     #[must_use]
     pub fn group_header(self) -> Words {
-        self.role(TextStyle::group_header(), Tone::Instruction, None)
+        self.role(TextStyle::group_header(), Token::Instruction, None)
     }
 
     /// A category heading (15/20 semibold).
     #[must_use]
     pub fn category(self) -> Words {
-        self.role(TextStyle::category(), Tone::Category, None)
+        self.role(TextStyle::category(), Token::Category, None)
     }
 
     /// A caption (12/16) in the muted color.
     #[must_use]
     pub fn caption(self) -> Words {
-        self.role(TextStyle::caption(), Tone::Caption, None)
+        self.role(TextStyle::caption(), Token::Muted, None)
     }
 
     /// The color of a link, in the size it has: for words inside something
     /// that is pressed as a whole.
     #[must_use]
     pub fn link(mut self) -> Words {
-        self.0.tone = Tone::Link;
+        self.0.color = Token::Link;
         self
     }
 
     /// Code and fixed-width text (12/18 in the mono family).
     #[must_use]
     pub fn mono(self) -> Words {
-        self.role(TextStyle::mono(), Tone::Body, None)
+        self.role(TextStyle::mono(), Token::Text, None)
     }
 
     /// A large number on its own (32/40 light).
     #[must_use]
     pub fn display(self) -> Words {
-        self.role(TextStyle::display(), Tone::Body, None)
+        self.role(TextStyle::display(), Token::Text, None)
     }
 
     /// A style of the app's own, for its own content.
     #[must_use]
     pub fn style(self, style: TextStyle) -> Words {
-        self.role(style, Tone::Body, None)
+        self.role(style, Token::Text, None)
     }
 
     /// Ends a long line with an ellipsis instead of wrapping it.
@@ -233,6 +211,16 @@ impl Words {
             }
             self.0.marks.push((range, mark));
         }
+        self
+    }
+
+    /// Draws the text in the color `token`, in the style it has: red for a
+    /// name that cannot be given, amber for a drive that is nearly full. The
+    /// words have to say it too, since a color alone tells nothing to many.
+    /// A role that is set after this has its own color.
+    #[must_use]
+    pub fn color(mut self, token: Token) -> Words {
+        self.0.color = token;
         self
     }
 
@@ -289,7 +277,7 @@ impl WordsWidget {
     /// Draws the letters: those that the message is filled in with in their
     /// own color, if they have one.
     fn paint_letters(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, laid: &Laid) {
-        let (origin, ink) = (cx.bounds().origin, cx.ink(self.kind.tone.token()));
+        let (origin, ink) = (cx.bounds().origin, cx.ink(self.kind.color));
         let Some(token) = self.kind.filled_in.filter(|_| !self.filled_in.is_empty()) else {
             laid.paint(painter, origin, ink, Antialias::Gray);
             return;
@@ -380,7 +368,7 @@ impl AnyWidget for WordsWidget {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let Some(laid) = &self.laid else { return };
         let origin = cx.bounds().origin;
-        let ink = cx.ink(self.kind.tone.token());
+        let ink = cx.ink(self.kind.color);
         paint_marks(cx, painter, laid, origin, &self.kind.marks);
         for (range, _) in self.kind.marks.iter().filter(|(_, mark)| *mark == Mark::Underline) {
             underline(painter, laid, origin, range.clone(), ink);

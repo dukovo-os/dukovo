@@ -188,7 +188,7 @@ pub use controls::{
     CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Mark, Meter, NextKeys, NumberField,
     Picture, Presence, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, Toggle,
     TokenField, TokenLook, Words, avatar, avatar_stack, button, calendar, canvas, card, choice,
-    choices, combo_field, double_tap_at, image, keys_label, meter, next_keys, number_field,
+    choices, combo_field, double_tap_at, facts, image, keys_label, meter, next_keys, number_field,
     password_field, pen_gesture, progress, search_field, slider, status_page, stepper, swatch,
     text, text_area, text_editor, text_field, toggle, token_field,
 };
@@ -213,7 +213,9 @@ pub use file::{
 };
 pub use icon::icon;
 pub use keys::{Iter as KeysIter, Keys};
-pub use layout::{Adaptive, Pane, Room, Split, adaptive, col, pane, responsive, row, split, wrap};
+pub use layout::{
+    Adaptive, Inset, Pane, Room, Split, adaptive, col, pane, responsive, row, row_ends, split, wrap,
+};
 pub use memory::TrimLevel;
 pub use model::{Model, Read, Shared};
 pub use network::{Connectivity, Network};
@@ -244,8 +246,8 @@ pub use sorted::{Rebuilding, Sorted};
 pub use standard::{Standard, StandardGroup};
 pub use stored::{Stored, StoredFile, StoredStatus};
 pub use subscription::{
-    Backoff, Connection, Subscription, Subscriptions, at, changed_keys, changes, every, frames,
-    service, watch,
+    Backoff, Connection, Subscription, Subscriptions, after, at, changed_keys, changes, every,
+    frames, service, watch,
 };
 pub use system_event::SystemEvent;
 pub use task::{Priority, Progress, Report, Sender, Spawning, TaskEnd};

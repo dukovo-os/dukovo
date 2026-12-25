@@ -21,6 +21,10 @@ sends an item that was removed.
 - `every(interval, make)` fires at once, then each time the clock reaches a
   whole interval, so a clock and a mail check wake the machine once.
 - `at(time, make)` fires once.
+- `after(delay, make)` fires once too, so long after the state first asked
+  for it: for a sheet that shows only when something takes a while. A pause
+  in typing is `after(delay, make).key(typed)`, which begins anew with each
+  letter.
 - `.tolerance(late)` lets a timer wait for a wake-up the machine makes
   anyway, and `.precise()` gives up sharing wake-ups.
 - `frames(make)` fires before each frame, for an animation the app draws
@@ -31,7 +35,7 @@ sends an item that was removed.
 `system::today()` is the date in the person's time zone. A view that reads
 it is built again after midnight.
 
-`at`, `every` and `frames` pass the time or the frame to `make`. Two
+`at`, `after`, `every` and `frames` pass the time or the frame to `make`. Two
 subscriptions that would be the same need different `.key(..)`s.
 
 ## Streams and reconnection

@@ -266,8 +266,8 @@ impl Layer {
 
     /// Its layer's element, at the window's `text_size` points to a
     /// logical pixel, laid out in a room no larger than `screen`, and a
-    /// dialog in one no larger than `beside`, the room its window has beside
-    /// the taskbar, if it is known.
+    /// dialog or a menu in one no larger than `beside`, the room its window
+    /// has beside the taskbar, if it is known.
     fn node(&self, text_size: f64, screen: Option<Points>, beside: Option<Points>) -> Rc<Node> {
         let place = match self.kind {
             SurfaceKind::Popup { .. } => self.place,
@@ -280,7 +280,7 @@ impl Layer {
             size: self.size.map(|size| Size::new(logical(size.width), logical(size.height))),
             measured: Rc::clone(&self.measured),
             dialog,
-            screen: beside.filter(|_| dialog).or(screen),
+            screen: beside.filter(|_| dialog || self.is_menu()).or(screen),
             holders: self.holders.clone(),
         };
         let children = vec![Element::<()>::from_rc(Rc::clone(&self.content))];
@@ -318,7 +318,7 @@ pub(super) struct Surfaces {
     /// to be ended for (`behind_dialog`).
     modal_opened: bool,
     /// The room the window had beside the taskbar as the stack last showed,
-    /// which its dialogs were laid out in.
+    /// which its dialogs and its menus were laid out in.
     beside: Option<Points>,
     /// The window's frame timing, which its popups are drawn by.
     timing: Option<FrameTiming>,
@@ -1862,8 +1862,8 @@ struct LayerKind {
     measured: Rc<Cell<Option<Size>>>,
     /// Whether it is a dialog's, which is measured within its window.
     dialog: bool,
-    /// The screen's size in points, or what a dialog has of it beside the
-    /// taskbar, which no surface is larger than,
+    /// The screen's size in points, or what a dialog or a menu has of it
+    /// beside the taskbar, which no surface is larger than,
     /// where the platform knows it.
     screen: Option<Points>,
     /// Whose view the widget that shows the surface is in.

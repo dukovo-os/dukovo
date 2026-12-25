@@ -695,7 +695,9 @@ impl Component for Two {
     type Command = Cmd;
 
     fn view(&self) -> Element<Cmd> {
-        let one = button(Cmd::Keep).context_menu(crate::context_menu![menu::item(Cmd::Pick)]);
+        let one = button(Cmd::Keep)
+            .tooltip(Text::verbatim("Keeps the notes"))
+            .context_menu(crate::context_menu![menu::item(Cmd::Pick)]);
         // The menu does not reach the other.
         crate::row![one, button(Cmd::Save)].spacing(400.0).into_element()
     }

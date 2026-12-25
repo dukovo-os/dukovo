@@ -19,6 +19,7 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
 
+use super::rolls::Rolls;
 use crate::command::label_message;
 use crate::element::Act;
 use crate::i18n::Translations;
@@ -208,6 +209,8 @@ pub(crate) struct Link {
     typed: RefCell<(String, Duration)>,
     /// The item of this menu the pointer is on, and when it came there.
     pointed: Cell<Option<(usize, Duration)>>,
+    /// How far this menu is scrolled.
+    rolls: Rolls,
 }
 
 impl Link {
@@ -220,6 +223,7 @@ impl Link {
             origin: Rc::default(),
             typed: RefCell::default(),
             pointed: Cell::default(),
+            rolls: Rolls::default(),
         })
     }
 
@@ -232,6 +236,7 @@ impl Link {
             origin: Rc::clone(&parent.origin),
             typed: RefCell::default(),
             pointed: Cell::default(),
+            rolls: Rolls::default(),
         })
     }
 
@@ -298,6 +303,11 @@ impl Link {
     /// The item of this menu the pointer is on, and since when.
     pub(crate) fn pointed(&self) -> Option<(usize, Duration)> {
         self.pointed.get()
+    }
+
+    /// How far this menu is scrolled, where it is higher than its room.
+    pub(super) fn rolls(&self) -> &Rolls {
+        &self.rolls
     }
 
     /// Notes the component whose methods build the chain's lazy menus.

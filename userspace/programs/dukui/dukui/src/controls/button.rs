@@ -181,6 +181,10 @@ impl ElementKind for ButtonKind {
         Some(&self.act)
     }
 
+    fn shows_label(&self) -> bool {
+        !self.icon_only
+    }
+
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(ButtonWidget::new(self.clone(), cx.env))
     }

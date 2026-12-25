@@ -752,6 +752,10 @@ impl ElementKind for ButtonKind {
         self.split.as_ref()
     }
 
+    fn shows_label(&self) -> bool {
+        true
+    }
+
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         let shown = match &self.split {
             Some(act) => Shown::of(cx.env, act),

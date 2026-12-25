@@ -20,10 +20,20 @@ direction. A child may be an `Option`, and `None` takes no room.
 
 - `.spacing(..)` is the gap between children and `.padding(..)` the room
   around them. Both take a step of the spacing grid: `Space::Related` for
-  things that belong together, `Space::Margin` for a window's edge.
+  things that belong together, `Space::Margin` for a window's edge. Room
+  that is not the same on each side is an `Inset`: `Inset::of(4.0, 8.0)`
+  has 4 above and below and 8 at both ends of the line, and
+  `.start(20.0)` sets one side of it.
 - `.width(Length::Fill)` and `.height(Length::Fill)` take what is left.
   `.min_width(px)` keeps a column from getting narrower.
-- `spacer()` pushes what follows to the end.
+- `.height_of(other)` has an element as high as another one would be, with
+  letters of any size.
+- `spacer()` pushes what follows to the end. `row_ends(start, end)` does that
+  with two parts, and puts the second beneath the first where the line is too
+  short for both, as with large text.
+
+`facts([(label, value), ..])` lists what is known of something: labels in one
+column, what they say in the other.
 
 `grid`, `grid_auto`, `wrap` and `stack` cover grids, rows that wrap and
 elements laid over one another.
@@ -67,7 +77,9 @@ fn summary<C: 'static>(count: usize) -> Element<C> {
 }
 ```
 
-`.max_lines(n)` cuts long text after `n` lines.
+`.max_lines(n)` cuts long text after `n` lines. `.color(token)` draws it in a
+color of the theme, such as `Token::Bad` for what cannot be. Say it in the
+words too, since many people do not see the color.
 
 ## Translated text
 

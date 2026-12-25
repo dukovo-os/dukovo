@@ -26,7 +26,7 @@ use dukui_tokens::Resolved;
 use toml::Table;
 
 use super::tests::{Cmd, E, locked};
-use super::{Mark, button, image, progress, swatch, text, toggle};
+use super::{Mark, button, facts, image, progress, swatch, text, toggle};
 use crate::element::Element;
 use crate::image::{Alpha, DEFAULT_BUDGET, Image, ImageSource, Pictures};
 use crate::layout::{Length, Size};
@@ -220,6 +220,19 @@ fn text_in_its_variants() {
     .padding(8.0)
     .spacing(3.0);
     sheets("text", Size::new(170.0, 330.0), &view);
+}
+
+#[test]
+fn facts_in_their_variants() {
+    let words = |words: &'static str| text(Text::verbatim(words)).into_element();
+    let owner = row![words("Alice"), button(Cmd::Save)].spacing(8.0);
+    let view: E = col![facts([
+        (Text::verbatim("Size"), words("2.1 MB")),
+        (Text::verbatim("Where it is"), words("In a folder whose name takes more than a line")),
+        (Text::verbatim("Owner"), owner),
+    ])]
+    .padding(8.0);
+    sheets("facts", Size::new(260.0, 150.0), &view);
 }
 
 #[test]

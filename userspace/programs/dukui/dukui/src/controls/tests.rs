@@ -246,6 +246,8 @@ fn text_is_drawn_in_the_color_of_its_role() {
     assert!(has_ink(col![text(words()).caption()], "muted"));
     assert!(has_ink(col![text(words()).category()], "category"));
     assert!(has_ink(col![text(words()).heading()], "instruction"));
+    let bold = TextStyle::body().size(30.0);
+    assert!(has_ink(col![text(words()).style(bold).color(Token::Bad)], "bad"));
 }
 
 #[test]

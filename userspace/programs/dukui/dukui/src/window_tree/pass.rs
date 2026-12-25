@@ -32,7 +32,7 @@ use dukui_render::geometry::{self, Point, Rect, Size, Vector};
 
 use super::env::{Direction, Env, Inherited};
 use super::motion::MotionBook;
-use crate::layout::Align;
+use crate::layout::{Align, Sides};
 use crate::log;
 use crate::modifiers::Modifiers;
 use crate::reconcile::Retained;
@@ -85,7 +85,7 @@ pub(crate) struct Laid {
     /// The size its widget chose, before a quarter turn.
     pub(crate) content: Size,
     /// Its padding on each side.
-    pub(crate) padding: f64,
+    pub(crate) padding: Sides,
     /// Which way its content runs.
     pub(crate) direction: Direction,
     /// Where its parent placed it, from the parent's start corner.
@@ -229,9 +229,10 @@ fn lay_out_once(
     let modifiers = Rc::clone(&node.modifiers);
     let inside = around.inside(pass.env, &modifiers);
     let outer = outer_room(&modifiers, room);
-    let padding = modifiers.padding.map_or(0.0, |gap| gap.px(inside.tokens));
+    let padding = modifiers.padding.map_or_default(|inset| inset.px(inside.tokens));
     let turned = modifiers.turns() % 2 == 1;
-    let mut inner = outer.deflate(2.0 * padding, 2.0 * padding);
+    let pads = padding.both();
+    let mut inner = outer.deflate(pads.width, pads.height);
     if turned {
         inner = inner.swapped();
     }
@@ -256,8 +257,7 @@ fn lay_out_once(
     laid.direction = inside.direction;
     laid.children = node.children.len();
     let turned_content = if turned { Size::new(content.height, content.width) } else { content };
-    let wanted =
-        Size::new(turned_content.width + 2.0 * padding, turned_content.height + 2.0 * padding);
+    let wanted = Size::new(turned_content.width + pads.width, turned_content.height + pads.height);
     let measure = Measure { size: outer.fit(wanted), wanted };
     node.laid.arranged = Some((room, measure));
     node.dirty.layout = false;
@@ -337,7 +337,7 @@ pub(crate) fn baseline(node: &Retained) -> Option<f64> {
         return None;
     }
     let widget = node.state.as_ref()?;
-    Some(widget.baseline()? + node.laid.padding)
+    Some(widget.baseline()? + node.laid.padding.top)
 }
 
 /// Gives `node` and the nodes below it their places in the window: `outer`
@@ -383,14 +383,7 @@ pub(crate) fn settle(
 /// Where the widget of `node`, which is at `outer`, lays out and draws:
 /// inside its padding, before its quarter turns, along `around`.
 fn content_place(node: &Retained, outer: Rect, around: Direction) -> Rect {
-    let padding = node.laid.padding;
-    let padded = Rect::new(
-        outer.origin + Vector::new(padding, padding),
-        Size::new(
-            (outer.width() - 2.0 * padding).max(0.0),
-            (outer.height() - 2.0 * padding).max(0.0),
-        ),
-    );
+    let padded = node.laid.padding.inside(outer, around);
     let area = if node.modifiers.turns() % 2 == 1 {
         let size = Size::new(padded.height(), padded.width());
         let center = padded.center();

@@ -568,7 +568,7 @@ impl TestApp {
     /// Has the window server say, before the next size it gives the window,
     /// that the window shows whole on its screen beside the taskbar where it
     /// is no larger than `width` by `height` points.
-    pub(super) fn set_room(&mut self, width: u32, height: u32) {
+    pub(crate) fn set_room(&mut self, width: u32, height: u32) {
         self.start();
         let engine = self.engine_mut();
         let room = Event::Room { window: engine.window(), size: Size { width, height } };
