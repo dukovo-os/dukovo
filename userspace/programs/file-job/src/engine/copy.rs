@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Copies. A file is written beside its place and named at the end; files
-//! are gathered in a batch, so that small ones are written four at once and
-//! a drive that can be taken out is written out once for many.
+//! are gathered in a batch, so that small ones are written several at once
+//! where that is quicker, and a drive that can be taken out is written out
+//! once for many.
 
 use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use file_work::names;
 use file_work::plan::{Item, Moment, Seen, Step};
@@ -30,10 +32,12 @@ const PIECE: usize = if cfg!(test) { 8 } else { 1 << 20 };
 /// What is looked at when a file has holes: a hole is kept where this much
 /// is empty.
 const GRAIN: usize = if cfg!(test) { 4 } else { 64 << 10 };
-/// Files up to this size are copied several at once.
+/// Files up to this size are copied together.
 const SMALL: u64 = if cfg!(test) { 16 } else { 1 << 20 };
-/// How many at once, on a drive that does not turn.
+/// How many at once, where threads wait for the drive.
 const AT_ONCE: usize = 4;
+/// Of how many batches one is copied by one thread, to see whether it waits.
+const LOOK_EVERY: u32 = if cfg!(test) { 3 } else { 12 };
 /// How many small files, or bytes of them, wait to be copied together.
 const TOGETHER: (usize, u64) = if cfg!(test) { (3, 40) } else { (64, 16 << 20) };
 /// How many files or bytes a drive that can be taken out holds in memory
@@ -146,6 +150,34 @@ impl<F: Files> Default for Batch<F> {
 impl<F: Files> Batch<F> {
     pub(super) fn is_empty(&self) -> bool {
         self.ends.is_empty()
+    }
+}
+
+/// How many threads copy a batch of small files.
+///
+/// Several are quicker while each waits for the drive. With the files in
+/// memory they would wait for one another, as names are made in a folder one
+/// after the other: that takes as long as one thread does, and twice the
+/// processor's time.
+#[derive(Debug, Default)]
+pub(super) struct Crew {
+    /// Whether the last batch that one thread copied had it wait.
+    waits: bool,
+    /// How many batches were copied since.
+    since: u32,
+}
+
+impl Crew {
+    /// How many are to copy the next batch.
+    fn next(&mut self) -> usize {
+        self.since += 1;
+        if self.waits && self.since < LOOK_EVERY { AT_ONCE } else { 1 }
+    }
+
+    /// Takes that one thread copied a batch in `took` and worked for
+    /// `worked` of it.
+    fn saw(&mut self, took: Duration, worked: Duration) {
+        *self = Crew { waits: worked < took * 3 / 4, since: 0 };
     }
 }
 
@@ -731,7 +763,13 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 |at: &At<F>| self.drives.get(&at.id.0).is_some_and(|(_, drive)| drive.spins);
             known(&part.from) || known(&part.into)
         });
-        let outcomes = copy_together(self, &parts, if spins { 1 } else { AT_ONCE });
+        // One head goes to one place at a time.
+        let threads = if spins { 1 } else { self.crew.next() };
+        let (began, worked) = (Instant::now(), self.files.worked());
+        let outcomes = copy_together(self, &parts, threads);
+        if threads == 1 {
+            self.crew.saw(began.elapsed(), self.files.worked().saturating_sub(worked));
+        }
         let mut outcomes = outcomes.into_iter();
         let mut halted = None;
         let mut left = VecDeque::with_capacity(ends.len());
@@ -815,7 +853,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let (bytes, written) = (self.pace.bytes, self.batch.written);
         let rules = self.rules();
         let files = self.files;
-        let copied = copy_part(files, part, &rules, &mut |piece| {
+        let copied = copy_part(files, part, &rules, &mut Vec::new(), &mut |piece| {
             self.wrote(piece);
             if self.batch.fleeting && self.batch.written >= HOLDS.1 {
                 files.write_out(&part.into.folder)?;
@@ -1065,17 +1103,20 @@ fn copy_together<F: Files, T: Talk>(
     threads: usize,
 ) -> Vec<Result<Copied, Fault>> {
     let (files, rules) = (job.files, job.rules());
-    let copy = |part: &Part<F>| copy_part(files, part, &rules, &mut |_| Ok(()));
+    let copy = |part: &Part<F>, buffer: &mut Vec<u8>| {
+        copy_part(files, part, &rules, buffer, &mut |_| Ok(()))
+    };
     if threads == 1 || parts.len() == 1 {
-        return parts.iter().map(|part| copy(part)).collect();
+        let mut buffer = Vec::new();
+        return parts.iter().map(|part| copy(part, &mut buffer)).collect();
     }
     let next = AtomicUsize::new(0);
     let work = || {
-        let mut done = Vec::new();
+        let (mut done, mut buffer) = (Vec::new(), Vec::new());
         loop {
             let at = next.fetch_add(1, Ordering::Relaxed);
             let Some(part) = parts.get(at) else { return done };
-            done.push((at, copy(part)));
+            done.push((at, copy(part, &mut buffer)));
         }
     };
     let mut done: Vec<_> = std::thread::scope(|scope| {
@@ -1095,12 +1136,13 @@ fn copy_together<F: Files, T: Talk>(
 }
 
 /// Copies one file to a name of its own beside its place, as the old one is,
-/// and leaves nothing there if that fails. `between` is told after each
-/// piece how large it was.
+/// and leaves nothing there if that fails. The content goes through
+/// `buffer`, and `between` is told after each piece how large it was.
 fn copy_part<F: Files>(
     files: &F,
     part: &Part<F>,
     rules: &CopyRules,
+    buffer: &mut Vec<u8>,
     between: &mut dyn FnMut(u64) -> Result<(), Fault>,
 ) -> Result<Copied, Fault> {
     let from = files.open(&part.from.folder, &part.name)?;
@@ -1115,11 +1157,13 @@ fn copy_part<F: Files>(
         if part.shares {
             match files.share_data(&from, &to) {
                 Ok(()) => {}
-                Err(e) if is_unsupported(&e) => copy_bytes(files, &from, &to, &facts, between)?,
+                Err(e) if is_unsupported(&e) => {
+                    copy_bytes(files, (&from, &to), &facts, buffer, between)?;
+                }
                 Err(e) => return Err(e.into()),
             }
         } else {
-            copy_bytes(files, &from, &to, &facts, between)?;
+            copy_bytes(files, (&from, &to), &facts, buffer, between)?;
         }
         if files.facts_of(Held::File(&from))?.seen != facts.seen {
             return Err(Fault::Changed);
@@ -1139,17 +1183,22 @@ fn copy_part<F: Files>(
 
 fn copy_bytes<F: Files>(
     files: &F,
-    from: &F::File,
-    to: &F::File,
+    (from, to): (&F::File, &F::File),
     facts: &Facts,
+    buffer: &mut Vec<u8>,
     between: &mut dyn FnMut(u64) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
-    let has_holes = facts.held < facts.seen.size;
-    let piece = usize::try_from(facts.seen.size).unwrap_or(PIECE).clamp(1, PIECE);
-    let mut buffer = vec![0; piece];
+    let size = facts.seen.size;
+    let has_holes = facts.held < size;
+    let piece = usize::try_from(size).unwrap_or(PIECE).clamp(1, PIECE);
+    if buffer.len() < piece {
+        buffer.resize(piece, 0);
+    }
     let mut at = 0;
-    loop {
-        let read = files.read(from, at, &mut buffer)?;
+    // One that grew meanwhile is found out by its size after. A few of the
+    // system's own say no size and still have content.
+    while at < size || size == 0 {
+        let read = files.read(from, at, &mut buffer[..piece])?;
         if read == 0 {
             break;
         }
@@ -1199,5 +1248,28 @@ fn same_bytes<F: Files>(
             return Ok(true);
         }
         at += read as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn several_threads_copy_what_one_would_wait_for() {
+        const TOOK: Duration = Duration::from_millis(8);
+        let mut crew = Crew::default();
+        // Nothing is known of the drive yet.
+        assert_eq!(crew.next(), 1);
+        crew.saw(TOOK, TOOK * 7 / 8);
+        assert_eq!(crew.next(), 1);
+        crew.saw(TOOK, TOOK / 2);
+        let next: Vec<_> = (0..LOOK_EVERY).map(|_| crew.next()).collect();
+        let (last, others) = next.split_last().unwrap();
+        assert!(others.iter().all(|&threads| threads == AT_ONCE));
+        // From time to time one shows whether they still are to wait.
+        assert_eq!(*last, 1);
+        crew.saw(TOOK, TOOK);
+        assert_eq!(crew.next(), 1);
     }
 }

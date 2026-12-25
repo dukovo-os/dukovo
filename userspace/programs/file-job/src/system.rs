@@ -4,11 +4,12 @@
 //! The computer's own files.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, fchown};
+use std::time::Duration;
 
 use acl::{ACCESS, DEFAULT};
 use file_work::names::Names;
@@ -182,12 +183,14 @@ impl Files for System {
             kept(fchown(to, Some(uid), Some(gid)), NotKept::Rights, &mut not_kept)?;
         }
         if let Some(from) = from.map(fd) {
-            let notes = |name: &std::ffi::OsStr| name.as_encoded_bytes().starts_with(b"user.");
-            let lists = |name: &std::ffi::OsStr| name == ACCESS || name == DEFAULT;
-            kept(sysapi::fs::copy_xattrs(from, to, notes), NotKept::Notes, &mut not_kept)?;
-            if dress.lists {
-                kept(sysapi::fs::copy_xattrs(from, to, lists), NotKept::Rights, &mut not_kept)?;
-            }
+            let is_list = |name: &OsStr| name == ACCESS || name == DEFAULT;
+            let is_note = |name: &OsStr| name.as_encoded_bytes().starts_with(b"user.");
+            let is_copied = |name: &OsStr| is_note(name) || dress.lists && is_list(name);
+            let copied = sysapi::fs::copy_xattrs_or(from, to, is_copied, |name, e| {
+                let what = if is_list(name) { NotKept::Rights } else { NotKept::Notes };
+                kept(Err(e), what, &mut not_kept)
+            });
+            kept(copied, NotKept::Notes, &mut not_kept)?;
         }
         kept(sysapi::fs::set_mode(to, dress.mode), NotKept::Rights, &mut not_kept)?;
         let (accessed, modified) = (time(dress.accessed), time(dress.modified));
@@ -273,6 +276,10 @@ impl Files for System {
         sysapi::time::format(seconds, "%Y-%m-%dT%H:%M:%S", false).unwrap_or_default()
     }
 
+    fn worked(&self) -> Duration {
+        Duration::from_nanos(sysapi::time::thread_cpu_ns())
+    }
+
     fn random(&self) -> u32 {
         // Without random numbers the time does: a name that is taken is
         // found out when the file is made.
@@ -298,8 +305,6 @@ fn errno(error: &io::Error) -> i32 {
 /// `what` not being kept; any other error is one.
 fn kept(done: io::Result<()>, what: NotKept, not_kept: &mut Vec<NotKept>) -> io::Result<()> {
     let Err(e) = done else { return Ok(()) };
-    // An attribute that cannot be set has its name in the words, and only
-    // its kind is left of the number.
     let refused = matches!(
         e.kind(),
         io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput

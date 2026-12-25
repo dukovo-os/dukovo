@@ -36,16 +36,8 @@ pub(super) fn allowed() -> Option<usize> {
     allowed_cpus().ok().map(|cpus| cpus.len())
 }
 
-/// The CPU time the calling thread has used, where the system tells it:
-/// Linux. Radix has no thread clock yet, so the debug lines that need it
-/// say nothing there.
+/// The CPU time the calling thread has used, where the system tells it.
+#[expect(clippy::unnecessary_wraps, reason = "macOS and Windows are not asked")]
 pub(super) fn thread_cpu() -> Option<Duration> {
-    #[cfg(target_os = "linux")]
-    {
-        Some(Duration::from_nanos(sysapi::linux::thread_cpu_ns()))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    Some(Duration::from_nanos(sysapi::time::thread_cpu_ns()))
 }

@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
@@ -954,6 +955,10 @@ impl Files for Model {
 
     fn wall_clock(&self) -> String {
         "2026-12-23T17:04:09".into()
+    }
+
+    fn worked(&self) -> Duration {
+        Duration::ZERO
     }
 
     fn random(&self) -> u32 {
