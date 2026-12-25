@@ -23,6 +23,7 @@
 //! - [`advice`]: what of it a developer can do better.
 //! - [`chrome`]: the same trace for Perfetto.
 //! - [`window`]: what `dukovo` and the window say to each other.
+#![forbid(unsafe_code)]
 
 pub mod advice;
 pub mod chosen;

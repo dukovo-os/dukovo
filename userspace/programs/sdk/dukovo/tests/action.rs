@@ -4,6 +4,7 @@
 //! The scripts of the GitHub Action (`../setup-dukovo`), run as a job runs
 //! them, with `dukovo` built here. What a runner has besides, its caches and
 //! its artifacts, is GitHub's: CI uses the Action itself.
+#![forbid(unsafe_code)]
 #![cfg(target_os = "linux")]
 
 use std::fs;

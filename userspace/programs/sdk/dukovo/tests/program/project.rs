@@ -82,6 +82,7 @@ fn write_sdk(computer: &Computer) {
         computer.write(&format!("{package}/{path}"), text);
     }
     computer.write("rust/bin/rustc", "");
+    computer.write("rust/bin/cargo", "");
     let made = computer.at("home/toolchains/dukovo-1.1");
     std::fs::create_dir_all(made.parent().unwrap()).unwrap();
     let kit = Kit::open(&computer.at(package)).unwrap();

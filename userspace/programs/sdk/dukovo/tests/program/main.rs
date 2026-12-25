@@ -4,6 +4,7 @@
 //! `dukovo docs` and `dukovo mcp` as the program itself, on a computer made
 //! for the test: what a person reads in the terminal, and what an AI client
 //! is told through pipes.
+#![forbid(unsafe_code)]
 
 mod client;
 mod computer;

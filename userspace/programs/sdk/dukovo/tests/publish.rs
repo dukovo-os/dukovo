@@ -8,6 +8,7 @@
 //! developer's and for GitHub's pages, a repository in a folder for the one
 //! on GitHub, and a script for its command `gh`. The bundle is one of files,
 //! which needs no toolchain to be made.
+#![forbid(unsafe_code)]
 #![cfg(unix)]
 
 use std::fs;

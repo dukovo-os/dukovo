@@ -281,5 +281,8 @@ fn library() -> App {
         notes.selection.select(3);
         Window::new(notes).size(640.0, 400.0)
     };
-    App::new("org.example.notes").window(window).single_window()
+    App::new("org.example.notes")
+        // The app as it stands, but for what its list has.
+        .window(window)
+        .single_window()
 }
