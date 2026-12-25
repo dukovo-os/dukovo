@@ -15,6 +15,7 @@ use window_frame::panel::{Entry, Mark};
 use window_frame::{Bar, Button, Canvas, Layout, Lit, Look, Rect, Shape, Theme};
 use window_test::{Client, Heard, Open, ResizeEdge};
 
+use super::moving::is_at_rest;
 use super::snap::rest;
 use super::window_menu::menu_of;
 use super::{PATIENCE, World, framed, look, middle};
@@ -412,20 +413,16 @@ fn a_buttons_fill_fades_in_and_out_with_the_screens_frames() {
     let came = reds(&mut world);
     assert!(came.len() > 3 && came.is_sorted(), "{came:?}");
     world.shows_frame(&layout, (left, top), &hot);
-    // Once it is over the desktop is at rest: no frame is due, and nothing
-    // is but the button's name and the answer the program may still owe,
-    // both later.
-    let at_rest = |world: &mut World| {
-        let now = world.now();
-        world.desktop.due(now).is_none_or(|due| due > now + 100_000_000)
-    };
-    assert!(at_rest(&mut world));
+    // Once it is over the desktop is at rest: no frame is due, and
+    // nothing is but the button's name, later.
+    let now = world.now();
+    assert!(world.desktop.due(now).is_none_or(|due| due > now + 100_000_000));
     // It goes as it came.
     world.point(left + 100, top + 15);
     let went = reds(&mut world);
     assert!(went.len() > 3 && went.is_sorted_by(|one, other| one >= other), "{went:?}");
     world.shows_frame(&layout, (left, top), &plain);
-    assert!(at_rest(&mut world));
+    is_at_rest(&mut world);
 
     // With motion reduced, the next frame shows it whole.
     world.motion(false);

@@ -173,17 +173,25 @@ fn fingers_that_catch_the_desktops_as_they_slide_move_them_on_from_where_they_ar
     world.motion(true);
     let on_screen = |shot: &Shot| (-1072..=1072).find(|by| has_moved(shot, *by, 8));
     let second = |shot: &Shot| on_screen(shot).unwrap();
-    press(&mut world, &SUPER_CTRL, KEY_RIGHT);
     // It is caught by where it is and not by the time: when the first frame
-    // of the slide comes hangs on how soon the programs answered.
-    let slid_by = world.now() + 200_000_000;
-    let mut before = None;
-    while before.is_none_or(|by| by > 500) && world.now() < slid_by {
-        world.turn();
-        before = on_screen(&Shot::of(&mut world, 0));
-    }
-    let before = before.unwrap();
-    assert!(before > 200, "{before}");
+    // of the slide comes hangs on how soon the programs answered. One that
+    // comes so late that little of the way is left goes back for another try.
+    let slides = |world: &mut World| {
+        press(world, &SUPER_CTRL, KEY_RIGHT);
+        let slid_by = world.now() + 200_000_000;
+        let mut at = None;
+        while at.is_none_or(|by| by > 500) && world.now() < slid_by {
+            world.turn();
+            at = on_screen(&Shot::of(world, 0));
+        }
+        let caught = at.filter(|by| (201..=500).contains(by));
+        if caught.is_none() {
+            press(world, &SUPER_CTRL, KEY_LEFT);
+            frames(world);
+        }
+        caught
+    };
+    let before = (0..10).find_map(|_| slides(&mut world)).expect("no slide was caught");
     // A frame or two later they have hold of it.
     let caught = second(&follow(&mut world, 0.0));
     assert!((before - 200..=before).contains(&caught), "from {before} to {caught}");
