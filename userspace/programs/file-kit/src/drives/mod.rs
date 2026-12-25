@@ -37,7 +37,7 @@ pub(crate) use mounts::is_attached_at;
 use crate::following::{Caller, Following};
 use crate::menus::Goal;
 use crate::names::{self, Units};
-use crate::places::Place;
+use crate::places::{NETWORK, PHONES, Place};
 
 /// How much room a drive has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -325,9 +325,13 @@ impl Drives {
         self.all.iter().find(|drive| drive.said.name.as_deref() == Some(name))
     }
 
-    /// The one that `path` is on.
+    /// The one that `path` is on. None for what is on another computer or on
+    /// a phone, though both are beneath the folder of the main disk.
     #[must_use]
     pub fn of(&self, path: &str) -> Option<&Drive> {
+        if [NETWORK, PHONES].iter().any(|top| file_work::is_in(path, top)) {
+            return None;
+        }
         let on = self.all.iter().filter_map(|drive| Some((drive.said.place.as_deref()?, drive)));
         let on = on.filter(|(place, _)| file_work::is_in(path, place));
         on.max_by_key(|(place, _)| place.len()).map(|(_, drive)| drive)
@@ -479,6 +483,9 @@ mod tests {
         let on = |path| drives.of(path).unwrap().path().unwrap().to_owned();
         assert_eq!(on("/volumes/A/b/c"), "/volumes/A");
         assert_eq!(on("/volumes/AB"), "/");
+        assert!(drives.of("/network/nas/media").is_none());
+        assert!(drives.of("/phones/Pixel 9/DCIM").is_none());
+        assert_eq!(on("/networks"), "/");
     }
 
     #[test]

@@ -471,6 +471,14 @@ pub fn network_of(path: &str) -> Option<&str> {
     if computer.ends_with(':') { Some(computer) } else { beneath(path, computer) }
 }
 
+/// The name of the computer whose folder `path` is, with what it shares as
+/// Windows does: `nas` of `/network/nas`.
+#[must_use]
+pub fn computer_of(path: &str) -> Option<&str> {
+    let (above, name) = file_work::split(path)?;
+    (above == NETWORK && !name.ends_with(':')).then_some(name)
+}
+
 /// What the place at `path`, a [`network_of`], is called before the person
 /// gives it a name.
 fn place_on_network(path: &str) -> Text {
@@ -627,6 +635,10 @@ mod tests {
         assert_eq!(network_of("/network/nas/media/Films/a"), Some(share));
         assert_eq!(network_of("/network/nas:/srv/a"), Some("/network/nas:"));
         assert_eq!((network_of("/network/nas"), network_of("/networks/a/b")), (None, None));
+        assert_eq!(computer_of("/network/nas"), Some("nas"));
+        for other in ["/network", "/network/nas:", "/network/nas/media", "/networks/nas"] {
+            assert_eq!(computer_of(other), None, "{other}");
+        }
         assert_eq!((places.icon(share), places.icon("/network/nas")), (SERVER, "folder"));
         assert!(!places.same_drive(share, "/network/nas/backups"));
         assert!(!has_trash(share));

@@ -175,6 +175,7 @@ atlas-read = Close
 
 # A folder with nothing to show.
 atlas-empty = This folder is empty
+atlas-empty-computer = { $computer } shares no folders
 atlas-new-folder = New folder
 atlas-only-hidden = Only hidden files here
 atlas-only-hidden-count = { $count ->

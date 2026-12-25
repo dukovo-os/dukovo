@@ -44,7 +44,7 @@ const FOLDERS: f64 = 120.0;
 /// How narrow a window is, in points, whose sidebar is a menu in the command bar.
 const NARROW: f64 = 720.0;
 /// How low one is that has all its room for the files, and none for the
-/// details.
+/// details or the greeting.
 const LOW: f64 = 480.0;
 /// How high one is at the least that has room for the recent files over the
 /// home folder.
@@ -85,7 +85,7 @@ fn within(atlas: &Atlas, room: dukui::Room) -> Element<AtlasCommand> {
     col![
         header::header(atlas),
         bar::bar(atlas, kept.sidebar && !is_wide, button),
-        notices::notices(atlas),
+        notices::notices(atlas, is_high),
         below(atlas, sides).height(Length::Fill),
         drop_menu(atlas),
     ]

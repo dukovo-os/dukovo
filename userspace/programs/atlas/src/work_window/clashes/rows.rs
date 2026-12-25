@@ -219,7 +219,8 @@ impl Clashes {
             None => text(fact).caption().into_element(),
             Some((word, tone)) => {
                 let fact = text(fact).style(TextStyle::caption());
-                row![fact, text(word).caption().color(tone)].spacing(4.0)
+                // The word goes under the fact where both have no room.
+                wrap![fact, text(word).caption().color(tone)].spacing(4.0).into_element()
             }
         };
         let newer = side.modified > other.modified;

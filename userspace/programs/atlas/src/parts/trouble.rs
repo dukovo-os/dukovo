@@ -10,7 +10,7 @@ use file_kit::list::{Folder, Phase};
 use file_kit::menus::{Does, Line};
 use file_kit::names;
 use file_kit::phones;
-use file_kit::places::{SERVER, Where, phone_of};
+use file_kit::places::{SERVER, Where, computer_of, phone_of};
 use file_kit::search::{Search, Within};
 use file_kit::work::words;
 use file_work::network::State;
@@ -171,11 +171,15 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     }
     let common = atlas.common.get();
     let phone = pane.path().and_then(|path| common.phone(path)).filter(|phone| !phone.is_open);
+    let computer = pane.path().and_then(computer_of);
     let page = if pane.is_sifted() && !pane.sifted().is_empty() {
         status_page("edit-find", t!("atlas-search-nothing"))
     } else if let Some((title, below)) = phone.and_then(phones::words::closed) {
         let icon = pane.path().map_or("phone", |path| common.places().icon(path));
         status_page(icon, title).description(below)
+    } else if let Some(computer) = computer {
+        let computer = names::shown(computer).into_owned();
+        status_page(SERVER, t!("atlas-empty-computer", computer = computer))
     } else if *pane.place() == Where::Recent {
         nothing_opened(atlas)
     } else if *pane.place() == Where::Trash {

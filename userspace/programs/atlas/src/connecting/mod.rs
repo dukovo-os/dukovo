@@ -19,11 +19,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dukui::Subscription;
 use dukui::prelude::*;
 use file_kit::network::words::{address, why};
-use file_kit::places::{Where, network_of};
+use file_kit::places::{Where, computer_of};
 use file_work::network::{
     Address, Ask, Computer, Connect, Kind, Place, Say, SignIn, State, Typed, Why,
 };
-use file_work::split;
 
 use crate::commands::{About, AtlasCommand};
 use crate::pane::{Left, PaneId};
@@ -409,10 +408,7 @@ impl Atlas {
         if let Some(Place { address, state, .. }) = others.place_of(path) {
             return (*state != State::Connected).then(|| (address.clone(), None));
         }
-        // The folder of a computer, which holds what it shares.
-        let is_one =
-            network_of(path).is_none() && crate::network::is_at(&Where::Folder(path.into()));
-        let (_, host) = split(path).filter(|_| is_one)?;
+        let host = computer_of(path)?;
         let Typed::Folder(address) = Typed::read(&format!("smb://{host}")) else { return None };
         let at = others.computer(&address.host).and_then(|computer| computer.at);
         Some((address, at))

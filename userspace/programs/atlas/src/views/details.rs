@@ -22,7 +22,7 @@ const ICON: f64 = 18.0;
 /// The least height of a row.
 const ROW: f64 = 24.0;
 /// The least a name has before the other columns leave.
-const NAME: f64 = 250.0;
+const NAME: f64 = 300.0;
 /// The same among the recent files, whose folder and moment are what tells
 /// one from another.
 const RECENT: f64 = 140.0;
