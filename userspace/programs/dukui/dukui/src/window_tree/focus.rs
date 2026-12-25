@@ -434,6 +434,10 @@ impl WindowTree {
         else {
             return None;
         };
+        // A list that scrolls asks at every frame, mostly for what stayed.
+        if placed_at(root, &old).is_some_and(|node| node.serial == serial) {
+            return None;
+        }
         if let Some(path) = find_serial(root, serial) {
             if path != old {
                 self.note_focus(Some(path));

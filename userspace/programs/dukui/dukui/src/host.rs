@@ -1087,18 +1087,26 @@ impl WindowHost {
         self.scroll_named(app);
         // Lists scrolled to rows they lack are filled and laid out again,
         // and the commands they send run, before the frame shows.
+        let mut refilled = false;
         for _ in 0..lists::REFILLS {
             if self.tree.lists_ask()
                 && let Some(view) = self.view.clone()
             {
                 let filled = self.fill_rows(app, &view, false);
                 self.show_whole(app, filled);
+                refilled = true;
             }
             self.send_list_commands(app);
             if !self.tree.needs_layout() {
                 break;
             }
             relaid |= self.tree.layout(size);
+        }
+        // Among other rows, what has the keyboard in one of them has another
+        // place, and whatever stands at its old one is not what the person
+        // types into.
+        if refilled {
+            self.tree.refocus();
         }
         self.lists_go_on = self.tree.lists_go_on();
         if self.show_named_menus(app) {
