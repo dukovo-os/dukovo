@@ -372,7 +372,9 @@ impl AnyWidget for ComboWidget {
             }
             self.version += 1;
         }
-        if words != self.words {
+        // The words in the box are laid out with it, so another choice is
+        // laid out anew also where the list stays as it is.
+        if words != self.words || kind.chosen != chosen {
             cx.relayout();
         } else if changed || available != self.shown.available {
             cx.repaint();
