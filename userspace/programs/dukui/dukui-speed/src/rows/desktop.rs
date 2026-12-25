@@ -55,6 +55,9 @@ const FIRST: u32 = 10;
 /// The steps that are timed.
 const TIMED: u32 = 100;
 
+/// The files on the desktop of a person who keeps all there.
+const ON_DESKTOP: u32 = 200;
+
 /// How often what a desktop does once is timed.
 const STARTS: usize = 5;
 
@@ -108,6 +111,17 @@ pub(super) const ROWS: &[Row] = &[
         name: "desktop_start",
         about: "the desktop from the start of its program until all of it is drawn",
         play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: start },
+    },
+    Row {
+        name: "desktop_start_files",
+        about: "the same with 200 files on the desktop",
+        play: Play::Own {
+            ways: &[Way::Counted, Way::Timed],
+            measure: |stage, way, report| {
+                stage.have_on_desktop(ON_DESKTOP);
+                start(stage, way, report)
+            },
+        },
     },
     Row {
         name: "desktop_rest",
@@ -427,9 +441,9 @@ fn start(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String>
     let (mut first, mut whole) = (Vec::new(), Vec::new());
     for _ in 0..STARTS {
         std::thread::sleep(STARTS_APART);
-        let began = monotonic_ns();
         stage.start_shell()?;
         wait_at_rest(stage)?;
+        let began = stage.shell().ok_or("the desktop is gone")?.began;
         let frames = told(stage)?;
         let begins = frames.iter().map(|frame| frame.record.commit).min();
         let begins = begins.ok_or("the desktop drew nothing")?;

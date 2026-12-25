@@ -14,8 +14,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use dukui_speed::places;
+use dukui_speed::{files, places};
 use serde_json::json;
+use sysapi::time::monotonic_ns;
 
 use crate::apps;
 use crate::frames::Listener;
@@ -52,6 +53,8 @@ pub fn part(shown: bool) -> (&'static str, serde_json::Value) {
 pub struct Shell {
     /// The process of the desktop.
     pub process: u32,
+    /// When the window server was told to start it.
+    pub began: u64,
     /// Where it tells its frames, when they are timed.
     pub frames: Option<Listener>,
     program: PathBuf,
@@ -65,6 +68,8 @@ pub struct Person {
     /// Whether the services answer that tell of their apps and of their
     /// notifications.
     served: bool,
+    /// How many files lie on their desktop when it starts.
+    pub files: u32,
 }
 
 /// The path or the words `name` holds in the environment.
@@ -96,13 +101,15 @@ impl Person {
         fs::create_dir(&person).map_err(failed)?;
         // The notice of the first time would lie over what the rows look at.
         desktopd::first_time::shown(&person).map_err(failed)?;
+        files::fill(&person.join("Desktop"), self.files).map_err(failed)?;
         let frames = timed.then(|| Listener::at(places::frames(&home))).transpose()?;
         let settings = Settings::new(server)?;
         let (part, shown) = part(true);
+        let began = monotonic_ns();
         settings.set(part, shown)?;
         let process =
             wait_for("did not start", || Ok(machine::running(&program)?.first().copied()))?;
-        Ok(Shell { process, frames, program, settings })
+        Ok(Shell { process, began, frames, program, settings })
     }
 }
 

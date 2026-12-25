@@ -94,9 +94,9 @@ where the apps and the notifications of the rows are.
    drawn, committed and shown, the pixels it drew, and counters that only
    grow (views called, elements compared, nodes laid out, paragraphs
    shaped, glyphs rasterized, pixels drawn, bytes copied, allocations,
-   waiting for the pools' locks, the pools' jobs, pictures decoded). The
-   difference between two lines of a counter says what a step did that it
-   did not before. A step that draws two frames where it drew one is the
+   waiting for the pools' locks, the pools' jobs, pictures that came to a
+   widget). The difference between two lines of a counter says what a step
+   did that it did not before. A step that draws two frames where it drew one is the
    usual find.
 
 ## Raising a budget
@@ -146,6 +146,21 @@ is open and after it was left.
 with the place alone lays out less than half as much, which is how the two
 are told apart (`SCREEN` in `dukui-speed/src/rows/atlas.rs`). A test there
 says when Atlas's window has changed so much that the number is wrong.
+
+`pictures_atlas` opens a folder of 60 photos of 12 megapixels with large
+icons on the whole screen. `first_picture` and `all_pictures` are the times
+to its small pictures when the photos are new, and `first_kept` and
+`all_kept` those in an Atlas started anew, which has them from docd.
+`preview_atlas` shows one photo after the other with Space: `small` ends
+at the frame with the small picture, and `sharp` at the one with the photo.
+
+`search_atlas` types a word in the search of a home with 200,000 files and
+takes it back. `found` is the time from a letter to the last frame that came
+of it. `speed-findd` is findd(8) with an index of that home, which has the
+names of the files alone: nothing is inside them. `rest_findd` says how
+large that index is (`index`), what memory findd has right after a question
+(`_asked`) and once it let the names go again, and how often it wakes in a
+minute. By the clock it has 200,000 files, and 20,000 when it is counted.
 
 ## Beside other toolkits
 

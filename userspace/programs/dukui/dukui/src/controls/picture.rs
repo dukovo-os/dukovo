@@ -597,6 +597,13 @@ impl PictureWidget {
             Lookup::Ready(shown) | Lookup::Waiting(Some(shown)) => Some(shown),
             Lookup::Waiting(None) | Lookup::Failed(_) => None,
         };
+        // One that the app holds was decoded before it came here.
+        #[cfg(feature = "measure")]
+        if let Some(held) = self.kind.source.held_image()
+            && !self.shown.borrow().as_ref().is_some_and(|last| last.image().is_clone_of(held))
+        {
+            crate::measure::pictured();
+        }
         let image = shown.as_ref().map(|shown| shown.image().clone());
         self.shown.replace(shown);
         image

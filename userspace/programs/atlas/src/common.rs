@@ -208,9 +208,10 @@ impl Common {
         Common { drives, ..self }
     }
 
-    /// The same with `finder` to find files with.
-    #[cfg(test)]
-    pub(crate) fn with_finder(self, finder: Finder) -> Common {
+    /// The same with `finder` to find files with, not the one of the person
+    /// that runs this.
+    #[must_use]
+    pub fn finding_with(self, finder: Finder) -> Common {
         Common { finder, ..self }
     }
 
