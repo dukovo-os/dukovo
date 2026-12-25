@@ -5,6 +5,8 @@
 //! under them through its glass, with a soft shade behind them where
 //! neither would be read ([`ink::read`]).
 
+use std::cell::Cell;
+
 use dukui::access::Node;
 use dukui::layout::{Point, RoundedRect, Size};
 use dukui::render::Painter;
@@ -54,18 +56,36 @@ pub fn toned<C: Commands>(under: Under, drawn: impl Fn(Ink) -> Element<C>) -> El
 }
 
 /// The widget half.
-struct Toned(Under);
+struct Toned {
+    under: Under,
+    /// How the words were read when they were drawn last, and on which
+    /// glass, so that it is not worked out again for each frame.
+    read: Cell<Option<(Glass, Read)>>,
+}
+
+impl Toned {
+    /// How the words are read on `glass`.
+    fn read(&self, glass: Glass) -> Read {
+        if let Some((_, read)) = self.read.get().filter(|(on, _)| *on == glass) {
+            return read;
+        }
+        let Under { behind, transparency, plate, .. } = &self.under;
+        let read = ink::read(&glass, Cover::of(*transparency), behind, *plate);
+        self.read.set(Some((glass, read)));
+        read
+    }
+}
 
 impl<C: Commands> Widget<C> for Toned {
     type Element = Under;
 
     fn build(element: &Under, _cx: &mut BuildCx<'_>) -> Self {
-        Toned(*element)
+        Toned { under: *element, read: Cell::new(None) }
     }
 
     fn update(&mut self, element: &Under, cx: &mut UpdateCx<'_>) {
-        if self.0 != *element {
-            self.0 = *element;
+        if self.under != *element {
+            (self.under, self.read) = (*element, Cell::new(None));
             cx.repaint();
         }
     }
@@ -85,9 +105,7 @@ impl<C: Commands> Widget<C> for Toned {
         let Read { ink, shade } = if solid {
             Read { ink: Ink::Light, shade: 0.0 }
         } else {
-            let Under { behind, transparency, light, plate } = &self.0;
-            let glass = Glass::of(*light, shell::window_color(cx));
-            ink::read(&glass, Cover::of(*transparency), behind, *plate)
+            self.read(Glass::of(self.under.light, shell::window_color(cx)))
         };
         if shade > 0.0 {
             let under = RoundedRect::new(cx.bounds().inset(-PAST), PAST);
