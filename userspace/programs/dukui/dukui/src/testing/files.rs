@@ -7,6 +7,7 @@
 
 use std::cell::Cell;
 use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -50,7 +51,7 @@ impl TestFolder {
             // A name left by an earlier process of this number is passed by.
             match fs::create_dir(&path) {
                 Ok(()) => break path,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => panic!("no folder for the test's files: {error}"),
             }
         };
@@ -178,9 +179,26 @@ impl TestFile {
     }
 
     fn stamp_at(&self, path: &Path) {
-        let opened = File::open(path).expect("a test's file opens");
+        let opened = open_to_stamp(path).expect("a test's file opens");
         opened.set_modified(self.clock.get().to_system()).expect("a test's file takes a time");
     }
+}
+
+/// Opens the file or folder at `path` to give it a time, for which Windows
+/// wants the right to be named, and a flag before it opens a folder.
+fn open_to_stamp(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        options.access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options.open(path)
 }
 
 impl TestApp {

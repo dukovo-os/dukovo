@@ -237,23 +237,19 @@ fn fill_and_rename(
 fn link_end(path: &Path) -> io::Result<PathBuf> {
     let mut path = path.to_path_buf();
     for _ in 0..LINKS_MOST {
-        match fs::read_link(&path) {
-            Ok(target) => {
+        // Windows' error for reading a link that is none has no kind of its
+        // own, so what is there is asked first.
+        match fs::symlink_metadata(&path) {
+            Ok(there) if there.is_symlink() => {
+                let target = fs::read_link(&path)?;
                 // A relative target is taken from the link's own folder.
                 path = match path.parent() {
                     Some(folder) => folder.join(target),
                     None => target,
                 };
             }
-            // Not a link, or nothing is there.
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::InvalidInput | io::ErrorKind::NotFound
-                ) =>
-            {
-                return Ok(path);
-            }
+            Ok(_) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(path),
             Err(error) => return Err(error),
         }
     }
