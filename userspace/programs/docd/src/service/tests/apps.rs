@@ -457,7 +457,7 @@ fn an_app_trashes_what_it_may_change_and_hears_of_its_own_paths() {
     // It is nobody's business of an app that this is a job, or how far.
     world.pass(Duration::from_secs(2));
     assert!(world.answers(DRAW, 1).is_empty());
-    let row = Left { path: home("work/y/deep"), to: None, why: Why::InUse };
+    let row = Left { path: home("work/y/deep"), to: None, why: Why::InUse, entry: None };
     world.says(*job, Report::Left(vec![row]));
     world.says(*job, Report::Ended(ended(1)));
     let left = vec![

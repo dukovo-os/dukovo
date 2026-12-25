@@ -439,8 +439,10 @@ fn an_archive_that_was_left_out_is_tried_again_but_not_what_was_in_it() {
     let mut world = World::new();
     let act = || Act::Unpack(Unpack::default());
     world.does_work(1, act(), vec![Item { free: true, ..Item::going("/a.zip", "/b/a") }]);
-    let inner = Left { path: "/b/a/x".into(), to: None, why: Why::Archive(Trouble::Outside) };
-    let whole = Left { path: "/a.zip".into(), to: Some("/b/a".into()), why: Why::Denied };
+    let inner =
+        Left { path: "/b/a/x".into(), to: None, why: Why::Archive(Trouble::Outside), entry: None };
+    let whole =
+        Left { path: "/a.zip".into(), to: Some("/b/a".into()), why: Why::Denied, entry: None };
     world.says(1, Report::Left(vec![inner, whole]));
     world.says(1, Report::Ended(ended(2)));
     world.does();

@@ -149,6 +149,13 @@ pub trait Files: Send {
         KEEPS
     }
 
+    /// Whether more than was asked for is read of a file that is read from
+    /// front to back, and kept for a moment. Only the way to another
+    /// computer or a phone is worth that.
+    fn reads_ahead(&self) -> bool {
+        true
+    }
+
     /// What `name` in `folder` is.
     fn look_up(&mut self, who: Who, folder: u64, name: &OsStr) -> Result<FileAttr, Errno>;
 

@@ -106,6 +106,9 @@ impl Ahead {
         offset: u64,
         size: u32,
     ) -> Result<Vec<u8>, Errno> {
+        if !files.reads_ahead() {
+            return files.read(handle, offset, size);
+        }
         let size = size as usize;
         let reader = self.readers.entry(handle).or_default();
         reader.node = node;
@@ -195,16 +198,26 @@ mod tests {
     /// what it is asked for.
     struct Bytes {
         size: u64,
+        /// Whether it is on this computer.
+        near: bool,
         asked: Vec<(u64, u32)>,
     }
 
     impl Bytes {
+        fn new(size: u64) -> Bytes {
+            Bytes { size, near: false, asked: Vec::new() }
+        }
+
         fn asked(&mut self) -> Vec<(u64, u32)> {
             std::mem::take(&mut self.asked)
         }
     }
 
     impl Files for Bytes {
+        fn reads_ahead(&self) -> bool {
+            !self.near
+        }
+
         fn read(&mut self, _: u64, offset: u64, size: u32) -> Result<Vec<u8>, Errno> {
             self.asked.push((offset, size));
             Ok((offset..self.size.min(offset + u64::from(size))).map(|at| at as u8).collect())
@@ -287,8 +300,18 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_near_is_read_as_it_is_asked_for() {
+        let (mut ahead, mut file) = (Ahead::default(), Bytes { near: true, ..Bytes::new(8192) });
+        assert_eq!(read(&mut ahead, &mut file, 0, 4096), 4096);
+        assert_eq!(read(&mut ahead, &mut file, 4096, 4096), 4096);
+        // What another program wrote there meanwhile is what comes.
+        assert_eq!(read(&mut ahead, &mut file, 4096, 4096), 4096);
+        assert_eq!(file.asked(), [(0, 4096), (4096, 4096), (4096, 4096)]);
+    }
+
+    #[test]
     fn who_reads_on_is_read_ahead_of_more_and_more() {
-        let (mut ahead, mut file) = (Ahead::default(), Bytes { size: 5 << 20, asked: vec![] });
+        let (mut ahead, mut file) = (Ahead::default(), Bytes::new(5 << 20));
         let mut at = 0;
         while at < 4 << 20 {
             assert_eq!(read(&mut ahead, &mut file, at, 4096), 4096);
@@ -305,7 +328,7 @@ mod tests {
 
     #[test]
     fn who_reads_here_and_there_gets_what_they_ask_for() {
-        let (mut ahead, mut file) = (Ahead::default(), Bytes { size: 5 << 20, asked: vec![] });
+        let (mut ahead, mut file) = (Ahead::default(), Bytes::new(5 << 20));
         for at in [1 << 20, 3 << 20, 2 << 20] {
             assert_eq!(read(&mut ahead, &mut file, at, 512), 512);
         }
@@ -315,7 +338,7 @@ mod tests {
 
     #[test]
     fn the_end_is_asked_for_each_time_as_the_file_may_grow() {
-        let (mut ahead, mut file) = (Ahead::default(), Bytes { size: 100, asked: vec![] });
+        let (mut ahead, mut file) = (Ahead::default(), Bytes::new(100));
         assert_eq!(read(&mut ahead, &mut file, 0, 60), 60);
         assert_eq!(read(&mut ahead, &mut file, 60, 60), 40);
         assert_eq!(file.asked().len(), 1);
@@ -327,7 +350,7 @@ mod tests {
 
     #[test]
     fn what_changed_is_read_again() {
-        let (mut ahead, mut file) = (Ahead::default(), Bytes { size: 1 << 20, asked: vec![] });
+        let (mut ahead, mut file) = (Ahead::default(), Bytes::new(1 << 20));
         read(&mut ahead, &mut file, 0, 4096);
         ahead.changed(NODE + 1);
         read(&mut ahead, &mut file, 4096, 4096);
@@ -341,7 +364,7 @@ mod tests {
 
     #[test]
     fn a_large_read_is_not_kept_twice() {
-        let (mut ahead, mut file) = (Ahead::default(), Bytes { size: 9 << 20, asked: vec![] });
+        let (mut ahead, mut file) = (Ahead::default(), Bytes::new(9 << 20));
         for at in 0..4 {
             assert_eq!(read(&mut ahead, &mut file, at << 20, 1 << 20), 1 << 20);
             assert!(ahead.readers[&HANDLE].data.is_empty());
