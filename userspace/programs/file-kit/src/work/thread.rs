@@ -273,7 +273,11 @@ impl Thread {
                 link.greeted = Some(Instant::now());
             }
         }
-        if is_open { link.write() } else { Err(io::ErrorKind::UnexpectedEof.into()) }
+        if !is_open {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        link.write();
+        Ok(())
     }
 
     /// The connection is over: each who asked on it is told, and what is
@@ -346,18 +350,18 @@ impl Link {
         let _ = lines::write(&mut self.out, said);
     }
 
-    /// Hands docd as much as it takes now.
-    fn write(&mut self) -> io::Result<()> {
+    /// Hands docd as much as it takes now. One that ended takes nothing more,
+    /// which is noticed only as its last answers are read: they may have come
+    /// since they were looked for.
+    fn write(&mut self) {
         while self.taken < self.out.len() {
             match self.stream.write(&self.out[self.taken..]) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(count) => self.taken += count,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Ok(count @ 1..) => self.taken += count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
+                Ok(0) | Err(_) => self.taken = self.out.len(),
             }
         }
-        Ok(())
     }
 
     /// Reads what is there, and says whether more can come.
