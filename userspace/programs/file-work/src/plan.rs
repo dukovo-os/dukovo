@@ -9,7 +9,9 @@
 //! never through a link, so whoever writes a plan follows the links on the
 //! way to a folder first. The last part is the thing itself, a link too.
 
+#[cfg(unix)]
 use std::fs::Metadata;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +48,9 @@ pub struct Seen {
     pub changed: Moment,
 }
 
+// DukUI needs the plans on every system that previews an app, and no system
+// but these has such numbers.
+#[cfg(unix)]
 impl From<&Metadata> for Seen {
     fn from(of: &Metadata) -> Seen {
         let moment =
