@@ -404,7 +404,7 @@ fn what_is_said_is_a_live_node_as_urgent_as_asked() {
         let mut adapter = Adapter::new();
         adapter.say("Disk full".to_owned(), politeness);
         let update = adapter.update(&[], ("Editor", SIZE), None, &Env::for_tests()).unwrap();
-        let (_, said) = update.nodes.iter().find(|(id, _)| *id == super::SAID).unwrap();
+        let (_, said) = update.nodes.last().unwrap();
         assert_eq!(said.live(), Some(live));
         assert_eq!(said.label(), Some("Disk full"));
     }

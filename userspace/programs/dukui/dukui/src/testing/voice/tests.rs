@@ -12,6 +12,7 @@ use reading::tree::{Node, Role as Reader, Tree, Update};
 
 use super::{Announcement, GROUPS, ScanStop, scan};
 use crate::access::{Politeness, Role};
+use crate::dialog::dialog;
 use crate::element::{Element, IntoElement};
 use crate::testing::TestApp;
 use crate::{Attributes, CommandState, Commands, Component, Cx, Text, button, col};
@@ -125,6 +126,43 @@ fn announce_says_what_is_not_on_screen_in_order() {
     assert_eq!(app.announcements(), [polite("3 notes archived"), polite("Undo is on the bar")]);
     app.press("Ctrl+H");
     assert_eq!(app.announcements().len(), 3);
+    app.press("Ctrl+H");
+    let refused = "Sign in to share.";
+    assert_eq!(app.heard(), ["3 notes archived", "Undo is on the bar", refused, refused]);
+}
+
+/// A window whose dialog has a button that announces what it did.
+#[derive(Default)]
+struct Asking {
+    open: bool,
+}
+
+impl Component for Asking {
+    type Command = Note;
+
+    fn view(&self) -> Element<Note> {
+        let asks = dialog(button(Note::Archive)).button(Note::Save).on_cancel(Note::Pin);
+        button(Note::Save).dialog(self.open.then_some(asks)).into_element()
+    }
+
+    fn run(&mut self, command: Note, cx: &mut Cx<Asking>) {
+        match command {
+            Note::Archive => cx.announce(Text::data("3 notes archived")),
+            Note::Save => self.open = true,
+            _ => self.open = false,
+        }
+    }
+}
+
+#[test]
+fn what_is_announced_while_a_dialog_has_the_keyboard_is_heard_there() {
+    let mut app = TestApp::showing(Asking::default());
+    app.click(Role::Button, "Save");
+    app.settle();
+    assert_eq!(app.heard(), [] as [&str; 0]);
+    app.click(Role::Button, "Archive");
+    app.settle();
+    assert_eq!(app.heard(), ["3 notes archived"]);
 }
 
 fn stop(role: Role, name: &str, group: bool) -> ScanStop {

@@ -25,6 +25,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::says;
+
 /// The most nodes a tree holds; an update's nodes over it are dropped.
 pub const NODES_MOST: usize = 8192;
 
@@ -561,7 +563,8 @@ pub struct Changed {
     /// The keyboard is on another node than before, or the node it is
     /// on has another name, value or state.
     pub focus: bool,
-    /// The words to say that are no node's.
+    /// The words to say: those that are no node's, and what is said of
+    /// the live nodes that changed without the keyboard being on them.
     pub say: Vec<Say>,
     /// What was written to terminals, each by its node's number.
     pub wrote: Vec<(u32, String)>,
@@ -581,6 +584,10 @@ impl Tree {
     /// Takes `update` in, and says what of it the reader speaks of.
     pub fn apply(&mut self, update: Update) -> Changed {
         let mut changed = Changed { say: update.say, ..Changed::default() };
+        // What the first tree of a window holds is there, and did not
+        // change.
+        let shown = self.root.is_some();
+        let mut alive = Vec::new();
         if update.root.is_some() {
             self.root = update.root;
         }
@@ -604,9 +611,15 @@ impl Tree {
             }
             self.bytes = bytes;
             let before = self.nodes.insert(id, node);
+            let now = self.nodes.get(&id);
+            let another = before.as_ref().map(Node::spoken) != now.map(Node::spoken);
             if Some(id) == self.focus {
-                let now = self.nodes.get(&id);
-                changed.focus |= before.as_ref().map(Node::spoken) != now.map(Node::spoken);
+                changed.focus |= another;
+            } else if let Some(live) = now.and_then(|node| node.live)
+                && another
+                && shown
+            {
+                alive.push((id, live));
             }
         }
         let reached: HashSet<u32> = self.order().into_iter().collect();
@@ -619,6 +632,12 @@ impl Tree {
             reachable
         });
         self.bytes -= dropped;
+        for (id, live) in alive {
+            let text = says::of(self, id);
+            if !text.is_empty() {
+                changed.say.push(Say { text, now: live == Live::Assertive });
+            }
+        }
         changed
     }
 
@@ -752,6 +771,35 @@ mod tests {
         moved.at = Some([4, 4, 80, 24]);
         assert!(!tree.apply(Update { nodes: vec![moved], ..Update::default() }).focus);
         assert_eq!(tree.parent(3).map(|node| node.id), Some(1));
+    }
+
+    #[test]
+    fn a_live_node_is_said_as_it_changes_and_not_as_its_window_opens() {
+        let live =
+            |id, name: &str, live| Node { live: Some(live), ..node(id, Role::Label, name, &[]) };
+        let mut tree = Tree::default();
+        let mut opens = window();
+        opens.nodes[0].children.extend([5, 6]);
+        opens.nodes.push(live(5, "3 files", Live::Polite));
+        assert_eq!(tree.apply(opens).say, []);
+        let mut said = |nodes| tree.apply(Update { nodes, ..Update::default() }).say;
+        let say = |text: &str, now| vec![Say { text: text.to_owned(), now }];
+        assert_eq!(said(vec![live(5, "4 files", Live::Polite)]), say("4 files", false));
+        assert_eq!(
+            said(vec![live(6, "The disk is full", Live::Assertive)]),
+            say("The disk is full", true)
+        );
+        // Given anew as it was, or without words, it has nothing to say,
+        // and neither has one that the root does not reach.
+        assert_eq!(said(vec![live(5, "4 files", Live::Polite)]), []);
+        assert_eq!(said(vec![live(5, "", Live::Polite)]), []);
+        assert_eq!(said(vec![live(9, "Nowhere", Live::Polite)]), []);
+        // With the keyboard on it, it is said as every node is.
+        let focus = Update { focus: Some(5), ..Update::default() };
+        assert!(tree.apply(focus).focus);
+        let nodes = vec![live(5, "5 files", Live::Polite)];
+        let changed = tree.apply(Update { nodes, ..Update::default() });
+        assert!(changed.focus && changed.say.is_empty());
     }
 
     #[test]

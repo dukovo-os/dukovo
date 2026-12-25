@@ -45,7 +45,7 @@ use std::os::fd::BorrowedFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use reading::tree::{Tree, Update};
+use reading::tree::{Say, Tree, Update};
 use window_protocols::accessibility::Action;
 
 use crate::access::{Listener, WHOLE_MOST};
@@ -94,6 +94,8 @@ struct Screenless {
     listener: Listener,
     /// The window's tree as a reader that listens keeps it.
     tree: Tree,
+    /// What the reader was asked to say that no node of the tree is.
+    heard: Vec<Say>,
     role: Role,
     /// Where a popup is against its parent, or a panel among the screens.
     place: Option<Area>,
@@ -639,6 +641,12 @@ impl Headless {
         self.windows.get(&window).map(|screenless| &screenless.tree)
     }
 
+    /// What a reader that listens was asked to say in the window, in order:
+    /// what the app announced, and why a key's command cannot run.
+    pub fn heard(&self, window: WindowId) -> &[Say] {
+        self.windows.get(&window).map_or(&[], |screenless| &screenless.heard)
+    }
+
     /// Has the reader ask `action` of the window's node `node`, with
     /// `argument`, as windowd's `act` and `act_on` do. Returns whether the
     /// app is told: not when nobody listens, the tree holds no such node,
@@ -873,6 +881,7 @@ impl Platform for Headless {
             cursor: CursorShape::default(),
             listener: Listener::default(),
             tree: Tree::default(),
+            heard: Vec::new(),
             role: options.role,
             place: None,
             size: options.size,
@@ -1080,7 +1089,7 @@ impl Platform for Headless {
             // The reader reads what a window server would pass it, and
             // drops what it cannot read, as the desktop's reader does.
             if let Some(update) = Update::read(&bytes) {
-                screenless.tree.apply(update);
+                screenless.heard.extend(screenless.tree.apply(update).say);
             }
         }
         Ok(())

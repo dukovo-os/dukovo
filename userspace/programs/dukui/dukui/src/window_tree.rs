@@ -939,7 +939,7 @@ impl WindowTree {
     /// its next update holds its whole tree.
     pub(crate) fn restart_dialog_access(&mut self, window: WindowId) {
         for (_, adapter) in self.dialogs.iter_mut().filter(|(shown, _)| *shown == window) {
-            adapter.restart();
+            adapter.listened_to();
         }
     }
 
@@ -1041,10 +1041,15 @@ impl WindowTree {
     }
 
     /// Has the screen reader say `words`: why a key's command cannot run,
-    /// or what an app announced.
+    /// or what an app announced. The reader speaks what the window with the
+    /// keyboard says, which one of its dialogs may be, so each of them says
+    /// it.
     pub(crate) fn say(&mut self, words: String, politeness: Politeness) {
         #[cfg(feature = "testing")]
         self.note_said(words.clone(), politeness);
+        for (_, adapter) in &mut self.dialogs {
+            adapter.say(words.clone(), politeness);
+        }
         self.adapter.say(words, politeness);
         self.announced += 1;
     }
@@ -1071,7 +1076,7 @@ impl WindowTree {
     /// A screen reader begins to listen: the next update holds the whole
     /// tree.
     pub(crate) fn restart_access(&mut self) {
-        self.adapter.restart();
+        self.adapter.listened_to();
     }
 
     /// The serial of the widget that had the focus inside the child keyed
