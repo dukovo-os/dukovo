@@ -222,6 +222,7 @@ impl Ledger {
     /// behind: what a presenter that draws into a picture writes into the
     /// buffer before it sends the frame.
     #[must_use]
+    #[cfg(any(target_os = "radix", feature = "wayland", test))]
     pub fn to_send(&self, slot: usize, damage: &[Rect]) -> Range<u32> {
         let Some(entry) = &self.entries[slot] else { return 0..0 };
         let height = entry.shape.size.1;
@@ -309,6 +310,7 @@ impl Ledger {
 
 /// The item of `slot`, to change, and that of `other`, to read, when it
 /// is another: a buffer and the one it catches up from.
+#[cfg(any(target_os = "radix", feature = "wayland", test))]
 pub fn pick<T>(items: &mut [T], slot: usize, other: Option<usize>) -> (&mut T, Option<&T>) {
     match other.filter(|other| *other != slot) {
         Some(other) if other < slot => {

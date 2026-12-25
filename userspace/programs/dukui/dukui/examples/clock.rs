@@ -83,6 +83,13 @@ impl Clock {
 }
 // ANCHOR_END: component
 
+// ANCHOR: preview
+#[dukui::preview]
+fn the_calendar_is_open() -> Clock {
+    Clock { calendar_open: true, ..Clock::default() }
+}
+// ANCHOR_END: preview
+
 fn main() -> dukui::Result {
     App::new("org.dukovo.clock").window(Clock::default).launch()
 }
@@ -148,9 +155,28 @@ mod tests {
 // ANCHOR_END: test
 
 #[cfg(all(test, feature = "testing"))]
-mod random_tests {
+mod whole_tests {
     use super::*;
+    use dukui::access::Role;
     use dukui::testing::{Explore, TestApp};
+
+    // ANCHOR: recording
+    #[test]
+    fn a_recording_opens_the_same_day_again() {
+        let mut app = TestApp::showing(Clock::default());
+        app.set_now("2026-12-08T04:58:00Z".parse().expect("a moment"));
+        app.click(Role::ToggleButton, "Calendar");
+        app.click(Role::GridCell, "Tuesday, December 1, 2026");
+        let recording = app.recording();
+        drop(app); // one app runs at a time
+
+        let mut again = TestApp::showing(Clock::default());
+        let played = again.replay(&recording);
+        assert!(played.is_whole(), "{played}");
+        let day = again.find(Role::Grid, "December 2026").value();
+        assert_eq!(day, "Tuesday, December 1, 2026");
+    }
+    // ANCHOR_END: recording
 
     // ANCHOR: random
     #[test]

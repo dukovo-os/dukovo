@@ -12,18 +12,27 @@
 //! and never as a value, so the record holds on to nothing of the app; a
 //! `Secret` prints as `Secret(..)`.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::time::Duration;
 
+use super::changes::{Field, changes};
 use crate::command::AnyCommand;
-use crate::ids::InstanceId;
+use crate::ids::{InstanceId, ModelId};
+use crate::stored::encode::Tree;
 use crate::{DateTime, Origin, Text};
 
 /// How many of each kind of thing are kept.
 const COMMANDS: usize = 500;
 const VIEWS: usize = 1_000;
 const FRAMES: usize = 256;
+
+/// How many types are named of the components a batch left alone.
+const RESTED: usize = 4;
+
+/// The longest a stored model may take to be written down after each of its
+/// commands: more would be felt in the app.
+const STATE_TAKES: Duration = Duration::from_millis(4);
 
 /// How long the text of a command may be, in bytes.
 const LONGEST: usize = 400;
@@ -103,6 +112,10 @@ pub(crate) struct Ran {
     /// The commands that undo it, which it recorded into the undo step.
     pub(crate) undo: Vec<String>,
     pub(crate) ended: Ended,
+    /// Its number among the app's steps, while the app's past is kept.
+    pub(crate) step: Option<usize>,
+    /// What it changed in the stored model that ran it.
+    pub(crate) changes: Vec<Field>,
 }
 
 /// Where the command that built a view again ran.
@@ -184,6 +197,16 @@ pub(crate) struct Built {
     pub(crate) marks: bool,
 }
 
+/// The components of the app that a batch which ran a command left alone:
+/// their views were not built again.
+#[derive(Clone, Debug)]
+pub(crate) struct Rested {
+    pub(crate) batch: u64,
+    /// The types of some of them, and how many more types there are.
+    pub(crate) some: Vec<&'static str>,
+    pub(crate) more: usize,
+}
+
 /// What is recorded while an inspector is open.
 #[derive(Debug)]
 pub(crate) struct Recorder {
@@ -192,6 +215,10 @@ pub(crate) struct Recorder {
     commands: VecDeque<Ran>,
     views: VecDeque<Viewed>,
     frames: VecDeque<Built>,
+    rested: VecDeque<Rested>,
+    /// What each stored model held after its last command, or none for one
+    /// that takes too long to write down each time.
+    states: HashMap<ModelId, Option<Tree>>,
     /// How many commands came, views were built and batches ran.
     came: u64,
     built: u64,
@@ -213,6 +240,8 @@ impl Recorder {
             commands: VecDeque::new(),
             views: VecDeque::new(),
             frames: VecDeque::new(),
+            rested: VecDeque::new(),
+            states: HashMap::new(),
             came: 0,
             built: 0,
             batch: 0,
@@ -238,6 +267,56 @@ impl Recorder {
         &self.views
     }
 
+    /// The components that the batch of this number left alone.
+    pub(crate) fn rested(&self, batch: u64) -> Option<&Rested> {
+        self.rested.iter().find(|rested| rested.batch == batch)
+    }
+
+    /// Whether what the stored model `model` holds is to be compared from
+    /// one command to the next, and is not known yet.
+    pub(crate) fn wants_state(&self, model: ModelId) -> bool {
+        !self.states.contains_key(&model)
+    }
+
+    /// The stored model `model`, of the type `kind`, holds `state` now, which
+    /// took `took` to write down. Returns what became of its fields since it
+    /// was last told.
+    pub(crate) fn holds(
+        &mut self,
+        model: ModelId,
+        kind: &str,
+        (state, took): (Tree, Duration),
+    ) -> Vec<Field> {
+        let state = (took <= STATE_TAKES).then_some(state);
+        let changes = match (self.states.get(&model), &state) {
+            (Some(Some(was)), Some(is)) => changes(&short(kind), was, is),
+            _ => Vec::new(),
+        };
+        self.states.insert(model, state);
+        changes
+    }
+
+    /// Whether what `model` holds takes too long to write down.
+    pub(crate) fn passes_over(&self, model: ModelId) -> bool {
+        matches!(self.states.get(&model), Some(None))
+    }
+
+    /// The batch under way ends. `alive` is the types of the components in
+    /// the app's windows.
+    pub(crate) fn batch_ended(&mut self, alive: impl Iterator<Item = &'static str>) {
+        if self.commands.back().is_none_or(|last| last.batch != self.batch) {
+            return;
+        }
+        let views = self.views.iter().rev().take_while(|view| view.batch == self.batch);
+        let built: HashSet<&str> = views.map(|view| view.component).collect();
+        let mut some: Vec<&'static str> = alive.filter(|kind| !built.contains(kind)).collect();
+        some.sort_unstable();
+        some.dedup();
+        let more = some.len().saturating_sub(RESTED);
+        some.truncate(RESTED);
+        keep(&mut self.rested, Rested { batch: self.batch, some, more }, COMMANDS);
+    }
+
     /// The frames built, the oldest first.
     pub(crate) fn frames(&self) -> &VecDeque<Built> {
         &self.frames
@@ -252,6 +331,7 @@ impl Recorder {
     pub(crate) fn clear(&mut self) {
         self.commands.clear();
         self.views.clear();
+        self.rested.clear();
         self.news += 1;
     }
 
@@ -352,25 +432,34 @@ pub(crate) fn written(command: &dyn AnyCommand) -> String {
 /// What `args` writes, up to [`LONGEST`] bytes, and an ellipsis when there
 /// was more.
 pub(crate) fn cut(args: fmt::Arguments<'_>) -> String {
+    cut_to(LONGEST, args)
+}
+
+/// What `args` writes, up to `most` bytes, and an ellipsis when there was
+/// more.
+pub(crate) fn cut_to(most: usize, args: fmt::Arguments<'_>) -> String {
     /// Takes the text until it is full, and then ends the writing, so that
     /// no more of a long value is written than is shown.
-    struct Cut(String);
+    struct Cut {
+        text: String,
+        most: usize,
+    }
 
     impl fmt::Write for Cut {
         fn write_str(&mut self, text: &str) -> fmt::Result {
-            let left = LONGEST - self.0.len();
+            let left = self.most - self.text.len();
             if text.len() <= left {
-                self.0.push_str(text);
+                self.text.push_str(text);
                 return Ok(());
             }
-            self.0.push_str(&text[..text.floor_char_boundary(left)]);
+            self.text.push_str(&text[..text.floor_char_boundary(left)]);
             Err(fmt::Error)
         }
     }
 
-    let mut out = Cut(String::new());
+    let mut out = Cut { text: String::new(), most };
     let whole = out.write_fmt(args).is_ok();
-    let mut text = out.0;
+    let mut text = out.text;
     if !whole {
         text.push('…');
     }

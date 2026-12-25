@@ -87,6 +87,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
   - [Testing DukUI apps](dukui-testing.md)
   - [DukUI's speed gate](dukui-speed.md)
   - [Letting AI clients use your app](dukui-ai-clients.md)
+  - [Previews of DukUI apps](dukui-previews.md)
   - [The inspector](dukui-inspector.md)
   - [Accessibility](dukui-accessibility.md)
 - [The release train and the security bots](release-train.md)

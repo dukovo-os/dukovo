@@ -149,6 +149,7 @@ pub(in crate::host) fn framed(
     app: &Rc<Node>,
     dock: Option<Rc<Node>>,
     notice: Option<Rc<Node>>,
+    on_top: bool,
     layered: bool,
 ) -> Rc<Node> {
     let mut children = vec![Element::<()>::from_rc(Rc::clone(app))];
@@ -161,11 +162,14 @@ pub(in crate::host) fn framed(
     for slot in &mut slots[..used] {
         children.push(slot.take().unwrap_or_else(Element::empty));
     }
-    Element::<()>::new(Kind::Widget(Rc::new(RootKind)), children, false).node
+    Element::<()>::new(Kind::Widget(Rc::new(RootKind { on_top })), children, false).node
 }
 
 /// The root of a window's tree, which holds what [`framed`] lists.
-struct RootKind;
+struct RootKind {
+    /// Whether the notice is over the app, and not at the window's foot.
+    on_top: bool,
+}
 
 impl ElementKind for RootKind {
     fn name(&self) -> &'static str {
@@ -173,11 +177,13 @@ impl ElementKind for RootKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(RootWidget)
+        Box::new(RootWidget { on_top: self.on_top })
     }
 }
 
-struct RootWidget;
+struct RootWidget {
+    on_top: bool,
+}
 
 /// The root's child that is the dock.
 const DOCK: usize = 1;
@@ -188,9 +194,9 @@ const NOTICE: usize = 2;
 impl AnyWidget for RootWidget {
     fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
 
-    /// The notice takes its height from the window's foot. The app has the
-    /// rest, with the dock floating over the middle of its own foot, and
-    /// each surface's layer the whole window.
+    /// The notice takes its height from the window's foot, or its top. The
+    /// app has the rest, with the dock floating over the middle of its own
+    /// foot, and each surface's layer the whole window.
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let own = |cx: &mut LayoutCx<'_>, index: usize, room: Constraints| {
             if index < cx.len() { cx.measure(index, room.loosen()) } else { Size::default() }
@@ -208,14 +214,15 @@ impl AnyWidget for RootWidget {
             size = Size::new(size.width.max(layer.width), size.height.max(layer.height));
         }
         let size = room.grow(size);
-        let foot = size.height - notice.height;
-        cx.place(0, Point::new(0.0, 0.0), Size::new(size.width, foot));
+        let rest = size.height - notice.height;
+        let (top, notice_top) = if self.on_top { (notice.height, 0.0) } else { (0.0, rest) };
+        cx.place(0, Point::new(0.0, top), Size::new(size.width, rest));
         if cx.len() > DOCK {
             let across = ((size.width - dock.width) / 2.0).round();
-            cx.place(DOCK, Point::new(across, foot - dock.height - FOOT), dock);
+            cx.place(DOCK, Point::new(across, top + rest - dock.height - FOOT), dock);
         }
         if cx.len() > NOTICE {
-            cx.place(NOTICE, Point::new(size.width - notice.width, foot), notice);
+            cx.place(NOTICE, Point::new(size.width - notice.width, notice_top), notice);
         }
         for index in NOTICE + 1..cx.len() {
             cx.place(index, Point::new(0.0, 0.0), size);

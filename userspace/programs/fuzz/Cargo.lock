@@ -356,6 +356,7 @@ dependencies = [
  "intl-memoizer",
  "jiff",
  "keymap",
+ "libc",
  "manifest",
  "notifications",
  "reading",
@@ -2114,10 +2115,13 @@ dependencies = [
 name = "sysapi"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "getrandom 0.4.3",
  "libc",
  "radix-abi",
  "radix-hw",
+ "rustix",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

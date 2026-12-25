@@ -8,7 +8,8 @@ use dukui_platform::{Modifiers, WindowId};
 
 use super::written::{Key as Wanted, Named as WantedNamed};
 use super::*;
-use crate::Standard;
+use crate::command::{Keyed, KeyedMake};
+use crate::{Attributes, Commands, Standard, Text};
 
 fn key(key: Key, modifiers: Modifiers) -> KeyEvent {
     KeyEvent {
@@ -238,4 +239,84 @@ fn a_binding_replaces_every_key_of_a_command_and_the_style_gives_the_rest() {
     assert_eq!(paste.iter().map(|keys| spelled(keys)).collect::<Vec<_>>(), ["Ctrl+V"]);
     let own = keymap.keys("note.pin", None, &["Ctrl+K Ctrl+P"]);
     assert_eq!(spelled(&own[0]), "Ctrl+K Ctrl+P");
+}
+
+#[test]
+fn a_shortcut_is_said_with_whole_modifier_names_and_a_capital_letter() {
+    let said = |written: &str| spoken(&written::parse_sequence(written).unwrap());
+    assert_eq!(said("Ctrl+Up"), "Control+Up");
+    assert_eq!(said("Ctrl+Shift+z"), "Control+Shift+Z");
+    assert_eq!(said("Shift+Alt+Ctrl+Super+Left"), "Super+Control+Alt+Shift+Left");
+    assert_eq!(said("Ctrl++"), "Control++");
+    assert_eq!(said("F5"), "F5");
+    assert_eq!(said("Ctrl+K Ctrl+C"), "Control+K Control+C");
+}
+
+/// Commands that are reached by keys in every way there is.
+#[derive(Clone, Debug, PartialEq)]
+enum Desk {
+    Own,
+    Handles,
+    View(u8),
+    Size(u8, u8),
+}
+
+impl Commands for Desk {
+    fn id(&self) -> &'static str {
+        match self {
+            Desk::Own => "desk.own",
+            Desk::Handles => "desk.handles",
+            Desk::View(_) => "desk.view",
+            Desk::Size(..) => "desk.size",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            Desk::Own => Attributes::new().shortcuts(&["Ctrl+Up", "Ctrl+K"]).icon("go-up"),
+            Desk::Handles => Attributes::new().standard("file.save"),
+            Desk::View(_) | Desk::Size(..) => Attributes::new(),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        None
+    }
+
+    fn keyed() -> Vec<Keyed<Desk>> {
+        let wider = |offered| match offered {
+            Desk::Size(_, height) => Desk::Size(9, height),
+            other => other,
+        };
+        vec![
+            Keyed { keys: &["Ctrl+Up", "Ctrl+K"], make: KeyedMake::Whole(Desk::Own) },
+            Keyed { keys: &["Ctrl+1"], make: KeyedMake::Whole(Desk::View(1)) },
+            Keyed { keys: &["Ctrl+9"], make: KeyedMake::Rebind { id: "desk.size", rebind: wider } },
+        ]
+    }
+}
+
+#[test]
+fn a_command_is_shown_with_the_first_keys_that_reach_it_however_they_do() {
+    let first = |keymap: &Keymap, command: Desk| {
+        keymap.first(&command).map(|keys| (spelled(&keys), spoken(&keys)))
+    };
+    let both = |shown: &str, said: &str| Some((shown.to_owned(), said.to_owned()));
+    let usual = Keymap::default();
+    assert_eq!(first(&usual, Desk::Own), both("Ctrl+Up", "Control+Up"));
+    assert_eq!(first(&usual, Desk::Handles), both("Ctrl+S", "Control+S"));
+    assert_eq!(first(&usual, Desk::View(1)), both("Ctrl+1", "Control+1"));
+    assert_eq!(first(&usual, Desk::View(2)), None);
+    assert_eq!(first(&usual, Desk::Size(9, 4)), both("Ctrl+9", "Control+9"));
+    assert_eq!(first(&usual, Desk::Size(3, 4)), None);
+    let person = Keymap::with_bindings([("file.save", &["Alt+S"][..])]);
+    assert_eq!(first(&person, Desk::Handles), both("Alt+S", "Alt+S"));
+}
+
+#[test]
+fn a_menu_shows_the_icon_of_the_standard_command_that_an_item_handles() {
+    let icon = |command: Desk| Commands::attributes(&command).menu_icon();
+    assert_eq!(icon(Desk::Own), Some("go-up"));
+    assert_eq!(icon(Desk::Handles), Some("document-save"));
+    assert_eq!(icon(Desk::View(1)), None);
 }

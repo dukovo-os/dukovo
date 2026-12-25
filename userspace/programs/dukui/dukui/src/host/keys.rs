@@ -87,8 +87,6 @@ pub(super) struct Keys {
     /// Whether the last press was a key's, and not a pointer's or a
     /// finger's.
     pub(super) used: bool,
-    /// Which keys reach which commands.
-    pub(super) keymap: Keymap,
     /// Alt was pressed with no other key held, and nothing else since, so
     /// letting go opens the menu bar.
     pub(super) alt_alone: bool,
@@ -590,7 +588,7 @@ impl WindowHost {
             // bound to that.
             let paste = Standard::Paste.id();
             let pasting =
-                if key.pastes() { self.keys.keymap.style_keys(paste) } else { Vec::new() };
+                if key.pastes() { self.tree.env().keymap.style_keys(paste) } else { Vec::new() };
             // The nearest command the key runs, or whose sequence it
             // begins, has it.
             let nearest = reachable.into_iter().find_map(|found| {
@@ -669,7 +667,7 @@ impl WindowHost {
         focus: &[usize],
         scope: Option<usize>,
     ) -> Vec<Reachable> {
-        let keymap = &self.keys.keymap;
+        let keymap = &self.tree.env().keymap;
         let within = |path: &[usize]| scope.is_none_or(|scope| path.first() == Some(&scope));
         // The focused widget's edit commands are the nearest offers of
         // all.

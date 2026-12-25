@@ -13,7 +13,7 @@ use accesskit::{
 use reading::tree::{Action, Command, Live, Range, Role, State, Update};
 use window_protocols::accessibility::Action as Reader;
 
-use super::{Listener, PIECE_MOST, WHOLE_MOST, fitted, pieces, role_of_kind};
+use super::{AsRead, Listener, PIECE_MOST, WHOLE_MOST, fitted, pieces, role_of_kind};
 
 const WINDOW: NodeId = NodeId(1);
 
@@ -341,6 +341,22 @@ fn after_the_whole_tree_only_what_changed_is_sent() {
     sent(&mut listener, changes(vec![(WINDOW, window)])).unwrap();
     assert!(listener.request(3, Reader::Press, "").is_none());
     assert!(listener.request(2, Reader::Press, "").is_some());
+}
+
+#[test]
+fn what_the_reader_keeps_follows_the_changes_after_the_whole_tree() {
+    let button = |name: &str| {
+        let mut button = node(Kit::Button);
+        button.set_label(name);
+        button
+    };
+    let mut read = AsRead::default();
+    read.apply(changes(vec![(NodeId(2), button("Save"))]));
+    assert!(read.tree().root().is_none(), "it waits for the whole tree");
+    read.apply(whole(vec![(NodeId(2), button("Save")), (NodeId(3), button("Close"))]));
+    read.apply(changes(vec![(NodeId(2), button("Saved"))]));
+    let name = |id| read.tree().node(id).map(|node| node.name.clone());
+    assert_eq!((name(2).as_deref(), name(3).as_deref()), (Some("Saved"), Some("Close")));
 }
 
 #[test]

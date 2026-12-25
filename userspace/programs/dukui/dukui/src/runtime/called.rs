@@ -18,12 +18,13 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::{Queued, Runtime};
+use super::{Queued, Runtime, Sending};
 use crate::Text;
 use crate::chain::{Chain, WorkOf};
 use crate::command::{AnyCommand, Attributes, Returns, label_message};
 use crate::context::Reads;
 use crate::ids::{Address, InstanceId, ModelId, StepId};
+use crate::inspector::record::Via;
 use crate::key::ModelKey;
 use crate::task::tasks::{Outcome, Spawner};
 use crate::task::{Priority, Report, TaskRecord};
@@ -238,6 +239,15 @@ impl Runtime {
         let step = StepId::new();
         self.called.works.push(Work::new(chain, step));
         let window = self.window_of(to);
+        self.note_sent(&Sending {
+            to,
+            command: &*command,
+            by: chain.origin(),
+            via: Via::App,
+            window: history.or(window),
+            edit: None,
+            opened: false,
+        });
         self.run_group(vec![Queued {
             window,
             history: history.filter(|_| window.is_none()),

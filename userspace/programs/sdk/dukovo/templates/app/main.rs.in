@@ -21,7 +21,10 @@ impl Component for Counter {
     fn view(&self) -> Element<CounterCommand> {
         col![
             text(t!("counter-count", count = self.count)).heading(),
-            row![button(CounterCommand::Decrement), button(CounterCommand::Increment)],
+            row![
+                button(CounterCommand::Decrement),
+                button(CounterCommand::Increment)
+            ],
         ]
         .padding(Space::Margin)
     }
@@ -35,7 +38,22 @@ impl Component for Counter {
 }
 
 fn main() -> dukui::Result {
-    App::new("{id}").window(Counter::default).launch()
+    App::new("{id}")
+        // What a window shows as it opens.
+        .window(Counter::default)
+        .launch()
+}
+
+// What `dukovo preview` shows as you write it, and `dukovo check` looks at.
+
+#[dukui::preview]
+fn nothing_counted() -> Counter {
+    Counter::default()
+}
+
+#[dukui::preview]
+fn a_large_count() -> Counter {
+    Counter { count: 1_234_567 }
 }
 
 #[cfg(test)]

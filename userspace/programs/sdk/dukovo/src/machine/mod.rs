@@ -38,6 +38,8 @@ use crate::machine::terminal::Terminal;
 use crate::packages::{self, Part};
 use crate::say::{Say, size_in_words};
 
+pub use crate::machine::ssh::ctrl_c;
+
 /// The file of the SDK's `machine` part that test machines boot from.
 const IMAGE: &str = "disk.qcow2";
 /// The room below which a failed send is put down to a full disk.
@@ -73,8 +75,13 @@ pub enum Stream {
     Err,
 }
 
-/// A machine that is on, and signed in to.
-pub trait Machine: Send {
+/// Asks for the end of what a machine runs, once for each `()`: Ctrl+C here
+/// ([`ctrl_c`]), or whoever started it.
+pub type Stop = tokio::sync::mpsc::Receiver<()>;
+
+/// A machine that is on, and signed in to. One thread may send to it while
+/// another waits for what it runs.
+pub trait Machine: Send + Sync {
     /// What it is called in news: `the test machine`, `alex@192.168.1.20`.
     fn name(&self) -> &str;
 
@@ -93,15 +100,20 @@ pub trait Machine: Send {
     fn send(&self, from: &Path, to: &str) -> Result<u64>;
 
     /// Runs `words` there and gives its exit code. `hear` is given what it
-    /// writes as it comes. Ctrl+C here ends it there first, and the call
-    /// then returns with the code that gives.
+    /// writes as it comes. The first that `stop` receives ends it there, and
+    /// the call then returns with the code that gives; the second leaves it.
     ///
     /// # Errors
     ///
     /// If it cannot be started, or the machine is gone.
-    fn run(&self, words: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32>;
+    fn run(
+        &self,
+        words: &[String],
+        hear: &mut dyn FnMut(Stream, &[u8]),
+        stop: &mut Stop,
+    ) -> Result<i32>;
 
-    /// Whether Ctrl+C ended the last [`Self::run`].
+    /// Whether the last [`Self::run`] was told to end.
     fn interrupted(&self) -> bool;
 
     /// The file `path` there, of at most `most` bytes.
@@ -452,8 +464,13 @@ impl Machine for Reached {
         sent.map_err(|why| self.why_not_sent(why))
     }
 
-    fn run(&self, words: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32> {
-        self.client.run(words, hear)
+    fn run(
+        &self,
+        words: &[String],
+        hear: &mut dyn FnMut(Stream, &[u8]),
+        stop: &mut Stop,
+    ) -> Result<i32> {
+        self.client.run_until(words, hear, stop)
     }
 
     fn interrupted(&self) -> bool {
@@ -518,7 +535,9 @@ mod tests {
         assert_eq!(machine.send(&here, "app").unwrap(), 3);
         let mut out = Vec::new();
         let words = ["app", "--flag"].map(String::from);
-        let code = machine.run(&words, &mut |_, bytes| out.extend_from_slice(bytes)).unwrap();
+        let code = machine
+            .run(&words, &mut |_, bytes| out.extend_from_slice(bytes), &mut ctrl_c())
+            .unwrap();
         assert_eq!((code, out.as_slice()), (0, b"hello".as_slice()));
         assert_eq!(machine.read("etc/notes", 10).unwrap(), b"0123456789");
         assert!(machine.read("etc/notes", 9).unwrap_err().message.contains("over 9 bytes"));

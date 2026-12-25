@@ -305,17 +305,34 @@ where
     G: Commands,
     V: Choices + PartialEq,
 {
-    let specs = V::all()
-        .iter()
-        .map(|choice| Spec::Command {
-            act: Act::new(Rc::new(make(choice.clone())), C::route()),
-            label: Some(choice.label()),
-            check: Check::Radio(*choice == value),
+    let values = V::all().iter().map(|choice| (choice.clone(), choice.label()));
+    radio_items_of(value, values, make)
+}
+
+/// The same for the values that `values` gives, each with its label: those
+/// known only when the app runs, or some of an enum's.
+#[allow(clippy::needless_pass_by_value, reason = "the value is passed as `radio_items` takes it")]
+pub fn radio_items_of<C, G, V>(
+    value: V,
+    values: impl IntoIterator<Item = (V, Text)>,
+    make: impl Fn(V) -> G,
+) -> Entry<C>
+where
+    C: Uses<G>,
+    G: Commands,
+    V: PartialEq,
+{
+    let spec = |(choice, label): (V, Text)| {
+        let check = Check::Radio(choice == value);
+        Spec::Command {
+            act: Act::new(Rc::new(make(choice)), C::route()),
+            label: Some(label),
+            check,
             keys: None,
             state: None,
-        })
-        .collect();
-    Entry::of(specs)
+        }
+    };
+    Entry::of(values.into_iter().map(spec).collect())
 }
 
 /// A line between groups of items.

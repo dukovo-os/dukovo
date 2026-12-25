@@ -114,6 +114,14 @@ fn ctrl_z_takes_the_undo_bar_down() {
 }
 
 #[test]
+fn the_undo_bar_has_room_for_a_finger_on_its_close_mark() {
+    let mut app = app();
+    app.click(Role::Button, "Trash");
+    assert!(app.note().is_some());
+    app.check_accessibility();
+}
+
+#[test]
 fn a_step_recorded_after_the_offer_takes_the_bar_down() {
     let mut app = app();
     app.click(Role::Button, "Trash");

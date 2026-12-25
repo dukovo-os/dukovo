@@ -67,8 +67,8 @@ Help menus ready made:
 {{#include ../../../userspace/programs/dukui/dukui-notes/src/window.rs:menus}}
 ```
 
-`command_bar![..]` is a row of commands, and those that do not fit go in a
-More menu. The command palette and the shortcuts window list an app's
+`command_bar![..]` is a row of commands and of `submenu(..)`s, with those of
+`.end(..)` at its other end, and those that do not fit go in a More menu. The command palette and the shortcuts window list an app's
 commands with no work of the app's; see dukui(7).
 
 ## What is stored and comes back

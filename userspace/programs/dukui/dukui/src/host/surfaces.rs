@@ -519,7 +519,12 @@ impl WindowHost {
         let text_size = self.tree.env().text_size;
         let screen = app.platform.screen();
         let count = self.surfaces.layers.len();
-        let framed = layer::framed(shown, self.dock_node(), self.notice_node(), count > 0);
+        // A window of the app's past has no other notice, for nothing goes on
+        // in it.
+        let past = app.past_in(self.root).map(|past| past.bar());
+        let on_top = past.is_some();
+        let notice = past.or_else(|| self.notice_node());
+        let framed = layer::framed(shown, self.dock_node(), notice, on_top, count > 0);
         let mut view = self.fill_all(app, &framed, &mut Vec::new(), fresh);
         for index in 0..count {
             let node = match self.surfaces.get_mut(index) {
@@ -1412,6 +1417,33 @@ impl WindowHost {
             Some(layer) => self.tree.hit_layer(layer, at),
             None => self.tree.hit(at),
         }
+    }
+
+    /// The path of the deepest element at `at` of the platform's window
+    /// `window`, in its points: of the window's own, or of a surface's.
+    pub(super) fn path_under(&self, window: WindowId, at: Point) -> Option<Vec<usize>> {
+        let text_size = self.tree.env().text_size;
+        let at = Point::new(at.x / text_size, at.y / text_size);
+        let under = match self.layer_of(window) {
+            Some(index) => {
+                let place = self.layer_place(index)?;
+                self.tree.hit_layer(FIRST + index, Point::new(at.x + place.x, at.y + place.y))
+            }
+            None => self.tree.hit(at),
+        };
+        under.into_iter().next()
+    }
+
+    /// For the path of an element in a surface: the path of the element that
+    /// shows the surface, the surface's content, and the path in that.
+    pub(super) fn surface_around<'a>(
+        &self,
+        path: &'a [usize],
+    ) -> Option<(&[usize], &Node, &'a [usize])> {
+        let (first, inside) = path.split_first()?;
+        let layer = self.surfaces.get(first.checked_sub(FIRST)?)?;
+        // The content is its layer's only child.
+        Some((&layer.owner, &layer.content, inside.get(1..).unwrap_or_default()))
     }
 
     /// Whether an open menu holds the pointer: a press outside it only

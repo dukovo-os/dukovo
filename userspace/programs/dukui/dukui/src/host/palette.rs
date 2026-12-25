@@ -371,7 +371,8 @@ impl WindowHost {
         let commands = held.control || held.alt || held.logo;
         let toggles = commands
             && self
-                .keys
+                .tree
+                .env()
                 .keymap
                 .style_keys(keymap::PALETTE)
                 .iter()

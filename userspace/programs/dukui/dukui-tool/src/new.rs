@@ -389,6 +389,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&here);
     }
 
+    /// `code` without what a formatter decides: the template is written as
+    /// `cargo fmt` writes a developer's code, and this tree has a style of
+    /// its own.
+    fn unformatted(code: &str) -> String {
+        let code: String = code.split_whitespace().collect();
+        code.replace(",]", "]").replace(",)", ")").replace(",}", "}")
+    }
+
     /// The template is DukUI's own counter test with the names left open,
     /// so it builds and passes wherever that test does: a derive rule the
     /// template breaks fails that test, not a boot test of `dukui new`.
@@ -396,7 +404,10 @@ mod tests {
     fn the_main_file_is_the_design_s_counter_that_dukui_s_tests_build() {
         let counter = include_str!("../../dukui/tests/counter.rs");
         let code = &counter[counter.find("use dukui::prelude::*;").unwrap()..];
-        assert_eq!(MAIN_RS, code.replace("\"org.example.counter\"", "\"{id}\""));
+        assert_eq!(
+            unformatted(MAIN_RS),
+            unformatted(&code.replace("\"org.example.counter\"", "\"{id}\""))
+        );
         let messages = include_str!("../../dukui/i18n/en-US/counter.ftl");
         let messages = &messages[messages.find("app-name = ").unwrap()..];
         assert_eq!(MAIN_FTL, messages.replace("app-name = Counter", "app-name = {title}"));

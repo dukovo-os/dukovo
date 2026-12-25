@@ -261,6 +261,8 @@ impl<K: fmt::Debug> fmt::Debug for SelectionChange<K> {
     }
 }
 
+crate::recording::kept::own_record!(SelectionChange<K: crate::encoding::Value, Clone, Eq> {; value keys, anchor, items });
+
 #[cfg(test)]
 mod tests {
     use super::*;

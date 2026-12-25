@@ -259,6 +259,9 @@ pub struct Open {
     /// The program asks for a part of the window's title bar before the
     /// window is first configured.
     pub shares_bar: bool,
+    /// The program says before the window is first configured that it draws
+    /// no part of the title bar.
+    pub keeps_bar: bool,
     /// The program says how it would have the window decorated before
     /// the window is first configured, as a toolkit does.
     pub decoration: Option<Decoration>,
@@ -723,8 +726,11 @@ impl Client {
             keys: None,
         };
         self.window = Some(window);
-        if how.shares_bar {
+        if how.shares_bar || how.keeps_bar {
             self.share_bar()?;
+        }
+        if how.keeps_bar {
+            self.window()?.bar.as_ref().ok_or("no title bar")?.keep_full()?;
         }
         if let Some(decoration) = how.decoration {
             self.decorate(decoration)?;

@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod previews;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -109,7 +111,11 @@ impl Notes {
     }
 
     fn row(&self, note: u32) -> Element<NotesCommand> {
-        text(title_of(&self.notes[&note])).single_line().padding(Space::Related)
+        let title = title_of(&self.notes[&note]);
+        text(title.clone())
+            .single_line()
+            .tooltip(title)
+            .padding(Space::Related)
     }
 
     fn editor(&self) -> Element<NotesCommand> {
@@ -118,6 +124,7 @@ impl Notes {
                 text_area(words, move |text| NotesCommand::SetText { note, text })
                     .max_length(MOST_CHARS)
                     .id("text")
+                    .width(Length::Fill)
                     .height(Length::Fill)
             }
             None => text(t!("notes-pick-one")).caption().center(),
@@ -139,14 +146,17 @@ impl Component for Notes {
     fn view(&self) -> Element<NotesCommand> {
         let problems = col![
             self.error.as_ref().map(|reason| {
-                info_bar(InfoKind::Error, t!("notes-disk-error", reason = Text::data(reason)))
+                info_bar(
+                    InfoKind::Error,
+                    t!("notes-disk-error", reason = Text::data(reason)),
+                )
             }),
             (self.unread > 0)
                 .then(|| { info_bar(InfoKind::Warning, t!("notes-unread", count = self.unread)) }),
         ];
-        split![
+        let panes = split![
             col![
-                row![button(NotesCommand::New), button(NotesCommand::Delete)],
+                wrap![button(NotesCommand::New), button(NotesCommand::Delete)],
                 list(Notes::listed, |notes: &Notes, note: &u32| notes.row(*note))
                     .row_name(|notes: &Notes, note: &u32| title_of(&notes.notes[note]))
                     .selection(&self.selection, NotesCommand::Select)
@@ -156,9 +166,10 @@ impl Component for Notes {
             ]
             .padding(Space::Related)
             .min_width(220.0),
-            col![problems, self.editor()].padding(Space::Margin),
+            col![self.editor()].padding(Space::Margin),
         ]
-        .into()
+        .height(Length::Fill);
+        col![problems, panes]
     }
 
     fn run(&mut self, command: NotesCommand, cx: &mut Cx<Notes>) {
@@ -195,7 +206,11 @@ impl Component for Notes {
             }
             NotesCommand::Select(change) => self.selection.apply(change),
             NotesCommand::Loaded(found) => match found.into_inner() {
-                Ok(Loaded { notes, last, unread }) => {
+                Ok(Loaded {
+                    notes,
+                    last,
+                    unread,
+                }) => {
                     self.notes = notes;
                     self.last = last;
                     self.unread = unread;
@@ -221,6 +236,10 @@ impl Component for Notes {
     }
 
     fn start(&self, cx: &mut Cx<Notes>) {
+        // A preview is made with its notes.
+        if self.loaded {
+            return;
+        }
         let folder = app::data_folder();
         cx.spawn_blocking(
             move || Carried::new(store::load(&folder).map_err(|error| error.to_string())),
@@ -230,7 +249,10 @@ impl Component for Notes {
 }
 
 fn notes() -> App {
-    App::new("org.example.notes").window(Notes::default).single_window()
+    App::new("org.example.notes")
+        // The notes are in one window: New Window opens no other.
+        .window(Notes::default)
+        .single_window()
 }
 
 fn main() -> dukui::Result {

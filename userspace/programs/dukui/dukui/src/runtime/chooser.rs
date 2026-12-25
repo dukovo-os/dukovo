@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::{Instance, Root, Runtime};
+use super::{Asking, Instance, Root, Runtime};
 use crate::chain::{Chain, DialogKind};
 use crate::chooser::{Chooser, Cmd, Setup};
 use crate::command::{AnyCommand, Commands, Route};
@@ -45,8 +45,8 @@ pub(crate) struct Ask {
 
 /// Who asked, in which chain, and what becomes of the answer.
 pub(super) struct By {
-    asker: Address,
-    chain: Arc<Chain>,
+    pub(super) asker: Address,
+    pub(super) chain: Arc<Chain>,
     reply: Reply,
 }
 
@@ -94,11 +94,50 @@ pub(super) struct Choosers {
     open: HashMap<InstanceId, Shown>,
     /// The folder the person last chose from.
     last_folder: Option<PathBuf>,
-    /// The person's home, when a test gives one.
+    /// The person's home, when a test or a preview gives one.
     home: Option<PathBuf>,
+    /// The choosers show no folder outside of that home.
+    stay_home: bool,
+    /// The folder the developer last chose from in the inspector, or the one
+    /// its choosers open in first.
+    developers: Option<PathBuf>,
+}
+
+/// The folders a chooser begins with.
+struct Folders {
+    home: PathBuf,
+    /// It shows none outside of this one.
+    within: PathBuf,
+    /// The one it opens in.
+    first: PathBuf,
 }
 
 impl Choosers {
+    /// The folders of a chooser of the app's.
+    fn of_app(&self) -> Folders {
+        let home = self.home();
+        let within = if self.stay_home { home.clone() } else { PathBuf::from("/") };
+        let first = self.last_folder.clone().unwrap_or_else(|| home.clone());
+        Folders { home, within, first }
+    }
+
+    /// The folders of a chooser of the inspector's. What is saved there is
+    /// the developer's to keep, so it is among their own files even where
+    /// the app has a home that goes with it.
+    fn of_developer(&self) -> Folders {
+        let own = std::env::home_dir().filter(|_| self.stay_home);
+        let home = own.unwrap_or_else(|| self.home());
+        let first = self.developers.clone().unwrap_or_else(|| home.clone());
+        Folders { home, within: PathBuf::from("/"), first }
+    }
+
+    /// The person last chose from `folder`, if one is named.
+    pub(super) fn answered_in(&mut self, folder: Option<PathBuf>) {
+        if folder.is_some() {
+            self.last_folder = folder;
+        }
+    }
+
     fn home(&self) -> PathBuf {
         self.home.clone().unwrap_or_else(|| {
             std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
@@ -130,14 +169,16 @@ impl Runtime {
             self.send_in(by.asker, command, by.chain);
             return;
         }
-        let home = self.choosers.home();
+        let of_app = self.is_app_s_window(window);
+        let folders = if of_app { self.choosers.of_app() } else { self.choosers.of_developer() };
         let setup = Setup {
             mode: ask.mode,
             title: ask.title,
             kinds: ask.kinds,
             name: ask.name,
-            folder: self.choosers.last_folder.clone().unwrap_or_else(|| home.clone()),
-            home,
+            folder: folders.first,
+            within: folders.within,
+            home: folders.home,
         };
         let id = InstanceId::new();
         let root = Root {
@@ -170,16 +211,24 @@ impl Runtime {
         else {
             return;
         };
-        if folder.is_some() {
-            self.choosers.last_folder = folder;
+        if self.is_app_s_window(window) {
+            self.choosers.answered_in(folder.clone());
+        } else if folder.is_some() {
+            self.choosers.developers.clone_from(&folder);
         }
         if let Some(By { asker, chain, reply }) = self.end_chooser(window) {
             let command = chain.making(|| reply(files));
+            self.note_answer(Asking::Files { window, folder }, asker, &*command);
             self.send_answer(asker, command, chain);
         }
         if let Some(root) = self.roots.get_mut(&window) {
             root.viewed = true;
         }
+    }
+
+    /// Whether `window` is one of the app's, and not the inspector's own.
+    fn is_app_s_window(&self, window: InstanceId) -> bool {
+        self.recorder.as_ref().is_none_or(|record| record.takes(Some(window)))
     }
 
     /// Ends the chooser over `window`, if there is one, and gives back who
@@ -225,6 +274,20 @@ impl Runtime {
     #[cfg(feature = "testing")]
     pub(crate) fn set_chooser_home(&mut self, home: PathBuf) {
         self.choosers.home = Some(home);
+    }
+
+    /// Takes `home` for the person's home, and has the choosers show nothing
+    /// outside of it: a preview's is made for it.
+    #[cfg(feature = "preview")]
+    pub(crate) fn keep_choosers_within(&mut self, home: PathBuf) {
+        self.choosers.stay_home = true;
+        self.set_chooser_home(home);
+    }
+
+    /// Has the inspector's choosers open in `folder` first: the project's.
+    #[cfg(feature = "preview")]
+    pub(crate) fn open_developer_s_choosers_in(&mut self, folder: PathBuf) {
+        self.choosers.developers = Some(folder);
     }
 
     /// Answers the chooser over `window` as a test does. Returns false

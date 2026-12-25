@@ -305,6 +305,35 @@ mod tests {
     }
 
     #[test]
+    fn what_is_handed_on_to_another_program_is_what_the_platform_said() {
+        use dukui_platform::PointerKind as Platform;
+
+        let button = |button, pressed| Platform::Button { button, pressed };
+        let scroll = |precise| Platform::Scroll {
+            x: 0.0,
+            y: 2.0,
+            precise,
+            phase: dukui_platform::ScrollPhase::Update,
+        };
+        for kind in [
+            Platform::Enter,
+            Platform::Leave,
+            Platform::Move,
+            button(Button::Secondary, true),
+            button(Button::Other(280), false),
+            scroll(true),
+            scroll(false),
+        ] {
+            let handed = match Event::from_platform(&platform(kind), 1.0) {
+                Event::Pointer(pointer) => pointer.to_platform(),
+                Event::Scroll(scroll) => Some(scroll.to_platform()),
+                other => panic!("{other:?} is of no pointer"),
+            };
+            assert_eq!(handed, Some(kind));
+        }
+    }
+
+    #[test]
     fn a_move_names_no_button() {
         let moved =
             pointer_of(Event::from_platform(&platform(dukui_platform::PointerKind::Move), 1.0));

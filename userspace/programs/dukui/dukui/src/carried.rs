@@ -7,10 +7,12 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::inspector::record::short;
+
 /// Any `Send + 'static` value in an internal command: a loaded document
 /// that holds a file handle, an error that cannot be cloned. Cloning it
 /// shares the value, it compares equal only to its own clones, and its
-/// `Debug` prints its type, so the command around it can derive what every
+/// `Debug` prints its type's name, so the command around it can derive what every
 /// command derives.
 ///
 /// `run` takes the value with [`into_inner`](Carried::into_inner). A task's
@@ -40,6 +42,15 @@ impl<T: Send + 'static> Carried<T> {
     }
 }
 
+impl<T> Carried<T> {
+    /// What `look` makes of the value, or none when it was taken already:
+    /// `#[derive(Commands)]` calls it to keep the value in a recording.
+    #[doc(hidden)]
+    pub fn look<R>(&self, look: impl FnOnce(&T) -> R) -> Option<R> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(look)
+    }
+}
+
 impl<T> Clone for Carried<T> {
     fn clone(&self) -> Carried<T> {
         Carried(Arc::clone(&self.0))
@@ -54,7 +65,7 @@ impl<T> PartialEq for Carried<T> {
 
 impl<T> fmt::Debug for Carried<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Carried<{}>", std::any::type_name::<T>())
+        write!(f, "Carried<{}>", short(std::any::type_name::<T>()))
     }
 }
 
@@ -91,5 +102,7 @@ mod tests {
     #[test]
     fn debug_prints_the_type() {
         assert_eq!(format!("{:?}", Carried::new(5_u8)), "Carried<u8>");
+        let loaded = Carried::new(Err::<Handle, _>(String::new()));
+        assert_eq!(format!("{loaded:?}"), "Carried<Result<Handle, String>>");
     }
 }

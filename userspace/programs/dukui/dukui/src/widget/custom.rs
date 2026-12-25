@@ -29,7 +29,7 @@ use super::{
 };
 use crate::access::Node;
 use crate::command::{Commands, Route, Uses};
-use crate::element::{Element, ElementKind, Kind};
+use crate::element::{Act, Element, ElementKind, Kind};
 use crate::layout::Size;
 use crate::render::Painter;
 
@@ -193,6 +193,16 @@ pub trait Widget<C: Commands>: Send + Sized + 'static {
     /// `cx`. An event it does not handle goes on to its parent.
     fn event(&mut self, cx: &mut EventCx<'_, C>, event: &Event) -> Handled;
 
+    /// The command that tells the component the size a layout gave the
+    /// widget, for one whose content is made elsewhere to its measure, as
+    /// the picture that another program draws is. `scale` is the screen's
+    /// pixels to a logical pixel, as [`LayoutCx::scale`] has it. It is asked
+    /// for after the first layout and each that changed either, and the
+    /// command runs before the frame shows. The default is none.
+    fn sized(&self, _size: Size, _scale: f64) -> Option<C> {
+        None
+    }
+
     /// Whether [`Widget::event`] is given `key` before the focused widget
     /// within this one: what moves through a list of results while the
     /// field above it keeps the focus takes the arrows so. The default is
@@ -252,7 +262,8 @@ impl<C: Commands, W: Widget<C>> ElementKind for CustomKind<C, W> {
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         let widget = W::build(&self.element, cx);
-        Box::new(Custom { widget, route: self.route, _commands: PhantomData::<fn() -> C> })
+        let route = self.route;
+        Box::new(Custom { widget, route, sized: None, _commands: PhantomData::<fn() -> C> })
     }
 }
 
@@ -261,6 +272,8 @@ struct Custom<C, W> {
     widget: W,
     /// Where `W`'s commands go, from the view its last element was in.
     route: Route,
+    /// The size and the scale it was last asked about.
+    sized: Option<(Size, f64)>,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -294,6 +307,18 @@ impl<C: Commands, W: Widget<C>> AnyWidget for Custom<C, W> {
         self.widget.event(&mut cx.sending(self.route), event)
     }
 
+    fn tells_size(&self) -> bool {
+        true
+    }
+
+    fn sized(&mut self, size: Size, scale: f64) -> Option<Act> {
+        if self.sized.replace((size, scale)) == Some((size, scale)) {
+            return None;
+        }
+        let command = self.widget.sized(size, scale)?;
+        Some(Act::new(Rc::new(command), self.route))
+    }
+
     fn wants_first(&self, key: &KeyEvent) -> bool {
         self.widget.wants_first(key)
     }
@@ -315,7 +340,7 @@ mod tests {
     use crate::access::Role;
     use crate::layout::{Point, Size};
     use crate::testing::TestApp;
-    use crate::widget::{KeyPhase, PointerPhase};
+    use crate::widget::{KeyPhase, Length, PointerPhase};
     use crate::{Attributes, Component, Cx, IntoElement, SetsValue, Text, format, text_field};
     use dukui_platform::{Key, Named};
 
@@ -323,6 +348,7 @@ mod tests {
     enum Pick {
         Typed(String),
         Arrow(KeyPhase),
+        Sized(f64, f64),
         Heard(bool, bool),
     }
 
@@ -331,6 +357,7 @@ mod tests {
             match self {
                 Pick::Typed(_) => "pick.typed",
                 Pick::Arrow(_) => "pick.arrow",
+                Pick::Sized(..) => "pick.sized",
                 Pick::Heard(..) => "pick.heard",
             }
         }
@@ -378,6 +405,10 @@ mod tests {
             cx.paint_child(0, painter);
         }
 
+        fn sized(&self, size: Size, scale: f64) -> Option<Pick> {
+            Some(Pick::Sized(size.width, scale))
+        }
+
         fn wants_first(&self, key: &KeyEvent) -> bool {
             *key.key() == Key::Named(Named::Down)
         }
@@ -414,6 +445,7 @@ mod tests {
     struct Page {
         typed: String,
         arrows: Vec<KeyPhase>,
+        sizes: Vec<(f64, f64)>,
         heard: (bool, bool),
     }
 
@@ -425,8 +457,9 @@ mod tests {
                 .accessible_name(Text::verbatim("Search"))
                 .key(0);
             crate::col![
-                ResultsWidget::element_with(Results, [field]),
+                ResultsWidget::element_with(Results, [field]).width(Length::Fill),
                 crate::text(format!("{:?}", self.arrows)),
+                crate::text(format!("sizes: {:?}", self.sizes)),
                 crate::text(format!("over and within: {:?}", self.heard)),
                 crate::button(Pick::Typed(String::new()))
                     .content(crate::text(Text::from("Clear".to_owned()))),
@@ -437,6 +470,7 @@ mod tests {
             match command {
                 Pick::Typed(typed) => self.typed = typed,
                 Pick::Arrow(phase) => self.arrows.push(phase),
+                Pick::Sized(width, scale) => self.sizes.push((width, scale)),
                 Pick::Heard(over, within) => self.heard = (over, within),
             }
         }
@@ -454,6 +488,21 @@ mod tests {
         app.type_text("c");
         assert_eq!(app.find(Role::TextField, "Search").value(), "acb");
         app.expect(Role::Label, "[Down, Up]");
+    }
+
+    #[test]
+    fn a_widget_tells_the_size_it_was_given_once_and_again_when_it_is_another() {
+        let mut app = TestApp::showing(Page::default());
+        app.resize(400, 300);
+        app.expect(Role::Label, "sizes: [(400.0, 1.0)]");
+        // A layout that gives it the same tells nothing.
+        app.click(Role::TextField, "Search");
+        app.type_text("ab");
+        app.expect(Role::Label, "sizes: [(400.0, 1.0)]");
+        app.resize(300, 300);
+        app.expect(Role::Label, "sizes: [(400.0, 1.0), (300.0, 1.0)]");
+        app.set_text_size(150);
+        app.expect(Role::Label, "sizes: [(400.0, 1.0), (300.0, 1.0), (200.0, 1.5)]");
     }
 
     #[test]

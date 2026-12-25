@@ -11,13 +11,13 @@ use std::cell::RefCell;
 use super::KeepVisible;
 use crate::access::Role;
 use crate::controls::menu::item;
-use crate::controls::menu::{check_item, radio_items, separator};
+use crate::controls::menu::{Menu, check_item, radio_items, separator, submenu};
 use crate::element::{Element, IntoElement};
 use crate::testing::{Ending, TestApp};
 use crate::window_tree::env::Direction;
 use crate::{
     App, Attributes, CommandArg, CommandState, Commands, Component, Cx, SetsValue, Text, col,
-    command_bar,
+    command_bar, menu,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +108,8 @@ pub(super) enum Shape {
     CustomizableChanging,
     /// Customizable, with a line after the first entry.
     CustomizableLines,
+    /// A menu first, and Delete and Help at the end.
+    Ends,
 }
 
 pub(super) struct Files {
@@ -185,6 +187,13 @@ impl Component for Files {
                 item(Cmd::Help),
             ]
             .into_element(),
+            Shape::Ends => command_bar![
+                submenu(Text::verbatim("Folder"), |_: &Files| Files::folder_menu()),
+                item(Cmd::Organize),
+                item(Cmd::Share),
+            ]
+            .end([item(Cmd::Delete), item(Cmd::Help)])
+            .into_element(),
         };
         col![bar].into_element()
     }
@@ -203,6 +212,12 @@ impl Component for Files {
             Cmd::Delete => CommandState::unavailable(Text::verbatim("Nothing is selected")),
             _ => CommandState::available(),
         }
+    }
+}
+
+impl Files {
+    fn folder_menu() -> Menu<Cmd> {
+        menu![Text::verbatim("Folder"), item(Cmd::NewFolder), item(Cmd::Rename)]
     }
 }
 
@@ -305,6 +320,62 @@ fn an_entry_that_was_kept_stays_while_the_others_leave() {
     assert!(names.contains(&"Help".to_owned()), "{names:?}");
     assert_eq!(names.last().map(String::as_str), Some("More"));
     assert!(!names.contains(&"Delete".to_owned()), "{names:?}");
+}
+
+#[test]
+fn kept_entries_with_no_room_leave_after_the_others_so_that_more_always_shows() {
+    let all = ["New folder", "Organize", "Share with", "Print", "Rename", "Delete"];
+    for (shape, width) in [(Shape::Overfull, 260), (Shape::KeepHelp, 90)] {
+        let mut app = app_of(shape);
+        app.resize(width, 300);
+        let mut names = shown(&mut app);
+        assert_eq!(names.pop().as_deref(), Some("More"), "{names:?}");
+        let [left, _, wide, _] = app.find(Role::PopupButton, "More").place().expect("it shows");
+        assert!(
+            u32::try_from(left + wide).unwrap() <= width,
+            "all of More is in the bar: {left}, {wide}"
+        );
+        app.click(Role::PopupButton, "More");
+        names.extend(app.find(Role::Menu, "").items());
+        assert_eq!(names[..6], all, "each is in the bar or in the menu, in its order");
+    }
+}
+
+#[test]
+fn the_entries_of_the_end_are_at_the_end_and_leave_first() {
+    let mut app = app_of(Shape::Ends);
+    app.resize(700, 200);
+    assert_eq!(shown(&mut app), ["Folder", "Organize", "Share with", "Delete", "Help"]);
+    let mut place = |name| app.find(Role::Button, name).place().expect("it is shown");
+    let ([share, _, wide, _], [delete, ..]) = (place("Share with"), place("Delete"));
+    assert!(delete > share + wide + 200, "the room is before {delete}");
+    let [help, _, wide, _] = place("Help");
+    assert!((693..=695).contains(&(help + wide)), "the last one ends at the edge: {help}, {wide}");
+    app.resize(330, 200);
+    assert_eq!(shown(&mut app), ["Folder", "Organize", "Share with", "More"]);
+}
+
+#[test]
+fn a_menu_of_the_bar_opens_and_its_command_runs() {
+    let mut app = app_of(Shape::Ends);
+    app.click(Role::PopupButton, "Folder");
+    app.click(Role::MenuItem, "Rename");
+    assert_eq!(ran(), [Cmd::Rename]);
+    app.press("Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("Folder"), "it is a stop of the bar's");
+    app.press("Right");
+    assert_eq!(focused(&mut app).as_deref(), Some("Organize"));
+}
+
+#[test]
+fn a_menu_that_left_the_bar_is_in_the_more_menu() {
+    let mut app = app_of(Shape::Ends);
+    app.resize(90, 300);
+    assert_eq!(shown(&mut app), ["More"]);
+    app.click(Role::PopupButton, "More");
+    app.click(Role::MenuItem, "Folder");
+    app.click(Role::MenuItem, "New folder");
+    assert_eq!(ran(), [Cmd::NewFolder]);
 }
 
 #[test]

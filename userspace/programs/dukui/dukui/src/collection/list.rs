@@ -38,7 +38,7 @@ pub struct List<T: Component, I, K = I, S = ()> {
     source: Source<T, T::Command, I, K, S>,
     scrolling: ScrollOptions,
     /// Where the app's code made it.
-    made: MadeAt,
+    pub(super) made: MadeAt,
 }
 
 /// A list of the items `items` gives, each described by `row`: both are
@@ -65,6 +65,7 @@ where
         row_name: None,
         selection: None,
         single: false,
+        letters_act: false,
         on_activate: None,
         sections: None,
         reorder: None,
@@ -94,13 +95,7 @@ where
     sections
 }
 
-impl<T, I, K, S> List<T, I, K, S>
-where
-    T: Component,
-    I: Clone + PartialEq + 'static,
-    K: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
-    S: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
-{
+impl<T: Component, I, K, S> List<T, I, K, S> {
     /// Keys the items by `key_of`, for items that are not keys themselves:
     /// `.key_by(|note: &Note| note.id)`. It comes before the options that
     /// name keys (`.selection`, `.on_activate`, `.reorder`, `.on_visible`,
@@ -130,6 +125,7 @@ where
             row_name,
             selection: None,
             single: self.source.single,
+            letters_act: self.source.letters_act,
             on_activate: None,
             sections,
             reorder: None,
@@ -142,7 +138,15 @@ where
         };
         List { source, scrolling: self.scrolling, made: self.made }
     }
+}
 
+impl<T, I, K, S> List<T, I, K, S>
+where
+    T: Component,
+    I: Clone + PartialEq + 'static,
+    K: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
+    S: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
+{
     /// Tells the app of a bug when `option`, one that folds sections, comes
     /// with no `.sections` before it, which leaves it nothing to fold.
     fn needs_sections(&self, option: &str) {
@@ -308,6 +312,15 @@ where
         self
     }
 
+    /// Leaves the letters typed in it to the window's shortcuts, and finds no
+    /// row by them: for a list whose chosen row a single letter does
+    /// something with, as a mail's or a picture's to keep or not.
+    #[must_use]
+    pub fn letters_act(mut self) -> Self {
+        self.source.letters_act = true;
+        self
+    }
+
     /// Groups the items into sections: `sections` gives each section's key
     /// and how many of the items, in order, are its, and `header`
     /// describes a section's header. It comes before the options that name
@@ -338,6 +351,7 @@ where
             row_name: self.source.row_name,
             selection: self.source.selection,
             single: self.source.single,
+            letters_act: self.source.letters_act,
             on_activate: self.source.on_activate,
             sections: Some(SectionsSource {
                 sections: Rc::new(sections),

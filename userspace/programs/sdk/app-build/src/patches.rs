@@ -103,14 +103,14 @@ fn is_for(patch: &Patch, package: &Package) -> bool {
     patch.name == package.name && line(&patch.version) == line(&package.version)
 }
 
-/// Those of `patches` that `package` reaches in `lock`, the text of a
-/// `Cargo.lock`.
+/// Those of `patches` that `lock`, the text of a workspace's `Cargo.lock`,
+/// has.
 ///
 /// # Errors
 ///
-/// If the text is no lock, or does not name the package.
-pub fn reached(patches: &[Patch], lock: &str, package: &str) -> Result<Vec<Patch>> {
-    let found = lock::reached(lock, package).map_err(Error::new)?;
+/// If the text is no lock.
+pub fn locked(patches: &[Patch], lock: &str) -> Result<Vec<Patch>> {
+    let found = lock::all(lock).map_err(Error::new)?;
     let used = patches.iter().filter(|patch| found.iter().any(|p| is_for(patch, p)));
     Ok(used.cloned().collect())
 }
@@ -118,7 +118,7 @@ pub fn reached(patches: &[Patch], lock: &str, package: &str) -> Result<Vec<Patch
 /// What an app is built with once its lock is settled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settled {
-    /// The patches it reaches.
+    /// The patches it is built with.
     pub used: Vec<Patch>,
     /// The crates it takes without Dukovo's change, though there is one for
     /// another version, each with those versions: what to look at first when
@@ -160,7 +160,10 @@ pub fn settle(
         let found = reached()?;
         let drifted = drifted(&found, &patches);
         if drifted.is_empty() {
-            return Ok(settled(&found, given, changed));
+            // Cargo resolves the other packages of a workspace too, which
+            // may take DukUI where this one does not.
+            let given = locked(given, &read(file)?)?;
+            return Ok(settled(&found, &given, changed));
         }
         let mut moved = false;
         for (package, patch) in &drifted {
@@ -189,14 +192,13 @@ pub fn settle(
     }))
 }
 
-/// What an app that takes `found` is built with. A crate of a change's name
-/// that is in no registry is one the app changes itself, unless it is
-/// `given`.
+/// What an app that takes `found` is built with, in a workspace that is
+/// `given` crates. A crate of a change's name that is in no registry is one
+/// the app changes itself, unless it is given.
 fn settled(found: &BTreeSet<Package>, given: &[Patch], changed: &[Patch]) -> Settled {
-    let given = given.iter().filter(|patch| found.iter().any(|p| is_for(patch, p)));
     let changed_here =
         changed.iter().filter(|patch| found.iter().any(|p| p.from_registry && is_for(patch, p)));
-    let used: Vec<Patch> = given.chain(changed_here).cloned().collect();
+    let used: Vec<Patch> = given.iter().chain(changed_here).cloned().collect();
     let as_they_came = |package: &&Package| {
         !used.iter().any(|patch| patch.name == package.name && patch.version == package.version)
     };
@@ -294,7 +296,7 @@ mod tests {
             of("rustix", "0.38.44", true),
             of("serde", "1.0.0", true),
         ]);
-        let given = [patch("dukui", "1.0.0", Some("/t/d")), patch("vello_cpu", "0.5.0", None)];
+        let given = [patch("dukui", "1.0.0", Some("/t/d"))];
         let changed = ["errno 0.3.14", "libc 0.2.191", "rustix 1.1.5"].map(|text| {
             let (name, version) = text.split_once(' ').unwrap();
             patch(name, version, None)

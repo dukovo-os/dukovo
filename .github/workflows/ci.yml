@@ -1356,7 +1356,7 @@ jobs:
             # library, the patched crates, the programs' lock file, the
             # toolchain and the measuring itself. A test of xtask's holds
             # this to the crates' dependencies.
-            echo "dukui-speed=$(needs '^(userspace/programs/(dukui|windowd|desktopd|desktop-keys|accounts|aids|audio|consent|display|font-index|input|keymap|launchers|manifest|nukesh|notifications|reading|screen-colors|screen-loan|settings-file|supplies|sysapi|touchpad|volumes|window-frame|window-pointers|window-protocols|patches)/|userspace/programs/Cargo\.(toml|lock)$|kernel/|abi/|tools/ridlc/|ports/(mlibc|rust-std|rust-crates)/|rust-toolchain\.toml|tools/xtask/src/(dukui_speed/|patched\.rs))')"
+            echo "dukui-speed=$(needs '^(userspace/programs/(dukui|windowd|desktopd|desktop-keys|accounts|aids|audio|consent|display|font-index|input|keymap|launchers|manifest|nukesh|notifications|reading|screen-colors|screen-loan|settings-file|supplies|sysapi|touchpad|volumes|window-frame|window-pointers|window-protocols|patches|app-icon)/|userspace/programs/Cargo\.(toml|lock)$|kernel/|abi/|tools/ridlc/|ports/(mlibc|rust-std|rust-crates)/|rust-toolchain\.toml|tools/xtask/src/(dukui_speed/|patched\.rs))')"
           } | tee -a "$GITHUB_OUTPUT"
 
       # ob chooses a pull request's boot tests (ADR 0421), so this job
@@ -1833,25 +1833,31 @@ jobs:
           path: ${{ runner.temp }}/dukovo-target
           key: sdk-dukovo-${{ matrix.name }}-${{ hashFiles('tree/rust-toolchain.toml', 'tree/userspace/programs/host/Cargo.lock') }}
 
-      - name: Build dukovo
+      - name: Build dukovo, and the preview window's program, which it starts
         working-directory: tree
         run: |
           # The host lock as a path Cargo reads on every host.
           lock="$PWD/userspace/programs/host/Cargo.lock"
           if [ "$RUNNER_OS" = Windows ]; then lock=$(cygpath -m "$lock"); fi
-          cargo build --release --locked --manifest-path userspace/programs/Cargo.toml -p dukovo \
-            --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
+          cargo build --release --locked --manifest-path userspace/programs/Cargo.toml \
+            -p dukovo -p dukovo-preview --config "resolver.lockfile-path='$lock'" \
+            --target-dir "$RUNNER_TEMP/dukovo-target"
           exe=""
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           mkdir "$RUNNER_TEMP/bin"
-          cp "$RUNNER_TEMP/dukovo-target/release/dukovo$exe" "$RUNNER_TEMP/bin/"
+          cp "$RUNNER_TEMP/dukovo-target/release/"{dukovo,dukovo-preview}"$exe" "$RUNNER_TEMP/bin/"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      - name: Install the library that DukUI's tests link
-        if: runner.os == 'Linux'
-        uses: ./tree/.github/actions/apt-install
-        with:
-          packages: libxkbcommon-dev
+      # Files that change are heard of in another way on each host, and so
+      # are a window's keys, clipboard and screen reader.
+      - name: Test what follows a project's files, and the window of a preview
+        working-directory: tree
+        run: |
+          lock="$PWD/userspace/programs/host/Cargo.lock"
+          if [ "$RUNNER_OS" = Windows ]; then lock=$(cygpath -m "$lock"); fi
+          cargo test --release --locked --manifest-path userspace/programs/Cargo.toml \
+            -p app-watch -p dukui-host --features dukui-host/window \
+            --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
 
       - name: Remove the source tree
         run: rm -rf tree
@@ -1881,6 +1887,13 @@ jobs:
           cd counter
           dukovo pack --out "$RUNNER_TEMP/dkv/counter.dkv"
 
+      # Neither opens a window, which these computers may have no screen for.
+      - name: The counter's previews, checked and drawn
+        run: |
+          cd "$RUNNER_TEMP/apps/counter"
+          dukovo check
+          dukovo preview --png "$RUNNER_TEMP/previews"
+
       - name: A new app and the samples
         if: matrix.name != 'macOS'
         run: |
@@ -1895,13 +1908,12 @@ jobs:
             (
               cd "$app"
               dukovo build
+              dukovo check
               dukovo pack
-              # An app with a window names DukUI, and its tests draw. The
-              # mirror has no test machine, so its tests are left out: the
-              # macro of #[dukui::test(machine)] names each on_a_dukovo.
-              if [ "$RUNNER_OS" = Linux ] || ! grep -q '^dukui' Cargo.toml; then
-                dukovo test -- --skip on_a_dukovo
-              fi
+              # The mirror has no test machine, so the tests that want one
+              # are left out: the macro of #[dukui::test(machine)] names each
+              # on_a_dukovo.
+              dukovo test -- --skip on_a_dukovo
             )
             echo "::endgroup::"
           done
