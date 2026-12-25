@@ -260,6 +260,13 @@ fn each_list_unfolds_in_place_of_the_tiles() {
 }
 
 #[test]
+fn the_menu_of_a_tile_looks_as_drawn() {
+    both("menu-tile", lists, |stage| {
+        stage.app.right_click(Role::ToggleButton, "Night light");
+    });
+}
+
+#[test]
 fn the_arrow_after_the_words_opens_the_list_and_the_tile_still_acts() {
     let (mut stage, asked) = open();
     stage.app.click(Role::Button, "Power mode");
@@ -268,6 +275,11 @@ fn the_arrow_after_the_words_opens_the_list_and_the_tile_still_acts() {
     stage.app.click(Role::PopupButton, "Power mode: more");
     stage.app.expect(Role::Label, "Using the most power");
     stage.app.click(Role::Button, "Back");
+    stage.app.click(Role::PopupButton, "Night light: more");
+    stage.app.expect(Role::Label, "Warmth");
+    stage.app.expect_none(Role::Label, "On until you turn it off");
+    stage.app.click(Role::Button, "Back");
+    stage.app.click(Role::ToggleButton, "Night light");
     stage.app.click(Role::PopupButton, "Night light: more");
     stage.app.expect(Role::Label, "On until you turn it off");
 }
@@ -304,6 +316,7 @@ fn a_tile_is_taken_off_from_its_menu_and_the_gear_chooses_and_orders_them() {
     center(&mut stage);
     stage.app.expect_none(Role::ToggleButton, "Do not disturb");
     stage.app.right_click(Role::ToggleButton, "Dark theme");
+    stage.app.expect(Role::MenuItem, "Theme settings");
     stage.app.click(Role::MenuItem, "Take this tile off");
     stage.app.expect_none(Role::ToggleButton, "Dark theme");
     assert_eq!(

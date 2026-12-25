@@ -17,10 +17,10 @@ use dukui::{Attributes, Commands, icon};
 
 use super::dialog::{framed, title_bar};
 use super::lay::{self, Over};
-use super::{acts, app_icon, beside, lines, over, points};
+use super::{acts, app_icon, beside, lines, over, points, pressed_link};
 use crate::desk::{Desk, DeskCommand, OwnCommand, from_seconds};
 use crate::icons::Side;
-use crate::look::{Face, Ground, Stroke, ground, link, plate, strokes, words};
+use crate::look::{Face, Ground, Stroke, ground, plate, strokes, words};
 use crate::menus::{self, Action, Line, OWN_PAGE};
 use crate::run::{Asked, Asker, Field, Folder, LINE_MOST, Offer, Wanted};
 use crate::super_menu::MARGIN;
@@ -473,19 +473,13 @@ impl Run {
     fn added(&self) -> Option<Element<RunCommand>> {
         let desk = self.desk.get();
         let line = self.field.line();
-        let pressed = |label: Text, command| {
-            plate(Face::Item, label.clone(), command).holds([row![
-                beside(3.0),
-                link(label),
-                beside(3.0)
-            ]
-            .spacing(0.0)])
-        };
         let (_, _, added) = desk.addable(line)?;
         if !added {
-            return Some(pressed(t!("add-to-menu"), RunCommand::Add(line.to_owned())));
+            let add = RunCommand::Add(line.to_owned());
+            return Some(pressed_link(t!("add-to-menu"), add));
         }
-        let change = desk.rules().settings.then(|| pressed(t!("change-it"), RunCommand::Change));
+        let change =
+            desk.rules().settings.then(|| pressed_link(t!("change-it"), RunCommand::Change));
         Some(row![text(t!("added")).caption(), change].spacing(4.0).align(Align::Center))
     }
 

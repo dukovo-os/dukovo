@@ -299,8 +299,8 @@ fn tile_of(quick: &Quick, desk: &Desk, quiet: bool, tile_is: Tile) -> Element<No
     tile(sign, tile_is, how, press)
 }
 
-/// The menu of `tile`: what its arrow has, or on and off, and then what
-/// takes it off or chooses the tiles.
+/// The menu of `tile`: what its arrow has, or on and off, then what takes it
+/// off or chooses the tiles, and its page of Settings.
 fn menu_of(quick: &Quick, desk: &Desk, quiet: bool, tile: Tile) -> Menu<NoteCommand> {
     let turn = |on| check_item(on, move |on| quick_of(QuickCommand::On(tile, on)));
     let modes = quick.power().filter(|now| now.may_change);
@@ -335,6 +335,9 @@ fn menu_of(quick: &Quick, desk: &Desk, quiet: bool, tile: Tile) -> Menu<NoteComm
         menu.push((!first).then(separator));
         menu.push(item(quick_of(QuickCommand::TakeOff(tile))));
         menu.push(item(unfold(Some(List::Tiles))));
+        let settings = menus::tile_settings(tile, desk.rules());
+        let settings = settings.into_iter().map(menus::Entry::Line).collect();
+        lines::fill(menu, desk, settings, NoteCommand::Act);
     })
 }
 
@@ -683,12 +686,12 @@ fn list_of(quick: &Quick, desk: &Desk, notes: &Notes, list: List) -> Element<Not
                 let command = quick_of(QuickCommand::Warmth(warmth));
                 choice(quick.warmth() == warmth, command, warmth.name())
             });
-            let hours = match (quick.night_from(), quick.night_to()) {
-                (Some(from), Some(to)) => t!("night-hours", from = time(from), to = time(to)),
-                _ => t!("night-no-hours"),
+            let hours = match quick.night_from().zip(quick.night_to()) {
+                Some((from, to)) => Some(t!("night-hours", from = time(from), to = time(to))),
+                None => quick.is_on(Switch::NightLight).then(|| t!("night-no-hours")),
             };
             let head = name(t!("warmth")).into_element();
-            let rows = [head].into_iter().chain(warmth).chain([caption(hours)]);
+            let rows = [head].into_iter().chain(warmth).chain(hours.map(caption));
             (t!("night-light"), rows.chain(said(quick, Asker::Settings)).collect())
         }
         List::Power => (t!("power-mode"), power(quick)),

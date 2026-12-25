@@ -31,6 +31,7 @@ pub use desktop::IconsAct;
 use crate::apps::{App, Apps};
 use crate::pictures::Own;
 use crate::preferences::{Bar, Part, Pins};
+use crate::quick::Tile;
 use crate::session::Ask;
 use crate::startup::APPS_MOST;
 use crate::super_menu::Place;
@@ -290,7 +291,8 @@ impl Action {
             Action::Pin(..) | Action::Unpin(..) => "pin",
             Action::Details(_) => "dialog-information",
             Action::Uninstall(_) => "edit-delete",
-            Action::Forget(_)
+            Action::Close(_)
+            | Action::Forget(_)
             | Action::Remove(_)
             | Action::RemovePlace(_)
             | Action::Notes(NoteAsk::Remove(_))
@@ -311,7 +313,6 @@ impl Action {
             Action::Start { app, task: Some(_), .. } => return Some(Icon::App(app.clone())),
             Action::Icons(act) => return act.icon().map(Icon::Set),
             Action::Raise(_)
-            | Action::Close(_)
             | Action::ClearRecent
             | Action::Run
             | Action::RunLine { .. }
@@ -1026,6 +1027,21 @@ pub fn notification(
 #[must_use]
 pub fn notification_settings(rules: Rules) -> Option<Line> {
     page("notification-settings", t!("notification-settings"), "notifications", rules)
+}
+
+/// The line that opens the page where what `tile` turns is set. The network
+/// has no page.
+#[must_use]
+pub fn tile_settings(tile: Tile, rules: Rules) -> Option<Line> {
+    let (id, words, its) = match tile {
+        Tile::Quiet => return notification_settings(rules),
+        Tile::Night => ("display-settings", t!("display-settings"), "display"),
+        Tile::Dark => ("theme-settings", t!("theme-settings"), "colors"),
+        Tile::Aids => ("aids-settings", t!("accessibility-settings"), "accessibility"),
+        Tile::Power => ("power-options", t!("power-options"), "power"),
+        Tile::Network => return None,
+    };
+    page(id, words, its, rules)
 }
 
 /// `menu` with [`notification_settings`] as its last line.

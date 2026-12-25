@@ -2449,6 +2449,7 @@ fn a_box_of_an_icon_is_ticked_while_the_icon_shows_and_unknown_words_stay() {
     assert!(stage.app.find(Role::CheckBox, "Network").is_checked());
     assert!(stage.app.find(Role::CheckBox, "Volume").is_checked());
     assert!(!stage.app.find(Role::CheckBox, "Battery").is_checked());
+    stage.app.expect(Role::CheckBox, "Show how full it is");
     let key = Key::Desktop("taskbar.hidden_icons");
     stage.app.click(Role::CheckBox, "Network");
     stage.app.settle();
@@ -2478,7 +2479,7 @@ fn a_machine_with_no_icon_to_hide_has_no_row_for_them() {
     fs::create_dir_all(folder.files().computer.outputs.join("default")).unwrap();
     let mut stage = Stage::opened(folder);
     stage.app.expect(Role::CheckBox, "Show the date");
-    for name in ["Network", "Volume", "Battery"] {
+    for name in ["Network", "Volume", "Battery", "Show how full it is"] {
         stage.app.expect_none(Role::CheckBox, name);
     }
 }
