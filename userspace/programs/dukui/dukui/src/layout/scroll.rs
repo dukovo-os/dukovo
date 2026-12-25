@@ -61,6 +61,8 @@ pub(crate) use bar::{Bar, TRACK, paint_bar, paint_thumb};
 pub(crate) use coasting::Coasting;
 use kinetic::{Kinetic, Released};
 pub(crate) use layer::{pixels, record, rows, thumb_layer};
+#[cfg(feature = "preview")]
+pub(crate) use position::PageTurn;
 pub use position::{Edge, ScrollPosition, Snap};
 pub(crate) use position::{ScrollOptions, Told, next_page};
 
@@ -222,6 +224,32 @@ pub(crate) struct ScrollWidget {
     /// Where the window's last run left the scroll, while the content is
     /// too short to scroll there and nobody has scrolled it since.
     returning: Option<Vector>,
+}
+
+impl ScrollWidget {
+    /// How much of its content its height leaves out, in logical pixels.
+    #[cfg(feature = "preview")]
+    pub(crate) fn left_out(&self) -> f64 {
+        self.limit.y
+    }
+
+    /// Shows another part of its content: the next is beside the last, or
+    /// at the start further down. Returns whether it is another.
+    #[cfg(feature = "preview")]
+    pub(crate) fn turn_page(&mut self, turn: PageTurn) -> bool {
+        let (at, limit) = (self.offset, self.limit);
+        let across = turn.from(at.x, limit.x, self.viewport.width - self.track.x);
+        self.offset = match (turn, across) {
+            (PageTurn::Next, Some(across)) => Vector::new(across, at.y),
+            _ => {
+                let down = turn.from(at.y, limit.y, self.viewport.height - self.track.y);
+                let start = if down.is_some() && turn == PageTurn::Next { 0.0 } else { at.x };
+                Vector::new(across.unwrap_or(start), down.unwrap_or(at.y))
+            }
+        };
+        self.coasting.rested();
+        self.offset != at
+    }
 }
 
 impl AnyWidget for ScrollWidget {

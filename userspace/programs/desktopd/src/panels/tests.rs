@@ -28,6 +28,7 @@ use crate::steady::Steady;
 mod bar;
 mod copies;
 mod desktop;
+mod developed;
 mod dialogs;
 mod edges;
 mod follows;

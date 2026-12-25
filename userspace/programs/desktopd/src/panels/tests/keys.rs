@@ -118,7 +118,7 @@ fn a_tip_names_the_keys_as_the_person_changed_them_and_none_that_there_are_not()
     };
     assert_eq!(tip("{}"), "Show the desktop, Super+D");
     assert_eq!(tip(r#"{"keys": {"changed": {"clear": "Super+E"}}}"#), "Show the desktop, Super+E");
-    assert_eq!(tip(r#"{"keys": {"changed": {"clear": ""}}}"#), "Show the desktop");
+    assert_eq!(tip(r#"{"keys": {"changed": {"clear": ""}}}"#), "", "it says no more than the name");
 }
 
 #[test]

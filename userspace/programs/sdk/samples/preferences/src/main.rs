@@ -5,6 +5,8 @@
 
 mod prefs;
 #[cfg(test)]
+mod previews;
+#[cfg(test)]
 mod tests;
 
 use dukui::prelude::*;
@@ -29,7 +31,10 @@ struct Water {
 
 impl Water {
     fn new() -> Water {
-        Water { prefs: Shared::of_app(), glasses: 0 }
+        Water {
+            prefs: Shared::of_app(),
+            glasses: 0,
+        }
     }
 }
 
@@ -41,7 +46,9 @@ impl Component for Water {
         let goal = u32::from(prefs.goal);
         col![
             text(t!("water-count", glasses = self.glasses, goal = goal)).heading(),
-            prefs.show_bar.then(|| progress(f64::from(self.glasses) / f64::from(goal))),
+            prefs
+                .show_bar
+                .then(|| progress(f64::from(self.glasses) / f64::from(goal))),
             (self.glasses >= goal).then(|| info_bar(InfoKind::Success, t!("water-reached"))),
             row![button(WaterCommand::Add), button(WaterCommand::StartAgain)],
         ]
@@ -65,11 +72,13 @@ impl Component for Water {
     }
 }
 
+/// The app with its preferences and no window yet.
+fn app() -> App {
+    App::new("org.example.preferences").stored::<Prefs>()
+}
+
 fn water() -> App {
-    App::new("org.example.preferences")
-        .stored::<Prefs>()
-        .window(Water::new)
-        .preferences(PrefsWindow::new)
+    app().window(Water::new).preferences(PrefsWindow::new)
 }
 
 fn main() -> dukui::Result {

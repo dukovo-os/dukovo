@@ -17,7 +17,11 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle upgrade-manifest* [_folder_ | _file_]
 
-*bundle key*
+*bundle key* [*--json*]
+
+*bundle key copy* _file_
+
+*bundle key use* _file_ [*--replace*]
 
 *bundle key rollover* *--id* _id_ *--from* _old-secret-key-file_ *--to* _new-public-key_ [*--add-to* _file_]
 
@@ -75,6 +79,16 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle run* [*--command* _name_ | *--launcher* _launcher_ [*--task* _task_]] _id_ [_argument_...]
 
+*bundle develop* _folder_ [*--news*] [*--fresh*] [*--open* _file_]... [*--command* _name_] [*--release-id*] [*--* _argument_...]
+
+*bundle develop --add-key* [*--from* _name_]
+
+*bundle develop --keys* [*--json*]
+
+*bundle develop --remove-key* _key_
+
+*bundle develop --allow* *on* | *off*
+
 *bundle data* _app_ [*--change* | *--snapshot* _name_] *--* _command_ [_argument_...]
 
 *bundle grant* _id_ _permission_ [_folder_*=read* | _folder_*=read-write* | _app-id_]...
@@ -128,6 +142,8 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	bundle's programs are Linux programs or scripts and none is
 	Dukovo's (ADR 0625), that a native bundle's are Dukovo's or scripts
 	and none would run as Linux (ADR 1062), and that its icon is there.
+	An ID that ends in _.dev_ is an error: such an ID is an app's that
+	runs from its developer's folder (DEVELOPING).
 	What the bundle offers AI clients, its *actions*, is held to the
 	rules of *manifest.json*(5), with a line for each of the first 20
 	problems. It prints _file_*: ok:* _id_ _version_ when all is well,
@@ -149,7 +165,20 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 *key*
 	Prints your developer key, a minisign public key (*RW* and 54 more
 	characters), making the key first if you have none. The developer
-	key signs your own builds; *bundle new* makes it the first time.
+	key signs your own builds; *bundle new* makes it the first time. An app
+	you published is updated only with the key that signed it, so keep a
+	copy of it somewhere else.
+
+*key copy* _file_
+	Writes a copy of your developer key to _file_, which must not be there,
+	locked with a password. It asks for the password twice at a terminal,
+	and otherwise reads it as a line from standard input.
+
+*key use* _file_ [*--replace*]
+	Takes the key in _file_, a minisign secret key or a copy that *key copy*
+	or *dukovo key copy* wrote, as your developer key, and asks for its
+	password if it has one. In place of another key you have it is taken
+	only with *--replace*, which keeps the other beside it.
 
 *key rollover* *--id* _id_ *--from* _old-secret-key-file_ *--to* _new-public-key_ [*--add-to* _file_]
 	Writes a link of the file _rollover_, with which a bundle moves its
@@ -255,7 +284,9 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	another system's is refused, saying which (ADR 1062): a native
 	bundle built for an earlier Dukovo, whose programs lack the note
 	that marks Dukovo's, would run them as Linux programs, which stop
-	at their first call. A file with no signature is refused, unless
+	at their first call. A bundle whose manifest needs a newer release
+	than this computer runs (*requires_os*, *manifest.json*(5)) is
+	refused, saying which. A file with no signature is refused, unless
 	*--unsigned* says to install it anyway (UNSIGNED BUNDLES).
 
 *install* _id_ [*--from* _catalog_] [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
@@ -528,6 +559,123 @@ network at all, so it cannot make a socket. Its environment is clean:
 and Ctrl+Z reach it as they reach any other. *SIGTERM*, *SIGHUP*, *SIGUSR1*
 and *SIGUSR2* sent to either bundle process are passed on to the program. If
 the bundle you started ends first, however it ends, the program is hung up.
+
+# DEVELOPING
+
+*bundle develop* _folder_ runs the app in _folder_ from there, without
+installing it (ADR 1244). The folder is an unpacked bundle, signed with
+*bundle sign*, and yours: it and all in it belong to you, and nobody else
+may change any of it. After each change, sign it and run it again:
+
+```
+$ bundle sign notes && bundle develop notes
+```
+
+What runs of the app then ends first (*SIGTERM*, and *SIGKILL* two seconds
+later), so that the next build takes its place. A build that is refused
+ends nothing, and a command that runs with your access goes on until you
+end it.
+
+The app has the ID of its manifest with _.dev_ behind it, so
+_org.example.notes_ runs as _org.example.notes.dev_, beside the installed
+one of that ID. It has data of its own, in _~/app-data/notes-dev_, and you
+are asked for its permissions anew; what you say stays from build to
+build. Neither app sees what the other keeps. The same sandbox holds it as
+holds an installed one, with the folder read-only at
+_~/applications/notes-dev_ in its view. From then on it is among your
+apps: *list* and *info* say "(developing)" and the folder, *bundle run
+org.example.notes.dev* runs it, and *bundle remove org.example.notes.dev*
+ends it, takes its data and what you said of its permissions and leaves the
+folder.
+No command is linked for it, and nothing updates it.
+
+*bundled*(8) checks the folder at every start, and again so does the
+process that starts the app: the list and its signature, by your developer
+key or a key you added, and that the folder holds the files of that list
+and no others, each as it was signed. It is refused what an install is
+refused, such as a command of the system's or a release it needs that this
+one is not yet. The programs you run with your own access can still change
+a file while the app runs, as the folder is yours, and so can an app you
+gave that folder. What runs in the sandbox has no more rights by it than the
+_.dev_ app has; a command that runs with your access has yours.
+
+*--open* _file_
+	Has the app open _file_, as the desktop does: its whole path is the
+	last argument. Give it once for each file.
+
+*--command* _name_
+	Runs the command _name_ of the app, or its service of that name, until
+	Ctrl+C. Without it, the app's own program runs, else its first service.
+
+*--fresh*
+	Empties the data that the _.dev_ app kept before it starts, and nothing
+	else.
+
+*--release-id*
+	Runs it under the ID of its release, with the data of the app of that
+	ID, to try how one version takes up what another kept. Only a test
+	machine does so.
+
+*--news*
+	Writes what happens to the app to standard output, a line of JSON for
+	each thing, as the developer's tools read it: *started*, with its ID,
+	name and version; *out* and *err*, what it wrote; and *ended*, with its
+	exit status and why it ended, when that is known. When bundle is asked
+	to end (*SIGTERM*, *SIGINT*, *SIGQUIT* or *SIGHUP*), or when nobody
+	reads the news any more, it ends the app first, which has five seconds
+	after *SIGTERM* and is then killed. *SIGUSR1* is the app's: the news
+	that it runs has in _process_ which process to send it to.
+
+Of your environment an app in a sandbox has what an installed one has, and
+five settings of a developer's, which no sandbox of an installed app is
+given. An app made with DukUI reads them, the first three only in a debug
+build, as *dukovo run* makes:
+
+*DUKUI_RECORD*=1
+	What enters the app is kept as a recording, which it leaves in its data
+	when it is asked to end by *SIGTERM*, as the next build of it asks.
+	With *next* in place of 1, the app plays what the last one left and
+	goes on from there; with 1 it removes that. With either it reads its
+	words and pictures again at *SIGUSR1*, once it wrote *dukovo-hears:
+	SIGUSR1* to its standard error; before that, the signal ends it.
+
+*DUKUI_REPLAY*=_file_
+	The app begins with the recording _file_, which it has to see: a _file_
+	that does not begin with _/_ is one in the app's folder.
+
+*DUKUI_REPLAY_TO*=_step_
+	It plays that recording no further than _step_.
+
+*DUKUI_INSPECT*=1
+	It opens its inspector.
+
+*DUKUI_TELL*=1
+	Once its first window shows, it writes *dukovo-shown:* and a line of
+	JSON to its standard error: _after\_ms_, the milliseconds since it
+	started, and the window's _width_ and _height_.
+
+An app that shows windows shows them on the desktop you start it on.
+Started over SSH, it shows them on the screen you are signed in at, on
+that computer; when you are signed in at none, one that needs a screen
+does not start.
+
+Another computer you develop on signs with a key of its own. *bundle
+develop --add-key* reads its public key, as *bundle key* shows it there,
+from standard input, so that apps signed there run here as yours; *--from*
+says what that computer is called. Such a key signs apps that run from
+folders and installs nothing (ADR 1252). A notification tells you of each
+key added. *--keys* lists yours, this computer's first, and *--remove-key*
+removes one, which ends the running apps it signed, though not a command
+that runs with your access. You may add 16 keys, and run 64 apps from
+folders.
+
+An administrator turns all of this off for everyone with *elevate bundle
+develop --allow off* (*bundled*(8), APPS IN FOLDERS), and on again with
+*on*. What runs goes on until it ends. A managed account may run apps from
+folders where it may install.
+
+*System*, *For developers* in *settings*(1) shows your key, the other
+computers and the apps, and does what these commands do.
 
 # FOLDERS
 
@@ -1221,6 +1369,38 @@ bundle you can run, by ID and then yours before everyone's:
 	severity, *low*, *medium*, *high*, *critical* or *unknown*, or *null*
 	when it knows none.
 
+*developed*
+	*null* for a bundle that is installed, or, for an app that runs from
+	its developer's folder (DEVELOPING), an object: *folder*, its path, and
+	*there*, *false* when that folder is gone.
+
+*bundle key --json* is your developer key, and makes none. Of a person who
+has none each member is *null*:
+
+*key*
+	Its public half.
+
+*path*
+	Where its secret half is.
+
+*since*
+	When it came to this computer.
+
+*copied*
+	When a copy of it was last written, or *null* when none was. A copy
+	made in another way is not known.
+
+*bundle develop --keys --json* has *allowed*, whether apps run from folders
+on this computer, and *keys*, a list with an object for each key that may
+sign such apps of yours, this computer's own first:
+
+*key*
+	The public key.
+
+*from*, *added*
+	What the computer it is of was called, and when it was added, or *null*
+	for this computer's own.
+
 *bundle info* _id_ *--json* is one bundle's facts, as the sheet shows them:
 
 *id*, *name*, *version*, *publisher*, *summary*, *for_everyone*
@@ -1231,9 +1411,10 @@ bundle you can run, by ID and then yours before everyone's:
 
 *trust*
 	Why the key is trusted, an object: *kind*, one of *catalog*,
-	*developer*, *bound* (its first install here), *bound_for_everyone*,
-	*new_key*, *takes* and *unknown*; *catalog*, its name for *catalog*,
-	for *takes* and for a *new_key* a catalog lists; *since*, from when,
+	*developer*, *added* (one you added, for an app in a folder), *bound*
+	(its first install here), *bound_for_everyone*, *new_key*, *takes* and
+	*unknown*; *catalog*, its name for *catalog*, for *takes* and for a
+	*new_key* a catalog lists; *since*, from when,
 	when that is known (for *new_key* the time of the move, for *takes*
 	the time the key it replaces was bound); *old*, for *new_key* and
 	*takes*, the key it replaces, as *RW*...; and *moved*, for *new_key*,
@@ -1313,6 +1494,9 @@ bundle you can run, by ID and then yours before everyone's:
 	and the count is no more than that (the sheet says "at least"); and
 	*measured_ms*, when, in milliseconds since 1970. It is as old as the
 	last measure, a day at most; *info* measures nothing.
+
+*developed*
+	As in *list*. *installed* is then when the app last ran.
 
 *previous*
 	The version it can go back to, or *null*.
@@ -1426,8 +1610,10 @@ when it refused or you said no. *run* and a bundle's
 command exit with the program's status, 128 and the signal's number for
 one a signal ended, or 1 when it did not run. An app that shows windows is
 started again when it ends with 213, and the status is then that of its
-last run. *data* exits as *run* does, with 126 or 127 for a command that did
-not start or was not found, and with 1 for one that was not allowed.
+last run. *develop* exits with the app's status too, and with 1 when the
+folder is refused. *data* exits as *run* does, with 126 or 127 for a command
+that did not start or was not found, and with 1 for one that was not
+allowed.
 
 # EXAMPLES
 
@@ -1459,6 +1645,27 @@ $ bundle grant org.example.notes files.folder documents=read
 gave org.example.notes files.folder (documents=read)
 $ bundle revoke org.example.notes files.folder
 took files.folder away from org.example.notes
+```
+
+The next version of it, run from its folder beside the installed one, with
+data of its own:
+
+```
+$ bundle sign notes
+$ bundle develop notes
+$ bundle list
+ID                     FOLDER     VERSION  FOR        FLAWS  NAME
+org.example.notes      notes      0.1.0    you        -      notes
+org.example.notes.dev  notes-dev  0.2.0    you        -      notes (developing), from /users/alice/notes
+$ bundle remove org.example.notes.dev
+```
+
+An app signed on another computer, here _laptop_, runs from a folder here
+once you added that computer's key:
+
+```
+$ bundle develop --add-key --from laptop < laptop.pub
+apps signed on laptop run here as yours, and install nothing
 ```
 
 The same checks with other tools, on any system:

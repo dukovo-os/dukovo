@@ -45,11 +45,13 @@ use dukui_platform::{
 };
 use dukui_render::scene::Scene;
 
-use crate::app::Folders;
+use crate::app::{Begin, Folders};
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::host::AppHost;
 use crate::i18n::Catalog;
 use crate::launch::Request;
+use crate::recording::play::GoesOn;
+use crate::recording::{COMPONENT_ID, Played};
 use crate::render::Record;
 use crate::rng::Rng;
 use crate::style::Scheme;
@@ -68,14 +70,15 @@ use crate::{
 use super::service::Stand;
 use super::{Direction, KeyboardLayout, SEED, TestFolder, fixed_clock};
 
-/// The ID of the app [`TestApp::showing`] makes around a component.
-const SHOWING_ID: &str = "org.dukovo.test";
-
 /// The size a test's window asks for, in points, until the test sets one.
 const DEFAULT_SIZE: (u32, u32) = (640, 480);
 
 /// How long `settle` waits for the app's tasks before it gives up.
 const SETTLE_MOST: Duration = Duration::from_secs(10);
+
+/// For how long a task sends nothing before a preview takes it for one that
+/// waits, such as for a server that does not answer.
+const QUIET: Duration = Duration::from_secs(1);
 
 /// The most batches `settle` runs: an app whose commands keep queueing
 /// more never settles.
@@ -157,6 +160,11 @@ fn frames_clock() -> u64 {
 pub struct TestApp {
     /// The app, until it starts.
     pub(super) waiting: Option<App>,
+    /// Whether it stands still at the end of the recording it plays.
+    #[cfg(test)]
+    pub(super) stands: bool,
+    /// As what it goes on after it.
+    pub(super) goes_on: GoesOn,
     /// What the app is to start with, for a test that opens files with it.
     pub(super) asked: Option<Request>,
     /// The keys of the streams the test drives, until the app starts.
@@ -174,6 +182,9 @@ pub struct TestApp {
     workers: Option<usize>,
     /// How long `settle` waits for the app's tasks.
     pub(super) settle_most: Duration,
+    /// For a preview, how many of its tasks only wait: what it shows
+    /// meanwhile is a picture as good as any. A test has every task end.
+    pub(super) idle: Option<usize>,
     /// The frames wait for their time and show at a 60 Hz screen's
     /// refreshes, as on a display.
     pub(super) real_frames: bool,
@@ -187,7 +198,17 @@ pub struct TestApp {
     pub(super) stand: Stand,
     /// The screens the desktop's app starts with.
     pub(super) screens: Vec<Screen>,
+    /// Pixels to a point.
+    pub(super) scale: f64,
+    /// The fonts, words, icons and pictures, for a preview, which has not
+    /// a test's.
+    pub(super) shared: Option<Shared>,
+    /// What a preview sets before its first window opens.
+    pub(super) ready: Option<Ready>,
 }
+
+/// What is done to the app before its first window opens.
+pub(super) type Ready = Box<dyn FnOnce(&mut AppHost<Headless>)>;
 
 impl Engine {
     /// The driven window's ID on the platform.
@@ -215,6 +236,8 @@ pub(super) struct Engine {
     /// by number, kept as they come, since its timeline keeps the recent
     /// ones only.
     pub(super) recording: Option<BTreeMap<u64, Record>>,
+    /// How the recording went that the app started with.
+    pub(super) played: Option<Played>,
 }
 
 impl TestApp {
@@ -225,6 +248,9 @@ impl TestApp {
         let clock = Rc::new(Cell::new(fixed_clock()));
         TestApp {
             waiting: Some(app),
+            #[cfg(test)]
+            stands: false,
+            goes_on: GoesOn::InTest,
             asked: None,
             streams: Vec::new(),
             engine: None,
@@ -235,11 +261,15 @@ impl TestApp {
             size: DEFAULT_SIZE,
             workers: None,
             settle_most: SETTLE_MOST,
+            idle: None,
             real_frames: false,
             layout: KeyboardLayout::default(),
             seed: SEED,
             stand: Stand::default(),
             screens: vec![super::shell::screen(1)],
+            scale: 1.0,
+            shared: None,
+            ready: None,
         }
     }
 
@@ -251,11 +281,15 @@ impl TestApp {
     /// never asks.
     #[must_use]
     pub fn showing<C: Component>(component: C) -> TestApp {
+        TestApp::new(TestApp::showing_as_app(component))
+    }
+
+    /// The app of one window that shows `component`.
+    pub(super) fn showing_as_app<C: Component>(component: C) -> App {
         let held = Cell::new(Some(component));
-        let app = App::new(SHOWING_ID).window(move || {
+        App::new(COMPONENT_ID).window(move || {
             held.take().expect("an app made by `TestApp::showing` opens one window")
-        });
-        TestApp::new(app)
+        })
     }
 
     /// This test app with its frames drawn on the render thread and shown
@@ -280,39 +314,65 @@ impl TestApp {
     /// keep queueing more, or its motions keep starting others: the
     /// message says which.
     pub fn settle(&mut self) {
-        self.settle_work();
+        if let Err(why) = self.try_settle() {
+            panic!("the app did not settle: {why}");
+        }
+    }
+
+    /// Settles the app as [`TestApp::settle`] does.
+    ///
+    /// # Errors
+    ///
+    /// What still went on, when it does not settle.
+    pub(super) fn try_settle(&mut self) -> Result<(), String> {
+        self.try_settle_work()?;
         for _ in 0..MOTION_ROUNDS_MOST {
             let engine = self.engine_mut();
-            let Some(end) = engine.host.shown().tree().motions_end(REFRESH) else { return };
+            let Some(end) = engine.host.shown().tree().motions_end(REFRESH) else {
+                return Ok(());
+            };
             engine.animation = engine.animation.max(end.div_ceil(REFRESH) * REFRESH);
             engine.host.shown_mut().set_motion_clock(engine.animation);
-            self.settle_work();
+            self.try_settle_work()?;
         }
-        panic!(
-            "the app did not settle: its elements' motions kept starting others after \
-             {MOTION_ROUNDS_MOST} rounds"
-        );
+        Err(format!("its elements' motions kept starting others after {MOTION_ROUNDS_MOST} rounds"))
     }
 
     /// Runs the app's work as [`TestApp::settle`] does, and leaves its
     /// motions where the animation clock has them, as input does.
     pub(super) fn settle_work(&mut self) {
+        if let Err(why) = self.try_settle_work() {
+            panic!("the app did not settle: {why}");
+        }
+    }
+
+    /// Runs the app's work as [`TestApp::settle_work`] does.
+    ///
+    /// # Errors
+    ///
+    /// What still went on, when it does not end.
+    fn try_settle_work(&mut self) -> Result<(), String> {
         self.start();
         let deadline = Instant::now() + self.settle_most;
         self.engine_mut().host.runtime_mut().look_at_watched();
+        let mut last_ran = (self.engine().host.batches(), Instant::now());
         for _ in 0..BATCHES_MOST {
             self.show();
+            let idle = self.idle.unwrap_or_default();
             let engine = self.engine_mut();
+            if engine.host.batches() != last_ran.0 {
+                last_ran = (engine.host.batches(), Instant::now());
+            }
             // An app whose windows are gone waits for its writes, which
             // may be the test's to end.
             if !engine.host.is_running() || engine.host.is_leaving() {
                 self.let_writes_end();
-                return;
+                return Ok(());
             }
             if engine.host.runtime().has_input() {
                 continue;
             }
-            let tasks = engine.host.tasks_left();
+            let tasks = engine.host.tasks_left().saturating_sub(idle);
             if tasks == 0 && engine.host.runtime().has_arrivals() {
                 continue;
             }
@@ -322,24 +382,29 @@ impl TestApp {
                 }
                 self.check_chains();
                 self.show_on_screen(deadline);
-                return;
+                return Ok(());
             }
             let now = Instant::now();
-            assert!(
-                now < deadline,
-                "the app did not settle: {tasks} of its tasks were still running after {:?}",
-                self.settle_most
-            );
+            if now >= deadline {
+                if let Some(idle) = &mut self.idle
+                    && now.duration_since(last_ran.1) >= QUIET
+                {
+                    *idle += tasks;
+                    continue;
+                }
+                let most = self.settle_most;
+                return Err(format!("{tasks} of its tasks were still running after {most:?}"));
+            }
             let until = deadline.min(now + Duration::from_millis(10));
             let engine = self.engine_mut();
             if let Err(error) = engine.host.wait(until) {
                 panic!("the test's loop could not wait for the app's tasks: {error}");
             }
         }
-        panic!(
-            "the app did not settle: its commands kept coming after {BATCHES_MOST} batches; a \
-             command that sends or queues another without end never lets it"
-        );
+        Err(format!(
+            "its commands kept coming after {BATCHES_MOST} batches; a command that sends or \
+             queues another without end never lets it"
+        ))
     }
 
     /// The names of the window's undo steps, the next to undo first, as
@@ -453,7 +518,9 @@ impl TestApp {
         let end = end.expect("the test's clock moves on within the instants it holds");
         for _ in 0..STOPS_MOST {
             let stop = self.next_stop().map_or(end, |stop| stop.min(end));
-            self.move_on(stop.since(self.clock.get()));
+            if let Err(why) = self.try_move_on(stop.since(self.clock.get())) {
+                panic!("the app did not settle: {why}");
+            }
             if stop == end {
                 return;
             }
@@ -476,8 +543,36 @@ impl TestApp {
         Some(self.clock.get().checked_add(refresh).map_or(wakes, |frame| frame.min(wakes)))
     }
 
+    /// Settles the app as [`TestApp::try_settle`] does, and moves the clocks
+    /// on until it draws no animation by `frames`, for `most` of its time.
+    ///
+    /// # Errors
+    ///
+    /// What still went on then.
+    #[cfg(feature = "preview")]
+    pub(super) fn settle_and_play_out(&mut self, most: Duration) -> Result<(), String> {
+        let refresh = Duration::from_nanos(REFRESH);
+        let mut played = Duration::ZERO;
+        self.try_settle()?;
+        while self.engine().host.wants_frames() {
+            if played >= most {
+                return Err(format!("it still drew an animation by `frames` after {most:?}"));
+            }
+            self.try_move_on(refresh)?;
+            played += refresh;
+            if !self.engine().host.wants_frames() {
+                self.try_settle()?;
+            }
+        }
+        Ok(())
+    }
+
     /// Moves every clock on by `by`, with no stop on the way, and settles.
-    fn move_on(&mut self, by: Duration) {
+    ///
+    /// # Errors
+    ///
+    /// What still went on, when the app does not settle.
+    fn try_move_on(&mut self, by: Duration) -> Result<(), String> {
         let later = self.clock.get().checked_add(by);
         self.clock.set(later.expect("it is no later than the end of the way"));
         let way = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
@@ -492,8 +587,9 @@ impl TestApp {
             if frame != last {
                 engine.host.queue_frames(frame, REFRESH);
             }
+            self.try_settle_work()?;
         }
-        self.settle_if_started();
+        Ok(())
     }
 
     /// Shows the window in `scheme`.
@@ -805,6 +901,13 @@ impl TestApp {
     pub(super) fn start(&mut self) {
         let Some(mut app) = self.waiting.take() else { return };
         let panels = std::mem::take(&mut app.panels);
+        let recording = match &app.begin {
+            Begin::Played(recording, _) => Some(recording.clone()),
+            _ => None,
+        };
+        if panels.is_empty() && recording.is_none() {
+            app.begin = Begin::Recorded;
+        }
         let clock = Rc::clone(&self.clock);
         let folders = Folders::in_data(self.data_folder());
         let (id, mut runtime, windows) =
@@ -828,14 +931,14 @@ impl TestApp {
         AHEAD.set(0);
         ADVANCED.set(0);
         let platform = if panels.is_empty() {
-            Headless::default()
+            Headless::with_scale(self.scale)
         } else {
             Headless::desktop(self.screens.clone())
         };
         let mut host = AppHost::start(
             platform,
             runtime,
-            Shared::for_tests_of(messages()),
+            self.shared.take().unwrap_or_else(|| Shared::for_tests_of(messages())),
             options,
             frames_clock,
         )
@@ -843,7 +946,24 @@ impl TestApp {
         // Element motions run on the test's animation clock, flat on the
         // UI thread, so a snapshot draws them where that clock has them.
         host.platform_mut().push(Event::Look(self.look.clone()));
+        if let Some(ready) = self.ready.take() {
+            ready(&mut host);
+        }
+        let mut played = None;
         let opened = match windows {
+            #[cfg(test)]
+            Some(windows)
+                if self.stands
+                    && let Some(recording) = &recording =>
+            {
+                let rehearsed = host.play(windows, recording);
+                played = Some(rehearsed.played.clone());
+                host.show_past(rehearsed)
+            }
+            Some(windows) if let Some(recording) = &recording => {
+                let rehearsed = host.play(windows, recording);
+                host.take_over(rehearsed, self.goes_on).map(|how| played = Some(how))
+            }
             Some(windows) if panels.is_empty() => {
                 host.open_first(windows, self.asked.take().unwrap_or_default())
             }
@@ -872,6 +992,7 @@ impl TestApp {
             animation: 0,
             builds: None,
             recording: None,
+            played,
         });
         self.show();
     }
@@ -1016,6 +1137,13 @@ impl TestApp {
     /// Gives the running window the look, the direction and the size the
     /// test set, as the system's change would, and settles.
     pub(super) fn apply_look(&mut self) {
+        self.give_look();
+        self.settle_if_started();
+    }
+
+    /// Gives the running window what [`TestApp::apply_look`] does, which the
+    /// app then has to answer.
+    pub(super) fn give_look(&mut self) {
         let look = self.look.clone();
         let direction = self.direction;
         let (width, height) = self.size;
@@ -1027,11 +1155,10 @@ impl TestApp {
         // A panel has the size its place gives it.
         if !engine.host.is_desktop() && engine.host.shown().size() != size {
             let state = WindowState { active: true, ..WindowState::default() };
-            let configure =
-                Event::Configure { window, size: Some(size), state, scale: 1.0, serial: None };
+            let (size, scale) = (Some(size), self.scale);
+            let configure = Event::Configure { window, size, state, scale, serial: None };
             engine.host.platform_mut().push(configure);
         }
-        self.settle_work();
     }
 
     /// How many points a logical pixel of the window takes: the person's
@@ -1133,6 +1260,15 @@ impl TestWindow<'_> {
         self.set_hidden(false);
     }
 
+    /// Closes the window as the person does with its close button: a window
+    /// with a Close command hears that, and decides.
+    pub fn close(&mut self) {
+        let engine = self.app.engine_mut();
+        let window = engine.window();
+        engine.host.platform_mut().push(Event::Close(window));
+        self.app.settle();
+    }
+
     /// Gives it the keyboard, or takes the keyboard from it, as the person
     /// does by going to another program's window and back.
     pub fn set_focused(&mut self, focused: bool) {
@@ -1143,10 +1279,11 @@ impl TestWindow<'_> {
     }
 
     fn set_hidden(&mut self, suspended: bool) {
+        let scale = self.app.scale;
         let engine = self.app.engine_mut();
         let window = engine.window();
         let state = WindowState { suspended, active: !suspended, ..WindowState::default() };
-        let configure = Event::Configure { window, size: None, state, scale: 1.0, serial: None };
+        let configure = Event::Configure { window, size: None, state, scale, serial: None };
         engine.host.platform_mut().push(configure);
         self.app.settle_work();
     }

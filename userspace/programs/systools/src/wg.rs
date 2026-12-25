@@ -13,6 +13,7 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, IsTerminal, Read};
+use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -127,7 +128,8 @@ fn no_more(command: &str, rest: &[String]) -> Result<(), Fail> {
 
 /// Says so if a key is going into a file others may read, as wg does.
 fn warn_if_shared() {
-    if let Ok(meta) = fs::metadata("/processes/self/fd/1")
+    if let Ok(out) = io::stdout().as_fd().try_clone_to_owned()
+        && let Ok(meta) = fs::File::from(out).metadata()
         && meta.is_file()
         && meta.mode() & 0o007 != 0
     {

@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(test)]
+mod previews;
+#[cfg(test)]
 mod tests;
 
 use dukui::image::Image;
@@ -38,13 +40,13 @@ enum PicturesCommand {
     /// The person chose a file, or closed the chooser.
     #[command(internal)]
     Chosen(Option<FileRef>),
-    /// The chosen file was read, or could not be.
+    /// The chosen file was read, its name and the picture in it, or could
+    /// not be.
     #[command(internal)]
-    Loaded(Carried<Result<Shown, Text>>),
+    Loaded(Carried<Result<(String, Image), Text>>),
 }
 
 /// The picture on screen.
-#[derive(Clone)]
 struct Shown {
     name: String,
     image: Image,
@@ -65,7 +67,12 @@ const OWN_SIZE: usize = 3;
 
 impl Pictures {
     fn new(first: Option<FileRef>) -> Pictures {
-        Pictures { first, shown: None, zoom: OWN_SIZE, error: None }
+        Pictures {
+            first,
+            shown: None,
+            zoom: OWN_SIZE,
+            error: None,
+        }
     }
 
     /// Reads and decodes `file` off the window's thread. A later choice
@@ -89,8 +96,9 @@ impl Pictures {
     }
 }
 
-/// The picture in `file`, or why there is none, in words for the person.
-fn read(file: &FileRef) -> Result<Shown, Text> {
+/// The name of `file` and the picture in it, or why there is none, in words
+/// for the person.
+fn read(file: &FileRef) -> Result<(String, Image), Text> {
     let info = file.metadata_blocking().map_err(|error| error.reason())?;
     if info.size() > MOST_BYTES {
         return Err(t!("pictures-too-large"));
@@ -98,7 +106,7 @@ fn read(file: &FileRef) -> Result<Shown, Text> {
     let bytes = file.read_blocking().map_err(|error| error.reason())?;
     let image =
         Image::decode_within(&bytes, MOST_SIDE, MOST_SIDE).map_err(|error| error.reason())?;
-    Ok(Shown { name: file.name(), image })
+    Ok((file.name(), image))
 }
 
 impl Component for Pictures {
@@ -106,15 +114,16 @@ impl Component for Pictures {
 
     fn view(&self) -> Element<PicturesCommand> {
         col![
-            row![
+            wrap![
                 button(PicturesCommand::Open),
-                spacer(),
                 button(PicturesCommand::ZoomOut),
                 text(t!("pictures-zoom", percent = ZOOMS[self.zoom])),
                 button(PicturesCommand::ZoomIn),
                 button(PicturesCommand::ZoomReset),
             ],
-            self.error.clone().map(|reason| info_bar(InfoKind::Error, reason)),
+            self.error
+                .clone()
+                .map(|reason| info_bar(InfoKind::Error, reason)),
             self.picture(),
         ]
         .padding(Space::Margin)
@@ -123,16 +132,18 @@ impl Component for Pictures {
 
     fn run(&mut self, command: PicturesCommand, cx: &mut Cx<Pictures>) {
         match command {
-            PicturesCommand::Open => cx
-                .choose_file(FileRequest::open().kinds([FileKind::Image]), PicturesCommand::Chosen),
+            PicturesCommand::Open => cx.choose_file(
+                FileRequest::open().kinds([FileKind::Image]),
+                PicturesCommand::Chosen,
+            ),
             PicturesCommand::ZoomIn => self.zoom = (self.zoom + 1).min(ZOOMS.len() - 1),
             PicturesCommand::ZoomOut => self.zoom = self.zoom.saturating_sub(1),
             PicturesCommand::ZoomReset => self.zoom = OWN_SIZE,
             PicturesCommand::Chosen(Some(file)) => Self::load(file, cx),
             PicturesCommand::Chosen(None) => {}
             PicturesCommand::Loaded(read) => match read.into_inner() {
-                Ok(shown) => {
-                    self.shown = Some(shown);
+                Ok((name, image)) => {
+                    self.shown = Some(Shown { name, image });
                     self.zoom = OWN_SIZE;
                     self.error = None;
                 }

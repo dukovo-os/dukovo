@@ -29,7 +29,7 @@ use crate::ids::Address;
 use crate::inspector::record::{SystemValue, Via};
 use crate::subscription::{Delivery, ErasedSubscription, SubscriptionIdentity, What};
 use crate::system_event::SystemEvent;
-use crate::time::settings::{Began, time_settings, until_midnight};
+use crate::time::settings::{Began, time_settings};
 use crate::{DateTime, Origin, log, system};
 
 /// How many times one batch builds views for timers its own views
@@ -48,6 +48,15 @@ pub(super) struct Listeners {
     /// The owners whose subscriptions were made of a model or a part they
     /// read, which are few.
     readers: BTreeSet<Address>,
+}
+
+impl Listeners {
+    /// Passes over what the subscribers have yet to hear, while a recording
+    /// says what they heard.
+    pub(super) fn pass_over(&mut self) {
+        self.events.clear();
+        self.shell.clear();
+    }
 }
 
 /// A command a subscription made, and what it may hold something of: what
@@ -408,6 +417,7 @@ impl Runtime {
             _ => Origin::App,
         };
         let Some(made) = self.make(owner, identity, delivery) else { return };
+        self.note_heard(owner, &*made.command, via, origin.is_person());
         let chain = Chain::begun(origin, &*made.command);
         let command = made.within(&chain);
         self.input.push_back(vec![Queued {
@@ -422,13 +432,16 @@ impl Runtime {
     /// timer's or a held task's, or the end of the person's day.
     pub(crate) fn wakes_at(&mut self) -> DateTime {
         let now = (self.clock)();
-        let midnight = now.checked_add(until_midnight(now)).unwrap_or(now);
+        let midnight = now.checked_add(self.midnight_in()).unwrap_or(now);
         self.next_moment(now).map_or(midnight, |next| next.min(midnight))
     }
 
     /// The next moment after `now` at which a timer fires, a stream tries
     /// again or a held task starts, if one will.
     fn next_moment(&mut self, now: DateTime) -> Option<DateTime> {
+        if self.is_still() {
+            return None;
+        }
         let timers = self.timers.next(now, system::power().spares());
         timers.into_iter().chain(self.next_flow()).chain(self.tasks.held_until()).min()
     }

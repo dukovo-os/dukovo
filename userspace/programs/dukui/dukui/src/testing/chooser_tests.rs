@@ -200,6 +200,52 @@ fn the_keyboard_alone_opens_a_folder_goes_up_and_chooses() {
 }
 
 #[test]
+#[cfg(feature = "preview")]
+fn a_preview_s_chooser_shows_nothing_outside_of_its_home() {
+    let (mut app, home) = editor();
+    let kept = home.path().join("Documents");
+    app.engine_mut().host.runtime_mut().keep_choosers_within(kept.clone());
+    open(&mut app, "Open one");
+    assert_eq!(rows(&mut app), ["inside.md"]);
+    app.press("Backspace");
+    app.settle();
+    assert_eq!(rows(&mut app), ["inside.md"], "there is nothing above it");
+    app.press("Ctrl+L");
+    app.type_text(home.path().to_str().unwrap());
+    app.press("Enter");
+    app.settle();
+    assert_eq!(rows(&mut app), ["inside.md"], "nor by its path");
+    app.double_click(Role::Row, "inside.md");
+    app.settle();
+    assert_eq!(answers(), [Some(vec![kept.join("inside.md")])]);
+}
+
+#[test]
+#[cfg(feature = "preview")]
+fn the_inspector_of_a_preview_saves_among_the_developer_s_own_files() {
+    let (mut app, home) = editor();
+    let runtime = app.engine_mut().host.runtime_mut();
+    runtime.keep_choosers_within(home.path().join("Documents"));
+    runtime.open_developer_s_choosers_in(home.path().to_path_buf());
+    open(&mut app, "Open one");
+    app.press("Escape");
+    app.press("Ctrl+Shift+I");
+    let _ = app.window(1);
+    app.click(Role::Tab, "Commands");
+    app.advance(std::time::Duration::from_secs(1));
+    app.click(Role::Button, "Save…");
+    app.settle();
+    assert_eq!(rows(&mut app)[1], "alpha.md");
+    app.press("Enter");
+    app.settle();
+    assert!(home.path().join("recording.jsonl").is_file());
+    // Where the developer saved is nothing to the app.
+    let _ = app.window(0);
+    open(&mut app, "Open one");
+    assert_eq!(rows(&mut app), ["inside.md"]);
+}
+
+#[test]
 fn escape_cancels_and_the_app_hears_none() {
     let (mut app, _home) = editor();
     open(&mut app, "Open one");

@@ -1138,6 +1138,23 @@ impl<C: 'static> DeferredSource for Compact<C> {
     fn rebuild(&self, used: &Ask, now: Size) -> bool {
         used.class != SizeClass::of(now.width)
     }
+
+    fn held(&self) -> Vec<&Rc<Node>> {
+        self.panes.iter().map(|(_, content)| &content.node).collect()
+    }
+
+    fn holding(&self, held: Vec<Rc<Node>>) -> Option<Rc<dyn DeferredSource>> {
+        let mut wide = Node::clone(&self.wide);
+        // The nodes of the panes come first, before the handles, and each
+        // has its pane's content as its one child.
+        for (pane, content) in wide.children.iter_mut().zip(&held) {
+            *pane = Rc::new(Node { children: vec![Rc::clone(content)], ..Node::clone(pane) });
+        }
+        let titles = self.panes.iter().map(|(title, _)| title.clone());
+        let panes = titles.zip(held.into_iter().map(Element::<C>::from_rc)).collect();
+        let make = Rc::clone(&self.make);
+        Some(Rc::new(Compact { wide: Rc::new(wide), panes, shown: self.shown, make }))
+    }
 }
 
 /// The name of the pane at `index` of `spec`: its `.title(..)`, else its

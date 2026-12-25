@@ -46,14 +46,8 @@ const COUNTER_FILE: &str = "org.example.counter-0.1.0.dkv";
 /// for one of its members.
 const COUNTER_FOLDER: &str = "target/dukui-boot";
 
-/// Where the disk's programs are built: not where the image's are, as the
-/// window server there has no test input.
-const TARGET: &str = "programs-test-input";
-
-/// The packages the disk holds, with the feature the window server is
-/// built with.
+/// The packages the disk holds.
 const PACKAGES: [&str; 3] = ["windowd", "dukui-driver", "dukui-test"];
-const FEATURE: &str = "windowd/test-input";
 
 /// The script the desktop runs. Each tool's output goes to the kernel's
 /// log, after a line that says which step it is. The first window of a
@@ -164,21 +158,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
 /// leave the counter's lock as its own tests take it. Gives the bundle's
 /// file.
 fn counter_bundle(ctx: &Ctx) -> Result<PathBuf, String> {
-    let scratch = ctx.root.join(COUNTER_FOLDER);
-    if scratch.exists() {
-        std::fs::remove_dir_all(&scratch)
-            .map_err(|err| format!("removing {}: {err}", scratch.display()))?;
-    }
-    std::fs::create_dir_all(&scratch)
-        .map_err(|err| format!("making {}: {err}", scratch.display()))?;
-    let mut build =
-        userspace::host_cargo_of(ctx, "build", &["dukui-tool"]).map_err(|err| err.to_string())?;
-    build.args(["--bin", "dukui"]);
-    process::run(ctx, &mut build).map_err(|err| err.to_string())?;
-    let mut new = std::process::Command::new(ctx.target.join("programs-host/debug/dukui"));
-    new.args(["new", "counter"]).current_dir(&scratch);
-    host_tool(&mut new)?;
-    let app = scratch.join("counter");
+    let app = new_app(ctx, &ctx.root.join(COUNTER_FOLDER), "counter")?;
     let bundle = crate::app::bundle(ctx, &app).map_err(|err| err.to_string())?;
     // `cargo test` in the app's folder builds from the lock `ob app` left
     // it, and moves no crate of it.
@@ -189,6 +169,25 @@ fn counter_bundle(ctx: &Ctx) -> Result<PathBuf, String> {
         return Err(format!("`dukui new counter` made {}, not {COUNTER_FILE}", bundle.display()));
     }
     Ok(bundle)
+}
+
+/// Writes the app `name` with the real `dukui new` in `scratch`, a folder
+/// below the tree that holds nothing else, and gives the app's own.
+pub(super) fn new_app(ctx: &Ctx, scratch: &Path, name: &str) -> Result<PathBuf, String> {
+    if scratch.exists() {
+        std::fs::remove_dir_all(scratch)
+            .map_err(|err| format!("removing {}: {err}", scratch.display()))?;
+    }
+    std::fs::create_dir_all(scratch)
+        .map_err(|err| format!("making {}: {err}", scratch.display()))?;
+    let mut build =
+        userspace::host_cargo_of(ctx, "build", &["dukui-tool"]).map_err(|err| err.to_string())?;
+    build.args(["--bin", "dukui"]);
+    process::run(ctx, &mut build).map_err(|err| err.to_string())?;
+    let mut new = std::process::Command::new(ctx.target.join("programs-host/debug/dukui"));
+    new.args(["new", name]).current_dir(scratch);
+    host_tool(&mut new)?;
+    Ok(scratch.join(name))
 }
 
 /// Makes the disk as [`make_disk`] does, with `script` as the script the
@@ -214,17 +213,8 @@ pub(super) fn make_disk_of(
     script: &str,
     extra: &[PathBuf],
 ) -> Result<(), String> {
-    let toolchain = crate::ports::find_toolchain(ctx).map_err(|err| err.to_string())?;
-    let target = ctx.target.join(TARGET);
-    userspace::forget_stale_programs_in(ctx, &toolchain, &target).map_err(|err| err.to_string())?;
-    let mut cmd = userspace::std_cargo(ctx, "build", &toolchain).map_err(|err| err.to_string())?;
-    cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", FEATURE]);
-    for package in packages {
-        cmd.args(["-p", package]);
-    }
-    process::run(ctx, &mut cmd).map_err(|err| err.to_string())?;
-    let built = target.join(userspace::STD_TARGET_NAME).join("release");
-    let run = target.join("run.sh");
+    let built = userspace::with_test_input(ctx, packages).map_err(|err| err.to_string())?;
+    let run = built.join("run.sh");
     std::fs::write(&run, script).map_err(|err| format!("writing {}: {err}", run.display()))?;
 
     let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));

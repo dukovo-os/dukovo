@@ -27,9 +27,10 @@ use dukui_tokens::Token;
 use crate::access::Politeness;
 use crate::clipboard::ClipboardData;
 use crate::command::{AnyCommand, Commands, Route, label_message};
-use crate::controls::look::{spoken_shortcut, text_options};
+use crate::controls::look::{readable, text_options};
 use crate::element::{Act, RunMark};
 use crate::key::ElementKey;
+use crate::keymap::{self, Keymap};
 use crate::layout::{Align, Gap, Point, Rect, Size, Space};
 use crate::modifiers::Modifiers;
 use crate::reconcile::{Retained, Stashed};
@@ -510,12 +511,19 @@ impl PaintCx<'_> {
 
     /// The color for words of `token`, and for lines like them, that the
     /// widget draws over whatever is behind it: the token's own, and on a
-    /// selected item in high contrast, whose ground is the accent color,
-    /// the one that reads there. What a widget draws on a ground of its
-    /// own is in [`PaintCx::color`].
+    /// selected item one that reads there. In high contrast that is the
+    /// color for words on the accent, which is the ground; else it is the
+    /// token's, as much lighter or darker as reading it takes, so that a
+    /// caption stays fainter than its row's title. What a widget draws on a
+    /// ground of its own is in [`PaintCx::color`].
     pub fn ink(&self, token: Token) -> Color {
-        let on_accent = self.inherited.on_selected && self.high_contrast();
-        self.color(if on_accent { Token::OnAccent } else { token })
+        if !self.inherited.on_selected {
+            return self.color(token);
+        }
+        if self.high_contrast() {
+            return self.color(Token::OnAccent);
+        }
+        readable(self.color(token), self.color_named("selection"))
     }
 
     /// The color of the color token `name` in this region's scheme.
@@ -610,6 +618,13 @@ impl PaintCx<'_> {
         let on_selected = selected || self.inherited.on_selected;
         PaintCx { inherited: Inherited { on_selected, ..self.inherited }, ..*self }
             .paint_child(index, painter);
+    }
+
+    /// Paints every child as [`PaintCx::paint_child_of_item`] does.
+    pub(crate) fn paint_children_of_item(&self, selected: bool, painter: &mut Painter<'_>) {
+        for index in 0..self.children.len() {
+            self.paint_child_of_item(index, selected, painter);
+        }
     }
 }
 
@@ -935,6 +950,8 @@ impl<C> EventCx<'_, C> {
 pub struct AccessCx {
     /// Where the widget draws, in the window, before any transform.
     pub(crate) bounds: Rect,
+    /// The keys that reach the commands.
+    pub(crate) keymap: Keymap,
 }
 
 impl AccessCx {
@@ -959,14 +976,7 @@ impl AccessCx {
 
     /// The keys of `command`'s first shortcut as the screen reader says
     /// them ("Control+R"), or none for a command without one.
-    #[cfg_attr(
-        not(feature = "unstable-widget-api"),
-        expect(
-            clippy::unused_self,
-            reason = "a method of the context, as section 22.3 names it, which reads no window yet"
-        )
-    )]
     pub fn shortcut<C: Commands>(&self, command: &C) -> Option<String> {
-        spoken_shortcut(command)
+        self.keymap.first(command).map(|keys| keymap::spoken(&keys))
     }
 }

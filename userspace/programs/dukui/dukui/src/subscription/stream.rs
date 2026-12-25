@@ -22,6 +22,7 @@ use futures_core::Stream;
 
 use super::{Backoff, Delivery, Source, Subscription, What};
 use crate::key::ElementKey;
+use crate::recording::kept::Own;
 use crate::text::{Reason, Text};
 
 /// How the connection of a subscription's stream stands, which
@@ -275,5 +276,24 @@ impl<T: Send + 'static, C: 'static> Streaming<T, C> {
 impl<T, C> fmt::Debug for Streaming<T, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Streaming").field("key", &self.key).finish_non_exhaustive()
+    }
+}
+
+impl Own for Connection {
+    fn keep(&self) -> Result<serde_json::Value, crate::recording::kept::Unkept> {
+        match self {
+            Connection::Open => "Open".to_owned().keep(),
+            Connection::Offline => "Offline".to_owned().keep(),
+            Connection::Retrying { after, reason } => (*after, reason.clone()).keep(),
+        }
+    }
+
+    fn back(from: &serde_json::Value) -> Option<Connection> {
+        match from.as_str() {
+            Some("Open") => Some(Connection::Open),
+            Some("Offline") => Some(Connection::Offline),
+            _ => <(Duration, Text)>::back(from)
+                .map(|(after, reason)| Connection::Retrying { after, reason }),
+        }
     }
 }

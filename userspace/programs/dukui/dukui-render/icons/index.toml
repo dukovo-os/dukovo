@@ -237,6 +237,12 @@ keywords = ["notebook", "computer"]
 size = 48
 
 [[icon]]
+name = "developing"
+shows = "A white wrench on blue, the mark of an app that runs from its developer's folder"
+keywords = ["developer", "wrench", "making", "folder", "sdk"]
+size = 16
+
+[[icon]]
 name = "dialog-blocked"
 shows = "A red ball with a bar across it"
 keywords = ["blocked", "refused", "forbidden"]

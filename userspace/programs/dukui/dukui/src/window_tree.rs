@@ -29,6 +29,8 @@
 
 pub(crate) mod access;
 mod adapter;
+#[cfg(feature = "preview")]
+pub(crate) mod drawn;
 pub(crate) mod env;
 pub(crate) mod focus;
 mod hit;
@@ -810,7 +812,14 @@ impl WindowTree {
             }
             let window = geometry::Transform::scale(self.env.text_size);
             if self.read_apart.is_empty() {
-                access::describe(root, window, &mut Vec::new(), &mut self.numbers, &mut nodes);
+                access::describe(
+                    root,
+                    window,
+                    &mut Vec::new(),
+                    &self.env.keymap,
+                    &mut self.numbers,
+                    &mut nodes,
+                );
             } else {
                 // The root is the host's stack, which is neither moved nor
                 // read itself, so its children are described as it would
@@ -818,7 +827,14 @@ impl WindowTree {
                 for (index, child) in root.children.iter_mut().enumerate() {
                     if child.laid.placed && !self.read_apart.contains(&index) {
                         let mut path = vec![index];
-                        access::describe(child, window, &mut path, &mut self.numbers, &mut nodes);
+                        access::describe(
+                            child,
+                            window,
+                            &mut path,
+                            &self.env.keymap,
+                            &mut self.numbers,
+                            &mut nodes,
+                        );
                     }
                 }
             }
@@ -906,7 +922,14 @@ impl WindowTree {
         }
         let mut nodes = Vec::new();
         let window = geometry::Transform::identity();
-        access::describe(node, window, &mut path.to_vec(), &mut self.numbers, &mut nodes);
+        access::describe(
+            node,
+            window,
+            &mut path.to_vec(),
+            &self.env.keymap,
+            &mut self.numbers,
+            &mut nodes,
+        );
         let [node] = nodes.as_slice() else { return None };
         node.node.words(&self.env).filter(|words| !words.trim().is_empty())
     }
@@ -928,7 +951,7 @@ impl WindowTree {
             if child.laid.placed {
                 at.push(index);
                 let window = geometry::Transform::identity();
-                access::describe(child, window, &mut at, numbers, &mut nodes);
+                access::describe(child, window, &mut at, &env.keymap, numbers, &mut nodes);
                 at.pop();
             }
             let name = match nodes.as_slice() {
@@ -1535,6 +1558,12 @@ fn window_place(root: &Retained, path: &[usize]) -> Option<Rect> {
 /// Where the rectangle `rect` gives of the node at `path` is in the window,
 /// as [`window_place`].
 fn window_rect(root: &Retained, path: &[usize], rect: fn(&Retained) -> Rect) -> Option<Rect> {
+    let (to_window, node) = placed(root, path)?;
+    Some(access::bounds(to_window, rect(node)))
+}
+
+/// The node at `path`, if it shows, and what moves its place to the window.
+fn placed<'a>(root: &'a Retained, path: &[usize]) -> Option<(geometry::Transform, &'a Retained)> {
     let mut node = root;
     let mut to_window = geometry::Transform::identity();
     for &index in path {
@@ -1542,8 +1571,7 @@ fn window_rect(root: &Retained, path: &[usize], rect: fn(&Retained) -> Rect) -> 
         to_window = node.turn.map_or(own, |turn| turn.then(&own));
         node = node.children.get(index).filter(|child| child.laid.placed)?;
     }
-    let own = node.transform.map_or(to_window, |transform| transform.then(&to_window));
-    Some(access::bounds(own, rect(node)))
+    Some((node.transform.map_or(to_window, |transform| transform.then(&to_window)), node))
 }
 
 /// Where the widget the event for `path` was meant for is, from the corner

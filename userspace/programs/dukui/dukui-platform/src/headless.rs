@@ -41,7 +41,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::mem;
 use std::ops::Range;
-use std::os::fd::BorrowedFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -56,7 +55,7 @@ use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
     Area, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, Hints, Interest, Limits,
     Placement, Platform, PlatformError, Rect, Role, Shortcut, Size, Spots, TextInputEvent,
-    TextInputState, Why, WindowId, WindowOptions, WindowState,
+    TextInputState, Wait, Why, WindowId, WindowOptions, WindowState,
 };
 
 mod drag;
@@ -716,8 +715,8 @@ impl Platform for Headless {
         Ok(())
     }
 
-    fn fd(&self) -> Option<BorrowedFd<'_>> {
-        None
+    fn wait(&self) -> Wait<'_> {
+        Wait::Waker
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -1126,8 +1125,8 @@ impl Presenter for HeadlessPresenter {
         Ok(if told { Interest::Read } else { Interest::Nothing })
     }
 
-    fn fd(&self) -> Option<BorrowedFd<'_>> {
-        None
+    fn wait(&self) -> Wait<'_> {
+        Wait::Waker
     }
 
     fn ready(&mut self, _readable: bool, _writable: bool) -> Result<(), PlatformError> {
@@ -1674,10 +1673,10 @@ mod tests {
         let primary = platform.primary_selection().expect("windowd always offers one");
         let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
-        let asked = primary.receive("text/plain").unwrap();
+        let mut asked = primary.receive("text/plain").unwrap();
         platform.events();
         let mut read = Vec::new();
-        std::fs::File::from(asked).read_to_end(&mut read).unwrap();
+        asked.read_to_end(&mut read).unwrap();
         assert_eq!(read, b"selected");
     }
 
@@ -1686,7 +1685,7 @@ mod tests {
         let mut waits = EventLoop::new().unwrap();
         let mut platform = Headless::default();
         platform.open(&options()).unwrap();
-        assert_eq!(platform.fd().map(|_| ()), None);
+        assert!(matches!(platform.wait(), Wait::Waker));
         assert_eq!(platform.deadline(), None);
         waits.wait_with(&mut platform, &mut []).unwrap();
         assert!(matches!(platform.events()[..], [Event::Configure { .. }]));

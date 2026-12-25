@@ -14,6 +14,7 @@ use crate::chain::Chain;
 use crate::command::AnyCommand;
 use crate::element::{Kind, Node};
 use crate::ids::{Address, InstanceId, ModelId};
+use crate::inspector::changes::Field;
 use crate::inspector::network::Sends;
 use crate::inspector::record::{Because, Ended, Ran, Recorder, SystemValue, Via, written};
 
@@ -52,6 +53,8 @@ impl Recording {
             took,
             undo: inverses.iter().map(|inverse| written(&**inverse)).collect(),
             ended: failed.map_or(Ended::Ran, |reason| Ended::Failed(reason.clone())),
+            step: None,
+            changes: Vec::new(),
         }
     }
 }
@@ -107,7 +110,8 @@ impl Runtime {
     /// How a command came that the element at `path` of `view` sends: as
     /// the host said, or else by the control it is.
     pub(super) fn arrives_from(&self, view: &Node, path: &[usize]) -> Via {
-        if self.recorder.is_none() || self.arriving != Via::App {
+        let none_asks = self.recorder.is_none() && self.past.get().is_none();
+        if none_asks || self.arriving != Via::App {
             return self.arriving;
         }
         let mut node = view;
@@ -156,6 +160,9 @@ impl Runtime {
         command: &dyn AnyCommand,
     ) -> Option<Recording> {
         let window = self.window_of(to);
+        if self.recorder.as_ref().is_some_and(|record| record.takes(window)) {
+            self.state_told(to, Recorder::wants_state);
+        }
         let record = self.recorder.as_mut().filter(|record| record.takes(window))?;
         record.began(command.id());
         Some(Recording {
@@ -164,6 +171,45 @@ impl Runtime {
             at: self.now,
             began: Instant::now(),
         })
+    }
+
+    /// The command that `ran` is of ended in `to`, as the app's step `step`.
+    pub(super) fn record_ended(&mut self, to: Address, step: Option<usize>, ran: Ran) {
+        let changes = self.state_told(to, |record, model| !record.passes_over(model));
+        if let Some(record) = &mut self.recorder {
+            record.ended(Ran { step, changes, ..ran });
+        }
+    }
+
+    /// Tells the record what `to` holds, if it is a stored model and the
+    /// record `wants` that. Returns what became of its fields since.
+    fn state_told(
+        &mut self,
+        to: Address,
+        wants: impl FnOnce(&Recorder, ModelId) -> bool,
+    ) -> Vec<Field> {
+        let Address::Model(model) = to else { return Vec::new() };
+        let (Some(record), Some(file)) = (&mut self.recorder, self.stored_models.get(&model))
+        else {
+            return Vec::new();
+        };
+        if !wants(record, model) {
+            return Vec::new();
+        }
+        let began = Instant::now();
+        let Some(state) = self.store.state(*file) else { return Vec::new() };
+        let took = began.elapsed();
+        let kind = self.models.get(&model).and_then(|entry| entry.model.upgrade());
+        let Some(kind) = kind.map(|model| model.type_name()) else { return Vec::new() };
+        record.holds(model, kind, (state, took))
+    }
+
+    /// The batch under way built its views.
+    pub(super) fn record_batch_ended(&mut self) {
+        let Some(record) = &mut self.recorder else { return };
+        let alive = self.instances.values().filter(|instance| record.takes(Some(instance.window)));
+        let alive: Vec<&'static str> = alive.map(|instance| instance.type_name).collect();
+        record.batch_ended(alive.into_iter());
     }
 
     /// `item` does not run, because of `reason`.

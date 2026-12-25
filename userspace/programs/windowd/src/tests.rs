@@ -597,6 +597,7 @@ fn look(active: bool) -> Look<'static> {
         acting: None,
         active,
         elevated: false,
+        developed: false,
         edited: false,
         kept: false,
         lit: Lit::NONE,

@@ -34,8 +34,10 @@
 //! window tree's places with its view; when frames come late, read the
 //! render thread's frame timeline beside `plan`.
 
+pub(crate) mod beside;
 #[cfg(feature = "testing")]
 mod chooser;
+#[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "host/elsewhere/clock.rs")]
 mod clock;
 mod connection;
 mod deferred;
@@ -44,6 +46,7 @@ mod dock;
 mod drag;
 mod effects;
 mod emoji;
+pub(crate) mod first;
 mod guard;
 #[cfg(test)]
 mod guard_list_tests;
@@ -62,14 +65,18 @@ mod memory;
 mod menus;
 #[cfg(test)]
 mod motion_tests;
+#[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "host/elsewhere/network.rs")]
 mod network;
 mod notices;
 mod notifications;
 mod opening;
 mod palette;
+mod past;
 #[cfg(any(test, feature = "shell"))]
 mod pictures;
 mod plan;
+mod playing;
+mod pointed;
 mod popup;
 mod power;
 mod quit_window;
@@ -138,6 +145,7 @@ use crate::{CommandState, DateTime, Text};
 use plan::Planner;
 use sizes::Sizes;
 
+pub(crate) use beside::{Beside, News};
 #[cfg(test)]
 pub(crate) use deferred::REBUILDS;
 pub(crate) use desktop::MakePanel;
@@ -149,6 +157,14 @@ pub(crate) use notices::Answer as NoticeAnswer;
 #[cfg(any(test, feature = "shell"))]
 pub(crate) use opening::MadeWindow;
 pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
+#[cfg(test)]
+pub(crate) use pointed::Pointed;
+
+/// The components of the windows that are DukUI's own and not the app's.
+pub(crate) const OWN_WINDOWS: [fn() -> std::any::TypeId; 2] = [
+    std::any::TypeId::of::<quit_window::QuitWindow>,
+    std::any::TypeId::of::<crate::inspector::Inspector>,
+];
 
 /// What every window of an app shares: the connection to the window
 /// server, the runtime its components run in, the loop that waits for
@@ -191,6 +207,9 @@ pub(crate) struct Common<P: Platform> {
     preferences: bool,
     /// The root of the inspector's window, while it is open.
     inspector: Option<InstanceId>,
+    /// The step of the app's past that its windows show, when that is all
+    /// it does.
+    past: Option<past::PastShown>,
     /// What the inspector's switches are turned to.
     switches: Switches,
     /// The machine as it is under them.
@@ -243,8 +262,15 @@ pub(crate) struct AppHost<P: Platform> {
     serving: Option<Serving>,
     /// The service AI clients use the app through.
     service: service::Service,
+    /// Who is told of the app's first frame, until it is drawn.
+    first: Option<first::First>,
     /// The inspector, while it is open.
     inspecting: Option<inspecting::Inspecting>,
+    /// Who shows the app as it was, for the inspector's line of time.
+    beside: Option<Box<dyn Beside>>,
+    /// How far an app that shows its past was played, until its windows
+    /// show.
+    past_played: Option<crate::recording::Played>,
     /// When the hidden windows' views were last read for what they say
     /// of their windows, which is at most once a second (section 7.3).
     peeked: u64,
@@ -452,7 +478,7 @@ impl WindowHost {
         }
         let sizes = Sizes::of(spec, base.size);
         let text_size = tree.env().text_size;
-        let size = sizes.first(text_size, app.platform.screen());
+        let size = sizes.first(text_size, app.platform.window_most());
         let title = base.title.clone();
         let hints = windows::hints_of(spec);
         let panel = spec.panel.as_deref().copied().map(desktop::Placed::opening);
@@ -718,6 +744,9 @@ impl WindowHost {
     /// widgets asked beyond their commands, and what the focus leaving a
     /// widget ends.
     pub(crate) fn handle<P: Platform>(&mut self, app: &mut Common<P>, event: Event) {
+        if self.passes_over(app, &event) {
+            return;
+        }
         if let Some(event) = self.surface_event(app, event) {
             self.handle_event(app, event);
         }
@@ -905,6 +934,10 @@ impl WindowHost {
                 app::name_in(&app.shared.translations).unwrap_or_else(|| self.opened_title.clone())
             }
         };
+        let title = match app.past_in(self.root) {
+            Some(past) => self.tree.env().text(&past.title(&title)),
+            None => title,
+        };
         if title == self.title {
             return;
         }
@@ -914,8 +947,14 @@ impl WindowHost {
         self.title = title;
     }
 
-    /// The person closed the window: it and its components end.
+    /// The person closed the window, or the window it belongs to closed.
     fn close<P: Platform>(&mut self, app: &mut Common<P>) {
+        app.runtime.note_close(self.root);
+        self.end(app);
+    }
+
+    /// The window closes: it and its components end.
+    fn end<P: Platform>(&mut self, app: &mut Common<P>) {
         self.close_surfaces(app);
         // A drag windowd has over the window goes on without it.
         if let Some(drag) = &mut app.drag
@@ -1431,11 +1470,18 @@ impl<P: Platform> AppHost<P> {
         window.drop_files(app, at, paths);
     }
 
-    /// What names each element of the driven window that drags with no
-    /// keyboard twin.
-    pub(crate) fn drags_without_twin(&mut self) -> Vec<String> {
+    /// The serial of each element of the driven window that drags with no
+    /// keyboard twin, and what names it.
+    pub(crate) fn drags_without_twin(&mut self) -> Vec<(u64, String)> {
         let (window, app) = self.split();
         window.drags_without_twin(app)
+    }
+
+    /// The numbers of the driven window's controls that do the same, those
+    /// of each command together.
+    pub(crate) fn controls_alike(&mut self) -> Vec<Vec<u32>> {
+        let (window, app) = self.split();
+        window.controls_alike(app)
     }
 
     /// The window the test drives, with what the app's windows share.

@@ -19,18 +19,24 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{make_folder, not_run, read, write};
 use crate::identity::{self, Maps};
 use crate::kit::{self, Kit};
 use crate::patches::{self, Settled, toml_text};
 use crate::toolchain::{self, compiler_name};
-use crate::{Context, Error, Result, TARGET, lock};
+use crate::{Context, Error, Result, TARGET, given};
 
 /// The variable that makes `dukovo` run rustc for Cargo, and holds the
 /// [`Maps`] of the build.
 pub const MAPS: &str = "DUKOVO_RUSTC_MAPS";
 /// The wrapper Cargo would have run rustc through otherwise.
 pub const NEXT: &str = "DUKOVO_RUSTC_NEXT_WRAPPER";
+
+/// The variable that says to the Cargo of the SDK's toolchain that it is
+/// given the SDK's crates already ([`crate::as_cargo`]).
+pub(crate) const GIVEN: &str = "DUKOVO_CARGO_GIVEN";
 
 /// What the project's folder is called in what a build writes.
 pub const APP: &str = "/app";
@@ -72,7 +78,7 @@ fn is_of_the_host(name: &str, profile: Profile) -> bool {
 }
 
 /// A package of the developer's, where Cargo finds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Package {
     /// Its `Cargo.toml`.
     pub manifest: PathBuf,
@@ -92,6 +98,9 @@ pub enum Profile {
     /// Trying the app: built again quickly, with the lines of its code
     /// and the checks of a debug build.
     Run,
+    /// Seeing the app on the developer's own computer while its code
+    /// changes: built again the quickest.
+    Watch,
     /// A version for others: the project's own release profile.
     Release,
 }
@@ -101,11 +110,17 @@ impl Profile {
     const fn name(self) -> &'static str {
         match self {
             Profile::Run => "dukovo-run",
+            Profile::Watch => "dukovo-watch",
             Profile::Release => "release",
         }
     }
 
-    /// The profile's settings, which stand before the project's own.
+    /// The profile's settings, which stand before the project's own. The
+    /// lines of the crates an app uses are left out: they are most of a
+    /// program, which is linked, signed and sent at each change, and what is
+    /// told of a run is where in the app's own code it was. DukUI is a debug
+    /// build wherever the app is one: it says what the app does wrong and
+    /// keeps what enters it, which a release build never does.
     fn settings(self) -> &'static [&'static str] {
         match self {
             Profile::Run => &[
@@ -119,11 +134,34 @@ impl Profile {
                 "codegen-units=256",
                 "incremental=true",
                 "package.\"*\".opt-level=3",
+                "package.\"*\".debug=false",
                 "package.\"*\".debug-assertions=false",
+                "package.dukui.debug-assertions=true",
+            ],
+            // The app's own code is not made faster, which would take
+            // longer than it saves: what draws is in the crates it uses.
+            Profile::Watch => &[
+                "inherits=\"dev\"",
+                "opt-level=0",
+                "debug=\"line-tables-only\"",
+                "incremental=true",
+                "package.\"*\".opt-level=3",
+                "package.\"*\".debug=false",
+                "build-override.opt-level=3",
             ],
             Profile::Release => &[],
         }
     }
+}
+
+/// The crates an app's builds for Dukovo take, as [`Cargo::settle`] found
+/// them.
+#[derive(Clone, Debug)]
+pub struct Crates {
+    /// The changed crates among them, and those not changed that should be.
+    settled: Settled,
+    /// The lock that names them all.
+    lock: PathBuf,
 }
 
 /// An SDK's Cargo for one package.
@@ -144,24 +182,48 @@ impl Cargo<'_> {
     /// `subcommand` on the app's package, given DukUI.
     #[must_use]
     pub fn host(&self, subcommand: &str) -> Command {
-        let mut given = self.kit.given();
-        let lock = self.package.workspace.join(kit::LOCK);
-        if !lock.exists() {
-            // An app that is tested before it is built takes the crates the
-            // SDK was tried with too, and not the newest there are. If it
-            // cannot, `subcommand` says why.
-            let _ = self.begin_lock(&lock);
-            let mut settles = self.plain("metadata");
-            settles.args(["--format-version", "1"]).args(patches::configs(&given));
-            let _ = settles.stdin(Stdio::null()).output();
-        }
-        // Cargo warns of each crate it is given that the app does not use.
-        if let Ok(lock) = std::fs::read_to_string(&lock) {
-            given = patches::reached(&given, &lock, &self.package.name).unwrap_or(given);
-        }
+        // An app that is tested before it is built takes the crates the SDK
+        // was tried with too, and not the newest there are.
+        let given = given::given(self.kit, &self.package.workspace, true, |sub| self.plain(sub));
         let mut cmd = self.plain(subcommand);
         cmd.args(patches::configs(&given));
         cmd
+    }
+
+    /// Cargo for the developer's own computer, as [`Self::host`], building
+    /// with `profile` in the folder of `dukovo`'s builds, so that it and an
+    /// editor at work do not wait for each other.
+    #[must_use]
+    pub fn host_with(&self, subcommand: &str, profile: Profile) -> Command {
+        let mut cmd = self.host(subcommand);
+        self.build_with(&mut cmd, profile);
+        cmd
+    }
+
+    /// `cargo metadata` of what the app's program for Dukovo is made of. A
+    /// crate that only another system's program holds is not in it.
+    #[must_use]
+    pub fn metadata(&self) -> Command {
+        let mut cmd = self.host("metadata");
+        cmd.args(["--format-version", "1", "--filter-platform", TARGET]);
+        cmd.arg("--config").arg(self.flags_setting());
+        cmd
+    }
+
+    /// Builds the app's program for the developer's own computer with
+    /// `features`, as [`Self::host_with`] and with [`Profile::Watch`], and
+    /// gives its file.
+    ///
+    /// # Errors
+    ///
+    /// If it does not build. Cargo has then said why.
+    pub fn host_program(&self, features: &str) -> Result<PathBuf> {
+        let mut cmd = self.host_with("build", Profile::Watch);
+        cmd.args(["--bin", &self.package.program, "--features", features]);
+        let built = messages_of(&mut cmd)?;
+        let wrong = || Error::new(format!("{} does not build", self.package.name));
+        let built = built.ok_or_else(wrong)?;
+        programs_of(&built, false).pop().ok_or_else(wrong)
     }
 
     /// Builds the app's program for Dukovo and gives its file. `say` is
@@ -172,19 +234,26 @@ impl Cargo<'_> {
     /// If the app's crates cannot be settled, or it does not build. Cargo
     /// has then said why.
     pub fn build(&self, profile: Profile, say: &dyn Fn(&str)) -> Result<PathBuf> {
-        let (settled, lock) = self.settle(say)?;
-        let mut cmd = self.radix("build", profile, &settled, &lock);
-        cmd.args(["--bin", &self.package.program]);
-        let status = cmd
+        let crates = self.settle(say)?;
+        let status = self
+            .build_command(profile, &crates)
             .stdin(Stdio::null())
             .status()
             .map_err(|err| not_run("cargo", &err).hint("Rust comes from https://rustup.rs"))?;
         if !status.success() {
             let what = format!("{} does not build for Dukovo", self.package.name);
-            return Err(not_built(what, &settled));
+            return Err(not_built(what, &crates.settled));
         }
         let program = &self.package.program;
         Ok(self.cargo_folder().join(TARGET).join(profile.name()).join(program))
+    }
+
+    /// Cargo building the app's program for Dukovo, of `crates`.
+    #[must_use]
+    pub fn build_command(&self, profile: Profile, crates: &Crates) -> Command {
+        let mut cmd = self.radix("build", profile, crates);
+        cmd.args(["--bin", &self.package.program]);
+        cmd
     }
 
     /// Builds the app's test programs for Dukovo, as `cargo test` makes
@@ -194,29 +263,30 @@ impl Cargo<'_> {
     ///
     /// As for [`Self::build`].
     pub fn test_programs(&self, profile: Profile, say: &dyn Fn(&str)) -> Result<Vec<PathBuf>> {
-        let (settled, lock) = self.settle(say)?;
-        let mut cmd = self.radix("test", profile, &settled, &lock);
-        cmd.args(["--no-run", "--message-format", "json-render-diagnostics"]);
-        let built = cmd
-            .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output()
-            .map_err(|err| not_run("cargo", &err).hint("Rust comes from https://rustup.rs"))?;
-        if !built.status.success() {
+        let crates = self.settle(say)?;
+        let mut cmd = self.radix("test", profile, &crates);
+        cmd.arg("--no-run");
+        let built = messages_of(&mut cmd)?.ok_or_else(|| {
             let what = format!("the tests of {} do not build for Dukovo", self.package.name);
-            return Err(not_built(what, &settled));
-        }
-        Ok(test_programs_of(&String::from_utf8_lossy(&built.stdout)))
+            not_built(what, &crates.settled)
+        })?;
+        Ok(programs_of(&built, true))
     }
 
     /// Settles which crates the app takes and writes the lock of its builds
-    /// for Dukovo. Gives the changed crates that are used, and that lock.
-    fn settle(&self, say: &dyn Fn(&str)) -> Result<(Settled, PathBuf)> {
+    /// for Dukovo. It holds until the app's `Cargo.toml` or its own lock
+    /// changes. `say` is as for [`Self::build`].
+    ///
+    /// # Errors
+    ///
+    /// If Cargo cannot read the app, or finds no crates that fit.
+    pub fn settle(&self, say: &dyn Fn(&str)) -> Result<Crates> {
         let lock = self.package.workspace.join(kit::LOCK);
         if !lock.exists() {
-            self.begin_lock(&lock)?;
+            given::begin_lock(self.kit, &self.package.workspace)?;
         }
-        let (given, changed) = (self.kit.given(), self.kit.changed());
+        let given = given::offered(self.kit, &self.package.workspace);
+        let changed = self.kit.changed();
         let arguments = patches::configs(&given);
         let patches = (&*given, &*changed);
         let settled = patches::settle(&lock, &self.package.name, patches, say, |subcommand| {
@@ -227,7 +297,7 @@ impl Cargo<'_> {
         make_folder(&self.folder())?;
         self.forget_another_kits()?;
         let own_lock = self.lock_of_builds(&lock)?;
-        Ok((settled, own_lock))
+        Ok(Crates { settled, lock: own_lock })
     }
 
     /// The lock of the builds for Dukovo, which begins as the app's own,
@@ -245,18 +315,6 @@ impl Cargo<'_> {
             write(&note, &from.unwrap_or_default())?;
         }
         Ok(ours)
-    }
-
-    /// Writes the lock the app begins with, the one the SDK was tried with:
-    /// Cargo keeps the entries the app uses, adds its own and drops the
-    /// rest. A crate the app changes itself is left out of it, since Cargo
-    /// takes a `[patch]` of another version than the lock's for one that is
-    /// not used.
-    fn begin_lock(&self, lock: &Path) -> Result<()> {
-        let own = patches::own(&read(&self.package.workspace.join("Cargo.toml"))?);
-        let ours = self.kit.folder.join(kit::LOCK);
-        let text = lock::without(&read(&ours)?, &own).context(|| ours.display().to_string())?;
-        write(lock, &text)
     }
 
     /// Takes away what was built with another package of the same SDK, or
@@ -290,28 +348,22 @@ impl Cargo<'_> {
         self.folder().join("cargo")
     }
 
-    /// Cargo for Dukovo's target, given the crates that are `settled`, with
-    /// the lock `lock`.
-    fn radix(&self, subcommand: &str, profile: Profile, settled: &Settled, lock: &Path) -> Command {
+    /// Cargo for Dukovo's target, of `crates`.
+    fn radix(&self, subcommand: &str, profile: Profile, crates: &Crates) -> Command {
         let mut cmd = self.plain(subcommand);
         for (name, _) in std::env::vars_os() {
             if name.to_str().is_some_and(|name| is_of_the_host(name, profile)) {
                 cmd.env_remove(name);
             }
         }
-        cmd.args(["--target", TARGET, "--profile", profile.name()])
-            .arg("--target-dir")
-            .arg(self.cargo_folder());
+        cmd.args(["--target", TARGET]);
+        self.build_with(&mut cmd, profile);
         let mut config = |line: String| {
             cmd.arg("--config").arg(line);
         };
-        for setting in profile.settings() {
-            config(format!("profile.{}.{setting}", profile.name()));
-        }
-        config(format!("resolver.lockfile-path={}", toml_text(&lock.display().to_string())));
-        let flags: Vec<String> = self.flags().iter().map(|flag| toml_text(flag)).collect();
-        config(format!("target.{TARGET}.rustflags=[{}]", flags.join(",")));
-        cmd.args(patches::configs(&settled.used));
+        config(format!("resolver.lockfile-path={}", toml_text(&crates.lock.display().to_string())));
+        config(self.flags_setting());
+        cmd.args(patches::configs(&crates.settled.used));
         let compiler = self.toolchain.join("bin").join(compiler_name());
         let variable = TARGET.replace('-', "_");
         cmd.env(format!("CC_{variable}"), compiler);
@@ -321,11 +373,19 @@ impl Cargo<'_> {
         cmd
     }
 
+    /// Has `cmd` build with `profile` in the folder of `dukovo`'s builds.
+    fn build_with(&self, cmd: &mut Command, profile: Profile) {
+        cmd.args(["--profile", profile.name(), "--target-dir"]).arg(self.cargo_folder());
+        for setting in profile.settings() {
+            cmd.arg("--config").arg(format!("profile.{}.{setting}", profile.name()));
+        }
+    }
+
     /// Cargo with the SDK's toolchain on the app's package, and rustc run
     /// through this program.
     fn plain(&self, subcommand: &str) -> Command {
         let mut cmd = Command::new("cargo");
-        cmd.arg(subcommand).arg("--manifest-path").arg(&self.package.manifest);
+        cmd.arg(subcommand).arg("--manifest-path").arg(&self.package.manifest).env(GIVEN, "1");
         if let Some(next) = std::env::var_os("RUSTC_WRAPPER").filter(|next| !next.is_empty()) {
             cmd.env(NEXT, next);
         }
@@ -339,6 +399,12 @@ impl Cargo<'_> {
             .env("RUSTC_WRAPPER", self.wrapper)
             .env(MAPS, self.maps().encode());
         cmd
+    }
+
+    /// [`Self::flags`] as a setting of Cargo's.
+    fn flags_setting(&self) -> String {
+        let flags: Vec<String> = self.flags().iter().map(|flag| toml_text(flag)).collect();
+        format!("target.{TARGET}.rustflags=[{}]", flags.join(","))
     }
 
     /// rustc's flags for Dukovo's target. rustc takes a target that is not
@@ -417,13 +483,27 @@ fn is_of_the_sdk(folder: &str, maps: &Maps) -> bool {
     maps.normalize(folder).strip_prefix(SDK).is_some_and(|below| below.starts_with('/'))
 }
 
-/// The test programs among the messages `cargo` wrote as it built them.
-fn test_programs_of(messages: &str) -> Vec<PathBuf> {
+/// Runs `cargo`, which builds, and gives its messages, of which those for a
+/// person are shown. None if it does not build.
+fn messages_of(cargo: &mut Command) -> Result<Option<String>> {
+    let built = cargo
+        .args(["--message-format", "json-render-diagnostics"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|err| not_run("cargo", &err).hint("Rust comes from https://rustup.rs"))?;
+    let messages = || String::from_utf8_lossy(&built.stdout).into_owned();
+    Ok(built.status.success().then(messages))
+}
+
+/// The programs among the `messages` that `cargo` wrote as it built them:
+/// those of tests, or the others.
+fn programs_of(messages: &str, tests: bool) -> Vec<PathBuf> {
     messages
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter(|message| {
-            message["reason"] == "compiler-artifact" && message["profile"]["test"] == true
+            message["reason"] == "compiler-artifact" && message["profile"]["test"] == tests
         })
         .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
         .collect()
@@ -492,11 +572,11 @@ mod tests {
     fn a_new_lock_holds_the_sdks_versions_but_of_a_crate_the_app_changes_itself() {
         let scratch = Scratch::new("lock");
         let lock = scratch.package.workspace.join(kit::LOCK);
-        scratch.cargo().begin_lock(&lock).unwrap();
+        given::begin_lock(&scratch.kit, &scratch.package.workspace).unwrap();
         let text = read(&lock).unwrap();
         assert!(text.contains("\"mio\"") && text.contains("\"serde\""), "{text}");
         write(&scratch.package.manifest, "[patch.crates-io]\nmio = { path = \"mio\" }\n").unwrap();
-        scratch.cargo().begin_lock(&lock).unwrap();
+        given::begin_lock(&scratch.kit, &scratch.package.workspace).unwrap();
         let text = read(&lock).unwrap();
         assert!(!text.contains("\"mio\"") && text.contains("\"serde\""), "{text}");
     }
@@ -617,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_programs_of_tests_are_taken_from_what_cargo_built() {
+    fn the_programs_of_tests_are_told_from_the_others_that_cargo_built() {
         let artifact = |test: bool, executable: &str| {
             format!(
                 "{{\"reason\":\"compiler-artifact\",\"profile\":{{\"test\":{test}}},\
@@ -631,7 +711,8 @@ mod tests {
             "{\"reason\":\"build-finished\",\"success\":true}".to_string(),
             "not JSON".to_string(),
         ];
-        let found = test_programs_of(&messages.join("\n"));
-        assert_eq!(found, [PathBuf::from("/t/deps/notes-1f")]);
+        let messages = messages.join("\n");
+        assert_eq!(programs_of(&messages, true), [PathBuf::from("/t/deps/notes-1f")]);
+        assert_eq!(programs_of(&messages, false), [PathBuf::from("/t/notes")]);
     }
 }

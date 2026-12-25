@@ -10,11 +10,14 @@
 
 use std::cmp::Ordering;
 
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 /// How many keys a table sorts by at most.
 pub const MOST_SORTS: usize = 4;
 
 /// One key of a table's sort, and which way it runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Sort<K> {
     /// What to sort by: the key a column's `.sort_key` names.
     pub key: K,
@@ -147,6 +150,26 @@ impl<K: PartialEq> Sorts<K> {
     }
 }
 
+/// The keys in order, so that a stored model can hold the sorts of a table,
+/// and a recording a command that carries them.
+impl<K: Serialize> Serialize for Sorts<K> {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_seq(self.iter())
+    }
+}
+
+impl<'de, K: Deserialize<'de>> Deserialize<'de> for Sorts<K> {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Sorts<K>, D::Error> {
+        let mut keys = Vec::<Sort<K>>::deserialize(from)?.into_iter();
+        let first = keys.next().ok_or_else(|| D::Error::custom("no key to sort by"))?;
+        let sorts = Sorts { first, later: [(); MOST_SORTS - 1].map(|()| keys.next()) };
+        match keys.next() {
+            None => Ok(sorts),
+            Some(_) => Err(D::Error::custom("more keys than a table sorts by")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +258,19 @@ mod tests {
     fn a_shift_click_that_adds_no_key_asks_for_nothing() {
         let full = Sorts::by('a').then('b').then('c').then('d');
         assert_eq!(full.clicked('e', true), None);
+    }
+    #[test]
+    fn sorts_are_stored_as_their_keys_and_only_as_many_as_there_can_be() {
+        let sorts = Sorts::by('a').then('b').descending();
+        let text = serde_json::to_string(&sorts).unwrap();
+        assert_eq!(text, r#"[{"key":"a","descending":false},{"key":"b","descending":true}]"#);
+        assert_eq!(serde_json::from_str::<Sorts<char>>(&text).unwrap(), sorts);
+        let of = |count: usize| {
+            let keys = vec![Sort { key: 'a', descending: false }; count];
+            serde_json::from_value::<Sorts<char>>(serde_json::to_value(keys).unwrap())
+        };
+        assert!(of(0).is_err());
+        assert!(of(MOST_SORTS).is_ok());
+        assert!(of(MOST_SORTS + 1).is_err());
     }
 }

@@ -113,7 +113,7 @@ fn keep(
     cpu: &Arc<Engine<CpuRules>>,
     mut make: impl FnMut(String, Body) -> io::Result<()>,
 ) {
-    if let Ok(nice) = sysapi::process::priority(sysapi::process::Who::Process(0))
+    if let Some(nice) = super::system::nice()
         && nice > 0
     {
         log::debug(format_args!(

@@ -14,7 +14,9 @@ fn greeting(arguments: &[String]) -> Result<String, String> {
         match argument.as_str() {
             "-h" | "--help" => return Ok(format!("Usage: {NAME} [--loud] NAME...")),
             "--loud" => loud = true,
-            option if option.starts_with('-') => return Err(format!("there is no option {option}")),
+            option if option.starts_with('-') => {
+                return Err(format!("there is no option {option}"));
+            }
             name => names.push(name),
         }
     }
@@ -22,12 +24,18 @@ fn greeting(arguments: &[String]) -> Result<String, String> {
         return Err("say whom to greet".to_string());
     }
     let greeting = format!("Hello, {}!", names.join(" and "));
-    Ok(if loud { greeting.to_uppercase() } else { greeting })
+    Ok(if loud {
+        greeting.to_uppercase()
+    } else {
+        greeting
+    })
 }
 
 fn main() -> ExitCode {
-    let arguments: Vec<String> =
-        std::env::args_os().skip(1).map(|word| word.to_string_lossy().into_owned()).collect();
+    let arguments: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
     match greeting(&arguments) {
         Ok(said) => {
             println!("{said}");

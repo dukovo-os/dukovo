@@ -17,10 +17,11 @@
 //! `libraries/<name>/i18n/<language>/*.ftl` for each library the bundle
 //! gathered (section 9.15). The app's messages win over a library's, in
 //! every language. DukUI's own messages (`dukui-` IDs) are built in,
-//! English only, from `i18n/en-US/dukui.ftl`.
+//! English only, from `i18n/en-US/dukui.ftl` ([`own`]).
 
 mod check;
 mod locale;
+mod own;
 pub(crate) mod pieces;
 pub(crate) mod pseudo;
 
@@ -38,6 +39,7 @@ use unic_langid::LanguageIdentifier;
 
 pub use check::{check, check_folder};
 pub(crate) use locale::{carry, languages_carried, locale, set_person};
+use own::Own;
 
 use crate::Text;
 use crate::text::{Arg, Parts};
@@ -53,9 +55,6 @@ struct Written {
     words: Bundle,
     shown_in: LanguageIdentifier,
 }
-
-/// DukUI's own messages, in English.
-const DUKUI_ENGLISH: &str = include_str!("../i18n/en-US/dukui.ftl");
 
 /// The Fluent files of the languages an app's bundle ships.
 #[derive(Clone, Debug, Default)]
@@ -145,8 +144,10 @@ fn read_languages(root: &Path, into: &mut BTreeMap<LanguageIdentifier, Vec<Strin
     }
 }
 
-/// Which way the language of the BCP 47 tag `tag` reads.
-fn reads(tag: &str) -> Direction {
+/// Which way the language of the BCP 47 tag `tag` reads: its script's way
+/// when the tag names a script, the script its language takes in its
+/// region when that differs, else its language's.
+pub fn direction_of(tag: &str) -> Direction {
     let right_to_left = dukui_tokens::script::reads_from_the_right(tag);
     if right_to_left { Direction::RightToLeft } else { Direction::LeftToRight }
 }
@@ -163,7 +164,7 @@ pub struct Translations {
     /// in the person's order.
     bundles: Vec<Written>,
     /// DukUI's own messages in English.
-    builtin: Written,
+    own: Own,
     /// The English entries that `t!` embedded, each as a bundle of its
     /// own, made when first read.
     embedded: RefCell<HashMap<&'static str, Rc<Written>>>,
@@ -209,22 +210,18 @@ impl Translations {
                 let shown_in = formatting_language(&requested, formats.as_ref(), language);
                 let words = bundle(
                     language.clone(),
-                    &shown_in,
+                    // A test language changes the words, wherever the
+                    // person's numbers are written.
+                    &formatting_language(&requested, None, language),
                     std::iter::once(english_terms.as_str()).chain(files),
                 );
                 Written { words, shown_in }
             })
             .collect();
         let first = requested.first().cloned().unwrap_or_else(english);
-        let shown_in = formats.clone().unwrap_or(first);
-        let builtin = Written { words: bundle(english(), &shown_in, [DUKUI_ENGLISH]), shown_in };
-        Translations {
-            requested,
-            formats,
-            bundles,
-            builtin,
-            embedded: RefCell::new(HashMap::new()),
-        }
+        let words = bundle(english(), &first, []);
+        let own = Own::new(Written { words, shown_in: formats.clone().unwrap_or(first) });
+        Translations { requested, formats, bundles, own, embedded: RefCell::new(HashMap::new()) }
     }
 
     /// English alone, as the log and an MCP client read.
@@ -257,7 +254,9 @@ impl Translations {
 
     /// The direction the person's first language reads.
     pub(crate) fn direction(&self) -> Direction {
-        self.requested.first().map_or(Direction::LeftToRight, |first| reads(&first.to_string()))
+        self.requested
+            .first()
+            .map_or(Direction::LeftToRight, |first| direction_of(&first.to_string()))
     }
 
     /// The person's languages, most wanted first.
@@ -283,12 +282,13 @@ impl Translations {
             values.set(name.to_string(), value);
         }
         let embedded = english.map(|source| self.embedded(source));
+        let own = self.own.with(id);
         let candidates = self
             .bundles
             .iter()
             .map(|written| (written, false))
             .chain(embedded.as_deref().map(|written| (written, true)))
-            .chain(std::iter::once((&self.builtin, true)));
+            .chain(std::iter::once((&*own, true)));
         for (written, last) in candidates {
             let bundle = &written.words;
             let Some(message) = bundle.get_message(id) else { continue };
@@ -326,7 +326,8 @@ impl Translations {
     fn embedded(&self, source: &'static str) -> Rc<Written> {
         Rc::clone(self.embedded.borrow_mut().entry(source).or_insert_with(|| {
             let shown_in = self.formatting_language();
-            Rc::new(Written { words: bundle(english(), &shown_in, [source]), shown_in })
+            let first = self.requested.first().cloned().unwrap_or_else(english);
+            Rc::new(Written { words: bundle(english(), &first, [source]), shown_in })
         }))
     }
 }
@@ -362,13 +363,14 @@ fn format_value(value: &FluentValue, intls: &IntlLangMemoizer) -> Option<String>
 
 /// A bundle of messages in `language`, which picks their plural forms,
 /// holding `files`, later files over earlier ones, with Fluent's built-in
-/// functions (`NUMBER`). A test language `shown_in` changes the words.
+/// functions (`NUMBER`). Where the person's own tag of it, `asked`, is a test
+/// language, that changes the words.
 fn bundle<'a>(
     language: LanguageIdentifier,
-    shown_in: &LanguageIdentifier,
+    asked: &LanguageIdentifier,
     files: impl IntoIterator<Item = &'a str>,
 ) -> Bundle {
-    let transform = pseudo::transform(shown_in);
+    let transform = pseudo::transform(asked);
     let mut bundle = FluentBundle::new(vec![language]);
     // Arguments go between isolation marks, so a name in Arabic cannot
     // reorder an English sentence (section 43.5).
@@ -382,13 +384,18 @@ fn bundle<'a>(
     let _ = bundle.add_function("LIST", crate::format::LIST);
     bundle.set_formatter(Some(format_value));
     for file in files {
-        // A file with a syntax error keeps the messages that parsed;
-        // `i18n::check` reports the error.
-        let resource =
-            FluentResource::try_new(file.to_owned()).unwrap_or_else(|(resource, _)| resource);
-        bundle.add_resource_overriding(resource);
+        add(&mut bundle, file);
     }
     bundle
+}
+
+/// Puts the messages of `file` in `bundle`, over those it has. A file with a
+/// syntax error gives the messages that parsed; `i18n::check` reports the
+/// error.
+fn add(bundle: &mut Bundle, file: &str) {
+    let resource =
+        FluentResource::try_new(file.to_owned()).unwrap_or_else(|(resource, _)| resource);
+    bundle.add_resource_overriding(resource);
 }
 
 /// The terms of `files` (`-brand-name = Dukovo`) as one Fluent file, for a

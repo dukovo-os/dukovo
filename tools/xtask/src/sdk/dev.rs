@@ -3,7 +3,9 @@
 
 //! The SDK's `dev` package, what the developer's own computer shows and
 //! reads with: the system's icons, the fonts the desktop's words are set
-//! in, and the manual pages; and the license files of the packages.
+//! in, the time zones, and the manual pages; and the license files of the
+//! packages. An app that is seen on that computer finds the first three
+//! there as it does in `/system/resources` on a Dukovo.
 
 use std::path::{Path, PathBuf};
 
@@ -15,6 +17,9 @@ use crate::{Context, Ctx, Error, Result, image, licenses, ports, userspace};
 /// The ports whose fonts the desktop's look needs, each in the folder of
 /// its name below the system's fonts.
 const FONTS: [&str; 2] = ["jetbrains-mono", "noto-sans"];
+
+/// The port of the time zones.
+const ZONES: &str = "tzdata";
 
 /// The ports whose code the `rust` package holds a build of.
 const LINKED: [&str; 3] = ["libxkbcommon", "llvm-runtimes", "mlibc"];
@@ -29,20 +34,26 @@ const FOLDER: &str = "licenses";
 ///
 /// # Errors
 ///
-/// If a font or a page is not there, or cannot be copied.
+/// If a font, a time zone or a page is not there, or cannot be copied.
 pub fn package(ctx: &Ctx, ports: &ports::Ports, folder: &Path) -> Result<()> {
     step("Making the SDK's package for the developer's computer");
     if folder.exists() {
         std::fs::remove_dir_all(folder).context(|| format!("removing {}", folder.display()))?;
     }
     image::copy_tree(&ctx.root.join(userspace::ICONS), &folder.join("icons"))?;
-    let fonts = ctx.out.join("sysroot/system/resources/fonts");
+    let resources = ctx.out.join("sysroot/system/resources");
+    let fonts = folder.join("fonts");
     for name in FONTS {
-        image::copy_tree(&fonts.join(name), &folder.join("fonts").join(name))?;
+        image::copy_tree(&resources.join("fonts").join(name), &fonts.join(name))?;
     }
+    let index = userspace::font_index_of(&fonts)?;
+    std::fs::write(fonts.join("index"), index)
+        .context(|| format!("writing the index of {}", fonts.display()))?;
+    // A link to a zone becomes a copy of it, which Windows can have too.
+    image::copy_tree(&resources.join("zoneinfo"), &folder.join("zoneinfo"))?;
     pages(&ctx.root.join("docs/man"), &folder.join("man"))?;
     ours(ctx, folder)?;
-    of_ports(ports, &FONTS, folder)
+    of_ports(ports, &[&FONTS[..], &[ZONES]].concat(), folder)
 }
 
 /// Copies the manual pages' sources, which read as they are.

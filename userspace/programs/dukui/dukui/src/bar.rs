@@ -201,9 +201,10 @@ impl AnyWidget for BarWidget {
     }
 }
 
-/// The side of the close mark's cross, and the room beside it.
+/// The side of the close mark's cross, and the room beside it, which make it
+/// as wide as a finger needs: the bar takes the touches beside it.
 const CROSS: f64 = 8.0;
-const CROSS_ROOM: f64 = 6.0;
+const CROSS_ROOM: f64 = 8.0;
 
 /// The close mark at the undo bar's end, which takes the bar down.
 #[derive(Clone, Copy)]

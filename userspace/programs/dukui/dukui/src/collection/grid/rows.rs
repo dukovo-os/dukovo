@@ -11,6 +11,8 @@
 /// The rows of a grid list: each one's first item and how many it holds.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Rows {
+    /// How many items a full row holds.
+    columns: usize,
     rows: Vec<(usize, usize)>,
 }
 
@@ -26,7 +28,12 @@ impl Rows {
             }
             start += count;
         }
-        Rows { rows }
+        Rows { columns, rows }
+    }
+
+    /// How many items a full row holds.
+    pub(super) fn columns(&self) -> usize {
+        self.columns
     }
 
     /// How many rows there are.

@@ -48,6 +48,12 @@ any other computer.
   has no change for, `dukovo` moves it to the changed one's with `cargo
   update --precise` and says so. A crate the app has a `[patch]` of its
   own for stays the app's.
+- **The toolchain's `cargo` is `dukovo`,** which starts Rust's own, beside
+  it as `rust-cargo`, with the `--config` that names the SDK's crates. DukUI
+  is on no registry, and an editor, `cargo clippy` and any other tool of
+  Rust reads an app through `cargo`, so each finds DukUI without a word in
+  the app's files. It adds nothing outside an app, and nothing to a call
+  that `dukovo` makes, which has the crates already.
 - **The bytes are the same on each system.** Cargo runs rustc through
   `dukovo`, which gives each crate an identity made of what is compiled
   and of nothing that says where (ADR 0535), and writes the folders that
@@ -87,9 +93,11 @@ any other computer.
   change to `app-build`'s identity changes the caches' keys (ADR 0928).
 - The package is built by the tree's ports, so a release of the SDK needs
   a tree that has built them.
-- DukUI is not on crates.io, so the `Cargo.toml` of a new project builds
-  through `dukovo`, which gives Cargo the DukUI of the SDK; `cargo` alone
-  does not resolve it. Publishing DukUI there, with its changed crates
-  under names of our own, takes names that a person registers.
+- DukUI is not on crates.io, so an app of it builds with the SDK's
+  toolchain alone, and `cargo add dukui` does not find it. Publishing DukUI
+  there, with its changed crates under names of our own, takes names that a
+  person registers.
+- A new Rust that calls its `cargo` another way may need a change of the
+  stand-in before the SDK can move to it.
 - The package does not depend on the developer's computer, so one is made
   for every system.

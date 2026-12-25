@@ -29,7 +29,7 @@ pub(crate) fn accessibility(
     let mut outline = Outline::default();
     let summary = message("rules").arg("count", broken.len());
     for (key, rule) in (BROKEN..).zip(&broken) {
-        outline.add(None, key, Line::new(Text::data(rule)).wrong(true));
+        outline.add(None, key, Line::new(Text::data(&rule.what)).wrong(true));
     }
     if let Some(root) = tree.root() {
         add(tree, &mut outline, None, root);
@@ -37,7 +37,7 @@ pub(crate) fn accessibility(
     let facts = chosen.map_or_else(Vec::new, |chosen| match chosen.checked_sub(BROKEN) {
         Some(at) => {
             let rule = usize::try_from(at).ok().and_then(|at| broken.get(at));
-            rule.map(|rule| Fact::new("rule", Text::data(rule))).into_iter().collect()
+            rule.map(|rule| Fact::new("rule", Text::data(&rule.what))).into_iter().collect()
         }
         None => {
             let node = u32::try_from(chosen).ok().and_then(|id| tree.node(id));

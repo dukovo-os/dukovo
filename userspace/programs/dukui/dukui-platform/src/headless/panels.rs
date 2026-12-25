@@ -16,7 +16,7 @@
 //! did was asked something for already.
 
 use std::collections::BTreeMap;
-use std::os::fd::OwnedFd;
+use std::io::PipeWriter;
 use std::sync::Arc;
 
 use super::{Headless, refused};
@@ -61,7 +61,7 @@ pub(super) struct Desk {
 impl Desk {
     /// Writes what the last copy is as `kind` into `pipe`, or nothing, and
     /// closes it.
-    fn write_copy(&self, kind: u32, pipe: &OwnedFd) -> Result<(), PlatformError> {
+    fn write_copy(&self, kind: u32, pipe: &PipeWriter) -> Result<(), PlatformError> {
         let bytes = self.copied.iter().find(|(of, _)| *of == kind);
         let bytes = bytes.map_or_else(Arc::default, |(_, bytes)| Arc::clone(bytes));
         serve(pipe.try_clone()?, bytes)?;
