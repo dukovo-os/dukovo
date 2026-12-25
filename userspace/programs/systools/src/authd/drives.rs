@@ -44,7 +44,7 @@ use crate::args::{Arg, Args};
 use crate::elevate::{self, Tree};
 use crate::unlock::{Locked, Takes, Wrong};
 use crate::util::{self, Fail};
-use crate::{at_screen, drives};
+use crate::{at_screen, drives, eject};
 
 /// The option of authd that is the helper's for a locked drive.
 pub(super) const UNLOCK_OPTION: &str = "unlock-drive";

@@ -18,7 +18,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use file_work::drives::{Ask, User};
+use file_work::drives::{Ask, Drive, User};
 use radix_abi::block;
 use radix_abi::errors::{File as FileError, Kernel};
 
@@ -36,6 +36,11 @@ use crate::volumed;
 /// The volumes `what` names: a label or name under `/volumes`, a path
 /// there, or a disk or partition by its name or its path in `/devices`.
 pub fn named<'a>(mounts: &'a [Mount], what: &str) -> Vec<&'a Mount> {
+    named_on(mounts, what, disk_of)
+}
+
+/// The same, where `disk_of` gives the disk that each device is on.
+fn named_on<'a>(mounts: &'a [Mount], what: &str, disk_of: impl Fn(&str) -> &str) -> Vec<&'a Mount> {
     let device = what.strip_prefix("/devices/").unwrap_or(what);
     let path =
         if what.starts_with('/') { PathBuf::from(what) } else { Path::new("/volumes").join(what) };
@@ -316,7 +321,7 @@ mod tests {
               sdd2 /volumes/BESIDE exfat rw\n",
         );
         let ejected = |what: &str| {
-            let mut chosen = named(&mounts, what);
+            let mut chosen = named_on(&mounts, what, probe::disk_of);
             let on_usb = |disk: &str| ["sdb", "sdc"].contains(&disk);
             with_their_disks(&mounts, &mut chosen, probe::disk_of, on_usb);
             chosen.iter().map(|mount| name_at(&df::mount_path(mount))).collect::<Vec<_>>()
