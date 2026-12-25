@@ -39,6 +39,11 @@ out. Nothing is replaced that the person did not choose to replace, and that
 goes to the Trash first. A move takes the old file away last, and only if
 nobody changed it since it was read.
 
+Only what the person was shown is touched: another file that has the name by
+then stays, and is named at the end. A folder counts as the one that was shown
+whatever came into it since, and so does a file that a program writes to,
+unless it is to be deleted for good or replaced.
+
 It follows no links, and a delete does not go into another drive that is
 attached in the folder. A file it cannot read or write is left out and named
 at the end; a drive that is full or was taken out holds the job until there is

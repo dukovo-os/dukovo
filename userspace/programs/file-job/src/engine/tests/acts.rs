@@ -51,6 +51,51 @@ fn deep(computer: &mut Computer, path: &str) {
     }
 }
 
+/// A folder is the one that was shown whatever came into it since, and so is
+/// a file that a program writes to, unless it is to go for good. Another file
+/// with the name is not.
+#[test]
+fn what_changed_since_it_was_shown_goes_unless_that_loses_what_nobody_saw() {
+    let names = ["folder", "log", "other"].map(|name| format!("{HOME}/from/{name}"));
+    for act in [Act::Trash, Act::Move, Act::Copy, Act::Delete] {
+        let mut computer = computer(1);
+        computer.put(&format!("{HOME}/from/folder/old"), file("old"));
+        for name in &names[1..] {
+            computer.put(name, file("as it was"));
+        }
+        computer.put(&format!("{HOME}/to"), What::Folder(BTreeMap::new()));
+        let goes_there = matches!(act, Act::Move | Act::Copy);
+        let items = names.each_ref().map(|path| {
+            let (_, name) = file_work::split(path).unwrap();
+            let to = goes_there.then(|| format!("{HOME}/to/{name}"));
+            let seen = Some(computer.facts_of(path).unwrap().seen);
+            Item { to, seen, ..Item::new(path) }
+        });
+        computer.put(&format!("{HOME}/from/folder/new"), file("new"));
+        computer.write_new(&names[1], b"as it was, and more".to_vec());
+        computer.take(&names[2]);
+        computer.put(&names[2], file("as it was"));
+        for (name, item) in names.iter().zip(&items) {
+            assert_ne!(Some(computer.facts_of(name).unwrap().seen), item.seen, "{name}");
+        }
+        let model = Model::new(computer);
+        let came = run(&model, &plan(act.clone()), &items, Choice::LeaveOut);
+        let stays = if act == Act::Delete { &names[1..] } else { &names[2..] };
+        let left: Vec<_> = came.left.iter().map(|left| (&left.path, &left.why)).collect();
+        let expected: Vec<_> = stays.iter().map(|path| (path, &Why::Changed)).collect();
+        assert_eq!(left, expected, "{act:?}");
+        let there = list(&model, &format!("{HOME}/to"));
+        assert_eq!(there.len(), if goes_there { 4 } else { 0 }, "{act:?}: {there:?}");
+        let is_there = names.each_ref().map(|path| model.now().look(path).is_some());
+        let expected = match act {
+            Act::Copy => [true; 3],
+            Act::Delete => [false, true, true],
+            _ => [false, false, true],
+        };
+        assert_eq!(is_there, expected, "{act:?}");
+    }
+}
+
 fn delete(model: &Model, path: &str, says: Option<(u64, Word)>) -> Came {
     let plan = plan(Act::Delete);
     let mut starter = Starter { says, ..Starter::new(model, Choice::LeaveOut) };

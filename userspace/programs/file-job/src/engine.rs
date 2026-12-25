@@ -841,7 +841,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             }
             None => return Ok(None),
         };
-        if item.seen.is_some_and(|seen| !self.is_the_one(&seen, &facts.seen))
+        if item.seen.is_some_and(|seen| !self.is_taken(&seen, &facts.seen))
             || !self.is_trusted(&facts)
         {
             self.leave(&item.path, to, Why::Changed);
@@ -858,12 +858,25 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         before || self.gone.contains(&self.hash(&item.path))
     }
 
-    /// Whether a file is the one that the person was shown. A drive that was
-    /// taken out and came back has a new number, and FAT gives its files new
-    /// ones too; an administrator's yes is for the very file, though.
+    /// Whether an item is taken that was `shown` and is as `now`. One that
+    /// can be had back goes though a program still writes to it, as to a log
+    /// or a download; for good goes only what the person saw.
+    fn is_taken(&self, shown: &Seen, now: &Seen) -> bool {
+        let comes_back = self.plan.act != Act::Delete && !self.as_root();
+        self.is_the_one(shown, now) || comes_back && shown.same_file(now)
+    }
+
+    /// Whether a file is the one that the person was shown, with the same in
+    /// it. A folder is the one whatever came into it since: that is no more
+    /// than its time says. A drive that was taken out and came back has a new
+    /// number, and FAT gives its files new ones too; an administrator's yes
+    /// is for the very file as it was, though.
     fn is_the_one(&self, shown: &Seen, now: &Seen) -> bool {
+        if self.as_root() {
+            return shown == now;
+        }
         let like = (shown.size, shown.modified) == (now.size, now.modified);
-        shown == now || self.again && !self.as_root() && like
+        shown.same_file(now) && (shown.folder || like) || self.again && like
     }
 
     /// The folder at `path`, for the file at `of`; none when that is left
