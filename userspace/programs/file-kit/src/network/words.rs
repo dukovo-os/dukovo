@@ -31,15 +31,19 @@ pub fn offers(computer: &Computer) -> Text {
 #[must_use]
 pub fn address(computer: &Computer) -> Address {
     let first = computer.offers.iter().min_by_key(|(kind, _)| rank(*kind));
-    let (kind, port) = first.copied().unwrap_or((Kind::Smb, None));
-    Address {
-        kind,
-        host: computer.host.clone(),
-        port,
-        user: None,
-        folder: Vec::new(),
-        from_top: false,
-    }
+    offered(computer, first.copied().unwrap_or((Kind::Smb, None)))
+}
+
+/// Where `computer` lets people in by SSH, if it does.
+#[must_use]
+pub fn by_ssh(computer: &Computer) -> Option<Address> {
+    let ssh = computer.offers.iter().find(|(kind, _)| *kind == Kind::Sftp)?;
+    Some(offered(computer, *ssh))
+}
+
+fn offered(computer: &Computer, (kind, port): (Kind, Option<u16>)) -> Address {
+    let host = computer.host.clone();
+    Address { kind, host, port, user: None, folder: Vec::new(), from_top: false }
 }
 
 /// Which way is taken first: shares are listed, and SSH asks nobody to set

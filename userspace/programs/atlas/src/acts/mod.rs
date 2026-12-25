@@ -68,7 +68,7 @@ impl Atlas {
             Does::OpenInWindow => self.open_in_windows(about, cx),
             Does::OpenBeside => self.open_beside(about, cx),
             Does::OpenItsFolder => self.open_its_folder(cx),
-            Does::OpenInTerminal => self.open_in_terminal(cx),
+            Does::OpenInTerminal => self.open_in_terminal(about, cx),
             Does::Run => self.look_at_chosen(cx),
             Does::OpenWith(app) => {
                 self.hand_over(self.chosen_paths(), Some(With::of(&app)), cx);

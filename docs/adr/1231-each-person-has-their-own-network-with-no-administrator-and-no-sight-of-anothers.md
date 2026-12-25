@@ -76,7 +76,7 @@ protocols, and whoever answers may not be who one thinks.
 - A program that was started before authd was started again keeps the folder it
   has, with its server, but without the keyring. Later ones have a new one.
 - NFS servers that take only ports below 1024 turn the person away: the
-  server cannot have such a port. an administrator's `nfs mount`
+  server cannot have such a port. An administrator's `nfs mount`
   reaches them, and the message says so.
 - What the person's own programs do with the folder is theirs to do: a
   program of theirs can read what they are connected to, as it can their

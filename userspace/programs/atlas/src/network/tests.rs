@@ -276,6 +276,22 @@ fn a_place_is_left_named_and_forgotten_where_it_shows() {
 }
 
 #[test]
+fn a_terminal_signs_in_where_ssh_lets_people_in() {
+    let mut stage = Stage::at(Scratch::new(), Where::Computer);
+    stage.app.press("ctrl+l");
+    stage.app.type_text("network\n");
+    stage.wait("not on the page", |stage| stage.title() == "Network");
+    stage.places(&[place("sftp://dana@nas", State::Connected)]);
+    stage.app.type_text("dana");
+    stage.app.press("shift+f10");
+    stage.app.settle();
+    for _ in 0..3 {
+        stage.app.press("down");
+    }
+    assert_eq!(stage.app.focused().unwrap().text(), "Open in Terminal");
+}
+
+#[test]
 fn others_here_have_rows_once_there_are_any() {
     let home = Scratch::new();
     home.folder("lake");

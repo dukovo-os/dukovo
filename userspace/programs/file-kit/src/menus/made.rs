@@ -6,6 +6,7 @@
 //! [`Around::line`]'s.
 
 use dukui::{Text, t};
+use file_work::network;
 use file_work::phones::Kind;
 use settings_file::files::Look;
 
@@ -13,6 +14,7 @@ use super::{Around, Does, Line, Menu, Part, Template, tidy};
 use crate::archives;
 use crate::drives::Drive;
 use crate::list::{There, What};
+use crate::network::words;
 use crate::order::{Column, Groups};
 use crate::places::Where;
 use crate::wallpaper;
@@ -447,6 +449,7 @@ impl Around<'_> {
         }
         if self.computer.is_some() {
             let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+            parts.extend(self.signs_in());
             parts.extend([Part::Rule, self.part(Does::CopyAddress)]);
             return Menu { name: "other-computer", row: Vec::new(), parts };
         }
@@ -459,6 +462,7 @@ impl Around<'_> {
     #[must_use]
     pub fn place(&self) -> Menu {
         let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        parts.extend(self.signs_in());
         parts.push(Part::Rule);
         parts.push(self.part(Does::Disconnect));
         parts.extend(match self.place {
@@ -467,6 +471,17 @@ impl Around<'_> {
         });
         parts.extend([Part::Rule, self.part(Does::CopyAddress)]);
         Menu { name: "network-place", row: Vec::new(), parts }
+    }
+
+    /// The line that signs in to the other computer in a terminal, which one
+    /// lets people do that lets them in by SSH.
+    fn signs_in(&self) -> Option<Part> {
+        let is_ssh = match (self.place, self.computer) {
+            (Some(place), _) => place.address.kind == network::Kind::Sftp,
+            (None, Some(computer)) => words::by_ssh(computer).is_some(),
+            (None, None) => false,
+        };
+        is_ssh.then(|| self.part(Does::OpenInTerminal))
     }
 
     /// The menu of Network's heading in the sidebar.

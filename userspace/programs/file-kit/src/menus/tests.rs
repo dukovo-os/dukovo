@@ -10,6 +10,7 @@ use std::sync::Arc;
 use dukui::Text;
 use file_work::ask::Doing;
 use file_work::drives::{Drive as Said, Kind, State, Whose};
+use file_work::network::{self, Computer, Place, Typed};
 use file_work::phones::{self, Phone};
 use file_work::plan::{Act, Moment};
 use file_work::shared::Off;
@@ -480,6 +481,39 @@ fn a_phone_is_let_go_of_and_renames_once_nothing_is_copied() {
     assert_eq!(around.line(Does::Trash).icon, Does::DeleteForGood.icon());
     let bar = Menu { name: "", row: Vec::new(), parts: Around { chosen: &[], ..around }.bar() };
     assert!(has(&bar, &Does::BringIn));
+}
+
+#[test]
+fn a_terminal_signs_in_only_to_a_computer_with_ssh() {
+    let network = Window::at(Where::Network, []);
+    let offers = |offers: &[network::Kind]| Computer {
+        name: "Studio".into(),
+        host: "studio".into(),
+        at: None,
+        is_windows: false,
+        offers: offers.iter().map(|kind| (*kind, None)).collect(),
+    };
+    let both = offers(&[network::Kind::Smb, network::Kind::Sftp]);
+    let menu = Around { computer: Some(&both), ..network.around() }.menu();
+    assert_eq!(line(&menu, &Does::OpenInTerminal).refusal, None);
+    let shares = offers(&[network::Kind::Smb, network::Kind::Nfs]);
+    let menu = Around { computer: Some(&shares), ..network.around() }.menu();
+    assert!(!has(&menu, &Does::OpenInTerminal));
+
+    for (typed, signs_in) in [("sftp://dana@studio", true), ("smb://studio/media", false)] {
+        let Typed::Folder(address) = Typed::read(typed) else { panic!("{typed}") };
+        let place = Place {
+            path: "/network/studio".into(),
+            address,
+            name: None,
+            is_kept: true,
+            state: network::State::Waiting,
+            protocol: None,
+            is_encrypted: false,
+        };
+        let menu = Around { place: Some(&place), ..network.around() }.menu();
+        assert_eq!(has(&menu, &Does::OpenInTerminal), signs_in, "{typed}");
+    }
 }
 
 #[test]

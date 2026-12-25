@@ -324,6 +324,15 @@ impl Address {
         }
     }
 
+    /// The computer's name in the file `known_hosts` of OpenSSH.
+    #[must_use]
+    pub fn known_name(&self) -> String {
+        match self.port {
+            Some(port) => format!("[{}]:{port}", self.host),
+            None => self.host.clone(),
+        }
+    }
+
     /// The address of the place that this folder is in: the share for SMB,
     /// all that the computer has for the others.
     #[must_use]
@@ -491,5 +500,12 @@ mod tests {
         assert!(!films.is_same_place(&folder("nas:/media")));
         assert!(!folder("dana@nas").is_same_place(&folder("alex@nas")));
         assert_eq!(folder("dana@nas").kind, Kind::Sftp);
+    }
+
+    #[test]
+    fn a_computer_is_known_by_its_name_and_a_port_of_its_own() {
+        assert_eq!(folder("sftp://dana@nas:22/").known_name(), "nas");
+        assert_eq!(folder("sftp://dana@nas:2222/").known_name(), "[nas]:2222");
+        assert_eq!(folder("sftp://dana@[::1]/").known_name(), "::1");
     }
 }

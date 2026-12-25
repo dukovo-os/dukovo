@@ -289,8 +289,12 @@ impl Atlas {
     }
 
     /// Opens a terminal in the folder that is chosen, or else in the one
-    /// shown.
-    pub(super) fn open_in_terminal(&mut self, _cx: &mut Cx<Atlas>) {
+    /// shown. One for another computer signs in there.
+    pub(super) fn open_in_terminal(&mut self, about: &About, _cx: &mut Cx<Atlas>) {
+        if let Some(address) = self.by_ssh(about) {
+            self.trouble = programs::sign_in(&address).err();
+            return;
+        }
         let chosen = self.places_of(&About::Chosen).into_iter().next();
         let folder = match chosen {
             Some(Where::Folder(path)) => Some(path),

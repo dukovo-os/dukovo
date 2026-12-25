@@ -12,8 +12,9 @@
 //! mistypes the password and then does not, and pastes a file into the shared
 //! folder. By its SSH address she meets a computer that is new: Enter is no
 //! yes to its key, which is written down only after she said that it is the
-//! same, and is the one that the computer has. NFS asks her nothing. What she
-//! writes in each way is dana's on the other machine, whole.
+//! same, and is the one that the computer has. A terminal that signs in there
+//! asks for the password alone. NFS asks her nothing. What she writes in each
+//! way is dana's on the other machine, whole.
 //!
 //! The places that she kept are in a file without a password, the passwords
 //! are in her keyring, and root sees none of hers.
@@ -204,9 +205,27 @@ fn by_ssh(vm: &mut Vm, key: &str) -> Result<(), String> {
     let copies = format!("cp w/by-ssh.txt {BY_SSH}/");
     on_the_disk(vm, "met", &copies, &format!("grep -c 'ssh-ed25519 {key}' .ssh/known_hosts"))?;
     match rest_of_line(vm)?.as_str() {
-        "1" => Ok(()),
-        _ => Err(format!("known_hosts has not the key of the other machine, {key}")),
+        "1" => {}
+        _ => return Err(format!("known_hosts has not the key of the other machine, {key}")),
     }
+    a_terminal_signs_in(vm)
+}
+
+/// Open in Terminal on the computer that she met: the terminal asks for the
+/// password alone, and what she types then runs there.
+fn a_terminal_signs_in(vm: &mut Vm) -> Result<(), String> {
+    goes_to(vm, "network")?;
+    vm.type_text("dana")?;
+    comes_up(vm, |vm| vm.press(&["shift-f10"]))?;
+    keys(vm, &["down", "down", "down"])?;
+    comes_up(vm, |vm| vm.press(&["ret"]))?;
+    answers(vm)?;
+    vm.type_text(&format!("{PASSWORD}\n"))?;
+    answers(vm)?;
+    vm.type_text("logger she is in; exit\n")?;
+    vm.peer()?.expect("dana: she is in")?;
+    // It says how that ended, and closes at a key.
+    keys(vm, &["ret"])
 }
 
 fn by_nfs(vm: &mut Vm) -> Result<(), String> {

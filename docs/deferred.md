@@ -1021,6 +1021,8 @@ machine asks for them.
 | NTS keys shared between several time servers (RFC 8915, section 6): the cookies of timed's server work at that server alone | ADR 0487 |
 | What libuv's own tests find Radix's sockets do otherwise than Linux's: two UDP sockets cannot share a port with `SO_REUSEADDR`, a UDP socket keeps its peer after a `connect` to `AF_UNSPEC` (EAFNOSUPPORT), an `AF_UNIX` socket refuses `SO_REUSEADDR` (ENOPROTOOPT), `SO_SNDBUF` and `SO_RCVBUF` cannot be set, and a TCP socket takes no byte of a one-byte write right after a 10 MB one; patch 0002 of `ports/libuv` skips those tests | `ports/libuv` |
 | Traffic that moves to another card at once when the cable of the card with the default route is pulled (`route()` in kernel/radix/src/net/mod.rs, `default_route` in netd) | The kernel sends by the first card with a router, whether its link is up or not, until netd takes that card's lease away as it ends; netd tells apps the truth of it, `local` | Machines with two ways to the internet, such as a laptop on Wi-Fi and a cable |
+| SSH computers in Atlas with an RSA key, by the host names and keys of `~/.ssh/config`, or through a computer in between: remote-files signs in with Ed25519 and ECDSA keys and with passwords, and `ssh` in a terminal does the rest | ADR 1231 |
+| NFS servers that take only calls from a port below 1024, as Linux's do unless a folder is shared with `insecure`: remote-files is a person's program and has none, so Atlas says that the server does not let it in; `nfs mount`, for an administrator, has one | ADR 1231 |
 
 ### Devices and firmware
 

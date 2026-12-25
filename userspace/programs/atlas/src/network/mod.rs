@@ -17,11 +17,11 @@ use dukui::Subscription;
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
 use file_kit::drives::Room;
-use file_kit::names;
-use file_kit::network::{Network, joined};
+use file_kit::names::{self, Name};
+use file_kit::network::{Network, joined, words};
 use file_kit::places::{NETWORK, Where};
 use file_work::is_in;
-use file_work::network::{Address, Ask, Computer, Place, Say, State, Why};
+use file_work::network::{Address, Ask, Computer, Kind, Place, Say, State, Why};
 
 use crate::commands::{About, AtlasCommand};
 use crate::common::CommonCommand;
@@ -203,7 +203,7 @@ impl Atlas {
         let computer = common.others().place(path).map_or_default(|place| place.address.server());
         let why = match why {
             Why::Other(said) => Text::data(&names::shown(said)),
-            why => file_kit::network::words::why(why, &computer).0,
+            why => words::why(why, &computer).0,
         };
         match done {
             Done::Kept => t!("atlas-place-not-kept", place = name, why = why),
@@ -274,14 +274,26 @@ impl Atlas {
 
     /// Where opening the computer leads that is chosen, if `about` is one.
     pub(crate) fn computer_of(&self, about: &About) -> Option<Address> {
-        let host = match about {
-            About::Chosen if *self.used().place() == Where::Network => {
-                self.used().chosen().first()?.clone()
-            }
-            _ => return None,
-        };
+        self.common.get().others().computer(&self.host_of(about)?).map(words::address)
+    }
+
+    /// The name of the computer that is chosen in Network, if `about` is
+    /// what is chosen.
+    fn host_of(&self, about: &About) -> Option<Name> {
+        let is_network = *about == About::Chosen && *self.used().place() == Where::Network;
+        self.used().chosen().first().filter(|_| is_network).cloned()
+    }
+
+    /// Where a terminal signs in to `about`, which is a place or a computer
+    /// that lets people in by SSH.
+    pub(crate) fn by_ssh(&self, about: &About) -> Option<Address> {
         let common = self.common.get();
-        common.others().computer(&host).map(file_kit::network::words::address)
+        if let Some(path) = self.place_of(about) {
+            let address = common.others().place(&path)?.address.clone();
+            return (address.kind == Kind::Sftp).then_some(address);
+        }
+        let computer = common.others().computer(&self.host_of(about)?)?;
+        words::by_ssh(computer)
     }
 }
 

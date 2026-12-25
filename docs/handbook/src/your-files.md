@@ -214,7 +214,8 @@ that does not show by itself: `\\nas\media` or `smb://nas/media` for one that
 shares files as Windows does, `nfs://nas/media` for NFS, and
 `sftp://dana@nas` for one that you sign in to over SSH. A computer that you
 meet for the first time over SSH shows its key. Compare it with the one that
-the computer itself shows, and connect only if both are the same.
+the computer itself shows, and connect only if both are the same. **Open in
+Terminal** in the menu of such a computer signs you in there.
 
 A place that you keep is in the sidebar from then on, connects when you open
 it, and shows only to you. Its password is in your keyring if you had it kept

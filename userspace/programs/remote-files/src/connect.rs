@@ -15,7 +15,7 @@ use folder_server::{ANSWER_MAX, FileType, Files, KEEPS, ROOT};
 use sftp::SftpFs;
 use smb::{Account, Fault, Shown, SmbFs};
 
-use crate::keys::{Keys, host_name};
+use crate::keys::Keys;
 use crate::secrets::{Secrets, passphrase_of, password_of};
 use crate::ssh::{self, SshStream};
 use crate::trouble::Trouble;
@@ -231,8 +231,7 @@ impl Connector {
             passphrase: &passphrase,
             trusted: given.host_key,
         };
-        let name = host_name(&address.host, address.port.unwrap_or(Kind::Sftp.port()));
-        ssh::connect(stream, &name, &who, &mut keys, until)
+        ssh::connect(stream, &address.known_name(), &who, &mut keys, until)
     }
 
     /// What the computer that `way` leads to shares. All that one of NFS or

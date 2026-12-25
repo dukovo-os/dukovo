@@ -317,12 +317,6 @@ pub fn serve(reader: &Reader, stream: &UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-/// The name of a computer in `known_hosts`.
-#[must_use]
-pub fn host_name(host: &str, port: u16) -> String {
-    if port == 22 { host.to_owned() } else { format!("[{host}]:{port}") }
-}
-
 /// Whoever answers for the person's keys: the process that has them.
 pub trait Keys {
     /// Asks it.
@@ -429,7 +423,7 @@ pub(crate) mod tests {
         assert_eq!(lines_about(&text, "NAS"), [(3, false), (6, false), (7, true)]);
         assert_eq!(lines_about(&text, "a.lan"), [(4, false)]);
         assert_eq!(lines_about(&text, "old.lan"), []);
-        assert_eq!(lines_about(&text, &host_name("nas", 2222)), [(5, false)]);
+        assert_eq!(lines_about(&text, "[nas]:2222"), [(5, false)]);
         assert_eq!(lines_about(&text, "nas2"), []);
     }
 
