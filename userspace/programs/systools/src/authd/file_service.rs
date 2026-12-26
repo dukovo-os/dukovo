@@ -347,9 +347,16 @@ impl Authd {
         }
     }
 
-    /// Makes the sockets of `user`'s file service, if there are none, before
-    /// the first program of a session of theirs runs.
-    pub(super) fn open_file_service(&mut self, user: &User) {
+    /// Makes what the programs of a session of `user`'s find in their view:
+    /// the sockets of their file service, and their served folders. Each way
+    /// to sign in does this before the first of the programs starts.
+    pub(super) fn open_for_session(&mut self, user: &User) {
+        self.open_file_service(user);
+        self.open_served_folders(user);
+    }
+
+    /// Makes the sockets of `user`'s file service, if there are none.
+    fn open_file_service(&mut self, user: &User) {
         if !user.is_person() || rescue::is_rescue() || self.file_services.of.contains_key(&user.uid)
         {
             return;

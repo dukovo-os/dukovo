@@ -1832,8 +1832,7 @@ impl Authd {
         }
         // Open before the session's first program runs, which may need it.
         self.open_keyring_at_sign_in(files, user, password);
-        self.open_file_service(user);
-        self.open_served_folders(user);
+        self.open_for_session(user);
         runs::tell_home(user.uid);
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
@@ -2653,8 +2652,7 @@ impl Authd {
             );
             return refused(lifecycle::change_first_words(&user.name));
         }
-        self.open_file_service(user);
-        self.open_served_folders(user);
+        self.open_for_session(user);
         runs::tell_home(user.uid);
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);

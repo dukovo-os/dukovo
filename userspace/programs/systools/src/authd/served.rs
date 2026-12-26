@@ -255,8 +255,7 @@ impl ServedFolders {
 }
 
 impl Authd {
-    /// Makes the served folders of `user`, those that are not there, before
-    /// the first program of a session of theirs runs.
+    /// Makes the served folders of `user`, those that are not there.
     pub(super) fn open_served_folders(&mut self, user: &User) {
         if !user.is_person() || rescue::is_rescue() {
             return;
@@ -283,6 +282,8 @@ impl Authd {
                 ),
             }
         }
+        // A phone may have waited for them to have a folder.
+        self.served.phones.look(Instant::now());
     }
 
     /// Makes the served folders of the people who were signed in before

@@ -9,20 +9,22 @@
 //! The phone is plugged in while nobody has signed in. Bob, a Standard
 //! account, then signs in at the screen, and at console 2 finds it in
 //! his `/phones`: he reads a photo of 5 MiB, whose digest is the host's, and a
-//! small file, and deletes that one, which the host then has no more. A file
-//! that the host puts there while he looks shows up by itself, as the phone
-//! tells of it. Alice, at console 1, has an empty `/phones`; the device's
-//! file is root's, and even root may not open it while bob's server has it.
+//! small file, and deletes that one, which the host then has no more. Alice,
+//! at console 1, has an empty `/phones`; the device's file is root's, and
+//! even root may not open it while bob's server has it.
 //!
 //! Alice then signs in at the screen: the phone goes from bob's `/phones` to
-//! hers with no more said. It is pulled out, and her folder is empty; it is
+//! hers with no more said, and she reads a file that the host put there since
+//! bob looked. It is pulled out, and her folder is empty; it is
 //! plugged in again, and is hers at once. When it is pulled out in the
 //! middle of a read, the read ends with an error, and the next phone works.
 //!
 //! Not checked here: a phone that is locked or was not told to transfer
-//! files, writing to one, which QEMU's cannot do as a phone's does, and small
-//! pictures; these are left to phone-files' unit tests with a phone that has
-//! the oddities of real ones, and to real phones and cameras.
+//! files, writing to one, which QEMU's cannot do as a phone's does, small
+//! pictures, and a file that comes while somebody looks: QEMU's phone never
+//! answers the request for news that waits for one. These are left to
+//! phone-files' unit tests with a phone that has the oddities of real ones,
+//! and to real phones and cameras.
 
 use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
@@ -31,7 +33,7 @@ use super::session_sign_in::{ALICE_PASSWORD, BOB_PASSWORD, DISKS, opened, set_up
 /// The test.
 pub const CASE: Case = Case {
     name: "atlas-phone",
-    about: "a phone on USB (ADR 1232), QEMU's usb-mtp: it is in /phones of the person at the screen and nobody else's; bob reads a photo of 5 MiB and a small file, deletes one, and sees one that comes; the device's file is root's and has one user; when alice takes the screen it goes to her; pulled out it is gone, in the middle of a read too, and plugged in again it is back",
+    about: "a phone on USB (ADR 1232), QEMU's usb-mtp: it is in /phones of the person at the screen and nobody else's; bob reads a photo of 5 MiB and a small file, and deletes one; the device's file is root's and has one user; when alice takes the screen it goes to her; pulled out it is gone, in the middle of a read too, and plugged in again it is back",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -119,9 +121,8 @@ fn phone(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 const TO_THE_PHONE: &str =
     "clear; until cd /phones/*/Storage 2> /dev/null; do sleep 1; done; pwd; ls; ";
 
-/// Bob, at console 2, reads and deletes files on the phone, and sees one
-/// that comes. The phone has its files deleted but not changed, so `rm`
-/// would ask first.
+/// Bob, at console 2, reads and deletes files on the phone. It has its files
+/// deleted but not changed, so `rm` would ask first.
 fn bob_uses_it(vm: &mut Vm, digest: &str) -> Result<(), String> {
     vm.press(&["ctrl-alt-f2"])?;
     answer_prompt(vm, "Name:", "bob")?;
@@ -129,7 +130,8 @@ fn bob_uses_it(vm: &mut Vm, digest: &str) -> Result<(), String> {
     let read = format!(
         "{TO_THE_PHONE} cat Download/note.txt; \
          echo \"sizes $(ls -l DCIM/Camera | grep -c -e {PHOTO} -e {VIDEO})\"; \
-         sha256sum DCIM/Camera/one.jpg; rm -f Download/note.txt; echo \"removed $?\""
+         sha256sum DCIM/Camera/one.jpg; rm -f Download/note.txt; \
+         echo \"removed $? left $(ls Download | wc -l)\"; cd"
     );
     run_within(vm, &read, 60)?;
     vm.expect_screen(&[
@@ -139,18 +141,14 @@ fn bob_uses_it(vm: &mut Vm, digest: &str) -> Result<(), String> {
         "from the phone",
         "sizes 2",
         digest,
-        "removed 0",
+        "removed 0 left 0",
     ])?;
     let storage = storage(vm);
     if storage.join("Download/note.txt").exists() {
         return Err("the file that bob deleted is still on the phone".into());
     }
     std::fs::write(storage.join("Download/new.txt"), "it came\n")
-        .map_err(|err| format!("putting a file on the phone: {err}"))?;
-    let comes = "clear; until [ -s Download/new.txt ]; do sleep 1; done; \
-                 cat Download/new.txt; echo \"now $(ls Download | wc -l)\"; cd";
-    run_within(vm, comes, 30)?;
-    vm.expect_screen(&["it came", "now 1"])
+        .map_err(|err| format!("putting a file on the phone: {err}"))
 }
 
 /// Alice, at console 1, has no phone, and nobody reaches it past phone-files.

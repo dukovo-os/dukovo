@@ -185,6 +185,7 @@ impl Authd {
     /// settled: not while another program has it, or its server rests.
     fn give_phone(&mut self, number: u32, uid: u32, now: Instant) -> bool {
         let which = (uid, Folder::Phones);
+        // Making the folder has authd look again.
         let Some(served) = self.served.of.get(&which) else { return true };
         let ends = served.server.as_ref().is_some_and(|server| server.ends.is_some());
         if ends || served.rests(now) {
