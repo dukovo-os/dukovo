@@ -39,6 +39,9 @@ pub const HOME_FOLDERS: [&str; 8] = [
     "applications",
 ];
 
+/// The part of the system's drive with the files that are no single
+/// person's, attached apart. Only root makes something at its top.
+pub const SHARED: &str = "/shared";
 /// The folder in which every person of this computer may put, change and take
 /// files, which authd(8) makes (ADR 1234).
 pub const EVERYONE: &str = "/shared/everyone";

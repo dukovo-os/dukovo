@@ -209,8 +209,8 @@ to read. Its number is never given to an account again, so the files it
 leaves are no one else's. At a terminal it asks what becomes of the
 account's home, _/users/_*name*: whether to keep it, archive it or
 delete it; a script says so with an option. What the account's apps kept,
-in _/users/.app-data/_*number*, goes with the home. A home elsewhere is
-kept.
+in _/users/.app-data/_*number*, and their Trash for shared files,
+_/shared/.Trash-_*number*, go with the home. A home elsewhere is kept.
 
 *user rename* gives the account _name_ the name _new-name_, and its own
 group too, and moves its home if it is _/users/_*name*. It waits until
@@ -542,17 +542,19 @@ resets a disabled administrator's password and enables the account.
 	those of the removed account's number, which no account gets
 	again, so only administrators reach them; a new account of the
 	same name is told so, and how to give it the files. What its apps
-	kept stays where it is too.
+	kept and its Trash for shared files stay where they are too.
 
 *--archive-home*
 	With *user remove*: pack the home with *tar*(1) and zstd into a
 	file in _/users/.removed_, root's alone, named for the account and
 	the day, as _bob-2026-10-31.tar.zst_, then delete it. What its apps
-	kept is in the file as _.app-data/NUMBER_.
+	kept is in the file as _.app-data/NUMBER_, and its Trash for shared
+	files as _.Trash-NUMBER_.
 
 *--delete-home*
-	With *user remove*: delete the home and every file in it, and what
-	the account's apps kept. At a terminal it asks first.
+	With *user remove*: delete the home and every file in it, what the
+	account's apps kept, and its Trash for shared files. At a terminal it
+	asks first.
 
 *-y*, *--yes*
 	Go on without asking before deleting a home, or before ending an

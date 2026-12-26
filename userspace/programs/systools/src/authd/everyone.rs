@@ -3,7 +3,8 @@
 
 //! The folder in which every person of this computer may put, change and
 //! take files, [`EVERYONE`](places::EVERYONE), and the group that it is for
-//! (ADR 1234).
+//! (ADR 1234). Beside it each person has a Trash, so that what they throw
+//! away there is moved and not copied, and stays its owner's.
 //!
 //! The group file names nobody in the group: every person's account is in
 //! it ([`accounts::is_member`]), so a new account needs nothing more, and
@@ -11,12 +12,12 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, chown};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, chown, lchown};
 use std::path::Path;
 
-use accounts::{EVERYONE_GROUP, GROUP};
+use accounts::{EVERYONE_GROUP, GROUP, User};
 use acl::{Acl, Entry, NO_ID, Tag};
-use file_work::places;
+use file_work::{places, trash};
 
 use super::{Files, replace};
 use crate::util;
@@ -62,6 +63,31 @@ pub(super) fn make() -> Result<(), String> {
     fs::rename(NEW, places::EVERYONE).map_err(failed)
 }
 
+/// Makes the Trash of `user` in [`SHARED`](places::SHARED), where only root
+/// makes a folder, if it is not there.
+///
+/// # Errors
+///
+/// Why it cannot be made. What they throw away there is copied into the Trash
+/// in their home then, and is theirs when it comes back.
+pub(super) fn make_trash(user: &User) -> io::Result<()> {
+    make_trash_in(Path::new(places::SHARED), user.uid, user.gid)
+}
+
+fn make_trash_in(shared: &Path, uid: u32, gid: u32) -> io::Result<()> {
+    let path = shared.join(trash::on_drive(uid));
+    match fs::DirBuilder::new().mode(0o700).create(&path) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
+    }
+    // Also one that an authd made and did not come to give away.
+    if fs::symlink_metadata(&path)?.uid() == uid {
+        Ok(())
+    } else {
+        lchown(&path, Some(uid), Some(gid))
+    }
+}
+
 /// Makes the folder at `path`, `owner`'s and the group's.
 fn make_at(path: &Path, owner: u32) -> io::Result<()> {
     match fs::DirBuilder::new().mode(0o700).create(path) {
@@ -80,6 +106,23 @@ fn make_at(path: &Path, owner: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_person_s_trash_is_made_once_and_is_closed_to_others() {
+        let shared = std::env::temp_dir().join(format!("authd-shared-{}", std::process::id()));
+        fs::create_dir(&shared).unwrap();
+        let (uid, gid) = (sysapi::process::uid(), sysapi::process::gid());
+        let trash = shared.join(format!(".Trash-{uid}"));
+        let made = make_trash_in(&shared, uid, gid);
+        let facts = fs::metadata(&trash).map(|facts| (facts.uid(), facts.mode() & 0o777));
+        let kept = fs::write(trash.join("kept"), "").and_then(|()| {
+            make_trash_in(&shared, uid, gid)?;
+            fs::metadata(trash.join("kept"))
+        });
+        fs::remove_dir_all(&shared).unwrap();
+        assert!(made.is_ok() && kept.is_ok(), "{made:?} {kept:?}");
+        assert_eq!(facts.unwrap(), (uid, 0o700));
+    }
 
     #[test]
     fn the_list_is_for_the_group_wherever_a_file_came_from() {

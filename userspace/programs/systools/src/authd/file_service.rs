@@ -32,7 +32,7 @@ use file_work::allow::{self, Asked, END_SECONDS, Refused, Running, Socket, Told}
 use file_work::lines;
 use radix_abi::process::LoginKind;
 
-use super::{Authd, Files, Peer, ai_store, guest, runs, screens};
+use super::{Authd, Files, Peer, ai_store, everyone, guest, runs, screens};
 use crate::proc::{self, Process};
 use crate::{signin, util};
 
@@ -406,6 +406,12 @@ impl Authd {
         let user = files.users.entries().find(|user| user.uid == uid);
         let user = user.ok_or_else(|| format!("user {uid}, who asks for docd, has no account"))?;
         let groups = guest::other_groups(&files, user);
+        if groups.contains(&accounts::EVERYONE_GROUP)
+            && let Err(err) = everyone::make_trash(user)
+        {
+            let err = util::strip_os_error(&err);
+            eprintln!("authd: the Trash of {} for shared files: {err}", user.name);
+        }
         let domain = self.people.of(user);
         signin::start_file_service(names, user, &groups, domain)
     }

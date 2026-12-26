@@ -441,8 +441,8 @@ impl Properties {
         let (paths, accounts) = (self.paths(), self.accounts.clone());
         let home = self.common.get().places().home().to_owned();
         let trash = match &self.subject {
-            Subject::Drive(device) => self.trash_folder(device),
-            Subject::Files(_) => None,
+            Subject::Drive(device) => self.trash_folders(device),
+            Subject::Files(_) => Vec::new(),
         };
         let work = move || {
             let folder = match &paths[..] {
@@ -453,7 +453,7 @@ impl Properties {
                 beside: folder.map_or_else(Vec::new, facts::beside),
                 things: facts::read(&paths, &home),
                 people: People::read(&accounts.passwd, &accounts.group),
-                trash: trash.map_or(Some(0), |folder| paths::taken(vec![folder], paths::SOON)),
+                trash: paths::taken(trash, paths::SOON),
             })
         };
         cx.spawn_blocking(work, PropertiesCommand::Read);

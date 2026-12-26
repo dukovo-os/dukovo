@@ -36,8 +36,13 @@ has to add each new account.
   the guest, whose files go at the sign-out and who leaves nothing there.
   Services are not in it either.
 - **A file that is deleted there goes to the Trash of whoever deleted it**,
-  as from anywhere else on the drive, and comes back with the owner and
-  the rights it had.
+  and comes back with the owner and the rights it had. For that each person
+  has a Trash in `/shared` itself, `.Trash-NUMBER`, as on any other drive.
+  Only root may make a folder there, so authd makes it as the person's file
+  service starts. `/shared` is a part of the system's drive that is attached
+  apart, and into the Trash in a home a file from there can only be copied,
+  which would make it the property of whoever deleted it. The Trash there
+  goes into the archive with a home, and is deleted with one.
 - **Atlas shows it once the computer has a second person's account.**
   Before that it is one more empty place.
 

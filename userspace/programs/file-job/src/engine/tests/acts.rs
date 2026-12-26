@@ -357,6 +357,28 @@ fn what_is_new_gets_the_next_free_name_and_goes_while_it_is_empty() {
     assert_eq!(list(&model, HOME), stay);
 }
 
+/// Erin's file is Erin's again when Dana, who threw it away, puts it back.
+/// Only root makes a folder in `/shared`, so Dana's Trash there is authd's
+/// work, and a file goes into it as it is and not as a copy of Dana's.
+#[test]
+fn a_file_of_somebody_else_s_comes_back_from_the_trash_as_theirs() {
+    let note = "/shared/everyone/note";
+    let mut computer = computer(1);
+    computer.attach(SHARED, "sda2", DiskKind { clones: true, ..DiskKind::default() });
+    computer.close(SHARED);
+    computer.put(note, file("note"));
+    computer.give(note, (1001, 1001), 0o664);
+    computer.put("/shared/.Trash-1000", folder());
+    let model = Model::new(computer);
+    let owner = |path: &str| model.now().facts_of(path).map(|facts| facts.owner);
+    let came = run(&model, &plan(Act::Trash), &[Item::new(note)], Choice::LeaveOut);
+    assert_eq!(came.left, []);
+    let thrown = "/shared/.Trash-1000/files/note";
+    assert_eq!((owner(note), owner(thrown)), (None, Some((1001, 1001))));
+    assert_eq!(undo(&model, came.steps).left, []);
+    assert_eq!((owner(note), owner(thrown)), (Some((1001, 1001)), None));
+}
+
 #[test]
 fn what_is_put_back_goes_where_it_was_also_into_a_folder_that_is_gone() {
     let mut computer = computer(1);

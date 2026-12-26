@@ -893,7 +893,9 @@ if it is not there, root's and of the group *everyone*, which it makes too: each
 session of a person is in it, whatever the group file says, and one of the
 guest is not. Whoever is in it may add to the folder, change what is there and
 delete it. authd leaves the rights of a folder that is there as they are, so an
-administrator closes it for good with *chmod*(1).
+administrator closes it for good with *chmod*(1). Beside it, as it starts
+the file service of such a person, authd makes their Trash for shared files,
+_/shared/.Trash-_*uid*, which is closed to everyone else.
 
 When the last session of a person ends, authd tells their docd so. It has 10
 seconds to finish or take away the file that each of its jobs is at, and is
@@ -2302,6 +2304,9 @@ _/system/state/authd/guest-number_
 
 _/shared/everyone_
 	The folder of everyone here, *For everyone* in Atlas (FILE SERVICES).
+
+_/shared/.Trash-_*uid*
+	What a person threw away of the shared files.
 
 _/users/.wiping_
 	The guest's last homes, and what the guest's apps kept, waiting for

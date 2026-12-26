@@ -88,6 +88,10 @@ fn asked(vm: &mut Vm, action: &str, keys: &[&str], then: &str) -> Result<(), Str
 fn uses_atlas(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
     next_terminal(vm, alice)?;
+    // Taken before the client starts, whose cards for Atlas come one right
+    // after another.
+    std::thread::sleep(WOULD_OPEN);
+    let before = vm.screenshot()?;
     vm.type_text(
         "mkdir -p helper/into; echo one > helper/one.txt; echo two > helper/two.txt; clear; \
          /system/tests/posix/window-test mcp files &\n",
@@ -98,7 +102,6 @@ fn uses_atlas(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     on_the_card(vm, ALLOW)?;
     heard(vm, "mcp: may use Atlas")?;
 
-    let before = vm.screenshot()?;
     asked(vm, "files.at", ALLOW, "found the folder")?;
     asked(vm, "files.list", ALLOW, "listed the folder")?;
     asked(vm, "files.copy", REFUSE, "was declined, and nothing is copied")?;

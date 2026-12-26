@@ -34,6 +34,7 @@ use file_kit::trash::Trashes;
 use file_kit::work::Docd;
 use file_work::ask::Back;
 use file_work::join;
+use file_work::places::SHARED;
 use settings_file::desktop::{At, Sort};
 use settings_file::files::{Files, When};
 
@@ -492,7 +493,7 @@ impl Model for DesktopFiles {
             back.map(|back| DesktopFilesCommand::Back(Box::new(back)))
         });
         let trash = self.follows.then(|| {
-            let drives = self.plugged_in().filter_map(Drive::path);
+            let drives = self.plugged_in().filter_map(Drive::path).chain([SHARED]);
             Trashes::of(&self.places, self.uid, drives).news(DesktopFilesCommand::Trash)
         });
         subscriptions![
