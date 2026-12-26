@@ -145,7 +145,7 @@ fn a_kind_is_a_kind_of_what_the_list_has() {
         }
         let types = list.opened_as(kind.name());
         assert!(types.len() < PARENTS_MAX, "{types:?}");
-        assert_eq!(types.last().map(String::as_str), Some(ANYTHING));
+        assert_eq!(types.last().map(|last| &**last), Some(ANYTHING));
         let mut once = types.clone();
         once.dedup();
         assert_eq!(once, types);

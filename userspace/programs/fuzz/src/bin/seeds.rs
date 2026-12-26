@@ -948,9 +948,10 @@ fn main() {
     let answer = Openers {
         kind: "text/markdown".into(),
         words: "Markdown document".into(),
-        apps: vec![opener],
+        apps: [opener].into(),
     };
-    put("file-opens", "answer", &openers::write(&[answer]));
+    let same = Openers { kind: "text/plain".into(), words: "Text".into(), ..answer.clone() };
+    put("file-opens", "answer", &openers::write(&[answer, same]));
 
     file_manager();
 

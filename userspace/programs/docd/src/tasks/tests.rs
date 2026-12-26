@@ -61,7 +61,7 @@ fn known(kind: &str) -> Openers {
         "text/plain" | "text/x-shellscript" => vec![opener("nano", true, None)],
         _ => Vec::new(),
     };
-    Openers { kind: kind.into(), words: format!("a {kind}"), apps }
+    Openers { kind: kind.into(), words: format!("a {kind}"), apps: apps.into() }
 }
 
 fn play_bundled(stream: UnixStream) {

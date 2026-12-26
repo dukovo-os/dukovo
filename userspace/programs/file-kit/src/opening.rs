@@ -36,7 +36,7 @@ const TERMINAL: &str = "/system/commands/terminal";
 /// first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Table {
-    /// Hundreds of kinds have the same apps, which are kept once.
+    /// Hundreds of kinds have the same apps, which they share.
     kinds: HashMap<Cow<'static, str>, Arc<[Opener]>>,
     /// The programs of the system's among them, by their IDs.
     own: HashMap<String, Launcher>,
@@ -58,21 +58,12 @@ impl Table {
     /// The table of `kinds`, where `own` are the programs of the system's.
     #[must_use]
     pub fn of(kinds: Vec<Openers>, own: impl IntoIterator<Item = Launcher>) -> Table {
-        let mut lists: Vec<Arc<[Opener]>> = Vec::new();
-        let mut once = |apps: Vec<Opener>| {
-            if let Some(same) = lists.iter().find(|list| ***list == *apps) {
-                return Arc::clone(same);
-            }
-            let list: Arc<[Opener]> = apps.into();
-            lists.push(Arc::clone(&list));
-            list
-        };
         let named = |name: String| match system().by_type(&name) {
             Some(kind) if kind.name() == name => Cow::Borrowed(kind.name()),
             _ => Cow::Owned(name),
         };
         Table {
-            kinds: kinds.into_iter().map(|kind| (named(kind.kind), once(kind.apps))).collect(),
+            kinds: kinds.into_iter().map(|kind| (named(kind.kind), kind.apps)).collect(),
             own: own.into_iter().map(|own| (own.id.clone(), own)).collect(),
         }
     }
@@ -89,7 +80,7 @@ impl Table {
         let Kind::Known(kind) = kind else { return &[] };
         // What starts something elsewhere is text to an app, if it is that.
         let names = system().opened_as(kind.name());
-        let apps = names.iter().find_map(|name| self.kinds.get(name.as_str()));
+        let apps = names.iter().find_map(|name| self.kinds.get(&**name));
         apps.map_or(&[], |apps| apps)
     }
 
@@ -228,7 +219,10 @@ mod tests {
     }
 
     fn table() -> Table {
-        let kind = |kind: &str, apps| Openers { kind: kind.into(), words: String::new(), apps };
+        let kind = |kind: &str, apps: Vec<Opener>| {
+            let apps = apps.into();
+            Openers { kind: kind.into(), words: String::new(), apps }
+        };
         let kinds = vec![
             kind("text/plain", vec![app("org.pen/main", Some(Step::Person)), app("nano", None)]),
             kind("text/markdown", vec![app("nano", None), app("org.pen/main", None)]),

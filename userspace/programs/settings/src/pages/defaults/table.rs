@@ -10,6 +10,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use dukui::Text;
 use dukui::prelude::*;
@@ -130,13 +131,13 @@ pub(super) struct Kind {
     /// What it is for, which is not known of what an app brings.
     class: Option<Class>,
     /// The apps that open it, the one that does so by itself first.
-    pub(super) apps: Vec<Opener>,
+    pub(super) apps: Arc<[Opener]>,
     /// Whether opening one installs it, which no app can take over.
     pub(super) installs: bool,
 }
 
 impl Kind {
-    fn listed(kind: &'static file_types::Kind, apps: Vec<Opener>) -> Kind {
+    fn listed(kind: &'static file_types::Kind, apps: Arc<[Opener]>) -> Kind {
         Kind {
             name: kind.name().to_owned(),
             words: Words::Known(kind).words(),
@@ -236,7 +237,7 @@ impl Table {
     /// The kinds of the system's list and those of `opened`, which are the
     /// ones that some app opens.
     pub(super) fn of(opened: Vec<Openers>) -> Table {
-        let mut apps: HashMap<String, Vec<Opener>> = HashMap::new();
+        let mut apps: HashMap<String, Arc<[Opener]>> = HashMap::new();
         let mut kinds = Vec::new();
         for kind in opened {
             if system().by_type(&kind.kind).is_some() {
@@ -259,7 +260,7 @@ impl Table {
 
     /// The apps that open something of `task`, each once, by its name.
     pub(super) fn apps_for(&self, task: Task) -> Vec<&Opener> {
-        let apps = self.of_task(task).flat_map(|kind| &kind.apps);
+        let apps = self.of_task(task).flat_map(|kind| &*kind.apps);
         let mut apps: Vec<&Opener> = apps.filter(|app| task.is_for(app)).collect();
         apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.launcher.clone()));
         apps.dedup_by(|one, before| one.launcher == before.launcher);
@@ -372,7 +373,7 @@ mod tests {
     }
 
     fn opened(kind: &str, apps: Vec<Opener>) -> Openers {
-        Openers { kind: kind.into(), words: String::new(), apps }
+        Openers { kind: kind.into(), words: String::new(), apps: apps.into() }
     }
 
     /// nano, which the person chose for scripts, and a viewer that is first
@@ -409,10 +410,10 @@ mod tests {
         assert_eq!(table.opened_by(Task::Pictures, "look").len(), 2);
         assert_eq!(table.chosen_of(Task::Text), ["text/x-shellscript"]);
         let gif = table.kinds.iter_mut().find(|kind| kind.name == "image/gif").unwrap();
-        gif.apps = vec![app("draw", "Draw", Some(Step::First))];
+        gif.apps = [app("draw", "Draw", Some(Step::First))].into();
         assert_eq!(table.opens(Task::Pictures), Opened::BySeveral);
         let jpeg = table.kinds.iter_mut().find(|kind| kind.name == "image/jpeg").unwrap();
-        jpeg.apps = vec![app("draw", "Draw", Some(Step::First))];
+        jpeg.apps = [app("draw", "Draw", Some(Step::First))].into();
         assert!(matches!(table.opens(Task::Pictures), Opened::By(app) if app.name == "Draw"));
     }
 
