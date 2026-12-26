@@ -58,7 +58,9 @@ is not something to keep.
 - **The console.** consoled follows notifyd and shows the newest
   notification on the screen's bottom line, over the shown console's
   last line, in white on blue (red for critical, grey for low), for its
-  time, 8 seconds by default; a newer one takes the line at once.
+  time, 8 seconds by default; a newer one takes the line at once. One
+  that waits for a key comes back after a newer one that does not: a
+  disk that is missing is not hidden by one that is nearly full.
   Control characters never reach the screen as themselves. A key that
   takes a critical notification off still goes to the console. While
   notifyd is not running, consoled tries again: after a tenth of a
