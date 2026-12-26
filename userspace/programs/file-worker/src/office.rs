@@ -37,7 +37,9 @@ enum Format {
     Word(String),
     Sheet(String),
     Slides(String),
+    /// A text, slides or a drawing.
     OpenDocument,
+    OpenSheet,
     Epub,
 }
 
@@ -76,8 +78,9 @@ fn format(zip: &Zip) -> Option<Format> {
         return if kind.starts_with(b"application/epub+zip") {
             Some(Format::Epub)
         } else {
-            let is_open = kind.starts_with(b"application/vnd.oasis.opendocument.");
-            is_open.then_some(Format::OpenDocument)
+            let kind = kind.strip_prefix(b"application/vnd.oasis.opendocument.")?;
+            let is_sheet = kind.starts_with(b"spreadsheet");
+            Some(if is_sheet { Format::OpenSheet } else { Format::OpenDocument })
         };
     }
     open_xml::format(&part(zip, open_xml::TYPES).ok()??)
@@ -114,7 +117,9 @@ impl Document {
         match self {
             Document::Rtf(bytes) => rtf::read(bytes, page),
             Document::Packed(zip, Format::Epub) => epub::read(zip, page),
-            Document::Packed(zip, Format::OpenDocument) => open_document::read(zip, page),
+            Document::Packed(zip, Format::OpenDocument | Format::OpenSheet) => {
+                open_document::read(zip, page)
+            }
             Document::Packed(zip, format) => open_xml::read(zip, format, page),
         }
     }
@@ -124,7 +129,7 @@ impl Document {
         let Document::Packed(zip, format) = self else { return Err(Nothing::Unknown) };
         let name = match format {
             Format::Epub => epub::cover(zip),
-            Format::OpenDocument => Some("Thumbnails/thumbnail.png".to_owned()),
+            Format::OpenDocument | Format::OpenSheet => Some("Thumbnails/thumbnail.png".to_owned()),
             _ => ["jpeg", "jpg", "png"]
                 .map(|ending| format!("docProps/thumbnail.{ending}"))
                 .into_iter()
@@ -158,7 +163,9 @@ pub fn preview(mut given: Given, side: u32) -> Result<Look, Nothing> {
     let pixels = document.picture(side).ok();
     let (picture, pixels) = pixels.map_or((None, Vec::new()), |it| (Some(it.picture), it.bytes));
     let facts = facts.into_iter().flatten().collect();
-    let preview = Preview { facts, picture, text: page.colored(), holds: None };
+    let is_sheet = matches!(document, Document::Packed(_, Format::Sheet(_) | Format::OpenSheet));
+    let text = if is_sheet { page.in_columns() } else { page.colored() };
+    let preview = Preview { facts, picture, text, holds: None };
     Ok(Look { preview, pixels, names: Vec::new() })
 }
 

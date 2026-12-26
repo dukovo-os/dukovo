@@ -231,8 +231,8 @@ pub struct Colored {
     /// is plain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Part>,
-    /// Whether it is written in a language for machines, and lines up in a
-    /// font whose letters are equally wide.
+    /// Whether it lines up only in a font whose letters are equally wide, as
+    /// what is written for machines and the columns of a sheet do.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub code: bool,
     /// Whether the file has more.
