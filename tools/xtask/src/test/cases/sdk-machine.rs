@@ -13,8 +13,8 @@
 //! Then `dukovo machine start --headless` boots the test machine for the
 //! first time, waits for `machine-ready` and keeps its snapshot. Typed at
 //! through `dukovo machine shell`, the same look finds everything there, and
-//! `dukui-driver` reaches the desktop, as the tests of `dukovo test` have it
-//! do.
+//! the desktop is reached by `dukui-driver`, as the tests of `dukovo test`
+//! have it do.
 //! Ended and started twice more, it is taken up from the snapshot, each
 //! time in seconds, with the clock right and with random numbers that no
 //! other start gave, from `/dev/urandom` and from getrandom(2). When
