@@ -128,14 +128,12 @@ impl ListWidget {
     }
 
     /// Whether the standard Rename renames the keyboard's item: the list
-    /// renames its items, none is being renamed, and the window takes no
-    /// rename of several.
+    /// renames its items, none is being renamed, and it does not leave that
+    /// to the window.
     pub(super) fn renames_cursor(&self) -> bool {
-        let Some(renames) = self.source.renames().filter(|_| self.renaming.is_none()) else {
-            return false;
-        };
-        let several = renames.how().one_only && self.source.selects_several();
-        !several && self.cursor_item().is_some_and(|item| !self.busy.contains(&item))
+        self.source.renames().is_some_and(|renames| !renames.how().by_window)
+            && self.renaming.is_none()
+            && self.cursor_item().is_some_and(|item| !self.busy.contains(&item))
     }
 
     /// The key of the item being renamed, if one is.

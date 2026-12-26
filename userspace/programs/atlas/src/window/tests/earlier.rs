@@ -111,7 +111,10 @@ fn nothing_is_changed_there_and_a_file_is_only_looked_at() {
     app.press("f2");
     app.press("delete");
     app.settle();
-    app.expect_none(Role::TextField, "Name");
+    app.expect_none(Role::TextField, "Rename");
+    // It is a second click on the row that is chosen, however slow the
+    // machine is.
+    app.advance(Duration::from_secs(1));
     app.double_click(Role::Row, "old plan.txt");
     app.settle();
     wait_for(&mut app, "the preview", |app| app.windows() == 2);

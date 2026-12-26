@@ -267,9 +267,19 @@ impl<'a> Around<'a> {
         if matches!(does, Does::Trash | Does::DeleteForGood) && self.is_app() {
             return None;
         }
-        // What is in the Trash has a place of docd's own.
+        // What is in the Trash has a place of docd's own, which knows each
+        // file by its name there.
         if *self.at == Where::Trash {
-            return None;
+            let changes = matches!(
+                does,
+                Does::Rename
+                    | Does::Duplicate
+                    | Does::MakeLink
+                    | Does::ExtractHere
+                    | Does::Compress
+                    | Does::NewFolderWithThese
+            );
+            return changes.then(|| t!("file-kit-cannot-in-the-trash"));
         }
         let beside = match does {
             // Each goes beside its own file, wherever that was found.
