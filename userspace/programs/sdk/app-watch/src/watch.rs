@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use app_build::{Context, Error, Result};
 
-use crate::files::{self, Change, Files, Followed};
+use crate::files::{self, Change, Files, Followed, QUIET};
 use crate::inputs::Packages;
 use crate::job::Stop;
 use crate::kept::{Held, Kept};
@@ -26,9 +26,6 @@ use crate::steps::{self, Commands, Compiled, Outcome, Sdk};
 use crate::turn::{Build, Next, Turn};
 use crate::{News, Project, Wanted};
 
-/// What is saved within this time of the last file is one change with it: an
-/// editor that saves all its files, or a tool that writes several.
-const QUIET: Duration = Duration::from_millis(50);
 /// Files that change all the time are looked at this long after the first
 /// notice.
 const QUIET_MOST: Duration = Duration::from_secs(2);
@@ -351,9 +348,12 @@ impl Follow {
         }
     }
 
-    /// Looks at the files, and does what their changes ask for.
+    /// Looks at the files, and does what their changes ask for. A look that
+    /// was due comes again soon where it finds a file half saved: the notice
+    /// that it is due for may be of the file before.
     fn look(&mut self) {
-        self.look = None;
+        let due = self.look.take().map(|(_, first)| first);
+        let waits_since = due.filter(|first| first.elapsed() < QUIET_MOST);
         if self.notices.is_none() {
             self.look_later();
             // A look reads each file that a clock may not tell apart, and a
@@ -362,8 +362,13 @@ impl Follow {
                 return;
             }
         }
-        match self.files.look() {
-            Ok(changes) => {
+        match self.files.found() {
+            Ok(found) => {
+                if let Some(first) = waits_since.filter(|_| found.is_being_saved) {
+                    self.look = Some((Instant::now() + QUIET, first));
+                    return;
+                }
+                let changes = self.files.keep(found);
                 self.follow();
                 if self.files.lacks_a_folder() && self.look.is_none() {
                     self.look_later();
@@ -567,8 +572,9 @@ impl Follow {
         // Before the news of it, after which one of them may be saved.
         let changes = self.follow_outside(running.reads);
         self.take_in(changes);
-        if self.look.is_some() && self.notices.is_some() {
-            // Files are being saved, which may be what mends it.
+        if self.notices.is_some() && self.look.take().is_some() {
+            // Files are being saved, which may be what mends it: this look is
+            // not due, and waits for none of them.
             self.look();
         }
         if !self.turn.is_building() {

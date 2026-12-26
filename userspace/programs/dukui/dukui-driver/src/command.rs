@@ -24,6 +24,14 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// x and y.
 type Corner = (i32, i32);
 
+/// A node of a window's tree, with the place of its window on the desktop.
+type OnDesktop = (Corner, Found);
+
+/// The most names said of what there is in place of a node that was looked
+/// for, and the most characters of each.
+const NAMES_MOST: usize = 8;
+const NAME_SAID_MOST: usize = 60;
+
 /// How far the pointer moves between two events of a drag, in logical
 /// pixels: more than the 4 that start a drag, so that the first move
 /// begins it.
@@ -461,9 +469,24 @@ pub fn run(command: Command, out: &mut impl Write) -> Result<(), String> {
     }
 }
 
-/// What `find` and `click` say when no node is of the role and name.
-fn none_found(role: &str, name: &str) -> String {
-    format!("no {role} called {name} in any window's tree")
+/// What `find` and `click` say when no node of `role` is called `name`:
+/// what the `others` of that role are called, as a test that fails wants to
+/// know which of the two is wrong, the app or the name.
+fn none_found(role: &str, name: &str, others: &[OnDesktop]) -> String {
+    if others.is_empty() {
+        return format!("no {role} in any window's tree, and so none called {name:?}");
+    }
+    let cut = |name: &str| match name.char_indices().nth(NAME_SAID_MOST) {
+        Some((end, _)) => format!("{:?}...", &name[..end]),
+        None => format!("{name:?}"),
+    };
+    let said: Vec<_> = others.iter().take(NAMES_MOST).map(|(_, node)| cut(&node.name)).collect();
+    let more = match others.len() - said.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let is = if others.len() == 1 { "the one there is" } else { "those there are" };
+    format!("no {role} called {name:?} in any window's tree: {is} {}{more}", said.join(", "))
 }
 
 /// The lines `find` says for the nodes of `role` and `name` in the
@@ -473,11 +496,8 @@ fn none_found(role: &str, name: &str) -> String {
 ///
 /// When a tree cannot be had, or no node matches.
 pub fn find_lines(driver: &mut Driver, role: &str, name: &str) -> Result<Vec<String>, String> {
-    let found = found_in_windows(driver, role, name)?;
-    if found.is_empty() {
-        return Err(none_found(role, name));
-    }
-    Ok(found.iter().map(|(_, node)| node.line()).collect())
+    let (first, others) = found_in_windows(driver, role, name)?;
+    Ok(std::iter::once(first).chain(others).map(|(_, node)| node.line()).collect())
 }
 
 /// The line `focus` says: `focus`, the role and the name of the node that
@@ -510,13 +530,9 @@ pub fn focus_line(driver: &mut Driver) -> Result<String, String> {
 ///
 /// When a tree cannot be had, or no node matches.
 pub fn click_on(driver: &mut Driver, button: Button, role: &str, name: &str) -> Result<(), String> {
-    let found = found_in_windows(driver, role, name)?;
-    let Some(((left, top), first)) = found.first() else {
-        return Err(none_found(role, name));
-    };
-    let (x, y) = first.center();
+    let (x, y) = middle_of(driver, role, name)?;
     send(driver, |input| {
-        input.pointer_to(f64::from(*left) + x, f64::from(*top) + y)?;
+        input.pointer_to(x, y)?;
         press_and_release(input, button)
     })
 }
@@ -533,16 +549,8 @@ pub fn drag_between(
     from: &(String, String),
     to: &(String, String),
 ) -> Result<(), String> {
-    let middle = |driver: &mut Driver, (role, name): &(String, String)| {
-        let found = found_in_windows(driver, role, name)?;
-        let Some(((left, top), first)) = found.first() else {
-            return Err(none_found(role, name));
-        };
-        let (x, y) = first.center();
-        Ok((f64::from(*left) + x, f64::from(*top) + y))
-    };
-    let start = middle(driver, from)?;
-    let end = middle(driver, to)?;
+    let start = middle_of(driver, &from.0, &from.1)?;
+    let end = middle_of(driver, &to.0, &to.1)?;
     let left = Button::Left.code().into();
     send(driver, |input| {
         input.pointer_to(start.0, start.1)?;
@@ -601,23 +609,35 @@ fn text_input_said(said: &TextInputSaid) -> String {
     )
 }
 
-/// Each node of a role and a name in the trees of the windows, in the
-/// order of the windows, with the place of its window on the desktop.
-/// A window that has no tree has no node.
+/// The middle on the desktop of the first node of `role` and `name` in the
+/// trees of the windows.
+fn middle_of(driver: &mut Driver, role: &str, name: &str) -> Result<(f64, f64), String> {
+    let (((left, top), node), _) = found_in_windows(driver, role, name)?;
+    let (x, y) = node.center();
+    Ok((f64::from(left) + x, f64::from(top) + y))
+}
+
+/// The nodes of `role` and `name` in the trees of the windows, in the order
+/// of the windows: the first, and those after it. A window that has no tree
+/// has no node.
 fn found_in_windows(
     driver: &mut Driver,
     role: &str,
     name: &str,
-) -> Result<Vec<(Corner, Found)>, String> {
+) -> Result<(OnDesktop, Vec<OnDesktop>), String> {
     let mut all = Vec::new();
     for window in driver.said().windows {
         let tree = driver.tree(window.number, TREE_PATIENCE).map_err(|why| why.to_string())?;
         let Some(tree) = tree else { continue };
-        let nodes = tree::find(&tree.json, role, name)
+        let nodes = tree::of_role(&tree.json, role)
             .map_err(|why| format!("the window {}: {why}", window.number))?;
         all.extend(nodes.into_iter().map(|node| (tree.at, node)));
     }
-    Ok(all)
+    let (found, others): (Vec<_>, Vec<_>) =
+        all.into_iter().partition(|(_, node)| node.name == name);
+    let mut found = found.into_iter();
+    let first = found.next().ok_or_else(|| none_found(role, name, &others))?;
+    Ok((first, found.collect()))
 }
 
 /// Sends what `how` has the test input send, and has the window server
@@ -824,6 +844,24 @@ mod tests {
         assert_eq!(parsed("click heading Notes").unwrap(), click);
         assert!(parsed("find button").unwrap_err().contains("a role and a name"));
         assert!(parsed("find").is_err());
+    }
+
+    #[test]
+    fn a_node_that_is_not_there_is_told_with_what_is() {
+        let nodes = |names: &[&str]| -> Vec<OnDesktop> {
+            let node =
+                |name: &&str| Found { role: "heading".into(), name: (*name).into(), at: [0.0; 4] };
+            names.iter().map(|name| ((0, 0), node(name))).collect()
+        };
+        let said = |names: &[&str]| none_found("heading", "Count: 2", &nodes(names));
+        assert_eq!(said(&[]), "no heading in any window's tree, and so none called \"Count: 2\"");
+        let none = "no heading called \"Count: 2\" in any window's tree: ";
+        assert_eq!(said(&["Count: 1"]), format!("{none}the one there is \"Count: 1\""));
+        assert_eq!(said(&["A", ""]), format!("{none}those there are \"A\", \"\""));
+        let many = said(&["é"; 10]);
+        assert!(many.ends_with(", \"é\" and 2 more"), "{many}");
+        let long = said(&[&"é".repeat(61)]);
+        assert!(long.ends_with(&format!(" \"{}\"...", "é".repeat(60))), "{long}");
     }
 
     #[test]

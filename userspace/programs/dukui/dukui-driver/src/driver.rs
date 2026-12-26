@@ -10,6 +10,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use sysapi::desktop;
 use sysapi::poll::wait_readable;
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
 use wayland_client::protocol::wl_registry;
@@ -57,7 +58,7 @@ impl fmt::Display for Error {
             Error::NoServer(why) => write!(
                 f,
                 "cannot connect to the window server: {why} (WAYLAND_DISPLAY names its socket \
-                 in XDG_RUNTIME_DIR)"
+                 in XDG_RUNTIME_DIR; without it, you have to be signed in at the screen)"
             ),
             Error::NoTestInput => f.write_str(
                 "the window server offers no test input: only the windowd of a test image does",
@@ -192,13 +193,20 @@ pub struct Driver {
 
 impl Driver {
     /// Connects to the window server the environment names
-    /// (`WAYLAND_DISPLAY`), binds the test input and takes in the
+    /// (`WAYLAND_DISPLAY`), or else to that of the newest desktop the
+    /// person is signed in to, binds the test input and takes in the
     /// first batch of events: the windows that are mapped.
     ///
     /// # Errors
     ///
     /// When there is no window server, or it offers no test input.
     pub fn connect() -> Result<Driver, Error> {
+        let named = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+        if !named && let Some(stream) = desktop::connect_newest(desktop::WINDOW_SERVER_SOCKET) {
+            return Driver::from_socket(stream);
+        }
         let connection =
             Connection::connect_to_env().map_err(|why| Error::NoServer(why.to_string()))?;
         Driver::start(connection)

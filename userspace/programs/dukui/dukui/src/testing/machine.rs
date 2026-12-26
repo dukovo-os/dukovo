@@ -20,8 +20,6 @@ use crate::access::Role;
 const APP: &str = "DUKOVO_TEST_APP";
 /// The test program that reaches the desktop, which a test machine has.
 const DRIVER: &str = "dukui-driver";
-/// The window server's socket where a signed-in person's desktop listens.
-const DESKTOP: &str = "wayland-0";
 /// How long an element or the app's window is waited for.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The time between two looks.
@@ -83,12 +81,7 @@ impl MachineApp {
     /// Runs the driver with `words` and gives what it wrote on standard
     /// error when it did not do what was asked.
     fn run(&self, words: &[&str]) -> Result<(), String> {
-        let mut driver = Command::new(&self.driver);
-        driver.args(words);
-        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-            driver.env("WAYLAND_DISPLAY", DESKTOP);
-        }
-        match driver.output() {
+        match Command::new(&self.driver).args(words).output() {
             Ok(done) if done.status.success() => Ok(()),
             Ok(done) => Err(String::from_utf8_lossy(&done.stderr).trim_end().to_string()),
             Err(why) => Err(format!("cannot run {DRIVER}: {why}")),

@@ -5,7 +5,7 @@
 //! builds at once or when it is let go, and one with Cargo itself.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use app_build::cargo::Package;
@@ -71,6 +71,12 @@ fn files_age() {
     std::thread::sleep(2 * files::FINE_TICK);
 }
 
+/// What the copy `program` of a build's writes to its standard output.
+fn said_by(program: &Path) -> Vec<u8> {
+    let program = kept::start(Command::new(program).stdout(Stdio::piped())).unwrap();
+    program.wait_with_output().unwrap().stdout
+}
+
 #[test]
 fn cargo_builds_what_changed_and_says_what_is_wrong_where() {
     let folder = Scratch::new("watch-cargo");
@@ -86,10 +92,7 @@ fn cargo_builds_what_changed_and_says_what_is_wrong_where() {
     let project = Project::start(folder, commands, false);
     project.begins(&[]);
     let said = |project: &Project| match project.next() {
-        News::Built { programs, .. } => {
-            let program = kept::start(Command::new(&programs[0]).stdout(Stdio::piped()));
-            program.unwrap().wait_with_output().unwrap().stdout
-        }
+        News::Built { programs, .. } => said_by(&programs[0]),
         other => panic!("{other:?}"),
     };
     assert_eq!(said(&project).trim_ascii(), b"one");
@@ -166,8 +169,7 @@ impl Project {
     fn says(&self) -> String {
         match self.next() {
             News::Built { programs, .. } => {
-                let said = Command::new(&programs[0]).output().unwrap().stdout;
-                String::from_utf8(said).unwrap().trim().to_string()
+                String::from_utf8(said_by(&programs[0])).unwrap().trim().to_string()
             }
             other => panic!("{other:?} and not a program"),
         }
