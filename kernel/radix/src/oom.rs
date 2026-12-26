@@ -55,7 +55,7 @@ use radix_sync::{Mutex, SpinLock};
 
 use crate::domains::{self, DomainRef, OomClass};
 use crate::fs::writeback::{self, Reclaimed};
-use crate::sched::{self, Options, Policy, wait};
+use crate::sched::{self, Name, Options, Policy, wait};
 
 /// How long the policy waits for the page cache, and then for the swap
 /// thread, to give back pages. A program that waits a second is better off
@@ -238,6 +238,34 @@ impl fmt::Display for Holders {
     }
 }
 
+/// The domains with the most memory in use, for the log: eight, about what
+/// one record holds. A domain's memory counts for those above it too.
+struct Largest;
+
+impl fmt::Display for Largest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut largest = [const { None::<(u64, Name)> }; 8];
+        domains::for_each(|domain| {
+            // The root's is all there is.
+            if domain.parent().is_none() {
+                return;
+            }
+            let mut next = Some((domain.usage_pages(), *domain.name()));
+            for place in &mut largest {
+                if next.map(|(pages, _)| pages) > place.map(|(pages, _)| pages) {
+                    core::mem::swap(place, &mut next);
+                }
+            }
+        });
+        let mut between = "";
+        for (pages, name) in largest.iter().flatten() {
+            write!(f, "{between}{name} {pages}")?;
+            between = ", ";
+        }
+        Ok(())
+    }
+}
+
 /// The domain to stop: the lowest class below `system`, then the most
 /// memory used. Domains being stopped already are left out, and so are
 /// those without threads of their own, as stopping one frees nothing
@@ -301,6 +329,7 @@ fn stop(victim: &DomainRef) {
         radix_vfs::unwritten::held_pages()
     );
     warn!("Out of memory: pages held: {Holders}");
+    warn!("Out of memory: pages in use by domain: {Largest}");
     STOPS.fetch_add(1, Ordering::AcqRel);
     STOPPED_AT.store(sched::now_ns(), Ordering::Relaxed);
     let stopped = stop_threads(victim, true);
