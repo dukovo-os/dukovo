@@ -156,9 +156,16 @@ mod tests {
         })
         .unwrap();
         notices.follow(&[folder.path().into()].into()).unwrap();
-        folder.write("target/a.o", "two");
-        folder.write("target/b.o", "two");
-        assert!(heard.recv_timeout(Duration::from_millis(300)).is_err());
+        // macOS may tell of the folder that was made just before this, however
+        // late: that comes once, and what a write gives comes each time.
+        let is_silent = || heard.recv_timeout(Duration::from_millis(300)).is_err();
+        let passes_over = (0..5).any(|_| {
+            while !is_silent() {}
+            folder.write("target/a.o", "two");
+            folder.write("target/b.o", "two");
+            is_silent()
+        });
+        assert!(passes_over);
         folder.write("main.rs", "");
         heard.recv_timeout(COMES).unwrap();
     }

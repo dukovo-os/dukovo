@@ -1858,7 +1858,7 @@ _target/userspace/_).
 		first of them in a run packs the bundles, and so are those of
 		DukUI's windows, whose programs the first of them builds; tests
 		that together take longer than a share are split. CI
-		runs the boot tests in up to twenty-four jobs this way. It needs
+		runs the boot tests in up to thirty-two jobs this way. It needs
 		*boot*.
 
 	*--affected* _commit_
@@ -1870,7 +1870,7 @@ _target/userspace/_).
 		_tools/xtask/src/test/cases/_ adds that test; a path that tests
 		name in _tools/xtask/src/test/covers.txt_ adds them; any other
 		path, and one the kernel, the C library, Spark, the harness or
-		CI holds, adds a broad sample of about 18 minutes. When any test
+		CI holds, adds a broad sample of about 26 minutes. When any test
 		runs, the smoke tests and every test _covers.txt_ does not name
 		run too. It prints each changed file and what it adds. It needs
 		*boot*, and goes with *--shard* and *--list*, which then name
@@ -1879,7 +1879,7 @@ _target/userspace/_).
 	*--plan*
 		With *--affected*, run nothing: print how many of CI's machines
 		the chosen tests need, one for each ten minutes of them by
-		_times.txt_ and at most twenty-four, as _parts=_ and _shards=_
+		_times.txt_ and at most thirty-two, as _parts=_ and _shards=_
 		lines for _$GITHUB_OUTPUT_.
 
 	*--list*

@@ -44,8 +44,9 @@
 //! a stream socket's connection that has not ended: that one is closed,
 //! its FIN sent, and left to its interface as an orphan (`net::Orphan`),
 //! which goes once the connection has, or is reset after a minute. A
-//! connection with bytes no one read is reset at the close instead, and
-//! an orphan that receives bytes is reset then, as on Linux.
+//! connection with bytes no one read is reset at the close instead, after
+//! what the program wrote, and an orphan that receives bytes is reset
+//! then, as on Linux.
 //!
 //! A datagram socket joins multicast groups on one interface each
 //! (`socket_group`, ADR 0336): its part there takes the group's
@@ -2802,6 +2803,17 @@ fn release_part(part: Part, connected: bool, port: &mut Option<Held>) {
             memory::end_ping(&mut stack, handle, leases, interface.name.as_str());
         }
         Leases::Tcp(leases) => {
+            // A reset drops what the connection has yet to send. What the
+            // program wrote goes first, as Linux sends it in the write: a
+            // server that answers and closes with bytes unread gives its
+            // answer, also when the thread of its card has not sent it yet.
+            if stack.socket::<tcp::Socket<'static>>(handle).is_some_and(|socket| {
+                socket.send_queue() > 0 && (!connected || socket.recv_queue() > 0)
+            }) {
+                drop(stack);
+                interface.send_now();
+                stack = interface.stack.lock();
+            }
             let open = stack.socket_mut::<tcp::Socket<'static>>(handle).is_some_and(|socket| {
                 match socket.state() {
                     tcp::State::Closed | tcp::State::Listen => false,

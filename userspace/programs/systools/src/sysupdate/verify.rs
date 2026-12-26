@@ -34,6 +34,17 @@ pub const LAST: &str = "/system/state/sysupdate/verified";
 /// How long updated waits between verifies.
 pub const EVERY_SECONDS: i64 = 7 * 24 * 60 * 60;
 
+/// Why a slot is not verified.
+#[derive(Debug)]
+pub enum Unverified {
+    /// Nothing was compared: a system without a network, say, has no signed
+    /// list to be had when Rescue holds another release. It says nothing of
+    /// the slot's files.
+    NotCompared(Fail),
+    /// The slot is not the release that its signed list names.
+    Differs(Fail),
+}
+
 /// `sysupdate verify [REPOSITORY|FILE]`.
 ///
 /// # Errors
@@ -41,12 +52,26 @@ pub const EVERY_SECONDS: i64 = 7 * 24 * 60 * 60;
 /// If no signed list of the running release can be had, or the slot is
 /// not the release it lists: then the first ten differences.
 pub fn main(repo: Option<&Path>) -> Result<i32, Fail> {
-    let root = place::root()?;
-    let version = stage::running_version(&root)?;
-    let (release, from) = signed_list(&root, &version, repo)?;
+    match verify(repo) {
+        Ok(()) => Ok(0),
+        Err(Unverified::NotCompared(why) | Unverified::Differs(why)) => Err(why),
+    }
+}
+
+/// Reads the running slot back against its signed list, from `repo` or
+/// wherever it is to be had, and keeps when it was last found the same.
+///
+/// # Errors
+///
+/// [`Unverified`].
+pub fn verify(repo: Option<&Path>) -> Result<(), Unverified> {
+    let root = place::root().map_err(Unverified::NotCompared)?;
+    let (release, from) = stage::running_version(&root)
+        .and_then(|version| signed_list(&root, &version, repo))
+        .map_err(Unverified::NotCompared)?;
     let named = place::named(&root, root.running);
     stage::say(&format!("reading {named} back against the signed list from {from}"));
-    stage::check(&root.slot(root.running), &release)?;
+    stage::check(&root.slot(root.running), &release).map_err(Unverified::Differs)?;
     let now = util::now_ns() / 1_000_000_000;
     if let Some(dir) = Path::new(LAST).parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -56,7 +81,7 @@ pub fn main(repo: Option<&Path>) -> Result<i32, Fail> {
         "sysupdate: {named} is the release its signed list names: {} entries read back",
         release.files.len()
     );
-    Ok(0)
+    Ok(())
 }
 
 /// Whether a week has passed since the last verify, by [`LAST`].
@@ -126,4 +151,15 @@ fn run(program: &str, args: &[&str]) -> bool {
         .args(args)
         .output()
         .is_ok_and(|out| out.status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slot_that_no_list_was_there_for_is_not_said_to_differ() {
+        let nothing = verify(Some(Path::new("/no such repository")));
+        assert!(matches!(nothing, Err(Unverified::NotCompared(_))), "{nothing:?}");
+    }
 }

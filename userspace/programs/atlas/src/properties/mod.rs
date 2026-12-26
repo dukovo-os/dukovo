@@ -270,9 +270,9 @@ pub enum PropertiesCommand {
     Told(Result<(), Failure>),
     /// Ejects the drive, after the questions there may be.
     Eject,
-    /// An answer to the question in front, with the words on its button.
+    /// An answer to the question in front.
     #[command(internal)]
-    Reply(Reply, Text),
+    Reply(Reply),
     /// Asks whether the Trash of the drive is to be emptied.
     #[command(internal)]
     AskEmpty,
@@ -514,7 +514,7 @@ impl Properties {
             PropertiesCommand::Told(Ok(())) => {}
             PropertiesCommand::Told(Err(failure)) => self.refused(&failure),
             PropertiesCommand::Eject => self.eject(cx),
-            PropertiesCommand::Reply(reply, _) => self.replied(&reply, cx),
+            PropertiesCommand::Reply(reply) => self.replied(&reply, cx),
             PropertiesCommand::AskEmpty => self.ask_empty(),
             PropertiesCommand::Everyone(everyone) => self.set_everyone(everyone, cx),
             _ => {}

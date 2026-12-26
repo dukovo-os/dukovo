@@ -354,11 +354,6 @@ pub(crate) trait ListSource {
         None
     }
 
-    /// Whether more than one item is selected.
-    fn selects_several(&self) -> bool {
-        false
-    }
-
     /// The name typing to find knows the item `item` by, read with `owner`,
     /// where `names_rows`.
     fn item_name(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Text> {
@@ -1264,10 +1259,6 @@ where
 
     fn renames(&self) -> Option<&dyn Renames> {
         self.edit_row.as_ref().map(|edit| edit as &dyn Renames)
-    }
-
-    fn selects_several(&self) -> bool {
-        self.selection.as_ref().is_some_and(|(selection, _)| selection.keys().len() > 1)
     }
 
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {

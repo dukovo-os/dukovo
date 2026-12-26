@@ -314,7 +314,7 @@ impl Atlas {
             AtlasCommand::Ask(question) => self.question = Some(question),
             AtlasCommand::TakeBack(act) => self.take_back(act, cx),
             AtlasCommand::Pasted(paste) => self.pasted(paste, cx),
-            AtlasCommand::Reply(reply, _) => self.replied(&reply, cx),
+            AtlasCommand::Reply(reply) => self.replied(&reply, cx),
             AtlasCommand::Choice(choice) => self.obey(choice.then, cx),
             AtlasCommand::Sidebar(said) => self.in_sidebar(said, cx),
             AtlasCommand::ToFavorite { place, from, is_gone } => {

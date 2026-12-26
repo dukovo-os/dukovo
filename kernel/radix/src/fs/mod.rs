@@ -1504,6 +1504,10 @@ impl FileSystem for Subtree {
         self.inner.is_dirty()
     }
 
+    fn is_syncing(&self) -> bool {
+        self.inner.is_syncing()
+    }
+
     fn is_due(&self) -> bool {
         self.inner.is_due()
     }

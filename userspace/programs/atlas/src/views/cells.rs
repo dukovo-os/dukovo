@@ -144,7 +144,7 @@ pub fn renaming(list: ListId) -> RowEdit<Atlas, Name, AtlasCommand> {
         .check(move |atlas: &Atlas, key: &Name, name: &str| atlas.wrong_name(list, key, name))
         .tab_goes_on()
         .slow_press(false)
-        .one_only()
+        .by_window()
         .on_cancel(move |key| Some(says(list, OnList::KeptName(key))))
 }
 

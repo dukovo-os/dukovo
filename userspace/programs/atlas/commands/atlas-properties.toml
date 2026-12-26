@@ -133,7 +133,8 @@ args = [{ name = "value", type = "native" }]
 value = "value"
 
 [internal.reply]
-args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
+args = [{ name = "value", type = "native" }]
+value = "value"
 
 [internal.ask-empty]
 

@@ -956,6 +956,18 @@ static void identity(void) {
 	CHECK(r.got == 1 && r.count == 0 && r.has_credentials && (r.flags & MSG_CTRUNC));
 	CHECK(read(pipe_fds[0], buffer, sizeof(buffer)) == 0);
 	close(pipe_fds[0]);
+	// With room for one of two after them, the other is closed.
+	CHECK(pipe(pipe_fds) == 0);
+	int two[2] = {file, pipe_fds[1]};
+	CHECK(send_message(p[0], NULL, "d", 1, two, 2, NULL) == 1);
+	close(pipe_fds[1]);
+	receive(p[1], buffer, sizeof(buffer),
+			CMSG_SPACE(sizeof(struct ucred)) + CMSG_LEN(sizeof(int)), 0, &r);
+	CHECK(r.got == 1 && r.count == 1 && r.has_credentials && (r.flags & MSG_CTRUNC));
+	CHECK(fcntl(r.fds[0], F_GETFD) != -1);
+	close(r.fds[0]);
+	CHECK(read(pipe_fds[0], buffer, sizeof(buffer)) == 0);
+	close(pipe_fds[0]);
 	close(file);
 	unlink("/tmp/datagram-passed");
 	// A process may send its own credentials, which the receiver gets, and
