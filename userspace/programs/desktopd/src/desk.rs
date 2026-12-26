@@ -1817,16 +1817,15 @@ impl Model for Desk {
                 }
             }
             DeskCommand::Told(event) => self.told(event, cx),
-            DeskCommand::Apps(Ok(list)) => {
+            DeskCommand::Apps(list) => {
                 self.apps_listed = true;
-                self.listed(list, cx);
+                match list {
+                    Ok(list) => self.listed(list, cx),
+                    Err(why) => log::say(&why),
+                }
                 cx.send(&Shared::<DesktopFiles>::of_app(), DesktopFilesCommand::AppsChanged);
             }
             DeskCommand::ListLate => self.list_late = true,
-            DeskCommand::Apps(Err(why)) => {
-                self.apps_listed = true;
-                log::say(&why);
-            }
             DeskCommand::Pages(Ok(pages)) => {
                 self.pages = pages;
                 self.index_pages();

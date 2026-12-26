@@ -6,8 +6,9 @@
 //!
 //! [`request`] asks for one kind and [`all_request`] for every kind that
 //! some app opens. The answer, which [`read`] reads, has a `kind` line for
-//! each with its `opener` lines after it, and `end`. An `error` line says
-//! why there is none.
+//! each, and after it the `opener` lines of its apps, or an `as` line with a
+//! kind before it that the same apps open: a thousand kinds are opened in a
+//! dozen ways. `end` comes last. An `error` line says why there is no answer.
 //!
 //! [`choose_request`] makes an app the one that opens a kind, which bundled
 //! has the person say yes to unless Settings or Atlas asks. It is answered
@@ -17,6 +18,7 @@
 pub mod ask;
 
 use std::io::{self, BufRead};
+use std::sync::Arc;
 
 use manifest::bundle::launchers::NAME_MAX;
 use manifest::bundle::opens::{RELATED_MAX, TYPE_MAX, check_related, check_scheme, check_type};
@@ -127,8 +129,9 @@ pub struct Openers {
     /// nobody knows.
     pub words: String,
     /// The apps: the one that opens it by itself, then those that name the
-    /// kind, then those that name one it is a kind of.
-    pub apps: Vec<Opener>,
+    /// kind, then those that name one it is a kind of. Kinds that the same
+    /// apps open share them.
+    pub apps: Arc<[Opener]>,
 }
 
 impl Openers {
@@ -184,9 +187,18 @@ pub fn check_kind(kind: &str) -> Result<(), String> {
 #[must_use]
 pub fn write(kinds: &[Openers]) -> Vec<u8> {
     let mut out = String::new();
+    // Those whose apps were written, each with others than the rest.
+    let mut written: Vec<&Openers> = Vec::new();
     for kind in kinds {
         out += &format!("kind\t{}\t{}\n", kind.kind, field(&kind.words, WORDS_MAX));
-        for app in &kind.apps {
+        if let Some(same) = written.iter().find(|before| before.apps == kind.apps) {
+            out += &format!("as\t{}\n", same.kind);
+            continue;
+        }
+        if !kind.apps.is_empty() {
+            written.push(kind);
+        }
+        for app in &*kind.apps {
             let fields = [
                 "opener",
                 &app.launcher,
@@ -217,11 +229,19 @@ pub fn write(kinds: &[Openers]) -> Vec<u8> {
 /// it says, and when a line is not of an answer.
 pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Openers>> {
     let mut kinds: Vec<Openers> = Vec::new();
+    // The apps of the last kind, until all are there, and the places of the
+    // kinds that came with apps of their own.
+    let (mut apps, mut own) = (Vec::new(), Vec::new());
     while let Some(line) = line(input)? {
         if let Some(why) = line.strip_prefix("error ") {
             return Err(io::Error::other(field(why, LINE_MAX)));
         }
         let fields: Vec<&str> = line.split('\t').collect();
+        if !apps.is_empty() && matches!(fields[0], "kind" | "end") {
+            let last = kinds.last_mut().ok_or_else(|| bad("an app of no kind"))?;
+            last.apps = std::mem::take(&mut apps).into();
+            own.push(kinds.len() - 1);
+        }
         match fields.as_slice() {
             ["changed"] => {}
             ["end"] => return Ok(kinds),
@@ -231,11 +251,20 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Openers>> {
                 }
                 check_kind(kind).map_err(bad)?;
                 let words = text(words, WORDS_MAX)?;
-                kinds.push(Openers { kind: (*kind).into(), words, apps: Vec::new() });
+                kinds.push(Openers { kind: (*kind).into(), words, apps: Arc::default() });
             }
-            ["opener", rest @ ..] => {
-                let last = kinds.last_mut().filter(|kind| kind.apps.len() < OPENERS_MAX);
-                last.ok_or_else(|| bad("an app of no kind"))?.apps.push(opener(rest)?);
+            ["as", before] if apps.is_empty() => {
+                let same = own.iter().map(|at| &kinds[*at]).find(|kind| kind.kind == *before);
+                let same = same.ok_or_else(|| bad("the apps of a kind that has none"))?;
+                let same = Arc::clone(&same.apps);
+                let last = kinds.last_mut().filter(|kind| kind.apps.is_empty());
+                last.ok_or_else(|| bad("the apps of no kind"))?.apps = same;
+            }
+            ["opener", rest @ ..]
+                if kinds.last().is_some_and(|kind| kind.apps.is_empty())
+                    && apps.len() < OPENERS_MAX =>
+            {
+                apps.push(opener(rest)?);
             }
             _ => return Err(bad("a line that is not of the apps that open a kind")),
         }
@@ -308,7 +337,7 @@ mod tests {
     }
 
     fn openers(kind: &str, words: &str, apps: Vec<Opener>) -> Openers {
-        Openers { kind: kind.into(), words: words.into(), apps }
+        Openers { kind: kind.into(), words: words.into(), apps: apps.into() }
     }
 
     #[test]
@@ -325,6 +354,31 @@ mod tests {
         assert_eq!(read_back[1].first(), None);
         assert_eq!(openers("text/plain", "", vec![nano()]).first(), None, "none by itself");
         assert_eq!(read(&mut write(&[]).as_slice()).unwrap(), []);
+    }
+
+    #[test]
+    fn the_apps_that_open_many_kinds_are_said_and_kept_once() {
+        let kinds = [
+            openers("video/mp4", "MP4 video", vec![player(), nano()]),
+            openers("text/plain", "Text", vec![nano()]),
+            openers("video/webm", "WebM video", vec![player(), nano()]),
+            openers("application/x-odd", "Odd file", Vec::new()),
+            openers("text/x-rust", "Rust source", vec![nano()]),
+        ];
+        let lines = String::from_utf8(write(&kinds)).unwrap();
+        assert_eq!(lines.matches("opener\t").count(), 3, "{lines}");
+        assert!(lines.contains("kind\tvideo/webm\tWebM video\nas\tvideo/mp4\n"), "{lines}");
+        let read_back = read(&mut lines.as_bytes()).unwrap();
+        assert_eq!(read_back, kinds);
+        assert!(Arc::ptr_eq(&read_back[0].apps, &read_back[2].apps));
+        for bad in [
+            lines.replace("as\tvideo/mp4", "as\tvideo/ogg"),
+            lines.replace("as\tvideo/mp4", "as\tapplication/x-odd"),
+            lines.replace("as\tvideo/mp4", "as\tvideo/mp4\nas\ttext/plain"),
+            format!("as\tvideo/mp4\n{lines}"),
+        ] {
+            assert!(read(&mut bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]

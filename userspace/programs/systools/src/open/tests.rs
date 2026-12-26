@@ -131,7 +131,8 @@ fn text(step: Option<Step>) -> Openers {
     Openers {
         kind: "text/plain".into(),
         words: "Text document".into(),
-        apps: vec![opener("org.example.notes/main", "Notes", step), opener("nano", "nano", None)],
+        apps: [opener("org.example.notes/main", "Notes", step), opener("nano", "nano", None)]
+            .into(),
     }
 }
 
@@ -140,11 +141,12 @@ fn an_app_is_named_by_any_of_its_names_that_only_it_has() {
     let pictures = Openers {
         kind: "image/png".into(),
         words: "PNG picture".into(),
-        apps: vec![
+        apps: [
             opener("org.example.notes/main", "Notes", None),
             opener("org.example.notes/sketch", "Sketch", None),
             opener("net.example.draw/main", "Draw", None),
-        ],
+        ]
+        .into(),
     };
     let kinds = [text(None), pictures];
     let is = |word: &str| named(word, &kinds).map(|opener| opener.launcher);

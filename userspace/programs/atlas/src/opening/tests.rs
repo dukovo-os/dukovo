@@ -59,7 +59,10 @@ fn opener(launcher: &str, name: &str, step: Option<Step>) -> Opener {
 /// Pages opens texts, nano can, and Paint is there for pictures.
 fn table() -> Table {
     let pages = opener("org.example.pages/pages", "Pages", Some(Step::Person));
-    let kind = |kind: &str, apps| Openers { kind: kind.into(), words: String::new(), apps };
+    let kind = |kind: &str, apps: Vec<Opener>| {
+        let apps = apps.into();
+        Openers { kind: kind.into(), words: String::new(), apps }
+    };
     let texts = kind("text/plain", vec![pages, opener("nano", "Text editor", None)]);
     let paint = opener("org.example.paint/paint", "Paint", None);
     let nano = Launcher { id: "nano".into(), ..Launcher::default() };

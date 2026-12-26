@@ -484,7 +484,7 @@ fn with_openers() -> Files {
         step: None,
         related: Vec::new(),
     };
-    let text = Openers { kind: "text/plain".into(), words: String::new(), apps: vec![notes] };
+    let text = Openers { kind: "text/plain".into(), words: String::new(), apps: [notes].into() };
     let table = Table::of(vec![text], []);
     files.stage.app.run(DesktopFilesCommand::Openers(Some(table)));
     files.stage.app.settle();

@@ -28,7 +28,7 @@ fn words(openers: &Openers) -> String {
 /// Why no app opens a file or link that is of the kind of `openers`.
 pub(super) fn no_app(openers: &Openers) -> String {
     let words = words(openers);
-    match openers.apps.as_slice() {
+    match &*openers.apps {
         [] => format!("no app here opens it: {words}"),
         apps => {
             let names: Vec<String> = apps.iter().map(named).collect();
@@ -136,7 +136,7 @@ pub(super) fn kind(openers: &Openers, at: At) -> String {
 /// The app that opens it by itself, why, and the others.
 fn apps(openers: &Openers, at: At) -> String {
     let Some(first) = openers.first() else {
-        let why = match (openers.apps.as_slice(), at) {
+        let why = match (&*openers.apps, at) {
             ([], At::Desktop) => "No app here opens it.",
             ([], At::Console) => "Nothing that runs in a terminal opens it.",
             _ => "Nothing opens it by itself: open --default chooses.",

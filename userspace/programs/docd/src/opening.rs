@@ -207,13 +207,13 @@ impl Handing {
     /// The app that `asked` names, whatever it opens.
     fn any_opener(&self, asked: &With) -> Result<Opener, Refused> {
         let kinds = self.bundled.all_openers().map_err(|e| Refused::Failed(why(&e)))?;
-        let mut rows = kinds.into_iter().flat_map(|kind| kind.apps);
+        let mut rows = kinds.iter().flat_map(|kind| &*kind.apps);
         let first = rows.find(|opener| is_with(opener, asked)).ok_or(Refused::NoApp)?;
         // It is asked for a file of a kind it does not name: nothing goes
         // along, and it may change it if it changes any.
         let is_same = |opener: &Opener| opener.launcher == first.launcher && opener.change;
-        let change = first.change || rows.any(|opener| is_same(&opener));
-        Ok(Opener { change, step: None, related: Vec::new(), ..first })
+        let change = first.change || rows.any(is_same);
+        Ok(Opener { change, step: None, related: Vec::new(), ..first.clone() })
     }
 
     // What goes along.
@@ -269,8 +269,8 @@ impl Handing {
     pub fn with_along(&self, key: &AppKey, entry: Entry) -> (Entry, String) {
         let related = || -> io::Result<Vec<String>> {
             let openers = self.openers_of(&look(&entry.place)?, entry.name())?;
-            let own = openers.apps.into_iter().find(|opener| key_of(opener).as_ref() == Some(key));
-            Ok(own.map_or_else(Vec::new, |opener| opener.related))
+            let own = openers.apps.iter().find(|opener| key_of(opener).as_ref() == Some(key));
+            Ok(own.map_or_else(Vec::new, |opener| opener.related.clone()))
         };
         // An app that says nothing of the kind gets the file alone.
         let related = if entry.folder { Vec::new() } else { related().unwrap_or_default() };

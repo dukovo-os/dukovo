@@ -439,8 +439,12 @@ that an app brings is found by its ending; it may be empty.
 ```
 kind\tKIND\tWORDS
 opener\tLAUNCHER\tKEY|-\tedit|view\tterminal|window\tSTEP|-\tNAME[\tRELATED...]
+as\tKIND
 end
 ```
+
+In place of its *opener* lines a kind can have *as* and the kind before it that
+the same apps open, for the same reasons.
 
 The first *opener* of a kind opens it by itself if it has a _STEP_, the one
 that chose it:

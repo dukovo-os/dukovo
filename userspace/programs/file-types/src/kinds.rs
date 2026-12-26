@@ -3,6 +3,7 @@
 
 //! The list of kinds and what a file's name says.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -397,7 +398,7 @@ impl Kinds {
     /// [`ANYTHING`]. `application/*` is no group, since nothing is alike in
     /// it. A type that the list has not is a kind of its group.
     #[must_use]
-    pub fn opened_as(&self, name: &str) -> Vec<String> {
+    pub fn opened_as<'a>(&self, name: &'a str) -> Vec<Cow<'a, str>> {
         self.opened_as_brought(name, |_| None)
     }
 
@@ -405,11 +406,11 @@ impl Kinds {
     /// `parent` gives what a type that the list has not is a kind of.
     #[must_use]
     pub fn opened_as_brought<'a>(
-        &'a self,
+        &self,
         name: &'a str,
         parent: impl Fn(&str) -> Option<&'a str>,
-    ) -> Vec<String> {
-        let mut types: Vec<String> = Vec::new();
+    ) -> Vec<Cow<'a, str>> {
+        let mut types: Vec<Cow<'a, str>> = Vec::new();
         let mut next = Some(name);
         while let Some(name) = next.filter(|_| types.len() < PARENTS_MAX) {
             let kind = self.by_type(name);
@@ -417,7 +418,7 @@ impl Kinds {
             if types.iter().any(|before| before == name) {
                 break;
             }
-            types.push(name.to_owned());
+            types.push(Cow::Borrowed(name));
             next = match kind {
                 Some(kind) => kind.parent.map(Place::word),
                 None => parent(name),
@@ -425,12 +426,12 @@ impl Kinds {
         }
         for i in 0..types.len() {
             let group = types[i].split('/').next().filter(|group| *group != "application");
-            let group = group.map(|group| format!("{group}/*"));
+            let group = group.map(|group| Cow::Owned(format!("{group}/*")));
             types.extend(group.filter(|group| !types.contains(group)));
         }
         if types[0] != ANYTHING {
             types.retain(|name| name != ANYTHING);
-            types.push(ANYTHING.to_owned());
+            types.push(Cow::Borrowed(ANYTHING));
         }
         types
     }

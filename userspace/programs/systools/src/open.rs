@@ -422,7 +422,7 @@ fn every() -> Result<Vec<Openers>, Fail> {
 /// The app that `word` names among those of `kinds`: by its launcher, its
 /// bundle, the last part of that or what people call it.
 fn named(word: &str, kinds: &[Openers]) -> Result<Opener, Fail> {
-    let all = || kinds.iter().flat_map(|kind| &kind.apps);
+    let all = || kinds.iter().flat_map(|kind| &*kind.apps);
     let bundle =
         |opener: &Opener| opener.launcher.split_once('/').map(|(bundle, _)| bundle.to_owned());
     let by: [&dyn Fn(&Opener) -> bool; 4] = [

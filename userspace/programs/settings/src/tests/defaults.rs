@@ -56,7 +56,7 @@ fn opened(choices: &BTreeMap<String, String>) -> Vec<Openers> {
             }
             None => apps[0].step = Some(Step::System),
         }
-        Openers { kind: kind.into(), words: String::new(), apps }
+        Openers { kind: kind.into(), words: String::new(), apps: apps.into() }
     });
     kinds.collect()
 }

@@ -63,11 +63,11 @@ fn opened(
     let system = system();
     let apps = Apps::new(file_types::system(), &system, bundles);
     let openers = apps.openers((kind, Some(name)), at, mine, everyones).unwrap();
-    let said = |app: Opener| match app.step {
+    let said = |app: &Opener| match app.step {
         Some(step) => format!("{} {step:?}", app.launcher),
-        None => app.launcher,
+        None => app.launcher.clone(),
     };
-    openers.apps.into_iter().map(said).collect()
+    openers.apps.iter().map(said).collect()
 }
 
 fn on_desktop(bundles: &[Arc<Declared>], kind: &str) -> Vec<String> {
@@ -250,7 +250,7 @@ fn a_kind_without_a_parent_is_one_of_what_its_bytes_told() {
     let none = Choices::default();
     let of = |kind: &str| {
         let of = apps.openers((kind, Some("a.skt")), At::Desktop, &none, &none).unwrap();
-        of.apps.into_iter().map(|app| app.launcher).collect::<Vec<_>>()
+        of.apps.iter().map(|app| app.launcher.clone()).collect::<Vec<_>>()
     };
     assert_eq!(of("text/plain"), ["org.example.sketch/main", "nano"]);
     assert_eq!(of(ANYTHING), ["org.example.sketch/main"]);
@@ -304,6 +304,30 @@ fn all_kinds_are_those_that_some_app_names() {
     // The lines read back, whatever the list's words are.
     let lines = launchers::openers::write(&all);
     assert_eq!(launchers::openers::read(&mut lines.as_slice()).unwrap(), all);
+}
+
+#[test]
+fn all_kinds_are_opened_as_each_is_when_it_is_asked_for() {
+    let bundles = [
+        bundle("org.example.code", r#""text/x-python", "text/x-shellscript""#),
+        bundle("org.example.pictures", r#""image/*", "image/gif""#),
+        bundle("org.example.texts", r#""text/*""#),
+        brings("org.example.sketch", "application/x-sketch", r#""skt""#, ""),
+    ];
+    let system = system();
+    let apps = Apps::new(file_types::system(), &system, &bundles);
+    let (mut mine, mut everyones) = (Choices::default(), Choices::default());
+    // One for a kind that no app names, and one for a kind that others are.
+    mine.choose("text/x-csrc", &system[0], 5).unwrap();
+    everyones.choose("text/plain", &system[0], 5).unwrap();
+    let all = apps.all(At::Desktop, &mine, &everyones);
+    for of in &all {
+        assert_eq!(apps.openers((&of.kind, None), At::Desktop, &mine, &everyones).as_ref(), Ok(of));
+    }
+    let of = |kind: &str| all.iter().find(|of| of.kind == kind).unwrap();
+    assert_eq!(of("text/x-csrc").first().unwrap().step, Some(Step::Person));
+    assert_eq!(of("text/x-c++src").first().unwrap().step, Some(Step::Everyone));
+    assert_eq!(of("text/x-python").first().unwrap().launcher, "org.example.code/main");
 }
 
 #[test]

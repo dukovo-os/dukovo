@@ -105,7 +105,8 @@ pub enum DesktopFilesCommand {
     /// The person's own templates were read.
     #[command(internal)]
     Templates(Vec<Template>),
-    /// What opens files may have changed.
+    /// The desktop has a list of the apps, its first or a new one: what
+    /// opens files is to be read.
     #[command(internal)]
     AppsChanged,
     /// It was read, or could not be.
@@ -502,7 +503,6 @@ impl Model for DesktopFiles {
     fn start(&self, cx: &mut ModelCx<DesktopFiles>) {
         if self.follows {
             self.read_templates(cx);
-            cx.run_next(DesktopFilesCommand::AppsChanged);
         }
     }
 

@@ -104,7 +104,7 @@ mod tests {
         let kinds = vec![Openers {
             kind: "image/png".into(),
             words: "PNG picture".into(),
-            apps: vec![app],
+            apps: [app].into(),
         }];
         let (socket, heard) = bundled("all", write(&kinds));
         assert_eq!(all(&socket).unwrap(), kinds);

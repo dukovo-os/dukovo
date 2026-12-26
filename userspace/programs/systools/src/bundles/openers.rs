@@ -11,7 +11,9 @@
 //! by one that an app brings where the list knows neither the kind nor the
 //! name's ending.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use file_types::{ANYTHING, Kind, Kinds};
 use launchers::openers::{At, Opener, Openers, Step, check_kind};
@@ -78,8 +80,8 @@ impl App {
     }
 
     /// The first of `types` that it opens.
-    fn handles(&self, types: &[String]) -> Option<&Handles> {
-        types.iter().find_map(|kind| self.opens.get(kind))
+    fn handles(&self, types: &[Cow<'_, str>]) -> Option<&Handles> {
+        types.iter().find_map(|kind| self.opens.get(&**kind))
     }
 
     fn opener(&self, handles: &Handles, step: Option<Step>) -> Opener {
@@ -189,12 +191,12 @@ struct Brought<'a> {
 }
 
 /// A kind that was asked about.
-struct Asked {
+struct Asked<'a> {
     name: String,
     words: String,
     /// What opens one of these opens it, in this order. None for what no
     /// app opens.
-    types: Vec<String>,
+    types: Vec<Cow<'a, str>>,
 }
 
 /// A kind that an app is to open by itself.
@@ -263,32 +265,34 @@ impl<'a> Apps<'a> {
         })
     }
 
+    /// A kind of the system's list.
+    fn listed(&self, kind: &'static Kind) -> Asked<'a> {
+        let types = if kind.has_apps() { self.kinds.opened_as(kind.name()) } else { Vec::new() };
+        Asked { name: kind.name().into(), words: kind.words().into(), types }
+    }
+
     /// The kind `kind`, or the one an app brings that `name`, the file's,
     /// tells.
-    fn asked(&self, kind: &str, name: Option<&str>) -> Result<Asked, String> {
+    fn asked(&self, kind: &str, name: Option<&str>) -> Result<Asked<'a>, String> {
         check_kind(kind)?;
         if !kind.contains('/') {
             let scheme = one_scheme(kind).to_owned();
-            return Ok(Asked { types: vec![scheme.clone()], name: scheme, words: String::new() });
+            let types = vec![Cow::Owned(scheme.clone())];
+            return Ok(Asked { types, name: scheme, words: String::new() });
         }
         let listed = self.kinds.by_type(kind);
         if let Some(kind) = listed.filter(|kind| !kind.has_apps()) {
-            return Ok(Asked {
-                name: kind.name().into(),
-                words: kind.words().into(),
-                types: vec![],
-            });
+            return Ok(self.listed(kind));
         }
         let named = name.and_then(|name| self.brought_by_name(name));
         let own = named.or_else(|| self.brought(kind).filter(|_| listed.is_none()));
         let Some(own) = own else {
             if kind == ANYTHING {
-                let types = vec![ANYTHING.to_owned()];
+                let types = vec![Cow::Borrowed(ANYTHING)];
                 return Ok(Asked { name: ANYTHING.into(), words: String::new(), types });
             }
             let kind = listed.ok_or_else(|| format!("there is no kind of files {kind}"))?;
-            let types = self.kinds.opened_as(kind.name());
-            return Ok(Asked { name: kind.name().into(), words: kind.words().into(), types });
+            return Ok(self.listed(kind));
         };
         // What the app says that its type is a kind of, or what the file's
         // first bytes told of it.
@@ -317,14 +321,26 @@ impl<'a> Apps<'a> {
         Ok(self.of(self.asked(kind, name)?, at, mine, everyones))
     }
 
-    fn of(&self, asked: Asked, at: At, mine: &Choices, everyones: &Choices) -> Openers {
+    fn of(&self, asked: Asked<'_>, at: At, mine: &Choices, everyones: &Choices) -> Openers {
         let Asked { name: kind, words, types } = asked;
+        Openers { kind, words, apps: self.opening(&types, at, mine, everyones).into() }
+    }
+
+    /// The apps that open one of `types`, whoever opens the first of them
+    /// first.
+    fn opening(
+        &self,
+        types: &[Cow<'_, str>],
+        at: At,
+        mine: &Choices,
+        everyones: &Choices,
+    ) -> Vec<Opener> {
         // A console without a desktop shows the apps of terminals alone.
         let shown = |app: &&&App| at == At::Desktop || app.terminal;
         let shown: Vec<&App> = self.apps.iter().filter(shown).copied().collect();
         let first = types.iter().enumerate().find_map(|(place, kind)| {
             let chosen = |choices: &Choices, step| {
-                let choice = choices.chosen.get(kind)?;
+                let choice = choices.chosen.get(&**kind)?;
                 let app = shown.iter().copied().find(|app| choice.is_of(app))?;
                 Some((app, app.handles(&types[place..])?, step))
             };
@@ -333,7 +349,7 @@ impl<'a> Apps<'a> {
                     app.key.is_none() == systems && (at == At::Console || !app.terminal)
                 };
                 let mut apps = shown.iter().filter(by_itself);
-                apps.find_map(|app| Some((*app, app.opens.get(kind)?, step)))
+                apps.find_map(|app| Some((*app, app.opens.get(&**kind)?, step)))
             };
             chosen(mine, Step::Person)
                 .or_else(|| chosen(everyones, Step::Everyone))
@@ -344,16 +360,16 @@ impl<'a> Apps<'a> {
         if let Some((app, handles, step)) = first {
             apps.push(app.opener(handles, Some(step)));
         }
-        for kind in &types {
+        for kind in types {
             for app in &shown {
-                if let Some(handles) = app.opens.get(kind)
+                if let Some(handles) = app.opens.get(&**kind)
                     && !apps.iter().any(|before| before.launcher == app.launcher)
                 {
                     apps.push(app.opener(handles, None));
                 }
             }
         }
-        Openers { kind, words, apps }
+        apps
     }
 
     /// Every kind that some app names, by itself, by its group or by what
@@ -363,21 +379,40 @@ impl<'a> Apps<'a> {
         let named: BTreeSet<&str> =
             self.apps.iter().flat_map(|app| app.opens.keys()).map(String::as_str).collect();
         // Whoever opens anything opens each kind, and names none of them.
-        let is_named = |asked: &Asked| {
-            asked.types.iter().any(|kind| {
-                named.contains(kind.as_str()) && (kind != ANYTHING || asked.name == ANYTHING)
-            })
+        let is_named = |asked: &Asked<'_>| {
+            asked
+                .types
+                .iter()
+                .any(|kind| named.contains(&**kind) && (kind != ANYTHING || asked.name == ANYTHING))
         };
-        let types = self.kinds.iter().map(|kind| -> &str { kind.name() });
+        // A type that no app names and no choice is for changes nothing. So
+        // nearly all kinds of text are opened as text is, which is worked
+        // out once.
+        let counts = |kind: &Cow<'_, str>| {
+            let is_chosen = |choices: &Choices| choices.chosen.contains_key(&**kind);
+            named.contains(&**kind) || is_chosen(mine) || is_chosen(everyones)
+        };
+        let mut known: HashMap<Vec<Cow<'_, str>>, Arc<[Opener]>> = HashMap::new();
+        let mut opening = |mut types: Vec<Cow<'a, str>>| {
+            types.retain(counts);
+            let apps = known.entry(types);
+            let apps =
+                apps.or_insert_with_key(|types| self.opening(types, at, mine, everyones).into());
+            Arc::clone(apps)
+        };
         let brought = self.brought.iter().map(|brought| brought.own.name.0.as_str());
         let schemes = named.iter().copied().filter(|name| !name.contains('/'));
-        types
-            .chain(brought)
-            .chain([ANYTHING])
-            .chain(schemes)
-            .filter_map(|kind| self.asked(kind, None).ok())
+        let others = brought.chain([ANYTHING]).chain(schemes);
+        self.kinds
+            .iter()
+            .map(|kind| self.listed(kind))
+            .chain(others.filter_map(|kind| self.asked(kind, None).ok()))
             .filter(is_named)
-            .map(|asked| self.of(asked, at, mine, everyones))
+            .map(|asked| Openers {
+                apps: opening(asked.types),
+                kind: asked.name,
+                words: asked.words,
+            })
             .filter(|kind| !kind.apps.is_empty())
             .collect()
     }
