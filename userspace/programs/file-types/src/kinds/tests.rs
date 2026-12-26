@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use super::source::{Row, of_class, pattern};
 use super::*;
 use crate::{HEAD, system};
 
@@ -15,8 +16,9 @@ const ICONS: &str = include_str!("../../../dukui/dukui-render/icons/index.toml")
 /// or `-`, with a tab between.
 const FILES: &str = include_str!("files.txt");
 
-fn read() -> Kinds {
-    Kinds::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../types")).expect("the list reads")
+/// The list as its files have it.
+fn rows() -> Vec<Row> {
+    source::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../types")).expect("it reads")
 }
 
 /// The type a file's name tells, or its first bytes.
@@ -25,15 +27,32 @@ fn name(kind: Option<&Kind>) -> &str {
 }
 
 #[test]
+fn what_is_built_in_is_what_the_files_say() {
+    let rows = rows();
+    assert_eq!(system().iter().count(), rows.len());
+    for (kind, row) in system().iter().zip(rows) {
+        let name = kind.name();
+        assert_eq!((name, kind.words(), kind.icon()), (&*row.name, &*row.words, &*row.icon));
+        assert_eq!(kind.class().word(), row.class, "{name}");
+        assert_eq!(kind.parent.map(Place::word), row.parent.as_deref(), "{name}");
+        assert_eq!(format!("{:?}", kind.acts()), format!("{:?}", row.acts), "{name}");
+        assert!(kind.also().eq(row.also), "{name}");
+        assert!(kind.endings().eq(row.endings), "{name}");
+        assert!(kind.starts.words().eq(row.text), "{name}");
+        assert!(kind.patterns().eq(row.bytes), "{name}");
+    }
+}
+
+#[test]
 fn every_kind_is_whole_and_stands_for_itself() {
-    let list = read();
+    let list = system();
     assert!(list.kinds.len() >= 880, "{} kinds", list.kinds.len());
     for own in [TEXT, SCRIPT] {
         assert_eq!(list.by_type(own).map(Kind::name), Some(own));
     }
     let mut words = HashMap::new();
-    for kind in list.iter() {
-        let (name, row) = (kind.name(), &kind.row);
+    for (kind, row) in list.iter().zip(rows()) {
+        let name = kind.name();
         for own in std::iter::once(&row.name).chain(&row.also) {
             assert!(is_type(own), "{own}");
             assert_eq!(list.by_type(own), Some(kind), "{own} is there twice");
@@ -88,14 +107,29 @@ fn is_type(name: &str) -> bool {
         && name.split_once('/').is_some_and(|(group, own)| is_part(group) && is_part(own))
 }
 
+/// A short file that begins as `pattern` says.
+fn example(pattern: &[u8]) -> Vec<u8> {
+    let (mut head, mut rest) = (Vec::new(), pattern);
+    while let [low, high, length, after @ ..] = rest {
+        let (run, after) = after.split_at(usize::from(*length));
+        head.resize(usize::from(u16::from_le_bytes([*low, *high])), 0);
+        head.extend(run);
+        rest = after;
+    }
+    if !first_bytes::weight(pattern, &head).is_some_and(first_bytes::tells_of_text) {
+        head.push(0);
+    }
+    head
+}
+
 #[test]
 fn every_kind_is_told_by_how_it_begins() {
-    let list = read();
+    let list = system();
     for kind in list.iter() {
-        for pattern in &kind.bytes {
-            assert_eq!(list.by_head(&pattern.example()), Some(kind), "{pattern:?}");
+        for pattern in kind.patterns() {
+            assert_eq!(list.by_head(&example(pattern)), Some(kind), "{pattern:?}");
         }
-        for start in &kind.row.text {
+        for start in kind.starts.words() {
             assert_eq!(list.by_head(start.as_bytes()), Some(kind), "{start}");
         }
     }
@@ -103,9 +137,9 @@ fn every_kind_is_told_by_how_it_begins() {
 
 #[test]
 fn a_kind_is_a_kind_of_what_the_list_has() {
-    let list = read();
+    let list = system();
     for kind in list.iter() {
-        if let Some(parent) = &kind.row.parent {
+        if let Some(parent) = kind.parent.map(Place::word) {
             let parent = list.by_type(parent).unwrap_or_else(|| panic!("there is no {parent}"));
             assert!(parent.has_apps(), "{}", kind.name());
         }
@@ -127,7 +161,7 @@ fn a_kind_is_a_kind_of_what_the_list_has() {
 
 #[test]
 fn a_type_that_an_app_brings_opens_as_its_parents_do() {
-    let list = read();
+    let list = system();
     let parent = |name: &str| match name {
         "application/x-own" => Some("text/x-python"),
         "image/x-own" => Some("application/x-own"),
@@ -156,7 +190,7 @@ fn a_type_that_an_app_brings_opens_as_its_parents_do() {
 
 #[test]
 fn files_are_known_by_name_and_by_first_bytes() {
-    let list = read();
+    let list = system();
     let (mut files, mut wrong) = (0, Vec::new());
     for line in FILES.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
         let parts: Vec<&str> = line.split('\t').collect();
@@ -198,7 +232,7 @@ fn unescaped(text: &str) -> Vec<u8> {
 
 #[test]
 fn a_name_tells_in_any_case_and_by_its_longest_ending() {
-    let list = read();
+    let list = system();
     let told = |file: &str| name(list.by_name(file)).to_owned();
     assert_eq!(told("Holiday.JPG"), "image/jpeg");
     assert_eq!(told(".holiday.jpg"), "image/jpeg");
@@ -213,7 +247,7 @@ fn a_name_tells_in_any_case_and_by_its_longest_ending() {
 
 #[test]
 fn a_script_that_begins_as_a_program_is_that_program() {
-    let list = read();
+    let list = system();
     let of = |file: &str, head: &[u8]| name(list.of(file, head)).to_owned();
     assert_eq!(of("a.sh", b"echo"), "text/x-shellscript");
     assert_eq!(of("a.sh", b"\x7fELF\x02"), "application/x-executable");
@@ -227,7 +261,7 @@ fn a_script_that_begins_as_a_program_is_that_program() {
 
 #[test]
 fn a_list_that_is_damaged_does_not_read() {
-    let of = |text: &str| Kinds::of_files([(Class::Other, text)]).map(|list| list.kinds.len());
+    let of = |text: &str| of_class("other", text).map(|rows| rows.len());
     let kind = "icon = \"a\"\n[[kind]]\ntype = \"a/b\"\nwords = \"A\"\n";
     assert_eq!(of(kind), Ok(1));
     for wrong in ["also = 1", "acts = \"runs\"", "bytes = [\"8\"]", "ending = \"a\"", "[["] {
@@ -237,12 +271,14 @@ fn a_list_that_is_damaged_does_not_read() {
 }
 
 #[test]
-fn a_circle_of_parents_ends() {
-    let around = "icon = \"a\"\n\
-                  [[kind]]\ntype = \"a/b\"\nwords = \"A\"\nparent = \"a/c\"\n\
-                  [[kind]]\ntype = \"a/c\"\nwords = \"B\"\nparent = \"a/b\"\n";
-    let list = Kinds::of_files([(Class::Other, around)]).expect("it reads");
-    assert!(list.opened_as("a/b").len() < 2 * PARENTS_MAX);
+fn a_pattern_is_written_as_bytes_characters_and_places() {
+    let is = |text: &str, runs: &[u8]| assert_eq!(pattern(text).as_deref(), Ok(runs), "{text}");
+    is("89 'PN' .. 0d", b"\0\0\x03\x89PN\x04\0\x01\r");
+    is("'a b' @8 'c'", b"\0\0\x03a b\x08\0\x01c");
+    is("@260 ce", b"\x04\x01\x01\xce");
+    for wrong in ["", "..", "'PNG", "8", "+1", "GG", "@x", "@1024 00", "@99999999999999999999 00"] {
+        assert!(pattern(wrong).is_err(), "{wrong}");
+    }
 }
 
 #[test]

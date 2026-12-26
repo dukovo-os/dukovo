@@ -4,15 +4,26 @@
 //! The list of kinds and what a file's name says.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
-use std::fs;
+use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::path::Path;
+use std::ops::Range;
 
-use serde::Deserialize;
+use self::built::{BYTES, KINDS, OF, PATTERNS, WORDS};
+use self::form::{EMPTY, slots};
+use crate::{ANYTHING, SCRIPT, TEXT, first_bytes};
 
-use crate::first_bytes::{self, Pattern};
-use crate::{ANYTHING, SCRIPT, TEXT};
+pub(crate) mod form;
+#[cfg(test)]
+mod source;
+
+/// What the build script made of `userspace/types`: all words one after the
+/// other, all patterns, the place of each, and the kinds, which say where
+/// theirs are. The words that a kind is found by have a table each.
+mod built {
+    use super::{Acts, Class, Kind, Part, Place};
+
+    include!(concat!(env!("OUT_DIR"), "/list.rs"));
+}
 
 /// The most types that one is a kind of in turn, against a list that goes
 /// around in a circle.
@@ -81,8 +92,7 @@ impl Class {
 
 /// How a file of a kind can act, for one that is more than something to
 /// look at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Acts {
     /// A program that this computer runs.
     Program,
@@ -100,49 +110,87 @@ pub enum Acts {
     Link,
 }
 
+/// Where a word of the list is among all words, or a pattern among all
+/// patterns, with how long it is in the last byte.
+#[derive(Clone, Copy)]
+struct Place(u32);
+
+impl Place {
+    fn range(self) -> Range<usize> {
+        let begins = (self.0 >> 8) as usize;
+        begins..begins + (self.0 & 0xff) as usize
+    }
+
+    /// The word that is there.
+    fn word(self) -> &'static str {
+        &built::TEXT[self.range()]
+    }
+}
+
+/// Which of the places of words, or of patterns, are a kind's: from the first
+/// number to before the second.
+#[derive(Clone, Copy)]
+struct Part(u16, u16);
+
+impl Part {
+    fn of(self, places: &'static [Place]) -> impl ExactSizeIterator<Item = Place> + Clone {
+        places[usize::from(self.0)..usize::from(self.1)].iter().copied()
+    }
+
+    fn words(self) -> impl ExactSizeIterator<Item = &'static str> + Clone {
+        self.of(WORDS).map(Place::word)
+    }
+}
+
 /// A kind of files.
 ///
 /// Kinds are in the order of the list: a class after the other, and in
 /// each what is alike together.
-#[derive(Debug)]
 pub struct Kind {
-    place: usize,
+    place: u16,
     class: Class,
-    row: Row,
-    bytes: Vec<Pattern>,
+    acts: Option<Acts>,
+    words: Place,
+    icon: Place,
+    /// The type it is a kind of.
+    parent: Option<Place>,
+    /// Its name and the others it goes by.
+    types: Part,
+    endings: Part,
+    /// What its files begin with if they are text, in any case.
+    starts: Part,
+    /// How its files begin.
+    patterns: Part,
 }
 
 impl Kind {
     /// Its name, a media type: `image/jpeg`.
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.row.name
+    pub fn name(&self) -> &'static str {
+        WORDS[usize::from(self.types.0)].word()
     }
 
     /// The other names it goes by.
-    #[must_use]
-    pub fn also(&self) -> &[String] {
-        &self.row.also
+    pub fn also(&self) -> impl ExactSizeIterator<Item = &'static str> + Clone {
+        self.types.words().skip(1)
     }
 
     /// What a person calls it, in English: "JPEG picture".
     #[must_use]
-    pub fn words(&self) -> &str {
-        &self.row.words
+    pub fn words(&self) -> &'static str {
+        self.words.word()
     }
 
     /// Its icon's name in the system's set.
     #[must_use]
-    pub fn icon(&self) -> &str {
-        // `Kinds::of_files` gives every kind one.
-        self.row.icon.as_deref().unwrap_or_default()
+    pub fn icon(&self) -> &'static str {
+        self.icon.word()
     }
 
     /// The endings of its files' names, without the dot, the usual one
     /// first.
-    #[must_use]
-    pub fn endings(&self) -> &[String] {
-        &self.row.endings
+    pub fn endings(&self) -> impl ExactSizeIterator<Item = &'static str> + Clone {
+        self.endings.words()
     }
 
     /// What its files are for.
@@ -154,14 +202,25 @@ impl Kind {
     /// How its files can act, if they can.
     #[must_use]
     pub fn acts(&self) -> Option<Acts> {
-        self.row.acts
+        self.acts
     }
 
     /// Whether apps may say that they open it. What runs, installs or
     /// starts something has no app. A script has, since it is text.
     #[must_use]
     pub fn has_apps(&self) -> bool {
-        matches!(self.row.acts, None | Some(Acts::Script))
+        matches!(self.acts, None | Some(Acts::Script))
+    }
+
+    /// How its files begin, for [`first_bytes::weight`].
+    fn patterns(&self) -> impl Iterator<Item = &'static [u8]> {
+        self.patterns.of(PATTERNS).map(|place| &BYTES[place.range()])
+    }
+}
+
+impl fmt::Debug for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Kind").field(&self.name()).finish()
     }
 }
 
@@ -191,165 +250,76 @@ impl Hash for Kind {
     }
 }
 
-/// A file of the list, `CLASS.toml`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OfClass {
-    /// The icon of the kinds that name none.
-    icon: String,
-    /// The parent of the kinds that name none, but for itself.
-    parent: Option<String>,
-    #[serde(rename = "kind")]
-    rows: Vec<Row>,
-}
-
-/// A kind as the list has it.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Row {
-    #[serde(rename = "type")]
-    name: String,
-    words: String,
-    #[serde(default)]
-    also: Vec<String>,
-    icon: Option<String>,
-    /// The type it is a kind of.
-    parent: Option<String>,
-    #[serde(default)]
-    endings: Vec<String>,
-    /// Whole names, for files that are known by them.
-    #[serde(default)]
-    names: Vec<String>,
-    /// How its files begin, each a [`Pattern`].
-    #[serde(default)]
-    bytes: Vec<String>,
-    /// What its files begin with if they are text, in any case.
-    #[serde(default)]
-    text: Vec<String>,
-    /// The programs that run its files, by their names after `#!`.
-    #[serde(default)]
-    interpreters: Vec<String>,
-    acts: Option<Acts>,
-}
-
-/// A list of kinds. [`system`](crate::system) has the system's.
-#[derive(Debug, Default)]
+/// The list of kinds. [`system`](crate::system) has it.
+///
+/// It is built into each program that asks for it: nothing is read or made
+/// ready for it as a program starts.
+#[derive(Debug)]
 pub struct Kinds {
-    kinds: Vec<Kind>,
-    /// The place of each type and of each other name of one.
-    types: HashMap<String, usize>,
-    endings: HashMap<String, usize>,
-    /// The bytes of the longest ending.
-    longest: usize,
-    names: HashMap<String, usize>,
-    interpreters: HashMap<String, usize>,
+    kinds: &'static [Kind],
+    /// The tables of the words that a kind is found by: in each slot the
+    /// number of a word, or [`EMPTY`].
+    types: &'static [u16],
+    endings: &'static [u16],
+    names: &'static [u16],
+    interpreters: &'static [u16],
 }
+
+/// The system's.
+pub(crate) static SYSTEM: Kinds = Kinds {
+    kinds: KINDS,
+    types: built::TYPES,
+    endings: built::ENDINGS,
+    names: built::NAMES,
+    interpreters: built::INTERPRETERS,
+};
 
 impl Kinds {
-    /// Reads the list in `folder`, a file `CLASS.toml` for each class of
-    /// files.
-    ///
-    /// # Errors
-    ///
-    /// When a file is not there or does not read, saying which and why.
-    pub fn read(folder: &Path) -> Result<Kinds, String> {
-        let mut texts = Vec::new();
-        for class in Class::ALL.into_iter().filter(|class| *class != Class::Folder) {
-            let path = folder.join(class.word()).with_extension("toml");
-            let text = fs::read_to_string(&path);
-            texts.push((class, text.map_err(|e| format!("{}: {e}", path.display()))?));
-        }
-        Kinds::of_files(texts.iter().map(|(class, text)| (*class, text.as_str())))
-    }
-
-    /// The list that `files` are, the text of each class's file.
-    ///
-    /// # Errors
-    ///
-    /// When one does not read, saying which and why.
-    pub fn of_files<'a>(
-        files: impl IntoIterator<Item = (Class, &'a str)>,
-    ) -> Result<Kinds, String> {
-        let mut list = Kinds::default();
-        for (class, text) in files {
-            let within = |why: String| format!("{}.toml: {why}", class.word());
-            let file: OfClass = toml::from_str(text).map_err(|e| within(e.to_string()))?;
-            for mut row in file.rows {
-                row.icon.get_or_insert_with(|| file.icon.clone());
-                if row.parent.is_none() && file.parent.as_ref() != Some(&row.name) {
-                    row.parent.clone_from(&file.parent);
-                }
-                let bytes: Result<_, _> =
-                    row.bytes.iter().map(|text| Pattern::read(text)).collect();
-                let bytes = bytes.map_err(|why| within(format!("{}: {why}", row.name)))?;
-                list.add(Kind { place: list.kinds.len(), class, row, bytes });
-            }
-        }
-        Ok(list)
-    }
-
-    fn add(&mut self, kind: Kind) {
-        let place = kind.place;
-        let note = |places: &mut HashMap<String, usize>, names: &[String]| {
-            for name in names {
-                places.entry(name.to_ascii_lowercase()).or_insert(place);
-            }
-        };
-        note(&mut self.types, std::slice::from_ref(&kind.row.name));
-        note(&mut self.types, &kind.row.also);
-        note(&mut self.endings, &kind.row.endings);
-        note(&mut self.names, &kind.row.names);
-        note(&mut self.interpreters, &kind.row.interpreters);
-        let longest = kind.row.endings.iter().map(String::len).max().unwrap_or(0);
-        self.longest = self.longest.max(longest);
-        self.kinds.push(kind);
-    }
-
     /// The kinds, in their order.
-    pub fn iter(&self) -> impl Iterator<Item = &Kind> {
+    pub fn iter(&self) -> impl Iterator<Item = &'static Kind> {
         self.kinds.iter()
     }
 
     /// The kind whose name is the media type `name`, or that goes by it as
     /// well.
     #[must_use]
-    pub fn by_type(&self, name: &str) -> Option<&Kind> {
-        self.at(&self.types, &name.to_ascii_lowercase())
+    pub fn by_type(&self, name: &str) -> Option<&'static Kind> {
+        found(self.types, name)
     }
 
     /// The kind that the ending `ending`, without its dot, tells.
     #[must_use]
-    pub fn by_ending(&self, ending: &str) -> Option<&Kind> {
-        self.at(&self.endings, &ending.to_ascii_lowercase())
+    pub fn by_ending(&self, ending: &str) -> Option<&'static Kind> {
+        found(self.endings, ending)
     }
 
     /// The kind that a file's name tells, in any case: by the whole name,
     /// and else by the longest ending that the list has.
     #[must_use]
-    pub fn by_name(&self, name: &str) -> Option<&Kind> {
-        let name = name.to_ascii_lowercase();
-        if let Some(kind) = self.at(&self.names, &name) {
+    pub fn by_name(&self, name: &str) -> Option<&'static Kind> {
+        if let Some(kind) = found(self.names, name) {
             return Some(kind);
         }
         // What stands before the first dot is no ending, nor is what
         // follows the dot of a hidden file.
         let endings = name.match_indices('.').filter(|(at, _)| *at > 0);
-        let ending = |(at, _): (usize, &str)| {
-            let ending = &name[at + 1..];
-            if ending.len() > self.longest { None } else { self.at(&self.endings, ending) }
-        };
-        endings.map(ending).find(Option::is_some).flatten().or_else(|| self.library(&name))
+        let mut endings = endings.map(|(at, _)| &name[at + 1..]);
+        endings
+            .find_map(|ending| {
+                (ending.len() <= built::LONGEST).then(|| self.by_ending(ending)).flatten()
+            })
+            .or_else(|| self.library(&name.to_ascii_lowercase()))
     }
 
-    /// The kind of a library whose name goes on with its version, as
-    /// `libz.so.1.3` does.
-    fn library(&self, name: &str) -> Option<&Kind> {
+    /// The kind of a library whose name, in lowercase, goes on with its
+    /// version, as `libz.so.1.3` does.
+    fn library(&self, name: &str) -> Option<&'static Kind> {
         let (stem, version) = name.split_once(".so.")?;
         let is_version = !version.is_empty()
             && version
                 .split('.')
                 .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
-        if stem.is_empty() || !is_version { None } else { self.at(&self.endings, "so") }
+        if stem.is_empty() || !is_version { None } else { self.by_ending("so") }
     }
 
     /// The kind that a file's first bytes tell. `head` has [`HEAD`] of them,
@@ -360,27 +330,27 @@ impl Kinds {
     ///
     /// [`HEAD`]: crate::HEAD
     #[must_use]
-    pub fn by_head(&self, head: &[u8]) -> Option<&Kind> {
+    pub fn by_head(&self, head: &[u8]) -> Option<&'static Kind> {
         if let Some(interpreter) = first_bytes::interpreter(head) {
             return self.by_interpreter(&interpreter).or_else(|| self.by_type(SCRIPT));
         }
         let text = first_bytes::text(head);
         let told = |kind: &Kind| {
-            let fit = kind.bytes.iter().filter(|bytes| text.is_none() || bytes.tells_of_text());
-            fit.filter_map(|bytes| bytes.weight(head)).max()
+            let weights = kind.patterns().filter_map(|pattern| first_bytes::weight(pattern, head));
+            weights.filter(|weight| text.is_none() || first_bytes::tells_of_text(*weight)).max()
         };
         if let Some(kind) = self.first_of_most(told) {
             return Some(kind);
         }
         let text = text?;
-        let told = |kind: &Kind| kind.row.text.iter().filter_map(|start| text.weight(start)).max();
+        let told = |kind: &Kind| kind.starts.words().filter_map(|start| text.weight(start)).max();
         self.first_of_most(told).or_else(|| self.by_type(TEXT))
     }
 
     /// The first of the kinds that `weight` gives the most.
-    fn first_of_most(&self, weight: impl Fn(&Kind) -> Option<usize>) -> Option<&Kind> {
+    fn first_of_most(&self, weight: impl Fn(&Kind) -> Option<usize>) -> Option<&'static Kind> {
         let mut most: Option<(usize, &Kind)> = None;
-        for kind in &self.kinds {
+        for kind in self.kinds {
             if let Some(weight) = weight(kind)
                 && most.is_none_or(|(most, _)| weight > most)
             {
@@ -392,10 +362,9 @@ impl Kinds {
 
     /// The kind of the scripts that the program `name` runs, whichever
     /// version of it its name goes on with: `python3.14`.
-    fn by_interpreter(&self, name: &str) -> Option<&Kind> {
-        let name = name.to_ascii_lowercase();
+    fn by_interpreter(&self, name: &str) -> Option<&'static Kind> {
         let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
-        self.at(&self.interpreters, &name).or_else(|| self.at(&self.interpreters, bare))
+        found(self.interpreters, name).or_else(|| found(self.interpreters, bare))
     }
 
     /// The kind of the file `name` that begins with `head`.
@@ -404,7 +373,7 @@ impl Kinds {
     /// file whose name is a script's and that begins as a program does is
     /// that program, since running it would start it.
     #[must_use]
-    pub fn of(&self, name: &str, head: &[u8]) -> Option<&Kind> {
+    pub fn of(&self, name: &str, head: &[u8]) -> Option<&'static Kind> {
         let Some(named) = self.by_name(name) else { return self.by_head(head) };
         if named.acts() != Some(Acts::Script) {
             return Some(named);
@@ -444,13 +413,13 @@ impl Kinds {
         let mut next = Some(name);
         while let Some(name) = next.filter(|_| types.len() < PARENTS_MAX) {
             let kind = self.by_type(name);
-            let name = kind.map_or(name, Kind::name);
+            let name = if let Some(kind) = kind { kind.name() } else { name };
             if types.iter().any(|before| before == name) {
                 break;
             }
             types.push(name.to_owned());
             next = match kind {
-                Some(kind) => kind.row.parent.as_deref(),
+                Some(kind) => kind.parent.map(Place::word),
                 None => parent(name),
             };
         }
@@ -465,10 +434,14 @@ impl Kinds {
         }
         types
     }
+}
 
-    fn at(&self, places: &HashMap<String, usize>, name: &str) -> Option<&Kind> {
-        places.get(name).map(|place| &self.kinds[*place])
-    }
+/// The kind that `table` has for `word`, in any case.
+fn found(table: &[u16], word: &str) -> Option<&'static Kind> {
+    let taken = slots(word, table.len()).map(|slot| table[slot]).take_while(|slot| *slot != EMPTY);
+    let mut numbers = taken.map(usize::from);
+    let number = numbers.find(|number| WORDS[*number].word().eq_ignore_ascii_case(word))?;
+    KINDS.get(usize::from(OF[number]))
 }
 
 #[cfg(test)]

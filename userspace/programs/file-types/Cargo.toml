@@ -12,8 +12,15 @@ publish.workspace = true
 
 [dependencies]
 libc = "0.2.191"
-serde = { version = "1.0.229", features = ["derive"] }
 sysapi = { path = "../sysapi" }
+
+# The build script reads the list, and the tests of what reads it.
+[build-dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+
+[dev-dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 [lints]

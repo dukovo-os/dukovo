@@ -20,8 +20,9 @@ kind in its words and with its icon, *open*(1) and *docd*(8) find the app
 that opens it, and what a double press may do with it is written here too.
 A kind is named by its media type, as the web and mail do: _image/jpeg_.
 
-The list is part of the system's image and changes with it. A bundle can
-bring kinds that the list has not (*manifest.json*(5), *entries*).
+The list is part of the system's image and changes with it. The system's own
+programs have it built in, and the files are there for whoever else reads it. A
+bundle can bring kinds that the list has not (*manifest.json*(5), *entries*).
 
 # HOW A FILE'S KIND IS FOUND
 

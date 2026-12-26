@@ -9,10 +9,12 @@
 //! file is by what is in it is docd's to say, which opens it
 //! ([`Docd::open`](crate::work::Docd::open)).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use file_types::system;
 use file_work::apps::{Start, With};
@@ -34,7 +36,8 @@ const TERMINAL: &str = "/system/commands/terminal";
 /// first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Table {
-    kinds: HashMap<String, Vec<Opener>>,
+    /// Hundreds of kinds have the same apps, which are kept once.
+    kinds: HashMap<Cow<'static, str>, Arc<[Opener]>>,
     /// The programs of the system's among them, by their IDs.
     own: HashMap<String, Launcher>,
 }
@@ -55,8 +58,21 @@ impl Table {
     /// The table of `kinds`, where `own` are the programs of the system's.
     #[must_use]
     pub fn of(kinds: Vec<Openers>, own: impl IntoIterator<Item = Launcher>) -> Table {
+        let mut lists: Vec<Arc<[Opener]>> = Vec::new();
+        let mut once = |apps: Vec<Opener>| {
+            if let Some(same) = lists.iter().find(|list| ***list == *apps) {
+                return Arc::clone(same);
+            }
+            let list: Arc<[Opener]> = apps.into();
+            lists.push(Arc::clone(&list));
+            list
+        };
+        let named = |name: String| match system().by_type(&name) {
+            Some(kind) if kind.name() == name => Cow::Borrowed(kind.name()),
+            _ => Cow::Owned(name),
+        };
         Table {
-            kinds: kinds.into_iter().map(|kind| (kind.kind, kind.apps)).collect(),
+            kinds: kinds.into_iter().map(|kind| (named(kind.kind), once(kind.apps))).collect(),
             own: own.into_iter().map(|own| (own.id.clone(), own)).collect(),
         }
     }
@@ -73,8 +89,8 @@ impl Table {
         let Kind::Known(kind) = kind else { return &[] };
         // What starts something elsewhere is text to an app, if it is that.
         let names = system().opened_as(kind.name());
-        let apps = names.iter().find_map(|name| self.kinds.get(name));
-        apps.map_or(&[], Vec::as_slice)
+        let apps = names.iter().find_map(|name| self.kinds.get(name.as_str()));
+        apps.map_or(&[], |apps| apps)
     }
 
     /// Whether files of the kind `kind` open in Atlas's preview.
@@ -95,7 +111,7 @@ impl Table {
     /// The apps that open links that begin with `scheme`: `https`.
     #[must_use]
     pub fn of_links(&self, scheme: &str) -> &[Opener] {
-        self.kinds.get(scheme).map_or(&[], Vec::as_slice)
+        self.kinds.get(scheme).map_or(&[], |apps| apps)
     }
 
     /// The apps that open a file of each of `kinds`. The first one opens
@@ -127,7 +143,7 @@ impl Table {
     pub fn every(&self) -> Vec<Opener> {
         // The others are the schemes of links.
         let of_files = self.kinds.iter().filter(|(kind, _)| kind.contains('/'));
-        let mut apps: Vec<&Opener> = of_files.flat_map(|(_, apps)| apps).collect();
+        let mut apps: Vec<&Opener> = of_files.flat_map(|(_, apps)| &**apps).collect();
         let key = |app: &&Opener| (app.name.to_lowercase(), app.launcher.clone());
         apps.sort_by_cached_key(key);
         apps.dedup_by(|one, before| one.launcher == before.launcher);

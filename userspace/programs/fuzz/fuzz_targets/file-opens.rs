@@ -12,20 +12,12 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
-use std::sync::LazyLock;
-
 use file_types::marks::{Origin, trusted};
-use file_types::{ANYTHING, Acts, Kind, Kinds, Look, Opening, TEXT};
+use file_types::{ANYTHING, Acts, Kind, Look, Opening, TEXT, system};
 use launchers::openers::{read, write};
 use libfuzzer_sys::fuzz_target;
 use manifest::bundle;
 use manifest::bundle::opens::SCHEMES_KEPT;
-
-/// The system's list.
-static KINDS: LazyLock<Kinds> = LazyLock::new(|| {
-    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../types");
-    Kinds::read(folder.as_ref()).expect("the system's list of types")
-});
 
 /// A manifest whose app has `entries`, the rest of a JSON object after its
 /// launcher.
@@ -59,7 +51,7 @@ fn look(name: &str, url: &[u8], zone: &[u8], head: &[u8]) {
     }
 
     for may_run in [false, true] {
-        let look = Look::of(&KINDS, (name, head), may_run, origin.clone());
+        let look = Look::of(system(), (name, head), may_run, origin.clone());
         let acts = look.kind.and_then(Kind::acts);
         if look.opening == Opening::App {
             let is_quiet = match acts {
@@ -97,8 +89,8 @@ fuzz_target!(|data: &[u8]| {
         own.parent.as_ref().map(|parent| &*parent.0)
     };
     // A type of the system's is no app's to bring, which bundled sees to.
-    for own in brought.iter().filter(|own| KINDS.by_type(&own.name.0).is_none()) {
-        let types = KINDS.opened_as_brought(&own.name.0, parent);
+    for own in brought.iter().filter(|own| system().by_type(&own.name.0).is_none()) {
+        let types = system().opened_as_brought(&own.name.0, parent);
         assert_eq!(types.first(), Some(&own.name.0));
         assert_eq!(types.last().map(String::as_str), Some(ANYTHING));
     }

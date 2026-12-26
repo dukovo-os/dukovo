@@ -1779,8 +1779,7 @@ pub(crate) mod sandbox {
         let [base, view, given, scratch, child, network, trace] =
             [0, 1, 2, 3, 4, 5, 6].map(|i| spares.slot(i));
         let slots = Slots { base, view, given, scratch, child, network, trace };
-        let number =
-            build_and_start(plan, &slots, &links, &mut documents, tracing.as_ref())?;
+        let number = build_and_start(plan, &slots, &links, &mut documents, tracing.as_ref())?;
         let trace = spares.into_last();
         // Before the app is followed: what it was refused is said after it.
         if let Some(run) = plan.run {
