@@ -3942,7 +3942,7 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "interfaces",
-        about: "a virtio network card with no address: a socket bound to it sends a DHCPDISCOVER from 0.0.0.0 and receives QEMU's offer, ip gives it the address and router offered and shows them, a connection goes through it, ss lists it, and ip takes them away again",
+        about: "a virtio network card with no address: a socket bound to it sends a DHCPDISCOVER from 0.0.0.0 and receives QEMU's offer, ip gives it the address and router offered and shows them, a connection goes through it, ss lists it, clients on the host get the answer of a server that closes with bytes unread, and ip takes them away again",
         firmware: Firmware::Uefi,
         media: Media::Usb,
         cmdline: "lockdep -- --posix --network /system/tests/posix/interfaces",
@@ -9932,9 +9932,47 @@ fn net(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_exit(QEMU_EXIT_SUCCESS)
 }
 
-/// The `sockets` test (userspace/sockets): its program's steps over lo,
-/// through the card and refused, and every network socket's memory back
-/// in the kernel's.
+/// The port that the server of the `interfaces` test listens on, and how
+/// many clients it answers (userspace/posix/interfaces.c).
+const ANSWERS_PORT: u16 = 4000;
+const ANSWERS_CLIENTS: usize = 100;
+
+/// Connects the clients of the `interfaces` test's server, one after
+/// another, through a port of the host's that QEMU forwards to it. Each
+/// says a line that the server leaves unread as it closes, and is to have
+/// the server's answer all the same.
+fn each_client_has_its_answer(vm: &mut Vm) -> Result<(), String> {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map_err(|err| format!("no free port: {err}"))?
+        .port();
+    vm.monitor(&format!("hostfwd_add n0 tcp:127.0.0.1:{port}-:{ANSWERS_PORT}"))?;
+    let ask = || {
+        let mut server = std::net::TcpStream::connect(("127.0.0.1", port))?;
+        server.set_read_timeout(Some(Duration::from_secs(10)))?;
+        server.write_all(b"a line that stays unread\n")?;
+        let mut answer = Vec::new();
+        // A reset after the answer is as good as an end.
+        let end = server.read_to_end(&mut answer);
+        if answer.is_empty() { end.map(|_| answer) } else { Ok(answer) }
+    };
+    let answers: Vec<std::io::Result<Vec<u8>>> = (0..ANSWERS_CLIENTS).map(|_| ask()).collect();
+    let without: Vec<String> = answers
+        .iter()
+        .filter(|answer| !answer.as_ref().is_ok_and(|answer| answer == b"answer\n"))
+        .map(|answer| format!("{answer:?}"))
+        .collect();
+    if without.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} of {ANSWERS_CLIENTS} clients had no answer from a server that closed with bytes \
+         unread: {}",
+        without.len(),
+        without.join(", ")
+    ))
+}
+
 /// The `interfaces` test (userspace/posix/interfaces.c): the card comes
 /// up with no address, and ip(8) sets it up with what QEMU's DHCP server
 /// offered.
@@ -9947,6 +9985,8 @@ fn interfaces(vm: &mut Vm, case: &Case) -> Result<(), String> {
     }
     vm.expect("interfaces: 10.0.2.2 offered 10.0.2.15 to net0, which had no address")?;
     vm.expect("interfaces: a connection from 10.0.2.15 to 10.0.2.100 port 7 echoed what it sent")?;
+    vm.expect(&format!("interfaces: a server answers on port {ANSWERS_PORT}"))?;
+    each_client_has_its_answer(vm)?;
     let code = program_line(vm, "(/system/tests/posix/interfaces) exited with code ")?;
     let log = vm.log();
     let failed: Vec<&str> =
@@ -9998,6 +10038,9 @@ fn dhcp(vm: &mut Vm, case: &Case) -> Result<(), String> {
     Ok(())
 }
 
+/// The `sockets` test (userspace/sockets): its program's steps over lo,
+/// through the card and refused, and every network socket's memory back
+/// in the kernel's.
 fn sockets(vm: &mut Vm, case: &Case) -> Result<(), String> {
     boot_report(vm, case)?;
     vm.expect("spark: built the hierarchy of 9 directories and mounted 10 filesystems")?;
