@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::nodes::LAST;
 use crate::{
     Begins, Changes, Errno, FileAttr, FileType, Files, Listed, Made, ROOT, Space, Tree, Who,
     folder, serve,
@@ -493,9 +494,8 @@ fn a_tree_is_idle_once_the_kernel_holds_nothing_of_it() {
     kernel.list(ROOT, 0).unwrap();
     thread::sleep(Duration::from_millis(5));
     assert!(!tree.idle().is_zero());
-    let let_go = ["look up a", "look up a", "forget 10 1", "forget 10 1"];
     tree.end(Duration::from_secs(5));
-    assert_eq!(log.take(), [&let_go[..], &["end"]].concat());
+    assert_eq!(log.take(), ["look up a", "look up a", "end"]);
 }
 
 #[test]
@@ -559,7 +559,12 @@ fn a_mount_of_one_place_keeps_its_numbers_and_its_root() {
     kernel.forget(file, 3);
     let open = kernel.call(op::OPEN, file, &[0; 8]).unwrap();
     assert_eq!(word(&open, 0), 10);
-    assert_eq!(log.take(), ["attributes 1", "look up a", "forget 10 3"]);
+    assert_eq!(log.take(), ["attributes 1", "look up a"], "a file looked at again is the same one");
+    for other in 0..LAST as u64 {
+        kernel.forget(100 + other, 1);
+    }
+    kernel.call(op::GETATTR, ROOT, &[0; 16]).unwrap();
+    assert_eq!(log.take(), ["forget 10 3", "attributes 1"]);
 }
 
 #[test]

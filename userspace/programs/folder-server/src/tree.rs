@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::nodes::{Node, Nodes};
+use crate::nodes::{LetGo, Node, Nodes};
 use crate::place::Place;
 use crate::{Files, Who};
 
@@ -43,6 +43,7 @@ pub(crate) struct Inner {
     /// are then the kernel's.
     pub(crate) alone: Option<PlaceId>,
     pub(crate) nodes: Nodes,
+    pub(crate) let_go: LetGo,
     /// The last number of a folder or a place.
     last: u64,
     /// When the kernel last asked something.
@@ -62,6 +63,7 @@ impl Tree {
             places: HashMap::new(),
             alone: None,
             nodes: Nodes::new(first),
+            let_go: LetGo::default(),
             last: TOP.0,
             asked: Instant::now(),
             running: 0,
@@ -125,7 +127,7 @@ impl Tree {
     #[must_use]
     pub fn idle(&self) -> Duration {
         let inner = self.lock();
-        if inner.running > 0 || !inner.nodes.is_empty() {
+        if inner.running > 0 || !inner.nodes.is_empty(&inner.let_go) {
             return Duration::ZERO;
         }
         inner.asked.elapsed()

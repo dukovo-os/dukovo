@@ -277,21 +277,23 @@ impl Filesystem for Server {
     }
 
     fn forget(&mut self, _: &Request<'_>, ino: u64, count: u64) {
-        let place = {
+        let (place, count) = {
             let mut inner = self.tree.lock();
             inner.asked = Instant::now();
+            let Some((ino, count)) = inner.let_go.add(ino, count) else { return };
             let node = if inner.alone.is_some() {
                 inner.node(ino)
             } else {
                 inner.nodes.forget(ino, count)
             };
-            match node {
+            let place = match node {
                 // The root of a place in a tree was found by the tree.
                 Some(Node::In(id, node)) if node != ROOT => {
                     inner.place(id).map(|place| (place, node))
                 }
                 _ => None,
-            }
+            };
+            (place, count)
         };
         if let Some((place, node)) = place {
             place.always(move |worker| worker.files.forget(node, count));

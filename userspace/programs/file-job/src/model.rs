@@ -341,6 +341,22 @@ impl Computer {
         }
     }
 
+    /// Gives every file and folder of the drive that is attached at `path` a
+    /// new number, as a server does that forgot them.
+    pub fn number_anew(&mut self, path: &str) {
+        let disk = self.disks.iter_mut().find(|disk| disk.path == path).expect("a drive");
+        let by = disk.next;
+        let anew = |number: u64| if number == TOP { TOP } else { number + by };
+        let nodes = std::mem::take(&mut disk.nodes);
+        disk.nodes = nodes.into_iter().map(|(number, node)| (anew(number), node)).collect();
+        for node in disk.nodes.values_mut() {
+            if let What::Folder(names) = &mut Arc::make_mut(node).what {
+                names.values_mut().for_each(|number| *number = anew(*number));
+            }
+        }
+        disk.next += by;
+    }
+
     /// The name in `names` that is `name` to the drive.
     fn known(disk: &Disk, names: &BTreeMap<String, u64>, name: &str) -> Option<String> {
         if disk.kind.fat {
