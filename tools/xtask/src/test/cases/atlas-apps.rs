@@ -11,15 +11,15 @@
 //! the sheet, by a key that is not Enter, since nobody knows the app's maker.
 //! From then on Enter on a Markdown document opens it in the app, which finds
 //! it alone in its folder, though others lie beside it, and can say where it
-//! really is. What the app saves is in the file. The app asks for another one: the chooser comes up within
-//! [`SHOWS_WITHIN`] of the key, Escape gives the app nothing, and what alice
-//! chooses it has. It saves that text under another name, in a folder that it
-//! never saw.
+//! really is. What the app saves is in the file. The app asks for another
+//! one: the chooser comes up soon after the key ([`SHOWS_WITHIN`]), Escape
+//! gives the app nothing, and what alice chooses it has. It saves that text
+//! under another name, in a folder that it never saw.
 //!
 //! With the two windows side by side she drags a file from Atlas onto the
 //! app, which has it then to be read, and the app's file into another folder
-//! in Atlas, where a copy of it is. She has Markdown documents open in the text editor
-//! from then on, which open(1) says too.
+//! in Atlas, where a copy of it is. She has Markdown documents open in the
+//! text editor from then on, which open(1) says too.
 //!
 //! What the app saved was a script. The app has the network, so docd marked
 //! the file, and Atlas asks twice before it runs: Enter at the second

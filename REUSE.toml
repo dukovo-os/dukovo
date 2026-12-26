@@ -338,10 +338,10 @@ path = "userspace/programs/systools/notices/LICENSE-boringtun.md"
 SPDX-FileCopyrightText = "2019 Cloudflare, Inc."
 SPDX-License-Identifier = "BSD-3-Clause"
 
-# The pictures that file-worker's tests read, each of one or two plain
-# colors, made with Pillow.
+# What file-worker's tests read: pictures of one or two plain colors, made
+# with Pillow, and archives of a few made-up files.
 [[annotations]]
-path = "userspace/programs/file-worker/tests/files/*.jpg"
+path = "userspace/programs/file-worker/tests/files/**"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

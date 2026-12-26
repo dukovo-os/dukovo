@@ -8,6 +8,8 @@
 //! cargo test --release -p findd --test speed -- --ignored --nocapture
 //! ```
 
+#![forbid(unsafe_code)]
+
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
 # What Dana types on Wednesday, December 23, 2026 at noon, and what is found,
 # in this order. `@` stands before the folder that is looked in, and `*`
 # before a question for what is inside files too. A last `...` says that

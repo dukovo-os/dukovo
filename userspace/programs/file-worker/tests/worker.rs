@@ -3,6 +3,8 @@
 
 //! file-worker as docd(8) starts it, asked by `file_inside`.
 
+#![forbid(unsafe_code)]
+
 use std::fs::File;
 use std::path::Path;
 use std::process::Command;
