@@ -195,8 +195,11 @@ impl TestApp {
     /// As [`TestApp::click`].
     pub fn double_click(&mut self, role: Role, name: &str) {
         let at = self.middle_of(role, name);
-        self.press_button(at, Button::Primary, Modifiers::NONE);
-        self.press_button(at, Button::Primary, Modifiers::NONE);
+        // Both presses come at one time: whether they are a double click
+        // does not hang on how fast the machine is.
+        let time = self.input_time();
+        self.press_button_at(time, at, Button::Primary, Modifiers::NONE);
+        self.press_button_at(time, at, Button::Primary, Modifiers::NONE);
     }
 
     /// Clicks the element of `role` named `name` with the secondary
@@ -545,9 +548,23 @@ impl TestApp {
 
     /// Presses `button` at `at` and lets it go.
     fn press_button(&mut self, at: (f64, f64), button: Button, modifiers: Modifiers) {
-        self.pointer(PointerKind::Move, at, modifiers);
-        self.pointer(PointerKind::Button { button, pressed: true }, at, modifiers);
-        self.pointer(PointerKind::Button { button, pressed: false }, at, modifiers);
+        self.start();
+        let time = self.input_time();
+        self.press_button_at(time, at, button, modifiers);
+    }
+
+    /// Presses `button` at `at` and lets it go, all at `time` on the
+    /// frames' clock.
+    fn press_button_at(
+        &mut self,
+        time: Duration,
+        at: (f64, f64),
+        button: Button,
+        modifiers: Modifiers,
+    ) {
+        self.pointer_at(time, PointerKind::Move, at, modifiers);
+        self.pointer_at(time, PointerKind::Button { button, pressed: true }, at, modifiers);
+        self.pointer_at(time, PointerKind::Button { button, pressed: false }, at, modifiers);
         self.show();
     }
 
@@ -556,12 +573,23 @@ impl TestApp {
     /// surface's corner, as windowd reports it, else to the window. While
     /// the window server carries a drag of the app's, it reports that in
     /// place of the pointer.
-    pub(crate) fn pointer(&mut self, kind: PointerKind, (x, y): (f64, f64), modifiers: Modifiers) {
+    pub(crate) fn pointer(&mut self, kind: PointerKind, at: (f64, f64), modifiers: Modifiers) {
         self.start();
+        let time = self.input_time();
+        self.pointer_at(time, kind, at, modifiers);
+    }
+
+    /// [`TestApp::pointer`] of what came at `time` on the frames' clock.
+    fn pointer_at(
+        &mut self,
+        time: Duration,
+        kind: PointerKind,
+        (x, y): (f64, f64),
+        modifiers: Modifiers,
+    ) {
         if self.engine().host.platform().dragging().is_some() {
             return self.carry_drag(kind, (x, y));
         }
-        let time = self.input_time();
         let engine = self.engine_mut();
         let (window, (left, top)) =
             engine.host.shown().surface_at((x, y)).unwrap_or((engine.window(), (0.0, 0.0)));
