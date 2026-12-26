@@ -394,7 +394,7 @@ fn script(id: &str, programs: &[String], names: &[String], words: &[String]) -> 
          app=$!\n\
          trap 'kill $app $tests 2>/dev/null; wait; exit 143' TERM\n\
          code=0\n\
-         export DUKOVO_TEST_APP={id}{} WAYLAND_DISPLAY=\"${{WAYLAND_DISPLAY:-wayland-0}}\"\n",
+         export DUKOVO_TEST_APP={id}{}\n",
         dkv::develop::SUFFIX
     );
     for program in programs {

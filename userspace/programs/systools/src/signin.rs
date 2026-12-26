@@ -43,6 +43,8 @@ use radix_abi::{Status, names, network, process, resource_domain, startup};
 use accounts::User;
 use accounts::request::{Launched, Opens};
 use launchers::run::Command;
+pub use sysapi::desktop::SCREENS;
+use sysapi::desktop::WINDOW_SERVER_SOCKET;
 
 use crate::proc;
 use crate::sys::{self, SYS};
@@ -1045,13 +1047,9 @@ pub fn start_console_run(
 /// `windowd --keep-screen` (ADR 1120).
 pub const WINDOW_SERVER: &str = "/system/commands/windowd";
 
-/// Where the screen sessions' sockets are (ADR 1120): a folder of root's,
-/// mode 0755, for each session, named by its number.
-pub const SCREENS: &str = "/system/live/authd/screens";
-
 /// The path of the Wayland socket of screen session `number`.
 pub fn wayland_display(number: u64) -> String {
-    format!("{SCREENS}/{number}/wayland-0")
+    format!("{SCREENS}/{number}/{WINDOW_SERVER_SOCKET}")
 }
 
 /// The environment of the programs of `user`'s screen session `number`:

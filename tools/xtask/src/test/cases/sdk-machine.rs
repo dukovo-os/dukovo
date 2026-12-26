@@ -12,7 +12,9 @@
 //!
 //! Then `dukovo machine start --headless` boots the test machine for the
 //! first time, waits for `machine-ready` and keeps its snapshot. Typed at
-//! through `dukovo machine shell`, the same look finds everything there.
+//! through `dukovo machine shell`, the same look finds everything there, and
+//! `dukui-driver` reaches the desktop, as the tests of `dukovo test` have it
+//! do.
 //! Ended and started twice more, it is taken up from the snapshot, each
 //! time in seconds, with the clock right and with random numbers that no
 //! other start gave, from `/dev/urandom` and from getrandom(2). When
@@ -150,6 +152,7 @@ fn the_test_machine(kit: &Kit) -> Result<(), String> {
         return Err(format!("the machine is not whole and ready; it says:\n{found}"));
     }
     kit.watches_its_generation()?;
+    kit.desktop_is_driven()?;
 
     std::thread::sleep(SNAPSHOT_AGE.saturating_sub(kept.elapsed()));
     let mut random = Vec::new();
@@ -359,6 +362,16 @@ impl Kit {
         let said = self.shell(None, "elevate dmesg | grep 'Random: '")?;
         if !said.contains("seeded anew whenever this virtual machine is taken up from a snapshot") {
             return Err(format!("the kernel does not watch the VM Generation ID: {said}"));
+        }
+        Ok(())
+    }
+
+    /// That a program that came over SSH drives the desktop at the screen,
+    /// as the tests that `dukovo test` runs there do.
+    fn desktop_is_driven(&self) -> Result<(), String> {
+        let said = self.shell(None, "dukui-driver windows 2>&1 && echo driven")?;
+        if !said.ends_with("driven") {
+            return Err(format!("the machine's desktop cannot be driven: {said}"));
         }
         Ok(())
     }

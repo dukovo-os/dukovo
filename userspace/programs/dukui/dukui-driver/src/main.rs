@@ -3,20 +3,22 @@
 
 //! `dukui-driver`, the command: drives the desktop and its apps from
 //! outside their process, in test images (ADR 1039). It is the test
-//! program of the boot tests of DukUI, and is in no image's programs: a
-//! test carries it, with a window server built with test input, on a
-//! disk.
+//! program of the boot tests of DukUI, which carry it, with a window server
+//! built with test input, on a disk, and that of the SDK's test machine
+//! (ADR 1243), where `dukovo test` has it drive the app. No other image has
+//! it.
 //!
 //! It connects to the socket that `WAYLAND_DISPLAY` names in
-//! `XDG_RUNTIME_DIR`, as `desktop` sets them for the command it starts,
-//! binds the test input (`dukovo_test_input_v1`), does what its command
-//! line says and ends. A release image's windowd offers no test input,
-//! and the driver says so and ends with status 1. Input goes through the
-//! desktop as a keyboard's and a mouse's does: the desktop's own keys,
-//! its choice of the window that has the keyboard and its rules for the
-//! pointer apply to it as they do to a person's. Each command that says
-//! anything says it in one line on the standard output, which a test can
-//! wait for:
+//! `XDG_RUNTIME_DIR`, as `desktop` sets them for the command it starts.
+//! Without that variable, as over SSH, it connects to the newest desktop
+//! that the person is signed in to at the screen. It binds the test input
+//! (`dukovo_test_input_v1`), does what its command line says and ends. A
+//! release image's windowd offers no test input, and the driver says so and
+//! ends with status 1. Input goes through the desktop as a keyboard's and a
+//! mouse's does: the desktop's own keys, its choice of the window that has
+//! the keyboard and its rules for the pointer apply to it as they do to a
+//! person's. Each command that says anything says it in one line on the
+//! standard output, which a test can wait for:
 //!
 //! - `windows`: a line for each mapped window: `*` if it has the keyboard
 //!   and a space if not, its number, its app ID (`-` for none) and its
