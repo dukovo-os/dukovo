@@ -292,7 +292,7 @@ impl Shown {
         } else {
             // A choice has no key: its words tell it from the others.
             let choices = node.children.iter().enumerate().filter_map(|(index, child)| {
-                let words = kind_of::<ChoiceRow>(child)?.words.clone();
+                let words = kind_of::<ChoiceRow>(child)?.row.words.clone();
                 Some((vec![index], EntryKey::Item(ElementKey::new(words))))
             });
             self.add_items(tree, path, choices);

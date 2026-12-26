@@ -63,6 +63,8 @@ pub mod check;
 pub mod edit;
 pub mod fs;
 pub mod index;
+#[cfg(any(test, feature = "shrink"))]
+pub mod label;
 pub mod list;
 pub mod lznt1;
 pub mod names;

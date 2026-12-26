@@ -49,6 +49,32 @@ fn an_argument_is_isolated_for_direction() {
 }
 
 #[test]
+fn the_texts_a_message_is_filled_in_with_are_found_where_a_language_has_them() {
+    let copying = |name: &str| {
+        let to = Text::message_in("note-on", "note-on = { $what } on { $drive }\n");
+        let to = to.arg("what", "media").arg("drive", "nas");
+        Text::message_in("note-copy", "note-copy = Copying { $count } of { $name } to { $to }\n")
+            .arg("count", 14)
+            .arg("name", name)
+            .arg("to", to)
+    };
+    let mut catalog = Catalog::new();
+    catalog.add("de", "note-copy = Nach { $to }: { $count } aus { $name }\n");
+    let names = |languages: &[&str], text: &Text| {
+        let translations = Translations::new(languages, &catalog);
+        let shown = translations.format(text);
+        let found = translations.filled_in(text, &shown);
+        found.into_iter().map(|range| plain(&shown[range])).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&["en-US"], &copying("Pictures")), ["Pictures", "media on nas"]);
+    assert_eq!(names(&["de"], &copying("Pictures")), ["media on nas", "Pictures"]);
+    // A name can look like a number, and hold the marks itself.
+    assert_eq!(names(&["de"], &copying("2026")), ["media on nas", "2026"]);
+    assert_eq!(names(&["en-US"], &copying("a\u{2069}b")).last().unwrap(), "media on nas");
+    assert_eq!(names(&["de"], &Text::verbatim("\u{2068}14\u{2069}")), [""; 0]);
+}
+
+#[test]
 fn a_language_the_catalog_has_is_used() {
     let translations = Translations::new(&["de"], &catalog());
     assert_eq!(plain(&translations.format(&greeting())), "Hallo, Ana");

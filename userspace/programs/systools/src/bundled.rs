@@ -2807,6 +2807,7 @@ fn info(
             data_size,
             previous: kept.as_deref(),
             held,
+            running: runs::is_running(shared, asker, id),
             withdrawn: withdrawn.clone(),
             started: &started,
             used_by: &used_by,

@@ -247,7 +247,11 @@ ICONS = [
 # The icons that are drawn in their own files: the size each is drawn for,
 # and then as in `ICONS`.
 OWN = [
+    (16, 'details-pane', 'A window with a pane at its bottom', 'details layout'),
     (16, 'developing', "A white wrench on blue, the mark of an app that runs from its developer's folder", 'developer wrench making folder sdk'),
+    (16, 'insert-link', 'A page with a curved arrow', 'shortcut link'),
+    (16, 'sidebar-pane', 'A window with a pane on its left side', 'sidebar places layout'),
+    (48, 'starred', 'A yellow star for what the person likes best', 'favorite star best'),
 ]
 
 # The icons that point, which mirror in a right-to-left window.
@@ -260,6 +264,7 @@ MIRRORS = {
     'folder-copy',
     'go-next',
     'go-previous',
+    'sidebar-pane',
 }
 
 SYMBOL = re.compile(r'<symbol id="([^"]+)" viewBox="([^"]+)">(.*?)</symbol>', re.S)

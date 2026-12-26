@@ -1,0 +1,218 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The address: the steps to the folder, or a field with its path.
+
+use std::sync::atomic::Ordering;
+
+use dukui::prelude::*;
+use dukui::style::Token;
+use dukui::{icon, menu};
+use file_kit::places::{self, Step, Where};
+
+use super::{drops, name_at};
+use crate::acts::FieldId;
+use crate::address::field::{Astray, Field};
+use crate::commands::{About, AtlasCommand, MenuOf, OnAddress, Said};
+use crate::common::Common;
+use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, sized, steps};
+use crate::menu::context;
+use crate::pane::Pane;
+use crate::window::Atlas;
+
+/// How high the field is, in points.
+const HEIGHT: f64 = 24.0;
+/// The icon in front, and the arrows between the steps.
+const ICON: f64 = 14.0;
+const ARROW: f64 = 9.0;
+
+/// The address of `pane`.
+pub fn address(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
+    match &pane.field {
+        Some(field) => written(pane, field),
+        None => as_steps(atlas, pane),
+    }
+    .width(Length::Fill)
+}
+
+fn said(pane: &Pane, said: OnAddress) -> AtlasCommand {
+    AtlasCommand::Pane(pane.id(), Said::Address(said))
+}
+
+fn written(pane: &Pane, field: &Field) -> Element<AtlasCommand> {
+    let id = pane.id();
+    let typed = move |text| AtlasCommand::Pane(id, Said::Address(OnAddress::Typed(text)));
+    text_field(&field.text, typed)
+        .selected()
+        .suggestions(move |atlas: &Atlas, _: &str| found(atlas, id))
+        .tab_completes()
+        .on_submit(said(pane, OnAddress::Enter))
+        .on_cancel(said(pane, OnAddress::Leave))
+        .id(FieldId(id, field.again))
+        .popover(
+            field.wrong.is_some(),
+            |_| said(pane, OnAddress::Read),
+            || field.wrong.as_ref().map_or_else(Element::empty, |wrong| astray(pane, wrong)),
+        )
+        .leaves_keyboard()
+        .popover_edge(Token::Warn)
+        .own_focus_ring()
+}
+
+/// Why the path that was entered leads nowhere, with a link to the folder
+/// that may have been meant.
+fn astray(pane: &Pane, wrong: &Astray) -> Element<AtlasCommand> {
+    let near = wrong.near.as_ref().map(|near| {
+        let go = AtlasCommand::Pane(pane.id(), Said::Go(near.at.clone()));
+        let question = text(near.question.clone()).filled_in(Token::Link);
+        press(Face::Step, near.question.clone(), go).holds(question)
+    });
+    wrap![text(wrong.why.clone()), near].spacing(Space::Tight)
+}
+
+fn found(atlas: &Atlas, id: crate::pane::PaneId) -> Vec<dukui::Suggestion<AtlasCommand>> {
+    let field = atlas.pane(id).and_then(|pane| pane.field.as_ref());
+    let found = field.map_or_default(|field| &field.found[..]);
+    found.iter().map(|path| dukui::Suggestion::new(path.as_str()).icon("folder")).collect()
+}
+
+fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
+    let common = atlas.common.get();
+    let all = match pane.place() {
+        Where::Folder(path) => common.places().steps(path),
+        Where::Administrator(path) => as_administrator(common.places().steps(path)),
+        Where::Computer => vec![Step { to: Where::Computer, words: places::computer() }],
+        Where::Trash => vec![Step { to: Where::Trash, words: places::trash() }],
+    };
+    let (_, icon) = name_at(pane.place(), common.places());
+    let begin = choices(pane, first_places(&common));
+    let begin = menu::Menu::untitled(|entries| entries.push(begin));
+    let lead =
+        row![sized(icon::decorative(icon), ICON), arrow(pane, 0, t!("atlas-places"), begin, None),];
+    let dots = MenuOf::Dots(pane.id());
+    let above = row![
+        press(Face::Step, t!("atlas-steps-above"), AtlasCommand::Opens(dots))
+            .opens(false)
+            .holds(Inset::of(1.0, 3.0).around(text(Text::verbatim("…"))))
+            .id(dots)
+            .context_menu(steps_above(pane, &all)),
+        Inset::of(4.0, 6.0).around(sign(Sign::Beneath, ARROW, Token::Muted)),
+    ];
+    let row = |part: Element<_>| part.spacing(Space::Tight).align(Align::Center);
+    let units = all.iter().enumerate().map(|(at, step)| {
+        let beneath = match pane.beneath.as_ref().filter(|(of, _)| *of == at + 1) {
+            Some((_, folders)) => listed(pane, folders),
+            None => menu::Menu::untitled(|_| {}),
+        };
+        let words = t!("atlas-folders-in", name = step.words.clone());
+        let drives =
+            || menu::Menu::untitled(|entries| entries.push(choices(pane, drives(&common))));
+        let behind = match &step.to {
+            Where::Folder(path) => Some(arrow(pane, at + 1, words, beneath, Some(path.clone()))),
+            Where::Computer => Some(arrow(pane, at + 1, t!("atlas-drives"), drives(), None)),
+            Where::Administrator(_) | Where::Trash => None,
+        };
+        row(row![self::step(atlas, pane, step), behind]).key(at)
+    });
+    let empty = said(pane, OnAddress::Edit);
+    let steps =
+        steps(&pane.folded, row(lead).key("lead"), row(above).key("above"), units.collect(), empty);
+    ground(Ground::Field, Inset::of(0.0, 6.0).around(steps)).height(Length::Fixed(HEIGHT))
+}
+
+/// A step, which takes files and has a menu.
+fn step(atlas: &Atlas, pane: &Pane, step: &Step) -> Element<AtlasCommand> {
+    let common = atlas.common.get();
+    let about = About::Place(step.to.clone());
+    let around = atlas.around(&common, pane, &[], &[]);
+    let around = file_kit::menus::Around { at: &step.to, ..around };
+    let go = AtlasCommand::Pane(pane.id(), Said::Go(step.to.clone()));
+    let middle = AtlasCommand::OpenTab(step.to.clone());
+    let step_menu = context(&common, around.step(), &about);
+    let element = press(Face::Step, step.words.clone(), go)
+        .middle(middle)
+        .holds(Inset::of(1.0, 3.0).around(text(step.words.clone()).single_line()))
+        .context_menu(step_menu);
+    drops::onto(element, &step.to)
+}
+
+/// The arrow behind a step, which lists what is beneath it.
+fn arrow(
+    pane: &Pane,
+    at: usize,
+    name: Text,
+    menu: ContextMenu<AtlasCommand>,
+    above: Option<String>,
+) -> Element<AtlasCommand> {
+    let id = MenuOf::Arrow(pane.id(), at);
+    let lists = match above {
+        Some(above) => said(pane, OnAddress::Beneath(at, above)),
+        None => AtlasCommand::Opens(id),
+    };
+    press(Face::Step, name, lists)
+        .opens(false)
+        .holds(Inset::of(4.0, 6.0).around(sign(Sign::Beneath, ARROW, Token::Muted)))
+        .id(id)
+        .context_menu(menu)
+}
+
+fn listed(pane: &Pane, folders: &[crate::address::beneath::Beneath]) -> ContextMenu<AtlasCommand> {
+    let folders = folders.iter().map(|one| (one.words.clone(), one.icon, one.to.clone()));
+    menu::Menu::untitled(|entries| entries.push(choices(pane, folders)))
+}
+
+/// The lines of a menu that go to `places`.
+pub(super) fn choices(
+    pane: &Pane,
+    places: impl IntoIterator<Item = (Text, &'static str, Where)>,
+) -> Vec<menu::Entry<AtlasCommand>> {
+    let line = |(words, icon, to)| {
+        let go = AtlasCommand::Pane(pane.id(), Said::Go(to));
+        item(AtlasCommand::choice(words, icon, go))
+    };
+    places.into_iter().map(line).collect()
+}
+
+/// Where one can begin: the home, the drives and the Trash.
+pub(super) fn first_places(common: &Common) -> Vec<(Text, &'static str, Where)> {
+    let home = Where::Folder(common.places().home().to_owned());
+    let named = |to: Where| {
+        let (words, icon) = name_at(&to, common.places());
+        (words, icon, to)
+    };
+    let first = [named(home), named(Where::Computer)];
+    first.into_iter().chain(drives(common)).chain([named(Where::Trash)]).collect()
+}
+
+/// The drives that can be looked into.
+fn drives(common: &Common) -> impl Iterator<Item = (Text, &'static str, Where)> {
+    common.drives().all().iter().filter_map(|drive| {
+        Some((drive.words(), drive.icon(), Where::Folder(drive.path()?.to_owned())))
+    })
+}
+
+/// The steps that the row has no room for, the nearest first.
+fn steps_above(pane: &Pane, all: &[Step]) -> impl Fn(&Atlas) -> ContextMenu<AtlasCommand> + use<> {
+    let (id, all) = (pane.id(), all.to_vec());
+    move |atlas| {
+        menu::Menu::untitled(|entries| {
+            let Some(pane) = atlas.pane(id) else { return };
+            for step in all.iter().take(pane.folded.load(Ordering::Relaxed)).rev() {
+                let (_, icon) = name_at(&step.to, atlas.common.get().places());
+                let go = AtlasCommand::Pane(id, Said::Go(step.to.clone()));
+                entries.push(item(AtlasCommand::choice(step.words.clone(), icon, go)));
+            }
+        })
+    }
+}
+
+/// `steps` as they are gone when an administrator lets the person look:
+/// what is beneath stays with that, and what is above does not need it.
+fn as_administrator(mut steps: Vec<Step>) -> Vec<Step> {
+    if let Some(Step { to: to @ Where::Folder(_), .. }) = steps.last_mut()
+        && let Where::Folder(path) = std::mem::replace(to, Where::Computer)
+    {
+        *to = Where::Administrator(path);
+    }
+    steps
+}

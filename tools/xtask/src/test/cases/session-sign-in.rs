@@ -38,6 +38,7 @@
 
 use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
+use super::session_prompts::people_in_front;
 
 /// Dukovo's root on a copy of the test image, which keeps the accounts
 /// and the settings the first boot made for the second.
@@ -231,7 +232,7 @@ fn signs_in(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     // The machine starts at the sign-in screen, with alice's and bob's
     // tiles, and turns its screens off when no key comes within
     // sign-in-screen-off; the key that turns them on does nothing else.
-    vm.expect("sessiond: the screens show the people")?;
+    people_in_front(vm)?;
     vm.expect("sessiond: idle turns the screens off")?;
     vm.press(&["esc"])?;
     vm.expect("sessiond: input turns the screens on")?;

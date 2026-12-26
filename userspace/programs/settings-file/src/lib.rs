@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The settings files that a person, the desktop and the Settings
-//! program all write: windowd.json(5) and desktop.json(5), each one
-//! JSON object in `/system/settings` for everyone and in `~/.config` for
-//! the person (ADR 1207).
+//! program all write: windowd.json(5), desktop.json(5) and files.json(5),
+//! each one JSON object in `/system/settings` for everyone and in
+//! `~/.config` for the person (ADR 1207).
 //!
 //! The parts, in the order a program needs them:
 //!
@@ -17,10 +17,10 @@
 //!   the old one, which then takes its place. [`leave_one_name`] puts a new
 //!   file there in the same way for one that has a second name.
 //! - [`Watched`] says when a file holds something else.
-//! - [`desktop`] is what desktop.json holds, [`windows`] the keys of
-//!   windowd.json for a program that shows them, and [`region`] how a
-//!   person writes the time and the date, by their country until they
-//!   choose.
+//! - [`desktop`] is what desktop.json holds, [`files`] what files.json
+//!   holds, [`windows`] the keys of windowd.json for a program that shows
+//!   them, and [`region`] how a person writes the time and the date, by
+//!   their country until they choose.
 //! - [`before`] remembers the theme that high contrast replaces and the size
 //!   that "Larger text" off leaves, for whatever turns them back.
 //! - [`keys`] is the one reader of what a person set of the desktop's
@@ -40,8 +40,10 @@ pub mod before;
 pub mod desktop;
 mod edit;
 mod file;
+pub mod files;
 pub mod hours;
 pub mod keys;
+mod laid;
 mod reading;
 pub mod region;
 pub mod screens;

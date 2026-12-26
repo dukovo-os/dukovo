@@ -52,19 +52,21 @@ impl<C> Entry<C> {
                 Spec::Command { check: check @ Check::None, .. } => {
                     *check = Check::Picture(image.clone());
                 }
-                Spec::Submenu { mark, .. } => *mark = Some(Mark::Picture(image.clone())),
+                Spec::Submenu { mark, .. } | Spec::Lazy { mark, .. } => {
+                    *mark = Some(Mark::Picture(image.clone()));
+                }
                 _ => {}
             }
         }
         self
     }
 
-    /// The same submenu with the system's icon `name` before its label, for
-    /// a submenu built with its menu, as `submenu!` makes it.
+    /// The same submenu with the system's icon `name` before its label. An
+    /// item has its command's icon.
     #[must_use]
     pub fn icon(mut self, name: &'static str) -> Entry<C> {
         for spec in &mut self.specs {
-            if let Spec::Submenu { mark, .. } = spec {
+            if let Spec::Submenu { mark, .. } | Spec::Lazy { mark, .. } = spec {
                 *mark = Some(Mark::Icon(name));
             }
         }
@@ -335,6 +337,25 @@ where
     Entry::of(values.into_iter().map(spec).collect())
 }
 
+/// The commands a person uses most, as a row of their icons over the full
+/// width of the menu, with a line under it: the first entry of a menu. Each
+/// has its label and its keys as its tooltip, and Left and Right go along
+/// the row. A command without an icon has no place in it.
+pub fn icon_row<C, G>(commands: impl IntoIterator<Item = G>) -> Entry<C>
+where
+    C: Uses<G>,
+    G: Commands,
+{
+    let tile = |command: G| Spec::Command {
+        act: Act::new(Rc::new(command), C::route()),
+        label: None,
+        check: Check::Tile,
+        keys: None,
+        state: None,
+    };
+    Entry::of(commands.into_iter().map(tile).collect())
+}
+
 /// A line between groups of items.
 #[must_use]
 pub fn separator<C>() -> Entry<C> {
@@ -356,7 +377,7 @@ where
     M: Fn(&T) -> Menu<C> + 'static,
 {
     let source = Method { method: move |owner: &T| method(owner).specs, _owner: PhantomData };
-    Entry::of(vec![Spec::Lazy { label: label.into(), source: Rc::new(source) }])
+    Entry::of(vec![Spec::Lazy { label: label.into(), mark: None, source: Rc::new(source) }])
 }
 
 /// A submenu built with the menu it is in, as `submenu![label, ..]` makes

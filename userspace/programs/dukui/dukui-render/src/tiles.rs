@@ -295,19 +295,20 @@ impl Renderer {
         let pixels: u64 = parts.iter().map(|part| part.area.area()).sum();
         let alone = tuned("alone", CALLING_THREAD_TILES) * u64::from(TILE) * u64::from(TILE);
         let workers: &dyn TileWorkers = if pixels <= alone { &CallingThread } else { workers };
-        let area = parts.iter().fold(Bounds::EMPTY, |all, part| all.union(part.bounds()));
         let canvas = Bounds { x0: 0, y0: 0, x1: i32::from(width), y1: i32::from(height) };
+        let bounds = stack::bounds_of_pieces(stack);
         let prepared: Vec<Prepared> = stack
             .iter()
-            .map(|piece| match piece.content {
+            .zip(&bounds)
+            .map(|(piece, &shown)| match piece.content {
                 Content::Scene { scene, at } => {
                     let shift = |bounds: Bounds| bounds.shifted(-at.0, -at.1);
-                    self.prepare(scene, shift(area), shift(canvas), workers)
+                    let areas = Areas::of(&parts, shown, shift);
+                    self.prepare(scene, &areas, shift(canvas), workers)
                 }
                 Content::Picture { .. } | Content::Group { .. } => Prepared::default(),
             })
             .collect();
-        let bounds = stack::bounds_of_pieces(stack);
         let touched = bounds.iter().fold(Bounds::EMPTY, |all, piece| all.union(*piece));
 
         let (stride, order) = (target.stride, target.order);
@@ -386,8 +387,9 @@ impl Renderer {
                 }
                 continue;
             }
+            let shown = bounds[at];
             at += 1;
-            if !bounds[at - 1].meets(area) {
+            if !shown.meets(area) {
                 continue;
             }
             let opened = stack::open(context, piece, origin);
@@ -398,7 +400,7 @@ impl Renderer {
                         items,
                         prepared,
                         origin: (origin.0 - at.0, origin.1 - at.1),
-                        area: area.shifted(-at.0, -at.1),
+                        area: area.intersect(shown).shifted(-at.0, -at.1),
                         masks: MaskTools {
                             tools: &mut *mask,
                             settings: self.settings(),
@@ -430,19 +432,19 @@ impl Renderer {
         context.reset();
     }
 
-    /// Makes what the pixels of `area` need before any tile: glyph runs
+    /// Makes what the pixels of `areas` need before any tile: glyph runs
     /// placed and shadows drawn apart, all at once on `workers`, then
     /// blurred groups drawn apart from the innermost, since a group draws
     /// what is inside it.
     fn prepare(
         &self,
         scene: &Scene,
-        area: Bounds,
+        areas: &Areas,
         canvas: Bounds,
         workers: &dyn TileWorkers,
     ) -> Prepared {
         let items = scene.items();
-        let Needed { shadows, blurs, runs } = needed(items, area);
+        let Needed { shadows, blurs, runs } = needed(items, areas);
         let mut prepared = Prepared::default();
         if shadows.is_empty() && blurs.is_empty() && runs.is_empty() {
             return prepared;
@@ -450,11 +452,11 @@ impl Renderer {
         let drawn: Vec<Mutex<Option<Drawn>>> = shadows.iter().map(|_| Mutex::new(None)).collect();
         let placed: Vec<Mutex<Vec<Placed>>> = runs.iter().map(|_| Mutex::default()).collect();
         workers.run(shadows.len() + runs.len(), &|piece| {
-            if let Some(&index) = shadows.get(piece) {
+            if let Some(&(index, by)) = shadows.get(piece) {
                 let Item::Shadow(shadow, bounds) = &items[index] else {
                     unreachable!("`needed` lists shadows' indexes")
                 };
-                let shadow = self.draw_shadow(shadow, *bounds, canvas);
+                let shadow = self.draw_shadow(shadow, *bounds, canvas, by);
                 *drawn[piece].lock().unwrap_or_else(PoisonError::into_inner) = shadow;
             } else {
                 let piece = piece - shadows.len();
@@ -465,7 +467,7 @@ impl Renderer {
                 *placed[piece].lock().unwrap_or_else(PoisonError::into_inner) = glyphs;
             }
         });
-        for (index, slot) in shadows.into_iter().zip(drawn) {
+        for ((index, _), slot) in shadows.into_iter().zip(drawn) {
             if let Some(drawn) = slot.into_inner().unwrap_or_else(PoisonError::into_inner) {
                 prepared.insert(index, drawn);
             }
@@ -475,17 +477,25 @@ impl Renderer {
             .zip(placed)
             .map(|(index, slot)| (index, slot.into_inner().unwrap_or_else(PoisonError::into_inner)))
             .collect();
-        for index in blurs.into_iter().rev() {
-            if let Some(drawn) = self.draw_blur(items, index, canvas, &prepared) {
+        for (index, by) in blurs.into_iter().rev() {
+            if let Some(drawn) = self.draw_blur((items, index), canvas, by, &prepared) {
                 prepared.insert(index, drawn);
             }
         }
         prepared
     }
 
-    /// Draws a shadow apart: its outline's coverage, blurred, in its color.
-    fn draw_shadow(&self, shadow: &Shadow, bounds: Bounds, canvas: Bounds) -> Option<Drawn> {
-        let region = apart_region(bounds, canvas, shadow.sigma)?;
+    /// Draws a shadow, which is drawn moved by `by`, apart: its outline's
+    /// coverage, blurred, in its color.
+    fn draw_shadow(
+        &self,
+        shadow: &Shadow,
+        bounds: Bounds,
+        canvas: Bounds,
+        by: (i32, i32),
+    ) -> Option<Drawn> {
+        let region = apart_region(bounds, back(canvas, by), shadow.sigma)?;
+        let shown = region.shifted(by.0, by.1);
         let (width, height) = region_size(region)?;
         let mut context = RenderContext::new_with(width, height, self.settings());
         context.set_transform(translate(region.x0, region.y0));
@@ -494,28 +504,30 @@ impl Renderer {
         let mut pixmap = Pixmap::new(width, height);
         render(&mut context, &mut pixmap, &mut Resources::new());
         let mut coverage: Vec<u8> = pixmap.data().iter().map(|pixel| pixel.a).collect();
-        effects::blur_coverage(&mut coverage, width, height, shadow.sigma, (region.x0, region.y0));
+        effects::blur_coverage(&mut coverage, width, height, shadow.sigma, (shown.x0, shown.y0));
         effects::paint_coverage(
             &coverage,
             width,
             shadow.color,
-            (region.x0, region.y0),
+            (shown.x0, shown.y0),
             pixmap.data_as_u8_slice_mut(),
         );
         Some(Drawn { pixmap: Arc::new(pixmap), x: region.x0, y: region.y0 })
     }
 
-    /// Draws the blurred group that begins at `items[begin]` apart.
+    /// Draws the blurred group that begins at `items[begin]`, and is drawn
+    /// moved by `by`, apart.
     fn draw_blur(
         &self,
-        items: &[Item],
-        begin: usize,
+        (items, begin): (&[Item], usize),
         canvas: Bounds,
+        by: (i32, i32),
         prepared: &Prepared,
     ) -> Option<Drawn> {
         let Item::Begin(group) = &items[begin] else { unreachable!("`needed` lists begins") };
         let GroupKind::Blur { sigma } = group.kind else { unreachable!("`needed` lists blurs") };
-        let region = apart_region(group.bounds, canvas, sigma)?;
+        let region = apart_region(group.bounds, back(canvas, by), sigma)?;
+        let shown = region.shifted(by.0, by.1);
         let (width, height) = region_size(region)?;
         let mut context = RenderContext::new_with(width, height, self.settings());
         let origin = (region.x0, region.y0);
@@ -530,7 +542,8 @@ impl Renderer {
         .replay(&mut context, begin + 1, group.end);
         let mut pixmap = Pixmap::new(width, height);
         render(&mut context, &mut pixmap, &mut Resources::new());
-        effects::blur_pixels(pixmap.data_as_u8_slice_mut(), width, height, sigma, origin);
+        let shown = (shown.x0, shown.y0);
+        effects::blur_pixels(pixmap.data_as_u8_slice_mut(), width, height, sigma, shown);
         Some(Drawn { pixmap: Arc::new(pixmap), x: region.x0, y: region.y0 })
     }
 }
@@ -562,6 +575,8 @@ impl MaskTools<'_> {
 enum Open {
     Clip,
     Layer,
+    /// What was drawn moved, by this much.
+    Moved((i32, i32)),
 }
 
 /// One context's replay of a range of a scene's items.
@@ -578,15 +593,24 @@ struct Replay<'a> {
 }
 
 impl Replay<'_> {
+    /// Draws what follows moved by `by` pixels more: the context's place
+    /// among the items is as much the other way.
+    fn moved(&mut self, context: &mut RenderContext, by: (i32, i32)) {
+        self.origin = (self.origin.0.saturating_sub(by.0), self.origin.1.saturating_sub(by.1));
+        self.area = back(self.area, by);
+        context.set_transform(translate(self.origin.0, self.origin.1));
+    }
+
     /// Draws `items[start..stop]` into `context`.
     fn replay(&mut self, context: &mut RenderContext, start: usize, stop: usize) {
-        let (items, area, origin) = (self.items, self.area, self.origin);
-        context.set_transform(translate(origin.0, origin.1));
+        let items = self.items;
+        self.moved(context, (0, 0));
         let mut open = Vec::new();
         let mut index = start;
         while index < stop {
             let item = &items[index];
             index += 1;
+            let (area, origin) = (self.area, self.origin);
             match item {
                 Item::Fill(fill, bounds) => {
                     if bounds.meets(area) {
@@ -633,11 +657,16 @@ impl Replay<'_> {
                             draw_apart(context, self.prepared.drawn(index - 1));
                             index = group.end + 1;
                         }
+                        GroupKind::Moved { by } => {
+                            self.moved(context, *by);
+                            open.push(Open::Moved(*by));
+                        }
                     }
                 }
                 Item::End => match open.pop() {
                     Some(Open::Clip) => context.pop_clip(),
                     Some(Open::Layer) => context.pop_layer(),
+                    Some(Open::Moved((x, y))) => self.moved(context, (-x, -y)),
                     None => unreachable!("every end in a replayed range has its begin there"),
                 },
             }
@@ -795,34 +824,84 @@ fn rows_in<'a>(
     rows.take(height.into()).map(move |row| &mut row[bytes.clone()])
 }
 
-/// What `area`'s pixels need made before the tiles, by index in drawing
-/// order.
+/// `bounds` among items that are drawn moved by `by`.
+fn back(bounds: Bounds, by: (i32, i32)) -> Bounds {
+    bounds.shifted(by.0.saturating_neg(), by.1.saturating_neg())
+}
+
+/// The pixels a draw needs of a scene, in the scene's own: what is between
+/// two places that changed is not drawn, so nothing is made for it.
+#[derive(Debug)]
+struct Areas {
+    /// The smallest rectangle that holds them all.
+    all: Bounds,
+    /// Each of them, or none where they fill `all`.
+    each: Vec<Bounds>,
+}
+
+impl Areas {
+    /// What `parts` draw of the pixels `shown`, each as `shift` brings it
+    /// into the scene.
+    fn of(parts: &[Part], shown: Bounds, shift: impl Fn(Bounds) -> Bounds) -> Areas {
+        let of_part = |part: &Part| part.bounds().intersect(shown);
+        let drawn = parts.iter().map(of_part).filter(|area| !area.is_empty());
+        let mut each: Vec<Bounds> = drawn.map(shift).collect();
+        let all = each.iter().fold(Bounds::EMPTY, |all, area| all.union(*area));
+        let pixels = |area: &Bounds| u64::from(area.width()) * u64::from(area.height());
+        if each.iter().map(pixels).sum::<u64>() >= pixels(&all) {
+            each.clear();
+        }
+        Areas { all, each }
+    }
+
+    /// Whether something at `bounds`, drawn moved by `by`, touches one.
+    fn meet(&self, bounds: Bounds, by: (i32, i32)) -> bool {
+        let touches = |area: &Bounds| bounds.meets(back(*area, by));
+        touches(&self.all) && (self.each.is_empty() || self.each.iter().any(touches))
+    }
+}
+
+/// What the pixels drawn need made before the tiles, by index in drawing
+/// order: the shadows and blurs each with how far it is drawn moved.
 #[derive(Debug, Default)]
 struct Needed {
-    shadows: Vec<usize>,
-    blurs: Vec<usize>,
+    shadows: Vec<(usize, (i32, i32))>,
+    blurs: Vec<(usize, (i32, i32))>,
     runs: Vec<usize>,
 }
 
-/// The shadows, blurred groups and glyph runs whose pixels `area` needs:
-/// those that meet it, and those inside a needed blurred group, which is
+/// The shadows, blurred groups and glyph runs whose pixels `areas` need:
+/// those that meet one, and those inside a needed blurred group, which is
 /// drawn whole.
-fn needed(items: &[Item], area: Bounds) -> Needed {
+fn needed(items: &[Item], areas: &Areas) -> Needed {
     let mut needed = Needed::default();
-    // The ends of the needed blurred groups the walk is inside.
+    // The ends of the needed blurred groups the walk is inside, and of the
+    // moved ones, each with how far what is around it is moved.
     let mut inside: Vec<usize> = Vec::new();
+    let mut moved: Vec<(usize, (i32, i32))> = Vec::new();
+    let mut by = (0, 0);
     for (index, item) in items.iter().enumerate() {
         while inside.last().is_some_and(|&end| index > end) {
             inside.pop();
         }
-        let wanted = !inside.is_empty() || item.bounds().meets(area);
+        while let Some((_, around)) = moved.pop_if(|(end, _)| index > *end) {
+            by = around;
+        }
+        let wanted = !inside.is_empty() || areas.meet(item.bounds(), by);
         match item {
-            Item::Shadow(..) if wanted => needed.shadows.push(index),
+            Item::Shadow(..) if wanted => needed.shadows.push((index, by)),
             Item::Glyphs(..) if wanted => needed.runs.push(index),
-            Item::Begin(group) if wanted && matches!(group.kind, GroupKind::Blur { .. }) => {
-                needed.blurs.push(index);
-                inside.push(group.end);
-            }
+            Item::Begin(group) => match group.kind {
+                GroupKind::Blur { .. } if wanted => {
+                    needed.blurs.push((index, by));
+                    inside.push(group.end);
+                }
+                GroupKind::Moved { by: (x, y) } => {
+                    moved.push((group.end, by));
+                    by = (by.0.saturating_add(x), by.1.saturating_add(y));
+                }
+                _ => {}
+            },
             _ => {}
         }
     }

@@ -208,6 +208,7 @@ pub fn build(
     let declared = spec.places.iter().map(|place| (place.clone(), false));
     let places: Vec<(Place, bool)> = always.chain(declared).collect();
     let folders = socket_folders(root, &places, &spec.mounted);
+    let live = format!("system/live/{}", spec.name);
     for (place, optional) in places {
         let path = &place.path[1..];
         let alone = opened_alone(&place.path, &spec.mounted);
@@ -216,7 +217,9 @@ pub fn build(
         }
         if let Err(err) = root.stat(path) {
             match when_missing(path, place.write, optional) {
-                Missing::Make => way::make(root, path, account.filter(|_| place.write))?,
+                Missing::Make => {
+                    way::make(root, path, account.filter(|_| place.write && path != live))?;
+                }
                 Missing::LeaveOut => {
                     if !optional {
                         let what = if within(path, "devices") {
@@ -233,6 +236,9 @@ pub fn build(
                 }
                 Missing::Refuse => return Err(format!("{}: {err}", place.path)),
             }
+        }
+        if place.write && path == live {
+            own_live(root, account, path)?;
         }
         attach_as(&base, &view, (path, path), place.write, rules.of_place(&place.path))?;
         attached.push(place.path);
@@ -368,6 +374,25 @@ fn own(root: &Dir, account: Option<&Account>, path: &str) -> Result<(), String> 
     let Some(account) = account else { return Ok(()) };
     root.set_access(path, Some(account.user), Some(account.group), Some(0o700))
         .map_err(|err| format!("cannot give /{path} to its account: {err}"))
+}
+
+/// Gives the live folder at `path`, named for the service itself, to its
+/// `account`, if it has one, as long as it is an empty one of root's: one
+/// just made for this view, or for the view of a service that reads it and
+/// started first. Root's group may read it too, as the services without an
+/// account do, or the view of one that reads it could not be built until
+/// the folder's service opens it to all (ADR 1223).
+fn own_live(root: &Dir, account: Option<&Account>, path: &str) -> Result<(), String> {
+    let Some(account) = account else { return Ok(()) };
+    let failed = |err| format!("cannot give /{path} to its account: {err}");
+    if root.stat(path).map_err(failed)?.owner != 0 {
+        return Ok(());
+    }
+    let folder = root.open_dir(path, Rights::READ).map_err(failed)?;
+    if !folder.entries().map_err(failed)?.is_empty() {
+        return Ok(());
+    }
+    root.set_access(path, Some(account.user), Some(0), Some(0o750)).map_err(failed)
 }
 
 /// Whether `inner` is `outer` or beneath it.

@@ -21,16 +21,21 @@ use std::rc::Rc;
 
 use crate::access::Role;
 use crate::command::{Commands, Route};
+use crate::controls::menu::MenuArg;
 use crate::drag::PlaceAny;
 use crate::element::{Act, Node as Described};
 use crate::key::ElementKey;
 use crate::{Keys, Text};
 
+use super::super::choice::Choice;
 use super::super::drag::Spot;
 use super::super::entries::Entry;
 use super::super::marks::Aids;
 use super::super::moves::{Move, Place, Step};
+use super::super::row_edit::Renames;
+use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, Items, ListSource, Selects, Snapshot, Source};
+use super::super::state::RowLook;
 use super::branches::Branches;
 use super::children::TreeAnswer;
 use super::flatten::{self, Branch, Contents, Node, Shape, branches_at_and_below, end_of_subtree};
@@ -71,6 +76,11 @@ pub(super) fn asked_branch<K: Hash + Eq + Clone>(
     }
     node.branch(&asked.borrow())
 }
+
+/// What the app says under an expanded item without children, which the
+/// rows being described read: the option for it comes after the rows'
+/// function is made.
+pub(super) type EmptyWords<T, K> = Rc<RefCell<Option<Box<dyn Fn(&T, &K) -> Option<Text>>>>>;
 
 /// Where a tree's expansion lives.
 pub(super) enum Kept<K, C> {
@@ -127,6 +137,7 @@ pub(crate) struct TreeSource<T, C, K> {
     pub(super) handoff: Handoff<K>,
     /// Where the rows described record what they ask of `children`.
     pub(super) describing: Describing<K>,
+    pub(super) empty_words: EmptyWords<T, K>,
     pub(super) expansion: Kept<K, C>,
     pub(super) on_expand: Option<Make<K, C>>,
     pub(super) reorder: Option<Make<Move<K>, C>>,
@@ -332,12 +343,32 @@ where
         self.inner.select(&Self::held(snapshot)?.inner, gesture)
     }
 
+    fn selecting(&self) -> Selecting {
+        self.inner.selecting()
+    }
+
+    fn selection(&self) -> Option<Rc<dyn Any>> {
+        self.inner.selection()
+    }
+
+    fn choose(&self, snapshot: &Snapshot, choice: &Choice<'_>) -> Option<Act> {
+        self.inner.choose(&Self::held(snapshot)?.inner, choice)
+    }
+
+    fn middle(&self, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        self.inner.middle(&Self::held(snapshot)?.inner, item)
+    }
+
     fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
         self.inner.pruned(&Self::held(snapshot)?.inner)
     }
 
     fn activate(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
         self.inner.activate(&Self::held(snapshot)?.inner, index)
+    }
+
+    fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook> {
+        self.inner.look(owner, &Self::held(snapshot)?.inner, item)
     }
 
     fn activations(
@@ -348,6 +379,14 @@ where
     ) -> Vec<(usize, Act)> {
         Self::held(snapshot)
             .map_or_else(Vec::new, |held| self.inner.activations(owner, &held.inner, entries))
+    }
+
+    fn renames(&self) -> Option<&dyn Renames> {
+        self.inner.renames()
+    }
+
+    fn selects_several(&self) -> bool {
+        self.inner.selects_several()
     }
 
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {
@@ -361,16 +400,48 @@ where
     }
 
     fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
+        Some(PlaceAny::of(Self::place(&Self::held(snapshot)?.rows, spot)?))
+    }
+
+    fn empty_menu(&self) -> Option<MenuArg> {
+        self.inner.empty_menu()
+    }
+
+    fn put(&self, snapshot: &Snapshot, moved: &[usize], spot: Spot) -> Option<Act> {
+        let make = self.reorder.as_ref()?;
         let rows = &Self::held(snapshot)?.rows;
-        let key = |index: usize| rows.get(index).map(|row| row.key.clone());
-        let place: Place<K> = match spot {
-            Spot::Before(index) => Place::Before(key(index)?),
-            Spot::On(index) => Place::On(key(index)?),
-            Spot::End => Place::End,
-            // A tree has no sections to end.
-            Spot::EndOf(_) => return None,
+        // An item takes its descendants along, and does not go under itself.
+        let under = |at: usize| {
+            moved.iter().any(|index| (*index..end_of_subtree(rows, *index)).contains(&at))
         };
-        Some(PlaceAny::of(place))
+        let into = match spot {
+            Spot::Before(at) => flatten::parent(rows, at),
+            Spot::On(at) => Some(at),
+            Spot::End | Spot::EndOf(_) => None,
+        };
+        if into.is_some_and(under) {
+            return None;
+        }
+        let to = Self::place(rows, spot)?;
+        let keys = moved.iter().filter_map(|index| rows.get(*index)).map(|row| row.key.clone());
+        Some(Self::act(make(Move { keys: keys.collect(), to })))
+    }
+
+    fn indices_of_keys(&self, snapshot: &Snapshot, keys: &dyn Any) -> Vec<usize> {
+        Self::held(snapshot)
+            .map_or_else(Vec::new, |held| self.inner.indices_of_keys(&held.inner, keys))
+    }
+
+    fn springs(&self) -> bool {
+        self.inner.springs()
+    }
+
+    fn spring(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        self.inner.spring(owner, &Self::held(snapshot)?.inner, item)
+    }
+
+    fn spring_back(&self) -> Option<Act> {
+        self.inner.spring_back()
     }
 
     fn drops_on_rows(&self) -> bool {
@@ -450,6 +521,18 @@ where
     C: Commands,
     K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
+    /// The place `spot` is among `rows`, by their keys.
+    fn place(rows: &Keys<Node<K>>, spot: Spot) -> Option<Place<K>> {
+        let key = |index: usize| rows.get(index).map(|row| row.key.clone());
+        Some(match spot {
+            Spot::Before(index) => Place::Before(key(index)?),
+            Spot::On(index) => Place::On(key(index)?),
+            Spot::End => Place::End,
+            // A tree has no sections to end.
+            Spot::EndOf(_) => return None,
+        })
+    }
+
     /// Where rows moved down go: past the row below them, which is the one
     /// after the last row of the moved subtrees, since an item takes its
     /// descendants along. Below an expanded item with children they go

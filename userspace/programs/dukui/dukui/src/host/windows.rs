@@ -38,6 +38,7 @@ use super::session::Session;
 use super::taskbar;
 use super::{AppHost, Common, WindowHost, lock};
 use crate::context;
+use crate::find_window::WindowAsk;
 use crate::ids::InstanceId;
 use crate::inspector::Switches;
 use crate::inspector::record::SystemValue;
@@ -137,6 +138,7 @@ impl<P: Platform> AppHost<P> {
         platform.wake_with(event_loop.waker());
         let (render, reports) = render_with(platform.presenter()?, &event_loop)?;
         runtime.wake_with(event_loop.waker());
+        runtime.measure_by(clock);
         shared.pictures.attach(event_loop.waker());
         runtime.attach_clipboard(platform.clipboard());
         runtime.set_app_name(options.title.clone());
@@ -298,6 +300,18 @@ impl<P: Platform> AppHost<P> {
         self.windows.iter().any(|window| window.open && wants(window))
     }
 
+    /// How long until a drag in hand has something to do by itself: a ring
+    /// to fill, a folder to open, or a list to scroll.
+    #[cfg(feature = "testing")]
+    pub(crate) fn drag_wakes_in(&mut self) -> Option<Duration> {
+        let app = &mut self.app;
+        let wakes = self.windows.iter_mut().filter_map(|window| {
+            let now = window.tip_now(app);
+            window.drag_due().map(|due| Duration::from_nanos(due.saturating_sub(now)))
+        });
+        wakes.min()
+    }
+
     /// Has those components draw the frame shown at the `frame`th refresh
     /// of a test's animation clock, 60 of them a second and `refresh`
     /// nanoseconds each, unless they show fewer frames than that.
@@ -338,8 +352,9 @@ impl<P: Platform> AppHost<P> {
         self.power_is(self.app.machine.power.charged(self.charge.step()));
     }
 
-    /// Runs the app until its last window closes, or clients need one no
-    /// more that was started for them, then lets its last writes end. The
+    /// Runs the app until its last window closes and `App::stays_while` keeps
+    /// it no longer, or clients need one no more that was started for them,
+    /// then lets its last writes end. The
     /// desktop runs until the window server ends.
     ///
     /// # Errors
@@ -360,7 +375,7 @@ impl<P: Platform> AppHost<P> {
         &mut self,
         mut before: impl FnMut(&mut Self) -> bool,
     ) -> Result<(), PlatformError> {
-        while before(self) && (self.open_count() > 0 || self.is_quiet_start() || self.is_desktop())
+        while before(self) && (self.open_count() > 0 || self.goes_on_unseen() || self.is_desktop())
         {
             let left = self.wake_in();
             self.wait(Instant::now() + left)?;
@@ -463,6 +478,7 @@ impl<P: Platform> AppHost<P> {
         self.turn_memory(woke);
         self.run_first_batch();
         self.settle_windows();
+        self.hold_frames();
         let now = (self.app.clock)();
         self.turn_connection(now)?;
         self.turn_saving(now);
@@ -501,6 +517,20 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
+    /// Asks the window server about the windows of other programs.
+    fn ask_of_windows(&mut self) {
+        let platform = &mut self.app.platform;
+        for ask in self.app.runtime.windows_asked() {
+            let asked = match ask {
+                WindowAsk::Find(process, answer) => platform.find_window(process, answer),
+                WindowAsk::Show(process) => platform.show_window_of(process),
+            };
+            if let Err(error) = asked {
+                log::info(format_args!("another program's window is not to be had: {error}"));
+            }
+        }
+    }
+
     /// Carries out what was asked of the app's windows, and lets those
     /// that closed go, until nothing more of the windows is to change:
     /// a window that opens may ask for another, and one that closes takes
@@ -509,6 +539,7 @@ impl<P: Platform> AppHost<P> {
         loop {
             self.carry_out_asks();
             self.ask_shell();
+            self.ask_of_windows();
             for (from, call) in self.app.runtime.take_window_calls() {
                 self.carry_out(from, call);
             }
@@ -518,6 +549,27 @@ impl<P: Platform> AppHost<P> {
                 return;
             }
             self.run_batch();
+        }
+    }
+
+    /// Runs what the streams that just started give at once, before the
+    /// windows build their frames ([`hold_frame`]).
+    ///
+    /// [`hold_frame`]: crate::Subscription::hold_frame
+    fn hold_frames(&mut self) {
+        loop {
+            let windows = &self.windows;
+            let shown = |root| windows.iter().any(|it| it.root == root && it.drawn.is_some());
+            let Some(until) = self.app.runtime.frame_held(shown) else { return };
+            let told = self.app.runtime.wait_for_tasks(until);
+            if told {
+                self.run_batch();
+                self.settle_windows();
+            }
+            // Other tasks may have more to tell without an end.
+            if !told || Instant::now() >= until {
+                return self.app.runtime.release_frames();
+            }
         }
     }
 
@@ -669,6 +721,12 @@ impl<P: Platform> AppHost<P> {
                     self.bring_forward(id, claim_of(&origin));
                 }
             }
+            WindowCall::Palette => {
+                if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
+                    window.enter();
+                    window.open_palette(&mut self.app);
+                }
+            }
             WindowCall::Close(None) => {
                 if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
                     window.enter();
@@ -705,11 +763,16 @@ impl<P: Platform> AppHost<P> {
     /// unless `keeps` says that one keeps it: it is over none of the
     /// app's windows until windowd says so.
     fn recall_drag(&mut self, keeps: impl Fn(&WindowHost) -> bool) {
-        let Some(drag) = &mut self.app.drag else { return };
+        if self.app.drag.is_none() {
+            return;
+        }
         for window in self.windows.iter_mut().filter(|window| !keeps(window)) {
             window.enter();
-            if let Some(given) = window.give_drag() {
-                drag.session = Some(given);
+            let given = window.give_drag(&mut self.app);
+            if let Some(drag) = self.app.drag.as_mut()
+                && given.is_some()
+            {
+                drag.session = given;
             }
         }
     }
@@ -1053,12 +1116,11 @@ impl WindowHost {
         }
     }
 
-    /// The text size changed: windowd is told the window's limits in the
+    /// The text size changed, or the room: windowd is told the limits in the
     /// points they now are. A window windowd has yet to size, as one that
     /// opened before the look came, takes its first size anew.
     pub(super) fn size_again<P: Platform>(&mut self, app: &mut Common<P>) {
-        let text_size = self.tree.env().text_size;
-        let limits = self.sizes.limits(text_size);
+        let limits = self.limits_now();
         if limits != Limits::default()
             && let Err(error) = app.platform.set_limits(self.id, limits)
         {

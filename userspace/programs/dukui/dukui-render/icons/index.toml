@@ -237,6 +237,12 @@ keywords = ["notebook", "computer"]
 size = 48
 
 [[icon]]
+name = "details-pane"
+shows = "A window with a pane at its bottom"
+keywords = ["details", "layout"]
+size = 16
+
+[[icon]]
 name = "developing"
 shows = "A white wrench on blue, the mark of an app that runs from its developer's folder"
 keywords = ["developer", "wrench", "making", "folder", "sdk"]
@@ -608,6 +614,12 @@ keywords = ["pointer", "click"]
 size = 48
 
 [[icon]]
+name = "insert-link"
+shows = "A page with a curved arrow"
+keywords = ["shortcut", "link"]
+size = 16
+
+[[icon]]
 name = "internet-mail"
 shows = "The Mail app"
 keywords = ["email", "messages", "inbox"]
@@ -818,9 +830,22 @@ keywords = ["health", "protected", "secure"]
 size = 16
 
 [[icon]]
+name = "sidebar-pane"
+shows = "A window with a pane on its left side"
+keywords = ["sidebar", "places", "layout"]
+size = 16
+mirrors = true
+
+[[icon]]
 name = "software-store"
 shows = "The Store app"
 keywords = ["apps", "install", "software"]
+size = 48
+
+[[icon]]
+name = "starred"
+shows = "A yellow star for what the person likes best"
+keywords = ["favorite", "star", "best"]
 size = 48
 
 [[icon]]

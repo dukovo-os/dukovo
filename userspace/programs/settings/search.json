@@ -25,6 +25,12 @@
   },
   {
     "group": "System",
+    "id": "storage",
+    "title": "Storage",
+    "words": "disk drive space room free full capacity usb stick eject recycle bin clean up See what uses space What Atlas keeps Empty the Trash Trash Delete for good after ⁨7⁩ days ⁨30⁩ days ⁨90⁩ days Never recycle bin empty by itself automatically days"
+  },
+  {
+    "group": "System",
     "id": "developers",
     "title": "For developers",
     "words": "developer mode sideload unsigned sdk signing key own apps folder Developing apps here Your developer key"
@@ -57,7 +63,7 @@
     "group": "Personalize",
     "id": "super-menu",
     "title": "Super menu",
-    "words": "start menu launcher apps Layout Show Pinned Recent All apps My name and picture Power button Shut down Restart Sleep Sign out Lock Places Places folders shortcuts"
+    "words": "start menu launcher apps Layout Show Pinned Recent All apps My name and picture Power button Shut down Restart Sleep Sign out Lock Places Places folders shortcuts home documents pictures music downloads computer"
   },
   {
     "group": "Personalize",
@@ -81,7 +87,13 @@
     "group": "Devices",
     "id": "shortcuts",
     "title": "Shortcuts",
-    "words": "keys hotkeys keyboard bindings chords change Shortcuts Switch windows Switch windows, the other way Switch the windows of this app Switch the windows of this app, the other way See every window See the windows of this app See the desktop through the windows, while held Close the window The window's menu Snap the window into a layout Window to the left half Window to the right half Window up, then maximized Window down, then minimized Window to the screen before Window to the screen after Show the desktop, and the windows again Every desktop with its windows New desktop Close this desktop The desktop before The desktop after Window to the desktop before Window to the desktop after Super menu Search in the Super menu The Super button's menu Run a command Settings Clipboard history An app of the taskbar, by its place A new window of that app To the taskbar's buttons To the notification area The notifications Close the notifications that show To the question that waits, and back Terminal Lock the screen Sleep End the desktop at once The computer's own menu and passwords The consoles Picture of what you mark Picture of the window Picture of the screen Magnify the screen, and more Magnify it less Turn the magnifier off The screens as they were before a change Magnify in a lens, or the whole screen The color filter Everything larger Everything smaller Move the pointer with the number pad Screen reader on or off Touchpad on or off Brighter screen Darker screen The next brightness The least brightness Louder Quieter Sound off or on"
+    "words": "keys hotkeys keyboard bindings chords change Shortcuts Switch windows Switch windows, the other way Switch the windows of this app Switch the windows of this app, the other way See every window See the windows of this app See the desktop through the windows, while held Close the window The window's menu Snap the window into a layout Window to the left half Window to the right half Window up, then maximized Window down, then minimized Window to the screen before Window to the screen after Show the desktop, and the windows again Every desktop with its windows New desktop Close this desktop The desktop before The desktop after Window to the desktop before Window to the desktop after Super menu Search in the Super menu The Super button's menu Run a command Your files Settings Clipboard history An app of the taskbar, by its place A new window of that app To the taskbar's buttons To the notification area The notifications Close the notifications that show To the question that waits, and back Terminal Lock the screen Sleep End the desktop at once The computer's own menu and passwords The consoles Picture of what you mark Picture of the window Picture of the screen Magnify the screen, and more Magnify it less Turn the magnifier off The screens as they were before a change Magnify in a lens, or the whole screen The color filter Everything larger Everything smaller Move the pointer with the number pad Screen reader on or off Touchpad on or off Brighter screen Darker screen The next brightness The least brightness Louder Quieter Sound off or on"
+  },
+  {
+    "group": "Apps",
+    "id": "atlas",
+    "title": "Atlas",
+    "words": "file manager file explorer finder files folders nautilus dolphin Opening A new window shows start home this pc Folders from other programs In a new tab In a new window open links in a tab or a window Open things with Two presses One press single click double click Show the row of tabs with one tab too Ask before moving to the Trash recycle bin delete confirm tab bar Folders Start in Extra large icons Large icons Medium icons Small icons List Details Tiles Content Columns default view icons list details tiles columns Use one view for every folder Folders first Show endings of names Show hidden files file name extensions file types dot files Sizes of folders On this computer's drives Always Never Boxes to tick on items With a touch screen Always Never item check boxes select Sizes count in 1,000s (MB) 1,024s (MiB) kilobytes megabytes gigabytes binary decimal Forget every folder's own view reset folders templates new file Sidebar and menus Sidebar and menus favorites quick access navigation pane right click context menu"
   },
   {
     "group": "Apps",

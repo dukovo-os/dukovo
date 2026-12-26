@@ -40,11 +40,11 @@ Each is one JSON object, which has no comments:
     "seconds": false,
     "battery_percent": false,
     "hidden_icons": [],
-    "pinned": ["terminal", "settings"]
+    "pinned": ["atlas", "terminal", "settings"]
   },
   "main_screen": "virtio0/0",
   "super_menu": {
-    "pinned": ["terminal", "settings", "help"],
+    "pinned": ["atlas", "terminal", "settings", "help"],
     "show_pinned": true,
     "show_recent": true,
     "show_all": true,
@@ -116,7 +116,7 @@ has a screen too, do not name it here.
 *taskbar.pinned*
 	The launchers that are always on the taskbar, in their order, 256 at
 	the most, each ID of 256 bytes at the most. A launcher written twice
-	counts once. *["terminal", "settings"]* as built.
+	counts once. *["atlas", "terminal", "settings"]* as built.
 
 *taskbar.edge*
 	The edge of the screen it lies along: *"bottom"*, *"top"*, *"left"* or
@@ -238,7 +238,7 @@ The menu that the Super button and the Super key open.
 
 *super_menu.pinned*
 	The launchers pinned in it, in their order, with the same bounds as
-	*taskbar.pinned*. *["terminal", "settings", "help"]* as built.
+	*taskbar.pinned*. *["atlas", "terminal", "settings", "help"]* as built.
 
 *super_menu.show_pinned*, *super_menu.show_recent*, *super_menu.show_all*
 	Whether it shows what is pinned, what was used last, and the list
@@ -252,11 +252,13 @@ The menu that the Super button and the Super key open.
 *super_menu.places*
 	What the person changed of the places at its left: an object of the
 	lists *order*, *hidden* and *added*, 64 entries each at the most. A
-	place is *"settings"*, *"help"* or *"run"*, or a folder's whole path.
-	*order* is the places as the person ordered them, *hidden* those that
-	do not show, and *added* those that show though they are off as
-	built, which *"run"* is. A folder is kept and not shown, as nothing
-	opens a folder yet. *{}* as built.
+	place is *"home"*, *"documents"*, *"pictures"*, *"music"*,
+	*"downloads"*, *"computer"*, *"settings"*, *"help"* or *"run"*, or a
+	folder's whole path. *order* is the places as the person ordered
+	them, *hidden* those that do not show, and *added* those that show
+	though they are off as built, which *"run"* and every folder of the
+	person's own are. A folder that is in no *order* follows
+	*"downloads"*. *{}* as built.
 
 *super_menu.power_button*
 	What the power button in it does: *"shut-down"*, *"restart"*,
@@ -458,6 +460,29 @@ its program ends, whatever is here.
 	*"new"*, *"terminal"*, *"wallpaper"*, *"display"* and *"settings"*
 	(*Desktop settings*).
 
+
+	The menus about files, in Atlas and wherever else files are shown,
+	are edited in *Settings*(1), on the page *Atlas*, and show again there
+	too. Their row of pictures has *"cut"*, *"copy"*, *"rename"* and
+	*"trash"*.
+
+	*"file"* and *"folder"*: those four, *"open"*, *"open-in-tab"*,
+	*"open-in-window"*, *"open-beside"*, *"open-in-terminal"*,
+	*"show-target"* and *"point-elsewhere"* (of a link), *"paste-into"*,
+	*"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
+
+	*"program"*: those four, *"run"*, *"open-in-terminal"*,
+	*"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
+
+	*"several-files"*: those four, *"open"*, *"new-folder-with-these"*,
+	*"copy-path"* and *"more"*.
+
+	*"drive"*: *"open"*, *"open-in-tab"*, *"open-in-window"*, *"eject"*,
+	*"rename-drive"* and *"what-uses-space"*.
+
+	*"folder-empty-part"*: *"view"*, *"sort"*, *"group"*, *"new"*,
+	*"paste"*, *"paste-link"*, *"undo"*, *"select-all"* and
+	*"open-in-terminal"*.
 
 # KEYS THE SYSTEM FIXES
 

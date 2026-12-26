@@ -140,6 +140,12 @@ impl Reading {
             }
             reading.sleeps += status.sleeps;
             let threads = machine::threads(process)?;
+            // A process that ended keeps its time until its parent asks how
+            // it went, and would read as one that does nothing.
+            if threads.is_empty() {
+                let program = status.program.unwrap_or_default();
+                return Err(format!("process {process}, {}, has ended", program.display()));
+            }
             reading.threads.extend(threads.into_iter().map(|thread| (thread.number, thread)));
         }
         Ok(reading)

@@ -30,7 +30,8 @@ use radix_vfs::mem::{self, Alloc, KArc, KVec};
 use radix_vfs::owners::{self, OwnerCell, OwnerRecord};
 use radix_vfs::path::check_name;
 use radix_vfs::{
-    Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Setting, Stat, now,
+    Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Setting, Stat,
+    Wanted, now,
 };
 
 use crate::dir;
@@ -410,9 +411,12 @@ impl Ext4Node {
         Ok(())
     }
 
-    /// Drops up to `max` clean pages of a file.
-    pub(crate) fn shrink(&self, max: usize) -> usize {
-        self.cache.as_ref().map_or(0, |cache| cache.shrink(max, &FileBacking(self)))
+    /// Drops pages of its data, which can be read again, as many as are
+    /// `wanted`.
+    pub(crate) fn shrink(&self, wanted: &mut Wanted) {
+        if let Some(cache) = &self.cache {
+            cache.shrink(wanted, &FileBacking(self));
+        }
     }
 
     /// Sets the next orphan its `dtime` names.
@@ -1341,7 +1345,7 @@ impl Node for Ext4Node {
         done
     }
 
-    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
+    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
         self.fs.writable()?;
         check_name(from)?;
         check_name(to)?;
@@ -1359,7 +1363,7 @@ impl Node for Ext4Node {
         let same = core::ptr::eq(self, target);
         let source = self.find_entry(&mut ns, from)?.ok_or(Error::NotFound)?;
         if same && from == to {
-            return Ok(());
+            return if replace { Ok(()) } else { Err(Error::Exists) };
         }
         let moving = Inner::node_for(fs, source.ino, &mut ns.b)?;
         let moving_dir = moving.kind == Kind::Directory;
@@ -1367,6 +1371,7 @@ impl Node for Ext4Node {
             return Err(Error::BadName);
         }
         let replaced = match target.find_entry(&mut ns, to)? {
+            Some(_) if !replace => return Err(Error::Exists),
             // Another name of the same file: nothing to do, as POSIX says.
             Some(old) if old.ino == source.ino => return Ok(()),
             Some(old) => {
@@ -1518,6 +1523,12 @@ impl Node for Ext4Node {
         // The whole volume: the bitmaps a file's blocks are in are shared,
         // and the volume is then consistent on the disk.
         self.fs.sync_all()
+    }
+
+    fn forget(&self) {
+        if let Some(cache) = &self.cache {
+            cache.forget(&FileBacking(self));
+        }
     }
 
     fn as_any(&self) -> &dyn Any {

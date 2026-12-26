@@ -20,17 +20,20 @@
 
 pub mod desktop;
 
+use std::path::PathBuf;
 use std::{iter, mem};
 
 use desktop_keys::Table;
 use dukui::{Text, t};
 use notifications::{Does, Group, Notification, Show, Switch};
 use settings_file::desktop::{Desktop, desktop_word};
+use uninstall::bundle_of;
 use window_protocols::shell::{How, Layout, ScreenId};
 
 pub use desktop::IconsAct;
 
 use crate::apps::{App, Apps};
+use crate::files::{self, ATLAS, COMPUTER, Folders, Opens};
 use crate::pictures::Own;
 use crate::preferences::{Bar, Part, Pins};
 use crate::quick::Tile;
@@ -38,10 +41,12 @@ use crate::session::Ask;
 use crate::startup::APPS_MOST;
 use crate::super_menu::Place;
 use crate::taskbar::Button;
-use crate::uninstall::bundle_of;
 
 /// The icon of a line for which an administrator is asked.
 const SHIELD: &str = "shield";
+
+/// The terminal's launcher.
+pub const TERMINAL: &str = "terminal";
 
 /// The most tasks of an app that a menu has.
 const TASKS_MOST: usize = 8;
@@ -253,6 +258,10 @@ pub enum Action {
     Session(Ask),
     /// Something of the icons on the desktop.
     Icons(IconsAct),
+    /// Open Atlas.
+    Files(Opens),
+    /// Open the terminal in this folder.
+    Terminal(PathBuf),
     /// Ask notifyd.
     Notes(NoteAsk),
 }
@@ -273,6 +282,12 @@ pub enum NoteAsk {
     Clear(Vec<u64>),
     /// Be done with all.
     ClearAll,
+}
+
+impl From<Opens> for Action {
+    fn from(opens: Opens) -> Action {
+        Action::Files(opens)
+    }
 }
 
 /// The icon of a line.
@@ -312,6 +327,7 @@ impl Action {
             Action::Row(_, RowAct::Go(_)) => "folder-open",
             Action::Session(Ask::Lock) => "lock",
             Action::Session(Ask::SwitchUser) => "system-users",
+            Action::Terminal(_) => "utilities-terminal",
             // A task has its app's icon, or the wrench alone, which would
             // not be made out on one so small.
             Action::Start { app, task: Some(_), .. } => {
@@ -322,6 +338,7 @@ impl Action {
                 });
             }
             Action::Icons(act) => return act.icon().map(Icon::Set),
+            Action::Files(opens) => opens.icon(),
             Action::Raise(_)
             | Action::ClearRecent
             | Action::Run
@@ -403,13 +420,22 @@ pub enum Entry {
     Separator,
 }
 
+impl Entry {
+    fn line(&self) -> Option<&Line> {
+        match self {
+            Entry::Line(line) | Entry::Choice(_, line) => Some(line),
+            Entry::Heading(_) | Entry::Separator => None,
+        }
+    }
+}
+
 impl From<Line> for Entry {
     fn from(line: Line) -> Entry {
         Entry::Line(line)
     }
 }
 
-fn line(id: &str, words: Text, action: Action) -> Line {
+pub(crate) fn line(id: &str, words: Text, action: Action) -> Line {
     Line {
         id: id.to_owned(),
         words,
@@ -425,9 +451,11 @@ fn line(id: &str, words: Text, action: Action) -> Line {
 /// The menu `name` of `groups`, without the lines that the person took
 /// out, and with "Edit this menu" last where the list of those is not
 /// fixed. A menu that has no line at all has none.
-fn edited(name: MenuName, groups: Vec<Vec<Line>>, desktop: &Desktop) -> Vec<Entry> {
+fn edited<E: Into<Entry>>(name: MenuName, groups: Vec<Vec<E>>, desktop: &Desktop) -> Vec<Entry> {
+    let entries = |group: Vec<E>| group.into_iter().map(Into::into).collect();
+    let groups: Vec<Vec<Entry>> = groups.into_iter().map(entries).collect();
     let mut all: Vec<EditLine> = Vec::new();
-    for line in groups.iter().flatten() {
+    for line in groups.iter().flatten().filter_map(Entry::line) {
         let word = word_of(line);
         if !all.iter().any(|its| its.word == word) {
             let words = if word == TASKS { t!("own-tasks") } else { line.words.clone() };
@@ -445,8 +473,12 @@ fn edited(name: MenuName, groups: Vec<Vec<Line>>, desktop: &Desktop) -> Vec<Entr
     };
     let edit = (!desktop.is_fixed("menus.hidden"))
         .then(|| line("edit-menu", t!("edit-menu"), Action::Edit(name, all)));
-    let shown = groups.into_iter().map(|group| group.into_iter().filter(&shows).collect());
-    joined(shown.chain(iter::once(edit.into_iter().collect())))
+    let shown = groups.into_iter().map(|mut group| {
+        group.retain(|entry| entry.line().is_none_or(shows));
+        // A heading goes with the last line below it.
+        if group.iter().any(|entry| entry.line().is_some()) { group } else { Vec::new() }
+    });
+    joined(shown.chain(iter::once(edit.map(Entry::Line).into_iter().collect())))
 }
 
 /// The groups that have an entry, with a separator between two.
@@ -481,18 +513,22 @@ fn start(app: &App, how: How) -> Action {
 
 fn administrator_line(app: &App, rules: Rules) -> Option<Line> {
     // Only a program of the system's, or a command of the person's own, runs
-    // as the administrator.
+    // as the administrator. Atlas never does: it asks for each job that needs
+    // one.
+    let may = rules.administrator && app.elevates() && app.launcher.id != ATLAS;
     let action = start(app, How::Administrator);
     let mut run = line("run-as-administrator", t!("run-as-administrator"), action);
     run.icon = Some(Icon::Set(SHIELD));
-    (rules.administrator && app.elevates()).then_some(run)
+    may.then_some(run)
 }
 
 /// The tasks of `app`'s launcher. A system program's task "administrator"
 /// starts it as the administrator, and shows only to one who may.
 fn tasks(app: &App, rules: Rules) -> Vec<Line> {
-    let tasks = app.launcher.tasks.iter().take(TASKS_MOST);
+    let has_line = |id: &str| app.launcher.id != ATLAS || files::is_in_menus(id);
+    let tasks = app.launcher.tasks.iter().filter(|task| has_line(&task.id));
     tasks
+        .take(TASKS_MOST)
         .filter_map(|task| {
             let asks = app.systems && task.id == ADMINISTRATOR;
             if asks && !rules.administrator {
@@ -654,21 +690,38 @@ pub fn run_line(command: &str) -> Vec<Entry> {
 
 /// The menu of a place of the Super menu.
 #[must_use]
-pub fn place(place: Place, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
-    let action = match place.launcher() {
-        Some(id) => apps.get(id).map(|app| start(app, How::Person)),
-        None => Some(Action::Run),
+pub fn place(place: &Place, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
+    let app = place.launcher().and_then(|id| apps.get(id));
+    let action = match place {
+        Place::Folder { path, .. } => app.map(|_| Opens::Folder(path.into()).into()),
+        Place::Computer => app.map(|app| Action::Start {
+            app: app.launcher.id.clone(),
+            task: Some(COMPUTER.into()),
+            how: How::Person,
+        }),
+        Place::Settings | Place::Help => app.map(|app| start(app, How::Person)),
+        Place::Run => Some(Action::Run),
     };
     let open = action.map(|action| Line {
         icon: Some(Icon::Set("folder-open")),
         ..line("open", t!("open"), action)
     });
+    let terminal = match place {
+        Place::Folder { path, .. } => apps.get(TERMINAL).map(|_| {
+            line("open-in-terminal", t!("open-in-terminal"), Action::Terminal(path.into()))
+        }),
+        _ => None,
+    };
     let remove = Action::RemovePlace(place.word().to_owned());
     let remove = (!desktop.is_fixed("super_menu.places"))
         .then(|| line("remove-place", t!("remove-from-menu"), remove));
     let choose = page("choose-places", t!("choose-places"), "super-menu", rules)
         .map(|line| Line { icon: None, ..line });
-    joined([open, remove, choose].map(|line| line.into_iter().collect()))
+    joined([
+        [open, terminal].into_iter().flatten().collect(),
+        remove.into_iter().collect(),
+        choose.into_iter().collect(),
+    ])
 }
 
 /// The menu of the window `id` among the search's results.
@@ -742,7 +795,7 @@ pub fn orb(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
         opens("network", t!("network"), "network-workgroup"),
         opens("disks", t!("disks"), "drive-harddisk"),
     ];
-    let elevated = apps.get("terminal").and_then(|app| administrator_line(app, rules));
+    let elevated = apps.get(TERMINAL).and_then(|app| administrator_line(app, rules));
     let elevated = elevated.map(|run| Line {
         id: "terminal-administrator".into(),
         words: t!("terminal-as-administrator"),
@@ -765,7 +818,7 @@ pub fn orb(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
     let groups = vec![
         vec![line("apps", t!("all-apps"), Action::AllApps)],
         system.into_iter().flatten().collect(),
-        [opens("terminal", t!("terminal"), "utilities-terminal"), elevated]
+        [opens(TERMINAL, t!("terminal"), "utilities-terminal"), elevated]
             .into_iter()
             .flatten()
             .collect(),
@@ -783,9 +836,16 @@ pub fn orb(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
     edited(MenuName::SuperButton, groups, desktop)
 }
 
-/// The menu of an app's button on the taskbar, pinned or running.
+/// The menu of an app's button on the taskbar, pinned or running. Atlas's
+/// has the `folders` too.
 #[must_use]
-pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
+pub fn button(
+    button: &Button,
+    apps: &Apps,
+    desktop: &Desktop,
+    folders: &Folders,
+    rules: Rules,
+) -> Vec<Entry> {
     let close = button.open().then(|| {
         let words = t!("close-windows", count = button.windows.len());
         line("close", words, Action::Close(button.windows.clone()))
@@ -802,27 +862,23 @@ pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> 
     }
     let id = &app.launcher.id;
     let own = if button.key.elevated { How::Administrator } else { How::Person };
-    let more = Line {
-        icon: Some(Icon::App(id.clone())),
-        ..line("open", Text::data(&app.launcher.name), start(app, own))
-    };
+    let is_atlas = id == ATLAS;
+    let words = if is_atlas { t!("new-window") } else { Text::data(&app.launcher.name) };
+    let more = Line { icon: Some(Icon::App(id.clone())), ..line("open", words, start(app, own)) };
     let asks = app.systems && app.launcher.tasks.iter().any(|task| task.id == ADMINISTRATOR);
     // The app's own task says the same, where it has one.
     let run = administrator_line(app, rules).filter(|_| !button.key.elevated && !asks);
     let about = if app.own.is_some() { change_line(app, rules) } else { Some(details(app)) };
-    let groups = vec![
-        tasks(app, rules),
-        [Some(more), run, pin_line(id, Pins::Taskbar, desktop), about]
-            .into_iter()
-            .flatten()
-            .collect(),
-        close.into_iter().collect(),
-    ];
-    let mut menu = edited(MenuName::App, groups, desktop);
-    if matches!(menu.first(), Some(Entry::Line(line)) if word_of(line) == TASKS) {
-        menu.insert(0, Entry::Heading(t!("tasks")));
-    }
-    menu
+    let tasks = if is_atlas { files::list(folders) } else { under_heading(tasks(app, rules)) };
+    let own = [Some(more), run, pin_line(id, Pins::Taskbar, desktop), about];
+    let own = own.into_iter().flatten().map(Entry::Line).collect();
+    edited(MenuName::App, vec![tasks, own, close.into_iter().map(Entry::Line).collect()], desktop)
+}
+
+/// `tasks` under what they are called.
+fn under_heading(tasks: Vec<Line>) -> Vec<Entry> {
+    let heading = (!tasks.is_empty()).then(|| Entry::Heading(t!("tasks")));
+    heading.into_iter().chain(tasks.into_iter().map(Entry::Line)).collect()
 }
 
 /// The lines of the button of an app that runs from its developer's folder:
@@ -1047,7 +1103,9 @@ pub fn notification(
     let ask = |id: &str, words: Text, ask: NoteAsk| line(id, words, Action::Notes(ask));
     let own = note.actions.iter().map(|action| {
         let icon = match action.does {
-            Some(Does::OpenFolder(_)) => Some("folder-open"),
+            Some(Does::OpenFolder(_) | Does::OpenBySize(_)) => Some("folder-open"),
+            Some(Does::EmptyTrash) => Some(Opens::EmptyTrash.icon()),
+            Some(Does::ShowWork) => Some(Opens::Work.icon()),
             Some(Does::Eject(_)) => Some("media-eject"),
             _ => (note.open.as_ref() == Some(&action.id)).then_some("folder-open"),
         };

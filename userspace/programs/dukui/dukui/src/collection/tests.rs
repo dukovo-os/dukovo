@@ -15,7 +15,7 @@ use crate::access::{Action, Role};
 use crate::controls::button;
 use crate::element::{Element, IntoElement};
 use crate::key::ElementKey;
-use crate::layout::Vector;
+use crate::layout::{Space, Vector};
 use crate::style::Scheme;
 use crate::testing::{Modifiers, TestApp, Variants};
 use crate::widget::{Direction, Length};
@@ -64,6 +64,9 @@ enum Note {
     Seen(Visible<u32>),
     NearEnd,
     Reveal(u32),
+    /// Scrolls so that the note is the first in view.
+    First(u32),
+    Focus,
     SelectAll,
     /// Adds the note after the last.
     Add,
@@ -90,6 +93,8 @@ impl Commands for Note {
             Note::Seen(_) => "note.seen",
             Note::NearEnd => "note.near-end",
             Note::Reveal(_) => "note.reveal",
+            Note::First(_) => "note.first",
+            Note::Focus => "note.focus",
             Note::SelectAll => "note.select-all",
             Note::Add => "note.add",
             Note::Other(_) => "note.other",
@@ -148,6 +153,8 @@ struct Options {
     /// The list has a context menu, asked for before its name and its ID,
     /// and is in a column with a name.
     menu: bool,
+    /// The rows keep clear of the list's edges.
+    inset: bool,
 }
 
 /// Notes numbered from 1, in a list; with sections, ten notes a section.
@@ -272,6 +279,9 @@ impl Component for Notes {
         if options.single {
             notes = notes.single();
         }
+        if options.inset {
+            notes = notes.inset(Space::Margin);
+        }
         if options.named {
             notes = notes.row_name(|_: &Notes, id: &u32| note_name(*id));
         }
@@ -309,6 +319,8 @@ impl Component for Notes {
             Note::Seen(visible) => HELD.with_borrow_mut(|held| held.seen.push(visible)),
             Note::NearEnd => HELD.with_borrow_mut(|held| held.near_end += 1),
             Note::Reveal(id) => cx.reveal("notes", id),
+            Note::First(id) => cx.scroll_to_row("notes", id),
+            Note::Focus => cx.focus("notes"),
             Note::SelectAll => self.selection.select_all(),
             Note::Other(count) => self.ids = (1_001..=1_000 + count).collect(),
             Note::Delete => {
@@ -402,6 +414,15 @@ fn the_arrows_move_and_select_and_shift_extends_ctrl_a_selects_all_and_space_tog
 }
 
 #[test]
+fn a_list_that_is_given_the_focus_before_its_rows_came_has_it_when_they_come() {
+    let mut app = showing(0, Options::default());
+    app.run(Note::Focus);
+    app.run(Note::Add);
+    app.press("Down");
+    assert_eq!(selected(&mut app), [1]);
+}
+
+#[test]
 fn an_arrow_with_no_row_the_keyboard_s_starts_at_the_first_row() {
     for arrow in ["Up", "Down"] {
         let mut app = showing(5, Options::default());
@@ -485,7 +506,7 @@ fn numbers(_: &Notes) -> Vec<usize> {
 #[test]
 fn the_key_of_a_row_past_the_items_is_no_item_s_key_even_where_keys_are_numbers() {
     let notes = Notes::new(0, Options::default());
-    let (source, _, _) = list(numbers, |_: &Notes, n: &usize| text(format!("{n}"))).into_parts();
+    let source = list(numbers, |_: &Notes, n: &usize| text(format!("{n}"))).into_parts().source;
     let snapshot = source.read(&notes, None).expect("the notes read their items");
     assert_eq!(source.key(&snapshot, 1), ElementKey::new(3_usize));
     let past = source.key(&snapshot, 3);
@@ -531,6 +552,31 @@ fn the_wheel_scrolls_the_list_and_the_rows_it_reaches_are_described() {
     app.expect_none(Role::ListItem, "Note 1");
 }
 
+/// A frame that takes in rows lays the list out, so a slow scroll has most
+/// of its frames without one. But none is without the rows that the render
+/// thread would ask for.
+#[test]
+fn a_slow_scroll_takes_in_rows_a_step_at_a_time() {
+    let mut app = showing(1_000, Options::default());
+    app.resize(400, 900);
+    app.settle();
+    rows_described();
+    let frames = 60;
+    let with_rows = (0..frames)
+        .filter(|_| {
+            app.scroll(Role::List, "Notes", Vector::new(0.0, 12.0));
+            let list = &app.scroll_layers()[0];
+            let (top, view) = (list.offset as u32, u32::from(list.size.1));
+            let needs = view - view / u32::from(dukui_render::compose::MISSING);
+            assert!(list.recorded.start <= top.saturating_sub(needs), "{:?}", list.recorded);
+            assert!(list.recorded.end >= top + view + needs, "{:?} at {top}", list.recorded);
+            rows_described() > 0
+        })
+        .count();
+    assert!(with_rows > 0, "the scroll came to rows beyond the first");
+    assert!(with_rows <= frames / 4, "{with_rows} of {frames} frames described rows");
+}
+
 #[test]
 fn arrows_past_the_view_scroll_the_keyboard_s_row_into_sight() {
     let mut app = showing(1_000, Options::default());
@@ -558,6 +604,33 @@ fn cx_reveal_scrolls_the_list_to_the_row_it_names() {
     app.run(Note::Reveal(5));
     app.expect(Role::ListItem, "Note 5");
     app.expect_none(Role::ListItem, "Note 700");
+}
+
+#[test]
+fn cx_scroll_to_row_has_the_row_first_in_view_or_as_near_as_the_end_allows() {
+    let mut app = showing(1_000, Options::default());
+    let list = app.find(Role::List, "Notes").place().expect("the list shows");
+    let top = |app: &mut TestApp, id: u32| {
+        app.run(Note::First(id));
+        app.find(Role::ListItem, &format!("Note {id}")).place().expect("the row shows")[1] - list[1]
+    };
+    let inset = top(&mut app, 1);
+    assert_eq!(top(&mut app, 700), inset, "from above it");
+    assert_eq!(top(&mut app, 300), inset, "from below it");
+    // One in sight already moves up too, which a reveal would leave.
+    assert_eq!(top(&mut app, 303), inset);
+    assert!(top(&mut app, 999) > inset, "the list ends before");
+    let last = app.find(Role::ListItem, "Note 1000").place().expect("the last row shows");
+    assert_eq!(last[1] + last[3], list[1] + list[3] - inset);
+}
+
+#[test]
+fn cx_scroll_to_row_has_the_row_right_under_its_section_s_pinned_header() {
+    let mut app = showing(1_000, Options { sections: true, ..Options::default() });
+    app.run(Note::First(705));
+    let row = app.find(Role::ListItem, "Note 705").place().expect("the row shows");
+    let header = app.find(Role::Heading, "Group 70").place().expect("its header shows");
+    assert_eq!(row[1], header[1] + header[3]);
 }
 
 #[test]
@@ -747,6 +820,20 @@ fn the_reader_acts_on_the_row_it_names_and_not_on_the_keyboard_s() {
 }
 
 #[test]
+fn home_goes_to_the_first_item_and_up_from_it_to_its_header() {
+    let options = Options { sections: true, collapsible: true, ..Options::default() };
+    let mut app = showing(25, options);
+    app.press("Tab Down");
+    assert_eq!(selected(&mut app), [1]);
+    app.press("End Home");
+    assert_eq!(selected(&mut app), [1]);
+    app.press("Up");
+    assert!(app.find(Role::Heading, "Group 0").has_focus());
+    app.press("Left Home");
+    assert!(app.find(Role::Heading, "Group 0").has_focus(), "its items do not show");
+}
+
+#[test]
 fn left_folds_a_section_from_its_header_and_right_unfolds_it() {
     let options = Options { sections: true, collapsible: true, ..Options::default() };
     let mut app = showing(25, options);
@@ -759,6 +846,19 @@ fn left_folds_a_section_from_its_header_and_right_unfolds_it() {
     assert!(!app.find(Role::Heading, "Group 0").is_expanded());
     app.press("Right");
     app.expect(Role::ListItem, "Note 3");
+}
+
+#[test]
+fn a_key_with_alt_that_moves_no_row_is_left_to_the_window() {
+    let options = Options { sections: true, collapsible: true, ..Options::default() };
+    let mut app = showing(5, options);
+    app.click(Role::ListItem, "Note 2");
+    for key in ["Alt+Left", "Alt+Home", "Alt+End", "Alt+PageDown", "Alt+Enter", "Alt+Space"] {
+        app.press(key);
+        assert!(app.find(Role::Heading, "Group 0").is_expanded(), "{key}");
+        assert_eq!(selected(&mut app), [2], "{key}");
+        assert!(held().opened.is_empty(), "{key}");
+    }
 }
 
 #[test]
@@ -797,6 +897,44 @@ fn letters_typed_together_find_the_first_item_whose_name_starts_with_them() {
     app.type_text("note 15");
     assert_eq!(selected(&mut app), [15]);
     app.expect(Role::ListItem, "Note 15");
+}
+
+/// A list of so many notes that the search for "note 199999", which was typed
+/// on its first row, goes on for many frames.
+fn searching() -> TestApp {
+    let mut app = showing(200_000, Options { named: true, button: true, ..Options::default() });
+    app.click(Role::ListItem, "Note 1");
+    app.press("n o t e Space 1 9 9 9 9 9");
+    assert_ne!(selected(&mut app), [199_999], "the search goes on");
+    app
+}
+
+#[test]
+fn what_is_done_during_a_search_is_done_to_the_item_whose_name_was_typed() {
+    let mut app = searching();
+    app.press("Shift+Down");
+    assert_eq!(selected(&mut app), [199_999, 200_000]);
+    drop(app);
+
+    let mut app = searching();
+    app.press("Enter");
+    assert_eq!(held().opened, [199_999]);
+    drop(app);
+
+    let mut app = searching();
+    app.click(Role::Button, "Next pane");
+    assert_eq!(selected(&mut app), [199_999]);
+}
+
+#[test]
+fn a_press_on_a_row_during_a_search_is_for_that_row() {
+    let mut app = searching();
+    // The first of the letters found this one on the way.
+    let shown = selected(&mut app);
+    app.click(Role::ListItem, &note_name(shown[0]));
+    assert_eq!(selected(&mut app), shown);
+    app.settle();
+    assert_eq!(selected(&mut app), shown, "the search is over");
 }
 
 #[test]
@@ -991,6 +1129,21 @@ fn the_arrows_start_from_a_selection_the_app_set() {
 }
 
 #[test]
+fn the_ring_the_reader_and_enter_are_on_what_the_app_selects() {
+    let mut app = showing(100, Options { button: true, ..Options::default() });
+    app.press("Tab");
+    app.run(Note::Pick(3));
+    assert_eq!(app.focused().unwrap().text(), "Note 3");
+    app.press("Enter");
+    assert_eq!(held().opened, [3]);
+    // Also where it selects while the person is elsewhere.
+    app.press("Tab");
+    app.run(Note::Pick(5));
+    app.press("Shift+Tab");
+    assert_eq!(app.focused().unwrap().text(), "Note 5");
+}
+
+#[test]
 fn a_press_on_a_selection_narrows_to_the_item_pressed_when_the_items_move() {
     let mut app = showing(10, Options::default());
     app.click(Role::ListItem, "Note 3");
@@ -1040,8 +1193,10 @@ fn a_list_draws_its_rows_into_a_scroll_layer_with_a_layer_for_each_header_and_it
     );
     let thumb = list.thumb.as_ref().expect("the bar shows");
     assert!(matches!(thumb.follows, Follows::Thumb(_)));
-    // The rows recorded run a screen past each side of the view.
-    assert!(list.recorded.start < 300 && list.recorded.end > 300 + 2 * view, "{:?}", list.recorded);
+    // The rows recorded run a screen past each side of the view, but for
+    // less than what has more taken in.
+    let ahead = 300 + 2 * view - view / 8;
+    assert!(list.recorded.start < 300 && list.recorded.end > ahead, "{:?}", list.recorded);
 }
 
 #[test]
@@ -1054,6 +1209,14 @@ fn the_rows_recorded_are_the_band_around_the_view_and_not_a_far_off_cursor_row()
     let view = u32::from(list.size.1);
     assert!(list.recorded.start > 3_000 - 2 * view, "{:?} from 3000", list.recorded);
     assert!(list.recorded.end < 3_000 + 4 * view, "{:?} from 3000", list.recorded);
+}
+
+#[test]
+fn the_room_around_the_rows_is_recorded_with_them() {
+    let mut app = showing(3, Options { inset: true, ..Options::default() });
+    let layers = app.scroll_layers();
+    // A view that begins in that room is drawn when it is recorded.
+    assert_eq!(layers[0].recorded, 0..layers[0].length);
 }
 
 #[test]
@@ -1220,6 +1383,21 @@ fn a_change_among_a_million_rows_of_a_table_costs_work_for_the_change_alone() {
 }
 
 #[test]
+fn a_change_among_a_million_items_with_none_selected_costs_work_for_the_change_alone() {
+    for table in [false, true] {
+        let items: Keys<Counted> = (0..1_000_000).map(Counted).collect();
+        let mut app = TestApp::showing(Million { items, selection: Selection::default(), table });
+        app.resize(400, 300);
+        for command in [Many::Insert(3), Many::Replace(0), Many::Remove(1), Many::Touch] {
+            KEY_WORK.with(|work| work.set([0; 3]));
+            app.run(command.clone());
+            let work: usize = KEY_WORK.with(Cell::get).iter().sum();
+            assert!(work < 6_000, "{command:?} took {work}, in a table: {table}");
+        }
+    }
+}
+
+#[test]
 fn a_million_items_changed_under_a_selection_cost_work_for_the_change_alone() {
     let items: Keys<Counted> = (0..1_000_000).map(Counted).collect();
     let mut app =
@@ -1295,6 +1473,39 @@ fn what_an_empty_list_shows_is_keyed_as_its_rows_are() {
     app.expect(Role::Label, "Nothing here");
     let said = crate::log::take();
     assert!(!said.iter().any(|line| line.contains("have no keys")), "{said:?}");
+}
+
+/// A list with a page for no items, under a line of text.
+struct Below(Emptied);
+
+impl Component for Below {
+    type Command = Many;
+
+    fn view(&self) -> Element<Many> {
+        let page = crate::status_page("folder", Text::verbatim("Nothing here"));
+        let items = list(
+            |below: &Below| Keys::from(below.0.items.clone()),
+            |_: &Below, item: &u32| text(format!("Item {item}")),
+        );
+        let items = items.empty(page).accessible_name(Text::verbatim("Items"));
+        col![text(Text::verbatim("Above")), items]
+    }
+
+    fn run(&mut self, _: Many, _: &mut Cx<Below>) {
+        self.0.items.clear();
+    }
+}
+
+#[test]
+fn an_empty_list_has_the_room_its_rows_had() {
+    let mut app = TestApp::showing(Below(Emptied { items: vec![1, 2] }));
+    app.resize(400, 300);
+    let with_rows = app.find(Role::List, "Items").place().expect("the list shows");
+    app.run(Many::Touch);
+    let empty = app.find(Role::List, "Items").place().expect("the empty list shows");
+    assert_eq!(empty, with_rows);
+    let page = app.find(Role::Heading, "Nothing here").place().expect("its page shows");
+    assert!(page[1] > empty[1] && page[3] > 0, "{page:?} within {empty:?}");
 }
 
 /// Two notes that both read "Untitled".

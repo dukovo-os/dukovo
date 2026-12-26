@@ -84,7 +84,7 @@ impl Shaper {
             return laid;
         }
         let generation = fonts.generation();
-        let stack = fonts.prepare(&key.text, &key.style, key.options.language.as_deref());
+        let stack = fonts.prepare(&key.text, &key.style, &key.options);
         let laid = Arc::new(self.set(&stack, &key));
         self.keep(key, Arc::clone(&laid), generation);
         laid
@@ -114,7 +114,7 @@ impl Shaper {
             .iter()
             .map(|&at| {
                 let key = &keys[at];
-                fonts.prepare(&key.text, &key.style, key.options.language.as_deref())
+                fonts.prepare(&key.text, &key.style, &key.options)
             })
             .collect();
         let made: Vec<OnceLock<Laid>> = missing.iter().map(|_| OnceLock::new()).collect();

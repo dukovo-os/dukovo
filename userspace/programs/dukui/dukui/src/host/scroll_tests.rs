@@ -6,6 +6,7 @@
 //! and what the render thread reports of its scroll layer reaches it.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 use std::time::Duration;
 
 use dukui_platform::{
@@ -74,6 +75,20 @@ impl Component for Rows {
 
 /// A window of 300 by 200 points around the rows, after its first turns.
 fn rows() -> AppHost<Headless> {
+    let mut host = opened(Rows);
+    host.turn().unwrap();
+    at(20, &mut host);
+    host
+}
+
+/// The host of a window of 300 by 200 points that shows `component`, with
+/// the clock at 10 ms.
+///
+/// It hears nothing of its render thread, which goes by the real clock:
+/// what that tells of a motion, and of how long a frame took, would come at
+/// another time in each run. A test says itself what the render thread
+/// reports.
+fn opened(component: impl Component) -> AppHost<Headless> {
     NOW.set(10 * MS);
     let options = WindowOptions {
         app_id: "org.example.rows".into(),
@@ -81,18 +96,12 @@ fn rows() -> AppHost<Headless> {
         ..WindowOptions::default()
     };
     let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
-    let root = runtime.open_root(Rows);
-    let mut host = AppHost::open_for_test(
-        Headless::default(),
-        runtime,
-        root,
-        options,
-        Shared::for_tests(),
-        clock,
-    )
-    .unwrap();
-    host.turn().unwrap();
-    at(20, &mut host);
+    let root = runtime.open_root(component);
+    let shared = Shared::for_tests();
+    let platform = Headless::default();
+    let mut host = AppHost::open_for_test(platform, runtime, root, options, shared, clock).unwrap();
+    host.app.reports = Arc::default();
+    host.app.render.keeps_its_times();
     host
 }
 
@@ -317,26 +326,12 @@ impl Component for Watched {
 /// What a scroll, or a list, heard of fingers that move it 2 px every
 /// 10 ms for a second and lift a fifth of a second later, with no flick.
 fn heard_of_a_slow_drag(list: bool) -> Vec<Heard> {
-    NOW.set(10 * MS);
-    HEARD.with_borrow_mut(Vec::clear);
-    let options = WindowOptions {
-        app_id: "org.example.watched".into(),
-        size: Size { width: 300, height: 200 },
-        ..WindowOptions::default()
-    };
-    let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
-    let root = runtime.open_root(Watched { list });
-    let mut host = AppHost::open_for_test(
-        Headless::default(),
-        runtime,
-        root,
-        options,
-        Shared::for_tests(),
-        clock,
-    )
-    .unwrap();
+    let mut host = opened(Watched { list });
     host.turn().unwrap();
-    at(20, &mut host);
+    // A list describes the rows beside its view in its first frames.
+    for frame in 1..=8 {
+        at(10 + frame * 10, &mut host);
+    }
     HEARD.with_borrow_mut(Vec::clear);
     for step in 0..=100 {
         at(100 + step * 10, &mut host);
@@ -377,23 +372,7 @@ fn a_list_tells_where_it_is_four_times_a_second_while_it_moves_and_once_at_rest(
 fn frames_of_a_still_window(reach: u32) -> usize {
     use dukui_render::compose::Composer;
 
-    NOW.set(10 * MS);
-    let options = WindowOptions {
-        app_id: "org.example.rows".into(),
-        size: Size { width: 300, height: 200 },
-        ..WindowOptions::default()
-    };
-    let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
-    let root = runtime.open_root(Rows);
-    let mut host = AppHost::open_for_test(
-        Headless::default(),
-        runtime,
-        root,
-        options,
-        Shared::for_tests(),
-        clock,
-    )
-    .unwrap();
+    let mut host = opened(Rows);
     host.windows[0].handed = Some(Vec::new());
     let mut composer: Option<Composer> = None;
     let mut frames = 0;
@@ -404,10 +383,10 @@ fn frames_of_a_still_window(reach: u32) -> usize {
             if let Some((scene, damage)) = &frame.base {
                 match &mut composer {
                     Some(composer) => {
-                        composer.set_base(std::sync::Arc::clone(scene), damage.as_ref());
+                        composer.set_base(Arc::clone(scene), damage.as_ref());
                     }
                     None => {
-                        let scene = std::sync::Arc::clone(scene);
+                        let scene = Arc::clone(scene);
                         composer = Some(Composer::new(300, 200, scene, reach));
                     }
                 }

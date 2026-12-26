@@ -158,10 +158,11 @@ impl Pointer {
     /// The widgets a press went to, and the cancel they are owed, as a
     /// drag takes the pointer from them at the move `moved`.
     pub(super) fn give_up_press(&mut self, moved: &Event) -> Option<(Vec<NodeRef>, Event)> {
+        let held = self.held.first().copied();
         let given_up = self.cancel(moved);
         if given_up.is_some() {
             // The button is still down: its release ends the drag.
-            self.held.push(PointerButton::Primary);
+            self.held.push(held.unwrap_or(PointerButton::Primary));
         }
         given_up
     }
@@ -254,6 +255,11 @@ impl WindowHost {
         {
             return;
         }
+        let text_size = self.tree.env().text_size;
+        let at = Point::new(event.x / text_size, event.y / text_size);
+        if matches!(event.kind, PointerKind::Button { pressed: true, .. }) {
+            self.find_before_press(app, in_window.then_some(at));
+        }
         self.lay_out(app);
         if self.list_pointer(app, event) {
             return;
@@ -272,9 +278,7 @@ impl WindowHost {
         {
             return;
         }
-        let text_size = self.tree.env().text_size;
         let widget_event = self.pointer.complete(Event::from_platform(event, text_size));
-        let at = Point::new(event.x / text_size, event.y / text_size);
         if self.drag_pointer(app, event, at, &widget_event, in_window) {
             return;
         }
@@ -319,11 +323,19 @@ impl WindowHost {
                 let pressed = self.pointer.pressed.take();
                 let first = pressed.is_none();
                 self.pointer.pressed = pressed.or_else(|| Some(self.tree.node_refs(&chain)));
-                let dispatched = self.tree.deliver(&chain, &widget_event);
                 // A drag starts only in the window, which alone it moves
                 // over.
+                if in_window
+                    && first
+                    && button == Button::Secondary
+                    && let Some(chosen) = self.hold_back_press(&chain, at, &widget_event)
+                {
+                    self.send(app, &chosen);
+                    return;
+                }
+                let dispatched = self.tree.deliver(&chain, &widget_event);
                 if in_window && button == Button::Primary && first {
-                    self.drag_pressed(&chain, at, dispatched.by.as_deref());
+                    self.drag_pressed(&chain, at, dispatched.by.as_deref(), button);
                 }
                 if button == Button::Middle {
                     self.paste_primary(app, &chain);
@@ -340,6 +352,9 @@ impl WindowHost {
                 };
                 let chain =
                     captured.map_or_else(|| self.hit_at(at), |chain| self.tree.find_all(&chain));
+                if let Some(press) = self.take_held_back() {
+                    sent.extend(self.tree.deliver(&chain, &press).sent);
+                }
                 let dispatched = self.tree.deliver(&chain, &widget_event);
                 if let Some(lit) = self.lit_at(at) {
                     sent.extend(self.hover(&lit, event));
@@ -367,6 +382,17 @@ impl WindowHost {
         self.return_lent_keyboard(app);
     }
 
+    /// Sends `escape` to what the pointer holds when the press passed the
+    /// focus on, as a press on a table's header does: the focus path does
+    /// not lead to it. Returns whether it let go.
+    pub(super) fn held_escape<P: Platform>(&mut self, app: &mut Common<P>, escape: &Event) -> bool {
+        let held = self.pointer.pressed.as_deref().and_then(|chain| self.tree.passing_on(chain));
+        let Some(held) = held else { return false };
+        let dispatched = self.tree.deliver(&[held], escape);
+        self.send(app, &dispatched.sent);
+        dispatched.handled
+    }
+
     /// A finger touched the platform's window `window` at `(x, y)`, in
     /// its points, at `time`, or lifted from it when not `down`: the
     /// window itself, or one of its surfaces, in which the touch is
@@ -385,6 +411,11 @@ impl WindowHost {
         down: bool,
         time: Duration,
     ) {
+        if down {
+            let text_size = self.tree.env().text_size;
+            let at = Point::new(x / text_size, y / text_size);
+            self.find_before_press(app, (window == self.id).then_some(at));
+        }
         self.lay_out(app);
         self.tree.show_ring(false);
         self.keys.used = false;

@@ -228,7 +228,7 @@ impl Default for Taskbar {
             desktops_button: DesktopsButton::WhenUsed,
             show_desktop: true,
             look_through: false,
-            pinned: vec!["terminal".to_owned(), "settings".to_owned()],
+            pinned: ["atlas", "terminal", "settings"].map(str::to_owned).to_vec(),
         }
     }
 }

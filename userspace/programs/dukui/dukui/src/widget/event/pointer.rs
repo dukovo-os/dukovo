@@ -597,6 +597,7 @@ pub struct ScrollDelta {
     precise: bool,
     phase: ScrollPhase,
     time: Duration,
+    modifiers: Modifiers,
 }
 
 impl ScrollDelta {
@@ -609,7 +610,13 @@ impl ScrollDelta {
         phase: ScrollPhase,
         time: Duration,
     ) -> ScrollDelta {
-        ScrollDelta { position, delta, precise, phase, time }
+        ScrollDelta { position, delta, precise, phase, time, modifiers: Modifiers::default() }
+    }
+
+    /// The same scroll with `modifiers` held.
+    pub(crate) fn with_modifiers(mut self, modifiers: Modifiers) -> ScrollDelta {
+        self.modifiers = modifiers;
+        self
     }
 
     /// The platform's scroll that this one is of, for a widget that hands
@@ -660,6 +667,13 @@ impl ScrollDelta {
     #[must_use]
     pub fn time(&self) -> Duration {
         self.time
+    }
+
+    /// The modifiers held meanwhile: with Ctrl a wheel sizes rather than
+    /// scrolls.
+    #[must_use]
+    pub fn modifiers(&self) -> Modifiers {
+        self.modifiers
     }
 
     pub(crate) fn at(mut self, position: Point) -> ScrollDelta {

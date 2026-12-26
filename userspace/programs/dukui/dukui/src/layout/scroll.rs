@@ -12,8 +12,8 @@
 //! direction leaves the wheel to the scroll around it.
 //!
 //! The bar is a 10 px track with a thumb drawn as a button is, from the
-//! `button.*` tokens; after a touchpad scrolls it is a slim thumb over the
-//! content.
+//! `button.*` tokens, which the pointer drags (`grab`); after a touchpad
+//! scrolls it is a slim thumb over the content.
 //!
 //! `.on_scroll` tells the app where the scroll is as it comes to rest and,
 //! while it moves, four times a second; `.anchor(Edge::Bottom)` keeps a
@@ -27,11 +27,17 @@
 //! with it there, so a busy `run` never stops a scroll that moves. A
 //! scroll across or both ways draws into the window's scene, and a wheel
 //! or a touchpad moves it by what they say.
+//!
+//! A scroll across may also follow what its content lays side by side
+//! (`follow`), as the column browser's does.
 
 #[cfg(all(test, feature = "testing"))]
 mod app_tests;
 mod bar;
 mod coasting;
+mod edge;
+mod follow;
+mod grab;
 mod kinetic;
 mod layer;
 mod position;
@@ -41,6 +47,7 @@ mod tests;
 use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::IntoElement;
 use crate::access;
@@ -59,6 +66,10 @@ use crate::window_tree::paint::Scrolls;
 
 pub(crate) use bar::{Bar, TRACK, paint_bar, paint_thumb};
 pub(crate) use coasting::Coasting;
+pub(crate) use edge::edge_speed;
+pub(crate) use follow::Follow;
+use follow::Glide;
+use grab::Grab;
 use kinetic::{Kinetic, Released};
 pub(crate) use layer::{pixels, record, rows, thumb_layer};
 #[cfg(feature = "preview")]
@@ -92,6 +103,8 @@ pub struct Scroll<C> {
     content: Element<C>,
     axes: Axes,
     options: ScrollOptions,
+    /// The content of a scroll across that follows it, and what it says.
+    follow: Option<Rc<Follow>>,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -103,6 +116,7 @@ pub fn scroll<C>(content: impl IntoElement<C>) -> Scroll<C> {
         content: content.into_element(),
         axes: Axes::Down,
         options: ScrollOptions::default(),
+        follow: None,
         made: MadeAt::here(),
     }
 }
@@ -139,6 +153,17 @@ impl<C> Scroll<C> {
     }
 }
 
+impl<C> Scroll<C> {
+    /// Scrolls across and follows the content, as [`Follow`] says: a wheel
+    /// turned up or down is left to what is around it.
+    #[must_use]
+    pub(crate) fn following(mut self, follow: Rc<Follow>) -> Scroll<C> {
+        self.axes = Axes::Across;
+        self.follow = Some(follow);
+        self
+    }
+}
+
 impl<C: Commands> Scroll<C> {
     /// Tells the app where the person has scrolled, with the command
     /// `make` gives: when the scroll comes to rest, and while it moves at
@@ -153,7 +178,7 @@ impl<C: Commands> Scroll<C> {
 impl<C> IntoElement<C> for Scroll<C> {
     fn into_element(self) -> Element<C> {
         let made = self.made;
-        let kind = ScrollKind { axes: self.axes, options: self.options };
+        let kind = ScrollKind { axes: self.axes, options: self.options, follow: self.follow };
         Element::new(Kind::Widget(Rc::new(kind)), vec![self.content], false)
             .made(made)
             .modified(|m| m.clip = Some(Outline::Rect))
@@ -164,6 +189,7 @@ impl<C> IntoElement<C> for Scroll<C> {
 struct ScrollKind {
     axes: Axes,
     options: ScrollOptions,
+    follow: Option<Rc<Follow>>,
 }
 
 impl ElementKind for ScrollKind {
@@ -187,6 +213,11 @@ impl ElementKind for ScrollKind {
             coasting: Coasting::default(),
             moving_to: None,
             returning: None,
+            grab: None,
+            follow: self.follow.clone(),
+            glide: None,
+            still: false,
+            mirrored: false,
         })
     }
 }
@@ -224,6 +255,17 @@ pub(crate) struct ScrollWidget {
     /// Where the window's last run left the scroll, while the content is
     /// too short to scroll there and nobody has scrolled it since.
     returning: Option<Vector>,
+    /// The thumb the pointer drags.
+    grab: Option<Grab>,
+    /// What a following scroll's content says.
+    follow: Option<Rc<Follow>>,
+    /// The way a following scroll is on, while it glides.
+    glide: Option<Glide>,
+    /// Whether the person reduces motion, as the last layout saw.
+    still: bool,
+    /// Whether the last layout ran right to left, which the places
+    /// `reveal` is given are mirrored by.
+    mirrored: bool,
 }
 
 impl ScrollWidget {
@@ -253,6 +295,31 @@ impl ScrollWidget {
 }
 
 impl AnyWidget for ScrollWidget {
+    fn drag_scrolls(&self, point: Point) -> Option<Vector> {
+        let speed = |along: bool, at: f64, length: f64, reach: (f64, f64)| {
+            along.then(|| edge_speed(at, length, reach)).flatten()
+        };
+        let (room, track) = (self.viewport, self.track);
+        let down = (self.offset.y, self.limit.y);
+        let down = speed(self.axes.down(), point.y, room.height - track.y, down);
+        // The offset across runs from the side reading starts at.
+        let length = room.width - track.x;
+        let from_start = if self.mirrored { length - point.x } else { point.x };
+        let across = (self.offset.x, self.limit.x);
+        let across = speed(self.axes.across(), from_start, length, across);
+        (down.is_some() || across.is_some())
+            .then(|| Vector::new(across.unwrap_or(0.0), down.unwrap_or(0.0)))
+    }
+
+    fn drag_scroll(&mut self, by: Vector) {
+        self.returning = None;
+        self.offset.x = (self.offset.x + by.x).clamp(0.0, self.limit.x);
+        if by.y != 0.0 {
+            self.coasting.rested();
+            self.offset.y = (self.offset.y + by.y).clamp(0.0, self.limit.y);
+        }
+    }
+
     fn inspect(&self) -> Vec<(&'static str, String)> {
         let (at, limit, content) = (self.offset, self.limit, self.content);
         vec![
@@ -265,6 +332,7 @@ impl AnyWidget for ScrollWidget {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ScrollKind>() else { return };
         self.options = kind.options.clone();
+        self.follow.clone_from(&kind.follow);
         if kind.axes != self.axes {
             self.axes = kind.axes;
             cx.relayout();
@@ -272,10 +340,15 @@ impl AnyWidget for ScrollWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        self.still = cx.env().reduce_motion;
+        self.mirrored = cx.inherited.direction == Direction::RightToLeft;
         let fixed = |down: bool, max: f64| {
             if down || !max.is_finite() { (0.0, f64::INFINITY) } else { (max, max) }
         };
-        let (min_width, max_width) = fixed(self.axes.across(), room.max.width);
+        let (mut min_width, max_width) = fixed(self.axes.across(), room.max.width);
+        if self.follow.is_some() && room.max.width.is_finite() {
+            min_width = room.max.width;
+        }
         let (min_height, max_height) = fixed(self.axes.down(), room.max.height);
         let mut content_room = Constraints {
             min: Size::new(min_width, min_height),
@@ -344,6 +417,7 @@ impl AnyWidget for ScrollWidget {
         } else if at_end && !self.coasting.active() {
             self.offset.y = self.limit.y;
         }
+        self.follow_wanted();
         self.coasting.held_to(self.limit.y);
         // A stretch past an end, and the spring back from it, hold the
         // offset where they put it.
@@ -375,7 +449,10 @@ impl AnyWidget for ScrollWidget {
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         if let Event::Pointer(pointer) = event {
-            return self.touched(cx, pointer);
+            return match self.bar_pointer(cx, pointer) {
+                Some(handled) => handled,
+                None => self.touched(cx, pointer),
+            };
         }
         let Event::Scroll(scroll) = event else { return Handled::No };
         if scroll.precise() != self.touchpad {
@@ -383,15 +460,19 @@ impl AnyWidget for ScrollWidget {
             cx.relayout();
         }
         let mut delta = scroll.delta();
+        if cx.direction() == Direction::RightToLeft {
+            delta.x = -delta.x;
+        }
         match self.axes {
             Axes::Down => delta.x = 0.0,
-            // A wheel turns only down, and moves a scroll that runs across.
+            // A wheel turns only down, and moves a scroll that runs across
+            // on from where it starts, on whichever side that is.
+            // The lists a following scroll holds side by side would hand it
+            // the wheel at their ends, and it would run sideways.
+            Axes::Across if delta.x == 0.0 && self.follow.is_some() => return Handled::No,
             Axes::Across if delta.x == 0.0 => delta = Vector::new(delta.y, 0.0),
             Axes::Across => delta.y = 0.0,
             Axes::Both => {}
-        }
-        if cx.direction() == Direction::RightToLeft {
-            delta.x = -delta.x;
         }
         if self.axes == Axes::Down {
             return self.scrolled_down(cx, scroll, delta.y);
@@ -405,6 +486,7 @@ impl AnyWidget for ScrollWidget {
         }
         self.offset = wanted;
         self.returning = None;
+        self.glide = None;
         cx.relayout();
         Handled::Yes
     }
@@ -426,32 +508,28 @@ impl AnyWidget for ScrollWidget {
     }
 
     fn reveal(&mut self, area: Rect) -> bool {
-        let to = |at: f64, start: f64, length: f64, view: f64, limit: f64| {
-            let past = start + length - view;
-            let by = if start < 0.0 && past > 0.0 {
-                // It fills the view, whatever of it lies above and below.
-                0.0
-            } else if start < 0.0 {
-                start
-            } else {
-                // Of what is longer than the view its start shows.
-                past.clamp(0.0, start)
-            };
-            (at + by).clamp(0.0, limit)
-        };
         let (from, view) = (self.offset, self.viewport);
         let mut offset = from;
+        let mut glided = false;
         if self.axes.across() {
             let width = view.width - self.track.x;
-            offset.x = to(from.x, area.left(), area.width(), width, self.limit.x);
+            // The content runs from the right in a right-to-left region.
+            let left = if self.mirrored { view.width - area.right() } else { area.left() };
+            if let Some(follow) = &self.follow {
+                let start = left + self.shown.x;
+                let (start, end) = follow.whole(start, start + area.width(), width);
+                glided = self.head_for(start, end);
+            } else {
+                offset.x = brought(from.x, left, area.width(), width, self.limit.x);
+            }
         }
         if self.axes.down() {
             let height = view.height - self.track.y;
-            offset.y = to(from.y, area.top(), area.height(), height, self.limit.y);
+            offset.y = brought(from.y, area.top(), area.height(), height, self.limit.y);
         }
         let by = offset - from;
         if by.x.abs().max(by.y.abs()) < SLACK {
-            return false;
+            return glided;
         }
         if by.y != 0.0 {
             self.coasting.rested();
@@ -462,10 +540,60 @@ impl AnyWidget for ScrollWidget {
         true
     }
 
+    fn wants_window(&self) -> bool {
+        self.follow.is_some()
+    }
+
+    fn due(&self) -> Option<Duration> {
+        self.glide.map(|glide| glide.due)
+    }
+
+    fn tick(&mut self, now: Duration) -> bool {
+        let Some(glide) = &mut self.glide else { return false };
+        let (across, arrived) = glide.step(now);
+        self.offset.x = across;
+        if arrived {
+            self.glide = None;
+        }
+        true
+    }
+
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
 }
 
 impl ScrollWidget {
+    /// Heads across for the place that shows the content from `start` to
+    /// `end`, moving as little as it takes: at once when the person reduces
+    /// motion. Returns whether that is elsewhere than where it was headed.
+    fn head_for(&mut self, start: f64, end: f64) -> bool {
+        let headed = self.glide.map_or(self.offset.x, |glide| glide.to);
+        let width = self.viewport.width - self.track.x;
+        let to = brought(headed, start - headed, end - start, width, self.limit.x);
+        if (to - headed).abs() < SLACK {
+            return false;
+        }
+        self.returning = None;
+        if self.still {
+            self.glide = None;
+            self.offset.x = to;
+        } else {
+            self.glide = Some(Glide::new(self.offset.x, to));
+        }
+        true
+    }
+
+    /// Heads for the span the content asked for, and keeps a glide within
+    /// what the content now allows.
+    fn follow_wanted(&mut self) {
+        if let Some((start, end)) = self.follow.as_ref().and_then(|follow| follow.take_wanted()) {
+            self.head_for(start, end);
+        }
+        if let Some(glide) = &mut self.glide {
+            glide.to = glide.to.min(self.limit.x);
+            glide.from = glide.from.min(self.limit.x);
+        }
+    }
+
     /// Moves a scroll down as the wheel or the fingers say, `delta` of it:
     /// fingers stretch the content past an end, and when they lift a flick
     /// coasts on, which the render thread runs.
@@ -642,6 +770,22 @@ impl ScrollWidget {
             }
         }
     }
+}
+
+/// The offset that shows what starts `start` into a view `view` long and
+/// is `length` long, moved from `at` as little as it takes, up to `limit`.
+fn brought(at: f64, start: f64, length: f64, view: f64, limit: f64) -> f64 {
+    let past = start + length - view;
+    let by = if start < 0.0 && past > 0.0 {
+        // It fills the view, whatever of it lies above and below.
+        0.0
+    } else if start < 0.0 {
+        start
+    } else {
+        // Of what is longer than the view its start shows.
+        past.clamp(0.0, start)
+    };
+    (at + by).clamp(0.0, limit)
 }
 
 /// Where a coast from `from` that would stop at `stop` comes to rest, as

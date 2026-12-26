@@ -52,7 +52,7 @@ use radix_block::{BlockDevice, DeviceRef, read_sector};
 use radix_fat::chain::Chain;
 use radix_sync::Mutex;
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result, Wanted, nodes};
 
 use crate::boot::{self, FLAGS_AT, Geometry, REGION_SECTORS};
 use crate::dir::{self, Found, Names, Runs};
@@ -78,6 +78,8 @@ pub(crate) struct Inner {
     pub(crate) geo: Geometry,
     pub(crate) cache: BlockCache,
     pub(crate) read_only: bool,
+    /// Whose every file is, if the mount said.
+    pub(crate) owner: Option<u32>,
     /// The namespace lock (see the module documentation), with the room
     /// directory scans put names together in.
     pub(crate) ns: Mutex<KBox<Names>>,
@@ -135,6 +137,16 @@ impl ExfatFs {
     /// [`Error::NotSupported`], as a Btrfs that Radix cannot write does
     /// (ADR 0130).
     pub fn mount(device: DeviceRef, read_only: bool) -> Result<KArc<ExfatFs>> {
+        ExfatFs::mount_for(device, read_only, None)
+    }
+
+    /// [`ExfatFs::mount`], with every file and directory `owner`'s alone
+    /// ([`Access::of_mount`]).
+    pub fn mount_for(
+        device: DeviceRef,
+        read_only: bool,
+        owner: Option<u32>,
+    ) -> Result<KArc<ExfatFs>> {
         let info = device.info();
         let geo = read_geometry(&*device, info.sectors * radix_block::SECTOR)?;
         // Its sectors are read and written alone, which a disk with larger
@@ -164,6 +176,7 @@ impl ExfatFs {
             geo,
             cache,
             read_only,
+            owner,
             ns: Mutex::new(names()?),
             space: Mutex::new(Space { free: None, hint: 2, marked }),
             nodes: Mutex::new(mem::vec()),
@@ -331,6 +344,10 @@ impl FileSystem for ExfatFs {
         self.inner.read_only
     }
 
+    fn owner(&self) -> Option<u32> {
+        self.inner.owner
+    }
+
     fn label(&self, out: &mut dyn fmt::Write) -> fmt::Result {
         for c in char::decode_utf16(self.label[..self.label_len].iter().copied()) {
             out.write_char(c.unwrap_or(char::REPLACEMENT_CHARACTER))?;
@@ -346,18 +363,9 @@ impl FileSystem for ExfatFs {
         !self.inner.dirty.lock().is_empty() || self.inner.cache.is_dirty()
     }
 
-    fn shrink(&self, max: usize) -> usize {
-        let mut dropped = self.inner.cache.shrink(max);
-        if dropped < max {
-            let Ok(live) = self.inner.live_nodes() else { return dropped };
-            for node in &live {
-                if dropped >= max {
-                    break;
-                }
-                dropped += node.shrink(max - dropped);
-            }
-        }
-        dropped
+    fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.cache.shrink(wanted);
+        nodes::shrink(&self.inner.nodes, wanted, ExfatNode::shrink);
     }
 }
 
@@ -781,18 +789,6 @@ impl Inner {
             Err(i) => mem::insert(&mut nodes, i, (new, weak))?,
         }
         Ok(())
-    }
-
-    /// The nodes in use, for shrinking their caches.
-    fn live_nodes(&self) -> Result<KVec<KArc<ExfatNode>>> {
-        let nodes = self.nodes.lock();
-        let mut live = mem::vec_with_capacity(nodes.len())?;
-        for (_, weak) in nodes.iter() {
-            if let Some(node) = weak.upgrade() {
-                let _ = live.push_within_capacity(node);
-            }
-        }
-        Ok(live)
     }
 
     /// Keeps `node` alive until the next sync: it has changes in memory.

@@ -411,6 +411,22 @@ pub struct Asked {
     pub asker: Asker,
 }
 
+impl Asked {
+    /// What its only word is the path of, for a person at `home`: a folder
+    /// opens in the file manager, and starts no program.
+    #[must_use]
+    pub fn path(&self, home: &Path) -> Option<PathBuf> {
+        let [word] = self.command.words.as_slice() else { return None };
+        let below = match word.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => rest.trim_start_matches('/'),
+            _ if word.contains('/') => word,
+            _ => return None,
+        };
+        // Without a `.` in it or a slash at its end.
+        Some(home.join(below).components().collect())
+    }
+}
+
 /// The box that asked for a command, which is open for as long as it holds
 /// the other end of this.
 #[derive(Clone, Debug, Default)]
@@ -533,7 +549,7 @@ impl Runs {
         let Some(programs) = known.programs else { return Wanted::Unlisted };
         let program = words[0].clone();
         let found = programs.0.get(&program);
-        if found.is_none() && !program.contains('/') {
+        if found.is_none() && !program.contains('/') && program != "~" {
             return known.app(line).map_or_else(
                 || Wanted::Wrong(t!("run-not-there", program = Text::data(&program))),
                 Wanted::App,

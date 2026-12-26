@@ -26,6 +26,7 @@ use settings_file::windows::{self, Windows};
 use sysapi::memory::MemoryFile;
 use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
+use uninstall::{Data, ELEVATE, bundle_of};
 
 use window_protocols::shell::Progress;
 
@@ -34,11 +35,12 @@ use crate::copies::Copies;
 use crate::desktop_icons::edit::Change as IconChange;
 use crate::desktop_icons::light::Light;
 use crate::desktops::Names;
+use crate::files::{self, ATLAS, Folders};
 use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
 use crate::machine::{AUDIO, Machine, POLL_EVERY};
-use crate::menus::{Action, MenuName, RowAct, Rules};
+use crate::menus::{Action, MenuName, RowAct, Rules, TERMINAL};
 use crate::person::{Person, Places};
 use crate::pictures::{Own, Pictures, Portrait};
 use crate::preferences::{Pins, Preferences, set_dark};
@@ -53,7 +55,6 @@ use crate::taskbar::ink::Ink;
 use crate::taskbar::measure::{Free, Measures};
 use crate::taskbar::{self, Button, Deed, History, Press};
 use crate::text::{Language, english};
-use crate::uninstall::{self, Data, ELEVATE, bundle_of};
 use crate::usage::Usage;
 use crate::views::View;
 use crate::wallpaper::behind::{Behind, Strips};
@@ -68,6 +69,7 @@ mod previews;
 mod slides;
 mod startup;
 mod views;
+mod work;
 
 pub use copies::CopiesCommand;
 pub use desktop_icons::{DesktopCommand, DesktopItem};
@@ -76,6 +78,8 @@ pub use previews::PreviewCommand;
 pub use slides::SlidesCommand;
 pub use startup::StartupCommand;
 pub use views::{SpreadInput, SwitcherInput, ViewCommand};
+use work::Work;
+pub use work::WorkCommand;
 
 /// How often a button fills a little more while its app starts.
 const FILLS_EVERY: Duration = Duration::from_millis(100);
@@ -174,6 +178,10 @@ pub enum DeskCommand {
     Portrait(Result<Portrait, String>),
     /// The settings' files are to be looked at.
     Settings,
+    /// The folders of Atlas's list were read.
+    Folders(Folders),
+    /// Something of the work on files, or of the room for it.
+    Work(WorkCommand),
     /// A test has the files looked at as when their change was quiet.
     #[cfg(test)]
     SettingsOnceQuiet,
@@ -319,6 +327,8 @@ impl Commands for DeskCommand {
             DeskCommand::Icons(_) => "desk.icons",
             DeskCommand::Portrait(_) => "desk.portrait",
             DeskCommand::Settings => "desk.settings",
+            DeskCommand::Folders(_) => "desk.folders",
+            DeskCommand::Work(_) => "desk.work",
             #[cfg(test)]
             DeskCommand::SettingsOnceQuiet => "desk.settings-once-quiet",
             DeskCommand::Wallpaper(_) => "desk.wallpaper",
@@ -413,6 +423,9 @@ pub struct Desk {
     /// Lets the thread that waits on the settings' files wait again.
     settings_looked: Option<mpsc::Sender<Waited>>,
     preferences: Preferences,
+    /// Those of Atlas's list on the taskbar.
+    folders: Folders,
+    work: Work,
     /// bundled's list, once it came, and the launchers of the person's own
     /// with what was wrong in their files.
     bundles: Option<Vec<Launcher>>,
@@ -531,12 +544,11 @@ impl Desk {
     #[must_use]
     pub fn new(person: Person, places: Places, follows: Follows) -> Desk {
         let personal = places.home.join(settings_file::desktop::PERSONAL);
+        let work = Work::new(person.uid);
         let own = places.home.join(windows::PERSONAL);
-        let (mut preferences, wrong) = Preferences::new(
-            places.settings.clone(),
-            personal,
-            &[Path::new(AUDIO), &places.windows, &own],
-        );
+        let [favorites, recent] = files::kept_in(&places.home);
+        let beside = [Path::new(AUDIO), &places.windows, &own, &favorites, &recent];
+        let (mut preferences, wrong) = Preferences::new(places.settings.clone(), personal, &beside);
         let windows = Windows::read(&places.windows, Some(&own));
         log_all(wrong);
         let own = places.home.join(launchers::own::PERSONAL);
@@ -570,6 +582,8 @@ impl Desk {
             follow: None,
             settings_looked: None,
             preferences,
+            folders: Folders::default(),
+            work,
             bundles: None,
             system,
             own: Vec::new(),
@@ -846,6 +860,12 @@ impl Desk {
         named.or_else(largest).map(|screen| screen.id)
     }
 
+    /// The folders of Atlas's list on the taskbar.
+    #[must_use]
+    pub fn folders(&self) -> &Folders {
+        &self.folders
+    }
+
     /// What the menus go by.
     #[must_use]
     pub fn rules(&self) -> Rules {
@@ -922,6 +942,7 @@ impl Desk {
             apps: &self.apps,
             windows: &self.list.windows,
             history: &self.history,
+            work: self.work.share(),
             administrator: self.person.administrator,
         };
         taskbar::buttons(&inputs, &shown)
@@ -980,6 +1001,13 @@ impl Desk {
             })
     }
 
+    /// What the person's folders are called, and where they are.
+    #[must_use]
+    pub fn home_folders(&self) -> file_kit::places::Places {
+        // A home is called as its account is, which is always text.
+        file_kit::places::Places::new(self.places.home.to_string_lossy())
+    }
+
     /// What the Super menu shows at `now`.
     #[must_use]
     pub fn super_menu(&self, now: DateTime) -> crate::super_menu::Model {
@@ -988,6 +1016,7 @@ impl Desk {
             usage: &self.usage,
             settings: &self.settings().super_menu,
             person: &self.person.shown,
+            folders: &self.home_folders(),
             language: &self.language,
             administrator: self.person.administrator,
             now: seconds(now),
@@ -1056,14 +1085,22 @@ impl Desk {
                 }
                 self.note_open();
                 self.answer_by_windows();
+                // Who has a window open has begun, and it would lie over it.
+                if !self.list.windows.is_empty()
+                    && matches!(self.said, Some(Said::First(Notice::New)))
+                {
+                    self.read(cx);
+                }
                 self.name_desktops(cx);
                 self.view_windows(cx);
                 self.preview_windows(cx);
+                self.look_at_work(cx);
             }
             ShellEvent::Key(key) => {
                 self.view_key(key, cx);
                 self.key(key, cx);
             }
+            ShellEvent::IconWanted { app, side } => self.title_icon(&app, side, cx),
             ShellEvent::Scene(screen, told) => self.view_scene(screen, told),
             ShellEvent::Copy(copy) => self.copy_told(&copy, cx),
             ShellEvent::Pasted(how) => self.copy_pasted(how),
@@ -1109,12 +1146,15 @@ impl Desk {
         self.said = self.unanswered.take().map(Said::OpenAgain);
     }
 
-    /// The keys that reach a taskbar's buttons by their number, and the
-    /// person's own. The panels have the others.
+    /// The keys that reach a taskbar's buttons by their number, the one that
+    /// opens Atlas, and the person's own. The panels have the others.
     fn key(&mut self, key: ShellKey, cx: &mut ModelCx<Desk>) {
         let how = match key.kind {
             ShellKeyKind::App => Press::Plain,
             ShellKeyKind::NewWindow => Press::Another,
+            ShellKeyKind::Files => {
+                return self.start_app(ATLAS, None, None, How::Person, "", cx);
+            }
             ShellKeyKind::Own => return self.own_key(key.number, cx),
             _ => return,
         };
@@ -1208,6 +1248,15 @@ impl Desk {
                 Ok(())
             }
             Action::Session(ask) => self.ask(ask, cx),
+            Action::Files(opens) => {
+                let (task, folder) = opens.start();
+                self.start_app(ATLAS, task, folder, How::Person, "", cx);
+                Ok(())
+            }
+            Action::Terminal(folder) => {
+                self.start_app(TERMINAL, None, Some(folder), How::Person, "", cx);
+                Ok(())
+            }
             Action::Startup(id, on) => self.preferences.start_at_sign_in(&id, on),
             Action::Remove(id) => {
                 self.remove_own(&id, cx);
@@ -1374,6 +1423,16 @@ impl Desk {
             cx.spawn_blocking(|| work.draw(), DeskCommand::Icons);
         }
         self.draw_desktop(cx);
+    }
+
+    /// Has the icon of `app` drawn for the title bars of its windows, `side`
+    /// pixels wide and high.
+    fn title_icon(&mut self, app: &str, side: u32, cx: &mut ModelCx<Desk>) {
+        let side = u16::try_from(side).unwrap_or(u16::MAX);
+        let work = self.icons.title(&self.apps, app, side, &self.places.bundled);
+        if let Some(work) = work {
+            cx.spawn_blocking(|| work.draw(), DeskCommand::Icons);
+        }
     }
 
     /// Has the pictures behind the windows made that the screens do not
@@ -1544,13 +1603,21 @@ impl Desk {
             self.names.retry();
         }
         self.name_desktops(cx);
-        // The volume is among the files, and the folder of the person's own
-        // launchers is watched with them.
+        // The volume is among the files, and so are Atlas's folders. The
+        // folder of the person's own launchers is watched with them.
         if self.preferences.own_changed() {
             self.look_at_own(cx);
         }
         cx.run_next(DeskCommand::Look);
+        self.read_folders(cx);
         self.wait_on_settings();
+    }
+
+    /// Reads the folders of Atlas's list, off the thread that draws: one may
+    /// be on a drive that is slow to answer.
+    fn read_folders(&self, cx: &mut ModelCx<Desk>) {
+        let home = self.places.home.clone();
+        cx.spawn_blocking(move || Folders::read(&home), DeskCommand::Folders).latest("folders");
     }
 
     /// Has the thread wait on the settings' files. It ends when they cannot
@@ -1576,12 +1643,14 @@ impl Desk {
         if let Some(path) = self.person.shown.picture.clone().filter(|_| !self.plain) {
             cx.spawn_blocking(move || Portrait::read(&path), DeskCommand::Portrait);
         }
+        self.read_folders(cx);
         let pages = self.places.pages.clone();
         cx.spawn_blocking(move || settings_pages::read(&pages), DeskCommand::Pages);
         self.look_at_own(cx);
         if self.follows != Follows::TheSystem {
             return Ok(());
         }
+        cx.run_next(DeskCommand::Work(WorkCommand::Room));
         let sender = cx.sender();
         let heard = move |list| {
             sender.send(DeskCommand::Apps(list));
@@ -1654,6 +1723,9 @@ impl Model for Desk {
             DeskCommand::Pages(Err(why)) => log::say(&why),
             DeskCommand::Icons(made) => {
                 self.icons.made(&made);
+                for (app, picture) in self.icons.titles(&made) {
+                    cx.ask_shell(ShellRequest::Icon { app, picture });
+                }
                 log_all(made.failed);
             }
             DeskCommand::Portrait(Ok(portrait)) => self.portrait = Some(portrait),
@@ -1665,6 +1737,8 @@ impl Model for Desk {
                 let later = monotonic_ns().saturating_add(60_000_000_000);
                 self.look_at_settings(later, cx);
             }
+            DeskCommand::Folders(folders) => self.folders = folders,
+            DeskCommand::Work(command) => self.work_command(command, cx),
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
             DeskCommand::Slides(command) => self.slides_command(command, cx),
             DeskCommand::Look => {
@@ -1787,7 +1861,11 @@ impl Model for Desk {
         let times = [self.previews.due(), self.strip.due()];
         let previews =
             times.into_iter().flatten().min().map(|due| self.clock.time_of(due, self.now));
+        let [work, waits, room] = self.work_subscriptions();
         subscriptions![
+            work,
+            waits,
+            room,
             previews.map(|due| at(due, |_| DeskCommand::Preview(PreviewCommand::Due))),
             shell::events(DeskCommand::Told),
             system::events(|_| DeskCommand::Look),
@@ -1881,8 +1959,8 @@ mod tests {
             pages: nowhere.clone(),
             wallpapers: nowhere.clone(),
             bundled: nowhere.clone(),
-            notifyd: None,
             sessiond: nowhere.clone(),
+            notifyd: None,
             programs: Vec::new(),
             commands: nowhere,
             runtime: None,

@@ -210,20 +210,29 @@ capability to it removes it once its threads are gone. A domain has:
 # OUT OF MEMORY
 
 When the frame allocator cannot find memory for an allocation that may
-sleep, even after the heap has given back what it caches, the kernel
-stops a whole domain:
+sleep, even after the heap has given back what it caches, the kernel has
+the caches of files dropped, and memory swapped out if a swap area is on.
+A cache that is in use at that moment is passed over and asked again. If
+none of this helps within a second each, and nothing else gave memory back
+meanwhile, it stops a whole domain:
 
 . It picks the domain: *app* domains before *service* domains, and in a
   class the one using the most memory. *system* domains, which hold the
   trusted computing base, are never stopped.
 . It asks every thread of that domain and the domains below it to stop,
-  wakes them, and logs a warning:
-  *Out of memory: stopped domain `name` (app class, N pages in use, K
-  threads)*.
+  wakes them, and logs warnings. They say which thread asked for how many
+  pages, what came of dropping the files' pages, how many pages are free
+  and how many wait to be written to a disk, who holds the rest (*Out of
+  memory: pages held: kernel A, page tables B,* and so on), and the domains
+  with the most memory in use (*Out of memory: pages in use by domain: name
+  A, name B,* and so on, each with those below it). The last names the
+  domain: *Out of memory: stopped domain `name` (app class, N pages in use,
+  K threads)*.
 . If the thread that asked for memory is one of them, its allocation
   fails at once so it can unwind. Otherwise the kernel waits up to a
   second for the domain's threads to exit, then tries the allocation
-  again.
+  again. No other domain is stopped in that second while threads of the
+  first are still there.
 . Once the threads are gone, a domain with a supervisor is restarted:
   *Out of memory: restarting domain `name`*.
 

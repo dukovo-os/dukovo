@@ -783,6 +783,33 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="through" type="uint"/>
     </request>
 
+    <request name="set_icon">
+      <description summary="give an app's icon for its title bars">
+        The icon of the app of the launcher `app`, `side` pixels wide and
+        high, as `icon_wanted` asked for it. The file is a memory file
+        sealed against growing, shrinking and writing, which begins with
+        `side` rows of `side` pixels of 32 bits with nothing between
+        them, 0xAARRGGBB in the machine's byte order, with the colors
+        multiplied by the alpha. The window server keeps a copy of its
+        own. It passes over an icon that it did not ask for, or no longer
+        has a use for.
+
+        The desktop gives the icon again, at every side it was asked for,
+        when the app has another.
+      </description>
+      <arg name="app" type="string"/>
+      <arg name="side" type="uint"/>
+      <arg name="picture" type="fd"/>
+    </request>
+
+    <request name="no_icon">
+      <description summary="say that an app has no icon">
+        The title bars of its windows show the window server's own icon,
+        as they do until the desktop gave one.
+      </description>
+      <arg name="app" type="string"/>
+    </request>
+
     <event name="window">
       <description summary="a window opened">
         Followed by every event of the window that has something to say.
@@ -816,6 +843,20 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <event name="done">
       <description summary="what was said is whole"/>
+    </event>
+
+    <event name="icon_wanted">
+      <description summary="ask for an app's icon">
+        A window of the app of the launcher `app` is there, or about to be,
+        and its title bar has room for an icon `side` pixels wide and
+        high, at most 512. The desktop answers with `set_icon`, or with
+        `no_icon` when the app has none that can be drawn. An app that the
+        desktop does not know has no answer until it does. Each side is
+        asked for once for as long as the app has a window. The icon of an
+        administrator's window is not asked for: it is a shield.
+      </description>
+      <arg name="app" type="string"/>
+      <arg name="side" type="uint"/>
     </event>
   </interface>
 
@@ -1202,6 +1243,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
                       from 1: keys.own in windowd.json(5)"/>
       <entry name="settings" value="16" summary="Settings: Super+I"/>
       <entry name="clipboard" value="17" summary="the copies: Super+V"/>
+      <entry name="files" value="18"
+             summary="a window of the file manager: Super+E"/>
     </enum>
 
     <enum name="phase">

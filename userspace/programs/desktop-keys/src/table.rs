@@ -129,6 +129,7 @@ pub const TABLE: &[Row] = &[
     sent("search", &["Super+S"], shell::Key::Menu),
     sent("orb_menu", &["Super+X"], shell::Key::OrbMenu),
     sent("run", &["Super+R"], shell::Key::Run),
+    sent("files", &["Super+E"], shell::Key::Files),
     sent("settings", &["Super+I"], shell::Key::Settings),
     sent("clipboard", &["Super+V"], shell::Key::Clipboard),
     Row { run: 9, ..sent("app", &["Super+1"], shell::Key::App) },
@@ -273,7 +274,7 @@ impl fmt::Display for Why {
             Why::Unknown => f.write_str("for a key the desktop does not know"),
             Why::Never => f.write_str("for a key that cannot be changed"),
             Why::OnlyOff => f.write_str("for a key that can only be turned off, with \"\""),
-            Why::NoKeys => f.write_str("not a key such as \"Super+E\" or \"\""),
+            Why::NoKeys => f.write_str("not a key such as \"Super+J\" or \"\""),
             Why::Types => f.write_str("which types: hold Ctrl, Alt or Super with it"),
             Why::Alone => f.write_str("which is for the Super menu alone"),
             Why::Reader => f.write_str("which is the screen reader's"),
@@ -561,10 +562,10 @@ mod tests {
     #[test]
     fn a_change_takes_the_place_of_a_row_s_keys_and_no_text_is_none() {
         let (table, mistakes) =
-            Table::new([("clear", "Super+E"), ("lock", ""), ("super_menu", "")]);
+            Table::new([("clear", "Super+J"), ("lock", ""), ("super_menu", "")]);
         assert_eq!(mistakes, []);
-        assert_eq!((has(&table, "Super+E"), has(&table, "Super+D")), (Some("clear"), None));
-        assert_eq!((table.shown("clear").as_deref(), table.shown("lock")), (Some("Super+E"), None));
+        assert_eq!((has(&table, "Super+J"), has(&table, "Super+D")), (Some("clear"), None));
+        assert_eq!((table.shown("clear").as_deref(), table.shown("lock")), (Some("Super+J"), None));
         assert_eq!((has(&table, "Super+L"), has(&table, "Super")), (None, None));
         assert_eq!(table.freed(), ["Super+D", "Super", "Super+L"].map(read));
         // The keys as built are a change that changes nothing.

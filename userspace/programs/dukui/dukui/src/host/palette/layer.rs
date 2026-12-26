@@ -16,6 +16,7 @@ use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use dukui_platform::BarRoom;
 use dukui_render::geometry::{Point, Rect, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_text::{Laid, TextStyle};
@@ -26,11 +27,13 @@ use crate::access::{self, Role, State};
 use crate::bar::FOOT;
 use crate::controls::look::from_start;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
+use crate::host::title_bar::{Room, TITLE};
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
     UpdateCx,
 };
+use crate::window_tree::env::Direction;
 
 /// The widest the dialog is, in logical pixels.
 const DIALOG_WIDTH: f64 = 560.0;
@@ -138,35 +141,45 @@ pub(super) fn overlay(window: f64, dialog: String, field: Piece, rows: Vec<Piece
     node(Piece::Sheet { width: width(window) }, vec![dialog]).into_element().node
 }
 
-/// `app`, then the dock at the window's foot (`host::dock`), the notice
-/// under both (`host::notices`), which the layers of the surfaces the
-/// window's widgets show go after (`host::surfaces`), when it is `layered`.
-/// The dock's and the notice's places are kept while something after them
-/// shows without them, empty and of no size so that the pointer passes
-/// them, and the app's widgets and the layers stay where they are when any
-/// of these comes and goes.
+/// `app`, then the dock at the window's foot (`host::dock`) and the notice
+/// under both (`host::notices`), in a window whose title bar's `bar` lies
+/// over its top rows, or lies above it. The notice is over the app when it
+/// is `on_top`. [`put`] adds the title bar's content (`host::title_bar`)
+/// and the layers of the surfaces the window's widgets show
+/// (`host::surfaces`).
 pub(in crate::host) fn framed(
     app: &Rc<Node>,
     dock: Option<Rc<Node>>,
     notice: Option<Rc<Node>>,
+    bar: Option<BarRoom>,
     on_top: bool,
-    layered: bool,
 ) -> Rc<Node> {
-    let mut children = vec![Element::<()>::from_rc(Rc::clone(app))];
-    let mut slots = [dock, notice].map(|slot| slot.map(Element::from_rc));
-    let used = if layered {
-        slots.len()
-    } else {
-        slots.iter().rposition(Option::is_some).map_or(0, |last| last + 1)
-    };
-    for slot in &mut slots[..used] {
-        children.push(slot.take().unwrap_or_else(Element::empty));
+    let root = Kind::Widget(Rc::new(RootKind { bar, on_top }));
+    let mut root = Element::<()>::new(root, vec![Element::from_rc(Rc::clone(app))], false).node;
+    for (slot, node) in [(DOCK, dock), (NOTICE, notice)] {
+        if let Some(node) = node {
+            put(&mut root, slot, node);
+        }
     }
-    Element::<()>::new(Kind::Widget(Rc::new(RootKind { on_top })), children, false).node
+    root
 }
 
-/// The root of a window's tree, which holds what [`framed`] lists.
+/// Puts `node` at `slot` of `root`, whose children end before it. The
+/// places between are kept, empty and of no size so that the pointer
+/// passes them, so the app's widgets and the layers stay where they are
+/// when any of the others comes and goes.
+pub(in crate::host) fn put(root: &mut Rc<Node>, slot: usize, node: Rc<Node>) {
+    let children = &mut Rc::make_mut(root).children;
+    children.resize_with(slot, || Element::<()>::empty().node);
+    children.push(node);
+}
+
+/// The root of a window's tree, which holds what [`framed`] and [`put`]
+/// place.
+#[derive(Clone, PartialEq)]
 struct RootKind {
+    /// The title bar over the window's top rows, if it is shared.
+    bar: Option<BarRoom>,
     /// Whether the notice is over the app, and not at the window's foot.
     on_top: bool,
 }
@@ -177,12 +190,12 @@ impl ElementKind for RootKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(RootWidget { on_top: self.on_top })
+        Box::new(RootWidget { kind: self.clone() })
     }
 }
 
 struct RootWidget {
-    on_top: bool,
+    kind: RootKind,
 }
 
 /// The root's child that is the dock.
@@ -192,39 +205,65 @@ const DOCK: usize = 1;
 const NOTICE: usize = 2;
 
 impl AnyWidget for RootWidget {
-    fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        if let Some(kind) = element.downcast_ref::<RootKind>()
+            && *kind != self.kind
+        {
+            self.kind = kind.clone();
+            cx.relayout();
+        }
+    }
 
-    /// The notice takes its height from the window's foot, or its top. The
+    /// The title bar's content stands on the lower edge of a bar that is
+    /// shared, or takes its height from the window's top. The notice takes
+    /// its height from the window's foot, or from under the title bar. The
     /// app has the rest, with the dock floating over the middle of its own
-    /// foot, and each surface's layer the whole window.
+    /// foot, or of the foot of the element of it that holds the notes, and
+    /// each surface's layer the whole window.
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let own = |cx: &mut LayoutCx<'_>, index: usize, room: Constraints| {
             if index < cx.len() { cx.measure(index, room.loosen()) } else { Size::default() }
         };
+        let right = cx.inherited.direction == Direction::RightToLeft;
+        let bar = Room::of(self.kind.bar, cx.env().text_size, room.max.width, right);
+        let title = if TITLE < cx.len() { cx.measure(TITLE, bar.room) } else { Size::default() };
+        let top = bar.bar.unwrap_or(title.height);
         let notice = own(cx, NOTICE, room);
-        let above = room.deflate(0.0, notice.height);
+        let above = room.deflate(0.0, top + notice.height);
         let app = cx.measure(0, above);
         let dock = own(cx, DOCK, above);
         let mut size = Size::new(
             app.width.max(dock.width).max(notice.width),
-            app.height.max(dock.height) + notice.height,
+            top + app.height.max(dock.height) + notice.height,
         );
-        for index in NOTICE + 1..cx.len() {
+        for index in TITLE + 1..cx.len() {
             let layer = cx.measure(index, room);
             size = Size::new(size.width.max(layer.width), size.height.max(layer.height));
         }
         let size = room.grow(size);
-        let rest = size.height - notice.height;
-        let (top, notice_top) = if self.on_top { (notice.height, 0.0) } else { (0.0, rest) };
-        cx.place(0, Point::new(0.0, top), Size::new(size.width, rest));
+        let rest = Size::new(size.width, size.height - top - notice.height);
+        let (above, notice_top) = if self.kind.on_top {
+            (top + notice.height, top)
+        } else {
+            (top, size.height - notice.height)
+        };
+        cx.place(0, Point::new(0.0, above), rest);
+        if cx.len() > TITLE {
+            // A strip starts at the window's top; what is in a bar stands
+            // on the bar's lower edge.
+            cx.place(TITLE, Point::new(bar.start, top - title.height), title);
+        }
         if cx.len() > DOCK {
-            let across = ((size.width - dock.width) / 2.0).round();
-            cx.place(DOCK, Point::new(across, top + rest - dock.height - FOOT), dock);
+            let over = cx.place_within(0, |modifiers| modifiers.holds_notes);
+            let over = over.unwrap_or(Rect::new(Point::new(0.0, above), rest));
+            let across = (over.center().x - dock.width / 2.0).round();
+            cx.place(DOCK, Point::new(across, over.bottom() - dock.height - FOOT), dock);
         }
         if cx.len() > NOTICE {
             cx.place(NOTICE, Point::new(size.width - notice.width, notice_top), notice);
         }
-        for index in NOTICE + 1..cx.len() {
+        for index in TITLE + 1..cx.len() {
             cx.place(index, Point::new(0.0, 0.0), size);
         }
         size

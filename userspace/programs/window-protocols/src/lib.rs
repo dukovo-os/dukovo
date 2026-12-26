@@ -31,6 +31,7 @@ pub mod accessibility;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod client;
 pub mod consent;
+pub mod find_window;
 pub mod frame_clock;
 pub mod global_shortcuts;
 pub mod look;

@@ -78,7 +78,8 @@ impl Playing {
                 // The recording has what the other window did then.
                 WindowCall::Close(Some(_))
                 | WindowCall::Focus { .. }
-                | WindowCall::TakeKeyboard { .. } => {}
+                | WindowCall::TakeKeyboard { .. }
+                | WindowCall::Palette => {}
             }
         }
     }
@@ -290,6 +291,10 @@ impl<P: Platform> AppHost<P> {
                 let file = FileRef::back(path).ok_or(Misfit::NoWindow)?;
                 let by = by.origin().unwrap_or(Origin::App);
                 self.window_of_file(file, &by).ok_or(Misfit::NoWindow)?
+            }
+            Opened::Link { link, by } => {
+                let by = by.origin().unwrap_or(Origin::App);
+                self.window_of_link(link, &by).ok_or(Misfit::NoWindow)?
             }
             Opened::Again { window, owner } => {
                 let owner = match owner {

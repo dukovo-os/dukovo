@@ -59,6 +59,9 @@ pub const MOVE_MOST_MS: u32 = 1000;
 /// All of something, where a strength or a progress says how much of it.
 pub const WHOLE: u32 = 1000;
 
+/// The most pixels an app's icon in a title bar is wide and high.
+pub const ICON_SIDE_MOST: u32 = 512;
+
 /// The desktop that stands for all of a screen's, in `set_wallpaper`.
 pub const EVERY_DESKTOP: u32 = u32::MAX;
 
@@ -198,12 +201,15 @@ pub static WINDOWS: Interface = Interface {
         about("arrange", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
         message("show_group", &[Uint, Uint]),
         about("look_through", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
+        message("set_icon", &[Str(AllowNull::No), Uint, Fd]),
+        message("no_icon", &[Str(AllowNull::No)]),
     ],
     events: &[
         about("window", &[NewId], Some(&WINDOW), &[]),
         about("desktops", &[Object(AllowNull::No), Array, Uint], None, &[&WL_OUTPUT]),
         about("arranged", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_OUTPUT]),
         message("done", &[]),
+        message("icon_wanted", &[Str(AllowNull::No), Uint]),
     ],
     c_ptr: None,
 };
@@ -413,6 +419,10 @@ pub mod windows {
     pub const SHOW_GROUP: u16 = 8;
     /// The request `look_through`: output, through.
     pub const LOOK_THROUGH: u16 = 9;
+    /// The request `set_icon`: app, side, picture.
+    pub const SET_ICON: u16 = 10;
+    /// The request `no_icon`: app.
+    pub const NO_ICON: u16 = 11;
     /// The event `window`: id.
     pub const WINDOW: u16 = 0;
     /// The event `desktops`: output, desktops, shown.
@@ -421,6 +431,8 @@ pub mod windows {
     pub const ARRANGED: u16 = 2;
     /// The event `done`.
     pub const DONE: u16 = 3;
+    /// The event `icon_wanted`: app, side.
+    pub const ICON_WANTED: u16 = 4;
 }
 
 /// The numbers of the requests, the events and the errors of a window.
@@ -928,6 +940,8 @@ pub enum Key {
     Settings = 16,
     /// The copies: Super+V.
     Clipboard = 17,
+    /// A window of the file manager: Super+E.
+    Files = 18,
 }
 
 impl Key {
@@ -952,6 +966,7 @@ impl Key {
             15 => Some(Key::Own),
             16 => Some(Key::Settings),
             17 => Some(Key::Clipboard),
+            18 => Some(Key::Files),
             _ => None,
         }
     }
@@ -1061,6 +1076,7 @@ mod tests {
             ("kind.own", Key::Own as u32),
             ("kind.settings", Key::Settings as u32),
             ("kind.clipboard", Key::Clipboard as u32),
+            ("kind.files", Key::Files as u32),
             ("phase.pressed", Phase::Pressed as u32),
             ("phase.held", Phase::Held as u32),
             ("phase.let_go", Phase::LetGo as u32),
@@ -1138,10 +1154,13 @@ mod tests {
         assert_eq!(WINDOWS.requests[usize::from(windows::ARRANGE)].name, "arrange");
         assert_eq!(WINDOWS.requests[usize::from(windows::SHOW_GROUP)].name, "show_group");
         assert_eq!(WINDOWS.requests[usize::from(windows::LOOK_THROUGH)].name, "look_through");
+        assert_eq!(WINDOWS.requests[usize::from(windows::SET_ICON)].name, "set_icon");
+        assert_eq!(WINDOWS.requests[usize::from(windows::NO_ICON)].name, "no_icon");
         assert_eq!(WINDOWS.events[usize::from(windows::WINDOW)].name, "window");
         assert_eq!(WINDOWS.events[usize::from(windows::DESKTOPS)].name, "desktops");
         assert_eq!(WINDOWS.events[usize::from(windows::ARRANGED)].name, "arranged");
         assert_eq!(WINDOWS.events[usize::from(windows::DONE)].name, "done");
+        assert_eq!(WINDOWS.events[usize::from(windows::ICON_WANTED)].name, "icon_wanted");
         assert_eq!(WINDOW.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(WINDOW.requests[usize::from(window::ACTIVATE)].name, "activate");
         assert_eq!(WINDOW.requests[usize::from(window::MINIMIZE)].name, "minimize");
@@ -1200,10 +1219,10 @@ mod tests {
         assert_eq!(SceneKind::of(SceneKind::Overview as u32), Some(SceneKind::Overview));
         assert_eq!(Progress::of(Progress::Busy as u32), Some(Progress::Busy));
         assert_eq!(Phase::of(Phase::Canceled as u32), Some(Phase::Canceled));
-        assert_eq!(Key::of(Key::Center as u32), Some(Key::Center));
+        assert_eq!(Key::of(Key::Files as u32), Some(Key::Files));
         assert_eq!((Shot::of(Shot::Screen as u32), Shot::of(3)), (Some(Shot::Screen), None));
         assert_eq!((SceneKind::of(2), Progress::of(5), Phase::of(4)), (None, None, None));
-        assert_eq!(Key::of(18), None);
+        assert_eq!(Key::of(19), None);
         for (number, layout) in (1..).zip(Layout::ALL) {
             assert_eq!((Layout::of(number), layout.bit()), (Some(layout), 1 << number));
         }

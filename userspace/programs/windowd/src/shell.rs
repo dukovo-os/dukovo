@@ -113,6 +113,7 @@ use crate::clipboard::Clipboard;
 use crate::consent::{self, Consents};
 use crate::constraints::{self, Held};
 use crate::drives::Drives;
+use crate::find_window::{self, Finder};
 use crate::frame_clock;
 use crate::given_keys::GivenKeys;
 use crate::global_shortcuts::{self, Shortcuts};
@@ -215,6 +216,8 @@ pub struct Shell {
     _shell: GlobalId,
     /// Kept for as long as apps may ask for actionsd.
     _app_actions: GlobalId,
+    /// Kept for as long as programs may show the window of another.
+    _find_window: GlobalId,
     /// Kept for as long as tests may drive the desktop's input (ADR
     /// 1039).
     #[cfg(feature = "test-input")]
@@ -300,6 +303,8 @@ pub struct Shell {
     pub shortcuts: Shortcuts,
     /// Which shells the Enter the person pressed went to.
     pub typed: Typed,
+    /// What finds the window that a process shows itself in.
+    pub finder: Finder,
     /// Which programs answer windowd.
     pub answers: Answers,
     /// The programs the person ended because they did not answer, until the
@@ -354,6 +359,7 @@ impl Shell {
             _consent: consent::offer(display),
             _shell: shell_protocol::offer(display),
             _app_actions: consent::wanted::offer(display),
+            _find_window: find_window::offer(display),
             #[cfg(feature = "test-input")]
             _test_input: test_input::offer(display),
             appearance: Appearance::new(display),
@@ -378,6 +384,7 @@ impl Shell {
             cards: Cards::new(0),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
             typed: Typed::new(display),
+            finder: Finder::default(),
             display: display.clone(),
             popups: PopupManager::default(),
             grabbed: None,
@@ -922,6 +929,9 @@ impl Shell {
             };
             self.windows.tell_at(surface, on);
             toplevel.send_configure();
+            if let Some(launcher) = self.belongs(surface).launcher() {
+                self.windows.expect_icon(&launcher, on);
+            }
             return;
         }
         self.waiting[at].on_commit();
@@ -1272,7 +1282,7 @@ impl XdgShellHandler for Shell {
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
-        self.desktopd.windows.owners_changed();
+        self.desktopd.owners_changed();
         if let Some(window) = self.window_with(surface.wl_surface()) {
             self.settle_bar(&window);
         }

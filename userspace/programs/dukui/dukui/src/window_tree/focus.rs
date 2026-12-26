@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::reconcile::Retained;
+use crate::reconcile::{Retained, coming_serial};
 #[cfg(any(test, feature = "shell"))]
 use crate::widget::AnyWidget;
 use crate::window_tree::WindowTree;
@@ -114,6 +114,12 @@ pub(super) const REMEMBERED: usize = 64;
 pub(crate) struct Held {
     pub(crate) path: Option<Vec<usize>>,
     serial: Option<u64>,
+    /// The serials of the nodes on the way to it, from the window's root.
+    above: Vec<u64>,
+    /// The serial that the first node has which was made since the focus was
+    /// last put or looked for. A window shows more than one view between
+    /// two looks where a list is filled with the rows that came into sight.
+    made_from: u64,
     /// For a group, by its node's serial: its focused item's path under it.
     pub(super) remembered: HashMap<u64, Vec<usize>>,
     /// How many `remembered` may hold before the groups that have gone
@@ -177,9 +183,7 @@ impl WindowTree {
         }
         self.repaint_focus();
         let from = self.focus.path.take();
-        let serial = path.as_deref().and_then(|path| self.retained(path)).map(|node| node.serial);
-        self.focus.serial = serial;
-        self.focus.path.clone_from(&path);
+        self.note_focus(path.clone());
         if let Some(path) = &path {
             self.remember(path);
             // What takes the focus scrolls into sight (section 11.6).
@@ -365,45 +369,85 @@ impl WindowTree {
         self.set_focus(Some(target))
     }
 
-    /// The first widget within the element at `path` marked
-    /// `.initial_focus()` that takes the focus, as a page a stack shows
-    /// gives it the focus.
+    /// What the first element within the one at `path` that is marked
+    /// `.initial_focus()` gives the focus to, as a page a stack shows does:
+    /// itself, or else the first stop in it, as `cx.focus` does.
     pub(crate) fn marked_within(&self, path: &[usize]) -> Option<Vec<usize>> {
         let node = node_at(self.root.as_ref()?, path)?;
         let mut marked = None;
         walk(node, &mut path.to_vec(), &mut |node, at| {
-            if marked.is_none() && node.modifiers.initial_focus && focusable(node) != Focus::None {
-                marked = Some(at.to_vec());
+            if marked.is_none() && node.modifiers.initial_focus {
+                let takes = focusable(node) != Focus::None;
+                marked = if takes { Some(at.to_vec()) } else { first_of(node, at, takes_asked) };
             }
         });
         marked
     }
 
+    /// Notes that the focus is at `path`, and which nodes are on the way.
+    fn note_focus(&mut self, path: Option<Vec<usize>>) {
+        self.focus.made_from = coming_serial();
+        let serial_of = |node: &Retained| node.serial;
+        self.focus.serial = path.as_deref().and_then(|path| self.retained(path)).map(serial_of);
+        let above = path.iter().flat_map(|path| (0..path.len()).map(|depth| &path[..depth]));
+        self.focus.above = above.map_while(|path| self.retained(path)).map(serial_of).collect();
+        self.focus.path = path;
+    }
+
+    /// Where the focus goes when it was at `old`, in something that another
+    /// widget replaced as a whole, as a table does a list: to what `cx.focus`
+    /// goes to in the new one, which is not always its first stop. None
+    /// where only an item of a group has left the view, or a surface closed.
+    fn replacing(&self, old: &[usize]) -> Option<Vec<usize>> {
+        let root = self.root.as_ref()?;
+        let stays = |depth: &usize| {
+            placed_at(root, &old[..*depth]).map(|node| node.serial)
+                == self.focus.above.get(*depth).copied()
+        };
+        let depth = (1..old.len()).rev().find(stays)?;
+        let new = &old[..=depth];
+        let put = placed_at(root, new)?;
+        // One that showed before only moved up, as the next card does when
+        // the one above it is removed.
+        if put.serial < self.focus.made_from || group_above(root, new).is_some() {
+            return None;
+        }
+        first_of(put, new, takes_asked)
+    }
+
     /// Finds the focused node again after a view was shown. Where it has
     /// gone, the focus moves to what took its place (section 16.1): in a
-    /// group, the item now at its place or the one before; elsewhere the
+    /// new widget at the place of the one it was in, what that gives it to;
+    /// in a group, the item now at its place or the one before; elsewhere the
     /// next stop among its siblings, else the one before, else the first
     /// stop inside the nearest node around it that holds one. Returns the
     /// move when the focus is somewhere else now.
     pub(crate) fn refocus(&mut self) -> Option<Moved> {
+        let moved = self.find_focus_again();
+        self.focus.made_from = coming_serial();
+        moved
+    }
+
+    fn find_focus_again(&mut self) -> Option<Moved> {
         let (Some(root), Some(serial), Some(old)) =
             (self.root.as_ref(), self.focus.serial, self.focus.path.clone())
         else {
             return None;
         };
+        // A list that scrolls asks at every frame, mostly for what stayed.
+        if placed_at(root, &old).is_some_and(|node| node.serial == serial) {
+            return None;
+        }
         if let Some(path) = find_serial(root, serial) {
-            let moved = path != old;
-            self.focus.path = Some(path);
-            if moved {
+            if path != old {
+                self.note_focus(Some(path));
                 self.repaint_focus();
             }
             return None;
         }
-        let target = self.taking_place(&old);
+        let target = self.replacing(&old).or_else(|| self.taking_place(&old));
         self.repaint_focus();
-        self.focus.serial =
-            target.as_deref().and_then(|path| self.retained(path)).map(|node| node.serial);
-        self.focus.path.clone_from(&target);
+        self.note_focus(target.clone());
         if let Some(path) = &target {
             self.remember(path);
         }
@@ -418,10 +462,20 @@ impl WindowTree {
         let Some(root) = &self.root else { return stops };
         gather(root, &mut Vec::new(), &self.focus.remembered, &mut stops);
         // A surface's stops are its own: Tab goes round the surface that
-        // has the focus, and the window's round passes its surfaces by.
+        // has the focus, and the window's round passes its surfaces by, but
+        // for those that leave the keyboard alone. Each of these comes after
+        // the widget it is about.
         if let Some(first) = self.surfaces_from {
+            for (layer, about) in &self.beside {
+                let Some(about) = find_serial(root, *about) else { continue };
+                let own: Vec<Stop> =
+                    stops.extract_if(.., |stop| stop.whole.first() == Some(layer)).collect();
+                let of = |stop: &Stop| stop.whole.starts_with(&about);
+                let at = stops.iter().rposition(of).map_or(stops.len(), |at| at + 1);
+                stops.splice(at..at, own);
+            }
             // With a modal dialog open, the round is never the window's.
-            let surface_of = |path: &[usize]| path.first().copied().filter(|index| *index >= first);
+            let surface_of = |path: &[usize]| self.round_of(path.first().copied()?, first);
             let within = self.focus.path.as_deref().filter(|path| !self.is_behind(path));
             let within = within.and_then(surface_of).or(self.modal);
             stops.retain(|stop| surface_of(&stop.whole) == within);
@@ -429,12 +483,26 @@ impl WindowTree {
         stops
     }
 
+    /// The surface whose round of stops the root's child `layer` is in,
+    /// where those from `first` on are surfaces; none for the window's.
+    fn round_of(&self, layer: usize, first: usize) -> Option<usize> {
+        let mut layer = layer;
+        // What leaves the keyboard alone may be about a widget in another
+        // that does, each opened before the next.
+        while let Some((_, about)) = self.beside.iter().find(|(beside, _)| *beside == layer) {
+            let about = find_serial(self.root.as_ref()?, *about)?;
+            layer = about.first().copied().filter(|of| *of < layer)?;
+        }
+        (layer >= first).then_some(layer)
+    }
+
     /// Notes `path` as the focused item of every group above it.
     fn remember(&mut self, path: &[usize]) {
         let Some(root) = &self.root else { return };
         let mut node = root;
         for (depth, &index) in path.iter().enumerate() {
-            if focusable(node).is_group() {
+            let remembers = node.state.as_ref().is_some_and(|widget| widget.remembers_focus());
+            if focusable(node).is_group() || remembers {
                 self.focus.remembered.insert(node.serial, path[depth..].to_vec());
             }
             let Some(child) = node.children.get(index) else { break };
@@ -468,13 +536,37 @@ impl WindowTree {
 
     /// Gives the focus to the deepest widget of `chain`, the widgets under
     /// a press with the deepest first, that takes it, as a press does: a
-    /// press on what takes no focus leaves the focus where it was. Nothing
-    /// scrolls, as what was pressed is in sight and stays under the pointer.
+    /// press on what takes no focus leaves the focus where it was. One that
+    /// passes it on leaves it anywhere in the widget it is part of, and
+    /// else has that widget's entry take it, as a press on a table's header
+    /// does the rows. Nothing scrolls, as what was pressed is in sight and
+    /// stays under the pointer.
     pub(crate) fn focus_pressed(&mut self, chain: &[Vec<usize>]) -> Option<Moved> {
-        let path = chain
-            .iter()
-            .find(|path| self.retained(path).is_some_and(|node| focusable(node) == Focus::Stop))?;
-        self.give_focus(Some(path.clone()), false)
+        let is =
+            |path: &[usize], what: fn(&Retained) -> bool| self.retained(path).is_some_and(what);
+        let pressed = chain.iter().find(|path| is(path, passes_on) || is(path, is_stop))?;
+        let taking =
+            if is(pressed, passes_on) { self.passed_on(pressed)? } else { pressed.clone() };
+        self.give_focus(Some(taking), false)
+    }
+
+    /// The first widget of `chain` that passes a press's focus on.
+    pub(crate) fn passing_on(&self, chain: &[NodeRef]) -> Option<Vec<usize>> {
+        let mut shown = chain.iter().filter_map(|node| self.find(node));
+        shown.find(|path| self.retained(path).is_some_and(passes_on))
+    }
+
+    /// Where the focus goes that a press on the widget at `pressed` passes
+    /// on; none when it stays where it is.
+    fn passed_on(&self, pressed: &[usize]) -> Option<Vec<usize>> {
+        let (whole, entry) = (0..pressed.len()).rev().find_map(|end| {
+            let widget = self.retained(&pressed[..end])?.state.as_ref()?;
+            Some((&pressed[..end], widget.entry()?))
+        })?;
+        if self.focus().is_some_and(|focus| focus.starts_with(whole)) {
+            return None;
+        }
+        self.asked_within(&[whole, &[entry]].concat())
     }
 
     /// Gives the focus to the element at `path` if it takes it, or else to
@@ -493,9 +585,10 @@ impl WindowTree {
         if let Some(found) = self.stop_within(path) {
             return self.set_focus(Some(found));
         }
-        let around = (0..path.len()).rev().map(|end| &path[..end]).find(|around| {
-            self.retained(around).is_some_and(|node| focusable(node) == Focus::Stop)
-        })?;
+        let around = (0..path.len())
+            .rev()
+            .map(|end| &path[..end])
+            .find(|around| self.retained(around).is_some_and(is_stop))?;
         let moved = self.give_focus(Some(around.to_vec()), false)?;
         self.reveal(path);
         Some(moved)
@@ -503,14 +596,19 @@ impl WindowTree {
 
     /// The first stop within the element at `path`, itself first.
     pub(crate) fn stop_within(&self, path: &[usize]) -> Option<Vec<usize>> {
-        let node = node_at(self.root.as_ref()?, path)?;
-        let mut found = None;
-        walk(node, &mut path.to_vec(), &mut |node, at| {
-            if found.is_none() && focusable(node) == Focus::Stop {
-                found = Some(at.to_vec());
-            }
-        });
-        found
+        first_of(node_at(self.root.as_ref()?, path)?, path, is_stop)
+    }
+
+    /// Where `cx.focus` puts the focus that it gives to the element at
+    /// `path`: the first stop within it, or a list whose rows are still to
+    /// come.
+    pub(crate) fn asked_within(&self, path: &[usize]) -> Option<Vec<usize>> {
+        first_of(node_at(self.root.as_ref()?, path)?, path, takes_asked)
+    }
+
+    /// Which way the widget at `path` reads.
+    pub(crate) fn direction_at(&self, path: &[usize]) -> Direction {
+        self.retained(path).map_or_default(|node| node.laid.direction)
     }
 
     pub(super) fn retained(&self, path: &[usize]) -> Option<&Retained> {
@@ -531,6 +629,38 @@ pub(crate) fn focusable(node: &Retained) -> Focus {
         return Focus::None;
     }
     node.state.as_ref().map_or(Focus::None, |widget| widget.focus())
+}
+
+fn is_stop(node: &Retained) -> bool {
+    focusable(node) == Focus::Stop
+}
+
+/// Whether a press on `node` leaves the focus to what it is part of.
+fn passes_on(node: &Retained) -> bool {
+    node.state.as_ref().is_some_and(|widget| widget.passes_focus_on())
+}
+
+/// Whether `node` takes the focus that it is given by name.
+fn takes_asked(node: &Retained) -> bool {
+    is_stop(node) || node.state.as_ref().is_some_and(|widget| widget.awaits_focus())
+}
+
+/// The first of `node`, which is at `path`, and of what is within it that
+/// `takes` the focus: of a widget with an
+/// [entry](crate::widget::AnyWidget::entry) the first in that.
+fn first_of(node: &Retained, path: &[usize], takes: fn(&Retained) -> bool) -> Option<Vec<usize>> {
+    if !node.laid.placed {
+        return None;
+    }
+    if takes(node) {
+        return Some(path.to_vec());
+    }
+    let entry = node.state.as_ref().and_then(|widget| widget.entry());
+    let others = (0..node.children.len()).filter(|index| Some(*index) != entry);
+    entry
+        .into_iter()
+        .chain(others)
+        .find_map(|index| first_of(node.children.get(index)?, &[path, &[index]].concat(), takes))
 }
 
 fn gather(

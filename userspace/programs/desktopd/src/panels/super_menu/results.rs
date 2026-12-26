@@ -12,7 +12,6 @@ use crate::pictures::Own;
 use crate::run::Wanted;
 use crate::search::{Hit, Target};
 use crate::super_menu::{Heading, Row};
-use crate::uninstall::Facts;
 
 /// How wide the list is beside the result that shows large.
 const LIST: f64 = 250.0;
@@ -260,15 +259,15 @@ impl SuperMenu {
         let side = if row.best { Side::Tile } else { Side::Bar };
         let inside =
             row![beside(8.0), self.icon_for(hit, side, size), beside(10.0), words, beside(6.0)];
-        let desk = self.desk.get();
-        let menu = match &hit.target {
+        let target = hit.target.clone();
+        let menu = menu_of(move |desk| match &target {
             Target::Window(id) => menus::window(*id),
             Target::App(app) | Target::Task { app, .. } => {
                 menus::app(app, desk.apps(), desk.settings(), desk.rules())
             }
             Target::Run(line) => menus::run_line(line),
             Target::Action(_) | Target::Sum(_) | Target::Setting(_) => Vec::new(),
-        };
+        });
         let element = plate
             .holds([inside.spacing(0.0).align(Align::Center).width(Length::Fill)])
             .height(Length::Fixed(if row.best { BEST } else { RESULT }));
@@ -276,7 +275,7 @@ impl SuperMenu {
             Target::App(app) => home::carried(element, app),
             _ => element,
         };
-        element.context_menu(self.menu_of(menu)).id(item).width(Length::Fill)
+        element.context_menu(menu).id(item).width(Length::Fill)
     }
 
     /// `hit`, large: an app with what can be done with it, or its picture

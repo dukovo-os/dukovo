@@ -88,14 +88,19 @@ pub(crate) fn paint_bar(
         painter.fill(&track, cx.color(dukui_tokens::Token::Sunken));
     }
     if with_thumb {
-        paint_thumb(cx, painter, bar.thumb_rect(track), bar.down);
+        paint_thumb(cx, painter, bar.thumb_rect(track, cx.direction()), bar.down);
     }
 }
 
 impl Bar {
-    /// The thumb's place on `track`.
-    pub(crate) fn thumb_rect(&self, track: Rect) -> Rect {
+    /// The thumb's place on `track`: a bar across starts at the side that
+    /// reading does, as its content.
+    pub(crate) fn thumb_rect(&self, track: Rect, direction: Direction) -> Rect {
         let (length, along) = self.thumb();
+        let along = match direction {
+            Direction::RightToLeft if !self.down => track.width() - along - length,
+            _ => along,
+        };
         let rect = if self.down {
             Rect::new(
                 Point::new(track.left(), track.top() + along),
@@ -154,6 +159,16 @@ mod tests {
         // A stretch past either end holds the thumb at that end.
         assert_eq!(bar(-30.0).thumb(), (40.0, 0.0));
         assert_eq!(bar(900.0).thumb(), (40.0, 160.0));
+    }
+
+    #[test]
+    fn a_thumb_across_starts_at_the_side_that_reading_does() {
+        let across = Bar { down: false, ..bar(200.0) };
+        let track = Rect::new(Point::new(10.0, 90.0), Size::new(200.0, TRACK));
+        let thumb = |direction| across.thumb_rect(track, direction);
+        assert_eq!(across.thumb(), (40.0, 40.0));
+        assert_eq!(thumb(Direction::LeftToRight).left(), 51.0, "with a pixel around it");
+        assert_eq!(thumb(Direction::RightToLeft).right(), 169.0);
     }
 
     #[test]

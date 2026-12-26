@@ -17,23 +17,27 @@
 //! takes the caches' locks, so it runs in a thread that holds none, never
 //! inside an allocation, and in a thread of its own: a write-back of a
 //! fifth of memory takes seconds on a slow disk, and the out-of-memory
-//! policy waits a fifth of a second for a reclaim. It passes over a cache
-//! whose lock is held, as by the write-back or by a writer that waits for
-//! memory, so it never waits for one either.
+//! policy waits a second at most for a reclaim. It waits for no cache that
+//! somebody uses, who may be the thread that waits for the memory: it
+//! passes over it and says so ([`Reclaimed::Held`]), and the policy asks
+//! again.
 //!
-//! Unwritten data cannot fill memory either, as it did when a program
-//! wrote a file faster than its disk took it: once the pages of files
-//! waiting to be written ([`radix_vfs::cache::dirty_pages`]) pass a tenth
-//! of memory, a write asks the thread to write every filesystem back at
-//! once, however new its changes, and once they pass a fifth, the writer
-//! waits for it before it goes on ([`throttle`]), as Linux's
+//! Unwritten changes cannot fill memory either, as they did when a program
+//! wrote a file, or made new ones, faster than the disk took them: once
+//! what waits to be written ([`radix_vfs::unwritten::pages`]: the pages of
+//! files, and what filesystems hold beside them) passes a tenth of memory,
+//! a change asks the thread to write every filesystem back at once,
+//! however new its changes, and once it passes a fifth, whoever makes the
+//! change waits for it before it goes on ([`throttle`]), as Linux's
 //! `dirty_background_ratio` and `dirty_ratio` have it.
 
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::fmt;
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use radix_klog::{error, warn};
 use radix_mm::FRAMES;
 use radix_sync::Once;
+use radix_vfs::{Wanted, unwritten};
 
 use crate::sched::{self, Options, Policy, ThreadRef, wait};
 
@@ -59,18 +63,18 @@ const LOOK_SHARE: usize = 256;
 /// thread, at most.
 const WRITER_RECLAIM_NS: u64 = 1_000_000_000;
 
-/// Memory over the dirty pages that have the thread write back at once:
+/// Memory over the unwritten pages that have the thread write back at once:
 /// a tenth of it.
 const BACKGROUND_SHARE: usize = 10;
-/// Memory over the dirty pages that have a writer wait: a fifth of it.
+/// Memory over the unwritten pages that have a writer wait: a fifth of it.
 const WAIT_SHARE: usize = 5;
 /// How long a waiting writer sleeps before it looks again.
 const WAIT_SLICE_NS: u64 = 100_000_000;
-/// How long a writer waits, at most, while the dirty pages do not go
+/// How long a writer waits, at most, while the unwritten pages do not go
 /// down: a disk that takes nothing must not hold its writers for good.
 const WAIT_STUCK_NS: u64 = 30_000_000_000;
 
-/// The dirty pages over which the thread writes back at once, and over
+/// The unwritten pages over which the thread writes back at once, and over
 /// which a writer waits: shares of the memory the kernel manages, which
 /// the thread works out again at each look ([`set_limits`]), as taking
 /// the frame allocator's locks at each write would cost too much. None
@@ -94,8 +98,35 @@ static ASKED: AtomicU64 = AtomicU64::new(0);
 static DONE: AtomicU64 = AtomicU64::new(0);
 /// Pages dropped so far.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+/// Whether the last reclaim passed over a cache that somebody held.
+static PASSED_OVER: AtomicBool = AtomicBool::new(false);
 /// Write-backs that failed, for the log.
 static FAILED: AtomicU64 = AtomicU64::new(0);
+
+/// What a reclaim that was asked for came to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reclaimed {
+    /// Pages went.
+    Some,
+    /// None went, and a cache that somebody held was passed over: it may
+    /// have some a moment later.
+    Held,
+    /// There are none to drop, or no thread that drops them.
+    None,
+    /// The reclaim did not end in time.
+    Late,
+}
+
+impl fmt::Display for Reclaimed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Reclaimed::Some => "pages were dropped",
+            Reclaimed::Held => "a cache in use was passed over",
+            Reclaimed::None => "no page could be dropped",
+            Reclaimed::Late => "the reclaim thread did not end its work in time",
+        })
+    }
+}
 
 static THREAD: Once<ThreadRef> = Once::new();
 static RECLAIMER: Once<ThreadRef> = Once::new();
@@ -116,7 +147,7 @@ fn flushed_key() -> usize {
     &raw const FLUSH_DONE as usize
 }
 
-/// Works the dirty pages' limits out from the memory the kernel manages
+/// Works the unwritten pages' limits out from the memory the kernel manages
 /// now, which a machine check that takes memory out of use changes;
 /// returns the background limit.
 fn set_limits() -> usize {
@@ -168,11 +199,9 @@ fn run(_: usize) {
             }
             continue;
         };
-        // Too much unwritten data: every filesystem goes to its disk now,
+        // Too much is unwritten: every filesystem goes to its disk now,
         // so that its pages can be dropped too.
-        if flush != FLUSH_DONE.load(Ordering::Acquire)
-            || radix_vfs::cache::dirty_pages() >= set_limits()
-        {
+        if flush != FLUSH_DONE.load(Ordering::Acquire) || unwritten::pages() >= set_limits() {
             if let Err(err) = vfs.sync_all()
                 && FAILED.fetch_add(1, Ordering::Relaxed) == 0
             {
@@ -209,11 +238,13 @@ fn run_reclaim(_: usize) {
         if asked != DONE.load(Ordering::Acquire) || short() {
             // No files, for now or for good: an ask is answered with
             // nothing dropped.
+            let cached = radix_block::mem::pages() as usize;
+            let mut wanted = Wanted::new((cached / 4).max(RECLAIM_MIN));
             if let Some(vfs) = super::vfs() {
-                let cached = radix_block::mem::pages() as usize;
-                let dropped = vfs.shrink((cached / 4).max(RECLAIM_MIN));
-                DROPPED.fetch_add(dropped as u64, Ordering::AcqRel);
+                vfs.shrink(&mut wanted);
             }
+            DROPPED.fetch_add(wanted.dropped() as u64, Ordering::AcqRel);
+            PASSED_OVER.store(wanted.passed_over(), Ordering::Relaxed);
             DONE.store(asked, Ordering::Release);
             wait::wake_all(done_key());
         }
@@ -223,12 +254,12 @@ fn run_reclaim(_: usize) {
 }
 
 /// Asks the reclaim thread to drop clean cached pages and waits for it,
-/// up to `timeout_ns`. Returns whether any went. The reclaim thread
-/// itself gets `false` at once: it cannot wait for itself.
-pub fn reclaim(timeout_ns: u64) -> bool {
-    let Some(thread) = RECLAIMER.get() else { return false };
+/// up to `timeout_ns`. The reclaim thread itself gets
+/// [`Reclaimed::None`] at once: it cannot wait for itself.
+pub fn reclaim(timeout_ns: u64) -> Reclaimed {
+    let Some(thread) = RECLAIMER.get() else { return Reclaimed::None };
     if sched::current().is_some_and(|me| ThreadRef::ptr_eq(&me, thread)) {
-        return false;
+        return Reclaimed::None;
     }
     let before = DROPPED.load(Ordering::Acquire);
     let ticket = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
@@ -237,15 +268,24 @@ pub fn reclaim(timeout_ns: u64) -> bool {
     wait::wait_until_or_timeout(done_key(), "reclaim", deadline, || {
         DONE.load(Ordering::Acquire) >= ticket
     });
-    DROPPED.load(Ordering::Acquire) > before
+    if DROPPED.load(Ordering::Acquire) > before {
+        Reclaimed::Some
+    } else if DONE.load(Ordering::Acquire) < ticket {
+        Reclaimed::Late
+    } else if PASSED_OVER.load(Ordering::Relaxed) {
+        Reclaimed::Held
+    } else {
+        Reclaimed::None
+    }
 }
 
-/// Holds the running thread, which has just written to a file, to the
-/// dirty pages' limits: past a tenth of memory it asks the thread to
+/// Holds the running thread, which has just written to a file or changed
+/// what a filesystem keeps of its names and nodes, to the unwritten pages'
+/// limits: past a tenth of memory it asks the thread to
 /// write everything back; past a fifth it waits until the thread has
 /// brought them under, looking again every [`WAIT_SLICE_NS`]. Only a stop
-/// cuts the wait short, or [`WAIT_STUCK_NS`] in which the dirty pages did
-/// not go down. Each time the caches have grown by a [`LOOK_SHARE`] of
+/// cuts the wait short, or [`WAIT_STUCK_NS`] in which the unwritten pages
+/// did not go down. Each time the caches have grown by a [`LOOK_SHARE`] of
 /// memory, it also looks at free memory, and when memory is short it
 /// waits for the reclaim thread to drop clean pages: a writer filling
 /// the caches would otherwise run memory out while holding its file's
@@ -253,12 +293,18 @@ pub fn reclaim(timeout_ns: u64) -> bool {
 /// caller holds no lock: the threads take the files'.
 #[inline]
 pub fn throttle() {
-    if radix_vfs::cache::dirty_pages() >= BACKGROUND_LIMIT.load(Ordering::Relaxed) {
+    if unwritten::pages() >= BACKGROUND_LIMIT.load(Ordering::Relaxed) {
         hold();
     }
-    if radix_block::mem::pages() as usize >= NEXT_LOOK.load(Ordering::Relaxed) {
+    if grown_pages() >= NEXT_LOOK.load(Ordering::Relaxed) {
         look_at_memory();
     }
+}
+
+/// The pages that a filesystem's use makes memory shorter by: those of the
+/// caches, and what filesystems hold beside them.
+fn grown_pages() -> usize {
+    radix_block::mem::pages() as usize + unwritten::held_pages()
 }
 
 /// [`throttle`]'s look at free memory once the caches have grown enough.
@@ -268,10 +314,10 @@ fn look_at_memory() {
     if short() {
         reclaim(WRITER_RECLAIM_NS);
     }
-    NEXT_LOOK.store((radix_block::mem::pages() as usize).saturating_add(step), Ordering::Relaxed);
+    NEXT_LOOK.store(grown_pages().saturating_add(step), Ordering::Relaxed);
 }
 
-/// [`throttle`]'s work once the dirty pages are over the background
+/// [`throttle`]'s work once the unwritten pages are over the background
 /// limit.
 #[cold]
 fn hold() {
@@ -281,31 +327,31 @@ fn hold() {
         return;
     }
     let most = WAIT_LIMIT.load(Ordering::Relaxed);
-    let dirty = radix_vfs::cache::dirty_pages();
+    let waiting = unwritten::pages();
     let mut ticket = ask_flush();
-    if dirty < most {
+    if waiting < most {
         return;
     }
     THROTTLED.fetch_add(1, Ordering::Relaxed);
-    let mut least = dirty;
+    let mut least = waiting;
     let mut since = sched::now_ns();
     loop {
         let deadline = sched::now_ns().saturating_add(WAIT_SLICE_NS);
         wait::wait_until_or_timeout(flushed_key(), "dirty", deadline, || {
-            FLUSH_DONE.load(Ordering::Acquire) >= ticket || radix_vfs::cache::dirty_pages() < most
+            FLUSH_DONE.load(Ordering::Acquire) >= ticket || unwritten::pages() < most
         });
-        let dirty = radix_vfs::cache::dirty_pages();
-        if dirty < most || me.should_stop() {
+        let waiting = unwritten::pages();
+        if waiting < most || me.should_stop() {
             return;
         }
         let now = sched::now_ns();
-        if dirty < least {
-            (least, since) = (dirty, now);
+        if waiting < least {
+            (least, since) = (waiting, now);
         } else if now.saturating_sub(since) >= WAIT_STUCK_NS {
             // Said once, then counted.
             if STUCK.fetch_add(1, Ordering::Relaxed) == 0 {
                 warn!(
-                    "Files: {dirty} pages wait to be written and none went in {} s; writers go on",
+                    "Files: {waiting} pages wait to be written and none went in {} s; writers go on",
                     WAIT_STUCK_NS / 1_000_000_000
                 );
             }
@@ -336,7 +382,7 @@ pub fn stats() -> (u64, u64) {
     (DROPPED.load(Ordering::Relaxed), FAILED.load(Ordering::Relaxed))
 }
 
-/// Writers held to the dirty pages' limit, and those that went on as a
+/// Writers held to the unwritten pages' limit, and those that went on as a
 /// disk took nothing, so far.
 pub fn throttle_stats() -> (u64, u64) {
     (THROTTLED.load(Ordering::Relaxed), STUCK.load(Ordering::Relaxed))

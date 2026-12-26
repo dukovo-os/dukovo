@@ -61,6 +61,11 @@ fn ids(menu: &[Entry]) -> Vec<&str> {
         .collect()
 }
 
+/// The IDs of the tasks among the lines.
+fn tasks_of(menu: &[Entry]) -> Vec<&str> {
+    menu.iter().filter_map(|entry| entry.line()?.id.strip_prefix("task:")).collect()
+}
+
 fn found<'a>(menu: &'a [Entry], id: &str) -> &'a Line {
     menu.iter()
         .find_map(|entry| match entry {
@@ -378,10 +383,16 @@ fn menu_of(apps: &Apps, launcher: Option<&str>, count: u64) -> Vec<Entry> {
     let mut history = History::default();
     history.windows(&windows, std::time::Instant::now());
     let pins = launcher.map(str::to_owned).into_iter().collect::<Vec<_>>();
-    let inputs =
-        Inputs { pins: &pins, apps, windows: &windows, history: &history, administrator: true };
+    let inputs = Inputs {
+        pins: &pins,
+        apps,
+        windows: &windows,
+        history: &history,
+        work: None,
+        administrator: true,
+    };
     let list = buttons(&inputs, &[(ScreenId(1), 0)]);
-    button(&list[0], apps, &Desktop::default(), rules())
+    button(&list[0], apps, &Desktop::default(), &Folders::default(), rules())
 }
 
 #[test]
@@ -427,7 +438,7 @@ fn a_menu_names_the_keys_as_they_are_and_none_for_a_line_whose_keys_were_taken_a
     };
     let named = |keys: [&str; 3]| keys.map(|keys| (!keys.is_empty()).then(|| keys.to_owned()));
     assert_eq!(keys(&[]), named(["Super+S", "Super+D", ""]));
-    assert_eq!(keys(&[("search", "Super+E"), ("clear", "")]), named(["Super+E", "", ""]));
+    assert_eq!(keys(&[("search", "Super+J"), ("clear", "")]), named(["Super+J", "", ""]));
     let built = Table::default();
     let shown = |menu, line| found(&keyed(menu, &built), line).keys.clone();
     assert_eq!(shown(account(), "lock").as_deref(), Some("Super+L"));
@@ -577,7 +588,7 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
         app("a/x", &apps, &desktop, rules),
         app("own/mine", &apps, &desktop, rules),
         recent("a/x", &apps, &desktop),
-        place(Place::Help, &places_apps(), &desktop, rules),
+        place(&Place::Help, &places_apps(), &desktop, rules),
         empty_part(&desktop, rules, true),
         account(),
         power(false),
@@ -622,6 +633,11 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
 
 /// Settings and the manual, which the places open.
 fn places_apps() -> Apps {
+    systems(&["settings", "help"])
+}
+
+/// The programs `ids` of the system's alone.
+fn systems(ids: &[&str]) -> Apps {
     let system = |id: &str| System {
         launcher: Launcher { id: id.into(), name: id.into(), ..Launcher::default() },
         program: "/system/commands/x".into(),
@@ -629,7 +645,8 @@ fn places_apps() -> Apps {
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
     };
-    Apps::join(&[], &["settings", "help"].map(system), &[], &Language::new("en"))
+    let systems: Vec<System> = ids.iter().map(|id| system(id)).collect();
+    Apps::join(&[], &systems, &[], &Language::new("en"))
 }
 
 fn fixed(key: &str) -> Desktop {
@@ -652,14 +669,34 @@ fn hiding(menu: MenuName, lines: &[&str]) -> Desktop {
 #[test]
 fn a_places_menu_opens_it_takes_it_out_and_goes_to_choose_places() {
     let (apps, desktop) = (places_apps(), Desktop::default());
-    let menu = place(Place::Help, &apps, &desktop, rules());
+    let menu = place(&Place::Help, &apps, &desktop, rules());
     assert_eq!(ids(&menu), ["open", "-", "remove-place", "-", "choose-places"]);
     assert_eq!(found(&menu, "remove-place").action, Some(Action::RemovePlace("help".into())));
-    let run = place(Place::Run, &apps, &desktop, rules());
+    let run = place(&Place::Run, &apps, &desktop, rules());
     assert_eq!(found(&run, "open").action, Some(Action::Run));
     // Nothing is changed of a fixed list, and no page is where Settings is not.
-    let menu = place(Place::Help, &apps, &fixed("super_menu.places"), Rules::default());
+    let menu = place(&Place::Help, &apps, &fixed("super_menu.places"), Rules::default());
     assert_eq!(ids(&menu), ["open"]);
+}
+
+#[test]
+fn a_folders_menu_opens_it_in_atlas_or_the_terminal() {
+    let folder = Place::Folder { word: "music".into(), path: "/users/ana/music".into() };
+    let (all, desktop) = (systems(&["atlas", "terminal", "settings"]), Desktop::default());
+    let menu = place(&folder, &all, &desktop, rules());
+    let lines = ["open", "open-in-terminal", "-", "remove-place", "-", "choose-places"];
+    assert_eq!(ids(&menu), lines);
+    let path = std::path::PathBuf::from("/users/ana/music");
+    let opens = Action::Files(crate::files::Opens::Folder(path.clone()));
+    assert_eq!(found(&menu, "open").action, Some(opens));
+    assert_eq!(found(&menu, "open-in-terminal").action, Some(Action::Terminal(path)));
+    assert_eq!(found(&menu, "remove-place").action, Some(Action::RemovePlace("music".into())));
+    // The computer is no folder, so no terminal opens in it.
+    let menu = place(&Place::Computer, &all, &desktop, rules());
+    assert_eq!(ids(&menu), ["open", "-", "remove-place", "-", "choose-places"]);
+    // Without the program there is no line.
+    let menu = place(&folder, &systems(&["atlas"]), &desktop, Rules::default());
+    assert_eq!(ids(&menu), ["open", "-", "remove-place"]);
 }
 
 #[test]
@@ -818,17 +855,69 @@ fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
     assert!(ids(&menu).contains(&"run-as-administrator"), "the Super menu keeps its line");
     let history = History::default();
     let pins = vec!["terminal".to_owned()];
-    let inputs =
-        Inputs { pins: &pins, apps: &apps, windows: &[], history: &history, administrator: true };
+    let inputs = Inputs {
+        pins: &pins,
+        apps: &apps,
+        windows: &[],
+        history: &history,
+        work: None,
+        administrator: true,
+    };
     let pinned = buttons(&inputs, &[(ScreenId(1), 0)]);
-    let menu = button(&pinned[0], &apps, &desktop, rules());
+    let menu = button(&pinned[0], &apps, &desktop, &Folders::default(), rules());
     assert!(!ids(&menu).contains(&"run-as-administrator"));
     let asks = found(&menu, "task:administrator");
     assert_eq!(asks.icon, Some(Icon::Set("shield")));
     assert!(matches!(&asks.action, Some(Action::Start { how: How::Administrator, .. })));
     let standard = Rules { administrator: false, ..rules() };
-    let menu = button(&pinned[0], &apps, &desktop, standard);
+    let menu = button(&pinned[0], &apps, &desktop, &Folders::default(), standard);
     assert!(menu.iter().all(|e| !matches!(e, Entry::Line(l) if l.id == "task:administrator")));
+}
+
+#[test]
+fn atlas_has_its_own_list_and_never_runs_as_the_administrator() {
+    let tasks = ["window", "home", "here", "work", "empty-trash"];
+    let tasks = tasks.map(|id| Task { id: id.into(), name: id.into() }).to_vec();
+    let atlas = System {
+        launcher: Launcher {
+            id: ATLAS.into(),
+            name: "Atlas".into(),
+            listed: true,
+            everyones: true,
+            tasks,
+            ..Launcher::default()
+        },
+        program: "/system/commands/atlas".into(),
+        arguments: vec![],
+        pages: vec![],
+        task_arguments: BTreeMap::new(),
+    };
+    let apps = Apps::join(&[], &[atlas], &[], &Language::new("en"));
+    let desktop = Desktop::default();
+    let menu = app(ATLAS, &apps, &desktop, rules());
+    assert_eq!(tasks_of(&menu), ["work", "empty-trash"]);
+    assert!(!ids(&menu).contains(&"run-as-administrator"));
+    let history = History::default();
+    let pins = vec![ATLAS.to_owned()];
+    let inputs = Inputs {
+        pins: &pins,
+        apps: &apps,
+        windows: &[],
+        history: &history,
+        work: None,
+        administrator: true,
+    };
+    let pinned = buttons(&inputs, &[(ScreenId(1), 0)]);
+    let list = |desktop| button(&pinned[0], &apps, desktop, &Folders::default(), rules());
+    let menu = list(&desktop);
+    assert_eq!(tasks_of(&menu), ["work", "empty-trash"]);
+    assert_eq!(ids(&menu), ["-", "open", "pin-taskbar", "details", "-", "edit-menu"]);
+    assert_eq!(english(&found(&menu, "open").words), "New window");
+    let mut without = Desktop::default();
+    without.hidden_lines.insert("app".into(), vec!["tasks".into()]);
+    let menu = list(&without);
+    assert!(!menu.iter().any(|entry| matches!(entry, Entry::Heading(_))));
+    assert_eq!(ids(&menu), ["open", "pin-taskbar", "details", "-", "edit-menu"]);
 }
 
 #[test]

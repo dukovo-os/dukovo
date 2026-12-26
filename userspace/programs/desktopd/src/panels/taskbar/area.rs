@@ -14,13 +14,13 @@ use dukui::menu::{Entry, Menu};
 use dukui::prelude::*;
 use dukui::render::{Painter, StrokeStyle};
 use dukui::time::Weekday;
+use file_work::drives::Drive;
 use settings_file::desktop::{AreaIcon, Edge};
 use supplies::mode::{Mode, Now};
 
 use super::super::center::week;
-use super::super::lines;
 use super::apps::badge;
-use super::{Part, Taskbar, TaskbarCommand, fixed, gap, point, space};
+use super::{Part, Taskbar, TaskbarCommand, fixed, gap, menu_of, point, space};
 use crate::desk::Desk;
 use crate::look::{Face, Under, plate, toned, wheel, words};
 use crate::machine::{Battery, Machine, Network, Volume};
@@ -275,13 +275,13 @@ fn battery_menu(power: Option<&Now>, desk: &Desk) -> Menu<TaskbarCommand> {
 }
 
 /// The menu of the volumes' sign: each with what its row in the list has.
-fn volumes_menu(volumes: &[volumes::Volume]) -> Menu<TaskbarCommand> {
+fn volumes_menu(volumes: &[Drive]) -> Menu<TaskbarCommand> {
     let rows = volumes.iter().take(VOLUMES_MOST).enumerate().flat_map(|(at, volume)| {
-        let name = &volume.name;
+        let name = volume.called().to_owned();
         [
             (at > 0).then(separator),
             Some(item(TaskbarCommand::OpenVolume(name.clone()))),
-            Some(item(TaskbarCommand::Eject(name.clone()))),
+            Some(item(TaskbarCommand::Eject(name))),
         ]
     });
     let rows: Vec<_> = rows.flatten().collect();
@@ -426,7 +426,7 @@ impl Taskbar {
             .width(fixed(PLACE.width))
             .height(fixed(on.1))
             .tooltip(name)
-            .context_menu(lines::menu(desk, menus::bell(quiet, desk.rules()), TaskbarCommand::Act))
+            .context_menu(menu_of(move |_, desk| menus::bell(quiet, desk.rules())))
     }
 
     /// The time, and the date over or beside it as there is room.
@@ -469,10 +469,8 @@ impl Taskbar {
                 clock.holds([row![gap(EDGE), lines, gap(EDGE)].spacing(0.0)]).height(fixed(high))
             }
         };
-        clock.tooltip(t!("clock-tip", date = full, week = iso_week(day))).context_menu(lines::menu(
-            &desk,
-            menus::clock(desk.settings(), desk.rules(), self.measures().has_date()),
-            TaskbarCommand::Act,
+        clock.tooltip(t!("clock-tip", date = full, week = iso_week(day))).context_menu(menu_of(
+            |bar, desk| menus::clock(desk.settings(), desk.rules(), bar.measures().has_date()),
         ))
     }
 }

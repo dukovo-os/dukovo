@@ -82,6 +82,7 @@ fn launcher((id, name, keywords): (&str, &str, &str)) -> Launcher {
         "web/main" => vec![task("private", "New private window")],
         "editor/main" => vec![task("new", "New document")],
         "clock/main" => vec![task("timer", "Start a timer")],
+        ATLAS => vec![task("trash", "Trash"), task("here", "Files of this folder")],
         _ => Vec::new(),
     };
     Launcher {
@@ -253,6 +254,20 @@ fn the_kind_of_match_orders_before_use_and_use_before_the_name() {
 }
 
 #[test]
+fn what_is_called_just_what_was_typed_comes_before_what_begins_with_it() {
+    let mut runner = launcher(("a/runner", "Runner", ""));
+    runner.tasks = vec![launchers::Task { id: "work".into(), name: "Running work".into() }];
+    let index = index(&[runner]);
+    let mut usage = usage("whole");
+    let first = |usage: &Usage| first(&index.search("run", &[], usage, NOW, '.'));
+    // The action, though apps come before actions.
+    assert_eq!(first(&usage), "action:run");
+    // But what the person opens by that text is what they mean by it.
+    usage.opened("a/runner", "run", NOW);
+    assert_eq!(first(&usage), "a/runner");
+}
+
+#[test]
 fn equal_names_are_ordered_by_id_whatever_order_the_apps_came_in() {
     let apps = [launcher(("b/x", "Same", "")), launcher(("a/x", "Same", ""))];
     let results = index(&apps).search("same", &[], &usage("ties"), NOW, '.');
@@ -313,6 +328,19 @@ fn an_app_no_menu_lists_is_not_found() {
     hidden.listed = false;
     let results = index(&[hidden]).search("hidden", &[], &usage("unlisted"), NOW, '.');
     assert_eq!(results, Results::default());
+}
+
+#[test]
+fn what_atlas_does_with_a_folder_is_not_found_without_one() {
+    let index = index(&[launcher((ATLAS, "Atlas", "files"))]);
+    let found = |query: &str| {
+        let results = index.search(query, &[], &usage("folder"), NOW, '.');
+        let hits = results.best.iter().chain(&results.apps);
+        hits.map(|hit| key(&hit.target)).collect::<Vec<_>>()
+    };
+    assert_eq!(found("trash"), ["atlas#trash"]);
+    assert_eq!(found("files"), ["atlas"]);
+    assert_eq!(found("folder"), [""; 0]);
 }
 
 #[test]

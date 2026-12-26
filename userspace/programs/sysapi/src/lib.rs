@@ -6,7 +6,7 @@
 //! `unsafe` code, and calls what the standard library does not offer
 //! through this crate: signals, terminals, descriptors passed over a
 //! socket, a fork, folders reached without following links, the
-//! accounts' entries, local time, the C library's patterns, a driver's
+//! accounts' entries, local time, the C library's patterns, what is mounted where, a driver's
 //! card, the BMC's interface, mapped memory and accesses a test needs to
 //! happen, memory shared with the kernel by a file, the kernel's own
 //! interface, who connected to a local socket and who started it, the
@@ -58,6 +58,8 @@ pub mod lineage;
 pub mod linux;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod memory;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod mounts;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod net;
 #[cfg(any(target_os = "linux", target_os = "radix"))]

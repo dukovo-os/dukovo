@@ -48,11 +48,13 @@ pub mod cache;
 pub mod locks;
 pub mod mount;
 pub mod named;
+pub mod nodes;
 pub mod owners;
 pub mod path;
 pub mod raw;
 pub mod synthetic;
 pub mod tmpfs;
+pub mod unwritten;
 pub mod view;
 pub mod writes;
 
@@ -63,6 +65,7 @@ use core::any::Any;
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+pub use radix_block::Wanted;
 pub use radix_block::mem::{self, KArc, KVec, NoMemory};
 
 /// The longest name in a directory, in bytes of UTF-8.
@@ -325,6 +328,26 @@ impl Access {
             Kind::Socket | Kind::Symlink => 0o777,
         };
         Access { owner: 0, group: 0, mode }
+    }
+
+    /// The `owner` of a mount that is every user's. It is no user's number:
+    /// Linux's calls take it for "leave the owner as it is".
+    pub const EVERYONE: u32 = u32::MAX;
+
+    /// What a file or directory shows when its filesystem is a disk's that
+    /// keeps no owners or modes (FAT, exFAT, NTFS). Mounted with an
+    /// `owner`, a user's number, it is that user's and their own group's,
+    /// which has the same number, and 0700: nobody else reads the disk
+    /// (ADR 1223). Mounted for [`Access::EVERYONE`], it is user 0's and
+    /// 0777: every user reads and writes it. Mounted without an owner, it is
+    /// user 0's and 0755, as Linux shows such a disk with its default umask
+    /// of 022 (ADR 0213).
+    pub const fn of_mount(owner: Option<u32>) -> Access {
+        match owner {
+            Some(Self::EVERYONE) => Access { owner: 0, group: 0, mode: 0o777 },
+            Some(owner) => Access { owner, group: owner, mode: 0o700 },
+            None => Access { owner: 0, group: 0, mode: 0o755 },
+        }
     }
 }
 
@@ -960,7 +983,18 @@ pub trait Node: Send + Sync + Any {
     /// Moves entry `from` of this directory to `to` in `to_dir`, on the
     /// same filesystem, replacing a file (or empty directory, for a
     /// directory) of that name.
-    fn rename(&self, _from: &str, _to_dir: &dyn Node, _to: &str) -> Result<()> {
+    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
+        self.move_entry(from, to_dir, to, true)
+    }
+
+    /// As [`Node::rename`] with `replace`. Without it, a name `to` that is
+    /// there fails with [`Error::Exists`], which the filesystem finds under
+    /// the lock it adds names under, so that a file made meanwhile is never
+    /// replaced (ADR 1236). A name that differs from the entry's own only
+    /// in its case, on a filesystem that takes the two for one, is the
+    /// entry itself and not in the way. Fails with [`Error::NotSupported`]
+    /// where the filesystem's server cannot promise it.
+    fn move_entry(&self, _from: &str, _to_dir: &dyn Node, _to: &str, _replace: bool) -> Result<()> {
         Err(Error::NotDirectory)
     }
 
@@ -1076,6 +1110,10 @@ pub trait Node: Send + Sync + Any {
     fn sync(&self) -> Result<()> {
         Ok(())
     }
+
+    /// Drops what memory holds of a file's data and the disk has too, for
+    /// the next read to come from the disk ([`cache::FileCache::forget`]).
+    fn forget(&self) {}
 
     /// The block device a block device node stands for.
     fn block_device(&self) -> Option<radix_block::DeviceRef> {
@@ -1406,6 +1444,11 @@ pub trait FileSystem: Send + Sync {
     fn label(&self, _out: &mut dyn fmt::Write) -> fmt::Result {
         Ok(())
     }
+    /// The number of the user it was mounted for, whose every file on it
+    /// is ([`Access::of_mount`]).
+    fn owner(&self) -> Option<u32> {
+        None
+    }
     /// Writes everything it holds in memory to the disk.
     fn sync(&self) -> Result<()> {
         Ok(())
@@ -1486,11 +1529,11 @@ pub trait FileSystem: Send + Sync {
     fn limit_qgroup(&self, _id: u64, _max_referenced: u64, _max_exclusive: u64) -> Result<()> {
         Err(Error::NotSupported)
     }
-    /// Drops up to `max` pages it can read again from the disk; returns
-    /// how many it dropped.
-    fn shrink(&self, _max: usize) -> usize {
-        0
-    }
+    /// Drops pages that it can read again from the disk, as many as are
+    /// `wanted`. The thread that needs the memory waits for this, whatever
+    /// it holds: so what somebody holds is passed over ([`Wanted::hold`]),
+    /// and no memory is taken.
+    fn shrink(&self, _wanted: &mut Wanted) {}
     /// Whether letting go of the last reference to one of its nodes only
     /// frees memory, so that it may happen with any lock held. A FAT file
     /// removed while open frees its clusters on the disk then, so FAT

@@ -23,7 +23,7 @@ use crate::recording::play::{GoesOn, Misfit, Player};
 use crate::rng::Rng;
 use crate::system::time_settings;
 use crate::task::tasks::Outcome;
-use crate::{Origin, log};
+use crate::{DateTime, Origin, log};
 
 impl Runtime {
     /// Has the app play the recording that `head` begins, up to the
@@ -67,6 +67,10 @@ impl Runtime {
         self.input.clear();
         self.later.clear();
         self.now = (self.clock)();
+        // The times of the runs of edits are the recording's.
+        for step in &mut self.history {
+            step.run = None;
+        }
         self.tasks.start_put_off(self.now);
         self.permissions.hold_questions(false);
         self.ask_first();
@@ -130,6 +134,8 @@ impl Runtime {
     /// it, and what came before that is run.
     pub(crate) fn play_batch(&mut self, batch: &Batch, line: &Arc<str>) -> Result<(), Misfit> {
         self.now = batch.at;
+        // A recording holds the time of the clock on the wall alone.
+        self.began = batch.at.since(DateTime::UNIX_EPOCH);
         if !batch.around.is_empty() {
             self.play_around(&batch.around);
         }

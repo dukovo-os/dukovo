@@ -29,7 +29,8 @@ pub struct DateTime(Timestamp);
 pub struct DateTimeError(jiff::Error);
 
 impl From<SystemTime> for DateTime {
-    /// The time `time` of the computer's clock.
+    /// The time `time` of the computer's clock, or a file's, held within the
+    /// instants there are.
     fn from(time: SystemTime) -> DateTime {
         DateTime::of_system(time)
     }
@@ -176,6 +177,13 @@ impl fmt::Debug for DateTime {
 impl fmt::Display for DateTime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// The instant as a file's time.
+impl From<DateTime> for SystemTime {
+    fn from(instant: DateTime) -> SystemTime {
+        instant.to_system()
     }
 }
 

@@ -35,6 +35,7 @@
 
 use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
+use super::session_prompts::people_in_front;
 use super::session_sign_in::{ALICE_PASSWORD, BOB_PASSWORD, DISKS, opened, set_up};
 
 /// The test.
@@ -100,7 +101,7 @@ fn both_locked(vm: &mut Vm) -> Result<(), String> {
 }
 
 fn switches(vm: &mut Vm, _case: &Case) -> Result<(), String> {
-    vm.expect("sessiond: the screens show the people")?;
+    people_in_front(vm)?;
     let (alice, bob) = sign_in_both(vm)?;
     switch_on_the_secure_screen(vm, alice, bob)?;
     vm.press(&["ctrl-alt-f1"])?;
@@ -132,7 +133,7 @@ fn sign_in_both(vm: &mut Vm) -> Result<(u64, u64), String> {
     // Tab goes from the password field to the Unlock button and on to
     // Switch user (view.rs, `Panel::controls`).
     vm.press(&["tab", "tab", "ret"])?;
-    vm.expect("sessiond: the screens show the people")?;
+    people_in_front(vm)?;
     vm.press(&["right", "ret"])?;
     vm.expect("sessiond: the screens show the panel of bob")?;
     vm.type_text(&format!("{BOB_PASSWORD}\n"))?;
@@ -152,11 +153,11 @@ fn switch_on_the_secure_screen(vm: &mut Vm, alice: u64, bob: u64) -> Result<(), 
     // Cancel, with the focus on the first.
     vm.press(&["down", "ret"])?;
     vm.expect(&format!("sessiond: session {bob} is locked"))?;
-    vm.expect("sessiond: the screens show the people")?;
+    people_in_front(vm)?;
     vm.press(&["right", "ret"])?;
     vm.expect(&format!("sessiond: the screens show the lock of session {alice}"))?;
     vm.press(&["esc"])?;
-    vm.expect("sessiond: the screens show the people")?;
+    people_in_front(vm)?;
     vm.press(&["right", "ret"])?;
     vm.expect(&format!("sessiond: the screens show the lock of session {alice}"))?;
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;

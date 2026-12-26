@@ -1,0 +1,12 @@
+{"open_at": "/home/dana/work", "new_in": "window", "tab_row": true,
+                "view": {"default": "tiles", "same": true}, "folders_first": false, "hidden": true,
+                "endings": false, "check_boxes": "always", "folder_sizes": "never",
+                "pictures": "always", "units": 1024, "ask_trash": true,
+                "sidebar": {"join": false, "order": ["/home/dana/music"],
+                    "favorites": ["/volumes/a", {"path": "/shared/b", "name": "Ours"}],
+                    "hidden": ["/home/dana/videos"]},
+                "trash": {"days": 7}, "drives": {"everyone": ["1A2B-3C4D"]},
+                "search": {"files": false, "add": ["/shared/b"], "skip": ["/home/dana/old"],
+                    "kept": [{"name": "Bills", "looks_for": "bill", "in": "/home/dana",
+                        "names_alone": true}]},
+                "fixed": ["hidden", "trash.days", "search.files"]}

@@ -33,6 +33,7 @@ use window_frame::theme::Source;
 use window_frame::{Canvas, Theme};
 
 use super::super::*;
+use super::session_prompts::people_in_front;
 use super::session_sign_in::{ALICE_PASSWORD, DISKS, opened, prepare, write_script};
 use super::session_switching::alice_at_console;
 use crate::screen::Image;
@@ -101,7 +102,7 @@ fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
 fn laptop(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_anywhere("sessiond: the brightness is acpi_video0's, a firmware backlight")?;
-    vm.expect("sessiond: the screens show the people")?;
+    people_in_front(vm)?;
     vm.press(&["ret"])?;
     vm.expect("sessiond: the screens show the panel of alice")?;
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;

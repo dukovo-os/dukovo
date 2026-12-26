@@ -36,7 +36,7 @@ use radix_block::cache::BlockCache;
 use radix_block::{BlockDevice, DeviceRef, read_sector};
 use radix_sync::{Mutex, MutexGuard};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result, Wanted, nodes};
 
 use crate::bpb::Geometry;
 use crate::chain::Chain;
@@ -65,6 +65,8 @@ pub(crate) struct Inner {
     pub(crate) geo: Geometry,
     pub(crate) cache: BlockCache,
     pub(crate) read_only: bool,
+    /// Whose every file is, if the mount said.
+    pub(crate) owner: Option<u32>,
     /// The namespace lock (see the module documentation), with the room
     /// directory scans put names together in.
     pub(crate) ns: Mutex<Names>,
@@ -103,6 +105,16 @@ impl FatFs {
     /// Mounts the FAT volume on `device`; `read_only` refuses every
     /// change (as does a read-only device).
     pub fn mount(device: DeviceRef, read_only: bool) -> Result<KArc<FatFs>> {
+        FatFs::mount_for(device, read_only, None)
+    }
+
+    /// [`FatFs::mount`], with every file and directory `owner`'s alone
+    /// ([`Access::of_mount`]).
+    pub fn mount_for(
+        device: DeviceRef,
+        read_only: bool,
+        owner: Option<u32>,
+    ) -> Result<KArc<FatFs>> {
         let info = device.info();
         let geo = read_geometry(&*device, info.sectors * radix_block::SECTOR)?;
         // Its sectors are read and written alone, which a disk with larger
@@ -110,7 +122,7 @@ impl FatFs {
         if geo.sector_size < info.logical_block {
             return Err(Error::NotSupported);
         }
-        let inner = Inner::new(geo, device, read_only || info.read_only)?;
+        let inner = Inner::new(geo, device, read_only || info.read_only, owner)?;
         inner.read_fsinfo()?;
         FatFs::with_root(inner)
     }
@@ -178,6 +190,10 @@ impl FileSystem for FatFs {
         self.inner.read_only
     }
 
+    fn owner(&self) -> Option<u32> {
+        self.inner.owner
+    }
+
     fn label(&self, out: &mut dyn fmt::Write) -> fmt::Result {
         for &byte in &self.label[..self.label_len] {
             out.write_char(if byte.is_ascii() { byte as char } else { '_' })?;
@@ -195,18 +211,9 @@ impl FileSystem for FatFs {
             || self.inner.space.lock().fsinfo_dirty
     }
 
-    fn shrink(&self, max: usize) -> usize {
-        let mut dropped = self.inner.cache.shrink(max);
-        if dropped < max {
-            let Ok(live) = self.inner.live_nodes() else { return dropped };
-            for node in &live {
-                if dropped >= max {
-                    break;
-                }
-                dropped += node.shrink(max - dropped);
-            }
-        }
-        dropped
+    fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.cache.shrink(wanted);
+        nodes::shrink(&self.inner.nodes, wanted, FatNode::shrink);
     }
 }
 
@@ -214,11 +221,17 @@ impl Inner {
     /// The volume of `geo` on `device`, its cache empty. Its own frame:
     /// [`FatFs::mount`]'s holds the boot sector meanwhile.
     #[inline(never)]
-    fn new(geo: Geometry, device: DeviceRef, read_only: bool) -> Result<KArc<Inner>> {
+    fn new(
+        geo: Geometry,
+        device: DeviceRef,
+        read_only: bool,
+        owner: Option<u32>,
+    ) -> Result<KArc<Inner>> {
         Ok(mem::arc(Inner {
             geo,
             cache: BlockCache::new(device),
             read_only,
+            owner,
             ns: Mutex::new(Names::new()),
             space: Mutex::new(Space { free: None, hint: 2, fsinfo_dirty: false }),
             nodes: Mutex::new(mem::vec()),
@@ -546,18 +559,6 @@ impl Inner {
             Err(i) => mem::insert(&mut nodes, i, (new, weak))?,
         }
         Ok(())
-    }
-
-    /// The nodes in use, for shrinking their caches.
-    fn live_nodes(&self) -> Result<KVec<KArc<FatNode>>> {
-        let nodes = self.nodes.lock();
-        let mut live = mem::vec_with_capacity(nodes.len())?;
-        for (_, weak) in nodes.iter() {
-            if let Some(node) = weak.upgrade() {
-                let _ = live.push_within_capacity(node);
-            }
-        }
-        Ok(live)
     }
 
     /// Keeps `node` alive until the next sync: it has changes in memory.

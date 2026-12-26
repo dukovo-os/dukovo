@@ -239,6 +239,9 @@ Password or recovery key for sdb:
 unlock: sdb is unlocked as /devices/sdb-unlocked
 ```
 
+Without a terminal, open the drive in Atlas: Dukovo asks for the password or the
+recovery key, and no administrator is needed.
+
 A disc image written to a USB stick or kept on a
 disk, ISO 9660 (with Rock Ridge's or Joliet's long names) or UDF (DVDs,
 Blu-ray discs and Windows' installation media), mounts read-only, as a
@@ -263,15 +266,69 @@ USB disks are disks too, named after the SATA ones (`sdc` and on, on the
 Dell), whether they speak the Bulk-Only Transport or, as USB 3 disks do,
 USB Attached SCSI. A card in a laptop's own SD card reader is
 `mmcblk0`, its partitions `mmcblk0p1` and on, as on Linux. Those plugged
-in at boot are mounted as the others are. One plugged in later is mounted by its filesystem's label, at
-`/volumes/<label>`, by volumed(8), which also unmounts the volumes of a
-stick pulled out. Before pulling one out, eject it, so that what it holds
-is written first:
+in at boot are mounted as the others are. One plugged in later is mounted
+by its filesystem's label, at `/volumes/<label>`, by volumed(8), which also
+unmounts the volumes of a stick pulled out. A FAT, exFAT or NTFS stick that
+was in at boot is at its label too once somebody signs in at the screen,
+whose it is from then on. Before pulling one out, eject it, so that what it
+holds is written first:
 
 ```
 # ls /volumes
 DUKOVOUSB  sda5
 # eject DUKOVOUSB
+```
+
+A stick, a card or a disk you plug in at a USB port while you are signed in
+at the screen is yours: you read and write it as you do your own folders,
+without `elevate`, and no other account on the machine can read it. That
+goes for FAT, exFAT and NTFS, which keep no owners of their own; a stick
+with Btrfs or ext4 keeps the owners it holds. `findmnt` shows the number of
+the account it belongs to:
+
+```
+$ findmnt -o TARGET,OPTIONS /volumes/PICTURES
+TARGET            OPTIONS
+/volumes/PICTURES rw,owner=1000
+```
+
+It stays yours until you eject it, also when another person signs in or you
+lock the screen. A stick that was in when the machine started, or that went
+in while nobody was signed in or the screen was locked, is everyone's to
+read and only an administrator's to write, and becomes yours when you sign
+in or unlock, unless a program has something on it open. Disks inside the
+machine, and every disk of a machine without the graphical sign-in, are
+always so. To have such a disk as your own, eject it and mount it for
+yourself on a folder of yours (mount(8)):
+
+```sh
+elevate eject sdb1
+mkdir ~/disk
+elevate mount -o owner=ann sdb1 ~/disk
+```
+
+A drive that the whole family uses can be for everyone who has an account
+on this machine: each of them then reads and writes it, whoever is at the
+screen. An administrator puts the number its filesystem was made with,
+which `blkid` prints as its `UUID`, into `drives.everyone` of
+`/system/settings/files.json`, and the drive is everyone's each time it is
+mounted here. `findmnt` shows it with `owner=everyone`:
+
+```
+$ elevate blkid sdb1
+/devices/sdb1: LABEL="FAMILY" UUID="2612-2301" BLOCK_SIZE="512" TYPE="vfat"
+$ cat /system/settings/files.json
+{ "drives": { "everyone": ["2612-2301"] } }
+```
+
+`label` prints what a drive is called, and calls it something else, on the
+drive itself, so that it has that name on every machine:
+
+```
+$ elevate label sdb1
+FAMILY
+$ elevate label FAMILY "SUMMER 26"
+label: mounted the FAT filesystem of sdb1 at /volumes/SUMMER 26, for everyone here
 ```
 
 A USB card reader, or a stick that says its medium is removable, is a

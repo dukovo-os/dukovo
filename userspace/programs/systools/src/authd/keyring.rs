@@ -328,6 +328,12 @@ impl Keyring {
         self.entries.keys().map(String::as_str)
     }
 
+    /// [`set`](Keyring::set) and its file written.
+    pub fn keep(&mut self, name: &str, secret: &[u8]) -> Result<(), String> {
+        self.set(name, secret)?;
+        self.write()
+    }
+
     /// Writes its file, whole, in place of the one there; one that lives
     /// in memory alone is written nowhere.
     fn write(&self) -> Result<(), String> {

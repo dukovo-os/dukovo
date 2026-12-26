@@ -109,7 +109,6 @@ impl SuperMenu {
 
     /// A pinned app: its icon over its name.
     fn tile(&self, tile: &Tile, place: (usize, usize)) -> Element<SuperCommand> {
-        let desk = self.desk.get();
         let item = Item::App(tile.app.clone());
         let name = text(Text::data(&tile.name))
             .style(TextStyle::body().size(12.0))
@@ -118,29 +117,33 @@ impl SuperMenu {
             .text_align(dukui::TextAlign::Center);
         let inside = col![
             spacer().height(Length::Fixed(9.0)),
-            super::super::app_icon(&desk, Some(&tile.app), Side::Tile, Side::Tile.points()),
+            super::super::app_icon(
+                &self.desk.get(),
+                Some(&tile.app),
+                Side::Tile,
+                Side::Tile.points()
+            ),
             spacer().height(Length::Fixed(5.0)),
             name,
             tile.new.then(new),
         ];
         let inside = inside.spacing(0.0).align(Align::Center);
-        let menu = menus::app(&tile.app, desk.apps(), desk.settings(), desk.rules());
         let element = self
             .opener(Face::Item, &item, self.tile_name(tile, false), place)
             .holds([inside.width(Length::Fill).height(Length::Fill)])
             .height(Length::Fixed(TILE));
-        let element = carried(element, &tile.app).context_menu(self.menu_of(menu)).id(item);
+        let element = carried(element, &tile.app).context_menu(app_menu(&tile.app)).id(item);
         let at = place.0 - 1;
         takes(element, move |app| SuperCommand::Drop(app, at))
     }
 
     /// An app that was open not long ago, with when that was.
     fn recent(&self, tile: &Tile, place: (usize, usize)) -> Element<SuperCommand> {
-        let desk = self.desk.get();
         let when = tile.last.map(|last| format::relative(from_seconds(last), self.now));
         let when = when.map(|when| text(when).caption());
         let name = text(Text::data(&tile.name)).single_line();
-        let menu = menus::recent(&tile.app, desk.apps(), desk.settings());
+        let app = tile.app.clone();
+        let menu = menu_of(move |desk| menus::recent(&app, desk.apps(), desk.settings()));
         let words = col![name, when].spacing(0.0).width(Length::Fill);
         self.line(&Item::Recent(tile.app.clone()), tile, words, RECENT, menu, place)
     }
@@ -152,7 +155,7 @@ impl SuperMenu {
         tile: &Tile,
         words: Element<SuperCommand>,
         height: f64,
-        menu: Vec<Entry>,
+        menu: impl Fn(&SuperMenu) -> dukui::menu::Menu<SuperCommand> + 'static,
         place: (usize, usize),
     ) -> Element<SuperCommand> {
         let (app, recent) = (tile.app.as_str(), matches!(item, Item::Recent(_)));
@@ -162,7 +165,7 @@ impl SuperMenu {
             .opener(Face::Item, item, self.tile_name(tile, recent), place)
             .holds([inside.spacing(0.0).align(Align::Center).width(Length::Fill)])
             .height(Length::Fixed(height));
-        carried(element, app).context_menu(self.menu_of(menu)).id(item.clone())
+        carried(element, app).context_menu(menu).id(item.clone())
     }
 
     /// Every app, by its letter, under the letters to jump by.
@@ -211,13 +214,12 @@ impl SuperMenu {
     /// The letter of `section` over its apps, which come after `before` of
     /// all `of`.
     fn section(&self, section: &Section, before: usize, of: usize) -> [Element<SuperCommand>; 2] {
-        let desk = self.desk.get();
         let letter = text(Text::data(&section.letter.to_string())).category();
         let lines = section.apps.iter().zip(before + 1..).map(|(tile, at)| {
             let name =
                 text(Text::data(&tile.name)).single_line().into_element().width(Length::Fill);
             let words = row![name, tile.new.then(new)].spacing(6.0).width(Length::Fill);
-            let menu = menus::app(&tile.app, desk.apps(), desk.settings(), desk.rules());
+            let menu = app_menu(&tile.app);
             self.line(&Item::App(tile.app.clone()), tile, words, LISTED, menu, (at, of))
         });
         let lines = rows(lines.collect(), self.menu.size().list_columns);

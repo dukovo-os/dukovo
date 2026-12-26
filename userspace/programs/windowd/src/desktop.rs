@@ -71,6 +71,8 @@ use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
 use crate::drives::swiping::Goes;
 use crate::drives::{HeldBy, looking};
+#[cfg(test)]
+use crate::find_window::Finder;
 use crate::frame_clock;
 use crate::given_keys;
 use crate::hot_corner::HotCorner;
@@ -1716,6 +1718,7 @@ where
         let under = if programs { &nothing } else { &self.under };
         let (hot, pressed) = self.manager.buttons(under);
         let active = self.shell.active().cloned();
+        self.shell.name_apps();
         // On a screen the magnifier shows larger, what is windowd's
         // own is drawn for the pixels that show.
         if self.shell.windows.draw_for(self.screens.enlarged()) {
@@ -1727,6 +1730,7 @@ where
             cards.screens(&dress, |at| windows.on_at(at));
         }
         let mut changed = self.shell.windows.redraw(active.as_ref(), hot, pressed);
+        self.shell.ask_icons();
         let own = match self.shell.clipboard.drag_shape() {
             Some(icon) => Some(Shape::asked(icon.name())),
             None if self.picturing.marks() => self.marking_shape(),
@@ -1906,6 +1910,12 @@ where
     #[cfg(test)]
     pub fn cards(&self) -> &crate::cards::Cards {
         &self.shell.cards
+    }
+
+    /// What finds the window that a process shows itself in.
+    #[cfg(test)]
+    pub fn window_finder(&mut self) -> &mut Finder {
+        &mut self.shell.finder
     }
 
     /// The word of the lines the person typed.

@@ -103,6 +103,16 @@ fn an_apps_number_presses_its_button() {
 }
 
 #[test]
+fn the_key_of_the_files_opens_another_window_of_atlas_each_time() {
+    let mut stage = Stage::new(&["terminal"]);
+    stage.windows(vec![with(window(1, "atlas"), state::ACTIVE)]);
+    stage.asked();
+    stage.key(ShellKeyKind::Files, 0);
+    stage.key(ShellKeyKind::Files, 0);
+    assert_eq!(stage.launched(), [launch("atlas"), launch("atlas")]);
+}
+
+#[test]
 fn the_leave_key_asks_before_shutting_down() {
     let mut stage = Stage::new(&[]);
     stage.key(ShellKeyKind::Leave, 0);
@@ -117,7 +127,7 @@ fn a_tip_names_the_keys_as_the_person_changed_them_and_none_that_there_are_not()
         stage.app.find(Role::Button, "Show the desktop").description()
     };
     assert_eq!(tip("{}"), "Show the desktop, Super+D");
-    assert_eq!(tip(r#"{"keys": {"changed": {"clear": "Super+E"}}}"#), "Show the desktop, Super+E");
+    assert_eq!(tip(r#"{"keys": {"changed": {"clear": "Super+J"}}}"#), "Show the desktop, Super+J");
     assert_eq!(tip(r#"{"keys": {"changed": {"clear": ""}}}"#), "", "it says no more than the name");
 }
 
@@ -159,7 +169,7 @@ fn windows(system: &str, person: &str) -> Stage {
 #[test]
 fn a_key_of_the_person_s_own_starts_what_stands_at_its_place() {
     let own = r#"{"keys": {"own": [
-        {"keys": "Super+E", "launcher": "notes"},
+        {"keys": "Super+J", "launcher": "notes"},
         {"keys": "Super+F8", "launcher": 3},
         {"keys": "Super+F9", "launcher": "web", "task": "private"}]}}"#;
     let mut stage = windows("{}", own);

@@ -47,13 +47,17 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use radix_block::{DeviceRef, PAGE_SIZE};
 use radix_sync::{Mutex, MutexGuard};
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, SocketBinding};
+use radix_vfs::unwritten::Held;
+use radix_vfs::{
+    Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, SocketBinding, Wanted, nodes,
+};
 
 use crate::chunk::{Profiles, kind};
 use crate::cow::Writer;
 use crate::dir::Entries;
 use crate::files::Files;
 use crate::format::{Key, item, name_hash, tree};
+use crate::grow::Wants;
 use crate::node::BtrfsNode;
 use crate::pack::{PACKERS, Packer};
 use crate::superblock::incompat;
@@ -65,9 +69,13 @@ use crate::volume::Volume;
 /// durable: Linux's default `commit=30`.
 pub const COMMIT_NS: u64 = 30_000_000_000;
 
-/// How many pages may wait to be written before the writeback thread
-/// commits early: 64 MiB.
+/// How many pages of files, or as many bytes of what is kept beside them,
+/// may wait to be written before the writeback thread commits early: 64 MiB.
 pub const DIRTY_PAGES_MAX: usize = 16_384;
+
+/// The most bytes of waiting data that a metadata chunk is made ahead for:
+/// with more, writing them back is no slower than the disk.
+const AHEAD_MAX: u64 = 64 << 20;
 
 /// The running transaction of a writable mount, and what changing files
 /// keeps beside it.
@@ -125,6 +133,18 @@ struct Kept {
     closed: bool,
 }
 
+/// The nodes whose data or inode waits for the next sync.
+struct Waiting {
+    nodes: KVec<KArc<BtrfsNode>>,
+    /// The bytes of the nodes themselves, which stay in memory for the sync
+    /// alone when nobody has them open. The pages of their files are
+    /// counted by their caches.
+    held: Held,
+}
+
+/// The bytes a node takes in memory, with the counts of its references.
+const NODE_BYTES: usize = size_of::<BtrfsNode>() + 2 * size_of::<usize>();
+
 /// What a filesystem's nodes share.
 pub(crate) struct Inner {
     pub(crate) volume: KBox<Volume>,
@@ -158,7 +178,7 @@ pub(crate) struct Inner {
     /// (see Locks above).
     syncing: Mutex<()>,
     /// The nodes whose data or inode waits for the next sync.
-    dirty: Mutex<KVec<KArc<BtrfsNode>>>,
+    dirty: Mutex<Waiting>,
     /// Inodes removed while open and since closed, by subvolume and
     /// number: their items go at the next sync.
     reap: Mutex<KVec<(u64, u64)>>,
@@ -172,6 +192,9 @@ pub(crate) struct Inner {
     data_reserved: AtomicU64,
     /// The bytes data could take, as last counted under the transaction.
     data_room: AtomicU64,
+    /// The bytes of dirty pages that metadata has room for the items of, as
+    /// last counted under the transaction.
+    may_wait: AtomicU64,
 }
 
 /// A mounted Btrfs filesystem.
@@ -325,6 +348,14 @@ impl BtrfsFs {
     pub fn volume(&self) -> &Volume {
         &self.inner.volume
     }
+
+    /// The bytes that the changes no disk has yet take beside the pages of
+    /// files: the trees' blocks of the running transaction, and the nodes
+    /// kept for the next sync.
+    pub(crate) fn held(&self) -> usize {
+        let nodes = self.inner.dirty.lock().held.bytes();
+        nodes + self.inner.volume.blocks().unwritten()
+    }
 }
 
 /// The subvolume mounted when none is asked for: the one the root tree's
@@ -434,12 +465,13 @@ impl Inner {
             packers: Mutex::new(mem::vec()),
             tx,
             syncing: Mutex::new(()),
-            dirty: Mutex::new(mem::vec()),
+            dirty: Mutex::new(Waiting { nodes: mem::vec(), held: Held::new() }),
             reap: Mutex::new(mem::vec()),
             sockets: Mutex::new(mem::vec()),
             since: AtomicU64::new(0),
             data_reserved: AtomicU64::new(0),
             data_room: AtomicU64::new(0),
+            may_wait: AtomicU64::new(0),
         })?)
     }
 
@@ -455,24 +487,37 @@ impl Inner {
     }
 
     /// Runs the change `f` in the running transaction, once metadata has
-    /// room for it (ADR 0131); fails with [`Error::ReadOnly`] on a
-    /// read-only mount, and with [`Error::NoSpace`] before it starts when
-    /// there is no room.
+    /// room for it (ADR 0131) beside what the data that waits needs; fails
+    /// with [`Error::ReadOnly`] on a read-only mount, and with
+    /// [`Error::NoSpace`] before it starts when there is no room.
     pub(crate) fn change<R>(&self, f: impl FnOnce(&mut Txn) -> Result<R>) -> Result<R> {
-        self.change_with(false, f)
+        self.change_with(Wants::Change, f)
+    }
+
+    /// Runs the change `f`, which writes back what was accepted before: it
+    /// may use the room that every other change left for it (ADR 1262).
+    pub(crate) fn write_back<R>(&self, f: impl FnOnce(&mut Txn) -> Result<R>) -> Result<R> {
+        self.change_with(Wants::WriteBack, f)
     }
 
     /// Runs the change `f`, which frees more than it takes (removing,
     /// cutting): it may use the room kept for commits, so a full
     /// filesystem can be made less full.
     pub(crate) fn freeing<R>(&self, f: impl FnOnce(&mut Txn) -> Result<R>) -> Result<R> {
-        self.change_with(true, f)
+        self.change_with(Wants::Free, f)
     }
 
-    fn change_with<R>(&self, freeing: bool, f: impl FnOnce(&mut Txn) -> Result<R>) -> Result<R> {
+    /// Has metadata make room for what is wanted, beside what the data that
+    /// waits now needs.
+    fn make_room(&self, txn: &mut Txn, wants: Wants) -> Result<()> {
+        txn.writer.waiting = self.data_reserved.load(Ordering::Acquire);
+        txn.writer.make_room(&self.volume, wants)
+    }
+
+    fn change_with<R>(&self, wants: Wants, f: impl FnOnce(&mut Txn) -> Result<R>) -> Result<R> {
         let tx = self.tx.as_ref().ok_or(Error::ReadOnly)?;
         let mut txn = tx.lock();
-        txn.writer.make_room(&self.volume, freeing)?;
+        self.make_room(&mut txn, wants)?;
         self.touch();
         let result = f(&mut txn);
         self.count_data_room(&mut txn);
@@ -491,7 +536,7 @@ impl Inner {
         let tx = self.tx.as_ref().ok_or(Error::ReadOnly)?;
         let mut txn = tx.lock();
         self.commit_locked(&mut txn)?;
-        txn.writer.make_room(&self.volume, freeing)?;
+        self.make_room(&mut txn, if freeing { Wants::Free } else { Wants::Change })?;
         self.touch();
         let result = f(&mut txn);
         self.count_data_room(&mut txn);
@@ -507,29 +552,70 @@ impl Inner {
         self.nodes.lock().iter().any(|((s, _), weak)| *s == subvol && weak.strong_count() > 0)
     }
 
-    /// Counts again the bytes data could take.
+    /// Counts again the bytes data could take, and those that may wait.
     fn count_data_room(&self, txn: &mut Txn) {
         if let Ok(room) = txn.writer.room(&self.volume, kind::DATA) {
             self.data_room.store(room, Ordering::Release);
         }
+        self.may_wait.store(txn.writer.may_wait(&self.volume), Ordering::Release);
+    }
+
+    /// Writes back the data that waits when it is half of what may, so that
+    /// the room it holds in metadata, which is more than it will take, does
+    /// not have the change that comes next fail (ADR 1262). It makes a
+    /// metadata chunk instead where the device has room for one. The caller
+    /// holds no lock.
+    pub(crate) fn make_way(&self) {
+        let Some(tx) = &self.tx else { return };
+        let is_much = || {
+            let waits = self.data_reserved.load(Ordering::Acquire);
+            waits > self.may_wait.load(Ordering::Acquire) / 2
+        };
+        if !is_much() {
+            return;
+        }
+        {
+            let mut txn = tx.lock();
+            let waits = self.data_reserved.load(Ordering::Acquire).min(AHEAD_MAX);
+            // Without a chunk the count says so.
+            let _ = self.make_room(&mut txn, Wants::Wait(2 * waits));
+            self.count_data_room(&mut txn);
+        }
+        if is_much() {
+            // What cannot be written now is tried again, and told, at the
+            // next sync.
+            let _ = self.sync();
+        }
+    }
+
+    /// Whether `total` bytes of data have room, and their items.
+    fn has_room(&self, total: u64) -> bool {
+        total <= self.data_room.load(Ordering::Acquire)
+            && total <= self.may_wait.load(Ordering::Acquire)
     }
 
     /// Takes room for `bytes` of data that dirty pages of subvolume
     /// `subvol` will need when they are written back; fails with
-    /// [`Error::NoSpace`] when data has no room for them, as Linux's
-    /// `write` does, and with [`Error::QuotaExceeded`] when they would
-    /// take the subvolume's quota group past a limit (ADR 0170).
+    /// [`Error::NoSpace`] when data has no room for them or metadata none
+    /// for their items, as Linux's `write` does, and with
+    /// [`Error::QuotaExceeded`] when they would take the subvolume's quota
+    /// group past a limit (ADR 0170).
     /// Read-only mounts write nothing back.
     pub(crate) fn reserve_data(&self, subvol: u64, bytes: u64) -> Result<()> {
         let Some(tx) = &self.tx else { return Ok(()) };
         crate::quota::reserve(&self.volume, subvol, bytes)?;
         let total = self.data_reserved.fetch_add(bytes, Ordering::AcqRel) + bytes;
-        if total <= self.data_room.load(Ordering::Acquire) {
+        if self.has_room(total) {
             return Ok(());
         }
-        // The room counted may be old: count it again.
-        self.count_data_room(&mut tx.lock());
-        if total <= self.data_room.load(Ordering::Acquire) {
+        // The room counted may be old: count it again, once metadata has
+        // the chunk that it may lack.
+        {
+            let mut txn = tx.lock();
+            let _ = self.make_room(&mut txn, Wants::Wait(total));
+            self.count_data_room(&mut txn);
+        }
+        if self.has_room(total) {
             return Ok(());
         }
         self.data_reserved.fetch_sub(bytes, Ordering::AcqRel);
@@ -561,10 +647,11 @@ impl Inner {
     pub(crate) fn pin(&self, node: KArc<BtrfsNode>) -> core::result::Result<(), KArc<BtrfsNode>> {
         self.touch();
         let mut dirty = self.dirty.lock();
-        if dirty.try_reserve(1).is_err() {
+        if dirty.nodes.try_reserve(1).is_err() {
             return Err(node);
         }
-        let _ = dirty.push_within_capacity(node);
+        let _ = dirty.nodes.push_within_capacity(node);
+        dirty.held.add(NODE_BYTES);
         Ok(())
     }
 
@@ -580,11 +667,12 @@ impl Inner {
         if KArc::strong_count(node) != 2 {
             return false;
         }
-        let Some(i) = dirty.iter().rposition(|kept| KArc::ptr_eq(kept, node)) else {
+        let Some(i) = dirty.nodes.iter().rposition(|kept| KArc::ptr_eq(kept, node)) else {
             return false;
         };
         // The caller's reference stays, so this drops nothing.
-        drop(dirty.remove(i));
+        drop(dirty.nodes.remove(i));
+        dirty.held.less(NODE_BYTES);
         node.unpinned();
         true
     }
@@ -777,7 +865,10 @@ impl Inner {
         // be writing them still: a snapshot taken when this returned would
         // then hold those files without their data.
         let _syncing = self.syncing.lock();
-        let pinned = core::mem::replace(&mut *self.dirty.lock(), mem::vec());
+        let (pinned, held) = {
+            let mut dirty = self.dirty.lock();
+            (core::mem::replace(&mut dirty.nodes, mem::vec()), dirty.held.take())
+        };
         let mut failed = None;
         for node in &pinned {
             node.unpinned();
@@ -789,6 +880,7 @@ impl Inner {
         }
         // Nodes go here, with no lock held: a removed one is reaped.
         drop(pinned);
+        drop(held);
         let reap = core::mem::replace(&mut *self.reap.lock(), mem::vec());
         {
             let mut txn = tx.lock();
@@ -835,7 +927,7 @@ impl Inner {
         // write the pages that wait, so taking the time anew at each would
         // keep them from the disk as long as such commits came within
         // [`COMMIT_NS`] of each other.
-        let waiting = !self.dirty.lock().is_empty() || !self.reap.lock().is_empty();
+        let waiting = !self.dirty.lock().nodes.is_empty() || !self.reap.lock().is_empty();
         if waiting {
             self.touch();
         } else {
@@ -907,19 +999,19 @@ impl Inner {
     }
 
     /// Drops the packers of compressed writes, unless a write is under
-    /// way; returns the pages they held.
-    fn drop_packers(&self) -> usize {
-        let Some(mut packers) = self.packers.try_lock() else { return 0 };
-        let held = packers.iter().map(|packer| packer.held()).sum();
+    /// way.
+    fn drop_packers(&self, wanted: &mut Wanted) {
+        let Some(mut packers) = wanted.hold(&self.packers) else { return };
+        wanted.count(packers.iter().map(|packer| packer.held()).sum());
         packers.clear();
-        held
     }
 
     /// Drops the workspaces of compressed reads, unless a read is under
-    /// way; returns the pages they held.
-    fn drop_workspace(&self) -> usize {
-        let Some(mut slots) = self.workspaces.try_lock() else { return 0 };
-        slots.iter_mut().filter_map(Option::take).map(|workspace| workspace.pages()).sum()
+    /// way.
+    fn drop_workspace(&self, wanted: &mut Wanted) {
+        let Some(mut slots) = wanted.hold(&self.workspaces) else { return };
+        let taken = slots.iter_mut().filter_map(Option::take);
+        wanted.count(taken.map(|workspace| workspace.pages()).sum());
     }
 
     /// The node of inode `ino` of subvolume `subvol`, whose tree is
@@ -996,18 +1088,6 @@ impl Inner {
     /// read-only, whatever its nodes loaded before say.
     pub(crate) fn received(&self, subvol: u64) -> bool {
         self.any_received.load(Ordering::Acquire) && self.received.lock().contains(&subvol)
-    }
-
-    /// The nodes in use, for shrinking their caches.
-    fn live_nodes(&self) -> Result<KVec<KArc<BtrfsNode>>> {
-        let nodes = self.nodes.lock();
-        let mut live = mem::vec_with_capacity(nodes.len())?;
-        for (_, weak) in nodes.iter() {
-            if let Some(node) = weak.upgrade() {
-                let _ = live.push_within_capacity(node);
-            }
-        }
-        Ok(live)
     }
 }
 
@@ -1114,12 +1194,13 @@ impl FileSystem for BtrfsFs {
     fn is_dirty(&self) -> bool {
         self.inner.since.load(Ordering::Acquire) != 0
             || self.inner.data_reserved.load(Ordering::Acquire) != 0
-            || !self.inner.dirty.lock().is_empty()
+            || !self.inner.dirty.lock().nodes.is_empty()
             || !self.inner.reap.lock().is_empty()
     }
 
     /// Whether a commit is due: the oldest change the disk lacks is
-    /// [`COMMIT_NS`] old, or more than [`DIRTY_PAGES_MAX`] pages wait.
+    /// [`COMMIT_NS`] old, or more than [`DIRTY_PAGES_MAX`] pages wait, of
+    /// files or of what is kept beside them.
     fn is_due(&self) -> bool {
         let since = self.inner.since.load(Ordering::Acquire);
         if since == 0 {
@@ -1133,7 +1214,8 @@ impl FileSystem for BtrfsFs {
         // list's lock took each file's state after the list, which a sync
         // takes in the other order (the file's state, the transaction,
         // then the list).
-        self.inner.data_reserved.load(Ordering::Acquire) > (DIRTY_PAGES_MAX * PAGE_SIZE) as u64
+        let most = DIRTY_PAGES_MAX * PAGE_SIZE;
+        self.inner.data_reserved.load(Ordering::Acquire) > most as u64 || self.held() > most
     }
 
     fn label(&self, out: &mut dyn fmt::Write) -> fmt::Result {
@@ -1143,24 +1225,11 @@ impl FileSystem for BtrfsFs {
         }
     }
 
-    fn shrink(&self, max: usize) -> usize {
-        let mut dropped = self.inner.volume.shrink(max);
-        if dropped < max {
-            dropped += self.inner.drop_workspace();
-        }
-        if dropped < max {
-            dropped += self.inner.drop_packers();
-        }
-        if dropped < max {
-            let Ok(live) = self.inner.live_nodes() else { return dropped };
-            for node in &live {
-                if dropped >= max {
-                    break;
-                }
-                dropped += node.shrink(max - dropped);
-            }
-        }
-        dropped
+    fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.volume.shrink(wanted);
+        self.inner.drop_workspace(wanted);
+        self.inner.drop_packers(wanted);
+        nodes::shrink(&self.inner.nodes, wanted, BtrfsNode::shrink);
     }
 
     /// A node holds only memory: nothing is written when it goes, and a

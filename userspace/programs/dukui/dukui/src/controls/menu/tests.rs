@@ -20,7 +20,7 @@ use super::widget::content;
 use crate::access::{Action, Role};
 use crate::element::{Element, IntoElement};
 use crate::i18n::Translations;
-use crate::layout::{Rect, Size};
+use crate::layout::{Length, Rect, Size};
 use crate::testing::TestApp;
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::{Direction, Env};
@@ -363,6 +363,16 @@ fn a_submenu_opens_under_a_pointer_that_stays_and_closes_when_it_stays_on_anothe
     app.advance(RESTS);
     assert_eq!(app.surfaces().len(), 1);
     assert_eq!(ran(), vec![], "pointing runs nothing");
+}
+
+#[test]
+fn a_submenu_opens_under_a_resting_pointer_also_when_the_clock_was_set_back() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.set_now("1999-12-31T00:00:00Z".parse().expect("an instant"));
+    app.hover(Role::MenuItem, "Sort By");
+    app.advance(RESTS);
+    app.expect(Role::RadioMenuItem, "Title");
 }
 
 #[test]
@@ -738,6 +748,45 @@ fn a_context_menu_opened_by_key_starts_at_the_elements_bottom_start_corner() {
         let (at, edge) = if rtl { (popup_right, left + width) } else { (popup_left, left) };
         assert!(at.abs_diff(edge) <= 1, "rtl {rtl}: {at} for {edge}");
     }
+}
+
+/// An element as high as a list, low in its window.
+struct High;
+
+impl Component for High {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let list = button(NoteCommand::Share).height(Length::Fixed(300.0));
+        let menu = crate::context_menu![menu::item(NoteCommand::Archive)];
+        col![text(Text::verbatim("The window's own")), list.context_menu(menu)]
+    }
+
+    fn run(&mut self, _command: NoteCommand, _cx: &mut Cx<High>) {}
+}
+
+#[test]
+fn a_context_menu_opened_by_key_in_an_area_starts_at_its_top() {
+    let mut app = TestApp::showing(High);
+    let [left, top, ..] = app.find(Role::Button, "Share").place().expect("laid out");
+    app.press("Tab");
+    app.press("Shift+F10");
+    let [popup_left, popup_top, ..] = popup_edges(&mut app);
+    assert_eq!((popup_left, popup_top), (left, top));
+}
+
+#[test]
+fn a_context_menu_opened_by_key_beside_the_screen_s_edge_stays_under_the_element() {
+    let mut app = app();
+    let [left, top, width, height] = app.find(Role::Button, "Archive").place().expect("laid out");
+    let right = left + width;
+    // The window is 300 points from the start of a screen that ends beside
+    // the button.
+    app.set_screen(300, 0, u32::try_from(300 + right + 4).unwrap(), 700);
+    app.find(Role::Button, "Archive").perform(crate::access::Action::Focus);
+    app.press("Shift+F10");
+    let [_, popup_top, popup_right, _] = popup_edges(&mut app);
+    assert_eq!((popup_top, popup_right), (top + height, right), "it ends where the element does");
 }
 
 #[test]

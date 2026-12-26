@@ -45,6 +45,8 @@ impl Face {
             title: &self.bar.title,
             acting: None,
             active: self.active,
+            // Drawn over the general one, in its own colors.
+            icon: None,
             elevated: false,
             developed: false,
             edited: self.bar.edited,

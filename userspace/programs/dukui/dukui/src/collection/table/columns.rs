@@ -3,8 +3,8 @@
 
 //! A table's columns: the layout the person or the app gives them (their
 //! order, widths and which are hidden), and how that layout and the
-//! columns' own defaults become the columns that show, each a number of
-//! logical pixels wide (section 13.2 of the design).
+//! columns' own defaults become the columns that show (section 13.2 of the
+//! design). How wide each then is, `fit.rs` says.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -18,6 +18,10 @@ use crate::widget::Length;
 
 /// The narrowest a column is dragged to, in logical pixels.
 pub(super) const LEAST_WIDTH: f64 = 32.0;
+
+/// The least a column that shares the room is wide in a table with columns
+/// that leave, until `.least_width` says another, in logical pixels.
+pub(super) const LEAST_SHARED: f64 = 160.0;
 
 /// The widest a column comes back from a file, in logical pixels: wider
 /// than any screen.
@@ -172,9 +176,33 @@ impl ColumnLayout {
         layout
     }
 
-    /// The columns that show, in their order, each with the length the
-    /// layout or the column gives it.
-    pub(super) fn arrange(&self, columns: &[Meta]) -> Vec<Shown> {
+    /// The layout with the column `id` hidden, or shown again.
+    pub(super) fn with_hidden(&self, id: &ModelKey, hidden: bool) -> ColumnLayout {
+        let mut layout = self.clone();
+        layout.setting(id.clone()).hidden = Some(hidden);
+        layout
+    }
+
+    /// The layout with the column `moved` of `columns` right before the
+    /// column `before`, or last for none. It names every column's place,
+    /// so one that is hidden comes back where it was.
+    pub(super) fn moved(
+        &self,
+        columns: &[Meta],
+        moved: usize,
+        before: Option<usize>,
+    ) -> ColumnLayout {
+        let mut order = self.places(columns);
+        order.retain(|at| *at != moved);
+        let to = before.and_then(|before| order.iter().position(|at| *at == before));
+        order.insert(to.unwrap_or(order.len()), moved);
+        let order = order.into_iter().map(|at| columns[at].id.clone()).collect();
+        ColumnLayout { order, settings: self.settings.clone() }
+    }
+
+    /// Every one of `columns`, those hidden too, in the order the layout
+    /// puts them in.
+    fn places(&self, columns: &[Meta]) -> Vec<usize> {
         let mut order: Vec<usize> = Vec::with_capacity(columns.len());
         for id in &self.order {
             if let Some(at) = columns.iter().position(|column| column.id == *id)
@@ -186,17 +214,19 @@ impl ColumnLayout {
         let unnamed: Vec<usize> = (0..columns.len()).filter(|at| !order.contains(at)).collect();
         order.extend(unnamed);
         order
-            .into_iter()
-            .filter_map(|at| {
-                let column = &columns[at];
-                let setting = self.get(&column.id);
-                let hidden = setting.and_then(|setting| setting.hidden).unwrap_or(column.hidden);
-                (column.required || !hidden).then(|| Shown {
-                    column: at,
-                    width: setting.and_then(|setting| setting.width).unwrap_or(column.width),
-                })
-            })
-            .collect()
+    }
+
+    /// Whether the layout shows the column `column`.
+    pub(super) fn shows(&self, column: &Meta) -> bool {
+        let hidden = self.get(&column.id).and_then(|setting| setting.hidden);
+        column.required || !hidden.unwrap_or(column.hidden)
+    }
+
+    /// The columns that show, in their order, as places among `columns`.
+    pub(super) fn arrange(&self, columns: &[Meta]) -> Vec<usize> {
+        let mut order = self.places(columns);
+        order.retain(|at| self.shows(&columns[*at]));
+        order
     }
 }
 
@@ -209,49 +239,15 @@ pub(super) struct Meta {
     pub(super) align: Align,
     pub(super) hidden: bool,
     pub(super) required: bool,
+    /// Whether the menu of columns lists it under More.
+    pub(super) rare: bool,
+    /// The least it is wide, when it shares the room, as `.least_width`
+    /// says.
+    pub(super) least: Option<f64>,
+    /// Its turn to leave a table that is too narrow, if it leaves.
+    pub(super) leaves: Option<u32>,
     /// What a click on the header sorts by.
     pub(super) sort: Option<ElementKey>,
-}
-
-/// A column that shows: its place among those declared, and how wide.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Shown {
-    pub(super) column: usize,
-    pub(super) width: Length,
-}
-
-/// The widths in logical pixels of columns of `lengths` in a row `room`
-/// wide: a fixed column takes its width, and the columns that share take
-/// what is left in proportion to their shares. A column that shrinks has
-/// no content to shrink to here and takes one share.
-pub(super) fn pixel_widths(lengths: &[Length], room: f64) -> Vec<f64> {
-    let share_of = |length: &Length| match length {
-        Length::Fixed(_) => 0,
-        other => other.shares().unwrap_or(1),
-    };
-    let fixed: f64 = lengths
-        .iter()
-        .map(|length| match length {
-            Length::Fixed(width) => *width,
-            _ => 0.0,
-        })
-        .sum();
-    // Summed as floats, as shares of u32::MAX would overflow integers.
-    let shares: f64 = lengths.iter().map(|length| f64::from(share_of(length))).sum();
-    let left = (room - fixed).max(0.0);
-    // Where no column holds a share, the last column that is not fixed
-    // takes what is left.
-    let last = lengths.iter().rposition(|length| !matches!(length, Length::Fixed(_)));
-    lengths
-        .iter()
-        .enumerate()
-        .map(|(at, length)| match length {
-            Length::Fixed(width) => *width,
-            other if shares > 0.0 => left * f64::from(share_of(other)) / shares,
-            _ if Some(at) == last => left,
-            _ => 0.0,
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -266,12 +262,15 @@ mod tests {
             align: Align::Start,
             hidden,
             required,
+            rare: false,
+            least: None,
+            leaves: None,
             sort: None,
         }
     }
 
     fn shown(layout: &ColumnLayout, columns: &[Meta]) -> Vec<usize> {
-        layout.arrange(columns).iter().map(|shown| shown.column).collect()
+        layout.arrange(columns)
     }
 
     #[test]
@@ -308,15 +307,29 @@ mod tests {
     fn ordering_columns_keeps_the_widths_the_layout_gave() {
         let columns = [meta("a", false, false), meta("b", false, false)];
         let layout = ColumnLayout::new().width("b", Length::Fixed(90.0)).order(["b", "a"]);
-        let arranged = layout.arrange(&columns);
-        assert_eq!(arranged[0], Shown { column: 1, width: Length::Fixed(90.0) });
-        assert_eq!(arranged[1].column, 0);
+        assert_eq!(shown(&layout, &columns), [1, 0]);
+        assert_eq!(layout.width_of(&"b"), Some(Length::Fixed(90.0)));
     }
 
     #[test]
     fn a_name_that_is_no_column_is_left_out() {
         let columns = [meta("a", false, false)];
         assert_eq!(shown(&ColumnLayout::new().order(["gone", "a"]), &columns), [0]);
+    }
+
+    #[test]
+    fn a_column_moves_past_those_that_do_not_show() {
+        let columns = [
+            meta("a", false, false),
+            meta("b", true, false),
+            meta("c", false, false),
+            meta("d", false, false),
+        ];
+        let moved = ColumnLayout::new().moved(&columns, 0, Some(3));
+        assert_eq!(shown(&moved, &columns), [2, 0, 3]);
+        assert_eq!(shown(&moved.hidden("b", false), &columns), [1, 2, 0, 3]);
+        let last = ColumnLayout::new().moved(&columns, 0, None);
+        assert_eq!(shown(&last, &columns), [2, 3, 0]);
     }
 
     #[test]
@@ -346,34 +359,5 @@ mod tests {
         kept.columns.insert("\"size\"".to_owned(), width(1e30));
         let read = ColumnLayout::of_kept(&kept, &columns);
         assert_eq!(read, ColumnLayout::new().width("size", Length::Fixed(MOST_WIDTH)));
-    }
-
-    #[test]
-    fn shares_split_what_fixed_columns_leave() {
-        let lengths = [Length::Share(3), Length::Fixed(60.0), Length::Fill];
-        assert_eq!(pixel_widths(&lengths, 380.0), [240.0, 60.0, 80.0]);
-    }
-
-    #[test]
-    fn fixed_columns_wider_than_the_room_leave_nothing_to_the_shares() {
-        let lengths = [Length::Fixed(300.0), Length::Fill];
-        assert_eq!(pixel_widths(&lengths, 200.0), [300.0, 0.0]);
-    }
-
-    #[test]
-    fn shares_as_large_as_a_number_goes_do_not_overflow() {
-        let lengths = [Length::Share(u32::MAX), Length::Share(u32::MAX)];
-        assert_eq!(pixel_widths(&lengths, 100.0), [50.0, 50.0]);
-    }
-
-    #[test]
-    fn columns_of_no_share_leave_what_is_left_to_the_last_of_them() {
-        let lengths = [Length::Share(0), Length::Fixed(40.0), Length::Share(0)];
-        assert_eq!(pixel_widths(&lengths, 100.0), [0.0, 40.0, 60.0]);
-    }
-
-    #[test]
-    fn a_column_that_shrinks_takes_one_share() {
-        assert_eq!(pixel_widths(&[Length::Shrink, Length::Share(3)], 100.0), [25.0, 75.0]);
     }
 }

@@ -18,6 +18,9 @@
 //! `drag_outcome` in a test; the log names a place read as the wrong type
 //! and a drop whose data could not be made.
 
+pub(crate) mod caption;
+mod stack;
+
 use std::any::Any;
 use std::fmt;
 use std::io;
@@ -25,13 +28,16 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub use stack::drag_stack;
+
 use crate::clipboard::ClipboardData;
 pub use crate::clipboard::{DataKind, OwnKind};
 use crate::collection::Place;
 use crate::command::{AnyCommand, Route};
 use crate::element::{Act, Element, Node};
+use crate::key::ElementKey;
 use crate::layout::{Axis, Point, Rect};
-use crate::{CommandArg, Commands, Component, FileRef, Uses};
+use crate::{CommandArg, Commands, Component, FileRef, Text, Uses};
 
 /// What a drop does with what is dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -82,6 +88,12 @@ impl DragData {
             count: None,
             on_done: None,
         }
+    }
+
+    /// Nothing that a target takes: rows on their way to another place in
+    /// their own list.
+    pub(crate) fn in_order() -> DragData {
+        DragData::of(None).operations(&[DropOperation::Move])
     }
 
     /// Nothing: a press that would carry it never becomes a drag. A
@@ -284,6 +296,7 @@ impl DragData {
             place: landed.place,
             operation: landed.operation,
             point: landed.point,
+            asks: landed.asks,
             shared,
             own,
         }
@@ -305,6 +318,8 @@ pub(crate) struct Landed {
     pub(crate) place: PlaceAny,
     pub(crate) operation: DropOperation,
     pub(crate) point: Point,
+    /// Whether the person is to be asked what the drop does.
+    pub(crate) asks: bool,
 }
 
 /// A place in a target with its type hidden: a list's `Place<K, S>`, as
@@ -323,11 +338,20 @@ impl PlaceAny {
 
     /// The place as a `Place<K, S>`: `Place::End` for the whole of an
     /// element, and for a place of other types, which is the app's bug
-    /// and is logged as one.
+    /// and is logged as one. A place of a list without sections reads as
+    /// one of any `S`, for an app that shows its list with sections at one
+    /// time and without them at another.
     fn get<K: Clone + 'static, S: Clone + 'static>(&self) -> Place<K, S> {
         let Some((place, held)) = &self.0 else { return Place::End };
         if let Some(place) = place.downcast_ref::<Place<K, S>>() {
             return place.clone();
+        }
+        if let Some(place) = place.downcast_ref::<Place<K>>() {
+            return match place {
+                Place::Before(key) => Place::Before(key.clone()),
+                Place::On(key) => Place::On(key.clone()),
+                Place::EndOf(()) | Place::End => Place::End,
+            };
         }
         crate::log::bug(format_args!(
             "a drop's place is a {held}, but it was read as a {}",
@@ -355,16 +379,16 @@ impl fmt::Debug for PlaceAny {
 
 /// What a widget says of the place under the pointer while a drag is
 /// over it (`AnyWidget::drop_place`): the place a drop would go, the
-/// rectangle highlighted for it, and whether a rest there opens it, as a
-/// folder row's does.
+/// rectangle highlighted for it, and the item a rest there opens, as a
+/// folder's row does.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DropPlace {
     /// Where a drop there goes.
     pub(crate) place: PlaceAny,
     /// What is highlighted, from the corner of the widget's content.
     pub(crate) highlight: Rect,
-    /// Whether a rest there opens what is there.
-    pub(crate) spring: bool,
+    /// The item a rest there opens, if it opens one.
+    pub(crate) spring: Option<ElementKey>,
     /// The path below the widget of the row or the cell that a drop there
     /// goes onto, where it goes onto one that shows.
     pub(crate) onto: Option<Vec<usize>>,
@@ -372,6 +396,16 @@ pub(crate) struct DropPlace {
     /// goes to, and its highlight, when the target refuses a drop onto
     /// the row, as a file list refuses one onto a file.
     pub(crate) between: Option<(PlaceAny, Rect)>,
+}
+
+/// What a drop between the rows of the list they were dragged from does
+/// (`AnyWidget::reorder_place`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum OwnDrop {
+    /// Puts them at this line, from the corner of the widget's content.
+    At(Rect),
+    /// Leaves them where they are.
+    Same,
 }
 
 /// What a target is told while a drag is over it, asked through its
@@ -382,6 +416,7 @@ pub struct DropOffer {
     pub(crate) place: PlaceAny,
     pub(crate) proposed: DropOperation,
     pub(crate) modifiers: dukui_platform::Modifiers,
+    pub(crate) asks: bool,
 }
 
 impl DropOffer {
@@ -410,6 +445,13 @@ impl DropOffer {
     pub fn modifiers(&self) -> dukui_platform::Modifiers {
         self.modifiers
     }
+
+    /// Whether the person is to be asked what the drop does, as
+    /// [`DropData::asks`] says of it.
+    #[must_use]
+    pub fn asks(&self) -> bool {
+        self.asks
+    }
 }
 
 /// What a target's `make` is given once a drop lands on it: the kinds it
@@ -421,6 +463,7 @@ pub struct DropData {
     place: PlaceAny,
     operation: DropOperation,
     point: Point,
+    asks: bool,
     shared: Option<ClipboardData>,
     own: Vec<(DataKind, OwnValue)>,
 }
@@ -450,6 +493,16 @@ impl DropData {
     #[must_use]
     pub fn point(&self) -> Point {
         self.point
+    }
+
+    /// Whether the person is to be asked what the drop does: they dragged
+    /// with the secondary button (`.drag_with_secondary`), so the target
+    /// opens a menu at [`DropData::point`] with what it can do, as "Copy
+    /// here" and "Move here", and does what is chosen. The operation is
+    /// then the one a drag with the primary button would have done.
+    #[must_use]
+    pub fn asks(&self) -> bool {
+        self.asks
     }
 
     /// The plain text, if it holds some.
@@ -530,9 +583,19 @@ pub(crate) trait DragSource {
 
 /// A component's `.drag_preview` method, with its type hidden.
 pub(crate) trait PreviewSource {
-    /// The element `owner`'s method draws in place of the dragged one;
-    /// none when `owner` is another type.
-    fn build(&self, owner: &dyn Any) -> Option<Rc<Node>>;
+    /// The element `owner`'s method draws in place of the dragged one, or
+    /// of the rows `keys` a widget's `drag_keys` named; none when `owner`
+    /// is another type.
+    fn build(&self, owner: &dyn Any, keys: Option<&dyn Any>) -> Option<Rc<Node>>;
+}
+
+/// A component's `.drop_words` method, with its type hidden.
+pub(crate) trait WordsSource {
+    fn owner_type(&self) -> &'static str;
+
+    /// What `owner`'s method says of the drop `offer` describes; none when
+    /// `owner` is another type.
+    fn words(&self, owner: &dyn Any, offer: &DropOffer) -> Option<Text>;
 }
 
 /// A component's `.accepts` method, with its type hidden.
@@ -567,8 +630,18 @@ impl<T: Component, F: Fn(&T) -> DragData + 'static> DragSource for Method<T, F> 
 }
 
 impl<T: Component, F: Fn(&T) -> Element<T::Command> + 'static> PreviewSource for Method<T, F> {
-    fn build(&self, owner: &dyn Any) -> Option<Rc<Node>> {
+    fn build(&self, owner: &dyn Any, _keys: Option<&dyn Any>) -> Option<Rc<Node>> {
         owner.downcast_ref::<T>().map(|owner| Rc::clone(&(self.method)(owner).node))
+    }
+}
+
+impl<T: Component, F: Fn(&T, &DropOffer) -> Text + 'static> WordsSource for Method<T, F> {
+    fn owner_type(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+
+    fn words(&self, owner: &dyn Any, offer: &DropOffer) -> Option<Text> {
+        owner.downcast_ref::<T>().map(|owner| (self.method)(owner, offer))
     }
 }
 
@@ -606,6 +679,12 @@ impl DropSpec {
 #[derive(Clone, Default)]
 pub(crate) struct Dragging {
     pub(crate) source: Option<Rc<dyn DragSource>>,
+    /// What a drag of a collection's rows carries where the collection
+    /// lets the person put them in another order: nothing, where it has no
+    /// `source` that says more.
+    pub(crate) reorder: Option<Rc<dyn DragSource>>,
+    /// Whether the secondary button drags as well, for a drop that asks.
+    pub(crate) secondary: bool,
     pub(crate) drop: Option<DropSpec>,
     /// The operations the target supports; all three when not given.
     pub(crate) operations: Option<Vec<DropOperation>>,
@@ -615,6 +694,8 @@ pub(crate) struct Dragging {
     /// What a rest of the pointer over the element sends while a drag is
     /// over it.
     pub(crate) spring: Option<SpringSpec>,
+    /// What is said under what is dragged of a drop here.
+    pub(crate) words: Option<Rc<dyn WordsSource>>,
     /// The way that a press has to move more along than along the other for
     /// the drag to start, if it is not to start along both.
     pub(crate) only: Option<Axis>,
@@ -653,12 +734,15 @@ impl Dragging {
 impl PartialEq for Dragging {
     fn eq(&self, other: &Dragging) -> bool {
         self.source.is_some() == other.source.is_some()
+            && self.reorder.is_some() == other.reorder.is_some()
+            && self.secondary == other.secondary
             && self.drop.as_ref().map(|spec| &spec.kinds)
                 == other.drop.as_ref().map(|spec| &spec.kinds)
             && self.operations == other.operations
             && self.accepts.is_some() == other.accepts.is_some()
             && self.preview.is_some() == other.preview.is_some()
             && self.spring.is_some() == other.spring.is_some()
+            && self.words.is_some() == other.words.is_some()
     }
 }
 
@@ -740,6 +824,25 @@ where
     dragging(element, |dragging| dragging.preview = Some(Rc::new(source)))
 }
 
+/// `.drop_words(method)`.
+pub(crate) fn drop_words<C, T, F>(element: Element<C>, method: F) -> Element<C>
+where
+    T: Component<Command = C>,
+    F: Fn(&T, &DropOffer) -> Text + 'static,
+{
+    dragging(element, |dragging| dragging.words = Some(words_source(method)))
+}
+
+/// `method`, a `.drop_words` method of the component `T`, with its type
+/// hidden, for an element or a collection.
+pub(crate) fn words_source<T, F>(method: F) -> Rc<dyn WordsSource>
+where
+    T: Component,
+    F: Fn(&T, &DropOffer) -> Text + 'static,
+{
+    Rc::new(Method::<T, F>::new(method))
+}
+
 /// `.spring_loaded(make)`.
 pub(crate) fn spring_loaded<C, G>(element: Element<C>, make: impl Fn() -> G + 'static) -> Element<C>
 where
@@ -748,6 +851,14 @@ where
 {
     let make: SpringMaker = Rc::new(move || Rc::new(make()));
     let spec = SpringSpec { make, route: C::route() };
+    dragging(element, |dragging| dragging.spring = Some(spec))
+}
+
+/// `element` as `.spring_loaded` makes it, for a control that has its
+/// command made: a drag that rests on it sends `act`.
+pub(crate) fn springs<C>(element: Element<C>, act: &Act) -> Element<C> {
+    let command = Rc::clone(&act.command);
+    let spec = SpringSpec { make: Rc::new(move || Rc::clone(&command)), route: act.route };
     dragging(element, |dragging| dragging.spring = Some(spec))
 }
 

@@ -21,6 +21,9 @@
 //! A dead key's accent waits at its caret for the letter it goes on
 //! (`text_input.rs`).
 //!
+//! F6 moves the focus from region to region (`dock.rs`) before any widget
+//! hears of it, unless a command of the app's that can run has the key.
+//!
 //! While a modal dialog or a popup that grabs has the keyboard, a key
 //! reaches only the commands in it: the window behind a modal dialog
 //! takes no input (section 20.3), so neither its shortcuts, its access
@@ -33,13 +36,14 @@
 //! each key goes to it alone, whatever it does elsewhere, and the window
 //! server gives the window its own keys too.
 //!
-//! Escape first hides the tooltip that shows, and is taken by that. Else
-//! it takes back a composition the focused control shows, then goes to
-//! the focus path like any key, and only when no widget took it closes
-//! the last surface opened that takes input (`surfaces.rs`): a field in
-//! a popover clears its search or drops its draft before the popover
-//! closes. A surface that has the keyboard while the focus is not in it
-//! closes first.
+//! Escape first ends what the pointer drags, and does nothing else then.
+//! Else it hides the tooltip that shows, and is taken by that unless a
+//! menu is open. Else it takes back a composition the focused control
+//! shows, then goes to the focus path like any key, and only when no widget
+//! took it closes the last surface opened that takes input (`surfaces.rs`):
+//! a field in a popover clears its search or drops its draft before the
+//! popover closes. A surface that has the keyboard while the focus is not in
+//! it closes first.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -183,9 +187,14 @@ impl Keys {
 impl WindowHost {
     /// Sends `key` where section 16.2 says, and runs what it reaches.
     pub(super) fn key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) {
+        self.find_before_key(app, key);
         self.lay_out(app);
-        if key.pressed && key.key == Key::Named(Named::Escape) && self.drag_escape(app) {
-            return;
+        let escape = key.pressed && key.key == Key::Named(Named::Escape);
+        if escape {
+            let event = Event::from_platform_key(key, self.keys.down.clone());
+            if self.drag_escape(app) || self.held_escape(app, &event) {
+                return;
+            }
         }
         // Ctrl and Shift held or let go change what a drag offers, with the
         // pointer still.
@@ -227,7 +236,6 @@ impl WindowHost {
         if self.palette_key(app, key) || self.emoji_key(app, key) {
             return;
         }
-        let escape = key.pressed && key.key == Key::Named(Named::Escape);
         if escape && self.picks_none() {
             self.keys.taken.push(code);
             return;
@@ -241,16 +249,20 @@ impl WindowHost {
             self.keys.taken.push(code);
             return;
         }
+        let begins = key.pressed && !is_modifier(&key.key);
+        if begins {
+            self.tip_typed(app);
+        }
         let plain = !(key.modifiers.control || key.modifiers.alt || key.modifiers.logo);
         if key.pressed
             && plain
             && key.key == Key::Named(Named::F(6))
+            && !self.is_the_apps(app, key)
             && self.region_f6(key.modifiers.shift)
         {
             self.keys.taken.push(code);
             return;
         }
-        let begins = key.pressed && !is_modifier(&key.key);
         if begins && self.keys.pending.is_some() {
             // The key after a sequence's first chord only finishes one. A
             // repeat of the first chord, whose press the widgets were
@@ -276,7 +288,7 @@ impl WindowHost {
             return;
         }
         // An Escape the focused widget and those around it left closes the
-        // last surface opened that takes input.
+        // popover it is in, or the last surface opened that takes input.
         if escape && self.escape_closes_surface() {
             self.take_sent_key(app, code);
             self.escape_surface(app);
@@ -633,6 +645,23 @@ impl WindowHost {
         true
     }
 
+    /// Whether a command of the app's has `key` and can run now: one that
+    /// DukUI has a use for itself is then the app's.
+    fn is_the_apps<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) -> bool {
+        let Some(view) = self.view.clone() else { return false };
+        let has =
+            |keys: &Vec<Shortcut>| matches!(keys.as_slice(), [only] if keymap::matches(only, key));
+        let reachable = self.reachable(app, &view);
+        let mut found = reachable.iter().filter(|found| found.keys.iter().any(has));
+        found.any(|found| match &found.reached {
+            Reached::Act(path, act) => {
+                app.runtime.act_state(self.root, &view, path, act).is_available()
+            }
+            Reached::Keyed(to, command) => keyed_state(app, *to, &**command).is_available(),
+            Reached::Standard(..) | Reached::Own(_) => false,
+        })
+    }
+
     /// The commands a key may reach now, the nearest first: those in the
     /// surface that holds the keys while one has the keyboard.
     pub(super) fn reachable<P: Platform>(
@@ -797,12 +826,7 @@ impl WindowHost {
                 }
             }
             Reached::Keyed(to, command) => {
-                let state = if command.attributes().internal {
-                    CommandState::available()
-                } else {
-                    app.runtime.state_at(to, &*command).unwrap_or_else(CommandState::available)
-                };
-                if !self.refused(&state) {
+                if !self.refused(&keyed_state(app, to, &*command)) {
                     self.send_to(app, to, command);
                 }
             }
@@ -896,7 +920,14 @@ impl WindowHost {
         if held.control || held.alt || held.logo {
             return;
         }
-        let Some(step) = self.focus_step(key) else { return };
+        let Some(step) = self.focus_step(key) else {
+            if let Key::Named(named @ (Named::Left | Named::Right)) = key.key
+                && !held.shift
+            {
+                self.tree.step_column(named == Named::Right);
+            }
+            return;
+        };
         // An arrow that reaches an item of a radio group chooses it, as a
         // press on it would.
         if let Some(moved) = self.tree.move_focus(step)
@@ -945,7 +976,7 @@ impl WindowHost {
         for (instance, name) in app.runtime.take_focus_asks(self.root) {
             match named_path(&view, self.root, instance, &name, &mut Vec::new()) {
                 Some(path) => {
-                    if let Some(stop) = self.tree.stop_within(&path)
+                    if let Some(stop) = self.tree.asked_within(&path)
                         && !self.overlay_restores_focus(&stop)
                     {
                         self.ask_focus(stop);
@@ -955,6 +986,19 @@ impl WindowHost {
             }
         }
     }
+}
+
+/// Whether `command` can run now, which a component or a model answers to
+/// with no offer, `to`.
+fn keyed_state<P: Platform>(
+    app: &mut Common<P>,
+    to: Address,
+    command: &dyn AnyCommand,
+) -> CommandState {
+    if command.attributes().internal {
+        return CommandState::available();
+    }
+    app.runtime.state_at(to, command).unwrap_or_else(CommandState::available)
 }
 
 /// The name of `step` (section 9.10): for a step a text control's

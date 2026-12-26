@@ -269,6 +269,37 @@ fn a_press_hides_the_tooltip_and_it_stays_away_until_the_pointer_moves_on() {
 }
 
 #[test]
+fn a_key_hides_the_tooltip_a_resting_pointer_brought() {
+    let mut app = app();
+    app.hover(Role::Button, "Export");
+    app.advance(MS(600));
+    assert_eq!(app.surfaces().len(), 1);
+    app.press("X");
+    assert!(app.surfaces().is_empty(), "it would lie over what the person types");
+    app.advance(MS(1000));
+    assert!(app.surfaces().is_empty(), "the pointer still rests");
+    app.hover(Role::Label, "Anchor");
+    app.hover(Role::Button, "Export");
+    app.advance(MS(400));
+    app.press("X");
+    app.advance(MS(600));
+    assert!(app.surfaces().is_empty(), "nor does one come while the person types");
+}
+
+#[test]
+fn a_key_leaves_the_tooltip_of_the_focus_and_a_hover_card() {
+    let mut app = app();
+    app.press("Tab");
+    app.advance(MS(600));
+    app.press("X");
+    app.expect(Role::Label, "Export the notes as a file");
+    app.hover(Role::Label, "Ana");
+    app.advance(MS(800));
+    app.press("X");
+    app.expect(Role::Label, "Last message two hours ago");
+}
+
+#[test]
 fn escape_closes_a_tooltip() {
     let mut app = app();
     app.hover(Role::Button, "Save");
@@ -445,6 +476,31 @@ fn a_meter_s_tooltip_says_what_its_color_means() {
     app.hover(Role::Meter, "Backup disk");
     app.advance(MS(800));
     assert!(app.surfaces().is_empty(), "the accent means nothing to say");
+}
+
+/// Two things with a tooltip, which for the first repeats its name.
+struct Tipped;
+
+impl Component for Tipped {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        let words = Text::verbatim;
+        col![
+            text(words("Eject")).tooltip(words("Eject")),
+            text(words("Drive")).tooltip(words("SD"))
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, _command: Act, _cx: &mut Cx<Tipped>) {}
+}
+
+#[test]
+fn a_tooltip_that_repeats_the_name_is_not_read_after_it() {
+    let mut app = TestApp::showing(Tipped);
+    assert_eq!(app.find(Role::Label, "Eject").description(), "");
+    assert_eq!(app.find(Role::Label, "Drive").description(), "SD");
 }
 
 /// A picture whose file is not there, with a button to load it again.

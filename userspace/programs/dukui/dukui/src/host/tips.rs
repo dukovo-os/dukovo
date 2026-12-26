@@ -12,19 +12,21 @@
 //! for a tooltip and 700 ms for a card, at once for the next tooltip while
 //! one shows or within 500 ms of one leaving). A tip leaves 100 ms (a card
 //! 300 ms) after the pointer and the focus leave its element, a press hides
-//! it until the pointer or the focus is on another element, and Escape
-//! closes it and does nothing else. A tip is a popup that never has the
-//! keyboard. A tooltip takes no pointer either, which goes through it to
-//! the window; a card takes the pointer, so the person moves into it and
-//! uses its controls, and it stays while the pointer is over it. From the
-//! keyboard its controls are reached from Show Details, which opens the
-//! card as a popup that grabs and takes the focus, as a popover does
-//! (`WindowHost::show_details`).
+//! it until the pointer or the focus is on another element, as a key does
+//! with a tooltip the pointer brought, and Escape closes it and does
+//! nothing else, but over a menu, which it closes too.
+//! A tip is a popup that never has the keyboard. A tooltip takes no pointer
+//! either, which goes through it to the window; a card takes the pointer,
+//! so the person moves into it and uses its controls, and it stays while
+//! the pointer is over it. From the keyboard its controls are reached from
+//! Show Details, which opens the card as a popup that grabs and takes the
+//! focus, as a popover does (`WindowHost::show_details`).
 //!
 //! When a tip never shows, compare the element's path with the pointer's
 //! hovered paths and the time `due` answers; when one shows on the wrong
 //! element, compare `target` with the path of the node under the pointer.
 
+use std::any::Any;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -32,6 +34,7 @@ use dukui_platform::Platform;
 
 use super::keys::node_at;
 use super::{Common, WindowHost};
+use crate::controls::menu::ItemKind;
 use crate::element::{Act, Kind, Node};
 use crate::keymap;
 use crate::popover::{Ground, bubble, with_gap};
@@ -118,7 +121,7 @@ impl WindowHost {
     /// The time the tips go by, in nanoseconds since the window opened: the
     /// app's clock, which a test moves on.
     pub(super) fn tip_now<P: Platform>(&mut self, app: &mut Common<P>) -> u64 {
-        nanos(app.runtime.time().since(self.started))
+        nanos(self.age(app))
     }
 
     /// The tip the element at `path` has: the one it was given, or the
@@ -143,10 +146,16 @@ impl WindowHost {
     }
 
     /// The command that the element at `path` is placed with, when it is a
-    /// button, whose tip says what the command does.
+    /// button or an icon alone in a menu, whose tip says what the command
+    /// does.
     fn tipped_command(&self, path: &[usize]) -> Option<&Act> {
         let Kind::Widget(kind) = &node_at(self.view.as_ref()?, path)?.kind else { return None };
-        kind.command().filter(|_| matches!(kind.name(), "button" | "toggle" | "split_button"))
+        let tile: &dyn Any = &**kind;
+        if let Some(item) = tile.downcast_ref::<ItemKind>() {
+            return item.tile();
+        }
+        let tipped = ["button", "toggle", "split_button", "command_bar_icon"];
+        kind.command().filter(|_| tipped.contains(&kind.name()))
     }
 
     /// Whether the app says all of `words` in the tip of the element at
@@ -191,9 +200,14 @@ impl WindowHost {
 
     /// The element a tip is wanted for now, and its tip: under the
     /// pointer, or else under the focus while its ring shows. An element
-    /// whose popover is open wants none, and under an open menu only what
-    /// is in a menu does.
+    /// whose popover is open wants none, nor does what a modal dialog keeps
+    /// from the person, and under an open menu only what is in a menu does.
+    /// None is wanted while something is dragged: the words at the pointer
+    /// are what the drop does.
     fn tip_wanted(&self) -> Option<(NodeRef, Tip)> {
+        if self.drag.dragging() {
+            return None;
+        }
         if let Some(shown) = &self.tips.shown
             && self.hovers_card(shown)
         {
@@ -213,7 +227,7 @@ impl WindowHost {
         let hovered = self.hovered();
         let paths = hovered.iter().map(Vec::as_slice).chain(focused);
         paths
-            .filter(|path| !open(path) && !covered(path))
+            .filter(|path| !open(path) && !covered(path) && !self.surfaces.blocked(path))
             .find_map(|path| Some((self.tree.node_ref(path)?, self.tip_of(path)?)))
     }
 
@@ -335,17 +349,37 @@ impl WindowHost {
         let now = self.tip_now(app);
         self.tips.target = None;
         if self.hide_tip(now) {
+            // The person did not go from one to the next: what the press
+            // brings the pointer or the focus to, as a menu that closes
+            // does, waits its whole rest.
+            self.tips.gone = None;
             self.lay_out(app);
         }
     }
 
-    /// Escape closes the tip that shows. Returns whether one showed, and
-    /// so took the key: one Escape hides a tooltip and closes nothing
-    /// under it.
+    /// A key hides the tooltip the resting pointer brought, or would
+    /// bring, as a press does: it would lie over what the person types or
+    /// opens. The focus keeps the tooltip it brought, and a card stays until
+    /// the pointer leaves it.
+    pub(super) fn tip_typed<P: Platform>(&mut self, app: &mut Common<P>) {
+        let shown = self.tips.shown.as_ref().map(|shown| (&shown.element, &shown.tip));
+        let target = self.tips.target.as_ref().map(|target| (&target.element, &target.tip));
+        let Some((element, tip)) = shown.or(target) else { return };
+        let focused = self.tree.focus().filter(|_| self.tree.ring_shown());
+        let has_focus = focused.and_then(|path| self.tree.node_ref(path)).as_ref() == Some(element);
+        if !tip.is_card() && !has_focus {
+            self.tip_pressed(app);
+        }
+    }
+
+    /// Escape closes the tip that shows. Returns whether that is all it
+    /// does: one Escape hides a tooltip and closes nothing under it, but for
+    /// a menu, which a person closes with one Escape whether or not the item
+    /// they are on has its tip yet.
     pub(super) fn tip_escaped<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
         let shown = self.tips.shown.is_some();
         self.tip_pressed(app);
-        shown
+        shown && !self.a_menu_takes_input()
     }
 
     /// When the next change of the tips is due, if one is, on the host's
@@ -444,7 +478,18 @@ impl WindowHost {
         self.surface_layer_of(&self.tree.find(&shown.element)?, false)
     }
 
-    /// The surface of the tip or the details of `element`, below it.
+    /// The side of the element at `path` its tip is on: below it, but above
+    /// an icon in a menu, whose first line it would cover there.
+    fn side_of(&self, path: &[usize]) -> Edge {
+        let node = self.view.as_ref().and_then(|view| node_at(view, path));
+        let over = |node: &Node| match &node.kind {
+            Kind::Widget(kind) => kind.name() == "menu_icon",
+            _ => false,
+        };
+        if node.is_some_and(over) { Edge::Top } else { Edge::Bottom }
+    }
+
+    /// The surface of the tip or the details of `element`, beside it.
     fn declared(
         &self,
         element: &NodeRef,
@@ -453,9 +498,10 @@ impl WindowHost {
         version: u64,
     ) -> Option<Declared> {
         let owner = self.tree.find(element)?;
+        let side = self.side_of(&owner);
         Some(Declared {
             // The gap is in the anchor, as the emoji picker's is.
-            anchor: with_gap(self.tree.place_of(&owner)?, Edge::Bottom, GAP),
+            anchor: with_gap(self.tree.place_of(&owner)?, side, GAP),
             serial: self.tree.serial_at(&owner)?,
             owner,
             surface: Surface {
@@ -463,8 +509,8 @@ impl WindowHost {
                 version,
                 kind: SurfaceKind::Popup {
                     anchor: None,
-                    anchor_edge: Edge::Bottom,
-                    gravity: Edge::Bottom,
+                    anchor_edge: side,
+                    gravity: side,
                     offset: (0.0, 0.0),
                     grab: grab == Grab::Yes,
                     pointer: grab != Grab::No,

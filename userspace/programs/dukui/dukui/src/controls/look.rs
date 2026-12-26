@@ -10,10 +10,10 @@ use std::ops::Range;
 
 use dukui_platform::{Key, Named};
 use dukui_render::color::Color;
-use dukui_render::geometry::{Point, Rect, RoundedRect, Size, Vector};
+use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size, Vector};
 use dukui_render::gradient::Gradient;
 use dukui_render::painter::Shadow;
-use dukui_render::stroke::StrokeStyle;
+use dukui_render::stroke::{Cap, StrokeStyle};
 use dukui_text::Laid;
 use dukui_tokens::Resolved;
 
@@ -24,6 +24,7 @@ use crate::style::{ControlSize, Scheme, token_size};
 use crate::widget::{
     Event, KeyPhase, LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase,
 };
+use crate::window_tree::drawings::Stamp;
 use crate::window_tree::env::{Direction, Env};
 
 /// How a button's face looks: the spec's four looks.
@@ -216,6 +217,35 @@ pub(crate) fn paint_icon(cx: &PaintCx<'_>, painter: &mut Painter<'_>, name: &str
     } else {
         painter.icon(icon, place);
     }
+}
+
+/// Draws the cross that closes, clears or takes away, `reach` to each side
+/// of `middle`, with lines `width` wide.
+pub(crate) fn paint_cross(
+    painter: &mut Painter<'_>,
+    middle: Point,
+    (reach, width): (f64, f64),
+    ink: Color,
+) {
+    let mut cross = Path::new();
+    cross.move_to(Point::new(middle.x - reach, middle.y - reach));
+    cross.line_to(Point::new(middle.x + reach, middle.y + reach));
+    cross.move_to(Point::new(middle.x - reach, middle.y + reach));
+    cross.line_to(Point::new(middle.x + reach, middle.y - reach));
+    painter.stroke(&cross, ink, &StrokeStyle::new(width).cap(Cap::Round));
+}
+
+/// Draws the ground of a tooltip in `rect`, which what lies over the view
+/// for a while stands on: a slider's value, what a drop does, what is being
+/// done to an item. Its corners are of `radius`.
+pub(crate) fn tip_ground(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, radius: f64) {
+    let (top, bottom) = (cx.color_named("tooltip.fill.1"), cx.color_named("tooltip.fill.2"));
+    painter.fill(&RoundedRect::new(rect, radius), two_stops(&rect, top, bottom));
+    painter.stroke(
+        &RoundedRect::new(rect.inset(0.5), radius),
+        cx.color(dukui_tokens::Token::Control),
+        &StrokeStyle::new(1.0),
+    );
 }
 
 /// Draws a line of `ink` under what `range` names of `laid`, whose top left
@@ -638,17 +668,20 @@ impl PaintCx<'_> {
         let radius = self.token_size("corner.field");
         let outline = RoundedRect::new(rect, radius);
         if let Some((top, bottom, border)) = names {
-            let (top, bottom) = (self.color_named(top), self.color_named(bottom));
-            if self.high_contrast() {
-                painter.fill(&outline, top);
-            } else {
-                painter.fill(&outline, two_stops(&rect, top, bottom));
-            }
-            painter.stroke(
-                &RoundedRect::new(rect.inset(0.5), radius),
-                self.color_named(border),
-                &StrokeStyle::new(1.0),
-            );
+            let ground = Stamp::Ground { selected: state.selected, tokens: self.inherited.tokens };
+            self.stamp(ground, rect, painter, |painter| {
+                let (top, bottom) = (self.color_named(top), self.color_named(bottom));
+                if self.high_contrast() {
+                    painter.fill(&outline, top);
+                } else {
+                    painter.fill(&outline, two_stops(&rect, top, bottom));
+                }
+                painter.stroke(
+                    &RoundedRect::new(rect.inset(0.5), radius),
+                    self.color_named(border),
+                    &StrokeStyle::new(1.0),
+                );
+            });
         }
         if state.focused {
             self.focus_ring(painter, &outline);
@@ -682,4 +715,21 @@ impl PaintCx<'_> {
     ) {
         painter.stroke(shape, self.color_named("focus"), &StrokeStyle::new(2.0));
     }
+}
+
+/// The size of [`paint_triangle`]'s sign, in logical pixels.
+pub(crate) const TRIANGLE: Size = Size::new(7.0, 4.5);
+
+/// The small filled triangle beside a word, with its middle at `center`: it
+/// points down for a menu that opens under the word and for a falling
+/// order, and `up` for a rising one.
+pub(crate) fn paint_triangle(painter: &mut Painter<'_>, center: Point, up: bool, ink: Color) {
+    let (wide, high) = (TRIANGLE.width / 2.0, TRIANGLE.height / 2.0);
+    let tip = if up { -high } else { high };
+    let mut path = Path::new();
+    path.move_to(Point::new(center.x - wide, center.y - tip));
+    path.line_to(Point::new(center.x + wide, center.y - tip));
+    path.line_to(Point::new(center.x, center.y + tip));
+    path.close();
+    painter.fill(&path, ink);
 }

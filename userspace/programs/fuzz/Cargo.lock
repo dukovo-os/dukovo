@@ -537,6 +537,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-work"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2319,6 +2327,7 @@ dependencies = [
  "dukui-render",
  "dukui-text",
  "fatmap",
+ "file-work",
  "font-index",
  "gif",
  "launchers",
@@ -2329,6 +2338,7 @@ dependencies = [
  "moxcms",
  "notifications",
  "png",
+ "radix-abi",
  "radix-bpf",
  "radix-linux",
  "ring",

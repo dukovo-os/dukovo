@@ -22,10 +22,10 @@ pub use crate::shell::held::{
     Caret, Copy, Desktops, Lies, List, PictureOf, Pictured, SceneTold, Session, Target, Window,
 };
 use crate::shell::{
-    Backdrop, Belongs, CopyState, DESTROY, FOLDER_MOST, How, ID_MOST, Key, Keyboard, Layer, Layout,
-    MANAGER, MOVE_MOST_MS, NAME_MOST, PICTURES_MOST, Pasted, Phase, Progress, SAID_MOST, SceneKind,
-    ScreenId, Shot, TITLE_MOST, WHOLE, WINDOWS_MOST, area, keys, manager, scene, session, surface,
-    window, windows,
+    Backdrop, Belongs, CopyState, DESTROY, FOLDER_MOST, How, ICON_SIDE_MOST, ID_MOST, Key,
+    Keyboard, Layer, Layout, MANAGER, MOVE_MOST_MS, NAME_MOST, PICTURES_MOST, Pasted, Phase,
+    Progress, SAID_MOST, SceneKind, ScreenId, Shot, TITLE_MOST, WHOLE, WINDOWS_MOST, area, keys,
+    manager, scene, session, surface, window, windows,
 };
 
 /// An argument of a request.
@@ -962,6 +962,15 @@ impl Window {
     }
 }
 
+/// An icon that the window server asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconWanted {
+    /// The ID of the app's launcher.
+    pub app: String,
+    /// How many pixels it is wide and high, from 1 to [`ICON_SIDE_MOST`].
+    pub side: u32,
+}
+
 /// The windows as they are said, and as they last were whole.
 #[derive(Debug, Default)]
 struct Kept(Mutex<Saying>);
@@ -976,6 +985,8 @@ struct Saying {
     /// The list as of the last `done`, and how many there were.
     whole: Arc<List>,
     batches: u64,
+    /// The icons that were asked for since the program last took them.
+    icons: Vec<IconWanted>,
 }
 
 impl Saying {
@@ -1016,6 +1027,11 @@ impl Saying {
                 let windows = self.windows.values().map(|(_, window)| window.clone()).collect();
                 self.whole = Arc::new(List { windows, desktops: self.desktops.clone() });
                 self.batches += 1;
+            }
+            (windows::ICON_WANTED, [Argument::Str(Some(app)), Argument::Uint(side)])
+                if (1..=ICON_SIDE_MOST).contains(side) =>
+            {
+                self.icons.push(IconWanted { app: string(app), side: *side });
             }
             _ => {}
         }
@@ -1108,6 +1124,41 @@ impl Windows {
     /// each read takes [`Windows::list`] only when this changed.
     pub fn batches(&self) -> u64 {
         locked(&self.kept.0).batches
+    }
+
+    /// The icons that were asked for since this was last asked, for
+    /// [`Windows::set_icon`] or [`Windows::no_icon`].
+    pub fn icons_wanted(&self) -> Vec<IconWanted> {
+        core::mem::take(&mut locked(&self.kept.0).icons)
+    }
+
+    /// Gives the icon of the app of the launcher `app`, which is `side`
+    /// pixels wide and high: `file` is a sealed memory file that begins
+    /// with its rows, of pixels `0xAARRGGBB` with the colors multiplied by
+    /// the alpha.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when the ID is over [`ID_MOST`] bytes, and
+    /// [`NotSent::Gone`] when the connection is gone.
+    pub fn set_icon(&self, app: &str, side: u32, file: BorrowedFd<'_>) -> Result<(), NotSent> {
+        if app.len() > ID_MOST {
+            return Err(NotSent::TooLong);
+        }
+        let args = [text(app), Argument::Uint(side), Argument::Fd(file.as_raw_fd())];
+        self.send(windows::SET_ICON, args)
+    }
+
+    /// Says that the app of the launcher `app` has no icon.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::set_icon`].
+    pub fn no_icon(&self, app: &str) -> Result<(), NotSent> {
+        if app.len() > ID_MOST {
+            return Err(NotSent::TooLong);
+        }
+        self.send(windows::NO_ICON, [text(app)])
     }
 
     /// Shows the window `id` and gives it the keyboard, for the input
@@ -1524,5 +1575,26 @@ mod tests {
         assert_eq!(shell.pong(1), Err(NotSent::Gone));
         let windows = Windows { backend: shell.backend.clone(), object, kept: Arc::default() };
         assert_eq!(windows.activate(1, 1), Err(NotSent::Gone));
+        assert_eq!(windows.no_icon(&long), Err(NotSent::TooLong));
+        assert_eq!(windows.no_icon("help"), Err(NotSent::Gone));
+    }
+
+    #[test]
+    fn the_icons_asked_for_are_taken_once_and_one_of_no_size_is_passed_over() {
+        let kept = Arc::new(Kept::default());
+        let ask = |app: &str, side| {
+            let app = Argument::Str(Some(Box::new(CString::new(app).unwrap())));
+            locked(&kept.0).hear(windows::ICON_WANTED, &[app, Argument::Uint(side)]);
+        };
+        ask("atlas", 16);
+        ask("atlas", 0);
+        ask("atlas", ICON_SIDE_MOST + 1);
+        ask("org.dukovo.mosaic/main", ICON_SIDE_MOST);
+        let (backend, _theirs) = connected();
+        let windows = Windows { backend, object: ObjectId::null(), kept: kept.clone() };
+        let wanted = |app: &str, side| IconWanted { app: app.into(), side };
+        let both = [wanted("atlas", 16), wanted("org.dukovo.mosaic/main", ICON_SIDE_MOST)];
+        assert_eq!(windows.icons_wanted(), both);
+        assert_eq!(windows.icons_wanted(), []);
     }
 }

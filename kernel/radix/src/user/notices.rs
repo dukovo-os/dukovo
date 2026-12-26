@@ -118,11 +118,16 @@ pub fn linked(vfs: &Vfs, from: (&Who, &Location, &str), to: (&Who, &Location, &s
     }
 }
 
-/// What the watches hear about the node at `path` once something about
-/// it changed (`bits`: its times, its access or its attributes), which a
-/// method found at `at`.
-pub fn changed(vfs: &Vfs, who: &Who, base: &Location, path: &str, at: &Location, bits: u32) {
-    let entry = Entry::of(vfs, who, base, path);
+/// What the watches hear about the node at `path` beneath `dir` once
+/// something about it changed (`bits`: its times, its access or its
+/// attributes), which a method found at `at`. A directory that is changed
+/// through its own descriptor is told as a file is: with the name it was
+/// opened by.
+pub fn changed(vfs: &Vfs, who: &Who, dir: &FileRef, path: &str, at: &Location, bits: u32) {
+    if path == "." {
+        return notify::of_file(dir, bits);
+    }
+    let entry = Entry::of(vfs, who, &dir.at, path);
     tell_node(&at.node, entry.as_ref(), bits, false);
 }
 

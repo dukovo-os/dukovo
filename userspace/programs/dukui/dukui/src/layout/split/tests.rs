@@ -15,8 +15,8 @@ use crate::layout::{Length, Vector};
 use crate::testing::{Ending, TestApp};
 use crate::widget::Direction;
 use crate::{
-    App, Attributes, Commands, Component, Cx, Element, IntoElement, Part, Text, button, col, part,
-    text,
+    App, Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, Part, Text,
+    button, col, part, text,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,7 +136,7 @@ fn width_of(app: &mut TestApp, name: &str) -> i32 {
 }
 
 fn spec(min: f64, width: Length) -> PaneSpec {
-    PaneSpec { min, width, collapsible: false, title: None }
+    PaneSpec { min, width, fits: false, collapsible: false, title: None }
 }
 
 #[test]
@@ -168,6 +168,13 @@ fn stored_widths_that_fill_the_room_give_the_last_pane_the_slack() {
 }
 
 #[test]
+fn room_left_over_goes_to_the_last_pane_that_fills_before_one_of_a_fixed_width() {
+    let specs = [spec(0.0, Length::Fill), spec(0.0, Length::Fixed(50.0))];
+    let stored = Sizes { wanted: vec![Some(100.0), Some(60.0)], ..Sizes::default() };
+    assert_eq!(distribute(301.0, &specs, &stored), [240.0, 60.0]);
+}
+
+#[test]
 fn a_narrow_room_takes_the_width_from_the_last_pane_first_down_to_its_smallest() {
     let specs = [spec(50.0, Length::Fixed(100.0)), spec(40.0, Length::Fixed(100.0))];
     assert_eq!(distribute(131.0, &specs, &Sizes::default()), [90.0, 40.0]);
@@ -184,15 +191,15 @@ fn a_collapsed_pane_is_a_rail_and_its_neighbor_takes_the_room() {
 
 #[test]
 fn a_handle_moves_within_both_panes_smallest_widths_and_says_how_far_it_was_pushed() {
-    let specs = [spec(80.0, Length::Fill), spec(120.0, Length::Fill)];
+    let least = [80.0, 120.0];
     let mut stored = Sizes { laid: vec![100.0, 200.0], ..Sizes::default() };
-    assert_eq!(stored.moved(&specs, 0, 30.0), 0.0);
+    assert_eq!(stored.moved(&least, 0, 30.0), 0.0);
     assert_eq!(stored.wanted, [Some(130.0), Some(170.0)]);
     stored.laid = vec![130.0, 170.0];
-    assert_eq!(stored.moved(&specs, 0, 100.0), 50.0, "120 is the right pane's smallest width");
+    assert_eq!(stored.moved(&least, 0, 100.0), 50.0, "120 is the right pane's smallest width");
     assert_eq!(stored.wanted, [Some(180.0), Some(120.0)]);
     stored.laid = vec![180.0, 120.0];
-    assert_eq!(stored.moved(&specs, 0, -150.0), -50.0);
+    assert_eq!(stored.moved(&least, 0, -150.0), -50.0);
     assert_eq!(stored.wanted, [Some(80.0), Some(220.0)]);
 }
 
@@ -652,6 +659,74 @@ fn the_handle_of_a_nested_split_moves_its_own_panes_alone() {
     let (outer_after, inner_after) = (place(&mut app, "Open note"), place(&mut app, "Open detail"));
     assert_eq!(outer_after, outer, "the outer divider stays");
     assert_eq!(inner_after, inner + 20, "the inner divider follows the pointer");
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Side {
+    Cross,
+    Stay,
+}
+
+impl Commands for Side {
+    fn id(&self) -> &'static str {
+        match self {
+            Side::Cross => "side.cross",
+            Side::Stay => "side.stay",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            Side::Cross => Attributes::new().shortcuts(&["F6"]),
+            Side::Stay => Attributes::new(),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim(match self {
+            Side::Cross => "Cross",
+            Side::Stay => "Stay",
+        }))
+    }
+}
+
+/// Two panes and a command of the app's own for F6, which can run once.
+struct Sides {
+    crossed: bool,
+}
+
+impl Component for Sides {
+    type Command = Side;
+
+    fn view(&self) -> Element<Side> {
+        split([
+            pane(button(Side::Cross)).min_width(60.0).into_element(),
+            pane(button(Side::Stay)).min_width(60.0).into_element(),
+        ])
+        .into_element()
+    }
+
+    fn run(&mut self, command: Side, _: &mut Cx<Sides>) {
+        self.crossed |= command == Side::Cross;
+    }
+
+    fn command_state(&self, command: &Side) -> CommandState {
+        match command {
+            Side::Cross if self.crossed => CommandState::unavailable(Text::verbatim("Done.")),
+            _ => CommandState::available(),
+        }
+    }
+}
+
+#[test]
+fn f6_is_the_apps_while_a_command_of_its_that_can_run_has_it() {
+    let mut app = TestApp::showing(Sides { crossed: false });
+    app.resize(601, 300);
+    app.settle();
+    app.press("F6");
+    assert_eq!(app.focused().unwrap().text(), "Cross", "the focus stays, as the command ran");
+    app.press("F6");
+    assert_eq!(app.focused().unwrap().text(), "Stay");
 }
 
 /// Two splits of one shape, one above the other and the lower one narrower.

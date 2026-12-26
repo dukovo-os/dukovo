@@ -37,7 +37,7 @@ pub const CASE: Case = Case {
 };
 
 /// The stick: 32 MiB on a SuperSpeed port.
-const BITLOCKER_DISKS: &[Disk] = &[Disk {
+pub(super) const BITLOCKER_DISKS: &[Disk] = &[Disk {
     kib: 32 * 1024,
     fat: BITLOCKER,
     cluster: 4096,
@@ -52,9 +52,9 @@ const BITLOCKER_DISKS: &[Disk] = &[Disk {
 }];
 
 /// The password that unlocks the stick.
-const PASSWORD: &str = "correct horse battery staple";
+pub(super) const PASSWORD: &str = "correct horse battery staple";
 /// What the stick's file holds, as Windows wrote it.
-const HELLO: &str = "Locked away by BitLocker.\n";
+pub(super) const HELLO: &str = "Locked away by BitLocker.\n";
 /// What the test writes to the stick, at the console.
 const WRITTEN: &str = "42 written on Dukovo\n";
 

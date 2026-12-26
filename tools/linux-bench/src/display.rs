@@ -44,8 +44,7 @@ use std::time::Duration;
 
 use sysapi::linux::drm::{Card, PLANE_PRIMARY, TEST_ONLY};
 use sysapi::linux::evdev::{self, EV_SYN, EVENT_LEN, Event, SYN_REPORT};
-use sysapi::linux::thread_cpu_ns;
-use sysapi::time;
+use sysapi::time::{self, thread_cpu_ns};
 
 /// How many times each operation is done, the moment a card is given
 /// after one that sent it something, and the side of the rectangle a

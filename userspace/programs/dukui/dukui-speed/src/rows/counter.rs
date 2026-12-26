@@ -97,18 +97,24 @@ fn memory(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), Strin
 /// The app's memory now, each number's name ended with `when`: the pages
 /// only it holds, those of its program, which every copy of it shares, and
 /// those it shares otherwise, which are its windows' pictures.
-fn say_memory(stage: &Stage, report: &mut Report, when: &str) -> Result<(), String> {
+pub(super) fn say_memory(stage: &Stage, report: &mut Report, when: &str) -> Result<(), String> {
     for app in stage.apps() {
-        let memory = machine::memory(app)?;
-        if memory.program == 0 {
-            // A program whose file can be written has pages of its own.
-            return Err("the app's program is not shared: its file must have no write bits".into());
-        }
-        report.say(&format!("private{when}"), Amount::Kib(memory.private + memory.swapped));
-        report.say(&format!("program{when}"), Amount::Kib(memory.program));
-        report.say(&format!("windows{when}"), Amount::Kib(memory.shared));
+        let shared = say_own_memory(app, report, when)?;
+        report.say(&format!("windows{when}"), Amount::Kib(shared));
     }
     Ok(())
+}
+
+/// The first two of these of the process `of`. Returns the third.
+pub(super) fn say_own_memory(of: u32, report: &mut Report, when: &str) -> Result<u64, String> {
+    let memory = machine::memory(of)?;
+    if memory.program == 0 {
+        // A program whose file can be written has pages of its own.
+        return Err("the app's program is not shared: its file must have no write bits".into());
+    }
+    report.say(&format!("private{when}"), Amount::Kib(memory.private + memory.swapped));
+    report.say(&format!("program{when}"), Amount::Kib(memory.program));
+    Ok(memory.shared)
 }
 
 fn idle(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {

@@ -49,6 +49,11 @@ fn held(property: Property, value: f64) -> Option<f64> {
 /// rounding: of its view, its offset and its content, each to whole rows.
 const ROUNDING: i64 = 4;
 
+/// The part of the rows ahead of a scroll that may be missing before more
+/// are asked for: one in so many. The UI thread records more no later than
+/// that, or it would be asked at each frame.
+pub const MISSING: u16 = 8;
+
 /// The rows beyond the view of a scroll layer `view` rows tall that are
 /// recorded and drawn ahead of need, on each side: the view's own height,
 /// which is what the UI thread records, and at most `reach`.
@@ -101,18 +106,30 @@ struct Placed {
     clip: PixelRect,
     /// A scroll layer's offset, in whole rows.
     scroll: i64,
+    /// Whether it draws nothing itself. The layers in it may.
+    blank: bool,
 }
 
 impl Placed {
-    /// Whether it shows at all.
+    /// Whether it shows, or the layers in it, at all.
     fn shows(&self) -> bool {
         !self.clip.is_empty() && self.opacity > 0.0
     }
+
+    /// Whether pixels of its own show.
+    fn draws(&self) -> bool {
+        self.shows() && !self.blank
+    }
+
+    /// The window's pixels that its own may change.
+    fn covers(&self) -> PixelRect {
+        if self.draws() { self.clip } else { PixelRect::default() }
+    }
 }
 
-/// Whether the layer `id` showed at the frame that gave `placed`.
-fn shows(placed: &BTreeMap<LayerId, Placed>, id: LayerId) -> bool {
-    placed.get(&id).is_some_and(Placed::shows)
+/// Whether pixels of the layer `id` showed at the frame that gave `placed`.
+fn draws(placed: &BTreeMap<LayerId, Placed>, id: LayerId) -> bool {
+    placed.get(&id).is_some_and(Placed::draws)
 }
 
 /// A window's base and layers, composed into its frames.
@@ -241,12 +258,18 @@ impl Composer {
                 }
             }
             Change::Order(order) => {
-                if order != self.order {
-                    for placed in self.placed.values().filter(|placed| placed.shows()) {
-                        self.pending.add(placed.clip);
+                // A layer that comes or goes changes its own place alone, as
+                // a list's headers do at each scroll: only those that were
+                // there before can change which of them covers another.
+                let of_before = |order: &[LayerId]| -> Vec<LayerId> {
+                    order.iter().copied().filter(|id| self.placed.contains_key(id)).collect()
+                };
+                if of_before(&order) != of_before(&self.order) {
+                    for placed in self.placed.values() {
+                        self.pending.add(placed.covers());
                     }
-                    self.order = order;
                 }
+                self.order = order;
             }
         }
     }
@@ -266,12 +289,9 @@ impl Composer {
         let mut damage = std::mem::take(&mut self.pending);
         let placed: BTreeMap<LayerId, Placed> =
             self.order.iter().filter_map(|&id| Some((id, self.place(id, 0)?))).collect();
-        // Where a layer that does not show was or is, nothing changes.
-        let shown =
-            |placed: &Placed| if placed.shows() { placed.clip } else { PixelRect::default() };
         for (id, was) in &self.placed {
             if !placed.contains_key(id) {
-                damage.add(shown(was));
+                damage.add(was.covers());
             }
         }
         let mut wants = Vec::new();
@@ -279,15 +299,15 @@ impl Composer {
             let layer = &self.layers[id];
             match self.placed.get(id) {
                 Some(was) if was == now && !layer.all_changed => {
-                    if now.shows() {
+                    if now.draws() {
                         damage.join(&changed_in_window(layer, now));
                     }
                 }
                 Some(was) => {
-                    damage.add(shown(was));
-                    damage.add(shown(now));
+                    damage.add(was.covers());
+                    damage.add(now.covers());
                 }
-                None => damage.add(shown(now)),
+                None => damage.add(now.covers()),
             }
             if let Some(scrolling) = &layer.spec.scrolling {
                 let view = i64::from(layer.spec.size.1);
@@ -299,7 +319,8 @@ impl Composer {
                 // missing: a scroll has them recorded a few times a view and
                 // not at each frame, and rounding never asks for a row more
                 // than the UI thread records.
-                let needed = rows((ahead - (ahead / 8).max(ROUNDING)).max(0));
+                let missing = (ahead / i64::from(MISSING)).max(ROUNDING);
+                let needed = rows((ahead - missing).max(0));
                 let recorded = &scrolling.recorded;
                 if needed.start < recorded.start || needed.end > recorded.end {
                     wants.push((*id, rows(ahead)));
@@ -335,7 +356,7 @@ impl Composer {
             let (Some(layer), Some(placed)) = (self.layers.get_mut(id), self.placed.get(id)) else {
                 continue;
             };
-            if placed.shows() {
+            if placed.draws() {
                 let tools = Tools { renderer, workers, pool: &mut self.pool, reach: self.reach };
                 make(layer, placed, mode, tools);
             }
@@ -387,7 +408,9 @@ impl Composer {
             let content = Content::Group { members: 0 };
             stack.push(Piece { content, clip: Some(placed.clip), opacity });
         }
-        pieces(layer, placed, if grouped { 1.0 } else { opacity }, stack);
+        if !placed.blank {
+            pieces(layer, placed, if grouped { 1.0 } else { opacity }, stack);
+        }
         for child in children {
             self.stack_of(*child, inside, stack);
         }
@@ -454,7 +477,7 @@ impl Composer {
     /// low.
     pub fn trim_unseen(&mut self) {
         for (id, layer) in &mut self.layers {
-            if !shows(&self.placed, *id) {
+            if !draws(&self.placed, *id) {
                 drop(layer.take_pixels());
             }
         }
@@ -464,7 +487,7 @@ impl Composer {
     /// The bytes [`Composer::trim_unseen`] gives back.
     #[must_use]
     pub fn unseen_bytes(&self) -> usize {
-        let unseen = self.layers.iter().filter(|(id, _)| !shows(&self.placed, **id));
+        let unseen = self.layers.iter().filter(|(id, _)| !draws(&self.placed, **id));
         unseen.map(|(_, layer)| layer.bytes()).sum::<usize>() + self.pool.bytes()
     }
 
@@ -493,7 +516,7 @@ impl Composer {
         let (Some(layer), Some(placed)) = (self.layers.get(&id), self.placed.get(&id)) else {
             return false;
         };
-        if !placed.shows() {
+        if !placed.draws() {
             return false;
         }
         let Some(scrolling) = &layer.spec.scrolling else { return layer.picture.is_none() };
@@ -550,7 +573,9 @@ impl Composer {
         let clip = around(&transform, shown).intersect(&within).unwrap_or_default();
         let opacity = layer.value(Property::Opacity).clamp(0.0, 1.0) as f32;
         let opacity = opacity * parent.map_or(1.0, |(placed, _)| placed.opacity);
-        Some(Placed { transform, whole: whole(&transform), opacity, clip, scroll: layer.scroll() })
+        let whole = whole(&transform);
+        let (scroll, blank) = (layer.scroll(), layer.is_blank());
+        Some(Placed { transform, whole, opacity, clip, scroll, blank })
     }
 }
 
@@ -648,24 +673,36 @@ fn pieces<'a>(layer: &'a Layer, placed: &Placed, opacity: f32, stack: &mut Vec<P
         }
         return;
     };
+    let recorded = &scrolling.recorded;
+    let from_scene = placed.whole.map(|(x, y)| {
+        // The scene's row 0 is the content's row `recorded.start`.
+        let top = i64::from(y) + i64::from(recorded.start) - placed.scroll;
+        Content::Scene { scene, at: (x, i32::try_from(top).unwrap_or(i32::MAX)) }
+    });
     let Some(ring) = &layer.ring else {
-        if let Some((x, y)) = placed.whole {
-            // The scene's row 0 is the content's row `recorded.start`.
-            let top = i64::from(y) + i64::from(scrolling.recorded.start) - placed.scroll;
-            let at = (x, i32::try_from(top).unwrap_or(i32::MAX));
-            stack.push(Piece { content: Content::Scene { scene, at }, clip, opacity });
-        }
+        stack.extend(from_scene.map(|content| Piece { content, clip, opacity }));
         return;
     };
     let width = f64::from(layer.spec.size.0);
+    let shown = |rows: &Range<u32>| {
+        let [top, bottom] = [rows.start, rows.end].map(|row| i64::from(row) - placed.scroll);
+        around(&placed.transform, (0.0, top as f64, width, bottom as f64)).intersect(&placed.clip)
+    };
+    // A band that the scene has only a part of, as at the ends of the rows
+    // that a jump has recorded first, is not in the ring: what there is of
+    // it shows from the scene.
+    if let Some(content) = from_scene {
+        for gap in ring.gaps(layer.rows_in_view()) {
+            let rows = gap.start.max(recorded.start)..gap.end.min(recorded.end);
+            let Some(clip) = shown(&rows).filter(|_| !rows.is_empty()) else { continue };
+            stack.push(Piece { content, clip: Some(clip), opacity });
+        }
+    }
     for run in ring.runs(layer.rows_in_view()) {
         // The ring's row r holds the content's row r + shift, at the view's row r + shift - scroll.
         let down = (run.shift - placed.scroll) as f64;
         let transform = Transform::translate(Vector::new(0.0, down)).then(&placed.transform);
-        let rows =
-            (i64::from(run.rows.start) - placed.scroll, i64::from(run.rows.end) - placed.scroll);
-        let shown = around(&placed.transform, (0.0, rows.0 as f64, width, rows.1 as f64));
-        let Some(clip) = shown.intersect(&placed.clip) else { continue };
+        let Some(clip) = shown(&run.rows) else { continue };
         let content = Content::Picture { picture: ring.picture(), transform };
         stack.push(Piece { content, clip: Some(clip), opacity });
     }

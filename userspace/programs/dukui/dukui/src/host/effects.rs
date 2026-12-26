@@ -71,7 +71,8 @@ impl WindowHost {
                     let words = self.tree.env().text(&text);
                     self.tree.say(words, politeness);
                 }
-                Effect::Renamed(text) => self.renamed(app, serial, text),
+                Effect::DraftEnded(end) => self.draft_ended(app, serial, end),
+                Effect::DraftChanged(text) => self.draft_changed(app, serial, &text),
                 Effect::Confirmed(yes) => self.answer_confirm(app, yes),
                 Effect::BarPressed => self.press_bar(app),
                 Effect::BarClosed => self.close_bar(app),
@@ -111,6 +112,7 @@ impl WindowHost {
                     }
                 }
                 Effect::Retry(source) => app.shared.pictures.retry(&source),
+                Effect::Title(act) => self.act_on_frame(app, serial, act),
                 Effect::ViewDue => app.runtime.rebuild_every_view(SystemValue::Room),
             }
         }

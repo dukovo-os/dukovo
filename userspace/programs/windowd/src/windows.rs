@@ -31,6 +31,7 @@ pub mod desks;
 mod dialogs;
 pub mod glaze;
 mod groups;
+mod icons;
 mod known;
 pub mod layouts;
 mod shape;
@@ -64,11 +65,13 @@ use window_frame::draw::FADE_NS;
 use window_frame::letters::Letters;
 use window_frame::pill::Who;
 use window_frame::{
-    Bar, Beneath, Button, Canvas, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape, Theme, Zoom,
+    AppIcon, Bar, Beneath, Button, Canvas, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape,
+    Theme, Zoom,
 };
 use window_protocols::shell::TITLE_MOST;
 
 use desks::{Desk, Desks, Moved, Row};
+use icons::Icons;
 use resize::Resize;
 use shape::Lead;
 use work::Reserved;
@@ -282,6 +285,7 @@ struct Shown {
     drawn: Layout,
     title: String,
     acting: Option<(String, usize)>,
+    icon: Option<Rc<AppIcon>>,
     active: bool,
     edited: bool,
     kept: bool,
@@ -333,6 +337,10 @@ pub struct Framed {
     /// Where its frame shows the mark of that client, from the corner of
     /// the frame's box: a press there is windowd's.
     mark: Option<Rect>,
+    /// The ID of its app's launcher, whose icon its frame shows, and
+    /// whether that was looked for.
+    launcher: Option<String>,
+    named: bool,
     /// Whether its program is elevated: its frame says so (ADR 0843).
     elevated: bool,
     /// Whether its program is of an app that runs from its developer's
@@ -376,7 +384,7 @@ pub struct Framed {
     /// The bar itself under the region of a shared title bar,
     /// which shows where the program's pixels there are see-through
     /// (ADR 0862).
-    under: Option<Picture>,
+    under: Vec<Picture>,
     /// What a frame of glass draws around its box, its shadow and the
     /// light around it: they change with the frame's size and with
     /// little else, so they are pictures of their own (ADR 0879).
@@ -435,10 +443,11 @@ impl Framed {
         &self.strips
     }
 
-    /// What lies under the window's surface in the region of a shared
-    /// title bar: the bar itself.
-    pub fn under(&self) -> Option<&Picture> {
-        self.under.as_ref()
+    /// What lies under the window's surface where its program draws over
+    /// the frame, in the region of a shared title bar and in the rows the
+    /// frame goes on under: the frame itself.
+    pub fn under(&self) -> &[Picture] {
+        &self.under
     }
 
     /// What a frame of glass draws around its box, each part where
@@ -460,6 +469,13 @@ impl Framed {
     /// Whether its program is elevated: its frame says so.
     pub fn is_elevated(&self) -> bool {
         self.elevated
+    }
+
+    /// The icon of its app that its frame shows, `side` pixels wide and
+    /// high, if it shows one.
+    pub fn icon_at(&self, side: i32) -> Option<Rc<AppIcon>> {
+        let icon = self.shown.as_ref()?.icon.as_ref()?;
+        Some(if icon.side() == side { icon.clone() } else { Rc::new(icon.resized(side)) })
     }
 
     /// The window's title.
@@ -691,7 +707,7 @@ impl Framed {
     /// It is `now_ns`: the buttons are as far lit as a fade that is
     /// under way has them by now, and the frame is drawn so. Returns
     /// whether the fade goes on.
-    fn fade(&mut self, dress: &Dress, now_ns: u64) -> bool {
+    fn fade(&mut self, dress: &Dress, icons: &mut Icons, now_ns: u64) -> bool {
         let (Some(fade), Some(shown)) = (&mut self.fade, &self.shown) else { return false };
         let since = *fade.since_ns.get_or_insert(now_ns.saturating_sub(FADE_LEAD_NS));
         self.lit = fade.from.towards(fade.to, now_ns.saturating_sub(since));
@@ -699,7 +715,7 @@ impl Framed {
             self.fade = None;
         }
         let (zoom, active, pressed) = (shown.zoom, shown.active, shown.pressed);
-        self.draw(dress, zoom, active, pressed);
+        self.draw(dress, icons, zoom, active, pressed);
         self.fade.is_some()
     }
 
@@ -715,14 +731,24 @@ impl Framed {
         // The region is kept from the frame's corner, and asked for
         // from the surface's.
         let region = layout.region.map(|region| zoom.rect(region.moved(-surface.x, -surface.y)));
+        let glass = layout.glass.map_or(0, |glass| zoom.pixels(glass.h));
         Layout::of(theme, zoom.size((surface.w, surface.h)), layout.shape, layout.bar, region)
+            .extended(glass)
     }
 
     /// Draws the strips anew if they do not show the frame already as
     /// it is to look on a screen at `zoom`: of the window the person
-    /// works in or not, with its buttons as far lit as they are and
-    /// `pressed` held down. Returns whether they were drawn.
-    fn draw(&mut self, dress: &Dress, zoom: Zoom, active: bool, pressed: Option<Button>) -> bool {
+    /// works in or not, with its app's icon of `icons`, its buttons as far
+    /// lit as they are and `pressed` held down. Returns whether they were
+    /// drawn.
+    fn draw(
+        &mut self,
+        dress: &Dress,
+        icons: &mut Icons,
+        zoom: Zoom,
+        active: bool,
+        pressed: Option<Button>,
+    ) -> bool {
         let theme = dress.theme.zoomed(zoom);
         let layout = self.laid_for(&theme, zoom);
         let (elevated, developed, lit) = (self.elevated, self.developed, self.lit);
@@ -730,6 +756,7 @@ impl Framed {
             let bar = TitleBar::of(&self.window);
             (bar.hints().edited, bar.above())
         };
+        let icon = self.launcher.as_ref().and_then(|app| icons.show(app, theme.icon_side, false));
         let title = self.title_shown();
         let before = self.shown.as_ref();
         let framed = before.is_some_and(|shown| {
@@ -738,6 +765,7 @@ impl Framed {
         let titled = before.is_some_and(|shown| shown.title == *title);
         let beside_as_before = before.is_some_and(|shown| {
             shown.acting == self.acting
+                && shown.icon == icon
                 && shown.edited == edited
                 && shown.kept == kept
                 && shown.lit == lit
@@ -747,8 +775,18 @@ impl Framed {
             return false;
         }
         let (title, acting) = (title.into_owned(), named(self.acting.as_ref()));
-        let look =
-            Look { title: &title, acting, active, elevated, developed, edited, kept, lit, pressed };
+        let look = Look {
+            title: &title,
+            acting,
+            active,
+            icon: icon.as_deref(),
+            elevated,
+            developed,
+            edited,
+            kept,
+            lit,
+            pressed,
+        };
         let anew = match (framed, beside_as_before) {
             (false, _) => Anew::Frame,
             // The mark of an AI client follows the title.
@@ -771,6 +809,7 @@ impl Framed {
                 title: "",
                 acting: None,
                 active,
+                icon: None,
                 elevated,
                 developed,
                 edited: false,
@@ -788,8 +827,18 @@ impl Framed {
         }
         self.keep_mark(mark);
         let acting = self.acting.clone();
-        self.shown =
-            Some(Shown { zoom, drawn: layout, title, acting, active, edited, kept, lit, pressed });
+        self.shown = Some(Shown {
+            zoom,
+            drawn: layout,
+            title,
+            acting,
+            icon,
+            active,
+            edited,
+            kept,
+            lit,
+            pressed,
+        });
         true
     }
 
@@ -805,6 +854,7 @@ impl Framed {
             title: &shown.title,
             acting: named(shown.acting.as_ref()),
             active,
+            icon: shown.icon.as_deref(),
             elevated: self.elevated,
             developed: self.developed,
             edited: shown.edited,
@@ -817,20 +867,17 @@ impl Framed {
         self.draw_under(&theme, active);
     }
 
-    /// Draws the bar under a shared bar's region from `theme`, the
-    /// theme in the pixels the frame is drawn for, of the window the
-    /// person works in or not, or takes it away with the region.
+    /// Draws the frame under the parts of the surface that lie over it
+    /// ([`Layout::over_frame`]) from `theme`, the theme in the pixels the
+    /// frame is drawn for, of the window the person works in or not.
     fn draw_under(&mut self, theme: &Theme, active: bool) {
         let (zoom, layout) = (self.zoom, self.drawn);
-        let Some(rect) = layout.region else {
-            self.under = None;
-            return;
-        };
         // The fill is the same whatever the title and the buttons are.
         let look = Look {
             title: "",
             acting: None,
             active,
+            icon: None,
             elevated: self.elevated,
             developed: self.developed,
             edited: false,
@@ -838,14 +885,19 @@ impl Framed {
             lit: Lit::NONE,
             pressed: None,
         };
-        // The region is in the bar, which the first strip holds.
+        // What lies beneath the first strip is known for these too
+        // ([`Framed::bands`]).
         let beneath = self.beneath.first();
-        self.under.get_or_insert_default().draw(zoom, rect, |canvas| match beneath {
-            Some(beneath) => {
-                window_frame::draw::under_region_over(theme, &layout, &look, beneath, canvas);
-            }
-            None => window_frame::draw::under_region(theme, &layout, &look, canvas),
-        });
+        let parts: Vec<Rect> = layout.over_frame().collect();
+        self.under.resize_with(parts.len(), Picture::default);
+        for (part, rect) in self.under.iter_mut().zip(parts) {
+            part.draw(zoom, rect, |canvas| match beneath {
+                Some(beneath) => {
+                    window_frame::draw::under_region_over(theme, &layout, &look, beneath, canvas);
+                }
+                None => window_frame::draw::under_region(theme, &layout, &look, canvas),
+            });
+        }
     }
 }
 
@@ -940,6 +992,8 @@ pub struct Windows {
     arranged: BTreeMap<String, arrange::Arranged>,
     /// What has windows elsewhere than in their own places ([`views`]).
     pub views: views::Views,
+    /// The icons of the apps that have windows.
+    icons: Icons,
 }
 
 impl Windows {
@@ -1796,8 +1850,9 @@ impl Windows {
     /// it now.
     fn layout_of(theme: &Theme, window: &Window, shape: Shape) -> Layout {
         let size = window.geometry().size;
-        let (bar, region) = TitleBar::of(window).drawn();
-        Layout::of(theme, (size.w, size.h), shape, bar, region)
+        let drawn = TitleBar::of(window);
+        let (bar, region) = drawn.drawn();
+        Layout::of(theme, (size.w, size.h), shape, bar, region).extended(drawn.glass())
     }
 
     /// Where the corner of a frame `frame` wide and high first goes on
@@ -1879,6 +1934,8 @@ impl Windows {
             title,
             acting: None,
             mark: None,
+            launcher: None,
+            named: false,
             elevated: elevated(&window),
             developed: developed(&window),
             restore: Restore::default(),
@@ -1894,7 +1951,7 @@ impl Windows {
             zoom: Zoom::ONE,
             drawn: layout,
             strips: Vec::new(),
-            under: None,
+            under: Vec::new(),
             halo: Vec::new(),
             beneath: Vec::new(),
             seen: None,
@@ -1939,6 +1996,7 @@ impl Windows {
         self.space.unmap_elem(window);
         let parent = self.parent(window).cloned();
         self.framed.retain(|framed| framed.window != *window);
+        self.forget_icons();
         for orphan in self.orphaned(window, parent.as_ref()) {
             self.committed(&orphan);
         }
@@ -1954,7 +2012,10 @@ impl Windows {
             .filter(|framed| !framed.window.alive())
             .map(|framed| (framed.window.clone(), framed.parent.clone()))
             .collect();
-        self.framed.retain(|framed| framed.window.alive());
+        if !dead.is_empty() {
+            self.framed.retain(|framed| framed.window.alive());
+            self.forget_icons();
+        }
         // The window a dead one was a dialog of may be dead too.
         let alive = |parent: &Option<Window>| {
             let mut up = parent.clone();
@@ -2520,6 +2581,7 @@ impl Windows {
         let still = self.still;
         let screens = self.zoomed();
         let mut changed = self.settle_views();
+        let mut icons = std::mem::take(&mut self.icons);
         for framed in self.with_drawn_frames() {
             // A frame is drawn for the screen most of its window is
             // on, the screen its program is told to draw for.
@@ -2530,8 +2592,10 @@ impl Windows {
             let (hot, pressed) = (of(hot), of(pressed));
             let active = active == Some(&framed.window);
             framed.light(hot, still);
-            changed |= framed.draw(&dress, zoom, active, pressed) | framed.fade.is_some();
+            changed |=
+                framed.draw(&dress, &mut icons, zoom, active, pressed) | framed.fade.is_some();
         }
+        self.icons = icons;
         changed | self.settle_veils()
     }
 
@@ -2541,9 +2605,11 @@ impl Windows {
     pub fn fade(&mut self, now_ns: u64) -> bool {
         let dress = self.dress.clone();
         let mut fades = false;
+        let mut icons = std::mem::take(&mut self.icons);
         for framed in self.with_drawn_frames() {
-            fades |= framed.fade(&dress, now_ns);
+            fades |= framed.fade(&dress, &mut icons, now_ns);
         }
+        self.icons = icons;
         fades
     }
 }

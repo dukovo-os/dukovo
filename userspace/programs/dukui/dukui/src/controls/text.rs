@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
-use dukui_text::{Laid, Options, TextAlign, TextStyle, Truncate};
+use dukui_text::{Direction, Laid, Options, TextAlign, TextStyle, Truncate, Weight};
 use dukui_tokens::Token;
 
 use super::look::{text_options, underline};
@@ -60,6 +60,7 @@ enum Tone {
     Instruction,
     Category,
     Caption,
+    Link,
 }
 
 impl Tone {
@@ -69,6 +70,7 @@ impl Tone {
             Tone::Instruction => Token::Instruction,
             Tone::Category => Token::Category,
             Tone::Caption => Token::Muted,
+            Tone::Link => Token::Link,
         }
     }
 }
@@ -82,6 +84,9 @@ pub(crate) struct WordsKind {
     level: Option<u8>,
     options: Options,
     marks: Vec<(Range<usize>, Mark)>,
+    /// The color of the texts that a message is filled in with, where it is
+    /// not that of the rest.
+    filled_in: Option<Token>,
 }
 
 impl WordsKind {
@@ -106,6 +111,7 @@ pub fn text(words: impl Into<Text>) -> Words {
         level: None,
         options: Options::default(),
         marks: Vec::new(),
+        filled_in: None,
     };
     Words(kind, MadeAt::here())
 }
@@ -148,6 +154,14 @@ impl Words {
     #[must_use]
     pub fn caption(self) -> Words {
         self.role(TextStyle::caption(), Tone::Caption, None)
+    }
+
+    /// The color of a link, in the size it has: for words inside something
+    /// that is pressed as a whole.
+    #[must_use]
+    pub fn link(mut self) -> Words {
+        self.0.tone = Tone::Link;
+        self
     }
 
     /// The same words in the muted color, for what stands beside what
@@ -219,7 +233,21 @@ impl Words {
     /// character boundary of the text shown.
     #[must_use]
     pub fn marked(mut self, ranges: impl IntoIterator<Item = Range<usize>>, mark: Mark) -> Words {
-        self.0.marks.extend(ranges.into_iter().map(|range| (range, mark)));
+        for range in ranges {
+            if mark == Mark::Strong {
+                self.0.options.weights.push((range.clone(), Weight::Bold));
+            }
+            self.0.marks.push((range, mark));
+        }
+        self
+    }
+
+    /// Draws the texts that the message is filled in with, such as the names
+    /// of files and places, in the color `token`, wherever a translation puts
+    /// them. Its numbers stay in the color of the rest.
+    #[must_use]
+    pub fn filled_in(mut self, token: Token) -> Words {
+        self.0.filled_in = Some(token);
         self
     }
 }
@@ -250,6 +278,8 @@ struct WordsWidget {
     string: String,
     /// The translations `string` was formatted in.
     translations: Rc<Translations>,
+    /// Where in `string` the texts are that have a color of their own.
+    filled_in: Vec<Range<usize>>,
     laid: Option<Arc<Laid>>,
 }
 
@@ -257,7 +287,41 @@ impl WordsWidget {
     fn new(kind: WordsKind, env: &Env) -> WordsWidget {
         let string = env.text(&kind.text);
         check_marks(&string, &kind.marks);
-        WordsWidget { kind, string, translations: Rc::clone(&env.translations), laid: None }
+        let filled_in = filled_in(&kind, &string, env);
+        let translations = Rc::clone(&env.translations);
+        WordsWidget { kind, string, translations, filled_in, laid: None }
+    }
+
+    /// Draws the letters: those that the message is filled in with in their
+    /// own color, if they have one.
+    fn paint_letters(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, laid: &Laid) {
+        let (origin, ink) = (cx.bounds().origin, cx.ink(self.kind.tone.token()));
+        let Some(token) = self.kind.filled_in.filter(|_| !self.filled_in.is_empty()) else {
+            laid.paint(painter, origin, ink, Antialias::Gray);
+            return;
+        };
+        let ends = self.filled_in.iter().map(|range| range.end);
+        let starts = self.filled_in.iter().map(|range| range.start);
+        let between = std::iter::once(0).chain(ends).zip(starts.chain([self.string.len()]));
+        let between = between.map(|(from, to)| (from..to, ink));
+        let own = self.filled_in.iter().map(|range| (range.clone(), cx.ink(token)));
+        for (range, color) in between.chain(own) {
+            for rect in laid.range_rects(range) {
+                let at = Point::new(origin.x + rect.left(), origin.y + rect.top());
+                let letters = Rect::new(at, rect.size);
+                painter.clip(&letters, |painter| {
+                    laid.paint(painter, origin, color, Antialias::Gray);
+                });
+            }
+        }
+    }
+}
+
+/// Where in `string` the texts are that `kind` gives a color of their own.
+fn filled_in(kind: &WordsKind, string: &str, env: &Env) -> Vec<Range<usize>> {
+    match kind.filled_in {
+        Some(_) => env.translations.filled_in(&kind.text, string),
+        None => Vec::new(),
     }
 }
 
@@ -282,6 +346,7 @@ impl AnyWidget for WordsWidget {
         self.string = cx.env.text(&kind.text);
         self.translations = Rc::clone(&cx.env.translations);
         check_marks(&self.string, &kind.marks);
+        self.filled_in = filled_in(kind, &self.string, cx.env);
         self.kind = kind.clone();
         cx.relayout();
     }
@@ -291,18 +356,23 @@ impl AnyWidget for WordsWidget {
         let width = room.max.width.is_finite().then_some(room.max.width);
         let scale = cx.scale();
         let first = cx.shaper().layout(&self.string, &self.kind.style, &options, width, scale);
-        let one_line = first.lines().len() <= 1;
+        // Only the text's own ends break its lines: it is as wide as the
+        // widest of them, and not as the room, which text that was wrapped
+        // takes.
+        let unwrapped = first.lines().len() <= self.string.split('\n').count();
         let own = (first.size().width * scale).ceil() / scale;
         let boxed = own.max(room.min.width);
-        let laid = if one_line && (width.is_some() || boxed > own) {
-            // A line that fits is laid out again at the width of the box it
-            // is drawn in, which aligns it in that box.
+        // Lines that fit are laid out again at the width of the box they are
+        // drawn in, which aligns them in that box; those at the left of any
+        // box are there already.
+        let left = options.align == TextAlign::Start && options.direction == Direction::LeftToRight;
+        let laid = if unwrapped && !left && (width.is_some() || boxed > own) {
             cx.shaper().layout(&self.string, &self.kind.style, &options, Some(boxed), scale)
         } else {
             first
         };
         let size = match width {
-            Some(width) if !one_line => Size::new(width, laid.size().height),
+            Some(width) if !unwrapped => Size::new(width, laid.size().height),
             _ => laid.size(),
         };
         self.laid = Some(laid);
@@ -321,7 +391,7 @@ impl AnyWidget for WordsWidget {
         for (range, _) in self.kind.marks.iter().filter(|(_, mark)| *mark == Mark::Underline) {
             underline(painter, laid, origin, range.clone(), ink);
         }
-        laid.paint(painter, origin, ink, Antialias::Gray);
+        self.paint_letters(cx, painter, laid);
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
@@ -372,4 +442,13 @@ fn paint_marks(
 pub(super) fn laid(widget: &dyn AnyWidget) -> Option<Arc<Laid>> {
     let widget: &dyn Any = widget;
     widget.downcast_ref::<WordsWidget>().and_then(|words| words.laid.clone())
+}
+
+/// Where the words of `widget` are from its corner, when it is a text: a
+/// text may be given more room than its words need.
+pub(crate) fn extent(widget: &dyn AnyWidget) -> Option<Rect> {
+    let widget: &dyn Any = widget;
+    let words = widget.downcast_ref::<WordsWidget>()?;
+    let lines = words.laid.as_ref()?.range_rects(0..words.string.len());
+    lines.into_iter().reduce(|one, other| one.union(&other))
 }

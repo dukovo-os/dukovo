@@ -12,14 +12,13 @@
 //! Over those are the models of the panels, which say what a panel shows
 //! and take what was pressed: the taskbar's buttons ([`taskbar`]), the
 //! Super menu ([`super_menu`]), the right-press menus ([`menus`]), what is
-//! asked of the sign-in service ([`session`]), the Run box ([`run`]),
-//! removing an app ([`uninstall`]), what was copied ([`copies`]), the
-//! notice of the first time ([`first_time`]), the icons on the desktop
-//! ([`desktop_icons`]) and the views over the windows ([`views`]): Alt+Tab
-//! ([`switcher`]), Spread ([`spread`]) and the desktops' overview
-//! ([`overview`]), whose names [`desktops`] keeps. None of these draws a
-//! widget or opens a window. Where a file or a socket is, the caller says:
-//! the system's places are constants beside what reads them.
+//! asked of the sign-in service ([`session`]), the Run box ([`run`]), what
+//! was copied ([`copies`]), the notice of the first time ([`first_time`]),
+//! the icons on the desktop ([`desktop_icons`]) and the views over the
+//! windows ([`views`]): Alt+Tab ([`switcher`]), Spread ([`spread`]) and the
+//! desktops' overview ([`overview`]), whose names [`desktops`] keeps. None of
+//! these draws a widget or opens a window. Where a file or a socket is, the
+//! caller says: the system's places are constants beside what reads them.
 //!
 //! What is on the screen: one [`desk`] holds the state, the [`panels`] read
 //! it and send it what was pressed, and [`look`] has how they are drawn.
@@ -34,6 +33,7 @@ pub mod copies;
 pub mod desk;
 pub mod desktop_icons;
 pub mod desktops;
+pub mod files;
 pub mod first_time;
 pub mod icons;
 pub mod log;
@@ -61,7 +61,7 @@ pub mod super_menu;
 pub mod switcher;
 pub mod taskbar;
 pub mod text;
-pub mod uninstall;
+mod title_icons;
 pub mod usage;
 pub mod views;
 pub mod wallpaper;

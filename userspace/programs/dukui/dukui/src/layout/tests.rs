@@ -165,6 +165,16 @@ fn text_shortens_before_anything_is_clipped() {
     assert!(log::take().is_empty(), "nothing is clipped");
 }
 
+/// Expects one line in the log: that a `kind` does not fit, as `how` says,
+/// with the place in the code that made it.
+#[track_caller]
+fn expect_clipped(kind: &str, how: &str) {
+    let lines = log::take();
+    let [line] = &lines[..] else { panic!("one line, not {lines:?}") };
+    assert!(line.starts_with(&format!("{kind}, made at dukui/")), "{line}");
+    assert!(line.ends_with(how), "{line}");
+}
+
 #[test]
 fn shrink_children_are_clipped_from_the_end_and_logged_once() {
     let view = || row![probe(60.0, 10.0), probe(60.0, 10.0)].spacing(0.0);
@@ -173,7 +183,7 @@ fn shrink_children_are_clipped_from_the_end_and_logged_once() {
     assert_eq!(place(&window, &[1]), rect(60.0, 0.0, 40.0, 10.0));
     let end = window.node(&[1]).unwrap();
     assert_eq!(overflow(end), Some(Size::new(60.0, 10.0)), "the end is clipped");
-    assert_eq!(log::take(), ["probe needs 60.0 by 10.0 px and has 40.0 by 10.0; it is clipped"]);
+    expect_clipped("probe", "needs 60.0 by 10.0 px and has 40.0 by 10.0; it is clipped");
     window.layout(Size::new(90.0, 10.0));
     assert_eq!(place(&window, &[1]).width(), 30.0);
     assert!(log::take().is_empty(), "an element is logged once");
@@ -197,7 +207,7 @@ fn fixed_lengths_are_never_clipped_so_the_line_overflows() {
     let window = shown(&row![fixed(), fixed()].spacing(0.0), 100.0, 10.0);
     assert_eq!(place(&window, &[1]), rect(60.0, 0.0, 60.0, 10.0));
     assert_eq!(overflow(window.node(&[]).unwrap()), Some(Size::new(120.0, 10.0)));
-    assert_eq!(log::take(), ["row needs 120.0 by 10.0 px and has 100.0 by 10.0; it is clipped"]);
+    expect_clipped("row", "needs 120.0 by 10.0 px and has 100.0 by 10.0; it is clipped");
 }
 
 /// A layout that measures its first child under three widths.

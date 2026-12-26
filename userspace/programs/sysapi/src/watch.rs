@@ -46,6 +46,9 @@ const OF_FILE: u32 = IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_DELETE_SELF | I
 /// What changes of a folder's: the names in it, and its own.
 const OF_FOLDER: u32 =
     IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF;
+/// What changes of the files in a folder: what they hold, their times and
+/// rights.
+const OF_ITS_FILES: u32 = IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE;
 
 /// The bytes of a `struct inotify_event` before the name.
 const HEADER: usize = 16;
@@ -116,15 +119,18 @@ impl Watch {
         self.add(path, OF_FOLDER | IN_ONLYDIR)
     }
 
-    /// Watches the names in the folder at `path`, as [`Watch::folder`] does,
-    /// and writes to the files in it, but not what is in the folders in it.
-    /// A file that is written is told with its name, as [`Changed::Of`].
+    /// Watches the names in the folder at `path` as [`Watch::folder`] does,
+    /// and what is written to the files in it, their times and rights, but
+    /// not what is in the folders in it. A file that is written is told with
+    /// its name, as [`Changed::Of`]. One that a program writes to all the
+    /// time tells of itself all the time, so whoever watches takes the
+    /// changes in turns.
     ///
     /// # Errors
     ///
     /// As [`Watch::folder`].
     pub fn folder_and_files(&self, path: &Path) -> io::Result<Watched> {
-        self.add(path, OF_FOLDER | IN_MODIFY | IN_CLOSE_WRITE | IN_ONLYDIR)
+        self.add(path, OF_FOLDER | OF_ITS_FILES | IN_ONLYDIR)
     }
 
     /// Watches what is at `path` itself, a symbolic link and not what it
@@ -277,7 +283,8 @@ fn parse(mut bytes: &[u8], found: &mut Vec<Changed>) {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::symlink;
+    use std::io::Write;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::PathBuf;
     #[cfg(feature = "tokio")]
     use std::time::Duration;
@@ -320,8 +327,29 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_with_its_files_tells_of_writes_to_them_too() {
+    fn a_folder_with_its_files_tells_of_writes_and_new_rights() {
         let folder = Folder::new("files");
+        let path = folder.0.join("plans");
+        fs::write(&path, "one").unwrap();
+        let (names, both) = (Watch::new().unwrap(), Watch::new().unwrap());
+        names.folder(&folder.0).unwrap();
+        let watched = both.folder_and_files(&folder.0).unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b", two").unwrap();
+        assert_eq!(both.changes().unwrap(), [of(watched, "plans")]);
+        drop(file);
+        assert_eq!(both.changes().unwrap(), [of(watched, "plans")]);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(both.changes().unwrap(), [of(watched, "plans")]);
+        assert_eq!(names.changes().unwrap(), []);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(both.changes().unwrap(), [of(watched, "plans")]);
+        assert_eq!(names.changes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_folder_with_its_files_tells_nothing_of_the_folders_in_it() {
+        let folder = Folder::new("below");
         fs::write(folder.0.join("plans"), "one").unwrap();
         fs::create_dir(folder.0.join("below")).unwrap();
         let watch = Watch::new().unwrap();

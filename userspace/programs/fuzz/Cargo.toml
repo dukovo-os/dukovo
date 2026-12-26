@@ -6,10 +6,12 @@
 # (radix-bpf: packet filters and seccomp filters, ADRs 0346 and 0623), of
 # Hull's seccomp profiles (ADR 0637), of the MCP server's messages (ADR
 # 0692), of what actionsd(8) reads from apps and clients and writes for
-# the window server (ADRs 1048 and 1098), and of the desktop's settings
-# file (ADR 1207), launchers (ADR 1203) and own launchers, run by `./ob test fuzz` with cargo-fuzz on the pinned
-# nightly. They build on the host, in a workspace and with a Cargo.lock of
-# their own, apart from the programs' for Radix and from their host builds.
+# the window server (ADRs 1048 and 1098), of the settings files of the
+# desktop and of the file manager (ADR 1207), of launchers (ADR 1203) and own
+# launchers, and of what the programs that work on files read of each other
+# (ADR 1224), run by `./ob test fuzz` with cargo-fuzz on the pinned nightly.
+# They build on the host, in a workspace and with a Cargo.lock of their own,
+# apart from the programs' for Radix and from their host builds.
 
 [package]
 name = "update-fuzz"
@@ -32,6 +34,7 @@ dukui-render = { path = "../dukui/dukui-render" }
 dukui-actions-protocol = { path = "../dukui/dukui-actions-protocol" }
 dukui-text = { path = "../dukui/dukui-text", features = ["testing"] }
 fatmap = { path = "../../../boot/fatmap" }
+file-work = { path = "../file-work" }
 font-index = { path = "../font-index" }
 # The seeds of `dukui-image`: animated GIF and APNG, as dukui-render
 # writes neither.
@@ -44,6 +47,7 @@ mcp = { path = "../mcp" }
 moxcms = { version = "0.9.3", default-features = false }
 notifications = { path = "../notifications" }
 png = "0.18.1"
+radix-abi = { path = "../../../kernel/abi" }
 radix-bpf = { path = "../../../kernel/lib/bpf" }
 radix-linux = { path = "../../../kernel/lib/linux" }
 ring = "0.17.14"
@@ -256,6 +260,20 @@ bench = false
 [[bin]]
 name = "desktop-json"
 path = "fuzz_targets/desktop-json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file-work"
+path = "fuzz_targets/file-work.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "files-json"
+path = "fuzz_targets/files-json.rs"
 test = false
 doc = false
 bench = false

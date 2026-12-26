@@ -202,6 +202,21 @@ fn a_text_wraps_to_its_width_and_ends_with_an_ellipsis_when_asked() {
 }
 
 #[test]
+fn lines_that_no_width_broke_take_the_width_of_the_widest() {
+    let words = "budget.ods\nSpreadsheet, 48 KB\nToday";
+    let widest = shaper().layout(words, &TextStyle::body(), &Options::default(), None, 1.0);
+    for direction in [Direction::LeftToRight, Direction::RightToLeft] {
+        let mut env = env();
+        env.direction = direction;
+        let window = shown_in(env, &col![text(Text::verbatim(words))], 400.0, 200.0);
+        let size = place(&window, &[0]).size;
+        let more = size.width - widest.size().width;
+        assert!(more.abs() < 1.0, "{direction:?}: {more} wider, and not to a device pixel");
+        assert_eq!(size.height, 57.0, "three lines");
+    }
+}
+
+#[test]
 fn the_roles_set_the_size_of_the_type() {
     let height = |element: E| place(&shown(&element), &[0]).height();
     assert_eq!(height(col![text(Text::verbatim("Title")).heading()]), 22.0);
@@ -397,6 +412,24 @@ fn a_line_is_drawn_under_the_underlined_letters_alone() {
     let (from, to) = (changed[0], changed[changed.len() - 1]);
     assert_eq!((from.0, from.1), (0, to.1), "one line from the first letter");
     assert!((15..25).contains(&to.0), "to the end of the second, not {}", to.0);
+}
+
+#[test]
+fn what_a_message_is_filled_in_with_has_a_color_of_its_own() {
+    let words = || {
+        let to = Text::message_in("test-to", "test-to = HH { $to }\n").arg("to", "HH");
+        text(to).style(TextStyle::body().size(30.0))
+    };
+    let view = col![words().filled_in(Token::Bad)];
+    let mut windows = [col![words()], view].map(|view| shown_in(env(), &view, 160.0, 50.0));
+    let [plain, colored] = windows.each_mut().map(|window| pixels(window, 160, 50));
+    let changed: Vec<u16> = (0..160)
+        .filter(|&x| (0..50).any(|y| pixel(&plain, 160, x, y) != pixel(&colored, 160, x, y)))
+        .collect();
+    // The second word alone: the first ends well before the middle.
+    assert!(changed[0] > 45, "from {}", changed[0]);
+    let bad = token(Resolved::built_in(), "bad");
+    assert!((0..160).any(|x| (0..50).any(|y| near(pixel(&colored, 160, x, y), bad))));
 }
 
 // Images.

@@ -317,7 +317,8 @@ impl ComboWidget {
     fn rows(&self, light: &Light) -> Vec<Row> {
         if self.words.is_empty() {
             let words = self.nothing.clone();
-            return vec![Row { words, icon: None, lit: false, held: false, place: None }];
+            let (lit, held) = (false, false);
+            return vec![Row { words, icon: None, lit, held, place: None, key: None }];
         }
         (light.top..self.words.len().min(light.top + ROWS))
             .map(|at| Row {
@@ -326,6 +327,7 @@ impl ComboWidget {
                 lit: at == light.at,
                 held: self.kind.chosen == Some(at),
                 place: Some((at + 1, self.words.len())),
+                key: None,
             })
             .collect()
     }
@@ -370,7 +372,9 @@ impl AnyWidget for ComboWidget {
             }
             self.version += 1;
         }
-        if words != self.words {
+        // The words in the box are laid out with it, so another choice is
+        // laid out anew also where the list stays as it is.
+        if words != self.words || kind.chosen != chosen {
             cx.relayout();
         } else if changed || available != self.shown.available {
             cx.repaint();

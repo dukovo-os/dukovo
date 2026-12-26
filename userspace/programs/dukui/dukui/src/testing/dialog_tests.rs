@@ -17,6 +17,7 @@ use crate::access::Role;
 use crate::command::AnyCommand;
 use crate::dialog::{Default, Dialog, Order, dialog, order, task_dialog};
 use crate::element::IntoElement;
+use crate::layout::{Arrangement, arrange};
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::Env;
 use crate::{
@@ -129,6 +130,10 @@ enum Shows {
     Marked,
     Danger,
     Task,
+    Picture,
+    /// More than a small screen shows.
+    Long,
+    Wide,
     Told,
 }
 
@@ -146,6 +151,9 @@ impl Editor {
     fn dialog(&self) -> Option<Dialog<Doc>> {
         match self.shows {
             Shows::Nothing => None,
+            Shows::Wide => {
+                Some(dialog(text(Text::verbatim("Names"))).width(500.0).on_cancel(Doc::Save))
+            }
             Shows::Save => Some(
                 dialog(col![text(Text::verbatim("File name")), text_field(&self.name, Doc::Name)])
                     .button(Doc::Save)
@@ -162,6 +170,27 @@ impl Editor {
             Shows::Danger => Some(
                 task_dialog(Text::verbatim("Wipe it?")).button(Doc::Wipe).on_cancel(Doc::KeepOpen),
             ),
+            Shows::Picture => Some(
+                task_dialog(Text::verbatim("Wipe it for good?"))
+                    .icon("user-trash")
+                    .content(Text::verbatim("It cannot be brought back."))
+                    .button(Doc::Wipe)
+                    .on_cancel(Doc::KeepOpen)
+                    .cancel_words(Text::verbatim("Keep it")),
+            ),
+            Shows::Long => {
+                let field = |name| {
+                    let field = text_field(&self.name, Doc::Name).into_element();
+                    field.accessible_name(Text::verbatim(name))
+                };
+                let lines = (0..30).map(|line| text(Text::data(&format!("Line {line}"))));
+                let lines = arrange(Arrangement::Col, lines.map(IntoElement::into_element));
+                Some(
+                    dialog(col![field("First"), lines, field("Last")])
+                        .button(Doc::Save)
+                        .on_cancel(Doc::KeepOpen),
+                )
+            }
             Shows::Task => Some(
                 task_dialog(Text::verbatim("Save changes?"))
                     .content(Text::verbatim("They will be lost otherwise."))
@@ -239,15 +268,15 @@ fn place(tree: &WindowTree, path: &[usize]) -> Rect {
 
 #[test]
 fn the_first_button_is_the_default_and_the_style_orders_the_row() {
-    // The content, the row of buttons: [0, 2] is its place, and Cancel is
-    // the third of its children.
+    // The row of buttons is the first of what stands under the content, and
+    // Cancel is the third of its children.
     let horizon = laid(DesktopStyle::Horizon, Shows::Marked);
     let (save, discard, cancel) =
-        (place(&horizon, &[0, 1, 0]), place(&horizon, &[0, 1, 1]), place(&horizon, &[0, 1, 2]));
+        (place(&horizon, &[1, 0, 0]), place(&horizon, &[1, 0, 1]), place(&horizon, &[1, 0, 2]));
     assert!(save.left() < discard.left() && discard.left() < cancel.left(), "{save:?}");
     let meridian = laid(DesktopStyle::Meridian, Shows::Marked);
     let (save, discard, cancel) =
-        (place(&meridian, &[0, 1, 0]), place(&meridian, &[0, 1, 1]), place(&meridian, &[0, 1, 2]));
+        (place(&meridian, &[1, 0, 0]), place(&meridian, &[1, 0, 1]), place(&meridian, &[1, 0, 2]));
     assert!(cancel.left() < discard.left() && discard.left() < save.left(), "{save:?}");
 }
 
@@ -292,6 +321,19 @@ fn the_dialog_is_attached_modal_and_takes_the_focus_on_its_first_field() {
     let window = app.engine().window();
     assert_eq!(shell, Some(dukui_platform::Role::Dialog { parent: window, modal: true }));
     assert_eq!(focused(&mut app).as_deref(), Some("Name"));
+}
+
+#[test]
+fn one_escape_closes_a_dialog_over_what_the_pointer_rests_on() {
+    let mut app = editor(Shows::Nothing);
+    app.hover(Role::Button, "Danger");
+    app.advance(Duration::from_secs(2));
+    assert_eq!(app.surfaces().len(), 1, "the button behind has its tip");
+    app.run(Doc::Close);
+    app.advance(Duration::from_secs(2));
+    assert_eq!(app.surfaces().len(), 1, "the dialog alone is open");
+    app.press("Escape");
+    assert_eq!(ran().last(), Some(&"doc.keep-open"), "the dialog heard the first Escape");
 }
 
 #[test]
@@ -468,6 +510,16 @@ fn a_dialog_is_its_own_width_in_a_wide_window_and_the_window_s_in_a_narrow_one()
 }
 
 #[test]
+fn a_dialog_with_a_list_is_as_wide_as_it_says_in_a_wide_window() {
+    let mut app = editor(Shows::Wide);
+    app.resize(800, 600);
+    let dialog = app.surfaces()[0].0;
+    assert_eq!(app.surface_size(dialog).expect("the dialog is configured").0, 528);
+    app.resize(400, 600);
+    assert_eq!(app.surface_size(dialog).expect("the dialog is configured").0, 378);
+}
+
+#[test]
 fn a_command_link_reads_its_description_and_the_verification_sends_its_value() {
     let mut app = editor(Shows::Task);
     app.show();
@@ -608,6 +660,23 @@ fn golden_task_dialog() {
 }
 
 #[test]
+fn a_dialog_says_in_its_own_words_what_stays_as_it_is() {
+    let mut app = editor(Shows::Picture);
+    app.show();
+    assert_eq!(focused(&mut app).as_deref(), Some("Keep it"));
+    app.click(Role::Button, "Keep it");
+    assert_eq!(ran(), ["doc.keep-open"]);
+    app.expect_none(Role::Button, "Cancel");
+}
+
+#[test]
+fn golden_dialog_with_a_picture() {
+    let mut app = editor(Shows::Picture);
+    app.resize(440, 300);
+    app.snapshot_in("dialog-picture", Variants::ALL);
+}
+
+#[test]
 fn golden_confirm_dialog() {
     let mut app = editor(Shows::Nothing);
     app.resize(440, 300);
@@ -643,4 +712,25 @@ fn a_dialog_open_when_the_window_first_shows_has_its_initial_focus() {
     assert_eq!(focused(&mut app).as_deref(), Some("Name"), "the field comes first");
     app.press("Escape");
     assert_eq!(focused(&mut app), None, "nothing had the focus behind the dialog");
+}
+
+#[test]
+fn a_dialog_taller_than_the_screen_scrolls_and_keeps_its_buttons_in_sight() {
+    let mut app = editor(Shows::Long);
+    let bottom = |app: &mut TestApp, role, name: &str| {
+        let [_, y, _, height] = app.find(role, name).place().expect("it is laid out");
+        y + height
+    };
+    let save = bottom(&mut app, Role::Button, "Save");
+    assert!(save > 600, "the button ends at {save}, under all there is");
+    app.set_room(640, 400);
+    app.resize(640, 360);
+    let save = bottom(&mut app, Role::Button, "Save");
+    assert!((360..=400).contains(&save), "the button ends at {save} of 400");
+    assert!(bottom(&mut app, Role::TextField, "Last") > save, "the last field is out of sight");
+    // The keyboard brings what it goes to into sight.
+    app.press("Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("Last"));
+    let last = bottom(&mut app, Role::TextField, "Last");
+    assert!(last < save, "the field ends at {last}, over the button that ends at {save}");
 }

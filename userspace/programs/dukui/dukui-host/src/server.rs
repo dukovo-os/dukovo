@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use dukui_platform::present::stride_of;
 use dukui_platform::{
-    Claim, Commit, CursorShape, Event, FrameTiming, Hints, KeyEvent, Limits, Look, Offer,
-    Placement, PlatformError, Role, Scheme, Size, TextInputState, Waker, WindowId, WindowOptions,
-    WindowState,
+    Claim, Commit, CursorShape, Event, FrameState, FrameTiming, Hints, KeyEvent, Limits, Look,
+    Offer, Placement, PlatformError, Role, Scheme, Size, TextInputState, Waker, WindowId,
+    WindowOptions, WindowState,
 };
 use window_frame::{Bar, Colour, Margins, Rect, Shape, Theme, Zoom, theme};
 
@@ -929,6 +929,8 @@ impl Server {
             suspended: !self.seen || self.hidden(id),
             resizing: window.resizing,
             above: window.above,
+            // The frame draws every title bar whole, above the window.
+            frame: FrameState::default(),
         }
     }
 

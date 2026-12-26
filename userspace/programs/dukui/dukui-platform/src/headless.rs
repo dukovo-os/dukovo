@@ -44,7 +44,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use reading::tree::{Tree, Update};
+use reading::tree::{Say, Tree, Update};
 use window_protocols::accessibility::Action;
 
 use crate::access::{Listener, WHOLE_MOST};
@@ -53,9 +53,10 @@ use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
-    Area, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, Hints, Interest, Limits,
-    Placement, Platform, PlatformError, Rect, Role, Shortcut, Size, Spots, TextInputEvent,
-    TextInputState, Wait, Why, WindowId, WindowOptions, WindowState,
+    Area, BarRoom, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameState,
+    Hints, Interest, Limits, OverFrame, Placement, Platform, PlatformError, Rect, Role, Shortcut,
+    Size, Spots, TextInputEvent, TextInputState, Wait, Why, WindowAnswer, WindowId, WindowOptions,
+    WindowState,
 };
 
 mod drag;
@@ -92,6 +93,8 @@ struct Screenless {
     listener: Listener,
     /// The window's tree as a reader that listens keeps it.
     tree: Tree,
+    /// What the reader was asked to say that no node of the tree is.
+    heard: Vec<Say>,
     role: Role,
     /// Where a popup is against its parent, or a panel among the screens.
     place: Option<Area>,
@@ -106,6 +109,13 @@ struct Screenless {
     limits: Limits,
     above: bool,
     hints: Hints,
+    /// Whether the app asks for a part of the title bar, whether it has
+    /// it, how many rows the bar then has of the window's, and what the app
+    /// draws over the frame.
+    asks_bar: bool,
+    shares_bar: bool,
+    bar_rows: u32,
+    over: OverFrame,
     /// What its taskbar button was told.
     progress: Option<f64>,
     attention: bool,
@@ -271,6 +281,11 @@ pub struct Headless {
     /// with `xdg_wm_base` version 3 or later does.
     moves_popups: bool,
 
+    /// The room of the title bars it shares with the apps, if it does.
+    title_bars: Option<BarRoom>,
+    /// What the apps asked for the frames of their windows.
+    frame_acts: Vec<(WindowId, FrameAct)>,
+
     /// The app's drag, while one runs.
     drag: Option<drag::Drag>,
     /// The window with the keyboard, which the app last brought forward or
@@ -287,6 +302,10 @@ pub struct Headless {
     services_wanted: usize,
     /// The addresses the app handed to the system to open.
     links_opened: Vec<String>,
+    /// The other programs' processes that have a window, and those whose
+    /// window the app showed the person.
+    windowed: BTreeSet<u64>,
+    windows_shown: Vec<u64>,
     server: Server,
     /// The desktop's half, for an app that is the desktop.
     desk: Option<panels::Desk>,
@@ -336,6 +355,8 @@ impl Headless {
             kept_keys: Vec::new(),
             screen_area: popups::SCREEN,
             moves_popups: true,
+            title_bars: None,
+            frame_acts: Vec::new(),
             drag: None,
             active: None,
             claims: BTreeMap::new(),
@@ -343,6 +364,8 @@ impl Headless {
             signed_out: Vec::new(),
             services_wanted: 0,
             links_opened: Vec::new(),
+            windowed: BTreeSet::new(),
+            windows_shown: Vec::new(),
             server: Server::Up,
             desk: None,
         }
@@ -388,6 +411,17 @@ impl Headless {
     /// How often the app asked for the service that answers AI clients.
     pub fn services_wanted(&self) -> usize {
         self.services_wanted
+    }
+
+    /// Has `processes`, of other programs, and no more of them have a
+    /// window that the app can find and show.
+    pub fn give_windows_to(&mut self, processes: impl IntoIterator<Item = u64>) {
+        self.windowed = processes.into_iter().collect();
+    }
+
+    /// The processes whose window the app showed the person, in order.
+    pub fn windows_shown(&self) -> &[u64] {
+        &self.windows_shown
     }
 
     /// The addresses the app handed to the system to open, in order.
@@ -606,6 +640,12 @@ impl Headless {
         self.windows.get(&window).map(|screenless| &screenless.tree)
     }
 
+    /// What a reader that listens was asked to say in the window, in order:
+    /// what the app announced, and why a key's command cannot run.
+    pub fn heard(&self, window: WindowId) -> &[Say] {
+        self.windows.get(&window).map_or(&[], |screenless| &screenless.heard)
+    }
+
     /// Has the reader ask `action` of the window's node `node`, with
     /// `argument`, as windowd's `act` and `act_on` do. Returns whether the
     /// app is told: not when nobody listens, the tree holds no such node,
@@ -632,6 +672,59 @@ impl Headless {
     /// What is said of the window.
     pub fn hints(&self, window: WindowId) -> Option<Hints> {
         self.windows.get(&window).map(|screenless| screenless.hints)
+    }
+
+    /// Has the screen share title bars with the room of `bars`, and draw
+    /// its frames under what the apps name, or do neither, as at first.
+    pub fn set_title_bars(&mut self, bars: Option<BarRoom>) {
+        self.title_bars = bars;
+        let windows: Vec<WindowId> = self.windows.keys().copied().collect();
+        for window in windows {
+            self.settle_bar(window);
+        }
+    }
+
+    /// What the window draws over its frame.
+    pub fn over_frame(&self, window: WindowId) -> OverFrame {
+        self.windows.get(&window).map_or_default(|screenless| screenless.over)
+    }
+
+    /// Makes `window` `size`, not counting the rows of a title bar it
+    /// shares, unless it is that already.
+    pub fn set_size(&mut self, window: WindowId, mut size: Size) {
+        let Some(screenless) = self.windows.get(&window) else { return };
+        if screenless.shares_bar {
+            size.height += screenless.bar_rows;
+        }
+        if screenless.size != size {
+            self.configure(window, size);
+        }
+    }
+
+    /// What the apps asked for the frames of their windows, in turn.
+    pub fn frame_acts(&self) -> &[(WindowId, FrameAct)] {
+        &self.frame_acts
+    }
+
+    /// Shares the title bar of `window` if its app asks and the screen
+    /// shares them: the bar's rows are then the window's own top rows, and
+    /// its size is as much higher.
+    fn settle_bar(&mut self, window: WindowId) {
+        let rows = self.title_bars.map_or(0, |bar| bar.height);
+        let shares = self.title_bars.is_some();
+        let Some(screenless) = self.windows.get_mut(&window) else { return };
+        if screenless.role != Role::Toplevel {
+            return;
+        }
+        let shares = shares && screenless.asks_bar;
+        let mut size = screenless.size;
+        match (screenless.shares_bar, shares) {
+            (false, true) => size.height += rows,
+            (true, false) => size.height = size.height.saturating_sub(screenless.bar_rows),
+            _ => {}
+        }
+        (screenless.shares_bar, screenless.bar_rows) = (shares, rows);
+        self.configure(window, size);
     }
 
     /// What the taskbar was told of the window: how far something in it
@@ -669,6 +762,11 @@ impl Headless {
             active: true,
             above: screenless.above,
             fullscreen: screenless.before_full.is_some(),
+            frame: FrameState {
+                bar: self.title_bars,
+                shared: screenless.shares_bar,
+                goes_on: self.title_bars.is_some(),
+            },
             ..WindowState::default()
         };
         let (size, scale) = (Some(size), self.scale);
@@ -709,6 +807,7 @@ impl Platform for Headless {
             kept_keys: mem::take(&mut self.kept_keys),
             screen_area: self.screen_area,
             moves_popups: self.moves_popups,
+            title_bars: self.title_bars,
             events: VecDeque::from([Event::Connected]),
             ..Headless::with_scale(self.scale)
         };
@@ -753,6 +852,18 @@ impl Platform for Headless {
         self.services_wanted += 1;
     }
 
+    fn find_window(&mut self, process: u64, answer: WindowAnswer) -> Result<(), PlatformError> {
+        answer.give(self.windowed.contains(&process));
+        Ok(())
+    }
+
+    fn show_window_of(&mut self, process: u64) -> Result<(), PlatformError> {
+        if self.windowed.contains(&process) {
+            self.windows_shown.push(process);
+        }
+        Ok(())
+    }
+
     /// The window's own number, as there is no surface it could be of.
     fn surface(&self, window: WindowId) -> Option<u32> {
         self.windows.contains_key(&window).then_some(window.0)
@@ -769,6 +880,7 @@ impl Platform for Headless {
             cursor: CursorShape::default(),
             listener: Listener::default(),
             tree: Tree::default(),
+            heard: Vec::new(),
             role: options.role,
             place: None,
             size: options.size,
@@ -778,6 +890,10 @@ impl Platform for Headless {
             limits: options.limits,
             above: options.above,
             hints: options.hints,
+            asks_bar: false,
+            shares_bar: false,
+            bar_rows: 0,
+            over: OverFrame::default(),
             progress: None,
             attention: false,
         };
@@ -863,6 +979,23 @@ impl Platform for Headless {
 
     fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
         self.toplevel_mut(window)?.hints = hints;
+        Ok(())
+    }
+
+    fn share_title_bar(&mut self, window: WindowId, share: bool) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?.asks_bar = share;
+        self.settle_bar(window);
+        Ok(())
+    }
+
+    fn set_over_frame(&mut self, window: WindowId, over: OverFrame) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?.over = over;
+        Ok(())
+    }
+
+    fn act_on_frame(&mut self, window: WindowId, act: FrameAct) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?;
+        self.frame_acts.push((window, act));
         Ok(())
     }
 
@@ -955,7 +1088,7 @@ impl Platform for Headless {
             // The reader reads what a window server would pass it, and
             // drops what it cannot read, as the desktop's reader does.
             if let Some(update) = Update::read(&bytes) {
-                screenless.tree.apply(update);
+                screenless.heard.extend(screenless.tree.apply(update).say);
             }
         }
         Ok(())

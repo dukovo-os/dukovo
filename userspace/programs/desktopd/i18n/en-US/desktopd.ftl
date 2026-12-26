@@ -245,29 +245,6 @@ update-and-restart = Update and restart
 update-restart-asks = Update and restart this computer?
 leave-says = Your apps are asked to save first. Nothing is lost without asking you.
 
-uninstall = Uninstall
-uninstall-asks = Uninstall { $app }?
-others-go = This also removes { $apps }.
-app-takes = It takes { $size } with your settings and data.
-data-asks = Your settings and data of it
-data-keep = Keep its settings and data
-data-delete = Delete them too. This cannot be undone.
-everyones-goes = Everyone on this computer has it, and it goes for all of them. Each person's settings and data stay.
-again = To have it again, run: bundle install { $bundle }
-still-open = { $app } is still open. It is removed once you have closed it.
-removing = Removing it…
-administrator-asked = An administrator's password is asked for first.
-removed = { $app } was removed
-
-# The same for an app that runs from its developer's folder. Without the size
-# of its data, or the folder, the words leave it out.
-remove-developed-asks = Remove { $app }?
-remove-it = Remove it
-developed-goes = Its own data ({ $size }) and your answers to its questions go.
-developed-goes-unmeasured = Its own data and your answers to its questions go.
-developed-stays = The folder { $folder } stays as it is, and `dukovo run` brings the app back.
-developed-stays-somewhere = Its folder stays as it is, and `dukovo run` brings the app back.
-
 ## The notices
 
 notice-of = Dukovo
@@ -314,6 +291,13 @@ spread-chosen = { $found }, Enter shows { $window }
 no-windows = No windows are open
 # Over what an app offers, in the menu of its button on the taskbar.
 tasks = Tasks
+# The list of the file manager's button on the taskbar.
+pinned-folders = Pinned
+recent-folders = Recent folders
+show-running-work = Show running work
+# Asks before it does.
+empty-the-trash = Empty the Trash...
+new-window = New window
 
 ## The overview of the desktops
 
@@ -355,10 +339,6 @@ session-refused = { $what }: { $why }
 session-closed = { $what }: the sign-in service closed without an answer.
 session-silent = { $what }: the sign-in service did not answer.
 session-gone = { $what }: the sign-in service is not running.
-apps-silent = The app service did not answer: { $why }.
-apps-unread = The app service gave no answer that can be read.
-administrator-not-asked = The administrator could not be asked: { $why }.
-administrator-refused = The administrator did not allow it.
 setting-fixed = { $name } is set for everyone in { $file } and cannot be changed.
 no-pin = This app cannot be pinned.
 own-full = No more than { $most } launchers of your own are kept.
@@ -524,6 +504,15 @@ bell = { $count ->
    *[other] Notifications, { $count } not seen
 }
 bell-quiet = { $bell }, do not disturb is on
+work-take-it-out = You can take it out.
+work-copy-cut-off = A copy to { $to } was cut off
+work-move-cut-off = A move to { $to } was cut off
+work-whole = { $done } of { $of } files are there and whole.
+work-go-on = Go on
+work-leave-it = Leave it
+disk-almost-full = Main disk has { $free } left
+disk-almost-full-trash = The Trash uses { $size }.
+see-what-uses-space = See what uses space
 eject-gone = The drive could not be ejected.
 
 ## What starts at a sign-in

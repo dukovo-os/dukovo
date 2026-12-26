@@ -298,13 +298,61 @@ fn the_persons_own_picture_shows_by_their_name() {
     fs::remove_dir_all(picture.parent().unwrap()).unwrap();
 }
 
-/// Run is on, which is off as built, and the person is hidden.
+/// Run is on, which is off as built, with a folder that was added, and the
+/// person is hidden.
 const PLACED: &str = r#"{"super_menu": {"show_person": false,
-    "places": {"added": ["run"]}}}"#;
+    "places": {"added": ["run", "/shared/Projects"]}}}"#;
 
 #[test]
 fn the_places_column_has_what_the_person_chose() {
     pictures("super-menu-places", || Stage::with(PLACED), Stage::menu);
+}
+
+#[test]
+fn a_place_that_is_a_folder_opens_atlas_and_closes_the_menu() {
+    for place in ["Documents", "Computer"] {
+        let mut stage = opened();
+        stage.asked();
+        stage.app.click(Role::ListItem, place);
+        assert_eq!(stage.launched(), [launch("atlas")], "{place}");
+        assert_eq!(stage.open(), 2, "{place}");
+    }
+    let mut stage = opened();
+    stage.asked();
+    stage.app.right_click(Role::ListItem, "Documents");
+    stage.app.click(Role::MenuItem, "Open in Terminal");
+    assert_eq!(stage.launched(), [launch("terminal")]);
+}
+
+#[test]
+fn more_places_than_there_is_room_for_scroll_to_what_is_chosen() {
+    let added: Vec<String> = (0..20).map(|number| format!("/shared/{number}")).collect();
+    let settings = serde_json::json!({
+        "super_menu": { "pinned": [], "places": { "added": added } }
+    });
+    for width in [1280, 640] {
+        let mut stage = Stage::with(&settings.to_string());
+        let size = dukui::shell::Size { width, height: 800 };
+        stage.app.set_screens(vec![dukui::shell::Screen { size, pixels: size, ..screen(1) }]);
+        stage.menu();
+        let menu = stage.app.panel_area();
+        let in_sight = |stage: &mut Stage| {
+            let place = stage.app.find(Role::ListItem, "Help").place();
+            let [left, top, wide, high] = place.expect("it is somewhere").map(f64::from);
+            let lock = stage.app.find(Role::Button, "Lock").place().unwrap();
+            left + wide <= menu.width() && top + high <= f64::from(lock[1])
+        };
+        assert!(!in_sight(&mut stage), "{width}");
+        // Backward from the field, the keyboard comes to the name, and from
+        // there to one place after the other.
+        stage.app.press("Shift+Tab");
+        let step = if width == 640 { "Right" } else { "Down" };
+        for _ in 0..28 {
+            stage.app.press(step);
+        }
+        assert_eq!(stage.said(), "Help", "{width}");
+        assert!(in_sight(&mut stage), "{width}");
+    }
 }
 
 #[test]
@@ -322,7 +370,8 @@ fn a_place_dragged_onto_another_takes_its_place() {
     let mut stage = opened();
     stage.app.drag((Role::ListItem, "Help"), (Role::ListItem, "Settings"));
     let order = stage.settings()["super_menu"]["places"]["order"].clone();
-    assert_eq!(order, serde_json::json!(["help", "settings", "run"]));
+    let folders = ["home", "documents", "pictures", "music", "downloads", "computer"];
+    assert_eq!(order, serde_json::json!([&folders[..], &["help", "settings", "run"]].concat()));
 }
 
 #[test]

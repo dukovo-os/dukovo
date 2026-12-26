@@ -54,8 +54,9 @@ pub mod cleared;
 pub mod copies;
 pub mod keys;
 pub mod launch;
+mod pixels;
 pub mod scenes;
-mod serials;
+pub mod serials;
 pub mod started;
 pub mod surfaces;
 pub mod wallpaper;
@@ -154,8 +155,10 @@ pub struct Desktopd {
     /// The folder of the person's own launchers where it is not below the
     /// home folder that the environment names, for a test.
     pub own_launchers: Option<std::path::PathBuf>,
-    /// What windows are told apart by.
+    /// What windows are told apart by, and whether it changed since the
+    /// title bars were looked over for it.
     pub owners: belongs::Owners,
+    owners_new: bool,
     /// What it is told of the copies.
     pub copies: copies::Copies,
     /// Its views, which have windows elsewhere than in their places.
@@ -195,6 +198,7 @@ impl Desktopd {
             own_launchers: None,
             owners: belongs::Owners::default(),
             copies: copies::Copies::default(),
+            owners_new: false,
             scenes: scenes::Made::default(),
         }
     }
@@ -204,6 +208,12 @@ impl Desktopd {
         if let Some(object) = &self.object {
             send(&self.display, object, opcode, args);
         }
+    }
+
+    /// The windows may belong to others than before.
+    pub fn owners_changed(&mut self) {
+        self.windows.owners_changed();
+        self.owners_new = true;
     }
 
     /// Whether desktopd is there: it has bound its manager.

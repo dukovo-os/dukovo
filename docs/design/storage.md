@@ -129,7 +129,8 @@ mounts' (`mnt_pcp`): processes opening files on one mount on different
 CPUs do not pass a count between them. To see how many there are,
 `unmount` pauses that counting and waits for an RCU grace period, after
 which every reference counts where it adds them up; a mount still in
-use goes back to counting on the CPUs. A mount that has left the tree is
+use goes back to counting on the CPUs. One whose disk is gone leaves the
+tree in spite of them (ADR 1263). A mount that has left the tree is
 freed by the last of its references, which adds the counts up as it
 goes.
 
@@ -743,6 +744,12 @@ disk missing while the others hold a copy of all of it (ADR 0153).
   commit's half. Data takes its room when a page becomes dirty
   (`Backing::reserve_pages`), so a full disk fails the `write`, never a
   sync; `statfs` reports data's room less what dirty pages hold.
+- Metadata keeps room for what was accepted (ADR 1262): an eighth of the
+  bytes of dirty pages for their items, and the paths of one write-back
+  beside those of the change that asks. Before a metadata chunk is made,
+  data gets the chunks that the dirty pages will need. When half of what
+  may wait does, the next call that changes something writes it back
+  first, so what is kept for it is no reason to refuse the call.
 - A hard link adds an `INODE_REF` (or a name to one) and raises the
   inode's `nlink`, at most 65,535, Linux's limit (ADR 0135). FIFO,
   character device, block device and socket inodes keep `rdev` as
@@ -808,12 +815,15 @@ whose lock is held rather than wait for it (ADR 0547).
 Dirty pages cannot be dropped, so writers are held to a limit of them
 (ADR 0547). Each file's cache adds the pages of a file on a disk that it
 makes dirty to one count, `radix_vfs::cache::dirty_pages`, and takes them
-out as they are written or go. After each write to a file, with no lock
-held, `writeback::throttle` looks at it: over a tenth of memory it asks
+out as they are written or go. A filesystem counts what it holds for changes
+beside them, as a Btrfs does the tree blocks of its running transaction and
+the nodes kept for the next sync, in a `radix_vfs::unwritten::Held`
+(ADR 1261). After each write to a file, and each change of names or nodes,
+with no lock held, `writeback::throttle` looks at the sum: over a tenth of memory it asks
 the thread for an immediate `Vfs::sync_all`, and over a fifth the writer
 waits for the thread in 100 ms slices until the count is under, or until
 30 seconds have gone with no page written. `/processes/meminfo` shows
-the count as `dirty`. Each time the caches have grown by a 256th of
+the pages of files as `dirty`. Each time the caches have grown by a 256th of
 memory, the writer also looks at free memory, and when it is short waits
 for the reclaim thread: a writer that fills the caches with what it
 wrote would otherwise run memory out while it holds its file's cache,

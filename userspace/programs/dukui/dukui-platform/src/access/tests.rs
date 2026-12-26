@@ -10,7 +10,7 @@ use accesskit::{
     Action as Asks, ActionData, CustomAction, HasPopup, Invalid, Live as Heard, Node as KitNode,
     NodeId, Rect, Role as Kit, TextPosition, TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
-use reading::tree::{Action, Command, Live, Range, Role, State, Update};
+use reading::tree::{Action, Command, Live, Range, Role, Say, State, Update};
 use window_protocols::accessibility::Action as Reader;
 
 use super::{AsRead, Listener, PIECE_MOST, WHOLE_MOST, fitted, pieces, role_of_kind};
@@ -418,6 +418,34 @@ fn an_update_goes_in_pieces_of_256_kib_up_to_16_mib() {
     assert_eq!((before.len(), last.len()), (0, PIECE_MOST), "one piece is a plain update");
     let (before, last) = pieces(&bytes[..=PIECE_MOST]);
     assert_eq!((before.len(), last.len()), (1, 1));
+}
+
+#[test]
+fn words_that_are_no_widget_s_are_said_and_are_no_node() {
+    let mut listener = listening();
+    sent(&mut listener, whole(vec![(NodeId(2), node(Kit::Button))])).unwrap();
+    let says = |words: &str, live, id| {
+        let mut window = node(Kit::Window);
+        window.set_children([NodeId(2), id]);
+        let mut said = node(Kit::Status);
+        said.set_label(words);
+        said.set_live(live);
+        changes(vec![(WINDOW, window), (id, said)])
+    };
+    let of_no_widget = NodeId((1 << 32) | 1);
+    for (live, now) in [(Heard::Polite, false), (Heard::Assertive, true)] {
+        let update = sent(&mut listener, says("Copied", live, of_no_widget)).unwrap();
+        assert_eq!(update.say, [Say { text: "Copied".to_owned(), now }]);
+        assert_eq!(update.nodes.iter().map(|node| node.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(update.nodes[0].children, [2]);
+    }
+    let quiet = [says("", Heard::Polite, of_no_widget), says("Copied", Heard::Off, of_no_widget)];
+    for update in quiet {
+        assert_eq!(sent(&mut listener, update).unwrap().say, []);
+    }
+    // A live widget is sent as it is: the reader hears that it changed.
+    let update = sent(&mut listener, says("3 files", Heard::Polite, NodeId(3))).unwrap();
+    assert_eq!((update.say.len(), update.nodes[1].live), (0, Some(Live::Polite)));
 }
 
 #[test]

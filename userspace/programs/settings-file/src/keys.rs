@@ -126,25 +126,25 @@ mod tests {
 
     #[test]
     fn a_person_s_changes_are_laid_over_the_system_s_row_by_row() {
-        let system = json!({"changed": {"clear": "Super+E", "lock": ""}});
+        let system = json!({"changed": {"clear": "Super+J", "lock": ""}});
         let (keys, wrong) = laid(&system, &json!({"changed": {"lock": "Super+D"}}));
         let (table, clashes) = keys.table();
         assert_eq!((wrong, clashes), (Vec::new(), Vec::new()));
-        assert_eq!(table.shown("clear").as_deref(), Some("Super+E"));
+        assert_eq!(table.shown("clear").as_deref(), Some("Super+J"));
         assert_eq!(table.shown("lock").as_deref(), Some("Super+D"));
     }
 
     #[test]
     fn a_change_that_cannot_be_is_said_and_the_row_is_as_the_file_before_has_it() {
-        let system = json!({"changed": {"clear": "Super+E"}});
+        let system = json!({"changed": {"clear": "Super+J"}});
         let personal = json!({"changed": {"clear": "E", "spin": "Super+Q", "console": "",
             "card": 3, "super_menu": "Super+M"}});
         let (keys, wrong) = laid(&system, &personal);
-        assert_eq!(keys.table().0.shown("clear").as_deref(), Some("Super+E"));
+        assert_eq!(keys.table().0.shown("clear").as_deref(), Some("Super+J"));
         assert_eq!(
             wrong,
             [
-                "personal: `keys.changed.card` is 3, not a key such as \"Super+E\" or \"\"",
+                "personal: `keys.changed.card` is 3, not a key such as \"Super+J\" or \"\"",
                 "personal: `keys.changed.clear` is \"E\", which types: hold Ctrl, Alt or Super \
                  with it",
                 "personal: `keys.changed.console` is \"\", for a key that cannot be changed",

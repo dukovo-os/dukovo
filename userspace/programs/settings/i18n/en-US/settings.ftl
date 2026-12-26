@@ -268,6 +268,54 @@ not-changed = This was not changed. { $why }
 asking = A change is being made
 never = Never
 
+## Storage
+
+storage = Storage
+storage-words = disk drive space room free full capacity usb stick eject recycle bin clean up
+uses-space = See what uses space
+drive-full = How full { $drive } is
+drive-line = { $line }. { $note }
+drive-leaves = Being ejected. Leave it in
+eject-drive = Eject { $drive }
+storage-keeps = What Atlas keeps
+trash-empty = Empty...
+trash-again = Try again
+trash-nothing = Nothing is in it
+trash-reading = Looking into it
+trash-holds = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+}
+trash-holds-on = { $items }, { $size } of it on { $drive }
+trash-holds-on-some = { $items }, { $size } of it on { $count } other drives
+trash-counting = { $items }. What the folders hold is still being counted
+trash-at-least = At least { $size }
+trash-emptying = Being emptied
+trash-emptying-how = Being emptied. { $how }
+trash-stop = Stop
+trash-lost = The connection to the file service broke while the Trash was being emptied. What is still in it shows here once the service is back.
+trash-ask = Empty the Trash?
+trash-ask-count = { $count ->
+    [one] { $count } item is deleted for good. This cannot be undone.
+   *[other] { $count } items are deleted for good. This cannot be undone.
+}
+trash-empty-now = Empty the Trash
+trash-keep = { $count ->
+    [one] Keep it
+   *[other] Keep them
+}
+trash-on-drive = The Trash of { $drive } holds { $size }
+trash-on-drive-ask = Those files take space on the drive until its Trash is emptied.
+eject-so = Eject
+empty-and-eject = Empty it and eject
+eject-not = Leave it in
+trash-days = Delete for good after
+trash-days-words = recycle bin empty by itself automatically days
+trash-days-some = { $days ->
+    [one] { $days } day
+   *[other] { $days } days
+}
+
 ## Power and lock
 
 power = Power and lock
@@ -502,7 +550,7 @@ power-sleep = Sleep
 power-sign-out = Sign out
 power-lock = Lock
 places = Places
-places-words = folders shortcuts
+places-words = folders shortcuts home documents pictures music downloads computer
 places-note = The column on the left of the Super menu. Turn a place on or off, or drag it to where you want it.
 place-settings = Settings
 place-help = Help
@@ -510,9 +558,18 @@ place-run = Run
 place-show = Show in the Super menu
 place-shown = Shown
 place-hidden = Not shown
+place-own-shown = Shown, added by you
+place-own-hidden = Not shown, added by you
 place-up = Move up
 place-down = Move down
 place-none = Select a place first
+# At the end of the row of a folder.
+place-own = Added by you
+place-add = Add a folder...
+place-add-title = Choose a folder for the Super menu
+place-remove = Take out of the list
+place-none-own = Select a folder that you added first
+places-full = No more than { $most } folders can be added.
 
 ## Window layouts
 
@@ -535,6 +592,68 @@ show-minimized = Show minimized windows too
 side-by-side = Every window side by side
 show-minimized-side-by-side = Show minimized windows too, side by side
 show-titles = Show their titles
+
+## Atlas
+
+atlas = Atlas
+atlas-words = file manager file explorer finder files folders nautilus dolphin
+atlas-opening = Opening
+open-at = A new window shows
+open-at-words = start home this pc
+open-at-home = Home
+open-at-last = The folder that was open last
+open-at-choose = Choose a folder...
+open-at-title = Choose the folder that a new window shows
+new-in = Folders from other programs
+new-in-words = open links in a tab or a window
+new-in-tab = In a new tab
+new-in-window = In a new window
+press = Open things with
+press-words = single click double click
+press-two = Two presses
+press-one = One press
+tab-row = Show the row of tabs with one tab too
+ask-trash = Ask before moving to the Trash
+ask-trash-words = recycle bin delete confirm tab bar
+atlas-folders = Folders
+view-default = Start in
+view-words = default view icons list details tiles columns
+view-same = Use one view for every folder
+folders-first = Folders first
+endings = Show endings of names
+hidden-files = Show hidden files
+shown-words = file name extensions file types dot files
+folder-sizes = Sizes of folders
+folder-sizes-here = On this computer's drives
+folder-sizes-always = Always
+folder-sizes-never = Never
+check-boxes = Boxes to tick on items
+check-boxes-words = item check boxes select
+check-boxes-touch = With a touch screen
+check-boxes-always = Always
+check-boxes-never = Never
+units = Sizes count in
+units-words = kilobytes megabytes gigabytes binary decimal
+units-1000 = 1,000s (MB)
+units-1024 = 1,024s (MiB)
+views-forget = Forget every folder's own view
+views-words = reset folders templates new file
+views-forgotten = Every folder starts in the same view again, but Pictures, Videos and Downloads, which have one that fits them.
+views-not-forgotten = The views were not forgotten: { $why }
+templates-open = Open the templates folder
+atlas-not-opened = Atlas did not open the folder: { $why }
+atlas-lists = Sidebar and menus
+lists-words = favorites quick access navigation pane right click context menu
+sidebar = Sidebar
+sidebar-order = Sidebar, drag to order
+sidebar-join = New folders of Home join the sidebar
+sidebar-reading = Your home is being read
+favorites = Favorites
+favorite-remove = Remove from Favorites
+favorite-none = Select a favorite first
+folder-show = Show in the sidebar
+menu-of = Menu of
+line-show = Show in the menu
 
 ## Startup apps
 
@@ -756,6 +875,7 @@ does-super-menu = Super menu
 does-search = Search in the Super menu
 does-orb-menu = The Super button's menu
 does-run = Run a command
+does-files = Your files
 does-settings = Settings
 does-clipboard = Clipboard history
 does-app = An app of the taskbar, by its place

@@ -13,8 +13,6 @@ publish.workspace = true
 [dependencies]
 # The notifications, as notifyd(8) gives them.
 notifications = { path = "../notifications" }
-# The sticks, cards and discs that are plugged in.
-volumes = { path = "../volumes" }
 # The line sessiond answers with, which is authd's.
 accounts = { path = "../accounts" }
 # An app's icon, and the wrench on one in the making.
@@ -34,6 +32,12 @@ icu_collator = { version = "2.4.1", default-features = false, features = ["compi
 icu_locale_core = { version = "2.4.0", default-features = false, features = ["alloc"] }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# The folders the person used last, and what each is called.
+file-kit = { path = "../file-kit" }
+# What docd(8) says of the work on files.
+file-work = { path = "../file-work" }
+# The count of what the Trash holds, as it comes.
+futures-core = "0.3.34"
 # Opening a file a person names without waiting for one that is a pipe.
 libc = "0.2.191"
 # bundled(8)'s lists and the system's own launchers.
@@ -48,6 +52,8 @@ settings-file = { path = "../settings-file" }
 supplies = { path = "../supplies" }
 # The descriptor of an icon, which comes over bundled's socket.
 sysapi = { path = "../sysapi" }
+# What bundled says of an app, and the question before one is removed.
+uninstall = { path = "../uninstall" }
 # The window server's list of the windows and how a program is started.
 window-protocols = { path = "../window-protocols" }
 

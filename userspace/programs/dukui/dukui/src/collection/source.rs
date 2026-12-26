@@ -20,17 +20,23 @@ use std::rc::Rc;
 
 use crate::access::Role;
 use crate::command::{Commands, Route};
+use crate::controls::menu::MenuArg;
 use crate::drag::PlaceAny;
 use crate::element::{Act, Element, Node};
 use crate::key::ElementKey;
 use crate::{Keys, Text};
 
+use super::choice::{Choice, joined};
 use super::drag::{Dragger, Spot};
 use super::entries::Entry;
+use super::grid::Grid;
 use super::index::first_words;
 use super::marks::{Aids, AidsSource, ScrollMark};
 use super::moves::{Move, Place, Step};
+use super::row_edit::{Renames, RowEdit};
+use super::selecting::Selecting;
 use super::selection::{Selection, SelectionChange};
+use super::state::{Apart, RowLook};
 use super::tree::Branches;
 use super::visible::Visible;
 
@@ -77,6 +83,10 @@ pub(crate) enum Gesture {
     Extend(usize),
     /// Every item, as Ctrl+A does.
     All,
+    /// Every item that is not selected, in place of those that are.
+    Others,
+    /// No item, as a press where there is none asks.
+    Nothing,
     /// The selected items after `folder` and before `end`, which a tree's
     /// collapse hides, give way to the folder.
     Collapse { folder: usize, end: usize },
@@ -189,6 +199,34 @@ pub(crate) trait ListSource {
     /// would change it.
     fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act>;
 
+    /// How the pointer chooses items (`.selecting`).
+    fn selecting(&self) -> Selecting {
+        Selecting::new()
+    }
+
+    /// The app's selection, a `Selection<K>` with its type hidden, which a
+    /// [`Choice`] made later may meet.
+    fn selection(&self) -> Option<Rc<dyn Any>> {
+        None
+    }
+
+    /// The command that selects the items `choice` names, or none when that
+    /// changes nothing.
+    fn choose(&self, _snapshot: &Snapshot, _choice: &Choice<'_>) -> Option<Act> {
+        None
+    }
+
+    /// The command `.on_middle_press` makes for the item `index`.
+    fn middle(&self, _snapshot: &Snapshot, _index: usize) -> Option<Act> {
+        None
+    }
+
+    /// The command `.on_zoom` makes for so many `steps` of the wheel; none
+    /// where the wheel scrolls with Ctrl held too.
+    fn zoom(&self, _steps: i32) -> Option<Act> {
+        None
+    }
+
     /// The command that keeps the selection to the items: it unselects
     /// the keys the items no longer hold, if any selected key left
     /// (section 13.1), and selects every item where `select_all` asked
@@ -207,6 +245,18 @@ pub(crate) trait ListSource {
         snapshot: &Snapshot,
         entries: &[Entry],
     ) -> Vec<(usize, Act)>;
+
+    /// How the item `item` stands apart from the rest, as `.row_state`
+    /// says of it with `owner`.
+    fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook>;
+
+    /// Those of `items` that are busy.
+    fn busy(&self, owner: &dyn Any, snapshot: &Snapshot, items: &[usize]) -> HashSet<usize> {
+        let busy = |item: &usize| {
+            self.look(owner, snapshot, *item).is_some_and(|look| look.apart() == Apart::Busy)
+        };
+        items.iter().copied().filter(busy).collect()
+    }
 
     /// Whether `.reorder` was given, and whether its moves may cross
     /// sections.
@@ -233,6 +283,12 @@ pub(crate) trait ListSource {
     /// What shows when there are no items.
     fn empty(&self) -> Option<Rc<Node>>;
 
+    /// The menu a press of the secondary button opens where there is no
+    /// item.
+    fn empty_menu(&self) -> Option<MenuArg> {
+        None
+    }
+
     /// What the reader hears an item's row is: a list's item, unless the
     /// source is a table's.
     fn item_role(&self) -> Role {
@@ -246,11 +302,11 @@ pub(crate) trait ListSource {
         Some(Role::List)
     }
 
-    /// How many items a row of the list holds, which is one unless the
-    /// source is a grid's. The list's entries are then its rows; a click
-    /// or a key chooses an item in a row by its place in it.
-    fn columns(&self) -> usize {
-        1
+    /// What a grid adds to a list, whose entries are then its rows: a
+    /// click or a key chooses an item in a row by its cell. None for a
+    /// list.
+    fn grid(&self) -> Option<&dyn Grid> {
+        None
     }
 
     /// The item at `cell` of the row `row`, which is the row itself in a
@@ -293,22 +349,20 @@ pub(crate) trait ListSource {
         false
     }
 
-    /// Whether `.edit_row` was given, so the person may rename an item in
-    /// place.
-    fn renames(&self) -> bool {
+    /// How the person renames items in place, where `.edit_row` was given.
+    fn renames(&self) -> Option<&dyn Renames> {
+        None
+    }
+
+    /// Whether more than one item is selected.
+    fn selects_several(&self) -> bool {
         false
     }
 
-    /// The name `.edit_row` reads, with `owner`, for the item keyed `key`:
-    /// what the item's field opens holding.
-    fn rename_text(&self, _owner: &dyn Any, _key: &ElementKey) -> Option<Text> {
-        None
-    }
-
-    /// The command `.edit_row` makes to rename the item keyed `key` to
-    /// `text`.
-    fn rename(&self, _key: &ElementKey, _text: String) -> Option<Act> {
-        None
+    /// The name typing to find knows the item `item` by, read with `owner`,
+    /// where `names_rows`.
+    fn item_name(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Text> {
+        self.row_name(owner, snapshot, item)
     }
 
     /// The keys of the items `indices`, a `Keys<K>` with its type hidden,
@@ -323,10 +377,44 @@ pub(crate) trait ListSource {
         None
     }
 
+    /// The command that puts the items `moved`, in order, at `spot`, in a
+    /// list the person reorders.
+    fn put(&self, _snapshot: &Snapshot, _moved: &[usize], _spot: Spot) -> Option<Act> {
+        None
+    }
+
+    /// The indices of the items of `keys`, a list's `Keys` with their type
+    /// hidden, in order.
+    fn indices_of_keys(&self, _snapshot: &Snapshot, _keys: &dyn Any) -> Vec<usize> {
+        Vec::new()
+    }
+
+    /// Whether `.spring_loaded` was given, which a drag that rests on an
+    /// item asks.
+    fn springs(&self) -> bool {
+        false
+    }
+
+    /// The command `.spring_loaded` of `owner` gives for the item `item`,
+    /// if a rest there opens it.
+    fn spring(&self, _owner: &dyn Any, _snapshot: &Snapshot, _item: usize) -> Option<Act> {
+        None
+    }
+
+    /// The command of `.spring_back`.
+    fn spring_back(&self) -> Option<Act> {
+        None
+    }
+
     /// Whether a drop may land on a row, not only between rows: a tree's
     /// and a grid's always, a list's where its `.accepts` decides.
     fn drops_on_rows(&self) -> bool {
         false
+    }
+
+    /// Whether a drop may land between two rows (not `.unordered_drops`).
+    fn drops_in_order(&self) -> bool {
+        true
     }
 
     /// Whether the rows are dragged (`.drag`).
@@ -566,7 +654,7 @@ type Describe<T, I, R> = Rc<dyn Fn(&T, &I) -> R>;
 type Make<A, C> = Rc<dyn Fn(A) -> C>;
 
 /// The app's selection, and the maker of the commands that change it.
-type Selecting<K, C> = (Selection<K>, Make<SelectionChange<K>, C>);
+type Selected<K, C> = (Selection<K>, Make<SelectionChange<K>, C>);
 
 /// `.reorder`'s maker, and whether its moves may cross sections.
 type Reordering<K, S, C> = (Make<Move<K, S>, C>, bool);
@@ -575,9 +663,9 @@ type Reordering<K, S, C> = (Make<Move<K, S>, C>, bool);
 /// change them.
 type Folding<S, C> = (Keys<S>, Make<Keys<S>, C>);
 
-/// `.edit_row`'s method that reads an item's name by its key, and the
-/// maker of the command that renames the item.
-type Renames<T, K, C> = (Describe<T, K, Text>, Rc<dyn Fn(K, String) -> C>);
+/// `.spring_loaded`'s method, which gives the command of an item, by its
+/// key, that a drag rests on.
+type Springs<T, K, C> = Rc<dyn Fn(&T, &K) -> Option<C>>;
 
 /// A list's options and functions, as one view gave them. `T` is the
 /// component, `C` its commands, `I` the items, `K` their keys and `S` the
@@ -588,18 +676,27 @@ pub(crate) struct Source<T, C, I, K, S> {
     pub(crate) key_of: Rc<dyn Fn(&I) -> K>,
     pub(crate) version: Option<u64>,
     pub(crate) row_name: Option<Describe<T, I, Text>>,
-    pub(crate) selection: Option<Selecting<K, C>>,
+    pub(crate) selection: Option<Selected<K, C>>,
+    pub(crate) selecting: Selecting,
     pub(crate) single: bool,
     /// Letters are the window's shortcuts, and find no row.
     pub(crate) letters_act: bool,
     pub(crate) on_activate: Option<Activation<T, K, C>>,
+    pub(crate) on_middle: Option<Make<K, Option<C>>>,
     pub(crate) sections: Option<SectionsSource<T, C, S>>,
     pub(crate) reorder: Option<Reordering<K, S, C>>,
     pub(crate) on_visible: Option<Make<Visible<K>, C>>,
     pub(crate) on_near_end: Option<C>,
     pub(crate) empty: Option<Element<C>>,
+    pub(crate) empty_menu: Option<MenuArg>,
     pub(crate) aids: AidsSource<T, C>,
-    pub(crate) edit_row: Option<Renames<T, K, C>>,
+    pub(crate) edit_row: Option<RowEdit<T, K, C>>,
+    pub(crate) row_state: Option<Describe<T, I, Option<RowLook>>>,
+    pub(crate) springs: Option<Springs<T, K, C>>,
+    /// What tells the app that a drag left with nothing dropped after one
+    /// of `springs`' commands.
+    pub(crate) spring_back: Option<C>,
+    pub(crate) on_zoom: Option<Make<i32, C>>,
     pub(crate) drag: Dragger,
 }
 
@@ -624,6 +721,17 @@ where
     /// it, as when a view gives the list items of another type.
     fn held(snapshot: &Snapshot) -> Option<&Held<I, K, S>> {
         snapshot.held.downcast_ref::<Held<I, K, S>>()
+    }
+
+    /// The place `spot` is in the items held, by their keys.
+    fn place(&self, held: &Held<I, K, S>, spot: Spot) -> Option<Place<K, S>> {
+        let key = |index: usize| held.items.get(index).map(|item| (self.key_of)(item));
+        Some(match spot {
+            Spot::Before(index) => Place::Before(key(index)?),
+            Spot::On(index) => Place::On(key(index)?),
+            Spot::EndOf(section) => Place::EndOf(held.sections.get(section)?.clone()),
+            Spot::End => Place::End,
+        })
     }
 
     /// The keys of the items `indices`, in their order.
@@ -668,6 +776,19 @@ where
         })
     }
 
+    /// The indices of the items `selection` holds, in order.
+    fn indices_of(&self, held: &Held<I, K, S>, selection: &Selection<K>) -> Vec<usize> {
+        if selection.keys().is_empty() {
+            // The places of a million items take longer than a frame.
+            return Vec::new();
+        }
+        let positions = self.positions(held);
+        let mut indices: Vec<usize> =
+            selection.keys().iter().filter_map(|key| positions.get(key).copied()).collect();
+        indices.sort_unstable();
+        indices
+    }
+
     fn act(command: C) -> Act {
         Act::new(Rc::new(command), Route::Own)
     }
@@ -692,7 +813,8 @@ where
                     Some((Keys::new(), None))
                 }
                 Gesture::Toggle(index) => one(index),
-                Gesture::All => None,
+                Gesture::All | Gesture::Others => None,
+                Gesture::Nothing => Some((Keys::new(), None)),
                 Gesture::Collapse { folder, .. } => one(folder),
             };
         }
@@ -700,9 +822,7 @@ where
             Gesture::Only(index) => one(index),
             Gesture::Toggle(index) => {
                 let toggled = key(index)?;
-                let positions = self.positions(held);
-                let mut indices: Vec<usize> =
-                    selection.keys().iter().filter_map(|key| positions.get(key).copied()).collect();
+                let mut indices = self.indices_of(held, selection);
                 match indices.iter().position(|at| *at == index) {
                     Some(found) => {
                         indices.remove(found);
@@ -720,6 +840,14 @@ where
                 Some((self.keys_at(held, range), key(from)))
             }
             Gesture::All => Some((self.all_keys(held), selection.anchor().cloned())),
+            Gesture::Others => {
+                let all = self.all_keys(held);
+                let others = all.iter().filter(|key| !selection.contains(key)).cloned().collect();
+                // The start stays, though it is not selected now, as that of
+                // an item taken out does: the keyboard goes on from there.
+                Some((others, selection.anchor().or_else(|| selection.first()).cloned()))
+            }
+            Gesture::Nothing => Some((Keys::new(), None)),
             Gesture::Collapse { folder, end } => {
                 let positions = self.positions(held);
                 let hidden = |at: usize| at > folder && at < end;
@@ -917,18 +1045,13 @@ where
 
     fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize> {
         let Some((selection, _)) = &self.selection else { return Vec::new() };
-        let Some(held) = Self::held(snapshot) else { return Vec::new() };
-        let positions = self.positions(held);
-        let mut indices: Vec<usize> =
-            selection.keys().iter().filter_map(|key| positions.get(key).copied()).collect();
-        indices.sort_unstable();
-        indices
+        Self::held(snapshot).map_or_else(Vec::new, |held| self.indices_of(held, selection))
     }
 
     fn anchor(&self, snapshot: &Snapshot) -> Option<usize> {
         let (selection, _) = self.selection.as_ref()?;
-        let held = Self::held(snapshot)?;
-        self.positions(held).get(selection.anchor()?).copied()
+        let anchor = selection.anchor()?;
+        self.positions(Self::held(snapshot)?).get(anchor).copied()
     }
 
     fn selection_start(&self) -> Option<ElementKey> {
@@ -945,6 +1068,48 @@ where
         }
         let change = Selection::change(keys, anchor, self.all_keys(held));
         Some(Self::act(make(change)))
+    }
+
+    fn selecting(&self) -> Selecting {
+        self.selecting
+    }
+
+    fn selection(&self) -> Option<Rc<dyn Any>> {
+        self.selection.as_ref().map(|(selection, _)| Rc::new(selection.clone()) as Rc<dyn Any>)
+    }
+
+    fn choose(&self, snapshot: &Snapshot, choice: &Choice<'_>) -> Option<Act> {
+        let (selection, make) = self.selection.as_ref()?;
+        let held = Self::held(snapshot)?;
+        let beside = choice
+            .beside
+            .and_then(|(before, join)| Some((before.downcast_ref::<Selection<K>>()?, join)));
+        let keys = match beside {
+            None => self.keys_at(held, choice.items.iter().flat_map(Range::clone)),
+            Some((before, join)) => {
+                let before = self.indices_of(held, before);
+                self.keys_at(held, joined(&before, choice.items, join).into_iter())
+            }
+        };
+        let key = |index: usize| held.items.get(index).map(|item| (self.key_of)(item));
+        let anchor = choice
+            .anchor
+            .and_then(key)
+            .or_else(|| beside.and_then(|(before, _)| before.anchor().cloned()));
+        if keys == selection.keys() && anchor.as_ref() == selection.anchor() {
+            return None;
+        }
+        Some(Self::act(make(Selection::change(keys, anchor, self.all_keys(held)))))
+    }
+
+    fn middle(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
+        let make = self.on_middle.as_ref()?;
+        let item = Self::held(snapshot)?.items.get(index)?;
+        make((self.key_of)(item)).map(Self::act)
+    }
+
+    fn zoom(&self, steps: i32) -> Option<Act> {
+        self.on_zoom.as_ref().map(|make| Self::act(make(steps)))
     }
 
     fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
@@ -1002,6 +1167,11 @@ where
                 Entry::Header(_) => None,
             })
             .collect()
+    }
+
+    fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook> {
+        let (owner, state) = (owner.downcast_ref::<T>()?, self.row_state.as_ref()?);
+        state(owner, Self::held(snapshot)?.items.get(item)?)
     }
 
     fn reorders(&self) -> Option<bool> {
@@ -1092,8 +1262,12 @@ where
         self.aids.sections_zoom
     }
 
-    fn renames(&self) -> bool {
-        self.edit_row.is_some()
+    fn renames(&self) -> Option<&dyn Renames> {
+        self.edit_row.as_ref().map(|edit| edit as &dyn Renames)
+    }
+
+    fn selects_several(&self) -> bool {
+        self.selection.as_ref().is_some_and(|(selection, _)| selection.keys().len() > 1)
     }
 
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {
@@ -1102,33 +1276,56 @@ where
     }
 
     fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
+        Some(PlaceAny::of(self.place(Self::held(snapshot)?, spot)?))
+    }
+
+    fn empty_menu(&self) -> Option<MenuArg> {
+        self.empty_menu.clone()
+    }
+
+    fn put(&self, snapshot: &Snapshot, moved: &[usize], spot: Spot) -> Option<Act> {
+        let (make, _) = self.reorder.as_ref()?;
         let held = Self::held(snapshot)?;
-        let key = |index: usize| held.items.get(index).map(|item| (self.key_of)(item));
-        let place: Place<K, S> = match spot {
-            Spot::Before(index) => Place::Before(key(index)?),
-            Spot::On(index) => Place::On(key(index)?),
-            Spot::EndOf(section) => Place::EndOf(held.sections.get(section)?.clone()),
-            Spot::End => Place::End,
+        let to = self.place(held, spot)?;
+        Some(Self::act(make(Move { keys: self.keys_at(held, moved.iter().copied()), to })))
+    }
+
+    fn indices_of_keys(&self, snapshot: &Snapshot, keys: &dyn Any) -> Vec<usize> {
+        let (Some(held), Some(keys)) = (Self::held(snapshot), keys.downcast_ref::<Keys<K>>())
+        else {
+            return Vec::new();
         };
-        Some(PlaceAny::of(place))
+        let positions = self.positions(held);
+        let mut indices: Vec<usize> =
+            keys.iter().filter_map(|key| positions.get(key).copied()).collect();
+        indices.sort_unstable();
+        indices
+    }
+
+    fn springs(&self) -> bool {
+        self.springs.is_some()
+    }
+
+    fn spring(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        let (springs, owner) = (self.springs.as_ref()?, owner.downcast_ref::<T>()?);
+        let key = (self.key_of)(Self::held(snapshot)?.items.get(item)?);
+        springs(owner, &key).map(Self::act)
+    }
+
+    fn spring_back(&self) -> Option<Act> {
+        self.spring_back.clone().map(Self::act)
     }
 
     fn drops_on_rows(&self) -> bool {
-        self.drag.asks()
+        self.drag.asks() || self.springs.is_some()
+    }
+
+    fn drops_in_order(&self) -> bool {
+        self.drag.drops_in_order()
     }
 
     fn drags(&self) -> bool {
         self.drag.drags()
-    }
-
-    fn rename_text(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text> {
-        let ((text_of, _), owner) = (self.edit_row.as_ref()?, owner.downcast_ref::<T>()?);
-        Some(text_of(owner, key.downcast::<K>()?))
-    }
-
-    fn rename(&self, key: &ElementKey, text: String) -> Option<Act> {
-        let (_, make) = self.edit_row.as_ref()?;
-        Some(Self::act(make(key.downcast::<K>()?.clone(), text)))
     }
 }
 

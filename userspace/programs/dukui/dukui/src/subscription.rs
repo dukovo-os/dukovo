@@ -114,6 +114,8 @@ pub(crate) struct Options {
     pub(crate) precise: bool,
     /// An animation that goes on while the person reduces motion.
     pub(crate) follows_input: bool,
+    /// How long the next frame waits for a stream's first item.
+    pub(crate) hold: Option<Duration>,
 }
 
 impl<C> Subscriptions<C> {
@@ -236,6 +238,24 @@ impl<C> Subscription<C> {
             ));
         }
         self.options.follows_input = true;
+        self
+    }
+
+    /// Has the window's next frame wait for the first item of a stream that
+    /// starts, `wait` at most, so that the person does not see the view
+    /// flash without it. For what is there in a moment, such as the files of
+    /// a folder that a press opened. The app does nothing else meanwhile, so
+    /// a few milliseconds are enough: what takes longer shows its own
+    /// "Loading". A window that opens waits for nothing.
+    #[must_use]
+    pub fn hold_frame(mut self, wait: Duration) -> Subscription<C> {
+        if self.source.is_none() {
+            log::bug(format_args!(
+                "`.hold_frame` is for a stream, and changes nothing of {:?}",
+                self.what
+            ));
+        }
+        self.options.hold = Some(wait);
         self
     }
 

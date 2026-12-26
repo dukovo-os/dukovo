@@ -98,6 +98,7 @@ impl Shell {
         self.desktopd.keys.take_shows();
         self.show_desk(&screen, desk);
         self.focus(Some(window));
+        self.went_to(window);
         // What was typed after the key that led here is the window's.
         self.held_keys_go();
     }

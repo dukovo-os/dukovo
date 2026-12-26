@@ -35,8 +35,8 @@ use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::controls::form::label_of;
 use crate::controls::look::{
-    Face, LookState, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
-    underline,
+    Face, LookState, Shown, Touch, at_start, button_face, control_height, face_ink, from_start,
+    paint_icon, paint_triangle, same_act, underline,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
@@ -52,11 +52,19 @@ use crate::{Component, Text};
 const PADDING: f64 = 10.0;
 /// The width of the arrow of a menu button.
 const ARROW: f64 = 18.0;
+/// The same room in a command bar, the room between an icon and the label
+/// there, and that for the arrow after them.
+const BAR_PADDING: f64 = 8.0;
+const ICON_GAP: f64 = 5.0;
+const BAR_ARROW: f64 = 13.0;
 /// The side of each of the three dots a fold's button shows, the room
 /// between them, and the room between the button's edge and its dots.
 const DOT: f64 = 3.0;
 const DOT_GAP: f64 = 3.0;
 const DOTS_PADDING: f64 = 6.0;
+
+/// What is higher than this is an area and no row or control.
+const AREA: f64 = 160.0;
 
 /// The menu an element shows while it is open, and the state every
 /// element that opens one shares.
@@ -554,9 +562,13 @@ impl MenuArg {
         MenuArg(MenuInner::Method(source))
     }
 
-    /// A menu of `items`.
-    pub(crate) fn of(items: Rc<Vec<Spec>>) -> MenuArg {
-        MenuArg(MenuInner::Items(items))
+    /// The menu that `spec` opens from another menu, as one of its own.
+    pub(crate) fn of_submenu(spec: &Spec) -> Option<MenuArg> {
+        Some(MenuArg(match spec {
+            Spec::Submenu { items, .. } => MenuInner::Items(Rc::clone(items)),
+            Spec::Lazy { source, .. } => MenuInner::Method(Rc::clone(source)),
+            _ => return None,
+        }))
     }
 
     fn entries(&self) -> Entries {
@@ -619,32 +631,53 @@ impl Clone for MenuArg {
     }
 }
 
+/// What a button that opens a menu shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    /// Its label and an arrow on a button's face.
+    Button,
+    /// The same in a command bar, no wider than it has to be, with this icon
+    /// before the label or, when `bare`, in its place, and a face only under
+    /// the pointer and while its menu is open.
+    InBar { icon: Option<&'static str>, bare: bool },
+    /// Three dots alone, flat.
+    Dots,
+}
+
 /// A button that opens a menu (section 12).
 pub struct PopupButton<C> {
     label: Text,
     menu: MenuArg,
     split: Option<Act>,
-    flat: bool,
-    dots: bool,
+    shape: Shape,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
 }
 
-/// A flat button labeled `label` that opens `menu`, as a command bar's
-/// More button is: it has a face only under the pointer and while its
-/// menu is open.
+/// A button of `shape` labeled `label` that opens `menu`.
 #[track_caller]
-pub(crate) fn flat_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> PopupButton<C> {
+fn button_of<C>(label: impl Into<Text>, menu: MenuArg, shape: Shape) -> PopupButton<C> {
     PopupButton {
         label: label.into(),
         menu,
         split: None,
-        flat: true,
-        dots: false,
+        shape,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
+}
+
+/// A flat button as an entry of a command bar, with `icon` before its label
+/// or, when `bare` and there is one, in its place.
+#[track_caller]
+pub(crate) fn bar_menu_button<C>(
+    label: Text,
+    icon: Option<&'static str>,
+    bare: bool,
+    menu: MenuArg,
+) -> PopupButton<C> {
+    button_of(label, menu, Shape::InBar { icon, bare })
 }
 
 /// A flat button that shows three dots, and no arrow, and reads as
@@ -652,7 +685,7 @@ pub(crate) fn flat_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> Popu
 /// reads as "Earlier places". The dots are drawn, not set in the font,
 /// which may have no ellipsis.
 pub(crate) fn fold_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> PopupButton<C> {
-    PopupButton { dots: true, ..flat_menu_button(label, menu) }
+    button_of(label, menu, Shape::Dots)
 }
 
 /// A button labeled `label` that opens `menu`, a [`Menu`] or a method of
@@ -666,8 +699,7 @@ pub fn menu_button<C, M>(
         label: label.into(),
         menu: menu.into_source(),
         split: None,
-        flat: false,
-        dots: false,
+        shape: Shape::Button,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -686,8 +718,7 @@ where
         label,
         menu: menu.into_source(),
         split: Some(Act::new(Rc::new(command), C::route())),
-        flat: false,
-        dots: false,
+        shape: Shape::Button,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -697,13 +728,8 @@ impl<C> IntoElement<C> for PopupButton<C> {
     fn into_element(self) -> Element<C> {
         let mut acts = self.menu.offers();
         acts.extend(self.split.clone());
-        let kind = ButtonKind {
-            label: self.label,
-            menu: self.menu,
-            split: self.split,
-            flat: self.flat,
-            dots: self.dots,
-        };
+        let kind =
+            ButtonKind { label: self.label, menu: self.menu, split: self.split, shape: self.shape };
         with_offers(kind, acts).made(self.made)
     }
 }
@@ -713,15 +739,16 @@ struct ButtonKind {
     label: Text,
     menu: MenuArg,
     split: Option<Act>,
-    /// Drawn with no face until the pointer or the open menu gives it one.
-    flat: bool,
-    /// Shows three dots in place of its label, with no arrow.
-    dots: bool,
+    shape: Shape,
 }
 
 impl ElementKind for ButtonKind {
     fn name(&self) -> &'static str {
         if self.split.is_some() { "split_button" } else { "menu_button" }
+    }
+
+    fn tooltip(&self) -> Option<Text> {
+        matches!(self.shape, Shape::InBar { bare: true, .. }).then(|| self.label.clone())
     }
 
     fn command(&self) -> Option<&Act> {
@@ -739,6 +766,8 @@ impl ElementKind for ButtonKind {
             touch: Touch::default(),
             arrow: Touch::default(),
             text: None,
+            icon: None,
+            icon_side: 0.0,
             label: String::new(),
             shown,
             translations: Rc::clone(&cx.env.translations),
@@ -755,6 +784,9 @@ struct ButtonWidget {
     /// The arrow of a split button.
     arrow: Touch,
     text: Option<Arc<Laid>>,
+    /// The icon in a command bar, if the set has it, and how large it is.
+    icon: Option<&'static str>,
+    icon_side: f64,
     label: String,
     shown: Shown,
     translations: Rc<Translations>,
@@ -784,13 +816,14 @@ impl AnyWidget for ButtonWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ButtonKind>() else { return };
-        let changed = match (&kind.split, &self.kind.split) {
-            (Some(new), Some(old)) => !same_act(new, old),
-            (None, None) => false,
-            _ => true,
-        };
         let label = cx.env.text(&kind.label);
-        let changed = changed || label != self.label;
+        let changed = kind.shape != self.kind.shape
+            || label != self.label
+            || match (&kind.split, &self.kind.split) {
+                (Some(new), Some(old)) => !same_act(new, old),
+                (None, None) => false,
+                _ => true,
+            };
         self.kind = kind.clone();
         self.translations = Rc::clone(&cx.env.translations);
         self.label = label;
@@ -808,19 +841,28 @@ impl AnyWidget for ButtonWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = control_height(cx.inherited.tokens, cx.control_size());
-        // A flat one is as wide as its words, as a bar's other commands are.
-        let button = cx.token_size("control-size.button-width");
-        let least = if self.kind.flat { 0.0 } else { button };
         if self.label.is_empty() {
             self.label = cx.env().text(&self.kind.label);
         }
-        if self.kind.dots {
+        if self.kind.shape == Shape::Dots {
             let width = 3.0 * DOT + 2.0 * DOT_GAP + 2.0 * DOTS_PADDING;
             self.size = room.fit(Size::new(width, height));
             return self.size;
         }
         let laid = cx.line(&self.label, &TextStyle::body(), None);
-        let width = (laid.size().width + 2.0 * PADDING + ARROW).max(least);
+        let words = laid.size().width;
+        let width = match self.kind.shape {
+            Shape::InBar { icon, bare } => {
+                self.icon = icon.filter(|name| cx.env().icons.get(name).is_some());
+                self.icon_side = cx.icon_size();
+                match self.icon {
+                    Some(_) if bare => 2.0 * BAR_PADDING + self.icon_side + BAR_ARROW,
+                    Some(_) => 2.0 * BAR_PADDING + self.icon_side + ICON_GAP + words + BAR_ARROW,
+                    None => 2.0 * BAR_PADDING + words + BAR_ARROW,
+                }
+            }
+            _ => (words + 2.0 * PADDING + ARROW).max(cx.token_size("control-size.button-width")),
+        };
         self.text = Some(laid);
         self.size = room.fit(Size::new(width, height));
         self.size
@@ -847,7 +889,7 @@ impl AnyWidget for ButtonWidget {
             button_face(cx, painter, main, face(self.touch), false);
             button_face(cx, painter, arrow, face(self.arrow), false);
             inks[1] = face_ink(cx, face(self.arrow), available);
-        } else if self.kind.flat {
+        } else if self.kind.shape != Shape::Button {
             let state =
                 LookState { hovered: self.touch.hovered, selected: open, ..LookState::default() };
             cx.item(painter, state, bounds);
@@ -857,7 +899,7 @@ impl AnyWidget for ButtonWidget {
         } else {
             button_face(cx, painter, bounds, face(self.touch), false);
         }
-        if self.kind.dots {
+        if self.kind.shape == Shape::Dots {
             let middle = bounds.center();
             for at in [-1.0, 0.0, 1.0] {
                 let x = middle.x + at * (DOT + DOT_GAP) - DOT / 2.0;
@@ -866,12 +908,27 @@ impl AnyWidget for ButtonWidget {
             }
             return;
         }
-        if let Some(laid) = &self.text {
-            let x = from_start(bounds, direction, PADDING, laid.size().width);
+        let in_bar = matches!(self.kind.shape, Shape::InBar { .. });
+        // Where the label starts, and how far the arrow's middle is from the
+        // end.
+        let (mut start, arrow_from_end) =
+            if in_bar { (BAR_PADDING, BAR_PADDING + 3.5) } else { (PADDING, edge / 2.0) };
+        if let Some(icon) = self.icon {
+            paint_icon(cx, painter, icon, at_start(bounds, direction, start, self.icon_side));
+            start += self.icon_side + ICON_GAP;
+        }
+        let bare =
+            self.icon.is_some() && matches!(self.kind.shape, Shape::InBar { bare: true, .. });
+        if let Some(laid) = self.text.as_ref().filter(|_| !bare) {
+            let x = from_start(bounds, direction, start, laid.size().width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
             laid.paint(painter, Point::new(x, top), inks[0], Antialias::Gray);
         }
-        let middle = Point::new(arrow_left + edge / 2.0, bounds.center().y);
+        let middle = from_start(bounds, direction, bounds.width() - arrow_from_end, 0.0);
+        let middle = Point::new(middle, bounds.center().y);
+        if in_bar {
+            return paint_triangle(painter, middle, false, inks[1]);
+        }
         let mut chevron = Path::new();
         chevron.move_to(Point::new(middle.x - 3.5, middle.y - 1.5));
         chevron.line_to(Point::new(middle.x, middle.y + 2.0));
@@ -882,6 +939,10 @@ impl AnyWidget for ButtonWidget {
 
     fn focus(&self) -> Focus {
         Focus::Stop
+    }
+
+    fn passes_focus_on(&self) -> bool {
+        matches!(self.kind.shape, Shape::InBar { .. })
     }
 
     fn wants_window(&self) -> bool {
@@ -954,7 +1015,7 @@ impl AnyWidget for ButtonWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::PopupButton);
         node.set_name(Text::from(self.label.clone()));
-        if !self.kind.dots {
+        if !matches!(self.kind.shape, Shape::Dots | Shape::InBar { bare: true, .. }) {
             node.show_name();
         }
         node.set_state(if self.shell.is_open() { State::Expanded } else { State::Collapsed });
@@ -982,9 +1043,32 @@ pub(crate) fn context_menu_of<C>(element: Element<C>, menu: &MenuArg) -> Element
         Kind::Widget(kind) => label_of(&element.node, &**kind),
         _ => None,
     };
-    let kind = ContextKind { menu: menu.with_details(), empty: menu.is_empty(), form_label };
+    let kind = ContextKind {
+        menu: menu.with_details(),
+        empty: menu.is_empty(),
+        form_label,
+        on_nothing: None,
+    };
     let mut wrapper = Element::new(Kind::Widget(Rc::new(kind)), vec![element], false);
     Rc::make_mut(&mut wrapper.node).offers = menu.offers();
+    wrapper
+}
+
+/// Opens `menu` for a press on the part of `element`, a collection, where
+/// it has no items: `on_nothing` holds, as the collection says of each
+/// press of the secondary button before the menu hears it, whether that
+/// was on nothing. Keys and the reader ask for the menu of the item they
+/// are on, never for this one.
+pub(crate) fn empty_menu_of<C>(
+    element: Element<C>,
+    menu: MenuArg,
+    on_nothing: Rc<Cell<bool>>,
+) -> Element<C> {
+    let offers = menu.offers();
+    let (empty, on_nothing) = (menu.is_empty(), Some(on_nothing));
+    let kind = ContextKind { menu, empty, form_label: None, on_nothing };
+    let mut wrapper = Element::new(Kind::Widget(Rc::new(kind)), vec![element], false);
+    Rc::make_mut(&mut wrapper.node).offers = offers;
     wrapper
 }
 
@@ -995,6 +1079,9 @@ struct ContextKind {
     empty: bool,
     /// The label of the control it wraps.
     form_label: Option<Text>,
+    /// For the menu of a collection's empty part: whether the last press
+    /// of the secondary button was on nothing.
+    on_nothing: Option<Rc<Cell<bool>>>,
 }
 
 impl ElementKind for ContextKind {
@@ -1015,6 +1102,7 @@ impl ElementKind for ContextKind {
             kind: self.clone(),
             shell: Shell::default(),
             at: Rect::default(),
+            below: false,
             size: Size::default(),
             translations: Rc::clone(&cx.env.translations),
         })
@@ -1024,19 +1112,24 @@ impl ElementKind for ContextKind {
 struct ContextWidget {
     kind: ContextKind,
     shell: Shell,
-    /// The point the menu was asked at, from the widget's corner.
+    /// The point the menu was asked at, or what it was asked for by key,
+    /// from the widget's corner.
     at: Rect,
+    /// Whether the menu opens below `at`, or above it where there is no
+    /// room, as one asked by key does, and not at its corner.
+    below: bool,
     size: Size,
     translations: Rc<Translations>,
 }
 
 impl ContextWidget {
-    /// Where a menu asked by key opens: the bottom start corner of what
-    /// has the focus inside (a list's row), else of the element.
-    fn keyed_at(&self, cx: &EventCx<'_>) -> Point {
-        let place = cx.target().unwrap_or_else(|| Rect::new(Point::default(), self.size));
-        let x = if self.shell.rtl { place.right() } else { place.left() };
-        Point::new(x, place.bottom())
+    /// What a menu asked by key opens at, and whether below it: what has the
+    /// focus inside (a list's row), else the element. In an area, as a list
+    /// with no row chosen is, it opens at the top: below one there is seldom
+    /// room, and over it are the window's own controls.
+    fn keyed_at(&self, cx: &EventCx<'_>) -> (Rect, bool) {
+        let at = cx.target().unwrap_or_else(|| Rect::new(Point::default(), self.size));
+        (at, at.height() <= AREA)
     }
 }
 
@@ -1074,7 +1167,7 @@ impl AnyWidget for ContextWidget {
     }
 
     fn surface(&self) -> Option<Surface> {
-        self.shell.surface(Some(self.at), false)
+        self.shell.surface(Some(self.at), self.below)
     }
 
     fn opens_menu(&self) -> bool {
@@ -1101,7 +1194,7 @@ impl AnyWidget for ContextWidget {
                 if pointer.phase() == PointerPhase::Down
                     && pointer.button() == Some(PointerButton::Secondary) =>
             {
-                Some(pointer.position())
+                Some((Rect::new(pointer.position(), Size::default()), false))
             }
             Event::Key(key) if key.phase() == KeyPhase::Down => {
                 let held = key.modifiers();
@@ -1116,15 +1209,22 @@ impl AnyWidget for ContextWidget {
             Event::Action(Action::ShowMenu) => Some(self.keyed_at(cx)),
             _ => None,
         };
-        let Some(point) = asked.filter(|_| !self.kind.empty) else { return Handled::No };
-        self.at = Rect::new(point, Size::default());
+        let pressed = matches!(event, Event::Pointer(_));
+        let wanted = match &self.kind.on_nothing {
+            Some(on_nothing) => pressed && on_nothing.get(),
+            None => true,
+        };
+        let Some(asked) = asked.filter(|_| wanted && !self.kind.empty) else {
+            return Handled::No;
+        };
+        (self.at, self.below) = asked;
         self.shell.open(self.kind.menu.entries(), &self.translations);
         cx.relayout();
         Handled::Yes
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
-        if !self.kind.empty {
+        if !self.kind.empty && self.kind.on_nothing.is_none() {
             node.add_action(Action::ShowMenu);
         }
     }

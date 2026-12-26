@@ -31,7 +31,7 @@ use radix_vfs::path::check_name;
 use radix_vfs::writes::WriteAccess;
 use radix_vfs::{
     Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Setting,
-    SocketBinding, Stat, now,
+    SocketBinding, Stat, Wanted, now,
 };
 
 use crate::dir::Entries;
@@ -203,6 +203,14 @@ impl BtrfsNode {
         if self.fs.writable() && !self.read_only() { Ok(()) } else { Err(Error::ReadOnly) }
     }
 
+    /// Lets a call that changes something begin, which holds no lock yet:
+    /// what waits to be written back makes way for it first if it must.
+    fn may_change(&self) -> Result<()> {
+        self.writes()?;
+        self.fs.make_way();
+        Ok(())
+    }
+
     /// The inode item, as the running transaction has it.
     pub fn inode(&self) -> Inode {
         *self.inode.lock()
@@ -298,7 +306,7 @@ impl BtrfsNode {
         if inode.size == size && inode.mtime == modified {
             return Ok(());
         }
-        self.fs.change(|txn| {
+        self.fs.write_back(|txn| {
             let mut files = txn.files(&self.fs.volume, self.subvol);
             files.whole(|f| {
                 f.change_inode(self.ino, |d| {
@@ -850,7 +858,7 @@ impl BtrfsNode {
             return self.write_packed(index, pages, end);
         }
         let sums = self.inode().has_sums();
-        self.fs.change(|txn| {
+        self.fs.write_back(|txn| {
             let mut files = txn.files(&self.fs.volume, self.subvol);
             if pos != 0 {
                 self.convert_inline(&mut files)?;
@@ -936,7 +944,7 @@ impl BtrfsNode {
         chunks: [(&[&Page], Option<usize>, &Packer); 2],
         end: u64,
     ) -> Result<()> {
-        self.fs.change(|txn| {
+        self.fs.write_back(|txn| {
             let mut files = txn.files(&self.fs.volume, self.subvol);
             if index != 0 {
                 self.convert_inline(&mut files)?;
@@ -1469,7 +1477,7 @@ impl Node for BtrfsNode {
         let cache = match (&self.cache, self.kind) {
             (_, Kind::Directory) => return Err(Error::IsDirectory),
             (cache, _) => {
-                self.writes()?;
+                self.may_change()?;
                 cache.as_ref().ok_or(Error::NotSupported)?
             }
         };
@@ -1484,7 +1492,7 @@ impl Node for BtrfsNode {
         let cache = match (&self.cache, self.kind) {
             (_, Kind::Directory) => return Err(Error::IsDirectory),
             (cache, _) => {
-                self.writes()?;
+                self.may_change()?;
                 cache.as_ref().ok_or(Error::NotSupported)?
             }
         };
@@ -1503,7 +1511,7 @@ impl Node for BtrfsNode {
         let (Some(cache), Some(source_cache)) = (&self.cache, &source.cache) else {
             return Err(Error::InvalidArgument);
         };
-        self.writes()?;
+        self.may_change()?;
         // As on Linux: data with checksums and data without do not mix.
         if self.inode().has_sums() != source.inode().has_sums() {
             return Err(Error::InvalidArgument);
@@ -1562,7 +1570,7 @@ impl Node for BtrfsNode {
     }
 
     fn set_times(&self, accessed: Option<u64>, modified: Option<u64>) -> Result<()> {
-        self.writes()?;
+        self.may_change()?;
         let time = now();
         self.fs.change(|txn| {
             let mut files = txn.files(&self.fs.volume, self.subvol);
@@ -1599,13 +1607,19 @@ impl Node for BtrfsNode {
         }
     }
 
+    fn forget(&self) {
+        if let Some(cache) = &self.cache {
+            cache.forget(&FileBacking(self));
+        }
+    }
+
     fn access(&self) -> Access {
         let inode = self.inode();
         Access { owner: inode.uid, group: inode.gid, mode: (inode.mode & 0o7777) as u16 }
     }
 
     fn set_access(&self, change: &AccessChange) -> Result<()> {
-        self.writes()?;
+        self.may_change()?;
         if change.mode.is_some() && self.kind == Kind::Symlink {
             return Err(Error::NotSupported);
         }
@@ -1638,7 +1652,7 @@ impl Node for BtrfsNode {
 
     fn create(&self, name: &str, kind: Kind, access: Access) -> Result<NodeRef> {
         self.is_dir()?;
-        self.writes()?;
+        self.may_change()?;
         let mode = match kind {
             Kind::File => mode::FILE,
             Kind::Directory => mode::DIR,
@@ -1650,7 +1664,7 @@ impl Node for BtrfsNode {
     fn link(&self, name: &str, node: &NodeRef) -> Result<()> {
         self.is_dir()?;
         check_name(name)?;
-        self.writes()?;
+        self.may_change()?;
         let other = radix_vfs::downcast::<BtrfsNode>(&**node).ok_or(Error::CrossMount)?;
         // Linux links nothing across subvolumes either.
         if !KArc::ptr_eq(&other.fs, &self.fs) || other.subvol != self.subvol {
@@ -1698,7 +1712,7 @@ impl Node for BtrfsNode {
 
     fn make_node(&self, name: &str, kind: Kind, device: u64, access: Access) -> Result<NodeRef> {
         self.is_dir()?;
-        self.writes()?;
+        self.may_change()?;
         let mode = match kind {
             Kind::File => (mode::FILE, 0),
             Kind::Pipe => (mode::FIFO, 0),
@@ -1712,7 +1726,7 @@ impl Node for BtrfsNode {
 
     fn make_link(&self, name: &str, target: &str, access: Access) -> Result<NodeRef> {
         self.is_dir()?;
-        self.writes()?;
+        self.may_change()?;
         if target.is_empty() {
             return Err(Error::NotFound);
         }
@@ -1739,7 +1753,7 @@ impl Node for BtrfsNode {
     fn remove(&self, name: &str) -> Result<()> {
         self.is_dir()?;
         check_name(name)?;
-        self.writes()?;
+        self.may_change()?;
         // An empty subvolume goes as an empty directory does, as on Linux.
         if self.is_subvolume(name)? {
             self.fs.sync()?;
@@ -1788,7 +1802,7 @@ impl Node for BtrfsNode {
     fn make_subvolume(&self, name: &str) -> Result<()> {
         self.is_dir()?;
         check_name(name)?;
-        self.writes()?;
+        self.may_change()?;
         let time = now();
         self.fs.change(|txn| {
             if self.entry(name)?.is_some() {
@@ -1803,7 +1817,7 @@ impl Node for BtrfsNode {
     fn snapshot(&self, name: &str, source: &NodeRef, read_only: bool) -> Result<()> {
         self.is_dir()?;
         check_name(name)?;
-        self.writes()?;
+        self.may_change()?;
         let source = radix_vfs::downcast::<BtrfsNode>(&**source).ok_or(Error::CrossMount)?;
         if !KArc::ptr_eq(&source.fs, &self.fs) {
             return Err(Error::CrossMount);
@@ -1866,7 +1880,7 @@ impl Node for BtrfsNode {
 
     fn mark_received(&self, uuid: &[u8; 16], sent_transaction: u64, sent: u64) -> Result<()> {
         self.is_dir()?;
-        self.writes()?;
+        self.may_change()?;
         // What was written to it is in it before nothing more may be.
         self.fs.sync()?;
         let time = now();
@@ -1882,14 +1896,14 @@ impl Node for BtrfsNode {
     fn remove_subvolume(&self, name: &str) -> Result<()> {
         self.is_dir()?;
         check_name(name)?;
-        self.writes()?;
+        self.may_change()?;
         // Its nodes waiting for the sync go first.
         self.fs.sync()?;
         let time = now();
         self.fs.alone(true, |txn| self.drop_subvolume(txn, name, false, time))
     }
 
-    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
+    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
         self.is_dir()?;
         check_name(from)?;
         check_name(to)?;
@@ -1899,7 +1913,7 @@ impl Node for BtrfsNode {
             return Err(Error::CrossMount);
         }
         target.is_dir()?;
-        self.writes()?;
+        self.may_change()?;
         let time = now();
         self.fs.change(|txn| {
             let mut files = txn.files(&self.fs.volume, self.subvol);
@@ -1908,7 +1922,7 @@ impl Node for BtrfsNode {
                 return Err(Error::NotFound);
             }
             if target.ino == self.ino && from == to {
-                return Ok(());
+                return if replace { Ok(()) } else { Err(Error::Exists) };
             }
             let is_dir = inode.kind()? == Kind::Directory;
             // A directory cannot move under itself.
@@ -1922,6 +1936,7 @@ impl Node for BtrfsNode {
                 }
             }
             let replaced = match target.entry(to)? {
+                Some(_) if !replace => return Err(Error::Exists),
                 Some(_) => {
                     let (ino, old) = target.named(&files, to)?;
                     if ino == moving {
@@ -2049,7 +2064,7 @@ impl BtrfsNode {
         check: impl FnOnce(&Files<'_>) -> Result<xattr::Found>,
         change: impl FnOnce(&mut Files<'_>, &xattr::Found, u64) -> Result<()>,
     ) -> Result<()> {
-        self.writes()?;
+        self.may_change()?;
         let time = now();
         let changed = self.fs.change(|txn| {
             if self.freed.load(Ordering::Acquire) {
@@ -2145,11 +2160,11 @@ impl BtrfsNode {
         self.cache.as_ref().map_or(0, FileCache::pages)
     }
 
-    /// Drops up to `max` pages of its cache; returns how many.
-    pub(crate) fn shrink(&self, max: usize) -> usize {
-        match &self.cache {
-            Some(cache) => cache.shrink(max, &FileBacking(self)),
-            None => 0,
+    /// Drops pages of its data, which can be read again, as many as are
+    /// `wanted`.
+    pub(crate) fn shrink(&self, wanted: &mut Wanted) {
+        if let Some(cache) = &self.cache {
+            cache.shrink(wanted, &FileBacking(self));
         }
     }
 }

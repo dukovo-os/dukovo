@@ -11,7 +11,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The line sessiond(8) answers with, which is authd's.
+# Where sessiond(8) and authd(8) answer, which ejects a drive.
 accounts = { path = "../accounts" }
 # The icons of the apps in the making, with their wrench.
 app-icon = { path = "../app-icon" }
@@ -27,6 +27,10 @@ input = { path = "../input" }
 keymap = { path = "../keymap" }
 # The window, its controls and the pages' own widgets.
 dukui = { path = "../dukui/dukui", features = ["unstable-widget-api"] }
+# The places, the drives, the Trash and the menus as Atlas has them.
+file-kit = { path = "../file-kit" }
+# Paths taken apart and put together as Atlas does.
+file-work = { path = "../file-work" }
 # What is waited for on the watched files.
 libc = "0.2.191"
 # The person's own launchers and the lists of apps (launchers(5)).
@@ -36,8 +40,8 @@ icu_normalizer = { version = "2.4.0", default-features = false, features = ["com
 # The words of a command line, split as the shell splits them.
 nukesh = { path = "../nukesh" }
 serde_json = "1.0.140"
-# The two files (desktop.json(5), windowd.json(5)): their keys, what each
-# takes, and how one is changed.
+# The three files (desktop.json(5), windowd.json(5), files.json(5)): their
+# keys, what each takes, and how one is changed.
 settings-file = { path = "../settings-file" }
 # Waiting on a descriptor, and the clock that only goes on.
 sysapi = { path = "../sysapi" }

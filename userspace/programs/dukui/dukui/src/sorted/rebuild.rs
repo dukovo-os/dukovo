@@ -123,8 +123,8 @@ where
     /// As [`rebuild`](Sorted::rebuild), as a task on the CPU pool. The
     /// order shown stays as it is until the new one lands, in the frame the
     /// task ends in, and the window's views are built again then; an
-    /// `update` meanwhile changes the order shown and is applied to the new
-    /// one as it lands. `keys` and `key_of` own what they read.
+    /// [`update`](Sorted::update) meanwhile is applied to the new one as it
+    /// lands. `keys` and `key_of` own what they read.
     pub fn rebuild_later<'a, T, I>(
         &mut self,
         cx: &'a mut Cx<T>,

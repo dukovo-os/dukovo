@@ -37,7 +37,7 @@ use radix_vfs::cache::{Backing, FileCache, page_len};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
 use radix_vfs::path::check_name;
 use radix_vfs::{
-    Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Stat, now,
+    Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Stat, Wanted, now,
 };
 
 use crate::dir::{Found, Names, Runs};
@@ -372,11 +372,11 @@ impl ExfatNode {
         Ok(())
     }
 
-    /// Drops up to `max` clean pages of a file.
-    pub(crate) fn shrink(&self, max: usize) -> usize {
-        match &self.cache {
-            Some(cache) => cache.shrink(max, &FileBacking(self)),
-            None => 0,
+    /// Drops pages of its data, which can be read again, as many as are
+    /// `wanted`.
+    pub(crate) fn shrink(&self, wanted: &mut Wanted) {
+        if let Some(cache) = &self.cache {
+            cache.shrink(wanted, &FileBacking(self));
         }
     }
 
@@ -902,11 +902,9 @@ impl Node for ExfatNode {
         Ok(Inner::node_for(&self.fs, &me, &found, ns.runs())?)
     }
 
-    // exFAT keeps no owners or modes: everything is user 0's, and as
-    // Linux's exfat shows it with its default umask of 022, 0755 (ADR
-    // 0213).
+    // exFAT keeps no owners or modes, so the mount says them.
     fn access(&self) -> Access {
-        Access { owner: 0, group: 0, mode: 0o755 }
+        Access::of_mount(self.fs.owner)
     }
 
     // As Linux's exfat: a change that keeps the owner and group shown
@@ -997,7 +995,7 @@ impl Node for ExfatNode {
         Ok(())
     }
 
-    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
+    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
         self.writable()?;
         check_name(from)?;
         check_name(to)?;
@@ -1015,7 +1013,7 @@ impl Node for ExfatNode {
         let same_dir = core::ptr::eq(self, target);
         let source = self.find(&mut ns, from, &[])?.ok_or(Error::NotFound)?;
         if same_dir && from == to {
-            return Ok(());
+            return if replace { Ok(()) } else { Err(Error::Exists) };
         }
         entry::units(to, &mut [0; NAME_MAX]).map_err(name_error)?;
         let (dir, to_key) = (self.dir_key(), target.dir_key());
@@ -1026,6 +1024,7 @@ impl Node for ExfatNode {
         // What it replaces, unless that is itself under another spelling.
         let replaced = match target.find(&mut ns, to, &[])? {
             Some(old) if same_dir && old.index == source.index => None,
+            Some(_) if !replace => return Err(Error::Exists),
             Some(old) => {
                 let node = Inner::node_for(&self.fs, &target_me, &old, ns.runs())?;
                 check_replace(moving.kind, &node)?;
@@ -1128,6 +1127,12 @@ impl Node for ExfatNode {
         // The whole volume: the bitmap and table a file's clusters are in
         // are shared, and the volume is then consistent on the disk.
         self.fs.sync_all()
+    }
+
+    fn forget(&self) {
+        if let Some(cache) = &self.cache {
+            cache.forget(&FileBacking(self));
+        }
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -29,6 +29,7 @@ enum Part {
     Clip(Rect, Vec<Part>),
     Layer(f32, BlendMode, Vec<Part>),
     Blur(f64, Vec<Part>),
+    Moved((i32, i32), Vec<Part>),
 }
 
 fn geometry(round: bool, place: Rect) -> Geometry {
@@ -59,6 +60,7 @@ fn record(scene: &mut Scene, parts: &[Part]) {
                 (GroupKind::Layer { opacity: *opacity, blend: *blend, mask: None }, inside)
             }
             Part::Blur(sigma, inside) => (GroupKind::Blur { sigma: *sigma }, inside),
+            Part::Moved(by, inside) => (GroupKind::Moved { by: *by }, inside),
         };
         scene.begin(kind);
         record(scene, inside);
@@ -87,8 +89,14 @@ fn damage(old: &[Part], new: &[Part]) -> Damage {
 /// The damage between scenes of `old` and `new`, which holds each pixel in
 /// which pictures of the size `sides` differ.
 fn damage_on(sides: (u16, u16), old: &[Part], new: &[Part]) -> Damage {
-    let (old_scene, new_scene) = (scene(old), scene(new));
-    let damage = new_scene.changes_from(&old_scene).unwrap();
+    damage_moved(sides, old, 0, new)
+}
+
+/// The same, where the scene of `old` is `down` pixels further down.
+fn damage_moved(sides: (u16, u16), old: &[Part], down: i32, new: &[Part]) -> Damage {
+    let new_scene = scene(new);
+    let damage = new_scene.changes_from_moved(&scene(old), down).unwrap();
+    let old_scene = scene(&[Part::Moved((0, down), old.to_vec())]);
     let (before, after) = (drawn(&old_scene, sides), drawn(&new_scene, sides));
     let (before, after) = (before.as_chunks::<4>().0, after.as_chunks::<4>().0);
     let pixels = before.iter().zip(after);
@@ -126,7 +134,7 @@ impl Dice {
         let place = Rect::new(x, y, x + 3.0 + number(24), y + 3.0 + number(20));
         let color = [number(5) / 4.0, number(5) / 4.0, number(5) / 4.0, 0.5 + number(2) / 2.0];
         let color = color.map(|channel| channel as f32);
-        let kinds = if depth == 0 { 6 } else { 9 };
+        let kinds = if depth == 0 { 6 } else { 10 };
         match self.below(kinds) {
             0..=4 => Part::Shape { round: self.below(2) == 0, place, color },
             5 => Part::Shadow { place, sigma: 1.0 + self.below(5) as f64 },
@@ -136,7 +144,11 @@ impl Dice {
                 let blend = blend[self.below(3) as usize];
                 Part::Layer(0.25 * (1 + self.below(4)) as f32, blend, self.parts(depth - 1, 5))
             }
-            _ => Part::Blur(0.5 + self.below(4) as f64, self.parts(depth - 1, 4)),
+            8 => Part::Blur(0.5 + self.below(4) as f64, self.parts(depth - 1, 4)),
+            _ => {
+                let by = [11, 9].map(|most| self.below(most) as i32 - 4);
+                Part::Moved((by[0], by[1]), self.parts(depth - 1, 5))
+            }
         }
     }
 
@@ -147,8 +159,12 @@ impl Dice {
     /// Changes one thing of `parts`, or of a group in it.
     fn change(&mut self, parts: &mut Vec<Part>, depth: u32) {
         let at = self.below(parts.len().max(1) as u64) as usize;
-        if let Some(Part::Clip(_, inside) | Part::Layer(_, _, inside) | Part::Blur(_, inside)) =
-            parts.get_mut(at)
+        if let Some(
+            Part::Clip(_, inside)
+            | Part::Layer(_, _, inside)
+            | Part::Blur(_, inside)
+            | Part::Moved(_, inside),
+        ) = parts.get_mut(at)
             && self.below(3) > 0
         {
             return self.change(inside, depth.saturating_sub(1));
@@ -194,6 +210,63 @@ fn two_changes_far_apart_are_two_small_places() {
     let damage = damage(&parts(20.0), &parts(22.0));
     assert!(damage.rects().iter().all(|rect| rect.area() <= 16 * 14), "{damage:?}");
     assert_eq!(damage.rects().len(), 2, "{damage:?}");
+}
+
+#[test]
+fn a_change_in_what_is_drawn_moved_is_damaged_where_it_shows() {
+    let row = |x: f64, y: i32| Part::Moved((30, y), vec![square(0.0, 0.0), square(x, 0.0)]);
+    let rows = |x| vec![row(40.0, 0), Part::Moved((0, 20), vec![row(x, 20)]), row(60.0, 80)];
+    assert!(damage(&rows(20.0), &rows(20.0)).is_empty());
+    let damage = damage(&rows(20.0), &rows(22.0));
+    let [rect] = damage.rects() else { panic!("{damage:?}") };
+    // From (50, 40) on, with a pixel around it for soft edges.
+    let place = PixelRect { x: 49, y: 39, width: 14, height: 12 };
+    assert!(place.contains(rect), "{rect:?}");
+}
+
+/// The scene that `parts` make `down` pixels further down, as a list that
+/// is recorded from a row further up has the rows it had drawn already.
+fn further_down(parts: &[Part], down: i32) -> Vec<Part> {
+    let further = |part: &Part| match part {
+        Part::Moved((x, y), inside) => Part::Moved((*x, y + down), inside.clone()),
+        Part::Shape { round, place, color } => {
+            let place = *place + vello_common::kurbo::Vec2::new(0.0, f64::from(down));
+            Part::Shape { round: *round, place, color: *color }
+        }
+        part => Part::Moved((0, down), vec![part.clone()]),
+    };
+    parts.iter().map(further).collect()
+}
+
+#[test]
+fn rows_that_are_further_down_with_all_others_are_the_same_rows() {
+    let row = |at: i32| Part::Moved((0, 12 * at), vec![square(4.0, 0.0), square(20.0, 1.0)]);
+    let old: Vec<Part> = [square(40.0, 30.0)].into_iter().chain((0..4).map(row)).collect();
+    let mut new = further_down(&old, 24);
+    assert!(damage_moved(SIDES, &old, 24, &new).is_empty());
+    // Two rows come before them, and one goes.
+    new.splice(1..1, [row(0), row(1)]);
+    new.pop();
+    let damage = damage_moved(SIDES, &old, 24, &new);
+    // The bounds of a shape are up to a pixel wider than it.
+    let rows: Vec<(u16, u32)> = damage.rects().iter().map(|rect| (rect.y, rect.bottom())).collect();
+    assert!(rows.iter().all(|(top, bottom)| *bottom <= 25 || *top >= 59), "{rows:?}");
+    // And those that stay where they were are others.
+    assert!(!damage_moved(SIDES, &old, 24, &old).is_empty());
+}
+
+#[test]
+fn every_pixel_that_differs_from_a_scene_further_down_is_in_the_damage() {
+    let mut dice = Dice(0x2545_f491_4f6c_dd1d);
+    for _ in 0..400 {
+        let old = dice.parts(2, 8);
+        let down = dice.below(21) as i32 - 10;
+        let mut new = further_down(&old, down);
+        for _ in 0..dice.below(3) {
+            dice.change(&mut new, 2);
+        }
+        damage_moved(SMALL, &old, down, &new);
+    }
 }
 
 #[test]

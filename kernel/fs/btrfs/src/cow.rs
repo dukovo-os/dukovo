@@ -122,6 +122,9 @@ pub struct Writer {
     pub(crate) bytes_used: i64,
     /// The chunks it made.
     pub(crate) grown: Grown,
+    /// The bytes of data that wait to be written back, which the mount
+    /// says before each change: they have been promised their room.
+    pub(crate) waiting: u64,
     /// The incompatible features its changes use, which the commit sets
     /// in the superblock: zstd, once it writes an extent so.
     pub(crate) incompat: u64,
@@ -196,6 +199,7 @@ impl Writer {
             tree_used: mem::vec(),
             bytes_used: 0,
             grown: Grown::new(),
+            waiting: 0,
             incompat: 0,
             incompat_off: 0,
             snapshots: mem::vec(),

@@ -52,9 +52,10 @@ volumed: vda3 is new on vda, which was partitioned again; left unmounted
 
 When a disk is pulled out, volumed unmounts what is mounted at
 _/volumes_ from it and its partitions, including what Spark mounted
-there at boot, and removes the directories. Unmount a volume with
-*eject*(1) before pulling its disk out, so that what it holds is
-written first.
+there at boot, and removes the directories, also while a program has a file
+on it open: the disk finds its place free when it comes back. Unmount a
+volume with *eject*(1) before pulling its disk out, so that what it holds
+is written first.
 
 A drive whose medium comes and goes, such as a card reader's slot
 (_/kernel/block/_*drive*_/removable_ is *1*, ADR 0430), stays when its
@@ -66,7 +67,9 @@ old one's name: a card put in is mounted as a stick plugged in, never
 taken as partitioned again, and one taken out has its volumes unmounted.
 volumed reads the counts before and after it lists _/kernel/block_, and
 lists again if they moved between, so that a medium swapped while it
-looked is not missed.
+looked is not missed. A disk that is pulled out and plugged in again before
+volumed has looked, as one with a loose plug, goes the same way: it has the
+name it had and another number (_/kernel/block/_*disk*_/diskseq_).
 
 ```
 volumed: a medium went in sdc
@@ -110,10 +113,12 @@ volumed: cd0 has no disc in it now
 volumed: the eject button of cd0 was pressed, but /volumes/HOLIDAY_2026 cannot be unmounted: Device or resource busy; the disc stays in
 ```
 
-For the desktop (ADR 1209) volumed keeps the list of the volumes a person
-can pull out, those on USB disks, memory cards and optical discs, in
-_/system/live/disk/volumes.json_, and tells of them in notifications
-(*notifyd*(8)) that go by the name *USB*. One that comes after volumed
+For Atlas and the desktop volumed keeps the list of the drives in
+_/system/live/disk/drives.json_ (ADR 1223): the one Dukovo is on, those
+inside the machine that are mounted for people, and what is plugged in, with
+what each is, how large, and whose. Of those a person can pull out, USB
+disks, memory cards and optical discs, it tells in notifications
+(*notifyd*(8)) that go by the name *USB* (ADR 1209). One that comes after volumed
 started is announced as _NAME_ *is ready*, with the room free on it and
 the buttons *Open* and *Eject*. One that cannot be read is announced
 with why. The notification goes when the volume does. Those there at the
@@ -145,21 +150,60 @@ Its service file also gives it _/processes_ and _/system/live/notify_,
 for the desktop's list and notifications, and the disks, *files.disks = "read-write"*, which
 are every disk and partition at _/devices_ as they come and go and
 nothing else of it (ADR 0473), _/system/live/disk_, where those links
-are, and _/volumes_, and nothing else of the tree (*service.toml*(5)). Spark hands it _/volumes_ as descriptor 3
+are, _/system/live/sessiond_ to read, and _/volumes_, and nothing else of
+the tree (*service.toml*(5)). Spark hands it _/volumes_ as descriptor 3
 as well, as *files.mount* says and *MOUNT_PLACES* names, since nothing
 is mounted through a service's view; volumed mounts and unmounts through
 it, and through the root when *MOUNT_PLACES* names nothing, as for
 *eject*(1).
 
-Until Dukovo has users, every program reaches _/volumes_ as it reaches
-the rest of the root; once it has them, the user logged in at the
-console is given each volume volumed mounts.
+# WHOSE A DRIVE IS
+
+FAT, exFAT and NTFS keep no owners of their files. On a drive on USB, a
+stick, a card in a USB reader or a disk, everything on them belongs to the
+person at the screen when it is plugged in (ADR 1223): they read and write
+it without an administrator, and no other account reads it, as if every
+file and folder had mode 0700. volumed's line says whose the drive is, and
+*findmnt*(8) shows *owner=* and the account's number:
+
+```
+volumed: mounted the exFAT filesystem of sdc1 at /volumes/PICTURES, for ann
+```
+
+The person at the screen is the one whose session is in front at the
+graphical sign-in, *sessiond*(8)'s, and not locked. When nobody is, the
+drive is root's with mode 0755, which everyone reads and only an
+administrator writes, and so it is with a drive that was in when the
+machine started, which Spark mounts. It becomes the next person's who signs
+in or unlocks at the screen: volumed unmounts it and mounts it again as
+theirs. One that Spark mounted by its device's name is at its label from then
+on, as if it had been plugged in. One that something has open stays as it is
+until the next time somebody comes:
+
+```
+volumed: mounted /volumes/sdb again at /volumes/PHOTOS, for ann
+volumed: cannot mount /volumes/sdc again for ann: Device or resource busy; left as it was
+```
+
+A drive stays its owner's until it is ejected or taken out, though another
+person takes the screen. An administrator can make a drive everyone's, in
+its properties in Atlas: the drive's number, which *blkid*(8) shows as its
+UUID, is then in *drives.everyone* of _/system/settings/files.json_, and
+volumed mounts it with *owner=everyone* whoever plugs it in, so that every
+account reads and writes it. volumed gives nobody a disk inside the machine, a
+drive of a machine without a graphical sign-in, or a drive whose filesystem
+keeps owners itself, as Btrfs and ext4 do. A service in a view of its own
+acts for root without passing the modes of files (*service.toml*(5)), so it
+does not read a person's drive.
+
+volumed reads who is at the screen from _/system/live/sessiond/front_, and
+does not wait for sessiond.
 
 # OPTIONS
 
 *--list*
-	Print each volume mounted at _/volumes_, with its device and
-	filesystem, and exit.
+	Print each volume mounted at _/volumes_, with its device, its
+	filesystem and whose it is, and exit.
 
 # EXIT STATUS
 
@@ -168,5 +212,5 @@ service, volumed does not exit.
 
 # SEE ALSO
 
-*eject*(1), *remount*(8), *unlock*(8), *spark*(8), *findmnt*(8), *blkid*(8),
-*rdisk*(8), *radix-files*(7), *systools*(1)
+*eject*(1), *label*(1), *mount*(8), *remount*(8), *unlock*(8), *sessiond*(8),
+*spark*(8), *findmnt*(8), *blkid*(8), *rdisk*(8), *radix-files*(7), *systools*(1)

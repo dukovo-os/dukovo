@@ -406,6 +406,7 @@ mod tests {
             kind: "tmpfs".into(),
             read_only: false,
             label: None,
+            owner: None,
             unwritten: false,
         };
         let mounts = vec![m("/"), m("tmp"), m("/tmp/deep")];

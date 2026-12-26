@@ -579,6 +579,7 @@ pub(super) fn does(row: &Row) -> Text {
         "search" => t!("does-search"),
         "orb_menu" => t!("does-orb-menu"),
         "run" => t!("does-run"),
+        "files" => t!("does-files"),
         "settings" => t!("does-settings"),
         "clipboard" => t!("does-clipboard"),
         "app" => t!("does-app"),

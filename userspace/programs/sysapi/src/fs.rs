@@ -54,6 +54,20 @@ unsafe extern "C" {
 /// XATTR_LIST_MAX).
 const XATTR_SIZE_MAX: usize = 65536;
 
+// What names an attribute of a link itself, which the build machine's tests
+// use where Radix has a call beneath a folder's descriptor (`crate::dir`).
+#[cfg(not(target_os = "radix"))]
+unsafe extern "C" {
+    pub(crate) fn lsetxattr(
+        path: *const c_char,
+        name: *const c_char,
+        value: *const c_void,
+        size: usize,
+        flags: c_int,
+    ) -> c_int;
+    pub(crate) fn lremovexattr(path: *const c_char, name: *const c_char) -> c_int;
+}
+
 /// What a call on a path that ends in a symbolic link acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
@@ -81,6 +95,20 @@ pub fn xattr(path: &Path, name: impl AsRef<OsStr>, link: Link) -> io::Result<Vec
     filled(|value| unsafe {
         get(path.as_ptr(), name.as_ptr(), value.as_mut_ptr().cast(), value.len())
     })
+}
+
+/// The value of the extended attribute `name` of what `fd` holds, as
+/// [`xattr`] gives one by its path.
+///
+/// # Errors
+///
+/// As [`xattr`]'s.
+pub fn xattr_of(fd: impl AsFd, name: impl AsRef<OsStr>) -> io::Result<Vec<u8>> {
+    let fd = fd.as_fd().as_raw_fd();
+    let name = c_string(name.as_ref().as_bytes())?;
+    // SAFETY: an open descriptor and a C string, and the call writes at
+    // most `value.len()` bytes into `value`.
+    filled(|value| unsafe { fgetxattr(fd, name.as_ptr(), value.as_mut_ptr().cast(), value.len()) })
 }
 
 /// The names of `path`'s extended attributes, in the order the
@@ -126,6 +154,25 @@ pub fn copy_xattrs(
     to: impl AsFd,
     kept: impl Fn(&OsStr) -> bool,
 ) -> io::Result<()> {
+    copy_xattrs_or(from, to, kept, |name, e| {
+        Err(io::Error::new(e.kind(), format!("its attribute {}: {e}", name.to_string_lossy())))
+    })
+}
+
+/// Does what [`copy_xattrs`] does, and asks `failed` about each attribute
+/// that cannot be copied or taken away. When it gives no error the others
+/// follow.
+///
+/// # Errors
+///
+/// Those of `failed`, and what reading the names of the attributes fails
+/// with.
+pub fn copy_xattrs_or(
+    from: impl AsFd,
+    to: impl AsFd,
+    kept: impl Fn(&OsStr) -> bool,
+    mut failed: impl FnMut(&OsStr, io::Error) -> io::Result<()>,
+) -> io::Result<()> {
     let (from, to) = (from.as_fd().as_raw_fd(), to.as_fd().as_raw_fd());
     let names_of = |fd| {
         // SAFETY: the descriptor is open, and the call writes at most
@@ -139,11 +186,15 @@ pub fn copy_xattrs(
     let (mut wanted, mut has) = (names_of(from)?, names_of(to)?);
     wanted.retain(|name| kept(name));
     has.retain(|name| kept(name) && !wanted.contains(name));
+    // An access list may take from the caller the right to set the others.
+    wanted.sort_by_key(|name| name.as_bytes().starts_with(b"system."));
     for name in &has {
-        let name = c_string(name.as_bytes())?;
-        // SAFETY: an open descriptor and a C string, which the call only
-        // reads.
-        checked(unsafe { fremovexattr(to, name.as_ptr()) })?;
+        let removed = c_string(name.as_bytes()).and_then(|name| {
+            // SAFETY: an open descriptor and a C string, which the call
+            // only reads.
+            checked(unsafe { fremovexattr(to, name.as_ptr()) })
+        });
+        removed.map(|_| ()).or_else(|e| failed(name, e))?;
     }
     for name in &wanted {
         let copied = c_string(name.as_bytes()).and_then(|name| {
@@ -156,11 +207,42 @@ pub fn copy_xattrs(
             // with their length, which the call only reads.
             checked(unsafe { fsetxattr(to, name.as_ptr(), value.as_ptr().cast(), value.len(), 0) })
         });
-        copied.map_err(|e| {
-            io::Error::new(e.kind(), format!("its attribute {}: {e}", name.to_string_lossy()))
-        })?;
+        copied.map(|_| ()).or_else(|e| failed(name, e))?;
     }
     Ok(())
+}
+
+/// Gives what `fd` holds, open to write, the extended attribute `name` with
+/// `value`, or takes the attribute away for none, where it has it.
+///
+/// # Errors
+///
+/// As [`set_xattr`]'s.
+pub fn set_xattr_of(
+    fd: impl AsFd,
+    name: impl AsRef<OsStr>,
+    value: Option<&[u8]>,
+) -> io::Result<()> {
+    let fd = fd.as_fd().as_raw_fd();
+    let name = c_string(name.as_ref().as_bytes())?;
+    if let Some(value) = value {
+        // SAFETY: an open descriptor, a C string, and the value's bytes with
+        // their length, which the call only reads.
+        checked(unsafe { fsetxattr(fd, name.as_ptr(), value.as_ptr().cast(), value.len(), 0) })?;
+        return Ok(());
+    }
+    // SAFETY: an open descriptor and a C string, which the call only reads.
+    let removed = checked(unsafe { fremovexattr(fd, name.as_ptr()) });
+    removed.map(|_| ()).or_else(there_was_none)
+}
+
+/// The outcome of taking away an attribute with `error`: none that a file
+/// has not, or that its filesystem keeps none of, is gone already.
+pub(crate) fn there_was_none(error: io::Error) -> io::Result<()> {
+    match error.raw_os_error() {
+        Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(()),
+        _ => Err(error),
+    }
 }
 
 /// The bytes `call` writes into a buffer it is given, growing the buffer
@@ -258,7 +340,7 @@ pub enum Time {
 }
 
 impl Time {
-    fn timespec(self) -> libc::timespec {
+    pub(crate) fn timespec(self) -> libc::timespec {
         match self {
             Time::Keep => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
             Time::Now => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW },
@@ -285,6 +367,20 @@ pub fn set_times(path: &Path, access: Time, modification: Time, link: Link) -> i
     // SAFETY: the path is a C string, and `times` the array of two the
     // call reads.
     checked(unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), flags) })?;
+    Ok(())
+}
+
+/// Sets the access and modification times of what `fd` holds, as
+/// futimens(3) does.
+///
+/// # Errors
+///
+/// As [`set_times`]'s.
+pub fn set_times_of(fd: impl AsFd, access: Time, modification: Time) -> io::Result<()> {
+    let times = [access.timespec(), modification.timespec()];
+    // SAFETY: futimens takes a descriptor held here and the array of two
+    // it reads.
+    checked(unsafe { libc::futimens(fd.as_fd().as_raw_fd(), times.as_ptr()) })?;
     Ok(())
 }
 
@@ -477,12 +573,37 @@ pub fn clone_data(to: impl AsFd, from: impl AsFd) -> io::Result<()> {
     Ok(())
 }
 
+/// Has the next read of `file` come from the drive: what memory holds of
+/// it is written out and let go.
+///
+/// # Errors
+///
+/// As writing it out fails.
+pub fn forget_pages(file: impl AsFd) -> io::Result<()> {
+    #[cfg(target_os = "radix")]
+    {
+        use crate::kernel::{SYS, io_error, slot_of};
+        radix_abi::file::forget(&SYS, slot_of(file)).map_err(io_error)
+    }
+    #[cfg(not(target_os = "radix"))]
+    {
+        let fd = file.as_fd().as_raw_fd();
+        // SAFETY: fsync takes a descriptor held here.
+        checked(unsafe { libc::fsync(fd) })?;
+        // SAFETY: posix_fadvise takes a descriptor held here and numbers.
+        match unsafe { libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED) } {
+            0 => Ok(()),
+            number => Err(io::Error::from_raw_os_error(number)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        Link, Lock, Time, access, check_access, copy_xattrs, in_folder, lock, make_fifo,
-        may_access, open_at, set_mode, set_times, set_xattr, stat_at, statvfs, unlock, xattr,
-        xattr_names,
+        Link, Lock, Time, access, check_access, copy_xattrs, copy_xattrs_or, in_folder, lock,
+        make_fifo, may_access, open_at, set_mode, set_times, set_xattr, stat_at, statvfs, unlock,
+        xattr, xattr_names,
     };
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
@@ -621,6 +742,36 @@ mod tests {
         }
         // Nothing is asked of a filesystem that keeps none.
         copy_xattrs(open(&to), open(&to), |_| true).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_attributes_after_one_that_cannot_be_copied_are_tried_too() {
+        let dir = scratch("copy-xattrs-or");
+        let from = dir.join("from");
+        std::fs::write(&from, b"").unwrap();
+        // The build machine's temporary folder may keep attributes or not.
+        if set_xattr(&from, "user.one", b"1").is_ok() {
+            set_xattr(&from, "user.two", b"2").unwrap();
+            let from = std::fs::File::open(&from).unwrap();
+            // A pipe keeps none.
+            let (_end, pipe) = std::io::pipe().unwrap();
+            let mut failed = Vec::new();
+            copy_xattrs_or(
+                &from,
+                &pipe,
+                |_| true,
+                |name, _| {
+                    failed.push(name.to_owned());
+                    Ok(())
+                },
+            )
+            .unwrap();
+            failed.sort();
+            assert_eq!(failed, ["user.one", "user.two"]);
+            let error = copy_xattrs(&from, &pipe, |_| true).unwrap_err();
+            assert!(error.to_string().starts_with("its attribute user."), "{error}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

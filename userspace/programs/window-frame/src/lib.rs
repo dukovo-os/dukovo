@@ -48,6 +48,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app_icon;
 pub mod backdrop;
 pub mod banner;
 pub mod canvas;
@@ -70,6 +71,7 @@ pub mod tip;
 pub mod veil;
 pub mod zoom;
 
+pub use app_icon::AppIcon;
 pub use backdrop::Beneath;
 pub use canvas::{Canvas, Colour, Rect, shown_over};
 pub use draw::{Lit, Look};

@@ -96,6 +96,20 @@ fn the_super_key_closes_the_notice_and_it_is_not_shown_again() {
 }
 
 #[test]
+fn how_to_begin_goes_for_good_when_a_window_opens() {
+    let mut stage = new_person();
+    stage.windows(vec![window(1, "terminal")]);
+    assert_eq!((stage.open(), first_time::due(&stage.home)), (2, None));
+}
+
+#[test]
+fn what_moved_stays_when_a_window_opens() {
+    let mut stage = moved_person();
+    stage.windows(vec![window(1, "terminal")]);
+    assert_eq!((stage.open(), first_time::due(&stage.home)), (3, Some(Notice::Moved)));
+}
+
+#[test]
 fn the_cross_and_escape_close_the_notice_for_good() {
     for close in ["Close", "Escape"] {
         let mut stage = new_person();

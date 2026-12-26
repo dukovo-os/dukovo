@@ -23,7 +23,7 @@ use crate::tmpfs::Tmpfs;
 use crate::view::AttachFlags;
 use crate::{
     APPEND, Access, AccessChange, Error, FileSystem, FsKind, FsRef, KArc, Kind, Node, NodeRef,
-    Result, Slice, SliceMut, Who, mem, want,
+    Result, Slice, SliceMut, Wanted, Who, mem, want,
 };
 
 /// The owner, group and mode of the directories, files and links the
@@ -311,6 +311,16 @@ fn the_second_gate_narrows_what_a_name_may_do() {
         vfs.rename(&ALICE, &root, "tmp/alices", &ALICE, &root, "tmp/bobs"),
         Err(Error::NotPermitted)
     );
+    // Replacing nothing, that a name is there comes first, as on Linux:
+    // alice may look in the directory.
+    assert_eq!(
+        vfs.rename_new(&ALICE, &root, "tmp/alices", &ALICE, &root, "tmp/bobs"),
+        Err(Error::Exists)
+    );
+    assert_eq!(
+        vfs.rename_new(&ALICE, &root, "tmp/bobs", &ALICE, &root, "tmp/x"),
+        Err(Error::NotPermitted)
+    );
     // A hard link: of her own file, or one she may read and write.
     assert_eq!(
         vfs.link(&ALICE, &root, "tmp/bobs", &ALICE, &root, "tmp/l", true),
@@ -377,6 +387,8 @@ fn a_directory_one_may_not_search_hides_its_names_from_every_call() {
     let moved = "home/alice/moved";
     assert_eq!(vfs.rename(&ALICE, &root, missing, &ALICE, &root, moved), Err(Error::Denied));
     assert_eq!(vfs.rename(&ALICE, &root, own, &ALICE, &root, notes), Err(Error::Denied));
+    assert_eq!(vfs.rename_new(&ALICE, &root, missing, &ALICE, &root, moved), Err(Error::Denied));
+    assert_eq!(vfs.rename_new(&ALICE, &root, own, &ALICE, &root, notes), Err(Error::Denied));
     // The same from the directory itself, as through a descriptor that
     // only names it.
     let home_bob = vfs.resolve(&K, &root, "home/bob").unwrap();
@@ -868,6 +880,15 @@ fn a_slash_or_a_dot_after_a_file_is_not_a_directory() {
     vfs.rename(&K, &root, "dir/", &K, &root, "moved/").unwrap();
     assert_eq!(vfs.stat(&K, &root, "moved").unwrap().kind, Kind::Directory);
     vfs.rename(&K, &root, "moved", &K, &root, "dir").unwrap();
+    // Replacing nothing, a name that is there is, `.` and `..` too.
+    for to in ["dir/", "dir/.", "dir/..", "file", "to-dir"] {
+        let kept = vfs.rename_new(&K, &root, "empty-not", &K, &root, to);
+        let there = if to.contains('.') { Error::Exists } else { Error::NotFound };
+        assert_eq!(kept, Err(there), "nothing to {to}");
+        assert_eq!(vfs.rename_new(&K, &root, "dir", &K, &root, to), Err(Error::Exists), "{to}");
+    }
+    vfs.rename_new(&K, &root, "dir/", &K, &root, "moved/").unwrap();
+    vfs.rename_new(&K, &root, "moved", &K, &root, "dir").unwrap();
     // Linking: from a file with `/` after it, and to a new name with one,
     // which asks for a directory that is not there.
     assert_eq!(
@@ -1220,6 +1241,30 @@ fn a_mount_whose_disk_is_gone_unmounts_though_its_sync_fails() {
     vfs.remove(&K, &root, "stick").unwrap();
 }
 
+#[test]
+fn a_mount_whose_disk_is_gone_leaves_its_name_to_the_next_though_a_file_on_it_is_open() {
+    let vfs = vfs();
+    let root = vfs.root();
+    vfs.make_directory(&K, &root, "stick", DIR).unwrap();
+    let old = tmpfs(1 << 20);
+    vfs.mount(&K, &root, "stick", old.clone(), "sdb1", false).unwrap();
+    let file = vfs.open(&K, &root, "stick/file", create()).unwrap();
+    let folder = vfs.resolve(&K, &root, "stick").unwrap();
+    assert_eq!(vfs.unmount(&K, &root, "stick"), Err(Error::InUse));
+    vfs.lose(|source| source == "sdb1");
+    vfs.unmount(&K, &root, "stick").unwrap();
+
+    // The stick comes back, at the same place.
+    vfs.mount(&K, &root, "stick", tmpfs(1 << 20), "sdb1", false).unwrap();
+    assert_eq!(vfs.stat(&K, &root, "stick/file").err(), Some(Error::NotFound));
+    // Whoever holds the old one has what is left of it.
+    assert!(vfs.stat(&K, &folder, "file").is_ok());
+    assert_eq!(vfs.unmount(&K, &root, "stick"), Ok(()));
+    let held = KArc::strong_count(&old);
+    drop((file, folder));
+    assert!(KArc::strong_count(&old) < held, "the last handle lets go of the filesystem");
+}
+
 /// A filesystem holding changes it keeps a while before it writes them,
 /// as Btrfs keeps a transaction: its syncs counted.
 struct Waiting {
@@ -1309,6 +1354,69 @@ fn a_sync_of_the_root_syncs_every_filesystem_and_of_another_directory_its_own() 
     assert_eq!(syncs(), 2);
     drop((etc, data));
     vfs.unmount(&K, &root, "data").unwrap();
+}
+
+/// A filesystem on a disk with one clean page to drop, for which memory
+/// runs short as it syncs.
+struct Pressed {
+    inner: FsRef,
+    vfs: std::sync::Weak<Vfs>,
+    pages: AtomicUsize,
+    dropped_in_sync: AtomicUsize,
+}
+
+impl FileSystem for Pressed {
+    fn kind(&self) -> FsKind {
+        self.inner.kind()
+    }
+
+    fn root(&self) -> NodeRef {
+        self.inner.root()
+    }
+
+    fn info(&self) -> crate::FsInfo {
+        self.inner.info()
+    }
+
+    fn sync(&self) -> Result<()> {
+        let mut wanted = Wanted::new(usize::MAX);
+        self.vfs.upgrade().unwrap().shrink(&mut wanted);
+        assert!(!wanted.passed_over());
+        self.dropped_in_sync.fetch_add(wanted.dropped(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn shrink(&self, wanted: &mut Wanted) {
+        wanted.count(self.pages.swap(0, Ordering::Relaxed));
+    }
+}
+
+#[test]
+fn pages_go_while_an_unmount_syncs_and_none_are_looked_for_after_it() {
+    let vfs = std::sync::Arc::new(vfs());
+    let root = vfs.root();
+    let pressed = mem::arc(Pressed {
+        inner: tmpfs(1 << 20),
+        vfs: std::sync::Arc::downgrade(&vfs),
+        pages: AtomicUsize::new(1),
+        dropped_in_sync: AtomicUsize::new(0),
+    })
+    .unwrap();
+    for place in ["disk", "again"] {
+        vfs.make_directory(&K, &root, place, DIR).unwrap();
+        vfs.mount(&K, &root, place, pressed.clone(), "sdb1", false).unwrap();
+    }
+    let shrinks = |pages| {
+        pressed.pages.store(pages, Ordering::Relaxed);
+        let mut wanted = Wanted::new(usize::MAX);
+        vfs.shrink(&mut wanted);
+        wanted.dropped() == pages
+    };
+    vfs.unmount(&K, &root, "disk").unwrap();
+    assert_eq!(pressed.dropped_in_sync.load(Ordering::Relaxed), 1);
+    assert!(shrinks(2), "it is still mounted once");
+    vfs.unmount(&K, &root, "again").unwrap();
+    assert!(!shrinks(2), "it is mounted nowhere");
 }
 
 #[test]
@@ -2159,7 +2267,7 @@ proptest! {
                     prop_assert!(!cache.is_dirty());
                 }
                 FileOp::Shrink => {
-                    cache.shrink(usize::MAX, &disk);
+                    cache.shrink(&mut Wanted::new(usize::MAX), &disk);
                 }
             }
             prop_assert_eq!(cache.size(), model.len() as u64);
@@ -2169,7 +2277,7 @@ proptest! {
         }
         // After a sync and dropping every page, the disk alone has it.
         cache.sync(&disk).unwrap();
-        cache.shrink(usize::MAX, &disk);
+        cache.shrink(&mut Wanted::new(usize::MAX), &disk);
         prop_assert_eq!(cache.pages(), 0);
         let mut out = std::vec![0u8; model.len()];
         let n = cache.read(0, &mut SliceMut(&mut out[..]), &disk).unwrap();
@@ -2205,6 +2313,55 @@ fn dirty_pages_of_files_on_disks_are_counted_until_written() {
     assert_eq!(tmpfs.counted_pages(), 0);
 }
 
+/// What a filesystem holds beside the pages of files counts from when it is
+/// added until it is written, or until its list goes.
+#[test]
+fn what_filesystems_hold_beside_pages_is_counted_until_it_goes() {
+    use crate::unwritten::{Held, held_pages, pages};
+    const MANY: usize = 1 << 40;
+    // Other tests' filesystems count too, but never this much.
+    let mut held = Held::new();
+    held.add(MANY);
+    held.add(MANY);
+    assert_eq!(held.bytes(), 2 * MANY);
+    assert!(held_pages() >= 2 * MANY / 4096 && pages() >= held_pages());
+    held.less(MANY);
+    let taken = held.take();
+    assert_eq!((held.bytes(), taken.bytes()), (0, MANY));
+    let left = held_pages();
+    assert!((MANY / 4096..2 * MANY / 4096).contains(&left), "taken out, it still counts");
+    // Nothing takes out more than there is.
+    held.less(MANY);
+    assert!(held_pages() >= MANY / 4096);
+    drop(taken);
+    assert!(held_pages() < MANY / 4096);
+}
+
+/// What was forgotten is read from the disk again, and what the disk does
+/// not have is not forgotten.
+#[test]
+fn a_file_whose_pages_were_forgotten_is_read_from_the_disk() {
+    let disk = FakeDisk { limit: 1 << 20, ..FakeDisk::default() };
+    let cache = FileCache::new(0, 0);
+    let data = std::vec![7u8; 3 * 4096];
+    assert_eq!(cache.write(0, &Slice(&data), &disk), Ok(data.len()));
+    cache.sync(&disk).unwrap();
+    assert_eq!(cache.write(4096, &Slice(&[9]), &disk), Ok(1));
+    cache.forget(&disk);
+    assert_eq!((cache.pages(), cache.dirty_pages()), (1, 1));
+    cache.sync(&disk).unwrap();
+    cache.forget(&disk);
+    assert_eq!(cache.pages(), 0);
+    let mut out = std::vec![0u8; data.len()];
+    assert_eq!(cache.read(0, &mut SliceMut(&mut out[..]), &disk), Ok(data.len()));
+    assert_eq!((out[4095], out[4096], out[4097]), (7, 9, 7));
+
+    let tmpfs = FileCache::new(0, 0);
+    assert_eq!(tmpfs.write(0, &Slice(&data), &Memory), Ok(data.len()));
+    tmpfs.forget(&Memory);
+    assert_eq!(tmpfs.pages(), 3);
+}
+
 /// A write from a bad buffer, one whose pages cannot be made, keeps what
 /// it wrote before it, makes up none of the file's other bytes, cached or
 /// on the disk, and leaves zeros past the file's end.
@@ -2215,7 +2372,7 @@ fn a_write_from_a_bad_buffer_makes_up_nothing() {
     let old: Vec<u8> = (0..3 * 4096 - 50).map(|i| (i % 251) as u8).collect();
     assert_eq!(cache.write(0, &Slice(&old), &disk), Ok(old.len()));
     cache.sync(&disk).unwrap();
-    cache.shrink(usize::MAX, &disk);
+    cache.shrink(&mut Wanted::new(usize::MAX), &disk);
     let bad = |skew, made: Vec<bool>, data| LazyIn {
         data,
         skew,
@@ -2254,7 +2411,7 @@ fn a_write_from_a_bad_buffer_makes_up_nothing() {
     let n = cache.read(0, &mut SliceMut(&mut out[..]), &disk).unwrap();
     assert_eq!(&out[old.len()..n], &[0u8; 50][..]);
     cache.sync(&disk).unwrap();
-    cache.shrink(usize::MAX, &disk);
+    cache.shrink(&mut Wanted::new(usize::MAX), &disk);
     let n = cache.read(0, &mut SliceMut(&mut out[..]), &disk).unwrap();
     assert_eq!(&out[..old.len()], &expected[..]);
     assert_eq!(&out[old.len()..n], &[0u8; 50][..]);
@@ -2294,6 +2451,7 @@ enum TreeOp {
     Write(u8, u8, u8),
     Remove(u8, u8),
     Rename(u8, u8, u8, u8),
+    RenameNew(u8, u8, u8, u8),
 }
 
 proptest! {
@@ -2305,6 +2463,7 @@ proptest! {
         (0u8..4, 0u8..4, any::<u8>()).prop_map(|(d, n, b)| TreeOp::Write(d, n, b)),
         (0u8..4, 0u8..4).prop_map(|(d, n)| TreeOp::Remove(d, n)),
         (0u8..4, 0u8..4, 0u8..4, 0u8..4).prop_map(|(a, b, c, d)| TreeOp::Rename(a, b, c, d)),
+        (0u8..4, 0u8..4, 0u8..4, 0u8..4).prop_map(|(a, b, c, d)| TreeOp::RenameNew(a, b, c, d)),
     ], 1..80)) {
         // Directories "", "d1", "d2", "d3" may exist at the top; names
         // n0..n3 in each. The model maps a path to None (a directory) or
@@ -2347,9 +2506,18 @@ proptest! {
                         model.remove(&p);
                     }
                 }
-                TreeOp::Rename(a, b, c, d) => {
+                TreeOp::Rename(a, b, c, d) | TreeOp::RenameNew(a, b, c, d) => {
                     let (from, to) = (path(a, b), path(c, d));
-                    let got = vfs.rename(&K, &root, &from, &K, &root, &to);
+                    let replace = matches!(op, TreeOp::Rename(..));
+                    let got = if replace {
+                        vfs.rename(&K, &root, &from, &K, &root, &to)
+                    } else {
+                        vfs.rename_new(&K, &root, &from, &K, &root, &to)
+                    };
+                    if !replace && model.contains_key(&from) && model.contains_key(&to) {
+                        prop_assert_eq!(got, Err(Error::Exists));
+                        continue;
+                    }
                     let from_kind = model.get(&from).copied();
                     let to_kind = model.get(&to).copied();
                     let from_prefix = std::format!("{from}/");

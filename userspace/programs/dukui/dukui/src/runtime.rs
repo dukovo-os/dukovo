@@ -56,7 +56,7 @@ use dukui_platform::shell::ShellRequest;
 #[cfg(feature = "testing")]
 use crate::ActsOn;
 use crate::app::Folders;
-use crate::bar::BarAsk;
+use crate::bar::{BASE, BarAsk};
 use crate::chain::{
     self, Chain, ChainAge, DialogKind, Mark, Refusal, SavedMark, Terms, WorkOf, age_now,
 };
@@ -70,6 +70,7 @@ use crate::document::EditKind;
 use crate::element::{Act, Kind, Memos, ModelRoute, Node, RunMark};
 use crate::emoji::{Pick, Remembered};
 use crate::feedback::Feedback;
+use crate::find_window::WindowAsk;
 use crate::global_shortcuts::Shortcuts;
 use crate::holders::Holders;
 use crate::ids::{Address, InstanceId, ModelId, StepId};
@@ -141,7 +142,7 @@ pub(crate) struct Runtime {
     /// The `cx.reveal` calls that named a list, by the root of the window
     /// they are for, with the list's name and the row's key, which its
     /// host takes after the views show.
-    reveal_asks: Vec<(InstanceId, InstanceId, ElementKey, ElementKey)>,
+    reveal_asks: Vec<(InstanceId, InstanceId, ElementKey, (ElementKey, bool))>,
     /// The `cx.edit_row` calls, by the root of the window they are for,
     /// with the list's name and the row's key, which its host takes after
     /// the views show.
@@ -180,6 +181,11 @@ pub(crate) struct Runtime {
     feedback: Vec<Feedback>,
     clock: Box<dyn FnMut() -> DateTime>,
     now: DateTime,
+    /// The monotonic clock, in nanoseconds, by which spans of time are
+    /// measured: the wall clock is set while the app runs.
+    steady: fn() -> u64,
+    /// That clock as the batch began.
+    began: Duration,
     /// The clock was set since the last batch.
     clock_set: bool,
     timers: timers::Timers,
@@ -224,6 +230,8 @@ pub(crate) struct Runtime {
     /// What the desktop asks of the window server, and whether it is for
     /// the person.
     shell_asks: Vec<(ShellRequest, bool)>,
+    /// What the app asks about the windows of other programs.
+    window_asks: Vec<WindowAsk>,
     /// The notifications the app has posted.
     pub(crate) notifications: notifications::Notifications,
     /// The sign-in that waits for its answer.
@@ -485,7 +493,7 @@ const RUN_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 struct Run {
     to: Address,
     of: RunOf,
-    at: DateTime,
+    at: Duration,
 }
 
 /// What became of an edit that might merge into the last step.
@@ -692,6 +700,8 @@ impl Runtime {
             feedback: Vec::new(),
             clock,
             now,
+            steady: sysapi::time::monotonic_ns,
+            began: Duration::ZERO,
             clock_set: false,
             timers: timers::Timers::default(),
             flows: flows::Flows::default(),
@@ -713,6 +723,7 @@ impl Runtime {
             permissions: Permissions::new(Box::new(NoService)),
             links: Vec::new(),
             shell_asks: Vec::new(),
+            window_asks: Vec::new(),
             notifications: notifications::Notifications::default(),
             signing_in: None,
             recorder: None,
@@ -735,7 +746,7 @@ impl Runtime {
     /// The person gave real input: a key or button pressed, or the screen
     /// reader's action. Work of the app's own may copy for a second after.
     pub(crate) fn person_input(&mut self) {
-        let at = (self.clock)();
+        let at = self.steady();
         self.clipboard.person_input(at);
     }
 
@@ -797,8 +808,7 @@ impl Runtime {
         if self.is_still() {
             return None;
         }
-        let now = (self.clock)();
-        self.clipboard.expires_in(now)
+        self.clipboard.expires_in(self.steady())
     }
 
     /// How long until the person's local day ends, when a view that reads
@@ -813,7 +823,7 @@ impl Runtime {
     /// Puts `data` on the clipboard for a text control's copy or cut,
     /// which the person's input a moment before must have asked for.
     pub(crate) fn copy_for_control(&mut self, data: clipboard::ClipboardData) {
-        let now = (self.clock)();
+        let now = self.steady();
         self.clipboard.copy_text(data, now);
     }
 
@@ -823,14 +833,18 @@ impl Runtime {
     pub(crate) fn paste_for_control(
         &mut self,
     ) -> Result<clipboard::Reading, clipboard::PasteError> {
-        let now = (self.clock)();
-        self.clipboard.ask_text(now)
+        self.clipboard.ask_text(self.steady())
     }
 
-    /// The app's clock, which the time a widget's event carries is read
-    /// from.
-    pub(crate) fn time(&mut self) -> DateTime {
-        (self.clock)()
+    /// The monotonic clock, from which the time a widget's event carries is
+    /// counted, and which a clock that is set does not move.
+    pub(crate) fn steady(&self) -> Duration {
+        Duration::from_nanos((self.steady)())
+    }
+
+    /// Has the app measure spans of time by `steady`, in nanoseconds.
+    pub(crate) fn measure_by(&mut self, steady: fn() -> u64) {
+        self.steady = steady;
     }
 
     /// Has what tasks and senders hand back wake the UI thread's loop
@@ -1422,18 +1436,19 @@ impl Runtime {
         self.emoji.save(&mut self.store);
     }
 
-    /// The lists `cx.reveal` named in the window whose root is `root`,
-    /// each with the key of the row to scroll to, the last ask last: each
-    /// by the component whose view names it.
+    /// The lists that `cx.reveal` and `cx.scroll_to_row` named in the window
+    /// whose root is `root`, each with the key of the row to scroll to and
+    /// whether it goes to the top, the last ask last: each by the component
+    /// whose view names it.
     pub(crate) fn take_reveal_asks(
         &mut self,
         root: InstanceId,
-    ) -> Vec<(InstanceId, ElementKey, ElementKey)> {
+    ) -> Vec<(InstanceId, ElementKey, (ElementKey, bool))> {
         let (asked, kept) = std::mem::take(&mut self.reveal_asks)
             .into_iter()
             .partition(|(window, ..)| *window == root);
         self.reveal_asks = kept;
-        asked.into_iter().map(|(_, instance, list, key)| (instance, list, key)).collect()
+        asked.into_iter().map(|(_, instance, list, row)| (instance, list, row)).collect()
     }
 
     /// The lists `cx.edit_row` named in the window whose root is `root`,
@@ -1511,10 +1526,31 @@ impl Runtime {
         std::mem::take(&mut self.shell_asks)
     }
 
+    /// Keeps what a `run` in `chain` asked about the windows of other
+    /// programs. The person alone has one shown.
+    fn take_window_asks(&mut self, chain: &Chain, asks: Vec<WindowAsk>) {
+        let by_person = chain.origin().is_person();
+        self.window_asks.extend(asks.into_iter().filter(|ask| {
+            let refused = !by_person && matches!(ask, WindowAsk::Show(_));
+            if refused {
+                log::info(format_args!(
+                    "{} shows no window of another program: the person did not ask for it",
+                    chain.first()
+                ));
+            }
+            !refused
+        }));
+    }
+
+    /// What the app asks about the windows of other programs, in order.
+    pub(crate) fn windows_asked(&mut self) -> Vec<WindowAsk> {
+        std::mem::take(&mut self.window_asks)
+    }
+
     /// Shows `text` at the foot of the window whose root is `root`, as
     /// `cx.show_note` does.
     pub(crate) fn show_note(&mut self, root: InstanceId, text: Text) {
-        self.bars.push((root, BarAsk { text, undo: false, step: None, command: None }));
+        self.bars.push((root, BarAsk { text, undo: false, step: None, command: None, time: BASE }));
     }
 
     /// Opens `url` outside the app, as `to` asked in `chain`, unless the
@@ -1788,11 +1824,12 @@ impl Runtime {
             record.batch_began();
         }
         self.now = (self.clock)();
+        self.began = self.steady();
         if let Some(past) = self.past.get_mut() {
             past.batch_began(self.now, &self.rng);
         }
         self.begin_batch();
-        self.clipboard.expire(self.now);
+        self.clipboard.expire(self.began);
         self.show_due_notifications();
         self.recorded.clear();
         self.take_answers();
@@ -2075,8 +2112,8 @@ impl Runtime {
         }
     }
 
-    /// Waits until a task hands something back, or until `deadline`.
-    #[cfg(test)]
+    /// Waits until a task hands something back, or until `deadline`; returns
+    /// whether one did.
     pub(crate) fn wait_for_tasks(&self, deadline: std::time::Instant) -> bool {
         self.tasks.inbox().wait_until(deadline)
     }
@@ -2142,7 +2179,7 @@ impl Runtime {
             Some(EditBy::Text { control, mark }) => (RunOf::Text(control), Some(mark.kind)),
             _ => (RunOf::Value(lead.1.clone_command()), None),
         };
-        let run = (merges && !inverses.is_empty()).then(|| Run { to: lead.0, of, at: self.now });
+        let run = (merges && !inverses.is_empty()).then(|| Run { to: lead.0, of, at: self.began });
         self.push_step(UndoStep {
             id: self.step,
             window,
@@ -2187,7 +2224,7 @@ impl Runtime {
         let goes_on = top.window == window
             && top.open == 0
             && run.to == to
-            && self.now.since(run.at) < RUN_PAUSE;
+            && self.began.saturating_sub(run.at) < RUN_PAUSE;
         goes_on.then_some(at)
     }
 
@@ -2200,7 +2237,7 @@ impl Runtime {
         window: Option<InstanceId>,
         lead: &(Address, Box<dyn AnyCommand>),
     ) -> Merged {
-        let now = self.now;
+        let began = self.began;
         let Some(at) = self.run_going_on(window, lead.0) else { return Merged::No };
         let top = &mut self.history[at];
         let Some(Run { of: RunOf::Value(last), at: last_at, .. }) = &mut top.run else {
@@ -2210,7 +2247,7 @@ impl Runtime {
             return Merged::No;
         }
         *last = lead.1.clone_command();
-        *last_at = now;
+        *last_at = began;
         top.ages.1 = age_now();
         self.redo.clear();
         self.merged_at(at, lead)
@@ -2246,7 +2283,7 @@ impl Runtime {
         (control, whole): (u64, bool),
         step: &mut Inverses,
     ) -> Merged {
-        let now = self.now;
+        let began = self.began;
         let Some(at) = self.run_going_on(window, lead.0) else { return Merged::No };
         let top = &mut self.history[at];
         let Some(run) = &mut top.run else { return Merged::No };
@@ -2255,7 +2292,7 @@ impl Runtime {
         {
             return Merged::No;
         }
-        run.at = now;
+        run.at = began;
         top.ages.1 = age_now();
         let id = top.id;
         if !whole {
@@ -2378,7 +2415,7 @@ impl Runtime {
             life: self.tasks.life(me),
         };
         let mut core = CxCore::new(me, chain, self.now, self.rng.clone(), seam);
-        core.clipboard.recent_input = self.clipboard.recent_input(self.now);
+        core.clipboard.recent_input = self.clipboard.recent_input(self.began);
         core
     }
 
@@ -2655,6 +2692,7 @@ impl Runtime {
             shortcuts: proposals,
             links,
             shell_asks,
+            window_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -2667,10 +2705,11 @@ impl Runtime {
         self.rng = rng;
         self.feedback.extend(feedback);
         if !self.plays() {
-            self.clipboard.serve(calls, self.now);
+            self.clipboard.serve(calls, self.began);
         }
         self.shortcuts.propose(proposals);
         self.take_shell_asks(&chain, shell_asks);
+        self.take_window_asks(&chain, window_asks);
         chain.note_reads(&reads);
         chain.note_target(to);
         self.hand_on(&chain, handing);
@@ -3139,6 +3178,7 @@ impl Runtime {
             feedback,
             links,
             shell_asks,
+            window_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -3152,6 +3192,7 @@ impl Runtime {
         self.rng = rng;
         self.shortcuts.propose(shortcuts);
         self.take_shell_asks(&chain, shell_asks);
+        self.take_window_asks(&chain, window_asks);
         self.feedback.extend(feedback);
         for link in links {
             self.open_link(me, &chain, WorkOf::start(), link);
@@ -3600,8 +3641,8 @@ impl Runtime {
             if found.names.contains(name) || found.defers {
                 match call {
                     UiCall::Focus(name) => self.focus_asks.push((found.window, instance, name)),
-                    UiCall::Reveal { list, key } => {
-                        self.reveal_asks.push((found.window, instance, list, key));
+                    UiCall::Reveal { list, key, to_top } => {
+                        self.reveal_asks.push((found.window, instance, list, (key, to_top)));
                     }
                     UiCall::ScrollTo { name, edge } => {
                         self.scroll_asks.push((found.window, instance, name, edge));
@@ -3623,7 +3664,10 @@ impl Runtime {
             }
             let what = match &call {
                 UiCall::Focus(name) => format!("focus({name:?})"),
-                UiCall::Reveal { list, key } => format!("reveal({list:?}, {key:?})"),
+                UiCall::Reveal { list, key, to_top: false } => format!("reveal({list:?}, {key:?})"),
+                UiCall::Reveal { list, key, to_top: true } => {
+                    format!("scroll_to_row({list:?}, {key:?})")
+                }
                 UiCall::ScrollTo { name, edge: Some(edge) } => {
                     format!("scroll_to({name:?}, {edge:?})")
                 }
@@ -3865,11 +3909,14 @@ impl Runtime {
 
 #[cfg(test)]
 impl Runtime {
-    /// A runtime whose clock stands at `now` and whose generator is seeded.
+    /// A runtime whose clocks stand, the wall clock at `now`, and whose
+    /// generator is seeded.
     pub(crate) fn for_test(now: &str) -> Runtime {
         let now: DateTime = now.parse().expect("a test's instant");
         // No test of the runtime alone reads or writes a file.
-        Runtime::new(Box::new(move || now), Rng::seeded(1), Folders::nowhere())
+        let mut runtime = Runtime::new(Box::new(move || now), Rng::seeded(1), Folders::nowhere());
+        runtime.measure_by(|| 0);
+        runtime
     }
 
     pub(crate) fn history_len(&self) -> usize {

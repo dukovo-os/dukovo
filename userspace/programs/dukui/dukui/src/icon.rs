@@ -32,6 +32,7 @@ use crate::text::Text;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
+use crate::window_tree::drawings::Stamp;
 use crate::window_tree::env::{Direction, Env};
 
 /// The side of an icon whose place gives it no size, beside controls of
@@ -150,11 +151,14 @@ impl AnyWidget for IconWidget {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let Some(icon) = self.icon(cx.walk.env) else { return };
         let place = cx.bounds();
-        if cx.direction() == Direction::RightToLeft && icon.mirrors() {
-            painter.icon_mirrored(icon, place);
-        } else {
-            painter.icon(icon, place);
-        }
+        let mirrored = cx.direction() == Direction::RightToLeft && icon.mirrors();
+        cx.stamp(Stamp::Icon { icon, mirrored }, place, painter, |painter| {
+            if mirrored {
+                painter.icon_mirrored(icon, place);
+            } else {
+                painter.icon(icon, place);
+            }
+        });
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

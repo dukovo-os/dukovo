@@ -39,6 +39,7 @@ mod activation;
 mod clipboard;
 mod desk;
 mod every_key;
+mod find_window;
 mod pointer;
 mod popup;
 mod present;
@@ -75,8 +76,8 @@ use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1;
 use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1};
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
-    AppActions, Global, GlobalShortcuts, Look as LookObject, NotSent, Power as PowerObject,
-    PowerTold, Session as SessionObject, SessionTold, ShortcutTold, Taskbar,
+    AppActions, FindWindow, Global, GlobalShortcuts, Look as LookObject, NotSent,
+    Power as PowerObject, PowerTold, Session as SessionObject, SessionTold, ShortcutTold, Taskbar,
 };
 use window_protocols::frame_clock::clock;
 use window_protocols::global_shortcuts::Reason;
@@ -88,9 +89,10 @@ use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
-    Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameTiming, Hints, Interest, Limits,
-    Look, Placement, Platform, PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel,
-    TextInputState, Wait, Why, WindowColor, WindowId, WindowOptions,
+    Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameTiming, Hints,
+    Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Presenter, Scheme,
+    Shortcut, Size, Spots, Subpixel, TextInputState, Wait, Why, WindowAnswer, WindowColor,
+    WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -190,6 +192,8 @@ struct Told {
     /// What the app asks for actionsd through, bound when the window server
     /// offered it.
     app_actions: Option<AppActions>,
+    /// What finds the windows of other programs' processes.
+    finder: find_window::Finder,
     /// The desktop's objects, for the program the window server started as
     /// the desktop, and the screens, which it alone is told of.
     desk: Option<desk::Desk>,
@@ -475,6 +479,7 @@ impl Link {
         told.hear_above();
         told.hear_readers();
         told.hear_desk();
+        told.hear_found();
         Ok(())
     }
 
@@ -710,6 +715,14 @@ impl Platform for Wayland {
         });
     }
 
+    fn find_window(&mut self, process: u64, answer: WindowAnswer) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.find_window(process, answer))
+    }
+
+    fn show_window_of(&mut self, process: u64) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.show_window_of(process))
+    }
+
     fn wants_service(&mut self) {
         // As for `unsaved`: with no window server there is no one to ask.
         let _ = self.ask(|link| {
@@ -792,6 +805,18 @@ impl Platform for Wayland {
 
     fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
         self.ask(|link| link.told.hint(window, hints))
+    }
+
+    fn share_title_bar(&mut self, window: WindowId, share: bool) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.share_bar(window, share))
+    }
+
+    fn set_over_frame(&mut self, window: WindowId, over: OverFrame) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.draw_over_frame(window, over))
+    }
+
+    fn act_on_frame(&mut self, window: WindowId, act: FrameAct) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.act_on_frame(window, act))
     }
 
     fn set_progress(&mut self, window: WindowId, done: Option<f64>) -> Result<(), PlatformError> {
@@ -1060,6 +1085,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 let global = (name, version);
                 told.app_actions =
                     AppActions::bind(&connection.backend(), &registry.id(), global).ok();
+            }
+            "dukovo_find_window_v1" => {
+                let global = (name, version);
+                told.finder.object =
+                    FindWindow::bind(&connection.backend(), &registry.id(), global).ok();
             }
             // On the desktop's connection alone, which is told of the
             // screens too. Those are bound once all of the three are there.

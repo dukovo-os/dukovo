@@ -18,12 +18,15 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use file_work::drives::{Ask, Drive, User};
 use radix_abi::block;
 use radix_abi::errors::{File as FileError, Kernel};
 
 use crate::args::{Arg, Args};
 use crate::blockdev;
 use crate::df;
+use crate::drives;
+use crate::drives::ask::{asks_for, have_done};
 use crate::probe;
 use crate::proc::{self, Mount};
 use crate::sys;
@@ -33,6 +36,11 @@ use crate::volumed;
 /// The volumes `what` names: a label or name under `/volumes`, a path
 /// there, or a disk or partition by its name or its path in `/devices`.
 pub fn named<'a>(mounts: &'a [Mount], what: &str) -> Vec<&'a Mount> {
+    named_on(mounts, what, disk_of)
+}
+
+/// The same, where `disk_of` gives the disk that each device is on.
+fn named_on<'a>(mounts: &'a [Mount], what: &str, disk_of: impl Fn(&str) -> &str) -> Vec<&'a Mount> {
     let device = what.strip_prefix("/devices/").unwrap_or(what);
     let path =
         if what.starts_with('/') { PathBuf::from(what) } else { Path::new("/volumes").join(what) };
@@ -40,12 +48,12 @@ pub fn named<'a>(mounts: &'a [Mount], what: &str) -> Vec<&'a Mount> {
     if !by_path.is_empty() {
         return by_path;
     }
-    mounts.iter().filter(|m| m.source == device || probe::disk_of(&m.source) == device).collect()
+    mounts.iter().filter(|m| m.source == device || disk_of(&m.source) == device).collect()
 }
 
 /// The disk that the disk, partition or unlocked BitLocker volume `name`
 /// is on: `sdb` for `sdb1` and `sdb1-unlocked`.
-fn disk_of(name: &str) -> &str {
+pub(crate) fn disk_of(name: &str) -> &str {
     let name = name.strip_suffix("-unlocked").unwrap_or(name);
     match probe::block_text(name, "partition") {
         Some(_) => probe::disk_of(name),
@@ -120,6 +128,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
     }
     let Some(what) = what else { return Err(usage("no volume given".into())) };
+    if let Some(drive) = asks_for(&what) {
+        have_done(&Ask::Eject { name: drive.clone() }, &drive)?;
+        if verbose {
+            println!("eject: {drive} can be pulled out");
+        }
+        return Ok(0);
+    }
     let mut out = io::stdout().lock();
     take_out(&what, &mut |line| {
         if verbose {
@@ -176,34 +191,34 @@ fn take_out(
     Ok(unmounted)
 }
 
-/// The names of the programs that have something beneath `place` open, or
-/// work in a folder there: the app's name of each where `app` knows one,
-/// else the process's.
-fn holders(place: &Path, app: impl Fn(u64) -> Option<String>) -> Vec<String> {
+/// The programs that have something beneath one of `places` open, or work in
+/// a folder there: by the app's name where `app` knows one, else the
+/// process's. Each name is there once, and they are in its order.
+pub(crate) fn users(places: &[PathBuf], app: impl Fn(u64) -> Option<String>) -> Vec<User> {
     let beneath = |path: &Option<std::ffi::OsString>| {
-        path.as_ref().is_some_and(|path| Path::new(path).starts_with(place))
+        path.as_ref().is_some_and(|path| places.iter().any(|at| Path::new(path).starts_with(at)))
     };
-    let mut names: Vec<String> = proc::processes()
+    let mut users: Vec<User> = proc::processes()
         .unwrap_or_default()
         .into_iter()
         .filter(|p| {
             beneath(&p.directory)
                 || proc::files(p.number).unwrap_or_default().iter().any(|h| beneath(&h.path))
         })
-        .map(|p| app(p.number).unwrap_or(p.name))
+        .map(|p| User { name: app(p.number).unwrap_or(p.name), process: p.number as u32 })
         .collect();
-    names.sort();
-    names.dedup();
-    names
+    users.sort_by(|one, other| one.name.cmp(&other.name));
+    users.dedup_by(|one, other| one.name == other.name);
+    users
 }
 
-/// That the programs `names` still use the volume `volume`: the first two,
+/// That the programs `users` still use the volume `volume`: the first two,
 /// and how many more.
-pub(crate) fn still_use(names: &[String], volume: &str) -> String {
-    let titled: Vec<String> = names
+pub(crate) fn still_use(users: &[User], volume: &str) -> String {
+    let titled: Vec<String> = users
         .iter()
-        .map(|name| {
-            let mut letters = name.chars().filter(|c| !c.is_control());
+        .map(|user| {
+            let mut letters = user.name.chars().filter(|c| !c.is_control());
             letters.next().map_or_default(|c| c.to_uppercase().chain(letters).collect())
         })
         .collect();
@@ -220,8 +235,8 @@ pub(crate) fn still_use(names: &[String], volume: &str) -> String {
 /// Why a volume cannot be pulled out yet.
 pub(crate) enum Unpulled {
     /// `volume`, which is it or another of its disk, is still in use by the
-    /// `programs` of these names.
-    Busy { volume: String, programs: Vec<String> },
+    /// programs `users`.
+    Busy { volume: String, users: Vec<User> },
     /// Another reason, in words.
     Other(String),
 }
@@ -230,7 +245,7 @@ impl Unpulled {
     /// What to say.
     pub(crate) fn words(self) -> String {
         match self {
-            Unpulled::Busy { volume, programs } => still_use(&programs, &volume),
+            Unpulled::Busy { volume, users } => still_use(&users, &volume),
             Unpulled::Other(why) => why,
         }
     }
@@ -248,30 +263,50 @@ pub(crate) fn for_desktop(
     name: &str,
     app: impl Fn(u64) -> Option<String>,
 ) -> Result<Vec<String>, Unpulled> {
-    let listed = std::fs::read_to_string(volumes::PATH)
-        .ok()
-        .and_then(|text| volumes::read(&text).ok())
-        .unwrap_or_default();
-    let Some(volume) = listed.iter().find(|volume| volume.name == name) else {
+    let listed = drives::listed().unwrap_or_default();
+    let Some(drive) = listed.carried().find(|drive| drive.called() == name) else {
         return Err(Unpulled::Other("there is no such volume to pull out".to_string()));
     };
-    let mounts = proc::mounts().unwrap_or_default();
-    let mounted = named(&mounts, &volume.place());
-    if let Some(at) =
-        mounted.first().and_then(|mount| elsewhere(&mounts, disk_of(&mount.source), disk_of))
-    {
-        let why = format!("The disk of {name} is in use at {} too.", at.display());
-        return Err(Unpulled::Other(why));
+    whole(drive, app)
+}
+
+/// Makes the disk that `drive` is on safe to pull out: unmounts each of its
+/// volumes, and ejects its medium if it comes and goes. Returns the names of
+/// the others. While a program uses one of them, none is unmounted. `app`
+/// gives a process's app's name, if it is one's.
+pub(crate) fn whole(
+    drive: &Drive,
+    app: impl Fn(u64) -> Option<String>,
+) -> Result<Vec<String>, Unpulled> {
+    let disk = disk_of(&drive.device);
+    let everywhere = proc::mounts().map_err(|err| Unpulled::Other(util::strip_os_error(&err)))?;
+    if let Some(at) = elsewhere(&everywhere, disk, disk_of) {
+        let (name, at) = (drive.called(), at.display());
+        return Err(Unpulled::Other(format!("The disk of {name} is in use at {at} too.")));
     }
-    match take_out(&volume.place(), &mut |_| {}) {
-        Ok(places) => {
-            Ok(places.iter().map(|place| name_at(place)).filter(|other| other != name).collect())
-        }
-        Err((Some(place), _)) => {
-            Err(Unpulled::Busy { volume: name_at(&place), programs: holders(&place, app) })
-        }
-        Err((None, why)) => Err(Unpulled::Other(why)),
+    let volumes = volumed::volumes_of(&everywhere);
+    let on_it = volumes.iter().filter(|mount| disk_of(&mount.source) == disk);
+    let mut places: Vec<PathBuf> = on_it.map(df::mount_path).collect();
+    // A locked disk, or one that nothing can read, has none.
+    if places.is_empty() && !is_drive(disk) {
+        return Ok(Vec::new());
     }
+    // The person hears first of the one they asked for.
+    places.sort_by_key(|place| name_at(place) != drive.called());
+    let busy = |place: &PathBuf| {
+        let users = users(std::slice::from_ref(place), &app);
+        let volume = name_at(place);
+        (!users.is_empty()).then_some(Unpulled::Busy { volume, users })
+    };
+    if let Some(busy) = places.iter().find_map(busy) {
+        return Err(busy);
+    }
+    let names = places.iter().map(|place| name_at(place));
+    let others = names.filter(|name| name != drive.called()).collect();
+    // A program can have opened something since.
+    take_out(&format!("/devices/{disk}"), &mut |_| {})
+        .map(|_| others)
+        .map_err(|(place, why)| place.as_ref().and_then(busy).unwrap_or(Unpulled::Other(why)))
 }
 
 #[cfg(test)]
@@ -286,7 +321,7 @@ mod tests {
               sdd2 /volumes/BESIDE exfat rw\n",
         );
         let ejected = |what: &str| {
-            let mut chosen = named(&mounts, what);
+            let mut chosen = named_on(&mounts, what, probe::disk_of);
             let on_usb = |disk: &str| ["sdb", "sdc"].contains(&disk);
             with_their_disks(&mounts, &mut chosen, probe::disk_of, on_usb);
             chosen.iter().map(|mount| name_at(&df::mount_path(mount))).collect::<Vec<_>>()
@@ -312,8 +347,8 @@ mod tests {
     #[test]
     fn a_volume_in_use_names_two_programs_and_counts_the_rest() {
         let say = |names: &[&str]| {
-            let names: Vec<String> = names.iter().map(ToString::to_string).collect();
-            still_use(&names, "HOLIDAY")
+            let user = |name: &&str| User { name: name.to_string(), process: 1 };
+            still_use(&names.iter().map(user).collect::<Vec<_>>(), "HOLIDAY")
         };
         assert_eq!(say(&["terminal"]), "Terminal still uses HOLIDAY.");
         assert_eq!(say(&["cat", "terminal"]), "Cat and Terminal still use HOLIDAY.");

@@ -123,9 +123,9 @@ fn three_terminals(vm: &mut Vm, alice: u64) -> Result<(), String> {
     window_shows(vm)?;
     name_the_new_shell(vm, &mut shells, "one")?;
     for name in ["two", "three"] {
-        // Terminal is the taskbar's first button, and with Shift its key
-        // starts one more.
-        vm.press(&["meta_l-shift-1"])?;
+        // Terminal is the taskbar's second button, after Atlas, and with
+        // Shift its key starts one more.
+        vm.press(&["meta_l-shift-2"])?;
         vm.expect(&format!("sessiond: session {alice} has a new app: process "))?;
         name_the_new_shell(vm, &mut shells, name)?;
         if name == "two" {
@@ -194,7 +194,7 @@ fn finds_by_title(vm: &mut Vm) -> Result<(), String> {
 
 /// The share of the pixels in the middle of the screen that differ between
 /// `before` and `after`, in percent.
-fn changed(before: &Image, after: &Image) -> usize {
+pub(super) fn changed(before: &Image, after: &Image) -> usize {
     let across = before.width / 4..before.width * 3 / 4;
     let down = before.height / 4..before.height * 3 / 4;
     let all = across.len() * down.len();

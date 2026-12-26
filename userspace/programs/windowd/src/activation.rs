@@ -15,8 +15,9 @@
 //! close button, or what their screen reader did for them. The token
 //! may go to another program, as to one that is started to show a
 //! file, so it stays good for [`LASTS`]. It is good once, and no longer
-//! once the person pressed something in a third program: they are at
-//! work there.
+//! once the person pressed something in a third program, or went to a
+//! window of one: they are at work there. An event from before they went
+//! is no reason for a new token either.
 //!
 //! Every other token shows its window behind the one the person works
 //! in, and leaves the keyboard where it is: a script's or a timer's
@@ -186,8 +187,9 @@ impl XdgActivationHandler for Shell {
         let at_ns = monotonic_ns();
         let answers = data.serial.as_ref().is_some_and(|(serial, _)| {
             let inputs = &self.clipboard.inputs;
-            inputs.carries(program, (*serial).into(), at_ns)
-                || inputs.brought_lately(program, at_ns)
+            let stayed = |since| inputs.pressed_since(since).is_none_or(|last| last == program);
+            let event = inputs.carried_at(program, (*serial).into(), at_ns);
+            event.is_some_and(stayed) || inputs.brought_at(program, at_ns).is_some_and(stayed)
         });
         data.user_data.insert_if_missing(|| Made { at_ns, answers });
         self.make_room(program, at_ns);
@@ -219,6 +221,13 @@ impl Shell {
     pub fn brought_to(&mut self, surface: &WlSurface) {
         if let Some(program) = surface.client() {
             self.clipboard.inputs.brought(&program.id(), monotonic_ns());
+        }
+    }
+
+    /// The person went to `window` with no press that its program is sent.
+    pub fn went_to(&mut self, window: &Window) {
+        if let Some(program) = window.wl_surface().and_then(|surface| surface.client()) {
+            self.clipboard.inputs.went_to(&program.id(), monotonic_ns());
         }
     }
 

@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::ops::Range;
+
 use parley::PositionedLayoutItem;
 
-use super::{Context, Item, break_lines, build, items, line_of};
-use crate::{Fonts, Options, TextStyle};
+use super::{Context, Item, Shaping, break_lines, build, items, line_of};
+use crate::{Direction, Fonts, Options, Shaper, TextStyle, Weight};
 
 /// Glyph IDs and the places of their origins.
 type Glyphs = Vec<(u32, f32, f32)>;
@@ -13,9 +15,18 @@ type Glyphs = Vec<(u32, f32, f32)>;
 /// `line_of` makes from Parley's lines place it.
 fn both(text: &str, style: &TextStyle, width: Option<f32>) -> (Glyphs, Glyphs) {
     let fonts = Fonts::for_tests();
-    let stack = fonts.prepare(text, style, None);
+    let stack = fonts.prepare(text, style, &Options::default());
     let mut cx = Context::new(&fonts);
-    let mut layout = build(&mut cx, text, &stack.families, style, &Options::default(), 1.0);
+    let shaping = Shaping {
+        text,
+        families: &stack.families,
+        style,
+        options: &Options::default(),
+        weights: &[],
+        scale: 1.0,
+        generation: fonts.generation(),
+    };
+    let mut layout = build(&mut cx, shaping);
     break_lines(&mut layout, width, None, false);
     let mut parley = Vec::new();
     let mut ours = Vec::new();
@@ -32,7 +43,7 @@ fn both(text: &str, style: &TextStyle, width: Option<f32>) -> (Glyphs, Glyphs) {
                 unreachable!("an untrimmed line has no ellipsis");
             };
             let at = |glyph: &parley::Glyph| (glyph.id, pen + glyph.x, set.baseline + glyph.y);
-            ours.extend(atom.glyphs.iter().map(at));
+            ours.extend(set.glyphs[atom.glyphs.clone()].iter().map(at));
             pen += atom.advance;
         }
     }
@@ -56,4 +67,96 @@ fn atoms_place_glyphs_where_parley_does() {
             assert!((theirs.2 - mine.2).abs() < 1e-3, "{text}: {theirs:?} {mine:?}");
         }
     }
+}
+
+#[test]
+fn a_text_that_is_kept_shaped_is_set_as_one_shaped_anew() {
+    let names = ["Holiday picture 995 at the lake.jpeg", "صورة من البحيرة.jpeg", "写真 12.jpeg"];
+    let widths = [None, Some(300.0), Some(120.0), Some(60.0), Some(121.0)];
+    let fonts = Fonts::for_tests();
+    let kept = Shaper::new(fonts.clone());
+    let set = |shaper: &Shaper, text, style: &TextStyle, options: &Options, width, scale| {
+        format!("{:?}", shaper.layout(text, style, options, width, scale))
+    };
+    for (style, scale) in
+        [(TextStyle::body(), 1.0), (TextStyle::display(), 1.0), (TextStyle::display(), 1.5)]
+    {
+        for (direction, max_lines) in [
+            (Direction::LeftToRight, Some(1)),
+            (Direction::RightToLeft, Some(1)),
+            (Direction::RightToLeft, Some(2)),
+            (Direction::RightToLeft, None),
+        ] {
+            let options = Options { max_lines, direction, ..Options::default() };
+            for (text, width) in names.iter().flat_map(|name| widths.map(|width| (*name, width))) {
+                let anew = Shaper::new(fonts.clone());
+                assert_eq!(
+                    set(&kept, text, &style, &options, width, scale),
+                    set(&anew, text, &style, &options, width, scale),
+                    "{text} in {width:?}, {options:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The fonts for tests, and a bold face of their Noto Sans: the regular one,
+/// which says of itself that it is bold.
+fn with_bold() -> Fonts {
+    let mut bold = include_bytes!("../../../dukui-render/testdata/NotoSans-Ascii.ttf").to_vec();
+    let entry = bold.windows(4).position(|tag| tag == b"OS/2").expect("the font has the table");
+    let table: [u8; 4] = bold[entry + 8..entry + 12].try_into().expect("four bytes");
+    let weight = u32::from_be_bytes(table) as usize + 4;
+    bold[weight..weight + 2].copy_from_slice(&700_u16.to_be_bytes());
+    let fonts = Fonts::for_tests();
+    assert_eq!(fonts.add(bold.into()), ["Noto Sans"]);
+    fonts
+}
+
+#[test]
+fn a_range_with_a_weight_of_its_own_is_set_in_its_face() {
+    let fonts = with_bold();
+    // Where each face of "Move to Receipts" ends.
+    let ends = |weights: &[(Range<usize>, Weight)]| {
+        let (text, style) = ("Move to Receipts", TextStyle::body());
+        let options = Options { weights: weights.to_vec(), ..Options::default() };
+        let stack = fonts.prepare(text, &style, &options);
+        let shaping = Shaping {
+            text,
+            families: &stack.families,
+            style: &style,
+            options: &options,
+            weights: &options.weights,
+            scale: 1.0,
+            generation: fonts.generation(),
+        };
+        let mut layout = build(&mut Context::new(&fonts), shaping);
+        break_lines(&mut layout, None, None, false);
+        let line = layout.lines().next().expect("a line");
+        let mut faces: Vec<(usize, u64)> = Vec::new();
+        for run in line.runs() {
+            let (range, face) = (run.text_range(), run.font().data.id());
+            match faces.last_mut() {
+                Some((end, of)) if *of == face => *end = range.end,
+                _ => faces.push((range.end, face)),
+            }
+        }
+        faces.into_iter().map(|(end, _)| end).collect::<Vec<_>>()
+    };
+    assert_eq!(ends(&[]), [16]);
+    assert_eq!(ends(&[(8..16, Weight::Bold)]), [8, 16]);
+    assert_eq!(ends(&[(0..4, Weight::Bold), (8..11, Weight::Bold)]), [4, 8, 11, 16]);
+    assert_eq!(ends(&[(8..99, Weight::Bold)]), [16], "a range past the end is none");
+}
+
+#[test]
+fn a_text_is_shaped_again_for_other_weights() {
+    let shaper = Shaper::new(with_bold());
+    let set = |weights: &[(Range<usize>, Weight)]| {
+        let options = Options { weights: weights.to_vec(), ..Options::default() };
+        format!("{:?}", shaper.layout("Receipts", &TextStyle::body(), &options, None, 1.0))
+    };
+    let plain = set(&[]);
+    assert_ne!(set(&[(0..8, Weight::Bold)]), plain);
+    assert_eq!(set(&[]), plain);
 }

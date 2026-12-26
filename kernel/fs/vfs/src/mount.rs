@@ -38,13 +38,13 @@ use radix_sync::cpu_ref::{CpuCount, CpuCounted, CpuRef};
 use radix_sync::{Mutex, rcu};
 
 use crate::attributes::{self, Inherited};
-use crate::mem::{self, KVec};
+use crate::mem::{self, KArc, KVec};
 use crate::owners;
 use crate::path::{self, Component};
 use crate::writes::Writer;
 use crate::{
     Access, Error, FsRef, Kind, ListFn, MAX_LINKS, NodeRef, PATH_MAX, Result, Stat, TreeItem,
-    TreeRange, Who, address, mode, want,
+    TreeRange, Wanted, Who, address, mode, want,
 };
 
 /// A filesystem mounted on a directory.
@@ -579,6 +579,11 @@ pub struct OpenFlags {
 pub struct Vfs {
     root: Location,
     mounts: Mutex<KVec<MountRef>>,
+    /// The filesystems of `mounts`, each once, for [`Vfs::shrink`]. An
+    /// unmount holds the mounts while it syncs, for seconds on a slow
+    /// disk; this lock is held for moments, never while memory is taken,
+    /// and the list changes only with the mounts, under their lock.
+    filesystems: Mutex<KVec<FsRef>>,
 }
 
 /// One step of a resolution: where it is, and where in the walk's names
@@ -607,10 +612,16 @@ impl Vfs {
         })?);
         let mut mounts = mem::vec();
         mounts.try_reserve(1).map_err(|_| Error::NoMemory)?;
+        let mut filesystems = mem::vec_with_capacity(1)?;
+        let _ = filesystems.push_within_capacity(mount.fs.clone());
         // In the tree: counted on each CPU from now on.
         MountRef::count_on_cpus(&mount);
         let _ = mounts.push_within_capacity(mount.clone());
-        Ok(Vfs { root: Location::new(mount, root), mounts: Mutex::new(mounts) })
+        Ok(Vfs {
+            root: Location::new(mount, root),
+            mounts: Mutex::new(mounts),
+            filesystems: Mutex::new(filesystems),
+        })
     }
 
     /// The root of the tree.
@@ -1510,8 +1521,37 @@ impl Vfs {
         to_base: &Location,
         to: &str,
     ) -> Result<()> {
+        self.move_name((who, base, from), (to_who, to_base, to), true)
+    }
+
+    /// As [`Vfs::rename`], but `to` must not be there: one that is fails
+    /// with [`Error::Exists`], a name made while this runs too (ADR 1236).
+    pub fn rename_new(
+        &self,
+        who: &Who,
+        base: &Location,
+        from: &str,
+        to_who: &Who,
+        to_base: &Location,
+        to: &str,
+    ) -> Result<()> {
+        self.move_name((who, base, from), (to_who, to_base, to), false)
+    }
+
+    /// Moves the name of the first side to the second's, each a path with
+    /// whom it is resolved for and beneath what.
+    fn move_name(
+        &self,
+        (who, base, from): (&Who, &Location, &str),
+        (to_who, to_base, to): (&Who, &Location, &str),
+        replace: bool,
+    ) -> Result<()> {
         let (source, from_name) = self.resolve_parent(who, base, from)?;
-        let (target, to_name) = self.resolve_parent(to_who, to_base, to)?;
+        let (target, to_name) = if replace {
+            self.resolve_parent(to_who, to_base, to)?
+        } else {
+            self.resolve_new(to_who, to_base, to)?
+        };
         if !MountRef::ptr_eq(&source.mount, &target.mount) {
             return Err(Error::CrossMount);
         }
@@ -1520,6 +1560,13 @@ impl Vfs {
         source.writable()?;
         target.writable()?;
         let moving = source.node.lookup(from_name)?;
+        let replaced = target.node.lookup(to_name).ok();
+        // Before any other reason not to, as on Linux. The same file is
+        // the filesystem's to tell: another name of it is in the way, its
+        // own in another case is not.
+        if !replace && replaced.as_ref().is_some_and(|there| address(there) != address(&moving)) {
+            return Err(Error::Exists);
+        }
         // A `/` after either name is a directory's: only a directory
         // moves with one, as on Linux.
         slash_is_a_directory(from, &*moving)?;
@@ -1527,7 +1574,6 @@ impl Vfs {
         if self.mounted_on(&source.mount, &moving).is_some() {
             return Err(Error::InUse);
         }
-        let replaced = target.node.lookup(to_name).ok();
         if let Some(replaced) = &replaced
             && self.mounted_on(&target.mount, replaced).is_some()
         {
@@ -1547,7 +1593,7 @@ impl Vfs {
         // A directory with only some names: `to_name` must be one, and its
         // filesystem gets the directory itself (ADR 0473).
         let to_dir = crate::named::unwrap_dir(&*target.node, to_name)?;
-        source.node.rename(from_name, to_dir, to_name)
+        source.node.move_entry(from_name, to_dir, to_name, replace)
     }
 
     /// What `path` beneath `base` is.
@@ -1672,6 +1718,7 @@ impl Vfs {
             return Err(Error::InUse);
         }
         mounts.try_reserve(1).map_err(|_| Error::NoMemory)?;
+        self.add_filesystem(&mount.fs)?;
         // The bit first: a walk that sees it clear has not seen the mount
         // either, and one that sees it set looks in the table.
         let (word, bit) = filter_bit(address(&at.node));
@@ -1725,7 +1772,9 @@ impl Vfs {
     /// Unmounts the filesystem whose root `path` beneath `base` is, after
     /// syncing it. Fails with [`Error::InUse`] while anything is mounted
     /// on it or any handle holds a place on it, and with the sync's error
-    /// if it fails, unless the mount's disk is gone.
+    /// if it fails. A mount whose disk is gone ([`Vfs::lose`]) leaves the
+    /// tree in spite of its handles and of the sync: its name is free, and
+    /// the last handle to go drops the filesystem (ADR 1263).
     pub fn unmount(&self, who: &Who, base: &Location, path: &str) -> Result<()> {
         if base.in_view() {
             return Err(Error::NotSupported);
@@ -1747,7 +1796,7 @@ impl Vfs {
         MountRef::pause(&mount);
         rcu::synchronize();
         // The table and `mount` hold it; anything more is a handle.
-        if MountRef::references(&mount) > 2 {
+        if MountRef::references(&mount) > 2 && !mount.lost.load(Ordering::Acquire) {
             MountRef::resume(&mount);
             return Err(Error::InUse);
         }
@@ -1756,6 +1805,7 @@ impl Vfs {
             return Err(err);
         }
         mounts.retain(|m| !MountRef::ptr_eq(m, &mount));
+        self.forget_filesystems(&mounts);
         MountRef::stop(&mount);
         if let Some((on, _)) = &mount.on {
             refilter(&mounts, on);
@@ -1823,6 +1873,7 @@ impl Vfs {
             }
         }
         mounts.retain(|m| !doomed.iter().any(|d| MountRef::ptr_eq(m, d)));
+        self.forget_filesystems(&mounts);
         for mount in &doomed {
             MountRef::stop(mount);
         }
@@ -1881,7 +1932,7 @@ impl Vfs {
 
     fn sync_where(&self, wanted: impl Fn(&FsRef) -> bool) -> Result<()> {
         let mut first = Ok(());
-        for fs in &self.filesystems()? {
+        for fs in &self.of_mounts()? {
             if wanted(fs)
                 && let Err(err) = fs.sync()
                 && first.is_ok()
@@ -1892,23 +1943,42 @@ impl Vfs {
         first
     }
 
-    /// Drops up to `max` pages that filesystems can read again; returns
-    /// how many went.
-    pub fn shrink(&self, max: usize) -> usize {
-        let Ok(filesystems) = self.filesystems() else { return 0 };
-        let mut dropped = 0;
-        for fs in &filesystems {
-            if dropped >= max {
+    /// Drops pages that filesystems can read again, as many as are `wanted`.
+    pub fn shrink(&self, wanted: &mut Wanted) {
+        for at in 0.. {
+            if wanted.left() == 0 {
                 break;
             }
-            dropped += fs.shrink(max - dropped);
+            let Some(fs) = self.filesystems.lock().get(at).cloned() else { break };
+            fs.shrink(wanted);
         }
-        dropped
     }
 
-    /// The mounted filesystems, copied out of the table so that syncing
+    /// Adds `fs` to the filesystems that [`Vfs::shrink`] looks in, unless it
+    /// is one of them. The caller holds the mounts.
+    fn add_filesystem(&self, fs: &FsRef) -> Result<()> {
+        let count = self.filesystems.lock().len();
+        let mut more = mem::vec_with_capacity(count + 1)?;
+        let mut filesystems = self.filesystems.lock();
+        if !filesystems.iter().any(|other| is_same(other, fs)) {
+            for fs in filesystems.iter().chain([fs]) {
+                let _ = more.push_within_capacity(fs.clone());
+            }
+            core::mem::swap(&mut *filesystems, &mut more);
+        }
+        Ok(())
+    }
+
+    /// Takes out what [`Vfs::add_filesystem`] put in for a mount that is no
+    /// longer one of `mounts`. The caller holds them, and the mount, whose
+    /// filesystem so does not end here.
+    fn forget_filesystems(&self, mounts: &[MountRef]) {
+        self.filesystems.lock().retain(|fs| mounts.iter().any(|mount| is_same(&mount.fs, fs)));
+    }
+
+    /// The filesystem of each mount, copied out of the table so that syncing
     /// does not hold it.
-    fn filesystems(&self) -> Result<KVec<FsRef>> {
+    fn of_mounts(&self) -> Result<KVec<FsRef>> {
         let mounts = self.mounts.lock();
         let mut out = mem::vec_with_capacity(mounts.len())?;
         for mount in mounts.iter() {
@@ -1916,6 +1986,11 @@ impl Vfs {
         }
         Ok(out)
     }
+}
+
+/// Whether `one` and `other` are the same filesystem.
+fn is_same(one: &FsRef, other: &FsRef) -> bool {
+    core::ptr::addr_eq(KArc::as_ptr(one), KArc::as_ptr(other))
 }
 
 impl Drop for Vfs {

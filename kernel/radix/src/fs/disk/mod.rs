@@ -479,8 +479,22 @@ pub struct Entry {
     pub ident: Option<Ident>,
 }
 
+/// A disk or partition in the kernel's list.
+struct Listed {
+    entry: Entry,
+    /// Its number, higher than that of each one listed before it.
+    sequence: u64,
+}
+
+impl Listed {
+    fn new(entry: Entry) -> Listed {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Listed { entry, sequence: LAST.fetch_add(1, Ordering::Relaxed) + 1 }
+    }
+}
+
 /// Every disk and partition, in the order they were found.
-static DISKS: Mutex<Option<alloc::vec::Vec<Entry, Kmalloc>>> = Mutex::new(None);
+static DISKS: Mutex<Option<alloc::vec::Vec<Listed, Kmalloc>>> = Mutex::new(None);
 
 /// Finds and sets up the disks.
 pub fn init() {
@@ -876,7 +890,7 @@ fn register(entry: Entry) {
             warn!("Disk: out of memory registering {name}");
             return;
         }
-        let _ = disks.push_within_capacity(entry);
+        let _ = disks.push_within_capacity(Listed::new(entry));
     }
     super::devfs::add_block(name.as_str(), device);
 }
@@ -886,7 +900,8 @@ fn register(entry: Entry) {
 fn set_ident(name: &Name, ident: Option<Ident>) {
     let mut disks = DISKS.lock();
     let Some(disks) = disks.as_mut() else { return };
-    if let Some(entry) = disks.iter_mut().find(|entry| entry.name.as_str() == name.as_str()) {
+    let mut entries = disks.iter_mut().map(|listed| &mut listed.entry);
+    if let Some(entry) = entries.find(|entry| entry.name.as_str() == name.as_str()) {
         entry.ident = ident;
     }
 }
@@ -910,11 +925,11 @@ fn unregister(name: &str) {
         // reference may go with them.
         let mut at = 0;
         while at < disks.len() {
-            if ours(disks[at].name.as_str()) {
+            if ours(disks[at].entry.name.as_str()) {
                 if names.try_reserve(1).is_err() {
                     break;
                 }
-                let _ = names.push_within_capacity(disks.remove(at));
+                let _ = names.push_within_capacity(disks.remove(at).entry);
             } else {
                 at += 1;
             }
@@ -1009,19 +1024,19 @@ fn replace(
         }
         let mut at = 0;
         while at < disks.len() {
-            let other = disks[at].name.as_str();
+            let other = disks[at].entry.name.as_str();
             if other == name {
-                old = Some(core::mem::replace(&mut disks[at].device, device.clone()));
+                old = Some(core::mem::replace(&mut disks[at].entry.device, device.clone()));
                 at += 1;
             } else if of_disk(name, other) {
-                let _ = gone.push_within_capacity(disks.remove(at));
+                let _ = gone.push_within_capacity(disks.remove(at).entry);
             } else {
                 at += 1;
             }
         }
         if old.is_some() {
             while !coming.is_empty() {
-                let _ = disks.push_within_capacity(coming.remove(0));
+                let _ = disks.push_within_capacity(Listed::new(coming.remove(0)));
             }
             // Told of by `add_block` below, once the files are in place.
             drive.count_change();
@@ -1127,7 +1142,8 @@ fn empty_cache(name: &Name, device: &DeviceRef) {
 /// The name a disk or partition was registered under.
 pub fn name_of(device: &DeviceRef) -> Option<Name> {
     let disks = DISKS.lock();
-    disks.as_ref()?.iter().find(|e| Arc::ptr_eq(&e.device, device)).map(|e| e.name.clone())
+    let mut entries = disks.as_ref()?.iter().map(|listed| &listed.entry);
+    entries.find(|entry| Arc::ptr_eq(&entry.device, device)).map(|entry| entry.name.clone())
 }
 
 /// Calls `f` with the name and device of each disk and partition, and
@@ -1141,7 +1157,8 @@ fn for_each_in_turn(mut f: impl FnMut(&Name, &DeviceRef, bool)) {
     loop {
         let next = {
             let disks = DISKS.lock();
-            let left = disks.iter().flatten().filter(|e| e.name.as_str() > last.as_str());
+            let entries = disks.iter().flatten().map(|listed| &listed.entry);
+            let left = entries.filter(|e| e.name.as_str() > last.as_str());
             left.min_by(|a, b| a.name.as_str().cmp(b.name.as_str()))
                 .map(|e| (e.name.clone(), e.device.clone(), e.place.is_none()))
         };
@@ -1156,9 +1173,18 @@ fn for_each_in_turn(mut f: impl FnMut(&Name, &DeviceRef, bool)) {
 /// ([`for_each_in_turn`]).
 pub fn for_each(mut f: impl FnMut(&Entry)) {
     let disks = DISKS.lock();
-    for entry in disks.iter().flatten() {
-        f(entry);
+    for listed in disks.iter().flatten() {
+        f(&listed.entry);
     }
+}
+
+/// The number of the disk or partition `name`, higher than that of each one
+/// found before it. A disk that is plugged in again has another number,
+/// though its name be the same.
+pub fn sequence(name: &str) -> Option<u64> {
+    let disks = DISKS.lock();
+    let listed = disks.as_ref()?.iter().find(|listed| listed.entry.name.as_str() == name)?;
+    Some(listed.sequence)
 }
 
 /// Whether the BitLocker volume on the disk or partition `name` is
@@ -1268,7 +1294,7 @@ fn reread(device: &DeviceRef) -> Result<(), Status> {
     // The partitions that stay take the kinds the table gives them now.
     {
         let mut disks = DISKS.lock();
-        for entry in disks.iter_mut().flatten() {
+        for Listed { entry, .. } in disks.iter_mut().flatten() {
             let Some(place) = entry.place.as_mut() else { continue };
             if !partition_of(name.as_str(), entry.name.as_str()) {
                 continue;
@@ -1285,9 +1311,9 @@ fn reread(device: &DeviceRef) -> Result<(), Status> {
         let Some(disks) = disks.as_mut() else { return Ok(()) };
         let mut at = 0;
         while at < disks.len() {
-            let leaves = going.iter().any(|(_, part)| Arc::ptr_eq(part, &disks[at].device));
+            let leaves = going.iter().any(|(_, part)| Arc::ptr_eq(part, &disks[at].entry.device));
             if leaves && gone.try_reserve(1).is_ok() {
-                let _ = gone.push_within_capacity(disks.remove(at));
+                let _ = gone.push_within_capacity(disks.remove(at).entry);
             } else {
                 at += 1;
             }
@@ -1736,9 +1762,9 @@ fn unlock(device: &DeviceRef, argument: u64, may_write: bool) -> Result<(), Stat
 }
 
 /// Whether `f` holds for a disk or partition there is.
-fn for_each_find(f: impl FnMut(&Entry) -> bool) -> bool {
+fn for_each_find(mut f: impl FnMut(&Entry) -> bool) -> bool {
     let disks = DISKS.lock();
-    disks.iter().flatten().any(f)
+    disks.iter().flatten().any(|listed| f(&listed.entry))
 }
 
 const _: () = assert!(request::HEALTH_SIZE == 8 + 1024);

@@ -333,10 +333,10 @@ mod tests {
     use std::sync::LazyLock;
 
     use input::abi::{
-        KEY_1, KEY_9, KEY_A, KEY_B, KEY_BACKSPACE, KEY_C, KEY_D, KEY_DOWN, KEY_EQUAL, KEY_ESC,
-        KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_GRAVE, KEY_KPMINUS, KEY_KPPLUS,
-        KEY_L, KEY_LEFT, KEY_M, KEY_MINUS, KEY_N, KEY_R, KEY_RIGHT, KEY_S, KEY_SLEEP, KEY_SPACE,
-        KEY_SYSRQ, KEY_T, KEY_TAB, KEY_TOUCHPAD_TOGGLE, KEY_UP, KEY_W, KEY_X, KEY_Z,
+        KEY_1, KEY_9, KEY_A, KEY_B, KEY_BACKSPACE, KEY_C, KEY_D, KEY_DOWN, KEY_E, KEY_EQUAL,
+        KEY_ESC, KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_GRAVE, KEY_KPMINUS,
+        KEY_KPPLUS, KEY_L, KEY_LEFT, KEY_M, KEY_MINUS, KEY_N, KEY_R, KEY_RIGHT, KEY_S, KEY_SLEEP,
+        KEY_SPACE, KEY_SYSRQ, KEY_T, KEY_TAB, KEY_TOUCHPAD_TOGGLE, KEY_UP, KEY_W, KEY_X, KEY_Z,
     };
     use smithay::input::keyboard::ModifiersState;
 
@@ -621,6 +621,7 @@ mod tests {
         assert_eq!(plain(KEY_B), Some((Key::Area, 0)));
         assert_eq!(plain(KEY_N), Some((Key::Center, 0)));
         assert_eq!(plain(KEY_R), Some((Key::Run, 0)));
+        assert_eq!(plain(KEY_E), Some((Key::Files, 0)));
         assert_eq!(plain(KEY_1), Some((Key::App, 1)));
         assert_eq!(plain(KEY_9), Some((Key::App, 9)));
         assert_eq!(desktop(&held(true), KEY_1 + 2, false), Some((Key::NewWindow, 3)));
@@ -630,7 +631,7 @@ mod tests {
         for code in [KEY_0, KEY_KP1, KEY_A, KEY_D, KEY_F4, KEY_GRAVE, KEY_SPACE] {
             assert_eq!(plain(code), None, "{code}");
         }
-        for code in [KEY_S, KEY_X, KEY_T, KEY_B, KEY_N, KEY_R, KEY_TAB, KEY_GRAVE] {
+        for code in [KEY_S, KEY_X, KEY_T, KEY_B, KEY_N, KEY_R, KEY_E, KEY_TAB, KEY_GRAVE] {
             assert_eq!(desktop(&held(true), code, false), None, "{code}");
         }
         for more in [

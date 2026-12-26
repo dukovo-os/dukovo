@@ -32,7 +32,7 @@ use super::notices::Told;
 use super::{Common, WindowHost};
 use crate::Origin;
 use crate::access::Politeness;
-use crate::bar::{self, BASE, BarAsk};
+use crate::bar::{self, BarAsk};
 use crate::command::{AnyCommand, label_message};
 use crate::dialog::{self, Open, Press};
 use crate::element::{Element, Node};
@@ -68,6 +68,8 @@ struct Shown {
     /// The step its Undo undoes.
     step: Option<StepId>,
     command: Option<(Address, Box<dyn AnyCommand>)>,
+    /// How long it stays, before the person's setting lengthens it.
+    time: Duration,
     /// When it goes, on the app's clock, from when the window opened.
     expires: Duration,
 }
@@ -103,7 +105,7 @@ impl WindowHost {
                 } else {
                     shown.command.as_ref().map(|(_, command)| label_message(&**command))
                 };
-                bar::bar(shown.text.clone(), label.map(|label| (label, Press::Bar)), shown.undo)
+                bar::bar(shown.text.clone(), label.map(|label| (label, Press::Bar)))
             }
             None => Element::empty(),
         };
@@ -146,12 +148,12 @@ impl WindowHost {
     }
 
     fn show_bar<P: Platform>(&mut self, app: &mut Common<P>, ask: BarAsk) {
-        let BarAsk { text, undo, step, command } = ask;
-        let now = self.app_now(app);
+        let BarAsk { text, undo, step, command, time } = ask;
+        let now = self.age(app);
         let words = self.tree.env().text(&text);
         self.tree.say(words, Politeness::Polite);
-        let expires = now + crate::system::accessibility().timeout(BASE);
-        self.dock.bar = Some(Shown { text, undo, step, command, expires });
+        let expires = now + crate::system::accessibility().timeout(time);
+        self.dock.bar = Some(Shown { text, undo, step, command, time, expires });
         self.dock.back = None;
     }
 
@@ -176,25 +178,20 @@ impl WindowHost {
             || self.tree.focus().is_some_and(|path| path.starts_with(&bar))
     }
 
-    /// The app's clock, from when the window opened.
-    fn app_now<P: Platform>(&mut self, app: &mut Common<P>) -> Duration {
-        app.runtime.time().since(self.started)
-    }
-
     /// How long until the bar goes, unless it is held.
     pub(super) fn bar_left<P: Platform>(&mut self, app: &mut Common<P>) -> Option<Duration> {
         let expires = self.dock.bar.as_ref()?.expires;
-        Some(expires.saturating_sub(self.app_now(app)))
+        Some(expires.saturating_sub(self.age(app)))
     }
 
     /// Takes the bar down once its time is over; while the pointer or the
     /// focus is in it, its time starts again.
     pub(super) fn retire_bar<P: Platform>(&mut self, app: &mut Common<P>) {
         let held = self.bar_held();
-        let now = self.app_now(app);
+        let now = self.age(app);
         let Some(shown) = &mut self.dock.bar else { return };
         if held {
-            shown.expires = now + crate::system::accessibility().timeout(BASE);
+            shown.expires = now + crate::system::accessibility().timeout(shown.time);
             return;
         }
         if shown.expires > now {
@@ -204,7 +201,7 @@ impl WindowHost {
         self.show_dock(app);
     }
 
-    /// The person pressed the undo bar's close mark.
+    /// The person pressed the bar's close mark.
     pub(super) fn close_bar<P: Platform>(&mut self, app: &mut Common<P>) {
         self.dock.bar = None;
         self.show_dock(app);

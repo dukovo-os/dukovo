@@ -45,7 +45,7 @@ use crate::command::label_message;
 use crate::controls::look::{
     LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act, two_stops,
 };
-use crate::controls::menu::{Check, Entry, MenuArg, MenuSource, Spec, flat_menu_button};
+use crate::controls::menu::{Check, Entry, Mark, MenuArg, MenuSource, Spec, bar_menu_button};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
 use crate::log;
@@ -79,8 +79,17 @@ const NARROWEST: f64 = 320.0;
 #[derive(Clone)]
 pub(super) struct Slot {
     spec: Spec,
+    shows: Shows,
+}
+
+/// How a bar shows an entry.
+#[derive(Clone, Copy, Debug, Default)]
+struct Shows {
+    /// It stays in the bar while any other can leave.
     keep: bool,
-    /// It is at the bar's end.
+    /// Its icon stands for its label.
+    bare: bool,
+    /// It stands at the bar's end.
     end: bool,
 }
 
@@ -90,9 +99,9 @@ pub(super) struct Slot {
 pub struct Slots(Vec<Slot>);
 
 /// What a command bar takes as an entry: what `item(command)`,
-/// `check_item(..)`, `radio_items(..)` and `submenu(..)` make,
-/// `menu::separator()`, one marked `.keep_visible()`, or an `Option` or a
-/// `Vec` of them.
+/// `check_item(..)` and `radio_items(..)` make, a menu that `submenu(..)`
+/// makes, `menu::separator()`, one marked `.keep_visible()` or
+/// `.icon_only()`, or an `Option` or a `Vec` of them.
 pub trait IntoBarEntries<C> {
     /// The entries.
     #[doc(hidden)]
@@ -101,7 +110,7 @@ pub trait IntoBarEntries<C> {
 
 impl<C> IntoBarEntries<C> for Entry<C> {
     fn into_bar_entries(self) -> Slots {
-        Slots(self.specs.into_iter().filter_map(|spec| slot_of(spec, false)).collect())
+        Slots(slots_of(self, Shows::default()))
     }
 }
 
@@ -123,16 +132,16 @@ impl<C, E: IntoBarEntries<C>, const N: usize> IntoBarEntries<C> for [E; N] {
     }
 }
 
-/// An entry that stays in the bar while any other can leave.
-pub struct Kept<C>(Entry<C>);
+/// An entry, and how a bar shows it.
+pub struct Kept<C>(Entry<C>, Shows);
 
 impl<C> IntoBarEntries<C> for Kept<C> {
     fn into_bar_entries(self) -> Slots {
-        Slots(self.0.specs.into_iter().filter_map(|spec| slot_of(spec, true)).collect())
+        Slots(slots_of(self.0, self.1))
     }
 }
 
-/// `.keep_visible()` on the entries a command bar takes.
+/// `.keep_visible()` and `.icon_only()` on the entries a command bar takes.
 pub trait KeepVisible<C> {
     /// Keeps the entry in the bar while any other entry can leave into
     /// More. Where those kept do not fit either, as with a very large text,
@@ -141,19 +150,42 @@ pub trait KeepVisible<C> {
     /// width a window has.
     #[must_use]
     fn keep_visible(self) -> Kept<C>;
+
+    /// Shows the entry's icon in place of its label, which is its tooltip
+    /// then. In More it has both. An entry without an icon keeps its label.
+    #[must_use]
+    fn icon_only(self) -> Kept<C>;
 }
 
 impl<C> KeepVisible<C> for Entry<C> {
     fn keep_visible(self) -> Kept<C> {
-        Kept(self)
+        Kept(self, Shows::default()).keep_visible()
+    }
+
+    fn icon_only(self) -> Kept<C> {
+        Kept(self, Shows::default()).icon_only()
     }
 }
 
+impl<C> KeepVisible<C> for Kept<C> {
+    fn keep_visible(self) -> Kept<C> {
+        Kept(self.0, Shows { keep: true, ..self.1 })
+    }
+
+    fn icon_only(self) -> Kept<C> {
+        Kept(self.0, Shows { bare: true, ..self.1 })
+    }
+}
+
+fn slots_of<C>(entry: Entry<C>, shows: Shows) -> Vec<Slot> {
+    entry.specs.into_iter().filter_map(|spec| slot_of(spec, shows)).collect()
+}
+
 /// The slot of `spec`, or none for what a bar cannot show.
-fn slot_of(spec: Spec, keep: bool) -> Option<Slot> {
+fn slot_of(spec: Spec, shows: Shows) -> Option<Slot> {
     match spec {
         Spec::Command { .. } | Spec::Submenu { .. } | Spec::Lazy { .. } | Spec::Separator => {
-            Some(Slot { spec, keep, end: false })
+            Some(Slot { spec, shows })
         }
         Spec::Standard { .. } => {
             log::bug(format_args!(
@@ -164,7 +196,7 @@ fn slot_of(spec: Spec, keep: bool) -> Option<Slot> {
         Spec::Group { .. } | Spec::Heading(_) | Spec::Details { .. } => {
             log::bug(format_args!(
                 "a command bar holds `item(..)`, `check_item(..)`, `radio_items(..)`, \
-                 `submenu(..)` and separators"
+                 `submenu(..)` and separators, not a standard menu"
             ));
             None
         }
@@ -190,6 +222,7 @@ impl<C> Collector<C> {
 pub struct CommandBar<C> {
     given: Vec<Slot>,
     optional: Vec<Slot>,
+    end: Vec<Slot>,
     name: Option<Rc<str>>,
     /// Where the app's code made it.
     made: MadeAt,
@@ -205,6 +238,7 @@ pub fn command_bar_of<C>(fill: impl FnOnce(&mut Collector<C>)) -> CommandBar<C> 
     CommandBar {
         given: entries.slots,
         optional: Vec::new(),
+        end: Vec::new(),
         name: None,
         made: MadeAt::here(),
         _commands: PhantomData,
@@ -222,12 +256,14 @@ impl<C> CommandBar<C> {
         self
     }
 
-    /// Entries at the bar's end, after the room that the others leave. They
-    /// are the first that leave into More.
+    /// Entries at the bar's end, after the room that the others leave, as
+    /// how the window shows its content, and its help. They are the first
+    /// that leave into More, but for those marked `.keep_visible()`. The
+    /// person's layout has no say in them.
     #[must_use]
     pub fn end(mut self, entries: impl IntoBarEntries<C>) -> CommandBar<C> {
-        let entries = entries.into_bar_entries().0;
-        self.given.extend(entries.into_iter().map(|slot| Slot { end: true, ..slot }));
+        let at_end = |slot: Slot| Slot { shows: Shows { end: true, ..slot.shows }, ..slot };
+        self.end.extend(entries.into_bar_entries().0.into_iter().map(at_end));
         self
     }
 
@@ -250,13 +286,40 @@ macro_rules! command_bar {
 }
 
 /// What a bar knows of one entry: the key it has in a layout, its data,
-/// and whether it stays.
+/// and how it shows.
 #[derive(Clone)]
 struct Known {
     key: String,
     spec: Spec,
-    keep: bool,
-    end: bool,
+    shows: Shows,
+}
+
+impl Known {
+    /// The element the bar shows it as.
+    fn element<C>(&self) -> Element<C> {
+        let bare = self.shows.bare;
+        match &self.spec {
+            Spec::Command { act, label, check, .. } => {
+                let (act, label, check) = (act.clone(), label.clone(), check.clone());
+                Element::new(
+                    Kind::Widget(Rc::new(ItemKind { act, label, check, bare })),
+                    Vec::new(),
+                    false,
+                )
+            }
+            Spec::Submenu { label, mark, .. } | Spec::Lazy { label, mark, .. } => {
+                // A button has no place for a picture; it shows in More.
+                let icon = match mark {
+                    Some(Mark::Icon(name)) => Some(*name),
+                    Some(Mark::Picture(_)) | None => None,
+                };
+                MenuArg::of_submenu(&self.spec).map_or_else(Element::empty, |menu| {
+                    bar_menu_button(label.clone(), icon, bare, menu).into_element()
+                })
+            }
+            _ => Element::new(Kind::Widget(Rc::new(DividerKind)), Vec::new(), false),
+        }
+    }
 }
 
 /// The keys of `specs`, each different from the others: a command's id,
@@ -280,9 +343,10 @@ fn keys_of(specs: &[Spec]) -> Vec<String> {
                 format!("{} {}", act.command.id(), label.as_ref().map_or_default(said))
             }
             Spec::Command { act, .. } => act.command.id().to_owned(),
-            Spec::Submenu { label, .. } | Spec::Lazy { label, .. } => {
-                format!("menu {}", said(label))
-            }
+            Spec::Submenu { label, .. } | Spec::Lazy { label, .. } => match label.parts() {
+                Parts::Message { id, .. } => id.to_owned(),
+                Parts::Words(words) => words.to_owned(),
+            },
             _ => format!("-{}", keys.last().map_or("", String::as_str)),
         };
         while keys.contains(&key) {
@@ -303,15 +367,15 @@ impl<C> IntoElement<C> for CommandBar<C> {
             ));
         }
         let given = self.given.len();
-        let all: Vec<Slot> =
-            self.given.into_iter().chain(self.optional).take(MOST_ENTRIES).collect();
+        let arranged = self.given.into_iter().chain(self.optional).take(MOST_ENTRIES);
+        let all: Vec<Slot> = arranged.chain(self.end).collect();
         let specs: Vec<Spec> = all.iter().map(|slot| slot.spec.clone()).collect();
         let keys = keys_of(&specs);
         let defaults: Vec<String> = keys.iter().take(given).cloned().collect();
         let in_app_order: Vec<Known> = keys
             .into_iter()
             .zip(all)
-            .map(|(key, slot)| Known { key, spec: slot.spec, keep: slot.keep, end: slot.end })
+            .map(|(key, slot)| Known { key, spec: slot.spec, shows: slot.shows })
             .collect();
         // The children follow the person's layout, the entries it leaves
         // out after the rest, so Tab, the arrows and the screen reader
@@ -327,29 +391,17 @@ impl<C> IntoElement<C> for CommandBar<C> {
         let mut acts = Vec::new();
         let mut children: Vec<Element<C>> = Vec::with_capacity(known.len() + 1);
         for entry in &known {
-            let child = match &entry.spec {
-                Spec::Command { act, label, check, .. } => {
-                    acts.push(act.clone());
-                    let kind =
-                        ItemKind { act: act.clone(), label: label.clone(), check: check.clone() };
-                    Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
-                }
-                Spec::Submenu { label, items, .. } => {
-                    entry.spec.acts(&mut acts);
-                    flat_menu_button(label.clone(), MenuArg::of(Rc::clone(items))).into_element()
-                }
-                Spec::Lazy { label, source } => {
-                    let menu = MenuArg::from_source(Rc::clone(source));
-                    flat_menu_button(label.clone(), menu).into_element()
-                }
-                _ => Element::new(Kind::Widget(Rc::new(DividerKind)), Vec::new(), false),
-            };
-            children.push(child.key(entry.key.clone()));
+            entry.spec.acts(&mut acts);
+            children.push(entry.element().key(entry.key.clone()));
         }
         let overflow = Rc::new(Overflow::default());
         let source: Rc<dyn MenuSource> = Rc::new(OverflowSource { overflow: Rc::clone(&overflow) });
-        let more =
-            flat_menu_button::<C>(Text::message("dukui-bar-more"), MenuArg::from_source(source));
+        let more = bar_menu_button::<C>(
+            Text::message("dukui-bar-more"),
+            None,
+            false,
+            MenuArg::from_source(source),
+        );
         children.push(more.into_element());
         let kind = BarKind {
             known: Rc::new(known),
@@ -473,7 +525,7 @@ impl BarWidget {
         self.kind
             .in_app_order
             .iter()
-            .filter(|entry| !matches!(entry.spec, Spec::Separator))
+            .filter(|entry| !entry.shows.end && !matches!(entry.spec, Spec::Separator))
             .map(|entry| Row {
                 key: entry.key.clone(),
                 label: entry.spec.label(&self.translations),
@@ -535,7 +587,7 @@ impl BarWidget {
     ) -> (Vec<usize>, Vec<usize>) {
         let mut stay = present.to_vec();
         if row_width(widths, &stay) > inner {
-            let is_kept = |at: &usize| self.kind.known[*at].keep;
+            let is_kept = |at: &usize| self.kind.known[*at].shows.keep;
             while !stay.is_empty() && row_width(widths, &stay) + GAP + more > inner {
                 let last = stay.iter().rposition(|at| !is_kept(at));
                 stay.remove(last.unwrap_or(stay.len() - 1));
@@ -546,6 +598,23 @@ impl BarWidget {
         (stay, left)
     }
 
+    /// Places the child `at`, `across` from the bar's start in a row `height`
+    /// high, and gives its width.
+    fn put(&mut self, cx: &mut LayoutCx<'_>, at: usize, across: f64, height: f64) -> f64 {
+        let size = cx.measure(at, Constraints::loose(Size::new(f64::INFINITY, height)));
+        cx.place(at, Point::new(across, DOWN + (height - size.height) / 2.0), size);
+        self.fitted.placed.push(at);
+        // The child after the entries is More, which is a menu as others
+        // are.
+        let reachable = match self.kind.known.get(at).map(|entry| &entry.spec) {
+            Some(Spec::Command { act, .. }) => Shown::of(cx.env(), act).available,
+            Some(Spec::Separator) => false,
+            _ => true,
+        };
+        self.fitted.reachable.push(reachable);
+        size.width
+    }
+
     /// Warns in the log, once, when the entries kept and the More button
     /// do not fit the narrowest window. Whether they fit depends on the
     /// person's language and text size, so it is no bug of the app's.
@@ -554,7 +623,7 @@ impl BarWidget {
             return;
         }
         let kept: Vec<usize> =
-            present.iter().copied().filter(|at| self.kind.known[*at].keep).collect();
+            present.iter().copied().filter(|at| self.kind.known[*at].shows.keep).collect();
         let others = present.len() > kept.len();
         let needed = row_width(widths, &kept) + if others { GAP + more } else { 0.0 };
         if needed > NARROWEST - 2.0 * PADDING {
@@ -589,10 +658,13 @@ impl AnyWidget for BarWidget {
         let loose = Constraints::loose(Size::new(f64::INFINITY, height));
         let widths: Vec<f64> = (0..=count).map(|at| cx.measure(at, loose).width).collect();
         let more = widths[count];
-        let present = self.present();
+        let known = Rc::clone(&self.kind.known);
+        let is_at_end = |at: &usize| known[*at].shows.end;
+        let mut present = self.present();
+        present.extend((0..count).filter(is_at_end));
         let wide = if room.max.width.is_finite() { room.max.width } else { f64::INFINITY };
-        let inner = wide - 2.0 * PADDING;
-        let (mut stay, mut left) = self.fit(&widths, more, &present, inner);
+        let (stay, mut left) = self.fit(&widths, more, &present, wide - 2.0 * PADDING);
+        let (at_end, mut stay): (Vec<usize>, Vec<usize>) = stay.into_iter().partition(is_at_end);
         // A line with nothing on one side of it separates nothing.
         let is_line = |at: &usize| matches!(self.kind.known[*at].spec, Spec::Separator);
         while stay.last().is_some_and(is_line) {
@@ -603,35 +675,20 @@ impl AnyWidget for BarWidget {
         }
         *self.kind.overflow.left.borrow_mut() =
             left.iter().map(|at| self.kind.known[*at].spec.clone()).collect();
-        let mut across = PADDING;
-        // Those at the end begin after the room that is left. The More button
-        // is after them.
-        let more_wide = if left.is_empty() { 0.0 } else { GAP + more };
-        let at_end = stay.iter().rev().take_while(|at| self.kind.known[**at].end).count();
-        let end_from = stay.len() - at_end;
-        let spare = (inner - row_width(&widths, &stay) - more_wide).max(0.0);
+        if !left.is_empty() {
+            stay.push(count);
+        }
         self.fitted.placed.clear();
         self.fitted.reachable.clear();
-        for (place, at) in stay.iter().enumerate() {
-            if place == end_from && spare.is_finite() {
-                across += spare;
-            }
-            let size = cx.measure(*at, loose);
-            cx.place(*at, Point::new(across, DOWN + (height - size.height) / 2.0), size);
-            across += size.width + GAP;
-            self.fitted.placed.push(*at);
-            let reachable = match &self.kind.known[*at].spec {
-                Spec::Command { act, .. } => Shown::of(cx.env(), act).available,
-                spec => !matches!(spec, Spec::Separator),
-            };
-            self.fitted.reachable.push(reachable);
+        let mut across = PADDING;
+        for at in stay {
+            across += self.put(cx, at, across, height) + GAP;
         }
-        if !left.is_empty() {
-            let size = cx.measure(count, loose);
-            cx.place(count, Point::new(across, DOWN), size);
-            across += size.width + GAP;
-            self.fitted.placed.push(count);
-            self.fitted.reachable.push(true);
+        if wide.is_finite() && !at_end.is_empty() {
+            across = across.max(wide - PADDING - row_width(&widths, &at_end));
+        }
+        for at in at_end {
+            across += self.put(cx, at, across, height) + GAP;
         }
         let bar = Size::new(
             if wide.is_finite() { wide } else { across - GAP + PADDING },
@@ -777,11 +834,13 @@ struct ItemKind {
     /// The label the entry has in place of its command's.
     label: Option<Text>,
     check: Check,
+    /// Its icon stands for its label.
+    bare: bool,
 }
 
 impl ElementKind for ItemKind {
     fn name(&self) -> &'static str {
-        "command_bar_item"
+        if self.bare { "command_bar_icon" } else { "command_bar_item" }
     }
 
     fn command(&self) -> Option<&crate::element::Act> {
@@ -848,10 +907,10 @@ impl AnyWidget for ItemWidget {
         let (words, available, reason, checked) =
             (self.words.clone(), self.shown.available, self.shown.reason.clone(), self.checked());
         let acted = !same_act(&kind.act, &self.kind.act);
-        let icon = self.icon;
+        let (icon, bare) = (self.icon, self.kind.bare);
         self.kind = kind.clone();
         self.read(cx.env);
-        if words != self.words || icon != self.icon {
+        if words != self.words || icon != self.icon || bare != self.kind.bare {
             cx.relayout();
             cx.accessibility_changed();
         } else if available != self.shown.available || checked != self.checked() {
@@ -865,6 +924,10 @@ impl AnyWidget for ItemWidget {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = room.max.height.min(control_height(cx.inherited.tokens, cx.control_size()));
         self.icon_side = cx.icon_size();
+        if self.kind.bare && self.icon.is_some() {
+            self.text = None;
+            return room.fit(Size::new(self.icon_side + 2.0 * ACROSS, height));
+        }
         let icon = self.icon.map_or(0.0, |_| self.icon_side + BEFORE_LABEL);
         let available =
             room.max.width.is_finite().then(|| (room.max.width - 2.0 * ACROSS - icon).max(0.0));
@@ -902,6 +965,10 @@ impl AnyWidget for ItemWidget {
 
     fn focus(&self) -> Focus {
         if self.shown.available { Focus::Stop } else { Focus::None }
+    }
+
+    fn passes_focus_on(&self) -> bool {
+        true
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {

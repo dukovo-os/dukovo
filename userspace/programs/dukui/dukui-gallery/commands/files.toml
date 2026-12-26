@@ -1,0 +1,38 @@
+format = 1
+prefix = "files"
+
+[commands.show]
+flags = ["view"]
+description = "Shows the files another way."
+args = [{ name = "value", type = "shape" }]
+value = "value"
+
+[commands.size]
+flags = ["view"]
+description = "Sets how large the icons are."
+args = [{ name = "value", type = "u16" }]
+value = "value"
+
+[internal.zoom]
+args = [{ name = "value", type = "i32" }]
+value = "value"
+
+[internal.choose]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.rename]
+args = [{ name = "file", type = "u32" }, { name = "name", type = "string" }]
+
+[internal.sort]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.arrange]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.stop-copy]
+
+[types.shape]
+variants = ["icons", "list", "details", "tiles", "content"]
