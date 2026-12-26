@@ -31,8 +31,9 @@
 //! while the boot's own work still runs beside it (uACPI's start, then
 //! what waits for it, as the PS/2 mouse's probe), and where instructions
 //! are counted, everything the machine runs during a row is counted as
-//! the row's: work that came once, in the boot, would be read as the
-//! cost of whichever row it met.
+//! the row's. A row is the middle one of its operations, so that work
+//! which comes once, however late in the boot, is not read as the cost of
+//! the row it meets.
 //!
 //! `<card>` is `firmware` or `virtio`. An operation is timed by itself,
 //! and what reading the clock twice costs is taken off. A card is given
@@ -133,7 +134,7 @@ fn clock_cost() -> u64 {
     (0..1000).map(|_| pair()).min().unwrap_or(0)
 }
 
-/// Prints the row `name`: what `one` took, on average over [`ROUNDS`]
+/// Prints the row `name`: what `one` took, the middle one of [`ROUNDS`]
 /// operations, each timed by itself and followed by `rest` outside its
 /// time. The first operation is not timed: it sets up what the others
 /// find.
@@ -147,15 +148,15 @@ fn row(
     std::thread::sleep(Duration::from_millis(100));
     one(0)?;
     rest(0)?;
-    let mut total = 0;
+    let mut took = Vec::with_capacity(ROUNDS as usize);
     for round in 1..=ROUNDS {
         let before = time::monotonic_ns();
         one(round)?;
-        total += time::monotonic_ns().saturating_sub(before).saturating_sub(clock);
+        took.push(time::monotonic_ns().saturating_sub(before).saturating_sub(clock));
         rest(round)?;
     }
-    let each = total as f64 / f64::from(ROUNDS);
-    println!("BENCH name={name} ns={each:.2} iterations={ROUNDS}");
+    took.sort_unstable();
+    println!("BENCH name={name} ns={} iterations={ROUNDS}", at_part(&took, 50));
     count_row(name, one, rest)
 }
 
