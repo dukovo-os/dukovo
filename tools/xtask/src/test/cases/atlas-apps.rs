@@ -108,10 +108,8 @@ const SHOWS: Duration = Duration::from_secs(3);
 /// what a drop would do.
 const RESTS: Duration = Duration::from_millis(400);
 
-/// The keys of the buttons in the taskbar: Atlas, and the app, which comes
-/// after those that are always there.
+/// The keys of Atlas's button in the taskbar.
 const ATLAS: &str = "meta_l-1";
-const SLIPS: &str = "meta_l-4";
 
 /// What the script does that the app saves.
 const RAN: &str = "w/ran";
@@ -252,9 +250,10 @@ fn saves_as_another(vm: &mut Vm) -> Result<(), String> {
 /// Drags a file from Atlas onto the app beside it, and the app's file back
 /// into another folder.
 fn drags(vm: &mut Vm) -> Result<(), String> {
-    // Escape leaves the rest of the screen as it is, which the desktop
-    // offers the other windows for.
-    keys(vm, &[SLIPS, "meta_l-left", "esc", ATLAS, "meta_l-right", "esc"])?;
+    // The app is in front already, where its button would minimize it. Escape
+    // leaves the rest of the screen as it is, which the desktop offers the
+    // other windows for.
+    keys(vm, &["meta_l-left", "esc", ATLAS, "meta_l-right", "esc"])?;
     goes_to(vm, "~/w")?;
     let (width, height) = {
         let screen = vm.screenshot()?;
