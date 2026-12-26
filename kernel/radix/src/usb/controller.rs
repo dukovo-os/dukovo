@@ -1204,8 +1204,9 @@ pub(super) fn read_device(
             radix_usb::net::asix::port(&config, model)
         }),
         audio: radix_usb::audio::find(&config),
-        image: radix_usb::image::find(&config).map(|image| (image, (found.vendor, found.product))),
+        image: None,
     };
+    let images = radix_usb::image::find(&config);
     let mut named: [&str; 4] = [""; 4];
     let mut count = 0;
     let mut endpoints = 0;
@@ -1312,16 +1313,17 @@ pub(super) fn read_device(
     });
     // An interface of a vendor's class that may be a phone's is one if its
     // name says so.
-    if let Some(index) = plan.image.and_then(|(image, _)| image.named) {
+    let mut is_one = |image: &radix_usb::image::Image| {
+        let Some(index) = image.named else { return true };
         let setup = Setup::get_descriptor(descriptor::STRING, index, language, 255);
         let mut name = TextBuf::<8>::new();
         if let Ok(came) = control(setup, &mut buffer[..255]) {
             let _ = radix_usb::string(&buffer[..came], &mut name);
         }
-        if name.as_str() != radix_usb::image::NAME {
-            plan.image = None;
-        }
-    }
+        name.as_str() == radix_usb::image::NAME
+    };
+    let image = images.into_iter().flatten().find(&mut is_one);
+    plan.image = image.map(|image| (image, (found.vendor, found.product)));
     Ok(plan)
 }
 

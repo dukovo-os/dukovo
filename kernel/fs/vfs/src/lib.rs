@@ -1436,6 +1436,11 @@ pub trait FileSystem: Send + Sync {
     fn root(&self) -> NodeRef;
     /// How full it is.
     fn info(&self) -> FsInfo;
+    /// How full what holds `node` is: the folders of one that a program
+    /// serves may be on several drives.
+    fn info_at(&self, _node: &dyn Node) -> FsInfo {
+        self.info()
+    }
     /// Whether it refuses every change.
     fn read_only(&self) -> bool {
         false

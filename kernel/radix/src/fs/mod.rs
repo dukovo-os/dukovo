@@ -81,7 +81,7 @@ use radix_mm::{FRAMES, Kmalloc, PAGE_SIZE};
 use radix_sync::{Mutex, Once, SpinLock};
 use radix_vfs::mount::{Location, OpenFlags, Vfs};
 use radix_vfs::writes::Writer;
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, FsRef, Kind, NodeRef, Wanted, Who, mem};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, FsRef, Kind, Node, NodeRef, Wanted, Who, mem};
 
 use crate::Arch;
 use crate::user::names::Identity;
@@ -1507,6 +1507,10 @@ impl FileSystem for Subtree {
 
     fn info(&self) -> FsInfo {
         self.inner.info()
+    }
+
+    fn info_at(&self, node: &dyn Node) -> FsInfo {
+        self.inner.info_at(node)
     }
 
     fn read_only(&self) -> bool {

@@ -257,6 +257,20 @@ impl FuseFs {
     pub fn connection(&self) -> &KArc<Connection> {
         &self.shared.conn
     }
+
+    /// How full the program says that what holds its node `nodeid` is.
+    fn ask_info(&self, nodeid: u64) -> Option<FsInfo> {
+        let data = self.shared.conn.call(op::STATFS, nodeid, None, &[], None).ok()?;
+        let s = StatFs::read(&mut Reader::new(&data)).ok()?;
+        let block_size = if s.frsize != 0 { s.frsize } else { s.bsize };
+        Some(FsInfo {
+            block_size,
+            blocks: s.blocks,
+            free: s.bavail,
+            files: s.files,
+            free_files: s.ffree,
+        })
+    }
 }
 
 impl Drop for FuseFs {
@@ -275,21 +289,21 @@ impl FileSystem for FuseFs {
     }
 
     fn info(&self) -> FsInfo {
-        let asked = self.shared.conn.call(op::STATFS, abi::ROOT, None, &[], None);
+        let asked = self.ask_info(abi::ROOT);
         let mut info = self.info.lock();
-        if let Ok(data) = asked
-            && let Ok(s) = StatFs::read(&mut Reader::new(&data))
-        {
-            let block_size = if s.frsize != 0 { s.frsize } else { s.bsize };
-            *info = FsInfo {
-                block_size,
-                blocks: s.blocks,
-                free: s.bavail,
-                files: s.files,
-                free_files: s.ffree,
-            };
+        if let Some(asked) = asked {
+            *info = asked;
         }
         *info
+    }
+
+    fn info_at(&self, node: &dyn Node) -> FsInfo {
+        match Shared::own(&self.shared, node) {
+            Ok(node) if node.nodeid != abi::ROOT => {
+                self.ask_info(node.nodeid).unwrap_or_default()
+            }
+            _ => self.info(),
+        }
     }
 
     fn read_only(&self) -> bool {

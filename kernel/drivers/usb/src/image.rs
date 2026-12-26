@@ -31,6 +31,8 @@ pub const SUBCLASS: u8 = 0x01;
 pub const PROTOCOL: u8 = 0x01;
 /// What an MTP interface of a vendor's class calls itself.
 pub const NAME: &str = "MTP";
+/// The most interfaces of a vendor's class whose names are read.
+pub const NAMED_MAX: usize = 4;
 
 /// A phone's or camera's interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,11 +79,18 @@ impl Image {
     }
 }
 
-/// The phone's or camera's interface of `config`: the first of the class,
-/// or else the first of a vendor's that may be one by its name.
-pub fn find(config: &Configuration<'_>) -> Option<Image> {
+/// The phone's or camera's interface of `config`: the first of the class
+/// alone, or else those of a vendor's that may be one by their names, the
+/// first [`NAMED_MAX`] of them.
+pub fn find(config: &Configuration<'_>) -> [Option<Image>; NAMED_MAX] {
     let all = || config.interfaces().filter_map(|interface| Image::of(&interface));
-    all().find(|image| image.named.is_none()).or_else(|| all().next())
+    let mut found = [None; NAMED_MAX];
+    if let Some(image) = all().find(|image| image.named.is_none()) {
+        found[0] = Some(image);
+    } else {
+        found.iter_mut().zip(all()).for_each(|(place, image)| *place = Some(image));
+    }
+    found
 }
 
 impl Setup {
@@ -122,12 +131,17 @@ mod tests {
     }
 
     /// What `find` sees in a configuration of `interfaces`.
-    fn found(interfaces: &[Vec<u8>]) -> Option<Image> {
+    fn all_found(interfaces: &[Vec<u8>]) -> [Option<Image>; NAMED_MAX] {
         let mut bytes = std::vec![9, 2, 0, 0, interfaces.len() as u8, 1, 0, 0x80, 250];
         bytes.extend(interfaces.iter().flatten());
         let length = bytes.len() as u16;
         bytes[2..4].copy_from_slice(&length.to_le_bytes());
         find(&Configuration::parse(&bytes).unwrap())
+    }
+
+    /// The first of [`all_found`].
+    fn found(interfaces: &[Vec<u8>]) -> Option<Image> {
+        all_found(interfaces)[0]
     }
 
     #[test]
@@ -148,9 +162,14 @@ mod tests {
         let adb = interface(1, (0xff, 0x42, 1), 6, &[BULK_IN, BULK_OUT]);
         let image = found(&[adb.clone(), mtp.clone()]).unwrap();
         assert_eq!((image.interface, image.named), (0, Some(5)));
+        // The maker's own interface, before it, has another name.
+        let own = interface(3, (0xff, 0xff, 0), 4, &[BULK_IN, BULK_OUT, EVENTS]);
+        let named = all_found(&[own, mtp.clone()]).map(|image| image.and_then(|i| i.named));
+        assert_eq!(named, [Some(4), Some(5), None, None]);
         // The class goes before a name.
         let camera = interface(2, (6, 1, 1), 0, &[BULK_IN, BULK_OUT, EVENTS]);
-        assert_eq!(found(&[mtp, camera]).map(|i| i.interface), Some(2));
+        let both = all_found(&[mtp, camera]).map(|image| image.map(|i| i.interface));
+        assert_eq!(both, [Some(2), None, None, None]);
         assert_eq!(found(&[adb]), None);
     }
 

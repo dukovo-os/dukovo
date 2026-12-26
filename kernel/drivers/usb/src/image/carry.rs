@@ -36,6 +36,8 @@ pub enum Fault {
     Refused,
     /// It was taken back before it ended.
     Cancelled,
+    /// The device did not answer in time.
+    TimedOut,
     /// The device or the controller did not answer properly.
     Failed,
     /// The device is gone.

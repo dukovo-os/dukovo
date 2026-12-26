@@ -61,6 +61,9 @@ const TIME_LIMIT: u32 = 0x53490003;
 const END_TRANSFER: u32 = 0x53490004;
 /// Makes the interface's class request numbered `argument` (bRequest, 0 to
 /// 255), with the `size` bytes at `buffer`, at most REQUEST_MAX, or none.
+/// This request, the next and CLEAR_PIPES fail with timed_out once the
+/// device has taken a second for one, whatever TIME_LIMIT says: all that is
+/// on its controller waits with it.
 const SEND_REQUEST: u32 = 0x53490005;
 /// Makes the interface's class request numbered `argument`, which reads up
 /// to `size` bytes, at most REQUEST_MAX, into `buffer`; returns how many

@@ -235,7 +235,7 @@ impl Opened {
 
     /// Asks for `ask`, with `prepare` having laid out what it needs, and
     /// waits for its answer. A transfer's time is limited, and a signal ends
-    /// it early; a request of the class ends by itself, in seconds at most.
+    /// it early; a request of the class ends by itself, in a second or two.
     fn ask(&self, ask: Ask, prepare: impl FnOnce(&mut Shared)) -> Result<usize, Status> {
         let link = &*self.link;
         link.ask(ask, prepare).map_err(|fault| status(fault, None))?;
@@ -291,6 +291,7 @@ fn status(fault: Fault, stopped: Option<Status>) -> Status {
     match (fault, stopped) {
         (Fault::Refused, _) => Kernel::Gone.status(0),
         (Fault::Cancelled, Some(why)) => why,
+        (Fault::TimedOut, _) => Kernel::TimedOut.status(0),
         (Fault::Gone, _) => FileError::NoDevice.status(0),
         (Fault::Cancelled | Fault::Failed, _) => FileError::Io.status(0),
     }

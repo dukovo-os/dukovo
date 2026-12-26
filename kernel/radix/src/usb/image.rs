@@ -29,6 +29,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use radix_abi::still_image::PACKET_MAX;
 use radix_hw::pci::Address;
 use radix_klog::{TextBuf, info, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
@@ -44,6 +45,10 @@ use crate::sched::wait;
 pub const REQUEST_MAX: usize = radix_abi::still_image::REQUEST_MAX as usize;
 /// Errors in a row on the interrupt pipe before it is given up.
 const EVENT_ERRORS: u8 = 3;
+/// How long the device may take for each request on its control pipe. The
+/// thread waits with it, and so do the keyboard and the disks on the same
+/// controller. A device that is well answers these within milliseconds.
+const CONTROL_US: u64 = 1_000_000;
 
 /// The numbers of the files there are, a bit each.
 static NUMBERS: AtomicU32 = AtomicU32::new(0);
@@ -235,6 +240,15 @@ fn shared(packet_event: usize) -> Option<Shared> {
     })
 }
 
+/// What the program is told of a request that failed with `error`.
+fn fault(error: radix_xhci::Error) -> Fault {
+    match error {
+        radix_xhci::Error::Completion(code::STALL) => Fault::Refused,
+        radix_xhci::Error::TimedOut => Fault::TimedOut,
+        _ => Fault::Failed,
+    }
+}
+
 impl Controller {
     /// Makes the file of the phone or camera `image`, an interface of the
     /// device just configured in slot `slot`, which calls itself by the USB
@@ -247,7 +261,10 @@ impl Controller {
         (vendor, product): (u16, u16),
     ) -> Result<(), Why> {
         let at = self.find(slot).ok_or(Why::Device("it is gone"))?;
-        let packet_event = image.events.map_or(0, |e| e.max_packet());
+        self.devices[at].device.answers_within(CONTROL_US);
+        // TAKE_EVENT has no room for more than USB's largest packet.
+        let events = image.events.filter(|e| u32::from(e.max_packet()) <= PACKET_MAX);
+        let packet_event = events.map_or(0, |e| e.max_packet());
         let about = About {
             vendor,
             product,
@@ -281,7 +298,7 @@ impl Controller {
             number,
             input: endpoint_index(image.bulk_in.address),
             output: endpoint_index(image.bulk_out.address),
-            events: image.events.map(|e| endpoint_index(e.address)),
+            events: events.map(|e| endpoint_index(e.address)),
             listening: 0,
             errors: 0,
         });
@@ -350,16 +367,13 @@ impl Controller {
                 if let Ok(came) = result {
                     link.shared.lock_irq().request[..came].copy_from_slice(&data[..came]);
                 }
-                result.map_err(|err| match err {
-                    radix_xhci::Error::Completion(code::STALL) => Fault::Refused,
-                    _ => Fault::Failed,
-                })
+                result.map_err(fault)
             }
             Work::Start(Ask::ClearPipes) => [image.input, image.output]
                 .into_iter()
                 .try_for_each(|index| device.clear_halt(xhci, host, index))
                 .map(|()| 0)
-                .map_err(|_| Fault::Failed),
+                .map_err(fault),
             Work::Stop((index, _)) => {
                 if let Err(err) = device.recover(xhci, host, index, code::STOPPED) {
                     warn!(

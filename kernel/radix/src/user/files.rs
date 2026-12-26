@@ -568,7 +568,7 @@ fn filesystem_kind(kind: FsKind) -> FilesystemKind {
 /// What `at`'s filesystem says of itself, as `directory::INFO` and
 /// `file::FILESYSTEM_INFO` give it.
 fn filesystem_info(at: &Location) -> directory::InfoResults {
-    let info = at.mount.fs.info();
+    let info = at.mount.fs.info_at(&*at.node);
     directory::InfoResults {
         filesystem: filesystem_kind(at.mount.fs.kind()),
         // Read-only too beneath a view's read-only entry.
