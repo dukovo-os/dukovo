@@ -1,2 +1,13 @@
 format = 1
 prefix = "mailbox"
+owner = "component"
+
+[commands.empty]
+description = "Takes the letters out of the box."
+
+[queries.letters]
+description = "The letters that came, the oldest first."
+returns = { type = "list", of = "letter" }
+
+[types.letter]
+fields = [{ name = "number", type = "u32" }, { name = "subject", type = "quoted" }]

@@ -294,7 +294,7 @@ mod looks {
             _ => Vec::new(),
         });
         let finder = Finder::at(home.path(".find"), home.path(""));
-        let mut app = atlas(home.common().with_finder(finder));
+        let mut app = atlas(home.common().finding_with(finder));
         let documents = number(&mut app, "documents");
         let with = json!({ "words": "anna", "folder": documents });
         let card = "the files in Documents that anna finds";
