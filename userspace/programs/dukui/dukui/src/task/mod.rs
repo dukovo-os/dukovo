@@ -12,6 +12,7 @@
 //! misbehaves, `tasks::Tasks` holds what the runtime knows of it.
 
 mod held;
+mod making;
 #[cfg(test)]
 mod run_tests;
 mod shared;
@@ -28,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_core::Stream;
 
+pub(crate) use making::Making;
 pub(crate) use shared::{
     CurrentWork, Event, Handing, Inbox, MadeIn, Sent, TaskId, TaskShared, current_inbox,
     current_work,
@@ -319,25 +321,6 @@ pub(crate) type MakeEach = Box<dyn FnMut(Box<dyn Any + Send>) -> Box<dyn AnyComm
 pub(crate) type OnProgress = Box<dyn FnMut(Report) -> Box<dyn AnyCommand>>;
 /// Makes the owner's command from a task's end without a result.
 pub(crate) type OnEnd = Box<dyn FnOnce(TaskEnd) -> Box<dyn AnyCommand>>;
-
-/// What makes one value on another thread, for work of DukUI's own and a
-/// query's answer.
-pub enum Making<O> {
-    /// A future, on the async runtime.
-    Awaits(Pin<Box<dyn Future<Output = O> + Send>>),
-    /// A closure that waits in the kernel, on the blocking pool.
-    Blocks(Box<dyn FnOnce() -> O + Send>),
-}
-
-impl<O: 'static> Making<O> {
-    /// The same with what `make` makes of the value, on the same thread.
-    pub(crate) fn then<P>(self, make: impl FnOnce(O) -> P + Send + 'static) -> Making<P> {
-        match self {
-            Making::Awaits(task) => Making::Awaits(Box::pin(async move { make(task.await) })),
-            Making::Blocks(work) => Making::Blocks(Box::new(move || make(work()))),
-        }
-    }
-}
 
 /// A task as `run` or `start` spawned it, before the runtime takes it.
 pub(crate) struct TaskRecord {
