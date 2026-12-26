@@ -6,7 +6,8 @@
 //! into her index: a folder of hers alone, which another account cannot look
 //! into and an app does not see. *zeppelin* is then found by name first and
 //! by what is inside after that, and not where it is hidden, made by a tool
-//! or deep in a repository.
+//! or deep in a repository. A word of a letter is found as well, which a
+//! process of its own reads, file-worker(8).
 //!
 //! Then the index keeps up: with a folder that got another name, a file that
 //! came, one that went, and a folder that files.json(5) leaves out from now
@@ -44,7 +45,8 @@ pub const CASE: Case = Case {
 const TAKES: u32 = 60;
 const AT_ONCE: u32 = 1500;
 
-/// Files with the word in the name, inside, and where it is left out.
+/// Files with the word in the name, inside, and where it is left out; and a
+/// letter that only file-worker(8) can read.
 const FILES: &[&str] = &[
     "mkdir -p documents/trip .hidden development/site/.git",
     "mkdir -p development/site/src development/site/target",
@@ -53,6 +55,9 @@ const FILES: &[&str] = &[
     "for at in .hidden development/site/target; do echo zeppelin >$at/zeppelin.txt; done",
     "echo zeppelin >development/site/src/airship.txt",
     "echo zeppelin >development/site/readme.txt",
+    "echo application/vnd.oasis.opendocument.text >mimetype",
+    "echo '<text><text:p>by balloon</text:p></text>' >content.xml",
+    "zip -q0 documents/letter.odt mimetype content.xml; rm mimetype content.xml",
 ];
 
 /// Waits until findd has everything it is to have, as `whole` in the shell.
@@ -84,11 +89,12 @@ fn finds(vm: &mut Vm, case: &Case) -> Result<(), String> {
     asks(
         vm,
         "echo names $(search --names zeppelin | wc -l); search '\"lands at noon\"'; search airship; \
-         search -- zeppelin -noon -2026; search hindenburg; echo status $?",
+         search balloon; search -- zeppelin -noon -2026; search hindenburg; echo status $?",
         &[
             "names 1",
             "/users/alice/documents/trip/plan.txt",
             "/users/alice/development/site/src/airship.txt",
+            "/users/alice/documents/letter.odt",
             "/users/alice/development/site/readme.txt",
             "status 1",
         ],

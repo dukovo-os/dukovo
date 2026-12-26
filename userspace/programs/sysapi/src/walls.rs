@@ -9,7 +9,7 @@
 //! and memory, of random numbers, and of the descriptors it is told to
 //! keep. What is left can read and write those, compute, and end: it has
 //! no root for a path to begin at, no network, no clock to set and no
-//! process capability, by which it would start a program or a thread, make
+//! control of itself, by which it would start a program or a thread, make
 //! a pipe or a socket, or signal somebody.
 //!
 //! It has no way back, and much of the C library fails after it: open(2),
@@ -64,16 +64,19 @@ fn keep_slots(sys: &impl Syscalls, kept: &[u32]) -> Result<(), Status> {
             break;
         }
     }
-    // The last, for it told which there are.
-    capability::delete(sys, SLOT_PROCESS)
+    // The last, for it told which there are. Without a capability to it a
+    // process ends, so this one goes where nobody can use it.
+    process::keep(sys, SLOT_PROCESS, SLOT_PROCESS)
 }
 
-/// Ends the process, if this is its one thread, as [`keep_only`] left it.
+/// Ends the process, if this is its one thread, as [`keep_only`] left it:
+/// at once, and nothing that was to be done at the end is.
 pub fn end() -> ! {
     // It does not return for a thread's own capability. For another system
     // there is none.
     let _ = thread::exit(&SYS, SLOT_THREAD, 0);
-    std::process::exit(0)
+    // SAFETY: _exit ends the process, and touches no memory of it.
+    unsafe { libc::_exit(0) }
 }
 
 #[cfg(test)]
@@ -87,7 +90,7 @@ mod tests {
 
     use super::{ITS_OWN, keep_slots};
 
-    /// A kernel that knows the two methods that are needed.
+    /// A kernel that knows the three methods that are needed.
     struct Played {
         slots: u32,
         used: RefCell<BTreeSet<u32>>,
@@ -100,6 +103,10 @@ mod tests {
             let status = if !used.contains(&slot) {
                 Kernel::EmptySlot.status(0)
             } else if method == capability::DELETE {
+                assert_ne!(slot, SLOT_PROCESS, "it would end there");
+                used.remove(&slot);
+                Status(0)
+            } else if method == process::KEEP && [slot, args[2] as u32] == [SLOT_PROCESS; 2] {
                 used.remove(&slot);
                 Status(0)
             } else if method == process::SLOTS_USED && slot == SLOT_PROCESS {

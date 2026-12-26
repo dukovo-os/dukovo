@@ -24,8 +24,8 @@ it is its own memory and the socket. It can open no file, start no program and
 use no network, whatever is in the file it reads. After its one answer it ends,
 and the next file gets another.
 
-It may use 384 MB of memory, and 4 seconds of a processor. A file that needs more
-has no preview. With *unpack* it says what is in an archive, one thing after
+It may use 384 MiB of memory, and 4 seconds of a processor. A file that needs
+more ends it, and has no preview. With *unpack* it says what is in an archive, one thing after
 another, and then no time is set, since a large one takes long.
 
 # WHAT IT READS

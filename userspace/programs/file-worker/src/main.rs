@@ -9,9 +9,15 @@
 //! it is read, and takes the time it takes.
 //!
 //! What it must not be able to do later it gives up first ([`shut_in`]):
-//! the limits are set and every capability but the way back is gone before
-//! the file comes, so there is no moment at which a file could be read by a
-//! process that can do more.
+//! its time is set and every capability but the way back is gone before the
+//! file comes, so there is no moment at which a file could be read by a
+//! process that can do more. A file that asks for more memory or more time
+//! than there is for one ends the process ([`ALLOCATOR`],
+//! [`end_after`](sysapi::process::end_after)). Whoever asked hears then that
+//! the file is damaged.
+//!
+//! The boot test `atlas-inside` has the small pictures and the previews of a
+//! folder made.
 
 #![forbid(unsafe_code)]
 
@@ -29,8 +35,13 @@ use file_work::wire::Reader;
 use file_worker::answer::{Whole, answer};
 use file_worker::given::Given;
 use file_worker::unpack::unpack;
-use sysapi::process::{Who, set_limit, set_priority};
+use sysapi::alloc_limit::Limited;
+use sysapi::process::{Who, end_after, set_limit, set_priority};
 use sysapi::walls;
+
+/// The memory that the reader of a file may have.
+#[global_allocator]
+static ALLOCATOR: Limited = Limited::new(MEMORY as usize);
 
 /// How much less than others it gets of a busy processor (nice(1)): what a
 /// person does comes before pictures of files.
@@ -46,9 +57,8 @@ fn shut_in(is_timed: bool) -> io::Result<UnixStream> {
     let _ = sysapi::time::utc_offset(0);
     // A crash writes down no memory: the file's contents are in it.
     set_limit(libc::RLIMIT_CORE as _, 0, 0)?;
-    set_limit(libc::RLIMIT_AS as _, MEMORY, MEMORY)?;
     if is_timed {
-        set_limit(libc::RLIMIT_CPU as _, PROCESSOR, PROCESSOR)?;
+        end_after(PROCESSOR)?;
     }
     set_priority(Who::Process(0), NICE)?;
     walls::keep_only(&[stream.as_fd()])?;
