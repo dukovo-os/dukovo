@@ -396,6 +396,27 @@ fn a_dialog_that_is_not_modal_is_in_front_of_its_window_and_comes_forward_with_i
 }
 
 #[test]
+fn a_dialog_of_a_window_at_a_screen_s_edge_is_all_on_the_screen() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let (window, corner) = framed(SIZE);
+    let (own, _) = framed(DIALOG);
+    // By its title bar, until little of the window is on the screen.
+    world.point(corner.0 + 20, corner.1 + 15);
+    world.button(BTN_LEFT, true);
+    world.point(corner.0 + 100, corner.1 + 15);
+    world.point(1000, corner.1 + 15);
+    world.button(BTN_LEFT, false);
+    world.ask(&program, |client| client.dialog(DIALOG, 30, None, false)).unwrap();
+    world.settle();
+    let x = (1024 - own.frame.w + own.surface.x) as u32;
+    let y = (corner.1 + (window.frame.h - own.frame.h) / 2 + own.surface.y) as u32;
+    assert_eq!(world.colour(x, y), pattern::colour(30, 0, 0));
+    assert_eq!(world.colour(x + 199, y + 99), pattern::colour(30, 199, 99));
+}
+
+#[test]
 fn a_dialog_whose_parent_goes_is_a_dialog_of_the_window_the_parent_was_a_dialog_of() {
     let mut world = World::one_screen();
     let program = world.program();

@@ -24,9 +24,17 @@ use languages::Way;
 /// in no language.
 const LINED_UP: [&str; 4] = ["log", "csv", "tsv", "nfo"];
 
+/// What files begin with that are written in letters and are no texts: PDF and
+/// PostScript, whose pages nothing here draws. A person wants none of their
+/// source, in a preview or among the words that are found.
+const PAGES: [&[u8]; 2] = [b"%PDF-", b"%!PS"];
+
 /// Whether the file is a text.
 #[must_use]
 pub fn is_one(given: &mut Given) -> bool {
+    if PAGES.iter().any(|begins| given.start.starts_with(begins)) {
+        return false;
+    }
     let more = given.length > given.start.len() as u64;
     encodings::of(&given.start, more).is_some()
 }

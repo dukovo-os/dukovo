@@ -192,6 +192,32 @@ fn a_line_break_starts_a_line() {
 }
 
 #[test]
+fn a_tab_reaches_the_next_stop() {
+    let style = TextStyle::mono();
+    let letter = lay("0", &style, &Options::default(), None).size().width;
+    // Seven letters and a tab end at a stop, and eight go on to the next.
+    let text = "\t1\n1234567\t2\n12345678\t3\nab\tc\t4";
+    for scale in [1.0, 1.25] {
+        let laid = shaper().layout(text, &style, &Options::default(), None, scale);
+        for (digit, letters) in [("\t1", 8.0), ("\t2", 8.0), ("\t3", 16.0), ("\t4", 16.0)] {
+            let at = text.find(digit).unwrap() + 1;
+            assert_close(left(&laid, at..at + 1), letters * letter);
+        }
+    }
+}
+
+#[test]
+fn a_tab_counts_for_what_fits_in_a_line() {
+    let style = TextStyle::mono();
+    let options = Options::default();
+    let letter = lay("0", &style, &options, None).size().width;
+    let laid = lay("one\ttwo", &style, &options, Some(letter * 10.0));
+    assert_eq!(laid.lines().len(), 2, "eleven letters wide");
+    let laid = lay("one\ttwo", &style, &options, Some(letter * 11.5));
+    assert_eq!(laid.lines().len(), 1);
+}
+
+#[test]
 fn no_text_is_one_empty_line() {
     let laid = lay("", &TextStyle::body(), &Options::default(), None);
     assert_close(laid.size().width, 0.0);

@@ -216,11 +216,12 @@ ended it then does what it would have done.
 
 A window whose program names another of its windows its parent
 (*xdg_toplevel.set_parent*) is a dialog of that window. It first shows
-over the middle of its parent, and stays in front of it: it comes
-forward with the parent, moves as far as the parent when the person
-moves the parent, and is minimized and shown again with it. A dialog
-shows on its parent's desktop. A dialog whose parent goes is a dialog
-of the window its parent was a dialog of.
+over the middle of its parent, moved as far as it takes to be all on
+the parent's screen, and stays in front of it: it comes forward with
+the parent, moves as far as the parent when the person moves the
+parent, and is minimized and shown again with it. A dialog shows on its
+parent's desktop. A dialog whose parent goes is a dialog of the window
+its parent was a dialog of.
 
 A dialog that its program says is modal (*xdg_dialog_v1.set_modal*)
 and that has a parent is attached to the parent. It has no frame of

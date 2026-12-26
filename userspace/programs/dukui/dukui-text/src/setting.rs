@@ -38,6 +38,10 @@ mod kept;
 /// U+2026, which ends a text that is cut.
 const ELLIPSIS: &str = "\u{2026}";
 
+/// How many spaces lie between two of the stops that a tab goes to, as in a
+/// terminal.
+const STOPS: f32 = 8.0;
+
 /// How much longer than its room a line may be and still fit, in device
 /// pixels: the rounding of the sum of its letters, which differs with the
 /// place each has in its line. Text fits in a room of its own width.
@@ -180,7 +184,48 @@ fn spaced(text: &str) -> Cow<'_, str> {
     Cow::Owned(spaced)
 }
 
+/// The text of `shaping` shaped, its lines to be broken.
 fn build(cx: &mut Context, shaping: Shaping<'_>) -> Layout<()> {
+    if !shaping.text.contains('\t') {
+        return shape(cx, shaping, &[]);
+    }
+    // Fonts have no glyph for a tab. A space is as many bytes, so each
+    // letter keeps its place in the text.
+    let spaces = shaping.text.replace('\t', " ");
+    let spaced = Shaping { text: &spaces, ..shaping };
+    let mut layout = shape(cx, spaced, &[]);
+    let gaps = to_stops(&mut layout, shaping.text);
+    shape(cx, spaced, &gaps)
+}
+
+/// What each tab of `text` is longer than a space, in Parley's units, so
+/// that it reaches the next stop: `layout` is that text with a space for each
+/// tab. Stops are counted from the start of a paragraph, also in the lines
+/// that it goes on in.
+fn to_stops(layout: &mut Layout<()>, text: &str) -> Vec<(usize, f32)> {
+    layout.break_all_lines(None);
+    let mut gaps = Vec::new();
+    for line in layout.lines() {
+        let line = line_of(&line);
+        let mut pen = 0.0;
+        for at in in_order(&line.placed) {
+            let Placed { start, advance, .. } = line.placed[at];
+            pen += advance;
+            if text.as_bytes()[start] == b'\t' && advance > 0.0 {
+                let apart = advance * STOPS;
+                // A tab is at least a space long.
+                let gap = (pen / apart - ROUNDING).ceil().mul_add(apart, -pen);
+                gaps.push((start, gap));
+                pen += gap;
+            }
+        }
+    }
+    gaps
+}
+
+/// The text of `shaping` as Parley shapes it, with each letter at a place in
+/// `gaps` longer by its gap.
+fn shape(cx: &mut Context, shaping: Shaping<'_>, gaps: &[(usize, f32)]) -> Layout<()> {
     let Shaping { text, families, style, options, weights, scale, .. } = shaping;
     let names: Vec<FontFamilyName<'_>> =
         families.iter().map(|family| FontFamilyName::Named(Cow::Borrowed(&**family))).collect();
@@ -188,7 +233,8 @@ fn build(cx: &mut Context, shaping: Shaping<'_>) -> Layout<()> {
     let features = [FontFeature::new(Tag::new(digits), 1)];
     let language = options.language.as_deref().and_then(|tag| Language::parse(tag).ok());
     #[expect(clippy::cast_possible_truncation, reason = "a scale is a small number")]
-    let mut builder = cx.layout.ranged_builder(&mut cx.fonts, text, scale as f32, true);
+    let scale = scale as f32;
+    let mut builder = cx.layout.ranged_builder(&mut cx.fonts, text, scale, true);
     builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Owned(names))));
     builder.push_default(StyleProperty::FontSize(style.text_size()));
     builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(style.line_height())));
@@ -200,6 +246,10 @@ fn build(cx: &mut Context, shaping: Shaping<'_>) -> Layout<()> {
     builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
     for (range, weight) in weights.iter().filter(|(range, _)| text.get(range.clone()).is_some()) {
         builder.push(StyleProperty::FontWeight(font_weight(weight.value())), range.clone());
+    }
+    for &(at, gap) in gaps {
+        // Parley takes it in logical pixels.
+        builder.push(StyleProperty::LetterSpacing(gap / scale), at..=at);
     }
     builder.set_base_direction(match options.direction {
         Direction::LeftToRight => BaseDirection::Ltr,

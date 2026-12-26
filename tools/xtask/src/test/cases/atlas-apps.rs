@@ -152,7 +152,7 @@ fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     chooses(vm)?;
     saves_as_another(vm)?;
     drags(vm)?;
-    opens_with_another(vm, alice)?;
+    opens_with_another(vm)?;
     asks_twice(vm)?;
     powers_off(vm)
 }
@@ -308,8 +308,7 @@ pub(super) fn row_of(vm: &mut Vm, name: &str, other: &str) -> Result<(i32, i32),
 
 /// Has Markdown documents open in the text editor from then on. The editor's
 /// window opens with the document, and is closed.
-fn opens_with_another(vm: &mut Vm, alice: u64) -> Result<(), String> {
-    keys(vm, &[ATLAS])?;
+fn opens_with_another(vm: &mut Vm) -> Result<(), String> {
     goes_to(vm, "~/w")?;
     vm.type_text("one")?;
     keys(vm, &["shift-f10"])?;
@@ -323,16 +322,15 @@ fn opens_with_another(vm: &mut Vm, alice: u64) -> Result<(), String> {
     // Past the list to the box that has the choice kept, and to the button.
     keys(vm, &["tab", "tab", "spc", "tab"])?;
     vm.press(&["ret"])?;
-    vm.expect(&format!("sessiond: session {alice} has a new app: process "))?;
+    vm.expect("bundled: nano is chosen for alice to open text/markdown")?;
     std::thread::sleep(SHOWS);
-    keys(vm, &["ctrl-x"])?;
+    keys(vm, &["ctrl-q"])?;
     let chosen = "open --explain w/one.md | grep -q 'Opens in nano: you chose it'";
     on_the_disk_beside_work(vm, "another opens it", chosen, "true")
 }
 
 /// Runs the script that the app saved, which came from elsewhere.
 fn asks_twice(vm: &mut Vm) -> Result<(), String> {
-    keys(vm, &[ATLAS])?;
     vm.type_text("run")?;
     // To the button that runs it, and Enter at the question after it.
     keys(vm, &["ret", "shift-tab", "ret", "ret"])?;
