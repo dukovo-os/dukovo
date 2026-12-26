@@ -33,7 +33,7 @@ use notices::Notices;
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "watch/elsewhere.rs")]
 mod notices;
 
-/// What became of a watched file, or folder.
+/// Says what became of a watched file, or folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileChange {
     /// It holds something else: a file was written, also by the app

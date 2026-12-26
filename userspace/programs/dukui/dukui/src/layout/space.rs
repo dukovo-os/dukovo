@@ -12,8 +12,8 @@ use dukui_tokens::Resolved;
 use crate::style::token_size;
 use crate::window_tree::env::Direction;
 
-/// A size of the spec's spacing grid, by its use. Each is a `space.*`
-/// token, so a theme may set it apart from the others.
+/// Names a size of the spacing grid by its use. Each is a `space.*` token, so a theme may set it
+/// apart from the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Space {
     /// 3 px: between the pieces stacked inside a compound control.
@@ -50,8 +50,8 @@ impl Space {
     }
 }
 
-/// A gap, a padding or a spacing: a [`Space`] token, or a number of logical
-/// pixels off the grid.
+/// Holds a gap, a padding or a spacing: a [`Space`] token, or a number of logical pixels off the
+/// grid.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gap {
     /// A token of the grid.
@@ -82,8 +82,8 @@ impl From<f64> for Gap {
     }
 }
 
-/// Room on each side of an element's content, for `.padding(..)`: the same all
-/// round from a [`Space`] or a number of logical pixels, or by side.
+/// Gives the room on each side of an element's content, for `.padding(..)`: the same all round
+/// from a [`Space`] or a number of logical pixels, or by side.
 ///
 /// ```
 /// # use dukui::prelude::*;
@@ -207,8 +207,7 @@ impl Sides {
     }
 }
 
-/// Where children sit across a stack, or an element in the room its parent
-/// gives it.
+/// Says where children sit across a stack, or an element in the room its parent gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Align {
     /// At the start: the top, or the reading direction's start.
@@ -236,7 +235,7 @@ impl Align {
     }
 }
 
-/// A corner or an edge's middle, where `.overlay(..)` pins an element.
+/// Names a corner or an edge's middle, where `.overlay(..)` pins an element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Anchor {
     /// The top corner at the start.

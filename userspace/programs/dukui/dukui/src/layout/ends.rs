@@ -11,7 +11,7 @@ use super::{Children, Constraints, Layout, Point, Rect, Size, Space};
 use crate::IntoElement;
 use crate::element::Element;
 
-/// `start` where a line begins and `end` where it ends, across the whole
+/// Puts `start` where a line begins and `end` where it ends, across the whole
 /// width, each as large as it is by itself. Where the width has no room for
 /// both, `end` goes beneath, still at the end. In a `row!` with a `spacer()`
 /// the two would shorten instead.

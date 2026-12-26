@@ -1,0 +1,22 @@
+format = 1
+prefix = "notebook"
+owner = "component"
+
+[commands.add]
+description = "Adds a note."
+
+[queries.text]
+description = "The text of one note."
+args = [{ name = "note", type = "u64" }]
+returns = "string"
+
+[queries.totals]
+description = "How many notes and words there are, counted in a task."
+returns = "totals"
+
+[prompts.summarize]
+description = "Asks for a summary of a note."
+args = [{ name = "note", type = "u64" }]
+
+[types.totals]
+fields = [{ name = "notes", type = "u32" }, { name = "words", type = "u32" }]

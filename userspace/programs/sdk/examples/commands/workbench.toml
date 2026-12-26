@@ -1,0 +1,18 @@
+format = 1
+prefix = "workbench"
+
+[commands.plan]
+icon = "list-add"
+description = "Adds a recipe to the week."
+
+[commands.keep]
+icon = "pin"
+description = "Keeps the recipe at the top."
+
+[commands.servings]
+icon = "preferences-system"
+description = "Changes how much the recipe makes."
+
+[commands.cook]
+icon = "views"
+description = "Shows the steps one at a time."

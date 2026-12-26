@@ -540,9 +540,9 @@ impl LayoutCx<'_> {
     }
 }
 
-/// The standard looks a custom widget or a canvas draws with (section
-/// 22.1): they follow the theme, the desktop style and high contrast,
-/// while the tokens behind them stay private.
+/// Names a standard look that a custom widget or a canvas draws with (section 22.1). The looks
+/// follow the theme, the desktop style and high contrast, while the tokens behind them stay
+/// private.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Look {
@@ -558,8 +558,8 @@ pub enum Look {
     ProgressTrack,
 }
 
-/// What a standard look is drawn for: each flag changes the look as the
-/// controls of the catalog change theirs.
+/// Says which state a standard look is drawn in. Each flag changes the look as the controls of the
+/// catalog change theirs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LookState {
     /// The pointer is over it.

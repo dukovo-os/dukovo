@@ -30,10 +30,26 @@ pub fn filled<T: Copy, A: Allocator>(
 ) -> Result<Vec<T, A>, TryReserveError> {
     let mut values = Vec::new_in(alloc);
     values.try_reserve_exact(len)?;
-    values.spare_capacity_mut()[..len].fill(MaybeUninit::new(value));
-    // SAFETY: there was room for `len` values, and each was just written.
-    unsafe { values.set_len(len) };
+    lengthen(&mut values, len, value)?;
     Ok(values)
+}
+
+/// Appends copies of `value` to `values` until it is `len` long, growing it
+/// if need be: what `resize` does. One that is as long already stays as it
+/// is.
+#[inline]
+pub fn lengthen<T: Copy, A: Allocator>(
+    values: &mut Vec<T, A>,
+    len: usize,
+    value: T,
+) -> Result<(), TryReserveError> {
+    let more = len.saturating_sub(values.len());
+    values.try_reserve(more)?;
+    values.spare_capacity_mut()[..more].fill(MaybeUninit::new(value));
+    // SAFETY: there was room for `more` values, and each was just written
+    // after those there were.
+    unsafe { values.set_len(values.len() + more) };
+    Ok(())
 }
 
 /// Appends `more` to `values`, growing it if need be: one copy of the
@@ -75,6 +91,18 @@ mod tests {
         extend(&mut bytes, &long).unwrap();
         assert_eq!(&bytes[..6], b"\0\0\0abc");
         assert_eq!(&bytes[6..], &long[..]);
+    }
+
+    #[test]
+    fn lengthen_appends_copies_up_to_a_length() {
+        let mut values = filled(1u16, 2, Global).unwrap();
+        lengthen(&mut values, 4, 7).unwrap();
+        assert_eq!(values, [1, 1, 7, 7]);
+        // It never shortens.
+        lengthen(&mut values, 3, 9).unwrap();
+        assert_eq!(values, [1, 1, 7, 7]);
+        assert!(lengthen(&mut values, usize::MAX, 0).is_err());
+        assert_eq!(values.len(), 4);
     }
 
     #[test]

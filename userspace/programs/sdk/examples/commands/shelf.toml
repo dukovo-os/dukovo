@@ -1,0 +1,6 @@
+format = 1
+prefix = "shelf"
+owner = "model"
+
+[commands.add]
+description = "Puts a new book on the shelf."

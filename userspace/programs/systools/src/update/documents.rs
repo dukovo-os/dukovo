@@ -138,6 +138,9 @@ pub(crate) struct App {
     /// Why the newer version was built again, when it is a rebuild and
     /// its catalog says.
     rebuild_reason: Option<String>,
+    /// What is new in the newer version, in one line, if its publisher
+    /// said.
+    news: Option<String>,
     /// With `state` `update`: until when `update later` puts off the
     /// reminder of it, in milliseconds since 1970, while that stands.
     later_until_ms: Option<u64>,
@@ -253,6 +256,7 @@ impl Offer {
             catalog: row.catalog.clone(),
             held_reason: row.held_reason.clone().filter(|_| row.held),
             rebuild_reason: row.rebuild_reason.clone(),
+            news: row.news.clone(),
             later_until_ms: None,
         })
     }
@@ -423,6 +427,7 @@ mod tests {
             held,
             held_reason: held.then(|| "app tests use this version".into()),
             rebuild_reason: None,
+            news: held.then(|| "Reminders.".into()),
         }
     }
 

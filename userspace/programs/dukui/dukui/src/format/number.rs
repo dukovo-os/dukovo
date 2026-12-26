@@ -140,7 +140,7 @@ pub(crate) fn render(number: &FluentNumber, intls: &IntlLangMemoizer) -> Option<
     Some(text)
 }
 
-/// A number in the person's language: `1,234.5` in English, `1.234,5` in
+/// Writes a number in the person's language: `1,234.5` in English, `1.234,5` in
 /// German, `١٬٢٣٤٫٥` in Egyptian Arabic and `12,34,567` in Indian grouping,
 /// to three fraction digits.
 #[must_use]
@@ -148,8 +148,8 @@ pub fn number(value: impl Into<Arg>) -> Text {
     Text::message("dukui-format-number").arg("value", value)
 }
 
-/// What stands between the whole and the parts of a number as the person
-/// writes numbers: a point in English, a comma in German. It is for reading
+/// Gives what stands between the whole and the parts of a number as the
+/// person writes numbers: a point in English, a comma in German. It is for reading
 /// a number out of a text that the person types, which no number field
 /// holds.
 #[must_use]
@@ -162,7 +162,7 @@ pub fn decimal_point() -> char {
     after.find(|sign| !sign.is_numeric()).unwrap_or('.')
 }
 
-/// `text` in the person's language, for what takes words and no [`Text`]: a
+/// Writes `text` in the person's language, for what takes words and no [`Text`]: a
 /// copy of a time for the clipboard, or a part of one that shows on a line
 /// of its own. Words on a window are its [`Text`], which follows the
 /// language when that changes.
@@ -174,8 +174,8 @@ pub fn in_words(text: &Text) -> String {
     pieces::without_isolates(&translations.format(text))
 }
 
-/// `fraction` as a percentage, whole: `0.256` reads `26%`, with the sign
-/// where the person's language puts it.
+/// Writes `fraction` as a whole percentage: `0.256` reads `26%`, with the
+/// sign where the person's language puts it.
 #[must_use]
 pub fn percent(fraction: f64) -> Text {
     Text::message("dukui-format-percent").arg("value", fraction)
@@ -184,7 +184,7 @@ pub fn percent(fraction: f64) -> Text {
 /// The decimal units a size is shown in, a thousand to the next.
 const SIZE_UNITS: [&str; 6] = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte", "petabyte"];
 
-/// A size of data in the largest decimal unit that keeps it above one:
+/// Writes a size of data in the largest decimal unit that keeps it above one:
 /// `999 bytes`, `1.5 MB`, `12.3 GB`, with the unit's name from the
 /// language's messages.
 #[must_use]

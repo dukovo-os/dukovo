@@ -96,6 +96,8 @@ mod keys;
 mod launch;
 pub mod layout;
 mod log;
+#[doc(hidden)]
+pub mod marks;
 #[cfg(feature = "measure")]
 pub mod measure;
 mod memory;

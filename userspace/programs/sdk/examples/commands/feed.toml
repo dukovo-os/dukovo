@@ -1,0 +1,9 @@
+format = 1
+prefix = "feed"
+
+[commands.follow]
+description = "Follows the feed that is shown."
+
+[internal.opened]
+args = [{ name = "value", type = "native" }]
+value = "value"

@@ -12,7 +12,7 @@ use crate::Keys;
 
 use super::super::source::Items;
 
-/// What a tree's `children` method says of one item.
+/// Says what an item of a tree holds, as the tree's `children` method answers.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TreeChildren<K> {
     /// The item is a leaf: it has no children and shows no arrow.

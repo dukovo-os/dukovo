@@ -716,8 +716,8 @@ pub struct Attributes {
     /// `icon_only` button shows.
     pub icon: Option<&'static str>,
     /// The key it proposes to reach it from anywhere, while another app is
-    /// in front (`#[command(global_shortcut = ..)]`, section 9.9): the
-    /// person accepts it, picks another or refuses it.
+    /// in front (`#[command(global_shortcut = ..)]`): the person accepts
+    /// it, picks another or refuses it.
     pub global_shortcut: Option<&'static str>,
     /// Its game controller buttons (`#[command(gamepad = ..)]`, section
     /// 16.8), as its shortcuts are its keyboard's.
@@ -952,39 +952,41 @@ impl Default for Attributes {
 /// 9.1): every identifier the derive accepts, as the constants Rust may
 /// write in place of the strings every language shares.
 pub mod uses {
-    /// DukUI's fetch, and `dukui::outbound` for an address on the
-    /// internet.
+    /// Names the permission of DukUI's fetch and of `dukui::outbound` for an
+    /// address on the internet.
     pub const NETWORK_OUTBOUND: &str = "network.outbound";
-    /// DukUI's fetch from the local network, and `dukui::outbound` for a
-    /// local address.
+    /// Names the permission of DukUI's fetch and of `dukui::outbound` for an
+    /// address on the local network.
     pub const NETWORK_LOCAL: &str = "network.local";
-    /// The share sheet.
+    /// Names the permission to open the share sheet.
     pub const SHARE: &str = "share";
-    /// Printing.
+    /// Names the permission to print.
     pub const PRINT: &str = "print";
-    /// A mail handed to the system's mail service.
+    /// Names the permission to hand a mail to the system's mail service.
     pub const MAIL_SEND: &str = "mail.send";
-    /// A message handed to the system's message service.
+    /// Names the permission to hand a message to the system's message service.
     pub const MESSAGES_SEND: &str = "messages.send";
-    /// A link opened outside the app, and a web view's loads.
+    /// Names the permission to open a link outside the app, and to load pages
+    /// in a web view.
     pub const LINK_OPEN: &str = "link.open";
-    /// A camera session.
+    /// Names the permission to use a camera.
     pub const DEVICE_CAMERA: &str = "device.camera";
-    /// A microphone session.
+    /// Names the permission to use a microphone.
     pub const DEVICE_MICROPHONE: &str = "device.microphone";
-    /// A read of the person's location.
+    /// Names the permission to read the person's location.
     pub const LOCATION: &str = "location";
-    /// A capture of the screen or of a window.
+    /// Names the permission to capture the screen or a window.
     pub const SCREEN_CAPTURE: &str = "screen.capture";
-    /// A request to consoled to raise a program above the person's rights.
+    /// Names the permission to ask consoled to raise a program above the
+    /// person's rights.
     pub const SYSTEM_ELEVATE: &str = "system.elevate";
 
-    /// The identifiers that send data out of the app: a chain may reach
+    /// Lists the identifiers that send data out of the app: a chain may reach
     /// one only through a first command that names it.
     pub const SENDING: [&str; 7] =
         [NETWORK_OUTBOUND, NETWORK_LOCAL, SHARE, PRINT, MAIL_SEND, MESSAGES_SEND, LINK_OPEN];
 
-    /// The identifiers that send nothing by themselves, but whose every
+    /// Lists the identifiers that send nothing by themselves, but whose every
     /// call by a script, a client or a page is asked about, on a card that
     /// cannot be relaxed.
     pub const ALWAYS_ASKED: [&str; 5] =

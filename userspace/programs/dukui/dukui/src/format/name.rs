@@ -23,7 +23,7 @@ use crate::i18n;
 /// The languages that write a family name before the given one.
 const FAMILY_FIRST: [&str; 6] = ["ja", "zh", "ko", "vi", "hu", "km"];
 
-/// A person's name, in the parts a culture arranges differently.
+/// Holds a person's name in the parts a culture arranges differently.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PersonName {
     given: String,
@@ -121,7 +121,7 @@ impl PersonName {
     }
 }
 
-/// How much of a name [`person_name`] writes.
+/// Says how much of a name [`person_name`] writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum NameStyle {
@@ -138,7 +138,7 @@ pub enum NameStyle {
     Initials,
 }
 
-/// `name` in the order and form of its language and the person's.
+/// Writes `name` in the order and form of its language and the person's.
 #[must_use]
 pub fn person_name(name: &PersonName, style: NameStyle) -> Text {
     let reader = i18n::locale();

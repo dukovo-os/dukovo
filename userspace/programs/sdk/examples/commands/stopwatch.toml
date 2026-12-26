@@ -1,0 +1,14 @@
+format = 1
+prefix = "stopwatch"
+
+[internal.tick]
+args = [{ name = "value", type = "date-time" }]
+value = "value"
+
+[internal.ready]
+args = [{ name = "value", type = "date-time" }]
+value = "value"
+
+[internal.system]
+args = [{ name = "value", type = "native" }]
+value = "value"

@@ -8,7 +8,7 @@ use crate::element::{Element, IntoElement};
 use crate::layout::{Align, Length, Space, grid};
 use crate::{Text, text};
 
-/// `facts`, each a label and what it says, one under the other. The labels
+/// Lists `facts`, each a label and what it says, one under the other. The labels
 /// are captions in a column as wide as the widest of them, and the values
 /// have the rest of the width, in which text wraps; the label stands beside
 /// the first line then. A value is a `text(..)`, or an element where there is

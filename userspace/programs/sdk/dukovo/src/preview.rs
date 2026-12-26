@@ -4,8 +4,8 @@
 //! `dukovo preview`: the app's previews in a window that follows the code
 //! (design 8, ADR 1247), or as pictures in a folder.
 //!
-//! The window is a program of its own, `dukovo-preview`, which is kept
-//! beside this one, so that no other command carries what draws it. It is
+//! The window is a program of its own, `dukovo-preview`, so that no other
+//! command carries what draws it ([`packages::of_window`]). It is
 //! given the project and closes when its input ends: when this one does, or
 //! at Ctrl+C.
 
@@ -27,7 +27,7 @@ use crate::packages::{self, Part};
 use crate::say::{Tone, printable, shown_path};
 use crate::{Env, machine, problems, work};
 
-/// The file of the window's program, without the system's ending.
+/// The window's program.
 const WINDOW: &str = "dukovo-preview";
 /// The exit code after a second Ctrl+C: 128 and SIGINT's number, as a shell
 /// says it.
@@ -62,6 +62,24 @@ fn preview(env: &Env, given: &Given) -> Result<()> {
         [name] => Some(name.as_str()),
         [_, more, ..] => return Err(Error::new(format!("`{more}` is one word too many"))),
     };
+    let (project, resources) = app(env)?;
+    if let Some(folder) = given.value("png") {
+        return write_all(env, &project, &resources, name, &env.here.join(folder));
+    }
+    let program = packages::of_window(env, WINDOW)?;
+    let data = env.home.config().join("preview");
+    env.say.done("opening", "the window of the previews, which Ctrl+C closes");
+    show(&program, &Opening { project, resources, data, preview: name.map(str::to_owned) })
+}
+
+/// The app at hand, whose previews can be built, and the folder with
+/// Dukovo's fonts and icons to show them with.
+///
+/// # Errors
+///
+/// If there is no app, it has nothing to see, or something of its SDK
+/// cannot be had.
+pub fn app(env: &Env) -> Result<(Project, PathBuf)> {
     let bundle = Bundle::read(&work::app_folder(env)?)?;
     if bundle.kind != Kind::App {
         let error = format!("a bundle of the kind `{}` has nothing to see", bundle.kind.word());
@@ -70,29 +88,13 @@ fn preview(env: &Env, given: &Given) -> Result<()> {
     packages::need(env, &bundle.sdk, &[Part::Rust, Part::Dev])?;
     let ready = work::ready(env)?;
     let resources = ready.kit.resources()?;
-    let project = ready.followed();
-    if let Some(folder) = given.value("png") {
-        return write_all(env, &project, &resources, name, &env.here.join(folder));
-    }
-    let program = packages::program().context(|| "finding this program".to_string())?;
-    let program = program.with_file_name(format!("{WINDOW}{}", std::env::consts::EXE_SUFFIX));
-    let data = env.home.config().join("preview");
-    env.say.done("opening", "the window of the previews, which Ctrl+C closes");
-    show(&program, &Opening { project, resources, data, preview: name.map(str::to_owned) })
+    Ok((ready.followed(), resources))
 }
 
 /// Has the window's `program` show `opening` until it is closed.
 fn show(program: &Path, opening: &Opening) -> Result<()> {
     let starting = || format!("starting {}", program.display());
-    let mut window = match window_of(program, &opening.resources).spawn() {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let missing =
-                format!("the preview window's program is not there: {}", program.display());
-            return Err(Error::new(missing)
-                .hint("It comes with `dukovo`, into the same folder: install `dukovo` again."));
-        }
-        started => started.context(starting)?,
-    };
+    let mut window = window_of(program, &opening.resources).spawn().context(starting)?;
     let mut open = window.stdin.take();
     if let Some(open) = &mut open {
         opening.write(open).context(starting)?;
@@ -129,16 +131,8 @@ fn write_all(
     folder: &Path,
 ) -> Result<()> {
     fs::create_dir_all(folder).context(|| format!("making {}", folder.display()))?;
-    let written = until_stopped(|stop| {
-        let mut programs = match programs(env, project, resources, stop)? {
-            Some(Ok(programs)) => programs,
-            Some(Err(wrong)) => {
-                env.say.progress("");
-                problems::say(env.say, &project.folder, &wrong.iter().collect::<Vec<_>>());
-                return Err(Error::new("the previews do not build"));
-            }
-            None => return Ok(None),
-        };
+    let written = until_stopped(env, |stop| {
+        let Some(mut programs) = built(env, project, resources, stop)? else { return Ok(None) };
         choose(&mut programs, name)?;
         write(env, &programs, folder, stop)
     });
@@ -163,8 +157,34 @@ fn write_all(
     }
 }
 
+/// [`programs`], saying what is wrong with the code. None if it was stopped.
+///
+/// # Errors
+///
+/// If they do not build, or cannot be run.
+pub fn built(
+    env: &Env,
+    project: &Project,
+    resources: &Path,
+    stop: &Stop,
+) -> Result<Option<Programs>> {
+    match programs(env, project, resources, stop)? {
+        Some(Ok(programs)) => Ok(Some(programs)),
+        Some(Err(wrong)) => {
+            env.say.progress("");
+            problems::say(env.say, &project.folder, &wrong.iter().collect::<Vec<_>>());
+            Err(Error::new("the previews do not build"))
+        }
+        None => Ok(None),
+    }
+}
+
 /// Keeps those of `programs` previews that `name` calls, if it is given.
-fn choose(programs: &mut Programs, name: Option<&str>) -> Result<()> {
+///
+/// # Errors
+///
+/// If there is none.
+pub fn choose(programs: &mut Programs, name: Option<&str>) -> Result<()> {
     let all: Vec<String> =
         programs.iter().flat_map(|(_, listed)| listed).map(|one| one.name.clone()).collect();
     if all.is_empty() {
@@ -247,9 +267,10 @@ fn write(
 }
 
 /// Does `work` with what Ctrl+C stops meanwhile, since the programs that
-/// are run do not hear it themselves.
-pub fn until_stopped<T>(work: impl FnOnce(&Stop) -> T) -> T {
-    let (stop, mut pressed) = (Stop::default(), machine::ctrl_c());
+/// are run do not hear it themselves, or what the client stops that `env`
+/// is confined for.
+pub fn until_stopped<T>(env: &Env, work: impl FnOnce(&Stop) -> T) -> T {
+    let (stop, mut pressed) = (env.confined.clone().unwrap_or_default(), machine::ctrl_c());
     let (over, is_over) = tokio::sync::oneshot::channel::<()>();
     thread::scope(|scope| {
         scope.spawn(|| {
@@ -270,7 +291,7 @@ pub fn until_stopped<T>(work: impl FnOnce(&Stop) -> T) -> T {
 }
 
 /// The test programs of an app, each with its previews.
-type Programs = Vec<(Program, Vec<Listed>)>;
+pub type Programs = Vec<(Program, Vec<Listed>)>;
 
 /// Builds the previews of `project` for this computer, and gives the
 /// programs that have them, or what is wrong with the code. They find
@@ -339,6 +360,7 @@ mod tests {
             file: "src/editor.rs".into(),
             line: 1,
             golden: false,
+            page: false,
         }
     }
 

@@ -1,0 +1,15 @@
+format = 1
+prefix = "shoebox"
+
+[commands.delete-album]
+flags = ["destructive"]
+description = "Deletes the album."
+
+[commands.yes]
+description = "Deletes the album."
+
+[commands.no]
+description = "Keeps the album."
+
+[commands.keep]
+description = "Keeps the album."

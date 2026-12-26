@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 #[cfg_attr(any(target_os = "linux", target_os = "radix"), path = "files/here.rs")]
 mod system;
 
-/// Why a file call failed, as far as an app or a person can act on it.
+/// Says why a file call failed, as far as an app or a person can act on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FileErrorKind {

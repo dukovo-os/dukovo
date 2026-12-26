@@ -27,7 +27,8 @@ mod stand_ins {
         let test = format!("{below}{}", report::TEST);
         if mode == report::LIST {
             let name = below.rsplit("::").next().unwrap().to_owned();
-            let listed = Listed { test, name, file: "src/main.rs".into(), line, golden: false };
+            let listed =
+                Listed { test, name, file: "src/main.rs".into(), line, golden: false, page: false };
             println!("{}", listed.line().unwrap());
             return;
         }

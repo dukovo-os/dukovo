@@ -17,7 +17,7 @@ use dukui_text::edit::ChangeKind;
 
 use crate::Standard;
 
-/// What an edit was, which names its undo step ("Undo Typing") and tells
+/// Says what an edit was, which names its undo step ("Undo Typing") and tells
 /// the runtime whether it merges with the step before it (sections 9.10
 /// and 14.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -72,9 +72,9 @@ impl EditKind {
     }
 }
 
-/// One or more ranges of a document, each replaced by its new text, applied
-/// together so that every offset is the document's before the edit. Typing
-/// with several cursors and Replace All are one edit.
+/// Replaces one or more ranges of a document, each with its new text, all
+/// applied together so that every offset is the document's before the edit.
+/// Typing with several cursors and Replace All are one edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
     ranges: Vec<(Range<usize>, String)>,
@@ -130,7 +130,7 @@ impl Edit {
     }
 }
 
-/// Why a document refused an [`Edit`]. The document stays as it was.
+/// Says why a document refused an [`Edit`]. The document stays as it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EditError {

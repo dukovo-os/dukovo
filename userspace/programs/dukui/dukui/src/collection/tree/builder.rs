@@ -40,10 +40,9 @@ pub struct Tree<T: Component, K> {
     made: MadeAt,
 }
 
-/// A tree of the items `roots` gives, each item's children answered by
-/// `children` and each described by `row`: all three are methods of the
-/// component whose view shows the tree, which DukUI calls for just the
-/// items that show.
+/// Shows the items `roots` gives as a tree, with each item's children answered by `children` and
+/// each item described by `row`. All three are methods of the component whose view shows the tree,
+/// which DukUI calls for just the items that show.
 ///
 /// `roots` returns a slice borrowed from the component or a [`Keys`], as a
 /// list's `items` do. `children` takes an item's key and answers with a

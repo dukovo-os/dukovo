@@ -1,0 +1,7 @@
+format = 1
+prefix = "shot"
+
+[commands.copy]
+description = "Copies a photo from the card."
+args = [{ name = "value", type = "u32" }]
+value = "value"

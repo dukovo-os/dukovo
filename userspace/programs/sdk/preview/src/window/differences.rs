@@ -12,10 +12,10 @@ use dukui::menu::{self, ContextMenu};
 use dukui::prelude::*;
 use dukui::style::{Border, Corner};
 use dukui_host::report::Listed;
+use window_parts::ground::ground;
 
 use super::Window;
 use super::command::PreviewCommand;
-use super::ground::ground;
 use super::words::{Look, said};
 use crate::session::golden::Seen;
 use crate::session::screen::Starts;

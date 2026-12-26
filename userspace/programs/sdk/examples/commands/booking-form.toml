@@ -1,0 +1,32 @@
+format = 1
+prefix = "booking-form"
+
+[commands.set-name]
+description = "Sets the name."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.set-guests]
+description = "Sets how many people come."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.set-seating]
+description = "Sets the seating."
+args = [{ name = "value", type = "seating" }]
+value = "value"
+
+[commands.set-remind]
+description = "Asks for a reminder."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.book]
+description = "Books the table."
+
+[internal.set-code]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[types.seating]
+variants = ["anywhere", "indoors", "terrace"]

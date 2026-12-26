@@ -11,8 +11,7 @@ use crate::command::{Commands, Route};
 use crate::element::Act;
 use crate::layout::{Size, Vector};
 
-/// An edge of a scroll, which `cx.scroll_to` moves it to and `.anchor`
-/// keeps it at.
+/// Names an edge of a scroll, which `cx.scroll_to` moves it to and `.anchor` keeps it at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Edge {
     /// The content's top.
@@ -25,7 +24,7 @@ pub enum Edge {
     End,
 }
 
-/// How a coasting scroll comes to rest.
+/// Says how a coasting scroll comes to rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Snap {
     /// With an item's start at the scroll's start.
@@ -76,7 +75,7 @@ impl PageTurn {
     }
 }
 
-/// Where the person has scrolled, as `.on_scroll` tells the app.
+/// Says where the person has scrolled, as `.on_scroll` tells the app.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollPosition {
     offset: Vector,

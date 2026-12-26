@@ -1,0 +1,16 @@
+format = 1
+prefix = "coming-from"
+
+[commands.set-draft]
+flags = ["view"]
+description = "Types the title of a task to add."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.add]
+description = "Adds the task typed."
+
+[commands.set-done]
+description = "Checks a task off, or unchecks it."
+args = [{ name = "task", type = "u32" }, { name = "done", type = "bool" }]
+value = "done"

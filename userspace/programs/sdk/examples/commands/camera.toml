@@ -1,0 +1,6 @@
+format = 1
+prefix = "camera"
+
+[internal.system]
+args = [{ name = "value", type = "native" }]
+value = "value"

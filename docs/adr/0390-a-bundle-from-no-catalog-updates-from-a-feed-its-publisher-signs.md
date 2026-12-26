@@ -87,3 +87,8 @@ catalog-repo (ADR 0381).
 - A feed's publisher may withdraw a version of its own bundle in the
   feed's targets, signed with the feed's key, and machines go back or
   stop it as they do for a catalog's withdrawal ([0593](0593-a-catalog-or-a-bundles-feed-may-withdraw-a-version-and-machines-leave-it.md)).
+- A publisher makes and signs the feed of an app with `dukovo publish` on
+  any system. The feed then has the day of each version and what is new in
+  it, and a client starts from the first root that names the manifest's
+  key, which is a later one once the publisher has moved to a new key
+  ([1248](1248-an-app-is-published-from-its-developers-own-site-and-ci-that-builds-it-never-holds-the-key.md)).
