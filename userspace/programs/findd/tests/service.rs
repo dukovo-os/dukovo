@@ -3,6 +3,8 @@
 
 //! The service, as a program meets it at the socket.
 
+#![forbid(unsafe_code)]
+
 use std::fs;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;

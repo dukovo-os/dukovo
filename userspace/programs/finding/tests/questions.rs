@@ -4,6 +4,8 @@
 //! The 85 questions of a person who looks for their files, and what stands
 //! first for each.
 
+#![forbid(unsafe_code)]
+
 mod home;
 
 use std::ops::ControlFlow;

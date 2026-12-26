@@ -25,6 +25,8 @@
 //! that something starts. [`marks`] has the mark of a file that came from
 //! elsewhere (ADR 1228), and [`Look`] all of this for an open file.
 
+#![forbid(unsafe_code)]
+
 mod first_bytes;
 mod kinds;
 mod look;

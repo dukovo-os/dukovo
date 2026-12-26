@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# open(1) for the lab account over SSH, where no window can open: it says
+# what a file is and which program opens it, runs nothing, and ends with 3
+# for what needs a desktop. How an app gets the file, and how a person
+# chooses another one, is the boot test's: open-files.
+about = "open over SSH says what kind of file a Markdown document is and which program opens it, runs no script, and says that a link and a folder need a desktop, with the exit status 3"
+time = "2m"
+
+[[step]]
+run = "sh -c 'rm -rf ~/lab-open && mkdir ~/lab-open && cd ~/lab-open && printf \"#!/bin/sh\\necho it ran > ran.txt\\n\" > run.sh && chmod 755 run.sh && echo one line > notes.md && echo made'"
+expect = "made"
+[[step]]
+run = "sh -c 'open --explain ~/lab-open/notes.md'"
+expect = ["Markdown document (text/markdown)", "Opens in"]
+
+[[step]]
+run = "sh -c 'cd ~/lab-open; open run.sh 2>&1; echo script $?; test -e ran.txt || echo nothing ran'"
+expect = ["open runs none", "script 1", "nothing ran"]
+[[step]]
+run = "sh -c 'open https://example.org 2>&1; echo link $?; open ~/lab-open 2>&1; echo folder $?'"
+expect = ["there is no desktop here", "link 3", "folder 3"]
+[[step]]
+run = "sh -c 'rm -rf ~/lab-open && echo cleared'"
+expect = "cleared"

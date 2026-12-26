@@ -11,9 +11,9 @@
 //! it says what is on the disk.
 //!
 //! Then 5,000 files come into the folder at once. The desktop still finds
-//! the folder's icon by its letters and gives it another name within
-//! [`NAMED`] of the key. Last she drags a file from Atlas's window onto the
-//! desktop, where it is then, and no longer where it was.
+//! the folder's icon by its letters and gives it another name at once
+//! ([`NAMED`]). Last she drags a file from Atlas's window onto the desktop,
+//! where it is then, and no longer where it was.
 //!
 //! Not checked here: what the icons look like, which the pictures of
 //! desktopd's own tests have.

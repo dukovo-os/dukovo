@@ -4,6 +4,8 @@
 //! The 85 questions of the crate `finding`, asked of the index: it finds
 //! what a walk finds, in the same order.
 
+#![forbid(unsafe_code)]
+
 #[path = "../../finding/tests/home/mod.rs"]
 mod home;
 

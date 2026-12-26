@@ -165,6 +165,7 @@ node = ["processes/linux-node"]
 npm = ["processes/linux-node"]
 npx = ["processes/linux-node"]
 ollama = ["services/ollama"]
+open = ["services/open-files"]
 open-webui-server = ["services/open-webui"]
 passwd = ["web-console/accounts"]
 # PostgreSQL's programs (ADR 0521): the lab test starts each by its path for
