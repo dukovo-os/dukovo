@@ -10,13 +10,13 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use file_work::apps::{self, Answer};
-use file_work::ask::{self, Answered, Asked, Hello, VERSION};
+use file_work::apps::{Ask, Line, Reply};
+use file_work::ask::{Answered, Asked, Hello, VERSION};
 pub(super) use file_work::wire::BESIDE_MAX;
 use file_work::wire::{Reader, send};
 use serde::Serialize;
 
-use super::NotDone;
+use super::{NotDone, unknown};
 
 /// The user this program runs as.
 pub(super) fn euid() -> Option<u32> {
@@ -33,10 +33,10 @@ pub(super) struct Asking {
 impl Asking {
     /// Asks the docd at `socket` for what `ask` says, with descriptors of
     /// the files `beside` it.
-    pub(super) fn begin(socket: &Path, ask: apps::Ask, beside: &[&File]) -> io::Result<Asking> {
+    pub(super) fn begin(socket: &Path, ask: Ask, beside: &[&File]) -> io::Result<Asking> {
         let link = UnixStream::connect(socket)?;
         let mut lines = line(&Hello { version: VERSION })?;
-        lines.extend(line(&Asked { id: 0, ask: ask::Ask::App(ask) })?);
+        lines.extend(line(&Asked { id: 0, ask: Line::App(ask) })?);
         let beside: Vec<BorrowedFd<'_>> = beside.iter().map(|file| file.as_fd()).collect();
         send(&link, &lines, &beside)?;
         Ok(Asking { link, reader: Reader::default(), greeted: false })
@@ -49,23 +49,25 @@ impl Asking {
 
     /// What docd answers next, with the files whose descriptors came beside
     /// it.
-    pub(super) fn answer(&mut self) -> Result<(Answer, Vec<File>), NotDone> {
-        let strange = || io::Error::new(io::ErrorKind::InvalidData, "an unknown answer");
+    pub(super) fn answer(&mut self) -> Result<(Reply, Vec<File>), NotDone> {
         loop {
             while let Some(line) = self.reader.line()? {
                 if !self.greeted {
                     let hello: Hello = serde_json::from_slice(line).map_err(io::Error::from)?;
                     if hello.version != VERSION {
-                        return Err(strange().into());
+                        return Err(unknown());
                     }
                     self.greeted = true;
                     continue;
                 }
-                let answered: Answered = serde_json::from_slice(line).map_err(io::Error::from)?;
-                let ask::Answer::App(answer) = answered.answer else {
-                    return Err(strange().into());
+                let answered: Answered<Line<Reply>> =
+                    serde_json::from_slice(line).map_err(io::Error::from)?;
+                let Line::App(answer) = answered.answer;
+                let count = match &answer {
+                    Reply::Handed(files) => files.descriptors(),
+                    Reply::Refused(_) | Reply::Ticket(_) => 0,
                 };
-                let beside = self.reader.beside(answer.beside())?;
+                let beside = self.reader.beside(count)?;
                 return Ok((answer, beside.into_iter().map(File::from).collect()));
             }
             if !self.reader.receive(&self.link)? {
