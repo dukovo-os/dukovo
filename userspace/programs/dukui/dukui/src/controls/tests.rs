@@ -417,6 +417,17 @@ fn a_line_is_drawn_under_the_underlined_letters_alone() {
 }
 
 #[test]
+fn a_highlight_shows_in_high_contrast_where_its_ground_is_the_windows() {
+    let drawn = |mark| {
+        let words = text(Text::verbatim("HH HH"));
+        let high = super::golden::env(Scheme::HighContrast, 1.0, Direction::LeftToRight, 1.0);
+        let view = col![words.marked(mark, Mark::Highlight)];
+        pixels(&mut shown_in(high, &view, 120.0, 60.0), 120, 60)
+    };
+    assert_ne!(drawn(Some(0..2)), drawn(None));
+}
+
+#[test]
 fn what_a_message_is_filled_in_with_has_a_color_of_its_own() {
     let words = || {
         let to = Text::message_in("test-to", "test-to = HH { $to }\n").arg("to", "HH");

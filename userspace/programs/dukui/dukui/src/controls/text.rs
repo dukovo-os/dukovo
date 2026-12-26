@@ -19,6 +19,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_text::{Direction, Laid, Options, TextAlign, TextStyle, Truncate, Weight};
@@ -42,7 +43,8 @@ pub enum Mark {
     Strong,
     /// Slanted: a title, a word of another language.
     Emphasis,
-    /// On the find ground: the letters that matched a search.
+    /// On the find ground, or with a line under it in high contrast: the
+    /// letters that matched a search.
     Highlight,
     /// With a line under it: the letters that matched a search, in a row
     /// that has a ground of its own when it is chosen.
@@ -375,10 +377,7 @@ impl AnyWidget for WordsWidget {
         let Some(laid) = &self.laid else { return };
         let origin = cx.bounds().origin;
         let ink = cx.ink(self.kind.color);
-        paint_marks(cx, painter, laid, origin, &self.kind.marks);
-        for (range, _) in self.kind.marks.iter().filter(|(_, mark)| *mark == Mark::Underline) {
-            underline(painter, laid, origin, range.clone(), ink);
-        }
+        paint_marks(cx, painter, laid, origin, &self.kind.marks, ink);
         self.paint_letters(cx, painter, laid);
     }
 
@@ -400,23 +399,34 @@ impl AnyWidget for WordsWidget {
     }
 }
 
-/// Draws what the marks put behind or through the text.
+/// Draws what the marks put behind, under or through the text, whose color is
+/// `ink`.
 fn paint_marks(
     cx: &PaintCx<'_>,
     painter: &mut Painter<'_>,
     laid: &Laid,
     origin: Point,
     marks: &[(Range<usize>, Mark)],
+    ink: Color,
 ) {
     for (range, mark) in marks {
         let ground = match mark {
+            // The find ground is black in high contrast, as the window's is.
+            Mark::Highlight if cx.high_contrast() => {
+                underline(painter, laid, origin, range.clone(), ink);
+                continue;
+            }
             Mark::Highlight => Token::WarnSoft,
             Mark::Code => Token::Sunken,
             Mark::Struck => {
                 laid.strike(painter, origin, range.clone(), cx.ink(Token::Text));
                 continue;
             }
-            Mark::Strong | Mark::Emphasis | Mark::Underline => continue,
+            Mark::Underline => {
+                underline(painter, laid, origin, range.clone(), ink);
+                continue;
+            }
+            Mark::Strong | Mark::Emphasis => continue,
         };
         for rect in laid.range_rects(range.clone()) {
             let corner = Point::new(origin.x + rect.left(), origin.y + rect.top());
