@@ -90,6 +90,7 @@ atlas-inside userspace/programs/file-worker/ userspace/programs/file-inside/
 atlas-inside userspace/programs/file-versions/ userspace/programs/docd/src/looks.rs
 atlas-inside userspace/programs/docd/src/looks/ userspace/programs/sysapi/src/walls.rs
 atlas-inside userspace/programs/atlas/ userspace/programs/file-job/
+atlas-inside userspace/launchers/preview.toml
 atlas-small userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
 atlas-small userspace/programs/file-kit/
 atlas-troubles userspace/programs/docd/ userspace/programs/file-job/

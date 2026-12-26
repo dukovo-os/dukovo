@@ -12,13 +12,13 @@
 //! files holds no more than its thread, its memory, random numbers and the
 //! socket to docd: no folder, no network and no way to start a program.
 //!
-//! The text opens in the preview, and a copy of what it shows is what is in
-//! the file. The folder is packed into a ZIP file with
-//! the sheet and unpacked again from the menu, and both folders have the
-//! same in them. The text is changed after a snapshot was made, and the page
-//! with its versions puts back the one from before. Last, a search in the
-//! Super menu finds the text by a word that is in it alone, and Enter opens
-//! it.
+//! open(1) opens the text in the preview, the system's own app for texts, and
+//! a copy of what it shows is what is in the file. The folder is packed into a
+//! ZIP file with the sheet and unpacked again from the menu, and both folders
+//! have the same in them. The text is changed after a snapshot was made, and
+//! the page with its versions puts back the one from before. Last, a search in
+//! the Super menu finds the text by a word that is in it alone, and Enter
+//! opens it in the preview as well.
 
 use super::super::*;
 use super::atlas_files::{comes_up, goes_to, keys, on_the_disk, opens_atlas, to_the_terminal};
@@ -34,7 +34,7 @@ const DISKS: &[Disk] =
 /// The test.
 pub const CASE: Case = Case {
     name: "atlas-inside",
-    about: "the insides of files in Atlas (ADR 1229): docd keeps a small picture of each of the system's wallpapers for alice alone, as file-worker made them, and the two workers that wait hold their thread, their memory, random numbers and one socket each and nothing else; the preview shows what is in a text; a folder packed with the sheet and unpacked from the menu is the same; a changed text's version from the last snapshot is put back; the Super menu finds a file by a word in it, and opens it",
+    about: "the insides of files in Atlas (ADR 1229): docd keeps a small picture of each of the system's wallpapers for alice alone, as file-worker made them, and the two workers that wait hold their thread, their memory, random numbers and one socket each and nothing else; the preview, in which the system has texts open, shows what is in one; a folder packed with the sheet and unpacked from the menu is the same; a changed text's version from the last snapshot is put back; the Super menu finds a file by a word in it, and opens it there",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -84,7 +84,8 @@ fn looks_inside(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     on_the_disk(vm, "kept", &pictures, &format!("stat -c '%a %U' {KEPT}"))?;
     vm.expect("700 alice")?;
 
-    asked_for(vm, "preview", TEXT)?;
+    to_the_terminal(vm)?;
+    comes_up(vm, |vm| vm.type_text(&format!("clear; open {TEXT}\n")))?;
     is_read(vm)?;
     packs(vm)?;
     puts_back(vm)?;
@@ -104,14 +105,7 @@ fn looks_at_the_walls(vm: &mut Vm, pictures: &str) -> Result<(), String> {
 }
 
 /// Has Atlas do `what` with the file at `path`, in a window of its own that
-/// comes up over the terminal.
-fn asked_for(vm: &mut Vm, what: &str, path: &str) -> Result<(), String> {
-    to_the_terminal(vm)?;
-    asks_for(vm, what, path)
-}
-
-/// The same with the terminal in front, whose button on the taskbar would put
-/// it away.
+/// comes up over the terminal, which is in front.
 fn asks_for(vm: &mut Vm, what: &str, path: &str) -> Result<(), String> {
     comes_up(vm, |vm| vm.type_text(&format!("clear; atlas 'atlas://do/{what}?{path}'\n")))
 }
@@ -168,5 +162,6 @@ fn is_found(vm: &mut Vm) -> Result<(), String> {
     keys(vm, &["meta_l"])?;
     vm.type_text("zeppelin")?;
     std::thread::sleep(Duration::from_secs(3));
-    comes_up(vm, |vm| vm.press(&["ret"]))
+    comes_up(vm, |vm| vm.press(&["ret"]))?;
+    is_read(vm)
 }

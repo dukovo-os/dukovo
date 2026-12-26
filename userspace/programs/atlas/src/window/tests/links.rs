@@ -68,6 +68,39 @@ fn a_link_to_a_preview_shows_what_is_in_the_file_at_its_path() {
 }
 
 #[test]
+fn files_that_come_with_the_system_s_launcher_have_one_preview_and_no_other_window() {
+    let home = home();
+    let common = home.common();
+    let mut app = TestApp::new(whole(move || common));
+    let paths = ["documents/plan.txt", "documents/letters/ben.txt"].map(|path| home.path(path));
+    app.launch_with(["atlas://preview", &paths[0], &paths[1]]);
+    app.settle();
+    assert_eq!((app.windows(), app.window(0).title()), (1, "plan.txt".into()));
+    app.press("Right");
+    app.settle();
+    assert_eq!(app.window(0).title(), "ben.txt");
+    app.press("Right");
+    app.settle();
+    assert_eq!(app.window(0).title(), "ben.txt", "two were asked for");
+}
+
+#[test]
+fn from_a_file_that_comes_alone_the_arrows_go_to_those_like_it_in_its_folder() {
+    let home = home();
+    home.write("documents/letters/lake.jpg", "x");
+    let common = home.common();
+    let mut app = TestApp::new(whole(move || common));
+    app.launch_with(["atlas://preview", &home.path("documents/letters/anna.txt")]);
+    wait_for(&mut app, "the files beside it", |app| app.has(Role::Label, "1 of 2"));
+    app.press("Right");
+    app.settle();
+    assert_eq!(app.window(0).title(), "ben.txt");
+    app.launch_with(["atlas://preview", &home.path("documents/gone.txt")]);
+    app.settle();
+    assert_eq!(app.windows(), 2, "a window of files opens where nothing is there to show");
+}
+
+#[test]
 fn a_file_or_a_folder_shows_in_the_folder_that_it_is_in() {
     let home = home();
     let link = |path: &str| format!("atlas://do/open-its-folder?{}", home.path(path));

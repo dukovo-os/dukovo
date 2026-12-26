@@ -373,6 +373,26 @@ fn each_kind_of_window_takes_the_links_that_are_its_own() {
     assert_eq!(told(), Vec::<String>::new());
 }
 
+#[test]
+fn what_is_opened_together_has_one_window_and_what_has_none_goes_its_own_way() {
+    let mut app = TestApp::new(pages().opens_files(Editor::open).opens_together(|opened| {
+        let [link] = opened.links() else { return None };
+        (link.as_str() == "side://by/side").then(|| {
+            let names: Vec<_> = opened.files().iter().map(FileRef::name).collect();
+            Window::new(Editor(names.join(" and ")))
+        })
+    }));
+    let files = files(&app.test_folder());
+    let [plans, notes] = files.each_ref().map(|file| file.path().as_os_str());
+    app.launch_with(["side://by/side".as_ref(), plans, notes]);
+    assert_eq!(titles(&mut app), ["Plans.txt and Notes.txt"], "and no first window");
+    app.launch_with(["page://one".as_ref(), plans]);
+    assert_eq!(titles(&mut app), ["Plans.txt and Notes.txt", "Plans.txt", "one"]);
+    app.launch_again();
+    assert_eq!(app.windows(), 4, "nothing to open is no request to look at");
+    assert_eq!(told(), Vec::<String>::new());
+}
+
 /// How many seconds a transfer has left.
 struct Transfer(u32);
 

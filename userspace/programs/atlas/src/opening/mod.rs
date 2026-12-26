@@ -14,10 +14,13 @@ pub mod install;
 mod tests;
 pub mod with;
 
+use std::sync::Arc;
+
 use dukui::prelude::*;
 use file_kit::kinds::{self, Kind};
-use file_kit::list::What;
+use file_kit::list::{self, Item, What};
 use file_kit::names::Name;
+use file_kit::opening::previewed;
 use file_kit::work::{Failure, words};
 use file_types::{Opening, system};
 use file_work::apps::{NotOpened, NotOpenedWhy, Open, Opens, Refused, Start, With};
@@ -35,8 +38,10 @@ use crate::window::Atlas;
 /// What becomes of opening files.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OnOpening {
-    /// docd handed them to their apps, or did not.
-    Handed(Result<Opens, Failure>),
+    /// docd handed the files at these paths to their apps, or did not.
+    Handed(Vec<String>, Result<Opens, Failure>),
+    /// The files that the preview shows, which are not what is chosen here.
+    Previewed(Vec<Arc<Item>>),
     /// What a file is that does something itself, or the name of one that
     /// cannot be read and why.
     Looked(Result<Box<First>, (Name, String)>),
@@ -53,7 +58,7 @@ impl OnOpening {
         match self {
             OnOpening::With(said) => said.words(),
             OnOpening::Install(said) => said.words(),
-            OnOpening::Handed(_) | OnOpening::Looked(_) => None,
+            OnOpening::Handed(..) | OnOpening::Previewed(_) | OnOpening::Looked(_) => None,
         }
     }
 }
@@ -70,16 +75,18 @@ impl Atlas {
             return;
         }
         let docd = self.common.get().docd().clone();
+        let files = open.files.clone();
         cx.spawn(async move { docd.open(open).await }, |done| {
-            AtlasCommand::Opening(OnOpening::Handed(done))
+            AtlasCommand::Opening(OnOpening::Handed(files, done))
         });
     }
 
     /// Something came of opening files.
     pub(crate) fn opened(&mut self, said: OnOpening, cx: &mut Cx<Atlas>) {
         match said {
-            OnOpening::Handed(Ok(opens)) => self.handed(&opens, cx),
-            OnOpening::Handed(Err(why)) => self.not_handed(&why),
+            OnOpening::Handed(files, Ok(opens)) => self.handed(files, &opens, cx),
+            OnOpening::Handed(_, Err(why)) => self.not_handed(&why),
+            OnOpening::Previewed(files) => self.show_preview(None, files, 0, cx),
             OnOpening::Looked(Ok(first)) => self.looked(first, cx),
             OnOpening::Looked(Err((name, why))) => {
                 self.trouble = Some(t!("atlas-not-read", name = name.to_string(), why = why));
@@ -93,18 +100,37 @@ impl Atlas {
         self.trouble = Some(words::refused(why, self.common.get().places()));
     }
 
-    /// Starts the apps that have files now, and says of the others why they
-    /// did not open.
-    fn handed(&mut self, opens: &Opens, cx: &mut Cx<Atlas>) {
+    /// Starts the apps that have some of `files` now, shows what no app opens
+    /// and the preview does, and says of the others why they did not open.
+    fn handed(&mut self, files: Vec<String>, opens: &Opens, cx: &mut Cx<Atlas>) {
         // Each has its files by now, whatever becomes of the others.
-        let failed: Vec<Text> =
-            opens.starts.iter().filter_map(|start| programs::open(start).err()).collect();
+        let start = |start| match previewed(start) {
+            Some(_) => None,
+            None => programs::open(start).err(),
+        };
+        let failed: Vec<Text> = opens.starts.iter().filter_map(start).collect();
         self.trouble = failed.into_iter().next();
+        if let Some(shown) = opens.starts.iter().find_map(previewed) {
+            // docd has the files where links lead to.
+            let is_all = opens.starts.len() == 1 && opens.left.is_empty();
+            self.preview_of(if is_all { files } else { shown.to_vec() }, cx);
+        }
         match &opens.left[..] {
             [] => {}
             [left] if opens.starts.is_empty() => self.not_opened(left, cx),
             left => self.trouble = Some(t!("atlas-not-opened", count = left.len())),
         }
+    }
+
+    /// Opens the preview of the files at `paths`: as Space does, if they are
+    /// what is chosen here.
+    fn preview_of(&mut self, paths: Vec<String>, cx: &mut Cx<Atlas>) {
+        if self.chosen_paths() == paths {
+            self.preview(cx);
+            return;
+        }
+        let look = move || list::at(&paths).into_iter().map(Arc::new).collect::<Vec<_>>();
+        cx.spawn_blocking(look, |files| AtlasCommand::Opening(OnOpening::Previewed(files)));
     }
 
     fn not_opened(&mut self, NotOpened { file, why }: &NotOpened, cx: &mut Cx<Atlas>) {

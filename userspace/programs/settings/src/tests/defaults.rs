@@ -18,6 +18,9 @@ use super::*;
 /// What the person chose: the launcher by the kind.
 type Choices = Arc<Mutex<BTreeMap<String, String>>>;
 
+/// The launcher of an app for pictures.
+const DRAW: &str = "org.example.draw/main";
+
 fn app(launcher: &str, name: &str) -> Opener {
     Opener {
         launcher: launcher.into(),
@@ -30,16 +33,20 @@ fn app(launcher: &str, name: &str) -> Opener {
     }
 }
 
-/// What opens what: nano, which opens text once it is chosen, and an app
-/// that was installed first for pictures.
+/// What opens what: the system's preview, nano, which opens text once it is
+/// chosen, and two apps for pictures.
 fn opened(choices: &BTreeMap<String, String>) -> Vec<Openers> {
-    let draw = || app("org.example.draw/main", "Draw");
+    let preview = || app("preview", "Preview");
+    let texts = || vec![preview(), app("nano", "nano")];
+    let draw = || app(DRAW, "Draw");
     let kinds = [
-        ("text/plain", vec![app("nano", "nano")]),
-        ("text/markdown", vec![app("nano", "nano")]),
-        ("text/x-shellscript", vec![app("nano", "nano")]),
-        ("image/png", vec![draw(), app("org.example.look/main", "Look")]),
-        ("image/gif", vec![draw()]),
+        ("text/plain", texts()),
+        ("text/markdown", texts()),
+        ("text/x-shellscript", texts()),
+        ("text/html", texts()),
+        ("image/png", vec![preview(), draw(), app("org.example.look/main", "Look")]),
+        ("image/gif", vec![preview(), draw()]),
+        ("application/zip", vec![preview()]),
     ];
     let kinds = kinds.into_iter().map(|(kind, mut apps)| {
         match choices.get(kind).and_then(|its| apps.iter().position(|app| app.launcher == *its)) {
@@ -47,8 +54,7 @@ fn opened(choices: &BTreeMap<String, String>) -> Vec<Openers> {
                 apps.swap(0, at);
                 apps[0].step = Some(Step::Person);
             }
-            None if kind.starts_with("image/") => apps[0].step = Some(Step::First),
-            None => {}
+            None => apps[0].step = Some(Step::System),
         }
         Openers { kind: kind.into(), words: String::new(), apps }
     });
@@ -146,7 +152,12 @@ fn an_app_is_chosen_for_all_of_a_task_or_one_kind_and_the_choice_is_taken_back()
 
 #[test]
 fn a_kind_is_found_and_so_are_those_of_an_app() {
-    let (mut stage, choices, _docd) = on_page(|_, _| {});
+    let (mut stage, choices, _docd) = on_page(|choices, _| {
+        let drawn = ["image/gif", "image/png"].map(|kind| (kind.into(), DRAW.to_owned()));
+        choices.lock().unwrap().extend(drawn);
+    });
+    // The line of the app stands at the end of the page.
+    stage.app.resize(1040, 900);
     stage.app.click(Role::Link, "Change...");
     stage.app.settle();
     stage.app.expect(Role::ComboBox, "GIF picture");
@@ -154,8 +165,7 @@ fn a_kind_is_found_and_so_are_those_of_an_app() {
     stage.app.click(Role::ComboBox, "PNG picture");
     stage.app.click(Role::ListItem, "Look");
     stage.app.settle();
-    assert_eq!(kinds(&choices), ["image/png"]);
-    stage.app.expect(Role::ComboBox, "Pictures");
+    assert_eq!(choices.lock().unwrap()["image/png"], "org.example.look/main");
     let pictures = stage.app.find(Role::ComboBox, "Pictures").value();
     assert_eq!(pictures, "Several apps");
 }

@@ -75,6 +75,13 @@ that unpacks to 4 TB. An archive also says names, and one that says
   stick or another computer none are kept, since what was on it is nobody's
   business once it is gone.
 
+- **The preview is the system's own app for pictures, texts and archives.** It is
+  an unlisted launcher whose program is Atlas, so the order of ADR 0760 holds for
+  it as for any other: it opens what nobody chose an app for, a person can choose
+  another, and an app may ask once to be the one. It names each kind that the
+  worker can draw or unpack, and not their groups, so that nothing opens in it
+  that it has nothing to show of.
+
 - **The readers are Rust crates with licenses that `/system` allows.** For
   archives two licenses are new there: `bzip2-1.0.6`, of the decoder of bzip2, and
   `MIT-0`, of the one of PPMd in 7Z. Both are permissive and ask for no more than

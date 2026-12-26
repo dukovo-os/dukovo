@@ -171,16 +171,12 @@ impl Desktop {
             folders.iter().for_each(|item| window(&item.path(&folder)));
             items = documents;
         }
-        let looked_into = |item: &Arc<Item>| files.openers().is_looked_into(item.kind);
-        let are_archives = !items.is_empty() && items.iter().all(looked_into);
         drop(files);
         let paths: Vec<String> = items.iter().map(|item| item.path(&folder)).collect();
         let is_broken = |item: &Arc<Item>| item.kind == Kind::BrokenLink;
         if items.len() > AT_ONCE || items.iter().any(is_broken) {
             // Of a link that leads nowhere it says so, and of many it asks.
             self.have_atlas(&Does::Open, &paths, cx);
-        } else if are_archives {
-            self.have_atlas(&Does::Preview, &paths, cx);
         } else {
             self.open_files(paths, None, cx);
         }

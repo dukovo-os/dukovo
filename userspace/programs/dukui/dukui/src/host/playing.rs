@@ -29,6 +29,7 @@ use super::windows::Opening;
 use crate::context;
 use crate::ids::InstanceId;
 use crate::inspector::record::SystemValue;
+use crate::opened::Opened as OpenedWith;
 use crate::recording::batch::{Batch, Input, Opened, OwnKind};
 use crate::recording::kept::Own as _;
 use crate::recording::play::{GoesOn, Misfit, Played};
@@ -295,6 +296,11 @@ impl<P: Platform> AppHost<P> {
             Opened::Link { link, by } => {
                 let by = by.origin().unwrap_or(Origin::App);
                 self.window_of_link(link, &by).ok_or(Misfit::NoWindow)?
+            }
+            Opened::Together { opened, by } => {
+                let opened = OpenedWith::back(opened).ok_or(Misfit::NoWindow)?;
+                let by = by.origin().unwrap_or(Origin::App);
+                self.window_of_request(&opened, &by).ok_or(Misfit::NoWindow)?
             }
             Opened::Again { window, owner } => {
                 let owner = match owner {

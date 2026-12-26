@@ -4,9 +4,12 @@
 //! What reaches the window of a preview: what the person does with the file
 //! and with the look at it, and what comes back.
 
+use std::sync::Arc;
+
 use dukui::layout::{Point, Vector};
 use dukui::prelude::*;
 use dukui::{Attributes, Edit};
+use file_kit::list::Item;
 use file_kit::menus::{Does, Line};
 
 use super::peek::OnPeek;
@@ -31,6 +34,8 @@ pub enum PreviewCommand {
     Close,
     /// Escape: ends the search in the text, or else closes the window.
     Leave,
+    /// The files beside the one that was opened alone, and which it is.
+    Beside(Option<(Vec<Arc<Item>>, usize)>),
     /// Goes to the next file, or to the one before.
     Go(bool),
     /// The picture is looked at in another way.
@@ -191,6 +196,7 @@ impl Commands for PreviewCommand {
             PreviewCommand::Find(OnFind::Go(false)) => "atlas-preview.find-before",
             PreviewCommand::Papered(_) => "atlas-preview.papered",
             PreviewCommand::Read => "atlas-preview.read",
+            PreviewCommand::Beside(_) => "atlas-preview.beside",
             PreviewCommand::Shared => "atlas-preview.shared",
         }
     }
@@ -240,6 +246,7 @@ impl Commands for PreviewCommand {
             PreviewCommand::Read => t!("atlas-read"),
             PreviewCommand::Peek(_)
             | PreviewCommand::Written(_)
+            | PreviewCommand::Beside(_)
             | PreviewCommand::Papered(_)
             | PreviewCommand::Shared => return None,
         })

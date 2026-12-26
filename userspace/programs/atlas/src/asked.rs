@@ -50,7 +50,12 @@ fn page(does: &Does, paths: &[String]) -> Option<PropertiesPage> {
 /// The preview that `link` asks for: of its files, one after another.
 pub(crate) fn preview(link: &Url) -> Option<Window<Preview>> {
     let (_, paths) = asked::of_link(link.as_str()).filter(|(does, _)| *does == Does::Preview)?;
-    let files: Vec<_> = list::at(&paths).into_iter().map(Arc::new).collect();
+    preview_of(&paths)
+}
+
+/// The preview of the files at `paths`; none if none of them is there.
+pub(crate) fn preview_of(paths: &[String]) -> Option<Window<Preview>> {
+    let files: Vec<_> = list::at(paths).into_iter().map(Arc::new).collect();
     let common = Shared::<Common>::of_app();
     (!files.is_empty()).then(|| Preview::new(common, None, files, 0).window())
 }

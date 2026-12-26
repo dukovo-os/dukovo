@@ -186,8 +186,6 @@ impl SuperMenu {
             acts::act(Opens::Folder(path.into()).into(), self.screen, &self.desk, cx);
         } else if item.kind == Kind::BrokenLink {
             self.have_atlas(&Does::Open, &paths, cx);
-        } else if self.files.get().openers().is_looked_into(item.kind) {
-            self.have_atlas(&Does::Preview, &paths, cx);
         } else {
             self.work(WorkCommand::Open(paths, None), cx);
         }

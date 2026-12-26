@@ -268,11 +268,14 @@ with no row.
 *default-apps*
 	Which app opens what by itself. The boxes at the top are for all that
 	you do with web pages, mail, pictures, music, videos, text or
-	archives; mail, music and videos show once an app is for them. Under
+	archives, and name the one that has the most of them; mail, music and
+	videos show once an app is for them. Until
+	you choose, _Preview_ opens pictures, texts and archives: a window of
+	*atlas*(1). Under
 	*By kind of file* a field finds one kind by its ending, by its words
 	or by the name of an app that opens it, with a box of its own. "Use
 	the system's" takes your choice back. *By app* lists what each app
-	opens by itself, where "Change..." finds those kinds, and the files
+	opens by itself, but for the system's choices, where "Change..." finds those kinds, and the files
 	that the app was handed and can use, where "Take back..." takes them
 	from it after a question. What you choose is kept by *bundled*(8). An
 	administrator chooses for everyone with *open*(1).

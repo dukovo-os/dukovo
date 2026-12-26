@@ -11,7 +11,10 @@ use std::{fs, iter, thread};
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::{Modifiers, TestApp};
+use file_kit::opening::PREVIEW;
 use file_kit::places::Where;
+use file_work::apps::{self, Open, Opens, Start, With};
+use file_work::ask::Answer;
 
 use super::Atlas;
 use crate::common::Common;
@@ -66,6 +69,14 @@ fn atlas_of(common: Common, at: Where) -> TestApp {
 
 fn title(app: &mut TestApp) -> String {
     app.window(0).title().replace(['\u{2068}', '\u{2069}'], "")
+}
+
+/// What docd answers `open` where the system's preview opens all of it.
+fn in_preview(open: &Open) -> Answer {
+    let with = With::of(PREVIEW);
+    let files = open.files.clone();
+    let start = Start { with, name: "Preview".into(), terminal: false, files };
+    Answer::App(apps::Answer::Opens(Opens { starts: vec![start], left: Vec::new() }))
 }
 
 /// Runs `app` until `is_there`, which takes its own time.

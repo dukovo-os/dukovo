@@ -19,8 +19,11 @@ use file_work::apps::{Start, With};
 use launchers::Launcher;
 use launchers::openers::{Opener, Openers, ask};
 
-use crate::archives;
 use crate::kinds::Kind;
+
+/// The launcher of Atlas's preview, the system's own app for pictures, texts
+/// and archives until the person chooses another.
+pub const PREVIEW: &str = "preview";
 
 /// The command that runs an app's programs, bundle(1).
 const BUNDLE: &str = "/system/commands/bundle";
@@ -74,12 +77,11 @@ impl Table {
         apps.map_or(&[], Vec::as_slice)
     }
 
-    /// Whether opening a file of the kind `kind` shows what is in it: it is
-    /// an archive, and the person has no app that opens those by itself.
+    /// Whether files of the kind `kind` open in Atlas's preview.
     #[must_use]
-    pub fn is_looked_into(&self, kind: Kind) -> bool {
-        let opens = |app: &Opener| app.step.is_some();
-        archives::unpacks(kind) && !self.of_kind(kind).iter().any(opens)
+    pub fn are_previewed(&self, kind: Kind) -> bool {
+        let first = self.of_kind(kind).iter().find(|app| app.step.is_some());
+        first.is_some_and(|app| app.launcher == PREVIEW)
     }
 
     /// Whether the app with this launcher opens files of some kind.
@@ -131,6 +133,13 @@ impl Table {
         apps.dedup_by(|one, before| one.launcher == before.launcher);
         apps.into_iter().map(|app| Opener { step: None, ..app.clone() }).collect()
     }
+}
+
+/// The files that `start` shows in Atlas's preview; none if it starts another
+/// app.
+#[must_use]
+pub fn previewed(start: &Start) -> Option<&[String]> {
+    (start.with.app == PREVIEW).then_some(&start.files)
 }
 
 /// The command that starts the app of `start` with its files.

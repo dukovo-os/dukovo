@@ -3,9 +3,10 @@
 
 //! The window of a preview, over the window it was asked from. The arrows go
 //! through the files that show there, in their order, or through those that
-//! were chosen. What a person has done with a file is done by the window it
-//! was asked from, as its questions belong there; without one a window of
-//! files is opened for it.
+//! were chosen. From a file that was opened by itself, as from the desktop,
+//! they go to those of its class in its folder. What a person has done with a
+//! file is done by the window it was asked from, as its questions belong
+//! there; without one a window of files is opened for it.
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -19,8 +20,9 @@ use dukui::prelude::*;
 use dukui::task::Sender;
 use file_kit::earlier::Was;
 use file_kit::kinds::{self, Class};
-use file_kit::list::Item;
+use file_kit::list::{self, Item};
 use file_kit::menus::{Around, Does, Line, shown};
+use file_kit::opening::PREVIEW;
 use file_kit::order::Column;
 use file_kit::paste::{self, on_clipboard};
 use file_kit::pictures::framed;
@@ -191,6 +193,21 @@ impl Preview {
         self.peek.at(Some(subject), &docd, cx);
     }
 
+    /// Looks for the files that the arrows go to from one that was opened
+    /// alone: those of its class in its folder, as that is sorted.
+    fn look_beside(&self, cx: &mut Cx<Preview>) {
+        if self.from.is_some() || self.past.is_some() || self.files.len() > 1 {
+            return;
+        }
+        let (path, now) = (self.path(), self.now);
+        let order = self.common.get().view(&self.place()).order;
+        let look = move || {
+            let (files, at) = list::beside(&path, order, now)?;
+            Some((files.into_iter().map(Arc::new).collect(), at))
+        };
+        cx.spawn_blocking(look, PreviewCommand::Beside);
+    }
+
     /// Goes to the next file, or to the one before, if there is one.
     fn go(&mut self, on: bool, cx: &mut Cx<Preview>) {
         let to = if on { self.at.checked_add(1) } else { self.at.checked_sub(1) };
@@ -251,6 +268,10 @@ impl Preview {
         match place {
             Where::Trash if *does == Does::Open => return Some(t!("atlas-preview-trash")),
             Where::Earlier(_) if *does == Does::Open => return Some(t!("atlas-preview-earlier")),
+            // The preview is what opens it.
+            _ if *does == Does::Open && common.openers().are_previewed(self.item().kind) => {
+                return Some(t!("atlas-preview-no-app"));
+            }
             _ => {}
         }
         let view = self.view_of(&place);
@@ -268,7 +289,9 @@ impl Preview {
         let common = self.common.get();
         let (place, chosen) = (self.place(), [Arc::clone(self.item())]);
         let view = self.view_of(&place);
-        let openers = common.openers().of_all([self.item().kind]);
+        let mut openers = common.openers().of_all([self.item().kind]);
+        // This is the window that one opens.
+        openers.retain(|app| app.launcher != PREVIEW);
         let around = Around {
             chosen: &chosen,
             openers: &openers,
@@ -557,6 +580,7 @@ impl Component for Preview {
 
     fn start(&self, cx: &mut Cx<Preview>) {
         cx.run_next(PreviewCommand::Shared);
+        self.look_beside(cx);
     }
 
     fn run(&mut self, command: PreviewCommand, cx: &mut Cx<Preview>) {
@@ -592,6 +616,8 @@ impl Component for Preview {
             }
             PreviewCommand::Papered(Err(why)) => self.trouble = Some(why),
             PreviewCommand::Read => self.trouble = None,
+            PreviewCommand::Beside(Some((files, at))) => (self.files, self.at) = (files, at),
+            PreviewCommand::Beside(None) => {}
             PreviewCommand::Shared => self.look(cx),
         }
     }

@@ -209,7 +209,22 @@ impl Atlas {
             list,
             chooses: self.chooser.is_some(),
         };
-        let preview = Preview::new(self.common.clone(), Some(from), files, at);
+        self.show_preview(Some(from), files, at, cx);
+    }
+
+    /// Opens the window of the preview, in the place of the one before, with
+    /// `files` and that at `at` first.
+    pub(crate) fn show_preview(
+        &mut self,
+        from: Option<From>,
+        files: Vec<Arc<Item>>,
+        at: usize,
+        cx: &mut Cx<Atlas>,
+    ) {
+        if files.is_empty() {
+            return;
+        }
+        let preview = Preview::new(self.common.clone(), from, files, at);
         if let Some(before) = self.shown_preview.take() {
             cx.close_window_id(before);
         }
