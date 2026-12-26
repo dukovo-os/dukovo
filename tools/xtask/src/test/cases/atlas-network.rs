@@ -136,7 +136,8 @@ fn nas_is_on(vm: &mut Vm) -> Result<String, String> {
     vm.boot_peer()?;
     let nas = vm.peer()?;
     nas.expect("Boot complete.")?;
-    nas.expect("nastest: its key ")?;
+    // The command that says it stands in the log before.
+    nas.expect("spark[1]: nastest: its key ")?;
     let key = rest_of_line(nas)?;
     nas.expect("nastest: ready for alice")?;
     Ok(key)
