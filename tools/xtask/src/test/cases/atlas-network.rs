@@ -35,7 +35,7 @@ use super::session_sign_in::powers_off;
 
 /// What the other machine runs.
 const PEER_CMDLINE: &str =
-    "lockdep -- --services --posix --names --network /system/tests/posix/nastest";
+    "lockdep -- --services --posix --names --network --firewall /system/tests/posix/nastest";
 
 /// The test.
 pub const CASE: Case = Case {

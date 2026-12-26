@@ -3,13 +3,13 @@
 
 // The computer that the atlas-network boot test connects to (ADR 1231),
 // beside the machine with the desktop: Spark starts this as root with the
-// services, the names capability and the network. It names the computer
-// nas and makes the account of dana. `share set` shares a folder of
-// theirs with Windows computers and over NFS, and sshd(8) lets them in by
-// their password. It says the computer's host key, which the other machine
-// must have written down once it connected. Then it waits for what alice
-// writes from there, a file in each of the three ways, and checks that each
-// came whole and is dana's.
+// services, the names capability, the network and the firewall. It names
+// the computer nas and makes the account of dana. `share set` shares a
+// folder of theirs with Windows computers and over NFS, and sshd(8) lets
+// them in by their password. It says the computer's host key, which the
+// other machine must have written down once it connected. Then it waits
+// for what alice writes from there, a file in each of the three ways, and
+// checks that each came whole and is dana's.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,7 +71,6 @@ static void open_up(void) {
 	run("service sshd enable");
 	within(SERVICES_SECONDS, "test -s " HOST_KEY);
 	run("echo \"nastest: its key $(cut -d ' ' -f 2 " HOST_KEY ")\"");
-	printf("nastest: ready for alice\n");
 }
 
 // What alice wrote, in whichever way, is dana's.
@@ -89,6 +88,10 @@ int main(void) {
 	run("hostname nas && service discoverd restart");
 	RUN(account);
 	RUN(open_up);
+	// Alice does not wait for a computer that shares nothing.
+	if(check_failures > 0)
+		return check_end();
+	printf("nastest: ready for alice\n");
 	RUN(written);
 	return check_end();
 }
