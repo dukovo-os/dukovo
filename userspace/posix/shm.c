@@ -658,9 +658,8 @@ static void fault_around(void) {
 	long faults = check_page_faults() - before;
 	CHECK(matched == PAGES);
 	printf("%s: %ld faults for %d pages\n", check_name, faults, PAGES);
-	// Four runs of 16, or five where the mapping starts inside one, and
-	// one more at most for the C library's own memory.
-	CHECK(before >= 0 && faults >= PAGES / 16 && faults <= PAGES / 16 + 2);
+	// Four runs of 16, or five where the mapping starts inside one.
+	CHECK(before >= 0 && faults >= PAGES / 16 && faults <= PAGES / 16 + 1);
 	made[5 * PAGE + 1] = 'x';
 	CHECK(reader[5 * PAGE + 1] == 'x');
 	CHECK(munmap(reader, PAGES * PAGE) == 0 && munmap(made, PAGES * PAGE) == 0);
