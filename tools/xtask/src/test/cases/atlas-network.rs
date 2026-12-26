@@ -50,7 +50,8 @@ pub const CASE: Case = Case {
     image: TestImage::Plain,
     cpu_model: None,
     // A hub joins this machine's card, the cable and QEMU's user network,
-    // which gives both machines their addresses.
+    // which gives both machines their addresses and is then taken off
+    // ([`on_their_own`]).
     qemu: &[
         "-vga",
         "none",
@@ -92,8 +93,9 @@ const BY_SSH: &str = "/network/dana@nas:/tmp/media";
 const BY_NFS: &str = "/network/nas:/media";
 
 /// How long the screen is the same once the other machine has answered: it
-/// is looked for by two names, and shows a sheet for each answer.
-const ANSWERED: Duration = Duration::from_secs(4);
+/// is looked for by two names, of which the first takes 4 s, as no name
+/// server is there to answer, and shows a sheet for each answer.
+const ANSWERED: Duration = Duration::from_secs(7);
 
 /// How long Atlas may take for what has nothing to do with a computer that
 /// does not answer, with the time that a test's keys take.
@@ -140,6 +142,13 @@ fn nas_is_on(vm: &mut Vm) -> Result<String, String> {
     Ok(key)
 }
 
+/// Takes QEMU's user network off the hub, once both machines have their
+/// addresses from it: it takes what they send to each other for its own, and
+/// resets their connections in the other's name.
+fn on_their_own(vm: &mut Vm) -> Result<(), String> {
+    vm.monitor("set_link user0 off")
+}
+
 /// Waits until the screen was the same for as long as an answer of the other
 /// machine may take.
 fn answers(vm: &mut Vm) -> Result<(), String> {
@@ -165,6 +174,7 @@ fn answers(vm: &mut Vm) -> Result<(), String> {
 fn is_found(vm: &mut Vm) -> Result<(), String> {
     let finds = "[ $(discover _smb._tcp _sftp-ssh._tcp | grep -c '^nas ') = 2 ]";
     on_the_disk(vm, "found", finds, "echo nas")?;
+    on_their_own(vm)?;
     goes_to(vm, "~/w")?;
     vm.type_text("by-smb")?;
     keys(vm, &["ctrl-c"])?;
