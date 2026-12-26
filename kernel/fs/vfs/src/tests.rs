@@ -23,7 +23,7 @@ use crate::tmpfs::Tmpfs;
 use crate::view::AttachFlags;
 use crate::{
     APPEND, Access, AccessChange, Error, FileSystem, FsKind, FsRef, KArc, Kind, Node, NodeRef,
-    Result, Slice, SliceMut, Who, mem, want,
+    Result, Slice, SliceMut, Wanted, Who, mem, want,
 };
 
 /// The owner, group and mode of the directories, files and links the
@@ -1356,6 +1356,69 @@ fn a_sync_of_the_root_syncs_every_filesystem_and_of_another_directory_its_own() 
     vfs.unmount(&K, &root, "data").unwrap();
 }
 
+/// A filesystem on a disk with one clean page to drop, for which memory
+/// runs short as it syncs.
+struct Pressed {
+    inner: FsRef,
+    vfs: std::sync::Weak<Vfs>,
+    pages: AtomicUsize,
+    dropped_in_sync: AtomicUsize,
+}
+
+impl FileSystem for Pressed {
+    fn kind(&self) -> FsKind {
+        self.inner.kind()
+    }
+
+    fn root(&self) -> NodeRef {
+        self.inner.root()
+    }
+
+    fn info(&self) -> crate::FsInfo {
+        self.inner.info()
+    }
+
+    fn sync(&self) -> Result<()> {
+        let mut wanted = Wanted::new(usize::MAX);
+        self.vfs.upgrade().unwrap().shrink(&mut wanted);
+        assert!(!wanted.passed_over());
+        self.dropped_in_sync.fetch_add(wanted.dropped(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn shrink(&self, wanted: &mut Wanted) {
+        wanted.count(self.pages.swap(0, Ordering::Relaxed));
+    }
+}
+
+#[test]
+fn pages_go_while_an_unmount_syncs_and_none_are_looked_for_after_it() {
+    let vfs = std::sync::Arc::new(vfs());
+    let root = vfs.root();
+    let pressed = mem::arc(Pressed {
+        inner: tmpfs(1 << 20),
+        vfs: std::sync::Arc::downgrade(&vfs),
+        pages: AtomicUsize::new(1),
+        dropped_in_sync: AtomicUsize::new(0),
+    })
+    .unwrap();
+    for place in ["disk", "again"] {
+        vfs.make_directory(&K, &root, place, DIR).unwrap();
+        vfs.mount(&K, &root, place, pressed.clone(), "sdb1", false).unwrap();
+    }
+    let shrinks = |pages| {
+        pressed.pages.store(pages, Ordering::Relaxed);
+        let mut wanted = Wanted::new(usize::MAX);
+        vfs.shrink(&mut wanted);
+        wanted.dropped() == pages
+    };
+    vfs.unmount(&K, &root, "disk").unwrap();
+    assert_eq!(pressed.dropped_in_sync.load(Ordering::Relaxed), 1);
+    assert!(shrinks(2), "it is still mounted once");
+    vfs.unmount(&K, &root, "again").unwrap();
+    assert!(!shrinks(2), "it is mounted nowhere");
+}
+
 #[test]
 fn mounts_join_filesystems() {
     let vfs = vfs();
@@ -2204,7 +2267,7 @@ proptest! {
                     prop_assert!(!cache.is_dirty());
                 }
                 FileOp::Shrink => {
-                    cache.shrink(usize::MAX, &disk);
+                    cache.shrink(&mut Wanted::new(usize::MAX), &disk);
                 }
             }
             prop_assert_eq!(cache.size(), model.len() as u64);
@@ -2214,7 +2277,7 @@ proptest! {
         }
         // After a sync and dropping every page, the disk alone has it.
         cache.sync(&disk).unwrap();
-        cache.shrink(usize::MAX, &disk);
+        cache.shrink(&mut Wanted::new(usize::MAX), &disk);
         prop_assert_eq!(cache.pages(), 0);
         let mut out = std::vec![0u8; model.len()];
         let n = cache.read(0, &mut SliceMut(&mut out[..]), &disk).unwrap();
@@ -2309,7 +2372,7 @@ fn a_write_from_a_bad_buffer_makes_up_nothing() {
     let old: Vec<u8> = (0..3 * 4096 - 50).map(|i| (i % 251) as u8).collect();
     assert_eq!(cache.write(0, &Slice(&old), &disk), Ok(old.len()));
     cache.sync(&disk).unwrap();
-    cache.shrink(usize::MAX, &disk);
+    cache.shrink(&mut Wanted::new(usize::MAX), &disk);
     let bad = |skew, made: Vec<bool>, data| LazyIn {
         data,
         skew,
@@ -2348,7 +2411,7 @@ fn a_write_from_a_bad_buffer_makes_up_nothing() {
     let n = cache.read(0, &mut SliceMut(&mut out[..]), &disk).unwrap();
     assert_eq!(&out[old.len()..n], &[0u8; 50][..]);
     cache.sync(&disk).unwrap();
-    cache.shrink(usize::MAX, &disk);
+    cache.shrink(&mut Wanted::new(usize::MAX), &disk);
     let n = cache.read(0, &mut SliceMut(&mut out[..]), &disk).unwrap();
     assert_eq!(&out[..old.len()], &expected[..]);
     assert_eq!(&out[old.len()..n], &[0u8; 50][..]);

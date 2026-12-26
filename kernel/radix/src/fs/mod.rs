@@ -80,7 +80,7 @@ use radix_mm::{FRAMES, Kmalloc, PAGE_SIZE};
 use radix_sync::{Mutex, Once, SpinLock};
 use radix_vfs::mount::{Location, OpenFlags, Vfs};
 use radix_vfs::writes::Writer;
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, FsRef, Kind, NodeRef, Who, mem};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, FsRef, Kind, NodeRef, Wanted, Who, mem};
 
 use crate::Arch;
 use crate::user::names::Identity;
@@ -1508,8 +1508,8 @@ impl FileSystem for Subtree {
         self.inner.is_due()
     }
 
-    fn shrink(&self, max: usize) -> usize {
-        self.inner.shrink(max)
+    fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.shrink(wanted);
     }
 
     fn light_drops(&self) -> bool {

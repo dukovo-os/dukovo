@@ -85,6 +85,13 @@ impl RenderThread {
         self.handover.waker()
     }
 
+    /// Keeps to itself from now on how its frames went, for a test that
+    /// sets the clock the UI thread reads: the frames go by the real one.
+    #[cfg(test)]
+    pub(crate) fn keeps_its_times(&mut self) {
+        self.timelines = Timelines::default();
+    }
+
     /// The recent frames of `window`, oldest first.
     pub(crate) fn timeline(&self, window: WindowId) -> Vec<Record> {
         let timelines = self.timelines.lock().unwrap_or_else(PoisonError::into_inner);

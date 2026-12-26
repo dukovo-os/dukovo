@@ -18,7 +18,7 @@ use std::string::ToString;
 use std::vec;
 use std::vec::Vec;
 
-use radix_vfs::{Error, FileSystem, SliceMut};
+use radix_vfs::{Error, FileSystem, SliceMut, Wanted};
 
 use super::files::{contents, mount, noise, same_tree};
 use super::{XorShift, mkfs, open, scratch};
@@ -510,7 +510,9 @@ fn reads_compressed_files_as_linux_made_them() {
         }
         // Memory pressure drops the workspace, and the next read makes it
         // again.
-        assert!(fs.shrink(usize::MAX) > 0);
+        let mut wanted = Wanted::new(usize::MAX);
+        fs.shrink(&mut wanted);
+        assert!(wanted.dropped() > 0);
         assert!(contents(&*file, 4096).unwrap() == text, "{option}");
     }
     std::fs::remove_dir_all(dir).unwrap();

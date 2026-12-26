@@ -382,8 +382,10 @@ fn frames_charts_the_last_frames_of_the_window() {
     let lines = show(&mut app, "Frames");
     assert!(!lines.is_empty(), "the window drew at least its first frame");
     assert!(lines.iter().all(|line| line.starts_with("Frame ")), "{lines:?}");
-    let first = lines[0].clone();
-    choose(&mut app, &first);
+    // The keys choose the line: the frames are drawn by the real clock, and
+    // one that is told of late moves the lines away from a pointer.
+    app.press("Tab Tab Home");
+    look(&mut app);
     app.expect(Role::Label, "Layout");
 }
 
