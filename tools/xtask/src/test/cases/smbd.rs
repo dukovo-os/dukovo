@@ -40,7 +40,7 @@ pub const CASE: Case = Case {
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // Every service, as on a machine, netd setting the card up by DHCP.
-    cmdline: "lockdep -- --services --posix --names --network /system/tests/posix/smbdtest",
+    cmdline: "lockdep -- --services --posix --names --network --firewall /system/tests/posix/smbdtest",
     cpus: 2,
     memory: "1G",
     reboot: false,

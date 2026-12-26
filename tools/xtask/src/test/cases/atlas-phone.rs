@@ -120,7 +120,8 @@ const TO_THE_PHONE: &str =
     "clear; until cd /phones/*/Storage 2> /dev/null; do sleep 1; done; pwd; ls; ";
 
 /// Bob, at console 2, reads and deletes files on the phone, and sees one
-/// that comes.
+/// that comes. The phone has its files deleted but not changed, so `rm`
+/// would ask first.
 fn bob_uses_it(vm: &mut Vm, digest: &str) -> Result<(), String> {
     vm.press(&["ctrl-alt-f2"])?;
     answer_prompt(vm, "Name:", "bob")?;
@@ -128,7 +129,7 @@ fn bob_uses_it(vm: &mut Vm, digest: &str) -> Result<(), String> {
     let read = format!(
         "{TO_THE_PHONE} cat Download/note.txt; \
          echo \"sizes $(ls -l DCIM/Camera | grep -c -e {PHOTO} -e {VIDEO})\"; \
-         sha256sum DCIM/Camera/one.jpg; rm Download/note.txt; echo \"removed $?\""
+         sha256sum DCIM/Camera/one.jpg; rm -f Download/note.txt; echo \"removed $?\""
     );
     run_within(vm, &read, 60)?;
     vm.expect_screen(&[

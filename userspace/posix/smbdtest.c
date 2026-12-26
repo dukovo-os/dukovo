@@ -2,23 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 // What the smbd boot test runs (ADR 0228): Spark starts it as root with
-// the services, authd(8) among them, the names capability and the
-// network. It makes alice's account with user(8), sets her sharing
-// password with share(1) as root, and then, as alice, she changes it
-// given her login password and not without it, shares nothing and reads
-// no sharing password. It shares a folder of her home twice, to read and
-// write and only to read, and share(1) refuses a name that is taken or
-// cannot be a share's, a folder that is not there, and a share that is
-// not there to remove. `share on` starts smbd(8) on port 445; the host's
-// smbclient, which QEMU forwards a port of the host's loopback to it,
-// lists the shares, copies files both ways, makes a folder, and is
+// the services, authd(8) among them, the names capability, the firewall
+// and the network. It makes alice's account with user(8), sets her
+// sharing password with share(1) as root, and then, as alice, she changes
+// it given her login password and not without it, shares nothing and
+// reads no sharing password. It shares a folder of her home twice, to
+// read and write and only to read, and share(1) refuses a name that is
+// taken or cannot be a share's, a folder that is not there, and a share
+// that is not there to remove. `share on` starts smbd(8) on port 445; the
+// host's smbclient, which QEMU forwards a port of the host's loopback to
+// it, lists the shares, copies files both ways, makes a folder, and is
 // refused a wrong password, a write to the read-only share and SMB 1.
 // When the host's last file is there, the test checks what the host
 // wrote, as alice's, and the sign-ins last(1) and lastb(1) show; then
 // `share off` stops smbd and closes the port, and the shares and the
-// sharing password are taken away again. Last, `share set` shares a folder
-// in one command, with port 445 open to the computer's own network alone,
-// and `share remove` closes it all again (ADR 1265).
+// sharing password are taken away again. Last, `share set` shares a
+// folder in one command, with port 445 open to the computer's own network
+// alone, and `share remove` closes it all again (ADR 1265).
 
 #include <arpa/inet.h>
 #include <fcntl.h>
