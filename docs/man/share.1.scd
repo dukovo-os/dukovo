@@ -46,7 +46,8 @@ on.
 list. A share's name is what the PC asks for, in any case: up to 80
 characters, none of *\\ / : \* ? " < > | [ ] ; = + ,*, not starting or
 ending with a space, and not *IPC$*. A folder may be shared under more
-than one name.
+than one name. Each person has a _/tmp_ of their own, so a PC does not
+find a folder that is shared from there; *share* then says so.
 
 *--nfs* serves the share over NFS to the machines on _network_, as
 _192.168.1.0/24_ or _fd00::/64_, or to one machine by its address: once

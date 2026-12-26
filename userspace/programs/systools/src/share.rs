@@ -262,6 +262,17 @@ fn access(share: &Share) -> &'static str {
     if share.read_only { "read-only" } else { "read-write" }
 }
 
+/// Says that `share` is shared now, and if nobody finds its folder.
+fn say_shared(share: &Share) {
+    println!("Shared {} as {}, {}.", share.folder, share.name, access(share));
+    if share.smb && Path::new(&share.folder).starts_with("/tmp") {
+        println!(
+            "Nobody finds it from a PC: each person who signs in has a /tmp of their own. Share a \
+             folder that is elsewhere."
+        );
+    }
+}
+
 /// `share set`.
 fn set(args: &mut Args) -> Result<i32, Fail> {
     let share = described(args, "set")?;
@@ -272,7 +283,7 @@ fn set(args: &mut Args) -> Result<i32, Fail> {
     let change = serving::Change::to(&all, Some(&here))?;
     // What a PC asks for is there before it can ask.
     write(shares::PATH, &all.to_toml(), 0o644)?;
-    println!("Shared {} as {}, {}.", share.folder, share.name, access(&share));
+    say_shared(&share);
     for (port, networks) in change.make()? {
         let networks: Vec<String> =
             networks.iter().map(|(address, prefix)| format!("{address}/{prefix}")).collect();
@@ -287,7 +298,7 @@ fn add(args: &mut Args) -> Result<i32, Fail> {
     let mut all = read()?;
     all.add(share.clone()).map_err(fail)?;
     write(shares::PATH, &all.to_toml(), 0o644)?;
-    println!("Shared {} as {}, {}.", share.folder, share.name, access(&share));
+    say_shared(&share);
     if !is_on(SERVICE) {
         println!("Sharing is off; `share on` turns it on.");
     }

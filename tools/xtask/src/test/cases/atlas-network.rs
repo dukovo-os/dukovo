@@ -89,7 +89,7 @@ const PASSWORD: &str = "painted roses";
 
 /// The shared folder in each of the three ways.
 const BY_SMB: &str = "/network/nas/media";
-const BY_SSH: &str = "/network/dana@nas:/tmp/media";
+const BY_SSH: &str = "/network/dana@nas:/users/media";
 const BY_NFS: &str = "/network/nas:/media";
 
 /// How long the screen is the same once the other machine has answered: it
@@ -181,6 +181,8 @@ fn is_found(vm: &mut Vm) -> Result<(), String> {
     goes_to(vm, "network")?;
     vm.type_text("nas")?;
     comes_up(vm, |vm| vm.press(&["ret"]))?;
+    // It says first that it connects.
+    answers(vm)?;
     keys(vm, &["shift-tab", "ctrl-a"])?;
     vm.type_text("dana\t")?;
     vm.type_text("not the password\n")?;

@@ -18,9 +18,10 @@
 #include "authd.h"
 #include "check.h"
 
-// The folder that is shared. It is in /tmp, as the /users of a machine
-// without a disk is in its root, which holds at most a megabyte.
-#define MEDIA "/tmp/media"
+// The folder that is shared. It is not in /tmp, of which each person has
+// their own. Its files are small: without a disk /users is in the root,
+// which holds at most a megabyte.
+#define MEDIA "/users/media"
 #define HOST_KEY "/system/state/sshd/ssh_host_ed25519_key.pub"
 // How long this machine's own services may take, and alice, in seconds.
 #define SERVICES_SECONDS 60
