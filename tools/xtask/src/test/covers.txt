@@ -101,6 +101,7 @@ atlas-inside userspace/programs/file-worker/ userspace/programs/file-inside/
 atlas-inside userspace/programs/file-versions/ userspace/programs/docd/src/looks.rs
 atlas-inside userspace/programs/docd/src/looks/ userspace/programs/sysapi/src/walls.rs
 atlas-inside userspace/programs/atlas/ userspace/programs/file-job/
+atlas-inside userspace/launchers/preview.toml
 atlas-network userspace/programs/remote-files/ userspace/programs/folder-server/
 atlas-network userspace/programs/sftp/ userspace/programs/smb/ userspace/programs/nfs/
 atlas-network userspace/programs/smbd/ userspace/programs/nfsd/ userspace/programs/sshd/

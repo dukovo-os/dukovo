@@ -372,13 +372,32 @@ impl App {
         self
     }
 
+    /// Makes one window with `open` for all the files and links of one
+    /// request, where `open` gives one, as for pictures that are opened at
+    /// once and looked at one after the other. What it gives no window goes
+    /// the ways of [`App::opens_files`], [`App::opens_links`] and
+    /// [`App::on_open`]. An app started so opens that window and not its
+    /// first.
+    ///
+    /// `open` runs on the UI thread and so decides by the names alone, not
+    /// by what a disk or the network says of them.
+    #[must_use]
+    pub fn opens_together<C: Component, W: IntoWindow<C>>(
+        mut self,
+        open: impl Fn(&Opened) -> Option<W> + 'static,
+    ) -> App {
+        self.opens.together_with(move |opened| open(opened).map(IntoWindow::into_window));
+        self
+    }
+
     /// Makes a command with `make` of the files and links the app is
     /// opened with, one for each request, and sends it to the component of
     /// [`App::window`], in the window the person used last, or to a model
     /// of the app: `.on_open(NotesCommand::Opened)`. A command that starts
     /// the app comes once the window has started. In an app with
     /// [`App::opens_files`] too, only the links come here, and with
-    /// [`App::opens_links`] those that it gives no window.
+    /// [`App::opens_links`] or [`App::opens_together`] those that they give
+    /// no window.
     ///
     /// The command is `#[command(internal)]`: only the system sends it. It
     /// belongs to the person's chain, but for a link that was followed in

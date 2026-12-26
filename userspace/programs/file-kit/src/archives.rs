@@ -108,11 +108,14 @@ pub fn named(name: &str, format: Format) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use file_work::archive::Format;
 
     use super::{KINDS, name_for, named, unpacking, unpacks};
     use crate::kinds::{self, Kind};
     use crate::list::What;
+    use crate::opening::PREVIEW;
     use crate::scratch::said;
 
     fn kind(name: &str) -> Kind {
@@ -153,6 +156,25 @@ mod tests {
         for name in KINDS {
             assert!(file_types::system().by_type(name).is_some(), "{name}");
         }
+    }
+
+    #[test]
+    fn the_system_s_preview_opens_each_that_apps_open() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+        let (all, _) = launchers::system_openers(&folder);
+        let (_, opens) = all.iter().find(|(own, _)| own.launcher.id == PREVIEW).unwrap();
+        let types = opens.iter().flat_map(|opens| &opens.types).map(|name| name.0.as_str());
+        let types: Vec<&str> = types.filter(|name| !name.ends_with("/*")).collect();
+        let has_apps = |name: &str| {
+            let kind = file_types::system().by_type(name);
+            kind.is_some_and(|kind| kind.has_apps() && kind.name() == name)
+        };
+        for name in &types {
+            assert!(has_apps(name), "{name}");
+        }
+        let is_archive = |name: &&str| !name.starts_with("text/") && !name.starts_with("image/");
+        let archives: Vec<_> = types.into_iter().filter(is_archive).collect();
+        assert_eq!(archives, KINDS.into_iter().filter(|name| has_apps(name)).collect::<Vec<_>>());
     }
 
     #[test]

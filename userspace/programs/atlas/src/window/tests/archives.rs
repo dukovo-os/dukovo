@@ -6,6 +6,7 @@
 
 use file_kit::menus::Does;
 use file_kit::work::Docd;
+use file_work::apps::Manage;
 use file_work::archive::{Format, Pack, Password, Trouble};
 use file_work::ask::{Answer, Ask, Work};
 use file_work::inside::{self, Nothing};
@@ -34,6 +35,7 @@ fn at_papers(
     let docd = Played::new(home, move |ask| match ask {
         Ask::Do(work) => answer(work),
         Ask::Inside(_) => vec![Answer::Inside(inside::Answer::Nothing(Nothing::Damaged))],
+        Ask::Manage(Manage::Open(open)) => vec![in_preview(open)],
         _ => Vec::new(),
     });
     let common = home.common().served_by(Docd::new(docd.socket.clone()));
@@ -180,4 +182,25 @@ fn an_archive_that_would_write_outside_is_told_of_and_can_go() {
     app.find_containing(Role::Label, "The other 38 are in fonts.");
     app.click(Role::Button, "Move all of it to the Trash");
     assert_eq!(work(&docd), (Act::Trash, vec![Item::new(fonts)]));
+}
+
+#[test]
+fn files_that_no_app_opens_show_in_one_preview_as_they_were_chosen() {
+    let home = papers();
+    let (mut app, _docd) = at_papers(&home, |_| Vec::new());
+    does(&mut app, &["budget.txt", "notes.txt"], Does::Open);
+    app.settle();
+    assert_eq!((app.windows(), app.window(1).title()), (2, "budget.txt".into()));
+    app.find_containing(Role::Label, "1 of 2");
+    app.press("Right");
+    app.settle();
+    assert_eq!(app.window(1).title(), "notes.txt");
+    // One that is opened alone goes on through the whole folder.
+    app.window(0);
+    app.double_click(Role::Row, "fonts.zip");
+    app.settle();
+    assert_eq!((app.windows(), app.window(1).title()), (2, "fonts.zip".into()));
+    app.press("Left");
+    app.settle();
+    assert_eq!(app.window(1).title(), "budget.txt");
 }

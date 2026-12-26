@@ -97,8 +97,10 @@ and `links()`.
 ```
 
 `.opens_links(open)` gives a window to each link that `open` returns one for, as for a page of
-the app that has a window of its own. It is called once for each kind of window. Arguments that
-begin with `-` are the app's own, from `std::env::args_os`; after `--` everything is a file.
+the app that has a window of its own. It is called once for each kind of window.
+`.opens_together(open)` gives one window to all the files and links of one request that `open`
+returns one for, as for pictures that are looked at one after the other. Arguments that begin with
+`-` are the app's own, from `std::env::args_os`; after `--` everything is a file.
 
 The app says in its `bundle.toml` which files those are. Then it is one of
 the apps under **Open with** in Atlas, and a person can have it open such

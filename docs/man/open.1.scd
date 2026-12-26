@@ -49,7 +49,8 @@ turn:
 
 . what you chose
 . what an administrator chose for everyone
-. the programs of Dukovo's own
+. the programs of Dukovo's own: *atlas*(1) shows pictures, texts and archives in
+  its preview
 . of your apps, the one that was installed first
 
 An app that opens the very kind goes before one that opens what it is a kind
@@ -113,6 +114,7 @@ $ open --explain notes.md
 /users/dana/notes.md: Markdown document (text/markdown)
   Opens in Notes (org.example.notes/main): you chose it.
   Open with: nano, in a terminal
+  Open with: Preview (preview), to look at
 $ open --default .md nano
 $ open --with nano /users/dana/backup.sh
 ```

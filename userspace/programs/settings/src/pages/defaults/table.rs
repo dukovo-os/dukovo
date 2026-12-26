@@ -15,6 +15,7 @@ use dukui::Text;
 use dukui::prelude::*;
 use dukui::text::contains;
 use file_kit::kinds::Kind as Words;
+use file_kit::opening::PREVIEW;
 use file_types::{Acts, Class, system};
 use launchers::openers::{Opener, Openers, Step};
 
@@ -95,6 +96,12 @@ impl Task {
             Task::Archives => class == Some(Class::Archive),
         }
     }
+
+    /// Whether `app` is one for it. The system's preview shows the text of a
+    /// web page, which is no way to look at the web.
+    fn is_for(self, app: &Opener) -> bool {
+        self != Task::Web || app.launcher != PREVIEW
+    }
 }
 
 /// What opens the kinds of a [`Task`] by itself.
@@ -102,9 +109,9 @@ impl Task {
 pub(super) enum Opened<'a> {
     /// Nothing does.
     Nothing,
-    /// This app, those of them that anything opens.
+    /// This app, most of those that anything opens.
     By(&'a Opener),
-    /// More than one app, each some of them.
+    /// More than one app, none of them most.
     BySeveral,
 }
 
@@ -252,19 +259,26 @@ impl Table {
 
     /// The apps that open something of `task`, each once, by its name.
     pub(super) fn apps_for(&self, task: Task) -> Vec<&Opener> {
-        let mut apps: Vec<&Opener> = self.of_task(task).flat_map(|kind| &kind.apps).collect();
+        let apps = self.of_task(task).flat_map(|kind| &kind.apps);
+        let mut apps: Vec<&Opener> = apps.filter(|app| task.is_for(app)).collect();
         apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.launcher.clone()));
         apps.dedup_by(|one, before| one.launcher == before.launcher);
         apps
     }
 
-    /// What opens the files of `task` by itself.
+    /// What opens the files of `task` by itself: the app that has more than
+    /// half of their kinds. Another one's few are in the list by kind.
     pub(super) fn opens(&self, task: Task) -> Opened<'_> {
-        let mut firsts = self.of_task(task).filter_map(Kind::first);
-        match firsts.next() {
-            None => Opened::Nothing,
-            Some(app) if firsts.all(|its| its.launcher == app.launcher) => Opened::By(app),
-            Some(_) => Opened::BySeveral,
+        let firsts = self.of_task(task).filter_map(Kind::first);
+        let firsts: Vec<&Opener> = firsts.filter(|app| task.is_for(app)).collect();
+        let has_most = |app: &&&Opener| {
+            let its = firsts.iter().filter(|first| first.launcher == app.launcher);
+            its.count() * 2 > firsts.len()
+        };
+        match firsts.iter().find(has_most) {
+            Some(app) => Opened::By(app),
+            None if firsts.is_empty() => Opened::Nothing,
+            None => Opened::BySeveral,
         }
     }
 
@@ -311,11 +325,12 @@ impl Table {
     }
 
     /// The apps that open something by themselves, by their names, each with
-    /// the kinds that it opens: those with an ending first.
+    /// the kinds that it opens: those with an ending first. What the system
+    /// has for a kind until somebody chooses is left out.
     pub(super) fn by_app(&self) -> Vec<(&Opener, Vec<&Kind>)> {
         let mut apps: BTreeMap<(String, &str), (&Opener, Vec<&Kind>)> = BTreeMap::new();
         for kind in &self.kinds {
-            if let Some(app) = kind.first() {
+            if let Some(app) = kind.first().filter(|app| app.step != Some(Step::System)) {
                 let key = (app.name.to_lowercase(), app.launcher.as_str());
                 apps.entry(key).or_insert_with(|| (app, Vec::new())).1.push(kind);
             }
@@ -371,6 +386,7 @@ mod tests {
             opened("text/x-shellscript", vec![nano(Some(Step::Person))]),
             opened("image/png", vec![look(Some(Step::System)), draw(None)]),
             opened("image/gif", vec![look(None)]),
+            opened("text/html", vec![app(PREVIEW, "Preview", Some(Step::System))]),
             opened("https", vec![app("web", "Web", Some(Step::First))]),
             opened("application/x-odd", vec![draw(Some(Step::First))]),
         ])
@@ -385,6 +401,7 @@ mod tests {
         let mut table = table();
         assert!(matches!(table.opens(Task::Pictures), Opened::By(app) if app.name == "Look"));
         assert!(matches!(table.opens(Task::Web), Opened::By(app) if app.name == "Web"));
+        assert_eq!(table.apps_for(Task::Web).len(), 1, "a page is no text to be looked at");
         assert_eq!(table.opens(Task::Archives), Opened::Nothing);
         let apps = table.apps_for(Task::Pictures);
         assert_eq!(apps.iter().map(|app| &*app.name).collect::<Vec<_>>(), ["Draw", "Look"]);
@@ -394,6 +411,9 @@ mod tests {
         let gif = table.kinds.iter_mut().find(|kind| kind.name == "image/gif").unwrap();
         gif.apps = vec![app("draw", "Draw", Some(Step::First))];
         assert_eq!(table.opens(Task::Pictures), Opened::BySeveral);
+        let jpeg = table.kinds.iter_mut().find(|kind| kind.name == "image/jpeg").unwrap();
+        jpeg.apps = vec![app("draw", "Draw", Some(Step::First))];
+        assert!(matches!(table.opens(Task::Pictures), Opened::By(app) if app.name == "Draw"));
     }
 
     #[test]
@@ -429,7 +449,7 @@ mod tests {
             let (_, kinds) = by_app.iter().find(|(app, _)| app.name == name).unwrap();
             names(kinds)
         };
-        assert_eq!(by_app.len(), 4);
+        assert_eq!(by_app.len(), 3, "{by_app:?}");
         assert_eq!(of("nano"), ["text/x-shellscript"]);
         assert_eq!(of("Draw"), ["application/x-odd"]);
         let web = by_app.iter().find(|(app, _)| app.name == "Web").unwrap();

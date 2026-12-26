@@ -68,10 +68,11 @@ fn name(app: &Opener, systems: bool) -> Text {
 
 /// The box that shows `now` and offers `apps`, and before them `now` if it
 /// is no app, after them that the system's choice counts again if `chosen`.
+/// Where there is room for it, as `is_wide` says, the system's own say so.
 fn choices(
     now: &str,
     apps: &[&Opener],
-    chosen: bool,
+    (chosen, is_wide): (bool, bool),
     label: &Text,
     make: impl Fn(String) -> DefaultsCommand,
 ) -> Element<DefaultsCommand> {
@@ -86,7 +87,7 @@ fn choices(
             SYSTEMS => t!("defaults-systems"),
             launcher => {
                 let app = apps.iter().find(|app| app.launcher == launcher);
-                app.map_or_else(|| Text::data(launcher), |app| name(app, true))
+                app.map_or_else(|| Text::data(launcher), |app| name(app, is_wide))
             }
         })
         .combo()
@@ -107,7 +108,7 @@ fn tasks(table: &Table) -> Element<DefaultsCommand> {
         };
         let chosen = !table.chosen_of(task).is_empty();
         let make = move |word| DefaultsCommand::Task(task, word);
-        let choice = choices(now, &apps, chosen, &task.words(), make);
+        let choice = choices(now, &apps, (chosen, true), &task.words(), make);
         Some(labeled(Some(&task.words()), choice.width(Length::Fixed(COMBO))).key(task))
     });
     let folders = labeled(Some(&t!("defaults-folders")), text(t!("atlas")).into_element());
@@ -139,7 +140,7 @@ fn kind_row(kind: &Kind) -> Element<DefaultsCommand> {
         let apps: Vec<&Opener> = kind.apps.iter().collect();
         let its = kind.name.clone();
         let make = move |word| DefaultsCommand::Kind(its.clone(), word);
-        choices(now, &apps, kind.is_chosen(), &kind.words, make)
+        choices(now, &apps, (kind.is_chosen(), false), &kind.words, make)
     };
     let row = row![
         decorative(kind.icon).width(Length::Fixed(ICON)).height(Length::Fixed(ICON)),

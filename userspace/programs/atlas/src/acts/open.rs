@@ -137,11 +137,6 @@ impl Atlas {
             return;
         }
         let chosen = self.chosen_with_paths();
-        let looked_into = |item: &Item| self.common.get().openers().is_looked_into(item.kind);
-        if !chosen.is_empty() && chosen.iter().all(|(item, _)| looked_into(item)) {
-            self.preview(cx);
-            return;
-        }
         let is_one = chosen.len() == 1;
         let files = chosen.into_iter().filter_map(|(item, path)| {
             // An app gets all that it opens at once, in one window.
@@ -161,11 +156,6 @@ impl Atlas {
         }
         if self.chooser.is_some() {
             self.open_in_chooser(&[Arc::clone(key)], cx);
-            return;
-        }
-        if pane.get(key).is_some_and(|item| self.common.get().openers().is_looked_into(item.kind)) {
-            self.halves_mut().used_mut().point_to(vec![Arc::clone(key)], cx);
-            self.preview(cx);
             return;
         }
         let folder = pane.path().unwrap_or("/");

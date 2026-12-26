@@ -951,6 +951,7 @@ atlas-preview-packed = { $count ->
 atlas-preview-packed-more = More than { $count } things, { $size }
 atlas-preview-earlier = Put it back or copy it first to open it
 atlas-preview-trash = Put it back first, then it can be opened
+atlas-preview-no-app = No app here opens this by itself. Choose one with “Open with”
 atlas-preview-unknown = No preview for this kind
 atlas-preview-program = This is a program
 atlas-preview-damaged = This file is damaged

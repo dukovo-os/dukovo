@@ -9,9 +9,12 @@
 //! computer, the Trash, the Trash with the question whether to empty it, the
 //! work under way, and the sheet that connects to another computer
 //! (`atlas://home`, `atlas://computer`, `atlas://trash`,
-//! `atlas://empty-trash`, `atlas://work`, `atlas://connect`). With `atlas://by-size` the folders
-//! named beside it open with the largest first, and with `atlas://bring-in`
-//! the photos of the phones they are on are brought in.
+//! `atlas://empty-trash`, `atlas://work`, `atlas://connect`). With
+//! `atlas://by-size` the folders named beside it open with the largest first,
+//! and with `atlas://bring-in` the photos of the phones they are on are brought
+//! in. With `atlas://preview` the files named beside it open in one window of
+//! the preview: that is the system's own launcher for pictures, texts and
+//! archives (launchers(5)).
 //!
 //! `atlas://search?WORDS` opens the search for what was typed in the Super
 //! menu. Four more links are for the desktop, which has work done on files
@@ -49,6 +52,8 @@ const ID: &str = "org.dukovo.atlas";
 const BY_SIZE: &str = "by-size";
 /// The link that brings in photos from the phones that folders are on.
 const BRING_IN: &str = "bring-in";
+/// The link that has files open in the preview.
+const PREVIEW: &str = "preview";
 
 /// Runs Atlas until its last window is closed, and longer while a drive is
 /// being ejected or an AI client has work done: what comes of that is still
@@ -98,6 +103,11 @@ pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
             Some(locked::window(common, docd, job.parse().ok()?))
         })
         .opens_links(|link| (own(link)? == choosing::LINK).then(|| choosing::of_link(link))?)
+        .opens_together(|opened| {
+            let is_asked = opened.links().iter().any(|link| own(link) == Some(PREVIEW));
+            let paths = || opened.files().iter().filter_map(path_of).collect::<Vec<_>>();
+            is_asked.then(|| asked::preview_of(&paths()))?
+        })
         .on_open(AtlasCommand::Came)
         .stays_while(Files::has_work)
 }

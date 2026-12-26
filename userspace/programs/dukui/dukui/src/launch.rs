@@ -104,7 +104,7 @@ pub(crate) fn own_arguments() -> Vec<OsString> {
 /// is a link; and the rest are files that are not there, which the app
 /// finds as it reads them, or makes. An argument that begins with `-` is
 /// the app's own to read, up to a `--`.
-fn opened(arguments: impl Iterator<Item = OsString>) -> Opened {
+pub(crate) fn opened(arguments: impl Iterator<Item = OsString>) -> Opened {
     let mut opened = Opened::default();
     let mut only_names = false;
     for argument in arguments {

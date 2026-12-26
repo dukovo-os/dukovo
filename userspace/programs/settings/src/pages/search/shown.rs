@@ -108,6 +108,15 @@ fn name(places: &Places, path: &str) -> Text {
     }
 }
 
+/// The icon of the folder `path`: people for one that several of them share.
+fn icon(places: &Places, path: &str) -> &'static str {
+    let is_shared = |folder| places.place(folder) == Some(Place::Shared);
+    match split(path) {
+        Some((folder, _)) if is_shared(folder) => Place::Users.icon(),
+        _ => places.icon(path),
+    }
+}
+
 /// The folders that programs fill.
 fn built(said: Text, there: bool, why: Option<Text>) -> Folder<IndexCommand> {
     let words = if there { t!("startup-remove") } else { t!("index-put-in") };
@@ -142,7 +151,7 @@ fn in_it(store: &Store, places: &Places) -> Element<IndexCommand> {
     let built = store.is_on(BUILT).then(|| built(what.clone(), true, why.clone()));
     let added = list(store, ADD).into_iter().map(|path| Folder {
         key: path.clone(),
-        icon: places.icon(&path),
+        icon: icon(places, &path),
         name: name(places, &path),
         said: vec![what.clone()],
         acts: vec![(t!("startup-remove"), IndexCommand::TakeOut(path))],
@@ -165,7 +174,7 @@ fn out_of_it(store: &Store, places: &Places) -> Element<IndexCommand> {
     };
     let left_out = list(store, SKIP).into_iter().map(|path| Folder {
         key: path.clone(),
-        icon: places.icon(&path),
+        icon: icon(places, &path),
         name: name(places, &path),
         said: vec![t!("index-you-left")],
         acts: vec![(t!("startup-remove"), IndexCommand::PutIn(path))],

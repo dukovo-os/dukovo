@@ -80,7 +80,7 @@ pub use counting::inside;
 use fitting::Pattern;
 pub use item::{Access, Facts, Found, FoundIn, InTrash, Inside, Item, Leads, May, There, What};
 use line::Line;
-pub use named::{at, in_full};
+pub use named::{at, beside, in_full};
 pub use news::News;
 use news::Told;
 use only::Shows;

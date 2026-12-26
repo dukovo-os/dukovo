@@ -61,9 +61,10 @@ These have a new window of their own each time:
 	The window with the work under way, which comes forward if it is
 	open.
 
-With *atlas://by-size* beside them, folders open with the largest first, and
-with *atlas://bring-in* beside the folder of a phone, _/phones/NAME_, the window
-that brings in its photos opens.
+With *atlas://by-size* beside them, folders open with the largest first, with
+*atlas://preview* files show in one window of the preview, and with
+*atlas://bring-in* beside the folder of a phone, _/phones/NAME_, the window that
+brings in its photos opens.
 *atlas://choose/*_N_, *atlas://names/*_N_, *atlas://following/*_N_ and
 *atlas://do/*... are for the desktop, which opens the chooser of files and what
 *docd*(8) has to ask the person by them.
@@ -75,9 +76,11 @@ to a _--_, after which every argument is a _place_.
 
 A file opens with the app that is chosen for its kind (*open*(1)): by the person
 in _Open with_, or in *settings*(1) on the page _Default apps_, else by an
-administrator for everyone, else the first app that was installed for it. The
-app is handed that file and nothing else of yours. Where no app opens the kind,
-Atlas says so and offers what there is to do. Programs never start by a double
+administrator for everyone. Until somebody chooses, pictures, texts and archives
+open in the preview, where the arrow keys go on to the next file of the folder,
+and other kinds in the first app that was installed for them. The app is handed
+that file and nothing else of yours. Where no app opens the kind, Atlas says so
+and offers what there is to do. Programs never start by a double
 press: a window says what the program is and where it came from, and has it
 started. A file that ends in _.dkv_ is an app, and opens the window that
 installs it.

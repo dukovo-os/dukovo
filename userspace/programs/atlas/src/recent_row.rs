@@ -25,7 +25,6 @@ use crate::kept::KeptCommand;
 use crate::listed::Listed;
 use crate::look::{Face, Ground, Sign, ground, press, sign};
 use crate::pane::{Pane, PaneId, With};
-use crate::preview::Preview;
 use crate::views::cells;
 use crate::window::Atlas;
 use crate::{parts, words};
@@ -210,13 +209,7 @@ impl Atlas {
         let path = key.to_string();
         match does {
             Does::Open => {
-                let Some(item) = self.recent_file(key).map(|(_, item)| Arc::clone(item)) else {
-                    return;
-                };
-                if self.common.get().openers().is_looked_into(item.kind) {
-                    let preview = Preview::new(self.common.clone(), None, vec![item], 0);
-                    cx.open_window(preview.window());
-                } else {
+                if self.recent_file(key).is_some() {
                     self.hand_over(vec![path], None, cx);
                 }
             }

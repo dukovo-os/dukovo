@@ -246,7 +246,9 @@ place you keep on other computers.
 
 ## Opening files with apps
 
-A double click opens a file with the app that is chosen for its kind. **Open
+A double click opens a file with the app that is chosen for its kind. Until you
+choose one, pictures, texts and archives open in **Preview**, a part of Atlas:
+the arrow keys go on to the next file. **Open
 with** in its menu lists the other apps that open it, and **Choose another
 app...** all of them; tick **Always open .txt files with it** there to have it open
 every such file from then on. **Settings**, **Apps**, **Default apps** shows what opens

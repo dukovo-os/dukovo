@@ -255,7 +255,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
 "#;
 
     #[test]
-    fn the_image_s_own_files_read_with_their_icons_and_five_are_unlisted() {
+    fn the_image_s_own_files_read_with_their_icons_and_six_are_unlisted() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
         let (read, passed) = system(&folder);
         assert!(passed.is_empty(), "{passed:?}");
@@ -270,6 +270,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
                 ("logs", false),
                 ("nano", false),
                 ("network", false),
+                ("preview", false),
                 ("settings", true),
                 ("terminal", true),
                 ("updates", false),
@@ -281,11 +282,12 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
     }
 
     #[test]
-    fn the_editor_opens_text_and_changes_it() {
+    fn the_editor_changes_text_in_a_terminal_and_the_preview_shows_it_in_a_window() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
         let (all, _) = system_openers(&folder);
         let opens: Vec<_> = all.iter().filter(|(_, opens)| !opens.is_empty()).collect();
-        let [(nano, opens)] = opens.as_slice() else { panic!("{opens:?}") };
+        let [(nano, opens), (preview, _)] = opens.as_slice() else { panic!("{opens:?}") };
+        assert!(preview.launcher.id == "preview" && !preview.launcher.terminal);
         assert!(nano.launcher.id == "nano" && nano.launcher.terminal);
         let types: Vec<&str> = opens.iter().flat_map(|o| &o.types).map(|t| t.0.as_str()).collect();
         assert_eq!((types, opens[0].role), (vec!["text/plain", "text/*"], Some(Role::Edit)));
