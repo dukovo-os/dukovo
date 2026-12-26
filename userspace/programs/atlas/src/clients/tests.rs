@@ -550,6 +550,18 @@ mod long_work {
         }
     }
 
+    /// Runs `app` until `is_there`. An app does not settle while a call of
+    /// it goes on.
+    fn until(app: &mut TestApp, what: &str, is_there: impl Fn(&mut TestApp) -> bool) {
+        let begun = Instant::now();
+        while !is_there(app) {
+            assert!(begun.elapsed() < PATIENCE, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+            // Asked for its windows, it takes what has come.
+            let _ = app.windows();
+        }
+    }
+
     #[test]
     fn it_shows_to_the_person_and_stops_with_the_call() {
         let home = home();
@@ -558,16 +570,8 @@ mod long_work {
         let [plan, music] = ["documents/plan.txt", "music"].map(|path| number(&mut app, path));
         let call = app.mcp_call("files.copy", json!({ "files": [plan], "folder": music }));
         app.answer_card(Says::Allow);
-        let until = |app: &mut TestApp, what: &str, is_there: &dyn Fn(&mut TestApp) -> bool| {
-            let begun = Instant::now();
-            while !is_there(app) {
-                assert!(begun.elapsed() < PATIENCE, "{what}");
-                app.settle();
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        until(&mut app, "the window with the work", &|app| app.windows() == 2);
-        until(&mut app, "how far it is", &|_| {
+        until(&mut app, "the window with the work", |app| app.windows() == 2);
+        until(&mut app, "how far it is", |_| {
             call.progress().iter().any(|report| report.fraction() == Some(0.5))
         });
         let told: Vec<String> =
@@ -575,7 +579,7 @@ mod long_work {
         assert!(told.iter().any(|text| plain(text) == "2 of 4 done"), "{told:?}");
         assert!(told.iter().all(|text| !text.contains("secret")), "{told:?}");
         call.cancel();
-        until(&mut app, "docd to hear of it", &|_| stopped.load(Ordering::Relaxed) == 1);
+        until(&mut app, "docd to hear of it", |_| stopped.load(Ordering::Relaxed) == 1);
     }
 
     #[test]
@@ -587,22 +591,31 @@ mod long_work {
         app.relax_for_client("Test", "files.copy");
         let with = json!({ "files": [plan], "folder": music });
         let calls: Vec<_> = (0..11).map(|_| app.mcp_call("files.copy", with.clone())).collect();
-        let last = ends(&mut app, &calls[10]);
+        until(&mut app, "the last to be refused", |_| calls[10].is_done());
+        let last = calls[10].result();
         assert!(last.text().contains("as much work for AI clients"), "{}", last.text());
         assert!(calls[..10].iter().all(|call| !call.is_done()));
         calls.iter().for_each(TestCall::cancel);
-        let begun = Instant::now();
-        while stopped.load(Ordering::Relaxed) < 10 {
-            assert!(begun.elapsed() < PATIENCE, "{stopped:?}");
-            app.settle();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until(&mut app, "docd to hear of each", |_| stopped.load(Ordering::Relaxed) == 10);
     }
 
     #[test]
-    fn the_person_can_stop_it() {
+    fn the_person_can_stop_it_and_the_file_is_not_taken_for_an_older_one() {
         let home = home();
-        let (mut app, _docd) = with_docd(&home, |ask| match ask {
+        home.write(".trash/1", "Older");
+        let older = Trashed {
+            at: home.path(".trash/1"),
+            from: Some(home.path("documents/plan.txt")),
+            when: Some("2026-12-23T17:04:09".into()),
+            until: None,
+            folder: false,
+            size: 5,
+            drive: "/".into(),
+        };
+        let (mut app, _docd) = with_docd(&home, move |ask| match ask {
+            Ask::Trash => {
+                vec![Answer::Trashed(Group { rows: vec![older.clone()], more: false })]
+            }
             Ask::Do(_) => {
                 let Answer::Ended(end) = done(None, Vec::new()) else { unreachable!() };
                 let ended = Ended { how: How::Stopped, done: 0, ..end.ended.clone() };
@@ -613,6 +626,7 @@ mod long_work {
         let plan = number(&mut app, "documents/plan.txt");
         let result = allow(&mut app, "files.trash", json!({ "files": [plan] }));
         assert_eq!(result.text(), "The person stopped it.");
+        assert_eq!(number(&mut app, "documents/plan.txt"), plan);
     }
 }
 

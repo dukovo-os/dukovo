@@ -10,6 +10,7 @@
 //! from another file, and nothing asks for an administrator: where the
 //! person may not, the client hears so.
 
+use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -391,9 +392,16 @@ impl Worker {
     /// The `subjects` that are in the Trash now, where docd has each under a
     /// name of its own.
     fn thrown(&self, subjects: &[&Subject]) -> Vec<ClientMade> {
+        // Work that was stopped leaves files where they were, and the Trash
+        // may have an older one of the same path.
+        let is_gone = |subject: &&&Subject| fs::symlink_metadata(&subject.item.path).is_err();
+        let gone: Vec<&&Subject> = subjects.iter().filter(is_gone).collect();
+        if gone.is_empty() {
+            return Vec::new();
+        }
         let trash = wait_for(self.docd.trashed(), PATIENCE);
         let trash = trash.and_then(Result::ok).unwrap_or_default();
-        let files = subjects.iter().filter_map(|subject| {
+        let files = gone.iter().filter_map(|subject| {
             let (id, path) = (subject.id?, &subject.item.path);
             let of_it = trash.iter().filter(|trashed| trashed.from.as_ref() == Some(path));
             let last = of_it.max_by(|a, b| a.when.cmp(&b.when))?;
