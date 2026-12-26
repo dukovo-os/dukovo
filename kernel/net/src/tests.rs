@@ -1329,6 +1329,33 @@ fn timed_tcp_socket() -> tcp::Socket<'static> {
 }
 
 #[test]
+fn a_client_that_goes_in_its_handshake_leaves_the_next_one_nothing() {
+    let (mut a, mut b) = pair();
+    let server = b.add_socket(timed_tcp_socket()).ok().unwrap();
+    b.socket_mut::<tcp::Socket<'static>>(server).unwrap().listen(7).unwrap();
+    let state = |b: &mut Stack<End>| b.socket_mut::<tcp::Socket<'static>>(server).unwrap().state();
+    // Its timestamps are far ahead of the next one's, as each connection's
+    // begin at random.
+    let mut ahead = timed_tcp_socket();
+    ahead.set_tsval_offset(1_000_000_000);
+    let first = a.add_socket(ahead).ok().unwrap();
+    a.connect(first, (Ipv4Address::new(10, 0, 0, 2).into(), 7), None, 49152).unwrap();
+    let mut now = 0;
+    while state(&mut b) == tcp::State::Listen && now < 100_000_000 {
+        run(&mut a, &mut b, &mut now, 1);
+    }
+    assert_eq!(state(&mut b), tcp::State::SynReceived);
+    a.socket_mut::<tcp::Socket<'static>>(first).unwrap().abort();
+    run(&mut a, &mut b, &mut now, 10);
+    assert_eq!(state(&mut b), tcp::State::Listen);
+
+    let next = a.add_socket(timed_tcp_socket()).ok().unwrap();
+    a.connect(next, (Ipv4Address::new(10, 0, 0, 2).into(), 7), None, 49153).unwrap();
+    run(&mut a, &mut b, &mut now, 10);
+    assert_eq!(state(&mut b), tcp::State::Established);
+}
+
+#[test]
 fn a_connection_in_time_wait_gives_its_memory_back_and_lasts() {
     let (mut a, mut b) = pair();
     let server = b.add_socket(tcp_memory().socket()).ok().unwrap();

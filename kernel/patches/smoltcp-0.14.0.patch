@@ -296,6 +296,13 @@ the device to cut. Interface sent those of IPv4 alone, and dropped those of
 IPv6 as too long, so a connection over IPv6 with more than one segment to
 send sent nothing. It sends both.
 
+A listening socket whose connection was reset during the handshake went
+back to LISTEN with what that connection had left: its last timestamp,
+so that PAWS turned away every segment of a next client whose clock was
+behind it, and the handshake was never done; and its missing options,
+its retransmission timer and its smaller congestion window. It now
+listens again as it did before that SYN.
+
 To be offered upstream.
 
 --- a/src/iface/interface/tcp.rs
@@ -6196,3 +6203,160 @@ To be offered upstream.
      fn test_zero_window_probe_after_rto() {
          let mut s = socket_established();
          s.send_slice(b"abcdef").unwrap();
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -689,6 +689,9 @@
+ 
+     /// tsval generator - if some, tcp timestamp is enabled
+     tsval_generator: Option<TcpTimestampGenerator>,
++    /// The generator that a SYN without a timestamp turned off, for the
++    /// next SYN if that connection is reset before it stands.
++    tsval_unused: Option<TcpTimestampGenerator>,
+     /// What this connection adds to the generator's tsval, so that its
+     /// timestamps do not tell the clock (RFC 7323 section 7.1).
+     tsval_offset: u32,
+@@ -802,6 +805,7 @@
+             window_shrank: false,
+             receive_wanted: false,
+             tsval_generator: None,
++            tsval_unused: None,
+             tsval_offset: 0,
+             last_remote_tsval: 0,
+             last_remote_tsval_at: None,
+@@ -1141,6 +1145,7 @@
+     /// Enable or disable TCP Timestamp.
+     pub fn set_tsval_generator(&mut self, generator: Option<TcpTimestampGenerator>) {
+         self.tsval_generator = generator;
++        self.tsval_unused = None;
+     }
+ 
+     /// Set what the connection adds to the generator's tsval: a random
+@@ -1624,6 +1629,18 @@
+         Ok(())
+     }
+ 
++    /// Return to the LISTEN state once the remote endpoint took its SYN back,
++    /// as the socket was before it. The next SYN is another connection's: a
++    /// timestamp of this one would have PAWS turn that one's segments away.
++    fn listen_again(&mut self) {
++        let listen_endpoint = self.listen_endpoint;
++        self.reset();
++        self.listen_endpoint = listen_endpoint;
++        self.set_congestion_control(self.congestion_control());
++        self.tsval_generator = self.tsval_generator.or(self.tsval_unused.take());
++        self.set_state(State::Listen);
++    }
++
+     /// Connect to a given endpoint.
+     ///
+     /// The local port must be provided explicitly. Assuming `fn get_ephemeral_port() -> u16`
+@@ -2858,8 +2875,7 @@
+             // reason is TCP simultaneous open).
+             (State::SynReceived, TcpControl::Rst) if self.listen_endpoint.port != 0 => {
+                 tcp_trace!("received RST");
+-                self.tuple = None;
+-                self.set_state(State::Listen);
++                self.listen_again();
+                 return None;
+             }
+ 
+@@ -2899,7 +2915,7 @@
+                 }
+                 // Remote doesn't support timestamping, don't do it.
+                 if repr.timestamp.is_none() {
+-                    self.tsval_generator = None;
++                    self.tsval_unused = self.tsval_generator.take();
+                 }
+                 self.set_state(State::SynReceived);
+                 self.timer.set_for_idle(cx.now(), self.keep_alive);
+@@ -4850,6 +4866,90 @@
+         assert_eq!(s.tuple, None);
+     }
+ 
++    #[test]
++    fn test_syn_received_rst_leaves_nothing_to_the_next_connection() {
++        const SYN: TcpRepr = TcpRepr {
++            control: TcpControl::Syn,
++            seq_number: REMOTE_SEQ,
++            ack_number: None,
++            window_scale: Some(0),
++            sack_permitted: true,
++            ..SEND_TEMPL
++        };
++        // The first one has the timestamp of a clock ahead of the next one's, or none, and
++        // no window scaling; it is reset once the SYN|ACK went unanswered.
++        for timestamp in [Some(TcpTimestampRepr::new(2_000_000_000, 0)), None] {
++            let mut s = socket_listen();
++            s.set_tsval_generator(Some(|| 1));
++            let (scale, window) = (s.remote_win_shift, s.congestion_controller.inner().window());
++            send!(
++                s,
++                TcpRepr {
++                    window_scale: None,
++                    timestamp,
++                    ..SYN
++                }
++            );
++            for at in [0, 2_000] {
++                recv!(s, time at, Ok(TcpRepr {
++                    control: TcpControl::Syn,
++                    seq_number: LOCAL_SEQ,
++                    ack_number: Some(REMOTE_SEQ + 1),
++                    max_seg_size: Some(BASE_MSS),
++                    sack_permitted: true,
++                    timestamp: timestamp.map(|theirs| TcpTimestampRepr::new(1, theirs.tsval)),
++                    ..RECV_TEMPL
++                }));
++            }
++            send!(
++                s,
++                time 2_100,
++                TcpRepr {
++                    control: TcpControl::Rst,
++                    seq_number: REMOTE_SEQ + 1,
++                    ack_number: Some(LOCAL_SEQ),
++                    ..SEND_TEMPL
++                }
++            );
++            assert_eq!(s.state, State::Listen);
++            assert_eq!(s.listen_endpoint, LISTEN_END);
++            assert!(s.timestamp_enabled());
++            assert_eq!(s.remote_win_shift, scale);
++            assert_eq!(s.congestion_controller.inner().window(), window);
++            recv_nothing!(s, time 60_000);
++
++            send!(
++                s,
++                time 60_000,
++                TcpRepr {
++                    timestamp: Some(TcpTimestampRepr::new(500, 0)),
++                    ..SYN
++                }
++            );
++            recv!(s, time 60_000, Ok(TcpRepr {
++                control: TcpControl::Syn,
++                seq_number: LOCAL_SEQ,
++                ack_number: Some(REMOTE_SEQ + 1),
++                max_seg_size: Some(BASE_MSS),
++                window_scale: Some(0),
++                sack_permitted: true,
++                timestamp: Some(TcpTimestampRepr::new(1, 500)),
++                ..RECV_TEMPL
++            }));
++            send!(
++                s,
++                time 60_001,
++                TcpRepr {
++                    seq_number: REMOTE_SEQ + 1,
++                    ack_number: Some(LOCAL_SEQ + 1),
++                    timestamp: Some(TcpTimestampRepr::new(501, 1)),
++                    ..SEND_TEMPL
++                }
++            );
++            assert_eq!(s.state, State::Established);
++        }
++    }
++
+     #[test]
+     fn test_syn_received_no_window_scaling() {
+         let mut s = socket_listen();
