@@ -52,7 +52,7 @@ use radix_block::{BlockDevice, DeviceRef, read_sector};
 use radix_fat::chain::Chain;
 use radix_sync::Mutex;
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result, nodes};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result, Wanted, nodes};
 
 use crate::boot::{self, FLAGS_AT, Geometry, REGION_SECTORS};
 use crate::dir::{self, Found, Names, Runs};
@@ -363,12 +363,9 @@ impl FileSystem for ExfatFs {
         !self.inner.dirty.lock().is_empty() || self.inner.cache.is_dirty()
     }
 
-    fn shrink(&self, max: usize) -> usize {
-        let mut dropped = self.inner.cache.shrink(max);
-        if dropped < max {
-            dropped += nodes::shrink(&self.inner.nodes, max - dropped, ExfatNode::shrink);
-        }
-        dropped
+    fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.cache.shrink(wanted);
+        nodes::shrink(&self.inner.nodes, wanted, ExfatNode::shrink);
     }
 }
 

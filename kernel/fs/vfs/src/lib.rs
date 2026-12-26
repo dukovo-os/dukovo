@@ -65,6 +65,7 @@ use core::any::Any;
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+pub use radix_block::Wanted;
 pub use radix_block::mem::{self, KArc, KVec, NoMemory};
 
 /// The longest name in a directory, in bytes of UTF-8.
@@ -1528,13 +1529,11 @@ pub trait FileSystem: Send + Sync {
     fn limit_qgroup(&self, _id: u64, _max_referenced: u64, _max_exclusive: u64) -> Result<()> {
         Err(Error::NotSupported)
     }
-    /// Drops up to `max` pages it can read again from the disk; returns
-    /// how many it dropped. The thread that needs the memory waits until
-    /// this returns, whatever locks it holds: a lock that is held is passed
-    /// over, never waited for, and no memory is taken.
-    fn shrink(&self, _max: usize) -> usize {
-        0
-    }
+    /// Drops pages that it can read again from the disk, as many as are
+    /// `wanted`. The thread that needs the memory waits for this, whatever
+    /// it holds: so what somebody holds is passed over ([`Wanted::hold`]),
+    /// and no memory is taken.
+    fn shrink(&self, _wanted: &mut Wanted) {}
     /// Whether letting go of the last reference to one of its nodes only
     /// frees memory, so that it may happen with any lock held. A FAT file
     /// removed while open frees its clusters on the disk then, so FAT

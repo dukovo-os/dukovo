@@ -50,7 +50,7 @@ use radix_block::mem::CachePage;
 use radix_block::{DeviceRef, PAGE_SIZE, SECTOR, Segment};
 use radix_sync::Mutex;
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, nodes};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, Wanted, nodes};
 
 use crate::boot::Geometry;
 use crate::edit::{self, Sizes, fix_down, put_u16};
@@ -1584,11 +1584,8 @@ impl FileSystem for NtfsFs {
         !self.inner.dirty.lock().is_empty() || self.inner.vol.cache.is_dirty()
     }
 
-    fn shrink(&self, max: usize) -> usize {
-        let mut dropped = self.inner.vol.cache.shrink(max);
-        if dropped < max {
-            dropped += nodes::shrink(&self.inner.nodes, max - dropped, NtfsNode::shrink);
-        }
-        dropped
+    fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.vol.cache.shrink(wanted);
+        nodes::shrink(&self.inner.nodes, wanted, NtfsNode::shrink);
     }
 }

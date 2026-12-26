@@ -17,9 +17,10 @@
 //! takes the caches' locks, so it runs in a thread that holds none, never
 //! inside an allocation, and in a thread of its own: a write-back of a
 //! fifth of memory takes seconds on a slow disk, and the out-of-memory
-//! policy waits a fifth of a second for a reclaim. It passes over a cache
-//! whose lock is held, as by the write-back or by a writer that waits for
-//! memory, so it never waits for one either.
+//! policy waits a second at most for a reclaim. It waits for no cache that
+//! somebody uses, who may be the thread that waits for the memory: it
+//! passes over it and says so ([`Reclaimed::Held`]), and the policy asks
+//! again.
 //!
 //! Unwritten changes cannot fill memory either, as they did when a program
 //! wrote a file, or made new ones, faster than the disk took them: once
@@ -30,12 +31,13 @@
 //! change waits for it before it goes on ([`throttle`]), as Linux's
 //! `dirty_background_ratio` and `dirty_ratio` have it.
 
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::fmt;
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use radix_klog::{error, warn};
 use radix_mm::FRAMES;
 use radix_sync::Once;
-use radix_vfs::unwritten;
+use radix_vfs::{Wanted, unwritten};
 
 use crate::sched::{self, Options, Policy, ThreadRef, wait};
 
@@ -96,8 +98,35 @@ static ASKED: AtomicU64 = AtomicU64::new(0);
 static DONE: AtomicU64 = AtomicU64::new(0);
 /// Pages dropped so far.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+/// Whether the last reclaim passed over a cache that somebody held.
+static PASSED_OVER: AtomicBool = AtomicBool::new(false);
 /// Write-backs that failed, for the log.
 static FAILED: AtomicU64 = AtomicU64::new(0);
+
+/// What a reclaim that was asked for came to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reclaimed {
+    /// Pages went.
+    Some,
+    /// None went, and a cache that somebody held was passed over: it may
+    /// have some a moment later.
+    Held,
+    /// There are none to drop, or no thread that drops them.
+    None,
+    /// The reclaim did not end in time.
+    Late,
+}
+
+impl fmt::Display for Reclaimed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Reclaimed::Some => "pages were dropped",
+            Reclaimed::Held => "a cache in use was passed over",
+            Reclaimed::None => "no page could be dropped",
+            Reclaimed::Late => "the reclaim thread did not end its work in time",
+        })
+    }
+}
 
 static THREAD: Once<ThreadRef> = Once::new();
 static RECLAIMER: Once<ThreadRef> = Once::new();
@@ -209,11 +238,13 @@ fn run_reclaim(_: usize) {
         if asked != DONE.load(Ordering::Acquire) || short() {
             // No files, for now or for good: an ask is answered with
             // nothing dropped.
+            let cached = radix_block::mem::pages() as usize;
+            let mut wanted = Wanted::new((cached / 4).max(RECLAIM_MIN));
             if let Some(vfs) = super::vfs() {
-                let cached = radix_block::mem::pages() as usize;
-                let dropped = vfs.shrink((cached / 4).max(RECLAIM_MIN));
-                DROPPED.fetch_add(dropped as u64, Ordering::AcqRel);
+                vfs.shrink(&mut wanted);
             }
+            DROPPED.fetch_add(wanted.dropped() as u64, Ordering::AcqRel);
+            PASSED_OVER.store(wanted.passed_over(), Ordering::Relaxed);
             DONE.store(asked, Ordering::Release);
             wait::wake_all(done_key());
         }
@@ -223,12 +254,12 @@ fn run_reclaim(_: usize) {
 }
 
 /// Asks the reclaim thread to drop clean cached pages and waits for it,
-/// up to `timeout_ns`. Returns whether any went. The reclaim thread
-/// itself gets `false` at once: it cannot wait for itself.
-pub fn reclaim(timeout_ns: u64) -> bool {
-    let Some(thread) = RECLAIMER.get() else { return false };
+/// up to `timeout_ns`. The reclaim thread itself gets
+/// [`Reclaimed::None`] at once: it cannot wait for itself.
+pub fn reclaim(timeout_ns: u64) -> Reclaimed {
+    let Some(thread) = RECLAIMER.get() else { return Reclaimed::None };
     if sched::current().is_some_and(|me| ThreadRef::ptr_eq(&me, thread)) {
-        return false;
+        return Reclaimed::None;
     }
     let before = DROPPED.load(Ordering::Acquire);
     let ticket = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
@@ -237,7 +268,15 @@ pub fn reclaim(timeout_ns: u64) -> bool {
     wait::wait_until_or_timeout(done_key(), "reclaim", deadline, || {
         DONE.load(Ordering::Acquire) >= ticket
     });
-    DROPPED.load(Ordering::Acquire) > before
+    if DROPPED.load(Ordering::Acquire) > before {
+        Reclaimed::Some
+    } else if DONE.load(Ordering::Acquire) < ticket {
+        Reclaimed::Late
+    } else if PASSED_OVER.load(Ordering::Relaxed) {
+        Reclaimed::Held
+    } else {
+        Reclaimed::None
+    }
 }
 
 /// Holds the running thread, which has just written to a file or changed

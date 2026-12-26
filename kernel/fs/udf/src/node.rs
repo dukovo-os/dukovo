@@ -17,7 +17,7 @@ use radix_block::mem::CachePage;
 use radix_block::{PAGE_SIZE, Page, SECTOR, SegmentMut};
 use radix_vfs::cache::{Backing, FileCache, page_len};
 use radix_vfs::mem::{self, KArc, KVec};
-use radix_vfs::{Access, Error, Kind, ListFn, Node, NodeRef, Out, PATH_MAX, Result, Stat};
+use radix_vfs::{Access, Error, Kind, ListFn, Node, NodeRef, Out, PATH_MAX, Result, Stat, Wanted};
 
 use crate::format::{self, LongAd, NameBuf, ad_kind, ad_len, ident, kind, le16, le32, le64, tag};
 use crate::fs::Inner;
@@ -335,9 +335,12 @@ impl UdfNode {
         Ok(mem::arc(UdfNode { fs: fs.clone(), id, entry, target, cache })?)
     }
 
-    /// Drops up to `max` of its cached pages.
-    pub(crate) fn shrink(&self, max: usize) -> usize {
-        self.cache.as_ref().map_or(0, |cache| cache.shrink(max, &FileBacking(self)))
+    /// Drops pages of its data, which can be read again, as many as are
+    /// `wanted`.
+    pub(crate) fn shrink(&self, wanted: &mut Wanted) {
+        if let Some(cache) = &self.cache {
+            cache.shrink(wanted, &FileBacking(self));
+        }
     }
 
     fn is_dir(&self) -> Result<()> {

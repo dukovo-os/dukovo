@@ -14,7 +14,7 @@ use radix_block::DeviceRef;
 use radix_block::cache::BlockCache;
 use radix_sync::Mutex;
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, nodes};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, Wanted, nodes};
 
 use crate::format::{LongAd, ident, tag};
 use crate::node::{Entry, UdfNode, kind_of};
@@ -130,12 +130,9 @@ impl FileSystem for UdfFs {
         out.write_str(self.inner.volume.label.name().unwrap_or(""))
     }
 
-    fn shrink(&self, max: usize) -> usize {
-        let mut dropped = self.inner.cache.shrink(max);
-        if dropped < max {
-            dropped += nodes::shrink(&self.inner.nodes, max - dropped, UdfNode::shrink);
-        }
-        dropped
+    fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.cache.shrink(wanted);
+        nodes::shrink(&self.inner.nodes, wanted, UdfNode::shrink);
     }
 
     fn light_drops(&self) -> bool {

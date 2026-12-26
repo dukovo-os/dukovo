@@ -31,7 +31,7 @@ use radix_vfs::path::check_name;
 use radix_vfs::writes::WriteAccess;
 use radix_vfs::{
     Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Setting,
-    SocketBinding, Stat, now,
+    SocketBinding, Stat, Wanted, now,
 };
 
 use crate::dir::Entries;
@@ -2160,11 +2160,11 @@ impl BtrfsNode {
         self.cache.as_ref().map_or(0, FileCache::pages)
     }
 
-    /// Drops up to `max` pages of its cache; returns how many.
-    pub(crate) fn shrink(&self, max: usize) -> usize {
-        match &self.cache {
-            Some(cache) => cache.shrink(max, &FileBacking(self)),
-            None => 0,
+    /// Drops pages of its data, which can be read again, as many as are
+    /// `wanted`.
+    pub(crate) fn shrink(&self, wanted: &mut Wanted) {
+        if let Some(cache) = &self.cache {
+            cache.shrink(wanted, &FileBacking(self));
         }
     }
 }

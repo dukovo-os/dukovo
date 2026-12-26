@@ -61,12 +61,13 @@ for a time it works out from each disk's measured speed.
 - **Reclaim in a thread of its own.** Clean pages can be dropped, but
   only by a thread that holds no cache's lock, which was the writeback
   thread: while it wrote a fifth of memory back, seconds on a slow disk,
-  no clean page went, and the out-of-memory policy, which waits a fifth of
-  a second for a reclaim, stopped a domain. A reclaim thread now drops
+  no clean page went, and the out-of-memory policy, which waits a second at
+  most for a reclaim, stopped a domain. A reclaim thread now drops
   them beside it, as Linux's kswapd does beside its flushers: when asked,
   and when less than a 32nd of memory is free at its look each second. It
   passes over a cache whose lock is held, as while it is written back or
-  while a writer that holds it waits for memory, so it never waits.
+  while a thread that holds it waits for memory, and the policy asks it
+  again, for up to a second, before it stops a domain.
 - **Writers look at free memory.** Once the dirty pages are held, what a
   writer wrote stays cached clean, and a writer that fills memory with it
   runs memory out while it holds its own file's cache, whose clean pages

@@ -16,7 +16,7 @@ use radix_block::DeviceRef;
 use radix_block::cache::BlockCache;
 use radix_sync::Mutex;
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, NodeRef, Result, nodes};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, NodeRef, Result, Wanted, nodes};
 
 use crate::format::{
     self, Descriptor, FIRST_DESCRIPTOR, MAX_DESCRIPTORS, NameBuf, RECORD_HEADER, RECORD_MAX,
@@ -405,12 +405,9 @@ impl FileSystem for IsoFs {
         out.write_str(self.inner.label.name().unwrap_or(""))
     }
 
-    fn shrink(&self, max: usize) -> usize {
-        let mut dropped = self.inner.cache.shrink(max);
-        if dropped < max {
-            dropped += nodes::shrink(&self.inner.nodes, max - dropped, IsoNode::shrink);
-        }
-        dropped
+    fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.cache.shrink(wanted);
+        nodes::shrink(&self.inner.nodes, wanted, IsoNode::shrink);
     }
 
     fn light_drops(&self) -> bool {

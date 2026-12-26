@@ -15,7 +15,7 @@ use radix_block::mem::CachePage;
 use radix_block::{PAGE_SIZE, Page, SECTOR, SegmentMut};
 use radix_vfs::cache::{Backing, FileCache, page_len};
 use radix_vfs::mem::{self, KArc, KVec};
-use radix_vfs::{Access, Error, Kind, ListFn, Node, NodeRef, Out, Result, Stat};
+use radix_vfs::{Access, Error, Kind, ListFn, Node, NodeRef, Out, Result, Stat, Wanted};
 
 use crate::format::{self, NameBuf, RECORD_MAX, Volume, flag};
 use crate::fs::{Inner, MAX_EXTENTS, Tree, read_record};
@@ -167,9 +167,12 @@ impl IsoNode {
         })?)
     }
 
-    /// Drops up to `max` of its cached pages.
-    pub(crate) fn shrink(&self, max: usize) -> usize {
-        self.cache.as_ref().map_or(0, |cache| cache.shrink(max, &FileBacking(self)))
+    /// Drops pages of its data, which can be read again, as many as are
+    /// `wanted`.
+    pub(crate) fn shrink(&self, wanted: &mut Wanted) {
+        if let Some(cache) = &self.cache {
+            cache.shrink(wanted, &FileBacking(self));
+        }
     }
 
     fn is_dir(&self) -> Result<()> {

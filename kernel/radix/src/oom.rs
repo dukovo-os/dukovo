@@ -14,7 +14,9 @@
 //!    is on, the swap thread to swap programs' memory out (`swap`, ADR
 //!    0152), and has the allocation tried again if any went. It does so
 //!    too if memory came free meanwhile in another way: no domain is
-//!    stopped while there is some.
+//!    stopped while there is some. A cache that somebody holds keeps its
+//!    pages from the reclaim thread, mostly for a moment, so the policy
+//!    asks for up to a second before it takes that for an answer.
 //! 1. It picks the domain to stop among those with threads of their own:
 //!    the lowest out-of-memory class first (apps, then services), and
 //!    within a class the one using the most memory, with the domains below
@@ -52,12 +54,16 @@ use radix_mm::{FRAMES, OOM_MAX_ORDER, Owner};
 use radix_sync::{Mutex, SpinLock};
 
 use crate::domains::{self, DomainRef, OomClass};
+use crate::fs::writeback::{self, Reclaimed};
 use crate::sched::{self, Options, Policy, wait};
 
 /// How long the policy waits for the page cache, and then for the swap
 /// thread, to give back pages. A program that waits a second is better off
 /// than one that is stopped.
 const RECLAIM_WAIT_NS: u64 = 1_000_000_000;
+/// How long the policy sleeps before it asks again for the pages of a cache
+/// that somebody held.
+const HELD_SLEEP_NS: u64 = 5_000_000;
 /// How long the policy waits for a stopped domain's threads to exit.
 const STOP_WAIT_NS: u64 = 1_000_000_000;
 /// Restarts that can wait for the supervisor thread.
@@ -122,12 +128,24 @@ fn on_out_of_memory(order: u32) -> bool {
     }
     // Clean cached pages can be read again from their disks: they go
     // before any domain is stopped.
-    if crate::fs::writeback::reclaim(RECLAIM_WAIT_NS) {
+    let mut reclaimed = writeback::reclaim(RECLAIM_WAIT_NS);
+    if reclaimed == Reclaimed::Some {
         return true;
     }
     // Then programs' memory goes out to a swap area, if one is on.
     if crate::swap::reclaim(RECLAIM_WAIT_NS) {
         return true;
+    }
+    let deadline = sched::now_ns().saturating_add(RECLAIM_WAIT_NS);
+    while reclaimed == Reclaimed::Held && sched::now_ns() < deadline {
+        sched::sleep_ns(HELD_SLEEP_NS);
+        if is_free_now(order) {
+            return true;
+        }
+        reclaimed = writeback::reclaim(RECLAIM_WAIT_NS);
+        if reclaimed == Reclaimed::Some {
+            return true;
+        }
     }
     let seen = STOPS.load(Ordering::Acquire);
     let _policy = POLICY.lock();
@@ -158,6 +176,7 @@ fn on_out_of_memory(order: u32) -> bool {
         me.name(),
         1u64 << order
     );
+    warn!("Out of memory: the last pass through the files' pages: {reclaimed}");
     stop(&victim);
     if me.domain().is_within(&victim) {
         return false;

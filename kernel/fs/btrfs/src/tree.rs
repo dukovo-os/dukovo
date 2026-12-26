@@ -20,7 +20,7 @@
 use radix_sync::Mutex;
 use radix_vfs::mem::{self, KArc, KVec};
 use radix_vfs::unwritten::Held;
-use radix_vfs::{Error, Result};
+use radix_vfs::{Error, Result, Wanted};
 
 use crate::csum::CSUM_SIZE;
 use crate::format::{Key, u32_at, u64_at, uuid_at};
@@ -369,12 +369,11 @@ impl Blocks {
         self.put(block);
     }
 
-    /// Drops up to `max` blocks nobody holds; returns how many. Drops none
-    /// while somebody uses the cache, who may wait for the memory.
-    pub fn shrink(&self, max: usize) -> usize {
-        let Some(mut cached) = self.blocks.try_lock() else { return 0 };
+    /// Drops blocks nobody holds, as many as are `wanted`.
+    pub fn shrink(&self, wanted: &mut Wanted) {
+        let Some(mut cached) = wanted.hold(&self.blocks) else { return };
         let before = cached.entries.len();
-        let mut left = max;
+        let mut left = wanted.left();
         cached.entries.retain(|e| {
             if left > 0 && KArc::strong_count(&e.1) == 1 {
                 left -= 1;
@@ -384,7 +383,7 @@ impl Blocks {
             }
         });
         cached.hand = 0;
-        before - cached.entries.len()
+        wanted.count(before - cached.entries.len());
     }
 }
 

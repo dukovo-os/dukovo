@@ -37,7 +37,7 @@ use radix_vfs::cache::{Backing, FileCache, page_len};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
 use radix_vfs::path::check_name;
 use radix_vfs::{
-    Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Stat, now,
+    Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Stat, Wanted, now,
 };
 
 use crate::dir::{Found, Names, Runs};
@@ -372,11 +372,11 @@ impl ExfatNode {
         Ok(())
     }
 
-    /// Drops up to `max` clean pages of a file.
-    pub(crate) fn shrink(&self, max: usize) -> usize {
-        match &self.cache {
-            Some(cache) => cache.shrink(max, &FileBacking(self)),
-            None => 0,
+    /// Drops pages of its data, which can be read again, as many as are
+    /// `wanted`.
+    pub(crate) fn shrink(&self, wanted: &mut Wanted) {
+        if let Some(cache) = &self.cache {
+            cache.shrink(wanted, &FileBacking(self));
         }
     }
 

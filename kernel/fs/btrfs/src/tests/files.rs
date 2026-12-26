@@ -17,7 +17,7 @@ use std::vec::Vec;
 
 use radix_block::DeviceRef;
 use radix_vfs::mem::KArc;
-use radix_vfs::{Error, FileSystem, Kind, Node, NodeRef, SliceMut, link_target};
+use radix_vfs::{Error, FileSystem, Kind, Node, NodeRef, SliceMut, Wanted, link_target};
 
 use super::FILE;
 use super::{XorShift, disk_of, mkfs, scratch};
@@ -221,7 +221,9 @@ fn reads_every_file_as_linux_made_it() {
         assert_eq!(file.set_size(0), Err(Error::ReadOnly));
         assert_eq!(root.lookup("missing").err(), Some(Error::NotFound));
         // Memory pressure drops what can be read again.
-        assert!(fs.shrink(usize::MAX) > 0);
+        let mut wanted = Wanted::new(usize::MAX);
+        fs.shrink(&mut wanted);
+        assert!(wanted.dropped() > 0);
         same_tree(&root, &dir, &mut inodes);
     }
     std::fs::remove_dir_all(dir).unwrap();

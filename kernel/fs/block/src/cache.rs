@@ -29,7 +29,9 @@ use radix_sync::Mutex;
 
 use crate::mem::{CachePage, KVec};
 use crate::pagemap::PageMap;
-use crate::{DeviceRef, Error, PAGE_SIZE, SECTOR, SECTORS_PER_PAGE, Segment, SegmentMut, Write};
+use crate::{
+    DeviceRef, Error, PAGE_SIZE, SECTOR, SECTORS_PER_PAGE, Segment, SegmentMut, Wanted, Write,
+};
 
 /// The number of pages above which the cache drops clean ones by itself.
 pub const SOFT_LIMIT: usize = 4096;
@@ -464,11 +466,13 @@ impl BlockCache {
         self.device.write_all(&writes)
     }
 
-    /// Drops up to `max` clean pages. Returns how many went: none while
-    /// somebody uses the cache, who may be the one that waits for these
-    /// pages, for one to read a sector into.
-    pub fn shrink(&self, max: usize) -> usize {
-        self.state.try_lock().map_or(0, |mut state| shrink_state(&mut state, max))
+    /// Drops clean pages, as many as are `wanted`. The cache is passed over
+    /// while somebody uses it: a reader holds it while it takes the page to
+    /// read a sector into, and may be who waits for these.
+    pub fn shrink(&self, wanted: &mut Wanted) {
+        if let Some(mut state) = wanted.hold(&self.state) {
+            wanted.count(shrink_state(&mut state, wanted.left()));
+        }
     }
 
     /// How many pages it holds.

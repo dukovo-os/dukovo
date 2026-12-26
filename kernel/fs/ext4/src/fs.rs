@@ -52,7 +52,7 @@ use radix_block::cache::BlockCache;
 use radix_block::{DeviceRef, SECTOR};
 use radix_sync::{Mutex, MutexGuard};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Node, NodeRef, Result, nodes};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Node, NodeRef, Result, Wanted, nodes};
 
 use crate::extent::{self, Extents};
 use crate::group::Group;
@@ -459,12 +459,9 @@ impl FileSystem for Ext4Fs {
             || !self.inner.doomed.lock().is_empty()
     }
 
-    fn shrink(&self, max: usize) -> usize {
-        let mut dropped = self.inner.cache.shrink(max);
-        if dropped < max {
-            dropped += nodes::shrink(&self.inner.nodes, max - dropped, Ext4Node::shrink);
-        }
-        dropped
+    fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.cache.shrink(wanted);
+        nodes::shrink(&self.inner.nodes, wanted, Ext4Node::shrink);
     }
 
     fn light_drops(&self) -> bool {

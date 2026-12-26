@@ -93,7 +93,8 @@ impl InetSocket {
 }
 
 /// The reclaim thread's look, once a second, at the sockets with longer
-/// buffers, whether memory is `short`.
+/// buffers, whether memory is `short`. It ends early while somebody notes
+/// one, who may wait for memory and so for this thread.
 pub fn look(short: bool) {
     static LOOKED: AtomicU32 = AtomicU32::new(0);
     let quiet_ns = if short || memory::is_long_scarce() {
@@ -105,13 +106,14 @@ pub fn look(short: bool) {
     };
     // One at a time, from the last, without the lock: a socket noted
     // meanwhile comes after, and one taken off moves none not looked at.
-    let mut at = NOTED.lock().len();
+    let Some(mut at) = NOTED.try_lock().map(|noted| noted.len()) else { return };
     while at > 0 {
         at -= 1;
-        let Some(socket) = NOTED.lock().get(at).cloned() else { continue };
+        let Some(socket) = NOTED.try_lock().map(|noted| noted.get(at).cloned()) else { return };
+        let Some(socket) = socket else { continue };
         let long = socket.upgrade().is_some_and(|socket| socket.shorten(quiet_ns));
         if !long {
-            let mut noted = NOTED.lock();
+            let Some(mut noted) = NOTED.try_lock() else { return };
             if noted.get(at).is_some_and(|other| other.ptr_eq(&socket)) {
                 noted.swap_remove(at);
             }

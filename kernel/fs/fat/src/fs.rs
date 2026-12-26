@@ -36,7 +36,7 @@ use radix_block::cache::BlockCache;
 use radix_block::{BlockDevice, DeviceRef, read_sector};
 use radix_sync::{Mutex, MutexGuard};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result, nodes};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result, Wanted, nodes};
 
 use crate::bpb::Geometry;
 use crate::chain::Chain;
@@ -211,12 +211,9 @@ impl FileSystem for FatFs {
             || self.inner.space.lock().fsinfo_dirty
     }
 
-    fn shrink(&self, max: usize) -> usize {
-        let mut dropped = self.inner.cache.shrink(max);
-        if dropped < max {
-            dropped += nodes::shrink(&self.inner.nodes, max - dropped, FatNode::shrink);
-        }
-        dropped
+    fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.cache.shrink(wanted);
+        nodes::shrink(&self.inner.nodes, wanted, FatNode::shrink);
     }
 }
 
