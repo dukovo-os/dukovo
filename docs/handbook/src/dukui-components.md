@@ -99,5 +99,9 @@ item that a command sends with `cx.sending_from`. Start your app's own next job 
 
 - The view does not change after a model does: the view reads a copy kept earlier. Read the
   model with `get()` in `view`.
+- A trace shows a view described over and over, and nothing changes in it. If a model that
+  changes often is why, read it with `get_by(|model| ..)`: the view is described again only
+  when the closure gives another value. If a command of the component's own is why, call
+  `cx.keep_view()` in it.
 - `Shared::of_app()` panics: the app registers no model of that type. Add `.model(..)`.
 - A command of a model does not compile in a view: add it to the group's `uses(..)`.
