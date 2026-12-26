@@ -82,9 +82,14 @@ pub struct Dialog<C> {
 
 /// Makes a dialog that holds any `content`, usually a part kept in an `Option`
 /// while the dialog is open. It takes the same `.button(..)`, `.primary()`
-/// and `.on_cancel(..)` as a task dialog, laid out by the same rule.
+/// and `.on_cancel(..)` as a task dialog, laid out by the same rule. The
+/// content is as wide as the dialog, unless it says how wide it is.
 pub fn dialog<C>(content: impl IntoElement<C>) -> Dialog<C> {
-    Dialog { body: Some(content.into_element()), ..Dialog::empty() }
+    let mut content = content.into_element();
+    if content.node.modifiers.width == Length::Shrink {
+        content = content.width(Length::Fill);
+    }
+    Dialog { body: Some(content), ..Dialog::empty() }
 }
 
 /// Makes a task dialog, which asks a question: `main_instruction`, then
