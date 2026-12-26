@@ -369,9 +369,10 @@ impl Blocks {
         self.put(block);
     }
 
-    /// Drops up to `max` blocks nobody holds; returns how many.
+    /// Drops up to `max` blocks nobody holds; returns how many. Drops none
+    /// while somebody uses the cache, who may wait for the memory.
     pub fn shrink(&self, max: usize) -> usize {
-        let mut cached = self.blocks.lock();
+        let Some(mut cached) = self.blocks.try_lock() else { return 0 };
         let before = cached.entries.len();
         let mut left = max;
         cached.entries.retain(|e| {

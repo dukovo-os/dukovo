@@ -48,6 +48,7 @@ pub mod cache;
 pub mod locks;
 pub mod mount;
 pub mod named;
+pub mod nodes;
 pub mod owners;
 pub mod path;
 pub mod raw;
@@ -1528,7 +1529,9 @@ pub trait FileSystem: Send + Sync {
         Err(Error::NotSupported)
     }
     /// Drops up to `max` pages it can read again from the disk; returns
-    /// how many it dropped.
+    /// how many it dropped. The thread that needs the memory waits until
+    /// this returns, whatever locks it holds: a lock that is held is passed
+    /// over, never waited for, and no memory is taken.
     fn shrink(&self, _max: usize) -> usize {
         0
     }

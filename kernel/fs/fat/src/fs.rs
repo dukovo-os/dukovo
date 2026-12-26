@@ -36,7 +36,7 @@ use radix_block::cache::BlockCache;
 use radix_block::{BlockDevice, DeviceRef, read_sector};
 use radix_sync::{Mutex, MutexGuard};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result, nodes};
 
 use crate::bpb::Geometry;
 use crate::chain::Chain;
@@ -214,13 +214,7 @@ impl FileSystem for FatFs {
     fn shrink(&self, max: usize) -> usize {
         let mut dropped = self.inner.cache.shrink(max);
         if dropped < max {
-            let Ok(live) = self.inner.live_nodes() else { return dropped };
-            for node in &live {
-                if dropped >= max {
-                    break;
-                }
-                dropped += node.shrink(max - dropped);
-            }
+            dropped += nodes::shrink(&self.inner.nodes, max - dropped, FatNode::shrink);
         }
         dropped
     }
@@ -568,18 +562,6 @@ impl Inner {
             Err(i) => mem::insert(&mut nodes, i, (new, weak))?,
         }
         Ok(())
-    }
-
-    /// The nodes in use, for shrinking their caches.
-    fn live_nodes(&self) -> Result<KVec<KArc<FatNode>>> {
-        let nodes = self.nodes.lock();
-        let mut live = mem::vec_with_capacity(nodes.len())?;
-        for (_, weak) in nodes.iter() {
-            if let Some(node) = weak.upgrade() {
-                let _ = live.push_within_capacity(node);
-            }
-        }
-        Ok(live)
     }
 
     /// Keeps `node` alive until the next sync: it has changes in memory.

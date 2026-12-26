@@ -1930,14 +1930,20 @@ impl Vfs {
     }
 
     /// Drops up to `max` pages that filesystems can read again; returns
-    /// how many went.
+    /// how many went. It runs when there is no memory, so it takes none,
+    /// and it does not wait for the mount table, which the thread that needs
+    /// the memory may hold.
     pub fn shrink(&self, max: usize) -> usize {
-        let Ok(filesystems) = self.filesystems() else { return 0 };
         let mut dropped = 0;
-        for fs in &filesystems {
+        for at in 0.. {
             if dropped >= max {
                 break;
             }
+            let fs = {
+                let Some(mounts) = self.mounts.try_lock() else { break };
+                let Some(mount) = mounts.get(at) else { break };
+                mount.fs.clone()
+            };
             dropped += fs.shrink(max - dropped);
         }
         dropped

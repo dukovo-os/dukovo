@@ -52,7 +52,7 @@ use radix_block::{BlockDevice, DeviceRef, read_sector};
 use radix_fat::chain::Chain;
 use radix_sync::Mutex;
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result, nodes};
 
 use crate::boot::{self, FLAGS_AT, Geometry, REGION_SECTORS};
 use crate::dir::{self, Found, Names, Runs};
@@ -366,13 +366,7 @@ impl FileSystem for ExfatFs {
     fn shrink(&self, max: usize) -> usize {
         let mut dropped = self.inner.cache.shrink(max);
         if dropped < max {
-            let Ok(live) = self.inner.live_nodes() else { return dropped };
-            for node in &live {
-                if dropped >= max {
-                    break;
-                }
-                dropped += node.shrink(max - dropped);
-            }
+            dropped += nodes::shrink(&self.inner.nodes, max - dropped, ExfatNode::shrink);
         }
         dropped
     }
@@ -798,18 +792,6 @@ impl Inner {
             Err(i) => mem::insert(&mut nodes, i, (new, weak))?,
         }
         Ok(())
-    }
-
-    /// The nodes in use, for shrinking their caches.
-    fn live_nodes(&self) -> Result<KVec<KArc<ExfatNode>>> {
-        let nodes = self.nodes.lock();
-        let mut live = mem::vec_with_capacity(nodes.len())?;
-        for (_, weak) in nodes.iter() {
-            if let Some(node) = weak.upgrade() {
-                let _ = live.push_within_capacity(node);
-            }
-        }
-        Ok(live)
     }
 
     /// Keeps `node` alive until the next sync: it has changes in memory.

@@ -52,7 +52,7 @@ use radix_block::cache::BlockCache;
 use radix_block::{DeviceRef, SECTOR};
 use radix_sync::{Mutex, MutexGuard};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Node, NodeRef, Result};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Node, NodeRef, Result, nodes};
 
 use crate::extent::{self, Extents};
 use crate::group::Group;
@@ -462,13 +462,7 @@ impl FileSystem for Ext4Fs {
     fn shrink(&self, max: usize) -> usize {
         let mut dropped = self.inner.cache.shrink(max);
         if dropped < max {
-            let Ok(live) = self.inner.live_nodes() else { return dropped };
-            for node in &live {
-                if dropped >= max {
-                    break;
-                }
-                dropped += node.shrink(max - dropped);
-            }
+            dropped += nodes::shrink(&self.inner.nodes, max - dropped, Ext4Node::shrink);
         }
         dropped
     }
@@ -990,18 +984,6 @@ impl Inner {
             }
         }
         Ok(())
-    }
-
-    /// The nodes in use, for shrinking their caches.
-    fn live_nodes(&self) -> Result<KVec<KArc<Ext4Node>>> {
-        let nodes = self.nodes.lock();
-        let mut live = mem::vec_with_capacity(nodes.len())?;
-        for (_, weak) in nodes.iter() {
-            if let Some(node) = weak.upgrade() {
-                let _ = live.push_within_capacity(node);
-            }
-        }
-        Ok(live)
     }
 
     /// Keeps `node` alive until the next sync: it has changes in memory.
