@@ -329,7 +329,14 @@ fn second_search(vm: &mut Vm, version: &str) -> Result<(), String> {
             "{tries} starts were tries that leave services out, not the one the power cut"
         ));
     }
-    dismiss(vm)?;
+    // For 8 seconds the notice of the next try hides the one of the failed
+    // start, which then waits for a key, over the prompt.
+    vm.expect_screen(&["restarting in 60 seconds for try 2"])?;
+    vm.expect_screen(&[
+        "Start 8 failed its health check: the required check bisect option failed",
+    ])?;
+    vm.press(&["shift"])?;
+    vm.expect_screen_without("Start 8 failed its health check")?;
     restart(vm)?;
 
     // Try 2, the same again: it leaves out the slot and the options, and
