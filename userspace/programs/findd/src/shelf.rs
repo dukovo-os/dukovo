@@ -111,7 +111,15 @@ impl Shelf {
     ///
     /// What reading it fails with.
     pub fn load(store: &Store, opened: &[(String, Opened)]) -> Result<Shelf> {
-        let mut shelf = Shelf::default();
+        // Room for all at once, and for some that come later: growing would
+        // take twice the memory for a moment.
+        let names = usize::try_from(store.counts().names).unwrap_or(0);
+        let room = names + names / 16;
+        let mut shelf = Shelf {
+            entries: Vec::with_capacity(room),
+            by_id: HashMap::with_capacity(room),
+            ..Shelf::default()
+        };
         store.each(|thing| shelf.put(thing))?;
         for (path, opened) in opened {
             if let Some(thing) = store.at(path)? {

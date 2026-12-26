@@ -30,9 +30,6 @@ use crate::shared::Shared;
 /// How many programs are served at once at the most.
 const PROGRAMS_MOST: usize = 64;
 
-/// How long after the last question the names stay in memory.
-const SHELF_STAYS: Duration = Duration::from_mins(1);
-
 /// What the service is started with.
 pub struct Given {
     /// The number of the person whose files are found.
@@ -123,14 +120,12 @@ fn attend(
         tells.tell(Word::Rules(rules.clone()));
     }
     let programs = Arc::new(AtomicUsize::new(0));
+    // The names are loaded by the thread that answers, while this one waits.
+    let (names, mut are_there) = line()?;
+    shared.tell_of_names(names);
     loop {
-        let drops = shared
-            .has_shelf()
-            .then(|| shared.asked().map_or_else(Instant::now, |asked| asked + SHELF_STAYS));
-        if drops.is_some_and(|drops| drops <= Instant::now()) {
-            shared.drop_shelf();
-            continue;
-        }
+        while let Ok(Some(())) = are_there.hear() {}
+        let drops = shared.let_go(given.times.names_stay);
         let looks = settings.due().map(|due| {
             Instant::now() + Duration::from_nanos(due.saturating_sub(time::monotonic_ns()))
         });
@@ -138,6 +133,7 @@ fn attend(
             let mut fds = [
                 PollFd::new(socket.as_fd(), libc::POLLIN),
                 PollFd::new(starter.as_fd(), libc::POLLIN),
+                PollFd::new(are_there.waited_on(), libc::POLLIN),
                 PollFd::optional(settings.waited_on(), libc::POLLIN),
             ];
             poll_until(&mut fds, [drops, looks].into_iter().flatten().min())?;

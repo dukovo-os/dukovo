@@ -6,12 +6,14 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, Weak};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, Weak};
+use std::time::{Duration, Instant};
 
 use finding::ask::Status;
 use finding::order::Opened;
+use sysapi::memory;
 
+use crate::bell::Tells;
 use crate::inside::Reads;
 use crate::rules::Rules;
 use crate::shelf::Shelf;
@@ -42,8 +44,18 @@ pub struct Shared {
     /// How often the words of the index changed.
     words: AtomicU64,
     shelf: RwLock<Option<Shelf>>,
-    /// When a question was asked last.
-    asked: Mutex<Option<Instant>>,
+    asked: Mutex<Asked>,
+    /// Who lets the names go.
+    lets_go: OnceLock<Tells<()>>,
+}
+
+/// The questions so far.
+#[derive(Default)]
+struct Asked {
+    /// When the last one was asked.
+    last: Option<Instant>,
+    /// Whether the one who lets the names go knows that they may be there.
+    is_told: bool,
 }
 
 /// The value of `mutex`. What is in it is whole after any single change, so
@@ -68,6 +80,7 @@ impl Shared {
             words: AtomicU64::new(0),
             shelf: RwLock::default(),
             asked: Mutex::default(),
+            lets_go: OnceLock::new(),
         }
     }
 
@@ -127,15 +140,43 @@ impl Shared {
         lock(&self.hears).push(one);
     }
 
-    /// Notes that a question is asked.
+    /// Has `one` be told when the names may be in memory again, which is to
+    /// call [`Shared::let_go`] then. The first one given stays.
+    pub fn tell_of_names(&self, one: Tells<()>) {
+        let _ = self.lets_go.set(one);
+    }
+
+    /// Notes that a question is asked, for which the names are loaded.
     pub fn note_asked(&self) {
-        *lock(&self.asked) = Some(Instant::now());
+        let mut asked = lock(&self.asked);
+        asked.last = Some(Instant::now());
+        if !std::mem::replace(&mut asked.is_told, true)
+            && let Some(lets_go) = self.lets_go.get()
+        {
+            lets_go.tell(());
+        }
+    }
+
+    /// Lets the names go once no question was asked for as long as `stay`.
+    /// Gives when to call this again; none once they are gone, until it is
+    /// told that they may be there again.
+    pub fn let_go(&self, stay: Duration) -> Option<Instant> {
+        let mut asked = lock(&self.asked);
+        let until = asked.last? + stay;
+        if until > Instant::now() {
+            return Some(until);
+        }
+        asked.is_told = false;
+        drop(asked);
+        self.drop_shelf();
+        memory::give_back_freed();
+        None
     }
 
     /// When a question was asked last.
     #[must_use]
     pub fn asked(&self) -> Option<Instant> {
-        *lock(&self.asked)
+        lock(&self.asked).last
     }
 
     fn shelf(&self) -> RwLockReadGuard<'_, Option<Shelf>> {
@@ -144,7 +185,7 @@ impl Shared {
 
     /// Whether the names are in memory.
     #[must_use]
-    pub fn has_shelf(&self) -> bool {
+    pub fn has_names(&self) -> bool {
         self.shelf().is_some()
     }
 
@@ -177,6 +218,8 @@ impl Shared {
                     return Ok(asks(&loaded));
                 }
                 *shelf = Some(loaded);
+                // A slow drive may take longer for them than they stay.
+                self.note_asked();
             }
         }
     }
