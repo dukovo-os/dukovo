@@ -11,6 +11,8 @@ share - share folders with Windows PCs and other computers
 
 *share* [*list*]
 
+*share here*
+
 *share add* [*--read-only*] [*--comment* _text_] [*--nfs* _network_]... [*--nfs-sec* _flavors_] _name_ _folder_
 
 *share set* [*--no-smb*] [the options of *add*] _name_ _folder_
@@ -40,6 +42,10 @@ networks it names.
 each one's name, folder, whether it is read-write or read-only, and
 comment, and the networks it is served to over NFS; and whether NFS is
 on.
+
+*here* writes the names of the shares that computers on the network this
+one is on now can open, a line each. At another network than where
+*share set* opened a share, it has none.
 
 *add* shares _folder_ as _name_, to read and write, or only to read with
 *--read-only*, with *--comment*'s _text_ shown beside it in the PC's
@@ -136,7 +142,7 @@ The same in one command, for the network that the computer is on alone:
 ```
 $ elevate share set Public /users/ann/Public
 Shared /users/ann/Public as Public, read-write.
-Port 445 is open to 192.168.1.0/24, fe80::/10.
+Port 445 is open to 192.168.1.0/24.
 ```
 
 On a Windows PC, open _\\\\dukovo\\Public_ in Explorer, or map it:

@@ -251,8 +251,7 @@ impl Authd {
         }
     }
 
-    /// Has nothing left of the account `uid`, whose number may come back to
-    /// another person.
+    /// Has nothing left of the account `uid`, which is gone.
     pub(super) fn forget_shared(&mut self, users: &Table<User>, uid: u32) {
         let of = self.shares.of();
         let is_in = of.contains_key(&uid) || !list(of, uid, Vec::new()).with_me.is_empty();

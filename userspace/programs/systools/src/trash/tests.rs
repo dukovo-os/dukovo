@@ -48,7 +48,7 @@ fn end(done: u64, stayed: u64, left: Vec<Left>) -> Answer {
         not_kept: Vec::new(),
         checked: file_work::said::Checked::No,
     };
-    Answer::Ended(Box::new(End { act: None, ended, left, made: Vec::new() }))
+    Answer::Ended(Box::new(End { act: None, ended, left, made: Vec::new(), went: Vec::new() }))
 }
 
 fn throws(path: &str) -> Ask {

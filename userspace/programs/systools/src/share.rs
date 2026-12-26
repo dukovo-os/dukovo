@@ -47,6 +47,7 @@ const SERVICE: &str = "smbd";
 const NFS_SERVICE: &str = "nfsd";
 
 const HELP: &str = "Usage: share [list]
+       share here
        share add [--read-only] [--comment TEXT] [--nfs NETWORK]...
                  [--nfs-sec SEC[:SEC]...] NAME FOLDER
        share set [--no-smb] [the options of add] NAME FOLDER
@@ -60,6 +61,8 @@ and encrypted, by smbd(8). A PC signs in with a person's name and their
 sharing password, and sees in each share what that person may see.
 
   list      the shares, and whether sharing is on
+  here      the names of the shares that computers on the network this
+            one is on now can open, a line each
   add       shares FOLDER as NAME; --read-only lets no one change it;
             --nfs lets machines on NETWORK (192.168.1.0/24, or one
             address) mount it over NFS, which takes them at their word
@@ -93,6 +96,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     };
     match subcommand.to_str() {
         Some("list") => list(args),
+        Some("here") => here(args),
         Some("add") => add(args),
         Some("set") => set(args),
         Some("remove") => remove(args),
@@ -128,6 +132,11 @@ fn read() -> Result<Shares, Fail> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Shares::default()),
         Err(e) => Err(util::failed(&shares::PATH, e)),
     }
+}
+
+/// Has `shares` be the shares.
+fn keep(shares: &Shares) -> Result<(), Fail> {
+    write(shares::PATH, &shares.to_toml(), 0o644)
 }
 
 /// Writes `text` to `path` whole, through a new file renamed over it,
@@ -196,6 +205,15 @@ fn list(args: &mut Args) -> Result<i32, Fail> {
             let sec = if share.nfs_sec.is_empty() { "sys".into() } else { share.nfs_sec.join(":") };
             println!("{:width$}  NFS: {} (sec={sec})", "", share.nfs.join(", "));
         }
+    }
+    Ok(0)
+}
+
+/// `share here`.
+fn here(args: &mut Args) -> Result<i32, Fail> {
+    nothing_more(args)?;
+    for name in serving::open_here(&read()?)? {
+        println!("{name}");
     }
     Ok(0)
 }
@@ -277,14 +295,20 @@ fn say_shared(share: &Share) {
 fn set(args: &mut Args) -> Result<i32, Fail> {
     let share = described(args, "set")?;
     let here = serving::here()?;
-    let mut all = read()?;
+    let before = read()?;
+    let mut all = before.clone();
     all.shares.retain(|other| other.folder != share.folder);
     all.add(share.clone()).map_err(fail)?;
-    let change = serving::Change::to(&all, Some(&here))?;
+    let change = serving::Change::to(&all, Some((&share, &here)))?;
     // What a PC asks for is there before it can ask.
-    write(shares::PATH, &all.to_toml(), 0o644)?;
+    keep(&all)?;
+    let open = change.make().or_else(|why| {
+        // The list shows nothing as shared that is not.
+        keep(&before)?;
+        Err(why)
+    })?;
     say_shared(&share);
-    for (port, networks) in change.make()? {
+    for (port, networks) in open {
         let networks: Vec<String> =
             networks.iter().map(|(address, prefix)| format!("{address}/{prefix}")).collect();
         println!("Port {port} is open to {}.", networks.join(", "));
@@ -297,7 +321,7 @@ fn add(args: &mut Args) -> Result<i32, Fail> {
     let share = described(args, "add")?;
     let mut all = read()?;
     all.add(share.clone()).map_err(fail)?;
-    write(shares::PATH, &all.to_toml(), 0o644)?;
+    keep(&all)?;
     say_shared(&share);
     if !is_on(SERVICE) {
         println!("Sharing is off; `share on` turns it on.");
@@ -337,9 +361,11 @@ fn remove(args: &mut Args) -> Result<i32, Fail> {
     };
     all.remove(&name);
     let change = serving::Change::to(&all, None)?;
-    write(shares::PATH, &all.to_toml(), 0o644)?;
+    keep(&all)?;
+    let made = change.make();
+    // What serves the shares goes by the list, whatever became of the rest.
     println!("Stopped sharing {shared}; PCs connected to it are told so.");
-    change.make()?;
+    made?;
     Ok(0)
 }
 

@@ -30,8 +30,15 @@ hotel's network a week later.
   others.** share(1) keeps a block of rules of its own in the firewall's file
   (ADR 0570), an `allow` for each network and a `deny` for the rest. A
   network is one of a card, a bond or a VLAN that is connected, or of a
-  bridge that leads to a router: containers and tunnels are none.
+  bridge that leads to a router: containers and tunnels are none. Nor are
+  IPv6's link-local addresses, which are the same on every network there is.
   NFS is open to the networks that the shares name, which decide already.
+- **It opens only what serves that share.** One for NFS alone opens nothing
+  for the shares over SMB.
+- **`share here` says which shares the network of the moment can open.** At
+  another network the Share sheet says that computers there cannot open the
+  folder, and opens it for them if somebody says so. SMB serves all of its
+  shares on one port, so the sheet names those that open along with it.
 - **What `share set` turned on is turned off with the last share that needs
   it**, and its rules go. The block says that share(1) turned it on.
 - **What an administrator turned on by hand stays as they left it**, as open
@@ -61,3 +68,7 @@ hotel's network a week later.
 - An older Dukovo refuses a shares.toml that has `smb`, as it does every key
   that it does not know.
 - A rule of the administrator's that comes before the block decides first.
+- A network is known by its addresses. Another one elsewhere with the same
+  addresses, as many homes have them, is let in too, and the sheet says so.
+  Who opens a share there still needs an account here and its password. Over
+  NFS they need neither, which is why the sheet warns of that kind.

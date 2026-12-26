@@ -10,10 +10,11 @@
 //! comes once no work on its files goes on. While the screen is locked it
 //! stays where it is, and one that is plugged in then waits.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant};
 
 use file_work::lines;
@@ -42,7 +43,10 @@ pub(in crate::authd) struct Phones {
     changes: Option<DeviceChanges>,
     /// None while no phone is there, or sessiond is not.
     at_screen: Option<AtScreen>,
+    /// Those that somebody has, by the numbers of their devices.
     given: BTreeMap<u32, Given>,
+    /// The number that the last was given by.
+    last: u32,
     /// When to look for them.
     look: Option<Instant>,
 }
@@ -51,6 +55,11 @@ pub(in crate::authd) struct Phones {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Given {
     uid: u32,
+    /// What its server knows it by, which no other had.
+    told: u32,
+    /// Its device's inode number: once it was unplugged, the next device has
+    /// its name and another of these.
+    node: u64,
     /// Whether it was asked back, or whoever served it is gone, so that it
     /// is to be given again as soon as it can be opened.
     is_free: bool,
@@ -89,10 +98,15 @@ fn number(name: &str) -> Option<u32> {
     digits.bytes().all(|digit| digit.is_ascii_digit()).then(|| digits.parse().ok())?
 }
 
-/// The numbers of the phones and cameras that are plugged in.
-fn plugged_in() -> io::Result<BTreeSet<u32>> {
-    let names = fs::read_dir(DEVICES)?.flatten();
-    Ok(names.filter_map(|entry| number(entry.file_name().to_str()?)).collect())
+/// The numbers of the phones and cameras that are plugged in, each with its
+/// device's inode number.
+fn plugged_in() -> io::Result<BTreeMap<u32, u64>> {
+    let there = fs::read_dir(DEVICES)?.flatten().filter_map(|entry| {
+        let number = number(entry.file_name().to_str()?)?;
+        // One without was unplugged just now.
+        Some((number, entry.metadata().ok()?.ino()))
+    });
+    Ok(there.collect())
 }
 
 impl Phones {
@@ -149,9 +163,9 @@ impl Authd {
         phones.changes.get_or_insert_with(|| DeviceChanges::open(say)).note();
         let there = plugged_in().unwrap_or_else(|error| {
             eprintln!("authd: cannot look for phones: {}", util::strip_os_error(&error));
-            BTreeSet::new()
+            BTreeMap::new()
         });
-        phones.given.retain(|number, _| there.contains(number));
+        phones.given.retain(|number, given| there.get(number) == Some(&given.node));
         if there.is_empty() {
             // Who is at the screen matters to nobody here.
             phones.at_screen = None;
@@ -159,18 +173,17 @@ impl Authd {
         }
         let front = phones.front();
         let mut again = front.is_none() && phones.wakes()[1].is_none();
-        for number in there {
+        for number in there.into_keys() {
             match next(self.served.phones.given.get(&number).copied(), front) {
                 Next::Stay => {}
                 Next::AskBack(uid) => {
-                    if let Some(given) = self.served.phones.given.get_mut(&number) {
-                        given.is_free = true;
-                    }
+                    again = true;
+                    let Some(given) = self.served.phones.given.get_mut(&number) else { continue };
+                    given.is_free = true;
                     let served = self.served.of.get(&(uid, Folder::Phones));
                     if let Some(server) = served.and_then(|served| served.server.as_ref()) {
-                        server.tell(&Told::LetGo(number));
+                        server.tell(&Told::LetGo(given.told));
                     }
-                    again = true;
                 }
                 Next::Give(uid) => again |= !self.give_phone(number, uid, now),
             }
@@ -209,12 +222,20 @@ impl Authd {
         }
         let served = self.served.of.get(&which);
         let Some(server) = served.and_then(|served| served.server.as_ref()) else { return false };
-        if let Err(error) = server.give(number, &file) {
-            eprintln!("authd: {path} was not given: {}", util::strip_os_error(&error));
-            return false;
+        let phones = &mut self.served.phones;
+        phones.last = phones.last.wrapping_add(1);
+        let told = phones.last;
+        let node = file.metadata().map(|about| about.ino());
+        match node.and_then(|node| server.give(told, &file).map(|()| node)) {
+            Ok(node) => {
+                phones.given.insert(number, Given { uid, told, node, is_free: false });
+                true
+            }
+            Err(error) => {
+                eprintln!("authd: {path} was not given: {}", util::strip_os_error(&error));
+                false
+            }
         }
-        self.served.phones.given.insert(number, Given { uid, is_free: false });
-        true
     }
 }
 
@@ -224,7 +245,7 @@ mod tests {
 
     #[test]
     fn a_phone_is_the_persons_at_the_screen_unless_somebody_has_it() {
-        let given = |uid, is_free| Some(Given { uid, is_free });
+        let given = |uid, is_free| Some(Given { uid, told: 1, node: 1, is_free });
         assert_eq!(next(None, Some(1000)), Next::Give(1000));
         assert_eq!(next(given(1000, false), Some(1000)), Next::Stay);
         assert_eq!(next(given(1000, false), Some(1001)), Next::AskBack(1000));

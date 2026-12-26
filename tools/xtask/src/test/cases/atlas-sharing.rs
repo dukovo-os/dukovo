@@ -8,7 +8,8 @@
 //! In the second boot bob is signed in at console 2, where he says after each
 //! of her steps what he can do: nothing at first, as her home is closed. By
 //! the Share sheet he may look into the folder, and still sees nothing else of
-//! hers on the way to it. Then he may change it: alice can write to what he
+//! hers on the way to it, also of what is open to everybody by its own mode.
+//! Then he may change it: alice can write to what he
 //! makes there, and he can read what she pastes there, though only she could
 //! before (ADR 1264). After she took him out he can do nothing again.
 //!
@@ -57,24 +58,27 @@ pub const CASE: Case = Case {
     second: Some(SecondBoot { cmdline: "lockdep", before: nothing_between, script: shares }),
 };
 
-/// What bob's shell says of him, in his order: that he can read the shared
+/// What bob's shell says of him, in its order: that he can read the shared
 /// file, make one beside it that is called as the step is, read what alice
-/// puts there later, look into her home, and read a file of hers there.
-const LOOKS: &str = "d=/users/alice/w; can() { if \"$@\" >/dev/null 2>&1; then printf y; \
+/// puts there later, look into her home, read a file there that is hers
+/// alone and one whose mode lets everybody read it, and look into the folder
+/// of both and into another one of hers.
+const LOOKS: &str = "h=/users/alice; d=$h/w; can() { if \"$@\" >/dev/null 2>&1; then printf y; \
                      else printf n; fi; }; look() { logger \"$1 $(can cat $d/trip/plan.txt)$(can \
-                     touch $d/trip/$1)$(can cat $d/trip/own.txt)$(can ls /users/alice)$(can cat \
-                     $d/own.txt)\"; }";
+                     touch $d/trip/$1)$(can cat $d/trip/own.txt)$(can ls $h)$(can cat \
+                     $d/own.txt)$(can cat $d/open.txt)$(can ls $d)$(can ls $h/other)\"; }";
 
 fn shares(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
     next_terminal(vm, alice)?;
     vm.type_text(
-        "mkdir -p w/trip; echo by alice >w/trip/plan.txt; echo her own >w/own.txt; \
-         chmod 600 w/own.txt; logger made $?\n",
+        "mkdir -p w/trip other; echo by alice >w/trip/plan.txt; echo her own >w/own.txt; \
+         chmod 600 w/own.txt; echo open >w/open.txt; chmod 644 w/open.txt; \
+         chmod 755 w other; logger made $?\n",
     )?;
     vm.expect("alice: made 0")?;
     bob_signs_in(vm)?;
-    bob_can(vm, alice, "before", "nnnnn")?;
+    bob_can(vm, alice, "before", "nnnnnnnn")?;
 
     opens_atlas(vm, alice)?;
     with_bob(vm, alice)?;
@@ -124,7 +128,7 @@ fn with_bob(vm: &mut Vm, alice: u64) -> Result<(), String> {
     // Bob is the first who can be added.
     sheet(vm, &["spc", "ret"], &["tab", "tab", "tab", "ret"])?;
     on_the_disk(vm, "shared", "getfacl w/trip | grep -q ^user:bob:r-x", "echo to look")?;
-    bob_can(vm, alice, "looks", "ynnnn")?;
+    bob_can(vm, alice, "looks", "ynnnnnnn")?;
 
     sheet(vm, &["down", "down", "ret"], &["tab", "tab", "tab", "ret"])?;
     on_the_disk(vm, "open", "getfacl w/trip | grep -q ^user:bob:rwx", "echo to change")?;
@@ -133,7 +137,7 @@ fn with_bob(vm: &mut Vm, alice: u64) -> Result<(), String> {
     goes_to(vm, "~/w/trip")?;
     keys(vm, &["ctrl-v"])?;
     on_the_disk(vm, "pasted", "cmp w/own.txt w/trip/own.txt", "echo hers")?;
-    bob_can(vm, alice, "changes", "yyynn")?;
+    bob_can(vm, alice, "changes", "yyynnnnn")?;
     on_the_disk(vm, "both", "echo hers >>w/trip/changes", "stat -c %U w/trip/changes")?;
     vm.expect("bob")?;
 
@@ -141,7 +145,7 @@ fn with_bob(vm: &mut Vm, alice: u64) -> Result<(), String> {
     vm.type_text("trip")?;
     sheet(vm, &["down", "end", "ret"], &["tab", "tab", "ret"])?;
     on_the_disk(vm, "closed", "! getfacl . w w/trip | grep -q ^user:bob", "echo again")?;
-    bob_can(vm, alice, "after", "nnnnn")
+    bob_can(vm, alice, "after", "nnnnnnnn")
 }
 
 /// The folder is still the one that is chosen.
@@ -155,9 +159,9 @@ fn on_the_network(vm: &mut Vm, alice: u64) -> Result<(), String> {
         vm,
         "served",
         "share | grep -q '^trip  */users/alice/w/trip  *read-only'",
-        "share | grep -c '^Sharing is on'",
+        "echo $(share | grep -c '^Sharing is on') $(share here)",
     )?;
-    vm.expect("1")
+    vm.expect("1 trip")
 }
 
 fn for_everyone(vm: &mut Vm, alice: u64) -> Result<(), String> {

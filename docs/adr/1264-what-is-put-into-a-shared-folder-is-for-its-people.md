@@ -58,6 +58,18 @@ would come back closed to everybody who had it.
 - **Somebody may be let through a folder without a look into it**, which is
   the right to search it alone. That is how a shared folder inside a closed
   one is reached.
+- **A folder that lets somebody through for the first time closes all that
+  lies directly in it.** A home is closed and what is in it is not: `~/work`
+  is open to everybody by its own mode, as nobody came as far. So the first
+  passage takes the rights of everybody else off each file and folder there,
+  and gives the folder a default list with none for them, so that what is
+  made there later is closed too. What lies deeper is reached through these
+  alone. If the shared folder lies deeper, the next folder on the way is one
+  of those that are closed, and gives passage and closes in its turn. A file
+  job that puts something into such a folder takes everybody else's rights
+  off it, and off nothing in it. Nothing is closed where others came through
+  before, by a list, a group or the mode: what they see there was given to
+  them.
 
 ## Alternatives
 
@@ -72,7 +84,11 @@ would come back closed to everybody who had it.
 - A big folder moved into a shared one on the same drive takes a moment for
   each file in it, where a rename alone took none. One moved into a folder
   that is not shared is still one rename.
-- `mv` and `cp` in a terminal do as they do elsewhere.
+- `mv` and `cp` in a terminal do as they do elsewhere. So a folder that is
+  moved into a home by `mv`, once somebody is let through that home, can be
+  looked into by its name if its own mode says so.
+- Once nobody is let through a folder any longer, what is in it stays closed.
+  Nobody comes to it then, as before.
 - The random tests of the file jobs compare who may use each file after an
   undo with who could before, on drives that keep rights and by way of one
   that does not.

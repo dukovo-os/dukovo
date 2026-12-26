@@ -10,9 +10,13 @@
 //! each network and a `deny` for the rest. The block also says that share(1)
 //! turned the service on: one that an administrator turned on with `share on`
 //! has none, and stays as open as they left it, also with no share.
+//!
+//! A network is known by its addresses alone, and another one elsewhere may
+//! have the same. IPv6's link-local ones are the same on every link, so they
+//! are never let in.
 
 use std::io;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::path::Path;
 
 use manifest::shares::{Network, Share, Shares};
@@ -28,9 +32,6 @@ const MARKS: block::Marks<'static> = block::Marks {
     start: "# share(1): who reaches the shares from other computers (ADR 1265)",
     end: "# share(1): end",
 };
-
-/// Where every IPv6 link has the addresses that lead nowhere else.
-const LINK: (IpAddr, u8) = (IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0)), 10);
 
 /// Networks, each by an address in it and the length of its prefix.
 type Networks = Vec<(IpAddr, u8)>;
@@ -67,13 +68,14 @@ fn opened(rules: &[Rule], port: u16) -> Networks {
 }
 
 /// What `shares` need: the services that are on as `is_on` says, and the
-/// firewall's file, which holds `before`. `here` are the networks that a share
-/// was set for just now, and none when one was removed.
+/// firewall's file, which holds `before`. `set` is the share that was set just
+/// now and the networks it is for, and none when one was removed. What does
+/// not serve that share stays as it is: off, or as far open.
 fn plan(
     shares: &Shares,
     is_on: impl Fn(&str) -> bool,
     before: &str,
-    here: Option<&[(IpAddr, u8)]>,
+    set: Option<(&Share, &[(IpAddr, u8)])>,
 ) -> Result<Plan, String> {
     let held = block::rules_of(before, MARKS)?.unwrap_or_default();
     let mut plan = Plan::default();
@@ -88,6 +90,7 @@ fn plan(
             }
             continue;
         }
+        let here = set.filter(|(share, _)| serves(share)).map(|(_, here)| here);
         let begins = here.is_some() && !is_on;
         if !begins && !is_ours {
             continue;
@@ -110,6 +113,52 @@ fn plan(
     Ok(plan)
 }
 
+/// Whether an address can be in both networks.
+fn meet(one: (IpAddr, u8), other: (IpAddr, u8)) -> bool {
+    let holds = |(address, prefix), (of, _)| Network { address, prefix }.contains(of);
+    holds(one, other) || holds(other, one)
+}
+
+/// The names of those of `shares` that are open to computers on one of the
+/// networks `here`: all that serves such a share is on, as `is_on` says, and
+/// the firewall, whose file holds `firewall`, lets that network in.
+fn opened_to<'s>(
+    shares: &'s Shares,
+    is_on: impl Fn(&str) -> bool,
+    firewall: &str,
+    here: &[(IpAddr, u8)],
+) -> Result<Vec<&'s str>, String> {
+    let held = block::rules_of(firewall, MARKS)?.unwrap_or_default();
+    let is_let_in =
+        |of: &[(IpAddr, u8)]| here.iter().any(|&here| of.iter().any(|&of| meet(here, of)));
+    let servers = SERVERS.map(|server| {
+        let opened = opened(&held, server.port);
+        // With no rules of share(1) the port is open to all.
+        let is_reached = is_on(server.service) && (opened.is_empty() || is_let_in(&opened));
+        (server, is_reached)
+    });
+    let is_open = |share: &&Share| {
+        let named = share.nfs.iter().filter_map(|network| Network::parse(network).ok());
+        let named: Networks = named.map(|network| (network.address, network.prefix)).collect();
+        let mut serving = servers.iter().filter(|(server, _)| (server.serves)(share));
+        serving.all(|(server, is_reached)| {
+            *is_reached && (server.service != NFS_SERVICE || is_let_in(&named))
+        })
+    };
+    Ok(shares.shares.iter().filter(is_open).map(|share| &share.name[..]).collect())
+}
+
+/// The names of those of `shares` that computers on a network of this one
+/// open now.
+///
+/// # Errors
+///
+/// Why that cannot be said.
+pub fn open_here(shares: &Shares) -> Result<Vec<&str>, Fail> {
+    let open = opened_to(shares, is_on, &firewall_file()?, &here()?);
+    open.map_err(|why| fail(format!("{SETTINGS}: {why}; mend it first")))
+}
+
 /// The networks that the computer is on by `interfaces`. What leads only to
 /// containers or into a tunnel is none.
 fn networks_of(interfaces: &[Interface]) -> Networks {
@@ -125,13 +174,10 @@ fn networks_of(interfaces: &[Interface]) -> Networks {
     for interface in interfaces.iter().filter(is_network) {
         let v4 = interface.addresses.iter().filter(|cidr| cidr.prefix < 32);
         networks.extend(v4.map(|cidr| (cidr.network().into(), cidr.prefix)));
-        let v6 = interface.ipv6.addresses.iter().filter(|address| !address.tentative);
-        for address in v6.filter(|address| address.cidr.prefix < 128) {
-            networks.push(match address.origin {
-                Origin::LinkLocal => LINK,
-                _ => (address.cidr.network().into(), address.cidr.prefix),
-            });
-        }
+        let v6 = interface.ipv6.addresses.iter().filter(|address| {
+            !address.tentative && address.origin != Origin::LinkLocal && address.cidr.prefix < 128
+        });
+        networks.extend(v6.map(|address| (address.cidr.network().into(), address.cidr.prefix)));
     }
     let mut known = Networks::new();
     networks.retain(|network| {
@@ -167,11 +213,15 @@ fn firewall_file() -> Result<String, Fail> {
     }
 }
 
-/// Has the firewall go by `after` where its file holds `before`.
+/// Has the firewall go by `after` where its file holds `before`, or if it
+/// does not take that, leaves both as they were.
 fn load(before: &str, after: &str) -> Result<(), Fail> {
     if before != after {
         super::write(SETTINGS, after, firewall::MODE)?;
-        firewall::load(&mut io::sink(), false)?;
+        if let Err(why) = firewall::load(&mut io::sink(), false) {
+            let _ = super::write(SETTINGS, before, firewall::MODE);
+            return Err(why);
+        }
     }
     Ok(())
 }
@@ -184,15 +234,15 @@ pub struct Change {
 }
 
 impl Change {
-    /// What has `shares` be served, with `here` as [`plan`] takes it.
-    /// Nothing is changed yet.
+    /// What has `shares` be served, with `set` as [`plan`] takes it. Nothing
+    /// is changed yet.
     ///
     /// # Errors
     ///
     /// Why the firewall cannot take it.
-    pub fn to(shares: &Shares, here: Option<&[(IpAddr, u8)]>) -> Result<Change, Fail> {
+    pub fn to(shares: &Shares, set: Option<(&Share, &[(IpAddr, u8)])>) -> Result<Change, Fail> {
         let before = firewall_file()?;
-        let plan = plan(shares, is_on, &before, here)
+        let plan = plan(shares, is_on, &before, set)
             .map_err(|why| fail(format!("{SETTINGS}: {why}; mend it first")))?;
         if plan.firewall != before {
             firewall::not_tried(None)?;
@@ -206,14 +256,21 @@ impl Change {
     ///
     /// # Errors
     ///
-    /// What could not be changed.
+    /// What could not be changed. Nothing is served or open then that was
+    /// not before.
     pub fn make(self) -> Result<Vec<(u16, Networks)>, Fail> {
         for service in self.plan.off {
             servicefiles::turn(service, false)?;
         }
         load(&self.before, &self.plan.firewall)?;
-        for service in self.plan.on {
-            servicefiles::turn(service, true)?;
+        let on = &self.plan.on;
+        if let Err(why) = on.iter().try_for_each(|service| servicefiles::turn(service, true)) {
+            // The first reason is the one to tell.
+            for service in on {
+                let _ = servicefiles::turn(service, false);
+            }
+            let _ = load(&self.plan.firewall, &self.before);
+            return Err(why);
         }
         Ok(self.plan.open)
     }
@@ -269,7 +326,9 @@ mod tests {
     #[test]
     fn the_first_share_turns_its_service_on_for_this_network_alone() {
         let here = [network(HOME)];
-        let made = plan(&shares(&[share("lake", true, &[])]), |_| false, "", Some(&here)).unwrap();
+        let lake = share("lake", true, &[]);
+        let all = shares(std::slice::from_ref(&lake));
+        let made = plan(&all, |_| false, "", Some((&lake, &here))).unwrap();
         assert_eq!((&made.on[..], &made.off[..]), (&[SERVICE][..], &[][..]));
         let rules = "allow tcp 445 from 192.168.1.0/24\ndeny tcp 445\n";
         assert_eq!(made.firewall, block(rules));
@@ -279,8 +338,9 @@ mod tests {
     #[test]
     fn a_share_set_on_another_network_is_reached_from_both() {
         let before = block("allow tcp 445 from 192.168.1.0/24\ndeny tcp 445\n");
-        let all = shares(&[share("lake", true, &[])]);
-        let made = plan(&all, |_| true, &before, Some(&[network("10.0.0.0/8")])).unwrap();
+        let lake = share("lake", true, &[]);
+        let all = shares(std::slice::from_ref(&lake));
+        let made = plan(&all, |_| true, &before, Some((&lake, &[network("10.0.0.0/8")]))).unwrap();
         let rules = "allow tcp 445 from 192.168.1.0/24\nallow tcp 445 from 10.0.0.0/8\n\
                      deny tcp 445\n";
         assert_eq!(made.firewall, block(rules));
@@ -293,7 +353,8 @@ mod tests {
     #[test]
     fn nfs_is_open_to_those_who_may_mount_a_share() {
         let all = [share("lake", false, &[HOME]), share("films", false, &["10.0.0.7"])];
-        let made = plan(&shares(&all), |_| false, "", Some(&[network("172.16.0.0/12")])).unwrap();
+        let here = [network("172.16.0.0/12")];
+        let made = plan(&shares(&all), |_| false, "", Some((&all[0], &here))).unwrap();
         assert_eq!(made.on, [NFS_SERVICE]);
         let rules = "allow tcp 2049 from 192.168.1.0/24\nallow tcp 2049 from 10.0.0.7\n\
                      deny tcp 2049\n";
@@ -303,11 +364,26 @@ mod tests {
     }
 
     #[test]
+    fn a_share_opens_nothing_that_does_not_serve_it() {
+        let (lake, films) = (share("lake", true, &[]), share("films", false, &[HOME]));
+        let all = shares(&[lake, films.clone()]);
+        let set = [network("10.0.0.0/8")];
+        // SMB is off by hand, or lets in the network at home.
+        let off = plan(&all, |_| false, "", Some((&films, &set))).unwrap();
+        assert_eq!(off.on, [NFS_SERVICE]);
+        assert!(!off.firewall.contains("445"), "{}", off.firewall);
+        let at_home = "allow tcp 445 from 192.168.1.0/24\ndeny tcp 445\n";
+        let on = plan(&all, |_| true, &block(at_home), Some((&films, &set))).unwrap();
+        assert_eq!(on.firewall, block(at_home), "nor NFS, which is on by hand");
+    }
+
+    #[test]
     fn what_an_administrator_turned_on_stays_as_they_left_it() {
         let mine = "allow tcp 22\n";
         let here = [network(HOME)];
-        let all = shares(&[share("lake", true, &[])]);
-        let made = plan(&all, |_| true, mine, Some(&here)).unwrap();
+        let lake = share("lake", true, &[]);
+        let all = shares(std::slice::from_ref(&lake));
+        let made = plan(&all, |_| true, mine, Some((&lake, &here))).unwrap();
         assert_eq!(made, Plan { firewall: mine.into(), ..Plan::default() });
         let none = plan(&shares(&[]), |_| true, mine, None).unwrap();
         assert_eq!(none, Plan { firewall: mine.into(), ..Plan::default() });
@@ -325,6 +401,32 @@ mod tests {
         assert_eq!((&made.off[..], &made.firewall[..]), (&[SERVICE][..], "allow tcp 22\n"));
         let is_off = plan(&shares(&[]), |_| false, &before, None).unwrap();
         assert_eq!((&is_off.off[..], &is_off.firewall[..]), (&[][..], "allow tcp 22\n"));
+    }
+
+    #[test]
+    fn a_share_is_open_here_if_all_that_serves_it_is() {
+        let all = shares(&[
+            share("lake", true, &[]),
+            share("films", true, &[HOME]),
+            share("notes", false, &["192.168.1.7"]),
+            share("songs", false, &["10.0.0.7"]),
+        ]);
+        let of_home = block(
+            "allow tcp 445 from 192.168.1.0/24\ndeny tcp 445\nallow tcp 2049 from \
+             192.168.1.0/24\nallow tcp 2049 from 192.168.1.7\nallow tcp 2049 from 10.0.0.7\n\
+             deny tcp 2049\n",
+        );
+        let open = |is_on: fn(&str) -> bool, firewall: &str, here: &str| {
+            let open = opened_to(&all, is_on, firewall, &[network("fd00:1::/64"), network(here)]);
+            open.unwrap().join(" ")
+        };
+        assert_eq!(open(|_| true, &of_home, HOME), "lake films notes");
+        assert_eq!(open(|_| true, &of_home, "10.0.0.0/24"), "songs");
+        assert_eq!(open(|_| true, &of_home, "172.16.0.0/12"), "");
+        assert_eq!(open(|service| service == SERVICE, &of_home, HOME), "lake");
+        // On by hand, they let everybody in. NFS asks who may mount it.
+        assert_eq!(open(|_| true, "", "172.16.0.0/12"), "lake");
+        assert_eq!(open(|_| false, "", HOME), "");
     }
 
     #[test]
@@ -359,7 +461,7 @@ mod tests {
             ..Interface::default()
         };
         let with = |kind: Kind| Interface { kind, ..card.clone() };
-        let expected = [network(HOME), LINK, network("fd00:1::/64")];
+        let expected = [network(HOME), network("fd00:1::/64")];
         assert_eq!(networks_of(std::slice::from_ref(&card)), expected);
         let containers = with(Kind::Bridge { ports: Vec::new() });
         let unplugged = Interface { carrier: false, ..card.clone() };
