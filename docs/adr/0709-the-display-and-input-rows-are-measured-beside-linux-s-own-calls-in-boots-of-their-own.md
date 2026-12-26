@@ -92,6 +92,13 @@ kernel (`tools/xtask/src/baseline.rs`) decide how they can be measured:
   100 were faster than is one that met a timer or another interrupt on
   its way, 9,121 and 9,146 in those two counts, and is reported only.
 
+- **Each display row is the middle one of its 400 operations too, on both
+  systems.** An average holds whatever else the machine did meanwhile. In
+  one count something that ran once, some 5 million instructions, fell
+  into the 4 ms in which `display_change_queued` was measured. The row read
+  22,301 instead of 9,730 and failed its budget, with no change to its
+  path.
+
 ## Alternatives
 
 - **The time that passed for those two rows too.** Each would read

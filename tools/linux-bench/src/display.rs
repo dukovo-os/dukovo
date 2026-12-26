@@ -113,10 +113,10 @@ fn clock_cost() -> u64 {
     (0..1000).map(|_| pair()).min().unwrap_or(0)
 }
 
-/// Prints the row `name`: the processor time `one` took, on average
-/// over [`ROUNDS`] operations, each timed by itself and followed by a
-/// rest of `rest` outside its time. The first operation is not timed:
-/// it sets up what the others find.
+/// Prints the row `name`: the processor time `one` took, the middle one
+/// of [`ROUNDS`] operations, each timed by itself and followed by a rest
+/// of `rest` outside its time. The first operation is not timed: it sets
+/// up what the others find.
 fn row(
     name: &str,
     clock: u64,
@@ -131,17 +131,14 @@ fn row(
         Ok(took)
     };
     timed(0)?;
-    let mut total = 0;
-    for round in 1..=ROUNDS {
-        total += timed(round)?;
-    }
-    let each = total as f64 / f64::from(ROUNDS);
-    println!("BENCH name={name} ns={each:.2} iterations={ROUNDS}");
+    let mut took = (1..=ROUNDS).map(timed).collect::<Outcome<Vec<u64>>>()?;
+    took.sort_unstable();
+    println!("BENCH name={name} ns={} iterations={ROUNDS}", at_part(&took, 50));
     passed_row(name, rest, one)
 }
 
 /// Prints the row `name`_passed: the time that passed while `one` was
-/// made, on average over [`PASSED`] more operations, each followed by a
+/// made, the middle one of [`PASSED`] more operations, each followed by a
 /// rest of `rest`. It is the processor time and whatever the call waited
 /// for, which Radix's rows have in them too: where Linux holds a call
 /// for nothing, it is the row to set beside Radix's.
@@ -155,15 +152,15 @@ fn passed_row(
         time::monotonic_ns().saturating_sub(before)
     };
     let clock = (0..1000).map(|_| pair()).min().unwrap_or(0);
-    let mut total = 0;
+    let mut took = Vec::with_capacity(PASSED as usize);
     for round in ROUNDS + 1..=ROUNDS + PASSED {
         let before = time::monotonic_ns();
         one(round).map_err(|err| format!("{name}: {err}"))?;
-        total += time::monotonic_ns().saturating_sub(before).saturating_sub(clock);
+        took.push(time::monotonic_ns().saturating_sub(before).saturating_sub(clock));
         std::thread::sleep(rest);
     }
-    let each = total as f64 / f64::from(PASSED);
-    println!("BENCH name={name}_passed ns={each:.2} iterations={PASSED}");
+    took.sort_unstable();
+    println!("BENCH name={name}_passed ns={} iterations={PASSED}", at_part(&took, 50));
     Ok(())
 }
 
