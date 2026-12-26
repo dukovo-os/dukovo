@@ -8,7 +8,8 @@
 //! the screen, over the shown console's last line, for as long as it asks
 //! (8 seconds unless it says otherwise), or a critical one, or one of 0
 //! seconds, until a key is pressed, though for a day at most if it is not
-//! the system's. A newer notification takes the line at once;
+//! the system's. A newer notification takes the line at once, and one that
+//! waits for a key comes back once a newer one's time is up;
 //! `notifications` lists them. While notifyd is not running, consoled
 //! tries again: after a tenth of a second, then after twice as long each
 //! time, up to 5 seconds.
@@ -153,7 +154,8 @@ pub struct Notices {
     /// Whether consoled said notifyd went away, so it says so once.
     said_gone: bool,
     /// The newest notification for each set of readers, the newest last,
-    /// so that one account's takes nothing of another's off the line.
+    /// so that one account's takes nothing of another's off the line. Under
+    /// one that goes by itself, the newest that waits for a key as well.
     shown: Vec<Shown>,
 }
 
@@ -270,7 +272,8 @@ impl Notices {
                 && notification.banner
             {
                 let new = Shown::of(notification, now);
-                self.shown.retain(|shown| shown.readers != new.readers);
+                self.shown
+                    .retain(|shown| shown.readers != new.readers || (shown.waits && !new.waits));
                 self.shown.push(new);
             }
         }
@@ -402,10 +405,31 @@ mod tests {
         notices.key(Some(1000), None);
         assert_eq!(text(&notices, Some(1001)), None);
         // A newer one of the same account's takes the older one's place.
-        send(&mut notices, "one", r#""user":1000,"urgency":"critical""#, now);
-        send(&mut notices, "two", r#""user":1000,"seconds":8"#, now);
-        notices.tick(now + Duration::from_secs(8));
+        for title in ["one", "two"] {
+            send(&mut notices, title, r#""user":1000,"urgency":"critical""#, now);
+        }
+        assert_eq!(text(&notices, Some(1000)).as_deref(), Some("x: two"));
+        notices.key(Some(1000), None);
         assert_eq!(text(&notices, Some(1000)), None);
+    }
+
+    #[test]
+    fn one_that_waits_for_a_key_comes_back_after_those_that_go_by_themselves() {
+        let now = Instant::now();
+        let mut notices = Notices::new(now);
+        notices.retry_at = None;
+        let text = |notices: &Notices| notices.shown_to(None, None).map(|shown| shown.text.clone());
+        send(&mut notices, "a disk is gone", r#""user":0,"urgency":"critical""#, now);
+        for title in ["90% full", "91% full"] {
+            send(&mut notices, title, r#""user":0,"seconds":8"#, now);
+        }
+        assert_eq!(text(&notices).as_deref(), Some("x: 91% full"));
+        // A key is not for the one that it hides.
+        notices.key(None, None);
+        notices.tick(now + Duration::from_secs(8));
+        assert_eq!(text(&notices).as_deref(), Some("x: a disk is gone"));
+        notices.key(None, None);
+        assert!(!notices.any());
     }
 
     #[test]

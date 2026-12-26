@@ -181,8 +181,9 @@ blue, or in red for a critical one and grey for a low one (ADR 0212). It
 stays for its time, 8 seconds unless it asked for another; a critical
 one, or one of 0 seconds, stays until a key is pressed, though for a day
 at most if it is not the system's, and the key still goes to the
-console. A newer notification takes the line at once,
-and *notifications*(1) lists them.
+console. A newer notification takes the line at once. One that waits for a
+key comes back after newer ones that go by themselves, and
+*notifications*(1) lists them all.
 
 A console shows whoever is signed in on it their own notifications and
 the system's, those that root's programs send (ADR 1210), and root every
