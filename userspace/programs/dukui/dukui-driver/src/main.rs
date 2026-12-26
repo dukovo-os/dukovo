@@ -36,7 +36,8 @@
 //!   spaces, are the name, which must match whole and with its case. The
 //!   trees are those the windows' programs last described, which a test
 //!   windowd asks them for while a test program is bound. Ends with
-//!   status 1, and says so, if no node matches.
+//!   status 1 if no node matches, and says what the nodes of that role are
+//!   called.
 //! - `focus`: says `focus`, the role and the name of the node that has
 //!   the keyboard focus in the tree of the window that has the keyboard,
 //!   as the screen reader says it when the keyboard comes to the node:
