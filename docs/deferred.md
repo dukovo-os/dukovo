@@ -932,6 +932,7 @@ machine asks for them.
 | A `cpu.idle` kernel setting: how deep the CPUs' idle states may go | ADR 0476 |
 | A `driver` file for each PCI function in `/kernel/bus/pci/devices`, so that `hardware devices` and the web console's Devices card name the driver of every device: the kernel shows the driver of a network card (`/kernel/class/net/*/card`) and of a USB interface, and for the rest the console says "Not told"; it is a kernel change of its own, since a change under `kernel/` runs the boot tests' broad sample, which a console change should not carry | hardware(8) |
 | Two wake-ups whose thread could stay on its waker's CPU and does not: the keyboards' thread repeats a held key as any wake-up, so the key's reader runs on another CPU 30 times a second; and a display holder's ask for the card's next beat runs the card's thread, which notes the time and sleeps until the beat, where the asker could set that time itself | ADR 0831 |
+| The kernel keeping what it looked at last on a filesystem that a program serves over FUSE, as Linux does. It has the program forget a node as soon as nobody has it open, so a program that numbers its files as it finds them, as most made with libfuse do, gives a file another number at each look, and whoever looks twice takes it for another file. The system's own servers keep the last 4,096 themselves; no other one is in the catalog yet. Only the forgetting is to be put off, not the closing of files | `userspace/programs/folder-server/src/nodes.rs` |
 
 ### Files and storage
 
