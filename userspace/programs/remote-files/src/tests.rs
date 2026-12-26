@@ -20,7 +20,7 @@ use russh::keys::ssh_key::{HashAlg, PrivateKey};
 use russh::server::{Auth, ChannelOpenHandle, Msg, Response, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, MethodKind, MethodSet};
 
-use crate::connect::{Connector, Given};
+use crate::connect::{Connector, Found, Given};
 use crate::keys::tests::{Folder, file, key, public};
 use crate::keys::{Connection, Keys, Reader, bare, serve};
 use crate::places::Places;
@@ -74,7 +74,11 @@ impl Network {
     }
 
     fn of(folder: Folder, person: Arc<Person>) -> Network {
-        let connector = Connector { owner: owner(), secrets: Secrets::new(person.clone()) };
+        let connector = Connector {
+            owner: owner(),
+            secrets: Secrets::new(person.clone()),
+            found: Found::default(),
+        };
         let tree = Tree::new(owner(), 1 << 40);
         let places = Places::new(tree.clone(), connector.clone(), &folder.0.join("state"));
         let server = Server::new(tree, places.clone(), connector.clone(), "dana");

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use file_work::served::{CONNECTION, KEYS, LINK, LISTENER, STATE, first_node};
 use folder_server::{Begins, Tree, serve};
-use remote_files::connect::Connector;
+use remote_files::connect::{Connector, Found};
 use remote_files::keys::{self, Reader};
 use remote_files::link::{Link, Over};
 use remote_files::places::Places;
@@ -94,7 +94,8 @@ fn run(before: u64) -> io::Result<()> {
     })?;
     let owner = owner();
     let tree = Tree::new(owner, first_node(before));
-    let connector = Connector { owner, secrets: Secrets::new(Arc::new(link)) };
+    let connector =
+        Connector { owner, secrets: Secrets::new(Arc::new(link)), found: Found::default() };
     let places = Places::new(tree.clone(), connector.clone(), setting(STATE)?.as_ref());
     let server = Server::new(tree.clone(), places, connector, &setting("USER")?);
     let served = tree.clone();

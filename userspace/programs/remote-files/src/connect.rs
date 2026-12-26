@@ -4,10 +4,12 @@
 //! Connecting to a place on another computer: finding the computer, signing
 //! in to it, and the files it then has.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use file_work::network::{Address, Kind, Secret, Share, Why};
@@ -23,6 +25,10 @@ use crate::trouble::Trouble;
 /// How long one address of a computer is tried, and how many are.
 const TRY: Duration = Duration::from_secs(5);
 const ADDRESSES_MAX: usize = 4;
+
+/// How long the name that a computer was found by is the first that is looked
+/// for: longer than somebody takes to type a password.
+const FOUND_FOR: Duration = Duration::from_secs(60);
 
 /// The way to a place, for the first time and each time after it was lost.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,44 +73,44 @@ pub struct Connector {
     pub owner: folder_server::Who,
     /// Their passwords and keys.
     pub secrets: Secrets,
+    /// The names that computers were found by.
+    pub found: Found,
 }
 
-/// The names of the computer `host` that are looked for, in order: a name
-/// without a domain may be one that only the computer itself answers to.
-fn names(host: &str) -> Vec<String> {
+/// The name or address by which each computer was found last, and when. A
+/// name server that does not answer takes seconds each time that it is asked,
+/// and a computer that asks who comes is connected to a few times in a row.
+#[derive(Clone, Default)]
+pub struct Found(Arc<Mutex<BTreeMap<String, (String, Instant)>>>);
+
+impl Found {
+    /// The name that `host` was found by, not long before `now`.
+    fn of(&self, host: &str, now: Instant) -> Option<String> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|_, (_, since)| now.saturating_duration_since(*since) < FOUND_FOR);
+        all.get(host).map(|(name, _)| name.clone())
+    }
+
+    fn note(&self, host: &str, name: &str, now: Instant) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.insert(host.to_owned(), (name.to_owned(), now));
+    }
+}
+
+/// The names and addresses at which the computer `host` is looked for, in
+/// order: the one that it was just `found` by, then its name, which may be
+/// one that only the computer itself answers to if it has no domain, then
+/// where it was once `seen`, which may be another's by now.
+fn names(host: &str, seen: Option<IpAddr>, found: Option<&str>) -> Vec<String> {
     let mut names = vec![host.to_owned()];
     if !host.contains(['.', ':']) {
         names.push(format!("{host}.local"));
     }
-    names
-}
-
-/// Finds the computer that `way` leads to and connects to it, by `until`.
-/// Gives the name or address by which it was found.
-fn reach(way: &Way, until: Instant) -> Result<(TcpStream, String), Why> {
-    let address = &way.address;
-    let port = address.port.unwrap_or(address.kind.port());
-    // The address it was once seen at goes last: it may be another's by now.
-    let last = way.at.map(|at| at.to_string());
-    let mut why = Why::NoComputer;
-    for name in names(&address.host).into_iter().chain(last) {
-        let Ok(found) = (name.as_str(), port).to_socket_addrs() else { continue };
-        for at in found.take(ADDRESSES_MAX) {
-            let left = until.saturating_duration_since(Instant::now()).min(TRY);
-            if left.is_zero() {
-                return Err(Why::NoAnswer);
-            }
-            match TcpStream::connect_timeout(&at, left) {
-                Ok(stream) => return Ok((stream, name)),
-                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                    why = Why::NotOffered;
-                }
-                Err(_) if why == Why::NoComputer => why = Why::NoAnswer,
-                Err(_) => {}
-            }
-        }
+    names.extend(seen.map(|at| at.to_string()));
+    if let Some(at) = names.iter().position(|name| Some(name.as_str()) == found) {
+        names[..=at].rotate_right(1);
     }
-    Err(why)
+    names
 }
 
 /// A name to sign in to Windows with, and the domain it is of, from
@@ -136,6 +142,36 @@ fn smb_trouble(fault: &Fault, is_guest: bool) -> Trouble {
 }
 
 impl Connector {
+    /// Finds the computer that `way` leads to and connects to it, by `until`.
+    /// Gives the name or address by which it was found.
+    fn reach(&self, way: &Way, until: Instant) -> Result<(TcpStream, String), Why> {
+        let address = &way.address;
+        let port = address.port.unwrap_or(address.kind.port());
+        let before = self.found.of(&address.host, Instant::now());
+        let mut why = Why::NoComputer;
+        for name in names(&address.host, way.at, before.as_deref()) {
+            let Ok(found) = (name.as_str(), port).to_socket_addrs() else { continue };
+            for at in found.take(ADDRESSES_MAX) {
+                let left = until.saturating_duration_since(Instant::now()).min(TRY);
+                if left.is_zero() {
+                    return Err(Why::NoAnswer);
+                }
+                match TcpStream::connect_timeout(&at, left) {
+                    Ok(stream) => {
+                        self.found.note(&address.host, &name, Instant::now());
+                        return Ok((stream, name));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                        why = Why::NotOffered;
+                    }
+                    Err(_) if why == Why::NoComputer => why = Why::NoAnswer,
+                    Err(_) => {}
+                }
+            }
+        }
+        Err(why)
+    }
+
     /// Connects to the place that `way` leads to.
     ///
     /// # Errors
@@ -158,7 +194,7 @@ impl Connector {
                 Ok(Opened { files: Box::new(files), protocol, is_encrypted, home: Vec::new() })
             }
             Kind::Nfs => {
-                let (stream, _) = reach(way, until).map_err(Trouble::Failed)?;
+                let (stream, _) = self.reach(way, until).map_err(Trouble::Failed)?;
                 let addr = stream.peer_addr().map(|at| at.ip()).ok();
                 drop(stream);
                 let host = way.address.host.clone();
@@ -196,7 +232,7 @@ impl Connector {
 
     /// Who signs in to a server of SMB, and where it is.
     fn account(&self, way: &Way, given: &Given<'_>, until: Instant) -> Result<Account, Trouble> {
-        let (_, name) = reach(way, until).map_err(Trouble::Failed)?;
+        let (_, name) = self.reach(way, until).map_err(Trouble::Failed)?;
         let host = if name.contains(':') { format!("[{name}]") } else { name };
         let addr = format!("{host}:{}", way.address.port.unwrap_or(Kind::Smb.port()));
         if way.is_guest {
@@ -217,7 +253,7 @@ impl Connector {
     fn ssh(&self, way: &Way, given: &Given<'_>, until: Instant) -> Result<SshStream, Trouble> {
         let address = &way.address;
         let user = address.user.as_deref().ok_or(Trouble::SignIn { is_wrong: false })?;
-        let (stream, _) = reach(way, until).map_err(Trouble::Failed)?;
+        let (stream, _) = self.reach(way, until).map_err(Trouble::Failed)?;
         let mut keys = self.secrets.authd().keys().map_err(Trouble::other)?;
         let passphrase = |file: &str| match given.passphrase {
             Some((given, passphrase)) if given == file => Some(passphrase.clone()),
@@ -244,7 +280,7 @@ impl Connector {
         let until = Instant::now() + ANSWER_MAX;
         if way.address.kind != Kind::Smb {
             let (name, note) = (way.address.server(), String::new());
-            reach(way, until).map_err(Trouble::Failed)?;
+            self.reach(way, until).map_err(Trouble::Failed)?;
             return Ok(vec![Share { address: way.address.clone(), name, note }]);
         }
         let account = self.account(way, given, until)?;
@@ -340,4 +376,34 @@ pub fn look_for(
         libc::EPERM if kind == Kind::Nfs => Trouble::Failed(Why::OnlyAdministrators),
         error => Trouble::of(error),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_computer_is_looked_for_by_each_name_and_first_by_the_one_that_found_it() {
+        let seen = Some(IpAddr::from([10, 0, 0, 7]));
+        assert_eq!(names("nas", seen, None), ["nas", "nas.local", "10.0.0.7"]);
+        assert_eq!(names("nas", seen, Some("nas")), ["nas", "nas.local", "10.0.0.7"]);
+        assert_eq!(names("nas", seen, Some("nas.local")), ["nas.local", "nas", "10.0.0.7"]);
+        assert_eq!(names("nas", seen, Some("10.0.0.7")), ["10.0.0.7", "nas", "nas.local"]);
+        // It is elsewhere now: an address that is no longer its own is not tried.
+        assert_eq!(names("nas", None, Some("10.0.0.7")), ["nas", "nas.local"]);
+        assert_eq!(names("nas.example.org", None, None), ["nas.example.org"]);
+        assert_eq!(names("fe80::1", None, None), ["fe80::1"]);
+    }
+
+    #[test]
+    fn the_name_that_found_a_computer_is_known_for_a_minute() {
+        let found = Found::default();
+        let now = Instant::now();
+        found.note("nas", "nas.local", now);
+        found.note("box", "box", now + FOUND_FOR / 2);
+        assert_eq!(found.of("nas", now + FOUND_FOR / 2).as_deref(), Some("nas.local"));
+        assert_eq!(found.of("nas", now + FOUND_FOR), None);
+        assert_eq!(found.of("box", now + FOUND_FOR).as_deref(), Some("box"));
+        assert_eq!(found.0.lock().unwrap().len(), 1, "what is old is not kept");
+    }
 }
