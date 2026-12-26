@@ -216,6 +216,11 @@ impl Files {
                 changes.push(Change { path: path.clone(), before, after, saved: now });
             }
         }
+        if !changes.is_empty() {
+            // One that goes away during a look takes its files with it, and
+            // that is no change of them.
+            self.followed.project_is_there()?;
+        }
         changes.sort_by(|a, b| a.path.cmp(&b.path));
         self.held = held;
         self.named = walked.named;
@@ -273,6 +278,11 @@ impl Followed {
         Ok(walked)
     }
 
+    /// That the project's folder can be read.
+    fn project_is_there(&self) -> Result<()> {
+        self.folders.first().map_or(Ok(()), |folder| is_there(folder))
+    }
+
     fn walk_in(&self, folder: &Path, walked: &mut Walked) -> Result<()> {
         // Outside a repository the project's own `.gitignore` counts, and
         // none of the folders above it: one in a home folder is about
@@ -292,7 +302,7 @@ impl Followed {
             // A folder that cannot be read, or went away, has nothing to
             // follow. Without the project's own there is no project.
             let Ok(entry) = entry else {
-                std::fs::read_dir(folder).context(|| format!("reading {}", folder.display()))?;
+                is_there(folder)?;
                 continue;
             };
             let Some(kind) = entry.file_type() else { continue };
@@ -315,13 +325,18 @@ impl Followed {
     }
 }
 
+/// That `folder` can be read.
+fn is_there(folder: &Path) -> Result<()> {
+    std::fs::read_dir(folder).context(|| format!("reading {}", folder.display())).map(drop)
+}
+
 /// The time by the clock that gives the files in `folder` theirs. For a folder
 /// that is shared it is that of another computer.
 pub(crate) fn now_in(folder: &Path) -> SystemTime {
     let file = folder.join(format!("dukovo-clock.{}", std::process::id()));
-    let written = std::fs::create_dir_all(folder)
-        .and_then(|()| std::fs::write(&file, []))
-        .and_then(|()| std::fs::metadata(&file)?.modified());
+    // It alone: the folder of a project that went away is not made again.
+    let _ = std::fs::create_dir(folder);
+    let written = std::fs::write(&file, []).and_then(|()| std::fs::metadata(&file)?.modified());
     let _ = std::fs::remove_file(&file);
     written.unwrap_or_else(|_| SystemTime::now())
 }
@@ -391,6 +406,29 @@ mod tests {
         assert!(changes[2].before.is_some() && changes[2].after.is_some());
         fs::rename(folder.path().join("src/b"), folder.path().join("src/d")).unwrap();
         assert_eq!(names(&folder, &files.look().unwrap()), ["src/b/c.rs", "src/d/c.rs"]);
+        assert_eq!(files.look().unwrap(), []);
+    }
+
+    /// A file that is open keeps its folder from being moved on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn a_project_that_goes_away_during_a_look_is_gone_and_not_changed() {
+        let folder = Scratch::new("files-going");
+        (0..50).for_each(|number| folder.write(&format!("src/{number}.rs"), "one"));
+        let aside = folder.path().with_extension("aside");
+        let mut files = Files::new(followed(&folder)).unwrap();
+        // Each at another moment of the look, which takes about as long as
+        // the last of them waits.
+        for wait in (0..2000).step_by(10).map(Duration::from_micros) {
+            let changes = std::thread::scope(|scope| {
+                let look = scope.spawn(|| files.look());
+                std::thread::sleep(wait);
+                fs::rename(folder.path(), &aside).unwrap();
+                look.join().unwrap()
+            });
+            assert!(changes.is_err() || changes.is_ok_and(|changes| changes.is_empty()));
+            fs::rename(&aside, folder.path()).unwrap();
+        }
         assert_eq!(files.look().unwrap(), []);
     }
 

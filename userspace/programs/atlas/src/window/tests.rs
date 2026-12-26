@@ -23,6 +23,7 @@ mod details;
 mod elsewhere;
 mod free_room;
 mod order;
+mod renaming;
 
 /// A home with a few folders and files.
 fn home() -> Scratch {

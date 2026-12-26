@@ -39,6 +39,7 @@ use radix_sync::{Mutex, rcu};
 
 use crate::attributes::{self, Inherited};
 use crate::mem::{self, KArc, KVec};
+use crate::named;
 use crate::owners;
 use crate::path::{self, Component};
 use crate::writes::Writer;
@@ -1904,15 +1905,15 @@ impl Vfs {
     /// Syncs every filesystem with changes, as the machine powers off;
     /// returns the first error.
     pub fn sync_all(&self) -> Result<()> {
-        self.sync_where(|fs| fs.is_dirty())
+        self.sync_where(has_changes)
     }
 
     /// Syncs what a program's *sync* of directory `dir` asks for
     /// (radix-files(7)): every filesystem with changes, for the tree's
     /// root, as sync(2) from a program whose root it is means them all;
-    /// the filesystem of each place a view attaches, for a view's
-    /// directory; `dir`'s own filesystem otherwise, as syncfs(2) on
-    /// Linux. Returns the first error.
+    /// those a view shows, for a view's directory ([`Vfs::sync_view`]);
+    /// `dir`'s own filesystem otherwise, as syncfs(2) on Linux. Returns the
+    /// first error.
     pub fn sync_at(&self, dir: &Location) -> Result<()> {
         if dir.in_view() {
             self.sync_view(dir)
@@ -1954,6 +1955,50 @@ impl Vfs {
         }
     }
 
+    /// The filesystems a program sees through the `places` of the tree: each
+    /// place's own, and those mounted within one, directly or on another
+    /// that is. One is named more than once if several places show it.
+    pub(crate) fn shown_through(&self, places: &[Location]) -> Result<KVec<FsRef>> {
+        /// Where `fs`, or what it is mounted within, is mounted on the mount
+        /// of the place numbered `place`: `path`, from that mount's top, led
+        /// to the directory at address `covered` then.
+        struct Spot {
+            fs: FsRef,
+            place: usize,
+            path: KVec<u8>,
+            covered: usize,
+        }
+        let mut spots = mem::vec();
+        {
+            let mounts = self.mounts.lock();
+            for mount in mounts.iter() {
+                let mut at = mount;
+                while let Some((on, covered)) = &at.on {
+                    if let Some(place) = places.iter().position(|p| MountRef::ptr_eq(&p.mount, on))
+                    {
+                        let path = at.path.strip_prefix(&on.path[..]).unwrap_or(&at.path);
+                        let path = mem::copy(path)?;
+                        let (fs, covered) = (mount.fs.clone(), address(covered));
+                        mem::push(&mut spots, Spot { fs, place, path, covered })?;
+                    }
+                    at = on;
+                }
+            }
+        }
+        let mut shown = mem::vec_with_capacity(places.len() + spots.len())?;
+        for place in places {
+            let _ = shown.push_within_capacity(place.mount.fs.clone());
+        }
+        // Without the table's lock, as finding a name may read the disk.
+        for Spot { fs, place, path, covered } in spots {
+            let on = &places[place].mount;
+            if is_within(on, &path, covered, places) {
+                let _ = shown.push_within_capacity(fs);
+            }
+        }
+        Ok(shown)
+    }
+
     /// Adds `fs` to the filesystems that [`Vfs::shrink`] looks in, unless it
     /// is one of them. The caller holds the mounts.
     fn add_filesystem(&self, fs: &FsRef) -> Result<()> {
@@ -1988,8 +2033,14 @@ impl Vfs {
     }
 }
 
+/// Whether `fs` has changes that its disk may lack: some that wait, or, asked
+/// second, some that another sync has taken and is writing.
+pub(crate) fn has_changes(fs: &FsRef) -> bool {
+    fs.is_dirty() || fs.is_syncing()
+}
+
 /// Whether `one` and `other` are the same filesystem.
-fn is_same(one: &FsRef, other: &FsRef) -> bool {
+pub(crate) fn is_same(one: &FsRef, other: &FsRef) -> bool {
     core::ptr::addr_eq(KArc::as_ptr(one), KArc::as_ptr(other))
 }
 
@@ -2051,6 +2102,28 @@ fn replace_last(path: &str, target: &[u8]) -> Result<KVec<u8>> {
     mem::extend(&mut out, dir.as_bytes())?;
     mem::extend(&mut out, target)?;
     Ok(out)
+}
+
+/// Whether `path`, from the top of `mount`, leads to one of `places` or
+/// through it. One that leads elsewhere by now than to the directory at
+/// address `covered`, as a folder on the way was renamed, counts as one that
+/// does: one sync too many costs time, one too few loses data.
+fn is_within(mount: &MountRef, path: &[u8], covered: usize, places: &[Location]) -> bool {
+    let is_place = |node: &NodeRef| {
+        places.iter().any(|p| {
+            MountRef::ptr_eq(&p.mount, mount) && address(named::whole(&p.node)) == address(node)
+        })
+    };
+    let mut names = path.split(|&byte| byte == b'/').filter(|name| !name.is_empty());
+    let mut node = mount.root.clone();
+    while !is_place(&node) {
+        let Some(name) = names.next() else { return address(&node) != covered };
+        match core::str::from_utf8(name).ok().and_then(|name| node.lookup(name).ok()) {
+            Some(next) => node = next,
+            None => return true,
+        }
+    }
+    true
 }
 
 /// Sets `mount`'s filter of mount points from the table, `mounts`, after

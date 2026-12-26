@@ -9,14 +9,13 @@
 //! records (more than one for a file of several extents), and kept in a
 //! table while it is in use, so that each file has one node.
 
-use alloc::sync::Weak;
 use core::fmt;
 
 use radix_block::DeviceRef;
 use radix_block::cache::BlockCache;
-use radix_sync::Mutex;
-use radix_vfs::mem::{self, Alloc, KArc, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, NodeRef, Result, Wanted, nodes};
+use radix_vfs::mem::{self, KArc, KVec};
+use radix_vfs::nodes::Nodes;
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, NodeRef, Result, Wanted};
 
 use crate::format::{
     self, Descriptor, FIRST_DESCRIPTOR, MAX_DESCRIPTORS, NameBuf, RECORD_HEADER, RECORD_MAX,
@@ -51,7 +50,7 @@ pub(crate) struct Inner {
     pub(crate) blocks: u64,
     pub(crate) tree: Tree,
     label: NameBuf,
-    nodes: Mutex<KVec<(u64, Weak<IsoNode, Alloc>)>>,
+    nodes: Nodes<u64, IsoNode>,
 }
 
 /// An ISO 9660 volume, mounted read-only.
@@ -101,7 +100,7 @@ impl IsoFs {
             blocks: u64::from(volume.blocks),
             tree,
             label,
-            nodes: Mutex::new(mem::vec()),
+            nodes: Nodes::new(),
         })?;
         let root = IsoNode::root(&inner, &volume)?;
         Ok(mem::arc(IsoFs { inner, root })?)
@@ -345,9 +344,7 @@ impl Inner {
 
     /// The node in use for the file whose first record is at byte `at`.
     fn live(&self, at: u64) -> Option<KArc<IsoNode>> {
-        let nodes = self.nodes.lock();
-        let i = nodes.binary_search_by_key(&at, |(k, _)| *k).ok()?;
-        nodes[i].1.upgrade()
+        self.nodes.find(at)
     }
 
     /// The node for the file whose first record is at byte `at`: the one
@@ -358,22 +355,12 @@ impl Inner {
         }
         let loaded = Loaded::read(this, at)?;
         let node = IsoNode::new(this, at, loaded)?;
-        let weak = KArc::downgrade(&node);
         let mut nodes = this.nodes.lock();
-        match nodes.binary_search_by_key(&at, |(k, _)| *k) {
-            Ok(i) => match nodes[i].1.upgrade() {
-                // Another thread made it meanwhile: its node is the one.
-                Some(other) => return Ok(other),
-                None => nodes[i].1 = weak,
-            },
-            Err(_) => {
-                if nodes.len() == nodes.capacity() {
-                    nodes.retain(|(_, weak)| weak.strong_count() > 0);
-                }
-                let i = nodes.binary_search_by_key(&at, |(k, _)| *k).unwrap_or_else(|i| i);
-                mem::insert(&mut nodes, i, (at, weak))?;
-            }
+        if let Some(other) = nodes.find(at) {
+            // Another thread made it meanwhile: its node is the one.
+            return Ok(other);
         }
+        nodes.put(at, &node)?;
         Ok(node)
     }
 }
@@ -406,8 +393,9 @@ impl FileSystem for IsoFs {
     }
 
     fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.nodes.forget_ended(wanted);
         self.inner.cache.shrink(wanted);
-        nodes::shrink(&self.inner.nodes, wanted, IsoNode::shrink);
+        self.inner.nodes.shrink(wanted, IsoNode::shrink);
     }
 
     fn light_drops(&self) -> bool {

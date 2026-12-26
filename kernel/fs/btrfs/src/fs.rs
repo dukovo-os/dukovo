@@ -40,16 +40,16 @@
 //! workspaces', the packers' and the page caches' locks, as a reader or a
 //! writer that holds one may be making memory.
 
-use alloc::sync::Weak;
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use radix_block::{DeviceRef, PAGE_SIZE};
 use radix_sync::{Mutex, MutexGuard};
-use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
+use radix_vfs::mem::{self, KArc, KBox, KVec};
+use radix_vfs::nodes::Nodes;
 use radix_vfs::unwritten::Held;
 use radix_vfs::{
-    Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, SocketBinding, Wanted, nodes,
+    Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, SocketBinding, Wanted,
 };
 
 use crate::chunk::{Profiles, kind};
@@ -116,10 +116,6 @@ impl Txn {
     }
 }
 
-/// An entry of the node table: a node's subvolume and inode number, and
-/// the node while it is in use.
-type Entry = ((u64, u64), Weak<BtrfsNode, Alloc>);
-
 /// The most nodes kept after their last use (ADR 0772).
 pub(crate) const KEPT: usize = 256;
 
@@ -151,7 +147,7 @@ pub(crate) struct Inner {
     /// The checksum tree's root, if it has one, on a read-only mount.
     csums: Option<Root>,
     /// The nodes in use, by subvolume and inode number, sorted.
-    nodes: Mutex<KVec<Entry>>,
+    nodes: Nodes<(u64, u64), BtrfsNode>,
     /// The nodes looked up last, kept when nothing else holds them, as
     /// Linux keeps unused inodes until memory runs short, so that the
     /// names directories keep (ADR 0659) lead to them again (ADR 0772).
@@ -456,7 +452,7 @@ impl Inner {
         Ok(mem::arc(Inner {
             volume,
             csums,
-            nodes: Mutex::new(mem::vec()),
+            nodes: Nodes::new(),
             kept: Mutex::new(Kept { nodes: mem::vec(), next: 0, closed: false }),
             received: Mutex::new(mem::vec()),
             any_received: AtomicBool::new(false),
@@ -549,7 +545,7 @@ impl Inner {
     /// are let go of first.
     pub(crate) fn in_use(&self, subvol: u64) -> bool {
         self.unkeep_where(|node| node.subvol == subvol);
-        self.nodes.lock().iter().any(|((s, _), weak)| *s == subvol && weak.strong_count() > 0)
+        self.nodes.lock().any(|(other, _)| other == subvol)
     }
 
     /// Counts again the bytes data could take, and those that may wait.
@@ -719,11 +715,7 @@ impl Inner {
     /// finds what holds it as it would were nothing kept, and a removed
     /// file no one has open goes with its last name.
     pub(crate) fn live(&self, subvol: u64, ino: u64) -> Option<KArc<BtrfsNode>> {
-        let node = {
-            let nodes = self.nodes.lock();
-            let i = nodes.binary_search_by_key(&(subvol, ino), |(k, _)| *k).ok()?;
-            nodes[i].1.upgrade()?
-        };
+        let node = self.nodes.find((subvol, ino))?;
         self.unkeep(&node);
         (KArc::strong_count(&node) > 1).then_some(node)
     }
@@ -879,7 +871,9 @@ impl Inner {
             }
         }
         // Nodes go here, with no lock held: a removed one is reaped.
+        let count = pinned.len();
         drop(pinned);
+        self.nodes.let_go(count);
         drop(held);
         let reap = core::mem::replace(&mut *self.reap.lock(), mem::vec());
         {
@@ -1024,42 +1018,21 @@ impl Inner {
         read_only: bool,
     ) -> Result<KArc<BtrfsNode>> {
         let key = (subvol, ino);
-        let found = {
-            let nodes = this.nodes.lock();
-            nodes.binary_search_by_key(&key, |(k, _)| *k).ok().and_then(|i| nodes[i].1.upgrade())
-        };
-        if let Some(node) = found {
+        if let Some(node) = this.nodes.find(key) {
             this.keep(&node);
             return Ok(node);
         }
         let node = mem::arc(BtrfsNode::load(this.clone(), subvol, tree, ino, read_only)?)?;
         BtrfsNode::placed(&node);
         let mut nodes = this.nodes.lock();
-        let weak = KArc::downgrade(&node);
-        match nodes.binary_search_by_key(&key, |(k, _)| *k) {
-            Ok(i) => match nodes[i].1.upgrade() {
-                // Another lookup read it first: the new node goes, after
-                // the lock.
-                Some(other) => {
-                    drop(nodes);
-                    this.keep(&other);
-                    return Ok(other);
-                }
-                None => nodes[i].1 = weak,
-            },
-            Err(_) => {
-                if nodes.len() == nodes.capacity() {
-                    // Room is made by forgetting nodes no longer in use
-                    // first; the table only grows past twice the nodes
-                    // in use.
-                    nodes.retain(|(_, weak)| weak.strong_count() > 0);
-                }
-                let i = nodes.binary_search_by_key(&key, |(k, _)| *k).unwrap_or_else(|i| i);
-                if mem::insert(&mut nodes, i, (key, weak)).is_err() {
-                    return Err(Error::NoMemory);
-                }
-            }
+        if let Some(other) = nodes.find(key) {
+            // Another lookup read it first: the new node goes, after the
+            // lock.
+            drop(nodes);
+            this.keep(&other);
+            return Ok(other);
         }
+        nodes.put(key, &node)?;
         drop(nodes);
         this.keep(&node);
         Ok(node)
@@ -1198,6 +1171,10 @@ impl FileSystem for BtrfsFs {
             || !self.inner.reap.lock().is_empty()
     }
 
+    fn is_syncing(&self) -> bool {
+        self.inner.syncing.try_lock().is_none()
+    }
+
     /// Whether a commit is due: the oldest change the disk lacks is
     /// [`COMMIT_NS`] old, or more than [`DIRTY_PAGES_MAX`] pages wait, of
     /// files or of what is kept beside them.
@@ -1226,10 +1203,11 @@ impl FileSystem for BtrfsFs {
     }
 
     fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.nodes.forget_ended(wanted);
         self.inner.volume.shrink(wanted);
         self.inner.drop_workspace(wanted);
         self.inner.drop_packers(wanted);
-        nodes::shrink(&self.inner.nodes, wanted, BtrfsNode::shrink);
+        self.inner.nodes.shrink(wanted, BtrfsNode::shrink);
     }
 
     /// A node holds only memory: nothing is written when it goes, and a

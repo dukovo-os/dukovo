@@ -18,6 +18,7 @@ use file_kit::names::{self, Name};
 use file_kit::work::words;
 use file_work::ask::{End, Row};
 use file_work::drives::{Refused, User};
+use file_work::plan::{Act, Item as Planned};
 use file_work::said::Why;
 use file_work::split;
 
@@ -118,8 +119,8 @@ pub enum Question {
     RenamePlace {
         /// What that means.
         warning: Text,
-        /// The row.
-        key: Name,
+        /// The folder, with the path that it is to have.
+        item: Planned,
     },
 }
 
@@ -201,7 +202,7 @@ impl Reply {
     /// Whether something is lost with it.
     #[must_use]
     pub fn is_for_good(&self) -> bool {
-        matches!(self, Reply::Delete | Reply::Empty)
+        matches!(self, Reply::Delete | Reply::Empty | Reply::EmptyAndEject)
     }
 }
 
@@ -390,25 +391,21 @@ impl Question {
         }
     }
 
-    /// The window that asks it. Each button sends what `command` makes of
-    /// its answer and the words on it.
+    /// The window that asks it. Each button sends what `command` makes of its
+    /// answer.
     #[must_use]
-    pub fn dialog<C: Commands>(
-        &self,
-        common: &Common,
-        command: impl Fn(Reply, Text) -> C,
-    ) -> Dialog<C> {
+    pub fn dialog<C: Commands>(&self, common: &Common, command: impl Fn(Reply) -> C) -> Dialog<C> {
         let Said { icon, large, below, replies } = self.said(common);
-        let command = |reply: Reply| {
-            let words = reply.words(self);
-            command(reply, words)
-        };
         let dialog = task_dialog(large).icon(icon);
         let dialog = match below {
             Some(below) => dialog.content(below),
             None => dialog,
         };
-        let dialog = replies.into_iter().fold(dialog, |all, reply| all.button(command(reply)));
+        let dialog = replies.into_iter().fold(dialog, |all, reply| {
+            let (words, is_for_good) = (reply.words(self), reply.is_for_good());
+            let all = all.answer(words, command(reply));
+            if is_for_good { all.destructive() } else { all }
+        });
         dialog.on_cancel(command(Reply::No)).cancel_words(Reply::No.words(self))
     }
 }
@@ -442,8 +439,8 @@ impl Atlas {
             (Reply::RemoveFavorite, Question::FavoriteGone { path, .. }) => {
                 self.remove_favorite(path, cx);
             }
-            (Reply::Rename, Question::RenamePlace { key, .. }) => {
-                cx.edit_row(self.used().list(), key);
+            (Reply::Rename, Question::RenamePlace { item, .. }) => {
+                self.ask(&Act::Rename, vec![item], cx);
             }
             (Reply::Properties, _) => self.properties(&About::Chosen, cx),
             (Reply::ShowProgram(process, _), _) => cx.show_window_of(u64::from(*process)),

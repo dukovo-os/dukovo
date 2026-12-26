@@ -492,7 +492,11 @@ interface process = 0x000a version 21 {
     /// emptied when it ends. A loader keeps the frames of a program's
     /// image, stack and start-up page there, so that the program cannot
     /// unmap them by deleting their capabilities. Needs the control right
-    /// on the process, and the transfer right on the capability.
+    /// on the process, and the transfer right on the capability, but for
+    /// the caller's own to its process: a program that keeps the one it
+    /// calls this by controls itself no longer, and runs on until its last
+    /// thread ends. Deleting it would end the process, as it is the last
+    /// one to it.
     method keep = 6 (from: slot) -> ()
         raises [no_such_slot, empty_slot, missing_rights, no_room, revoking, gone];
     /// Starts a thread in the process at `entry`, with its stack pointer

@@ -1270,6 +1270,20 @@ fn a_mount_whose_disk_is_gone_leaves_its_name_to_the_next_though_a_file_on_it_is
 struct Waiting {
     inner: FsRef,
     syncs: AtomicUsize,
+    dirty: AtomicBool,
+    syncing: AtomicBool,
+}
+
+impl Waiting {
+    fn new() -> KArc<Waiting> {
+        mem::arc(Waiting {
+            inner: tmpfs(1 << 20),
+            syncs: AtomicUsize::new(0),
+            dirty: AtomicBool::new(true),
+            syncing: AtomicBool::new(false),
+        })
+        .unwrap()
+    }
 }
 
 impl FileSystem for Waiting {
@@ -1291,7 +1305,11 @@ impl FileSystem for Waiting {
     }
 
     fn is_dirty(&self) -> bool {
-        true
+        self.dirty.load(Ordering::Relaxed)
+    }
+
+    fn is_syncing(&self) -> bool {
+        self.syncing.load(Ordering::Relaxed)
     }
 
     fn is_due(&self) -> bool {
@@ -1304,7 +1322,7 @@ fn powering_off_syncs_changes_the_writeback_thread_leaves_for_later() {
     let vfs = vfs();
     let root = vfs.root();
     vfs.make_directory(&K, &root, "data", DIR).unwrap();
-    let waiting = mem::arc(Waiting { inner: tmpfs(1 << 20), syncs: AtomicUsize::new(0) }).unwrap();
+    let waiting = Waiting::new();
     let fs: FsRef = waiting.clone();
     vfs.mount(&K, &root, "data", fs, "vdb", false).unwrap();
     // The writeback thread leaves what is not due yet.
@@ -1321,7 +1339,7 @@ fn a_mount_is_cut_short_once_its_disk_is_gone_with_changes_it_never_saw() {
     let vfs = vfs();
     let root = vfs.root();
     vfs.make_directory(&K, &root, "stick", DIR).unwrap();
-    let waiting = mem::arc(Waiting { inner: tmpfs(1 << 20), syncs: AtomicUsize::new(0) }).unwrap();
+    let waiting = Waiting::new();
     let mount = vfs.mount(&K, &root, "stick", waiting, "sdb1", false).unwrap();
     assert!(!mount.is_cut_short());
     vfs.lose(|source| source == "sdb1");
@@ -1334,7 +1352,7 @@ fn a_sync_of_the_root_syncs_every_filesystem_and_of_another_directory_its_own() 
     let root = vfs.root();
     vfs.make_directory(&K, &root, "data", DIR).unwrap();
     vfs.make_directory(&K, &root, "etc", DIR).unwrap();
-    let waiting = mem::arc(Waiting { inner: tmpfs(1 << 20), syncs: AtomicUsize::new(0) }).unwrap();
+    let waiting = Waiting::new();
     let fs: FsRef = waiting.clone();
     vfs.mount(&K, &root, "data", fs, "vdb", false).unwrap();
     let syncs = || waiting.syncs.load(Ordering::Relaxed);
@@ -1354,6 +1372,65 @@ fn a_sync_of_the_root_syncs_every_filesystem_and_of_another_directory_its_own() 
     assert_eq!(syncs(), 2);
     drop((etc, data));
     vfs.unmount(&K, &root, "data").unwrap();
+}
+
+/// A session sees the folder of the volumes, not the disk that a stick is.
+#[test]
+fn a_sync_of_a_view_syncs_what_is_mounted_within_its_places_and_nothing_else() {
+    let vfs = vfs();
+    let root = vfs.root();
+    for path in ["volumes", "volumes/stick", "system", "system/boot", "home", "home/old"] {
+        vfs.make_directory(&K, &root, path, DIR).unwrap();
+    }
+    let mount = |path: &str| {
+        let waiting = Waiting::new();
+        vfs.mount(&K, &root, path, waiting.clone(), "disk", false).unwrap();
+        waiting
+    };
+    let stick = mount("volumes/stick");
+    vfs.make_directory(&K, &root, "volumes/stick/image", DIR).unwrap();
+    let on_the_stick = mount("volumes/stick/image");
+    let boot = mount("system/boot");
+    let old = mount("home/old");
+    let syncs =
+        || [&stick, &on_the_stick, &boot, &old].map(|fs| fs.syncs.swap(0, Ordering::Relaxed));
+    let place = |path| {
+        vfs.open(&K, &root, path, OpenFlags { directory: true, ..OpenFlags::default() }).unwrap()
+    };
+    let view = vfs.make_view(&K, 1, 0).unwrap();
+    vfs.attach(&view, "volumes", &place("volumes"), &K, RW).unwrap();
+    vfs.attach(&view, "also", &place("volumes"), &K, RW).unwrap();
+    vfs.sync_at(&view).unwrap();
+    assert_eq!(syncs(), [1, 1, 0, 0]);
+    // The folder under one of the view's shows what is mounted in it too.
+    vfs.attach_under(&view, "", &place("home"), &K, RW).unwrap();
+    vfs.sync_at(&view).unwrap();
+    assert_eq!(syncs(), [1, 1, 0, 1]);
+    // A place that shows some names of a folder counts as the folder.
+    let some = vfs.make_view(&K, 1, 0).unwrap();
+    vfs.attach_names(&some, "system", &place("system"), &K, RW, &["boot"]).unwrap();
+    vfs.sync_at(&some).unwrap();
+    assert_eq!(syncs(), [0, 0, 1, 0]);
+    // A mount is found though a folder on the way to it has another name.
+    vfs.rename(&K, &root, "volumes", &K, &root, "drives").unwrap();
+    vfs.sync_at(&view).unwrap();
+    assert_eq!(syncs()[..2], [1, 1]);
+    // So it is with another folder there that has the old name.
+    vfs.make_directory(&K, &root, "volumes", DIR).unwrap();
+    vfs.make_directory(&K, &root, "volumes/stick", DIR).unwrap();
+    vfs.sync_at(&view).unwrap();
+    assert_eq!(syncs()[..2], [1, 1]);
+    // What has no changes is left alone, unless a sync is writing them.
+    for fs in [&stick, &on_the_stick, &boot, &old] {
+        fs.dirty.store(false, Ordering::Relaxed);
+    }
+    old.syncing.store(true, Ordering::Relaxed);
+    vfs.sync_at(&view).unwrap();
+    assert_eq!(syncs(), [0, 0, 0, 1]);
+    vfs.sync_all().unwrap();
+    assert_eq!(syncs(), [0, 0, 0, 1]);
+    // Syncing keeps no hold of a mount.
+    vfs.unmount(&K, &root, "drives/stick/image").unwrap();
 }
 
 /// A filesystem on a disk with one clean page to drop, for which memory
@@ -2025,6 +2102,8 @@ fn a_gap_that_cannot_be_zeroed_gives_its_room_back() {
 /// in runs of at most `most` pages, with the runs asked for recorded.
 struct RunDisk {
     most: usize,
+    /// A page that cannot be read.
+    bad: Option<u64>,
     runs: StdMutex<Vec<(u64, usize)>>,
 }
 
@@ -2047,6 +2126,9 @@ impl Backing for RunDisk {
     ) -> Result<usize> {
         self.runs.lock().unwrap().push((index, pages.len()));
         let n = pages.len().min(self.most);
+        if self.bad.is_some_and(|bad| (index..index + n as u64).contains(&bad)) {
+            return Err(Error::Io);
+        }
         for (at, page) in (index..).zip(&mut pages[..n]) {
             let len = size.saturating_sub(at * 4096).min(4096) as usize;
             page.bytes_mut().fill(0);
@@ -2084,7 +2166,7 @@ fn read_runs(cache: &FileCache, disk: &RunDisk, offset: u64, len: usize) -> Vec<
 #[test]
 fn reads_go_to_the_disk_in_runs_and_read_ahead_when_sequential() {
     use crate::cache::{READ_AHEAD, READ_RUN};
-    let disk = RunDisk { most: usize::MAX, runs: StdMutex::new(Vec::new()) };
+    let disk = RunDisk { bad: None, most: usize::MAX, runs: StdMutex::new(Vec::new()) };
     // 1200 pages, the last one short.
     let size = 1200 * 4096 - 100;
     let cache = FileCache::new(size, 0);
@@ -2109,8 +2191,23 @@ fn reads_go_to_the_disk_in_runs_and_read_ahead_when_sequential() {
 }
 
 #[test]
+fn a_page_that_cannot_be_read_takes_none_beside_it_along() {
+    let disk = RunDisk { bad: Some(9), most: usize::MAX, runs: StdMutex::new(Vec::new()) };
+    let cache = FileCache::new(64 * 4096, 0);
+    // The read's pages come though one that was read ahead cannot, and the
+    // bad one is not asked for again before the read comes near it.
+    let runs = read_runs(&cache, &disk, 0, 8 * 4096);
+    assert_eq!(runs, [(0, 40), (0, 10), (0, 3), (3, 3), (6, 3)]);
+    // Those after it come too.
+    let mut out = [0; 4096];
+    assert_eq!(cache.read(9 * 4096, &mut SliceMut(&mut out[..]), &disk), Err(Error::Io));
+    disk.runs.lock().unwrap().clear();
+    assert_eq!(read_runs(&cache, &disk, 10 * 4096, 4096), [(10, 1)]);
+}
+
+#[test]
 fn a_run_read_short_keeps_what_was_read() {
-    let disk = RunDisk { most: 3, runs: StdMutex::new(Vec::new()) };
+    let disk = RunDisk { bad: None, most: 3, runs: StdMutex::new(Vec::new()) };
     let cache = FileCache::new(20 * 4096, 0);
     assert_eq!(read_runs(&cache, &disk, 0, 8 * 4096), [(0, 20), (3, 17), (6, 14)]);
     // Pages 0 to 8 are cached; reads past them go on from there.
@@ -5068,6 +5165,7 @@ mod owner_records {
 /// three counterexamples TLC found in `Narrowing.tla` is a test here.
 mod view_stack {
     use std::string::String;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::vec::Vec;
 
     use super::{ALICE, BOB, K, LOCKED, RO, RW, names, owned, read_all, vfs, write};
@@ -5725,24 +5823,36 @@ mod view_stack {
         let view = vfs.make_view(&ALICE, 1, 0).unwrap();
         let (scratch, mask) = (place(&vfs, "scratch"), place(&vfs, "mask"));
         vfs.attach(&view, "keep/inner", &scratch, &ALICE, RW).unwrap();
-        /// Sets the flag when the changes end, or fail.
-        struct Ends<'a>(&'a std::sync::atomic::AtomicBool);
+        /// Sets its flag when a side ends, or fails, so that the other does.
+        struct Ends<'a>(&'a AtomicBool);
         impl Drop for Ends<'_> {
             fn drop(&mut self) {
-                self.0.store(true, std::sync::atomic::Ordering::Release);
+                self.0.store(true, Ordering::Release);
             }
         }
-        let done = std::sync::atomic::AtomicBool::new(false);
+        let (changed, copied) = (AtomicBool::new(false), AtomicBool::new(false));
+        let tries = AtomicUsize::new(0);
+        // Of two tries that end after a change, the second began after it
+        // too: it has the view to itself, and the next change meets a third.
+        let let_it_copy = || {
+            let enough = tries.load(Ordering::Acquire) + 2;
+            while tries.load(Ordering::Acquire) < enough && !copied.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+        };
         let (mut whole, mut busy) = (0, 0);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                let _ends = Ends(&done);
-                for _ in 0..3000 {
+                let _ends = Ends(&changed);
+                for _ in 0..1000 {
                     vfs.attach_over(&view, "keep/inner", &mask, &ALICE, RW).unwrap();
+                    let_it_copy();
                     vfs.detach(&view, "keep/inner", false).unwrap();
+                    let_it_copy();
                 }
             });
-            while !done.load(std::sync::atomic::Ordering::Acquire) {
+            let _ends = Ends(&copied);
+            while !changed.load(Ordering::Acquire) {
                 match vfs.copy_view(&view, true, 2, 1) {
                     Ok(copy) => {
                         // Either of the moments: the scratch place alone, or
@@ -5759,9 +5869,10 @@ mod view_stack {
                     Err(Error::InUse) => busy += 1,
                     Err(err) => panic!("{err:?}"),
                 }
+                tries.fetch_add(1, Ordering::Release);
             }
         });
-        assert!(whole > 0, "{busy} tries gave no copy");
+        assert!(whole >= 2000, "{whole} copies, and {busy} tries that gave none");
         assert_eq!(read(&vfs, &view, "keep/inner/note").unwrap(), b"note");
     }
 

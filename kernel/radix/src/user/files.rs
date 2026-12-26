@@ -1739,8 +1739,8 @@ fn answer_directory(
         directory::SYNC => {
             directory::SyncArgs::decode(args)?;
             let dir = directory_of(found, Rights::NONE)?;
-            // The tree's root's are every filesystem, and a view's those
-            // of what it attaches.
+            // The tree's root's are every filesystem, and a view's those it
+            // shows.
             vfs()?.sync_at(&dir.at).map_err(fs::status)?;
             answer(label, 0, [0; 8])
         }

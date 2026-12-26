@@ -86,6 +86,7 @@ use crate::sysupdate::later::{self as reminder, Later};
 use crate::sysupdate::online::{self, Apps, Check, Metered, Plan, Settings};
 use crate::sysupdate::reasons::{Reason, Reasons};
 use crate::sysupdate::starts::{self, Outcome};
+use crate::sysupdate::verify::{self, Unverified};
 use crate::sysupdate::{self, firmware, place, request, stage};
 use crate::util::{self, Fail, fail};
 use crate::wake::Wake;
@@ -1070,24 +1071,35 @@ fn unstage_withdrawn(version: &str, reason: &str) {
 
 /// Once a week, reads the running slot back against its signed list
 /// (`sysupdate verify`), and tells whoever is signed in when it is not
-/// the release.
+/// the release. When there is no list to compare it with, only the log says
+/// so, and the next check tries again.
 fn weekly_verify() {
     let now = i64::try_from(util::now_ns() / 1_000_000_000).unwrap_or(0);
-    if !sysupdate::verify::due(now) {
+    if !verify::due(now) {
         return;
     }
-    if let Err(why) = sysupdate::verify::main(None) {
-        let text = format!(
-            "the system's files are not the release's: {}; `elevate sysupdate verify` checks \
-             again, and Rescue reinstalls the release",
-            why.message
-        );
-        println!("updated: {text}");
-        if let Err(why) = notifyd::send("updated", &text, "", Urgency::Critical) {
-            println!("updated: cannot tell the consoles: {}", why.message);
+    let why = match verify::verify(None) {
+        Ok(()) => return,
+        Err(Unverified::NotCompared(why)) => {
+            println!(
+                "updated: the system's files could not be compared with the release's: {}; the \
+                 next check tries again",
+                why.message
+            );
+            return;
         }
-        tell_alertd(&not_verified_alert(&why.message));
+        Err(Unverified::Differs(why)) => why,
+    };
+    let text = format!(
+        "the system's files are not the release's: {}; `elevate sysupdate verify` checks again, \
+         and Rescue reinstalls the release",
+        why.message
+    );
+    println!("updated: {text}");
+    if let Err(why) = notifyd::send("updated", &text, "", Urgency::Critical) {
+        println!("updated: cannot tell the consoles: {}", why.message);
     }
+    tell_alertd(&not_verified_alert(&why.message));
 }
 
 /// The event that tells the owner that the system's files are not the

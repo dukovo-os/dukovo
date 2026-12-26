@@ -334,11 +334,27 @@ impl<A: Allocator + Clone, K: Located> TreeView<'_, A, K> {
     /// Moves the capability in `from` to `to`, keeping its place in the
     /// derivation tree. Into another space it needs the `transfer` right.
     pub fn move_cap(&mut self, from: SlotRef, to: SlotRef) -> Result<(), CapError> {
+        let needs = if from.space == to.space { Rights::NONE } else { Rights::TRANSFER };
+        self.relocate(from, to, needs)
+    }
+
+    /// Moves the capability in `from` to `to` as [`move_cap`] does, with no
+    /// right for it: for a space whose slots no program can name, where the
+    /// move hands the capability to nobody.
+    ///
+    /// [`move_cap`]: Self::move_cap
+    pub fn put_away(&mut self, from: SlotRef, to: SlotRef) -> Result<(), CapError> {
+        self.relocate(from, to, Rights::NONE)
+    }
+
+    /// Moves the capability in `from`, which must have the rights `needs`,
+    /// to the empty slot `to`.
+    fn relocate(&mut self, from: SlotRef, to: SlotRef, needs: Rights) -> Result<(), CapError> {
         let src = self.full(from)?;
         let dst = self.empty(to)?;
         let cap = self.slot(src).cap.ok_or(CapError::Empty)?;
-        if from.space != to.space && !cap.rights.contains(Rights::TRANSFER) {
-            return Err(CapError::MissingRights(Rights::TRANSFER));
+        if !cap.rights.contains(needs) {
+            return Err(CapError::MissingRights(needs));
         }
         if self.forest.tree(src).revoking {
             return Err(CapError::Revoking);

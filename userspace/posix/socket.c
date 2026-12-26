@@ -11,16 +11,20 @@
 // with SCM_RIGHTS: pipes, files and directories, between processes too,
 // MSG_CTRUNC, MSG_CMSG_CLOEXEC, the bytes they ride on, and the limits.
 // And MSG_PEEK, of bytes and of descriptors (ADR 0341). And that a
-// connection wakes one of the processes blocked in accept (ADR 0650). The
-// datagram sockets are datagram.c's.
+// connection wakes one of the processes blocked in accept (ADR 0650). And a
+// process that keeps a socket alone of all it could reach others by
+// (radix-process(2)'s keep), is handed a file by it, and ends by itself or by
+// a timer of its processor time. The datagram sockets are datagram.c's.
 
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <radix/radix.h>
 #include <stddef.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 
@@ -876,6 +880,81 @@ static void between(void) {
 	unlink("/tmp/socket-child");
 }
 
+// Lets go of every capability but those of this thread, its memory, random
+// numbers and the descriptor `kept`. The one to the process itself goes where
+// nobody reaches it: a process whose last capability is deleted ends.
+static int lets_go_of_all_but(int kept) {
+	struct radix_process_slots_used_results found;
+	uint32_t first = 0;
+	do {
+		if(radix_process_slots_used(RADIX_STARTUP_SLOT_PROCESS, first, &found))
+			return 0;
+		for(uint32_t bit = 0; bit < 64; bit++) {
+			uint32_t slot = first + bit;
+			if(!(found.used >> bit & 1) || slot == RADIX_STARTUP_SLOT_PROCESS
+					|| slot == RADIX_STARTUP_SLOT_THREAD || slot == RADIX_STARTUP_SLOT_SPACE
+					|| slot == RADIX_STARTUP_SLOT_RANDOM
+					|| slot == RADIX_STARTUP_SLOT_FD_BASE + (uint32_t)kept)
+				continue;
+			if(radix_capability_delete(slot))
+				return 0;
+		}
+		first += 64;
+	} while(first < found.slots);
+	return !radix_process_keep(RADIX_STARTUP_SLOT_PROCESS, RADIX_STARTUP_SLOT_PROCESS)
+			&& radix_process_slots_used(RADIX_STARTUP_SLOT_PROCESS, 0, &found);
+}
+
+// A process that has only a socket left, as one that is about to read a
+// stranger's file: it can open nothing and signal nobody, and it can still be
+// handed a file, read it, take memory and answer. It ends with its thread, or
+// `by_time`, once it has had a processor for as long as it said before.
+static void shut_in_until(int by_time) {
+	int fds[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+	pid_t parent = getpid();
+	pid_t pid = check_fork();
+	if(pid == 0) {
+		char answer[16] = "none";
+		struct itimerval time = {.it_value = {.tv_usec = 50000}};
+		if((!by_time || !setitimer(ITIMER_PROF, &time, NULL)) && lets_go_of_all_but(fds[1])) {
+			int reaches = open("/", O_RDONLY) >= 0 || !kill(parent, 0) || fork() >= 0
+					|| socket(AF_UNIX, SOCK_STREAM, 0) >= 0;
+			char byte;
+			int got[1];
+			int count;
+			int flags;
+			size_t size = 4 << 20;
+			char *room = NULL;
+			if(receive_fds(fds[1], &byte, 1, got, 1, &count, 0, &flags) == 1 && count == 1)
+				room = malloc(size);
+			if(room && !reaches && pread(got[0], room, size, 0) == 6)
+				memcpy(answer, room, 6);
+		}
+		write(fds[1], answer, 6);
+		for(volatile int goes_on = by_time; goes_on;)
+			;
+		radix_thread_exit(RADIX_STARTUP_SLOT_THREAD, 0);
+	}
+	close(fds[1]);
+	int file = open("/tmp/socket-shut-in", O_RDWR | O_CREAT | O_TRUNC, 0600);
+	CHECK(file >= 0 && write(file, "inside", 6) == 6);
+	CHECK(send_fds(fds[0], 'f', &file, 1) == 1);
+	char buffer[16] = {0};
+	CHECK(read(fds[0], buffer, sizeof(buffer)) == 6 && !memcmp(buffer, "inside", 6));
+	CHECK(read(fds[0], buffer, sizeof(buffer)) == 0);
+	int status = check_wait(pid);
+	CHECK(by_time ? WIFSIGNALED(status) && WTERMSIG(status) == SIGPROF : WIFEXITED(status));
+	close(file);
+	close(fds[0]);
+	unlink("/tmp/socket-shut-in");
+}
+
+static void shut_in(void) {
+	shut_in_until(0);
+	shut_in_until(1);
+}
+
 int main(void) {
 	check_start("socket");
 	RUN(basics);
@@ -892,5 +971,6 @@ int main(void) {
 	RUN(passing);
 	RUN(peeking);
 	RUN(between);
+	RUN(shut_in);
 	return check_end();
 }

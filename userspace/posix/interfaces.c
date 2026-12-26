@@ -9,14 +9,16 @@
 // QEMU's DHCP server answers with an offer the socket receives, though
 // the card has no address yet; ip giving the card the offered address
 // and the router, and showing them; a connection through the card to
-// QEMU's `cat` at 10.0.2.100 port 7, which ss lists; what the card
-// counted; and ip taking it all away again. Spark gives it the whole
+// QEMU's `cat` at 10.0.2.100 port 7, which ss lists; clients on the host
+// that each get the answer of a server which closes with bytes unread;
+// what the card counted; and ip taking it all away again. Spark gives it the whole
 // network (--network), with the control right that sets cards up.
 
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stddef.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -32,6 +34,12 @@
 #define ROUTER "10.0.2.2"
 #define OFFERED "10.0.2.15"
 #define ECHO "10.0.2.100"
+
+// The port that the server of `answers` listens on, and how many clients
+// on the host the test connects to it. A close that overtakes the card's
+// thread does so for about one in twenty.
+#define ANSWERS_PORT 4000
+#define ANSWERS_CLIENTS 100
 
 // What the file at `path` says, without its newline, in `out`.
 static int read_text(const char *path, char *out, size_t size) {
@@ -242,6 +250,31 @@ static void echo(void) {
 	printf("interfaces: a connection from %s to %s port 7 echoed what it sent\n", OFFERED, ECHO);
 }
 
+// A server that answers and closes at once, with what its client said
+// unread. The close resets the connection, but the client has the answer
+// first: the card's own thread sends what is written, and the reset waits
+// for it. The clients are the test's, on the host, which tells whether
+// each had its answer: over lo a write sends by itself.
+static void answers(void) {
+	int server = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in at = {
+		.sin_family = AF_INET,
+		.sin_port = htons(ANSWERS_PORT),
+	};
+	CHECK(bind(server, (struct sockaddr *)&at, sizeof(at)) == 0);
+	CHECK(listen(server, 8) == 0);
+	printf("interfaces: a server answers on port %d\n", ANSWERS_PORT);
+	for(int i = 0; i < ANSWERS_CLIENTS; i++) {
+		int client = accept(server, NULL, NULL);
+		CHECK(client >= 0);
+		struct pollfd said = {.fd = client, .events = POLLIN};
+		CHECK(poll(&said, 1, 10000) == 1);
+		CHECK(write(client, "answer\n", 7) == 7);
+		CHECK(close(client) == 0);
+	}
+	close(server);
+}
+
 // What the card counted: the offer and the echo came, the discover and
 // the connection went.
 static void counted(void) {
@@ -271,6 +304,7 @@ int main(void) {
 	RUN(offer);
 	RUN(configure);
 	RUN(echo);
+	RUN(answers);
 	RUN(counted);
 	RUN(bare_again);
 	return check_end();

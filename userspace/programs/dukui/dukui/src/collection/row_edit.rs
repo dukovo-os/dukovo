@@ -47,9 +47,8 @@ pub(crate) struct RenameBy {
     pub(crate) slow_press: bool,
     /// Tab in the field goes on to the next item.
     pub(crate) tab_goes_on: bool,
-    /// With several items selected, F2 and the standard Rename are left to
-    /// the window.
-    pub(crate) one_only: bool,
+    /// F2 and the standard Rename are left to the window.
+    pub(crate) by_window: bool,
 }
 
 /// What a collection does with its [`RowEdit`], whose types it does not
@@ -149,7 +148,7 @@ where
 ///             .selects(Files::before_ending)
 ///             .check(Files::name_problem)
 ///             .tab_goes_on()
-///             .one_only(),
+///             .by_window(),
 ///     )
 /// #     .into_element()
 /// #     }
@@ -171,7 +170,7 @@ where
         selects: None,
         check: None,
         cancel: None,
-        how: RenameBy { slow_press: true, tab_goes_on: false, one_only: false },
+        how: RenameBy { slow_press: true, tab_goes_on: false, by_window: false },
     }
 }
 
@@ -219,11 +218,13 @@ impl<T, K, C: Commands> RowEdit<T, K, C> {
         self
     }
 
-    /// Leaves F2 and the standard Rename to the window while several items
-    /// are selected, for a command of its own that renames them all.
+    /// Leaves F2 and the standard Rename to a command of the window's own,
+    /// which knows what may have another name now: it opens the field of one
+    /// item with `cx.edit_row`, renames several in its own way, and says why
+    /// where nothing can be renamed.
     #[must_use]
-    pub fn one_only(mut self) -> RowEdit<T, K, C> {
-        self.how.one_only = true;
+    pub fn by_window(mut self) -> RowEdit<T, K, C> {
+        self.how.by_window = true;
         self
     }
 

@@ -56,7 +56,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use radix_sync::{Mutex, MutexGuard};
 
 use crate::mem::{self, KVec};
-use crate::mount::{Location, Mount, MountRef, Vfs};
+use crate::mount::{Location, Mount, MountRef, Vfs, has_changes, is_same};
 use crate::named::Named;
 use crate::path::{self, Component};
 use crate::tmpfs::Tmpfs;
@@ -1194,29 +1194,30 @@ impl crate::mount::Vfs {
         Ok(())
     }
 
-    /// Syncs the filesystem of each place attached to the view `dir` is
-    /// in, as sync(2) on a program whose root is a view means them;
-    /// returns the first error.
+    /// Syncs what the view `dir` is in shows, as sync(2) on a program whose
+    /// root is a view means it: the filesystem of each place attached to it,
+    /// and each one mounted within those places, if it has changes; returns
+    /// the first error.
     pub fn sync_view(&self, dir: &Location) -> Result<()> {
-        let view = dir.mount.view.as_ref().ok_or(Error::NotSupported)?;
-        // Copied out: a sync takes long, and the lock is the view's.
-        let places = {
-            let attached = view.attached.lock();
-            let mut places = mem::vec_with_capacity(attached.len())?;
-            for (_, a) in attached.iter() {
-                let _ = places.push_within_capacity(a.at.mount.clone());
+        // Copied out: a sync takes long, and the locks are the view's. Only
+        // the filesystems, as a handle on a mount keeps it from being
+        // unmounted.
+        let filesystems = {
+            let mut places = mem::vec();
+            {
+                let lists = Lists::read(&dir.mount)?;
+                for (_, entry) in lists.attached.iter().chain(lists.unders.iter()) {
+                    mem::push(&mut places, entry.at.clone())?;
+                }
             }
-            places
+            self.shown_through(&places)?
         };
         let mut first = Ok(());
-        for (i, mount) in places.iter().enumerate() {
+        for (i, fs) in filesystems.iter().enumerate() {
             // Each filesystem once, however many places are on it.
-            if places[..i].iter().any(|m| crate::KArc::ptr_eq(&m.fs, &mount.fs)) {
-                continue;
-            }
-            let synced = mount.fs.sync();
-            if first.is_ok() {
-                first = synced;
+            let is_done = filesystems[..i].iter().any(|one| is_same(one, fs));
+            if !is_done && has_changes(fs) {
+                first = first.and(fs.sync());
             }
         }
         first
