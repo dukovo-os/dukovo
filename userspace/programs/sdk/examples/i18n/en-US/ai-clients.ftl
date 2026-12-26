@@ -15,9 +15,9 @@ weather-sent = Fetching the forecast…
 notebook-prompt-summarize = Summarize the note.
     .description = Summarize a note
 
-mailbox-count = { $count ->
+letterbox-count = { $count ->
     [0] No letters
     [one] { $count } letter
    *[other] { $count } letters
 }
-mailbox-empty = Empty box
+letterbox-empty = Empty box

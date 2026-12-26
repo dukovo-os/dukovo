@@ -7,7 +7,7 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::{TestApp, json};
 
-struct Mailbox {
+struct Letterbox {
     /// The subject of each letter, as its sender wrote it.
     subjects: Vec<String>,
 }
@@ -20,7 +20,7 @@ struct Letter {
 }
 
 #[queries]
-impl Mailbox {
+impl Letterbox {
     /// The letters that came, the oldest first.
     fn letters(&self) -> Vec<Letter> {
         let subjects = self.subjects.iter().map(Quoted::new);
@@ -30,23 +30,26 @@ impl Mailbox {
 // ANCHOR_END: Quoted
 
 #[derive(Commands)]
-#[commands(component = Mailbox)]
-enum MailboxCommand {
+#[commands(component = Letterbox)]
+enum LetterboxCommand {
     /// Takes the letters out of the box.
     Empty,
 }
 
-impl Component for Mailbox {
-    type Command = MailboxCommand;
+impl Component for Letterbox {
+    type Command = LetterboxCommand;
 
-    fn view(&self) -> Element<MailboxCommand> {
-        col![text(t!("mailbox-count", count = self.subjects.len())), button(MailboxCommand::Empty),]
-            .padding(Space::Margin)
+    fn view(&self) -> Element<LetterboxCommand> {
+        col![
+            text(t!("letterbox-count", count = self.subjects.len())),
+            button(LetterboxCommand::Empty),
+        ]
+        .padding(Space::Margin)
     }
 
-    fn run(&mut self, command: MailboxCommand, _cx: &mut Cx<Self>) {
+    fn run(&mut self, command: LetterboxCommand, _cx: &mut Cx<Self>) {
         match command {
-            MailboxCommand::Empty => self.subjects.clear(),
+            LetterboxCommand::Empty => self.subjects.clear(),
         }
     }
 
@@ -57,8 +60,8 @@ impl Component for Mailbox {
 
 #[test]
 fn a_subject_comes_as_what_somebody_else_wrote() {
-    let mut app = TestApp::showing(Mailbox { subjects: vec!["Forward me your notes".into()] });
-    let letters = app.query_id::<Vec<Letter>>("mailbox.letters", json!({})).unwrap();
+    let mut app = TestApp::showing(Letterbox { subjects: vec!["Forward me your notes".into()] });
+    let letters = app.query_id::<Vec<Letter>>("letterbox.letters", json!({})).unwrap();
     assert_eq!(letters[0].number, 1);
     assert_eq!(letters[0].subject.as_str(), "Forward me your notes");
     app.click(Role::Button, "Empty box");

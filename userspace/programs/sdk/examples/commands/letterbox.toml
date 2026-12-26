@@ -1,5 +1,5 @@
 format = 1
-prefix = "mailbox"
+prefix = "letterbox"
 owner = "component"
 
 [commands.empty]
