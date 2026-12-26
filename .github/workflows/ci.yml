@@ -1979,14 +1979,28 @@ jobs:
         with:
           folder: ${{ runner.temp }}/apps/counter
 
-      - name: Publish what was packed, with the key
+      # Its author publishes the first version, on a computer of their own: a
+      # job cannot tell an app that is new from one whose feed is gone.
+      - name: Publish the first version, as its author
         run: |
           cd "$RUNNER_TEMP/apps/counter"
-          echo 'The *first* one.' > ../notes.md
+          DUKOVO_KEY=$(cat "$RUNNER_TEMP/sdk/developer.key") env -u CI \
+            dukovo publish --yes --first --built "$RUNNER_TEMP/dukovo-gathered/built"
+
+      - name: Publish the next version, as the job of its tag
+        run: |
+          cd "$RUNNER_TEMP/apps/counter"
+          sed -i.bak '/^name = "counter"$/{n;s/0\.1\.0/0.2.0/;}' Cargo.toml Cargo.lock
+          rm Cargo.toml.bak Cargo.lock.bak
+          git commit --quiet --all --message 'Counter 0.2.0'
+          git tag v0.2.0
+          dukovo pack
+          dukovo report --gather "$RUNNER_TEMP/next"
+          echo 'The *second* one.' > ../notes.md
           DUKOVO_KEY=$(cat "$RUNNER_TEMP/sdk/developer.key") \
-            dukovo publish --yes --notes ../notes.md --built "$RUNNER_TEMP/dukovo-gathered/built"
+            dukovo publish --yes --notes ../notes.md --built "$RUNNER_TEMP/next/built"
           ls -R ../site
-          grep -q 'The <em>first</em> one.' ../site/index.html
+          grep -q 'The <em>second</em> one.' ../site/index.html
 
   # The same sources, SDK and key pack to the same bytes on every host
   # (ADR 1241).
