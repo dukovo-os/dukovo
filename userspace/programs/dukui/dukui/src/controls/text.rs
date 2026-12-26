@@ -65,6 +65,8 @@ pub(crate) struct WordsKind {
     /// The color of the texts that a message is filled in with, where it is
     /// not that of the rest.
     filled_in: Option<Token>,
+    /// Whether those texts are bold.
+    filled_in_strong: bool,
 }
 
 impl WordsKind {
@@ -90,6 +92,7 @@ pub fn text(words: impl Into<Text>) -> Words {
         options: Options::default(),
         marks: Vec::new(),
         filled_in: None,
+        filled_in_strong: false,
     };
     Words(kind, MadeAt::here())
 }
@@ -238,6 +241,15 @@ impl Words {
         self.0.filled_in = Some(token);
         self
     }
+
+    /// Draws the texts that the message is filled in with in bold, wherever a
+    /// translation puts them, as the names in a sentence that a person checks
+    /// before they go on. Its numbers stay as the rest.
+    #[must_use]
+    pub fn filled_in_strong(mut self) -> Words {
+        self.0.filled_in_strong = true;
+        self
+    }
 }
 
 impl<C> IntoElement<C> for Words {
@@ -266,7 +278,8 @@ struct WordsWidget {
     string: String,
     /// The translations `string` was formatted in.
     translations: Rc<Translations>,
-    /// Where in `string` the texts are that have a color of their own.
+    /// Where in `string` the texts are that have a color or a weight of
+    /// their own.
     filled_in: Vec<Range<usize>>,
     laid: Option<Arc<Laid>>,
 }
@@ -278,6 +291,16 @@ impl WordsWidget {
         let filled_in = filled_in(&kind, &string, env);
         let translations = Rc::clone(&env.translations);
         WordsWidget { kind, string, translations, filled_in, laid: None }
+    }
+
+    /// How the text is laid out where text runs in `direction`.
+    fn options(&self, env: &Env, direction: Direction) -> Options {
+        let mut options = text_options(env, direction, &self.kind.options);
+        if self.kind.filled_in_strong {
+            let strong = self.filled_in.iter().map(|range| (range.clone(), Weight::Bold));
+            options.weights.extend(strong);
+        }
+        options
     }
 
     /// Draws the letters: those that the message is filled in with in their
@@ -305,11 +328,13 @@ impl WordsWidget {
     }
 }
 
-/// Where in `string` the texts are that `kind` gives a color of their own.
+/// Where in `string` the texts are that `kind` gives a color or a weight of
+/// their own.
 fn filled_in(kind: &WordsKind, string: &str, env: &Env) -> Vec<Range<usize>> {
-    match kind.filled_in {
-        Some(_) => env.translations.filled_in(&kind.text, string),
-        None => Vec::new(),
+    if kind.filled_in.is_some() || kind.filled_in_strong {
+        env.translations.filled_in(&kind.text, string)
+    } else {
+        Vec::new()
     }
 }
 
@@ -340,7 +365,7 @@ impl AnyWidget for WordsWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let options = text_options(cx.env(), cx.inherited.direction, &self.kind.options);
+        let options = self.options(cx.env(), cx.inherited.direction);
         let width = room.max.width.is_finite().then_some(room.max.width);
         let scale = cx.scale();
         let first = cx.shaper().layout(&self.string, &self.kind.style, &options, width, scale);
@@ -439,4 +464,27 @@ pub(crate) fn extent(widget: &dyn AnyWidget) -> Option<Rect> {
     let words = widget.downcast_ref::<WordsWidget>()?;
     let lines = words.laid.as_ref()?.range_rects(0..words.string.len());
     lines.into_iter().reduce(|one, other| one.union(&other))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_message_is_filled_in_with_can_be_bold() {
+        let words = Text::message_in("test-on", "test-on = { $folder } on { $computer }\n");
+        let words = words.arg("folder", "family").arg("computer", "nas");
+        let bold = |words: Words| {
+            let env = Env::for_tests();
+            let widget = WordsWidget::new(words.0, &env);
+            let options = widget.options(&env, Direction::LeftToRight);
+            let bold = options.weights.into_iter().map(|(range, weight)| {
+                assert_eq!(weight, Weight::Bold);
+                widget.string[range].to_owned()
+            });
+            bold.collect::<Vec<String>>()
+        };
+        assert_eq!(bold(text(words.clone()).filled_in_strong()), ["family", "nas"]);
+        assert!(bold(text(words)).is_empty());
+    }
 }

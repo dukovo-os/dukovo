@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The place Network: a card for each place on another computer, and under
-//! them the computers that say that they share files.
+//! them an icon for each computer that says that it shares files.
 //!
 //! The key of a place is its path, and that of a computer the name by which
 //! it is reached, which has no slash.
 
 use dukui::prelude::*;
-use dukui::{GridColumns, Keys, Selecting, status_page};
+use dukui::{GridColumns, Keys, Selecting, TextAlign, status_page};
 use file_kit::menus::{Does, Line};
 use file_kit::names::{self, Name};
 use file_kit::network::words::{self, stands};
@@ -18,11 +18,14 @@ use file_work::network::{Computer, Place, State};
 use crate::commands::{About, AtlasCommand, OnList, Said};
 use crate::common::Common;
 use crate::connecting::OnConnecting;
-use crate::look::{Ground, ground, used};
+use crate::look::used;
 use crate::pane::{Pane, PaneId};
 use crate::places::{BAR, CARD, GAP, drawn, link, pictured};
 use crate::views::cells::heading;
 use crate::window::Atlas;
+
+/// How wide the icon of a computer with its name is, in points.
+const COMPUTER: f64 = 108.0;
 
 /// How much of its strength the icon of a place has that is not reached. The
 /// words keep theirs, since they say what can be done.
@@ -52,7 +55,7 @@ pub fn page(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
             let chosen = atlas.pane(id).is_some_and(|pane| pane.chosen().contains(key));
             match (common.others().place(key), common.others().computer(key)) {
                 (Some(place), _) => of_place(atlas, &common, place, chosen),
-                (None, Some(computer)) => of_computer(computer, chosen),
+                (None, Some(computer)) => of_computer(computer),
                 (None, None) => Element::empty(),
             }
         },
@@ -85,6 +88,10 @@ pub fn page(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
                 Group::Computers => heading(t!("atlas-network-computers")),
             },
         )
+        .section_columns(|group| match group {
+            Group::Places => GridColumns::Fill(CARD),
+            Group::Computers => GridColumns::Spread(COMPUTER),
+        })
         .collapsible();
     let cards = cards.id(list).context_menu(Atlas::network_menu);
     if id == atlas.used().id() && atlas.begins_in_files() { cards.initial_focus() } else { cards }
@@ -188,17 +195,14 @@ fn of_place(atlas: &Atlas, common: &Common, place: &Place, chosen: bool) -> Elem
     drawn(chosen, icon, common.places().words(&place.path), None, below)
 }
 
-/// A computer, with what it offers. It has no frame, since nothing of it is
-/// here until it is opened.
-fn of_computer(computer: &Computer, chosen: bool) -> Element<AtlasCommand> {
-    let lines = col![
-        text(name(computer)).single_line(),
-        text(words::offers(computer)).caption().single_line(),
-    ];
-    let card =
-        row![pictured(words::icon(computer)), lines.spacing(Space::Tight).width(Length::Fill),];
-    let card = card.spacing(11.0).align(Align::Center).padding(Inset::of(9.0, 11.0));
-    if chosen { ground(Ground::Card { chosen }, card).height(Length::Fill) } else { card }
+/// A computer, as an icon over its name and what it offers. It has no card,
+/// since nothing of it is here until it is opened.
+fn of_computer(computer: &Computer) -> Element<AtlasCommand> {
+    let name = text(name(computer)).max_lines(2).text_align(TextAlign::Center);
+    let offers = text(words::offers(computer)).caption().max_lines(2);
+    let lines = col![name, offers.text_align(TextAlign::Center)].align(Align::Center);
+    let cell = col![pictured(words::icon(computer)), lines.spacing(Space::Tight)];
+    cell.spacing(Space::Tight).align(Align::Center).padding(Inset::of(9.0, 4.0))
 }
 
 fn name(computer: &Computer) -> Text {

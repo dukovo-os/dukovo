@@ -260,8 +260,9 @@ impl ListWidget {
         {
             return Handled::Yes;
         }
-        let entry = self.step_lands(self.entries.entry(target), step);
-        self.cursor = Some(entry);
+        let entry = self.entries.entry(target);
+        self.go_to_entry(entry);
+        let entry = self.step_lands(entry, step);
         self.bring_into_sight(entry);
         if let Entry::Item(row) = entry
             && !held.control
@@ -360,7 +361,7 @@ impl ListWidget {
             },
             _ => return Handled::No,
         };
-        self.cursor = Some(Entry::Header(section));
+        self.go_to_entry(Entry::Header(section));
         if self.entries.folded(section) != fold {
             self.toggle_fold(cx, section);
         }
@@ -451,7 +452,10 @@ impl ListWidget {
         };
         match (action, target) {
             (Action::Focus, Some(entry)) if cx.via_child().is_some() => {
-                self.cursor = Some(entry);
+                match entry {
+                    Entry::Header(_) => self.go_to_entry(entry),
+                    Entry::Item(_) => self.cursor = Some(entry),
+                }
                 cx.relayout();
                 Handled::Yes
             }

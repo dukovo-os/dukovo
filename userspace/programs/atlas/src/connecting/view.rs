@@ -90,7 +90,7 @@ impl Connecting {
         let (sign, line) = match trouble {
             Some((said, how)) => ("dialog-warning", with_help(said.clone(), how.clone())),
             None if waits => (places::SERVER, text(self.connects()).into_element()),
-            None => (places::SERVER, text(line).into_element()),
+            None => (places::SERVER, text(line).filled_in_strong().into_element()),
         };
         // It is as high with one line as with two, so that nothing moves
         // under the pointer while somebody types.

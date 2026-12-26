@@ -114,15 +114,19 @@ impl ListWidget {
         }
     }
 
-    /// Whether the check boxes are over the corners of a grid's cells.
-    fn checks_in_corners(&self) -> bool {
-        self.source.grid().is_some_and(|grid| !grid.shape().cells_fill())
+    /// Whether the check boxes are over the corners of the cells of a grid's
+    /// row `row`.
+    fn checks_in_corners(&self, row: usize) -> bool {
+        match (self.source.grid(), &self.snapshot) {
+            (Some(grid), Some(snapshot)) => !grid.cells_fill(snapshot, row),
+            _ => false,
+        }
     }
 
-    /// Where a press is on the check box of the item whose place is `item`:
-    /// all of the room at its start, or its corner.
-    fn check_place(&self, item: Rect) -> Rect {
-        let size = if self.checks_in_corners() {
+    /// Where a press is on the check box of the item whose place in the row
+    /// `row` is `item`: all of the room at its start, or its corner.
+    fn check_place(&self, row: usize, item: Rect) -> Rect {
+        let size = if self.checks_in_corners(row) {
             Size::new(CORNER_PLACE, CORNER_PLACE)
         } else {
             Size::new(CHECK_ROOM, item.height())
@@ -140,7 +144,7 @@ impl ListWidget {
         self.has_checks()
             && self
                 .item_place(row, self.cell)
-                .is_some_and(|item| self.check_place(item).contains(point))
+                .is_some_and(|item| self.check_place(row, item).contains(point))
     }
 
     /// Draws the check boxes of the row or the cells that the child `child`
@@ -167,9 +171,9 @@ impl ListWidget {
             if !(chosen || hovered || self.fingers || self.checks_alone()) {
                 continue;
             }
-            let room = self.check_place(self.cell_place(place, cell));
+            let room = self.check_place(*row, self.cell_place(place, *row, cell));
             let side = CHECK_BOX;
-            let (down, from_start) = if self.checks_in_corners() {
+            let (down, from_start) = if self.checks_in_corners(*row) {
                 (CORNER, CORNER)
             } else {
                 (((room.height() - side) / 2.0).round(), BEFORE)

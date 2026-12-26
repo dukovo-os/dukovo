@@ -273,9 +273,10 @@ impl ListWidget {
         let (Some(grid), Some(snapshot)) = (self.source.grid(), &self.snapshot) else {
             return rows;
         };
-        let cells = self.across.touched(area.left() - self.inset, area.right() - self.inset);
         let mut touched: Vec<Range<usize>> = Vec::new();
         for row in rows.into_iter().flatten().filter(|row| !self.in_gap_under(*row, top)) {
+            let across = self.across(row);
+            let cells = across.touched(area.left() - self.inset, area.right() - self.inset);
             for cell in cells.start..cells.end.min(grid.held(snapshot, row)) {
                 let item = self.source.item_of(snapshot, row, cell);
                 match touched.last_mut() {
@@ -293,7 +294,7 @@ impl ListWidget {
     /// the cells of the grid's row `row`, in the room before the next one.
     pub(super) fn in_gap_under(&self, row: usize, top: f64) -> bool {
         self.entries.index_of(Entry::Item(row)).is_some_and(|at| {
-            let after = if self.sideways.on { self.sideways.after } else { self.across.gap };
+            let after = if self.sideways.on { self.sideways.after } else { self.whole.gap };
             top >= self.entries.top(at) + self.entries.height(at) - after
         })
     }

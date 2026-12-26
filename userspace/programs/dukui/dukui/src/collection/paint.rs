@@ -123,8 +123,11 @@ impl ListWidget {
                 hovered: hovered.is_some(),
                 ..LookState::default()
             };
-            let cell = hovered.map_or(0, |(_, cell)| cell);
-            cx.item(painter, state, self.cell_place(place, cell));
+            let place = match hovered {
+                Some((Entry::Item(row), cell)) => self.cell_place(place, row, cell),
+                _ => place,
+            };
+            cx.item(painter, state, place);
         }
         let apart = |child: usize| {
             Some(child) == self.pinned
@@ -165,7 +168,7 @@ impl ListWidget {
         let rows = self.shown.iter().take(cx.len()).enumerate();
         for (child, _) in rows.filter(|(_, entry)| matches!(entry, Entry::Item(_))) {
             let Some(place) = cx.child_place(child) else { continue };
-            let bottom = place.bottom() - self.across.gap;
+            let bottom = place.bottom() - self.whole.gap;
             let line =
                 Rect::new(Point::new(place.left(), bottom - RULE), Size::new(place.width(), RULE));
             painter.fill(&line, color);
@@ -194,8 +197,11 @@ impl ListWidget {
             && self.keyboard_entry().is_some_and(|entry| self.child_of(entry) == Some(child))
             && let Some(place) = cx.child_place(child)
         {
-            let cell = self.focused_cell().unwrap_or(0);
-            let ring = self.cell_place(place, cell).inset(1.0);
+            let ring = match (self.keyboard_entry(), self.focused_cell()) {
+                (Some(Entry::Item(row)), Some(cell)) => self.cell_place(place, row, cell),
+                _ => place,
+            };
+            let ring = ring.inset(1.0);
             painter.stroke(&ring, cx.color_named("focus"), &StrokeStyle::new(2.0));
         }
     }

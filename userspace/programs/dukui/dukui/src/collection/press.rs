@@ -90,14 +90,15 @@ impl ListWidget {
         let under = self.under(pointer.position());
         self.note_frame(cx, pointer, under);
         let Some((entry, cell)) = under else { return self.pressed_empty(cx, pointer) };
-        self.cursor = Some(entry);
         cx.repaint();
         match entry {
             Entry::Header(section) => {
+                self.go_to_entry(entry);
                 self.pressed_header(cx, pointer, section);
                 Handled::Yes
             }
             Entry::Item(row) => {
+                self.cursor = Some(entry);
                 self.cell = cell;
                 self.pressed_item(cx, pointer, row)
             }
