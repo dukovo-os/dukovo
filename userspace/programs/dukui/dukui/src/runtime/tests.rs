@@ -7,17 +7,20 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::{EditBy, Runtime, Undone};
+use crate::app::Folders;
 use crate::command::{Route, uses};
 use crate::document::EditKind;
 use crate::element::test_kind::boxed;
 use crate::element::{Act, IntoElement, RunMark};
 use crate::ids::Address;
+use crate::rng::Rng;
 use crate::{
-    App, Attributes, Changed, CommandState, Commands, Component, Cx, Declare, Element, Model,
-    ModelCommands, ModelCx, Origin, Part, Shared, Subscriptions, Text, changed_keys, changes, part,
-    subscriptions,
+    App, Attributes, Changed, CommandState, Commands, Component, Cx, DateTime, Declare, Element,
+    Model, ModelCommands, ModelCx, Origin, Part, Shared, Subscriptions, Text, changed_keys,
+    changes, part, subscriptions,
 };
 
 thread_local! {
@@ -1780,4 +1783,16 @@ fn a_command_whose_part_ended_before_it_ran_answers_its_sender() {
     runtime.run_until_idle();
     let unanswered = format!("done Err({:?})", crate::text::no_answer());
     assert_eq!(take_trace(), [unanswered.clone(), unanswered]);
+}
+
+#[test]
+fn a_day_ends_at_one_moment_however_often_it_is_asked_for() {
+    let mut now: DateTime = NOW.parse().unwrap();
+    let clock = move || {
+        now = now.checked_add(Duration::from_micros(7)).unwrap();
+        now
+    };
+    let mut runtime = Runtime::new(Box::new(clock), Rng::seeded(1), Folders::nowhere());
+    // The host sets its alarm anew for every other moment.
+    assert_eq!(runtime.wakes_at(), runtime.wakes_at());
 }

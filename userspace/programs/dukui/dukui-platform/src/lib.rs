@@ -423,8 +423,8 @@ pub struct Frame<'a> {
     pub damage: &'a [Rect],
 }
 
-/// The shape of the pointer over a window, as the person's cursor theme
-/// draws each (`wp_cursor_shape_v1`'s shapes).
+/// Names a shape of the pointer over a window, as the person's cursor theme draws each
+/// (`wp_cursor_shape_v1`'s shapes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CursorShape {
@@ -562,7 +562,7 @@ pub struct FrameTiming {
     pub screen: Option<(u32, u32)>,
 }
 
-/// Which of the desktop's schemes shows.
+/// Says which of the desktop's schemes shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Scheme {

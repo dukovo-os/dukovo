@@ -1,0 +1,7 @@
+format = 1
+prefix = "queue"
+uses = ["playlist"]
+
+[internal.heard]
+args = [{ name = "value", type = "changed", of = "u64" }]
+value = "value"

@@ -124,7 +124,7 @@ fn curve_parameter(progress: f64) -> f64 {
     0.5 * (low + high)
 }
 
-/// The token curve, cubic-bezier(.2, 0, 0, 1): fast at first, then a long, soft arrival.
+/// Gives the token curve, cubic-bezier(.2, 0, 0, 1): fast at first, then a long, soft arrival.
 ///
 /// `progress` is the fraction of the duration that has passed and is clamped to 0..=1. The
 /// result is 0 at 0 and 1 at 1, and never decreases between. The curve is a function of x, so

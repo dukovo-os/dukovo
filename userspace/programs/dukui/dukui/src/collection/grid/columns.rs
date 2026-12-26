@@ -10,7 +10,7 @@
 //! beside the one under the pointer, compare the `Across` the list worked
 //! out at its last layout with the one the row was laid out by.
 
-/// How wide a grid list's cells are and how many sit side by side, for
+/// Says how wide a grid list's cells are and how many sit side by side, for
 /// `.columns(..)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GridColumns {
@@ -31,7 +31,7 @@ impl From<usize> for GridColumns {
     }
 }
 
-/// Which way a grid list's items run, for `.flow(..)`.
+/// Says which way a grid list's items run, for `.flow(..)`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GridFlow {
     /// Across a row, then on to the row below; the grid scrolls down.

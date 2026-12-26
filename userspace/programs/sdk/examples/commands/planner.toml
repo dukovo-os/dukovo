@@ -1,0 +1,10 @@
+format = 1
+prefix = "planner"
+
+[commands.path]
+description = "Goes to a place in the plan."
+args = [{ name = "value", type = "list", of = "step" }]
+value = "value"
+
+[types.step]
+variants = ["trips", "porto"]

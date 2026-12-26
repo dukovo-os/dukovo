@@ -222,7 +222,7 @@ fn noted(
             }
         }
         Note::Closed(id) => {
-            if let Some(mut window) = windows.remove(&id) {
+            if let Some(window) = windows.remove(&id) {
                 window.close(presenter);
             }
         }

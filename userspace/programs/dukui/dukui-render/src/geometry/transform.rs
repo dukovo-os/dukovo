@@ -5,7 +5,7 @@
 
 use super::{Point, Vector};
 
-/// A move, scale, turn or skew of the plane, kept as six numbers.
+/// Moves, scales, turns or skews the plane, kept as six numbers.
 ///
 /// A point `(x, y)` goes to `(a·x + c·y + e, b·x + d·y + f)`, the order SVG
 /// and `kurbo` use. The default is the identity.

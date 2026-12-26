@@ -432,7 +432,7 @@ impl Runtime {
     /// timer's or a held task's, or the end of the person's day.
     pub(crate) fn wakes_at(&mut self) -> DateTime {
         let now = (self.clock)();
-        let midnight = now.checked_add(self.midnight_in()).unwrap_or(now);
+        let midnight = now.checked_add(self.midnight_after(now)).unwrap_or(now);
         self.next_moment(now).map_or(midnight, |next| next.min(midnight))
     }
 

@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What a trace of refusals records (radix-trace(2), ADR 1245): which
-//! errors say that a program was not allowed something, which calls reach
-//! a place outside the program, and which of them the trace told of
-//! before.
+//! What a trace records (radix-trace(2)). In one of refusals (ADR 1245):
+//! which errors say that a program was not allowed something, which calls
+//! reach a place outside the program, and which of them the trace told of
+//! before. In one of all calls (ADR 1249): which words of a stack lead to
+//! where in the program a call was made.
 
 use radix_abi::capability::Rights;
 use radix_abi::errors::{File, Kernel};
@@ -72,6 +73,51 @@ pub fn asks_for_a_name(label: u32, place: &[u8]) -> bool {
     let at = Address::OFFSET_PORT;
     label == file::SEND_TO
         && place.get(at..at + 2).is_some_and(|port| port == NAMES_PORT.to_le_bytes())
+}
+
+/// Whether a call of the method `label` with the words `args` that went
+/// through mapped a file to run, or made what is mapped so: the program
+/// can run from another place after it. Both that can take the rights as
+/// their third word.
+pub fn maps_to_run(label: u32, args: &[u64]) -> bool {
+    matches!(label, address_space::MAP_FILE | address_space::PROTECT)
+        && args.get(2).is_some_and(|rights| rights & Rights::EXECUTE.bits() != 0)
+}
+
+/// The words of a stack that unwinding it can need.
+pub struct Words {
+    /// The first address a program runs at, and the end of the last.
+    pub code: (u64, u64),
+    /// The first address of the stack, a multiple of 8, and the end of the
+    /// part looked at.
+    pub stack: (u64, u64),
+}
+
+impl Words {
+    /// How far up a word's place is in what [`Words::keep`] leaves.
+    const PLACE_SHIFT: u32 = 48;
+
+    /// Keeps those of `words`, the stack from its byte `at` on, that point
+    /// into the code or into the stack: return addresses, and the frame
+    /// pointers functions saved, among whatever else looks like them. They
+    /// come to the front in their order, each with its place on the stack in
+    /// its high 16 bits. Returns how many they are; what is behind them
+    /// means nothing.
+    pub fn keep(&self, at: u64, words: &mut [[u8; 8]]) -> usize {
+        let within = |word: u64, (start, end): (u64, u64)| {
+            word.wrapping_sub(start) < end.saturating_sub(start)
+        };
+        let mut kept = 0;
+        for (from, place) in (0..words.len()).zip(at / 8..) {
+            let word = u64::from_le_bytes(words[from]);
+            // Every word is written, and the next one goes over it if it is
+            // not kept: a processor cannot guess which are, and this is done
+            // for each call of a traced program.
+            words[kept] = (place << Self::PLACE_SHIFT | word).to_le_bytes();
+            kept += usize::from(within(word, self.code) | within(word, self.stack));
+        }
+        kept
+    }
 }
 
 /// One number for the parts of what a trace tells of once: FNV-1a over
@@ -179,6 +225,40 @@ mod tests {
     fn a_connection_on_its_way_went_through() {
         assert!(went_through(Status(0)) && went_through(Kernel::InProgress.status(0)));
         assert!(!went_through(Kernel::Refused.status(0)));
+    }
+
+    #[test]
+    fn a_file_mapped_to_run_moves_the_code_and_other_memory_does_not() {
+        let run = Rights::READ.union(Rights::EXECUTE).bits();
+        assert!(maps_to_run(address_space::MAP_FILE, &[0, 4096, run]));
+        assert!(maps_to_run(address_space::PROTECT, &[0, 4096, run]));
+        assert!(!maps_to_run(address_space::MAP_FILE, &[0, 4096, Rights::READ.bits()]));
+        assert!(!maps_to_run(address_space::MAP_ANONYMOUS, &[0, 4096, run]));
+        assert!(!maps_to_run(address_space::MAP_FILE, &[0, 4096]));
+    }
+
+    #[test]
+    fn of_a_stack_only_what_points_into_the_code_or_the_stack_is_kept() {
+        let words = Words { code: (0x40_0000, 0x50_0000), stack: (0x7f00_0000, 0x7f00_1000) };
+        let stack: [u64; 7] =
+            [7, 0x40_0000, 0x50_0000, 0x7f00_0010, 0x7f00_1000, u64::MAX, 0x4f_ffff];
+        let kept = |words: &Words, at: u64, stack: &[u64]| {
+            let mut stack: std::vec::Vec<_> = stack.iter().map(|word| word.to_le_bytes()).collect();
+            let count = words.keep(at, &mut stack);
+            let parts = |word: &[u8; 8]| {
+                let word = u64::from_le_bytes(*word);
+                (word >> 48, word & 0xffff_ffff_ffff)
+            };
+            stack[..count].iter().map(parts).collect::<std::vec::Vec<_>>()
+        };
+        // The part starts 16 bytes up the stack.
+        let found = [(3, 0x40_0000), (5, 0x7f00_0010), (8, 0x4f_ffff)];
+        assert_eq!(kept(&words, 16, &stack), found);
+        assert_eq!(kept(&words, 16, &stack[..4]), found[..2]);
+        // All, and none: nothing is known of the code yet.
+        assert_eq!(kept(&words, 0, &[0x40_0000; 3]), [0, 1, 2].map(|at| (at, 0x40_0000)));
+        let unknown = Words { code: (0, 0), stack: (0x7f00_1000, 0x7f00_0000) };
+        assert_eq!(kept(&unknown, 0, &stack), []);
     }
 
     #[test]

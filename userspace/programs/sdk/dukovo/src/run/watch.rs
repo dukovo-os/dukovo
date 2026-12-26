@@ -111,7 +111,7 @@ pub fn run(
         pack::sign(&staged.folder, key.secret(), times::now())?;
         let asked = permissions::asked(&permissions::read_bundle(folder)?);
         let bundle = staged.project.bundle.clone();
-        Ok((app_of(staged, &bundle, asked)?, making))
+        Ok((app_of(staged, &bundle, Some(asked))?, making))
     };
     let news = {
         let events = events.clone();

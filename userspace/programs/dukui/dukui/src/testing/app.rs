@@ -120,11 +120,12 @@ thread_local! {
     static ADVANCED: Cell<u64> = const { Cell::new(0) };
 }
 
-/// How far [`TestApp::advance`] has moved the clock of the app that the test
-/// started last on this thread, in nanoseconds. [`TestApp::set_now`] does not
-/// move it, and no clock of the system is part of it, so a model that counts
-/// spans on it is tested the same way at every run, also as the clock is set.
-/// The app's windows count theirs on it: how long a tooltip or a submenu waits.
+/// Gives how far [`TestApp::advance`] has moved the clock of the app that the
+/// test started last on this thread, in nanoseconds. [`TestApp::set_now`] does
+/// not move it, and no clock of the system is part of it, so a model that
+/// counts spans on it is tested the same way at every run, also as the clock is
+/// set. The app's windows count theirs on it: how long a tooltip or a submenu
+/// waits.
 #[must_use]
 pub fn advanced() -> u64 {
     ADVANCED.with(Cell::get)
@@ -628,7 +629,7 @@ impl TestApp {
     }
 
     /// Has the person use the machine as `idiom`: the couch shows text at
-    /// 175 percent, as section 11.7 of the design says.
+    /// 175 percent.
     pub fn set_idiom(&mut self, idiom: crate::Idiom) {
         crate::system::choose_idiom(idiom);
         self.look.text_size = if idiom == crate::Idiom::Couch { 175 } else { 100 };
@@ -651,7 +652,7 @@ impl TestApp {
     /// Has the screen the window is on be `width` by `height` points, with
     /// the window's corner `left` and `top` points from the screen's: a
     /// popup that would cross the screen's edge is flipped or slid to
-    /// stay on it, as windowd would. Popups open already keep their place.
+    /// stay on it, as on a Dukovo. Popups open already keep their place.
     pub fn set_screen(&mut self, left: i32, top: i32, width: u32, height: u32) {
         self.start();
         let screen = dukui_platform::Area { x: -left, y: -top, width, height };
@@ -1305,7 +1306,7 @@ impl Engine {
     }
 }
 
-/// One of a test app's windows.
+/// Reads and finds in one of a test app's windows.
 pub struct TestWindow<'a> {
     app: &'a mut TestApp,
 }

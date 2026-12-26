@@ -70,11 +70,10 @@ pub struct NumberField<C, G, T> {
     _commands: PhantomData<fn() -> C>,
 }
 
-/// A field editing `value`, a number of an integer type, an `f64` or a
-/// `Decimal`, which it shows in the person's language. The text that is a
-/// number in range sends the command `make` gives for it; other text sends
-/// nothing, marks the field refused with the reason, and goes back to the
-/// last value when the focus leaves. Up and Down step the value.
+/// Shows a field that edits `value`, a number of an integer type, an `f64` or a `Decimal`, written
+/// in the person's language. The text that is a number in range sends the command `make` gives for
+/// it; other text sends nothing, marks the field refused with the reason, and goes back to the last
+/// value when the focus leaves. Up and Down step the value.
 ///
 /// # Panics
 ///
@@ -89,9 +88,8 @@ where
     numeric(value, Look::Number, NumberFormat::integer(), make)
 }
 
-/// A field editing the whole number `value`, with buttons that step it
-/// up and down: a number field of an integer type, which a range makes
-/// useful.
+/// Shows a field that edits the whole number `value`, with buttons that step it up and down: a
+/// number field of an integer type, which a range makes useful.
 ///
 /// # Panics
 ///

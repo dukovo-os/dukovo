@@ -1,0 +1,8 @@
+format = 1
+prefix = "upload"
+
+[commands.send]
+description = "Sends the photos."
+
+[commands.straighten]
+description = "Sets the photo straight."

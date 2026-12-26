@@ -141,7 +141,7 @@ pub enum NotificationEvent {
         /// The key `.id` gave it.
         id: NotificationKey,
     },
-    /// notifyd did not take it, or not its picture.
+    /// Dukovo did not take it, or not its picture.
     Refused {
         /// The key `.id` gave it, if it gave one.
         id: Option<NotificationKey>,

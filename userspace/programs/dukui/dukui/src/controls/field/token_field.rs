@@ -87,8 +87,7 @@ const CHIP_RADIUS: f64 = 3.0;
 /// its own.
 const TYPING_LEAST: f64 = 48.0;
 
-/// How a token looks and what it is named by: what `Self::token` gives
-/// for a key.
+/// Says how a token looks and what it is named by, which is what `Self::token` gives for a key.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TokenLook {
     pub(crate) name: String,
@@ -130,8 +129,8 @@ pub struct TokenField<C, G, K> {
     _commands: PhantomData<fn() -> C>,
 }
 
-/// A field showing `keys` as tokens, whose change sends the command `make`
-/// gives for the keys that result, and whose tokens look as `token` says.
+/// Shows a field that holds `keys` as tokens. A change sends the command `make` gives for the keys
+/// that result. The tokens look as `token` says.
 ///
 /// `token` is a method of the component whose view holds the field, as
 /// `submenu(label, Self::items)` takes one, called with each key.

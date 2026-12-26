@@ -128,8 +128,9 @@ impl Window {
 
     /// It, its work timed by `clock`.
     #[cfg(test)]
-    pub(crate) fn with_clock(self, clock: fn() -> u64) -> Self {
-        Self { clock, ..self }
+    pub(crate) fn with_clock(mut self, clock: fn() -> u64) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Whether it has the focus.
@@ -285,13 +286,21 @@ impl Window {
         refresh: Option<std::time::Duration>,
     ) {
         self.pacing.presented(time, refresh);
-        self.timeline(|timeline| timeline.presented(number, time));
+        self.timeline(|timeline| {
+            if let Some(record) = timeline.presented(number, time) {
+                crate::marks::shown(self.id, record, refresh);
+            }
+        });
         measure!(self.tell_of(number));
     }
 
     /// The frame `number` never showed.
     pub(crate) fn discarded(&mut self, number: u64) {
-        self.timeline(|timeline| timeline.discarded(number));
+        self.timeline(|timeline| {
+            if let Some(record) = timeline.discarded(number) {
+                crate::marks::shown(self.id, record, None);
+            }
+        });
         measure!(self.tell_of(number));
     }
 
@@ -443,6 +452,7 @@ impl Window {
             (None, None) => return Ok(()),
         };
         let began = (self.clock)();
+        let _marked = crate::marks::draw(self.id, self.number + 1);
         let held = presenter.held(self.id).buffers;
         let Some(mut canvas) = presenter.canvas(self.id, u32::from(size.0), u32::from(size.1))?
         else {
@@ -581,9 +591,33 @@ impl Window {
     }
 
     /// Forgets it: the UI thread closed it.
-    pub(crate) fn close(&mut self, presenter: &mut dyn Presenter) {
+    pub(crate) fn close(self, presenter: &mut dyn Presenter) {
         presenter.forget(self.id);
-        lock(&self.timelines).remove(&self.id);
+    }
+
+    /// The frame that waits to be drawn, as one that never shows.
+    fn undrawn(&self) -> Option<Record> {
+        let built = self.pending.as_ref().filter(|_| !self.state.suspended)?.built;
+        Some(Record {
+            number: self.number + 1,
+            build: Some(built),
+            render: built.1,
+            commit: built.1,
+            discarded: true,
+            ..Record::default()
+        })
+    }
+}
+
+/// It closed, or the app ends. The app's trace has its last frames all the
+/// same: the window server has not said yet what became of them, and a slow
+/// step right before the end is found by its frame.
+impl Drop for Window {
+    fn drop(&mut self) {
+        let Some(timeline) = lock(&self.timelines).remove(&self.id) else { return };
+        for record in timeline.unheard().chain(&self.undrawn()) {
+            crate::marks::shown(self.id, record, None);
+        }
     }
 }
 

@@ -46,9 +46,21 @@ impl Found {
 ///
 /// When `json` is no tree.
 pub fn find(json: &str, role: &str, name: &str) -> Result<Vec<Found>, String> {
+    let mut found = of_role(json, role)?;
+    found.retain(|node| node.name == name);
+    Ok(found)
+}
+
+/// Each node of the tree in `json` that has the role `role` and a place in
+/// the window, in the tree's order.
+///
+/// # Errors
+///
+/// When `json` is no tree.
+pub fn of_role(json: &str, role: &str) -> Result<Vec<Found>, String> {
     let tree = parsed(json)?;
     let nodes = nodes(&tree)?;
-    Ok(nodes.iter().filter_map(|node| found(node, role, name)).collect())
+    Ok(nodes.iter().filter_map(placed).filter(|node| node.role == role).collect())
 }
 
 /// The window itself: the node the tree in `json` starts at. None when it
@@ -97,12 +109,6 @@ fn parsed(json: &str) -> Result<Value, String> {
 
 fn nodes(tree: &Value) -> Result<&Vec<Value>, String> {
     Ok(tree.get("nodes").and_then(Value::as_array).ok_or("a tree with no nodes")?)
-}
-
-/// The node `node` as a find, if it is of `role` and `name` and has a
-/// place.
-fn found(node: &Value, role: &str, name: &str) -> Option<Found> {
-    placed(node).filter(|found| found.role == role && found.name == name)
 }
 
 /// The node `node` as a find, if it has a place.
@@ -156,6 +162,17 @@ mod tests {
             find(TREE, "button", "Save as").unwrap()[0].line(),
             "button Save as 80 20 60.5 24"
         );
+    }
+
+    #[test]
+    fn the_nodes_of_a_role_are_those_with_a_place_in_the_tree_s_order() {
+        let names = |role| {
+            let nodes = of_role(TREE, role).unwrap();
+            nodes.into_iter().map(|node| node.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names("button"), ["Save", "Save as"]);
+        assert_eq!(names("heading"), ["Save"]);
+        assert!(names("link").is_empty());
     }
 
     #[test]

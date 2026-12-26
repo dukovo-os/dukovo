@@ -191,11 +191,10 @@ impl Elf {
         (address < end).then(|| (readable(name), address - start))
     }
 
-    /// The stack pointer and frame pointer of the caller, and the return
-    /// address, for a frame at `address` (in the file's addresses) whose
-    /// registers are `sp` and `fp`; none where the file has no rule for
-    /// it, or its rule is one this unwinder does not follow.
-    fn step(&self, address: u64, sp: u64, fp: u64, record: &Record) -> Option<Step> {
+    /// How a frame at `address` (in the file's addresses) leads to its
+    /// caller; none where the file has no rule for it, or its rule is one
+    /// this unwinder does not follow.
+    fn rule(&self, address: u64) -> Option<Rule> {
         let (eh_frame, eh_address) = self.eh_frame.as_ref()?;
         let section = EhFrame::new(eh_frame, LittleEndian);
         let mut bases = BaseAddresses::default().set_eh_frame(*eh_address).set_text(self.text);
@@ -222,36 +221,73 @@ impl Elf {
                 .ok()?
                 .clone(),
         };
-        let cfa = match row.cfa() {
-            CfaRule::RegisterAndOffset { register, offset } => {
-                let base = match *register {
-                    RSP => sp,
-                    RBP => fp,
-                    _ => return None,
-                };
-                base.checked_add_signed(*offset)?
-            }
-            CfaRule::Expression(_) => return None,
-        };
-        let saved = |register: Register, now: u64| match row.register(register) {
-            RegisterRule::Undefined | RegisterRule::SameValue => Some(now),
-            RegisterRule::Offset(offset) => record.stack_word(cfa.checked_add_signed(offset)?),
-            RegisterRule::ValOffset(offset) => cfa.checked_add_signed(offset),
-            _ => None,
-        };
-        let ra = match row.register(RA) {
-            RegisterRule::Offset(offset) => record.stack_word(cfa.checked_add_signed(offset)?)?,
+        let (from_sp, up) = match row.cfa() {
+            CfaRule::RegisterAndOffset { register: RSP, offset } => (true, *offset),
+            CfaRule::RegisterAndOffset { register: RBP, offset } => (false, *offset),
             _ => return None,
         };
-        Some(Step { sp: cfa, fp: saved(RBP, fp)?, ra })
+        let fp = match row.register(RBP) {
+            RegisterRule::Undefined | RegisterRule::SameValue => SavedFp::Same,
+            RegisterRule::Offset(offset) => SavedFp::At(offset),
+            RegisterRule::ValOffset(offset) => SavedFp::Is(offset),
+            _ => return None,
+        };
+        let RegisterRule::Offset(ra) = row.register(RA) else { return None };
+        Some(Rule { from_sp, up, fp, ra })
     }
 }
 
-/// What one step of the unwinding found.
-struct Step {
-    sp: u64,
-    fp: u64,
-    ra: u64,
+/// How a frame leads to its caller, as the file's call frame information
+/// has it for a place in its code. It says where in the caller's stack what
+/// is needed was saved, so it is the same for every call that is there.
+#[derive(Clone, Copy, Debug)]
+pub struct Rule {
+    /// Whether the caller's stack pointer is told from the stack pointer,
+    /// or else from the frame pointer.
+    from_sp: bool,
+    /// How far above it is.
+    up: i64,
+    fp: SavedFp,
+    /// Where the return address is, from the caller's stack pointer.
+    ra: i64,
+}
+
+/// Where the caller's frame pointer is.
+#[derive(Clone, Copy, Debug)]
+enum SavedFp {
+    /// In its register still.
+    Same,
+    /// Saved so far from the caller's stack pointer.
+    At(i64),
+    /// So far from the caller's stack pointer itself.
+    Is(i64),
+}
+
+impl Rule {
+    /// The caller of a frame with the registers `sp` and `fp`, by the words
+    /// of the stack that `word` gives; none where the return address is not
+    /// among them. A frame pointer that is not is none, as only some frames
+    /// need it.
+    pub fn step(&self, sp: u64, fp: u64, word: impl Fn(u64) -> Option<u64>) -> Option<Step> {
+        let base = if self.from_sp { sp } else { fp };
+        let up = base.checked_add_signed(self.up)?;
+        let ra = word(up.checked_add_signed(self.ra)?)?;
+        let fp = match self.fp {
+            SavedFp::Same => Some(fp),
+            SavedFp::At(offset) => up.checked_add_signed(offset).and_then(word),
+            SavedFp::Is(offset) => up.checked_add_signed(offset),
+        };
+        Some(Step { sp: up, fp: fp.unwrap_or(0), ra })
+    }
+}
+
+/// What one step of the unwinding found: the caller's registers.
+#[derive(Clone, Copy, Debug)]
+pub struct Step {
+    pub sp: u64,
+    pub fp: u64,
+    /// Where it goes on, which is the return address.
+    pub ra: u64,
 }
 
 /// The files read for earlier crashes, kept by path, size and time of
@@ -287,6 +323,12 @@ impl Files {
     /// running program's with its load address taken off.
     pub fn address_of(&mut self, path: &str, offset: u64) -> Option<u64> {
         self.get(path)?.address_of(offset)
+    }
+
+    /// How a frame at `offset` in the file at `path` leads to its caller.
+    pub fn rule(&mut self, path: &str, offset: u64) -> Option<Rule> {
+        let elf = self.get(path)?;
+        elf.rule(elf.address_of(offset)?)
     }
 
     /// The addresses of those of `frames`, a crash's, that are in the
@@ -359,6 +401,7 @@ impl Files {
 /// The trace of `record`'s thread, at most [`FRAMES_MAX`] frames.
 pub fn trace(record: &Record, files: &mut Files) -> Vec<Frame> {
     let mut frames = Vec::new();
+    let word = |address| record.stack_word(address);
     let (mut pc, mut sp, mut fp) = (record.pc, record.sp, record.fp);
     // A jump or call to an address with nothing there: the caller's
     // return address is the word the call pushed.
@@ -376,8 +419,8 @@ pub fn trace(record: &Record, files: &mut Files) -> Vec<Frame> {
         // A return address is past its call: the call is the byte before.
         let lookup = if caller { pc.saturating_sub(1) } else { pc };
         let step = located(record, files, lookup)
-            .and_then(|(elf, address)| elf.step(address, sp, fp, record))
-            .or_else(|| by_frame_pointer(record, sp, fp));
+            .and_then(|(elf, address)| elf.rule(address)?.step(sp, fp, word))
+            .or_else(|| by_frame_pointer(sp, fp, word));
         let Some(step) = step else { break };
         if step.ra == 0 || step.sp <= sp || record.mapping_of(step.ra).is_none() {
             break;
@@ -388,14 +431,15 @@ pub fn trace(record: &Record, files: &mut Files) -> Vec<Frame> {
 }
 
 /// The step the frame pointer chain gives: the caller's frame pointer
-/// at `fp`, the return address above it.
-fn by_frame_pointer(record: &Record, sp: u64, fp: u64) -> Option<Step> {
+/// at `fp`, the return address above it. A word at `fp` that is not among
+/// the stack's is no frame pointer, as code that keeps none has anything in
+/// the register: the caller is known all the same, and has none.
+pub fn by_frame_pointer(sp: u64, fp: u64, word: impl Fn(u64) -> Option<u64>) -> Option<Step> {
     if fp < sp {
         return None;
     }
-    let caller_fp = record.stack_word(fp)?;
-    let ra = record.stack_word(fp.checked_add(8)?)?;
-    Some(Step { sp: fp + 16, fp: caller_fp, ra })
+    let ra = word(fp.checked_add(8)?)?;
+    Some(Step { sp: fp.checked_add(16)?, fp: word(fp).unwrap_or(0), ra })
 }
 
 /// The file `address` is in, read, and the address in the file's own
@@ -434,6 +478,63 @@ fn name(record: &Record, files: &mut Files, address: u64, caller: bool) -> Frame
 /// rest as they are.
 fn readable(name: &str) -> String {
     format!("{:#}", rustc_demangle::demangle(name))
+}
+
+/// Stacks of this program's own, for tests here and of who else reads
+/// one.
+#[cfg(test)]
+pub mod here {
+    use std::fs::File;
+    use std::os::unix::fs::FileExt;
+
+    use object::{Object, ObjectSymbol};
+
+    use crate::reportd::record::{Mapping, Record};
+
+    /// The stack here, as the kernel copies one for a refused call: this
+    /// program's registers and the memory above its stack pointer.
+    #[inline(never)]
+    pub fn stack() -> Record {
+        let sysapi::process::Registers { pc, sp, fp } = sysapi::process::registers();
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let range = |line: &str| -> (u64, u64) {
+            let (start, end) = line.split_once(' ').unwrap().0.split_once('-').unwrap();
+            (u64::from_str_radix(start, 16).unwrap(), u64::from_str_radix(end, 16).unwrap())
+        };
+        let end = maps.lines().map(range).find(|&(start, end)| start <= sp && sp < end).unwrap().1;
+        let mut stack = vec![0u8; ((end - sp) as usize).min(16 << 10)];
+        File::open("/proc/self/mem").unwrap().read_exact_at(&mut stack, sp).unwrap();
+        let mappings = maps
+            .lines()
+            .filter(|line| line.contains(" r-xp ") && line.contains(" /"))
+            .map(|line| {
+                let offset = line.split_whitespace().nth(2).unwrap();
+                let (start, end) = range(line);
+                Mapping {
+                    start,
+                    end,
+                    offset: u64::from_str_radix(offset, 16).unwrap(),
+                    path: line.find('/').map(|at| line[at..].to_string()),
+                }
+            })
+            .collect();
+        Record { pc, sp, fp, mappings, stack, ..Record::default() }
+    }
+
+    /// The name of the function of this program `address` is in, by its
+    /// file's addresses.
+    pub fn named(address: u64) -> String {
+        let bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let elf = object::File::parse(&*bytes).unwrap();
+        let symbol = elf
+            .symbols()
+            .filter(|symbol| {
+                symbol.address() < address && symbol.kind() == object::SymbolKind::Text
+            })
+            .max_by_key(ObjectSymbol::address)
+            .unwrap();
+        format!("{:#}", rustc_demangle::demangle(symbol.name().unwrap()))
+    }
 }
 
 #[cfg(test)]
@@ -483,6 +584,16 @@ mod tests {
         assert_eq!(addresses, [0x10_1000, 0x10_2000, 0x10_3000]);
         assert_eq!(frames[1].file.as_ref().map(|p| p.offset), Some(0x2000));
         assert_eq!(frames[1].line(), "0x102000 (/nowhere/program +0x2000)");
+    }
+
+    #[test]
+    fn a_caller_that_keeps_no_frame_pointer_is_found_by_the_frame_pointer_of_what_it_called() {
+        // What the caller had in the register is no word of the stack, so a
+        // record of a call that is traced leaves it out.
+        let word = |address| (address == 24).then_some(0x10_2000);
+        let step = by_frame_pointer(8, 16, word).unwrap();
+        assert_eq!((step.sp, step.fp, step.ra), (32, 0, 0x10_2000));
+        assert!(by_frame_pointer(8, 24, word).is_none());
     }
 
     #[test]

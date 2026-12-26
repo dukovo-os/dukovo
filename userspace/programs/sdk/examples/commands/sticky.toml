@@ -1,0 +1,13 @@
+format = 1
+prefix = "sticky"
+
+[commands.duplicate]
+icon = "list-add"
+description = "Puts another note like it on the board."
+
+[commands.pin]
+icon = "pin"
+description = "Keeps the note in its place."
+
+[commands.clear]
+description = "Takes the copies away."

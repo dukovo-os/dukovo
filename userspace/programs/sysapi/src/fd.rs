@@ -33,6 +33,23 @@ pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
 }
 
+/// Has the pipe that `end` is an end of hold `size` bytes, rounded up to a
+/// power of two of at least a page: how many it holds now. What is in it
+/// stays.
+///
+/// # Errors
+///
+/// EPERM for more than the system lets a pipe hold, 1 MiB if nobody changed
+/// it; EBUSY for less than is in it; EBADF when `end` is no pipe's.
+pub fn set_pipe_size(end: impl AsFd, size: usize) -> io::Result<usize> {
+    let size =
+        libc::c_int::try_from(size).map_err(|_| io::Error::from_raw_os_error(libc::EPERM))?;
+    // SAFETY: F_SETPIPE_SZ takes a number and touches no memory of this
+    // program's.
+    let now = checked(unsafe { libc::fcntl(end.as_fd().as_raw_fd(), libc::F_SETPIPE_SZ, size) })?;
+    Ok(now.unsigned_abs() as usize)
+}
+
 /// Makes reads and writes on `fd` return at once with EAGAIN rather than
 /// wait, or wait again. The flag belongs to the open file, so every
 /// descriptor of it, in this process or another, sees the change.
@@ -242,7 +259,9 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
 
-    use super::{Standard, close_on_exec, handed_down, pipe, read, set_nonblocking, write};
+    use super::{
+        Standard, close_on_exec, handed_down, pipe, read, set_nonblocking, set_pipe_size, write,
+    };
 
     #[test]
     fn a_new_pipe_is_closed_on_exec() {
@@ -265,6 +284,24 @@ mod tests {
         let mut buffer = [0; 8];
         assert_eq!(read(&from, &mut buffer).unwrap(), 3);
         assert_eq!(&buffer[..3], b"abc");
+    }
+
+    #[test]
+    fn a_pipe_holds_as_much_as_it_was_told_to() {
+        let (from, to) = pipe().unwrap();
+        write(&to, b"abc").unwrap();
+        // From either end, and rounded up.
+        assert_eq!(set_pipe_size(&from, 200_000).unwrap(), 1 << 18);
+        set_nonblocking(&to, true).unwrap();
+        assert_eq!(write(&to, &vec![7; 200_000]).unwrap(), 200_000);
+        let mut start = [0; 4];
+        assert_eq!(read(&from, &mut start).unwrap(), 4);
+        assert_eq!(start, *b"abc\x07");
+        let error = set_pipe_size(&to, 4096).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EBUSY));
+        let null = std::fs::File::open(super::NULL_DEVICE).unwrap();
+        assert_eq!(set_pipe_size(&null, 4096).unwrap_err().raw_os_error(), Some(libc::EBADF));
+        assert_eq!(set_pipe_size(&to, usize::MAX).unwrap_err().raw_os_error(), Some(libc::EPERM));
     }
 
     #[test]

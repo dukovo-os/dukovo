@@ -29,6 +29,8 @@ pub(crate) use layers::{
 };
 pub(crate) use thread::RenderThread;
 pub(crate) use window::KEPT_HIDDEN;
+#[cfg(test)]
+pub(crate) use {thread::Timelines, window::Window};
 
 use dukui_platform::WindowId;
 use dukui_render::layer::{LayerId, Property};

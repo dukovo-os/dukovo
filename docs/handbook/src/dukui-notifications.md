@@ -3,76 +3,104 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
-# Notifications in DukUI apps
+# Notifications
 
 A component or a model posts a notification with `cx.notify` and takes it
-back with `cx.withdraw`. A model is the better poster for a notification
-about the app's data, since its commands always have somewhere to go.
+back with `cx.withdraw`. A model is the better poster for news about the
+app's data, since its commands always have somewhere to go, whether or not a
+window is open.
 
 ```rust
-use dukui::prelude::*;
-
-#[derive(Commands)]
-#[commands(prefix = "backup", model = Backups)]
-enum BackupCommand {
-    /// Backs up the disks.
-    Run,
-    /// Shows the newest backup.
-    Show,
-}
-
-#[derive(Default)]
-struct Backups;
-
-impl Model for Backups {
-    type Command = BackupCommand;
-
-    fn run(&mut self, command: BackupCommand, cx: &mut ModelCx<Self>) {
-        match command {
-            BackupCommand::Run => cx.notify(
-                Notification::new(t!("backup-done"))
-                    .body(t!("backup-done-detail"))
-                    .action(BackupCommand::Show)
-                    .id("backup"),
-            ),
-            BackupCommand::Show => {}
-        }
-    }
-}
+{{#include ../../../userspace/programs/sdk/examples/src/guides/notifications.rs:model}}
 ```
 
-The app's Fluent file names the commands and the text:
-
-```fluent
-backup-run = Back Up Now
-backup-show = Show Backup
-backup-done = Backup done
-backup-done-detail = All disks are backed up.
+```ftl
+{{#include ../../../userspace/programs/sdk/examples/i18n/en-US/guide-notifications.ftl:backup}}
 ```
 
-Posting again with the same `.id` replaces the notification, and
-`cx.withdraw("backup")` removes it. `.at(..)` and `.at_local(..)` show one
-later.
+## Replacing and withdrawing
 
-## What shows on Dukovo
+Posting again with the same `.id` replaces the earlier notification and
+shows it again. If only its `.progress` differs, the bar moves and no
+banner shows. `cx.withdraw("backup")` takes a notification back, whether it
+has shown or still waits for its time. An ID is a string, a number, a typed
+ID or a pair of them, such as `("message", id)`, so one value names the same
+notification in every run of the app. It has at most 128 characters.
 
-notifyd(8) takes a notification's title, body and urgency, and
-`notifications` lists what it took. A notification with a time is posted by
-the app at that time, while the app runs. Buttons, replies, progress,
-pictures, threads, repeats, and replacing or withdrawing a banner wait for
-the notification center. A notification posted at a client's or a web
-page's request says so in the first line under its title.
+## Later
 
-The app keeps the last 256 notifications that have shown, and apart from
-them up to 4,096 that wait for their time. Past either number the oldest of
-those is forgotten, and the app's log says which.
+`.at(time)` shows a notification at one instant. `.at_local(date, time)`
+shows it at a time of day in the person's time zone. Use the local form for
+reminders, since it means the same time of day wherever the person is.
+Dukovo keeps the notification until then, so it shows whether or not the
+app runs. If the person is not signed in then, it shows when they sign in, up
+to a day later. `.repeat(Recurrence::Daily)` shows it again each day until you
+withdraw it. The other choices are `Weekly`, `Monthly`, `Yearly` and `Every`.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/notifications.rs:later}}
+```
+
+## What a notification shows
+
+- The title and the body.
+- Up to four buttons, one for each `.action(command)`, with the command's
+  label.
+- A field to answer in, with `.reply(make)`.
+- A bar with `.progress(0.4)`, and a picture with `.image(source)`: a PNG or
+  JPEG file of at most 1 MiB.
+
+Those with one `.thread` stand together in the notification center.
+`.default_action(command)` is what pressing the notification itself sends.
+
+`.urgency` says how much it matters:
+
+| Urgency | What happens |
+| --- | --- |
+| `Low` | It goes to the notification center without a banner |
+| `Normal` | A banner shows for a few seconds |
+| `TimeSensitive` | The banner stays until the person acts, also in do not disturb |
+
+`TimeSensitive` needs the permission `notifications.critical`. Without it
+the notification shows as a normal one.
+
+The first notifications of an app ask the person whether to keep them, keep
+them quietly or turn them off. One that the app posts at the request of an
+AI client or a web page says so in its first line.
+
+## When the app is closed
+
+While the app runs, a press on a button runs its command. If the app is
+closed, the press starts it, and the commands of the last run are gone. Give
+`App::on_notification` an internal command to hear of the press. It gets a
+`NotificationEvent`, which names the notification's ID and the command ID of
+the button. It also says when a notification was closed or refused.
+
+## Limits
+
+- 10 notifications in any 10 seconds. More are refused.
+- From the fifth within a minute, they go to the notification center without
+  a banner.
+- 64 can wait for their time.
+- Dukovo keeps the last 50 of an app, for 14 days.
+- A title is cut at 120 characters and a body at 1000.
 
 ## Testing
 
-`app.notifications()` gives what the app posted and still keeps, and the
-person's press or reply is `app.press_notification(..)` or
-`app.reply_to_notification(..)`:
+`notifications()` gives what the app posted and still keeps.
+`press_notification(id, action)` plays the person's press, where `action` is
+the button's label, and `reply_to_notification` types a reply. The test runs the
+command of the button as the press would, so the whole path from post to
+result is covered.
 
-```rust,ignore
-app.press_notification("backup", Some("Show Backup"));
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/notifications.rs:test}}
 ```
+
+## Troubleshooting
+
+- No banner shows: the person chose to keep the app's notifications quietly
+  or to turn them off, or do not disturb is on. If the system did not take
+  it, the app's log says why.
+- A button does nothing after the app was closed: the app has no
+  `on_notification`.

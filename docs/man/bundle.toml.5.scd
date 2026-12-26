@@ -51,7 +51,7 @@ for an app built in the tree.
 	image. A PNG icon needs Dukovo 1.1. Required, except for a bundle of
 	files.
 
-*sdk* = _"1.1"_
+*sdk* = _"1.0"_
 	The SDK the app is built with, which is the release of Dukovo it
 	belongs to. It becomes the manifest's *requires_os*, so that
 	*bundle*(1) refuses to install the app on an older release.
@@ -123,7 +123,8 @@ for an app built in the tree.
 	*folders*, a list of folders of the project that go into the bundle as
 	they are, such as _"sounds"_. A folder of the bundle that *dukovo*
 	fills itself (_bin_, _resources_, _i18n_, _skills_ and _licenses_) is
-	not one of them.
+	not one of them. A bundle of the kind *files* needs one with a file in
+	it, or skills.
 
 *actions* = _table_
 	What the app offers AI clients that no command says: its
@@ -139,7 +140,11 @@ for an app built in the tree.
 	*manifest.json*(5) writes them.
 
 *update* = _table_
-	Where the app's own update feed is, as *manifest.json*(5) writes it.
+	Where the app's own update feed is, as *manifest.json*(5) writes it,
+	for an app whose feed something else than *dukovo* signs.
+
+*publish* = _table_
+	Where *dukovo publish* puts the app (PUBLISHING).
 
 # PERMISSIONS
 
@@ -164,6 +169,46 @@ network.listen = { why = "Shares a page.", ports = [8080] }
 
 An app of windows is given *display* without asking for it. Adding a
 permission in a new version asks the person again at the update.
+
+# PUBLISHING
+
+*dukovo publish* (*dukovo*(1)) asks where the app goes the first time, and
+writes the answers here:
+
+```
+[publish]
+to = "github"
+address = "https://alex.example.org/notes/"
+key = "RWS4kT9e2FqaQbVf0c6uYyq2mA3nqk1ZrQm0dS2Xb7YxQf9KpLhT8e3W"
+```
+
+*to*
+	_"github"_, for the releases of the project's repository on GitHub and
+	its site there, or the path of a folder that a web server serves, such
+	as _"../site/notes"_, from the project's folder.
+
+*address*
+	Where people find it: the app's page, the file they install, and the
+	feed their computers update from.
+
+*key*
+	The public half of the key that signs the app, its feed and every
+	version after. *dukovo publish* signs with no other key.
+
+*page*
+	_false_ where *dukovo* is to make no page of the app, for a site that
+	has one; the file and the feed are put there all the same.
+
+The page is one file, _index.html_, with no script and nothing from
+elsewhere, light or dark as the reader has it. It has the name, icon and
+summary, the previews marked *#[dukui::preview(page)]*, up to four, what
+the app may do with your reasons, what is new, every version and the key.
+The words between are those of _page.md_ beside _bundle.toml_, which are
+Markdown, or else the first paragraph of _README.md_.
+
+The app updates from there, so the manifest's *update* is made of
+*address* and *key*, and *update* has no place beside *publish*. Both are
+in every version people have: move them only as *dukovo*(1) says.
 
 # WHAT COMES FROM ELSEWHERE
 
@@ -190,7 +235,7 @@ The rest of the manifest has no key here:
 id = "org.example.notes"
 name = "Notes"
 icon = "accessories-text-editor"
-sdk = "1.1"
+sdk = "1.0"
 
 [permissions]
 notifications = "Reminds you of a note on its day."

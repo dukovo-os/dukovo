@@ -1,0 +1,11 @@
+format = 1
+prefix = "sketch"
+
+[commands.remove-last]
+description = "Takes the last dot away."
+
+[commands.switch-tool]
+description = "Changes between the pen and the eraser."
+
+[internal.dot]
+args = [{ name = "x", type = "f64" }, { name = "y", type = "f64" }, { name = "radius", type = "f64" }]

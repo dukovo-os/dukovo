@@ -34,6 +34,7 @@ use crate::Env;
 use crate::advice::Place;
 use crate::cli::{Command, Given, Group, flag};
 use crate::pack;
+use crate::report;
 use crate::say::{Tone, printable};
 use crate::{outside, work};
 
@@ -44,7 +45,7 @@ mod takes;
 mod unrecorded;
 mod weight;
 
-pub use previews::Looked;
+pub use previews::{CLOCK, Looked, NARROW};
 pub use weight::{Openings, Weight, computer, grown, in_words, slower};
 
 /// The most source files that are read for places, and the biggest of them:
@@ -922,7 +923,12 @@ fn place_of(text: &str, edit: &Edit) -> Option<std::ops::Range<usize>> {
 const FIXES_MAX: usize = 32;
 
 /// `dukovo check`.
-fn check(env: &Env, given: &Given) -> Result<()> {
+///
+/// # Errors
+///
+/// If something is wrong with the app that keeps it from being packed, or it
+/// cannot be looked at.
+pub fn check(env: &Env, given: &Given) -> Result<()> {
     let folder = work::app_folder(env)?;
     let mut read = of_project(&folder)?;
     if given.has("fix") {
@@ -944,9 +950,12 @@ fn check(env: &Env, given: &Given) -> Result<()> {
         let built = pack::build(env, project, Profile::Run)?;
         findings.extend(built.look(env, &read)?.0);
         let last = Weight::last(built.builds(), &project.bundle.id);
-        // A time is worth something only beside another of this computer.
+        // A time is worth something only beside another of this computer,
+        // whose number is kept in the home folder.
         let timed = match &last {
-            Some(last) if !last.openings.is_empty() => last.computer == computer(env)?,
+            Some(last) if !last.openings.is_empty() && env.confined.is_none() => {
+                last.computer == computer(env)?
+            }
             _ => false,
         };
         let looked = built.closer(env, &read, timed)?;
@@ -959,6 +968,7 @@ fn check(env: &Env, given: &Given) -> Result<()> {
     }
     cut(&mut findings);
     print(env, &findings);
+    report::leave("check", || Ok(json!(for_report(&findings, previews))))?;
     if let Some(file) = given.value("sarif") {
         let path = env.here.join(file);
         let log = format!("{:#}\n", sarif(&findings, &in_repository(&folder)));
@@ -972,6 +982,19 @@ fn check(env: &Env, given: &Given) -> Result<()> {
     let fields = [("advice", json!(advice)), ("previews", json!(previews))];
     env.say.news(Tone::Good, "checked", &outcome(advice, previews), &fields);
     Ok(())
+}
+
+/// What the report of a job says of `findings` and the previews there are.
+fn for_report(findings: &[Finding], previews: usize) -> report::Checked {
+    let of = |level: Level| {
+        let found = findings.iter().filter(|finding| finding.level == level);
+        let said = found.map(|finding| match &finding.place {
+            Some(at) => format!("{}:{}: {}", at.file, at.line, finding.message),
+            None => finding.message.clone(),
+        });
+        said.collect()
+    };
+    report::Checked { errors: of(Level::Error), advice: of(Level::Advice), previews }
 }
 
 /// How a check without errors went, that looked at `previews` and has
