@@ -187,6 +187,29 @@ fn the_buttons_say_how_far_and_for_what_it_looks() {
 }
 
 #[test]
+fn the_buttons_go_on_in_the_next_line_and_are_not_cut_in_the_largest_text() {
+    let home = full_home();
+    let (mut app, _) = finds(&home, "documents");
+    look_for(&mut app, "tax");
+    app.set_text_size(200);
+    let buttons = [
+        (Role::ToggleButton, "Everywhere"),
+        (Role::PopupButton, "Kind"),
+        (Role::PopupButton, "Changed"),
+        (Role::PopupButton, "Size"),
+        (Role::ToggleButton, "Inside files"),
+    ];
+    let mut widths = |width| {
+        app.resize(width, 700);
+        app.settle();
+        buttons.map(|(role, name)| app.find(role, name).place().unwrap()[2])
+    };
+    let (narrow, wide) = (widths(760), widths(2400));
+    let is_same = |(a, b): (&i32, &i32)| (a - b).abs() <= 1;
+    assert!(narrow.iter().zip(&wide).all(is_same), "{narrow:?}, {wide:?}");
+}
+
+#[test]
 fn a_search_is_kept_among_the_favorites() {
     let home = full_home();
     let (mut app, _) = finds(&home, "documents");

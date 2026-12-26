@@ -87,9 +87,12 @@ pub fn chips(atlas: &Atlas, pane: &Pane, search: &Search) -> Element<AtlasComman
     };
     let inside =
         chip(search.inside, t!("atlas-search-inside"), says(id, OnSearch::Inside(!search.inside)));
-    let within = dukui::layout::row(within).spacing(6.0);
-    let of_files = row![choices(pane, kind), choices(pane, changed), choices(pane, size), inside];
-    let all = wrap![within, of_files.spacing(6.0)].spacing(18.0).line_spacing(6.0);
+    // Each group goes on in a new line of its own in a large text.
+    let group = |chips: Element<AtlasCommand>| chips.spacing(6.0).line_spacing(6.0);
+    let within = group(dukui::layout::wrap(within));
+    let of_files =
+        group(wrap![choices(pane, kind), choices(pane, changed), choices(pane, size), inside]);
+    let all = wrap![within, of_files].spacing(18.0).line_spacing(6.0);
     let is_kept = atlas.common.get().kept_search(search).is_some();
     let keep = (!is_kept && !question.is_empty() && atlas.chooser.is_none())
         .then(|| link(t!("atlas-search-keep"), says(id, OnSearch::Keep)));
