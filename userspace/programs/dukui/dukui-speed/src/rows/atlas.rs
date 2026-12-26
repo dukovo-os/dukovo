@@ -46,9 +46,9 @@ const PATIENCE: Duration = Duration::from_mins(1);
 const FOLDER: &str = "Many files";
 
 /// How many nodes a frame lays out at least that has a screen of files new:
-/// more than one that shows a place without its files, and three quarters of
-/// what such a screen has in Details.
-const SCREEN: u64 = 500;
+/// more than one that shows a place without its files, and less than the 455
+/// of the rows that such a screen has in Details.
+const SCREEN: u64 = 400;
 
 /// How long a folder is left alone once it was opened, put in order or left:
 /// longer than the largest takes to be read, with the date of every file.
@@ -512,8 +512,9 @@ mod tests {
         wait_for(&mut app, "the newest first", |app| {
             first(app, FOLDER).as_deref() == Some(&newest)
         });
+        // The click changes the header too, a frame before the rows.
         let sorted = counts().nodes - before;
-        assert!(sorted >= SCREEN, "another order lays out {sorted} nodes");
+        assert!(sorted >= SCREEN + 100, "another order lays out {sorted} nodes");
         // The clicks on the headers leave the keyboard in the list.
         app.click(Role::ColumnHeader, "Name");
         app.press("alt+up");
