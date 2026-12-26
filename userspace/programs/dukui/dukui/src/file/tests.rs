@@ -123,6 +123,19 @@ fn a_file_saved_by_rename_is_the_new_file_at_its_path() {
 }
 
 #[test]
+fn a_file_replaced_between_a_look_and_the_open_is_still_written() {
+    let folder = Folder::new();
+    let path = folder.file("a.txt", b"old");
+    let file = handed(&path);
+    let looked = fs::metadata(&path).unwrap();
+    save_by_rename(&path, b"new");
+    file.take(&path, &looked);
+    assert_eq!(file.read_blocking().unwrap(), b"new");
+    file.write_blocking(b"mine").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"mine");
+}
+
+#[test]
 fn a_dropped_file_the_app_cannot_see_is_denied_and_an_own_missing_one_not_found() {
     let folder = Folder::new();
     let missing = folder.0.join("none");

@@ -65,8 +65,8 @@ pub const JOT: App = App {
 pub const SKETCH: App = App {
     word: "sketch",
     name: "Sketch",
-    opens: r#""opens": [{"types": ["application/x-sketch"], "role": "view", "related": ["NAME.ink"]}, {"types": ["text/markdown"], "role": "view"}], "types": [{"type": "application/x-sketch", "words": "Drawing of Sketch", "endings": ["sketch"]}]"#,
-    script: "#!/bin/sh\\ncat \"$1\" \"${1%.sketch}.ink\"; echo x 2> /dev/null >> \"$1\"\\necho \
+    opens: r#""opens": [{"types": ["application/x-sketch"], "role": "view", "related": ["NAME.ink"]}, {"types": ["text/markdown"], "role": "view"}], "types": [{"type": "application/x-sketch", "words": "Drawing of Sketch", "endings": ["skt"]}]"#,
+    script: "#!/bin/sh\\ncat \"$1\" \"${1%.skt}.ink\"; echo x 2> /dev/null >> \"$1\"\\necho \
              \"sketch wrote $?\"\\n",
 };
 
@@ -147,14 +147,14 @@ fn open_files(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; echo lines > a.sketch; echo colors > a.ink; open a.sketch; cat a.sketch; open \
-         --explain a.sketch",
+        "clear; echo lines > a.skt; echo colors > a.ink; open a.skt; cat a.skt; open \
+         --explain a.skt",
     )?;
     vm.expect_screen(&[
         "lines",
         "colors",
         "sketch wrote 1",
-        "/users/alice/a.sketch: Drawing of Sketch (application/x-sketch)",
+        "/users/alice/a.skt: Drawing of Sketch (application/x-sketch)",
     ])?;
 
     // She chooses, and only she: the question is on the bottom line.

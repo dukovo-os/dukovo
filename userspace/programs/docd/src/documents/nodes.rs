@@ -33,6 +33,10 @@ pub enum Is {
     Gone,
 }
 
+/// Which file on the disk a node is: the number of the filesystem it is on
+/// and its own there. The folders that are only here have none.
+pub type OnDisk = Option<(u64, u64)>;
+
 /// A node.
 #[derive(Debug)]
 struct Node {
@@ -40,6 +44,7 @@ struct Node {
     at: (u64, String),
     is: Is,
     kind: Kind,
+    file: OnDisk,
     /// How often the kernel was told of it and has not given it back.
     known: u64,
     /// How many nodes are in it.
@@ -61,8 +66,8 @@ impl Nodes {
     /// from that one.
     #[must_use]
     pub fn new(after: u64) -> Nodes {
-        let root =
-            Node { at: (0, String::new()), is: Is::Root, kind: Kind::Folder, known: 1, within: 0 };
+        let at = (0, String::new());
+        let root = Node { at, is: Is::Root, kind: Kind::Folder, file: None, known: 1, within: 0 };
         Nodes { all: HashMap::from([(ROOT, root)]), by_name: HashMap::new(), last: after.max(ROOT) }
     }
 
@@ -80,12 +85,14 @@ impl Nodes {
 
     /// The node of `name` in the node `parent`, which the kernel is told of
     /// once more: a new one if there is none that stands for `is`, or if that
-    /// was not of this `kind`.
-    pub fn find(&mut self, parent: u64, name: &str, is: Is, kind: Kind) -> u64 {
+    /// was not of this `kind` or not this `file`. Whoever has an older file
+    /// of that name open reads on in that one, and the kernel reads what it
+    /// has open for all who have the same node.
+    pub fn find(&mut self, parent: u64, name: &str, is: Is, kind: Kind, file: OnDisk) -> u64 {
         let at = (parent, name.to_owned());
         if let Some(ino) = self.by_name.get(&at)
             && let Some(node) = self.all.get_mut(ino)
-            && (&node.is, node.kind) == (&is, kind)
+            && (&node.is, node.kind, node.file) == (&is, kind, file)
         {
             node.known += 1;
             return *ino;
@@ -93,7 +100,7 @@ impl Nodes {
         self.leave(parent, name);
         self.last += 1;
         let ino = self.last;
-        let node = Node { at: at.clone(), is, kind, known: 1, within: 0 };
+        let node = Node { at: at.clone(), is, kind, file, known: 1, within: 0 };
         self.all.insert(ino, node);
         self.by_name.insert(at, ino);
         if let Some(parent) = self.all.get_mut(&parent) {
@@ -133,19 +140,20 @@ impl Nodes {
     }
 
     /// Takes that what was `name` in `parent` is `new` in `to` now, where it
-    /// stands for `is`, and gives its node if it has one.
+    /// stands for `is` and is `file`, and gives its node if it has one.
     pub fn go(
         &mut self,
         (parent, name): (u64, &str),
         (to, new): (u64, &str),
         is: Is,
+        file: OnDisk,
     ) -> Option<u64> {
         self.leave(to, new);
         let ino = self.by_name.remove(&(parent, name.to_owned()))?;
         let at = (to, new.to_owned());
         self.by_name.insert(at.clone(), ino);
         let node = self.all.get_mut(&ino)?;
-        (node.at, node.is) = (at, is);
+        (node.at, node.is, node.file) = (at, is, file);
         for (folder, more) in [(to, true), (parent, false)] {
             if let Some(folder) = self.all.get_mut(&folder) {
                 folder.within =
@@ -160,16 +168,20 @@ impl Nodes {
 mod tests {
     use file_job::files::Kind;
 
-    use super::{Is, Nodes, ROOT};
+    use super::{Is, Nodes, OnDisk, ROOT};
+
+    const FOLDER: OnDisk = Some((1, 10));
+    const ONE: OnDisk = Some((1, 11));
+    const TWO: OnDisk = Some((1, 12));
 
     #[test]
     fn a_node_goes_once_nobody_uses_it_or_what_is_in_it() {
         let mut nodes = Nodes::new(100);
-        let number = nodes.find(ROOT, "1", Is::Number(1), Kind::Folder);
-        let folder = nodes.find(number, "photos", Is::Real, Kind::Folder);
+        let number = nodes.find(ROOT, "1", Is::Number(1), Kind::Folder, None);
+        let folder = nodes.find(number, "photos", Is::Real, Kind::Folder, FOLDER);
         assert_eq!((number, folder), (101, 102));
-        assert_eq!(nodes.find(number, "photos", Is::Real, Kind::Folder), folder);
-        let file = nodes.find(folder, "a.png", Is::Real, Kind::File);
+        assert_eq!(nodes.find(number, "photos", Is::Real, Kind::Folder, FOLDER), folder);
+        let file = nodes.find(folder, "a.png", Is::Real, Kind::File, ONE);
         nodes.forget(folder, 2);
         nodes.forget(number, 1);
         // The way to the file.
@@ -179,25 +191,28 @@ mod tests {
         assert_eq!((nodes.is(file), nodes.is(folder), nodes.is(number)), (None, None, None));
         nodes.forget(ROOT, 5);
         assert_eq!(nodes.is(ROOT), Some(&Is::Root));
-        assert_ne!(nodes.find(ROOT, "1", Is::Number(1), Kind::Folder), number);
+        assert_ne!(nodes.find(ROOT, "1", Is::Number(1), Kind::Folder, None), number);
         assert!(nodes.by_name.len() == 1 && nodes.all[&ROOT].within == 1);
     }
 
     #[test]
     fn a_name_that_is_replaced_leaves_the_old_node_to_who_has_it() {
         let mut nodes = Nodes::new(0);
-        let number = nodes.find(ROOT, "1", Is::Number(1), Kind::Folder);
-        let old = nodes.find(number, "a.txt", Is::Real, Kind::File);
-        let new = nodes.find(number, ".a.tmp", Is::Made(7), Kind::File);
-        assert_eq!(nodes.go((number, ".a.tmp"), (number, "a.txt"), Is::Real), Some(new));
+        let number = nodes.find(ROOT, "1", Is::Number(1), Kind::Folder, None);
+        let old = nodes.find(number, "a.txt", Is::Real, Kind::File, ONE);
+        let new = nodes.find(number, ".a.tmp", Is::Made(7), Kind::File, FOLDER);
+        assert_eq!(nodes.go((number, ".a.tmp"), (number, "a.txt"), Is::Real, TWO), Some(new));
         assert_eq!((nodes.is(old), nodes.is(new)), (Some(&Is::Gone), Some(&Is::Real)));
-        assert_eq!(nodes.find(number, "a.txt", Is::Real, Kind::File), new);
-        assert_eq!(nodes.go((number, "none"), (number, "b"), Is::Real), None);
+        assert_eq!(nodes.find(number, "a.txt", Is::Real, Kind::File, TWO), new);
+        assert_eq!(nodes.go((number, "none"), (number, "b"), Is::Real, ONE), None);
         // The old one goes without taking the name of the new one with it.
         nodes.forget(old, 1);
-        assert_eq!(nodes.find(number, "a.txt", Is::Real, Kind::File), new);
-        // What stands for something else, or is, is another node.
-        assert_ne!(nodes.find(number, "a.txt", Is::Real, Kind::Folder), new);
-        assert_ne!(nodes.find(number, "a.txt", Is::Made(8), Kind::File), new);
+        assert_eq!(nodes.find(number, "a.txt", Is::Real, Kind::File, TWO), new);
+        // Another file of that name, what stands for something else, or is,
+        // is another node.
+        let other = nodes.find(number, "a.txt", Is::Real, Kind::File, ONE);
+        assert_eq!((other == new, nodes.is(new)), (false, Some(&Is::Gone)));
+        assert_ne!(nodes.find(number, "a.txt", Is::Real, Kind::Folder, TWO), new);
+        assert_ne!(nodes.find(number, "a.txt", Is::Made(8), Kind::File, TWO), new);
     }
 }

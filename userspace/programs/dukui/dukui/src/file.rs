@@ -281,9 +281,9 @@ impl FileRef {
 
     /// A file that has been seen on the disk.
     fn seen(at: At, seen: Seen, handed: bool) -> FileRef {
-        let held = match &at {
-            At::Path(path) if handed => follow::keep_open(path),
-            _ => None,
+        let (seen, held) = match &at {
+            At::Path(path) if handed => follow::hold(path, seen),
+            _ => (seen, None),
         };
         FileRef::known(at, seen, handed, held)
     }
@@ -306,8 +306,8 @@ impl FileRef {
         let (path, place) = (PathBuf::from(path), place.map(PathBuf::from));
         let given = Given { service: Arc::clone(service), place, change, copy };
         let seen = if known { fs::metadata(&path).ok().as_ref().map(Seen::of) } else { None };
-        let held = seen.and_then(|_| follow::keep_open(&path));
-        let made = FileRef::with(At::Path(path), seen, (true, Some(given)), held);
+        let (seen, held) = seen.map(|seen| follow::hold(&path, seen)).unzip();
+        let made = FileRef::with(At::Path(path), seen, (true, Some(given)), held.flatten());
         made.state().direct = file.map(Held::new);
         made
     }

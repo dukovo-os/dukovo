@@ -37,8 +37,9 @@ pub use self::save::{remove_copy, tidy};
 pub use self::serve::serve;
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
+use std::fs::{self, File, FileTimes, Permissions};
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -51,7 +52,7 @@ use folder_server::{Changes, FileAttr, FileType, Listed, TimeOrNow, Who, dated, 
 use sysapi::dir::{Dir, c_name};
 use sysapi::fs::Time;
 
-use self::nodes::{Is, Nodes};
+use self::nodes::{Is, Nodes, OnDisk};
 use crate::guarded::Guarded;
 use crate::hands::{Entry, Hands, number};
 use crate::recent::Recents;
@@ -304,13 +305,13 @@ impl Tree {
         if self.nodes.is(parent) == Some(&Is::Root) {
             let number = number(name).ok_or_else(missing)?;
             let entry = self.common.hands.sees(self.app.run, number).ok_or_else(missing)?;
-            let ino = self.nodes.find(parent, name, Is::Number(number), Kind::Folder);
+            let ino = self.nodes.find(parent, name, Is::Number(number), Kind::Folder, None);
             return Ok(Self::folder_attr(ino, entry.change && !entry.folder, entry.used));
         }
         let place = self.place_in(parent, name)?;
         let facts = self::facts(&place)?;
         let is = if place.made { Is::Made(number(&place.name).unwrap_or(0)) } else { Is::Real };
-        let ino = self.nodes.find(parent, name, is, facts.kind);
+        let ino = self.nodes.find(parent, name, is, facts.kind, Some(facts.id()));
         Ok(Self::attr_of(ino, &facts, place.entry.change))
     }
 
@@ -622,7 +623,7 @@ impl Tree {
             } else {
                 System.rename(&source.folder, &source.name, &target.folder, &target.name)?;
             }
-            self.nodes.go(from, to, Is::Real);
+            self.nodes.go(from, to, Is::Real, id_at(&target).or(Some(facts.id())));
             return Ok(());
         }
         if self.nodes.is(to.0) != Some(&Is::Number(source.number)) {
@@ -638,7 +639,7 @@ impl Tree {
             self.save(&source, &facts, &target, replace)?;
             self.made.remove(&(source.number, from.1.to_owned()));
             let _ = System.remove(&source.folder, &source.name);
-            if let Some(ino) = self.nodes.go(from, to, Is::Real) {
+            if let Some(ino) = self.nodes.go(from, to, Is::Real, id_at(&target)) {
                 self.open_again(ino, &target);
             }
             return Ok(());
@@ -656,7 +657,7 @@ impl Tree {
         }
         self.made.remove(&(source.number, from.1.to_owned()));
         self.made.insert(new, made);
-        self.nodes.go(from, to, Is::Made(made));
+        self.nodes.go(from, to, Is::Made(made), Some(facts.id()));
         Ok(())
     }
 
@@ -726,6 +727,28 @@ impl Tree {
             let (number, _) = open.ok_or_else(|| error(libc::ESTALE))?;
             self.is_open(*number, true)?.file.set_len(size)?;
         }
+        if change.mode.is_some() || change.accessed.is_some() || change.modified.is_some() {
+            let open = self.opens.values().find(|open| open.ino == ino);
+            let open = open.ok_or_else(|| error(libc::ESTALE))?;
+            if !self.entry(open.number)?.change {
+                return Err(denied());
+            }
+            if let Some(mode) = change.mode {
+                open.file.set_permissions(Permissions::from_mode(mode & 0o777))?;
+            }
+            let at = |to| match to {
+                TimeOrNow::Now => SystemTime::now(),
+                TimeOrNow::SpecificTime(at) => at,
+            };
+            let mut times = FileTimes::new();
+            if let Some(accessed) = change.accessed {
+                times = times.set_accessed(at(accessed));
+            }
+            if let Some(modified) = change.modified {
+                times = times.set_modified(at(modified));
+            }
+            open.file.set_times(times)?;
+        }
         self.attr(ino)
     }
 }
@@ -764,6 +787,12 @@ fn kind(kind: Kind) -> FileType {
 fn facts(place: &Place) -> io::Result<Facts> {
     let facts = System.facts(&place.folder, &place.name)?;
     facts.filter(|facts| facts.kind != Kind::Special).ok_or_else(missing)
+}
+
+/// Which file is at `place` now. A drive with FAT numbers a file anew when it
+/// gets another name.
+fn id_at(place: &Place) -> OnDisk {
+    facts(place).ok().map(|facts| facts.id())
 }
 
 /// Opens the file `name` in `folder`, if it is one.

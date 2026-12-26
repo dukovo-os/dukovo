@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime};
 
 use file_work::plan::Moment;
-use folder_server::{Changes, FileType};
+use folder_server::{Changes, FileType, TimeOrNow};
 
 use super::nodes::ROOT;
 use super::{Common, Tree, save, tidy};
@@ -225,6 +225,48 @@ fn a_program_saves_as_it_does_anywhere() {
         (world.text("home/work/a.txt").as_str(), world.tree.attr(file).unwrap().size),
         ("t!", 2)
     );
+}
+
+#[test]
+fn a_file_that_another_program_saved_is_another_one() {
+    let mut world = World::new("saved-elsewhere");
+    world.write("home/work/a.txt", "old");
+    let number = world.hand("home/work/a.txt", true);
+    let old = world.walk(number, "a.txt").unwrap();
+    let reads = world.tree.open(old, false).unwrap();
+    assert_eq!(world.walk(number, "a.txt").unwrap(), old);
+    // As every program does that saves whole.
+    world.write("home/work/b.txt", "new text");
+    fs::rename(world.path("home/work/b.txt"), world.path("home/work/a.txt")).unwrap();
+    // The kernel reads what it has open for all who have one node, so the
+    // new file has to have its own.
+    let new = world.walk(number, "a.txt").unwrap();
+    assert_ne!(new, old);
+    assert_eq!(world.read(new).unwrap(), "new text");
+    assert_eq!(world.tree.read(reads, 0, 100).unwrap(), b"old");
+    assert_eq!(world.tree.attr(old).unwrap().nlink, 0, "who has it open sees that it is gone");
+}
+
+#[test]
+fn a_file_without_a_name_is_changed_through_who_has_it_open() {
+    let mut world = World::new("nameless");
+    fs::create_dir(world.path("home/work/folder")).unwrap();
+    let number = world.hand("home/work/folder", true);
+    let folder = world.walk(number, "folder").unwrap();
+    let open = world.make(folder, "a.txt", "text");
+    let file = world.walk(folder, "a.txt").unwrap();
+    world.tree.remove(folder, "a.txt", false).unwrap();
+    let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+    let change = Changes {
+        mode: Some(0o600),
+        size: Some(2),
+        modified: Some(TimeOrNow::SpecificTime(then)),
+        ..Changes::default()
+    };
+    let is = world.tree.change(file, &change).unwrap();
+    assert_eq!((is.perm, is.size, is.mtime), (0o600, 2, then));
+    world.tree.close(open);
+    assert_eq!(refused(world.tree.change(file, &change)), libc::ESTALE);
 }
 
 #[test]
