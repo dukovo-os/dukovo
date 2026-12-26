@@ -12,13 +12,16 @@ use std::collections::btree_map::Entry;
 use std::path::PathBuf;
 use std::process::Command;
 use std::string::String;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::vec::Vec;
 use std::{format, vec};
 
 use proptest::prelude::*;
 use radix_block::ram::RamDisk;
-use radix_block::{BlockDevice, DeviceRef};
+use radix_block::{
+    BlockDevice, DeviceRef, Error as BlockError, Info, PAGE_SIZE, Segment, SegmentMut,
+};
 use radix_vfs::mem::{self, KArc};
 use radix_vfs::{Access, AccessChange, Error, FileSystem, Kind, NodeRef, Slice, SliceMut};
 
@@ -339,6 +342,128 @@ fn files_written_are_read_back_by_radix_fsck_and_mtools() {
             NAMES.iter().step_by(3).map(|n| (String::from(*n), Kind::File)).collect();
         want.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(shown, want);
+    }
+}
+
+/// Counts the requests that a disk gets, and the most pages in one.
+struct Counted {
+    disk: KArc<RamDisk>,
+    reads: AtomicUsize,
+    writes: AtomicUsize,
+    most: AtomicUsize,
+}
+
+impl BlockDevice for Counted {
+    fn info(&self) -> Info {
+        self.disk.info()
+    }
+
+    fn read(&self, sector: u64, segments: &mut [SegmentMut<'_>]) -> Result<(), BlockError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.disk.read(sector, segments)
+    }
+
+    fn write(&self, sector: u64, segments: &[Segment<'_>]) -> Result<(), BlockError> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.most.fetch_max(segments.len(), Ordering::Relaxed);
+        self.disk.write(sector, segments)
+    }
+
+    fn flush(&self) -> Result<(), BlockError> {
+        self.disk.flush()
+    }
+}
+
+/// A disk with a sector that cannot be read, once one is named.
+struct BadPlace {
+    disk: KArc<RamDisk>,
+    bad: OnceLock<u64>,
+}
+
+impl BlockDevice for BadPlace {
+    fn info(&self) -> Info {
+        self.disk.info()
+    }
+
+    fn read(&self, sector: u64, segments: &mut [SegmentMut<'_>]) -> Result<(), BlockError> {
+        let sectors = segments.iter().map(|segment| segment.len as u64 / 512).sum::<u64>();
+        if self.bad.get().is_some_and(|bad| (sector..sector + sectors).contains(bad)) {
+            return Err(BlockError::Io);
+        }
+        self.disk.read(sector, segments)
+    }
+
+    fn write(&self, sector: u64, segments: &[Segment<'_>]) -> Result<(), BlockError> {
+        self.disk.write(sector, segments)
+    }
+
+    fn flush(&self) -> Result<(), BlockError> {
+        self.disk.flush()
+    }
+}
+
+#[test]
+fn a_bad_place_on_the_disk_costs_a_file_one_page() {
+    radix_vfs::set_clock(clock);
+    let image = mkfs(16, 16 << 10, 4);
+    let disk = mem::arc(RamDisk::new(image.len() as u64 / 512, false)).unwrap();
+    disk.load(0, &image).unwrap();
+    let disk = mem::arc(BadPlace { disk, bad: OnceLock::new() }).unwrap();
+    let mut data = pattern(7, 1 << 20);
+    // Page 77 of the file is known by its first bytes.
+    let (bad, mark) = (77 * PAGE_SIZE, b"the bad place of the disk");
+    data[bad..bad + mark.len()].copy_from_slice(mark);
+    let fs = FatFs::mount(disk.clone(), false).unwrap();
+    make_file(&fs.root(), "large", &data);
+    fs.sync().unwrap();
+    drop(fs);
+    let mut sectors = vec![0; image.len()];
+    disk.disk.dump(0, &mut sectors);
+    let at = sectors.windows(mark.len()).position(|bytes| bytes == mark).unwrap();
+    disk.bad.set(at as u64 / 512).unwrap();
+    let fs = FatFs::mount(disk, false).unwrap();
+    let file = fs.root().lookup("large").unwrap();
+    for (page, want) in data.chunks(PAGE_SIZE).enumerate() {
+        let mut out = vec![0; PAGE_SIZE];
+        let read = file.read((page * PAGE_SIZE) as u64, &mut SliceMut(&mut out));
+        if page * PAGE_SIZE == bad {
+            assert_eq!(read, Err(Error::Io));
+        } else {
+            assert!(read == Ok(PAGE_SIZE) && out == want, "page {page}");
+        }
+    }
+}
+
+/// Its clusters lie in a row, so one request holds as many pages as the
+/// disk takes. With clusters of a page and of an eighth of one, whose file
+/// ends within a page.
+#[test]
+fn a_file_is_read_and_written_many_pages_at_a_time() {
+    for (bits, kib, per_cluster) in [(16, 32 << 10, 8), (16, 16 << 10, 1)] {
+        radix_vfs::set_clock(clock);
+        let image = mkfs(bits, kib, per_cluster);
+        let disk = mem::arc(RamDisk::new(image.len() as u64 / 512, false)).unwrap();
+        disk.load(0, &image).unwrap();
+        let (reads, writes, most) = Default::default();
+        let counted = mem::arc(Counted { disk, reads, writes, most }).unwrap();
+        let data = pattern(7, (4 << 20) + 700);
+        let most = counted.info().max_segments;
+        let requests = data.len().div_ceil(most * PAGE_SIZE);
+        let mount = || FatFs::mount(counted.clone(), false).unwrap();
+        let fs = mount();
+        make_file(&fs.root(), "large", &data);
+        fs.sync().unwrap();
+        assert_eq!(counted.most.load(Ordering::Relaxed), most);
+        // Beside the file's, those of the table and of the directory.
+        let writes = counted.writes.load(Ordering::Relaxed);
+        assert!((requests..requests * 3).contains(&writes), "{writes} writes for {requests}");
+        drop(fs);
+        let fs = mount();
+        let file = fs.root().lookup("large").unwrap();
+        let before = counted.reads.load(Ordering::Relaxed);
+        assert!(read_all(&file) == data);
+        let reads = counted.reads.load(Ordering::Relaxed) - before;
+        assert!((requests..requests * 3).contains(&reads), "{reads} reads for {requests}");
     }
 }
 

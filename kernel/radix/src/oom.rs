@@ -129,7 +129,7 @@ fn on_out_of_memory(order: u32) -> bool {
     // Clean cached pages can be read again from their disks: they go
     // before any domain is stopped.
     let mut reclaimed = writeback::reclaim(RECLAIM_WAIT_NS);
-    if reclaimed == Reclaimed::Some {
+    if reclaimed == Reclaimed::Some || is_free_now(order) {
         return true;
     }
     // Then programs' memory goes out to a swap area, if one is on.

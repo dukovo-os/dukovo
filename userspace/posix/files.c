@@ -1303,8 +1303,8 @@ static void kept_around(void) {
 		expected += pattern[i * PAGE];
 	printf("%s: %ld faults for %d pages\n", check_name, faults, PAGES + 1);
 	// Four runs of 16, or five where the mapping starts inside one; the
-	// tail on its own; one more at most for the C library's own memory.
-	CHECK(before >= 0 && faults >= PAGES / 16 && faults <= PAGES / 16 + 3);
+	// tail on its own.
+	CHECK(before >= 0 && faults >= PAGES / 16 && faults <= PAGES / 16 + 2);
 	CHECK(sum == expected && !memcmp(second, pattern, SIZE));
 	int zeros = 1;
 	for(int i = SIZE; i < LENGTH; i++)

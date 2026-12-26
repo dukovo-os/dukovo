@@ -1,0 +1,93 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+A signal or a broadcast to a condition on which nobody waits makes no
+system call. Each one asked the kernel to wake, waiter or not: in a
+program with a window, one call in eleven while a person typed.
+
+A condition counts those that wait on it, in room that it had to spare.
+The count may be too high, never too low, and no thread that was woken
+writes to the condition: POSIX lets the one that woke it free it by then.
+
+A wait also takes any other number of signals than the one it began with
+as a wake-up. It asked for a higher one, so the signal that took the
+number from its last to 0 ended the program.
+
+--- a/options/internal/generic/threads.cpp
++++ b/options/internal/generic/threads.cpp
+@@ -598,8 +598,22 @@
+ 	return 0;
+ }
+ 
++// A wake-up is a system call, which is left out where nobody waits. The count
++// of waiters says so: it is never less than the number of threads in a wait.
++// Each counts itself while it holds the mutex. None counts itself off as it
++// leaves, because whoever woke it may have freed the condition by then, which
++// POSIX allows. The signal counts one off instead, before it changes seq, so
++// that a waiter counted after that has the new seq and stays counted. A wait
++// that its time or a handler ended leaves the count too high, which costs one
++// wake-up for nothing later.
+ int thread_cond_signal(struct __mlibc_cond *cond) {
+-	cond->__mlibc_seq.fetch_add(1, std::memory_order_release);
++	auto waiters = cond->__mlibc_waiters.load(std::memory_order_seq_cst);
++	while (waiters && !cond->__mlibc_waiters.compare_exchange_weak(waiters, waiters - 1,
++			std::memory_order_seq_cst))
++		;
++	cond->__mlibc_seq.fetch_add(1, std::memory_order_seq_cst);
++	if (!waiters)
++		return 0;
+ 	if(int e = mlibc::sysdep<FutexWake>((int *)&cond->__mlibc_seq, false); e)
+ 		__ensure(!"sys_futex_wake() failed");
+ 
+@@ -607,7 +621,12 @@
+ }
+ 
+ int thread_cond_broadcast(struct __mlibc_cond *cond) {
+-	cond->__mlibc_seq.fetch_add(1, std::memory_order_release);
++	auto waiters = cond->__mlibc_waiters.load(std::memory_order_seq_cst);
++	if (waiters)
++		cond->__mlibc_waiters.store(0, std::memory_order_seq_cst);
++	cond->__mlibc_seq.fetch_add(1, std::memory_order_seq_cst);
++	if (!waiters)
++		return 0;
+ 	if(int e = mlibc::sysdep<FutexWake>((int *)&cond->__mlibc_seq, true); e)
+ 		__ensure(!"sys_futex_wake() failed");
+ 
+@@ -626,6 +645,10 @@
+ 
+ 	// TODO: handle locking errors and cancellation properly.
+ 	while (true) {
++		// Counting stops far above any number of threads, so that waits which
++		// only ever end by their time never bring the count round to 0.
++		if (cond->__mlibc_waiters.load(std::memory_order_relaxed) < __mlibc_cond::waiters_most)
++			cond->__mlibc_waiters.fetch_add(1, std::memory_order_seq_cst);
+ 		if (thread_mutex_unlock(mutex))
+ 			__ensure(!"Failed to unlock the mutex");
+ 
+@@ -664,10 +687,10 @@
+ 		//   4. e == ETIMEDOUT: this should only happen if abstime is set.
+ 		if (e == 0) {
+ 			auto cur_seq = cond->__mlibc_seq.load(std::memory_order_acquire);
+-			if (cur_seq > seq)
++			if (cur_seq != seq)
+ 				return 0;
+ 		} else if (e == EAGAIN) {
+-			__ensure(cond->__mlibc_seq.load(std::memory_order_acquire) > seq);
++			__ensure(cond->__mlibc_seq.load(std::memory_order_acquire) != seq);
+ 			return 0;
+ 		} else if (e == EINTR || e == ECANCELED) {
+ 			mlibc::thread_testcancel();
+--- a/options/internal/include/mlibc/thread-types.hpp
++++ b/options/internal/include/mlibc/thread-types.hpp
+@@ -116,6 +116,10 @@
+ 	std::atomic<__mlibc_uint32> __mlibc_seq = 0;
+ 	__mlibc_uint32 __mlibc_flags = __MLIBC_THREAD_PROCESS_PRIVATE;
+ 	clockid_t __mlibc_clock = CLOCK_REALTIME;
++	// At least as many as there are threads in a wait: see thread_cond_signal().
++	std::atomic<__mlibc_uint32> __mlibc_waiters = 0;
+ 
+-	char __reserved[__MLIBC_THREAD_COND_SIZE - (sizeof(__mlibc_uint32) * 2 + sizeof(clockid_t))] = {0};
++	static constexpr __mlibc_uint32 waiters_most = 1u << 30;
++
++	char __reserved[__MLIBC_THREAD_COND_SIZE - (sizeof(__mlibc_uint32) * 3 + sizeof(clockid_t))] = {0};
+ } __attribute__((aligned(__INTPTR_WIDTH__ / 8)));

@@ -139,8 +139,9 @@ pub trait Backing {
     /// as the backing reads at once (one extent's, one request to the
     /// disk). Returns how many it filled, at least one; their bytes past
     /// the file's end are zero. Pages past the run that it reads on the
-    /// way go to `more`, as in [`Backing::read_pages`]. By default, the
-    /// first page alone.
+    /// way go to `more`, as in [`Backing::read_pages`]. A run that fails
+    /// is asked for again, shorter, as one page of it may be why. By
+    /// default, the first page alone.
     fn read_run(
         &self,
         index: u64,
@@ -403,6 +404,7 @@ impl FileCache {
             return Ok(Copied::All(*done));
         }
         let len = (out.len() as u64).min(state.size - offset) as usize;
+        let mut most = READ_RUN;
         while *done < len {
             let at = offset + *done as u64;
             let (index, within) = (at / PAGE, (at % PAGE) as usize);
@@ -412,7 +414,7 @@ impl FileCache {
                 out.put_now(*done, &slot.page.bytes()[within..within + n])?
             } else {
                 let last = (offset + len as u64 - 1) / PAGE;
-                match load_run(&mut state, index, last, backing)? {
+                match load_run(&mut state, index, last, &mut most, backing)? {
                     Some(slot) => out.put_now(*done, &slot.page.bytes()[within..within + n])?,
                     // A hole.
                     None => zero_now(out, *done, n)?,
@@ -812,16 +814,22 @@ fn load<'s>(
 /// of the backing gives: up to `last`, and more when the read starts the
 /// file (three times what it asks for) or goes on from cached pages (as
 /// many as are cached right before it), [`read_ahead`] at least, up to
-/// [`READ_RUN`] in all and no more than the backing reads at once, and
+/// `most_at_once` in all and no more than the backing reads at once, and
 /// none that is in memory or past the end. Without a disk, or with one
 /// read a page at a time, [`load`]'s.
+///
+/// A page that cannot be read takes the others of its run along. Shorter
+/// runs are tried then, down to page `index` alone, and `most_at_once` says
+/// so to the rest of the read: a disk may take seconds to give up on a bad
+/// place, and is asked for it as few times as finding it takes.
 fn load_run<'s>(
     state: &'s mut State,
     index: u64,
     last: u64,
+    most_at_once: &mut usize,
     backing: &dyn Backing,
 ) -> Result<Option<&'s mut Slot>> {
-    let most = backing.run_pages().min(READ_RUN) as u64;
+    let most = backing.run_pages().min(*most_at_once) as u64;
     if !backing.persistent() || most <= 1 || state.size <= index * PAGE {
         return load(state, index, backing, false, true);
     }
@@ -855,7 +863,19 @@ fn load_run<'s>(
     let run = index..index + pages.len() as u64;
     let (map, size) = (&mut state.pages, state.size);
     let mut more = |at, bytes: &[u8]| run.contains(&at) || keep(map, size, index, at, bytes);
-    let read = backing.read_run(index, &mut pages, size, &mut more)?;
+    let read = loop {
+        match backing.read_run(index, &mut pages, size, &mut more) {
+            Err(Error::Io) if pages.len() > 1 => {
+                *most_at_once = pages.len().div_ceil(4);
+                pages.truncate(*most_at_once);
+                // The failed request may have filled some.
+                for page in &mut pages {
+                    page.bytes_mut().fill(0);
+                }
+            }
+            read => break read?,
+        }
+    };
     for (at, mut page) in (index..).zip(pages.into_iter().take(read.max(1))) {
         radix_hw::device_wrote(page.bytes_mut());
         if state.pages.get(at).is_none() {
