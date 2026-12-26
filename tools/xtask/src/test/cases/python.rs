@@ -3,29 +3,29 @@
 
 //! Python, the catalog's CPython, runs (ADR 0495), and loads compiled
 //! packages through the dynamic linker (ADR 0911). Dukovo's root is on a
-//! disk, so that the bundles have room, and a second disk holds the .dkv
-//! files of Python's two lines, 3.15 and 3.12 (ADR 0917), four wheels the
-//! test builds, and the script that checks them. Alice installs both lines
-//! for herself, in her own applications folder; python3 asks, with a
-//! warning, whether it may run with her access, then says it is 3.15.3 on
-//! radix, having found its library there. Its modules in C import, and TLS
-//! finds the system's root certificates. ctypes calls the C library's
-//! strlen and has qsort call a function of Python's, which takes a closure
-//! from libffi, and the kernel refuses no program memory that is writable
-//! and executable. pip installs the wheels from the disk, with no index: a
-//! module of the stable ABI imports and calls into the interpreter; one
-//! that needs a library no folder holds fails to import with an ImportError
-//! that names it, and the script goes on; two packages hold a module of one
-//! file name, and each answers with its own letter. Python writes every
-//! page of a mapping of a compressed file of the root to a pipe, each read
-//! in by the write's copy, and the kernel stack holds (ADR 0523). The
-//! interactive interpreter answers, recalls the previous line with the up
-//! arrow through libedit, and so does a script that names it on its #!
-//! line. Each line runs by its own name, python3.15 and python3.12, and a
-//! folder whose .python-version says 3.12 runs 3.12 as python3. A virtual
-//! environment has a pip of its own, which takes wheels for Dukovo and none
-//! for Linux, and pip3 runs. A part of CPython's test suite passes, ctypes
-//! among it; the lab's test runs the whole of it.
+//! disk and grows over it, so that the bundles have room, and a second disk
+//! holds the .dkv files of Python's two lines, 3.15 and 3.12 (ADR 0917),
+//! four wheels the test builds, and the script that checks them. Alice
+//! installs both lines for herself, in her own applications folder; python3
+//! asks, with a warning, whether it may run with her access, then says it
+//! is 3.15.3 on radix, having found its library there. Its modules in C
+//! import, and TLS finds the system's root certificates. ctypes calls the C
+//! library's strlen and has qsort call a function of Python's, which takes
+//! a closure from libffi, and the kernel refuses no program memory that is
+//! writable and executable. pip installs the wheels from the disk, with no
+//! index: a module of the stable ABI imports and calls into the
+//! interpreter; one that needs a library no folder holds fails to import
+//! with an ImportError that names it, and the script goes on; two packages
+//! hold a module of one file name, and each answers with its own letter.
+//! Python writes every page of a mapping of a compressed file of the root
+//! to a pipe, each read in by the write's copy, and the kernel stack holds
+//! (ADR 0523). The interactive interpreter answers, recalls the previous
+//! line with the up arrow through libedit, and so does a script that names
+//! it on its #! line. Each line runs by its own name, python3.15 and
+//! python3.12, and a folder whose .python-version says 3.12 runs 3.12 as
+//! python3. A virtual environment has a pip of its own, which takes wheels
+//! for Dukovo and none for Linux, and pip3 runs. A part of CPython's test
+//! suite passes, ctypes among it; the lab's test runs the whole of it.
 
 use super::super::*;
 use super::go_toolchain::succeeds;
@@ -65,10 +65,15 @@ const FIRST_RUN_SECONDS: u64 = 120;
 const SUITE: &str = "test_grammar test_re test_zlib test_bz2 test_lzma test_zstd test_hashlib \
                      test_select test_pathlib test_pty test_ctypes";
 
-/// Dukovo's root on a copy of the test image, and the bundles of both lines
+/// Dukovo's root on a copy of the test image with room after it, since the
+/// 512 MiB of an image do not hold the system and both lines, and the bundles
 /// with the wheels and the script that checks them.
 const DISKS: &[Disk] = &[
-    Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
+    Disk {
+        label: image::ROOT_LABEL,
+        kib: 512 * 1024,
+        ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
+    },
     Disk { fat: PYTHON_FILES, ..bundle_files_disk(192 * 1024, LABEL) },
 ];
 
@@ -154,6 +159,13 @@ fn python(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
+    // The root grows over the disk's room, in use: its partition, then its
+    // Btrfs, named by a folder on it.
+    unlock(vm)?;
+    answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
+    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 1 GiB."])?;
+    answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
+    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
     // For herself: in ~/applications, not /applications. Both lines, each a
     // bundle of its own, in a folder named for its line.
     for (name, file) in [("newest", FILE), ("older", FILE_312)] {
