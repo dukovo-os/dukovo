@@ -298,7 +298,7 @@ impl Folder {
             phase: Phase::Reading,
             rows: Rows::new(),
             ranking: Ranking::new(order, language, now),
-            sorted: Sorted::with_sections(|rank: &Rank| rank.group),
+            sorted: Sorted::with_sections(Rank::group),
             shows: Shows { hidden, only },
             count: Count { whole: true, ..Count::default() },
             hidden_count: 0,

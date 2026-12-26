@@ -198,8 +198,9 @@ pub struct Item {
     pub trashed: Option<Arc<InTrash>>,
     /// Why a search found it, among what it found.
     pub found: Option<Arc<Found>>,
-    /// When it was opened or saved last, among the recent files.
-    pub opened: Option<Moment>,
+    /// When it was opened or saved last, among the recent files. In a box,
+    /// so that a row has the size that `tests` holds it to.
+    pub opened: Option<Box<Moment>>,
     /// The place of the name in the person's language.
     pub(crate) sort_key: Arc<[u8]>,
 }
@@ -291,5 +292,18 @@ impl Item {
     pub(crate) fn with_facts(&self, facts: Facts) -> Item {
         let kind = kinds::of(&self.name, self.what, Some(&facts));
         Item { kind, facts: Some(Box::new(facts)), ..self.clone() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The C library's blocks are of 128, 256 and so on. A row shares a
+    /// block with the two counts of its `Arc`, and a folder of 100,000
+    /// files would take 12 MiB more with rows of one word more.
+    #[test]
+    fn a_row_fits_into_a_block_of_128_bytes() {
+        assert!(size_of::<Item>() + 2 * size_of::<usize>() <= 128);
     }
 }
