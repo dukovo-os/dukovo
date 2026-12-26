@@ -8181,6 +8181,22 @@ impl Vm {
         }
     }
 
+    /// Plugs in `device`, in the words of QEMU's `device_add`. QEMU lets go of
+    /// the drive of a device that was pulled out only a while after the guest
+    /// saw it go, and until then refuses another device with that drive.
+    pub fn plug_in(&mut self, device: &str) -> Result<(), String> {
+        const LETS_GO_WITHIN: Duration = Duration::from_secs(30);
+        let until = Instant::now() + LETS_GO_WITHIN;
+        loop {
+            match self.monitor(&format!("device_add {device}")) {
+                Err(why) if why.contains("Permission conflict") && Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                plugged => return plugged,
+            }
+        }
+    }
+
     /// Runs a human monitor command with `cpu` as the monitor's CPU, and
     /// returns what it printed.
     pub fn monitor_output(&mut self, command: &str, cpu: u32) -> Result<String, String> {

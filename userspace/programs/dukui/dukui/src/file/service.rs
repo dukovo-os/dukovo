@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use file_work::allow::{self, APPS_AT};
-use file_work::apps::{self, Answer, Choose, DOCUMENTS, Handed, Offer, Offered, Refused};
+use file_work::apps::{self, Choose, DOCUMENTS, Handed, Offer, Offered, Refused, Reply};
 
 pub(crate) use self::link::Closer;
 use self::link::{Asking, BESIDE_MAX};
@@ -133,8 +133,9 @@ impl Service {
         let beside: Vec<&File> = own.iter().collect();
         let offer = apps::Ask::Offer(Offer { files: offered, change });
         match self.begin(offer, &beside)?.answer()?.0 {
-            Answer::Ticket(ticket) => Ok(ticket),
-            other => Err(unasked(&other)),
+            Reply::Ticket(ticket) => Ok(ticket),
+            Reply::Refused(why) => Err(NotDone::Refused(why)),
+            Reply::Handed(_) => Err(unknown()),
         }
     }
 
@@ -201,12 +202,9 @@ fn text(path: &Path) -> io::Result<String> {
     path.to_str().map(str::to_owned).ok_or_else(whole)
 }
 
-/// An answer to something else than was asked, or a refusal.
-fn unasked(answer: &Answer) -> NotDone {
-    match answer {
-        Answer::Refused(why) => NotDone::Refused(why.clone()),
-        _ => NotDone::Gone(io::Error::new(io::ErrorKind::InvalidData, "an unknown answer")),
-    }
+/// An answer to something else than was asked.
+fn unknown() -> NotDone {
+    NotDone::Gone(io::Error::new(io::ErrorKind::InvalidData, "an unknown answer"))
 }
 
 impl Asking {
@@ -215,7 +213,11 @@ impl Asking {
         let mut files = Files::new();
         loop {
             let (answer, beside) = self.answer()?;
-            let Answer::Handed(group) = answer else { return Err(unasked(&answer)) };
+            let group = match answer {
+                Reply::Handed(group) => group,
+                Reply::Refused(why) => return Err(NotDone::Refused(why)),
+                Reply::Ticket(_) => return Err(unknown()),
+            };
             let mut beside = beside.into_iter();
             files.extend(group.rows.into_iter().map(|handed| {
                 let file = if handed.descriptor { beside.next() } else { None };

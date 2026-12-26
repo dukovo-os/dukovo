@@ -29,6 +29,8 @@ const WAITS: Duration = Duration::from_secs(5);
 /// A home whose files are found, with the service that finds them.
 struct Trial {
     top: PathBuf,
+    names_stay: Duration,
+    shared: Option<Arc<Shared>>,
     starter: Option<UnixStream>,
     serves: Option<JoinHandle<()>>,
 }
@@ -38,7 +40,8 @@ impl Trial {
         let top = std::env::temp_dir().join(format!("findd-service-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&top);
         fs::create_dir_all(top.join("home")).unwrap();
-        Trial { top, starter: None, serves: None }
+        let names_stay = Times::default().names_stay;
+        Trial { top, names_stay, shared: None, starter: None, serves: None }
     }
 
     /// Starts the service as docd does.
@@ -63,15 +66,18 @@ impl Trial {
                 quiet_most: Duration::from_millis(50),
                 unchanged: Duration::from_millis(10),
                 after_question: Duration::ZERO,
+                names_stay: self.names_stay,
                 rests: 0,
                 ..Times::default()
             },
         };
         let index = self.top.join("index");
+        let shared = Shared::new(index, given.rules(), Box::new(Plain), Box::new(Vec::new));
+        let shared = Arc::new(shared);
+        self.shared = Some(shared.clone());
         self.serves = Some(std::thread::spawn(move || {
             let listener = socket(&theirs).unwrap();
-            let shared = Shared::new(index, given.rules(), Box::new(Plain), Box::new(Vec::new));
-            serve(&listener, &theirs, &given, &Arc::new(shared)).unwrap();
+            serve(&listener, &theirs, &given, &shared).unwrap();
         }));
     }
 
@@ -254,6 +260,22 @@ fn an_order_to_look_again_is_answered_once_it_is_carried_out() {
     };
     assert!(again(Some("documents")) && again(None));
     assert!(!again(Some("no such")));
+}
+
+#[test]
+fn the_names_leave_memory_once_nobody_asked_for_a_while() {
+    let mut trial = Trial::new("rests");
+    trial.names_stay = Duration::from_millis(50);
+    trial.write("tax.txt", "due in april");
+    trial.start();
+    let shared = trial.shared.clone().unwrap();
+    let mut client = trial.connect();
+    client.wait_for(|status| status.does == Does::Keeps);
+    // The program stays connected, as Atlas does with its window open.
+    for _ in 0..2 {
+        assert_eq!(client.names("tax", Inside::No), ["tax.txt"]);
+        wait_until("without the names", || !shared.has_names());
+    }
 }
 
 #[test]

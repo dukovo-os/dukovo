@@ -352,6 +352,29 @@ fn at_a_hint_the_spare_holds_the_shown_frame_and_goes_if_the_show_does_not_come(
 }
 
 #[test]
+fn a_third_buffer_goes_five_seconds_after_the_last_frame_that_needed_it() {
+    let mut rig = Rig::new();
+    rig.window.frame(based((320, 200)));
+    rig.step(0);
+    // Two frames in one refresh, while the screen shows the first.
+    for _ in 0..2 {
+        rig.window.frame(based((320, 200)));
+        rig.window.work(MS, &mut *rig.presenter, &rig.renderer, &|_| {}).unwrap();
+    }
+    assert_eq!(rig.buffers(), 3);
+    // One that finds a buffer free does not need it.
+    rig.step(1_000 * MS);
+    rig.window.frame(based((320, 200)));
+    rig.step(5_000 * MS);
+    assert_eq!(rig.buffers(), 3);
+    rig.step(5_001 * MS);
+    assert_eq!((rig.buffers(), rig.window.due(5_001 * MS)), (2, None), "it rests");
+    rig.window.frame(based((320, 200)));
+    rig.step(5_100 * MS);
+    assert_eq!((rig.buffers(), rig.records().last().unwrap().made), (2, 0));
+}
+
+#[test]
 fn a_resize_makes_no_buffer_after_its_first_configure_and_no_layer_until_it_ends() {
     let mut rig = Rig::new();
     rig.window.timed(FrameTiming { screen: Some((1920, 1080)), ..FrameTiming::default() });
@@ -694,6 +717,10 @@ impl Presenter for Faulty {
 
     fn caught_up(&mut self, window: WindowId) -> Result<(), PlatformError> {
         self.presenter.caught_up(window)
+    }
+
+    fn free_third(&mut self, window: WindowId) {
+        self.presenter.free_third(window);
     }
 
     fn free_spare(&mut self, window: WindowId) {

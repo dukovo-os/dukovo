@@ -31,6 +31,9 @@ pub(crate) const KEPT_HIDDEN: u64 = 30_000_000_000;
 /// How long a spare buffer made at a hint waits for its show.
 const SPARE_WAITS: u64 = 2_000_000_000;
 
+/// How long a third buffer stays after the last frame that needed it.
+const THIRD_WAITS: u64 = 5_000_000_000;
+
 /// The rows of one piece of a copy fanned out over the CPU pool.
 const COPY_ROWS: usize = 64;
 
@@ -69,6 +72,9 @@ pub(crate) struct Window {
     trimmed: bool,
     /// When the last hint that it will show came, while a spare waits.
     hint: Option<u64>,
+    /// When a third buffer was needed last, while there is one: a window
+    /// that rests does with two.
+    third: Option<u64>,
     /// Whether it draws straight into its buffer, during a resize and for
     /// the configure that ends it.
     flat: bool,
@@ -114,6 +120,7 @@ impl Window {
             hidden_since: None,
             trimmed: false,
             hint: None,
+            third: None,
             flat: false,
             layers_due: false,
             pool_filled: false,
@@ -337,7 +344,7 @@ impl Window {
             // Work between frames goes in the gap when it fits there.
             return Some(if between && self.pacing.room(now, start) { now } else { start });
         }
-        between.then_some(now)
+        if between { Some(now) } else { self.third.map(|needed| needed + THIRD_WAITS) }
     }
 
     /// Does what is due at `now`: the hidden window's steps, a frame, or
@@ -368,6 +375,11 @@ impl Window {
                 (self.moving, self.planned, self.layers_due) = (false, None, false);
             }
             return drawn;
+        }
+        if self.third.is_some_and(|needed| now >= needed + THIRD_WAITS) {
+            self.third = None;
+            presenter.free_third(self.id);
+            return Ok(());
         }
         let workers: &dyn TileWorkers =
             if self.state.active { &FrameWorkers } else { &CallingThread };
@@ -547,7 +559,14 @@ impl Window {
         }
         let took = (self.clock)().saturating_sub(began);
         self.pacing.rendered(took);
-        let made = presenter.held(self.id).buffers.saturating_sub(held);
+        let holds = presenter.held(self.id);
+        let made = holds.buffers.saturating_sub(held);
+        // With none free the window server has all three.
+        if holds.buffers < 3 {
+            self.third = None;
+        } else if holds.free == 0 || self.third.is_none() {
+            self.third = Some(now);
+        }
         let pixels: u64 = damage.rects().iter().map(PixelRect::area).sum();
         let record = recorded.then(|| Record {
             number: self.number,

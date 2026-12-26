@@ -40,14 +40,14 @@ pub struct Hello {
     pub version: u32,
 }
 
-/// A line to docd.
+/// A line to docd, which asks for `A`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Asked {
+pub struct Asked<A = Ask> {
     /// The number the answers carry. One that is open is no new request:
     /// only [`Ask::Items`] and [`Ask::Close`] name it again.
     pub id: u32,
     /// What is asked.
-    pub ask: Ask,
+    pub ask: A,
 }
 
 /// What can be asked.
@@ -228,13 +228,13 @@ pub enum Saying {
     Password(Password),
 }
 
-/// A line from docd.
+/// A line from docd, with the answer `A`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Answered {
+pub struct Answered<A = Answer> {
     /// The number of the request.
     pub id: u32,
     /// The answer.
-    pub answer: Answer,
+    pub answer: A,
 }
 
 /// What docd answers.

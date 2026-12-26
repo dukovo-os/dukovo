@@ -79,6 +79,8 @@ pub(crate) struct CxCore {
     /// The keys among those touched whose items are gone.
     pub(crate) removed: Vec<ModelKey>,
     pub(crate) ui: Vec<UiCall>,
+    /// Whether the command says that it changed nothing that shows.
+    pub(crate) keeps_view: bool,
     pub(crate) tasks: Vec<TaskRecord>,
     /// Each `cancel`, after how many of `tasks` it was asked.
     pub(crate) cancels: Vec<(usize, ElementKey, Option<Text>)>,
@@ -147,6 +149,7 @@ impl CxCore {
             touched_all: false,
             removed: Vec::new(),
             ui: Vec::new(),
+            keeps_view: false,
             tasks: Vec::new(),
             cancels: Vec::new(),
             progress: Vec::new(),
@@ -956,6 +959,17 @@ impl<T: Component> Cx<T> {
     /// changes not saved, and with none the window closes.
     pub fn close_window_id(&mut self, id: WindowId) {
         self.core.ui.push(UiCall::Window(WindowCall::Close(Some(id))));
+    }
+
+    /// Keeps the view as it is: says that this command changed nothing that
+    /// shows, here or in a part or a holder that reads this component. They
+    /// are all described again after a command that does not say so. It is
+    /// for a command that comes often and mostly changes nothing to be seen,
+    /// such as the word of a list which rows are on the screen. A view is
+    /// described all the same after a change of a model it reads, and when
+    /// the command asks something of the window, such as the focus.
+    pub fn keep_view(&mut self) {
+        self.core.keeps_view = true;
     }
 
     /// Moves the keyboard focus to the element named `name` with `.id`,

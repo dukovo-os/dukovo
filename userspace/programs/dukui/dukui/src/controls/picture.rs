@@ -254,6 +254,8 @@ impl ElementKind for PictureKind {
             natural: Cell::new(None),
             animated: Cell::new(false),
             shown: RefCell::new(None),
+            #[cfg(feature = "measure")]
+            held: RefCell::new(None),
             animation: RefCell::new(None),
             touch: Touch::default(),
             logged: Cell::new(false),
@@ -283,6 +285,9 @@ struct PictureWidget {
     /// The decoded picture last drawn, whose lease keeps it in the cache
     /// while the widget shows it.
     shown: RefCell<Option<Shown>>,
+    /// The picture of the app's own last drawn.
+    #[cfg(feature = "measure")]
+    held: RefCell<Option<Image>>,
     /// The animation playing, and the box in device pixels it decodes for.
     animation: RefCell<Playing>,
     touch: Touch,
@@ -556,6 +561,8 @@ impl PictureWidget {
         let bounds = cx.bounds();
         let source = &self.kind.source;
         let image = if let Some(held) = source.held_image() {
+            #[cfg(feature = "measure")]
+            self.count_held(held);
             Some(held.clone())
         } else if self.animated.get() {
             self.animated_image(cx, bounds)
@@ -584,6 +591,16 @@ impl PictureWidget {
         true
     }
 
+    /// Counts the picture `held`, which the app decoded before it came here,
+    /// unless it is the one that was drawn last.
+    #[cfg(feature = "measure")]
+    fn count_held(&self, held: &Image) {
+        let last = self.held.replace(Some(held.clone()));
+        if !last.is_some_and(|last| last.is_clone_of(held)) {
+            crate::measure::pictured();
+        }
+    }
+
     /// The decoded picture for the box being painted, or the one at
     /// another size that stands in while it decodes.
     fn decoded(&self, cx: &PaintCx<'_>, bounds: Rect) -> Option<Image> {
@@ -597,13 +614,6 @@ impl PictureWidget {
             Lookup::Ready(shown) | Lookup::Waiting(Some(shown)) => Some(shown),
             Lookup::Waiting(None) | Lookup::Failed(_) => None,
         };
-        // One that the app holds was decoded before it came here.
-        #[cfg(feature = "measure")]
-        if let Some(held) = self.kind.source.held_image()
-            && !self.shown.borrow().as_ref().is_some_and(|last| last.image().is_clone_of(held))
-        {
-            crate::measure::pictured();
-        }
         let image = shown.as_ref().map(|shown| shown.image().clone());
         self.shown.replace(shown);
         image

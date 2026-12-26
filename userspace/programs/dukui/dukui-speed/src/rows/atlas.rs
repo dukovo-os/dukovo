@@ -246,6 +246,11 @@ fn told(stage: &Stage) -> Result<Vec<Frame>, String> {
     Ok(frames)
 }
 
+/// The time from `began` until `frame` was handed to the window server.
+fn since(frame: &Frame, began: u64) -> Duration {
+    Duration::from_nanos(frame.record.commit.saturating_sub(began))
+}
+
 /// Opens Atlas at the home folder, with `count` files in one of its folders,
 /// and chooses that. Returns the window.
 fn beside(stage: &mut Stage, count: u32) -> Result<u32, String> {

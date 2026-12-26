@@ -15,6 +15,9 @@
 //! window's buffer, is sealed against every other writer before its
 //! descriptor goes, and mapped as a [`SealedMapping`]; [`rows`] writes
 //! into one without reading each cache line first (ADR 1079).
+//!
+//! And what a program freed: [`give_back_freed`] leaves none of it with the
+//! C library (ADR 1342).
 
 pub mod rows;
 
@@ -592,6 +595,20 @@ impl SealedMapping {
     }
 }
 
+// SAFETY: this is the C library's function as malloc.h declares it, in glibc
+// and in mlibc alike. It may be called on any thread at any time.
+unsafe extern "C" {
+    safe fn malloc_trim(pad: usize) -> libc::c_int;
+}
+
+/// Gives the system the memory that the C library keeps of what was freed,
+/// for the next that is asked for. For a program that did much and comes to
+/// rest, as a service does between two requests: what it takes next costs a
+/// page fault for each page again.
+pub fn give_back_freed() {
+    let _ = malloc_trim(0);
+}
+
 /// Copies `from` into `to` with `rep movsb`, as the kernel's memory
 /// benchmark copies, so that the two measure the same instruction.
 ///
@@ -637,6 +654,26 @@ mod tests {
         mapping.protect(Access::ReadWrite).unwrap();
         assert_eq!(mapping.bytes_mut().unwrap()[4097], 7);
         assert!(Mapping::anonymous(0).is_err());
+    }
+
+    /// The memory of this process's own, in KiB, that holds what was written.
+    fn written() -> u64 {
+        let all = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+        let line = all.lines().find_map(|line| line.strip_prefix("Anonymous:")).unwrap();
+        line.trim().trim_end_matches(" kB").parse().unwrap()
+    }
+
+    #[test]
+    fn memory_that_was_freed_goes_back_once_that_is_asked_for() {
+        // Blocks of 32 KiB are cut from the heap: each is held there by the
+        // small one after it.
+        let blocks: Vec<_> = (0..2_000).map(|_| (vec![1_u8; 32 << 10], Box::new(1_u8))).collect();
+        let all = written();
+        let held: Vec<_> = blocks.into_iter().map(|(_, small)| small).collect();
+        give_back_freed();
+        let left = written();
+        assert!(left + (40 << 10) < all, "{left} KiB of {all} KiB are left");
+        drop(held);
     }
 
     #[test]

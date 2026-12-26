@@ -15,6 +15,7 @@
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::fmt;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -71,6 +72,35 @@ pub(crate) type Running = (Arc<Chain>, &'static str);
 pub(crate) struct Reads {
     pub(crate) models: Vec<ModelId>,
     pub(crate) parts: Vec<InstanceId>,
+    /// What was read of those `models` that were read for that alone.
+    glances: Vec<Glance>,
+}
+
+/// What a model gave to one who read it for that alone
+/// ([`Shared::get_by`](crate::Shared::get_by)).
+#[derive(Clone)]
+pub(crate) struct Glance {
+    model: ModelId,
+    /// Whether it gives the same now.
+    is_same: Rc<dyn Fn() -> bool>,
+}
+
+impl Glance {
+    pub(crate) fn new(model: ModelId, is_same: impl Fn() -> bool + 'static) -> Glance {
+        Glance { model, is_same: Rc::new(is_same) }
+    }
+}
+
+impl fmt::Debug for Glance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Glance").field(&self.model).finish()
+    }
+}
+
+impl PartialEq for Glance {
+    fn eq(&self, other: &Glance) -> bool {
+        self.model == other.model && Rc::ptr_eq(&self.is_same, &other.is_same)
+    }
 }
 
 impl Reads {
@@ -78,10 +108,33 @@ impl Reads {
         self.models.is_empty() && self.parts.is_empty()
     }
 
+    /// Adds that all of `model` was read.
     fn add_model(&mut self, model: ModelId) {
+        self.glances.retain(|glance| glance.model != model);
         if !self.models.contains(&model) {
             self.models.push(model);
         }
+    }
+
+    fn add_glance(&mut self, glance: Glance) {
+        if !self.models.contains(&glance.model) {
+            self.models.push(glance.model);
+        } else if self.glances_at(glance.model).next().is_none() {
+            // All of it was read before.
+            return;
+        }
+        self.glances.push(glance);
+    }
+
+    fn glances_at(&self, model: ModelId) -> impl Iterator<Item = &Glance> {
+        self.glances.iter().filter(move |glance| glance.model == model)
+    }
+
+    /// Whether what was read may be another now that `model` changed.
+    pub(crate) fn are_old_by(&self, model: ModelId) -> bool {
+        let mut glances = self.glances_at(model).peekable();
+        self.models.contains(&model)
+            && (glances.peek().is_none() || glances.any(|glance| !(glance.is_same)()))
     }
 
     fn add_part(&mut self, part: InstanceId) {
@@ -92,7 +145,9 @@ impl Reads {
 
     /// Adds what `other` holds.
     pub(crate) fn add(&mut self, other: &Reads) {
-        other.models.iter().for_each(|&model| self.add_model(model));
+        let whole = |model: &&ModelId| other.glances_at(**model).next().is_none();
+        other.models.iter().filter(whole).for_each(|&model| self.add_model(model));
+        other.glances.iter().for_each(|glance| self.add_glance(glance.clone()));
         other.parts.iter().for_each(|&part| self.add_part(part));
     }
 
@@ -178,6 +233,16 @@ pub(crate) fn start_view_reads() {
 
 pub(crate) fn note_read(model: ModelId) {
     with(|context| context.reads.as_mut().map(|reads| reads.add_model(model)));
+}
+
+/// Whether what is read is noted.
+pub(crate) fn notes_reads() -> bool {
+    with(|context| context.reads.is_some()).unwrap_or_default()
+}
+
+/// A model was read for what `glance` holds alone.
+pub(crate) fn note_glance(glance: Glance) {
+    with(|context| context.reads.as_mut().map(|reads| reads.add_glance(glance)));
 }
 
 /// A holder looked into its part `part`.

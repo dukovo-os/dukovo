@@ -205,10 +205,43 @@ impl Answer {
     #[must_use]
     pub fn beside(&self) -> usize {
         match self {
-            Answer::Handed(group) => group.rows.iter().filter(|row| row.descriptor).count(),
+            Answer::Handed(files) => files.descriptors(),
             _ => 0,
         }
     }
+}
+
+impl Group<Handed> {
+    /// How many of the files come with a descriptor.
+    #[must_use]
+    pub fn descriptors(&self) -> usize {
+        self.rows.iter().filter(|row| row.descriptor).count()
+    }
+}
+
+/// Words of this module where a line has them, among all that docd is asked
+/// and answers. Every app is linked with what asks for files, so that part
+/// reads and writes `Asked<Line<Ask>>` and `Answered<Line<Reply>>`, and an
+/// app has no code for words about jobs, the Trash and the like.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Line<T> {
+    /// As [`ask::Ask::App`](crate::ask::Ask::App) and
+    /// [`ask::Answer::App`](crate::ask::Answer::App).
+    App(T),
+}
+
+/// What [`Ask::Choose`], [`Ask::Offer`], [`Ask::Take`] and [`Ask::Again`]
+/// are answered with: that part of [`Answer`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reply {
+    /// As [`Answer::Refused`].
+    Refused(Refused),
+    /// As [`Answer::Handed`].
+    Handed(Group<Handed>),
+    /// As [`Answer::Ticket`].
+    Ticket(String),
 }
 
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes a reference")]
@@ -545,9 +578,10 @@ pub struct Choosing {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Ask, Choose, Handed, How, Kind, Manage, Offer, Offered, Refused};
+    use super::{Answer, Ask, Choose, Handed, How, Kind, Line, Manage, Offer, Offered};
+    use super::{Refused, Reply};
     use crate::ask;
-    use crate::said::Group;
+    use crate::said::{Group, Why};
 
     fn line(ask: ask::Ask) -> String {
         serde_json::to_string(&ask::Asked { id: 7, ask }).unwrap()
@@ -598,5 +632,38 @@ mod tests {
             answer(Answer::Refused(Refused::NotYours)),
             r#"{"app":{"refused":"not-yours"}}"#
         );
+    }
+
+    #[test]
+    fn an_app_reads_and_writes_the_lines_of_docd() {
+        let ask = Ask::Again { files: vec!["/documents/3/a.txt".into()] };
+        let asked = ask::Asked { id: 0, ask: Line::App(ask.clone()) };
+        let whole = ask::Asked { id: 0, ask: ask::Ask::App(ask) };
+        assert_eq!(serde_json::to_string(&asked).unwrap(), serde_json::to_string(&whole).unwrap());
+
+        let read = |answer| {
+            let line = ask::Answered { id: 0, answer: ask::Answer::App(answer) };
+            let line = serde_json::to_string(&line).unwrap();
+            let read = serde_json::from_str::<ask::Answered<Line<Reply>>>(&line);
+            read.ok().map(|answered| match answered.answer {
+                Line::App(reply) => reply,
+            })
+        };
+        let files = Group {
+            rows: vec![Handed {
+                path: "/documents/3/a.txt".into(),
+                place: None,
+                folder: false,
+                change: false,
+                copy: false,
+                descriptor: true,
+            }],
+            more: true,
+        };
+        assert_eq!(read(Answer::Handed(files.clone())), Some(Reply::Handed(files)));
+        assert_eq!(read(Answer::Ticket("t".into())), Some(Reply::Ticket("t".into())));
+        let refused = Refused::Failed(Why::Missing);
+        assert_eq!(read(Answer::Refused(refused.clone())), Some(Reply::Refused(refused)));
+        assert_eq!(read(Answer::Recents), None);
     }
 }

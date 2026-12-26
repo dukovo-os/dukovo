@@ -280,8 +280,8 @@ struct Instance {
     on_command: Option<OnCommand>,
     type_name: &'static str,
     needs_view: bool,
-    /// The models the last view read.
-    reads: Vec<ModelId>,
+    /// What the last view read of models. Parts are not noted for a view.
+    reads: Reads,
     retained: Option<Retained>,
     /// The element tree its last view returned.
     view: Option<Rc<Node>>,
@@ -323,7 +323,7 @@ impl Instance {
             on_command: None,
             type_name,
             needs_view: true,
-            reads: Vec::new(),
+            reads: Reads::default(),
             retained: None,
             view: None,
             memos: Memos::default(),
@@ -1283,11 +1283,7 @@ impl Runtime {
         drop(named);
         let reads = context::stop_reads();
         if let Some(found) = self.instances.get_mut(&instance) {
-            for read in reads.models {
-                if !found.reads.contains(&read) {
-                    found.reads.push(read);
-                }
-            }
+            found.reads.add(&reads);
         }
         looked
     }
@@ -2711,6 +2707,7 @@ impl Runtime {
             touched_all,
             removed,
             ui,
+            keeps_view,
             tasks,
             cancels,
             progress,
@@ -2868,11 +2865,11 @@ impl Runtime {
             if answer.has_args()
                 && let Some(found) = self.instances.get(&holder)
             {
-                found.reads.iter().for_each(|&model| chain.note_model(model));
+                found.reads.models.iter().for_each(|&model| chain.note_model(model));
             }
             queue.push_back(next(Address::Instance(holder), answer));
         }
-        self.after_run(to, ui);
+        self.after_run(to, ui, keeps_view);
         self.making.clear();
         if let Some(ran) = recorded {
             self.record_ended(to, step_number, ran);
@@ -2944,8 +2941,9 @@ impl Runtime {
 
     /// What follows any command's run in its owner: a component's window
     /// calls and the rebuild rule, the owner's subscriptions read again,
-    /// and the models and parts made or dropped.
-    fn after_run(&mut self, to: Address, mut ui: Vec<UiCall>) {
+    /// and the models and parts made or dropped. With `keeps_view` the views
+    /// stay, unless the window is asked for something.
+    fn after_run(&mut self, to: Address, mut ui: Vec<UiCall>, keeps_view: bool) {
         for call in &mut ui {
             if let UiCall::Bar(ask) = call
                 && ask.undo
@@ -2955,12 +2953,15 @@ impl Runtime {
         }
         // The models `run` made, which the subscriptions may name.
         self.take_lives();
+        let keeps_view = keeps_view && ui.is_empty();
         self.hold_ui(to, ui);
         match to {
             Address::Instance(instance) => {
-                self.ran(instance);
+                if !keeps_view {
+                    self.ran(instance);
+                }
                 self.called.changed(to);
-                if self.window_of(to).is_some_and(|window| self.is_hidden(window)) {
+                if keeps_view || self.window_of(to).is_some_and(|window| self.is_hidden(window)) {
                     self.read_subscriptions(to);
                     // No view reads its holders' again.
                     self.outdate_subscriptions(to);
@@ -3011,7 +3012,7 @@ impl Runtime {
             .map_or_else(Vec::new, |entry| std::mem::take(&mut entry.subscribers));
         let because = self.because_of_model(model);
         for instance in self.instances.values_mut() {
-            if instance.reads.contains(&model) {
+            if instance.reads.are_old_by(model) {
                 instance.needs_view = true;
                 keep_reason(&mut instance.because, because);
             }
@@ -3468,7 +3469,7 @@ impl Runtime {
         let Some(node) = node else { return };
         let retained = reconcile(found.retained.take(), &node, type_name);
         found.retained = Some(retained);
-        found.reads = reads.models;
+        found.reads = reads;
         found.watches_window = watches_window(&node);
         found.view = Some(Rc::clone(&node));
         if let Some(root) = self.roots.get_mut(&window) {

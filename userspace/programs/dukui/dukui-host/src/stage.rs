@@ -361,6 +361,8 @@ impl Presenter for Frames {
 
     fn free_spare(&mut self, _window: WindowId) {}
 
+    fn free_third(&mut self, _window: WindowId) {}
+
     fn trim(&mut self, _window: WindowId) {}
 
     fn reserve(&mut self, _window: WindowId, _screen: Option<(u32, u32)>) {}

@@ -480,6 +480,8 @@ pub struct Desk {
     list: Arc<ShellList>,
     by_itself: ByItself,
     history: History,
+    /// Raised with whatever may change what shows under the windows.
+    ground: u64,
     now: Instant,
     machine: Machine,
     /// The apps asked for, by the request's number.
@@ -633,6 +635,7 @@ impl Desk {
             list: Arc::default(),
             by_itself: ByItself::default(),
             history: History::default(),
+            ground: 0,
             now,
             machine: Machine::default(),
             launches: HashMap::new(),
@@ -864,6 +867,14 @@ impl Desk {
     fn look_for_update(&mut self) {
         let waits = || session::update_waits(&self.places.updates);
         self.update_waits = self.person.administrator && waits();
+    }
+
+    /// A number that is another one when what shows under the windows may
+    /// be: the wallpaper, and the icons with their pictures and places. A
+    /// panel that shows only that need not follow each window and each key.
+    #[must_use]
+    pub fn ground(&self) -> u64 {
+        self.ground
     }
 
     /// The clock that spans are measured on.
@@ -1130,6 +1141,7 @@ impl Desk {
                 let went = self.papers_go(&before.desktops, cx);
                 // A desktop that comes to show may have a picture of its own.
                 if turned || went {
+                    self.ground += 1;
                     self.hang(cx);
                 }
                 self.note_open();
@@ -1766,6 +1778,22 @@ impl Desk {
     }
 }
 
+/// Whether `command` may change what shows under the windows
+/// ([`Desk::ground`]). Those that cannot are the ones that come with each
+/// window, each key and each panel.
+fn may_change_the_ground(command: &DeskCommand) -> bool {
+    !matches!(
+        command,
+        DeskCommand::Told(ShellEvent::Windows(_) | ShellEvent::Key(_) | ShellEvent::Caret(_))
+            | DeskCommand::View(_)
+            | DeskCommand::Preview(_)
+            | DeskCommand::Opened(_)
+            | DeskCommand::Closed(_)
+            | DeskCommand::Keep
+            | DeskCommand::Kept(Ok(()))
+    )
+}
+
 impl Model for Desk {
     type Command = DeskCommand;
 
@@ -1775,6 +1803,9 @@ impl Model for Desk {
 
     fn run(&mut self, command: DeskCommand, cx: &mut ModelCx<Desk>) {
         self.now = self.clock.steady.now();
+        if may_change_the_ground(&command) {
+            self.ground += 1;
+        }
         self.clock.wall = cx.now();
         self.follow_copies(cx.now());
         match command {

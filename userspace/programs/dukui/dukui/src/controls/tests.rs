@@ -476,6 +476,22 @@ fn an_image_is_drawn_at_its_box() {
     assert_eq!(pixel(&data, 30, 10, 10), token(Resolved::built_in(), "background"));
 }
 
+/// Other tests show pictures meanwhile, so the count is one more at least.
+#[cfg(feature = "measure")]
+#[test]
+fn a_picture_that_the_app_holds_is_counted_once_it_is_drawn() {
+    let shown_so_far = || crate::measure::counts().pictures;
+    let mut before = shown_so_far();
+    let view = |held: Image| col![image(ImageSource::held(held), Text::verbatim("Red"))];
+    let mut window = shown(&view(picture(4, 4)));
+    for _ in 0..2 {
+        window.paint();
+        assert!(shown_so_far() > before);
+        before = shown_so_far();
+        window.show(&view(picture(4, 4)).node);
+    }
+}
+
 #[test]
 fn a_described_image_is_read_and_a_decorative_one_is_not() {
     let held = ImageSource::held(picture(4, 4));

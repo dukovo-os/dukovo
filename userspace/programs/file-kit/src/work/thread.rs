@@ -257,7 +257,7 @@ impl Thread {
             }
             while let Some(line) = link.said.line()? {
                 if link.greeted.is_some() {
-                    let Answered { id, answer } = serde_json::from_slice(line)?;
+                    let Answered { id, answer }: Answered = serde_json::from_slice(line)?;
                     let beside = link.said.beside(answer.beside())?;
                     let is_news = hear(&mut self.under_way, &answer);
                     let Some(mut request) = self.requests.remove(&id) else { continue };

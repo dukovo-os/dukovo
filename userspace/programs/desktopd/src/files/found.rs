@@ -8,7 +8,8 @@
 //!
 //! Between one answer and the next those files stay that still fit what is
 //! typed ([`FoundFiles::typed`]), so that the list does not empty and fill
-//! again with each letter.
+//! again with each letter. So does the row that leads to Atlas while nobody
+//! answers.
 
 use std::sync::Arc;
 use std::thread;
@@ -38,10 +39,8 @@ enum Stage {
     Rests,
     /// They are looked for.
     Looks,
-    /// They are there.
+    /// They are there, or nobody could say which there are.
     Done,
-    /// Nobody could say which there are.
-    Failed,
 }
 
 /// The files that were found for what is typed.
@@ -51,6 +50,8 @@ pub struct FoundFiles {
     /// What was typed as they were found.
     typed: String,
     stage: Stage,
+    /// Whether nobody could say which there are when they were last asked.
+    is_unknown: bool,
 }
 
 /// Asks `finder` for the files that `typed` finds, unless `goes_on` is no
@@ -83,11 +84,17 @@ impl FoundFiles {
         true
     }
 
-    /// Takes what [`look`] gave for `typed`.
-    pub fn came(&mut self, typed: &str, files: Option<Vec<Arc<Item>>>) {
-        self.stage = if files.is_some() { Stage::Done } else { Stage::Failed };
+    /// Takes what [`look`] gave for `typed`. Says whether [`among`] may give
+    /// others now than before it.
+    ///
+    /// [`among`]: FoundFiles::among
+    pub fn came(&mut self, typed: &str, files: Option<Vec<Arc<Item>>>) -> bool {
+        let (was_empty, was_unknown) = (self.files.is_empty(), self.is_unknown);
+        self.stage = Stage::Done;
+        self.is_unknown = files.is_none();
         self.files = files.unwrap_or_default();
         typed.clone_into(&mut self.typed);
+        !was_empty || !self.files.is_empty() || was_unknown != self.is_unknown
     }
 
     /// Whether files may still come, so that nobody can say yet that nothing
@@ -133,7 +140,7 @@ impl FoundFiles {
         };
         let files: Vec<Hit> = self.files.iter().map(hit).collect();
         // Atlas also says why nothing could be looked for.
-        let in_atlas = !files.is_empty() || self.stage == Stage::Failed;
+        let in_atlas = !files.is_empty() || self.is_unknown;
         results.with_files(files, in_atlas.then_some(typed))
     }
 }
@@ -186,7 +193,7 @@ mod tests {
         let finder = finder("found-files");
         let mut found = FoundFiles::default();
         assert!(found.typed("tax") && found.are_coming());
-        found.came("tax", look(&finder, "tax", || true));
+        assert!(found.came("tax", look(&finder, "tax", || true)));
         let said = |name: &str, kind| (name.to_owned(), kind);
         let [begins, holds, inside] = [
             said("tax 2025", Kind::Start),
@@ -220,10 +227,23 @@ mod tests {
 
         let nobody = Finder::at("/nowhere/findd", "/users/dana");
         let mut found = FoundFiles::default();
+        let in_atlas = |found: &FoundFiles, typed: &str| {
+            let results = found.among(Results::default(), typed, true);
+            assert_eq!((results.best, results.files), (None, Vec::new()));
+            results.all_files.map(|hit| hit.name)
+        };
         found.typed("tax");
-        found.came("tax", look(&nobody, "tax", || true));
-        let results = found.among(Results::default(), "tax", true);
-        assert_eq!((results.best, results.files), (None, Vec::new()));
-        assert_eq!(results.all_files.map(|hit| hit.name).as_deref(), Some("tax"));
+        assert_eq!(in_atlas(&found, "tax"), None);
+        assert!(found.came("tax", look(&nobody, "tax", || true)));
+        assert_eq!(in_atlas(&found, "tax").as_deref(), Some("tax"));
+        // The row stays with the next letter, and no answer changes nothing.
+        found.typed("taxi");
+        assert_eq!(in_atlas(&found, "taxi").as_deref(), Some("taxi"));
+        assert!(!found.came("taxi", None));
+        found.typed("taxis");
+        assert!(found.came("taxis", Some(Vec::new())));
+        assert_eq!(in_atlas(&found, "taxis"), None);
+        found.typed("taxi");
+        assert!(!found.came("taxi", Some(Vec::new())));
     }
 }

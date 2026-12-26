@@ -67,6 +67,7 @@ impl Trial {
             quiet_most: Duration::from_millis(50),
             unchanged: Duration::from_millis(10),
             after_question: Duration::ZERO,
+            names_stay: Duration::from_mins(1),
             unwatched: Duration::from_millis(100),
             lost: Duration::from_millis(10),
             rests: 0,

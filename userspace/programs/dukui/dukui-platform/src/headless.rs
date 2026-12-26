@@ -149,10 +149,14 @@ impl Glass {
     /// Drops the buffers the screen does not hold.
     fn drop_free(&mut self) {
         for slot in self.ledger.free() {
-            self.buffers[slot] = Vec::new();
-            self.ledger.dropped(slot);
+            self.drop_slot(slot);
         }
         self.spare = None;
+    }
+
+    fn drop_slot(&mut self, slot: usize) {
+        self.buffers[slot] = Vec::new();
+        self.ledger.dropped(slot);
     }
 
     /// Takes out the memory of the buffer of `slot`, of `shape`, with
@@ -1401,6 +1405,17 @@ impl Presenter for HeadlessPresenter {
         self.put_back();
         let _ = self.with(window, |glass, _| {
             glass.drop_free();
+            Ok(())
+        });
+    }
+
+    fn free_third(&mut self, window: WindowId) {
+        self.put_back();
+        let _ = self.with(window, |glass, _| {
+            if let Some(slot) = glass.ledger.third() {
+                glass.spare = glass.spare.filter(|spare| *spare != slot);
+                glass.drop_slot(slot);
+            }
             Ok(())
         });
     }

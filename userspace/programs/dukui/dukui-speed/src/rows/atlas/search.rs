@@ -10,6 +10,7 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use dukui::measure::Frame;
 use dukui_speed::files;
 use finding::ask::{Answer, Ask, Does, Find, MOST, Status};
 use finding::client::{Answers, connect};
@@ -19,7 +20,7 @@ use sysapi::time::monotonic_ns;
 
 use super::super::counter::say_own_memory;
 use super::super::{Pace, Play, Row, Way, list};
-use super::{PROGRAM, READ, serve, told, wait_for_socket};
+use super::{PROGRAM, READ, serve, since, told, wait_for_socket};
 use crate::frames::Spread;
 use crate::machine;
 use crate::report::{Amount, Report};
@@ -130,7 +131,7 @@ fn search(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String
     let findd = finds(stage, MANY)?;
     let finds = format!("--finds={}", findd.socket.display());
     let window = stage.open(PROGRAM, &[&docd.option(), &finds])?;
-    stage.find(window, "row", &files::name(1))?;
+    stage.find(window, "row", "Folder 001")?;
     stage.press("Ctrl+F")?;
     stage.wait_for_field(window, "Search")?;
     // The first question has findd take the names into its memory.
@@ -149,17 +150,28 @@ fn search(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String
         return list(stage, Pace::new(STEPS, LETTER), Box::new(step), report);
     }
     told(stage)?;
-    let mut times = Vec::new();
+    let (mut names, mut all) = (Vec::new(), Vec::new());
     for number in 0..TIMED {
         let began = monotonic_ns();
         step(stage, number)?;
         std::thread::sleep(LETTER);
-        let shown = told(stage)?.iter().map(|frame| frame.record.commit).max();
-        let shown = shown.ok_or("Atlas drew nothing for a letter")?;
-        times.push(Duration::from_nanos(shown.saturating_sub(began)));
+        let (first, last) = shown(&told(stage)?, began).ok_or("Atlas drew nothing for a letter")?;
+        names.push(first);
+        all.push(last);
     }
-    report.say_spread("found", Spread::of(times));
+    report.say_spread("names", Spread::of(names));
+    report.say_spread("all", Spread::of(all));
     Ok(())
+}
+
+/// The times from `began` until the list showed what a letter finds, and
+/// until the last of `frames`, which has the count of all that is found.
+fn shown(frames: &[Frame], began: u64) -> Option<(Duration, Duration)> {
+    // The letter in the field and the count below the list are little beside
+    // the list.
+    let most = frames.iter().map(|frame| frame.record.damage).max()?;
+    let list = frames.iter().find(|frame| frame.record.damage > most / 2)?;
+    Some((since(list, began), since(frames.last()?, began)))
 }
 
 fn at_rest(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
@@ -196,6 +208,20 @@ mod tests {
 
     use super::super::tests::{NOBODY, wait_for};
     use super::*;
+
+    #[test]
+    fn a_letter_took_until_the_list_showed_other_names_and_then_until_all_were_counted() {
+        let frame = |at: u64, damage: u64| {
+            let mut frame = Frame::default();
+            (frame.record.commit, frame.record.damage) = (at, damage);
+            frame
+        };
+        let (field, list, again, count) =
+            (frame(15, 9_000), frame(24, 400_000), frame(61, 390_000), frame(94, 28_800));
+        let times = Some((Duration::from_nanos(14), Duration::from_nanos(84)));
+        assert_eq!(shown(&[field, list, again, count], 10), times);
+        assert_eq!(shown(&[], 10), None);
+    }
 
     /// What the rows do, without a window server: findd has the files, and
     /// Atlas finds fewer with each letter and all again without them.

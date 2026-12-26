@@ -31,6 +31,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use finding::ask::{Does, Status, Waits};
 use finding::class::Class;
 use finding::text::{TEXT_MOST, open};
+use sysapi::memory;
 use sysapi::poll::{PollFd, poll_until};
 use sysapi::process::{Policy, set_policy};
 
@@ -55,6 +56,11 @@ const WORDS_TOGETHER: usize = 4 << 20;
 /// together.
 const TOGETHER: Duration = Duration::from_secs(5);
 
+/// How long the thread works at the least for the memory that took to be given
+/// back as it rests. That takes about a millisecond, and as long again for the
+/// next work, so it is nothing for each file that changes.
+const MUCH_WORK: Duration = Duration::from_millis(100);
+
 /// The note that all names were taken once.
 const WHOLE: &str = "whole";
 /// The note of when the index before this one was found damaged.
@@ -72,6 +78,8 @@ pub struct Times {
     /// How long after a question no file is read, so that all of the drive
     /// is there for the next one.
     pub after_question: Duration,
+    /// How long after the last question the names stay in memory.
+    pub names_stay: Duration,
     /// How long after a look at the folders that are not watched the next
     /// one begins.
     pub unwatched: Duration,
@@ -92,6 +100,7 @@ impl Default for Times {
             quiet_most: Duration::from_secs(2),
             unchanged: Duration::from_secs(5),
             after_question: Duration::from_secs(1),
+            names_stay: Duration::from_mins(1),
             unwatched: Duration::from_mins(15),
             lost: Duration::from_mins(1),
             rests: 9,
@@ -170,6 +179,8 @@ struct Index {
     unwatched_at: Option<Instant>,
     /// Until when the thread rests from what is not urgent.
     rests_until: Instant,
+    /// How long it worked since the last rest that was not short.
+    worked: Duration,
     /// Since when changes are not written down.
     open_since: Option<Instant>,
     /// How many bytes of words are among them.
@@ -298,7 +309,10 @@ impl Keeper {
         let Keeper { shared, power, times, index: Some(index), .. } = self else {
             return Next::Now;
         };
-        match index.go_on(shared, power, times) {
+        let began = Instant::now();
+        let next = index.go_on(shared, power, times);
+        index.worked += began.elapsed();
+        match next {
             Ok(next) => next,
             Err(why) => {
                 self.failed(&why);
@@ -417,6 +431,7 @@ impl Index {
             unwatched: BTreeSet::new(),
             unwatched_at: None,
             rests_until: Instant::now(),
+            worked: Duration::ZERO,
             open_since: None,
             words: 0,
             waits: None,
@@ -518,6 +533,9 @@ impl Index {
         }
         if !is_short {
             self.store.rest()?;
+            if std::mem::take(&mut self.worked) > MUCH_WORK {
+                memory::give_back_freed();
+            }
         }
         self.say(shared);
         let looks_at = self.lost.then_some(self.looks_at);

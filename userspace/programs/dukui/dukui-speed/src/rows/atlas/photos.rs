@@ -15,7 +15,7 @@ use sysapi::time::monotonic_ns;
 
 use super::super::start::REST;
 use super::super::{Play, Row, Way};
-use super::{FOLDER, PROGRAM, READ, serve, told};
+use super::{FOLDER, PROGRAM, READ, serve, since, told};
 use crate::frames::Spread;
 use crate::report::Report;
 use crate::stage::Stage;
@@ -122,11 +122,6 @@ fn pictures_drawn(frames: &[Frame], began: u64) -> Result<(Duration, Duration), 
         [small, .., sharp] => Ok((small, sharp)),
         _ => Err(format!("Preview drew {} pictures of a photo, and not two", at.len())),
     }
-}
-
-/// The time from `began` until `frame` was handed to the window server.
-fn since(frame: &Frame, began: u64) -> Duration {
-    Duration::from_nanos(frame.record.commit.saturating_sub(began))
 }
 
 /// Makes the photos in a folder of the home, whose path it returns.
