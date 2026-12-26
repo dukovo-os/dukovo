@@ -80,7 +80,11 @@ impl SuperMenu {
             return;
         }
         let before = self.chosen_target();
-        self.found.came(typed, files);
+        let is_new = self.found.came(typed, files);
+        // That nothing was found is said only once the files are there.
+        if !is_new && self.menu.finds_anything() {
+            return cx.keep_view();
+        }
         let results = self.search(typed);
         self.menu.files_came(&results);
         if let Some(large) = self.settle() {

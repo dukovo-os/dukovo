@@ -390,28 +390,20 @@ impl DesktopFiles {
     }
 }
 
-impl Model for DesktopFiles {
-    type Command = DesktopFilesCommand;
-
-    fn start(&self, cx: &mut ModelCx<DesktopFiles>) {
-        if self.follows {
-            self.read_templates(cx);
-            cx.run_next(DesktopFilesCommand::AppsChanged);
-        }
-    }
-
-    fn run(&mut self, command: DesktopFilesCommand, cx: &mut ModelCx<DesktopFiles>) {
+impl DesktopFiles {
+    /// Does what `command` says, and tells whether a desktop may look
+    /// another way for it.
+    fn obey(&mut self, command: DesktopFilesCommand, cx: &mut ModelCx<DesktopFiles>) -> bool {
         match command {
             DesktopFilesCommand::Settings(news) => {
                 let shown = self.files().pictures;
-                self.settings.hear(news);
+                let is_new = self.settings.hear(news);
                 if self.files().pictures != shown {
                     self.pictures.forget();
                 }
+                return is_new;
             }
-            DesktopFilesCommand::Drives(news) => {
-                self.drives.hear(news);
-            }
+            DesktopFilesCommand::Drives(news) => return self.drives.hear(news),
             DesktopFilesCommand::Back(back) => self.back = *back,
             DesktopFilesCommand::Templates(own) => {
                 self.templates = Template::of_the_system().into_iter().chain(own).collect();
@@ -419,12 +411,15 @@ impl Model for DesktopFiles {
             DesktopFilesCommand::AppsChanged if self.follows => {
                 let read = || Table::read().ok();
                 cx.spawn_blocking(read, DesktopFilesCommand::Openers).replacing("openers");
+                return false;
             }
-            DesktopFilesCommand::AppsChanged => {}
-            // Those that were known open files as well as before.
-            DesktopFilesCommand::Openers(openers) => {
-                self.openers = openers.unwrap_or_else(|| std::mem::take(&mut self.openers));
+            DesktopFilesCommand::AppsChanged => return false,
+            DesktopFilesCommand::Openers(Some(openers)) if openers != self.openers => {
+                self.openers = openers;
             }
+            // When they cannot be read, those that were known open files as
+            // well as before.
+            DesktopFilesCommand::Openers(_) => return false,
             DesktopFilesCommand::Cut(paths) => self.cut = paths.into_iter().collect(),
             DesktopFilesCommand::Changed(change) => {
                 let changed = match change {
@@ -440,6 +435,7 @@ impl Model for DesktopFiles {
             DesktopFilesCommand::Seen(icons, there) => {
                 let changed = self.kept.follow(&icons, |name| there.contains(name));
                 self.save_if(changed, cx);
+                return changed;
             }
             DesktopFilesCommand::Trash(full) => self.trash_is_full = full,
             DesktopFilesCommand::Pin(paths) => {
@@ -457,18 +453,44 @@ impl Model for DesktopFiles {
                     }
                 }
             }
-            DesktopFilesCommand::Shows(shower, files) => self.pictures.want(shower, files),
-            DesktopFilesCommand::Pictured(news) => {
-                self.pictures.hear(news.into_inner());
+            DesktopFilesCommand::Shows(shower, files) => {
+                self.pictures.want(shower, files);
+                return false;
             }
-            DesktopFilesCommand::Pinned(Ok(())) | DesktopFilesCommand::Written(Ok(())) => {}
+            DesktopFilesCommand::Pictured(news) => return self.pictures.hear(news.into_inner()),
+            DesktopFilesCommand::Pinned(Ok(())) | DesktopFilesCommand::Written(Ok(())) => {
+                return false;
+            }
             DesktopFilesCommand::Pinned(Err(why)) => {
                 log::say(&format!("a folder was not pinned: {why}"));
                 self.settings.read_again();
             }
             DesktopFilesCommand::Written(Err(why)) => {
                 log::say(&format!("the places of the icons were not written: {why}"));
+                return false;
             }
+        }
+        true
+    }
+}
+
+impl Model for DesktopFiles {
+    type Command = DesktopFilesCommand;
+
+    fn declare(d: &mut Declare<DesktopFiles>) {
+        d.reports_touched();
+    }
+
+    fn start(&self, cx: &mut ModelCx<DesktopFiles>) {
+        if self.follows {
+            self.read_templates(cx);
+            cx.run_next(DesktopFilesCommand::AppsChanged);
+        }
+    }
+
+    fn run(&mut self, command: DesktopFilesCommand, cx: &mut ModelCx<DesktopFiles>) {
+        if self.obey(command, cx) {
+            cx.touched_all();
         }
     }
 

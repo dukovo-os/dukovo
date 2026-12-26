@@ -106,6 +106,8 @@ pub(super) enum DesktopCommand {
     /// The window server told something.
     Told(ShellEvent),
     /// The desktop's state changed.
+    Desk,
+    /// What shows here is to be brought up to what the models say.
     Look,
 }
 
@@ -137,6 +139,7 @@ impl Commands for DesktopCommand {
             DesktopCommand::OpenFolder(_) => "desktop.open-folder",
             DesktopCommand::CopyTo(..) => "desktop.copy-to",
             DesktopCommand::Told(_) => "desktop.told",
+            DesktopCommand::Desk => "desktop.desk",
             DesktopCommand::Look => "desktop.look",
         }
     }
@@ -188,6 +191,8 @@ pub(super) struct Desktop {
     moving: Option<Moving>,
     /// Whether the person works in a window.
     in_window: bool,
+    /// Which [`Desk::ground`] shows.
+    ground: u64,
     /// The Desktop folder, while its files show here.
     folder: Option<Folder>,
     /// The order that the settings had last.
@@ -217,6 +222,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Desktop> {
         from: Point::new(0.0, 0.0),
         moving: None,
         in_window: false,
+        ground: 0,
         folder: None,
         sort: None,
         asked_for: Vec::new(),
@@ -297,16 +303,20 @@ impl Desktop {
     fn told(&mut self, event: &ShellEvent, cx: &mut Cx<Desktop>) {
         if let ShellEvent::Windows(list) = event {
             let in_window = list.windows.iter().any(ShellWindow::active);
-            if in_window && !self.in_window {
+            if in_window == self.in_window {
+                return cx.keep_view();
+            }
+            if in_window {
                 self.surface.leave();
             }
             self.in_window = in_window;
+            return;
         }
-        let ShellEvent::Key(key) = event else { return };
+        let ShellEvent::Key(key) = event else { return cx.keep_view() };
         if key.kind != ShellKeyKind::Desk
             || self.desk.get().keyboard_desktop(key.screen) != self.screen
         {
-            return;
+            return cx.keep_view();
         }
         cx.take_keyboard();
         let icons = self.icons(&self.desk.get());
@@ -320,7 +330,7 @@ impl Component for Desktop {
     type Command = DesktopCommand;
 
     fn view(&self) -> Element<DesktopCommand> {
-        let (desk, files) = (self.desk.get(), self.files.get());
+        let (desk, files) = (self.desk.get_by(Desk::ground), self.files.get());
         let icons = self.icons(&desk);
         let size = self.area(&desk);
         let rects = icons.iter().map(|icon| (icon.id().clone(), icon.rect)).collect();
@@ -361,6 +371,7 @@ impl Component for Desktop {
                 | DesktopCommand::Files(_)
                 | DesktopCommand::Work(..)
                 | DesktopCommand::Due
+                | DesktopCommand::Desk
                 | DesktopCommand::Look
         );
         if !waits {
@@ -421,7 +432,9 @@ impl Component for Desktop {
             DesktopCommand::OpenFolder(folder) => self.open(Opens::Folder(folder.into()), cx),
             DesktopCommand::CopyTo(paths, folder) => self.copy_to(paths, folder, cx),
             DesktopCommand::Told(event) => self.told(&event, cx),
-            DesktopCommand::Look => {
+            DesktopCommand::Desk if self.desk.get().ground() == self.ground => cx.keep_view(),
+            DesktopCommand::Desk | DesktopCommand::Look => {
+                self.ground = self.desk.get().ground();
                 self.written();
                 self.follow_files(cx);
                 self.look(cx);
@@ -435,7 +448,7 @@ impl Component for Desktop {
         subscriptions![
             shell::events(DesktopCommand::Told),
             system::events(DesktopCommand::System),
-            changes(&self.desk, DesktopCommand::Look),
+            changes(&self.desk, DesktopCommand::Desk),
             changes(&self.files, DesktopCommand::Look),
             self.folder.as_ref().map(|folder| folder.news(DesktopCommand::Files)),
             due.map(|due| at(due, |_| DesktopCommand::Due)),

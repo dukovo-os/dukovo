@@ -204,8 +204,7 @@ impl SuperMenu {
             parts.push(self.result(at, row, of).key((at, false)));
         }
         // A command is offered only where nothing is found.
-        let nothing = results.iter().all(|row| matches!(row.hit.target, Target::Run(_)));
-        if nothing && !self.found.are_coming() {
+        if !self.menu.finds_anything() && !self.found.are_coming() {
             let words =
                 text(t!("nothing-found")).style(TextStyle::body().weight(dukui::Weight::Semibold));
             let words = row![beside(6.0), words].spacing(0.0).align(Align::Center);

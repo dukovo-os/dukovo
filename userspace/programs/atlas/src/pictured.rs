@@ -68,20 +68,27 @@ impl Pictured {
 impl Model for Pictured {
     type Command = PicturedCommand;
 
-    fn run(&mut self, command: PicturedCommand, _cx: &mut ModelCx<Pictured>) {
+    fn declare(d: &mut Declare<Pictured>) {
+        d.reports_touched();
+    }
+
+    fn run(&mut self, command: PicturedCommand, cx: &mut ModelCx<Pictured>) {
         match command {
             PicturedCommand::Shows(window, files) => {
                 self.pictures.keep(By::is_there);
                 self.pictures.want(window, files);
             }
             PicturedCommand::Came(news) => {
-                self.pictures.hear(news.into_inner());
+                if self.pictures.hear(news.into_inner()) {
+                    cx.touched_all();
+                }
             }
             PicturedCommand::Settings => {
                 let shown = self.common.get().files().pictures;
                 if shown != self.shown {
                     self.shown = shown;
                     self.pictures.forget();
+                    cx.touched_all();
                 }
             }
         }

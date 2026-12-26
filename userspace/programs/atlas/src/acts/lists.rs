@@ -33,6 +33,11 @@ impl Atlas {
             // What a reader found, and what scrolled by, no person did.
             OnList::News(news) => return self.hear(id, list, news, cx),
             OnList::Seen(seen) => {
+                // Only the pictures go by it, but what the window was opened
+                // for may be done next.
+                if self.first.is_none() {
+                    cx.keep_view();
+                }
                 return self.on_pane(id, |pane, _| {
                     if let Some(listed) = pane.lists_mut().find(|listed| listed.id() == list) {
                         listed.sees(seen);

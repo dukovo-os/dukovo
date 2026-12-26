@@ -475,16 +475,22 @@ impl Common {
         cx.spawn_blocking(move || write.write(), CommonCommand::Written).latest("files.json");
     }
 
-    fn written(&mut self, done: Result<(), String>, cx: &mut ModelCx<Common>) {
+    /// Something was written, or was not, and why. Says whether that is to be
+    /// seen.
+    fn written(&mut self, done: Result<(), String>, cx: &mut ModelCx<Common>) -> bool {
         let written = self.writes.pop_front();
+        let failed = done.is_err();
         if let Err(why) = done {
             self.unwritten = Some(t!("atlas-not-written", why = why));
         }
         // What others changed meanwhile was passed over.
-        if written.is_some_and(|write| write.is_of_settings()) && !self.has_settings_to_write() {
+        let settings =
+            written.is_some_and(|write| write.is_of_settings()) && !self.has_settings_to_write();
+        if settings {
             self.settings.read_again();
         }
         self.write_next(cx);
+        failed || settings
     }
 
     fn has_settings_to_write(&self) -> bool {
@@ -563,21 +569,23 @@ impl Write {
     }
 }
 
-impl Model for Common {
-    type Command = CommonCommand;
-
-    fn run(&mut self, command: CommonCommand, cx: &mut ModelCx<Common>) {
+impl Common {
+    /// Does what `command` says, and tells whether a window may look another
+    /// way for it. Much of what is heard is what was known: the room on a
+    /// drive, or a file that this program wrote itself.
+    fn obey(&mut self, command: CommonCommand, cx: &mut ModelCx<Common>) -> bool {
         match command {
             // What was changed here since counts more than the file, which
             // does not have it yet.
-            CommonCommand::Settings(_) if self.has_settings_to_write() => {}
+            CommonCommand::Settings(_) if self.has_settings_to_write() => return false,
             CommonCommand::Settings(news) => {
-                self.settings.hear(news);
+                let is_new = self.settings.hear(news);
                 if !self.files().search.remember
                     && let Some(write) = self.lately.forget_searches()
                 {
                     self.write(Write::Folder(write), cx);
                 }
+                return is_new;
             }
             CommonCommand::Change(change) => {
                 if let Some(write) = self.settings.change(change) {
@@ -595,14 +603,13 @@ impl Model for Common {
                     }
                 }
             }
-            CommonCommand::Views(news) => {
-                self.views.hear(news);
-            }
+            CommonCommand::Views(news) => return self.views.hear(news),
             CommonCommand::Opened(at) => {
                 if let Some(write) = self.lately.opened(&at) {
                     self.write(Write::Folder(write), cx);
                 }
                 self.drives.ask_room();
+                return false;
             }
             CommonCommand::LookedFor(typed) => {
                 if self.files().search.remember
@@ -611,16 +618,15 @@ impl Model for Common {
                     self.write(Write::Folder(write), cx);
                 }
             }
-            CommonCommand::Drives(news) => {
-                self.drives.hear(news);
-            }
+            CommonCommand::Drives(news) => return self.drives.hear(news),
             // Another program may have filled a drive or emptied it.
             CommonCommand::System(SystemEvent::Returned | SystemEvent::Wake) => {
                 self.drives.ask_room();
                 // Settings or a terminal may have chosen another app.
                 Common::read_openers(cx);
+                return false;
             }
-            CommonCommand::System(_) => {}
+            CommonCommand::System(_) => return false,
             CommonCommand::Drive(asked) => self.ask_drive(asked, cx),
             CommonCommand::DriveAnswered(name, Ok(())) => self.asking.let_go(&name),
             CommonCommand::DriveAnswered(name, Err(why)) => self.refused(&name, why, cx),
@@ -640,15 +646,33 @@ impl Model for Common {
             CommonCommand::AppsChanged => {
                 self.read_apps(cx);
                 Common::read_openers(cx);
+                return false;
             }
-            // Those that were known open files as well as before.
-            CommonCommand::Openers(openers) => {
-                self.openers = openers.unwrap_or_else(|| std::mem::take(&mut self.openers));
+            CommonCommand::Openers(Some(openers)) if openers != self.openers => {
+                self.openers = openers;
             }
+            // When they cannot be read, those that were known open files as
+            // well as before.
+            CommonCommand::Openers(_) => return false,
             CommonCommand::Apps(news) => self.apps.hear(news),
             CommonCommand::Cut(paths) => self.cut = paths.into_iter().collect(),
-            CommonCommand::Written(done) => self.written(done, cx),
+            CommonCommand::Written(done) => return self.written(done, cx),
             CommonCommand::Read => self.unwritten = None,
+        }
+        true
+    }
+}
+
+impl Model for Common {
+    type Command = CommonCommand;
+
+    fn declare(d: &mut Declare<Common>) {
+        d.reports_touched();
+    }
+
+    fn run(&mut self, command: CommonCommand, cx: &mut ModelCx<Common>) {
+        if self.obey(command, cx) {
+            cx.touched_all();
         }
     }
 

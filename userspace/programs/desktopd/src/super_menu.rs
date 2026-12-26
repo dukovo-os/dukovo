@@ -873,6 +873,12 @@ impl Menu {
         self.results.push(Row { hit, heading: None, best: false });
     }
 
+    /// Whether the search found anything, a command that is only offered
+    /// aside.
+    pub fn finds_anything(&self) -> bool {
+        self.results.iter().any(|row| !matches!(row.hit.target, Target::Run(_)))
+    }
+
     /// Forgets what was typed and found.
     fn forget(&mut self) {
         self.query.clear();
