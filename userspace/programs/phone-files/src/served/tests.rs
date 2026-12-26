@@ -44,7 +44,7 @@ fn a_phones_storages_and_folders_are_folders() {
     assert_eq!(files.attributes(WHO, file.ino).unwrap(), file);
     assert_eq!(at(&mut files, &["Card"]).unwrap_err(), libc::ENOENT);
     assert_eq!(at(&mut files, &[STORAGE_NAME, "a.jpg"]).unwrap_err(), libc::ENOENT);
-    let space = files.space(WHO).unwrap();
+    let space = files.space(WHO, ROOT).unwrap();
     assert_eq!(space.blocks * u64::from(space.block), 64 << 30);
     assert_eq!(space.available * u64::from(space.block), 20 << 30);
 }
@@ -178,11 +178,40 @@ fn a_number_of_an_earlier_session_is_never_another_file() {
     let file = at(&mut files, &[STORAGE_NAME, "a"]).unwrap();
     let mut used = shared.take();
     used.phone.pipe().items.get_mut(&handle).unwrap().name = "b".into();
-    used.phone.pipe().request(0x66, &[]).unwrap();
-    used.phone.pipe().tell(event::DEVICE_RESET, 0);
     drop(used);
+    let folder = at(&mut files, &[STORAGE_NAME]).unwrap();
+    let writes = files.open(WHO, file.ino, libc::O_WRONLY).unwrap();
+    // It has to be reset, and nobody has asked for anything since.
+    shared.take().phone.pipe().babbles = Some(mtp::operation::BEGIN_EDIT_OBJECT);
+    assert_eq!(files.write(writes, 0, b"x").unwrap_err(), libc::EIO);
+    assert_eq!(files.write(writes, 0, b"x").unwrap_err(), libc::ESTALE);
+    let shorter = Changes { size: Some(0), ..Changes::default() };
+    assert_eq!(files.set(WHO, file.ino, &shorter).unwrap_err(), libc::ESTALE);
+    assert_eq!(files.remove(WHO, folder.ino, name("b"), false).unwrap_err(), libc::ESTALE);
+    assert_eq!(shared.take().phone.pipe().items[&handle].bytes, b"a");
     let other = at(&mut files, &[STORAGE_NAME, "b"]).unwrap();
     assert_ne!(other.ino, file.ino);
     assert_eq!(files.attributes(WHO, file.ino).unwrap_err(), libc::ESTALE);
     assert_eq!(files.open(WHO, file.ino, libc::O_RDONLY).unwrap_err(), libc::ESTALE);
+}
+
+#[test]
+fn a_file_whose_size_the_device_does_not_say_is_not_read_as_if_it_ended_there() {
+    let bytes = b"the start of a very long video";
+    let mut camera = Fake::camera();
+    camera.operations.push(operation::GET_PARTIAL_OBJECT);
+    for (fake, opens) in [(camera, false), (Fake::android(), true)] {
+        let mut fake = fake;
+        let handle = fake.file(0, "long.mp4", bytes);
+        fake.items.get_mut(&handle).unwrap().size = Some(5 << 30);
+        let (mut files, _) = served(fake);
+        let file = at(&mut files, &[STORAGE_NAME, "long.mp4"]).unwrap();
+        let opened = files.open(WHO, file.ino, libc::O_RDONLY);
+        if opens {
+            assert_eq!(file.size, 5 << 30);
+            assert_eq!(files.read(opened.unwrap(), 0, 9).unwrap(), b"the start");
+        } else {
+            assert_eq!(opened.unwrap_err(), libc::EIO);
+        }
+    }
 }

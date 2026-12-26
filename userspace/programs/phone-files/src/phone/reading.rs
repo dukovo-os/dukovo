@@ -48,10 +48,12 @@ impl<P: Pipe> Phone<P> {
     /// # Errors
     ///
     /// Why the device sent none; [`Error::Broken`] for a file that ends
-    /// before it should, which is never taken for its end.
+    /// before it should, which is never taken for its end, and for one whose
+    /// size the device does not say, whose end nobody would know.
     pub fn read(&mut self, handle: u32, at: u64, into: &mut [u8]) -> Result<usize, Error> {
         self.ready()?;
-        let size = self.object(handle).ok_or(Error::Broken)?.size;
+        let object = self.object(handle).filter(|object| object.has_size);
+        let size = object.ok_or(Error::Broken)?.size;
         let left = size.saturating_sub(at);
         let wanted = usize::try_from(left).map_or(into.len(), |left| left.min(into.len()));
         let mut length = 0;

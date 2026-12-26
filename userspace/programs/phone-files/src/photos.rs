@@ -58,6 +58,7 @@ pub fn each<P: Pipe>(
     mut found: impl FnMut(Vec<Photo>) -> bool,
 ) -> Result<(), Error> {
     let used = shared.take();
+    let era = used.phone.era();
     let has_a_gallery = used.phone.kind() == Kind::Phone && !used.phone.is_apples();
     let mut folders: Vec<(Folder, String, usize)> = Vec::new();
     for storage in used.phone.storages() {
@@ -69,6 +70,11 @@ pub fn each<P: Pipe>(
     while let Some((folder, path, depth)) = folders.pop() {
         let mut used = shared.take();
         let phone = &mut used.phone;
+        phone.ready()?;
+        if phone.era() != era {
+            // The folders that are left have other numbers now.
+            return Err(Error::Broken);
+        }
         let names: Vec<(String, u32)> = match phone.names(folder) {
             Ok(names) => names.iter().map(|(name, &handle)| (name.clone(), handle)).collect(),
             Err(Error::Unplugged) => return Err(Error::Unplugged),

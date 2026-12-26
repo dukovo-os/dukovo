@@ -23,22 +23,30 @@ pub fn safe(said: &str, none: &str) -> String {
     if matches!(name.trim(), "" | "." | "..") { none.to_owned() } else { name }
 }
 
-/// `name`, or if `is_taken` says that it is, the first of `name (2)`,
-/// `name (3)` and on that is not, before its extension.
+/// `name`, or if `is_taken` says that it is, one of `name (2)`, `name (3)`
+/// and on that is not, before its extension: the first, unless one between
+/// others is free again. It is found in few steps, as a device may have
+/// very many of one name.
 pub fn free(name: String, is_taken: impl Fn(&str) -> bool) -> String {
     if !is_taken(&name) {
         return name;
     }
     let end = extension(&name);
     let start = &name[..name.len() - end.len()];
-    (2_u64..)
-        .map(|number| {
-            let end = format!(" ({number}){end}");
-            let start = &start[..start.floor_char_boundary(NAME_MAX - end.len())];
-            format!("{start}{end}")
-        })
-        .find(|name| !is_taken(name))
-        .unwrap_or(name)
+    let numbered = |number: u64| {
+        let end = format!(" ({number}){end}");
+        let start = &start[..start.floor_char_boundary(NAME_MAX - end.len())];
+        format!("{start}{end}")
+    };
+    let (mut taken, mut free) = (1, 2);
+    while is_taken(&numbered(free)) {
+        (taken, free) = (free, free * 2);
+    }
+    while free - taken > 1 {
+        let between = taken + (free - taken) / 2;
+        if is_taken(&numbered(between)) { taken = between } else { free = between }
+    }
+    numbered(free)
 }
 
 /// The dot of `name` and what follows it, if that is an extension.
@@ -59,6 +67,22 @@ mod tests {
         assert_eq!(safe("a\u{1b}[31m\nb", "x"), "a_[31m_b");
         for nothing in ["", " ", ".", ".."] {
             assert_eq!(safe(nothing, "Unnamed"), "Unnamed");
+        }
+    }
+
+    #[test]
+    fn very_many_of_one_name_are_numbered_in_few_steps() {
+        let mut taken = std::collections::HashSet::new();
+        for number in 1..5000 {
+            let steps = std::cell::Cell::new(0);
+            let name = free("a.jpg".into(), |name| {
+                steps.set(steps.get() + 1);
+                taken.contains(name)
+            });
+            let expected = if number == 1 { "a.jpg".into() } else { format!("a ({number}).jpg") };
+            assert_eq!(name, expected);
+            assert!(steps.get() < 30, "{number}: {steps:?}");
+            taken.insert(name);
         }
     }
 

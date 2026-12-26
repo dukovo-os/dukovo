@@ -123,7 +123,7 @@ impl<P: Pipe> Phone<P> {
         self.session.ask(mtp::operation::TRUNCATE_OBJECT, &with_place(handle, size))?;
         self.window.forget(handle);
         if let Some(object) = self.objects.get_mut(&handle) {
-            object.size = size;
+            (object.size, object.has_size) = (size, true);
         }
         self.touch(handle);
         Ok(())
@@ -147,7 +147,7 @@ impl<P: Pipe> Phone<P> {
     ///
     /// Why the device did not.
     pub fn rename(&mut self, handle: u32, name: &str) -> Result<(), Error> {
-        self.ready()?;
+        self.known(handle)?;
         let asked = [handle, mtp::property::NAME.into()];
         let text = Writer::default().string(name).done();
         self.session.put(mtp::operation::SET_OBJECT_PROP_VALUE, &asked, &text)?;
@@ -173,6 +173,7 @@ impl<P: Pipe> Phone<P> {
             return Err(Error::Said(response::OPERATION_NOT_SUPPORTED));
         }
         self.names(folder)?;
+        self.known(handle)?;
         self.session.ask(operation::MOVE_OBJECT, &[handle, folder.storage, folder.handle])?;
         if let Some(object) = self.objects.get_mut(&handle) {
             let before = std::mem::replace(&mut object.folder, folder);
@@ -193,7 +194,7 @@ impl<P: Pipe> Phone<P> {
     ///
     /// Why the device did not, or not all of it.
     pub fn delete(&mut self, handle: u32) -> Result<(), Error> {
-        self.ready()?;
+        self.known(handle)?;
         let _ = self.finish(handle);
         match self.session.ask(operation::DELETE_OBJECT, &[handle, 0]) {
             // It is gone already.
@@ -213,7 +214,7 @@ impl<P: Pipe> Phone<P> {
     }
 
     fn begin_edit(&mut self, handle: u32) -> Result<(), Error> {
-        self.ready()?;
+        self.known(handle)?;
         if !self.edits.contains(&handle) {
             self.session.ask(mtp::operation::BEGIN_EDIT_OBJECT, &[handle])?;
             self.edits.insert(handle);

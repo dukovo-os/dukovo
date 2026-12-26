@@ -110,7 +110,7 @@ impl<P: Pipe> Served<P> {
         let node = self.opened(handle)?.node;
         let mut used = self.shared.take();
         used.last = Some(Instant::now());
-        match place(&used.phone, node)? {
+        match place(&mut used.phone, node)? {
             Node::Object(object) => Ok((used, object)),
             _ => Err(libc::EISDIR),
         }
@@ -165,11 +165,13 @@ fn number<P: Pipe>(phone: &Phone<P>, node: Node) -> u64 {
     }
 }
 
-/// What the kernel's `number` stands for.
-fn place<P: Pipe>(phone: &Phone<P>, number: u64) -> Result<Node, Errno> {
+/// What the kernel's `number` stands for, in the session that is open: one
+/// of an earlier session is nothing, as it may be another file by now.
+fn place<P: Pipe>(phone: &mut Phone<P>, number: u64) -> Result<Node, Errno> {
     if number == ROOT {
         return Ok(Node::Top);
     }
+    phone.ready().map_err(errno)?;
     if number >> 34 != u64::from(phone.era()) {
         return Err(libc::ESTALE);
     }
@@ -189,6 +191,12 @@ fn within<P: Pipe>(phone: &Phone<P>, node: Node) -> Result<Folder, Errno> {
             if object.is_folder { Ok(Folder { storage, handle }) } else { Err(libc::ENOTDIR) }
         }
     }
+}
+
+/// The folder that the kernel's `number` stands for.
+fn folder_at<P: Pipe>(phone: &mut Phone<P>, number: u64) -> Result<Folder, Errno> {
+    let node = place(phone, number)?;
+    within(phone, node)
 }
 
 /// The object `name` in `folder`, if there is one.
@@ -253,8 +261,9 @@ impl<P: Pipe + Send + 'static> Files for Served<P> {
     fn forget(&mut self, _: u64, _: u64) {}
 
     fn attributes(&mut self, _: Who, node: u64) -> Result<FileAttr, Errno> {
-        let used = self.phone()?;
-        self.told(&used.phone, place(&used.phone, node)?)
+        let mut used = self.phone()?;
+        let node = place(&mut used.phone, node)?;
+        self.told(&used.phone, node)
     }
 
     fn set(&mut self, _: Who, node: u64, changes: &Changes) -> Result<FileAttr, Errno> {
@@ -302,7 +311,7 @@ impl<P: Pipe + Send + 'static> Files for Served<P> {
         }
         let mut used = self.phone()?;
         let phone = &mut used.phone;
-        let folder = within(phone, place(phone, folder)?)?;
+        let folder = folder_at(phone, folder)?;
         if find(phone, folder, name)?.is_some() {
             return Err(libc::EEXIST);
         }
@@ -315,7 +324,7 @@ impl<P: Pipe + Send + 'static> Files for Served<P> {
         let mut used = self.phone()?;
         used.last = Some(Instant::now());
         let phone = &mut used.phone;
-        let folder = within(phone, place(phone, folder)?)?;
+        let folder = folder_at(phone, folder)?;
         let handle = find(phone, folder, name)?.ok_or(libc::ENOENT)?;
         let found = phone.object(handle).ok_or(libc::ENOENT)?;
         match (found.is_folder, is_folder) {
@@ -344,8 +353,8 @@ impl<P: Pipe + Send + 'static> Files for Served<P> {
         let mut used = self.phone()?;
         used.last = Some(Instant::now());
         let phone = &mut used.phone;
-        let from = within(phone, place(phone, from)?)?;
-        let to = within(phone, place(phone, to)?)?;
+        let from = folder_at(phone, from)?;
+        let to = folder_at(phone, to)?;
         let handle = find(phone, from, name)?.ok_or(libc::ENOENT)?;
         if from.storage != to.storage {
             return Err(libc::EXDEV);
@@ -389,6 +398,11 @@ impl<P: Pipe + Send + 'static> Files for Served<P> {
         if writes && flags & libc::O_TRUNC != 0 && is.size > 0 {
             phone.set_size(handle, 0).map_err(errno)?;
         }
+        // Whoever read one whose end is not known would have a part of it
+        // and take it for all.
+        if phone.object(handle).is_none_or(|object| !object.has_size) {
+            return Err(libc::EIO);
+        }
         used.open += 1;
         drop(used);
         Ok(self.handle(node, writes))
@@ -404,7 +418,7 @@ impl<P: Pipe + Send + 'static> Files for Served<P> {
     ) -> Result<(FileAttr, u64), Errno> {
         let mut used = self.phone()?;
         let phone = &mut used.phone;
-        let folder = within(phone, place(phone, folder)?)?;
+        let folder = folder_at(phone, folder)?;
         if let Some(there) = find(phone, folder, name)? {
             if flags & libc::O_EXCL != 0 {
                 return Err(libc::EEXIST);
@@ -484,7 +498,7 @@ impl<P: Pipe + Send + 'static> Files for Served<P> {
         Ok(listed.collect())
     }
 
-    fn space(&mut self, _: Who) -> Result<Space, Errno> {
+    fn space(&mut self, _: Who, _: u64) -> Result<Space, Errno> {
         let mut used = self.phone()?;
         let phone = &mut used.phone;
         let mut space = Space { block: 4096, name_max: 254, ..Space::default() };

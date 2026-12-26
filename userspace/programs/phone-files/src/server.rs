@@ -22,7 +22,7 @@ use file_work::phones::{self as words, Ask, Say};
 use file_work::said::Why;
 use file_work::served::{Folder, Told};
 use file_work::{join, lines};
-use folder_server::{PlaceId, Tree, Who};
+use folder_server::{PlaceId, Tree, Who, next_connection};
 use sysapi::memory::MemoryFile;
 use sysapi::poll::{PollFd, poll};
 use sysapi::{fd, net};
@@ -34,8 +34,11 @@ use crate::session::Error;
 use crate::turns::Turns;
 use crate::{names, photos, report};
 
-/// How often a phone that shows nothing is asked whether it does now.
+/// How often a phone that shows nothing is asked whether it does now, and
+/// how long apart at most one is that hangs: it answers nothing, and the
+/// computer's other devices may wait while it is asked.
 const LOOK: Duration = Duration::from_secs(2);
+const LOOK_AT_HANGING: Duration = Duration::from_mins(1);
 /// How often one that is to be let go of is looked at.
 const LET_GO: Duration = Duration::from_secs(1);
 /// How often a phone that does not answer at first is tried, and how long
@@ -204,13 +207,17 @@ impl Server {
         polled: &File,
         wakes: &OwnedFd,
     ) -> io::Result<()> {
+        let mut look = LOOK;
         loop {
             let mut used = shared.take();
-            let is_open = match used.phone.follow().and_then(|()| used.phone.look_again()) {
+            let followed = used.phone.follow().and_then(|()| used.phone.look_again());
+            // It may answer the next time.
+            look = match followed {
                 Err(Error::Unplugged) => return Ok(()),
-                // It may answer the next time.
-                _ => !used.phone.storages().is_empty(),
+                Err(Error::TimedOut) => (2 * look).min(LOOK_AT_HANGING),
+                _ => LOOK,
             };
+            let is_open = !used.phone.storages().is_empty();
             let is_at_work = used.is_at_work();
             drop(used);
             let time = {
@@ -224,7 +231,7 @@ impl Server {
                     held.said.is_open = is_open;
                     self.changed(&state);
                 }
-                if lets_go { Some(LET_GO) } else { (!is_open).then_some(LOOK) }
+                if lets_go { Some(LET_GO) } else { (!is_open).then_some(look) }
             };
             let mut fds = [
                 PollFd::new(polled.as_fd(), libc::POLLIN),
@@ -244,15 +251,11 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// What accept(2) fails with.
+    /// When `listener` cannot be waited at.
     pub fn answer(&self, listener: &UnixListener) -> io::Result<()> {
         listener.set_nonblocking(false)?;
         loop {
-            let stream = match listener.accept() {
-                Ok((stream, _)) => stream,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            };
+            let stream = next_connection(listener, crate::report);
             self.state().connections += 1;
             let server = self.clone();
             thread::spawn(move || {

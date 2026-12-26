@@ -14,7 +14,7 @@
 //! round, it is reset, and the session has to be opened again. Either way
 //! the next operation finds a device that listens.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::pipe::{About, Fault, Pipe, TRANSFER};
 use crate::ptp::{self, HEADER, Header, Kind, PARAMETERS, UNKNOWN, event, operation, response};
@@ -27,8 +27,9 @@ const LIMIT: Duration = Duration::from_secs(12);
 const SILENCE: Duration = Duration::from_millis(200);
 /// How many transfers of what it still sends are thrown away.
 const LEFTOVERS: usize = 64;
-/// How often it is asked whether it listens again, and how long apart.
-const LOOKS: usize = 50;
+/// How long it is waited for until it listens again, and how long apart it
+/// is asked whether it does.
+const BACK_WITHIN: Duration = Duration::from_secs(5);
 const BETWEEN_LOOKS: Duration = Duration::from_millis(100);
 /// What is left of a file that is no longer wanted is received rather than
 /// taken back, up to this many bytes: not every device takes a transaction
@@ -497,7 +498,9 @@ impl<P: Pipe> Session<P> {
     }
 
     /// Gets the device to listen again after `fault`, and says what that
-    /// makes of the operation.
+    /// makes of the operation. The computer's keyboard and disks may wait
+    /// with each request, so one that does not answer the first is asked no
+    /// other: the next operation opens a session anew.
     fn recover(&mut self, fault: Fault) -> Error {
         self.held = None;
         let error = match fault {
@@ -505,22 +508,26 @@ impl<P: Pipe> Session<P> {
             Fault::TimedOut => Error::TimedOut,
             Fault::Refused | Fault::Broken => Error::Broken,
         };
+        let until = Instant::now() + BACK_WITHIN;
         if fault != Fault::Refused {
             let mut taken_back = event::CANCEL_TRANSACTION.to_le_bytes().to_vec();
             taken_back.extend(self.transaction.to_le_bytes());
             // A device that does not know the request still falls silent.
-            if self.pipe.request(request::CANCEL, &taken_back) == Err(Fault::Unplugged) {
-                return Error::Unplugged;
+            match self.pipe.request(request::CANCEL, &taken_back) {
+                Err(Fault::Unplugged) => return Error::Unplugged,
+                Err(Fault::TimedOut) => return self.given_up(error),
+                _ => {}
             }
             self.pipe.limit(SILENCE);
             let mut thrown_away = vec![0; TRANSFER];
-            let silent = (0..LEFTOVERS).any(|_| self.pipe.receive(&mut thrown_away).is_err());
+            let mut left = (0..LEFTOVERS).take_while(|_| Instant::now() < until);
+            let silent = left.any(|_| self.pipe.receive(&mut thrown_away).is_err());
             self.pipe.limit(LIMIT);
             if !silent {
                 return self.reset(error);
             }
         }
-        for _ in 0..LOOKS {
+        while Instant::now() < until {
             let mut status = [0; 32];
             match self.pipe.answer(request::STATUS, &mut status) {
                 Ok(count) if count >= 4 => {
@@ -536,7 +543,8 @@ impl<P: Pipe> Session<P> {
                 // It does not know the request, which not all do.
                 Ok(_) | Err(Fault::Refused) => return error,
                 Err(Fault::Unplugged) => return Error::Unplugged,
-                Err(_) => break,
+                Err(Fault::TimedOut) => return self.given_up(error),
+                Err(Fault::Broken) => break,
             }
         }
         self.reset(error)
@@ -544,11 +552,19 @@ impl<P: Pipe> Session<P> {
 
     /// Has the device start over, its session with it.
     fn reset(&mut self, error: Error) -> Error {
-        self.is_open = false;
-        if self.pipe.request(request::RESET, &[]) == Err(Fault::Unplugged) {
-            return Error::Unplugged;
+        match self.pipe.request(request::RESET, &[]) {
+            Err(Fault::Unplugged) => return Error::Unplugged,
+            Err(Fault::TimedOut) => {}
+            _ => {
+                let _ = self.pipe.clear();
+            }
         }
-        let _ = self.pipe.clear();
+        self.given_up(error)
+    }
+
+    /// Leaves the session, which the device may have lost.
+    fn given_up(&mut self, error: Error) -> Error {
+        self.is_open = false;
         error
     }
 }

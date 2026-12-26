@@ -54,7 +54,7 @@ fn run(before: u64) -> io::Result<()> {
     let listener = UnixListener::from(fd::handed_down(LISTENER)?);
     let link = UnixStream::from(fd::handed_down(LINK)?);
     let owner = Who { uid: process::uid(), gid: process::gid() };
-    let tree = Tree::new(owner, first_node(before));
+    let tree = Tree::new(owner, first_node(before)).reports(report);
     let server = Server::new(tree.clone(), owner);
     ends_with(move || served(&tree, connection));
     let answers = server.clone();

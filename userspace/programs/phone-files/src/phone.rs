@@ -33,8 +33,15 @@ pub use writing::Access;
 
 /// Apple's USB number.
 const APPLE: u16 = 0x05ac;
-/// The most bytes of a list or a description.
-const DATASET: usize = 64 << 20;
+/// The most bytes of a list, and of a description of one thing.
+const LIST: usize = 64 << 20;
+const DATASET: usize = 1 << 20;
+/// The most objects of a folder, the most that are known of a device, and
+/// the most storages. One that names more is not believed: they would only
+/// fill the memory.
+const FOLDER_MAX: usize = 1 << 18;
+const OBJECTS_MAX: usize = 1 << 20;
+const STORAGES_MAX: usize = 64;
 /// The most bytes of a small picture.
 const THUMB: usize = 8 << 20;
 /// From how many objects on a folder's are asked for all at once.
@@ -79,6 +86,9 @@ pub struct Object {
     pub is_folder: bool,
     /// Its bytes.
     pub size: u64,
+    /// Whether that is so. PTP has no words for a file of 4 GiB or more, and
+    /// not every device has others for it.
+    pub has_size: bool,
     /// When it was taken or made, in seconds from 1970, if it says.
     pub taken: Option<i64>,
     /// When it was changed last, likewise.
@@ -346,6 +356,9 @@ impl<P: Pipe> Phone<P> {
         self.follow_news()?;
         if !self.folders.contains_key(&folder) {
             let mut said = self.asked_folder(folder)?;
+            if self.objects.len() + said.len() > OBJECTS_MAX {
+                return Err(Error::Broken);
+            }
             // Two of one name keep theirs from one time to the next.
             said.sort_by_key(|&(handle, _)| handle);
             self.folders.insert(folder, BTreeMap::new());
@@ -384,8 +397,12 @@ impl<P: Pipe> Phone<P> {
     }
 
     /// Has an open session. A new one may number the objects anew, so those
-    /// that are known are forgotten.
-    fn ready(&mut self) -> Result<(), Error> {
+    /// that are known are forgotten, and it is another [`Phone::era`].
+    ///
+    /// # Errors
+    ///
+    /// Why there is none.
+    pub fn ready(&mut self) -> Result<(), Error> {
         if !self.session.is_open() {
             if !self.objects.is_empty() {
                 self.era = self.era.wrapping_add(1);
@@ -395,6 +412,14 @@ impl<P: Pipe> Phone<P> {
             self.session.open()?;
         }
         Ok(())
+    }
+
+    /// That `handle` is an object of the session that is open: one of an
+    /// earlier session may be another file by now.
+    fn known(&mut self, handle: u32) -> Result<(), Error> {
+        self.ready()?;
+        let is_known = self.objects.contains_key(&handle);
+        is_known.then_some(()).ok_or(Error::Said(response::INVALID_OBJECT_HANDLE))
     }
 
     fn forget_all(&mut self) {
@@ -429,6 +454,7 @@ impl<P: Pipe> Phone<P> {
             name: name.clone(),
             is_folder: info.format == format::ASSOCIATION,
             size: info.size,
+            has_size: info.size != u64::from(UNKNOWN) && i64::try_from(info.size).is_ok(),
             taken: dates::seconds(&info.taken),
             changed: dates::seconds(&info.changed),
         };
@@ -498,7 +524,7 @@ impl<P: Pipe> Phone<P> {
         self.ready()?;
         let ids = self.asked_numbers(operation::GET_STORAGE_IDS, &[])?;
         let mut storages: Vec<Storage> = Vec::new();
-        for id in ids {
+        for id in ids.into_iter().take(STORAGES_MAX) {
             // One with no card in it has no number below.
             if id & 0xffff == 0 || storages.iter().any(|storage| storage.id == id) {
                 continue;
@@ -584,14 +610,12 @@ impl<P: Pipe> Phone<P> {
             return Ok(None);
         }
         let asked = [folder.handle, 0, mtp::EVERY_PROPERTY, 0, 1];
-        let bytes = match self.session.fetch(mtp::operation::GET_OBJECT_PROP_LIST, &asked, DATASET)
-        {
+        let bytes = match self.session.fetch(mtp::operation::GET_OBJECT_PROP_LIST, &asked, LIST) {
             Ok(bytes) => bytes,
-            Err(Error::Unplugged) => return Err(Error::Unplugged),
-            Err(_) => {
+            Err(error) => {
                 self.lists_at_once = false;
-                self.ready()?;
-                return Ok(None);
+                // In a new session the folder may have another number.
+                return if self.session.is_open() { Ok(None) } else { Err(error) };
             }
         };
         let said = read_list(&bytes, folder, handles);
@@ -619,11 +643,15 @@ impl<P: Pipe> Phone<P> {
     }
 
     fn asked_handles(&mut self, storage: u32, parent: u32) -> Result<Vec<u32>, Error> {
-        self.asked_numbers(operation::GET_OBJECT_HANDLES, &[storage, 0, parent])
+        let asked = [storage, 0, parent];
+        let mut handles = self.asked_numbers(operation::GET_OBJECT_HANDLES, &asked)?;
+        handles.sort_unstable();
+        handles.dedup();
+        if handles.len() > FOLDER_MAX { Err(Error::Broken) } else { Ok(handles) }
     }
 
     fn asked_numbers(&mut self, operation: u16, parameters: &[u32]) -> Result<Vec<u32>, Error> {
-        let bytes = self.session.fetch(operation, parameters, DATASET)?;
+        let bytes = self.session.fetch(operation, parameters, LIST)?;
         Reader::new(&bytes).u32s().ok_or(Error::Broken)
     }
 }

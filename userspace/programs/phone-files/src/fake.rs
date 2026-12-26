@@ -52,8 +52,16 @@ pub struct Item {
     pub is_folder: bool,
     /// What is in it.
     pub bytes: Vec<u8>,
+    /// How long it says that is, if not as long as it is.
+    pub size: Option<u64>,
     /// When it was taken and changed, as the phone says it.
     pub date: &'static str,
+}
+
+impl Item {
+    fn size(&self) -> u64 {
+        self.size.unwrap_or(self.bytes.len() as u64)
+    }
 }
 
 /// The phone.
@@ -89,6 +97,8 @@ pub struct Fake {
     /// It sends nonsense from the operation of this number on, until it is
     /// reset.
     pub babbles: Option<u16>,
+    /// It says that each folder holds so many objects, which it has not.
+    pub lists: Option<u32>,
     /// The operations it was asked, in order.
     pub asked: Vec<u16>,
     /// The packets of events that wait.
@@ -157,6 +167,7 @@ impl Fake {
             is_silent: None,
             is_late: None,
             babbles: None,
+            lists: None,
             asked: Vec::new(),
             events: VecDeque::new(),
             resets: 0,
@@ -205,7 +216,7 @@ impl Fake {
         self.next += 1;
         let (name, bytes) = (name.to_owned(), bytes.to_vec());
         let date = "20261220T101112Z";
-        self.items.insert(handle, Item { parent, name, is_folder, bytes, date });
+        self.items.insert(handle, Item { parent, name, is_folder, bytes, size: None, date });
         handle
     }
 
@@ -228,7 +239,7 @@ impl Fake {
         Some(ObjectInfo {
             storage: STORAGE,
             format: if item.is_folder { format::ASSOCIATION } else { 0x3801 },
-            size: item.bytes.len() as u64,
+            size: item.size(),
             parent: item.parent,
             name: item.name.clone(),
             taken: item.date.to_owned(),
@@ -377,7 +388,10 @@ impl Fake {
                     folder => parent == folder,
                 };
                 let there = self.items.iter().filter(|(_, item)| is_wanted(item.parent));
-                let handles: Vec<u32> = there.map(|(&handle, _)| handle).collect();
+                let handles: Vec<u32> = match self.lists {
+                    Some(count) => (1..=count).collect(),
+                    None => there.map(|(&handle, _)| handle).collect(),
+                };
                 let writer = Writer::default().u32(handles.len() as u32);
                 let bytes = handles.into_iter().fold(writer, Writer::u32).done();
                 self.data(header, &bytes);
@@ -417,7 +431,7 @@ impl Fake {
                 self.data(header, &bytes);
             }
             mtp::operation::GET_OBJECT_PROP_VALUE => {
-                let size = self.items.get(&of(0)).map_or(0, |item| item.bytes.len() as u64);
+                let size = self.items.get(&of(0)).map_or(0, Item::size);
                 self.data(header, &size.to_le_bytes());
             }
             operation::GET_OBJECT

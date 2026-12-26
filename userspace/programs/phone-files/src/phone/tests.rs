@@ -332,7 +332,7 @@ fn a_camera_is_read_and_deleted_from() {
     assert_eq!(phone.access(STORAGE), Access::Delete);
     assert_eq!(phone.access(7), Access::Read, "none there");
     assert_eq!(phone.thumb(handle).unwrap(), b"abc");
-    phone.delete(handle).unwrap();
+    phone.pipe().items.clear();
     assert_eq!(phone.delete(handle), Ok(()), "gone is gone");
     assert!(listed(&mut phone, TOP_FOLDER).is_empty());
 }
@@ -349,4 +349,16 @@ fn a_session_that_was_lost_is_opened_anew_with_nothing_known() {
     assert_eq!(phone.read(handle, 0, &mut [0; 3]), Err(Error::Broken), "it may be another now");
     phone.names(TOP_FOLDER).unwrap();
     assert_eq!(phone.read(handle, 0, &mut [0; 3]), Ok(3));
+}
+
+#[test]
+fn a_folder_with_more_than_there_can_be_is_refused() {
+    let mut fake = Fake::android();
+    let folder = fake.folder(0, "Camera");
+    let handles = u32::try_from(FOLDER_MAX).unwrap() + 1;
+    fake.lists = Some(handles);
+    let mut phone = open(fake);
+    assert_eq!(phone.names(within(folder)).unwrap_err(), Error::Broken);
+    assert_eq!(count(&mut phone, mtp::operation::GET_OBJECT_PROP_LIST), 0);
+    assert_eq!(count(&mut phone, operation::GET_OBJECT_INFO), 0);
 }
