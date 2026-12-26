@@ -307,10 +307,6 @@ impl ListSource for Cells {
         self.list.renames()
     }
 
-    fn selects_several(&self) -> bool {
-        self.list.selects_several()
-    }
-
     fn item_name(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Text> {
         self.list.row_name(owner, &Self::grid_of(snapshot)?.items, item)
     }

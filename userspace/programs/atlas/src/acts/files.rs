@@ -258,26 +258,24 @@ impl Atlas {
         let chosen = self.used().chosen_items();
         match &chosen[..] {
             [] => {}
-            [item] => {
-                let path = item.path(self.used().path().unwrap_or("/"));
-                let place = self.common.get().places().place(&path);
-                if let Some(warning) = place.and_then(Place::before_renaming) {
-                    let key = item.key.clone();
-                    self.question = Some(Question::RenamePlace { warning, key });
-                } else {
-                    cx.edit_row(self.used().list(), item.key.clone());
-                }
-            }
+            [item] => cx.edit_row(self.used().list(), item.key.clone()),
             _ => self.rename_several(&chosen, cx),
         }
     }
 
-    /// The row `key` of the pane in use was given the name `name`.
+    /// The row `key` of the pane in use was given the name `name`, which a
+    /// folder that programs look for gets once the person agrees.
     pub(crate) fn renamed(&mut self, key: &Name, name: &str, cx: &mut Cx<Atlas>) {
         let pane = self.used();
         let (Some(folder), Some(item)) = (pane.path(), pane.get(key)) else { return };
-        if *name != *item.name {
-            let item = item.planned(folder, Some(join(folder, name)));
+        if *name == *item.name {
+            return;
+        }
+        let item = item.planned(folder, Some(join(folder, name)));
+        let place = self.common.get().places().place(&item.path);
+        if let Some(warning) = place.and_then(Place::before_renaming) {
+            self.question = Some(Question::RenamePlace { warning, item });
+        } else {
             self.ask(&Act::Rename, vec![item], cx);
         }
     }

@@ -188,7 +188,8 @@ fn card(_: &Cards, id: &u32) -> Element<Icon> {
     if *id == 2 {
         return text(Text::verbatim("Card\nof\nthree")).into_element();
     }
-    button(Icon::Hide(*id)).accessible_name(Text::verbatim("Hide")).height(Length::Fill)
+    let hide = button(Icon::Hide(*id)).content(text(Text::verbatim("Hide")));
+    hide.accessible_name(Text::verbatim("Hide")).height(Length::Fill)
 }
 
 impl Component for Cards {

@@ -14,7 +14,6 @@ use dukui_render::geometry::{Rect, Size};
 
 use super::{TestApp, Variants};
 use crate::access::Role;
-use crate::command::AnyCommand;
 use crate::dialog::{Default, Dialog, Order, dialog, order, task_dialog};
 use crate::element::IntoElement;
 use crate::layout::{Arrangement, arrange};
@@ -131,6 +130,8 @@ enum Shows {
     Danger,
     Task,
     Picture,
+    /// Answers that name what they are about.
+    Answers,
     /// More than a small screen shows.
     Long,
     Wide,
@@ -177,6 +178,13 @@ impl Editor {
                     .button(Doc::Wipe)
                     .on_cancel(Doc::KeepOpen)
                     .cancel_words(Text::verbatim("Keep it")),
+            ),
+            Shows::Answers => Some(
+                task_dialog(Text::verbatim("Close the letter?"))
+                    .answer(Text::verbatim("Throw the letter away"), Doc::Discard)
+                    .destructive()
+                    .answer(Text::verbatim("Save the letter"), Doc::Save)
+                    .on_cancel(Doc::KeepOpen),
             ),
             Shows::Long => {
                 let field = |name| {
@@ -282,8 +290,7 @@ fn the_first_button_is_the_default_and_the_style_orders_the_row() {
 
 #[test]
 fn a_button_marked_primary_leads_the_row_and_is_the_default() {
-    let buttons = [(&Doc::Save as &dyn AnyCommand, false), (&Doc::Discard, true)];
-    let ordered = order(buttons.into_iter(), true);
+    let ordered = order([(false, false), (false, true)].into_iter(), true);
     assert_eq!(ordered, Order { listed: vec![1, 0], default: Default::Button(1) });
 }
 
@@ -291,24 +298,20 @@ fn a_button_marked_primary_leads_the_row_and_is_the_default() {
 fn a_destructive_button_is_never_the_default_even_when_marked() {
     crate::log::take();
     let marked = std::panic::catch_unwind(|| {
-        order([(&Doc::Wipe as &dyn AnyCommand, true), (&Doc::Save, false)].into_iter(), true)
+        order([(true, true), (false, false)].into_iter(), true);
     });
     // A debug build says so by panicking, a release build by its log.
     assert!(marked.is_err() || crate::log::take().len() == 1);
-    let ordered =
-        order([(&Doc::Wipe as &dyn AnyCommand, false), (&Doc::Save, false)].into_iter(), true);
+    let ordered = order([(true, false), (false, false)].into_iter(), true);
     assert_eq!(ordered.default, Default::Button(1));
     assert_eq!(ordered.listed, vec![1, 0]);
 }
 
 #[test]
 fn a_dialog_of_destructive_choices_has_cancel_as_its_default() {
-    let ordered = order([(&Doc::Wipe as &dyn AnyCommand, false)].into_iter(), true);
+    let ordered = order([(true, false)].into_iter(), true);
     assert_eq!(ordered, Order { listed: vec![0], default: Default::Cancel });
-    assert_eq!(
-        order([(&Doc::Wipe as &dyn AnyCommand, false)].into_iter(), false).default,
-        Default::None
-    );
+    assert_eq!(order([(true, false)].into_iter(), false).default, Default::None);
 }
 
 #[test]
@@ -667,6 +670,19 @@ fn a_dialog_says_in_its_own_words_what_stays_as_it_is() {
     app.click(Role::Button, "Keep it");
     assert_eq!(ran(), ["doc.keep-open"]);
     app.expect_none(Role::Button, "Cancel");
+}
+
+#[test]
+fn an_answer_says_its_own_words_and_one_marked_destructive_is_no_default() {
+    let mut app = editor(Shows::Answers);
+    app.show();
+    assert_eq!(focused(&mut app).as_deref(), Some("Save the letter"));
+    app.press("Enter");
+    assert_eq!(ran(), ["doc.save"]);
+    drop(app);
+    let mut app = editor(Shows::Answers);
+    app.click(Role::Button, "Throw the letter away");
+    assert_eq!(ran(), ["doc.discard"]);
 }
 
 #[test]

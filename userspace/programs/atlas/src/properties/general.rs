@@ -15,16 +15,18 @@ use dukui::time::Date;
 use file_kit::kinds::{self, Kind};
 use file_kit::list::What;
 use file_kit::names;
-use file_kit::places::Where;
-use file_work::plan::Act;
+use file_kit::places::{Place, Where};
+use file_work::plan::{Act, Item};
 use file_work::{join, split};
 
 use super::facts::{self, Origin, Target, Thing};
+use super::front::Front;
 use super::parts::{Row, fact, facts, link, pressed};
 use super::work::After;
 use super::{Properties, PropertiesCommand, Sum, checksum};
 use crate::look::{Sign, app_icon, sign, sized};
 use crate::pane::Left;
+use crate::questions::Question;
 use crate::window::Atlas;
 
 /// How large the icon beside the name is, in points.
@@ -83,7 +85,8 @@ impl Properties {
     }
 
     /// Gives the file the name that was typed, if it can have it. A name
-    /// that cannot be given stays in the field, with why under it.
+    /// that cannot be given stays in the field, with why under it. A folder
+    /// that programs look for gets another once the person agrees.
     pub(super) fn rename(&mut self, cx: &mut Cx<Properties>) {
         if matches!(self.subject, super::Subject::Drive(_)) {
             self.rename_drive(cx);
@@ -95,12 +98,24 @@ impl Properties {
             self.typed = None;
             return;
         }
-        if self.wrong_name(thing).is_some() || self.work.renames() {
+        // The field loses the keyboard to the question as well.
+        if self.wrong_name(thing).is_some() || self.work.renames() || self.front.is_some() {
             return;
         }
-        let to = join(thing.folder().unwrap_or("/"), typed);
-        let item = thing.item(Some(to.clone()));
-        self.ask(Act::Rename, vec![item], After::Renamed(to), cx);
+        let item = thing.item(Some(join(thing.folder().unwrap_or("/"), typed)));
+        let place = self.common.get().places().place(&item.path);
+        if let Some(warning) = place.and_then(Place::before_renaming) {
+            self.front = Some(Front::Asks(Question::RenamePlace { warning, item }));
+        } else {
+            self.give_name(item, cx);
+        }
+    }
+
+    /// Has `item` moved to the path that it is to have.
+    pub(super) fn give_name(&mut self, item: Item, cx: &mut Cx<Properties>) {
+        if let Some(to) = item.to.clone() {
+            self.ask(Act::Rename, vec![item], After::Renamed(to), cx);
+        }
     }
 
     /// The kind, and what only a link or an app has.
