@@ -21,6 +21,7 @@ use file_work::said::{Checked, Ended, How, Left, Why};
 use super::rights::PropertiesLevel;
 use super::{Accounts, Of, Properties, PropertiesCommand, PropertiesPage};
 use crate::common::Common;
+use crate::insides::{Insides, shows};
 use crate::pictured::Pictured;
 use crate::scratch::Scratch;
 use file_work::testing::Played;
@@ -461,6 +462,24 @@ fn a_version_is_looked_at_before_it_is_put_back_and_that_can_be_undone() {
     app.click(Role::Button, "Undo");
     app.settle();
     assert!(std::iter::from_fn(|| docd.asked_yet()).any(|ask| matches!(ask, Ask::Undo { .. })));
+}
+
+#[test]
+fn the_preview_of_a_version_shows_what_was_in_it_and_that_of_now_what_is() {
+    let scratch = letters();
+    let (insides, docd) = Insides::in_home(&scratch);
+    insides.put_text(scratch.path("was-1798034400/letter.odt"), "As it was");
+    insides.put_text(scratch.path("now/letter.odt"), "As it is");
+    let common = scratch.common().served_by(docd);
+    let of = Of::Files(vec![scratch.path("now/letter.odt")]);
+    let page = PropertiesPage::Earlier;
+    let mut app = window_with(common, page, &scratch, of, &no_docd(&scratch));
+    app.click(Role::Button, "Preview");
+    shows(&mut app, 1, "letter.odt", "As it was");
+    app.window(0);
+    app.click(Role::ListItem, "Now, December 6, 2019");
+    app.click(Role::Button, "Preview");
+    shows(&mut app, 2, "letter.odt", "As it is");
 }
 
 #[test]
