@@ -569,6 +569,13 @@ impl Write {
     }
 }
 
+/// Makes `known` what it is `now`, and tells whether it was something else.
+fn becomes<T: PartialEq>(known: &mut T, now: T) -> bool {
+    let is_new = *known != now;
+    *known = now;
+    is_new
+}
+
 impl Common {
     /// Does what `command` says, and tells whether a window may look another
     /// way for it. Much of what is heard is what was known: the room on a
@@ -633,28 +640,30 @@ impl Common {
             CommonCommand::DriveSaid(name) => self.asking.let_go(&name),
             CommonCommand::Emptied(name, step) => self.emptied(&name, &step, cx),
             CommonCommand::Jobs(news) => {
-                self.jobs.hear(news);
+                let is_new = self.jobs.hear(news);
                 self.drives.ask_room();
-                for asked in self.asking.whose_work_ended(&self.jobs) {
+                let ended = self.asking.whose_work_ended(&self.jobs);
+                let any_ended = !ended.is_empty();
+                for asked in ended {
                     self.ask_drive(Asked { at: At::UnderWay, ..asked }, cx);
                 }
+                return is_new || any_ended;
             }
-            CommonCommand::Back(back) => self.back = *back,
+            CommonCommand::Back(back) => return becomes(&mut self.back, *back),
             CommonCommand::Templates(own) => {
-                self.templates = Template::of_the_system().into_iter().chain(own).collect();
+                let all = Template::of_the_system().into_iter().chain(own).collect();
+                return becomes(&mut self.templates, all);
             }
             CommonCommand::AppsChanged => {
                 self.read_apps(cx);
                 Common::read_openers(cx);
                 return false;
             }
-            CommonCommand::Openers(Some(openers)) if openers != self.openers => {
-                self.openers = openers;
-            }
+            CommonCommand::Openers(Some(openers)) => return becomes(&mut self.openers, openers),
             // When they cannot be read, those that were known open files as
             // well as before.
-            CommonCommand::Openers(_) => return false,
-            CommonCommand::Apps(news) => self.apps.hear(news),
+            CommonCommand::Openers(None) => return false,
+            CommonCommand::Apps(news) => return self.apps.hear(news),
             CommonCommand::Cut(paths) => self.cut = paths.into_iter().collect(),
             CommonCommand::Written(done) => return self.written(done, cx),
             CommonCommand::Read => self.unwritten = None,

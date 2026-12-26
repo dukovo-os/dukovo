@@ -422,6 +422,21 @@ fn the_list_of_jobs_follows_and_says_how_far_all_are() {
 }
 
 #[test]
+fn a_list_that_is_as_it_was_is_no_change() {
+    let mut jobs = Jobs::default();
+    assert!(!jobs.hear(JobsNews::All(Vec::new())), "most of the time there are none");
+    assert!(jobs.hear(JobsNews::All(vec![row(1, State::Running)])));
+    assert!(!jobs.hear(JobsNews::All(vec![row(1, State::Running)])));
+    assert!(!jobs.hear(JobsNews::Row(Box::new(row(1, State::Running)))));
+    assert!(jobs.hear(JobsNews::Row(Box::new(row(1, State::Waiting)))));
+    assert!(jobs.hear(JobsNews::Off(1)));
+    assert!(!jobs.hear(JobsNews::Off(1)));
+    assert!(jobs.hear(JobsNews::Off(2)), "it is known to be over from now on");
+    assert!(jobs.hear(JobsNews::Away));
+    assert!(!jobs.hear(JobsNews::Away));
+}
+
+#[test]
 fn a_job_that_is_off_the_list_is_told_from_one_that_is_not_on_it_yet() {
     let mut jobs = Jobs::default();
     assert!(!jobs.is_off(1));

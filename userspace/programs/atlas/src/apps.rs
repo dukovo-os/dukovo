@@ -138,8 +138,11 @@ impl Apps {
         move || News(folders.map(|folder| all(&folder, &home)))
     }
 
-    /// Takes what was read.
-    pub fn hear(&mut self, news: News) {
+    /// Takes what was read, and tells whether anything of it is new.
+    pub fn hear(&mut self, news: News) -> bool {
+        if self.found == news.0 {
+            return false;
+        }
         for (known, mut found) in self.found.iter_mut().zip(news.0) {
             for (name, app) in &mut found {
                 // One that is as it was keeps its icon, or each app that is
@@ -150,6 +153,7 @@ impl Apps {
             }
             *known = found;
         }
+        true
     }
 
     /// The app with the bundle's ID `id`, the person's own before everyone's.
@@ -226,7 +230,8 @@ mod tests {
         }
         scratch.write("applications/half/manifest.json", "{");
         let mut apps = Apps::new(&scratch.path(""));
-        apps.hear(apps.look()());
+        assert!(apps.hear(apps.look()()));
+        assert!(!apps.hear(apps.look()()), "they are what they were");
         let own = scratch.path("applications");
         let named = |name| apps.get(&own, name).map(|app| app.name.as_str());
         assert_eq!(named("notes"), Some("Notes"));

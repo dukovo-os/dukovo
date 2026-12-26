@@ -197,14 +197,14 @@ fn a_pipe_is_not_read() {
     assert_eq!(workers.picture(&from, "", 8), Err(Nothing::Unknown));
 }
 
-/// Workers whose process ended while it waited, for the first `gone`, and a
-/// count of all that were started.
-fn some_gone(gone: usize) -> (Workers, Arc<AtomicUsize>) {
+/// Workers of which the process of the second ended while it waited, if
+/// `is_one_gone`, and a count of all that were started.
+fn counted(is_one_gone: bool) -> (Workers, Arc<AtomicUsize>) {
     let started = Arc::new(AtomicUsize::new(0));
     let honest = says(Said::Inside(Answer::Nothing(Nothing::Unknown)), &[]);
     let count = started.clone();
     let start = move || {
-        if count.fetch_add(1, Ordering::Relaxed) < gone {
+        if count.fetch_add(1, Ordering::Relaxed) == 1 && is_one_gone {
             return Ok(Worker::played(UnixStream::pair()?.0));
         }
         (honest.start)()
@@ -214,18 +214,27 @@ fn some_gone(gone: usize) -> (Workers, Arc<AtomicUsize>) {
 
 #[test]
 fn as_many_wait_as_are_wanted_and_a_new_one_takes_the_place_of_one_that_is_gone() {
-    let (workers, started) = some_gone(0);
-    workers.keep_ready(2);
-    assert_eq!((workers.spare().len(), started.load(Ordering::Relaxed)), (2, 2));
-    assert_eq!(workers.picture(&file(), "", 8), Err(Nothing::Unknown));
-    assert_eq!((workers.spare().len(), started.load(Ordering::Relaxed)), (2, 3));
-    workers.keep_ready(0);
-    assert_eq!(workers.spare().len(), 0);
-    assert_eq!(workers.picture(&file(), "", 8), Err(Nothing::Unknown));
-    assert_eq!((workers.spare().len(), started.load(Ordering::Relaxed)), (0, 4));
+    let wait_of = |(workers, started): &(Workers, Arc<AtomicUsize>)| {
+        (workers.spare().len(), started.load(Ordering::Relaxed))
+    };
+    let asked = |workers: &Workers| workers.picture(&file(), "", 8);
 
-    let (workers, started) = some_gone(1);
-    workers.keep_ready(1);
-    assert_eq!(workers.picture(&file(), "", 8), Err(Nothing::Unknown));
-    assert_eq!((workers.spare().len(), started.load(Ordering::Relaxed)), (1, 3));
+    let all = counted(false);
+    all.0.keep_ready(1);
+    assert_eq!(wait_of(&all), (0, 0), "nothing was asked yet");
+    assert_eq!(asked(&all.0), Err(Nothing::Unknown));
+    assert_eq!(wait_of(&all), (1, 2));
+    assert_eq!(asked(&all.0), Err(Nothing::Unknown));
+    assert_eq!(wait_of(&all), (1, 3));
+    all.0.keep_ready(0);
+    assert_eq!(wait_of(&all), (0, 3));
+    assert_eq!(asked(&all.0), Err(Nothing::Unknown));
+    assert_eq!(wait_of(&all), (0, 4));
+
+    let one_gone = counted(true);
+    one_gone.0.keep_ready(1);
+    for _ in 0..2 {
+        assert_eq!(asked(&one_gone.0), Err(Nothing::Unknown));
+    }
+    assert_eq!(wait_of(&one_gone), (1, 4));
 }
