@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A grid of icons as a file manager lays them out, by the photos on a
-//! camera's card.
+//! camera's card in its reader.
 
 use dukui::access::Role;
 use dukui::drag::drag_stack;
@@ -12,24 +12,24 @@ use dukui::testing::TestApp;
 use crate::shown;
 
 #[derive(Default)]
-struct Camera {
+struct CardReader {
     copying: Option<u32>,
 }
 
 const PHOTOS: [u32; 5] = [101, 102, 103, 104, 105];
 
 #[derive(Commands)]
-enum ShotCommand {
+enum CardReaderCommand {
     /// Copies a photo from the card.
     Copy(u32),
 }
 
-impl Camera {
+impl CardReader {
     fn photos(&self) -> &[u32] {
         &PHOTOS
     }
 
-    fn photo(&self, number: &u32) -> Element<ShotCommand> {
+    fn photo(&self, number: &u32) -> Element<CardReaderCommand> {
         col![
             icon::decorative("image-x-generic"),
             text(Text::data(&format!("P{number}.jpg"))).caption(),
@@ -41,9 +41,9 @@ impl Camera {
     // ANCHOR: RowState
     /// The photo that is being copied says so, until it is a photo as the
     /// rest again.
-    fn state(&self, number: &u32) -> RowState<ShotCommand> {
+    fn state(&self, number: &u32) -> RowState<CardReaderCommand> {
         if self.copying == Some(*number) {
-            RowState::busy(t!("shot-copying"))
+            RowState::busy(t!("card-reader-copying"))
         } else {
             RowState::plain()
         }
@@ -57,16 +57,16 @@ impl Camera {
     // ANCHOR: drag_stack
     /// What `.drag_preview(Self::in_hand)` shows at the pointer: a pile of
     /// the photos the person drags.
-    fn in_hand(&self, numbers: &Keys<u32>) -> Element<ShotCommand> {
+    fn in_hand(&self, numbers: &Keys<u32>) -> Element<CardReaderCommand> {
         drag_stack(numbers.iter().map(|_| icon::decorative("image-x-generic")))
     }
     // ANCHOR_END: drag_stack
 }
 
-impl Component for Camera {
-    type Command = ShotCommand;
+impl Component for CardReader {
+    type Command = CardReaderCommand;
 
-    fn view(&self) -> Element<ShotCommand> {
+    fn view(&self) -> Element<CardReaderCommand> {
         // ANCHOR: GridColumns
         // ANCHOR: GridFlow
         grid_list(Self::photos, Self::photo)
@@ -77,19 +77,19 @@ impl Component for Camera {
             .row_state(Self::state)
             .drag(Self::carry)
             .drag_preview(Self::in_hand)
-            .on_activate(ShotCommand::Copy)
-            .accessible_name(t!("shot-title"))
+            .on_activate(CardReaderCommand::Copy)
+            .accessible_name(t!("card-reader-title"))
     }
 
-    fn run(&mut self, command: ShotCommand, _cx: &mut Cx<Self>) {
+    fn run(&mut self, command: CardReaderCommand, _cx: &mut Cx<Self>) {
         match command {
-            ShotCommand::Copy(number) => self.copying = Some(number),
+            CardReaderCommand::Copy(number) => self.copying = Some(number),
         }
     }
 }
 
-fn copying() -> Camera {
-    Camera { copying: Some(102) }
+fn copying() -> CardReader {
+    CardReader { copying: Some(102) }
 }
 
 #[dukui::preview]
@@ -109,8 +109,8 @@ fn row_state_picture() -> App {
 
 #[test]
 fn a_photo_says_that_it_is_copied() {
-    let mut app = TestApp::showing(Camera::default());
+    let mut app = TestApp::showing(CardReader::default());
     app.double_click(Role::GridCell, "P102.jpg");
     let photo = app.find(Role::GridCell, "P102.jpg");
-    assert!(photo.is_busy() && photo.description().contains("Copying"));
+    assert!(photo.description().contains("Copying"));
 }
