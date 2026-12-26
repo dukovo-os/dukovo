@@ -95,8 +95,10 @@ pub const CASE: Case = Case {
 const SHOWS_WITHIN: Duration = Duration::from_millis(200);
 const OPENED: usize = 4;
 
-/// How much of the screen's middle a window covers at the least, in percent.
-const WINDOW: usize = 20;
+/// How much of the screen's middle is another picture at the least once the
+/// chooser is there, in percent: its words, lines and pictures, as its ground
+/// has the color of the app's.
+const CHOOSER: usize = 10;
 
 /// How long a window may take to show or to go, the app to have a file, and
 /// how long a window takes no key after it came up over another program's.
@@ -226,7 +228,7 @@ fn chooser_shows(vm: &mut Vm) -> Result<Duration, String> {
     loop {
         let now = vm.screenshot()?;
         let took = from.elapsed();
-        if changed(&before, &now) > WINDOW {
+        if changed(&before, &now) > CHOOSER {
             return Ok(took);
         }
         if took > SHOWS {
