@@ -71,7 +71,7 @@ fn looks_inside(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         "mkdir -p {FOLDER}; cp /{}/*.svg {FOLDER}; echo the zeppelin lands >{TEXT}; \
          cp {TEXT} before; {}; logger made $?\n",
         userspace::WALLPAPERS_DIR,
-        as_root("snap create before")
+        as_root("snap create --name before /users")
     ))?;
     vm.expect("alice: made 0")?;
     opens_atlas(vm, alice)?;
