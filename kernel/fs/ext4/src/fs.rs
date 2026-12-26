@@ -459,6 +459,10 @@ impl FileSystem for Ext4Fs {
             || !self.inner.doomed.lock().is_empty()
     }
 
+    fn is_syncing(&self) -> bool {
+        self.inner.syncing.try_lock().is_none()
+    }
+
     fn shrink(&self, wanted: &mut Wanted) {
         self.inner.nodes.forget_ended(wanted);
         self.inner.cache.shrink(wanted);

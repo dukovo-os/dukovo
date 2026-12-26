@@ -211,6 +211,10 @@ impl FileSystem for FatFs {
             || self.inner.space.lock().fsinfo_dirty
     }
 
+    fn is_syncing(&self) -> bool {
+        self.inner.syncing.try_lock().is_none()
+    }
+
     fn shrink(&self, wanted: &mut Wanted) {
         self.inner.nodes.forget_ended(wanted);
         self.inner.cache.shrink(wanted);

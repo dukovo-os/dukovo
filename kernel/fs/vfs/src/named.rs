@@ -78,6 +78,12 @@ pub fn is_named(node: &dyn Node) -> bool {
     node.as_any().is::<Named>()
 }
 
+/// The directory that `node` shows some names of, if it is a [`Named`];
+/// `node` otherwise.
+pub fn whole(node: &NodeRef) -> &NodeRef {
+    node.as_any().downcast_ref::<Named>().map_or(node, |named| &named.inner)
+}
+
 /// `dir`, a directory something is made in or moved to under `name`:
 /// the directory itself if `dir` is a [`Named`] and `name` one of its
 /// names, for its filesystem to find its own node; refused if `name` is

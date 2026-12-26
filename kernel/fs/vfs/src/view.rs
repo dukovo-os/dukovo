@@ -56,7 +56,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use radix_sync::{Mutex, MutexGuard};
 
 use crate::mem::{self, KVec};
-use crate::mount::{Location, Mount, MountRef, Vfs};
+use crate::mount::{Location, Mount, MountRef, Vfs, has_changes, is_same};
 use crate::named::Named;
 use crate::path::{self, Component};
 use crate::tmpfs::Tmpfs;
@@ -1196,7 +1196,8 @@ impl crate::mount::Vfs {
 
     /// Syncs what the view `dir` is in shows, as sync(2) on a program whose
     /// root is a view means it: the filesystem of each place attached to it,
-    /// and each one mounted within those places; returns the first error.
+    /// and each one mounted within those places, if it has changes; returns
+    /// the first error.
     pub fn sync_view(&self, dir: &Location) -> Result<()> {
         // Copied out: a sync takes long, and the locks are the view's. Only
         // the filesystems, as a handle on a mount keeps it from being
@@ -1214,10 +1215,10 @@ impl crate::mount::Vfs {
         let mut first = Ok(());
         for (i, fs) in filesystems.iter().enumerate() {
             // Each filesystem once, however many places are on it.
-            if filesystems[..i].iter().any(|one| crate::KArc::ptr_eq(one, fs)) {
-                continue;
+            let is_done = filesystems[..i].iter().any(|one| is_same(one, fs));
+            if !is_done && has_changes(fs) {
+                first = first.and(fs.sync());
             }
-            first = first.and(fs.sync());
         }
         first
     }

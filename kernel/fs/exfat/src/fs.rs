@@ -363,6 +363,10 @@ impl FileSystem for ExfatFs {
         !self.inner.dirty.lock().is_empty() || self.inner.cache.is_dirty()
     }
 
+    fn is_syncing(&self) -> bool {
+        self.inner.syncing.try_lock().is_none()
+    }
+
     fn shrink(&self, wanted: &mut Wanted) {
         self.inner.nodes.forget_ended(wanted);
         self.inner.cache.shrink(wanted);

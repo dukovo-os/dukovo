@@ -27,7 +27,6 @@
 
 use alloc::sync::Weak;
 
-use radix_block::PAGE_SIZE;
 use radix_sync::{Mutex, MutexGuard};
 
 use crate::mem::{self, Alloc, KArc, KVec};
@@ -91,16 +90,14 @@ impl<K: Copy + Ord, N> Table<K, N> {
         self.entries.iter().any(|(key, node)| is_meant(*key) && node.strong_count() > 0)
     }
 
-    /// Forgets the nodes that ended; returns how many there were.
-    fn forget_ended(&mut self) -> usize {
-        let before = self.entries.len();
+    /// Forgets the nodes that ended.
+    fn forget_ended(&mut self) {
         self.entries.retain(|(_, node)| node.strong_count() > 0);
         self.full = (2 * self.entries.len()).max(FEW);
-        before - self.entries.len()
     }
 
-    /// Gives back the room of a table that was much larger, if there is
-    /// memory for a smaller one.
+    /// Moves the entries to a smaller table if this one was much larger.
+    /// Without the memory for one they stay.
     fn give_back_room(&mut self) {
         if self.entries.capacity() / 4 <= self.full {
             return;
@@ -140,10 +137,12 @@ impl<K: Copy + Ord, N> Nodes<K, N> {
         }
     }
 
-    /// Forgets the nodes that ended, for the memory they still take.
+    /// Forgets the nodes that ended, for the memory they still take. They
+    /// count for none of the pages `wanted`: a page comes free only where
+    /// nothing else in it is in use.
     pub fn forget_ended(&self, wanted: &mut Wanted) {
         if let Some(mut table) = wanted.hold(&self.0) {
-            wanted.count(table.forget_ended() * size_of::<N>() / PAGE_SIZE);
+            table.forget_ended();
         }
     }
 
@@ -251,11 +250,13 @@ mod tests {
 
     #[test]
     fn a_folder_that_is_looked_through_leaves_few_entries() {
-        let (table, nodes) = filled(300);
-        for number in 1000..11_000 {
+        // Many were in use at once, and few are now.
+        let (table, mut nodes) = filled(10_000);
+        nodes.truncate(100);
+        for number in 10_000..30_000 {
             table.lock().put(number, &node(number)).unwrap();
-            assert!(entries(&table) <= 600);
         }
+        assert!(entries(&table) <= 200);
         for node in &nodes {
             assert!(KArc::ptr_eq(&table.find(node.number).unwrap(), node));
         }
@@ -277,9 +278,7 @@ mod tests {
     fn nodes_that_ended_give_their_memory_when_it_is_short() {
         let (table, nodes) = filled(1000);
         drop(nodes);
-        let mut wanted = Wanted::new(1);
-        table.forget_ended(&mut wanted);
-        assert_eq!(wanted.dropped(), 1000 * size_of::<Node>() / PAGE_SIZE);
+        table.forget_ended(&mut Wanted::new(1));
         assert_eq!(entries(&table), 0);
     }
 

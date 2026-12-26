@@ -1171,6 +1171,10 @@ impl FileSystem for BtrfsFs {
             || !self.inner.reap.lock().is_empty()
     }
 
+    fn is_syncing(&self) -> bool {
+        self.inner.syncing.try_lock().is_none()
+    }
+
     /// Whether a commit is due: the oldest change the disk lacks is
     /// [`COMMIT_NS`] old, or more than [`DIRTY_PAGES_MAX`] pages wait, of
     /// files or of what is kept beside them.
