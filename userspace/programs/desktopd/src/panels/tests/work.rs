@@ -11,7 +11,7 @@ use crate::desk::WorkCommand;
 
 fn starts(stage: &mut Stage, what: Starts) {
     stage.asked();
-    stage.app.run(DeskCommand::Work(WorkCommand::Starts(what)));
+    stage.app.run_unasked(DeskCommand::Work(WorkCommand::Starts(what)));
 }
 
 #[test]
@@ -23,7 +23,7 @@ fn the_chooser_is_opened_by_its_number_as_a_page_of_atlas() {
         panic!("{asked:?}")
     };
     assert_eq!((launcher.as_str(), task.as_deref()), ("atlas", Some("choose/12")));
-    assert_eq!((folder, *how), (&None, How::Person));
+    assert_eq!((folder, *how), (&None, How::Quiet));
     // The file that makes it a link of Atlas's is the image's.
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
     let atlas = launchers::system_launcher(&folder, "atlas").unwrap();

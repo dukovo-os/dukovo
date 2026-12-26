@@ -20,19 +20,24 @@ const SIZE: (u32, u32) = (320, 200);
 const CHOOSER: (u32, u32) = (200, 100);
 
 /// Whether the keyboard is on `program`'s window.
-fn has_keys(world: &mut World, program: &Program) -> bool {
+pub(super) fn has_keys(world: &mut World, program: &Program) -> bool {
     world.ask(program, Client::keyboard_on).unwrap() == Some(Surface::Window)
 }
 
-/// A program that shows a chooser for the window named `name`.
-fn chooser(world: &mut World, name: String) -> Program {
-    let chooser = world.program_as(Kind::Own);
-    world.ask(&chooser, move |client| {
+/// Has `chooser` show a window for the one named `name`.
+pub(super) fn shows_for(world: &mut World, chooser: &Program, name: String) {
+    world.ask(chooser, move |client| {
         client.open(Open::default()).unwrap();
         client.belong_to(&name).unwrap();
         client.show(CHOOSER, 30).unwrap();
     });
     world.settle();
+}
+
+/// A program that shows a chooser for the window named `name`.
+fn chooser(world: &mut World, name: String) -> Program {
+    let chooser = world.program_as(Kind::Own);
+    shows_for(world, &chooser, name);
     chooser
 }
 

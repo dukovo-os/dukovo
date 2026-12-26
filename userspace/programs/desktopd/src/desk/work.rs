@@ -168,7 +168,11 @@ impl Desk {
             }
             WorkCommand::Starts(Starts::Chooser(number)) => {
                 let page = format!("{CHOOSER}/{number}");
-                self.launch(ATLAS, Some(page), None, How::Person, cx);
+                // The person pressed something in the app and nothing here,
+                // and the window server starts no app for them without their
+                // press. The window has the keyboard all the same: it goes
+                // by the window of the app's that it is a dialog of.
+                self.launch(ATLAS, Some(page), None, How::Quiet, cx);
             }
             WorkCommand::Starts(Starts::Recents) => self.read_recent(cx),
             WorkCommand::Used(used) => {

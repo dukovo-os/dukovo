@@ -19,6 +19,7 @@ use window_protocols::shell::{FOLDER_MOST, How, ID_MOST, state};
 
 use super::desks::active;
 use super::desktopd::{Desktopd, shows, titled};
+use super::foreign::{has_keys, shows_for};
 use super::typed::program;
 use super::who::app;
 use super::{Program, World};
@@ -594,4 +595,20 @@ fn what_starts_quietly_is_only_what_the_person_s_launcher_says_and_it_opens_behi
     let [start] = &starts[..] else { panic!("{starts:?}") };
     assert_eq!((start.how, start.by_person), (How::Person, false));
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_chooser_that_is_started_quietly_has_the_keys_of_the_window_it_is_of() {
+    let (mut world, desktopd) = with_launchers();
+    let draw = world.window_of(app("org.example.draw"), 7);
+    let name = world.ask(&draw, |client| client.export().unwrap());
+    // The person pressed something in the app, and nothing of the desktop's.
+    desktopd.shell.launch(11, "logs", "this-week/3", "", How::Quiet, 0).unwrap();
+    desktopd.catches_up(&mut world);
+    let starts = world.desktop.take_launches();
+    let [start] = &starts[..] else { panic!("{starts:?}") };
+    world.desktop.launched(start.token, Ok(40));
+    let chooser = program(&mut world, 40, Kind::Own);
+    shows_for(&mut world, &chooser, name);
+    assert!(has_keys(&mut world, &chooser));
 }
