@@ -60,6 +60,7 @@ pub mod linux;
 pub mod marks;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod memory;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod mounts;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod net;
