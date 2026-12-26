@@ -10,7 +10,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Instant;
-use std::{io, iter, thread};
+use std::{io, iter, mem, thread};
 
 use desktop_keys::Table;
 use dukui::prelude::*;
@@ -18,7 +18,7 @@ use dukui::shell::{
     self, EVERY_DESKTOP, How, Picture, ScreenId, ShellDesktops, ShellEvent, ShellKey, ShellKeyKind,
     ShellList, ShellLook, ShellRequest, ShellSession, state,
 };
-use dukui::{Attributes, ModelCommands, Sender};
+use dukui::{Attributes, Declare, ModelCommands, Sender};
 use file_kit::list::Item;
 use file_kit::work::{Docd, Jobs};
 use file_work::apps::With;
@@ -863,10 +863,10 @@ impl Desk {
         self.update_waits
     }
 
-    /// Reads whether a system update waits.
-    fn look_for_update(&mut self) {
-        let waits = || session::update_waits(&self.places.updates);
-        self.update_waits = self.person.administrator && waits();
+    /// Reads whether a system update waits. Whether that is news.
+    fn look_for_update(&mut self) -> bool {
+        let waits = self.person.administrator && session::update_waits(&self.places.updates);
+        mem::replace(&mut self.update_waits, waits) != waits
     }
 
     /// A number that is another one when what shows under the windows may
@@ -1780,7 +1780,7 @@ impl Desk {
 
 /// Whether `command` may change what shows under the windows
 /// ([`Desk::ground`]). Those that cannot are the ones that come with each
-/// window, each key and each panel.
+/// window, each key, each panel and each minute.
 fn may_change_the_ground(command: &DeskCommand) -> bool {
     !matches!(
         command,
@@ -1789,6 +1789,8 @@ fn may_change_the_ground(command: &DeskCommand) -> bool {
             | DeskCommand::Preview(_)
             | DeskCommand::Opened(_)
             | DeskCommand::Closed(_)
+            | DeskCommand::Look
+            | DeskCommand::Machine(_)
             | DeskCommand::Keep
             | DeskCommand::Kept(Ok(()))
     )
@@ -1797,17 +1799,28 @@ fn may_change_the_ground(command: &DeskCommand) -> bool {
 impl Model for Desk {
     type Command = DeskCommand;
 
+    fn declare(d: &mut Declare<Desk>) {
+        d.reports_touched();
+    }
+
     fn start(&self, cx: &mut ModelCx<Desk>) {
         cx.run_next(DeskCommand::Begin);
     }
 
     fn run(&mut self, command: DeskCommand, cx: &mut ModelCx<Desk>) {
+        // Most minutes the battery, the network and the volume are as they
+        // were, and no panel is described again for that.
+        if matches!(&command, DeskCommand::Machine(machine) if *machine == self.machine) {
+            return;
+        }
         self.now = self.clock.steady.now();
         if may_change_the_ground(&command) {
             self.ground += 1;
         }
         self.clock.wall = cx.now();
-        self.follow_copies(cx.now());
+        if self.follow_copies(cx.now()) || !matches!(command, DeskCommand::Look) {
+            cx.touched_all();
+        }
         match command {
             DeskCommand::Begin => {
                 if let Err(why) = self.begin(cx) {
@@ -1853,9 +1866,11 @@ impl Model for Desk {
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
             DeskCommand::Slides(command) => self.slides_command(command, cx),
             DeskCommand::Look => {
-                self.look_for_update();
+                if self.look_for_update() {
+                    cx.touched_all();
+                }
                 if let Follows::Nothing(machine) = &self.follows {
-                    self.machine = Machine::clone(machine);
+                    cx.run_next(DeskCommand::Machine(Machine::clone(machine)));
                 } else {
                     cx.spawn_blocking(Machine::read, DeskCommand::Machine).latest("machine");
                 }
@@ -2111,6 +2126,14 @@ mod tests {
         list.windows.push(over);
         desk.list = Arc::new(list);
         assert!(!desk.shows_busy(), "its taskbar is under a window");
+    }
+
+    #[test]
+    fn a_minute_leaves_what_is_under_the_windows_as_it_is() {
+        for command in [DeskCommand::Look, DeskCommand::Machine(Machine::default())] {
+            assert!(!may_change_the_ground(&command), "{command:?}");
+        }
+        assert!(may_change_the_ground(&DeskCommand::Settings));
     }
 
     #[test]
