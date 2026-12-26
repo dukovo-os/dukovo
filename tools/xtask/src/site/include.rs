@@ -139,9 +139,12 @@ pub fn dedent(text: &str) -> String {
 mod tests {
     use super::*;
 
+    // REUSE-IgnoreStart: the header of the file that is taken in, not of
+    // this one.
     const FILE: &str = "// SPDX-License-Identifier: MIT\n\nfn a() {\n    // ANCHOR: body\n    one();\n\
                         \n    // ANCHOR: inner\n    if two {\n        three();\n    }\n    // ANCHOR_END: inner\n    \
                         // ANCHOR_END: body\n}\n";
+    // REUSE-IgnoreEnd
 
     #[test]
     fn takes_a_part_to_the_left_edge() {
