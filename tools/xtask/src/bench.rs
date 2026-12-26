@@ -2938,7 +2938,8 @@ fn report(ctx: &Ctx, numbers: &Numbers, kvm: bool) -> String {
         out,
         "Radix {VERSION} at {}, in QEMU {} with {VM_CPUS} CPUs, on {}. {baseline}. Linux (host) \
          is Linux {} on the same machine, outside any virtual machine, for reference. Each \
-         number is the average cost of one operation{}; lower is better.\n",
+         number is the average cost of one operation, or the middle one of 400 for the display \
+         and input rows{}; lower is better.\n",
         commit(ctx),
         if kvm { "under KVM" } else { "without KVM (emulated, so not comparable)" },
         host_cpu(),

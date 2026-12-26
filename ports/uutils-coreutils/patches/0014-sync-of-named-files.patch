@@ -1,0 +1,25 @@
+SPDX-FileCopyrightText: The uutils developers
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+`sync -f FILE` and `sync -d FILE` did nothing at all where the target is
+not Linux, and said nothing of it. They write out every file system there,
+as `sync FILE` does: more than what is asked, but no less.
+
+--- a/src/uu/sync/src/sync.rs
++++ b/src/uu/sync/src/sync.rs
+@@ -270,10 +270,14 @@
+         } else {
+             #[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
+             syncfs(&files)?;
++            #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))]
++            sync()?;
+         }
+     } else if matches.get_flag(options::DATA) {
+         #[cfg(any(target_os = "linux", target_os = "android"))]
+         fdatasync(&files)?;
++        #[cfg(not(any(target_os = "linux", target_os = "android")))]
++        sync()?;
+     } else {
+         sync()?;
+     }

@@ -60,7 +60,9 @@ nothing.
 
 Once a week it reads the running slot back against its release's signed
 list, as *sysupdate verify* does, and tells the consoles, as critical,
-when the slot is not the release.
+when the slot is not the release. When there is no list to be had, as
+without a network when Rescue holds another release, only the log says so,
+and the next check tries again.
 
 It tells *alertd*(8) of the critical event *update-not-verified* when
 the slot is not the release, and of the warning *update-not-staged*

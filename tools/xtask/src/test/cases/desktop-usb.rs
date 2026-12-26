@@ -5,7 +5,8 @@
 //! the machine up as desktop-start's does. In the second, alice signs in
 //! and the stick, a FAT volume labelled HOLIDAY, is pulled out and plugged
 //! in: volumed mounts it, lists it in drives.json and notifies. A program
-//! of hers is refused the eject while her session is behind. While the
+//! of hers is refused the eject while her session is behind. What she
+//! syncs in her terminal is on the stick when the command ends. While the
 //! shell in her terminal has a file of the volume open, the eject names the
 //! terminal; once it is closed the stick is ejected, and both are told in
 //! notifications. In again at once it is
@@ -34,7 +35,7 @@ const USB_DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-usb",
-    about: "a USB stick while alice is signed in (ADR 1209): plugged in it is mounted, listed in drives.json and notified; the eject is refused while her session is behind, names the terminal while its shell has a file of the volume open, and else makes it safe to pull out, each told in a notification; plugged in again at once it is mounted again; with two volumes on it the eject of one takes both out; pulled out in a copy it says that some may be lost",
+    about: "a USB stick while alice is signed in (ADR 1209): plugged in it is mounted, listed in drives.json and notified; the eject is refused while her session is behind; what she syncs in her terminal is on the stick when the command ends; the eject names the terminal while its shell has a file of the volume open, and else makes it safe to pull out, each told in a notification; plugged in again at once it is mounted again; with two volumes on it the eject of one takes both out; pulled out in a copy it says that some may be lost",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -105,6 +106,33 @@ pub(super) fn plugged(vm: &mut Vm, case: &Case, id: &str, name: &str) -> Result<
     vm.expect(&format!(" at /volumes/{name}"))
 }
 
+/// Has alice write a file of the stick anew and ask for it to be written
+/// out, in each of the ways there are, and reads it from the stick on the
+/// host at once. In several rounds, as the kernel writes everything out by
+/// itself every five seconds, which may come first once.
+fn synced(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    const ASKS: [&str; 6] = [
+        "sync",
+        "sync $kept",
+        "sync -f $kept",
+        "sync -d $kept",
+        "dd if=/devices/null of=$kept conv=notrunc,fsync",
+        "sync",
+    ];
+    let image = vm.dir().join(format!("{}-disk1.img", case.name));
+    vm.type_text("kept=/volumes/HOLIDAY/kept\n")?;
+    for (round, ask) in ASKS.into_iter().enumerate() {
+        vm.type_text(&format!("echo round {round} > $kept; {ask}; logger synced {round} $?\n"))?;
+        vm.expect(&format!("alice: synced {round} 0"))?;
+        let held = host_tool(Command::new("mtype").arg("-i").arg(&image).arg("::/kept"))
+            .map_err(|err| format!("after `{ask}` the file is not on the stick: {err}"))?;
+        if held != format!("round {round}\n").as_bytes() {
+            return Err(format!("after `{ask}` the stick holds what the file said before"));
+        }
+    }
+    Ok(())
+}
+
 /// Has root run `command` from the shell that has the keyboard, and logs
 /// `tag`.
 fn root_does(vm: &mut Vm, tag: &str, command: &str) -> Result<(), String> {
@@ -124,6 +152,7 @@ fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect("alice: list \"name\":\"HOLIDAY\"")?;
 
     refused_behind(vm, alice, "eject HOLIDAY")?;
+    synced(vm, case)?;
 
     // What is on it is hers to change, as she is at the screen it was
     // plugged in at.

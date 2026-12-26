@@ -22,7 +22,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use radix_block::mem::CachePage;
 use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut};
 use radix_sync::{Mutex, Once};
-use radix_vfs::cache::{Backing, FileCache};
+use radix_vfs::cache::{Backing, FileCache, READ_RUN, page_len};
 use radix_vfs::mem::{self, Alloc, KArc};
 use radix_vfs::path::check_name;
 use radix_vfs::{
@@ -310,6 +310,20 @@ impl FatNode {
         Ok(pieces)
     }
 
+    /// Where the file's whole pages from byte `pos` on lie in one run on the
+    /// disk: the device byte, and how many, up to `max` of them.
+    fn run_at(&self, pos: u64, max: usize) -> Result<(u64, usize)> {
+        let geo = &self.fs.geo;
+        let size = u64::from(geo.cluster_size);
+        let index = u32::try_from(pos / size).map_err(|_| Error::Corrupt)?;
+        let mut meta = self.meta.lock();
+        let (cluster, run) = self.chain(&mut meta)?.extent(index).ok_or(Error::Corrupt)?;
+        let within = pos % size;
+        let room = u64::from(run) * size - within;
+        let pages = (room / PAGE_SIZE as u64).min(max as u64) as usize;
+        Ok((geo.cluster_offset(cluster) + within, pages))
+    }
+
     /// Its clusters' bytes.
     fn allocated(&self) -> u64 {
         let size = u64::from(self.fs.geo.cluster_size);
@@ -335,6 +349,9 @@ impl Pieces {
     }
 }
 
+/// The most pages one request to the disk moves.
+const MAX_SEGMENTS: usize = 256;
+
 /// A file's bytes `len` rounded up to whole sectors of the volume's
 /// (`sector` bytes, no smaller than the disk's logical blocks).
 fn sectors_of(len: usize, sector: u32) -> usize {
@@ -343,6 +360,13 @@ fn sectors_of(len: usize, sector: u32) -> usize {
 
 /// A file's page cache backing: its clusters.
 struct FileBacking<'a>(&'a FatNode);
+
+impl FileBacking<'_> {
+    /// The most pages one request to the disk moves.
+    fn most(&self) -> usize {
+        self.0.fs.cache.device().info().max_segments.clamp(1, MAX_SEGMENTS)
+    }
+}
 
 impl Backing for FileBacking<'_> {
     fn persistent(&self) -> bool {
@@ -362,12 +386,68 @@ impl Backing for FileBacking<'_> {
         Ok(())
     }
 
+    fn read_run(
+        &self,
+        index: u64,
+        pages: &mut [CachePage],
+        size: u64,
+        _more: &mut dyn FnMut(u64, &[u8]) -> bool,
+    ) -> Result<usize> {
+        let (byte, n) = self.0.run_at(index * PAGE_SIZE as u64, pages.len().min(self.most()))?;
+        if n < 2 {
+            let page = pages.first_mut().ok_or(Error::Io)?;
+            self.read_page(index, page, page_len(index, size))?;
+            return Ok(1);
+        }
+        let mut segments = mem::vec_with_capacity(n)?;
+        for page in &mut pages[..n] {
+            mem::push(&mut segments, SegmentMut { page, offset: 0, len: PAGE_SIZE })?;
+        }
+        self.0.fs.cache.device().read(byte / SECTOR, &mut segments)?;
+        drop(segments);
+        for (at, page) in (index..).zip(&mut pages[..n]) {
+            radix_hw::device_wrote(page.bytes_mut());
+            // The disk's bytes past the end of the file are not the file's.
+            page.bytes_mut()[page_len(at, size)..].fill(0);
+        }
+        Ok(n)
+    }
+
+    fn run_pages(&self) -> usize {
+        READ_RUN
+    }
+
     fn write_page(&self, index: u64, page: &Page, len: usize) -> Result<()> {
         let whole = sectors_of(len, self.0.fs.geo.sector_size);
         let pieces = self.0.pieces(index * PAGE_SIZE as u64, whole)?;
         let device = self.0.fs.cache.device();
         for (sector, offset, len) in pieces.iter() {
             device.write(sector, &[Segment { page, offset, len }])?;
+        }
+        Ok(())
+    }
+
+    fn write_pages(&self, index: u64, pages: &[&Page], len: usize) -> Result<()> {
+        let node = self.0;
+        let sector = node.fs.geo.sector_size;
+        let end = pages.len();
+        let len_of = |at: usize| if at + 1 == end { len } else { PAGE_SIZE };
+        let mut at = 0;
+        while at < end {
+            let index = index + at as u64;
+            let (byte, n) = node.run_at(index * PAGE_SIZE as u64, (end - at).min(self.most()))?;
+            if n == 0 {
+                self.write_page(index, pages[at], len_of(at))?;
+                at += 1;
+                continue;
+            }
+            let mut segments = mem::vec_with_capacity(n)?;
+            for (at, &page) in pages.iter().enumerate().skip(at).take(n) {
+                let len = sectors_of(len_of(at), sector);
+                mem::push(&mut segments, Segment { page, offset: 0, len })?;
+            }
+            node.fs.cache.device().write(byte / SECTOR, &segments)?;
+            at += n;
         }
         Ok(())
     }

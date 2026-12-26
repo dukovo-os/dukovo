@@ -251,6 +251,7 @@ file-kit-cannot-paste = No files were cut or copied
 file-kit-cannot-with-nothing = Nothing is chosen
 file-kit-cannot-looking = You are only looking here, as administrator
 file-kit-cannot-here = Nothing can be put here
+file-kit-cannot-in-the-trash = This is in the Trash. Put it back first
 
 ## What new files are called.
 file-kit-name-new-folder = New folder

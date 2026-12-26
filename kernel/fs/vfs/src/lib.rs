@@ -1453,8 +1453,13 @@ pub trait FileSystem: Send + Sync {
     fn sync(&self) -> Result<()> {
         Ok(())
     }
-    /// Whether it holds changes the disk has not seen.
+    /// Whether it holds changes the disk has not seen. Those that a sync is
+    /// writing may not count any more ([`FileSystem::is_syncing`]).
     fn is_dirty(&self) -> bool {
+        false
+    }
+    /// Whether a sync is under way.
+    fn is_syncing(&self) -> bool {
         false
     }
     /// Whether the writeback thread should write its changes now: any it

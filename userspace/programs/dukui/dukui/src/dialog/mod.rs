@@ -51,9 +51,15 @@ struct Choice<C> {
     act: Act,
     /// Marked `.primary()`.
     primary: bool,
+    /// What it does cannot be taken back, as its command or
+    /// `.destructive()` says.
+    destructive: bool,
     /// Makes the button, the default one or not.
-    make: Rc<dyn Fn(bool) -> Element<C>>,
+    make: MakesButton<C>,
 }
+
+/// Makes a button, the default one or not.
+type MakesButton<C> = Rc<dyn Fn(bool) -> Element<C>>;
 
 /// A dialog or a task dialog, as `dialog(element)` and `task_dialog(text)`
 /// make it. `C` is the commands of the component whose view holds it.
@@ -117,11 +123,43 @@ impl<C> Dialog<C> {
     {
         let held: Rc<dyn AnyCommand> = Rc::new(command.clone());
         let act = Act::new(Rc::clone(&held), C::route());
-        let make: Rc<dyn Fn(bool) -> Element<C>> = Rc::new(move |primary| {
+        let make: MakesButton<C> = Rc::new(move |primary| {
             let made = button::<C, G>(command.clone());
             if primary { made.primary().into_element() } else { made.into_element() }
         });
-        self.buttons.push(Choice { command: held, act, primary: false, make });
+        self.push(held, act, make);
+        self
+    }
+
+    /// Adds a button that sends `command` and says `words`: for an answer
+    /// that names what it is about, such as "Open with Notes", which the
+    /// label of a command cannot.
+    #[must_use]
+    pub fn answer<G: Commands>(mut self, words: impl Into<Text>, command: G) -> Dialog<C>
+    where
+        C: Uses<G> + 'static,
+    {
+        let held: Rc<dyn AnyCommand> = Rc::new(command);
+        let act = Act::new(Rc::clone(&held), C::route());
+        let (words, press) = (words.into(), Press::Act(act.clone()));
+        let make = move |primary| parts::own_button(words.clone(), press.clone(), primary);
+        self.push(held, act, Rc::new(make));
+        self
+    }
+
+    fn push(&mut self, command: Rc<dyn AnyCommand>, act: Act, make: MakesButton<C>) {
+        let destructive = command.attributes().destructive;
+        self.buttons.push(Choice { command, act, primary: false, destructive, make });
+    }
+
+    /// Marks the button added last as one for what cannot be taken back, as
+    /// `destructive` marks a command: it is never the default button.
+    #[must_use]
+    pub fn destructive(mut self) -> Dialog<C> {
+        match self.buttons.last_mut() {
+            Some(last) => last.destructive = true,
+            None => log::bug(format_args!("`.destructive()` came before any button")),
+        }
         self
     }
 
@@ -234,7 +272,7 @@ impl<C> Dialog<C> {
             |cancel: &Act| self.buttons.iter().any(|choice| choice.command.same(&*cancel.command));
         let own_cancel = self.cancel.filter(|cancel| !is_a_button(cancel));
         let order = order(
-            self.buttons.iter().map(|choice| (&*choice.command, choice.primary)),
+            self.buttons.iter().map(|choice| (choice.destructive, choice.primary)),
             own_cancel.is_some(),
         );
         let mut buttons: Vec<Element<C>> = Vec::new();
@@ -316,16 +354,12 @@ pub(crate) struct Order {
     pub(crate) default: Default,
 }
 
-/// Orders buttons given as each one's command and whether it is marked
-/// `.primary()`. A destructive command is never the default, even when
+/// Orders buttons given as whether each is destructive and whether it is
+/// marked `.primary()`. A destructive one is never the default, even when
 /// marked, and says so in a debug build; a dialog whose only choices are
 /// destructive has Cancel as its default, when it has one.
-pub(crate) fn order<'a>(
-    buttons: impl Iterator<Item = (&'a dyn AnyCommand, bool)>,
-    has_cancel: bool,
-) -> Order {
-    let buttons: Vec<(bool, bool)> =
-        buttons.map(|(command, primary)| (command.attributes().destructive, primary)).collect();
+pub(crate) fn order(buttons: impl Iterator<Item = (bool, bool)>, has_cancel: bool) -> Order {
+    let buttons: Vec<(bool, bool)> = buttons.collect();
     let mut chosen = None;
     for (index, (destructive, primary)) in buttons.iter().enumerate() {
         if *primary && *destructive {

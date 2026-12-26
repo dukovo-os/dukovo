@@ -31,7 +31,7 @@ use super::look::{
     in_the_middle, paint_icon, paint_on_face, same_act, underline,
 };
 use crate::access::{self, Action, Role};
-use crate::command::{Commands, Uses};
+use crate::command::{Commands, Uses, control_label};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node};
 use crate::log;
 use crate::render::Painter;
@@ -144,6 +144,17 @@ impl<C, G: Commands> Button<C, G> {
 
 impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
     fn into_element(self) -> Element<C> {
+        if cfg!(debug_assertions)
+            && self.content.is_none()
+            && !self.icon_only
+            && control_label(&self.command).is_none()
+        {
+            log::bug(format_args!(
+                "the button of `{}` would show no words: its command is `internal`, which has \
+                 no label. Give it a message, or `.content(..)`; in a dialog use `.answer(..)`",
+                self.command.id()
+            ));
+        }
         let made = self.made;
         let kind = ButtonKind {
             act: Act::new(Rc::new(self.command), C::route()),

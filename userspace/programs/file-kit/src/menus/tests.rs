@@ -277,6 +277,10 @@ fn the_trash_puts_back_and_empties() {
         assert_eq!(line(&menu, &does).refusal, None, "{does:?}");
     }
     assert!(!has(&menu, &Does::Trash) && !has(&menu, &Does::Rename));
+    // The keys know it as the menu does.
+    for does in [Does::Rename, Does::Duplicate, Does::MakeLink, Does::NewFolderWithThese] {
+        assert!(window.around().refusal(&does).is_some(), "{does:?}");
+    }
     let window = Window::at(Where::Trash, []);
     assert_eq!(line(&window.around().menu(), &Does::EmptyTrash).refusal, None);
     let empty = Around { rows: 0, ..window.around() }.menu();

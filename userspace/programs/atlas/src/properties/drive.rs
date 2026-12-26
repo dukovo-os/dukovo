@@ -172,9 +172,16 @@ impl Properties {
         }
     }
 
-    /// The question about the drive was answered.
+    /// The question about the drive, or about the name of a folder, was
+    /// answered.
     pub(super) fn replied(&mut self, reply: &Reply, cx: &mut Cx<Properties>) {
-        self.front = None;
+        if let Some(Front::Asks(Question::RenamePlace { item, .. })) = self.front.take() {
+            match reply {
+                Reply::Rename => self.give_name(item, cx),
+                _ => self.typed = None,
+            }
+            return;
+        }
         match reply {
             Reply::Eject => self.eject_at(At::UnderWay, cx),
             Reply::EjectWhenDone => self.eject_after_work(cx),

@@ -11,6 +11,7 @@ use dukui::access::Role;
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
+use file_kit::drives::{Drives, Source};
 use file_kit::work::Docd;
 use file_work::ask::{Answer, Ask, End, Say, Saying, Work};
 use file_work::plan::{Act, May, Rights, Whom};
@@ -51,7 +52,10 @@ fn accounts(scratch: &Scratch) -> Accounts {
 /// The window about `of` over the files of `scratch`, asking docd at
 /// `socket`.
 fn window(scratch: &Scratch, of: Of, socket: &str) -> TestApp {
-    let common = scratch.common();
+    window_with(scratch.common(), scratch, of, socket)
+}
+
+fn window_with(common: Common, scratch: &Scratch, of: Of, socket: &str) -> TestApp {
     let (accounts, socket) = (accounts(scratch), socket.to_owned());
     let app = App::new("org.dukovo.atlas.test").model_with(move || common).window(move || {
         let common = Shared::<Common>::of_app();
@@ -131,6 +135,51 @@ fn a_new_name_goes_to_docd() {
     assert_eq!(items.items[0].to.as_deref(), Some(to.as_str()));
     assert!(items.items[0].seen.is_some(), "docd is told which file was meant");
     assert_eq!(title(&mut app), "Properties of new.txt");
+}
+
+#[test]
+fn a_folder_that_programs_look_for_is_asked_about_before_its_name_changes() {
+    let scratch = Scratch::new();
+    scratch.folder("documents");
+    let (from, to) = (scratch.path("documents"), scratch.path("papers"));
+    let moved = (from.clone(), to.clone());
+    let docd = Played::new(&scratch, move |_| {
+        fs::rename(&moved.0, &moved.1).unwrap();
+        vec![ended(Vec::new())]
+    });
+    let mut app = window(&scratch, Of::Folder(from), &docd.socket);
+    for (answer, name) in [("Cancel", "documents"), ("Rename it", "papers")] {
+        app.find(Role::TextField, "Name").perform(dukui::access::Action::Focus);
+        app.press("ctrl+a");
+        app.type_text("papers");
+        app.press("enter");
+        app.settle();
+        app.expect(Role::AlertDialog, "Rename this folder?");
+        assert!(docd.was_left_alone(), "it is asked first");
+        app.click(Role::Button, answer);
+        app.settle();
+        assert_eq!(app.find(Role::TextField, "Name").value(), name);
+    }
+    let Ask::Do(Work { act, items, .. }) = docd.asked() else { panic!("no work was asked") };
+    assert_eq!((act, items.items[0].to.clone()), (Act::Rename, Some(to)));
+}
+
+#[test]
+fn the_question_about_the_trash_of_a_drive_has_words_on_each_answer() {
+    let scratch = Scratch::new();
+    let stick = r#"{"drives":[{"name":"SANDISK","device":"sdb1","place":"/volumes/SANDISK",
+        "kind":"usb","state":"open","size":32000000000,"whose":"files"}]}"#;
+    scratch.write("drives.json", stick);
+    let list = scratch.path("drives.json").into();
+    let drives = Drives::from_source(Source { list, me: ME, room: |_| None });
+    let common = scratch.common().with_drives(drives);
+    let of = Of::Drive("sdb1".into());
+    let mut app = window_with(common, &scratch, of, &no_docd(&scratch));
+    app.run(PropertiesCommand::AskEmpty);
+    app.settle();
+    // What cannot be taken back is never what Enter does.
+    assert!(app.find(Role::Button, "Keep them").has_focus());
+    app.expect(Role::Button, "Empty the Trash");
 }
 
 #[test]

@@ -385,10 +385,6 @@ where
         self.inner.renames()
     }
 
-    fn selects_several(&self) -> bool {
-        self.inner.selects_several()
-    }
-
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {
         let rows = &Self::held(snapshot)?.rows;
         let keys: Keys<K> = indices

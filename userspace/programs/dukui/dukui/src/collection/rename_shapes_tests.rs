@@ -40,8 +40,9 @@ enum Act {
         file: u32,
         name: String,
     },
-    /// The files chosen are renamed at once.
-    RenameAll,
+    /// Opens the field of the file that is chosen, and renames several at
+    /// once.
+    RenameChosen,
     TakeAway(u32),
 }
 
@@ -50,20 +51,20 @@ impl Commands for Act {
         match self {
             Act::Choose(_) => "file.choose",
             Act::Rename { .. } => "file.rename",
-            Act::RenameAll => "file.rename-all",
+            Act::RenameChosen => "file.rename-chosen",
             Act::TakeAway(_) => "file.take-away",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
-            Act::RenameAll => Attributes::new().standard("edit.rename"),
+            Act::RenameChosen => Attributes::new().standard("edit.rename"),
             _ => Attributes::new().internal(),
         }
     }
 
     fn message(&self) -> Option<Text> {
-        matches!(self, Act::RenameAll).then(|| Text::verbatim("Rename All"))
+        matches!(self, Act::RenameChosen).then(|| Text::verbatim("Rename Chosen"))
     }
 }
 
@@ -138,7 +139,7 @@ impl Component for Files {
                 .check(Files::problem)
                 .tab_goes_on()
                 .slow_press(false)
-                .one_only()
+                .by_window()
                 // The third file was made a moment ago.
                 .on_cancel(|file| (file == 3).then_some(Act::TakeAway(file)))
         };
@@ -147,36 +148,49 @@ impl Component for Files {
             Shape::List => list(Files::ids, Files::file)
                 .selection(&self.chosen, Act::Choose)
                 .edit_row_with(renaming())
-                .accessible_name(files),
+                .accessible_name(files)
+                .id("files"),
             Shape::Table => table(Files::ids, [table_column(Text::verbatim("Name"), Files::file)])
                 .selection(&self.chosen, Act::Choose)
                 .edit_row_with(renaming())
-                .accessible_name(files),
+                .accessible_name(files)
+                .id("files"),
             Shape::Grid => grid_list(Files::ids, Files::file)
                 .columns(2)
                 .selection(&self.chosen, Act::Choose)
                 .edit_row_with(renaming())
-                .accessible_name(files),
+                .accessible_name(files)
+                .id("files"),
             Shape::Tree => tree(Files::ids, Files::inside, Files::file)
                 .selection(&self.chosen, Act::Choose)
                 .edit_row_with(renaming())
-                .accessible_name(files),
+                .accessible_name(files)
+                .id("files"),
         }
-        .offer(Act::RenameAll)
+        .offer(Act::RenameChosen)
     }
 
-    fn command_state(&self, _command: &Act) -> CommandState {
-        CommandState::available()
+    /// The first file keeps its name.
+    fn command_state(&self, command: &Act) -> CommandState {
+        match command {
+            Act::RenameChosen if self.chosen.contains(&1) => {
+                CommandState::unavailable(Text::verbatim("These notes keep their name"))
+            }
+            _ => CommandState::available(),
+        }
     }
 
-    fn run(&mut self, command: Act, _cx: &mut Cx<Files>) {
+    fn run(&mut self, command: Act, cx: &mut Cx<Files>) {
         match command {
             Act::Choose(change) => self.chosen.apply(change),
             Act::Rename { file, name } => {
                 note(format!("{file} is {name}"));
                 self.names.insert(file, name);
             }
-            Act::RenameAll => note("all".into()),
+            Act::RenameChosen => match self.chosen.keys().to_vec()[..] {
+                [file] => cx.edit_row("files", file),
+                _ => note("all".into()),
+            },
             Act::TakeAway(file) => {
                 note(format!("{file} is gone"));
                 self.names.remove(&file);
@@ -301,6 +315,17 @@ fn a_dropped_draft_is_told() {
     app.click(Role::GridCell, "notes.txt");
     assert_eq!(sent(), ["3 is gone"], "the focus left a name that cannot be");
     app.expect_none(Role::TextField, "Rename");
+}
+
+#[test]
+fn a_file_that_the_window_does_not_rename_gets_no_field() {
+    for shape in SHAPES {
+        let mut app = showing(shape);
+        rename(&mut app, shape, "notes.txt");
+        app.expect_none(Role::TextField, "Rename");
+        rename(&mut app, shape, "Alps");
+        assert_eq!(draft(&mut app), "Alps", "{shape:?}");
+    }
 }
 
 #[test]

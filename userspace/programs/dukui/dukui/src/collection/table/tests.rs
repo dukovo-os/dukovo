@@ -219,7 +219,8 @@ impl Component for Folder {
         }
         let files = files.accessible_name(Text::verbatim("Files")).id("files");
         if self.options.beside {
-            let button = button(Files::Focus).accessible_name(Text::verbatim("Go to the files"));
+            let words = Text::verbatim("Go to the files");
+            let button = button(Files::Focus).content(text(words.clone())).accessible_name(words);
             return col([button, files]).into_element();
         }
         if self.options.starts { files.initial_focus() } else { files }
