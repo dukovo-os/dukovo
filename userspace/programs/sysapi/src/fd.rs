@@ -293,7 +293,7 @@ mod tests {
         // From either end, and rounded up.
         assert_eq!(set_pipe_size(&from, 200_000).unwrap(), 1 << 18);
         set_nonblocking(&to, true).unwrap();
-        assert_eq!(write(&to, &[7; 200_000]).unwrap(), 200_000);
+        assert_eq!(write(&to, &vec![7; 200_000]).unwrap(), 200_000);
         let mut start = [0; 4];
         assert_eq!(read(&from, &mut start).unwrap(), 4);
         assert_eq!(start, *b"abc\x07");
