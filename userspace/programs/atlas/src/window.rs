@@ -473,6 +473,7 @@ impl Component for Atlas {
         self.show_pictures(cx);
         self.follow_chosen(cx);
         self.follow_choice(cx);
+        self.note_known(cx);
     }
 
     fn start(&self, cx: &mut Cx<Atlas>) {

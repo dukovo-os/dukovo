@@ -17,7 +17,7 @@ use file_kit::sidebar::of_home;
 use super::name_at;
 use crate::commands::{About, AtlasCommand};
 use crate::common::Common;
-use crate::look::{Face, Sign, press, room, sign, sized};
+use crate::look::{Face, Sign, Tone, press, room, sign, sized, tag};
 use crate::sidebar::{OnSidebar, Row, favorite_words, group, is_new, place_of, row_of};
 use crate::window::Atlas;
 use crate::words;
@@ -145,11 +145,19 @@ impl Atlas {
         } else {
             words
         };
+        let common = self.common.get();
+        let words = match row {
+            // The mark stands right behind the name, and never makes way for it.
+            Row::Folder(path) if is_new(path, &common, &self.kept.get()) => {
+                let mark = tag(Tone::New, t!("atlas-new"));
+                row![words.shrink_priority(1), mark, spacer()].spacing(12.0).align(Align::Center)
+            }
+            _ => words.into_element(),
+        };
         let words = words.width(Length::Fill).shrink_priority(1);
         let line = row![sized(icon::decorative(icon), ICON), words, self.side_end(row)]
             .spacing(6.0)
             .align(Align::Center);
-        let common = self.common.get();
         let room = match row {
             Row::Drive(device) => common.drive(device).and_then(|drive| below(drive, &common)),
             _ => None,
@@ -177,9 +185,6 @@ impl Atlas {
                 let words = add.message().unwrap_or_else(words::none);
                 let plus = row![sign(Sign::Plus, 9.0, Token::Muted)].padding(3.5);
                 Some(press(Face::Framed, words.clone(), add).holds(plus).tooltip(words))
-            }
-            Row::Folder(path) if is_new(path, &common, &self.kept.get()) => {
-                Some(Element::empty().badge_label(t!("atlas-new")))
             }
             Row::Drive(device) => {
                 let drive = common
