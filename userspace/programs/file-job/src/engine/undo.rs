@@ -164,26 +164,26 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     ) -> Done<Option<(At<F>, String, Facts)>> {
         self.pace.at(path);
         let Some((at, name, facts)) = self.source(&Item::new(path))? else { return Ok(None) };
-        if !facts.seen.same_file(seen) && !self.is_renewed(&at, path, &facts, seen) {
+        if !facts.seen.same_file(seen) && !self.is_renewed(path, &facts, seen) {
             self.leave(path, to, Why::Changed);
             return Ok(None);
         }
         Ok(Some((at, name, facts)))
     }
 
-    /// Whether the file at `path` in the folder `at` is the one a step left
-    /// there, but with other numbers: its drive was taken out and put in
-    /// again, it is on a drive of another computer, whose files keep a number
-    /// only for a while, or this undo took it back there from another drive.
-    fn is_renewed(&mut self, at: &At<F>, path: &str, facts: &Facts, seen: &Seen) -> bool {
+    /// Whether the file at `path` is the one a step left there, but with
+    /// other numbers: its drive was taken out and put in again, it is on a
+    /// drive of another computer, whose files keep a number only for a while,
+    /// or this undo took it back there from another drive.
+    fn is_renewed(&self, path: &str, facts: &Facts, seen: &Seen) -> bool {
         if !is_like(seen, &facts.seen) {
             return false;
         }
         // Anyone could make such a file on another drive, for a job as root
         // to take.
-        if !self.as_root()
-            && (facts.seen.dev != seen.dev && facts.seen.ino == seen.ino || self.drive(at).remote)
-        {
+        let came_again = facts.seen.dev != seen.dev && facts.seen.ino == seen.ino;
+        let is_remote = self.drives.get(&facts.seen.dev).is_some_and(|(_, drive)| drive.remote);
+        if !self.as_root() && (came_again || is_remote) {
             return true;
         }
         let mut at = Some(path);
@@ -205,7 +205,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// is the person's own by now.
     fn take_back(&mut self, path: &str, seen: &Seen) -> Done<()> {
         let Some((at, name, facts)) = self.still_there(path, None, seen)? else { return Ok(()) };
-        let same = facts.seen.same_content(seen) || self.is_renewed(&at, path, &facts, seen);
+        let same = facts.seen.same_content(seen) || self.is_renewed(path, &facts, seen);
         if facts.kind != Kind::Folder && !same {
             self.leave(path, None, Why::Changed);
             return Ok(());
@@ -222,7 +222,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     fn take_new(&mut self, path: &str, seen: &Seen) -> Done<()> {
         let Some((at, name, facts)) = self.still_there(path, None, seen)? else { return Ok(()) };
         let folder = facts.kind == Kind::Folder;
-        let same = facts.seen.same_content(seen) || self.is_renewed(&at, path, &facts, seen);
+        let same = facts.seen.same_content(seen) || self.is_renewed(path, &facts, seen);
         if !(folder || same && facts.seen.size == 0) {
             self.leave(path, None, Why::Changed);
             return Ok(());
