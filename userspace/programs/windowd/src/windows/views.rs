@@ -392,10 +392,12 @@ impl Windows {
     /// Whether `framed` is seen though it is minimized, on another desktop
     /// than the one that shows, or behind other windows: a view, a look or a
     /// change of desktops shows it. The edge that a cleared window leaves is
-    /// not worth its program's drawing.
+    /// worth its program's drawing only when the desk's look changed.
     pub fn in_a_view(&self, framed: &Framed) -> bool {
         let (views, screen) = (&self.views, framed.screen.as_str());
-        if views.outlines.strength(screen, &framed.window, false) > 0.0 {
+        if views.outlines.strength(screen, &framed.window, false) > 0.0
+            || views.cleared.is_old(&framed.window)
+        {
             return true;
         }
         let sliding = views.slides.lives(screen) && !framed.minimized;

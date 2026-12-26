@@ -178,7 +178,9 @@ view of the desktop's shows it all the same (*THE DESKTOP'S SHELL*). A
 window hides what is under it where it is not see-through: its frame, and
 its surface where the program gave an opaque region or drew pixels
 with no alpha channel. A program draws nothing for a window nobody can
-see, which saves the machine the work of frames no one looks at.
+see, which saves the machine the work of frames no one looks at. A window
+that clearing the desk took to the edge of its screen counts as one, but
+for one more picture when the desk gets another look.
 
 A program that bound version 2 of *dukovo_frame_clock_v1*
 (*dukovo-frame-clock*(7)) is also told when a window that is suspended
