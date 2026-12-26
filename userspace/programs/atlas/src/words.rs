@@ -47,7 +47,7 @@ pub fn cell(item: &Item, column: Column, common: &Common, now: DateTime) -> Opti
         Column::Rights => facts.map(|facts| Text::data(&rights(facts))),
         Column::Ending => ending(item),
         Column::Deleted => trashed?.deleted.map(day),
-        Column::Opened => item.opened.map(day),
+        Column::Opened => item.opened.as_deref().copied().map(day),
         Column::From => trashed?.from.as_deref().map(|from| before(from, common)),
         Column::Goes => trashed?.goes.map(|goes| {
             let at = names::instant(goes);

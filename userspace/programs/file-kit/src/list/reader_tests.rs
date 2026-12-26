@@ -527,7 +527,7 @@ fn recent_files_are_those_docd_says_that_are_there_and_no_folders() {
     window.until_ready();
     let row = &window.rows[&*folder.path("a.txt")];
     assert_eq!((&*row.name, row.size()), ("a.txt", Some(5)));
-    assert_eq!(row.opened, Some(Moment(50, 0)));
+    assert_eq!(row.opened, Some(Box::new(Moment(50, 0))));
     assert_eq!(window.rows.len(), 1);
     // Another file is opened.
     played.answer(follows, Answer::App(apps::Answer::Recents));

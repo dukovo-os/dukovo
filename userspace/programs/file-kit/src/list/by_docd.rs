@@ -275,7 +275,7 @@ fn used(eye: &mut Eye, files: Vec<Recent>) -> Vec<Item> {
         // An app can have a whole folder too, which is no file.
         let Some((what, facts)) = found.filter(|(what, _)| *what != What::Folder) else { continue };
         let item = eye.item(Name::from(file.path.as_str()), Name::from(name), what, false);
-        items.push(Item { opened: Some(file.at), ..item.with_facts(facts) });
+        items.push(Item { opened: Some(Box::new(file.at)), ..item.with_facts(facts) });
     }
     items
 }

@@ -106,7 +106,9 @@ fn file(atlas: &Atlas, key: &Name) -> Element<AtlasCommand> {
     let file = col![
         cells::icon_of(atlas, list.id(), item, PICTURE),
         name.text_align(TextAlign::Center),
-        item.opened.map(|at| text(day(names::instant(at), atlas.now)).caption().single_line()),
+        item.opened
+            .as_deref()
+            .map(|at| text(day(names::instant(*at), atlas.now)).caption().single_line()),
     ];
     let file = file.spacing(2.0).align(Align::Center);
     let file = file.padding(4.0);

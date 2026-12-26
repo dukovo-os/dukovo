@@ -107,7 +107,7 @@ struct Row {
     /// Whether its facts were never asked for, or may be old.
     ask: bool,
     /// The reading of the folder in which it was met last.
-    round: u64,
+    round: u32,
 }
 
 /// The folder as it was opened.
@@ -128,7 +128,7 @@ struct Reader<'a> {
     eye: Eye,
     counter: Counter,
     rows: HashMap<Name, Row>,
-    round: u64,
+    round: u32,
     hidden: HashSet<String>,
     /// The rows on the screen, and those of them that are still to be
     /// asked, the last first.
@@ -408,7 +408,7 @@ impl<'a> Reader<'a> {
     /// were, or gone. The facts of all others may be old from now on.
     fn read_names(&mut self, at: &At, far: bool) -> Result<(), Stop> {
         let (began, turn) = (Instant::now(), self.line.turn());
-        self.round += 1;
+        self.round = self.round.wrapping_add(1);
         self.hidden = looking::hidden_names(&at.dir);
         let mut names = at.dir.names_iter().map_err(|error| self.failed(&error))?;
         let mut met = Vec::new();

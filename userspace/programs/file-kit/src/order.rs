@@ -318,38 +318,61 @@ enum Value {
 /// last part of it is the row's key.
 #[derive(Clone, Debug)]
 pub(crate) struct Rank {
-    pub(crate) group: Group,
-    group_at: GroupAt,
+    /// None in a list by name without groups. The list keeps a rank for each
+    /// row, and that is how a folder of 100,000 files mostly is.
+    by: Option<Box<By>>,
     /// Whether the groups run the other way.
     groups_down: bool,
     /// Whether it stands behind the folders.
     behind: bool,
-    value: Value,
     down: bool,
     name: Arc<[u8]>,
     key: Name,
 }
 
+/// What a row is sorted by before its name.
+#[derive(Clone, Debug)]
+struct By {
+    group: Group,
+    group_at: GroupAt,
+    value: Value,
+}
+
+/// In a list by name without groups.
+static BY_NAME: By = By { group: Group::All, group_at: GroupAt::First, value: Value::Name };
+
 impl Rank {
+    fn by(&self) -> &By {
+        self.by.as_deref().unwrap_or(&BY_NAME)
+    }
+
+    /// The group the row stands in.
+    pub(crate) fn group(&self) -> Group {
+        self.by().group
+    }
+
     fn cmp_groups(&self, other: &Rank) -> Ordering {
-        let order = self.group_at.cmp(&other.group_at);
-        let ends = |rank: &Rank| matches!(rank.group_at, GroupAt::First | GroupAt::Last);
-        if self.groups_down && !ends(self) && !ends(other) { order.reverse() } else { order }
+        let (at, other_at) = (&self.by().group_at, &other.by().group_at);
+        let is_end = |at: &GroupAt| matches!(at, GroupAt::First | GroupAt::Last);
+        let order = at.cmp(other_at);
+        if self.groups_down && !is_end(at) && !is_end(other_at) { order.reverse() } else { order }
     }
 
     /// By the column. A row of which nothing is known stands last, whichever
     /// way the list runs.
     fn cmp_values(&self, other: &Rank) -> Ordering {
-        let known = |rank: &Rank| rank.value != Value::Missing;
-        if !known(self) || !known(other) {
-            return self.value.cmp(&other.value);
+        let (value, other) = (&self.by().value, &other.by().value);
+        let is_known = |value: &Value| *value != Value::Missing;
+        if self.down && is_known(value) && is_known(other) {
+            other.cmp(value)
+        } else {
+            value.cmp(other)
         }
-        if self.down { other.value.cmp(&self.value) } else { self.value.cmp(&other.value) }
     }
 
     /// By name, from A but in a list by name that runs the other way.
     fn cmp_names(&self, other: &Rank) -> Ordering {
-        if self.down && self.value == Value::Name {
+        if self.down && self.by().value == Value::Name {
             other.name.cmp(&self.name)
         } else {
             self.name.cmp(&other.name)
@@ -403,13 +426,16 @@ impl Ranking {
 
     /// What `item` is sorted by.
     pub(crate) fn rank(&self, item: &Item) -> Rank {
-        let (group, group_at) = self.group(item);
+        let Order { by, groups, .. } = self.order;
+        let is_plain = by == Column::Name && groups == Groups::No;
+        let by = (!is_plain).then(|| {
+            let (group, group_at) = self.group(item);
+            Box::new(By { group, group_at, value: value(item, by) })
+        });
         Rank {
-            group,
-            group_at,
+            by,
             groups_down: self.groups_down(),
             behind: self.order.folders_first && !item.is_folder(),
-            value: value(item, self.order.by),
             down: self.order.down,
             name: Arc::clone(&item.sort_key),
             key: Arc::clone(&item.key),
@@ -504,7 +530,7 @@ fn time(item: &Item, column: Column) -> Option<Moment> {
         Column::Made => facts.and_then(|facts| facts.made),
         Column::Deleted => trashed.and_then(|trashed| trashed.deleted),
         Column::Goes => trashed.and_then(|trashed| trashed.goes),
-        Column::Opened => item.opened,
+        Column::Opened => item.opened.as_deref().copied(),
         _ => None,
     }
 }
@@ -559,6 +585,13 @@ mod tests {
         item(name, What::File).with_facts(facts(size, names::moment(at(day)).0))
     }
 
+    /// The list keeps a rank beside each name in a table, which a folder of
+    /// 100,000 files makes 131,072 places long.
+    #[test]
+    fn a_rank_takes_six_words() {
+        assert!(size_of::<Rank>() <= 6 * size_of::<usize>());
+    }
+
     #[test]
     fn a_column_begins_with_what_one_looks_for_in_it() {
         let by = |column| Order::default().sorted_by(column).down;
@@ -611,7 +644,7 @@ mod tests {
             let order = Order { groups, ..Order::default().sorted_by(by) };
             Ranking::new(order, Language::new("en-US"), at("2026-12-23"))
         };
-        let heading = |ranking: &Ranking, item: &Item| said(&ranking.rank(item).group.words());
+        let heading = |ranking: &Ranking, item: &Item| said(&ranking.rank(item).group().words());
         let by_day = ranking(Groups::Day, Column::Changed);
         for (day, words) in [
             ("2026-12-25", "Later than today"),
@@ -658,7 +691,7 @@ mod tests {
     #[test]
     fn recent_files_run_by_the_day_they_were_opened_on() {
         let used = |name: &str, changed: &str, opened: &str| Item {
-            opened: Some(names::moment(at(opened))),
+            opened: Some(Box::new(names::moment(at(opened)))),
             ..file(name, 1, changed)
         };
         let items = [

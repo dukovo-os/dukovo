@@ -101,7 +101,7 @@ pub fn kind_of(atlas: &Atlas, list: ListId, item: &Item) -> Text {
 /// When `item` in the list `list` was opened last: under a heading that says
 /// the day the time alone, and under one that says the month the day alone.
 pub fn opened_of(atlas: &Atlas, list: ListId, item: &Item) -> Option<Text> {
-    let at = names::instant(item.opened?);
+    let at = names::instant(*item.opened.as_deref()?);
     let days = at.date().days_until(atlas.now.date());
     let order = atlas.listed(list)?.rows()?.order();
     Some(match days {

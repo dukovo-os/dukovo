@@ -298,7 +298,7 @@ fn the_trash_puts_back_and_empties() {
 fn a_recent_file_is_worked_with_where_it_lies_or_leaves_the_list() {
     let used = |path: &str| {
         let (_, name) = file_work::split(path).unwrap();
-        Item { key: path.into(), opened: Some(Moment(5, 0)), ..file(name) }
+        Item { key: path.into(), opened: Some(Box::new(Moment(5, 0))), ..file(name) }
     };
     let window = Window::at(Where::Recent, [used("/users/dana/documents/list.txt")]);
     let menu = window.around().menu();
