@@ -26,7 +26,10 @@ const REST: Duration = Duration::from_secs(1);
 const REST_MAX: Duration = Duration::from_secs(30);
 
 /// How long changes to the computers are gathered: they answer all at once.
+/// One that changes all the time holds up the others for the longest at the
+/// most.
 const GATHER: Duration = Duration::from_millis(150);
+const GATHER_MAX: Duration = Duration::from_secs(1);
 
 /// What the file `kept` has.
 fn written(kept: &Path) -> KeptList {
@@ -129,7 +132,8 @@ fn connected(
 
 /// Gives each line that comes from `stream` to `take`, until that says no,
 /// the other side ends or nobody listens to `to`. With `quiet` it is given
-/// nothing as well, each time that nothing more came for so long.
+/// nothing as well, each time that nothing more came for so long, or that more
+/// came all the time for [`GATHER_MAX`].
 fn each_line<T>(
     mut stream: &UnixStream,
     bell: &Bell,
@@ -139,6 +143,7 @@ fn each_line<T>(
 ) -> io::Result<()> {
     let (mut said, mut buffer) = (Vec::new(), [0; 4096]);
     let mut waits = quiet;
+    let mut since = None;
     loop {
         let mut fds =
             [PollFd::new(bell.fd(), libc::POLLIN), PollFd::new(stream.as_fd(), libc::POLLIN)];
@@ -155,6 +160,7 @@ fn each_line<T>(
         }
         if !has_said {
             // A signal says it once more, which changes nothing.
+            since = None;
             if waits.take().is_some() && !take(None) {
                 return Ok(());
             }
@@ -175,6 +181,12 @@ fn each_line<T>(
         }
         if said.len() > lines::LINE_MAX {
             return Err(io::ErrorKind::InvalidData.into());
+        }
+        if since.get_or_insert_with(Instant::now).elapsed() >= GATHER_MAX {
+            since = None;
+            if waits.take().is_some() && !take(None) {
+                return Ok(());
+            }
         }
     }
 }

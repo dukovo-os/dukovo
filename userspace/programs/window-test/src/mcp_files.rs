@@ -23,7 +23,8 @@ use crate::mcp_client::{Era, Peer, Signals, asked, asks_for, command, done, refu
 use crate::{TURN, ensure, write};
 
 /// The folder in the person's home that the host made for this, with the
-/// files `one.txt` and `two.txt` and the empty folder `into`.
+/// files `one.txt` and `two.txt`, the empty folder `into`, and the script
+/// `run.sh`, which makes the file `ran` beside it.
 const FOLDER: &str = "helper";
 
 /// How long the person's undo may take to reach the disk.
@@ -49,6 +50,10 @@ const NOT_FROM_THE_DESKTOP: &str = "Atlas was not opened from the desktop, so AI
 
 /// What it hears when what listens as Atlas is something else.
 const NOT_NOW: &str = "The app is not available now.";
+
+/// What it hears when it asks to open a script.
+const STARTS_NOTHING: &str = "This is a program, a script or an app to install, which Atlas \
+                              starts for the person alone.";
 
 /// Where bundled(8) listens.
 const BUNDLED: &str = "/system/live/bundled/socket";
@@ -148,6 +153,7 @@ pub fn works(signals: &Signals, home: &Path) -> Outcome {
     write("was declined, and nothing is copied");
 
     throws_away_and_back(&mut peer, &two, &folder.join("two.txt"))?;
+    looks_and_works(&mut peer, &found["file"], &two, &folder)?;
 
     let made = answer(&asks(&mut peer, "files.copy", copy)?)?;
     number_of(&made["files"], "one.txt")?;
@@ -250,6 +256,61 @@ fn throws_away_and_back(peer: &mut Peer, file: &Value, path: &Path) -> Outcome {
     ensure(result["isError"] != true, || format!("not put back: {result}"))?;
     on_the_disk(path, true)?;
     write("put it back");
+    Ok(())
+}
+
+/// Every other action, on the file `file`, which is `two.txt` in the folder
+/// of the number `there`, and that is `folder` on the disk.
+fn looks_and_works(peer: &mut Peer, there: &Value, file: &Value, folder: &Path) -> Outcome {
+    let drives = answer(&asks(peer, "files.drives", json!({}))?)?;
+    ensure(drives["value"].as_array().is_some_and(|drives| !drives.is_empty()), || {
+        format!("no drives: {drives}")
+    })?;
+    write("read the drives");
+
+    let made = json!({"folder": there, "name": "made"});
+    let made = answer(&asks(peer, "files.new-folder", made)?)?;
+    let made = number_of(&made["files"], "made")?;
+    on_the_disk(&folder.join("made"), true)?;
+    write("made a folder");
+
+    let renamed = json!({"file": file, "name": "three.txt"});
+    let renamed = answer(&asks(peer, "files.rename", renamed)?)?;
+    let file = &number_of(&renamed["files"], "three.txt")?;
+    on_the_disk(&folder.join("two.txt"), false)?;
+    on_the_disk(&folder.join("three.txt"), true)?;
+    write("renamed the file");
+
+    let moved = json!({"files": [file], "folder": made});
+    let moved = answer(&asks(peer, "files.move", moved)?)?;
+    let file = &number_of(&moved["files"], "three.txt")?;
+    on_the_disk(&folder.join("three.txt"), false)?;
+    on_the_disk(&folder.join("made/three.txt"), true)?;
+    write("moved the file");
+
+    let details = answer(&asks(peer, "files.details", json!({"file": file}))?)?;
+    ensure(details["name"] == "three.txt" && details["size"] == "4", || {
+        format!("the details: {details}")
+    })?;
+    write("read the details");
+
+    let packed = json!({"files": [made], "name": "packed.zip"});
+    let packed = answer(&asks(peer, "files.compress", packed)?)?;
+    number_of(&packed["files"], "packed.zip")?;
+    on_the_disk(&folder.join("packed.zip"), true)?;
+    write("packed the folder");
+
+    let script = json!({"path": format!("~/{FOLDER}/run.sh")});
+    let script = answer(&asks(peer, "files.at", script)?)?;
+    let result = asks(peer, "files.open", json!({"file": script["file"]}))?;
+    refused(&result, STARTS_NOTHING)?;
+    on_the_disk(&folder.join("ran"), false)?;
+    write("could not start a script");
+
+    let words = json!({"words": "three", "folder": there});
+    let matches = answer(&asks(peer, "files.search", words)?)?;
+    number_of(&matches["files"], "three.txt")?;
+    write("found the file again");
     Ok(())
 }
 

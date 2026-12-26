@@ -10,7 +10,7 @@ use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use acl::{Acl, NO_ID, Tag};
+use acl::{Acl, Entry, NO_ID, Tag};
 use file_work::plan::{May, Moment, Rights, Seen, Whom};
 
 /// The permission bit that lets somebody read, and look into a folder.
@@ -90,6 +90,13 @@ impl Owned {
     pub fn named(&self, whom: Whom) -> Option<May> {
         let (tag, id) = entry_of(whom)?;
         self.acl.get(tag, id).map(|_| self.level(self.perm(whom)))
+    }
+
+    /// Leaves nothing for everybody, as the folder that it is in does once
+    /// it closes what is in it ([`file_work::plan::Rights::closes`]).
+    pub fn close(&mut self) {
+        self.mode &= !7;
+        self.acl.set(Entry { tag: Tag::Other, id: NO_ID, perm: 0 });
     }
 
     /// Has the access list no longer name `whom`, but for what that does to

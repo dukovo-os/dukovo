@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use file_work::ask::{Answer, End, Refusal};
+use file_work::ask::{Answer, End, Refusal, Went};
 use file_work::lines::ROWS_BYTES;
 use file_work::plan::{Act, Plan, Step, Word};
 use file_work::said::{Checked, Ended, How, Left, Report, Why};
@@ -139,15 +139,18 @@ impl Service {
         let touched = Touched::of(&job.doing.act, &job.steps);
         self.does.extend(touched.map(Does::Shared));
         let act = (!job.steps.is_empty()).then_some(number);
-        let made = if job.asker.is_some() { made(&job.steps) } else { Vec::new() };
+        let (went, made) = match &job.asker {
+            Some(_) => made(&job.steps, &job.items),
+            None => (Vec::new(), Vec::new()),
+        };
         let mut bytes = 0;
         let fits = |left: &&Left| {
             bytes += Left::size(left);
             bytes <= ROWS_BYTES / 2
         };
         let left = job.left.iter().take(End::SHOWN).take_while(fits).cloned().collect();
-        let end = End { act, ended, left, made };
-        let bare = End { left: Vec::new(), made: Vec::new(), ..end.clone() };
+        let end = End { act, ended, left, made, went };
+        let bare = End { left: Vec::new(), made: Vec::new(), went: Vec::new(), ..end.clone() };
         let stays = bare.ended.left > 0 && job.is_seen();
         if let Some(progress) = &mut job.progress {
             progress.now = None;
@@ -310,9 +313,19 @@ impl Service {
     }
 }
 
-/// The first things that `steps` made or moved, but not what is in one of
-/// them.
-fn made(steps: &[Step]) -> Vec<String> {
+/// Where the first of `items` are now that `steps` moved, and the paths of the
+/// first other things that they made or moved, but not what is in one of them.
+fn made(steps: &[Step], items: &BTreeSet<String>) -> (Vec<Went>, Vec<String>) {
+    /// From where to where a step moved something.
+    fn went(step: &Step) -> Option<(&String, &String)> {
+        match step {
+            Step::Moved { from, to, .. }
+            | Step::Found { from, to, .. }
+            | Step::Trashed { from, at: to, .. }
+            | Step::Back { at: from, path: to, .. } => Some((from, to)),
+            _ => None,
+        }
+    }
     fn path(step: &Step) -> Option<&String> {
         match step {
             Step::Made { path, .. } | Step::New { path, .. } | Step::Back { path, .. } => {
@@ -334,10 +347,16 @@ fn made(steps: &[Step]) -> Vec<String> {
         false
     };
     let mut bytes = 0;
-    let fits = |path: &&String| {
-        bytes += path.len();
+    let mut fits = |more: usize| {
+        bytes += more;
         bytes <= ROWS_BYTES / 2
     };
-    let made = steps.iter().filter_map(path).filter(|path| !is_in_another(path));
-    made.take(End::SHOWN).take_while(fits).cloned().collect()
+    let of_item = |step: &&Step| went(step).is_some_and(|(from, _)| items.contains(from));
+    let (moved, others): (Vec<&Step>, Vec<&Step>) = steps.iter().partition(of_item);
+    let moved = moved.into_iter().filter_map(went).take(End::SHOWN);
+    let moved = moved.take_while(|(from, to)| fits(from.len() + to.len()));
+    let moved = moved.map(|(from, to)| Went { from: from.clone(), to: to.clone() }).collect();
+    let made = others.into_iter().filter_map(path).filter(|path| !is_in_another(path));
+    let made = made.take(End::SHOWN).take_while(|path| fits(path.len())).cloned().collect();
+    (moved, made)
 }

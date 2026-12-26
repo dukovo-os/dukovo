@@ -30,6 +30,7 @@ mod earlier;
 mod elsewhere;
 mod free_room;
 mod links;
+mod new_folders;
 mod order;
 mod pictures;
 mod previewing;

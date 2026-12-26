@@ -313,7 +313,8 @@ impl Computer {
     /// Has the drive `source` hold what it may after it lost its power: all
     /// that was written out, and of what came after some of the changes, in
     /// their order. One that is not of the system's own kind may have names
-    /// of files whose content never came.
+    /// of files whose content never came. Another computer has every name, but
+    /// only the content of the files that were saved.
     fn lose_power(&mut self, source: &str) {
         let on_it = |disk: &&mut Disk| disk.source == source;
         let past = self.disks.iter_mut().filter(on_it).flat_map(|disk| disk.past.iter());
@@ -321,6 +322,15 @@ impl Computer {
         let last = *self.rng.of(&moments);
         let empties = self.rng.one_in(2);
         for disk in self.disks.iter_mut().filter(on_it) {
+            if disk.kind.remote {
+                for node in disk.nodes.values_mut().filter(|node| node.written > disk.saved) {
+                    if let What::File(_) = node.what {
+                        Arc::make_mut(node).what = What::File(Vec::new());
+                    }
+                }
+                disk.past = vec![(self.calls, disk.nodes.clone())];
+                continue;
+            }
             let kept = disk.past.iter().rposition(|&(calls, _)| calls <= last).unwrap_or(0);
             disk.nodes = disk.past.swap_remove(kept).1;
             if empties && disk.kind.removable {
@@ -770,7 +780,17 @@ impl Files for Model {
     }
 
     fn write_out(&self, folder: &Handle) -> io::Result<()> {
-        self.call()?.save(folder.dev)
+        let mut computer = self.call()?;
+        let is_remote = computer.disk(folder.dev)?.kind.remote;
+        if is_remote { Ok(()) } else { computer.save(folder.dev) }
+    }
+
+    fn save(&self, file: &Handle) -> io::Result<()> {
+        let mut computer = self.call()?;
+        if !computer.disk(file.dev)?.kind.remote {
+            return computer.save(file.dev);
+        }
+        computer.change(*file, |node| node.written = 0)
     }
 
     fn make_folder(&self, folder: &Handle, name: &str, mode: u32) -> io::Result<()> {

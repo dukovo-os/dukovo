@@ -31,7 +31,7 @@ use dukui::{ActsOn, Origin};
 use file_kit::drives::Drive;
 use file_kit::names::{Name, shown};
 use file_kit::places::Where;
-use file_kit::work::{Failure, wait_for, words};
+use file_kit::work::{Failure, wait_for};
 use file_work::apps::{NotOpenedWhy, Open, Opens};
 use file_work::names::Names as Rules;
 use file_work::{is_in, split};
@@ -41,9 +41,9 @@ use self::looks::{
     Desk, PATIENCE, Plugged, count,
 };
 pub use self::numbers::FileId;
-use self::numbers::Numbers;
+use self::numbers::{Known, Numbers};
 use self::reach::Reach;
-use self::work::{ClientDone, Errand, Worker};
+use self::work::{ClientDone, Errand, Worker, refused, why_left};
 use crate::common::Common;
 use crate::pane::Left;
 use crate::programs;
@@ -52,8 +52,42 @@ use crate::work_window::WorkWindow;
 
 /// How many calls that change something are under way at once at the most.
 const AT_ONCE: usize = 10;
+/// How many looks at files are under way at once at the most. One that hangs
+/// on a drive holds a thread that the person's own windows would need.
+const LOOKS: usize = 4;
+/// How many windows are open at once at the most in which clients showed the
+/// person something.
+const SHOWN: usize = 10;
 /// The most characters of a client's name that go with its work.
 const NAME: usize = 60;
+
+/// The number of a file that is only looked at. The card for a look is one
+/// sentence, in which it reads as its path and not as its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandArg)]
+pub struct LookedAt(u32);
+
+impl From<LookedAt> for FileId {
+    fn from(looked_at: LookedAt) -> FileId {
+        FileId(looked_at.0)
+    }
+}
+
+/// So many of something at once: each holds a place until it is dropped.
+struct Room {
+    held: Arc<()>,
+    most: usize,
+}
+
+impl Room {
+    fn of(most: usize) -> Room {
+        Room { held: Arc::new(()), most }
+    }
+
+    /// A place, if one is free.
+    fn take(&self) -> Option<Arc<()>> {
+        (Arc::strong_count(&self.held) <= self.most).then(|| Arc::clone(&self.held))
+    }
+}
 
 /// The person's files, as AI clients can use them.
 pub struct Files {
@@ -63,6 +97,9 @@ pub struct Files {
     /// for each.
     under_way: BTreeMap<u32, bool>,
     last: u32,
+    looks: Room,
+    /// The windows that show something for a client.
+    shown: Room,
 }
 
 /// What a client can do with files.
@@ -170,6 +207,8 @@ impl Files {
             numbers: Arc::new(Mutex::new(numbers)),
             under_way: BTreeMap::new(),
             last: 0,
+            looks: Room::of(LOOKS),
+            shown: Room::of(SHOWN),
         }
     }
 
@@ -185,8 +224,34 @@ impl Files {
         Desk { reach, numbers: Arc::clone(&self.numbers) }
     }
 
+    /// Looks at files on a thread that may wait, unless as many looks as may
+    /// be are under way.
+    fn look<T: Send + 'static>(
+        &self,
+        look: impl FnOnce(&Desk) -> Result<T, Text> + Send + 'static,
+    ) -> Later<Result<T, Text>> {
+        match self.looking(look) {
+            Ok(look) => Later::spawn_blocking(look),
+            Err(busy) => Later::ready(Err(busy)),
+        }
+    }
+
+    /// `look` as work for such a thread, which holds its place until it is
+    /// done.
+    fn looking<T, L: FnOnce(&Desk) -> Result<T, Text>>(
+        &self,
+        look: L,
+    ) -> Result<impl FnOnce() -> Result<T, Text> + use<T, L>, Text> {
+        let place = self.looks.take().ok_or_else(|| t!("atlas-client-looks"))?;
+        let desk = self.desk();
+        Ok(move || {
+            let _place = place;
+            look(&desk)
+        })
+    }
+
     /// Something of the file `id`, as its number has it.
-    fn of<T>(&self, id: FileId, what: impl FnOnce(&numbers::Known) -> T) -> Option<T> {
+    fn of<T>(&self, id: FileId, what: impl FnOnce(&Known) -> T) -> Option<T> {
         self.numbers.lock().unwrap_or_else(PoisonError::into_inner).peek(id).map(what)
     }
 
@@ -203,10 +268,7 @@ impl Files {
     /// The path of the folder that the file `id` is in, or was in before it
     /// was put in the Trash.
     fn folder_of(&self, id: FileId) -> Option<String> {
-        self.of(id, |known| {
-            let path = known.thrown.as_ref().map_or(&known.path, |thrown| &thrown.from);
-            split(path).map_or("/", |(folder, _)| folder).to_owned()
-        })
+        self.of(id, |known| split(known.place()).map_or("/", |(folder, _)| folder).to_owned())
     }
 
     /// The names that the drive takes with the file `id`.
@@ -259,7 +321,7 @@ fn start(opens: &Opens, cx: &mut ModelCx<Files>) {
         cx.fail(match &left.why {
             NotOpenedWhy::Acts(_) => t!("atlas-client-acts"),
             NotOpenedWhy::NoApp(_) => t!("atlas-client-no-app"),
-            NotOpenedWhy::Failed(why) => words::why(why),
+            NotOpenedWhy::Failed(why) => why_left(why),
         });
     }
 }
@@ -287,7 +349,7 @@ impl Model for Files {
     type Command = FilesCommand;
 
     fn declare(d: &mut Declare<Files>) {
-        d.reports_touched().names::<FileId>().queries();
+        d.reports_touched().names::<FileId>().names::<LookedAt>().queries();
     }
 
     fn command_state(&self, command: &FilesCommand) -> CommandState {
@@ -343,44 +405,57 @@ impl Model for Files {
         if let Some(into) = into.and_then(|&into| self.of(into, |known| known.path.clone())) {
             on.text(t!("atlas-client-card-to"), self.shown(&into));
         }
+        // The client was not told of what is hidden in them, nor is the
+        // person elsewhere.
+        let is_folder = |known: &Known| known.seen.is_some_and(|seen| seen.folder);
+        let takes_all = matches!(
+            command,
+            FilesCommand::Copy { .. } | FilesCommand::Move { .. } | FilesCommand::Compress { .. }
+        );
+        if takes_all && files.iter().any(|&file| self.of(file, is_folder) == Some(true)) {
+            on.text(t!("atlas-client-card-hidden"), t!("atlas-client-card-goes-too"));
+        }
     }
 
     fn run(&mut self, command: FilesCommand, cx: &mut ModelCx<Files>) {
         match command {
             FilesCommand::Show { file } => {
-                let desk = self.desk();
-                cx.spawn_blocking(
-                    move || {
-                        let (path, item) = desk.find(file)?;
-                        if item.is_folder() {
-                            return desk.folder(file).map(|folder| (folder, None));
-                        }
-                        let (folder, name) =
-                            split(&path).ok_or_else(|| t!("atlas-client-outside"))?;
-                        Ok((folder.to_owned(), Some(Name::from(name))))
-                    },
-                    FilesCommand::Found,
-                );
+                let look = self.looking(move |desk| {
+                    let (path, item) = desk.find(file)?;
+                    if item.is_folder() {
+                        return desk.folder(file).map(|folder| (folder, None));
+                    }
+                    let (folder, name) = split(&path).ok_or_else(|| t!("atlas-client-outside"))?;
+                    Ok((folder.to_owned(), Some(Name::from(name))))
+                });
+                match look {
+                    Ok(look) => drop(cx.spawn_blocking(look, FilesCommand::Found)),
+                    Err(busy) => cx.fail(busy),
+                }
             }
             FilesCommand::Found(Ok((folder, name))) => {
+                let Some(place) = self.shown.take() else {
+                    cx.fail(t!("atlas-client-windows", most = SHOWN));
+                    return;
+                };
                 let left = name.map_or_else(Left::default, Left::on);
-                cx.open_window(Atlas::at(Where::Folder(folder), left).window());
+                cx.open_window(Atlas::at(Where::Folder(folder), left).holding(place).window());
             }
             FilesCommand::Open { file } => {
-                let desk = self.desk();
-                cx.spawn_blocking(
-                    move || {
-                        let (path, item) = desk.find(file)?;
-                        if item.is_folder() {
-                            return Err(t!("atlas-client-folder"));
-                        }
-                        if item.runs() || item.installs() {
-                            return Err(t!("atlas-client-acts"));
-                        }
-                        Ok(path)
-                    },
-                    FilesCommand::Opens,
-                );
+                let look = self.looking(move |desk| {
+                    let (path, item) = desk.itself(file)?;
+                    if item.is_folder() {
+                        return Err(t!("atlas-client-folder"));
+                    }
+                    if item.runs() || item.installs() {
+                        return Err(t!("atlas-client-acts"));
+                    }
+                    Ok(path)
+                });
+                match look {
+                    Ok(look) => drop(cx.spawn_blocking(look, FilesCommand::Opens)),
+                    Err(busy) => cx.fail(busy),
+                }
             }
             FilesCommand::Opens(Ok(path)) => {
                 let docd = self.common.get().docd().clone();
@@ -389,7 +464,7 @@ impl Model for Files {
             }
             FilesCommand::Opened(Ok(opens)) => start(&opens, cx),
             FilesCommand::Opened(Err(why)) => {
-                let why = words::refused(&why, self.common.get().places());
+                let why = refused(&why, self.common.get().places());
                 cx.fail(why);
             }
             FilesCommand::Found(Err(why)) | FilesCommand::Opens(Err(why)) => cx.fail(why),
@@ -448,55 +523,63 @@ impl Names<FileId> for Files {
     }
 }
 
+impl Names<LookedAt> for Files {
+    /// Where it is, since two folders may have one name.
+    fn name(&self, looked_at: &LookedAt) -> Option<Text> {
+        let path = self.of((*looked_at).into(), |known| known.place().to_owned())?;
+        let common = self.common.get();
+        let place = common.places().place(&path).is_some();
+        Some(if place { common.places().words(&path) } else { self.shown(&path) })
+    }
+}
+
 #[queries]
 impl Files {
     /// The folders that every person has, such as Documents and Downloads,
     /// and how many drives there are.
-    fn places(&self) -> Later<ClientPlaces> {
+    fn places(&self) -> Later<Result<ClientPlaces, Text>> {
         let common = self.common.get();
-        let (desk, places) = (self.desk(), common.places().clone());
-        let drives = count(common.drives().all().len());
-        Later::spawn_blocking(move || desk.places(&places, drives))
+        let (places, drives) = (common.places().clone(), count(common.drives().all().len()));
+        self.look(move |desk| Ok(desk.places(&places, drives)))
     }
 
     /// The drives of this computer.
     #[query(sensitive, local)]
-    fn drives(&self) -> Later<Vec<ClientDrive>> {
+    fn drives(&self) -> Later<Result<Vec<ClientDrive>, Text>> {
         let all = self.common.get().drives().all().iter().map(plugged).collect();
-        let desk = self.desk();
-        Later::spawn_blocking(move || desk.drives(all))
+        self.look(move |desk| Ok(desk.drives(all)))
     }
 
     /// The file or folder at a path that the person said, such as
     /// ~/documents/plan.txt.
     #[query(sensitive, local)]
     fn at(&self, path: String) -> Later<Result<ClientFile, Text>> {
-        let desk = self.desk();
-        Later::spawn_blocking(move || desk.at(&path))
+        self.look(move |desk| desk.at(&path))
     }
 
     /// What is in a folder, 200 rows at a time.
     #[query(sensitive, local)]
-    fn list(&self, folder: FileId, from: Option<u32>) -> Later<Result<ClientFolder, Text>> {
-        let desk = self.desk();
-        Later::spawn_blocking(move || desk.list(folder, from.unwrap_or(0)))
+    fn list(&self, folder: LookedAt, from: Option<u32>) -> Later<Result<ClientFolder, Text>> {
+        self.look(move |desk| desk.list(folder.into(), from.unwrap_or(0)))
     }
 
     /// All that is known of a file or folder, but not what is in it.
     #[query(sensitive, local)]
-    fn details(&self, file: FileId) -> Later<Result<ClientDetails, Text>> {
-        let desk = self.desk();
-        Later::spawn_blocking(move || desk.details(file))
+    fn details(&self, file: LookedAt) -> Later<Result<ClientDetails, Text>> {
+        self.look(move |desk| desk.details(file.into()))
     }
 
     /// The files in a folder, however deep, or in the whole home, whose name
     /// or content has some words.
     #[query(sensitive, local)]
-    fn search(&self, words: String, folder: Option<FileId>) -> Later<Result<ClientMatches, Text>> {
+    fn search(
+        &self,
+        words: String,
+        folder: Option<LookedAt>,
+    ) -> Later<Result<ClientMatches, Text>> {
         let common = self.common.get();
         let (finder, home) = (common.finder().clone(), common.places().home().to_owned());
-        let desk = self.desk();
-        Later::spawn_blocking(move || desk.search(&finder, &words, folder, &home))
+        self.look(move |desk| desk.search(&finder, &words, folder.map(FileId::from), &home))
     }
 
     /// What is in the Trash, 200 at the most, the last first.
@@ -504,10 +587,9 @@ impl Files {
     fn trashed(&self) -> Later<Result<ClientTrash, Text>> {
         let common = self.common.get();
         let (docd, places) = (common.docd().clone(), common.places().clone());
-        let desk = self.desk();
-        Later::spawn_blocking(move || {
+        self.look(move |desk| {
             let all = wait_for(docd.trashed(), PATIENCE).unwrap_or(Err(Failure::NoService));
-            Ok(desk.trash(all.map_err(|why| words::refused(&why, &places))?))
+            Ok(desk.trash(all.map_err(|why| refused(&why, &places))?))
         })
     }
 }

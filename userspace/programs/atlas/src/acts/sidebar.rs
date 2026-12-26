@@ -18,7 +18,7 @@ use crate::common::CommonCommand;
 use crate::kept::KeptCommand;
 use crate::pane::Left;
 use crate::questions::Question;
-use crate::sidebar::{OnSidebar, Row, favorite_words, group, place_of};
+use crate::sidebar::{OnSidebar, Row, favorite_words, group, is_new, place_of};
 use crate::tabs::Beside;
 use crate::window::Atlas;
 
@@ -68,6 +68,15 @@ impl Atlas {
             && let Some(folders) = self.sidebar.folders(home)
         {
             cx.send(&self.kept, KeptCommand::Known(folders));
+        }
+    }
+
+    /// A folder of the home is new until somebody goes to it.
+    pub(crate) fn note_known(&self, cx: &mut Cx<Atlas>) {
+        if let Where::Folder(path) = self.used().place()
+            && is_new(path, &self.common.get(), &self.kept.get())
+        {
+            cx.send(&self.kept, KeptCommand::Known(vec![path.clone()]));
         }
     }
 

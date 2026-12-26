@@ -29,6 +29,9 @@ const MOST: usize = 20_000;
 const GO: usize = 2_000;
 /// How many lines the file has at the most before it is written anew.
 const LINES: usize = 3 * MOST;
+/// How far the numbers go on, at the next start, past the last one that was
+/// written down when no more could be: more than anyone was told since.
+const PAST: u32 = 1_000_000;
 
 /// The number of a file or folder, which Atlas gave out in an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, CommandArg)]
@@ -61,20 +64,25 @@ impl Known {
         Known { path: path.into(), seen, thrown: None }
     }
 
-    /// Its name, which one in the Trash had before.
+    /// The path at which a person knows it: for one in the Trash the one that
+    /// it had before.
+    #[must_use]
+    pub fn place(&self) -> &str {
+        self.thrown.as_ref().map_or(&self.path, |thrown| &thrown.from)
+    }
+
+    /// Its name there.
     #[must_use]
     pub fn name(&self) -> &str {
-        let path = self.thrown.as_ref().map_or(&self.path, |thrown| &thrown.from);
-        split(path).map_or(path, |(_, name)| name)
+        split(self.place()).map_or(self.place(), |(_, name)| name)
     }
 
     /// Whether `now`, which is at the same path, is this very file, whatever
-    /// is in it by now.
+    /// is in it by now. One in the Trash stays as it is, and a name there is
+    /// free for another file once the Trash was emptied.
     fn is(&self, now: &Known) -> bool {
-        let same = match (&self.seen, &now.seen) {
-            (Some(was), Some(is)) => was.same_file(is),
-            (was, is) => was.is_none() && is.is_none(),
-        };
+        let (Some(was), Some(is)) = (&self.seen, &now.seen) else { return false };
+        let same = if self.thrown.is_some() { was == is } else { was.same_file(is) };
         same && self.thrown == now.thrown
     }
 }
@@ -252,7 +260,8 @@ impl Numbers {
         }
         kept.lines += 1;
         if let Err(error) = write(&mut kept.file, [line]) {
-            self.lose(&error);
+            let path = kept.path.clone();
+            self.lose(&path, &error);
         }
     }
 
@@ -275,15 +284,23 @@ impl Numbers {
                 let lines = self.files.len();
                 self.kept = Some(Kept { path: path.to_owned(), file, lines });
             }
-            Err(error) => self.lose(&error),
+            Err(error) => self.lose(path, &error),
         }
     }
 
-    /// The numbers last until Atlas ends, since they cannot be written for
-    /// `error`.
-    fn lose(&mut self, error: &io::Error) {
+    /// The numbers last until Atlas ends, since they cannot be written to
+    /// `path` for `error`. What is there would give the next Atlas numbers
+    /// that a client has for other files by then, so it says only where to
+    /// go on, for which a full disk has the room that the rest leaves.
+    fn lose(&mut self, path: &Path, error: &io::Error) {
         eprintln!("atlas: the numbers that AI clients have of files are not kept: {error}");
         self.kept = None;
+        let _ = std::fs::remove_file(path.with_extension("new"));
+        let line = Line { id: self.last.saturating_add(PAST), file: None };
+        let written = File::create(path).and_then(|mut file| write(&mut file, [line]));
+        if let Err(error) = written {
+            eprintln!("atlas: writing {}: {error}", path.display());
+        }
     }
 }
 
@@ -390,5 +407,35 @@ mod tests {
         assert!(numbers.find(first).is_some() && numbers.find(last).is_some());
         assert_eq!(numbers.find(second), None);
         assert_eq!(numbers.of_path.len(), numbers.files.len());
+    }
+
+    #[test]
+    fn once_the_disk_is_full_the_next_start_goes_on_far_past_the_last_number() {
+        let scratch = Scratch::of_alex();
+        let path = PathBuf::from(scratch.path("run/numbers"));
+        let mut numbers = Numbers::kept_at(&path);
+        let first = numbers.give(Known::at("/a/plan.txt", seen(1)));
+        let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        numbers.kept.as_mut().unwrap().file = full;
+        let second = numbers.give(Known::at("/a/list.txt", seen(2)));
+        assert_eq!(second, FileId(first.0 + 1));
+        assert_eq!(numbers.give(Known::at("/a/more.txt", seen(3))), FileId(first.0 + 2));
+
+        let mut next = Numbers::kept_at(&path);
+        assert_eq!(next.find(first), None, "it may be another file by now");
+        assert!(next.give(Known::at("/a/new.txt", seen(4))).0 > second.0 + PAST);
+    }
+
+    #[test]
+    fn a_name_in_the_trash_is_free_for_another_file_once_it_was_emptied() {
+        let thrown = |ino, from: &str| Known {
+            thrown: Some(Thrown { from: from.into() }),
+            ..Known::at("/t/files/plan.txt", seen(ino))
+        };
+        let mut numbers = Numbers::default();
+        let first = numbers.give(thrown(1, "/a/plan.txt"));
+        assert_eq!(numbers.give(thrown(1, "/a/plan.txt")), first);
+        assert_ne!(numbers.give(thrown(2, "/a/plan.txt")), first);
+        assert_eq!(numbers.find(first), None);
     }
 }

@@ -25,7 +25,7 @@ use crate::window::{Atlas, Sheet};
 
 mod view;
 
-use file_kit::sharing::{BadName, Found, Wanted};
+use file_kit::sharing::{self, BadName, Found, Wanted};
 
 /// The page of the settings with all that is shared, where people also set
 /// the password that they sign in with from other computers.
@@ -41,6 +41,8 @@ pub struct Ways {
     pub computer: String,
     /// shares.toml(5).
     pub shares: PathBuf,
+    /// share(1).
+    pub share: PathBuf,
     /// elevate(1).
     pub elevate: PathBuf,
 }
@@ -54,6 +56,7 @@ impl Ways {
             me: uid,
             computer: computer.to_owned(),
             shares: manifest::shares::PATH.into(),
+            share: "/system/commands/share".into(),
             elevate: uninstall::ELEVATE.into(),
         }
     }
@@ -82,6 +85,8 @@ pub enum OnSharing {
     Through(bool),
     /// Whether it is shared on the network.
     On(bool),
+    /// Whether one that is shared is opened on this network too.
+    Here(bool),
     /// Its name there.
     Name(String),
     /// What can be done with it from there.
@@ -119,6 +124,7 @@ impl OnSharing {
             OnSharing::Add(_, name) => name.clone(),
             OnSharing::Through(_) => t!("atlas-share-through"),
             OnSharing::On(_) => t!("atlas-share-on"),
+            OnSharing::Here(_) => t!("atlas-share-here"),
             OnSharing::Smb(_) => t!("atlas-share-smb"),
             OnSharing::Nfs(_) => t!("atlas-share-nfs"),
             OnSharing::CopyAddress(_) => t!("atlas-share-copy"),
@@ -226,7 +232,12 @@ impl Sharing {
         if self.asks {
             return;
         }
-        let Wanted { people, through, on, network } = &mut self.wanted;
+        let Wanted { people, through, on, network, here } = &mut self.wanted;
+        // Whatever is changed of it on the network opens it on this one.
+        *here |= matches!(
+            said,
+            OnSharing::Name(_) | OnSharing::Can(_) | OnSharing::Smb(_) | OnSharing::Nfs(_)
+        );
         match said {
             OnSharing::Level(whom, level) => {
                 let Some(at) = people.iter().position(|(of, _)| PropertiesWhom::from(*of) == whom)
@@ -245,6 +256,8 @@ impl Sharing {
             }
             OnSharing::Through(value) => *through = value,
             OnSharing::On(value) => (*on, self.trouble) = (value, None),
+            OnSharing::Here(true) => *here = true,
+            OnSharing::Here(false) => (*here, *network) = (false, self.found.as_it_is().network),
             OnSharing::Name(name) => network.name = name,
             OnSharing::Can(level) => network.read_only = level == NetworkLevel::Look,
             OnSharing::Smb(value) => network.smb = value,
@@ -289,7 +302,13 @@ impl Atlas {
         let (ways, household) = (common.ways().clone(), common.household().clone());
         drop(common);
         let on_network = *does == Does::ShareOnNetwork;
-        let look = move || Found::look(&path, ways.me, &household, &ways.shares);
+        let look = move || {
+            let mut found = Found::look(&path, ways.me, &household, &ways.shares)?;
+            if !found.shares.shares.is_empty() {
+                found.open_here = sharing::open_here(&ways.share);
+            }
+            Some(found)
+        };
         cx.spawn_blocking(look, move |found: Option<Found>| {
             says(OnSharing::Found(found.map(Box::new), on_network))
         })

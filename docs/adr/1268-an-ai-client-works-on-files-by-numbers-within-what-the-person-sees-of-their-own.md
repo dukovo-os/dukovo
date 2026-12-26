@@ -45,7 +45,16 @@ nobody.
   `.hidden` names, and nothing in it. Nothing of another computer or a phone,
   so that nothing leaves this one through Atlas. Each path is followed link by
   link before it is used, the given ones and the found ones, and never into a
-  place on the network, which could hold up the answer.
+  place on the network, which could hold up the answer. What is put back from
+  the Trash goes only where it was, by the same rules.
+- **A link is not worked on.** Its details say where it leads, if that is a
+  place that a client reaches. The number is then asked for there, so that the
+  card names the file that the work is done to.
+- **What is hidden goes along with its folder**, as it does when the person
+  copies, moves or packs one, since a copy without it would be no copy. The card
+  says so. The home itself is not copied, moved or packed: that would take all
+  the hidden files of the person at once. Neither are a folder and something in
+  it in one call.
 - **docd(8) does the work**, as it does the person's own: the same jobs, which
   show in the window with the work and can be stopped there, the same Undo and
   the same Trash. Each act has the client's name with it, which Undo and the
@@ -54,11 +63,17 @@ nobody.
   behind it, and the answer says so. Where only an administrator may, the
   client hears that, and no prompt opens: a password would be typed for a
   request that the person did not make.
-- **Bounds**: 200 files in a call, 200 rows in an answer, 100 files found, ten
-  calls that change something at once.
-- **Cards name files, folders and where they are.** The sentence has the names,
-  and lines under it have the folders in full from the home on, since two
-  folders can have the same name.
+- **Bounds**: 200 files in a call, 200 rows in an answer, 100 files found, four
+  calls that look and ten that change something at once, and ten windows that
+  a client had shown. An answer that leaves something out says how much, or
+  where to go on.
+- **Cards name files, folders and where they are.** The sentence of a card says
+  what is done, and to which file or to how many. Lines under it have the names
+  of several, the first 64 and then how many more, and each folder in full from
+  the home on, since two folders can have the same name.
+- **What became of each file is told by its old path**, as docd did it, and not
+  by its place in the list, since work may be done in another order than it
+  was asked for.
 
 ## Alternatives
 

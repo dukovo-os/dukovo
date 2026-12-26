@@ -145,7 +145,8 @@ pub enum Told {
     /// and ends within [`END_SECONDS`].
     End,
     /// The server of `/phones` has the phone or camera of this number, whose
-    /// device is the descriptor that comes with the line.
+    /// device is the descriptor that comes with the line. No other had the
+    /// number before: one that was unplugged has another when it is back.
     Phone(u32),
     /// It is to let go of the phone of this number once nobody works on its
     /// files: another person is at the screen.

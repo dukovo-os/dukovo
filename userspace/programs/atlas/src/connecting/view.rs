@@ -49,7 +49,9 @@ impl Connecting {
             Step::Sealed { key, passphrase, keep, is_wrong } => {
                 self.sealed(key, passphrase, *keep, *is_wrong)
             }
-            Step::New { fingerprint, kind } => self.new_computer(fingerprint, kind),
+            Step::New { fingerprint, kind, has_another } => {
+                self.new_computer(fingerprint, kind, *has_another)
+            }
             Step::Failed(said, how) => {
                 let title = text(t!("atlas-connect-failed", computer = self.name())).heading();
                 let content = col![title, with_help(said.clone(), how.clone())];
@@ -137,13 +139,25 @@ impl Connecting {
         dialog.on_cancel(says(OnConnecting::Leave))
     }
 
-    /// Shows the key of a computer that the person has not met.
-    fn new_computer(&self, fingerprint: &str, kind: &str) -> Dialog<AtlasCommand> {
-        let title = text(t!("atlas-connect-new", computer = self.name())).heading();
+    /// Shows the key of a computer that the person has not met, or has met by
+    /// another key.
+    fn new_computer(
+        &self,
+        fingerprint: &str,
+        kind: &str,
+        has_another: bool,
+    ) -> Dialog<AtlasCommand> {
+        let title = if has_another {
+            t!("atlas-connect-another", computer = self.name())
+        } else {
+            t!("atlas-connect-new", computer = self.name())
+        };
+        let title = text(title).heading();
+        let why = has_another.then(|| text(t!("atlas-connect-another-why")));
         let kind = names::shown(kind).into_owned();
         let compare = t!("atlas-connect-compare", kind = kind, computer = self.name());
         let key = text(Text::data(&names::shown(fingerprint))).mono();
-        dialog(self.with_bar(col![title, key, text(compare)].spacing(Space::Related)))
+        dialog(self.with_bar(col![title, why, key, text(compare)].spacing(Space::Related)))
             .button(says(OnConnecting::Same))
             .on_cancel(says(OnConnecting::NotSame))
             .cancel_by_default()

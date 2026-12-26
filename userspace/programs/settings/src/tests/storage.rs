@@ -174,6 +174,7 @@ fn ended(left: u64) -> Answer {
         },
         left: std::iter::repeat_n(row, usize::try_from(left).unwrap()).collect(),
         made: Vec::new(),
+        went: Vec::new(),
     }))
 }
 

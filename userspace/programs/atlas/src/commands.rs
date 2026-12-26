@@ -612,6 +612,7 @@ impl SetsValue<bool> for AtlasCommand {
                 return AtlasCommand::Sharing(match said {
                     OnSharing::Through(_) => OnSharing::Through(value),
                     OnSharing::On(_) => OnSharing::On(value),
+                    OnSharing::Here(_) => OnSharing::Here(value),
                     OnSharing::Smb(_) => OnSharing::Smb(value),
                     OnSharing::Nfs(_) => OnSharing::Nfs(value),
                     other => other,

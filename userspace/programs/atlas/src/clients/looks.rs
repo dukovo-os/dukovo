@@ -13,7 +13,7 @@ use std::time::Duration;
 use dukui::DateTime;
 use dukui::prelude::*;
 use file_kit::kinds::Kind;
-use file_kit::list::{self, Item, in_full, local_time};
+use file_kit::list::{self, Item, What, in_full, local_time};
 use file_kit::names::instant;
 use file_kit::places::Places;
 use file_kit::search::Finder;
@@ -21,8 +21,8 @@ use file_kit::work::words;
 use file_types::marks;
 use file_work::ask::Trashed;
 use file_work::places::EVERYONE;
-use file_work::plan::Moment;
-use file_work::split;
+use file_work::plan::{Moment, Seen};
+use file_work::{join, split};
 use sysapi::fs::Link;
 
 use super::numbers::{FileId, Known, Numbers, Thrown};
@@ -133,7 +133,7 @@ pub struct ClientDetails {
     pub may_change: bool,
     /// The site that it was downloaded from.
     pub came_from: Option<Quoted>,
-    /// Where it leads, if it is a link.
+    /// The path that it leads to, if it is a link.
     pub leads_to: Option<Quoted>,
 }
 
@@ -237,6 +237,11 @@ fn changed(item: &Item) -> Option<DateTime> {
     item.facts.as_ref().map(|facts| when(facts.modified))
 }
 
+/// What tells `item` from another file.
+pub fn seen(item: &Item) -> Option<Seen> {
+    item.facts.as_ref()?.seen
+}
+
 impl Desk {
     /// The numbers, for as long as one answer takes them.
     pub fn numbers(&self) -> MutexGuard<'_, Numbers> {
@@ -245,8 +250,7 @@ impl Desk {
 
     /// The number of `item`, which is at `path`.
     pub fn give(&self, path: String, item: &Item) -> FileId {
-        let seen = item.facts.as_ref().and_then(|facts| facts.seen);
-        self.numbers().give(Known::at(path, seen))
+        self.numbers().give(Known::at(path, seen(item)))
     }
 
     /// The file with the number `id` as it is now.
@@ -259,7 +263,6 @@ impl Desk {
         let path = self.reach.file(&known.path).map_err(|why| why.words())?;
         // Else a folder on the way became a link to another.
         let item = (path == known.path).then(|| in_full(&path)).flatten();
-        let seen = |item: &Item| item.facts.as_ref().and_then(|facts| facts.seen);
         let same = |item: &Item| match (known.seen, seen(item)) {
             (Some(was), Some(is)) => was.same_file(&is),
             _ => false,
@@ -279,8 +282,22 @@ impl Desk {
         Ok(known)
     }
 
+    /// The same for a file that something is done with: no link, since a
+    /// card names the link and not what would be used.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be used.
+    pub fn itself(&self, id: FileId) -> Result<(String, Item), Text> {
+        let (path, item) = self.find(id)?;
+        if item.what == What::Link {
+            return Err(t!("atlas-client-link"));
+        }
+        Ok((path, item))
+    }
+
     /// The path of the folder with the number `id`, or that a link with it
-    /// leads to.
+    /// leads to: for a look at what is in it.
     ///
     /// # Errors
     ///
@@ -356,14 +373,17 @@ impl Desk {
     /// Why it cannot be used.
     pub fn details(&self, id: FileId) -> Result<ClientDetails, Text> {
         let (path, item) = self.find(id)?;
+        let folder = split(&path).map_or("/", |(folder, _)| folder);
         let facts = item.facts.as_ref();
+        let leads = facts.and_then(|facts| facts.leads.as_ref()).map(|leads| &*leads.to);
+        let leads = leads.map(|to| if to.starts_with('/') { to.into() } else { join(folder, to) });
         let may = item.access().unwrap_or_default().may;
         let mark = |name| sysapi::fs::xattr(path.as_ref(), name, Link::Itself).ok();
         let (url, zone) = (mark(marks::URL), mark(marks::ZONE));
         let origin = marks::Origin::of_values(url.as_deref(), zone.as_deref());
         Ok(ClientDetails {
             name: quoted(&item.name),
-            folder: quoted(split(&path).map_or("/", |(folder, _)| folder)),
+            folder: quoted(folder),
             kind: kind(&item),
             size: size(&item),
             changed: changed(&item),
@@ -372,7 +392,7 @@ impl Desk {
             may_open: may.open,
             may_change: may.change,
             came_from: origin.and_then(|origin| origin.host).as_deref().map(quoted),
-            leads_to: facts.and_then(|facts| facts.leads.as_ref()).map(|leads| quoted(&leads.to)),
+            leads_to: leads.as_deref().map(quoted),
         })
     }
 
@@ -424,7 +444,8 @@ impl Desk {
             let from = trashed.from.unwrap_or_default();
             let folder = split(&from).map_or("/", |(folder, _)| folder);
             let folder = quoted(folder);
-            let known = Known { path: trashed.at, seen: None, thrown: Some(Thrown { from }) };
+            let seen = in_full(&trashed.at).as_ref().and_then(seen);
+            let known = Known { path: trashed.at, seen, thrown: Some(Thrown { from }) };
             ClientTrashed {
                 name: quoted(known.name()),
                 from: folder,

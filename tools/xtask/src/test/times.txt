@@ -59,7 +59,7 @@ aml-off 30
 ansible 121
 app-data 559
 atlas-apps 720
-atlas-client 240
+atlas-client 300
 atlas-desktop 300
 atlas-drives 260
 atlas-files 694

@@ -7,12 +7,20 @@
 //!
 //! To come to a folder is to come through every one that it is in, and a home
 //! lets nobody through at first. So sharing also gives passage through the
-//! folders above, which shows nothing of what else is in them, and takes it
-//! away again once it leads to nothing that is shared.
+//! folders above, and takes it away again once it leads to nothing that is
+//! shared.
+//!
+//! What lies in a closed folder is often open to everybody by its own rights,
+//! as nobody came to it. So one that lets somebody through for the first time
+//! closes all that is in it ([`Rights::closes`]), the next folder on the way
+//! too, which then gives passage in its turn. Where others came through
+//! before, by a group or as the person set it, what they see stays theirs.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, Metadata};
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use file_work::is_in;
 use file_work::plan::{Act, Item, May, Rights, Seen, Whom};
@@ -75,6 +83,9 @@ pub struct Found {
     pub mine: Vec<Mine>,
     /// All that this computer shares on the network.
     pub shares: Shares,
+    /// The names of the shares that computers on the network this one is on
+    /// now can open; none if nobody can say.
+    pub open_here: Option<BTreeSet<String>>,
 }
 
 /// What somebody wants of a folder.
@@ -88,6 +99,9 @@ pub struct Wanted {
     pub on: bool,
     /// How it is, or would be.
     pub network: OnNetwork,
+    /// Whether computers on the network that this one is on now open it. One
+    /// that is shared can have been on another network then.
+    pub here: bool,
 }
 
 /// How a folder is shared on the network.
@@ -147,6 +161,15 @@ fn written(shares: &Path) -> Shares {
     text.and_then(|text| shares::from_toml(&text).ok()).unwrap_or_default()
 }
 
+/// The names of the shares that computers on the network this one is on now
+/// can open, as `share`, share(1), says; none if it cannot say.
+#[must_use]
+pub fn open_here(share: &Path) -> Option<BTreeSet<String>> {
+    let said = Command::new(share).arg("here").stdin(Stdio::null()).output().ok()?;
+    let names = String::from_utf8(said.stdout).ok()?;
+    said.status.success().then(|| names.lines().map(str::to_owned).collect())
+}
+
 /// What is wrong with a name on the network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadName {
@@ -171,6 +194,7 @@ impl Found {
             people: household.people.clone(),
             mine: household.shares.by_me.clone(),
             shares: written(shares),
+            open_here: None,
         })
     }
 
@@ -178,6 +202,28 @@ impl Found {
     #[must_use]
     pub fn is_mine(&self) -> bool {
         self.folder.rights.uid == self.me
+    }
+
+    /// Whether computers on the network that this one is on now cannot open
+    /// it, though it is shared.
+    #[must_use]
+    pub fn is_shut_here(&self) -> bool {
+        let share = self.share().zip(self.open_here.as_ref());
+        share.is_some_and(|(share, open)| !open.contains(&share.name))
+    }
+
+    /// What else computers on the network that this one is on now can open
+    /// once the folder is shared as it is `wanted`: SMB is open to a network
+    /// with all that is shared over it, or not at all.
+    #[must_use]
+    pub fn open_with_it(&self, wanted: &Wanted) -> Vec<&Share> {
+        let Some(open) = &self.open_here else { return Vec::new() };
+        let over_smb = || self.shares.shares.iter().filter(|share| share.smb);
+        let is_open = over_smb().any(|share| open.contains(&share.name));
+        if is_open || !(wanted.on && wanted.here && wanted.network.smb) {
+            return Vec::new();
+        }
+        over_smb().filter(|share| share.folder != self.folder.path).collect()
     }
 
     /// How the folder is shared on the network, if it is.
@@ -200,13 +246,25 @@ impl Found {
                 nfs: !share.nfs.is_empty(),
             },
         );
-        Wanted { people: self.folder.people(), through: true, on: share.is_some(), network }
+        Wanted {
+            people: self.folder.people(),
+            through: true,
+            on: share.is_some(),
+            network,
+            here: !self.is_shut_here(),
+        }
     }
 
-    /// It shared with nobody any longer.
+    /// It shared with nobody any longer, as far as that is the person's to
+    /// change.
     #[must_use]
     pub fn with_nobody(&self) -> Wanted {
-        Wanted { people: Vec::new(), on: false, ..self.as_it_is() }
+        let now = Wanted { on: false, ..self.as_it_is() };
+        if self.is_mine() {
+            return Wanted { people: Vec::new(), ..now };
+        }
+        // Who may use somebody else's folder is theirs to say.
+        Wanted { through: false, ..now }
     }
 
     /// A name for it on the network: its own, or the next to that which is
@@ -292,8 +350,11 @@ impl Found {
             then.forget(*whom);
         }
         let people = if wanted.through { &wanted.people[..] } else { &[] };
-        let may = self.kept_out(&then, people).map(|whom| (whom, May::Pass)).collect();
-        Rights { may, out, ..Rights::default() }
+        let may: Vec<_> = self.kept_out(&then, people).map(|whom| (whom, May::Pass)).collect();
+        let mut others = self.people.others(self.me);
+        let closes = !may.is_empty()
+            && !others.any(|uid| folder.rights.lets_through(uid, &self.people.groups_of(uid)));
+        Rights { may, out, closes, ..Rights::default() }
     }
 
     /// The work that has the folder be shared with people here as it is
@@ -307,8 +368,15 @@ impl Found {
             gone.filter(|whom| !wanted.people.iter().any(|(of, _)| of == whom)).collect();
         let shared = Rights { may: new.collect(), out: gone.clone(), ..Rights::default() };
         let mut each = Vec::new();
+        // Whether the folder that the next is in closes it.
+        let mut closes = false;
         for folder in self.above.iter().filter(|folder| folder.rights.uid == self.me) {
-            let rights = self.passage(folder, wanted, &gone);
+            let mut then = Cow::Borrowed(folder);
+            if closes {
+                then.to_mut().rights.close();
+            }
+            let rights = self.passage(&then, wanted, &gone);
+            closes = rights.closes;
             if rights != Rights::default() {
                 each.push((folder, rights));
             }
@@ -333,7 +401,7 @@ impl Found {
     pub fn command(&self, wanted: &Wanted) -> Option<Vec<String>> {
         let now = self.as_it_is();
         if (now.on, wanted.on) == (false, false)
-            || now.on && wanted.on && now.network == wanted.network
+            || now.on && wanted.on && (now.here, &now.network) == (wanted.here, &wanted.network)
         {
             return None;
         }

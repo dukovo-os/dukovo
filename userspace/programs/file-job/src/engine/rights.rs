@@ -18,6 +18,9 @@ use crate::talk::Talk;
 
 /// The bits that have a program run as its owner or group.
 const AS_OWNER: u32 = 0o6000;
+/// What is made in a folder that closes what is in it: as anywhere else, but
+/// for everybody's part.
+const CLOSED: u32 = 0o750;
 
 impl<F: Files, T: Talk> Job<'_, F, T> {
     pub(super) fn rights_item(&mut self, item: &Item, change: &Rights) -> Done<()> {
@@ -48,6 +51,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         // the change itself.
         if change.inside && facts.kind == Kind::Folder {
             self.change_inside(from, name, facts, change, depth)?;
+        }
+        if change.closes && facts.kind == Kind::Folder {
+            self.close_inside(from, name, facts, depth)?;
         }
         let lists = self.tried(&path, None, |files| files.lists(&from.folder, name))?;
         let Some(lists) = lists else { return Ok(()) };
@@ -90,6 +96,26 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             let ours = facts.id().0 == inner.id.0;
             if ours && matches!(facts.kind, Kind::File | Kind::Folder) {
                 self.change_rights(&inner, &name, &facts, change, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes what everybody may do from all that lies in the folder `name`,
+    /// but not from what is deeper in there, where nobody comes then.
+    fn close_inside(&mut self, from: &At<F>, name: &str, facts: &Facts, depth: usize) -> Done<()> {
+        let path = from.path_of(name);
+        let Some((inner, _)) = self.enter(from, name, Some(facts.id()))? else { return Ok(()) };
+        let inner = Arc::new(inner);
+        let nothing = Rights { may: vec![(Whom::Others, May::Nothing)], ..Rights::default() };
+        let names = self.tried(&path, None, |files| files.names(&inner.folder))?;
+        for name in names.unwrap_or_default() {
+            let path = inner.path_of(&name);
+            let facts = self.tried(&path, None, |files| files.facts(&inner.folder, &name))?;
+            let Some(Some(facts)) = facts else { continue };
+            let is_open = matches!(facts.kind, Kind::File | Kind::Folder) && facts.mode & 7 != 0;
+            if is_open && facts.id().0 == inner.id.0 {
+                self.change_rights(&inner, &name, &facts, &nothing, depth + 1)?;
             }
         }
         Ok(())
@@ -168,6 +194,10 @@ fn changed(facts: &Facts, lists: &Lists, change: &Rights) -> NewRights {
         let change = Rights { mode: None, ..change.clone() };
         let owner = change.owner.unwrap_or(facts.owner.0);
         handed_on(changed_list(list, &change, true, true), owner).map(|list| list.to_value())
+    } else if change.closes && folder {
+        let mut list = inherited.unwrap_or_else(|| Acl::from_mode(CLOSED));
+        list.set(Entry { tag: Tag::Other, id: NO_ID, perm: 0 });
+        Some(list.to_value())
     } else {
         lists.inherited.clone()
     };
@@ -243,7 +273,7 @@ fn changed_list(mut list: Acl, change: &Rights, folder: bool, runs: bool) -> Acl
             list.set(Entry { perm, ..group });
             list.remove(Tag::Mask, NO_ID);
         }
-    } else if !change.may.is_empty() || list.mask().is_none() {
+    } else if change.may.iter().any(|(whom, _)| tag_of(*whom).0.masked()) || list.mask().is_none() {
         list.set(entry(Tag::Mask, NO_ID, list.calc_mask()));
     }
     list

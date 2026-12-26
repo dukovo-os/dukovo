@@ -3,6 +3,7 @@
 
 //! What sharing a folder changes, for a household of alex, Dana and Kim.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use acl::{Acl, Entry, NO_ID, Tag};
@@ -18,6 +19,7 @@ const KIM: Whom = Whom::Person(1002);
 const FAMILY: Whom = Whom::People(50);
 
 const HOME: &str = "/users/alex";
+const PICTURES: &str = "/users/alex/Pictures";
 const LAKE: &str = "/users/alex/Pictures/At the lake";
 
 fn people() -> People {
@@ -61,12 +63,13 @@ fn lake(own: &[(Whom, u8)], home: &[(Whom, u8)]) -> Found {
             folder("/", 0, 0o755, &[]),
             folder("/users", 0, 0o755, &[]),
             folder(HOME, ALEX, 0o700, home),
-            folder("/users/alex/Pictures", ALEX, 0o755, &[]),
+            folder(PICTURES, ALEX, 0o755, &[]),
         ],
         me: ALEX,
         people: people(),
         mine: Vec::new(),
         shares: Shares::default(),
+        open_here: None,
     }
 }
 
@@ -85,6 +88,12 @@ fn rights(may: &[(Whom, May)], out: &[Whom], inside: bool) -> Rights {
     Rights { may: may.into(), out: out.into(), inside, ..Rights::default() }
 }
 
+/// Passage for `people` through a folder that nobody came through before.
+fn first_passage(people: &[Whom]) -> Rights {
+    let may = people.iter().map(|&whom| (whom, May::Pass)).collect();
+    Rights { may, closes: true, ..Rights::default() }
+}
+
 #[test]
 fn somebody_new_gets_the_folder_and_the_way_to_it() {
     let found = lake(&[], &[]);
@@ -92,7 +101,9 @@ fn somebody_new_gets_the_folder_and_the_way_to_it() {
     let wanted = with(&found, &[(DANA, May::Read), (KIM, May::Change)]);
     let expected = [
         (LAKE.into(), rights(&[(DANA, May::Read), (KIM, May::Change)], &[], true)),
-        (HOME.into(), rights(&[(DANA, May::Pass), (KIM, May::Pass)], &[], false)),
+        (HOME.into(), first_passage(&[DANA, KIM])),
+        // The home closes it, though everybody may look into it.
+        (PICTURES.into(), first_passage(&[DANA, KIM])),
     ];
     assert_eq!(work(&found, &wanted), expected);
     let closed = found.closed(&wanted.people);
@@ -113,9 +124,21 @@ fn what_is_shared_already_is_no_work() {
     let found = lake(&[(DANA, 5)], &[]);
     let expected = [
         (LAKE.into(), rights(&[(DANA, May::Read)], &[], false)),
-        (HOME.into(), rights(&[(DANA, May::Pass)], &[], false)),
+        (HOME.into(), first_passage(&[DANA])),
+        (PICTURES.into(), first_passage(&[DANA])),
     ];
     assert_eq!(work(&found, &found.as_it_is()), expected);
+}
+
+#[test]
+fn what_others_see_on_the_way_already_is_not_taken_from_them() {
+    // Kim comes through the home and sees the pictures as everybody may.
+    let found = lake(&[], &[(KIM, 1)]);
+    let expected = [
+        (LAKE.into(), rights(&[(DANA, May::Read)], &[], true)),
+        (HOME.into(), rights(&[(DANA, May::Pass)], &[], false)),
+    ];
+    assert_eq!(work(&found, &with(&found, &[(DANA, May::Read)])), expected);
 }
 
 #[test]
@@ -163,6 +186,12 @@ fn a_closed_folder_of_somebody_else_is_said_and_not_changed() {
     let (mine, others) = found.closed(&wanted.people);
     assert_eq!((mine.len(), others.len()), (0, 1));
     assert!(!Found { me: 1001, ..found }.is_mine());
+
+    // Nor is who may use it, by one who ends that it is on the network.
+    let mut theirs = Found { me: 1002, ..lake(&[(DANA, 5)], &[]) };
+    theirs.shares.shares = vec![share("lake", LAKE)];
+    let nobody = theirs.with_nobody();
+    assert_eq!((theirs.command(&nobody), theirs.work(&nobody)), (Some(end("lake")), None));
 }
 
 fn share(name: &str, folder: &str) -> Share {
@@ -273,6 +302,31 @@ fn a_list_has_what_is_shared_with_people_and_what_is_on_the_network() {
     let names = all.iter().map(|one| (&*one.path, one.share.as_ref().map(|share| &*share.name)));
     let expected = [(&*lake, Some("lake")), (&*projects, Some("work"))];
     assert_eq!(names.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn what_is_shared_at_another_network_opens_here_only_if_that_is_wanted() {
+    let mut found = lake(&[], &[]);
+    let films = Share { smb: false, ..share("films", "/shared/films") };
+    found.shares.shares = vec![share("lake", LAKE), share("songs", "/shared/songs"), films];
+    let is_shut = |found: &Found| (found.is_shut_here(), found.as_it_is().here);
+    assert_eq!(is_shut(&found), (false, true), "nobody can say");
+    found.open_here = Some(["lake", "songs"].map(String::from).into());
+    assert_eq!(is_shut(&found), (false, true));
+    assert!(found.open_with_it(&found.as_it_is()).is_empty());
+
+    found.open_here = Some(BTreeSet::new());
+    assert_eq!(is_shut(&found), (true, false));
+    assert_eq!(command(&found, |_| {}), None);
+    assert!(found.open_with_it(&found.as_it_is()).is_empty());
+    let here = Wanted { here: true, ..found.as_it_is() };
+    assert_eq!(found.command(&here).unwrap(), ["set", "--read-only", "--", "lake", LAKE]);
+    assert_eq!(found.open_with_it(&here), [&found.shares.shares[1]]);
+    // One that is new opens what was shared at the other network too.
+    let new = Found { folder: folder("/users/alex/New", ALEX, 0o755, &[]), ..found.clone() };
+    assert_eq!(new.open_with_it(&new.as_it_is()).len(), 0);
+    let wanted = Wanted { on: true, ..new.as_it_is() };
+    assert_eq!(new.open_with_it(&wanted), [&found.shares.shares[0], &found.shares.shares[1]]);
 }
 
 #[test]

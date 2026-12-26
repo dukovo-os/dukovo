@@ -142,12 +142,16 @@ pub enum Say {
         /// Whether the last passphrase did not open it.
         is_wrong: bool,
     },
-    /// The person has not met this computer before.
+    /// The person has not met this computer before, or not by this key.
     HostKey {
         /// The fingerprint of its key: `SHA256:q7Xv...`.
         fingerprint: String,
         /// The key's kind, such as `ED25519`.
         kind: String,
+        /// Whether another key of the computer is known, of a kind that
+        /// nothing here can check: the person has met it, or somebody stands
+        /// in between now.
+        has_another: bool,
     },
     /// It is done.
     Done,

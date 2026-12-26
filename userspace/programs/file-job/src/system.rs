@@ -118,6 +118,10 @@ impl Files for System {
         folder.sync_filesystem()
     }
 
+    fn save(&self, file: &File) -> io::Result<()> {
+        file.sync_all()
+    }
+
     fn make_folder(&self, folder: &Dir, name: &str, mode: u32) -> io::Result<()> {
         folder.make(name, mode)
     }

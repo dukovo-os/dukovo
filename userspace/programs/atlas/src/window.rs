@@ -13,6 +13,8 @@
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::sync::Arc;
+
 use dukui::prelude::*;
 use dukui::subscription;
 use file_kit::asking::Asking;
@@ -120,6 +122,8 @@ pub struct Atlas {
     pub(crate) chooser: Option<Box<Chooser>>,
     /// What the window was opened to do, until that is begun.
     pub(crate) first: Option<(Does, About)>,
+    /// Its place among the few windows that AI clients may have opened.
+    pub(crate) _place: Option<Arc<()>>,
 }
 
 impl Atlas {
@@ -165,6 +169,7 @@ impl Atlas {
             shown_preview: None,
             chooser,
             first: None,
+            _place: None,
         };
         // The folder is read before the window is there, which shows it in
         // its first frame when it is quick.
@@ -182,6 +187,12 @@ impl Atlas {
     #[must_use]
     pub fn window(self) -> Window<Atlas> {
         Window::new(self).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
+    }
+
+    /// The same, which holds `place` for as long as it is open.
+    #[must_use]
+    pub(crate) fn holding(self, place: Arc<()>) -> Atlas {
+        Atlas { _place: Some(place), ..self }
     }
 
     /// Another window with a tab that holds `halves`.
@@ -276,7 +287,7 @@ impl Atlas {
         &self,
         common: &'a Common,
         pane: &'a Pane,
-        chosen: &'a [std::sync::Arc<Item>],
+        chosen: &'a [Arc<Item>],
         goals: &'a [Goal],
     ) -> Around<'a> {
         let kept = self.kept.get();
@@ -508,6 +519,7 @@ impl Component for Atlas {
         self.follow_chosen(cx);
         self.lay_photos(cx);
         self.follow_choice(cx);
+        self.note_known(cx);
     }
 
     fn start(&self, cx: &mut Cx<Atlas>) {

@@ -421,8 +421,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             let new_facts = files.facts_of(Held::Folder(&made))?;
             let source = Place::new(folder, from.path_of(name), &there);
             let made = Place::new(made, into.path_of(new), &new_facts);
-            let handed = into.handed.clone();
-            let made = Place { owner: facts.owner, fresh: true, handed, ..made };
+            let down = into.down.clone();
+            let made = Place { owner: facts.owner, fresh: true, down, ..made };
             Ok((Arc::new(source), names, Arc::new(made)))
         })();
         let (source, names, made) = match opened {

@@ -44,7 +44,7 @@ mod unpack;
 
 use clashes::{Met, PutAway};
 use copy::{Batch, Coming, Crew, To};
-use handed::{Gets, Handed};
+use handed::{Down, Gets};
 use ledger::Ledger;
 use moves::{Away, Carried};
 use trash::Bin;
@@ -100,7 +100,7 @@ struct Place<F: Files> {
     /// Whether this job made it, so that all in it is the job's own.
     fresh: bool,
     /// What it hands down to what comes in it, once that was looked at.
-    handed: OnceLock<Option<Arc<Handed>>>,
+    down: OnceLock<Down>,
     /// The rights that all that is copied into it gets, where it is a copy
     /// itself.
     gets: Option<Gets>,
@@ -112,8 +112,8 @@ impl<F: Files> Place<F> {
     /// The open `folder` at `path`, of which these are the `facts`.
     fn new(folder: F::Folder, path: String, facts: &Facts) -> Place<F> {
         let (id, owner, changed) = (facts.id(), facts.owner, facts.seen.changed);
-        let (handed, gets) = (OnceLock::new(), None);
-        Place { folder, path, id, owner, mode: facts.mode, changed, fresh: false, handed, gets }
+        let (down, gets) = (OnceLock::new(), None);
+        Place { folder, path, id, owner, mode: facts.mode, changed, fresh: false, down, gets }
     }
 
     fn path_of(&self, name: &str) -> String {
@@ -530,7 +530,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             let stands = match &mut step {
                 Step::Made { path, seen }
                 | Step::New { path, seen }
-                | Step::Back { path, seen }
+                | Step::Back { path, seen, .. }
                 | Step::Trashed { at: path, seen, .. }
                 | Step::Moved { to: path, seen, .. }
                 | Step::Pointed { path, seen, .. } => {

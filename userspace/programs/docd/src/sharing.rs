@@ -62,7 +62,7 @@ impl Touched {
                     touched.moves(from.clone(), to.clone());
                     touched.folders.push(to.clone());
                 }
-                Step::Rights { path, seen, .. } | Step::Back { path, seen } if seen.folder => {
+                Step::Rights { path, seen, .. } | Step::Back { path, seen, .. } if seen.folder => {
                     touched.folders.push(path.clone());
                 }
                 _ => {}
@@ -250,7 +250,12 @@ fn say_of(authd: &Authd, me: u32, touched: &Touched) -> io::Result<()> {
     };
     let people = People::read();
     for news in news(&list, touched, |path| look(path, me, &people)) {
-        authd.connect()?.say(&Asked::Shared(news))?;
+        let path = news.path.clone();
+        // One that authd does not take keeps nothing from the others: that a
+        // folder is shared no more among them.
+        if let Err(why) = authd.connect()?.say(&Asked::Shared(news)) {
+            report(&format!("who may use {path} is not told to them: {why}"));
+        }
     }
     Ok(())
 }

@@ -232,10 +232,22 @@ impl Sharing {
                 .accessible_name(t!("atlas-share-copy-it", address = Text::data(&address)));
             boxed(line("dialog-information", words.spacing(4.0), Some(copy))).key(address)
         }));
-        // What is shared already has opened it.
-        if self.found.shares.shares.is_empty() {
-            let firewall = text(t!("atlas-share-firewall"));
-            rows.push(boxed(line("shield", firewall, None)).key("firewall"));
+        let is_shut = self.found.is_shut_here();
+        if is_shut {
+            let open_it = toggle(self.wanted.here, |on| says(OnSharing::Here(on)));
+            let words = col![text(t!("atlas-share-not-here")), open_it].spacing(Space::Tight);
+            rows.push(boxed(line("dialog-warning", words, None)).key("not here"));
+        }
+        let with_it = self.found.open_with_it(&self.wanted);
+        // What is shared here already has opened it.
+        if self.found.shares.shares.is_empty() || is_shut && self.wanted.here || !with_it.is_empty()
+        {
+            let too = (!with_it.is_empty()).then(|| {
+                let folders = dukui::format::list(with_it.iter().map(|share| &share.name));
+                text(t!("atlas-share-opens-too", folders = folders, count = with_it.len()))
+            });
+            let words = col![text(t!("atlas-share-firewall")), too].spacing(Space::Tight);
+            rows.push(boxed(line("shield", words, None)).key("firewall"));
         }
         framed(rows)
     }

@@ -58,6 +58,7 @@ impl Stage {
             me,
             computer: "alex-pc".into(),
             shares: home.path(".others/shares.toml").into(),
+            share: home.path(".others/share").into(),
             elevate: script.into(),
         };
         let common = home.common().with_ways(ways).served_by(Docd::new(docd.socket.clone()));
@@ -194,6 +195,39 @@ fn a_folder_that_is_shared_on_the_network_has_the_mark() {
     let share = format!("[[share]]\nname = \"lake\"\nfolder = \"{lake}\"\n");
     stage.home.write(".others/shares.toml", &share);
     wait_for(&mut stage.app, "the mark", mark);
+}
+
+#[test]
+fn at_another_network_a_shared_folder_opens_only_if_somebody_says_so() {
+    let mut stage = Stage::new(r#"echo "$*" > told"#);
+    let lake = stage.home.path("Pictures/At the lake");
+    let shares = format!(
+        "[[share]]\nname = \"lake\"\nfolder = \"{lake}\"\n\
+         [[share]]\nname = \"films\"\nfolder = \"/shared/films\"\n"
+    );
+    stage.home.write(".others/shares.toml", &shares);
+    let share = stage.home.path(".others/share");
+    fs::write(&share, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&share, fs::Permissions::from_mode(0o755)).unwrap();
+
+    stage.share(Does::ShareOnNetwork);
+    let films = "films is shared already, and opens on this network with it.";
+    stage.app.expect(Role::Label, "Computers on the network that you are on now cannot open it");
+    stage.app.expect_none(Role::Label, films);
+    assert!(is_disabled(&mut stage.app, "Share"), "it is shared as it was");
+    // People here are another matter, and open nothing.
+    stage.add("Dana");
+    stage.app.click(Role::Button, "Share");
+    stage.app.settle();
+    assert_eq!((stage.told(), stage.did_nothing()), (None, false));
+
+    stage.share(Does::ShareOnNetwork);
+    stage.app.click(Role::CheckBox, "Open it for them too");
+    stage.app.expect(Role::Label, films);
+    stage.app.check_accessibility();
+    stage.app.click(Role::Button, "Share");
+    stage.app.settle();
+    assert_eq!(stage.told(), Some(format!("share set -- lake {lake}\n")));
 }
 
 /// Gives the folder at `path` the rights that a job would: Dana may do there

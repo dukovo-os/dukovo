@@ -24,7 +24,7 @@ use crate::apps::Installed;
 use crate::commands::{AtlasCommand, OnList};
 use crate::common::Common;
 use crate::listed::ListId;
-use crate::look::{app_icon, sized, tag};
+use crate::look::{Tone, app_icon, sized, tag};
 use crate::window::Atlas;
 use crate::words;
 
@@ -88,7 +88,7 @@ pub(super) fn called(atlas: &Atlas, common: &Common, list: ListId, item: &Item) 
 /// The word beside the name of `item` that it is in the folder no longer,
 /// where that shows as it was.
 pub fn gone_since(atlas: &Atlas, list: ListId, item: &Item) -> Option<Element<AtlasCommand>> {
-    atlas.is_gone_since(list, item).then(|| tag(t!("atlas-earlier-gone")))
+    atlas.is_gone_since(list, item).then(|| tag(Tone::Past, t!("atlas-earlier-gone")))
 }
 
 /// The name of `item` in the list `list` as the settings show it, or what

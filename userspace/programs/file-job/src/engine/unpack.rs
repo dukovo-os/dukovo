@@ -668,6 +668,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             let _ = self.files.remove(&at.folder, &name);
             return Ok(());
         }
+        let saves = self.drive(&goal.top).remote;
         let done = self.tried(&shown, None, |files| {
             if written < size {
                 files.set_size(&file, size)?;
@@ -675,13 +676,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             if !goal.marks.is_empty() {
                 files.mark(&file, &goal.marks)?;
             }
-            let Some(changed) = changed else { return Ok(()) };
-            let facts = files.facts_of(Held::File(&file))?;
-            let time = Moment(changed, 0);
-            let mode = facts.mode & 0o777;
-            let lists = ListsFrom::Folder;
-            let dress = Dress { mode, owner: None, lists, accessed: time, modified: time };
-            files.dress(None, Held::File(&file), &dress).map(|_| ())
+            if let Some(changed) = changed {
+                let facts = files.facts_of(Held::File(&file))?;
+                let time = Moment(changed, 0);
+                let mode = facts.mode & 0o777;
+                let lists = ListsFrom::Folder;
+                let dress = Dress { mode, owner: None, lists, accessed: time, modified: time };
+                files.dress(None, Held::File(&file), &dress)?;
+            }
+            if saves { files.save(&file) } else { Ok(()) }
         })?;
         if done.is_none() {
             let _ = self.files.remove(&at.folder, &name);

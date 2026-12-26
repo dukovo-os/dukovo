@@ -66,7 +66,8 @@ fn ended(how: How, left: u64) -> State {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    State::Ended(Box::new(End { act: None, ended, left: Vec::new(), made: Vec::new() }))
+    let (left, made, went) = (Vec::new(), Vec::new(), Vec::new());
+    State::Ended(Box::new(End { act: None, ended, left, made, went }))
 }
 
 fn held() -> State {

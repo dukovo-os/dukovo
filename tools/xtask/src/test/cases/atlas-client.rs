@@ -8,8 +8,10 @@
 //! which is one client. It asks for Atlas, and its first look at a folder
 //! starts Atlas with no window. Each look at her files and each change has a
 //! card. She declines a copy, and nothing is copied. She lets the client
-//! throw a file away, find it in the Trash and put it back, and make the
-//! copy. The client itself looks on the disk for each.
+//! throw a file away, find it in the Trash and put it back. Each other action
+//! has its turn: the drives, a new folder, another name, a move, the details,
+//! a ZIP, a script that is not started, and a search. Last it makes the copy.
+//! The client itself looks on the disk for each.
 //!
 //! What only shows a file has no card, and opens a window of Atlas behind
 //! her terminal. There she undoes the client's copy with Ctrl+Z, as a copy
@@ -33,7 +35,7 @@ use crate::screen::Image;
 /// The test.
 pub const CASE: Case = Case {
     name: "atlas-client",
-    about: "an AI client uses Atlas (ADRs 1266, 1268): its first look at a folder starts Atlas with no window, each look at the person's files and each change asks on a card, a copy that is declined copies nothing, a file goes into the Trash, is found there and comes back, and a file is shown in a window that opens behind the terminal, where the person undoes the client's copy; a call for an Atlas that the client started itself is refused, and a program that listens where Atlas would hears nothing and is not taken for it",
+    about: "an AI client uses Atlas (ADRs 1266, 1268): its first look at a folder starts Atlas with no window, each look at the person's files and each change asks on a card, a copy that is declined copies nothing, a file goes into the Trash, is found there and comes back, every other action does what it says and a script is not started, and a file is shown in a window that opens behind the terminal, where the person undoes the client's copy; a call for an Atlas that the client started itself is refused, and a program that listens where Atlas would hears nothing and is not taken for it",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -93,7 +95,8 @@ fn uses_atlas(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     std::thread::sleep(WOULD_OPEN);
     let before = vm.screenshot()?;
     vm.type_text(
-        "mkdir -p helper/into; echo one > helper/one.txt; echo two > helper/two.txt; clear; \
+        "mkdir -p helper/into; echo one > helper/one.txt; echo two > helper/two.txt; \
+         echo touch ~/helper/ran > helper/run.sh; chmod +x helper/run.sh; clear; \
          /system/tests/posix/window-test mcp files &\n",
     )?;
     heard(vm, "mcp: asks for files")?;
@@ -108,6 +111,16 @@ fn uses_atlas(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     asked(vm, "files.trash", ALLOW, "threw the file away")?;
     asked(vm, "files.trashed", ALLOW, "found it in the Trash")?;
     asked(vm, "files.put-back", ALLOW, "put it back")?;
+    asked(vm, "files.drives", ALLOW, "read the drives")?;
+    asked(vm, "files.new-folder", ALLOW, "made a folder")?;
+    asked(vm, "files.rename", ALLOW, "renamed the file")?;
+    asked(vm, "files.move", ALLOW, "moved the file")?;
+    asked(vm, "files.details", ALLOW, "read the details")?;
+    asked(vm, "files.compress", ALLOW, "packed the folder")?;
+    heard(vm, "mcp: asks files.at")?;
+    on_the_card(vm, ALLOW)?;
+    asked(vm, "files.open", ALLOW, "could not start a script")?;
+    asked(vm, "files.search", ALLOW, "found the file again")?;
     asked(vm, "files.copy", ALLOW, "copied the file")?;
     std::thread::sleep(WOULD_OPEN);
     let after = vm.screenshot()?;

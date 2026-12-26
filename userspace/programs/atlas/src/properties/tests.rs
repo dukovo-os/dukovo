@@ -41,7 +41,7 @@ fn ended(left: Vec<Left>) -> Answer {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    Answer::Ended(Box::new(End { act: Some(1), ended, left, made: Vec::new() }))
+    Answer::Ended(Box::new(End { act: Some(1), ended, left, made: Vec::new(), went: Vec::new() }))
 }
 
 /// A household of alex, who looks, and Dana.

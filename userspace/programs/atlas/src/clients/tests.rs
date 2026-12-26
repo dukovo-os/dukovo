@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -18,7 +19,7 @@ use file_kit::places::Where;
 use file_kit::search::Finder;
 use file_kit::work::Docd;
 use file_work::apps;
-use file_work::ask::{Answer, Ask, Doing, End, Row, Say, Saying, State, Trashed, Work};
+use file_work::ask::{Answer, Ask, Doing, End, Row, Say, Saying, State, Trashed, Went, Work};
 use file_work::plan::{Act, Item, Moment};
 use file_work::said::{Ended, Group, How, Left as Remains, Progress, Why};
 use file_work::testing::{PATIENCE, Played, done};
@@ -77,49 +78,59 @@ fn free(path: &str) -> String {
     all.find(|path| fs::symlink_metadata(path).is_err()).unwrap()
 }
 
-/// What a docd answers that does the work, with `trash` as the Trash.
+/// What a docd answers that does the work, with a Trash in `home`. As the
+/// real one does, it tells of the items in another order than it got them,
+/// and of the folder that it makes for one that comes back.
 fn works(home: &Scratch) -> impl FnMut(&Ask) -> Vec<Answer> + Send + 'static {
     let (trash, mut thrown) = (home.path(".trash"), Vec::<Trashed>::new());
     fs::create_dir(&trash).unwrap();
+    let mut last = 0;
     move |ask| match ask {
         Ask::Do(Work { act, items, .. }) => {
-            let mut made = Vec::new();
-            for Item { path, to, .. } in &items.items {
-                let to = to.as_deref().map(free);
+            let (mut made, mut went) = (Vec::new(), Vec::new());
+            for Item { path, to, .. } in items.items.iter().rev() {
+                let mut to = to.as_deref().map(free);
                 match act {
                     Act::MakeFolder => fs::create_dir(to.as_deref().unwrap()).unwrap(),
                     Act::Copy => drop(fs::copy(path, to.as_deref().unwrap()).unwrap()),
-                    Act::Trash => {
-                        let at = format!("{trash}/{}", thrown.len());
-                        fs::rename(path, &at).unwrap();
-                        thrown.push(Trashed {
-                            at,
-                            from: Some(path.clone()),
-                            when: Some(format!("2026-12-23T17:04:{:02}", thrown.len())),
-                            until: None,
-                            folder: false,
-                            size: 5,
-                            drive: "/".into(),
-                        });
-                        continue;
-                    }
-                    Act::PutBack => {
-                        let at = thrown.iter().position(|trashed| trashed.at == *path).unwrap();
-                        let from = thrown.remove(at).from.unwrap();
-                        fs::rename(path, &from).unwrap();
-                        made.push(from);
-                        continue;
-                    }
                     Act::Pack(_) => {
                         fs::write(to.as_deref().unwrap(), "ZIP").unwrap();
                         made.extend(to);
                         break;
                     }
-                    _ => fs::rename(path, to.as_deref().unwrap()).unwrap(),
+                    Act::Trash => {
+                        last += 1;
+                        let at = format!("{trash}/{last}");
+                        fs::rename(path, &at).unwrap();
+                        thrown.push(Trashed {
+                            at: at.clone(),
+                            from: Some(path.clone()),
+                            when: Some(format!("2026-12-23T17:04:{last:02}")),
+                            until: None,
+                            folder: false,
+                            size: 5,
+                            drive: "/".into(),
+                        });
+                        to = Some(at);
+                    }
+                    _ => {
+                        let to = to.as_deref().unwrap();
+                        let folder = Path::new(to).parent().unwrap();
+                        if *act == Act::PutBack && !folder.exists() {
+                            fs::create_dir(folder).unwrap();
+                            made.push(folder.to_str().unwrap().to_owned());
+                        }
+                        fs::rename(path, to).unwrap();
+                        thrown.retain(|trashed| trashed.at != *path);
+                    }
                 }
-                made.extend(to);
+                match (act, to) {
+                    (Act::MakeFolder | Act::Copy, to) => made.extend(to),
+                    (_, to) => went.extend(to.map(|to| Went { from: path.clone(), to })),
+                }
             }
-            vec![Answer::Job(1), done(Some(1), made)]
+            let Answer::Ended(end) = done(Some(1), made) else { unreachable!() };
+            vec![Answer::Job(1), Answer::Ended(Box::new(End { went, ..*end }))]
         }
         Ask::Trash => vec![Answer::Trashed(Group { rows: thrown.clone(), more: false })],
         _ => vec![Answer::Ok],
@@ -246,7 +257,7 @@ mod looks {
         symlink("/etc", home.path("documents/system")).unwrap();
         let mut app = atlas(home.common());
         let plan = number(&mut app, "documents/plan.txt");
-        let card = "the details of plan.txt";
+        let card = "the details of ~/documents/plan.txt";
         let details = allowed(&mut app, "files.details", json!({ "file": plan }), card);
         let details = details.structured().unwrap();
         assert_eq!(details["folder"], json!(home.path("documents")));
@@ -255,6 +266,12 @@ mod looks {
         let link = number(&mut app, "documents/system");
         let details = allow(&mut app, "files.details", json!({ "file": link }));
         assert_eq!(details.structured().unwrap()["leads-to"], json!("/etc"));
+        symlink("../music", home.path("documents/songs")).unwrap();
+        let songs = number(&mut app, "documents/songs");
+        let details = allow(&mut app, "files.details", json!({ "file": songs }));
+        let leads = details.structured().unwrap()["leads-to"].clone();
+        let music = number(&mut app, "music");
+        assert_eq!(number(&mut app, leads.as_str().unwrap()), music);
         let list = allow(&mut app, "files.list", json!({ "folder": link }));
         assert!(list.text().contains("not among the person's own files"), "{}", list.text());
     }
@@ -297,7 +314,7 @@ mod looks {
         let mut app = atlas(home.common().finding_with(finder));
         let documents = number(&mut app, "documents");
         let with = json!({ "words": "anna", "folder": documents });
-        let card = "the files in Documents that anna finds";
+        let card = "the files in Documents that anna finds, and the lines with it";
         let found = allowed(&mut app, "files.search", with, card);
         let found = found.structured().unwrap();
         assert_eq!(names(&found["files"]), ["plan.txt", "anna.txt"], "nothing hidden");
@@ -374,13 +391,114 @@ mod changes {
     }
 
     #[test]
+    fn each_number_stays_with_its_file_in_whatever_order_the_work_was_done() {
+        let home = home();
+        let (mut app, docd) = with_docd(&home, works(&home));
+        let names = ["plan.txt", "budget.txt", "letters/anna.txt"];
+        let files = names.map(|name| number(&mut app, &format!("documents/{name}")));
+        let folder = |app: &mut TestApp, file: &serde_json::Value| {
+            let details = allow(app, "files.details", json!({ "file": file }));
+            let details = details.structured().unwrap_or_else(|| panic!("{}", details.text()));
+            (details["name"].clone(), details["folder"].clone())
+        };
+        let music = number(&mut app, "music");
+        // One of them twice is that one once.
+        let with = json!({ "files": [files[0], files[1], files[0], files[2]], "folder": music });
+        let moved = allow(&mut app, "files.move", with);
+        let moved = moved.structured().unwrap();
+        let of = |file: usize, name: &str| json!({ "file": files[file], "name": name });
+        let all = json!([of(0, "plan.txt"), of(1, "budget.txt"), of(2, "anna.txt")]);
+        assert_eq!((&moved["files"], &moved["more"]), (&all, &json!(0)));
+        assert_eq!(work(&docd).1.len(), 3);
+        assert_eq!(folder(&mut app, &files[0]), (json!("plan.txt"), json!(home.path("music"))));
+
+        // Its folder is made again for what comes back, and has no part in
+        // it.
+        let with = json!({ "files": [files[0], files[1]] });
+        assert!(allow(&mut app, "files.trash", with.clone()).is_ok());
+        fs::remove_dir_all(home.path("music")).unwrap();
+        let back = allow(&mut app, "files.put-back", with);
+        let both = json!([of(0, "plan.txt"), of(1, "budget.txt")]);
+        assert_eq!(back.structured().unwrap()["files"], both, "{}", back.text());
+        assert_eq!(folder(&mut app, &files[1]), (json!("budget.txt"), json!(home.path("music"))));
+    }
+
+    #[test]
+    fn files_that_docd_has_no_room_to_name_are_counted() {
+        let home = home();
+        let mut works = works(&home);
+        let (mut app, _docd) = with_docd(&home, move |ask| {
+            let mut answers = works(ask);
+            if let Some(Answer::Ended(end)) = answers.last_mut() {
+                end.went.truncate(1);
+                end.made.truncate(1);
+            }
+            answers
+        });
+        let [plan, budget, music] = ["documents/plan.txt", "documents/budget.txt", "music"]
+            .map(|path| number(&mut app, path));
+        let with = json!({ "files": [plan, budget], "folder": music });
+        for action in ["files.copy", "files.move"] {
+            let done = allow(&mut app, action, with.clone());
+            let done = done.structured().unwrap();
+            assert_eq!((names(&done["files"]).len(), &done["more"]), (1, &json!(1)), "{action}");
+        }
+    }
+
+    #[test]
+    fn what_has_its_name_in_the_trash_by_now_is_not_put_back_for_it() {
+        let home = home();
+        let (mut app, docd) = with_docd(&home, works(&home));
+        let [plan, budget] =
+            ["plan.txt", "budget.txt"].map(|name| number(&mut app, &format!("documents/{name}")));
+        assert!(allow(&mut app, "files.trash", json!({ "files": [plan, budget] })).is_ok());
+        for _ in 0..2 {
+            let trash = allow(&mut app, "files.trashed", json!({}));
+            let rows = trash.structured().unwrap()["files"].clone();
+            let ids: Vec<_> = rows.as_array().unwrap().iter().map(|row| &row["file"]).collect();
+            assert_eq!(ids, [&plan, &budget], "the numbers stay");
+        }
+        let (_, was, _) = work(&docd);
+        assert!(allow(&mut app, "files.put-back", json!({ "files": [plan] })).is_ok());
+        let (_, items, _) = work(&docd);
+        assert_eq!(items[0].to, was.iter().map(|item| Some(item.path.clone())).next().unwrap());
+        assert!(items[0].seen.is_some(), "docd leaves another file alone");
+
+        // The way back leads somewhere else by now.
+        fs::rename(home.path("documents"), home.path("papers")).unwrap();
+        symlink("music", home.path("documents")).unwrap();
+        let back = allow(&mut app, "files.put-back", json!({ "files": [budget] }));
+        assert!(back.is_error() && back.text().contains("a link"), "{}", back.text());
+        assert!(was_not_asked(&docd));
+    }
+
+    #[test]
+    fn a_link_takes_nothing_and_opens_nothing() {
+        let home = home();
+        symlink("../music", home.path("documents/invoices")).unwrap();
+        symlink("plan.txt", home.path("documents/plan")).unwrap();
+        let (mut app, docd) = with_docd(&home, works(&home));
+        let [plan, folder, file] = ["plan.txt", "invoices", "plan"]
+            .map(|name| number(&mut app, &format!("documents/{name}")));
+        for (action, with) in [
+            ("files.move", json!({ "files": [plan], "folder": folder })),
+            ("files.new-folder", json!({ "folder": folder, "name": "2027" })),
+            ("files.open", json!({ "file": file })),
+        ] {
+            let result = allow(&mut app, action, with);
+            assert!(result.text().starts_with("This is a link."), "{action}: {}", result.text());
+        }
+        assert!(was_not_asked(&docd));
+    }
+
+    #[test]
     fn what_goes_to_the_trash_comes_back_by_the_same_number() {
         let home = home();
         let (mut app, docd) = with_docd(&home, works(&home));
         let [plan, budget] =
             ["plan.txt", "budget.txt"].map(|name| number(&mut app, &format!("documents/{name}")));
         let with = json!({ "files": [plan, budget] });
-        let card = "Put plan.txt and budget.txt in the Trash\nFrom: ~/documents";
+        let card = "Put 2 items in the Trash\nItems: plan.txt and budget.txt\nFrom: ~/documents";
         let thrown = allowed(&mut app, "files.trash", with, card);
         let thrown = thrown.structured().unwrap();
         assert_eq!(names(&thrown["files"]), ["plan.txt", "budget.txt"], "{thrown}");
@@ -388,9 +506,9 @@ mod changes {
 
         let trash = allowed(&mut app, "files.trashed", json!({}), "what is in the Trash");
         let trash = trash.structured().unwrap();
-        assert_eq!(names(&trash["files"]), ["budget.txt", "plan.txt"], "the last one first");
-        assert_eq!(trash["files"][1]["file"], plan);
-        assert_eq!(trash["files"][1]["from"], json!(home.path("documents")));
+        assert_eq!(names(&trash["files"]), ["plan.txt", "budget.txt"], "the last one first");
+        assert_eq!(trash["files"][0]["file"], plan);
+        assert_eq!(trash["files"][0]["from"], json!(home.path("documents")));
 
         // In the Trash it can only be put back.
         let opened = allow(&mut app, "files.open", json!({ "file": plan }));
@@ -412,7 +530,8 @@ mod changes {
         let [plan, letters] =
             ["documents/plan.txt", "documents/letters"].map(|path| number(&mut app, path));
         let with = json!({ "files": [plan, letters], "name": "papers" });
-        let card = "Pack plan.txt and letters into the ZIP file papers\nFrom: ~/documents";
+        let card = "Pack 2 items into the ZIP file papers\nItems: plan.txt and letters\n\
+                    From: ~/documents\nHidden files in them: Go too";
         let packed = allowed(&mut app, "files.compress", with, card);
         let packed = packed.structured().unwrap()["files"].clone();
         assert_eq!(names(&packed), ["papers.zip"]);
@@ -444,6 +563,8 @@ mod changes {
         let (mut app, docd) = with_docd(&home, works(&home));
         let plan = number(&mut app, "documents/plan.txt");
         let documents = number(&mut app, "documents");
+        let top = number(&mut app, "~");
+        home.write("documents/.hidden", "kept.txt\n");
         let many = vec![plan.clone(); 201];
         for (action, with, why) in [
             ("files.trash", json!({ "files": [] }), "Say which files."),
@@ -459,6 +580,21 @@ mod changes {
                 "This is not a folder.",
             ),
             ("files.put-back", json!({ "files": [plan] }), "This is not in the Trash."),
+            (
+                "files.copy",
+                json!({ "files": [top], "folder": documents }),
+                "This is the whole home of the person",
+            ),
+            (
+                "files.trash",
+                json!({ "files": [plan, documents] }),
+                "One of these is in another of them.",
+            ),
+            (
+                "files.rename",
+                json!({ "file": plan, "name": "kept.txt" }),
+                "That folder hides this name",
+            ),
         ] {
             let result = allow(&mut app, action, with.clone());
             let text = plain(result.text());
@@ -649,6 +785,19 @@ mod shown {
         assert!(allow(&mut app, "files.show", json!({ "file": letters })).is_ok());
         app.settle();
         assert_eq!(plain(&app.window(2).title()), "letters");
+        // A client in a loop does not fill the screen.
+        let mut shown = 2;
+        let refused = loop {
+            let call = allow(&mut app, "files.show", json!({ "file": letters }));
+            app.settle();
+            if call.is_error() {
+                break call;
+            }
+            shown += 1;
+            assert_eq!(app.windows(), shown + 1);
+        };
+        assert_eq!(shown, 10, "{}", refused.text());
+        assert!(refused.text().contains("windows of Atlas"), "{}", refused.text());
     }
 
     #[test]

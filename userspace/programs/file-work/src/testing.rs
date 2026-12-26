@@ -126,7 +126,7 @@ pub fn done(act: Option<u64>, made: Vec<String>) -> Answer {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    Answer::Ended(Box::new(End { act, ended, left: Vec::new(), made }))
+    Answer::Ended(Box::new(End { act, ended, left: Vec::new(), made, went: Vec::new() }))
 }
 
 /// Says `answer` to the question number `id`, with the `pixels` of the

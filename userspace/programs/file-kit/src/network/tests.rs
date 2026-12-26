@@ -97,6 +97,33 @@ fn computers_are_told_of_together_and_without_this_one() {
 }
 
 #[test]
+fn one_that_says_something_else_all_the_time_holds_up_nobody() {
+    let folder = Scratch::new();
+    let network = network(&folder);
+    let listener = UnixListener::bind(&network.discovery).unwrap();
+    let (socket, own) = (network.discovery.clone(), network.own.clone());
+    let mut news = Following::start("computers", move |bell, to| {
+        follow::computers(&socket, &own, bell, to);
+    });
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.write_all(b"service\tnas\t_smb._tcp\tnas.local\t445\t10.0.0.7\t\n").unwrap();
+    let chatters = std::thread::spawn(move || {
+        for number in 0.. {
+            let line = format!("service\tx\t_smb._tcp\tx.local\t445\t10.0.1.{}\t\n", number % 250);
+            if stream.write_all(line.as_bytes()).is_err() {
+                return number;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        0
+    });
+    let computers: Arc<[Computer]> = next(&mut news);
+    assert!(computers.iter().any(|computer| &*computer.name == "nas"));
+    drop(news);
+    assert!(chatters.join().unwrap() > 0, "it never paused");
+}
+
+#[test]
 fn a_question_that_nobody_waits_for_ends_its_connection() {
     let folder = Scratch::new();
     let network = network(&folder);

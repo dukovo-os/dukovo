@@ -1113,6 +1113,8 @@ atlas-connect-sealed-which = The key is { $key }.
 atlas-connect-passphrase = Passphrase
 atlas-connect-wrong-passphrase = This passphrase does not open the key
 atlas-connect-new = You have not met { $computer } before
+atlas-connect-another = { $computer } shows a key you do not know
+atlas-connect-another-why = You know it by a key of another kind, which cannot be checked here. If nobody told you of a new one, somebody else may be answering.
 atlas-connect-compare = This is its { $kind } key. Compare it with the one shown on { $computer } itself.
 atlas-connect-same = It is the same, connect
 atlas-connect-not-same = Do not connect
@@ -1160,7 +1162,13 @@ atlas-share-nfs-trusts = Linux and Unix computers say by themselves who is using
 atlas-share-address = Others open it as
 atlas-share-copy-it = Copy { $address }
 atlas-share-copy = Copy
-atlas-share-firewall = The firewall opens for this, and for this network only.
+atlas-share-firewall = The firewall opens for this network only. A network elsewhere that has the same addresses is let in too.
+atlas-share-opens-too = { $folders } { $count ->
+    [one] is shared already, and opens on this network with it.
+   *[other] are shared already, and open on this network with it.
+}
+atlas-share-not-here = Computers on the network that you are on now cannot open it
+atlas-share-here = Open it for them too
 atlas-share-administrator = Sharing on the network asks for an administrator.
 atlas-share-asks = An administrator is asked now
 atlas-share-go = Share
@@ -1184,7 +1192,8 @@ atlas-shared-empty-why = A folder that somebody here shares with you is listed h
 
 # What AI clients can do with files. A card asks the person: "Helper wants
 # Atlas to: Move plan.txt to Letters", or, for a look, "Helper wants to read
-# from Atlas: the names in Documents".
+# from Atlas: the names in Documents". A card for several files says how many
+# there are, with their names in a line of its own beneath.
 files-show = Show
     .card = Show { $file }
 files-open = Open
@@ -1194,15 +1203,35 @@ files-new-folder = New folder
 files-rename = Rename
     .card = Rename { $file } to { $name }
 files-copy = Copy
-    .card = Copy { $files } to { $folder }
+    .card = { $files-count ->
+        [one] Copy { $files } to { $folder }
+       *[other] Copy { $files-count } items to { $folder }
+    }
+    .arg-files = Items
 files-move = Move
-    .card = Move { $files } to { $folder }
+    .card = { $files-count ->
+        [one] Move { $files } to { $folder }
+       *[other] Move { $files-count } items to { $folder }
+    }
+    .arg-files = Items
 files-trash = Move to the Trash
-    .card = Put { $files } in the Trash
+    .card = { $files-count ->
+        [one] Put { $files } in the Trash
+       *[other] Put { $files-count } items in the Trash
+    }
+    .arg-files = Items
 files-put-back = Put back
-    .card = Put { $files } back where it was
+    .card = { $files-count ->
+        [one] Put { $files } back where it was
+       *[other] Put { $files-count } items back where they were
+    }
+    .arg-files = Items
 files-compress = Compress
-    .card = Pack { $files } into the ZIP file { $name }
+    .card = { $files-count ->
+        [one] Pack { $files } into the ZIP file { $name }
+       *[other] Pack { $files-count } items into the ZIP file { $name }
+    }
+    .arg-files = Items
 files-query-places = Read where your folders are
     .card = where your folders are
 files-query-drives = Read which drives there are
@@ -1218,8 +1247,8 @@ files-query-details = Read the details of a file
     .card = the details of { $file }
 files-query-search = Search for files
     .card = { $folder ->
-        [none] the files that { $words } finds
-       *[other] the files in { $folder } that { $words } finds
+        [none] the files that { $words } finds, and the lines with it
+       *[other] the files in { $folder } that { $words } finds, and the lines with it
     }
 files-query-trashed = Read what is in the Trash
     .card = what is in the Trash
@@ -1227,6 +1256,9 @@ files-query-trashed = Read what is in the Trash
 # The folders on such a card.
 atlas-client-card-from = From
 atlas-client-card-to = To
+# On the card for work on a folder.
+atlas-client-card-hidden = Hidden files in them
+atlas-client-card-goes-too = Go too
 # In Undo and in the list of work, for one that gave no name.
 atlas-client-nameless = AI client
 
@@ -1234,15 +1266,22 @@ atlas-client-nameless = AI client
 atlas-client-hidden = This is hidden, and Atlas shows AI clients nothing that is hidden.
 atlas-client-far = This is on another computer or a phone. Atlas lets AI clients use the files of this computer alone.
 atlas-client-outside = This is not among the person's own files, in the folder For everyone or on a drive. Atlas lets AI clients use those alone.
+atlas-client-elsewhere = The folder that it was in is a link to another by now. The person can put it back in Atlas.
+atlas-client-link = This is a link. Its details say where it leads: ask for the file at that path, and use its number.
+atlas-client-home = This is the whole home of the person, with all that is hidden in it. Ask for folders in it.
+atlas-client-in-another = One of these is in another of them. Ask for the folder alone, or for what is in it.
 atlas-client-no-number = No file has this number. The numbers are those that the lists and searches gave. Ask again for the folder that it is in.
 atlas-client-changed = This file is no longer there, or another one has its place. List the folder again.
 atlas-client-in-trash = This is in the Trash. Put it back first.
 atlas-client-not-in-trash = This is not in the Trash.
 atlas-client-there = It is in that folder already.
 atlas-client-dot = A name cannot begin with a dot: the file would be hidden.
+atlas-client-hides = That folder hides this name: the person would not see the file.
 atlas-client-no-files = Say which files.
 atlas-client-too-many = This is more than { $most } files. Ask for fewer at a time.
 atlas-client-busy = Atlas has as much work for AI clients as it does at once. Wait until some of it is done.
+atlas-client-looks = Atlas looks at as many files for AI clients as it does at once. Wait for an answer first.
+atlas-client-windows = There are { $most } windows of Atlas in which AI clients showed the person something. Wait until they close one.
 atlas-client-administrator = This needs an administrator. The person can do it in Atlas.
 atlas-client-fails = It could not be done.
 atlas-client-stopped = The person stopped it.

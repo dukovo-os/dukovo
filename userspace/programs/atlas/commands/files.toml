@@ -90,19 +90,19 @@ returns = "client-file"
 [queries.list]
 flags = ["sensitive", "local"]
 description = "What is in a folder, 200 rows at a time."
-args = [{ name = "folder", type = "file-id" }, { name = "from", type = "option", of = "u32" }]
+args = [{ name = "folder", type = "looked-at" }, { name = "from", type = "option", of = "u32" }]
 returns = "client-folder"
 
 [queries.details]
 flags = ["sensitive", "local"]
 description = "All that is known of a file or folder, but not what is in it."
-args = [{ name = "file", type = "file-id" }]
+args = [{ name = "file", type = "looked-at" }]
 returns = "client-details"
 
 [queries.search]
 flags = ["sensitive", "local"]
 description = "The files in a folder, however deep, or in the whole home, whose name or content has some words."
-args = [{ name = "words", type = "string" }, { name = "folder", type = "option", of = "file-id" }]
+args = [{ name = "words", type = "string" }, { name = "folder", type = "option", of = "looked-at" }]
 returns = "client-matches"
 
 [queries.trashed]
@@ -114,7 +114,7 @@ returns = "client-trash"
 fields = [{ name = "name", type = "quoted" }, { name = "folder", type = "quoted" }, { name = "kind", type = "string" }, { name = "size", type = "option", of = "u64" }, { name = "changed", type = "option", of = "date-time" }, { name = "made", type = "option", of = "date-time" }, { name = "owner", type = "quoted" }, { name = "may-open", type = "bool" }, { name = "may-change", type = "bool" }, { name = "came-from", type = "option", of = "quoted" }, { name = "leads-to", type = "option", of = "quoted" }]
 
 [types.client-done]
-fields = [{ name = "files", type = "list", of = "client-made" }, { name = "left", type = "list", of = "client-left" }, { name = "stopped", type = "bool" }]
+fields = [{ name = "files", type = "list", of = "client-made" }, { name = "more", type = "u32" }, { name = "left", type = "list", of = "client-left" }, { name = "stopped", type = "bool" }]
 
 [types.client-drive]
 fields = [{ name = "folder", type = "option", of = "file-id" }, { name = "name", type = "quoted" }, { name = "kind", type = "string" }, { name = "size", type = "option", of = "u64" }, { name = "free", type = "option", of = "u64" }]
@@ -150,4 +150,7 @@ fields = [{ name = "files", type = "list", of = "client-trashed" }, { name = "of
 fields = [{ name = "file", type = "file-id" }, { name = "name", type = "quoted" }, { name = "from", type = "quoted" }, { name = "is-folder", type = "bool" }, { name = "size", type = "option", of = "u64" }, { name = "thrown", type = "option", of = "date-time" }]
 
 [types.file-id]
+type = "u32"
+
+[types.looked-at]
 type = "u32"

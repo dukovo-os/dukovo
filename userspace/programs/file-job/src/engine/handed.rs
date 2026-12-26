@@ -11,6 +11,11 @@
 //! them first, where it is, so that a job that was cut off in between finds
 //! it there and does both again. What it had is said before that, for the
 //! undo.
+//!
+//! A folder that others are let through to something in it has a list as
+//! well, which names nobody and has nothing for everybody. What comes into it
+//! keeps the rights it came with, but for everybody's: that is enough at the
+//! top, as nobody comes any further.
 
 use std::io;
 use std::sync::Arc;
@@ -36,6 +41,15 @@ pub(super) struct Handed {
     group: u32,
     /// Whether what is made in it belongs to that group.
     gives_group: bool,
+}
+
+/// What a folder does to the rights of what comes into it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Down {
+    /// The list that it hands down, if it names somebody.
+    handed: Option<Arc<Handed>>,
+    /// Whether it takes everybody's part from what is put into it.
+    closes: bool,
 }
 
 /// The rights that a copy gets: those of what it is a copy of, if nothing
@@ -114,10 +128,17 @@ pub(super) fn as_new(kind: Kind) -> u32 {
 impl<F: Files> Place<F> {
     /// Reads what it hands down, once.
     pub(super) fn look(&self, files: &F) -> io::Result<()> {
-        if self.handed.get().is_none() {
-            let of = |list: Vec<u8>| Handed::of(&list, (self.owner.1, self.mode)).map(Arc::new);
+        if self.down.get().is_none() {
+            let of = |list: Vec<u8>| Handed::of(&list, (self.owner.1, self.mode));
             let handed = files.inherited(&self.folder)?.and_then(of);
-            self.handed.get_or_init(|| handed);
+            let closes = |handed: &Handed| {
+                let others = handed.list.get(Tag::Other, NO_ID);
+                !handed.list.has_named() && others.is_some_and(|entry| entry.perm == 0)
+            };
+            self.down.get_or_init(|| match handed {
+                Some(handed) if closes(&handed) => Down { handed: None, closes: true },
+                handed => Down { handed: handed.map(Arc::new), closes: false },
+            });
         }
         Ok(())
     }
@@ -133,13 +154,19 @@ impl<F: Files> Place<F> {
     ) -> io::Result<Option<Step>> {
         let lists = files.lists(&self.folder, name)?;
         self.look(files)?;
-        let may_differ = lists != Lists::default() || self.handed().is_some();
+        let may_differ = lists != Lists::default() || self.handed().is_some() || self.closes();
         Ok(may_differ.then(|| rights_step(self.path_of(name), facts, lists)))
     }
 
     /// What it hands down, as far as that was looked at.
     pub(super) fn handed(&self) -> Option<&Arc<Handed>> {
-        self.handed.get()?.as_ref()
+        self.down.get()?.handed.as_ref()
+    }
+
+    /// Whether it takes everybody's part from what is put into it, as far as
+    /// that was looked at.
+    pub(super) fn closes(&self) -> bool {
+        self.down.get().is_some_and(|down| down.closes)
     }
 }
 
@@ -152,6 +179,20 @@ pub(super) struct Old {
 }
 
 impl Old {
+    /// The rights it had, without everybody's.
+    fn closed(&self) -> NewRights {
+        let Lists { access, inherited } = self.lists.clone();
+        let access = access.map(|list| match Acl::from_value(&list) {
+            Some(mut access) => {
+                access.set(Entry { tag: Tag::Other, id: NO_ID, perm: 0 });
+                access.to_value()
+            }
+            None => list,
+        });
+        let mode = self.facts.mode & !7;
+        NewRights { owner: None, group: None, mode, lists: Lists { access, inherited } }
+    }
+
     fn step(&self) -> Step {
         rights_step(self.path.clone(), &self.facts, self.lists.clone())
     }
@@ -211,6 +252,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 let is_groups = facts.owner.1 == handed.group;
                 is_groups && (facts.mode, lists) == (high | new.mode, &new.lists)
             }
+            None if at.closes() => false,
             None => facts.mode == high | new & !self.umask && *lists == Lists::default(),
         }
     }
@@ -240,21 +282,31 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             return Ok(None);
         }
         let handed = into.handed().filter(|_| self.hands_down(from, into));
-        let Some(handed) = handed else { return Ok(Some(Vec::new())) };
+        let closes = into.closes() && facts.mode & 7 != 0 && !self.keeps() && from.id != into.id;
+        if handed.is_none() && !closes {
+            return Ok(Some(Vec::new()));
+        }
         // Where the name is taken the person is asked first.
         let asks = !to.free && to.over == Over::Nothing;
         if asks && matches!(self.files.facts(&into.folder, &to.name), Ok(Some(_))) {
             return Ok(Some(Vec::new()));
         }
         let mut old = Vec::new();
-        self.read_rights((from, name, facts), into, 0, &mut old)?;
+        if handed.is_some() {
+            self.read_rights((from, name, facts), into, 0, &mut old)?;
+        } else if self.may_hand_down(facts, into)
+            && let Ok(lists) = self.files.lists(&from.folder, name)
+        {
+            old.push(Old { path: from.path_of(name), facts: *facts, lists });
+        }
         for steps in grouped(old.iter().map(Old::step).collect(), Step::size) {
             self.talk.say(Report::Steps(steps));
         }
         // From the inside out: a folder that its owner cannot open any more
         // is the last one.
         for old in old.iter().rev() {
-            if !self.set_quietly(&old.path, &old.facts, &handed.rights(&old.facts)) {
+            let rights = handed.map_or_else(|| old.closed(), |handed| handed.rights(&old.facts));
+            if !self.set_quietly(&old.path, &old.facts, &rights) {
                 // It may have been changed in part.
                 self.take_rights_back(std::slice::from_ref(old));
                 self.not_kept(vec![NotKept::Rights]);

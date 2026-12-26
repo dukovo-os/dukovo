@@ -3,14 +3,14 @@
 
 //! Each act once, where nothing goes wrong.
 
-use acl::{Acl, Tag};
+use acl::{Acl, Entry, NO_ID, Tag};
 use file_work::places::Keeper;
 use file_work::plan::{May, Moment, Rights, Whom};
 use file_work::trash::Info;
 
 use super::*;
 use crate::bins;
-use crate::files::Files;
+use crate::files::{Files, Lists};
 
 #[test]
 fn a_folder_is_copied_with_all_in_it_and_comes_back_off() {
@@ -500,6 +500,75 @@ fn sharing_a_folder_opens_the_way_to_it_and_one_undo_closes_all() {
     let back = undo(&model, came.steps);
     assert_eq!((back.left, modes(&model)), (Vec::new(), before));
     assert!(model.now().lists_of(HOME).unwrap().access.is_none());
+}
+
+/// A home is closed, and what is in it is open to everybody by its own
+/// rights. Whoever is let through it finds nothing there but what is theirs.
+#[test]
+fn a_folder_that_lets_somebody_through_closes_what_is_in_it() {
+    let mut computer = computer(1);
+    let modes = [
+        ("letters", 0o755, 0o750),
+        ("letters/old", 0o755, 0o755),
+        ("notes.txt", 0o644, 0o640),
+        ("ours", 0o755, 0o750),
+    ];
+    for (path, mode, _) in modes {
+        let path = format!("{HOME}/{path}");
+        computer.put(&path, if path.ends_with("txt") { file("a") } else { folder() });
+        computer.give(&path, (1000, 1000), mode);
+    }
+    computer.put(&format!("{DISK}/late"), folder());
+    computer.give(&format!("{DISK}/late"), (1000, 1000), 0o755);
+    let kims = Acl::from_mode(0o644);
+    let kims =
+        [(Tag::User, 1002, 4), (Tag::Mask, NO_ID, 0)].into_iter().fold(kims, |mut list, of| {
+            list.set(Entry { tag: of.0, id: of.1, perm: of.2 });
+            list
+        });
+    let access = Some(kims.to_value());
+    computer.give_lists(&format!("{HOME}/notes.txt"), Lists { access, inherited: None });
+    let model = Model::new(computer);
+    let before = chance::rights(&model.now());
+
+    let ours = format!("{HOME}/ours");
+    let to = |may| Rights { may: vec![(Whom::Person(1001), may)], ..Rights::default() };
+    let way = Rights { closes: true, ..to(May::Pass) };
+    let each = [(ours.clone(), to(May::Read)), (HOME.to_owned(), way)];
+    let items = [Item::new(&ours), Item::new(HOME)];
+    let came = run(&model, &plan(Act::Share(each.into())), &items, Choice::LeaveOut);
+    assert_eq!(came.left, []);
+    let mode = |path: &str| model.now().facts_of(path).unwrap().mode & 0o777;
+    for (path, _, then) in modes {
+        // With a list the middle bits are the most that those named may.
+        let kept = if path == "notes.txt" { 0o600 } else { then };
+        assert_eq!(mode(&format!("{HOME}/{path}")), kept, "{path}");
+    }
+    let list = |path: &str| model.now().lists_of(path).unwrap();
+    let access = Acl::from_value(&list(&ours).access.unwrap()).unwrap();
+    assert_eq!(access.get(Tag::User, 1001).map(|entry| entry.perm), Some(5));
+    let inherited = Acl::from_value(&list(HOME).inherited.unwrap()).unwrap();
+    assert_eq!(inherited, Acl::from_mode(0o750));
+
+    // What comes later loses the same, and no more: by a copy from another
+    // drive and by a new name on this one.
+    let shared = "/shared/late";
+    model.now().put(shared, folder());
+    model.now().give(shared, (1000, 1000), 0o755);
+    for (act, from) in [(Act::Copy, format!("{DISK}/late")), (Act::Move, shared.to_owned())] {
+        let to = format!("{HOME}/{}", if act == Act::Copy { "copied" } else { "moved" });
+        let had = mode(&from);
+        let late =
+            run(&model, &plan(act), &[Item::going(from.as_str(), to.as_str())], Choice::LeaveOut);
+        assert_eq!((late.left, mode(&to)), (vec![], 0o750), "{to}");
+        undo(&model, late.steps);
+        assert_eq!(mode(&from), had);
+    }
+
+    let back = undo(&model, came.steps);
+    assert_eq!(back.left, []);
+    model.now().take(shared);
+    assert_eq!(chance::rights(&model.now()), before);
 }
 
 /// Dana cannot change the rights of a file that Erin put into the shared

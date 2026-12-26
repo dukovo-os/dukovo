@@ -71,6 +71,12 @@ fn an_address_leads_to_a_folder_once_the_computer_knows_who_it_is() {
     stage.app.expect_none(Role::Heading, "nas asks who you are");
 }
 
+/// What is said of the computer "studio" or "nas", which has shown its key.
+fn new_key(has_another: bool) -> Say {
+    let (fingerprint, kind) = ("SHA256:q7Xv9dKe".into(), "ED25519".into());
+    Say::HostKey { fingerprint, kind, has_another }
+}
+
 /// The keys of the boot test atlas-network: from the page Network to a
 /// computer that asks who somebody is, and by an address to one that is new.
 #[test]
@@ -106,8 +112,7 @@ fn keys_alone_lead_to_a_computer() {
 
     stage.app.press("ctrl+l");
     stage.app.type_text("sftp://dana@nas\n");
-    let new = Say::HostKey { fingerprint: "SHA256:q7Xv9dKe".into(), kind: "ED25519".into() };
-    stage.other.says(new);
+    stage.other.says(new_key(false));
     waits_for(&mut stage, Role::Heading, "You have not met nas before");
     stage.app.press("tab");
     stage.other.says(asks("dana"));
@@ -123,9 +128,8 @@ fn keys_alone_lead_to_a_computer() {
 #[test]
 fn a_new_computer_is_connected_to_once_its_key_was_compared() {
     let mut stage = stage();
-    let new = || Say::HostKey { fingerprint: "SHA256:q7Xv9dKe".into(), kind: "ED25519".into() };
     typed(&mut stage, "sftp://dana@studio");
-    stage.other.says(new());
+    stage.other.says(new_key(false));
     stage.app.press("enter");
     waits_for(&mut stage, Role::Heading, "You have not met studio before");
     stage.app.check_accessibility();
@@ -136,13 +140,25 @@ fn a_new_computer_is_connected_to_once_its_key_was_compared() {
     assert_eq!(stage.other.asked().len(), 1, "Enter is no yes to a key that nobody compared");
 
     typed(&mut stage, "sftp://dana@studio");
-    stage.other.says(new());
+    stage.other.says(new_key(false));
     stage.app.press("enter");
     waits_for(&mut stage, Role::Heading, "You have not met studio before");
     connected(&mut stage);
     stage.app.click(Role::Button, "It is the same, connect");
     stage.wait("not there", |stage| stage.title() == "films");
     assert_eq!(stage.other.connects().host_key.as_deref(), Some("SHA256:q7Xv9dKe"));
+}
+
+#[test]
+fn a_computer_that_was_met_by_another_key_is_not_called_new() {
+    let mut stage = stage();
+    typed(&mut stage, "sftp://dana@studio");
+    stage.other.says(new_key(true));
+    stage.app.press("enter");
+    waits_for(&mut stage, Role::Heading, "studio shows a key you do not know");
+    stage.app.expect_none(Role::Heading, "You have not met studio before");
+    stage.app.check_accessibility();
+    stage.pictures(Role::Dialog, "studio shows a key you do not know", "connect-another-key");
 }
 
 #[test]
@@ -172,6 +188,23 @@ fn a_computer_alone_is_tried_in_each_way() {
         other => panic!("{other:?}"),
     });
     assert_eq!(kinds.collect::<Vec<_>>(), [(Kind::Smb, true, false), (Kind::Sftp, false, false)]);
+}
+
+/// SMB never says a password itself. SSH does, to whoever answers.
+#[test]
+fn a_password_typed_for_one_way_is_not_said_on_the_next() {
+    let mut stage = stage();
+    typed(&mut stage, "attic");
+    stage.other.says(Say::SignIn { name: "alex".into(), is_wrong: false, guests: false });
+    stage.app.press("enter");
+    waits_for(&mut stage, Role::Heading, "attic asks who you are");
+    stage.app.type_text("painted roses");
+    stage.other.says(Say::Failed(Why::NotOffered));
+    connected(&mut stage);
+    stage.app.click(Role::Button, "Sign in");
+    stage.wait("not there", |stage| stage.title() == "films");
+    let connect = stage.other.connects();
+    assert_eq!((connect.to.kind, connect.sign_in), (Kind::Sftp, None));
 }
 
 #[test]

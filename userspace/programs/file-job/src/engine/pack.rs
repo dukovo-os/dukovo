@@ -541,7 +541,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     fn save_archive(&mut self, going: &mut Going<F>) -> Done<bool> {
         let into = Arc::clone(&going.into);
         let path = going.path.clone();
-        if self.tried(&path, None, |files| files.write_out(&into.folder))?.is_none() {
+        let saves = self.drive(&into).remote;
+        let saved = self.tried(&path, None, |files| {
+            if saves { files.save(&going.file) } else { files.write_out(&into.folder) }
+        })?;
+        if saved.is_none() {
             return Ok(false);
         }
         going.unsaved = 0;

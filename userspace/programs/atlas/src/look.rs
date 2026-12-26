@@ -14,6 +14,7 @@ mod room;
 mod sign;
 mod steps;
 mod stops;
+mod tag;
 
 use dukui::FileRef;
 use dukui::layout::{Inset, Length, Point, Rect};
@@ -23,12 +24,12 @@ use dukui::style::{Color, Gradient};
 pub use column::{Column, column};
 pub use ground::{Ground, ground};
 pub use pairs::pairs;
-pub use past::tag;
 pub use press::{Face, Press, press};
 pub use room::{room, used};
 pub use sign::{Sign, sign};
 pub use steps::{Folded, steps};
 pub use stops::{Stop, Stops, stops};
+pub use tag::{Tone, tag};
 
 /// The line at the foot of a window with what is said there and its buttons.
 #[must_use]

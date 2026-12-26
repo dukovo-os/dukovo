@@ -170,7 +170,7 @@ impl Files for Tree {
         Tree::list(self, node).map_err(|error| number(&error))
     }
 
-    fn space(&mut self, _: Who) -> Result<Space, Errno> {
+    fn space(&mut self, _: Who, _: u64) -> Result<Space, Errno> {
         let room = self.room().map_err(|error| number(&error))?;
         Ok(Space {
             block: u32::try_from(room.f_frsize).unwrap_or(4096),

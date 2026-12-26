@@ -38,7 +38,8 @@ fn ended(done: u64, left: u64) -> Ended {
 }
 
 fn end(done: u64) -> Box<End> {
-    Box::new(End { act: Some(1), ended: ended(done, 0), left: Vec::new(), made: Vec::new() })
+    let (left, made, went) = (Vec::new(), Vec::new(), Vec::new());
+    Box::new(End { act: Some(1), ended: ended(done, 0), left, made, went })
 }
 
 fn row(id: u64, state: State) -> Row {

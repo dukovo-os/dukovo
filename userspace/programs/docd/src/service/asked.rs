@@ -508,7 +508,7 @@ pub(super) fn nothing_done(job: &Job) -> End {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    End { act: None, ended, left: Vec::new(), made: Vec::new() }
+    End { act: None, ended, left: Vec::new(), made: Vec::new(), went: Vec::new() }
 }
 
 /// The item that does what was left out.

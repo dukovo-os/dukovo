@@ -148,7 +148,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         self.touched.insert((seen.dev, seen.ino));
         if self.putting_back {
             self.out_of_trash(&from);
-            self.note(Step::Back { path: to, seen });
+            self.note(Step::Back { at: from, path: to, seen });
         } else {
             self.note(Step::Moved { from, to, seen });
         }
@@ -437,7 +437,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.note(rights_step(path.clone(), &facts, lists));
         }
         match (gone, carried.how) {
-            (true, How::Made) if self.putting_back => self.note(Step::Back { path: copy, seen }),
+            (true, How::Made) if self.putting_back => {
+                self.note(Step::Back { at: path, path: copy, seen });
+            }
             (true, How::Made) => self.note(Step::Moved { from: path, to: copy, seen }),
             (true, How::There) if self.putting_back => {}
             (true, How::There) => self.note(Step::Found { from: path, to: copy, seen }),
@@ -566,7 +568,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 rights.chain(own).for_each(|step| self.note(step));
                 let to = copy.to_owned();
                 self.note(if self.putting_back {
-                    Step::Back { path: to, seen }
+                    Step::Back { at: path, path: to, seen }
                 } else {
                     Step::Moved { from: path, to, seen }
                 });

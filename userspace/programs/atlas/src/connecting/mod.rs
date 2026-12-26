@@ -108,8 +108,8 @@ enum Step {
     },
     /// The key in the file `key` is sealed.
     Sealed { key: String, passphrase: Secret, keep: bool, is_wrong: bool },
-    /// The person has not met the computer.
-    New { fingerprint: String, kind: String },
+    /// The person has not met the computer, or has met it by another key.
+    New { fingerprint: String, kind: String, has_another: bool },
     /// It did not come about, and why.
     Failed(Text, Option<Text>),
 }
@@ -282,10 +282,15 @@ impl Connecting {
             Say::Passphrase { key, is_wrong } => {
                 Step::Sealed { key, passphrase: Secret::default(), keep: true, is_wrong }
             }
-            Say::HostKey { fingerprint, kind } => Step::New { fingerprint, kind },
+            Say::HostKey { fingerprint, kind, has_another } => {
+                Step::New { fingerprint, kind, has_another }
+            }
             Say::Failed(Why::NotOffered) if !self.ways.is_empty() => {
                 if let Some((connect, kind)) = self.connect.as_mut().zip(self.ways.pop_front()) {
                     connect.to.kind = kind;
+                    // What was typed for the way before is not said on this
+                    // one, where whoever answers might be told it in clear.
+                    (connect.sign_in, connect.host_key) = (None, None);
                 }
                 return Heard::Asks;
             }

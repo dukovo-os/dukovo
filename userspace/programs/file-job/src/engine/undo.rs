@@ -117,7 +117,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
 
     fn undo_one(&mut self, step: &Step) -> Done<()> {
         match step {
-            Step::Made { path, seen } | Step::Back { path, seen } => self.take_back(path, seen),
+            Step::Made { path, seen } | Step::Back { path, seen, .. } => self.take_back(path, seen),
             Step::New { path, seen } => self.take_new(path, seen),
             Step::Gone { path, folder, mode } => self.make_again(path, *folder, *mode),
             Step::Moved { from, to, seen } => {

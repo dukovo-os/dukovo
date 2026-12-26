@@ -97,6 +97,8 @@ struct Part<F: Files> {
     gets: Gets,
     /// Whether the two can share their data.
     shares: bool,
+    /// Whether each file is saved by itself where it goes.
+    saves: bool,
     /// The name it has there until it is whole.
     part: String,
     /// What it was as it was copied; none while it is not.
@@ -334,7 +336,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let at = Arc::new(Place { owner, fresh: made, gets: all, ..at });
         if self.carrying {
             let how = if own { How::Made } else { How::There };
-            let has_others = gets.handed.is_some();
+            let has_others = gets.handed.is_some() || into.closes();
             self.note_carried(&path, facts.seen, &to.name, how, has_others);
         } else if unnoted && !to.covered {
             self.note(Step::Made { path: at.path.clone(), seen: there.seen });
@@ -441,11 +443,12 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.batch.fleeting = drive.is_fleeting();
         }
         let shares = drive.clones && drive.source == source.source;
+        let saves = drive.remote;
         let part = self.part_name(into, &to.name);
         let (from, into) = (Arc::clone(from), Arc::clone(into));
         let name = name.to_owned();
         let (copied, checked) = (None, false);
-        let part = Part { from, name, facts, into, to, gets, shares, part, copied, checked };
+        let part = Part { from, name, facts, into, to, gets, shares, saves, part, copied, checked };
         if facts.seen.size > SMALL && !shares {
             return self.copy_large(part);
         }
@@ -739,7 +742,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
         if self.carrying {
             self.waiting_bytes += seen.size;
-            let has_others = self.known_gets(from, into).handed.is_some();
+            let has_others = self.known_gets(from, into).handed.is_some() || into.closes();
             self.note_carried(&old, seen, &to.name, How::Made, has_others);
         } else if first && !to.covered {
             match self.seen_at(&path) {
@@ -1203,6 +1206,7 @@ impl CopyRules {
             None if gets.instead => (mode, ListsFrom::SourceAlone),
             None => (mode, ListsFrom::Source),
         };
+        let mode = if into.closes() { mode & !7 } else { mode };
         Dress {
             mode,
             owner: self.as_root.then_some(into.owner),
@@ -1299,6 +1303,9 @@ fn copy_part<F: Files>(
             if files.set_rights(into, &part.part, id, &rights).is_err() {
                 not_kept.push(NotKept::Rights);
             }
+        }
+        if part.saves {
+            files.save(&to)?;
         }
         Ok(not_kept)
     })();

@@ -40,6 +40,8 @@ pub enum Beyond {
     Far,
     /// It is neither the person's own, nor for everyone, nor on a drive.
     Outside,
+    /// A link stands in the way to where it was, and leads elsewhere.
+    Elsewhere,
     /// The disk says why.
     Fails(io::Error),
 }
@@ -52,6 +54,7 @@ impl Beyond {
             Beyond::Hidden => t!("atlas-client-hidden"),
             Beyond::Far => t!("atlas-client-far"),
             Beyond::Outside => t!("atlas-client-outside"),
+            Beyond::Elsewhere => t!("atlas-client-elsewhere"),
             Beyond::Fails(error) if error.kind() == io::ErrorKind::NotADirectory => {
                 t!("atlas-client-no-folder")
             }
@@ -114,13 +117,21 @@ impl Reach {
         Ok(folder)
     }
 
+    /// The path of the person's home, with no link on the way to it.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be looked at.
+    pub fn home(&self) -> Result<String, Beyond> {
+        resolved(&self.home, true, &Mounts::now(), None)
+    }
+
     fn reached(&self, path: &str, through: bool) -> Result<String, Beyond> {
         let mounts = Mounts::now();
-        let home = resolved(&self.home, true, &mounts)?;
-        let path = resolved(path, through, &mounts)?;
-        let root = [home.as_str(), EVERYONE, VOLUMES].into_iter().find(|root| is_in(&path, root));
-        let root = root.ok_or(Beyond::Outside)?;
-        if shows(root, &path) { Ok(path) } else { Err(Beyond::Hidden) }
+        let home = resolved(&self.home, true, &mounts, None)?;
+        let roots = [home.as_str(), &self.home, EVERYONE, VOLUMES];
+        let path = resolved(path, through, &mounts, Some(&roots))?;
+        if roots.iter().any(|root| is_in(&path, root)) { Ok(path) } else { Err(Beyond::Outside) }
     }
 
     /// Whether a client could reach what was at `path`, a whole path that
@@ -130,6 +141,33 @@ impl Reach {
         let mut roots = [self.home.as_str(), EVERYONE, VOLUMES].into_iter();
         roots.find(|root| is_in(path, root)).is_some_and(|root| shows(root, path))
     }
+
+    /// Lets a client have what was at `path` put back there.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot: what is hidden by now, or no longer the folder it was.
+    pub fn way_back(&self, path: &str) -> Result<(), Beyond> {
+        if !self.reached_before(path) {
+            return Err(Beyond::Hidden);
+        }
+        // The folders that are gone are made again, in the last that is there.
+        for folder in above(path) {
+            match self.folder(folder) {
+                Err(Beyond::Fails(error)) if error.kind() == io::ErrorKind::NotFound => {}
+                Ok(at) if at == folder => return Ok(()),
+                Ok(_) => return Err(Beyond::Elsewhere),
+                Err(why) => return Err(why),
+            }
+        }
+        Err(Beyond::Outside)
+    }
+}
+
+/// The folders that `path` is in, the nearest first.
+pub fn above(path: &str) -> impl Iterator<Item = &str> {
+    let folder = |path| split(path).map(|(folder, _)| folder);
+    std::iter::successors(folder(path), move |path| folder(path))
 }
 
 /// Whether nothing on the way from `root` to `path` is hidden.
@@ -142,8 +180,27 @@ fn shows(root: &str, path: &str) -> bool {
     })
 }
 
+/// Whether a client may know what is at `path`: it is on the way to one of
+/// `roots`, or in one and not hidden in its folder.
+fn may_look(path: &str, folder: &str, name: &str, roots: &[&str]) -> Result<(), Beyond> {
+    if roots.iter().any(|root| is_in(root, path)) {
+        return Ok(());
+    }
+    if !roots.iter().any(|root| is_in(path, root)) {
+        return Err(Beyond::Outside);
+    }
+    if is_hidden(name, &hidden_in(folder)) { Err(Beyond::Hidden) } else { Ok(()) }
+}
+
 /// `path` without links; the last part is followed if `through` says so.
-fn resolved(path: &str, through: bool, mounts: &Mounts) -> Result<String, Beyond> {
+/// With `roots` nothing is looked at that a client does not reach in one of
+/// them: the answer is the same whether it is there or not.
+fn resolved(
+    path: &str,
+    through: bool,
+    mounts: &Mounts,
+    roots: Option<&[&str]>,
+) -> Result<String, Beyond> {
     if !path.starts_with('/') {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
@@ -161,6 +218,9 @@ fn resolved(path: &str, through: bool, mounts: &Mounts) -> Result<String, Beyond
         let next = join(&at, &part);
         if finding::walk::is_far(&next) || mounts.is_far(&next) {
             return Err(Beyond::Far);
+        }
+        if let Some(roots) = roots {
+            may_look(&next, &at, &part, roots)?;
         }
         let is_last = left.iter().all(|part| part.is_empty() || part == ".");
         let kind = fs::symlink_metadata(&next)?.file_type();
@@ -229,6 +289,11 @@ mod tests {
         assert_eq!(file("~"), "~");
         assert_eq!(file(".ssh/key"), "Hidden");
         assert_eq!(file("documents/keys/key"), "Hidden");
+        // Whether it is there is not told.
+        assert_eq!(file(".ssh/other"), "Hidden");
+        assert_eq!(file(".gone"), "Hidden");
+        assert_eq!(file("../gone.txt"), "Outside");
+        assert_eq!(file("/etc/gone"), "Outside");
         assert_eq!(file("notes/kept/a.txt"), "Hidden");
         assert_eq!(file("notes/b.txt"), "~/notes/b.txt");
         assert_eq!(file("nas/a.txt"), "Far");
@@ -252,5 +317,17 @@ mod tests {
         let before = |path: &str| reach.reached_before(&reach.meant(path));
         assert!(before("gone/letter.txt") && before("/volumes/STICK/a.txt"));
         assert!(!before(".ssh/gone") && !before("notes/kept/gone") && !before("/etc/gone"));
+
+        let back = |path: &str| {
+            let back = reach.way_back(&reach.meant(path));
+            said(back.map(|()| "ok".to_owned()), &scratch)
+        };
+        assert_eq!(back("documents/letter.txt"), "ok");
+        assert_eq!(back("gone/deep/letter.txt"), "ok");
+        assert_eq!(back(".ssh/gone"), "Hidden");
+        // It was a folder as the file was put in the Trash.
+        assert_eq!(back("work/letter.txt"), "Elsewhere");
+        assert_eq!(back("nas/letter.txt"), "Far");
+        assert_eq!(back("documents/plan.txt/letter.txt"), "NotADirectory");
     }
 }

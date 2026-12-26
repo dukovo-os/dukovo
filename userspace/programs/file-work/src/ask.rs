@@ -334,11 +334,26 @@ pub struct End {
     /// now, for the window to choose them: not what is in them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<String>,
+    /// Where the items of an AI client's work ([`Work::client`]) are now that
+    /// it moved, in place of [`End::made`]: the steps of a work have another
+    /// order than its items, so the client could not tell which is which.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub went: Vec<Went>,
 }
 
 impl End {
-    /// How many rows [`End::left`] and [`End::made`] have at most.
+    /// How many rows [`End::left`], [`End::made`] and [`End::went`] have at
+    /// most.
     pub const SHOWN: usize = 1_000;
+}
+
+/// An item that has another path now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Went {
+    /// The path it had.
+    pub from: String,
+    /// The one it has: in the Trash, if it was put there.
+    pub to: String,
 }
 
 /// What a work is about, in short: the program that shows it has the words.

@@ -179,6 +179,9 @@ pub struct Job {
     pub left: Vec<Left>,
     /// What it did.
     pub steps: Vec<Step>,
+    /// The paths of its items, if it is done for an AI client: that is told
+    /// where each is afterwards.
+    pub items: BTreeSet<String>,
     /// What an undo did not undo.
     pub rest: Vec<Step>,
 }
@@ -188,6 +191,10 @@ impl Job {
     #[must_use]
     pub fn new(doing: Doing, is_for: For, order: Order, now: (Moment, Duration)) -> Job {
         let free = order.items.iter().all(|item| item.free);
+        let items = match order.client {
+            Some(_) => order.items.iter().map(|item| item.path.clone()).collect(),
+            None => BTreeSet::new(),
+        };
         Job {
             rank: i64::try_from(doing.id).unwrap_or(i64::MAX),
             administrator: match &is_for {
@@ -221,6 +228,7 @@ impl Job {
             clashes: Vec::new(),
             left: Vec::new(),
             steps: Vec::new(),
+            items,
             rest: Vec::new(),
         }
     }

@@ -255,6 +255,11 @@ pub struct Rights {
     /// Whether everything in a folder changes too.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub inside: bool,
+    /// Whether what lies in a folder, and what is made there later, is closed
+    /// to all who are named in none of its own lists: those who are let
+    /// through the folder then find nothing else in it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closes: bool,
 }
 
 /// Who the work is for.
@@ -410,6 +415,9 @@ pub enum Step {
     },
     /// It took `path` out of the Trash. Undone by the Trash.
     Back {
+        /// Its path in the Trash; none in notes of before it was kept.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        at: String,
         /// Where it is again.
         path: String,
         /// The file or folder as it was then.
@@ -502,6 +510,7 @@ impl Step {
         let lists = match self {
             Step::Rights { access, inherited, .. } => list(access) + list(inherited),
             Step::Pointed { to, .. } => to.len(),
+            Step::Back { at, .. } => at.len(),
             _ => 0,
         };
         200 + paths + lists

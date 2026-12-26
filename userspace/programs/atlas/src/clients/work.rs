@@ -10,26 +10,28 @@
 //! from another file, and nothing asks for an administrator: where the
 //! person may not, the client hears so.
 
-use std::fs;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use std::{fs, io};
 
 use dukui::Progress;
 use dukui::prelude::*;
-use file_kit::list::in_full;
+use file_kit::list::{Item, hidden_in, in_full, is_hidden};
 use file_kit::naming;
 use file_kit::places::Places;
-use file_kit::work::{Docd, Failure, Jobs, Step, jobs, wait_for, words};
+use file_kit::work::{Docd, Failure, Jobs, Step, jobs, words};
 use file_work::archive::{Format, Pack};
 use file_work::ask::{End, Items, Row, Saying, State, Work};
 use file_work::names::Names;
 use file_work::plan::{Act, Item as Planned};
 use file_work::said::{How, Why};
-use file_work::{join, split};
+use file_work::{apps as hands, join, split};
 
-use super::looks::{Desk, PATIENCE};
+use super::looks::{self, Desk, count};
 use super::numbers::{FileId, Known, Thrown};
+use super::reach::{Beyond, above};
 
 /// How many files one call takes at the most.
 pub const FILES: usize = 200;
@@ -109,6 +111,9 @@ pub struct ClientLeft {
 pub struct ClientDone {
     /// What was made, moved or renamed.
     pub files: Vec<ClientMade>,
+    /// How many more were, for which the answer has no room: the lists have
+    /// them.
+    pub more: u32,
     /// What was left as it is.
     pub left: Vec<ClientLeft>,
     /// Whether the person stopped it before it was done.
@@ -147,14 +152,53 @@ struct Plan {
     left: Vec<ClientLeft>,
 }
 
-fn why_left(why: &Why) -> String {
-    let words = match why {
+/// A file that an errand is about, as it is now.
+struct Taken {
+    id: FileId,
+    path: String,
+    item: Item,
+}
+
+/// A folder in which something gets a name.
+struct Place {
+    folder: String,
+    /// What tells the folder from another, as docd wants to hear it.
+    id: Option<(u64, u64)>,
+    /// The names that it hides.
+    hides: HashSet<String>,
+}
+
+impl Place {
+    /// The folder at `folder`.
+    fn at(folder: &str) -> Result<Place, Text> {
+        let item = in_full(folder).ok_or_else(|| t!("atlas-client-changed"))?;
+        let id = looks::seen(&item).map(|seen| (seen.dev, seen.ino));
+        Ok(Place { folder: folder.to_owned(), id, hides: hidden_in(folder) })
+    }
+
+    /// The item of something new called `name` in it.
+    fn new_one(&self, name: &str) -> Planned {
+        Planned { free: true, into: self.id, ..Planned::going("", join(&self.folder, name)) }
+    }
+}
+
+/// The words for a client on why a file was left as it is.
+pub fn why_left(why: &Why) -> Text {
+    match why {
         Why::Denied => t!("atlas-client-administrator"),
-        // The system's own words may name the file.
+        // The system's own words may name the file, which would reach a
+        // model as Atlas's.
         Why::Other(_) => t!("atlas-client-fails"),
         why => words::why(why),
-    };
-    words.in_english()
+    }
+}
+
+/// The words for a client on why docd does not do it.
+pub fn refused(failure: &Failure, places: &Places) -> Text {
+    match failure {
+        Failure::App(hands::Refused::Failed(why)) => why_left(why),
+        failure => words::refused(failure, places),
+    }
 }
 
 fn name_of(path: &str) -> &str {
@@ -183,9 +227,9 @@ impl Worker {
         let end = self.wait(act.clone(), items, progress)?;
         let mut done = self.done(&act, &subjects, &end);
         done.left.extend(left);
-        if done.files.is_empty() {
+        if done.files.is_empty() && done.more == 0 {
             if let Some(why) = end.left.first().map(|left| &left.why) {
-                return Err(Text::data(&why_left(why)));
+                return Err(why_left(why));
             }
             if done.stopped {
                 return Err(t!("atlas-client-stopped"));
@@ -197,15 +241,15 @@ impl Worker {
     fn plan(&self, errand: &Errand) -> Result<Plan, Text> {
         match errand {
             Errand::NewFolder { folder, name } => {
-                let folder = self.desk.folder(*folder)?;
-                let mut item = self.into(&folder, name)?;
-                item.path = String::new();
+                let place = self.folder(*folder)?;
+                self.check_name(name, &place)?;
+                let item = place.new_one(name);
                 Ok(Plan::of(Act::MakeFolder, vec![Subject { id: None, item }]))
             }
             Errand::Rename { file, name } => {
                 let (path, row) = self.desk.find(*file)?;
                 let folder = split(&path).map_or("/", |(folder, _)| folder);
-                self.check_name(name)?;
+                self.check_name(name, &Place::at(folder)?)?;
                 let mut item = row.planned("", Some(join(folder, name)));
                 (item.path, item.free) = (path, true);
                 Ok(Plan::of(Act::Rename, vec![Subject { id: Some(*file), item }]))
@@ -213,22 +257,23 @@ impl Worker {
             Errand::Copy { files, folder } => self.send(Act::Copy, files, *folder),
             Errand::Move { files, folder } => self.send(Act::Move, files, *folder),
             Errand::Trash { files } => {
-                let subjects = each(files)?.iter().map(|&id| {
-                    let (path, row) = self.desk.find(id)?;
-                    let item = Planned { path, ..row.planned("", None) };
-                    Ok(Subject { id: Some(id), item })
+                let subjects = self.taken(files)?.into_iter().map(|Taken { id, path, item }| {
+                    let item = Planned { path, ..item.planned("", None) };
+                    Subject { id: Some(id), item }
                 });
-                Ok(Plan::of(Act::Trash, subjects.collect::<Result<_, Text>>()?))
+                Ok(Plan::of(Act::Trash, subjects.collect()))
             }
             Errand::PutBack { files } => {
-                let subjects = each(files)?.iter().map(|&id| {
+                let subjects = each(files)?.into_iter().map(|id| {
                     let known = self.desk.numbers().find(id);
                     let known = known.ok_or_else(|| t!("atlas-client-no-number"))?;
                     let was = known.thrown.ok_or_else(|| t!("atlas-client-not-in-trash"))?;
-                    if !self.desk.reach.reached_before(&was.from) {
-                        return Err(t!("atlas-client-hidden"));
-                    }
-                    let item = Planned { free: true, ..Planned::new(known.path) };
+                    self.desk.reach.way_back(&was.from).map_err(|why| why.words())?;
+                    // To where the card said, and that very file: another may
+                    // have its name in the Trash by now.
+                    let seen = known.seen.ok_or_else(|| t!("atlas-client-changed"))?;
+                    let item = Planned::going(known.path, was.from);
+                    let item = Planned { free: true, seen: Some(seen), ..item };
                     Ok(Subject { id: Some(id), item })
                 });
                 Ok(Plan::of(Act::PutBack, subjects.collect::<Result<_, Text>>()?))
@@ -237,21 +282,53 @@ impl Worker {
         }
     }
 
+    /// The files of an errand, each once.
+    fn taken(&self, files: &[FileId]) -> Result<Vec<Taken>, Text> {
+        let home = self.desk.reach.home().map_err(|why| why.words())?;
+        let taken = each(files)?.into_iter().map(|id| {
+            let (path, item) = self.desk.find(id)?;
+            // With it would go all the hidden things that it is made for.
+            if path == home {
+                return Err(t!("atlas-client-home"));
+            }
+            Ok(Taken { id, path, item })
+        });
+        let taken = taken.collect::<Result<Vec<_>, Text>>()?;
+        let paths: HashSet<&str> = taken.iter().map(|taken| &*taken.path).collect();
+        if taken.iter().any(|taken| above(&taken.path).any(|folder| paths.contains(folder))) {
+            return Err(t!("atlas-client-in-another"));
+        }
+        Ok(taken)
+    }
+
+    /// The folder `id`, in which something gets a name.
+    fn folder(&self, id: FileId) -> Result<Place, Text> {
+        let (path, item) = self.desk.itself(id)?;
+        if !item.is_folder() {
+            let error = io::Error::from(io::ErrorKind::NotADirectory);
+            return Err(Beyond::Fails(error).words());
+        }
+        Place::at(&path)
+    }
+
     /// `files` on their way into the folder `into`.
     fn send(&self, act: Act, files: &[FileId], into: FileId) -> Result<Plan, Text> {
-        let folder = self.desk.folder(into)?;
-        let to = self.into(&folder, "x")?.into;
+        let place = self.folder(into)?;
         let mut plan = Plan::of(act, Vec::new());
-        for &id in each(files)? {
-            let (path, row) = self.desk.find(id)?;
+        for Taken { id, path, item } in self.taken(files)? {
             let (from, name) = split(&path).ok_or_else(|| t!("atlas-client-outside"))?;
-            if plan.act == Act::Move && from == folder {
-                let why = t!("atlas-client-there").in_english();
+            let why = if plan.act == Act::Move && from == place.folder {
+                Some(t!("atlas-client-there"))
+            } else {
+                is_hidden(name, &place.hides).then(|| t!("atlas-client-hides"))
+            };
+            if let Some(why) = why {
+                let why = why.in_english();
                 plan.left.push(ClientLeft { name: Quoted::new(name), why });
                 continue;
             }
-            let there = Some(join(&folder, name));
-            let item = Planned { free: true, into: to, ..row.planned("", there) };
+            let there = Some(join(&place.folder, name));
+            let item = Planned { free: true, into: place.id, ..item.planned("", there) };
             plan.subjects.push(Subject { id: Some(id), item: Planned { path, ..item } });
         }
         Ok(plan)
@@ -263,39 +340,27 @@ impl Worker {
         let has_it = name.to_ascii_lowercase().ends_with(ending);
         let name = if has_it { name.to_owned() } else { format!("{name}{ending}") };
         let pack = Pack { format: Format::Zip, locked: false, password: None, throw: false };
-        let mut plan = Plan::of(Act::Pack(pack), Vec::new());
-        let mut archive = None;
-        for &id in each(files)? {
-            let (path, row) = self.desk.find(id)?;
-            let folder = split(&path).map_or("/", |(folder, _)| folder);
-            let archive = match &archive {
-                Some(archive) => archive,
-                None => archive.insert(self.into(folder, &name)?),
-            };
-            let item = Planned { into: archive.into, free: true, ..row.planned("", None) };
-            let item = Planned { path, to: archive.to.clone(), ..item };
-            plan.subjects.push(Subject { id: Some(id), item });
-        }
-        Ok(plan)
+        let files = self.taken(files)?;
+        let first = files.first().and_then(|first| split(&first.path));
+        let place = Place::at(first.map_or("/", |(folder, _)| folder))?;
+        self.check_name(&name, &place)?;
+        let archive = place.new_one(&name);
+        let subjects = files.into_iter().map(|Taken { id, path, item }| {
+            let item = item.planned("", archive.to.clone());
+            let item = Planned { path, into: archive.into, free: true, ..item };
+            Subject { id: Some(id), item }
+        });
+        Ok(Plan::of(Act::Pack(pack), subjects.collect()))
     }
 
-    /// The item of something new called `name` in `folder`.
-    fn into(&self, folder: &str, name: &str) -> Result<Planned, Text> {
-        self.check_name(name)?;
-        let row = in_full(folder).ok_or_else(|| t!("atlas-client-changed"))?;
-        let seen = row.facts.as_ref().and_then(|facts| facts.seen);
-        Ok(Planned {
-            free: true,
-            into: seen.map(|seen| (seen.dev, seen.ino)),
-            ..Planned::going("", join(folder, name))
-        })
-    }
-
-    /// Whether a file may be called `name`: a client gives no hidden name,
-    /// which the person would not see.
-    fn check_name(&self, name: &str) -> Result<(), Text> {
+    /// Whether a file in `place` may be called `name`: a client gives no
+    /// name that is hidden there, since the person would not see the file.
+    fn check_name(&self, name: &str, place: &Place) -> Result<(), Text> {
         if name.starts_with('.') && !matches!(name, "." | "..") {
             return Err(t!("atlas-client-dot"));
+        }
+        if place.hides.contains(name) {
+            return Err(t!("atlas-client-hides"));
         }
         naming::wrong(name, self.names).map_or(Ok(()), Err)
     }
@@ -326,7 +391,7 @@ impl Worker {
                     }
                     return Ok(*end);
                 }
-                Some(Step::Refused(failure)) => return Err(self.refused(&failure)),
+                Some(Step::Refused(failure)) => return Err(refused(&failure, &self.places)),
                 Some(Step::Lost) => return Err(words::lost()),
                 Some(Step::GoesOn | Step::Names { .. } | Step::Locked { .. }) | None => {}
             }
@@ -344,10 +409,6 @@ impl Worker {
         }
     }
 
-    fn refused(&self, failure: &Failure) -> Text {
-        words::refused(failure, &self.places)
-    }
-
     /// What the client hears of the work that ended as `end`, with the
     /// numbers following the files.
     fn done(&self, act: &Act, subjects: &[Subject], end: &End) -> ClientDone {
@@ -355,73 +416,69 @@ impl Worker {
             let subject = subjects.iter().find(|subject| subject.item.path == left.path);
             let known = subject.and_then(|subject| self.desk.numbers().find(subject.id?));
             let name = known.as_ref().map_or_else(|| name_of(&left.path), Known::name);
-            ClientLeft { name: Quoted::new(name), why: why_left(&left.why) }
+            ClientLeft { name: Quoted::new(name), why: why_left(&left.why).in_english() }
         });
-        let left = left.collect();
+        let (left, stopped) = (left.collect(), end.ended.how == How::Stopped);
         // Something in a folder may be left out, and the folder is there.
-        let was_left =
-            |subject: &&Subject| !end.left.iter().any(|left| left.path == subject.item.path);
-        let whole: Vec<&Subject> = subjects.iter().filter(was_left).collect();
-        let files =
-            if *act == Act::Trash { self.thrown(&whole) } else { self.made(act, &whole, end) };
-        ClientDone { files, left, stopped: end.ended.how == How::Stopped }
+        let was_left: HashSet<&str> = end.left.iter().map(|left| &*left.path).collect();
+        let whole = subjects.iter().filter(|subject| !was_left.contains(&*subject.item.path));
+        let (files, more) = match act {
+            Act::Move | Act::Rename | Act::PutBack | Act::Trash => self.went(act, whole, end),
+            _ => {
+                let files = self.made(end);
+                let of = if *act == Act::Copy && !stopped { whole.count() } else { 0 };
+                (files, count(of.saturating_sub(end.made.len())))
+            }
+        };
+        ClientDone { files, more, left, stopped }
     }
 
-    /// What `act` made of `subjects`, or where they are now.
-    fn made(&self, act: &Act, subjects: &[&Subject], end: &End) -> Vec<ClientMade> {
-        // Each path is that of one file, in their order, unless the work was
-        // stopped, made something new or packed them all into one.
-        let follow = matches!(act, Act::Move | Act::Rename | Act::PutBack)
-            && subjects.len() == end.made.len();
-        let files = end.made.iter().enumerate().filter_map(|(at, path)| {
-            let row = in_full(path)?;
-            let id = subjects.get(at).filter(|_| follow).and_then(|subject| subject.id);
-            let id = match id {
-                Some(id) => {
-                    let seen = row.facts.as_ref().and_then(|facts| facts.seen);
-                    self.desk.numbers().moved(id, Known::at(path, seen));
-                    id
-                }
-                None => self.desk.give(path.clone(), &row),
+    /// Where `act` put `subjects`, each under the number that it had, and how
+    /// many more went somewhere that docd had no room to say.
+    fn went<'a>(
+        &self,
+        act: &Act,
+        subjects: impl Iterator<Item = &'a Subject>,
+        end: &End,
+    ) -> (Vec<ClientMade>, u32) {
+        let went = end.went.iter().map(|went| (&*went.from, &*went.to));
+        let went: HashMap<&str, &str> = went.collect();
+        let (mut files, mut more) = (Vec::new(), 0);
+        for (id, was) in subjects.filter_map(|subject| Some((subject.id?, &*subject.item.path))) {
+            let Some(&path) = went.get(was) else {
+                // Work that was stopped leaves files where they were.
+                more += u32::from(fs::symlink_metadata(was).is_err());
+                continue;
             };
-            Some(ClientMade { file: id, name: Quoted::new(&*row.name) })
-        });
-        files.collect()
+            let seen = in_full(path).as_ref().and_then(looks::seen);
+            let thrown = (*act == Act::Trash).then(|| Thrown { from: was.to_owned() });
+            let now = Known { path: path.to_owned(), seen, thrown };
+            files.push(ClientMade { file: id, name: Quoted::new(now.name()) });
+            self.desk.numbers().moved(id, now);
+        }
+        (files, more)
     }
 
-    /// The `subjects` that are in the Trash now, where docd has each under a
-    /// name of its own.
-    fn thrown(&self, subjects: &[&Subject]) -> Vec<ClientMade> {
-        // Work that was stopped leaves files where they were, and the Trash
-        // may have an older one of the same path.
-        let is_gone = |subject: &&&Subject| fs::symlink_metadata(&subject.item.path).is_err();
-        let gone: Vec<&&Subject> = subjects.iter().filter(is_gone).collect();
-        if gone.is_empty() {
-            return Vec::new();
-        }
-        let trash = wait_for(self.docd.trashed(), PATIENCE);
-        let trash = trash.and_then(Result::ok).unwrap_or_default();
-        let files = gone.iter().filter_map(|subject| {
-            let (id, path) = (subject.id?, &subject.item.path);
-            let of_it = trash.iter().filter(|trashed| trashed.from.as_ref() == Some(path));
-            let last = of_it.max_by(|a, b| a.when.cmp(&b.when))?;
-            let thrown = Some(Thrown { from: path.clone() });
-            let known = Known { path: last.at.clone(), seen: None, thrown };
-            let made = ClientMade { file: id, name: Quoted::new(known.name()) };
-            self.desk.numbers().moved(id, known);
-            Some(made)
+    /// The new things that the work made, each with a number of its own.
+    fn made(&self, end: &End) -> Vec<ClientMade> {
+        let files = end.made.iter().filter_map(|path| {
+            let row = in_full(path)?;
+            let file = self.desk.give(path.clone(), &row);
+            Some(ClientMade { file, name: Quoted::new(&*row.name) })
         });
         files.collect()
     }
 }
 
-/// `files`, if they are neither none nor too many, nor one in another.
-fn each(files: &[FileId]) -> Result<&[FileId], Text> {
+/// `files`, each once, if they are neither none nor too many.
+fn each(files: &[FileId]) -> Result<Vec<FileId>, Text> {
     match files.len() {
-        0 => Err(t!("atlas-client-no-files")),
-        1..=FILES => Ok(files),
-        _ => Err(t!("atlas-client-too-many", most = FILES)),
+        0 => return Err(t!("atlas-client-no-files")),
+        1..=FILES => {}
+        _ => return Err(t!("atlas-client-too-many", most = FILES)),
     }
+    let mut seen = HashSet::new();
+    Ok(files.iter().copied().filter(|id| seen.insert(*id)).collect())
 }
 
 /// Says how far the job is that `row` shows. The name of the file it is at

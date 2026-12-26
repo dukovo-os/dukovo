@@ -78,6 +78,12 @@ impl People {
         self.users.iter().filter(|user| user.is_person()).count()
     }
 
+    /// The numbers of all of them but `uid`.
+    pub fn others(&self, uid: u32) -> impl Iterator<Item = u32> {
+        let persons = self.users.iter().filter(|user| user.is_person());
+        persons.map(|user| user.uid).filter(move |&other| other != uid)
+    }
+
     /// The numbers of the people in the group `gid`, whose own group it is
     /// or who are listed in it.
     #[must_use]

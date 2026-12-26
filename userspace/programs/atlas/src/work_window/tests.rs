@@ -222,7 +222,7 @@ fn end_of(left: u64) -> End {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    End { act: None, ended, left: Vec::new(), made: Vec::new() }
+    End { act: None, ended, left: Vec::new(), made: Vec::new(), went: Vec::new() }
 }
 
 fn ended(left: u64) -> State {

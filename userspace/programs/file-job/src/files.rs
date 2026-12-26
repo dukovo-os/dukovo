@@ -238,7 +238,11 @@ pub trait Files: Sync {
     /// say.
     fn room(&self, folder: &Self::Folder) -> Option<u64>;
     /// Has everything the drive of `folder` was given written out.
+    /// Asks nothing of a drive that is [`Drive::remote`]: there each file
+    /// takes a [`Files::save`] of its own.
     fn write_out(&self, folder: &Self::Folder) -> io::Result<()>;
+    /// Has what was written to one file last where it is.
+    fn save(&self, file: &Self::File) -> io::Result<()>;
 
     /// Makes a folder with the permissions `mode`, less what the person has
     /// new files never allow (the umask) or as the access list for new files

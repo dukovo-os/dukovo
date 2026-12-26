@@ -14,7 +14,7 @@ use file_work::allow::Refused;
 use file_work::archive::{Password, Trouble, Unpack};
 use file_work::ask::{
     Answer, Ask, Asked, Doing, End, Hello, Items, OPEN_MAX, Refusal, Row, Say, Saying, State,
-    VERSION, Work,
+    VERSION, Went, Work,
 };
 use file_work::inside;
 use file_work::plan::{Act, Item, Moment, Person, Seen, Step, Word};
@@ -231,6 +231,45 @@ fn what_is_done_for_a_client_says_so_while_it_runs_and_in_undo() {
     let back = world.answers(TWO, 2);
     let Some(Answer::Back(back)) = back.last() else { panic!("{back:?}") };
     assert_eq!(back.undo.as_ref().unwrap().client, client);
+}
+
+#[test]
+fn a_client_is_told_from_where_to_where_each_of_its_items_went() {
+    let Step::Made { seen, .. } = made("/") else { panic!() };
+    let to = |from: &str, to: &str| Went { from: from.into(), to: to.into() };
+    let ends = |act: Act, items: &[&str], steps: Vec<Step>, client: bool| {
+        let mut world = World::new();
+        let to = (act != Act::Trash).then(|| "/x".to_owned());
+        let item = |path: &&str| Item { to: to.clone(), ..Item::new(*path) };
+        let items = Items { items: items.iter().map(item).collect(), more: false };
+        let client = client.then(|| "Helper".to_owned());
+        world.asks(ONE, 1, Ask::Do(Work { act, items, check: false, ledger: None, client }));
+        world.on(1, "sda");
+        world.says(1, Report::Steps(steps));
+        world.says(1, Report::Ended(ended(0)));
+        let end = end(&world.answers(ONE, 1)).clone();
+        (end.went, end.made)
+    };
+    let moved = |from: &str, to: &str| Step::Moved { from: from.into(), to: to.into(), seen };
+    // One from another drive is there last, though it was the first.
+    let steps = vec![moved("/home/b", "/x/b"), moved("/stick/a", "/x/a 2")];
+    let items = ["/stick/a", "/home/b"];
+    let both = vec![to("/home/b", "/x/b"), to("/stick/a", "/x/a 2")];
+    assert_eq!(ends(Act::Move, &items, steps.clone(), true), (both, Vec::new()));
+    let paths = vec!["/x/b".to_owned(), "/x/a 2".to_owned()];
+    assert_eq!(ends(Act::Move, &items, steps, false), (Vec::new(), paths));
+    // The folder that was made for a file that is back is no item, and it is
+    // told apart.
+    let steps = vec![
+        Step::New { path: "/x".into(), seen },
+        Step::Back { at: "/trash/files/a 3".into(), path: "/x/a".into(), seen },
+    ];
+    let back = ends(Act::PutBack, &["/trash/files/a 3"], steps, true);
+    assert_eq!(back, (vec![to("/trash/files/a 3", "/x/a")], vec!["/x".to_owned()]));
+    let at = |name: &str| format!("/trash/files/{name}");
+    let thrown = Step::Trashed { from: "/x/a".into(), at: at("a 3"), seen };
+    let thrown = ends(Act::Trash, &["/x/a"], vec![thrown], true);
+    assert_eq!(thrown, (vec![to("/x/a", &at("a 3"))], Vec::new()));
 }
 
 #[test]
