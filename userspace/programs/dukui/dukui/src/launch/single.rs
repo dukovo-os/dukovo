@@ -407,7 +407,7 @@ fn request_of(launch: UnixStream) -> io::Result<HandedOver> {
     bytes.truncate(came);
     from_launch.take(REQUEST_MOST).read_to_end(&mut bytes)?;
     match read(&bytes, descriptors) {
-        Some(request) => Ok(HandedOver { request, launch }),
+        Some(request) => Ok(HandedOver { request: request.told(), launch }),
         None => {
             let why = "it is not one this version knows";
             Err(io::Error::new(ErrorKind::InvalidData, why))

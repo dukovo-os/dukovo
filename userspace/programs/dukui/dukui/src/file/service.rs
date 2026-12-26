@@ -26,6 +26,7 @@ pub(crate) mod stand_in;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
 use std::io;
@@ -162,6 +163,29 @@ impl Service {
         let files = self.handed(apps::Ask::Again { files: vec![text(path)?] })?;
         let file = files.into_iter().next().and_then(|(_, file)| file);
         file.ok_or(NotDone::Refused(Refused::NotYours))
+    }
+
+    /// `files`, with what docd says of those that it serves and that nothing
+    /// was said of yet. Without its answer they stay as they are.
+    pub(super) fn tells_of(self: &Arc<Service>, files: Vec<FileRef>) -> Vec<FileRef> {
+        let of = |file: &FileRef| {
+            let path = file.path();
+            let is_asked = file.0.given.is_none() && self.serves(&path);
+            is_asked.then(|| text(&path).ok()).flatten()
+        };
+        let asked: Vec<String> = files.iter().filter_map(of).collect();
+        if asked.is_empty() {
+            return files;
+        }
+        let told = self.handed(apps::Ask::Again { files: asked });
+        let told = or_said("where the files are is not known", told).unwrap_or_default();
+        let mut told: HashMap<String, _> =
+            told.into_iter().map(|(handed, file)| (handed.path.clone(), (handed, file))).collect();
+        let told = |file: FileRef| match of(&file).and_then(|path| told.remove(&path)) {
+            Some((handed, by)) => file.told_by(self, handed, by),
+            None => file,
+        };
+        files.into_iter().map(told).collect()
     }
 
     /// Whether the file at `path` is one that docd serves, so that it can

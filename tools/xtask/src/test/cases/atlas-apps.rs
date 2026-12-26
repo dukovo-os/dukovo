@@ -10,15 +10,15 @@
 //! In the second boot she opens that file in Atlas and installs the app from
 //! the sheet, by a key that is not Enter, since nobody knows the app's maker.
 //! From then on Enter on a Markdown document opens it in the app, which finds
-//! it alone in its folder, though others lie beside it. What the app saves is
-//! in the file. The app asks for another one: the chooser comes up within
+//! it alone in its folder, though others lie beside it, and can say where it
+//! really is. What the app saves is in the file. The app asks for another one: the chooser comes up within
 //! [`SHOWS_WITHIN`] of the key, Escape gives the app nothing, and what alice
 //! chooses it has. It saves that text under another name, in a folder that it
 //! never saw.
 //!
 //! With the two windows side by side she drags a file from Atlas onto the
-//! app, which has it then, and the app's file into another folder in Atlas,
-//! where a copy of it is. She has Markdown documents open in the text editor
+//! app, which has it then to be read, and the app's file into another folder
+//! in Atlas, where a copy of it is. She has Markdown documents open in the text editor
 //! from then on, which open(1) says too.
 //!
 //! What the app saved was a script. The app has the network, so docd marked
@@ -164,10 +164,10 @@ fn slips(vm: &mut Vm, line: &str) -> Result<(), String> {
     vm.expect(&format!("slips: {line}"))
 }
 
-/// Waits until the app has the file `name` with `text`, may change it and
-/// finds nothing beside it.
-fn has(vm: &mut Vm, name: &str, text: &str) -> Result<(), String> {
-    slips(vm, &format!("has {name}, may change it: {text}"))?;
+/// Waits until the app has the file `name` of alice's folder with `text`,
+/// may do with it what `may` says and finds nothing beside it.
+fn has(vm: &mut Vm, name: &str, may: &str, text: &str) -> Result<(), String> {
+    slips(vm, &format!("has /users/alice/w/{name}, may {may} it: {text}"))?;
     slips(vm, "sees 0 beside it")
 }
 
@@ -191,7 +191,7 @@ fn opens_and_saves(vm: &mut Vm) -> Result<(), String> {
     vm.type_text("one")?;
     comes_up(vm, |vm| vm.press(&["ret"]))?;
     slips(vm, "opens a window")?;
-    has(vm, "one.md", "one")?;
+    has(vm, "one.md", "change", "one")?;
     vm.press(&["ctrl-s"])?;
     slips(vm, "saved one.md")?;
     // Nothing is left beside the file of how it was written.
@@ -217,14 +217,14 @@ fn chooses(vm: &mut Vm) -> Result<(), String> {
     keys(vm, &["ctrl-o"])?;
     goes_to(vm, "~/w")?;
     vm.type_text("two\n")?;
-    has(vm, "two.md", "#!/bin/sh/echo >>~/w/ran")
+    has(vm, "two.md", "change", "#!/bin/sh/echo >>~/w/ran")
 }
 
 /// How long after its key the chooser shows.
 fn chooser_shows(vm: &mut Vm) -> Result<Duration, String> {
     let before = vm.screenshot()?;
-    vm.press(&["ctrl-o"])?;
     let from = Instant::now();
+    vm.press(&["ctrl-o"])?;
     loop {
         let now = vm.screenshot()?;
         let took = from.elapsed();
@@ -263,7 +263,8 @@ fn drags(vm: &mut Vm) -> Result<(), String> {
     let slips_text = (width / 4, height / 2);
     let row = row_of(vm, "three", "one")?;
     carries(vm, row, slips_text)?;
-    has(vm, "three.md", "three")?;
+    // What is dropped is there to be read, unless Alt is held.
+    has(vm, "three.md", "look at", "three")?;
 
     keys(vm, &[ATLAS])?;
     goes_to(vm, "~/w/to")?;

@@ -83,7 +83,7 @@ pub(super) fn run(mut app: App) -> Result {
     if past.records() {
         host.shows_beside(Copies::of_this_program(&data, host.waker(), None));
     }
-    past.opens(&mut host, windows, request).map_err(|error| desktop_error(&id, &error))?;
+    past.opens(&mut host, windows, request.told()).map_err(|error| desktop_error(&id, &error))?;
     host.send_notifications(Outbox::to_notifyd());
     host.serve(serving);
     if std::env::var_os(TELL).is_some_and(|tell| tell == "1") {

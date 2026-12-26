@@ -13,9 +13,10 @@
 //! carries the file away. It says on the standard output:
 //!
 //! - `opens a window`;
-//! - `has NAME, may change it: TEXT` or `has NAME, may look at it: TEXT` for
-//!   each file it gets, whose lines are parted by `/`, and after it `sees N
-//!   beside it` with what else is in the folder that it finds the file in;
+//! - `has PLACE, may change it: TEXT` or `has PLACE, may look at it: TEXT` for
+//!   each file it gets, with where the file is for the person and its lines
+//!   parted by `/`, and after it `sees N beside it` with what else is in the
+//!   folder that the app finds the file in;
 //! - `saved NAME` once a text is written;
 //! - `got nothing` when a chooser is closed with no file;
 //! - `cannot read NAME: WHY` and `cannot save NAME: WHY`.
@@ -153,8 +154,8 @@ impl Slips {
 /// What is in `file`, and what is beside it.
 fn found(file: &FileRef) -> Result<Found, String> {
     let bytes = file.read_blocking().map_err(|error| error.to_string())?;
-    let place = file.place();
-    let folder = place.parent().ok_or("it is in no folder")?;
+    let path = file.path();
+    let folder = path.parent().ok_or("it is in no folder")?;
     let there = fs::read_dir(folder).map_err(|error| error.to_string())?.count();
     Ok(Found {
         text: String::from_utf8_lossy(&bytes).into_owned(),
@@ -207,7 +208,8 @@ impl Component for Slips {
             SlipsCommand::Read(file, Ok(found)) => {
                 let may = if file.may_change() { "change" } else { "look at" };
                 let lines: Vec<&str> = found.text.lines().collect();
-                (self.say)(&format!("has {}, may {may} it: {}", file.name(), lines.join("/")));
+                let place = file.place();
+                (self.say)(&format!("has {}, may {may} it: {}", place.display(), lines.join("/")));
                 (self.say)(&format!("sees {} beside it", found.beside));
                 self.text = found.text;
                 self.file = Some(file);
@@ -259,7 +261,8 @@ mod tests {
         app.press("Ctrl+S");
         app.drop_files((Role::Label, "No file"), &[folder.join("one.md")]);
         app.settle();
-        assert_eq!(lines.take(), ["has one.md, may change it: first/second", "sees 1 beside it"]);
+        let has = format!("has {}, may change it: first/second", folder.join("one.md").display());
+        assert_eq!(lines.take(), [has.as_str(), "sees 1 beside it"]);
         app.press("Ctrl+S");
         app.settle();
         assert_eq!(lines.take(), ["saved one.md"]);
@@ -274,7 +277,8 @@ mod tests {
         app.press("Ctrl+O");
         app.answer_file_chooser([folder.join("two.md")]);
         app.settle();
-        assert_eq!(lines.take(), ["has two.md, may change it: other", "sees 1 beside it"]);
+        let has = format!("has {}, may change it: other", folder.join("two.md").display());
+        assert_eq!(lines.take(), [has.as_str(), "sees 1 beside it"]);
         app.press("Ctrl+Shift+S");
         app.answer_file_chooser([folder.join("three.md")]);
         app.settle();

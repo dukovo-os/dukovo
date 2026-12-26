@@ -89,6 +89,12 @@ impl StandIn {
         path
     }
 
+    /// Where the app finds the person's file at `path` that they opened with
+    /// it.
+    pub(crate) fn serves(&self, path: &Path) -> PathBuf {
+        self.shared.serves(path).expect("a place for it")
+    }
+
     /// What it was asked.
     pub(crate) fn asked(&self) -> Vec<apps::Ask> {
         self.shared.known().asked.clone()
@@ -116,6 +122,28 @@ impl Drop for StandIn {
 
 /// An answer, with the files whose descriptors come with it.
 type Said = (Answer, Vec<File>);
+
+/// What a program is told of the file at `path` that it finds at `served`,
+/// with what it reads the file by.
+fn row(served: &Path, path: &Path, change: bool) -> (Handed, Option<File>) {
+    let text = |path: &Path| path.to_str().expect("a name in UTF-8").to_owned();
+    let file = File::open(path).ok();
+    let handed = Handed {
+        path: text(served),
+        place: Some(text(path)),
+        folder: path.is_dir(),
+        change,
+        copy: false,
+        descriptor: file.is_some(),
+    };
+    (handed, file)
+}
+
+fn told(rows: Vec<(Handed, Option<File>)>) -> Said {
+    let (rows, files): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let files = files.into_iter().flatten().collect();
+    (Answer::Handed(Group { rows, more: false }), files)
+}
 
 impl Shared {
     fn known(&self) -> MutexGuard<'_, Known> {
@@ -146,8 +174,11 @@ impl Shared {
                 }
             }
             apps::Ask::Again { files } => {
-                let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
-                self.handed(&files, false)?
+                let again = |served| {
+                    let served = PathBuf::from(served);
+                    Ok(row(&served, &fs::canonicalize(&served)?, false))
+                };
+                told(files.into_iter().map(again).collect::<io::Result<_>>()?)
             }
             apps::Ask::Choose(_) => match self.chosen(link)? {
                 Ok(files) => self.handed(&files, true)?,
@@ -191,30 +222,22 @@ impl Shared {
 
     /// The files at `paths`, in the program's hands.
     fn handed(&self, paths: &[PathBuf], change: bool) -> io::Result<Said> {
-        let (mut rows, mut files) = (Vec::new(), Vec::new());
-        for path in paths {
-            let text = |path: &Path| path.to_str().expect("a name in UTF-8").to_owned();
-            let number = {
-                let mut known = self.known();
-                known.given += 1;
-                known.given
-            };
-            let served = self.documents.join(number.to_string());
-            fs::create_dir(&served)?;
-            let served = served.join(path.file_name().expect("a file"));
-            symlink(path, &served)?;
-            let file = File::open(path).ok();
-            rows.push(Handed {
-                path: text(&served),
-                place: Some(text(path)),
-                folder: path.is_dir(),
-                change,
-                copy: false,
-                descriptor: file.is_some(),
-            });
-            files.extend(file);
-        }
-        Ok((Answer::Handed(Group { rows, more: false }), files))
+        let handed = |path: &PathBuf| Ok(row(&self.serves(path)?, path, change));
+        Ok(told(paths.iter().map(handed).collect::<io::Result<_>>()?))
+    }
+
+    /// Where a program finds the file at `path` from now on.
+    fn serves(&self, path: &Path) -> io::Result<PathBuf> {
+        let number = {
+            let mut known = self.known();
+            known.given += 1;
+            known.given
+        };
+        let served = self.documents.join(number.to_string());
+        fs::create_dir(&served)?;
+        let served = served.join(path.file_name().expect("a file"));
+        symlink(path, &served)?;
+        Ok(served)
     }
 
     /// What the person does with the chooser of the program at `link`: they
