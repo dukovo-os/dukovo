@@ -99,6 +99,14 @@ fn transfer_is_a_right_of_its_own() {
     assert_eq!(caps.parent(at(a, 3)), Ok(Some(at(a, 0))));
     caps.move_cap(at(a, 0), at(b, 2)).unwrap();
     assert_eq!(caps.parent(at(a, 3)), Ok(Some(at(b, 2))));
+    // Nor does putting it away, where nobody can name it, need the right.
+    caps.with_tree(&[a, b], |tree| {
+        assert_eq!(tree.put_away(at(a, 3), at(b, 2)), Err(CapError::Occupied));
+        assert_eq!(tree.put_away(at(a, 1), at(b, 1)), Err(CapError::Empty));
+        tree.put_away(at(a, 3), at(b, 1)).unwrap();
+        assert!(!tree.get(at(b, 1)).unwrap().rights().contains(Rights::TRANSFER));
+    });
+    assert_eq!(caps.parent(at(b, 1)), Ok(Some(at(b, 2))));
     caps.audit().unwrap();
 }
 
