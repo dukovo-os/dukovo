@@ -64,7 +64,7 @@ pub fn read(zip: &Zip, format: &Format, page: &mut Page) -> Result<Meta, Nothing
             }
         }
         Format::Sheet(main) => workbook(zip, main, page)?,
-        Format::OpenDocument | Format::Epub => return Err(Nothing::Unknown),
+        Format::OpenDocument | Format::OpenSheet | Format::Epub => return Err(Nothing::Unknown),
     }
     Ok(meta)
 }

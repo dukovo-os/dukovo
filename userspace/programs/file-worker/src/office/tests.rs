@@ -81,13 +81,18 @@ fn slides() -> Vec<u8> {
 }
 
 fn open_document() -> Vec<u8> {
+    open_document_of("text")
+}
+
+fn open_document_of(kind: &str) -> Vec<u8> {
+    let kind = format!("application/vnd.oasis.opendocument.{kind}");
     let content = b"<d><style:style style:name=\"T1\"><style:text-properties \
         fo:font-style=\"italic\"/></style:style><text:h>Head</text:h><text:p>a<text:s text:c=\"2\"/>\
         <text:span text:style-name=\"T1\">b</text:span></text:p><table:table-row><table:table-cell>\
         <text:p>1</text:p></table:table-cell><table:table-cell/><table:table-cell><text:p>2</text:p>\
         </table:table-cell></table:table-row></d>";
     package(&[
-        ("mimetype", b"application/vnd.oasis.opendocument.text"),
+        ("mimetype", kind.as_bytes()),
         ("content.xml", content),
         (
             "meta.xml",
@@ -148,10 +153,14 @@ fn a_word_document_gives_its_facts_picture_and_text() {
 }
 
 #[test]
-fn a_sheet_is_cells_with_tabs_between() {
+fn a_sheet_is_cells_in_columns() {
     let (text, parts) = lines("a.xlsx", &workbook());
-    assert_eq!(text, "One\nname\t\t2\nin");
+    assert_eq!(text, "One\nname    2\nin");
     assert_eq!(parts, owned(&[("One", What::Heading)]));
+    let open = open_document_of("spreadsheet");
+    assert_eq!(lines("a.ods", &open).0, "Head\na  b\n   1    2");
+    // Whoever looks for words finds those of the file.
+    assert_eq!(words(given("a.ods", &open), 100).unwrap().text, "Head\na  b\n1\t\t2\n");
 }
 
 #[test]
@@ -174,7 +183,7 @@ fn a_sheet_s_dates_and_truths_are_shown_as_it_shows_them() {
               <c t=\"str\" s=\"1\"><v>5</v></c><c t=\"n\"><v>0.30000000000000004</v></c></row></w>",
         ),
     ]);
-    assert_eq!(lines("a.xlsx", &file).0, "One\n2026-12-24\tTRUE\tFALSE\t5\t0.3");
+    assert_eq!(lines("a.xlsx", &file).0, "One\n2026-12-24  TRUE  FALSE  5  0.3");
 }
 
 #[test]
