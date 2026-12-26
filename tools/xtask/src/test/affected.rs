@@ -155,7 +155,7 @@ const BENCH: &[&str] = &[
     "tools/xtask/src/lab_net/",
 ];
 
-/// The broad sample a change to the [`CORE`] runs, about 18 minutes on
+/// The broad sample a change to the [`CORE`] runs, about 26 minutes on
 /// CI: each way of booting, the kernel's self-tests, Spark and the
 /// services, the console, the C library's and the commands' suite, a
 /// filesystem of each kind, the network, accounts, USB, sign-in over SSH
@@ -395,11 +395,11 @@ pub fn changed_files(ctx: &Ctx, commit: &str) -> Result<Vec<String>> {
 const SHARE_SECONDS: u32 = 600;
 
 /// The most machines CI splits the boot tests between, as for all of them.
-/// On twenty-four, all of them, some 710 minutes by test/times.txt, leave
-/// each shard about 30 minutes of tests, within the 45 its tests may take
-/// once the system is built (ADR 0929). CI's workflow has the number too,
-/// for main's runs, which do not ask `--plan`.
-pub const MOST_PARTS: usize = 24;
+/// On thirty-two, all of them, some 910 minutes by test/times.txt, leave
+/// each shard about 28 minutes of tests, within the 45 its tests may take
+/// once the system is built (ADRs 0929 and 1341). CI's workflow has the
+/// number too, for main's runs, which do not ask `--plan`.
+pub const MOST_PARTS: usize = 32;
 
 /// How many of CI's machines `cases` need: none for no test, else one for
 /// each [`SHARE_SECONDS`] of tests by test/times.txt, up to [`MOST_PARTS`].
@@ -464,8 +464,8 @@ mod tests {
         }
         assert!(SMOKE.iter().all(|name| SAMPLE.contains(name)), "the sample holds the smoke tests");
         let sample: Vec<&Case> = all_cases().filter(|case| SAMPLE.contains(&case.name)).collect();
-        // The sample fits two of CI's machines.
-        assert!(cases_seconds(&sample) <= 2 * SHARE_SECONDS, "{} s", cases_seconds(&sample));
+        // The sample fits three of CI's machines.
+        assert!(cases_seconds(&sample) <= 3 * SHARE_SECONDS, "{} s", cases_seconds(&sample));
     }
 
     #[test]

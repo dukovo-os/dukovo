@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0938. The boot tests run on twenty-four shards, and each machine keeps memory beside the boot archive
 
-- Status: Accepted; amends [0421](0421-a-pull-request-runs-the-boot-tests-its-changes-reach.md) and [0929](0929-a-boot-shard-builds-the-system-before-its-tests-and-the-tests-timeout-counts-only-them.md)
+- Status: Accepted; thirty-two shards since [1341](1341-the-boot-tests-run-on-thirty-two-shards.md); amends [0421](0421-a-pull-request-runs-the-boot-tests-its-changes-reach.md) and [0929](0929-a-boot-shard-builds-the-system-before-its-tests-and-the-tests-timeout-counts-only-them.md)
 - Date: 2026-12-23
 
 ## Context
