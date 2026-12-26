@@ -464,9 +464,11 @@ impl BlockCache {
         self.device.write_all(&writes)
     }
 
-    /// Drops up to `max` clean pages. Returns how many went.
+    /// Drops up to `max` clean pages. Returns how many went: none while
+    /// somebody uses the cache, who may be the one that waits for these
+    /// pages, for one to read a sector into.
     pub fn shrink(&self, max: usize) -> usize {
-        shrink_state(&mut self.state.lock(), max)
+        self.state.try_lock().map_or(0, |mut state| shrink_state(&mut state, max))
     }
 
     /// How many pages it holds.

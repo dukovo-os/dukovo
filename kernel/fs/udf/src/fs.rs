@@ -14,7 +14,7 @@ use radix_block::DeviceRef;
 use radix_block::cache::BlockCache;
 use radix_sync::Mutex;
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, nodes};
 
 use crate::format::{LongAd, ident, tag};
 use crate::node::{Entry, UdfNode, kind_of};
@@ -100,18 +100,6 @@ impl Inner {
         }
         Ok(node)
     }
-
-    /// The nodes in use, for shrinking their caches.
-    fn live_nodes(&self) -> Result<KVec<KArc<UdfNode>>> {
-        let nodes = self.nodes.lock();
-        let mut live = mem::vec_with_capacity(nodes.len())?;
-        for (_, weak) in nodes.iter() {
-            if let Some(node) = weak.upgrade() {
-                let _ = live.push_within_capacity(node);
-            }
-        }
-        Ok(live)
-    }
 }
 
 impl FileSystem for UdfFs {
@@ -145,13 +133,7 @@ impl FileSystem for UdfFs {
     fn shrink(&self, max: usize) -> usize {
         let mut dropped = self.inner.cache.shrink(max);
         if dropped < max {
-            let Ok(live) = self.inner.live_nodes() else { return dropped };
-            for node in &live {
-                if dropped >= max {
-                    break;
-                }
-                dropped += node.shrink(max - dropped);
-            }
+            dropped += nodes::shrink(&self.inner.nodes, max - dropped, UdfNode::shrink);
         }
         dropped
     }

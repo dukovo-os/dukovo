@@ -6,7 +6,7 @@
 //! memory.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::vec::Vec;
 
 use proptest::prelude::*;
@@ -840,6 +840,45 @@ fn failed_writes_stay_dirty_and_shrink_keeps_them() {
     assert_eq!(&raw, b"keep me");
     assert_eq!(cache.shrink(10), 1);
     assert_eq!(cache.pages(), 0);
+}
+
+/// A disk whose every read needs memory first, which has clean pages dropped
+/// from the cache above it.
+struct Hungry {
+    disk: RamDisk,
+    cache: OnceLock<Weak<BlockCache>>,
+}
+
+impl BlockDevice for Hungry {
+    fn info(&self) -> crate::Info {
+        self.disk.info()
+    }
+
+    fn read(&self, sector: u64, segments: &mut [SegmentMut<'_>]) -> Result<(), Error> {
+        if let Some(cache) = self.cache.get().and_then(Weak::upgrade) {
+            assert_eq!(cache.shrink(usize::MAX), 0, "the reader has the cache");
+        }
+        self.disk.read(sector, segments)
+    }
+
+    fn write(&self, sector: u64, segments: &[crate::Segment<'_>]) -> Result<(), Error> {
+        self.disk.write(sector, segments)
+    }
+
+    fn flush(&self) -> Result<(), Error> {
+        self.disk.flush()
+    }
+}
+
+#[test]
+fn a_read_that_waits_for_memory_does_not_hold_up_what_drops_pages() {
+    let disk = Arc::new(Hungry { disk: RamDisk::new(64, false), cache: OnceLock::new() });
+    let cache = Arc::new(BlockCache::new(disk.clone()));
+    disk.cache.set(Arc::downgrade(&cache)).unwrap();
+    let mut out = [0u8; 4];
+    cache.read(0, &mut out).unwrap();
+    cache.read(16384, &mut out).unwrap();
+    assert_eq!(cache.shrink(usize::MAX), 2, "nobody uses it any more");
 }
 
 #[derive(Clone, Debug)]
