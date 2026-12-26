@@ -46,6 +46,11 @@ would come back closed to everybody who had it.
 - **Files of somebody else are left as they are**, since only their owner may
   change their rights. An administrator's job changes only files of the
   folder's owner that have one name: another name could be anywhere.
+- **The files that a person put into a shared folder stay as they are when
+  that person gets other rights there or is taken out.** They have what a
+  list says of its owner, whatever it says of them by name. So nobody is
+  asked for an administrator over files that would be no different after it.
+  Who is taken out does not reach them there, since the folder is closed.
 - **The owner of a folder that is shared is named in its default list too.**
   What another puts there belongs to that other person, and would else be
   closed to the one who shares the folder. When the last person is taken

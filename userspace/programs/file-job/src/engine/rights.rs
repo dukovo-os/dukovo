@@ -4,6 +4,7 @@
 //! Who may use a file: the words of its properties as a mode and an access
 //! list (ADR 0213).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use acl::{Acl, Entry, NO_ID, Tag};
@@ -50,7 +51,13 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
         let lists = self.tried(&path, None, |files| files.lists(&from.folder, name))?;
         let Some(lists) = lists else { return Ok(()) };
-        let rights = changed(facts, &lists, change);
+        let owner = facts.owner.0;
+        let change = if depth == 0 { Cow::Borrowed(change) } else { but_for(owner, change) };
+        let rights = changed(facts, &lists, &change);
+        if has(facts, &lists, &rights) {
+            self.count();
+            return Ok(());
+        }
         self.set_rights(from, name, facts, lists, &rights)
     }
 
@@ -112,6 +119,31 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         self.count();
         Ok(())
     }
+}
+
+/// What `change` is for a file inside of the folder that it was made for,
+/// when the file is `owner`'s: they have what a list says of its owner,
+/// whatever it says of them by name. So their own files stay as they are in a
+/// folder that they are let into or taken out of, and nobody is told that
+/// only they may change them (ADR 1264).
+fn but_for(owner: u32, change: &Rights) -> Cow<'_, Rights> {
+    let theirs = |whom: &Whom| *whom == Whom::Person(owner);
+    let named = change.may.iter().any(|(whom, _)| theirs(whom)) || change.out.iter().any(theirs);
+    if !named || change.owner.is_some_and(|next| next != owner) {
+        return Cow::Borrowed(change);
+    }
+    let mut change = change.clone();
+    change.may.retain(|(whom, _)| !theirs(whom));
+    change.out.retain(|whom| !theirs(whom));
+    Cow::Owned(change)
+}
+
+/// Whether a file has `rights` as it is.
+fn has(facts: &Facts, lists: &Lists, rights: &NewRights) -> bool {
+    rights.owner.is_none_or(|owner| owner == facts.owner.0)
+        && rights.group.is_none_or(|group| group == facts.owner.1)
+        && rights.mode == facts.mode & 0o7777
+        && rights.lists == *lists
 }
 
 /// The rights that `change` makes of those a file has.
@@ -239,7 +271,7 @@ mod tests {
     use acl::{Acl, NO_ID, Tag};
     use file_work::plan::{May, Moment, Rights, Seen, Whom};
 
-    use super::changed;
+    use super::{but_for, changed, has};
     use crate::files::{Facts, Kind, Lists, NewRights};
 
     fn facts(kind: Kind, mode: u32) -> Facts {
@@ -282,6 +314,23 @@ mod tests {
         let out = Rights { out: vec![Whom::Person(1001)], ..share(Vec::new()) };
         let taken = changed(&facts(Kind::Folder, given.mode), &given.lists, &out);
         assert_eq!((taken.mode, taken.lists), (0o700, Lists::default()));
+    }
+
+    #[test]
+    fn a_file_stays_as_it_is_for_a_change_about_its_owner_alone() {
+        let (mine, theirs) = (1000, 1001);
+        let share = Rights { may: vec![(Whom::Person(theirs), May::Read)], ..Rights::default() };
+        let given = changed(&facts(Kind::File, 0o600), &Lists::default(), &share);
+        let file = Facts { owner: (theirs, theirs), ..facts(Kind::File, given.mode) };
+        let out = Rights { out: vec![Whom::Person(theirs)], ..Rights::default() };
+        let after = |owner, change| changed(&file, &given.lists, &but_for(owner, change));
+        assert!(has(&file, &given.lists, &after(theirs, &out)));
+        assert!(!has(&file, &given.lists, &after(mine, &out)));
+        // Who gives it away is somebody that the list names from then on.
+        let away = Rights { owner: Some(mine), ..out.clone() };
+        assert_eq!(*but_for(theirs, &away), away);
+        let both = Rights { mode: Some(0o600), ..out };
+        assert_eq!(but_for(theirs, &both).mode, Some(0o600), "what is about all goes on");
     }
 
     #[test]

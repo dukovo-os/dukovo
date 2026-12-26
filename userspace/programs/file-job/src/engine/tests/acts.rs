@@ -480,6 +480,31 @@ fn sharing_a_folder_opens_the_way_to_it_and_one_undo_closes_all() {
     assert!(model.now().lists_of(HOME).unwrap().access.is_none());
 }
 
+/// Dana cannot change the rights of a file that Erin put into the shared
+/// folder. That file has no need of it: Erin is its owner.
+#[test]
+fn the_files_that_a_person_put_into_a_shared_folder_stay_as_they_are_when_they_leave_it() {
+    let lake = "/users/dana/ours";
+    let mut computer = computer(1);
+    deep(&mut computer, lake);
+    let model = Model::new(computer);
+    let erin = Whom::Person(1001);
+    let shared = Rights { may: vec![(erin, May::Change)], inside: true, ..Rights::default() };
+    let act = plan(Act::Rights(shared));
+    assert_eq!(run(&model, &act, &[Item::new(lake)], Choice::LeaveOut).left, []);
+    let theirs = format!("{lake}/far/b.jpg");
+    model.now().give(&theirs, (1001, 1001), 0o660);
+    let named = |path: &str| {
+        let access = model.now().lists_of(path).unwrap().access;
+        access.and_then(|list| Acl::from_value(&list)?.get(Tag::User, 1001).copied()).is_some()
+    };
+    let closed = Rights { out: vec![erin], inside: true, ..Rights::default() };
+    let came = run(&model, &plan(Act::Rights(closed)), &[Item::new(lake)], Choice::LeaveOut);
+    assert_eq!(came.left, []);
+    let far = format!("{lake}/far");
+    assert_eq!([lake, &far, &theirs].map(named), [false, false, true]);
+}
+
 /// Asks for more folders, and then for the end.
 struct Looker(Vec<Report>, Vec<Word>);
 
