@@ -11,6 +11,7 @@
 //! own code is what lies below [`APP`]: the system's and the crates' code
 //! between a refused call and the line that wanted it is passed over.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -35,25 +36,35 @@ const DEEP_MOST: usize = 256;
 /// taken out runs all the same.
 #[must_use]
 pub fn own(program: &Path, frames: &[u64]) -> Vec<Place> {
-    // A return address is behind its call, which may be the last code of
-    // its line, so the byte before it is looked up.
-    let calls: Vec<u64> = frames
-        .iter()
-        .take(dkv::develop::FRAMES_MOST)
-        .filter_map(|address| address.checked_sub(1))
-        .collect();
-    if calls.is_empty() {
-        return Vec::new();
-    }
+    let frames = &frames[..frames.len().min(dkv::develop::FRAMES_MOST)];
+    let found = each(program, frames);
     let mut places: Vec<Place> =
-        lines(program, &calls).unwrap_or_default().into_iter().flatten().collect();
+        frames.iter().filter_map(|frame| found.get(frame)).flatten().cloned().collect();
     // A function that calls itself is one place.
     places.dedup();
     places
 }
 
-/// The app's own lines at each of `addresses` of `program`; none if it does
-/// not read as a program with lines.
+/// The lines of the app's own code at each of `frames`, as [`own`] has
+/// them: only for those that have some. The program is gone through once,
+/// however many there are.
+#[must_use]
+pub fn each(program: &Path, frames: &[u64]) -> HashMap<u64, Vec<Place>> {
+    // A return address is behind its call, which may be the last code of
+    // its line, so the byte before it is looked up.
+    let mut calls: Vec<u64> = frames.iter().filter_map(|at| at.checked_sub(1)).collect();
+    calls.sort_unstable();
+    calls.dedup();
+    if calls.is_empty() {
+        return HashMap::new();
+    }
+    let found = lines(program, &calls).unwrap_or_default();
+    let known = calls.iter().map(|call| call + 1).zip(found);
+    known.filter(|(_, places)| !places.is_empty()).collect()
+}
+
+/// The app's own lines at each of `addresses` of `program`, which are in
+/// order; none if it does not read as a program with lines.
 fn lines(program: &Path, addresses: &[u64]) -> Option<Vec<Vec<Place>>> {
     // Only what is asked for is read of the file, not its code.
     let data = ReadCache::new(File::open(program).ok()?);
@@ -72,107 +83,145 @@ fn lines(program: &Path, addresses: &[u64]) -> Option<Vec<Vec<Place>>> {
     let mut units = dwarf.units();
     while let Some(header) = units.next().ok()? {
         let Ok(unit) = dwarf.unit(header) else { continue };
-        let Ok(within) = within(&dwarf, &unit, addresses) else { continue };
-        for (at, places) in within.into_iter().zip(&mut found) {
-            // The first unit to cover an address has it.
-            if let Some(address) = at.filter(|_| places.is_empty()) {
-                *places = own_at(&dwarf, &unit, address).unwrap_or_default();
-            }
+        let Ok(mut within) = within(&dwarf, &unit, addresses) else { continue };
+        // The first unit to cover an address has it.
+        within.retain(|&at| found[at].is_empty());
+        if within.is_empty() {
+            continue;
+        }
+        let of_unit: Vec<u64> = within.iter().map(|&at| addresses[at]).collect();
+        let places = own_in(&dwarf, &unit, &of_unit).unwrap_or_default();
+        for (at, places) in within.into_iter().zip(places) {
+            found[at] = places;
         }
     }
     Some(found)
 }
 
-/// Those of `addresses` that are in the code of `unit`.
+/// The places of those of `addresses`, which are in order, that are in the
+/// code of `unit`: in order too.
 fn within(
     dwarf: &Dwarf<Bytes<'_>>,
     unit: &Unit<Bytes<'_>>,
     addresses: &[u64],
-) -> gimli::Result<Vec<Option<u64>>> {
-    let mut within = vec![None; addresses.len()];
+) -> gimli::Result<Vec<usize>> {
+    let mut within = Vec::new();
     let mut ranges = dwarf.unit_ranges(unit)?;
     while let Some(range) = ranges.next()? {
-        for (at, &address) in within.iter_mut().zip(addresses) {
-            if covers(range, address) {
-                *at = Some(address);
-            }
+        within.extend(covered(range, addresses));
+        // A file may say the same range again and again.
+        if within.len() > addresses.len() {
+            within.sort_unstable();
+            within.dedup();
         }
     }
+    within.sort_unstable();
+    within.dedup();
     Ok(within)
 }
 
-/// Whether `address` is in `range`. Code that the linker left out has its
-/// range at 0, where no program has code.
-fn covers(range: gimli::Range, address: u64) -> bool {
-    range.begin != 0 && range.begin <= address && address < range.end
+/// The places of those of `addresses`, which are in order, that are in
+/// `range`. Code that the linker left out has its range at 0, where no
+/// program has code.
+fn covered(range: gimli::Range, addresses: &[u64]) -> std::ops::Range<usize> {
+    if range.begin == 0 || range.end <= range.begin {
+        return 0..0;
+    }
+    let from = |start: u64| addresses.partition_point(|&address| address < start);
+    from(range.begin)..from(range.end)
 }
 
-/// The app's own lines at `address` of `unit`, innermost first.
-fn own_at(
+/// The number of a file in the table of its unit, and a line of it.
+type Line = (u64, u64);
+
+/// The app's own lines at each of `addresses`, which are in order and all of
+/// `unit`: those of one address innermost first.
+fn own_in(
     dwarf: &Dwarf<Bytes<'_>>,
     unit: &Unit<Bytes<'_>>,
-    address: u64,
-) -> gimli::Result<Vec<Place>> {
+    addresses: &[u64],
+) -> gimli::Result<Vec<Vec<Place>>> {
     let Some(program) = &unit.line_program else { return Ok(Vec::new()) };
     let header = program.header();
     // The lines functions are called from, the outermost first, as each
     // stands within the one before.
-    let mut lines: Vec<(u64, u64)> = Vec::new();
+    let mut lines: Vec<Vec<Line>> = vec![Vec::new(); addresses.len()];
     let mut entries = unit.entries();
     while let Some((_, entry)) = entries.next_dfs()? {
         if entry.tag() != gimli::DW_TAG_inlined_subroutine {
             continue;
         }
+        let mut called = None;
         let mut ranges = dwarf.die_ranges(unit, entry)?;
-        let mut here = false;
         while let Some(range) = ranges.next()? {
-            here |= covers(range, address);
-        }
-        if !here {
-            continue;
-        }
-        let Some(AttributeValue::FileIndex(file)) = entry.attr_value(gimli::DW_AT_call_file)?
-        else {
-            continue;
-        };
-        let line = entry.attr_value(gimli::DW_AT_call_line)?.and_then(|line| line.udata_value());
-        lines.push((file, line.unwrap_or(0)));
-        if lines.len() == DEEP_MOST {
-            break;
+            let here = covered(range, addresses);
+            if here.is_empty() {
+                continue;
+            }
+            let call = match called {
+                Some(call) => call,
+                None => *called.insert(called_from(entry)?),
+            };
+            let Some(call) = call else { break };
+            for lines in &mut lines[here] {
+                if lines.len() < DEEP_MOST {
+                    lines.push(call);
+                }
+            }
         }
     }
-    lines.extend(line_at(unit, address)?);
-    let own = |&(file, line): &(u64, u64)| {
+    for (lines, line) in lines.iter_mut().zip(lines_at(unit, addresses)?) {
+        lines.extend(line);
+    }
+    let mut paths: HashMap<u64, Option<String>> = HashMap::new();
+    let mut own = |&(file, line): &Line| {
         let line = u32::try_from(line).ok().filter(|&line| line != 0)?;
-        Some(Place { file: of_the_app(&path(dwarf, unit, header, file)?)?, line })
+        let path =
+            paths.entry(file).or_insert_with(|| of_the_app(&path(dwarf, unit, header, file)?));
+        Some(Place { file: path.clone()?, line })
     };
-    Ok(lines.iter().rev().filter_map(own).collect())
+    Ok(lines.iter().map(|lines| lines.iter().rev().filter_map(&mut own).collect()).collect())
 }
 
-/// The file, by its number in the table of `unit`, and the line of the
-/// code at `address`.
-fn line_at(unit: &Unit<Bytes<'_>>, address: u64) -> gimli::Result<Option<(u64, u64)>> {
-    let Some(program) = unit.line_program.clone() else { return Ok(None) };
+/// The line that a function was called from whose code is part of another,
+/// as `entry` says.
+fn called_from(
+    entry: &gimli::DebuggingInformationEntry<'_, '_, Bytes<'_>>,
+) -> gimli::Result<Option<Line>> {
+    let Some(AttributeValue::FileIndex(file)) = entry.attr_value(gimli::DW_AT_call_file)? else {
+        return Ok(None);
+    };
+    let line = entry.attr_value(gimli::DW_AT_call_line)?.and_then(|line| line.udata_value());
+    Ok(Some((file, line.unwrap_or(0))))
+}
+
+/// The line of the code at each of `addresses`, which are in order.
+fn lines_at(unit: &Unit<Bytes<'_>>, addresses: &[u64]) -> gimli::Result<Vec<Option<Line>>> {
+    let mut found = vec![None; addresses.len()];
+    let Some(program) = unit.line_program.clone() else { return Ok(found) };
     let mut rows = program.rows();
     // The row before, which holds up to the next, and where the run of rows
     // it is in begins: at 0 for code that the linker left out.
-    let mut before: Option<(u64, u64, u64)> = None;
+    let mut before: Option<(u64, Line)> = None;
     let mut begin = None;
     while let Some((_, row)) = rows.next_row()? {
-        if let Some((from, file, line)) = before
+        if let Some((from, line)) = before
             && begin != Some(0)
-            && from <= address
-            && address < row.address()
         {
-            return Ok(Some((file, line)));
+            let range = gimli::Range { begin: from, end: row.address() };
+            for at in &mut found[covered(range, addresses)] {
+                // The first to have an address keeps it.
+                *at = at.or(Some(line));
+            }
         }
         begin = begin.or(Some(row.address()));
-        before = Some((row.address(), row.file_index(), row.line().map_or(0, NonZeroU64::get)));
+        let line = (row.file_index(), row.line().map_or(0, NonZeroU64::get));
+        before = Some((row.address(), line));
         if row.end_sequence() {
             (before, begin) = (None, None);
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 /// The path of the file with the number `file` of the table `header`, as
@@ -211,7 +260,7 @@ fn of_the_app(path: &str) -> Option<String> {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
+pub mod tests {
     use std::process::Command;
 
     use super::*;
@@ -250,7 +299,7 @@ pub fn start(count: usize) {
     /// The program, built as a run builds an app: the lines alone, some
     /// functions put into others, and the project's folder named. `flags`
     /// come on top.
-    fn build(folder: &Scratch, flags: &[&str]) -> std::path::PathBuf {
+    pub fn build(folder: &Scratch, flags: &[&str]) -> std::path::PathBuf {
         folder.write("src/main.rs", PROGRAM);
         folder.write("src/sync.rs", SYNC);
         let program = folder.0.join("notes");
@@ -276,7 +325,7 @@ pub fn start(count: usize) {
 
     /// The addresses of the frames `program` writes, and the lines of the
     /// app the standard library finds for them.
-    fn said(program: &Path) -> (Vec<u64>, Vec<Place>) {
+    pub fn said(program: &Path) -> (Vec<u64>, Vec<Place>) {
         let output = Command::new(program).output().unwrap();
         let output = String::from_utf8(output.stdout).unwrap();
         let (mut frames, mut places) = (Vec::new(), Vec::new());
@@ -315,6 +364,22 @@ pub fn start(count: usize) {
             assert!(own.contains(&place("src/sync.rs", line)), "{own:?}");
         }
         assert_eq!(own, expected);
+    }
+
+    #[test]
+    fn many_addresses_have_the_lines_that_each_has_alone() {
+        let folder = Scratch::new("frames-many");
+        let program = build(&folder, &[]);
+        let (frames, _) = said(&program);
+        // What lies around them, in any order and some twice.
+        let near = frames.iter().rev().flat_map(|frame| (0..200).map(move |by| frame + by));
+        let near: Vec<u64> = near.chain(frames.iter().copied()).collect();
+        let found = each(&program, &near);
+        assert!(found.len() > frames.len());
+        for frame in near.iter().step_by(37).chain(&frames) {
+            let alone = each(&program, &[*frame]);
+            assert_eq!(found.get(frame), alone.get(frame), "{frame:#x}");
+        }
     }
 
     #[test]

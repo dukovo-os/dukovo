@@ -1,0 +1,10 @@
+format = 1
+prefix = "books"
+
+[commands.search]
+description = "Searches the shelf."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.borrow]
+description = "Borrows the first book."

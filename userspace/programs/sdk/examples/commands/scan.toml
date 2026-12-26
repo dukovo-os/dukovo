@@ -1,0 +1,14 @@
+format = 1
+prefix = "scan"
+
+[commands.start]
+description = "Starts to read codes."
+uses = ["device.camera"]
+
+[commands.open-settings]
+description = "Opens Scanner's permissions in Settings."
+
+[internal.answered]
+args = [{ name = "value", type = "native" }]
+value = "value"
+uses = ["device.camera"]

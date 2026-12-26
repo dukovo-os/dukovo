@@ -70,8 +70,7 @@ pub struct Toggle<C, G> {
     _commands: PhantomData<fn() -> C>,
 }
 
-/// A check box showing `value`, whose change sends the command `make`
-/// gives for it.
+/// Shows a check box, on while `value` is true. A change sends the command `make` gives for it.
 ///
 /// # Panics
 ///
@@ -101,7 +100,8 @@ where
 }
 
 impl<C, G: Commands> Toggle<C, G> {
-    /// Shows a switch, where the spec draws one.
+    /// Shows a switch: for a setting that holds at once, with no **OK**
+    /// after it.
     #[must_use]
     pub fn switch(mut self) -> Toggle<C, G> {
         self.look = Look::Switch;

@@ -1,0 +1,35 @@
+format = 1
+prefix = "housework"
+
+[commands.add]
+description = "Adds a chore to the list."
+
+[commands.clear]
+flags = ["destructive"]
+description = "Removes every chore."
+
+[commands.remind]
+description = "Posts a reminder of the chores."
+
+[commands.sign-in]
+description = "Signs in to the household's account."
+uses = ["network.outbound"]
+
+[commands.help]
+description = "Opens the help of the app in the browser."
+uses = ["link.open"]
+
+[commands.save]
+description = "Saves the list."
+
+[internal.signed-in]
+args = [{ name = "value", type = "result", of = "string" }]
+value = "value"
+
+[internal.shared]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.saved]
+args = [{ name = "value", type = "tuple", of = [] }]
+value = "value"

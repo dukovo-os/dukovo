@@ -45,7 +45,7 @@ pub struct App {
     pub name: &'static str,
     /// What its manifest says beside its launcher: `opens` and `types`.
     pub opens: &'static str,
-    /// The script it is, as printf(1) writes it.
+    /// The script it is, as printf(1) writes it: a `%%` in it is one `%`.
     pub script: &'static str,
 }
 
@@ -66,7 +66,7 @@ pub const SKETCH: App = App {
     word: "sketch",
     name: "Sketch",
     opens: r#""opens": [{"types": ["application/x-sketch"], "role": "view", "related": ["NAME.ink"]}, {"types": ["text/markdown"], "role": "view"}], "types": [{"type": "application/x-sketch", "words": "Drawing of Sketch", "endings": ["skt"]}]"#,
-    script: "#!/bin/sh\\ncat \"$1\" \"${1%.skt}.ink\"; echo x 2> /dev/null >> \"$1\"\\necho \
+    script: "#!/bin/sh\\ncat \"$1\" \"${1%%.skt}.ink\"; echo x 2> /dev/null >> \"$1\"\\necho \
              \"sketch wrote $?\"\\n",
 };
 

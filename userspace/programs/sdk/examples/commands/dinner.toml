@@ -1,0 +1,8 @@
+format = 1
+prefix = "dinner"
+
+[commands.keep]
+description = "Saves the recipe."
+
+[commands.send]
+description = "Shares the recipe."

@@ -1,0 +1,5 @@
+format = 1
+prefix = "parcel"
+
+[commands.receive]
+description = "Marks the parcel as received."

@@ -174,8 +174,9 @@ offers_http2() {
 # 300 requests at 50 a second, over HTTP and HTTPS, while Caddy reloads its
 # settings three times: each is served.
 reloads_under_load() {
-	curl -s --cacert /tmp/first.pem --rate 50/s --out-null -w '%{http_code}\n' \
-		'{http,https}://localhost/?n=[1-150]' >/tmp/codes &
+	curl -s --cacert /tmp/first.pem --rate 50/s --out-null \
+		-w '%{http_code} %{url} %{errormsg}\n' \
+		'{http,https}://localhost/?n=[1-150]' >/tmp/answers &
 	load=$!
 	sleep 1
 	for i in 1 2 3; do
@@ -183,7 +184,7 @@ reloads_under_load() {
 		sleep 1
 	done
 	wait "$load"
-	test "$(grep -c '^200$' /tmp/codes)" = 300
+	test "$(grep -c '^200 ' /tmp/answers)" = 300
 }
 
 # Each start of Caddy logs its first settings once; a reload does not.
@@ -220,6 +221,17 @@ restarts_under_load() {
 
 port_refuses() {
 	! curl -s -o /dev/null http://localhost/
+}
+
+# What a step that failed leaves, for the test's message: the requests
+# under load that were not served, and the end of the commands' output.
+what_failed() {
+	if [ -f /tmp/answers ]; then
+		echo "served $(grep -c '^200 ' /tmp/answers) of $(grep -c '' /tmp/answers) requests; the others:"
+		grep -v '^200 ' /tmp/answers | head -n 8
+	fi
+	echo "the steps' log ends with"
+	tail -n 8 /tmp/steps.log
 }
 
 case "$1" in
@@ -264,6 +276,10 @@ stop)
 	check graceful logged '"shutdown complete","signal":"SIGTERM","exit_code":0'
 	check refuses port_refuses
 	;;
+what_failed)
+	what_failed
+	exit
+	;;
 esac
 echo "$1 $held of $checked"
 "#;
@@ -272,6 +288,24 @@ echo "$1 $held of $checked"
 pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     make_bundle_disk(ctx, disk, path, |name| name.starts_with(BUNDLE_PREFIX))?;
     add_disk_files(path, &[("caddy.sh", STEPS_SCRIPT)])
+}
+
+/// Runs a step of the script ([`run_step`]). A failure tells what the step
+/// left as well, which the screen no longer shows by then: which requests
+/// failed, and the end of `/tmp/steps.log`.
+fn step(vm: &mut Vm, name: &str, checks: usize, seconds: u64) -> Result<(), String> {
+    let Err(err) = run_step(vm, SCRIPT, name, checks, seconds) else { return Ok(()) };
+    let left = run_within(vm, &format!("clear; sh {SCRIPT} what_failed"), 30)
+        .and_then(|()| vm.screen())
+        .map(|screen| {
+            let lines: Vec<&str> =
+                screen.iter().map(|line| line.trim()).filter(|line| !line.is_empty()).collect();
+            lines.join(" | ")
+        });
+    Err(match left {
+        Ok(left) => format!("{err}; it left: {left}"),
+        Err(_) => err,
+    })
 }
 
 fn caddy(vm: &mut Vm, case: &Case) -> Result<(), String> {
@@ -304,18 +338,18 @@ fn caddy(vm: &mut Vm, case: &Case) -> Result<(), String> {
     run_answering_until(vm, "clear; caddy version", "v2.11.9", 120)?;
     unlock(vm)?;
     run_answering_until(vm, "clear; elevate caddy version", "v2.11.9", 120)?;
-    run_step(vm, SCRIPT, "http", 6, 120)?;
+    step(vm, "http", 6, 120)?;
     unlock(vm)?;
-    run_step(vm, SCRIPT, "settings", 9, 300)?;
+    step(vm, "settings", 9, 300)?;
     unlock(vm)?;
-    run_step(vm, SCRIPT, "https", 5, 300)?;
-    run_step(vm, SCRIPT, "reloads", 1, 120)?;
+    step(vm, "https", 5, 300)?;
+    step(vm, "reloads", 1, 120)?;
     unlock(vm)?;
-    run_step(vm, SCRIPT, "renewal", 1, 120)?;
+    step(vm, "renewal", 1, 120)?;
     unlock(vm)?;
-    run_step(vm, SCRIPT, "restarts", 2, 300)?;
+    step(vm, "restarts", 2, 300)?;
     unlock(vm)?;
-    run_step(vm, SCRIPT, "stop", 3, 120)?;
+    step(vm, "stop", 3, 120)?;
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
     vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;

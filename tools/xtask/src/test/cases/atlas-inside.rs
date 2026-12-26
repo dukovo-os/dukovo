@@ -24,7 +24,7 @@ use super::atlas_files::{comes_up, goes_to, keys, on_the_disk, opens_atlas, to_t
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::desktop_windows::CARD_AND_TABLET;
 use super::help_session::as_root;
-use super::session_prompts::terminal;
+use super::session_prompts::next_terminal;
 use super::session_sign_in::powers_off;
 
 const DISKS: &[Disk] =
@@ -66,7 +66,7 @@ fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
 fn looks_inside(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
-    terminal(vm, alice)?;
+    next_terminal(vm, alice)?;
     vm.type_text(&format!(
         "mkdir -p {FOLDER}; cp /{}/*.svg {FOLDER}; echo the zeppelin lands >{TEXT}; \
          cp {TEXT} before; {}; logger made $?\n",

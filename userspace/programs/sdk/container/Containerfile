@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# ghcr.io/dukovo-os/sdk: what a job of any CI system needs to check, test,
+# pack and publish an app for Dukovo. On GitHub the Action setup-dukovo does
+# the same without a container.
+#
+# It is built from two folders: that of this file, and as `sdk` the
+# repository `ob sdk --local` writes, with the packages and `dukovo` in it:
+#
+#     cd userspace/programs/sdk/container
+#     docker build --file Containerfile --build-context sdk=../../../../out/sdk-mirror \
+#         --build-arg SDK=1.0 --build-arg VERSION=1.0.0 .
+#
+# The signed index of the project is not in it, and neither is the one it was
+# built from: `dukovo` reads its own when it is asked for something newer.
+
+ARG BASE=docker.io/library/debian:trixie-slim
+FROM ${BASE}
+
+ARG SDK
+ARG VERSION
+
+# An app's build scripts, macros and tests run here, and take a C compiler to
+# be linked. QEMU runs the test machine, and publishing to GitHub takes gh.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates gh git gcc libc6-dev rustup \
+        qemu-system-x86 qemu-utils ovmf \
+    && rm -rf /var/lib/apt/lists/*
+
+# Where they are does not depend on who runs a job, and everyone may write
+# there: some systems run each job as another user, who has no home.
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    DUKOVO_HOME=/opt/dukovo
+
+RUN --mount=type=bind,from=sdk,target=/sdk \
+    set -eu; \
+    install -m 755 "/sdk/dukovo-$VERSION/"*.dukovo-linux-x86_64 /usr/local/bin/dukovo; \
+    export DUKOVO_SDK_MIRROR=/sdk DUKOVO_SDK_ROOT=/sdk/keys/root.json; \
+    dukovo --yes sdk install "$SDK" --machine; \
+    rm -r "$DUKOVO_HOME/index" "$DUKOVO_HOME/downloads"; \
+    mkdir -p "$CARGO_HOME"; \
+    chmod -R a+rwX "$RUSTUP_HOME" "$CARGO_HOME" "$DUKOVO_HOME"
+
+WORKDIR /app
+CMD ["bash"]
+
+LABEL org.opencontainers.image.title="Dukovo SDK ${SDK}" \
+      org.opencontainers.image.description="Checks, tests, packs and publishes an app for Dukovo" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://github.com/dukovo-os/dukovo" \
+      org.opencontainers.image.licenses="Apache-2.0 OR MIT"

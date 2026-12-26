@@ -1,0 +1,16 @@
+format = 1
+prefix = "pinned"
+
+[commands.set-draft]
+flags = ["view"]
+description = "Types the text of a new note."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.add]
+description = "Adds the note typed."
+
+[commands.set-pinned]
+description = "Pins the newest note, or unpins it."
+args = [{ name = "value", type = "bool" }]
+value = "value"

@@ -1119,6 +1119,8 @@ pub struct Available {
     /// Why the newest version was built again, when it is a rebuild and
     /// its catalog says.
     pub rebuild_reason: Option<String>,
+    /// What is new in it, if its publisher said, in one line.
+    pub news: Option<String>,
 }
 
 /// What bundled answers.
@@ -1329,7 +1331,7 @@ impl Answer {
                 .into_bytes()
             }
             Answer::Available(a) => format!(
-                "available\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "available\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 a.place,
                 a.id,
                 one_line(&a.from),
@@ -1337,7 +1339,8 @@ impl Answer {
                 a.catalog.as_deref().unwrap_or("-"),
                 if a.held { "held" } else { "free" },
                 a.held_reason.as_deref().map_or_else(String::new, one_line),
-                a.rebuild_reason.as_deref().map_or_else(String::new, one_line)
+                a.rebuild_reason.as_deref().map_or_else(String::new, one_line),
+                a.news.as_deref().map_or_else(String::new, one_line)
             )
             .into_bytes(),
             Answer::Event(e) => format!("event\t{}", e.line()).into_bytes(),
@@ -1573,7 +1576,9 @@ impl Answer {
                 expires: time(expires)?,
             })));
         }
-        if let ["available", at, id, from, to, catalog, held, reason, rebuilt] = words.as_slice() {
+        if let ["available", at, id, from, to, catalog, held, reason, rebuilt, news] =
+            words.as_slice()
+        {
             return Ok(Some(Answer::Available(Available {
                 place: place(at)?,
                 id: checked_id(id).map_err(|why| bad(&why))?,
@@ -1590,6 +1595,7 @@ impl Answer {
                 },
                 held_reason: (!reason.is_empty()).then(|| one_line(reason)),
                 rebuild_reason: (!rebuilt.is_empty()).then(|| one_line(rebuilt)),
+                news: (!news.is_empty()).then(|| one_line(news)),
             })));
         }
         if let ["withdrawn", why] = words.as_slice() {
@@ -2324,6 +2330,7 @@ mod tests {
                 held: true,
                 held_reason: Some("app tests use this version".into()),
                 rebuild_reason: Some("Linked with the C library fix".into()),
+                news: None,
             }),
             Answer::Available(Available {
                 place: Place::Everyone,
@@ -2334,6 +2341,7 @@ mod tests {
                 held: false,
                 held_reason: None,
                 rebuild_reason: None,
+                news: Some("- Reminders. - Finds faster.".into()),
             }),
             Answer::Event(crate::bundles::history::Event {
                 when: 1_793_000_000,

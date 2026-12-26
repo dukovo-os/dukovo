@@ -3,6 +3,7 @@
 
 //! Why something could not be done, and what to do about it.
 
+use std::any::Any;
 use std::fmt;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -43,7 +44,8 @@ impl std::error::Error for Error {}
 
 /// Says what was being done when something failed.
 pub trait Context<T> {
-    /// The value, or an error that begins with `what`.
+    /// The value, or an error that begins with `what`. An [`Error`]'s hint
+    /// stays.
     ///
     /// # Errors
     ///
@@ -51,9 +53,12 @@ pub trait Context<T> {
     fn context(self, what: impl FnOnce() -> String) -> Result<T>;
 }
 
-impl<T, E: fmt::Display> Context<T> for std::result::Result<T, E> {
+impl<T, E: fmt::Display + 'static> Context<T> for std::result::Result<T, E> {
     fn context(self, what: impl FnOnce() -> String) -> Result<T> {
-        self.map_err(|why| Error::new(format!("{}: {why}", what())))
+        self.map_err(|why| {
+            let hint = (&why as &dyn Any).downcast_ref::<Error>().and_then(|why| why.hint.clone());
+            Error { message: format!("{}: {why}", what()), hint }
+        })
     }
 }
 
@@ -100,5 +105,19 @@ pub(crate) fn not_run(program: &str, err: &std::io::Error) -> Error {
         Error::new(format!("`{program}` is not installed"))
     } else {
         Error::new(format!("cannot run `{program}`: {err}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_to_do_about_an_error_stays_as_more_is_said_of_it() {
+        let refused: Result<()> = Err(Error::new("it is shut").hint("Open it."));
+        let error = refused.context(|| "going in".to_string()).unwrap_err();
+        assert_eq!(error, Error::new("going in: it is shut").hint("Open it."));
+        let other: std::result::Result<(), &str> = Err("no");
+        assert_eq!(other.context(|| "asking".to_string()), Err(Error::new("asking: no")));
     }
 }

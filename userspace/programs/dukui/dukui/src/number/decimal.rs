@@ -26,7 +26,7 @@ const MAX_SCALE: u32 = 28;
 /// One past the largest magnitude: 2^96.
 const MAGNITUDE_LIMIT: u128 = 1 << 96;
 
-/// An exact decimal number: up to 96 bits of digits and 0 to 28 of them
+/// Holds an exact decimal number: up to 96 bits of digits and 0 to 28 of them
 /// after the point, so `12.50` keeps its two places and `0.1 + 0.2` is
 /// `0.3`. Two values are equal when their numbers are (`1.50 == 1.5`),
 /// and print with the places they were made with.
@@ -45,7 +45,7 @@ pub struct Decimal {
     scale: u32,
 }
 
-/// Why a text is not a [`Decimal`].
+/// Says that a text is not a [`Decimal`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParseDecimalError;
 

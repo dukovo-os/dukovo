@@ -1,0 +1,14 @@
+format = 1
+prefix = "bakery"
+
+[commands.town]
+flags = ["view"]
+description = "Types a town."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.search]
+description = "Looks for shops in the town."
+
+[commands.allow]
+description = "Asks for the location again."

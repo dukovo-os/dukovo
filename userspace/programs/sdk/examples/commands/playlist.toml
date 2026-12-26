@@ -1,0 +1,6 @@
+format = 1
+prefix = "playlist"
+owner = "model"
+
+[commands.append]
+description = "Adds a track to the playlist."

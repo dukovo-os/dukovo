@@ -4244,6 +4244,8 @@ struct Pending {
     moves_to: Option<String>,
     /// Why the catalog says the newer version was built again, if it did.
     rebuild_reason: Option<String>,
+    /// What is new in it, if its publisher said.
+    news: Option<String>,
     held: bool,
     /// Why it waits for this machine's wave, in the lines to say, or none
     /// when it is taken now (ADR 0544).
@@ -4842,6 +4844,7 @@ fn find_updates(
             newest: entry.version,
             moves_to,
             rebuild_reason: entry.rebuild_reason,
+            news: entry.news,
             held,
             waits,
             file,
@@ -4908,6 +4911,7 @@ fn from_feed(
         newest: entry.version,
         moves_to: None,
         rebuild_reason: entry.rebuild_reason,
+        news: entry.news,
         held,
         waits: None,
         file,
@@ -4982,6 +4986,7 @@ fn update(
                 held: p.held,
                 held_reason,
                 rebuild_reason: p.rebuild_reason.clone(),
+                news: p.news.clone(),
             };
             connection.send(&Answer::Available(available)).map_err(|e| format!("{e}"))?;
         }
@@ -6636,6 +6641,7 @@ mod tests {
             owner: false,
             withdrawn: None,
             rebuild_reason: None,
+            news: None,
             commands: Vec::new(),
         };
         let said = |wanted: Option<&str>| another_file("dukovo", &entry.id, &entry, wanted);
@@ -7028,6 +7034,7 @@ mod tests {
             owner: false,
             withdrawn: None,
             rebuild_reason: None,
+            news: None,
             commands: commands.iter().map(|c| (*c).into()).collect(),
         }
     }

@@ -56,7 +56,7 @@ const MOST: usize = 5;
 /// How much of an avatar the next one in a stack covers, in thirds.
 const OVERLAP: f64 = 1.0 / 3.0;
 
-/// Where a person is: the dot on their avatar.
+/// Says whether a person is there, as the dot on their avatar shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Presence {
@@ -125,7 +125,7 @@ pub struct Avatar {
     made: MadeAt,
 }
 
-/// A person: their picture if there is one, and otherwise their initials.
+/// Shows a person as their picture, or as their initials while there is none.
 #[must_use]
 #[track_caller]
 pub fn avatar(name: &PersonName, picture: impl Into<Option<ImageSource>>) -> Avatar {
@@ -181,7 +181,7 @@ pub struct AvatarStack {
     made: MadeAt,
 }
 
-/// `people` overlapped in a row, the first at the start.
+/// Shows several people as avatars overlapped in a row, the first at the start.
 #[must_use]
 #[track_caller]
 pub fn avatar_stack(people: impl IntoIterator<Item = Avatar>) -> AvatarStack {

@@ -1,0 +1,17 @@
+format = 1
+prefix = "mail"
+
+[commands.write]
+description = "Starts a new message."
+
+[commands.read-all]
+description = "Marks every message as read."
+
+[commands.compact]
+flags = ["view"]
+description = "Shows the messages close together."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.retry]
+description = "Connects again."

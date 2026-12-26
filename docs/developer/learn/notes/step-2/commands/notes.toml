@@ -1,0 +1,6 @@
+format = 1
+prefix = "notes"
+
+[internal.select]
+args = [{ name = "value", type = "native" }]
+value = "value"

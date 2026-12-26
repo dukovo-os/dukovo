@@ -29,7 +29,7 @@ use super::{Date, DateTime, ParseError, Time, TimeZone, Weekday};
 /// folder.
 pub(crate) const LOCALTIME: &str = "/system/settings/localtime";
 
-/// How a clock counts the hours of a day.
+/// Says how a clock counts the hours of a day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HourCycle {
     /// Twelve hours, with AM and PM: 3:30 PM.
@@ -61,7 +61,7 @@ impl FromStr for HourCycle {
 
 as_text!(HourCycle, "an hour cycle, H12 or H23");
 
-/// The system of measurement the person uses.
+/// Says which system of measurement the person uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Measurement {
@@ -73,7 +73,7 @@ pub enum Measurement {
     Uk,
 }
 
-/// The unit the person reads temperatures in.
+/// Says which unit the person reads temperatures in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Temperature {
@@ -318,21 +318,22 @@ thread_local! {
     static BATCH: RefCell<Batch> = RefCell::new(Batch::default());
 }
 
-/// The person's choices about time and units (`system::time_settings()`).
+/// Gives the person's choices about time and units
+/// (`system::time_settings()`).
 /// A view that reads them is built again when any of them changes.
 #[must_use]
 pub fn time_settings() -> TimeSettings {
     GIVEN.get().unwrap_or_default()
 }
 
-/// The instant the current batch began (`system::now()`), the same for every
-/// view of one frame; the clock's own where no app runs.
+/// Gives the instant the current batch began (`system::now()`), the same for
+/// every view of one frame; the clock's own where no app runs.
 #[must_use]
 pub fn now() -> DateTime {
     BATCH.with_borrow(|batch| batch.now).unwrap_or_else(DateTime::now)
 }
 
-/// The person's local date (`system::today()`). A view that reads it is built
+/// Gives the person's local date (`system::today()`). A view that reads it is built
 /// again when the day changes at midnight, and when the zone or the clock
 /// changes.
 #[must_use]

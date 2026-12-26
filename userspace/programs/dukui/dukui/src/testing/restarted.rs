@@ -7,7 +7,8 @@
 use super::TestApp;
 use crate::App;
 
-/// How a test's app ends before it starts again ([`TestApp::restarted`]).
+/// Says how a test's app ends before it starts again
+/// ([`TestApp::restarted`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
     /// The person quits the app: its windows do not come back. A window

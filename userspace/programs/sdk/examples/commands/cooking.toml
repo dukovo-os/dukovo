@@ -1,0 +1,13 @@
+format = 1
+prefix = "cooking"
+owner = "model"
+
+[commands.metric]
+description = "Shows amounts in metric units."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.awake]
+description = "Keeps the screen on while a recipe is open."
+args = [{ name = "value", type = "bool" }]
+value = "value"

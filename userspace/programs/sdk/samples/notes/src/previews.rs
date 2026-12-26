@@ -27,12 +27,12 @@ fn no_notes() -> Notes {
     holding(&[])
 }
 
-#[dukui::preview]
+#[dukui::preview(page)]
 fn some_notes() -> Notes {
     holding(&NOTES)
 }
 
-#[dukui::preview]
+#[dukui::preview(page)]
 fn a_note_is_open() -> Notes {
     let mut notes = holding(&NOTES);
     notes.selection.select(1);

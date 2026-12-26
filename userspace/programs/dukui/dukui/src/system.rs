@@ -69,8 +69,8 @@ pub enum Feature {
     WebView,
     /// The app may open more than one window; false in a web browser.
     SeveralWindows,
-    /// notifyd runs and shows the app's notifications; false in a web
-    /// browser.
+    /// The app's notifications are shown; false in a web browser, and
+    /// while Dukovo's service for them does not run.
     Notifications,
     /// Scripts and clients can reach the app's commands through actionsd;
     /// false in a web browser and where no desktop runs.
@@ -209,9 +209,8 @@ pub fn size_class() -> SizeClass {
     WINDOW.with(|window| window.get().0)
 }
 
-/// How the person uses the machine: at a desk, which is every machine
-/// until the game session of Phase 45, or from the couch. A view that
-/// reads it is built again when it changes.
+/// How the person uses the machine: at a desk or from the couch. A view
+/// that reads it is built again when it changes.
 #[must_use]
 pub fn idiom() -> Idiom {
     READ.with(|read| read.set(true));

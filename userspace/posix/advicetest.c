@@ -157,9 +157,9 @@ static void installed(void) {
 	reads_a_picture();
 }
 
-// Where a program was refused a thing is told with a piece of its stack. So
-// it is told to the maker of a process that has not run, and of refusals
-// alone; of a program that runs, nobody is told.
+// Where in a program a call was made, a refused one or any, is told with
+// what is on its stack. So it is told to the maker of a process that has not
+// run; of a program that runs, nobody is told.
 static void rules(void) {
 	const uint32_t me = RADIX_STARTUP_SLOT_PROCESS;
 	const uint32_t refused = RADIX_TRACE_FLAGS_REFUSED;
@@ -168,13 +168,17 @@ static void rules(void) {
 	spare(s, 3);
 	uint32_t made = s[0], trace = s[1], other = s[2];
 	CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, made) == 0);
-	CHECK_STATUS(radix_process_trace_new(me, made, RADIX_TRACE_FLAGS_CALLER, trace), EINVAL);
 	CHECK_STATUS(radix_process_trace_new(me, made, RADIX_TRACE_FLAGS_REACHED, trace), EINVAL);
 	CHECK(rights_of(trace) == 0);
-	CHECK(radix_process_trace_new(me, made, callers, trace) == 0);
-	CHECK(rights_of(trace) != 0);
-	CHECK_STATUS(radix_process_trace_new(me, made, callers, other), EBUSY);
-	radix_capability_delete(trace);
+	// Of the refusals, and of all its calls.
+	const uint32_t of[] = {callers, RADIX_TRACE_FLAGS_CALLER};
+	for(int i = 0; i < 2; i++) {
+		CHECK(radix_process_trace_new(me, made, of[i], trace) == 0);
+		CHECK(rights_of(trace) != 0);
+		CHECK_STATUS(radix_process_trace_new(me, made, of[i], other), EBUSY);
+		// Nobody can read it any more, so the next may be made.
+		radix_capability_delete(trace);
+	}
 	radix_capability_delete(made);
 
 	CHECK_STATUS(radix_process_trace_new(me, me, callers, trace), EBUSY);
@@ -184,7 +188,8 @@ static void rules(void) {
 		_exit(0);
 	}
 	CHECK(child > 0);
-	CHECK_STATUS(radix_process_trace(me, (uint64_t)child, callers, trace), EINVAL);
+	for(int i = 0; i < 2; i++)
+		CHECK_STATUS(radix_process_trace(me, (uint64_t)child, of[i], trace), EINVAL);
 	CHECK(rights_of(trace) == 0);
 	CHECK(radix_process_trace(me, (uint64_t)child, refused, trace) == 0);
 	radix_capability_delete(trace);

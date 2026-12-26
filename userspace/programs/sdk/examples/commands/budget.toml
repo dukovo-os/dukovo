@@ -1,0 +1,7 @@
+format = 1
+prefix = "budget"
+
+[commands.price]
+description = "Sets the price of a day."
+args = [{ name = "value", type = "decimal" }]
+value = "value"
