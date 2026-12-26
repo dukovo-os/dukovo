@@ -41,7 +41,6 @@
 //! - `nodes` (the node table) and `dirty` (nodes waiting to sync) take
 //!   no other lock under them.
 
-use alloc::sync::Weak;
 use core::fmt;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -49,8 +48,9 @@ use radix_block::cache::BlockCache;
 use radix_block::mem::CachePage;
 use radix_block::{DeviceRef, PAGE_SIZE, SECTOR, Segment};
 use radix_sync::Mutex;
-use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, Wanted, nodes};
+use radix_vfs::mem::{self, KArc, KBox, KVec};
+use radix_vfs::nodes::Nodes;
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, Wanted};
 
 use crate::boot::Geometry;
 use crate::edit::{self, Sizes, fix_down, put_u16};
@@ -719,7 +719,7 @@ pub(crate) struct Inner {
     pub(crate) ns: Mutex<KBox<Scratch>>,
     pub(crate) space: Mutex<Space>,
     /// The nodes in use, by record, sorted.
-    nodes: Mutex<KVec<(u64, Weak<NtfsNode, Alloc>)>>,
+    nodes: Nodes<u64, NtfsNode>,
     /// Nodes with changes in memory, kept alive until they are synced.
     dirty: Mutex<KVec<KArc<NtfsNode>>>,
     /// Held by each sync from start to end, so that syncs take turns: a
@@ -746,30 +746,14 @@ impl Inner {
         let number = record_of(reference);
         let sequence = record::sequence_of(reference);
         let mut nodes = this.nodes.lock();
-        let at = nodes.binary_search_by_key(&number, |(n, _)| *n);
-        if let Ok(i) = at
-            && let Some(node) = nodes[i].1.upgrade()
-        {
+        if let Some(node) = nodes.find(number) {
             return Ok(node);
         }
         let node = Inner::make(this, number, sequence)?;
-        let weak = KArc::downgrade(&node);
-        match at {
-            Ok(i) => nodes[i].1 = weak,
-            Err(_) => {
-                if nodes.len() == nodes.capacity() {
-                    // Room is made by forgetting nodes no longer in use
-                    // first; the table only grows past twice the nodes in
-                    // use.
-                    nodes.retain(|(_, weak)| weak.strong_count() > 0);
-                }
-                let i = nodes.binary_search_by_key(&number, |(n, _)| *n).unwrap_or_else(|i| i);
-                if mem::insert(&mut nodes, i, (number, weak)).is_err() {
-                    drop(nodes);
-                    drop(node);
-                    return Err(Error::NoMemory);
-                }
-            }
+        if let Err(err) = nodes.put(number, &node) {
+            drop(nodes);
+            drop(node);
+            return Err(err);
         }
         Ok(node)
     }
@@ -1059,7 +1043,9 @@ impl Inner {
                 node.pin();
             }
         }
+        let count = pinned.len();
         drop(pinned);
+        self.nodes.let_go(count);
         self.vol.cache.sync()?;
         if let Some(err) = failed {
             return Err(err);
@@ -1370,7 +1356,7 @@ fn assemble(
         upcase,
         ns: Mutex::new(scratch),
         space: Mutex::new(space),
-        nodes: Mutex::new(mem::vec()),
+        nodes: Nodes::new(),
         dirty: Mutex::new(mem::vec()),
         syncing: Mutex::new(()),
         log,
@@ -1585,7 +1571,8 @@ impl FileSystem for NtfsFs {
     }
 
     fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.nodes.forget_ended(wanted);
         self.inner.vol.cache.shrink(wanted);
-        nodes::shrink(&self.inner.nodes, wanted, NtfsNode::shrink);
+        self.inner.nodes.shrink(wanted, NtfsNode::shrink);
     }
 }

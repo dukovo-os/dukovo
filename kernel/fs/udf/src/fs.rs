@@ -7,14 +7,13 @@
 //! its ICB points to, and kept in a table while it is in use, so that
 //! each file has one node.
 
-use alloc::sync::Weak;
 use core::fmt;
 
 use radix_block::DeviceRef;
 use radix_block::cache::BlockCache;
-use radix_sync::Mutex;
-use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, Wanted, nodes};
+use radix_vfs::mem::{self, KArc, KBox};
+use radix_vfs::nodes::Nodes;
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, Wanted};
 
 use crate::format::{LongAd, ident, tag};
 use crate::node::{Entry, UdfNode, kind_of};
@@ -24,7 +23,7 @@ use crate::volume::Volume;
 pub(crate) struct Inner {
     pub(crate) cache: BlockCache,
     pub(crate) volume: KBox<Volume>,
-    nodes: Mutex<KVec<(u64, Weak<UdfNode, Alloc>)>>,
+    nodes: Nodes<u64, UdfNode>,
 }
 
 /// A UDF volume, mounted read-only.
@@ -44,7 +43,7 @@ impl UdfFs {
             return Err(Error::ReadOnly);
         }
         let root = volume.root;
-        let inner = mem::arc(Inner { cache, volume, nodes: Mutex::new(mem::vec()) })?;
+        let inner = mem::arc(Inner { cache, volume, nodes: Nodes::new() })?;
         let root = Inner::node_at(&inner, root)?;
         if root.kind() != Kind::Directory {
             return Err(Error::Corrupt);
@@ -68,9 +67,7 @@ impl Inner {
 
     /// The node in use for the file whose ICB is at byte `at`.
     fn live(&self, at: u64) -> Option<KArc<UdfNode>> {
-        let nodes = self.nodes.lock();
-        let i = nodes.binary_search_by_key(&at, |(k, _)| *k).ok()?;
-        nodes[i].1.upgrade()
+        self.nodes.find(at)
     }
 
     /// The node for the file whose ICB is `icb`: the one in use, or a new
@@ -82,22 +79,12 @@ impl Inner {
         }
         let entry = Entry::read(&this.volume, &this.cache, icb)?;
         let node = UdfNode::new(this, at, entry)?;
-        let weak = KArc::downgrade(&node);
         let mut nodes = this.nodes.lock();
-        match nodes.binary_search_by_key(&at, |(k, _)| *k) {
-            Ok(i) => match nodes[i].1.upgrade() {
-                // Another thread made it meanwhile: its node is the one.
-                Some(other) => return Ok(other),
-                None => nodes[i].1 = weak,
-            },
-            Err(_) => {
-                if nodes.len() == nodes.capacity() {
-                    nodes.retain(|(_, weak)| weak.strong_count() > 0);
-                }
-                let i = nodes.binary_search_by_key(&at, |(k, _)| *k).unwrap_or_else(|i| i);
-                mem::insert(&mut nodes, i, (at, weak))?;
-            }
+        if let Some(other) = nodes.find(at) {
+            // Another thread made it meanwhile: its node is the one.
+            return Ok(other);
         }
+        nodes.put(at, &node)?;
         Ok(node)
     }
 }
@@ -131,8 +118,9 @@ impl FileSystem for UdfFs {
     }
 
     fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.nodes.forget_ended(wanted);
         self.inner.cache.shrink(wanted);
-        nodes::shrink(&self.inner.nodes, wanted, UdfNode::shrink);
+        self.inner.nodes.shrink(wanted, UdfNode::shrink);
     }
 
     fn light_drops(&self) -> bool {

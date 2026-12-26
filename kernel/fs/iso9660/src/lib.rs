@@ -31,7 +31,6 @@
 
 #![cfg_attr(not(any(test, feature = "host")), no_std)]
 #![forbid(unsafe_code)]
-#![feature(allocator_ext)]
 #![feature(vec_push_within_capacity)]
 
 extern crate alloc;
