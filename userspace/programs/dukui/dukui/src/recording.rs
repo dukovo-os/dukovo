@@ -56,8 +56,8 @@ const LARGEST: u64 = 128 << 20;
 /// test or a preview of one does.
 pub(crate) const COMPONENT_ID: &str = "org.dukovo.test";
 
-/// What entered an app while it ran, by which the app is brought to the
-/// same state again.
+/// Holds what entered an app while it ran, by which the app is brought to
+/// the same state again.
 ///
 /// A test takes the one of its app with `TestApp::recording`, reads one
 /// that was saved with [`Recording::read`], and plays it with

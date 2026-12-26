@@ -337,7 +337,7 @@ where
     Entry::of(values.into_iter().map(spec).collect())
 }
 
-/// The commands a person uses most, as a row of their icons over the full
+/// Puts the commands a person uses most in a row of their icons over the full
 /// width of the menu, with a line under it: the first entry of a menu. Each
 /// has its label and its keys as its tooltip, and Left and Right go along
 /// the row. A command without an icon has no place in it.

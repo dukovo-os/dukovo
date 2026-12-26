@@ -36,11 +36,11 @@ struct Lookup {
 
 /// The names asked for last.
 #[derive(Default)]
-pub(super) struct Lookups(VecDeque<Lookup>);
+pub(in crate::bundles) struct Lookups(VecDeque<Lookup>);
 
 impl Lookups {
     /// Notes that `thread` asked for `name` at `time_ns`.
-    pub(super) fn note(&mut self, thread: u64, time_ns: u64, name: String) {
+    pub(in crate::bundles) fn note(&mut self, thread: u64, time_ns: u64, name: String) {
         if self.0.len() >= KEPT {
             self.0.pop_front();
         }
@@ -49,7 +49,7 @@ impl Lookups {
 
     /// The name that `thread` most likely connects to at `time_ns`: the
     /// last it asked for, else the only one any thread did.
-    pub(super) fn name(&self, thread: u64, time_ns: u64) -> Option<&str> {
+    pub(in crate::bundles) fn name(&self, thread: u64, time_ns: u64) -> Option<&str> {
         let fresh =
             |lookup: &&Lookup| lookup.time_ns <= time_ns && time_ns - lookup.time_ns <= FRESH_NS;
         if let Some(own) = self.0.iter().rev().filter(fresh).find(|l| l.thread == thread) {
@@ -91,7 +91,7 @@ pub(super) fn asked_name(bytes: &[u8]) -> Option<String> {
 /// A question for `name`, as the C library sends one, for tests here and
 /// of what reads the trace.
 #[cfg(test)]
-pub(super) fn question(name: &str) -> Vec<u8> {
+pub(in crate::bundles) fn question(name: &str) -> Vec<u8> {
     let mut bytes = vec![0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
     for label in name.split('.') {
         bytes.push(label.len() as u8);

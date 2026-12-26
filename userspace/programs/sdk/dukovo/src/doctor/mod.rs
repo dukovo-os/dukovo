@@ -26,15 +26,13 @@ use crate::cli::{Command, Given, Group, flag};
 use crate::key;
 use crate::packages;
 use crate::permissions;
+use crate::publish::note::Note;
 use crate::say::{Say, Tone, shown_path, wrap};
 use crate::times;
 use crate::work;
 
 use checks::{DeveloperKey, News, Row, Sdk, State};
 use computer::{Computer, System, ThisComputer};
-
-/// The characters of the key's public half that its row shows.
-const SHOWN_OF_A_KEY: usize = 12;
 
 /// `dukovo doctor`.
 pub const DOCTOR: Command = Command {
@@ -95,6 +93,8 @@ struct Found {
     /// What the test machines and their images take.
     machine_bytes: u64,
     key: Option<DeveloperKey>,
+    /// The apps published from here whose feeds end soon.
+    ending: Vec<Note>,
     app: Option<App>,
 }
 
@@ -114,10 +114,8 @@ struct Section {
 /// The developer's key, if there is one.
 fn developer_key(env: &Env) -> Result<Option<DeveloperKey>> {
     let Some(key) = key::on_this_computer(env)? else { return Ok(None) };
-    let public: Vec<char> = key.public.encoded().chars().take(SHOWN_OF_A_KEY).collect();
-    let groups: Vec<String> = public.chunks(4).map(|group| group.iter().collect()).collect();
     let copied = key.copied_on().map(|when| times::day(times::seconds(when)));
-    Ok(Some(DeveloperKey { shown: groups.join(" "), copied }))
+    Ok(Some(DeveloperKey { shown: key::short(&key.public), copied }))
 }
 
 /// The bytes of the files below `folder`, links not followed, and of those
@@ -204,6 +202,7 @@ fn find(env: &Env, computer: &dyn Computer) -> Result<Found> {
         sdk_bytes,
         machine_bytes: images.saturating_add(machines),
         key: developer_key(env)?,
+        ending: Note::ending(&env.home, i64::try_from(times::now()).unwrap_or(i64::MAX)),
         app,
     })
 }
@@ -243,6 +242,17 @@ fn sections(computer: &dyn Computer, found: &Found) -> Vec<Section> {
         Section { heading: "This computer".to_string(), rows },
         Section { heading: "Your key".to_string(), rows: vec![checks::key(found.key.as_ref())] },
     ];
+    if !found.ending.is_empty() {
+        let now = i64::try_from(times::now()).unwrap_or(i64::MAX);
+        let home = std::env::home_dir();
+        let row = |note: &Note| {
+            let day = times::day(note.expires.unsigned_abs());
+            let folder = shown_path(&note.project, home.as_deref());
+            checks::feed(&note.name, &day, note.expires <= now, &folder)
+        };
+        let rows = found.ending.iter().map(row).collect();
+        sections.push(Section { heading: "What you published".to_string(), rows });
+    }
     if let Some(app) = &found.app {
         let rows = vec![checks::bundle(&app.asks)];
         sections.push(Section { heading: app.folder.clone(), rows });
@@ -275,7 +285,9 @@ fn lines(say: Say, row: &Row) -> String {
         State::Good => Tone::Good,
         State::NotUsed => Tone::Faint,
         State::Broken => Tone::Bad,
-        State::Missing | State::Old | State::Slow | State::Low | State::NoCopy => Tone::Notice,
+        State::Missing | State::Old | State::Slow | State::Low | State::NoCopy | State::Ends => {
+            Tone::Notice
+        }
     };
     let word = row.state.word();
     let space = " ".repeat(STATE_COLUMN.saturating_sub(word.len()));

@@ -5,17 +5,18 @@
 //! 0730). Every program of Dukovo's on Rust's standard library forbids
 //! `unsafe` code, and calls what the standard library does not offer
 //! through this crate: signals, terminals, descriptors passed over a
-//! socket, a fork, folders reached without following links, the
-//! accounts' entries, local time, the C library's patterns, what is mounted where, a driver's
-//! card, the BMC's interface, mapped memory and accesses a test needs to
-//! happen, memory shared with the kernel by a file, the kernel's own
-//! interface, who connected to a local socket and who started it, the
-//! sockets of a network space the program holds, the
-//! descriptor numbers a shell keeps, jobs that borrow from the thread
-//! that waits for them, files and folders that change, and on Linux what
-//! the lab's Linux programs need. It is the one place in user space,
-//! beside the runtime, where such a call is written, so it is where a
-//! review of how a program meets the system starts.
+//! socket, a fork, folders reached without following links, the accounts'
+//! entries, local time, the C library's patterns, what is mounted where, a
+//! driver's card, the BMC's interface, mapped memory and accesses a test
+//! needs to happen, memory shared with the kernel by a file, the kernel's
+//! own interface, who connected to a local socket and who started it, the
+//! sockets of a network space the program holds, the descriptor numbers a
+//! shell keeps, the desktop a person is signed in to, jobs that borrow from
+//! the thread that waits for them, files and folders that change, what an
+//! app says of itself in its trace, and on Linux what the lab's Linux
+//! programs need. It is the one place in user space, beside the runtime,
+//! where such a call is written, so it is where a review of how a program
+//! meets the system starts.
 //!
 //! Each function takes descriptors as `AsFd` and gives new ones as
 //! `OwnedFd`, never as numbers, so that a program cannot close or use a
@@ -39,6 +40,8 @@ pub mod clock;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod deadline;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod desktop;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod device;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod dir;
@@ -56,6 +59,8 @@ pub mod kernel;
 pub mod lineage;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod marks;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod memory;
 #[cfg(any(target_os = "linux", target_os = "radix"))]

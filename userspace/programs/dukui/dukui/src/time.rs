@@ -84,7 +84,7 @@ pub use of_day::Time;
 pub use settings::{HourCycle, Measurement, Temperature, TimeSettings};
 pub use zone::TimeZone;
 
-/// Why a text is not a [`Date`], a [`Time`], a [`TimeZone`], a [`Weekday`]
+/// Says why a text is not a [`Date`], a [`Time`], a [`TimeZone`], a [`Weekday`]
 /// or an [`HourCycle`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {

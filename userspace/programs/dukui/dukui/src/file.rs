@@ -60,7 +60,7 @@ pub(crate) use path::is_name;
 pub use token::FileToken;
 pub use watch::FileChange;
 
-/// The most `read` takes into memory. A larger file is read in parts,
+/// Limits how much `read` takes into memory. A larger file is read in parts,
 /// through [`FileRef::open`].
 pub const READ_MOST: u64 = 1 << 30;
 
@@ -165,8 +165,8 @@ struct Inner {
     state: Mutex<State>,
 }
 
-/// The right to read or write one file, or a folder and everything in it
-/// (section 20.6). Cloning it is cheap, and it moves into tasks and onto
+/// Gives the right to read or write one file, or a folder and everything in
+/// it (section 20.6). Cloning it is cheap, and it moves into tasks and onto
 /// the pools like any value.
 ///
 /// Two are equal when they name the same file. A `FileRef` of a chosen or
@@ -672,7 +672,7 @@ fn read_whole(file: &File, size: u64, most: u64) -> Result<Vec<u8>, FileError> {
     }
 }
 
-/// What the system says of a file.
+/// Holds what the system says of a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileInfo {
     size: u64,

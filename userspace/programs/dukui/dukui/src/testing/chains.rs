@@ -22,8 +22,8 @@ use crate::chain::{Chain, DialogKind, Mark};
 use crate::ids::Address;
 use crate::{Model, Origin, Url};
 
-/// What one chain did: the commands that one command, or a `start`, set
-/// going.
+/// Records what one chain did: the commands that one command, or a `start`,
+/// set going.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ChainRecord {
@@ -52,7 +52,7 @@ pub struct ChainRecord {
     pub stricter: Vec<&'static str>,
 }
 
-/// A mark that a client's or a page's chain left on what it changed.
+/// Describes a mark that a client's or a page's chain left on what it changed.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ChainMark {
@@ -97,7 +97,7 @@ impl ChainRecord {
     }
 }
 
-/// An address the app opened outside itself.
+/// Holds an address the app opened outside itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenedLink {
     pub(crate) url: Url,

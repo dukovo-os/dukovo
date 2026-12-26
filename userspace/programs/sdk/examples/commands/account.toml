@@ -1,0 +1,14 @@
+format = 1
+prefix = "account"
+
+[commands.sign-in]
+description = "Signs in on the service's own page."
+uses = ["network.outbound"]
+
+[internal.password]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.answered]
+args = [{ name = "value", type = "result", of = "string" }]
+value = "value"

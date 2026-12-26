@@ -11,7 +11,7 @@
 
 use crate::value::Kind;
 
-/// A token that every app may name: a color of the spec's Foundations.
+/// Names a color of the theme that every app may use, by its purpose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Token {
     /// Body text.
@@ -65,9 +65,9 @@ pub enum Token {
     Label(NamedColor),
 }
 
-/// One of the twelve colors a theme defines for the person to choose from,
-/// for a calendar, a tag or a contact (`Token::Label`), in the theme
-/// file's order: its keys number them `label.1` to `label.12`.
+/// Names one of the twelve colors a theme defines for the person to choose from, for a calendar, a
+/// tag or a contact (`Token::Label`), in the theme file's order: its keys number them `label.1` to
+/// `label.12`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NamedColor {
     /// `label.1`.

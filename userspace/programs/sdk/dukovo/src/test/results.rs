@@ -7,13 +7,13 @@
 //! same way; its JSON is not stable. A test that writes to the terminal
 //! while it runs, as with `--nocapture`, puts its result on a later line.
 
+use crate::outside::add_line;
+
 /// The most tests kept: an app has some hundreds at most.
 const CASES_MOST: usize = 10_000;
 /// How many bytes are kept of the start of what a failed test wrote, which
 /// says what is wrong, and as many of its end.
 const OUTPUT_KEPT: usize = 8 * 1024;
-/// What stands for the lines between the two.
-const LEFT_OUT: &str = "[the middle is left out]\n";
 
 /// How a test ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +76,7 @@ impl Results {
             return None;
         }
         if let Some(case) = self.writing {
-            add(&mut self.cases[case].output, line);
+            add_line(&mut self.cases[case].output, line, OUTPUT_KEPT);
             return None;
         }
         if let Some((name, said)) =
@@ -129,26 +129,6 @@ impl Results {
         timed.truncate(most);
         timed
     }
-}
-
-/// Adds `line` to `output`, of which only the start and the end are kept.
-fn add(output: &mut String, line: &str) {
-    output.push_str(&line[..line.floor_char_boundary(OUTPUT_KEPT / 2)]);
-    output.push('\n');
-    if output.len() <= 2 * OUTPUT_KEPT {
-        return;
-    }
-    let from = output.find(LEFT_OUT).unwrap_or_else(|| {
-        let start = &output[..output.floor_char_boundary(OUTPUT_KEPT)];
-        let from = start.rfind('\n').map_or(0, |end| end + 1);
-        output.insert_str(from, LEFT_OUT);
-        from
-    });
-    let from = from + LEFT_OUT.len();
-    let over = output.floor_char_boundary(output.len() - OUTPUT_KEPT).max(from);
-    // Whole lines go.
-    let to = output[over..].find('\n').map_or(output.len(), |end| over + end + 1);
-    output.drain(from..to);
 }
 
 /// The result `said` begins with, and the time behind it: `ok <0.012s>`,
@@ -237,6 +217,7 @@ fn escaped(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::outside::LEFT_OUT;
 
     fn heard(text: &str) -> Results {
         let mut results = Results::default();

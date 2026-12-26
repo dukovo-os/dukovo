@@ -78,7 +78,7 @@ const TAKEN_BACK: &str = "Access was taken back.";
 const NOT_NOW: &str = "The app is not available now.";
 const CHANGED: &str = "The request changed; the person did not answer.";
 
-/// The person's answer to a card ([`TestApp::answer_card`]).
+/// Says how the person answers a card ([`TestApp::answer_card`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     /// They allow it.
@@ -87,7 +87,7 @@ pub enum Answer {
     Deny,
 }
 
-/// A card as the person is shown it ([`TestApp::card`]).
+/// Holds a card as the person is shown it ([`TestApp::card`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ShownCard {
@@ -104,7 +104,7 @@ pub struct ShownCard {
     pub relaxable: bool,
 }
 
-/// What a client's call was answered with.
+/// Holds what a client's call was answered with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CallResult {
     text: String,
@@ -167,7 +167,7 @@ struct Called {
     result: Option<CallResult>,
 }
 
-/// A client's call of a test ([`TestApp::mcp_call`]).
+/// Follows a client's call in a test ([`TestApp::mcp_call`]).
 #[derive(Debug)]
 pub struct TestCall {
     call: Rc<RefCell<Called>>,

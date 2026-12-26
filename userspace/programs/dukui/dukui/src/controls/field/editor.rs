@@ -79,10 +79,8 @@ pub struct Editor<C, G> {
     _commands: std::marker::PhantomData<fn() -> C>,
 }
 
-/// An editor showing `document`, whose changes send the command `make`
-/// gives for each [`Edit`]. The app applies it with
-/// [`TextDocument::apply`] and records the edit it gives back with
-/// `cx.undo`.
+/// Shows an editor of `document`. Each change sends the command `make` gives for each [`Edit`]. The
+/// app applies it with [`TextDocument::apply`] and records the edit it gives back with `cx.undo`.
 ///
 /// # Panics
 ///

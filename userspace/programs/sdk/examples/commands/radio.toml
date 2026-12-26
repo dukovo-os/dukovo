@@ -1,0 +1,11 @@
+format = 1
+prefix = "radio"
+
+[commands.add]
+description = "Adds a song to the playlist."
+
+[internal.changed]
+
+[internal.touched]
+args = [{ name = "value", type = "native" }]
+value = "value"

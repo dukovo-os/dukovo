@@ -189,8 +189,11 @@ pub fn cache_folder() -> PathBuf {
 
 /// `folder`, made if it is not there.
 fn made(folder: PathBuf) -> PathBuf {
-    // What cannot be made fails where the app uses it, with the reason.
-    if let Err(error) = std::fs::create_dir_all(&folder) {
+    // It nearly always is, and an app may ask for it at every save. What
+    // cannot be made fails where the app uses it, with the reason.
+    if !folder.is_dir()
+        && let Err(error) = std::fs::create_dir_all(&folder)
+    {
         log::info(format_args!("{} could not be made: {error}", folder.display()));
     }
     folder
@@ -397,11 +400,10 @@ impl App {
     /// no command held for it runs, and sends it as
     /// [`App::on_open`] sends its own, as the person's. So an app that a
     /// press on a notification started hears of the press, and an app
-    /// learns that one was closed, or that notifyd did not take it:
+    /// learns that one was closed, or that Dukovo did not take it:
     /// `.on_notification(ChatCommand::Notified)`.
     ///
-    /// With it, the app keeps a connection to notifyd for answers from its
-    /// start. The command is `#[command(internal)]`.
+    /// With it, the app listens for answers from its start. The command is `#[command(internal)]`.
     #[must_use]
     pub fn on_notification<G: Commands>(
         mut self,
@@ -497,6 +499,7 @@ impl App {
     /// return: its process ends once its last writes have, and the new
     /// version starts.
     pub fn launch(self) -> Result {
+        crate::marks::start();
         #[cfg(feature = "preview")]
         if crate::preview::launches() {
             return crate::preview::launch(self);

@@ -34,6 +34,11 @@ const CLOCK_TICK: Duration = Duration::from_secs(2);
 /// How far the clock of the other systems' files is behind at most: each
 /// counts at the beat of its timer, which is 15.6 ms on Windows.
 pub(crate) const FINE_TICK: Duration = Duration::from_millis(20);
+/// What is saved within this time of the last file is one change with it: an
+/// editor that saves all its files, or a tool that writes several. A file
+/// that changed this shortly before it was read may be half saved, as most
+/// programs empty a file and then write it.
+pub(crate) const QUIET: Duration = Duration::from_millis(50);
 
 /// What a file holds, as far as telling it from what it held before goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,29 +94,42 @@ struct Walked {
     lacks_one: bool,
 }
 
-/// The followed files as they were at the last look.
+/// What a look found, which is the last one once it is kept
+/// ([`Files::keep`]).
 #[derive(Debug)]
-pub(crate) struct Files {
-    followed: Followed,
+pub(crate) struct Found {
+    changes: Vec<Change>,
     held: BTreeMap<PathBuf, Held>,
     /// Those that are held only since [`Followed::files`] names them.
     named: BTreeSet<PathBuf>,
     folders: BTreeSet<PathBuf>,
     lacks_a_folder: bool,
     looked: SystemTime,
+    /// Whether a file changed less than [`QUIET`] before it was read, so
+    /// that who saves it may be halfway.
+    pub(crate) is_being_saved: bool,
+}
+
+/// The followed files as they were at the last look.
+#[derive(Debug)]
+pub(crate) struct Files {
+    followed: Followed,
+    last: Found,
 }
 
 impl Files {
     /// The files of `followed` as they are.
     pub(crate) fn new(followed: Followed) -> Result<Files> {
-        let mut files = Files {
-            followed,
+        let none = Found {
+            changes: Vec::new(),
             held: BTreeMap::new(),
             named: BTreeSet::new(),
             folders: BTreeSet::new(),
             lacks_a_folder: false,
             looked: SystemTime::now(),
+            is_being_saved: false,
         };
+        let mut files = Files { followed, last: none };
         files.look()?;
         Ok(files)
     }
@@ -127,14 +145,14 @@ impl Files {
     ) -> Result<Vec<Change>> {
         // What changed of the files followed until now is told, and what
         // the others hold is learned.
-        let known: BTreeSet<PathBuf> = self.held.keys().cloned().collect();
+        let known: BTreeSet<PathBuf> = self.last.held.keys().cloned().collect();
         let before = std::mem::replace(&mut self.followed, followed);
         let mut changes = self.look()?;
         let now = &self.followed;
         changes.retain(|Change { path, .. }| {
             // One that is named by itself from now on was met by no walk.
             let was_met = before.holds(path) && !now.files.contains(path);
-            let written = self.held.get(path).and_then(|held| held.written);
+            let written = self.last.held.get(path).and_then(|held| held.written);
             let is_newer =
                 written.zip(since(path)).is_some_and(|(at, since)| may_be_since(at, since));
             now.holds(path) && (known.contains(path) || was_met || is_newer)
@@ -150,30 +168,30 @@ impl Files {
     /// Whether the last look met `path` in one of the folders. It does not
     /// where a link to a folder is on the way, or where Git ignores it.
     pub(crate) fn met(&self, path: &Path) -> bool {
-        self.held.contains_key(path) && !self.named.contains(path)
+        self.last.held.contains_key(path) && !self.last.named.contains(path)
     }
 
     /// The folders the last look went through, whose notices say that the
     /// next one is worth it.
     pub(crate) fn folders(&self) -> &BTreeSet<PathBuf> {
-        &self.folders
+        &self.last.folders
     }
 
     /// Whether a followed folder was not there at the last look. Nothing gives
     /// notice when it comes back.
     pub(crate) fn lacks_a_folder(&self) -> bool {
-        self.lacks_a_folder
+        self.last.lacks_a_folder
     }
 
     /// Whether the sizes and times are not those of the last look, which
     /// stays the last.
     pub(crate) fn differ(&self) -> Result<bool> {
         let walked = self.followed.walk()?.files;
-        if walked.len() != self.held.len() {
+        if walked.len() != self.last.held.len() {
             return Ok(true);
         }
         Ok(walked.iter().any(|path| {
-            self.held.get(path).is_none_or(|held| {
+            self.last.held.get(path).is_none_or(|held| {
                 std::fs::metadata(path).is_ok_and(|meta| {
                     held.size != meta.len() || held.written != meta.modified().ok()
                 })
@@ -183,12 +201,26 @@ impl Files {
 
     /// The files that hold something else than at the last look, by path.
     pub(crate) fn look(&mut self) -> Result<Vec<Change>> {
+        let found = self.found()?;
+        Ok(self.keep(found))
+    }
+
+    /// Makes the look that `found` is of the last. Gives what changed.
+    pub(crate) fn keep(&mut self, mut found: Found) -> Vec<Change> {
+        let changes = std::mem::take(&mut found.changes);
+        self.last = found;
+        changes
+    }
+
+    /// Looks, and leaves the last look the last.
+    pub(crate) fn found(&self) -> Result<Found> {
         let now = SystemTime::now();
         let walked = self.followed.walk()?;
         let mut held = BTreeMap::new();
         let mut changes = Vec::new();
+        let mut is_being_saved = false;
         for path in walked.files {
-            let before = self.held.get(&path);
+            let before = self.last.held.get(&path);
             // One that went away since the walk is as one it did not meet.
             let Ok(meta) = std::fs::metadata(&path) else { continue };
             let (size, written) = (meta.len(), meta.modified().ok());
@@ -196,11 +228,12 @@ impl Files {
                 // Nothing can be added to the last time there is, which a
                 // file may have too.
                 let tick = written.and_then(|written| written.checked_add(CLOCK_TICK));
-                let settled = tick.is_some_and(|tick| tick < self.looked);
+                let settled = tick.is_some_and(|tick| tick < self.last.looked);
                 before.size == size && before.written == written && settled
             });
             let content = same.map_or_else(|| read(&path, size, written), |same| same.content);
             if before.is_none_or(|before| before.content != content) {
+                is_being_saved |= was_just_written(&path);
                 changes.push(Change {
                     path: path.clone(),
                     before: before.map(|before| before.content),
@@ -210,8 +243,10 @@ impl Files {
             }
             held.insert(path, Held { size, written, content });
         }
-        for (path, before) in &self.held {
+        for (path, before) in &self.last.held {
             if !held.contains_key(path) {
+                // Some editors move the file aside and write another.
+                is_being_saved |= path.parent().is_some_and(was_just_written);
                 let (before, after) = (Some(before.content), None);
                 changes.push(Change { path: path.clone(), before, after, saved: now });
             }
@@ -222,19 +257,22 @@ impl Files {
             self.followed.project_is_there()?;
         }
         changes.sort_by(|a, b| a.path.cmp(&b.path));
-        self.held = held;
-        self.named = walked.named;
-        self.folders = walked.folders;
-        self.lacks_a_folder = walked.lacks_one;
-        self.looked = now;
-        Ok(changes)
+        Ok(Found {
+            changes,
+            held,
+            named: walked.named,
+            folders: walked.folders,
+            lacks_a_folder: walked.lacks_one,
+            looked: now,
+            is_being_saved,
+        })
     }
 
     /// When a file whose time is `written` was saved, for a look at `now`.
     /// A file that was moved here brings the time it was written at, which
     /// may be long ago, and a clock elsewhere may be ahead.
     fn saved(&self, written: Option<SystemTime>, now: SystemTime) -> SystemTime {
-        written.filter(|written| (self.looked..=now).contains(written)).unwrap_or(now)
+        written.filter(|written| (self.last.looked..=now).contains(written)).unwrap_or(now)
     }
 }
 
@@ -330,6 +368,14 @@ fn is_there(folder: &Path) -> Result<()> {
     std::fs::read_dir(folder).context(|| format!("reading {}", folder.display())).map(drop)
 }
 
+/// Whether the file or folder at `path` changed less than [`QUIET`] ago. One
+/// whose clock is ahead of this computer's did not.
+fn was_just_written(path: &Path) -> bool {
+    let written = std::fs::metadata(path).and_then(|meta| meta.modified());
+    let age = written.ok().and_then(|written| SystemTime::now().duration_since(written).ok());
+    age.is_some_and(|age| age < QUIET)
+}
+
 /// The time by the clock that gives the files in `folder` theirs. For a folder
 /// that is shared it is that of another computer.
 pub(crate) fn now_in(folder: &Path) -> SystemTime {
@@ -409,6 +455,27 @@ mod tests {
         assert_eq!(files.look().unwrap(), []);
     }
 
+    #[test]
+    fn a_look_says_whether_a_file_is_being_saved_and_is_the_last_once_it_is_kept() {
+        let folder = Scratch::new("files-saving");
+        folder.write("src/main.rs", "one");
+        folder.write("src/a.rs", "one");
+        let mut files = Files::new(followed(&folder)).unwrap();
+        std::thread::sleep(2 * QUIET);
+        assert!(!files.found().unwrap().is_being_saved, "nothing changed");
+        let mut being_written = File::create(folder.at("src/main.rs")).unwrap();
+        let found = files.found().unwrap();
+        assert!(found.is_being_saved && found.changes.len() == 1);
+        std::io::Write::write_all(&mut being_written, b"two").unwrap();
+        std::thread::sleep(2 * QUIET);
+        let found = files.found().unwrap();
+        assert!(!found.is_being_saved, "it is saved by now");
+        assert_eq!(names(&folder, &files.keep(found)), ["src/main.rs"]);
+        assert_eq!(files.look().unwrap(), [], "the look that was kept is the last");
+        fs::rename(folder.at("src/a.rs"), folder.path().join("a.rs~")).unwrap();
+        assert!(files.found().unwrap().is_being_saved, "it is moved aside");
+    }
+
     /// A file that is open keeps its folder from being moved on Windows.
     #[cfg(unix)]
     #[test]
@@ -481,7 +548,8 @@ mod tests {
             }
             let followed = Followed { not: not.clone(), ..followed(&folder) };
             let files = Files::new(followed).unwrap();
-            let held: Vec<_> = files.held.keys().map(|path| path.file_name().unwrap()).collect();
+            let held: Vec<_> =
+                files.last.held.keys().map(|path| path.file_name().unwrap()).collect();
             assert_eq!(held, [".gitignore", "config.toml", ".gitignore", "kept.rs"]);
         }
     }
@@ -492,9 +560,9 @@ mod tests {
         folder.write(".gitignore", "*\n");
         folder.write("app/main.rs", "");
         let above = Followed { folders: vec![folder.path().join("app")], ..Followed::default() };
-        assert_eq!(Files::new(above.clone()).unwrap().held.len(), 1);
+        assert_eq!(Files::new(above.clone()).unwrap().last.held.len(), 1);
         folder.write(".git/index", "");
-        assert_eq!(Files::new(above).unwrap().held.len(), 0, "the repository's own does");
+        assert_eq!(Files::new(above).unwrap().last.held.len(), 0, "the repository's own does");
     }
 
     #[test]
@@ -630,11 +698,11 @@ mod tests {
     fn a_file_is_saved_at_its_time_unless_that_was_before_the_last_look() {
         let folder = Scratch::new("files-saved");
         let files = Files::new(followed(&folder)).unwrap();
-        let now = files.looked + Duration::from_secs(10);
-        let after = |seconds| files.looked + Duration::from_secs(seconds);
+        let now = files.last.looked + Duration::from_secs(10);
+        let after = |seconds| files.last.looked + Duration::from_secs(seconds);
         assert_eq!(files.saved(Some(after(4)), now), after(4));
         assert_eq!(files.saved(Some(after(11)), now), now, "a clock that is ahead");
-        assert_eq!(files.saved(Some(files.looked - CLOCK_TICK), now), now, "moved here");
+        assert_eq!(files.saved(Some(files.last.looked - CLOCK_TICK), now), now, "moved here");
         assert_eq!(files.saved(None, now), now);
     }
 

@@ -33,8 +33,11 @@ const PACKAGES: [&str; 2] = ["windowd", "dukui-driver"];
 /// as that of `dukui-window`.
 const FOLDER: &str = "target/sdk-watch-boot";
 
-/// What Increment does in the first version, and in the second.
-const ADDS: [&str; 2] = ["Increment => self.count += 1,", "Increment => self.count += 10,"];
+/// What Increment does in the counter that `dukui new` writes.
+pub(super) const INCREMENT: &str = "Increment => self.count += 1,";
+
+/// What it does in the first version, and in the second.
+const ADDS: [&str; 2] = [INCREMENT, "Increment => self.count += 10,"];
 
 /// The two versions' files on the disk.
 const VERSIONS: [&str; 2] = ["first.dkv", "second.dkv"];
@@ -157,11 +160,12 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     make_disk_of(ctx, disk, path, &PACKAGES, SCRIPT, &versions)
 }
 
-/// Has the counter's code `main` increment as `adds` says.
-fn with_increment(main: &Path, adds: &str) -> Result<(), String> {
+/// Has the counter's code `main`, as it was written, increment as `adds`
+/// says.
+pub(super) fn with_increment(main: &Path, adds: &str) -> Result<(), String> {
     let failed = |err| format!("{}: {err}", main.display());
     let code = std::fs::read_to_string(main).map_err(failed)?;
-    std::fs::write(main, code.replace(ADDS[0], adds)).map_err(failed)
+    std::fs::write(main, code.replace(INCREMENT, adds)).map_err(failed)
 }
 
 fn sdk_watch(vm: &mut Vm, case: &Case) -> Result<(), String> {
@@ -202,10 +206,10 @@ mod tests {
     #[test]
     fn the_counter_that_dukui_new_writes_says_what_the_versions_change() {
         let code =
-            include_str!("../../../../../userspace/programs/sdk/dukovo/templates/app/main.rs.in");
-        assert_eq!(code.matches(ADDS[0]).count(), 1);
+            include_str!("../../../../../userspace/programs/sdk/dukovo/templates/app/src/main.rs");
+        assert_eq!(code.matches(INCREMENT).count(), 1);
         let words =
-            include_str!("../../../../../userspace/programs/sdk/dukovo/templates/app/main.ftl.in");
+            include_str!("../../../../../userspace/programs/sdk/dukovo/templates/app/i18n/en-US/main.ftl");
         assert_eq!(words.matches("Count:").count(), 1);
     }
 

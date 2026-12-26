@@ -1,0 +1,17 @@
+format = 1
+prefix = "sharing"
+
+[commands.include-location]
+description = "Keeps the place a photo was taken."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.back-up]
+description = "Backs up new photos."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.favorites-only]
+description = "Shows only favorite photos."
+args = [{ name = "value", type = "bool" }]
+value = "value"

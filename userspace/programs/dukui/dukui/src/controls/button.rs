@@ -79,8 +79,8 @@ pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
 }
 
 impl<C, G: Commands> Button<C, G> {
-    /// The default button of its page or dialog: the spec draws it with
-    /// the hover blue around it.
+    /// The main button of its page or dialog, with a blue edge. Give each
+    /// only one.
     #[must_use]
     pub fn primary(mut self) -> Button<C, G> {
         self.primary = true;

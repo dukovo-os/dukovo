@@ -1,0 +1,10 @@
+format = 1
+prefix = "preferences"
+uses = ["cooking"]
+
+[commands.save-list]
+description = "Keeps a shopping list beside the settings."
+
+[internal.saved]
+args = [{ name = "value", type = "native" }]
+value = "value"

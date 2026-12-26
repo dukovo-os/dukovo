@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-/// An ISO 4217 currency: `Currency::EUR`, or one read from data with
+/// Names an ISO 4217 currency: `Currency::EUR`, or one read from data with
 /// [`Currency::code`]. Every code of ISO 4217's active list has a
 /// constant, funds codes, metals and `XXX` included.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

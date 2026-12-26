@@ -47,6 +47,7 @@ list is kept current instead.
 | smoltcp's own tests in CI, with its three UDP broadcast tests mended or changed for the kernel's patch (ADR 0182) | CI runs radix-net's tests, which drive the patched stack, but not the crate's own; those three already fail with the patch | Before the smoltcp patch goes upstream |
 | Trademark clearance of the project's name | The application for the name is filed; the clearance waits on its examination and a legal review, and the pre-releases do not wait for it | Before 1.0.0 |
 | DukUI and the crates it is made of on crates.io, the changed ones under names of their own, so that `cargo` alone and an editor resolve a new app's `dukui` (ADR 1241) | A person registers the names; until then `dukovo` gives Cargo the DukUI of the SDK | Before the first release of the SDK |
+| The signatures of Apple and Microsoft on `dukovo` and its windows for macOS and Windows (ADR 1255): until then each system warns before the first start | Each is bought in a person's or a company's name, and the key stays with them | A decision by the maintainers |
 
 ## Waiting on real hardware
 
@@ -638,6 +639,9 @@ These come from finished work; the releases themselves are in the
 | Boot test steps for a window server that stops answering (sessiond takes the front back after 500 ms), a screen session's keeper that dies (`ended: keeper` and the note) and a sessiond that hangs (consoled's own menu on a second Ctrl+Alt+Delete) | A name grants no signal (ADR 0214): no program a boot test can run, root's included, may stop or kill a screen session's processes or sessiond, so sessiond's and consoled's unit tests cover these | A test hook that stops or kills a named process in test images |
 | Muting the sound of the sessions behind a session in front (ADR 1125, ADR 1130) | The kernel's audio has one player for each output and programs write the OSS files directly, so audiod has no streams to mute | An audio mixer in the kernel's audio, or audiod taking over the writes |
 | Pairing a developer's computer with a Dukovo by a code, in place of SSH (ADR 1240) | SSH, which the person has, serves with nothing new to guard | Phase 27, with Settings' page for signing in from afar |
+| `ghcr.io/dukovo-os/sdk` for ARM64 computers (ADR 1255) | The test machine is x86-64 and would run there without the processor's help, which takes minutes for each start. `dukovo` itself has a program for ARM64 Linux | Dukovo on ARM64 |
+| Tests marked `#[dukui::test(machine)]` in this repository's own CI, on a runner that starts the SDK's test machine as an app's workflow does (ADR 1255) | `sdk-release.yml` tries it with each release; at each change, the boot tests `sdk-machine` and `sdk-develop` cover the machine and the way into it | A change to the machine that only a runner of GitHub's shows |
+| Immutable releases of `dukovo-os/setup-dukovo`, so that nobody can move the tag of one that an app's workflow names (ADR 1255) | It is a setting of that repository, which its owner turns on | Before the Action's first release |
 | CPU samples in `dukovo trace` | The kernel has no sampler; what an app asked of the system is all there without one | Phase 36, with the profiler |
 | Apps written in Swift, C#, TypeScript and Zig with DukUI (DukUI design, section 45.2) | Each needs a compiler or a runtime on Dukovo first | Phase 36 and after |
 

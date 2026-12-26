@@ -1,0 +1,13 @@
+format = 1
+prefix = "journey"
+
+[commands.open]
+description = "Opens the trip."
+
+[commands.plan]
+description = "Plans a trip."
+
+[commands.filters]
+description = "Shows or hides the filters."
+args = [{ name = "value", type = "bool" }]
+value = "value"

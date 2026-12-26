@@ -30,7 +30,7 @@ struct Loaded {
     zone: jiff::tz::TimeZone,
 }
 
-/// A time zone: the rules that say what a clock shows at an instant, and
+/// Names a time zone: the rules that say what a clock shows at an instant, and
 /// when its clocks change. It is a small number that names an entry in the
 /// time zone data, so it is copied and compared as one.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

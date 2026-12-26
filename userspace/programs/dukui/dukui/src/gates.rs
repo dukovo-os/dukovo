@@ -72,7 +72,7 @@ impl FromStr for Version {
     }
 }
 
-/// This DukUI's API version. It is 0.x until the SDK preview (ADR 1027).
+/// This DukUI's API version.
 pub const DUKUI: Version = Version::new(0, 1);
 
 /// One change in behavior that apps built against an older DukUI do not

@@ -3268,7 +3268,7 @@ fn every_view_is_forgotten_and_the_templates_have_a_folder() {
 }
 
 #[test]
-fn the_window_opens_high_enough_for_every_page_in_its_tree() {
+fn the_window_opens_with_every_group_of_its_tree_open() {
     let folder = Folder::with("", "");
     let mut app = TestApp::new(app(folder.files(), false));
     app.settle();
