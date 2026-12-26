@@ -288,8 +288,8 @@ impl Files for Later {
         self.on(|files| files.list(who, node))
     }
 
-    fn space(&mut self, who: Who) -> Result<Space, Errno> {
-        self.on(|files| files.space(who))
+    fn space(&mut self, who: Who, node: u64) -> Result<Space, Errno> {
+        self.on(|files| files.space(who, node))
     }
 
     fn end(&mut self) {

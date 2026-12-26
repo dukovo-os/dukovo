@@ -202,9 +202,9 @@ impl Places {
             }
             !is_over
         });
-        for way in ways {
+        for way in ways.into_iter().take(PLACES_MAX) {
             let is_there = held.iter().any(|held| held.way.address.is_same_place(&way.address));
-            if !is_there && held.len() < PLACES_MAX {
+            if !is_there {
                 self.put(&mut held, way, None, None);
             }
         }
@@ -284,7 +284,7 @@ impl Places {
             let old = held.remove(at);
             self.tree.take_away(old.id);
             kept = old.kept;
-        } else if held.len() >= PLACES_MAX {
+        } else if held.iter().filter(|held| !held.is_offered()).count() >= PLACES_MAX {
             opened.files.end();
             return Err(Why::Other(format!("there are {PLACES_MAX} places already")));
         }
@@ -309,13 +309,16 @@ impl Places {
     ///
     /// When there is none, or it cannot be written down.
     pub fn keep(&self, path: &str, name: Option<String>) -> Result<(), Why> {
+        // authd is asked before the others have to wait for this.
+        let way = self.held().iter().find(|held| held.path == path).map(|held| held.way.clone());
+        let Way { address, is_guest, .. } = way.ok_or(Why::NoPlace)?;
+        let signs_in = !is_guest && address.user.is_some();
+        let has_password =
+            signs_in.then(|| self.connector.secrets.is_kept(&password_of(&address))).flatten();
         let mut held = self.held();
         let there = held.iter_mut().find(|held| held.path == path).ok_or(Why::NoPlace)?;
         let name = name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty());
         let Way { address, at, is_guest } = there.way.clone();
-        let signs_in = !is_guest && address.user.is_some();
-        let has_password =
-            signs_in.then(|| self.connector.secrets.is_kept(&password_of(&address))).flatten();
         let kept = Kept { address, at, is_guest, has_password, name };
         if there.kept.as_ref() == Some(&kept) {
             return Ok(());

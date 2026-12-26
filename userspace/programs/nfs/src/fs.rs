@@ -36,7 +36,8 @@ use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use folder_server::{
-    Changes, FileAttr, FileType, Files, Kept, Links, Listed, Made, ROOT, Space, TimeOrNow, Who,
+    Changes, FileAttr, FileType, Files, Kept, Links, Listed, ListingBound, Made, ROOT, Space,
+    TimeOrNow, Who, is_name,
 };
 use libc::c_int;
 use nfsd::nfs::{Attrs, kind, op};
@@ -67,9 +68,6 @@ const FILE_SYNC: u32 = 2;
 
 /// How much unstable data a file keeps before it is committed.
 const KEEP_MAX: usize = 16 << 20;
-
-/// The most names a folder's listing holds.
-const LISTED_MAX: usize = 1 << 20;
 
 /// The size of a block as statfs gives it.
 const BLOCK: u64 = 4096;
@@ -1151,16 +1149,14 @@ impl Files for NfsFs {
         let most = self.client().max_read.min(1 << 17);
         let (mut listed, mut looks) = (Vec::new(), HashMap::new());
         let (mut cookie, mut verifier) = (0u64, [0u8; 8]);
-        // Every entry counts, `.` and `..` too, so that no server has the
-        // listing go on for good.
-        let mut entries = 0;
+        let mut said = ListingBound::default();
         loop {
             let mut ops = Ops::new();
             let w = ops.putfh(&fh).op(op::READDIR);
             w.u64(cookie).fixed(&verifier).u32(most / 4).u32(most);
             attrs::ask(w, attrs::LISTED);
             let results = self.run(&cred, &ops)?;
-            let before = entries;
+            let (mut entries, mut bytes) = (0, 0);
             let eof = (|| -> Result<_, Fail> {
                 let mut walk = results.walk();
                 walk.next(op::PUTFH)?;
@@ -1171,10 +1167,11 @@ impl Files for NfsFs {
                     let name = r.opaque(4096)?.to_vec();
                     let a = attrs::decode(r)?;
                     entries += 1;
-                    if name == b"." || name == b".." {
+                    let name = OsString::from_vec(name);
+                    if !is_name(&name) {
                         continue;
                     }
-                    let name = OsString::from_vec(name);
+                    bytes += name.len() + a.fh.len();
                     listed.push(Listed { name: name.clone(), kind: file_type(a.kind) });
                     // A server may leave a name's attributes out.
                     if a.error == 0 && !a.fh.is_empty() {
@@ -1184,11 +1181,9 @@ impl Files for NfsFs {
                 Ok(r.bool()?)
             })()
             .map_err(|fail| fail.errno())?;
-            if eof || entries == before {
+            said.add(entries, bytes)?;
+            if eof || entries == 0 {
                 break;
-            }
-            if entries > LISTED_MAX {
-                return Err(libc::EFBIG);
             }
             // A large folder is many answers, each with its own time.
             self.client().begin(Instant::now());
@@ -1197,8 +1192,8 @@ impl Files for NfsFs {
         Ok(listed)
     }
 
-    fn space(&mut self, who: Who) -> Result<Space, c_int> {
-        let fh = self.nodes.fh(ROOT)?;
+    fn space(&mut self, who: Who, node: u64) -> Result<Space, c_int> {
+        let fh = self.nodes.fh(node)?;
         self.begin();
         let cred = self.cred(who);
         let mut ops = Ops::new();

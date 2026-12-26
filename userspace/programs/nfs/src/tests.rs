@@ -299,7 +299,7 @@ fn attributes_are_set() {
     let grow = Changes { size: Some(8), ..Changes::default() };
     assert_eq!(fs.set(who, file.ino, &grow).unwrap().size, 8);
     assert_eq!(fs::read(dir.join("f")).unwrap(), b"0123\0\0\0\0");
-    let space = fs.space(who).unwrap();
+    let space = fs.space(who, ROOT).unwrap();
     assert!(space.blocks > 0 && space.name_max > 0, "{space:?}");
 }
 

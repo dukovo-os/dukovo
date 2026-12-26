@@ -15,6 +15,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use file_work::lines;
 use file_work::network::Secret;
@@ -23,6 +24,7 @@ use russh::keys::ssh_encoding::Encode;
 use russh::keys::ssh_key::known_hosts::{Entry, HostPatterns, Marker};
 use russh::keys::ssh_key::{Algorithm, PrivateKey, PublicKey};
 use serde::{Deserialize, Serialize};
+use sysapi::deadline::Deadline;
 
 /// The files that ssh(1) looks for keys in, in its order, but for the kinds
 /// that nothing here can sign with.
@@ -329,22 +331,27 @@ pub trait Keys {
 
 /// A connection to that process.
 pub struct Connection {
-    stream: BufReader<UnixStream>,
+    stream: UnixStream,
+    until: Instant,
 }
 
 impl Connection {
-    /// One by `stream`, whose other end the process has.
+    /// One by `stream`, whose other end the process has, for what is asked
+    /// and answered by `until`.
     #[must_use]
-    pub fn new(stream: UnixStream) -> Connection {
-        Connection { stream: BufReader::new(stream) }
+    pub fn new(stream: UnixStream, until: Instant) -> Connection {
+        Connection { stream, until }
     }
 }
 
 impl Keys for Connection {
     fn ask(&mut self, ask: Ask) -> Result<Say, String> {
         let failed = |error: io::Error| format!("the reader of SSH keys: {error}");
-        lines::write(self.stream.get_mut(), &ask).map_err(failed)?;
-        let said = lines::read(&mut self.stream).map_err(failed)?;
+        let left = self.until.saturating_duration_since(Instant::now());
+        let mut stream = Deadline::new(&self.stream, left).map_err(failed)?;
+        lines::write(&mut stream, &ask).map_err(failed)?;
+        // It says one line for each that it is asked, so none is left behind.
+        let said = lines::read(&mut BufReader::new(stream)).map_err(failed)?;
         said.ok_or_else(|| "the reader of SSH keys ended".into())
     }
 }

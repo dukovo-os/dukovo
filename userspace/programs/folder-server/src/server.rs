@@ -10,6 +10,7 @@
 use std::ffi::OsStr;
 use std::io;
 use std::os::fd::OwnedFd;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -24,7 +25,7 @@ use crate::listing;
 use crate::nodes::Node;
 use crate::place::{Place, Worker};
 use crate::tree::{Child, FolderId, PlaceId, Tree};
-use crate::{Changes, Errno, Listed, Made, ROOT, Who, dated, folder};
+use crate::{Changes, Errno, Listed, Made, ROOT, Who, dated, folder, is_name};
 
 /// The most bytes of one write.
 const WRITE_MAX: u32 = 1 << 20;
@@ -36,6 +37,9 @@ const FOLDERS_KEEP: Duration = Duration::from_secs(1);
 /// The number in a listing that says a name's node has no number yet, as
 /// libfuse's `FUSE_UNKNOWN_INO`.
 const NOT_NUMBERED: u64 = 0xffff_ffff;
+
+/// How long after an accept(2) that failed the next one is tried.
+const ACCEPT_AGAIN: Duration = Duration::from_secs(1);
 
 /// The most names of an answer: each takes 32 bytes or more of its 8 KiB.
 const LISTED_AT_ONCE: usize = 256;
@@ -77,6 +81,22 @@ pub fn serve(
     #[cfg(not(target_os = "radix"))]
     let mut session = Session::from_fd(server, connection, SessionACL::All);
     session.run()
+}
+
+/// The next connection to `listener`, however long that takes. What accept(2)
+/// fails with goes to `report`: a connection that ended before it was taken,
+/// or a moment without a free descriptor, ends no server.
+pub fn next_connection(listener: &UnixListener, report: fn(&str)) -> UnixStream {
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return stream,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                report(&format!("a connection was not taken: {error}"));
+                std::thread::sleep(ACCEPT_AGAIN);
+            }
+        }
+    }
 }
 
 struct Server {
@@ -225,12 +245,6 @@ fn read_on(
     }
     let names = listings.from(node, cursor).unwrap_or_default().iter().take(LISTED_AT_ONCE);
     Ok(names.enumerate().map(|(i, listed)| (cursor + i as i64 + 1, listed.clone())).collect())
-}
-
-/// Whether `name` can be a file's.
-fn is_name(name: &OsStr) -> bool {
-    let bytes = name.as_encoded_bytes();
-    !matches!(bytes, b"" | b"." | b"..") && !bytes.iter().any(|byte| matches!(byte, b'/' | 0))
 }
 
 fn who(request: &Request<'_>) -> Who {
@@ -588,9 +602,13 @@ impl Filesystem for Server {
         // The kernel waits for no answer to it.
         reply.ok();
         if let Ok(To::Place(place, ..)) = self.to(ino) {
+            let report = self.tree.report;
             place.always(move |worker| {
                 worker.ahead.closed(fh);
-                let _ = worker.files.close(fh);
+                if let Err(error) = worker.files.close(fh) {
+                    let error = io::Error::from_raw_os_error(error);
+                    report(&format!("the end of a file may not have been written: {error}"));
+                }
             });
         }
     }
@@ -646,7 +664,7 @@ impl Filesystem for Server {
 
     fn statfs(&mut self, req: &Request<'_>, ino: u64, reply: ReplyStatfs) {
         let who = who(req);
-        let work = move |worker: &mut Worker, _| worker.files.space(who);
+        let work = move |worker: &mut Worker, node| worker.files.space(who, node);
         self.at(ino, libc::EOPNOTSUPP, work, |done| match done {
             Ok(space) => reply.statfs(
                 space.blocks,

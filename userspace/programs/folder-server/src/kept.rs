@@ -13,8 +13,10 @@ use std::ffi::{OsStr, OsString};
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
-/// How many folders are kept, the newest.
+/// How many folders are kept, the newest, and how many files in all of them.
+/// The files of a larger folder are asked for one by one.
 const FOLDERS_MAX: usize = 16;
+const FILES_MAX: usize = 1 << 18;
 
 /// How long a folder is kept at the most, by who looks at its files one
 /// after the other all the while.
@@ -48,7 +50,15 @@ impl<K: Eq + Hash + Clone, V> Kept<K, V> {
     pub fn put(&mut self, folder: K, files: HashMap<OsString, V>) {
         let mut folders = std::mem::take(&mut self.folders);
         folders.retain(|_, folder| self.is_good(folder));
-        while folders.len() >= FOLDERS_MAX {
+        folders.remove(&folder);
+        if files.len() > FILES_MAX {
+            self.folders = folders;
+            return;
+        }
+        let count = |folders: &HashMap<K, Folder<V>>| -> usize {
+            folders.values().map(|folder| folder.files.len()).sum()
+        };
+        while folders.len() >= FOLDERS_MAX || count(&folders) + files.len() > FILES_MAX {
             let oldest = folders.iter().min_by_key(|(_, folder)| folder.since);
             let Some(oldest) = oldest.map(|(folder, _)| folder.clone()) else { break };
             folders.remove(&oldest);
@@ -137,5 +147,14 @@ mod tests {
         }
         assert_eq!(kept.folders.len(), FOLDERS_MAX);
         assert_eq!(kept.find(&0, OsStr::new("a")), None, "the oldest went");
+        let files = |count: usize| (0..count).map(|name| (name.to_string().into(), 0)).collect();
+        let first = OsStr::new("0");
+        kept.put(100, files(FILES_MAX / 2));
+        kept.put(101, files(FILES_MAX / 2));
+        assert_eq!(kept.folders.len(), 2, "large ones are counted by their files");
+        kept.put(102, files(1));
+        assert!(kept.find(&100, first).is_none() && kept.find(&101, first).is_some());
+        kept.put(101, files(FILES_MAX + 1));
+        assert!(kept.find(&101, first).is_none() && kept.find(&102, first).is_some());
     }
 }

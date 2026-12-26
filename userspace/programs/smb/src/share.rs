@@ -16,11 +16,12 @@
 //! that was lost is made again by the next call. A call that may be made
 //! twice is made once more when the connection was lost under it.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::time::Duration;
 
-use folder_server::ANSWER_MAX;
+use folder_server::{ANSWER_MAX, Known, ListingBound, is_name};
 use libc::c_int;
 use smb2::client::connection::{Connection, NegotiatedParams, ReconnectPolicy};
 use smb2::msg::close::CloseRequest;
@@ -54,10 +55,6 @@ const STALE_AFTER: Duration = Duration::from_secs(10);
 
 /// How long leaving the share may take.
 const LEAVE_WITHIN: Duration = Duration::from_secs(3);
-
-/// The most names a folder is listed with: a server that has no end of
-/// them would otherwise take all the memory.
-const ENTRIES_MAX: usize = 1 << 20;
 
 /// SET_INFO's `FileEndOfFileInformation` (MS-FSCC 2.4.14).
 const FILE_END_OF_FILE_INFORMATION: u8 = 20;
@@ -201,6 +198,8 @@ pub(crate) struct File {
     write: bool,
     /// The connection's generation that `id` is of.
     generation: u64,
+    /// By what the file is told from another at its path.
+    pub(crate) known: Known,
 }
 
 /// What an error of smb2 is as an errno.
@@ -310,13 +309,13 @@ fn sign_in(
 }
 
 /// The server's shares of files, by name, without its administrative
-/// ones (`C$`, `ADMIN$`), which smb2 leaves out.
+/// ones (`C$`, `ADMIN$`), which smb2 leaves out. It takes `within` at most.
 ///
 /// # Errors
 ///
 /// When the sign-in or the listing fails.
-pub fn shares(account: &Account) -> Result<Vec<ShareInfo>, Fault> {
-    let deadline = Instant::now() + ANSWER_MAX;
+pub fn shares(account: &Account, within: Duration) -> Result<Vec<ShareInfo>, Fault> {
+    let deadline = Instant::now() + within;
     let (rt, mut client) = sign_in(account, ANSWER_MAX, deadline)?;
     let mut shares = until(&rt, deadline, client.list_shares())
         .map_err(|error| Fault::Shares { server: account.addr.clone(), error })?;
@@ -325,23 +324,24 @@ pub fn shares(account: &Account) -> Result<Vec<ShareInfo>, Fault> {
 }
 
 impl Share {
-    /// Signs in and connects to the share `name`.
+    /// Signs in and connects to the share `name`, `within` that time.
     ///
     /// # Errors
     ///
     /// When the sign-in or the connection fails, or the share is a DFS
     /// namespace.
-    pub fn connect(account: &Account, name: &str) -> Result<Share, Fault> {
-        Share::connect_within(account, name, ANSWER_MAX)
+    pub fn connect(account: &Account, name: &str, within: Duration) -> Result<Share, Fault> {
+        Share::connect_and_wait(account, name, within, ANSWER_MAX)
     }
 
     /// [`Share::connect`], with calls that take `answer_max` at most.
-    pub(crate) fn connect_within(
+    pub(crate) fn connect_and_wait(
         account: &Account,
         name: &str,
+        within: Duration,
         answer_max: Duration,
     ) -> Result<Share, Fault> {
-        let deadline = Instant::now() + answer_max;
+        let deadline = Instant::now() + within;
         let (rt, mut client) = sign_in(account, answer_max, deadline)?;
         let tree = until(&rt, deadline, client.connect_share(name))
             .map_err(|error| Fault::Connect { share: name.to_string(), error })?;
@@ -465,12 +465,11 @@ impl Share {
             let opened = tree.open_directory_reader(conn.clone(), path);
             let mut reader = answer(answer_max, opened).await?;
             let mut entries = Vec::new();
+            let mut said = ListingBound::default();
             while let Some(batch) = answer(answer_max, reader.next_batch()).await? {
-                entries.extend(batch.into_iter().filter(|e| e.name != "." && e.name != ".."));
-                if entries.len() > ENTRIES_MAX {
-                    let message = format!("a folder of more than {ENTRIES_MAX} names");
-                    return Err(smb2::Error::InvalidData { message });
-                }
+                said.add(batch.len(), batch.iter().map(|entry| entry.name.len()).sum())
+                    .map_err(|_| smb2::Error::InvalidData { message: "no end of names".into() })?;
+                entries.extend(batch.into_iter().filter(|e| is_name(OsStr::new(&e.name))));
             }
             Ok(entries)
         })
@@ -520,7 +519,7 @@ impl Share {
                 options: FILE_OPEN_REPARSE_POINT,
                 attributes: FileAttributes::NORMAL,
             };
-            let file_id = create(conn, tree, path, asked).await?;
+            let (file_id, _) = create(conn, tree, path, asked).await?;
             let ioctl = IoctlRequest {
                 ctl_code: FSCTL_GET_REPARSE_POINT,
                 file_id,
@@ -549,17 +548,17 @@ impl Share {
     ) -> smb2::Result<File> {
         let asked = Create::file(write, disposition, read_only);
         let call = async |conn: &mut Connection, tree: &Tree| create(conn, tree, path, asked).await;
-        let id = if disposition == CreateDisposition::FileOpen {
+        let (id, known) = if disposition == CreateDisposition::FileOpen {
             let deadline = self.deadline();
             self.twice(Some(deadline), &call)?
         } else {
             self.single(&call)?
         };
-        Ok(File { id, write, generation: self.generation })
+        Ok(File { id, write, generation: self.generation, known })
     }
 
     /// Makes `call` on `file`. On a new session it is opened again first,
-    /// at `path`, where it is now.
+    /// at `path`, if it is still what is there.
     fn on_file<T>(
         &mut self,
         file: &mut File,
@@ -587,11 +586,16 @@ impl Share {
             let asked = Create::file(file.write, CreateDisposition::FileOpen, false);
             let opened = self
                 .once(Some(deadline), &async |conn, tree| create(conn, tree, path, asked).await);
-            file.id = opened.map_err(|err| match err.kind() {
+            let (id, now) = opened.map_err(|err| match err.kind() {
                 ErrorKind::NotFound => gone(),
                 _ => err,
             })?;
-            file.generation = self.generation;
+            if file.known.is_again(&now).is_err() {
+                // That another file is there is the error to tell.
+                let _ = self.once(Some(deadline), &async |conn, tree| close(conn, tree, id).await);
+                return Err(gone());
+            }
+            (file.id, file.generation) = (id, self.generation);
         }
         let id = file.id;
         self.once(Some(deadline), &async |conn, tree| call(conn, tree, id).await)
@@ -637,6 +641,10 @@ impl Share {
                 let part = &rest[..rest.len().min(most as usize)];
                 let at = offset.saturating_add(done as u64);
                 match write_piece(conn, tree, id, at, part).await {
+                    Ok(0) if done == 0 => {
+                        let message = "nothing of a write was written".into();
+                        return Err(smb2::Error::InvalidData { message });
+                    }
                     Ok(0) => break,
                     Ok(n) => done += n,
                     Err(err) if done == 0 => return Err(err),
@@ -754,7 +762,12 @@ async fn request(
 
 /// Opens `path`, whose characters that SMB2 forbids in names are mapped
 /// as macOS maps them (smb2's `encode_path`).
-async fn create(conn: &Connection, tree: &Tree, path: &str, asked: Create) -> smb2::Result<FileId> {
+async fn create(
+    conn: &Connection,
+    tree: &Tree,
+    path: &str,
+    asked: Create,
+) -> smb2::Result<(FileId, Known)> {
     let create = CreateRequest {
         requested_oplock_level: OplockLevel::None,
         impersonation_level: ImpersonationLevel::Impersonation,
@@ -771,7 +784,9 @@ async fn create(conn: &Connection, tree: &Tree, path: &str, asked: Create) -> sm
         create_contexts: vec![],
     };
     let body = request(conn, tree, Command::Create, &create, CreditCharge(1)).await?;
-    Ok(CreateResponse::unpack(&mut ReadCursor::new(&body))?.file_id)
+    let opened = CreateResponse::unpack(&mut ReadCursor::new(&body))?;
+    let (modified, created) = (opened.last_write_time.0, opened.creation_time.0);
+    Ok((opened.file_id, Known::new(Some(opened.end_of_file), Some(modified), Some(created))))
 }
 
 async fn close(conn: &Connection, tree: &Tree, file_id: FileId) -> smb2::Result<()> {

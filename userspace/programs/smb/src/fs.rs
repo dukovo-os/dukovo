@@ -23,8 +23,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use folder_server::{
-    Changes, Errno, FileAttr, FileType, Files, Kept, Links, Listed, Made, Paths, Space, TimeOrNow,
-    Who,
+    Changes, Errno, FileAttr, FileType, Files, Kept, Known, Links, Listed, Made, Paths, Space,
+    TimeOrNow, Who,
 };
 use smb2::msg::create::CreateDisposition;
 use smb2::pack::FileTime;
@@ -287,6 +287,12 @@ impl SmbFs {
         handle
     }
 
+    /// Notes what happens to node `node` wherever it is open.
+    fn note(&mut self, node: u64, happens: impl Fn(&mut Known)) {
+        let open = self.files.values_mut().filter(|open| open.node == node);
+        open.for_each(|open| happens(&mut open.file.known));
+    }
+
     /// Makes `call` on the open file `handle`, with the path its node has,
     /// by which it is opened again on a new session.
     fn on_file<T>(
@@ -373,11 +379,14 @@ impl Files for SmbFs {
         }
         self.changes(node);
         if let Some(size) = changes.size {
+            self.note(node, |known| known.resizes(size));
             self.set_size(&path, changes.handle, size)?;
         }
         self.set_marks(&path, changes)?;
-        let now = self.stat(&path)?;
-        Ok(FileAttr { ino: node, ..now })
+        let info = self.share.stat(&path).map_err(failed)?;
+        let now = Known::new(Some(info.size), Some(info.modified.0), Some(info.created.0));
+        self.note(node, |known| known.is_now(&now));
+        Ok(FileAttr { ino: node, ..self.of_info(&info) })
     }
 
     fn read_link(&mut self, _: Who, node: u64) -> Result<Vec<u8>, Errno> {
@@ -443,6 +452,9 @@ impl Files for SmbFs {
         if old == new {
             return Ok(());
         }
+        if self.paths.is_within(to.0, from) {
+            return Err(libc::EINVAL);
+        }
         self.name_changes(from.0, from.1);
         self.name_changes(to.0, to.1);
         self.share.rename(&old, &new, replace).map_err(failed)?;
@@ -458,6 +470,7 @@ impl Files for SmbFs {
         let path = self.path(node)?;
         let disposition = if flags & libc::O_TRUNC != 0 && write {
             self.changes(node);
+            self.note(node, |known| known.resizes(0));
             CreateDisposition::FileOverwrite
         } else {
             CreateDisposition::FileOpen
@@ -506,12 +519,20 @@ impl Files for SmbFs {
 
     fn write(&mut self, handle: u64, offset: u64, data: &[u8]) -> Result<u32, Errno> {
         let node = self.files.get(&handle).ok_or(libc::EBADF)?.node;
+        let end = offset.checked_add(data.len() as u64).ok_or(libc::EFBIG)?;
         self.changes(node);
-        self.on_file(handle, |share, file, path| share.write(file, path, offset, data))
+        self.note(node, |known| known.writes(end));
+        let written =
+            self.on_file(handle, |share, file, path| share.write(file, path, offset, data))?;
+        self.note(node, |known| known.wrote(offset + u64::from(written)));
+        Ok(written)
     }
 
     fn sync(&mut self, handle: u64) -> Result<(), Errno> {
-        self.on_file(handle, Share::flush)
+        self.on_file(handle, Share::flush)?;
+        let node = self.files.get(&handle).ok_or(libc::EBADF)?.node;
+        self.note(node, Known::is_saved);
+        self.files.get_mut(&handle).ok_or(libc::EBADF)?.file.known.is_whole()
     }
 
     fn close(&mut self, handle: u64) -> Result<(), Errno> {
@@ -534,7 +555,7 @@ impl Files for SmbFs {
         Ok(listed)
     }
 
-    fn space(&mut self, _: Who) -> Result<Space, Errno> {
+    fn space(&mut self, _: Who, _: u64) -> Result<Space, Errno> {
         let info = self.share.space().map_err(failed)?;
         let block = info.bytes_per_sector.saturating_mul(info.sectors_per_unit).max(512);
         let free = info.free_bytes / u64::from(block);

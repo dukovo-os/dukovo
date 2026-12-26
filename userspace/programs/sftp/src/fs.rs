@@ -15,8 +15,12 @@
 //! what the server would allow. The server decides in the end.
 //!
 //! A connection that was lost is made again by the next call, and the open
-//! files with it, by their paths. What may be done twice is done again when
-//! the connection was lost under it.
+//! files with it, by their paths, if they are still the same ([`Known`]).
+//! What may be done twice is done again when the connection was lost under
+//! it.
+//!
+//! A server without OpenSSH's `fsync` is not told to save a file, and a sync
+//! asks it nothing: the protocol has no other word for it.
 //!
 //! Nothing is logged. An `EIO` is mostly the server's `FAILURE`, whose
 //! reason is in the server's own log, and `ENOTCONN` says that the
@@ -29,20 +33,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use folder_server::{
-    ANSWER_MAX, Changes, Errno, FileAttr, FileType, Files, Kept, Links, Listed, Made, Paths, ROOT,
-    Space, TimeOrNow, Who, is_lost,
+    ANSWER_MAX, Changes, Errno, FileAttr, FileType, Files, Kept, Known, Links, Listed,
+    ListingBound, Made, Paths, ROOT, Space, TimeOrNow, Who, is_lost, is_name,
 };
 
 use crate::client::{Client, Stream};
 use crate::wire::{Attrs, Name, open};
-
-/// The most names of a folder, and the most bytes of them: a server that
-/// sends more is not listed to its end.
-const LISTED_MAX: usize = 1 << 20;
-const LISTED_BYTES_MAX: usize = 64 << 20;
-
-/// The longest name the kernel takes, FUSE's `FUSE_NAME_MAX`.
-const NAME_MAX: usize = 1024;
 
 /// After this long without an answer, a call that may not be made twice
 /// first makes sure that the connection is there.
@@ -74,6 +70,7 @@ struct Open {
     connection: u64,
     /// The `OPEN` flags it was opened with.
     flags: u32,
+    known: Known,
 }
 
 /// A folder of an SFTP server.
@@ -102,6 +99,8 @@ pub struct SftpFs<S: Server> {
     last_handle: u64,
     /// Where links may lead; anywhere if none.
     links: Option<Links>,
+    /// The node that was looked at last, and what it was.
+    looked: Option<(u64, Attrs)>,
 }
 
 fn kind_of(mode: u32) -> FileType {
@@ -142,11 +141,9 @@ fn seconds(time: TimeOrNow) -> u32 {
     u32::try_from(since.as_secs()).unwrap_or(u32::MAX)
 }
 
-/// Whether a name the server sent can be a file's.
-fn is_name(name: &[u8]) -> bool {
-    !matches!(name, b"" | b"." | b"..")
-        && name.len() <= NAME_MAX
-        && !name.iter().any(|byte| matches!(byte, b'/' | 0))
+/// What `attrs` say of an open file.
+fn known(attrs: &Attrs) -> Known {
+    Known::new(attrs.size, attrs.times.map(|(_, modified)| modified.into()), None)
 }
 
 /// Reads the names in an open folder that can be files'.
@@ -156,14 +153,10 @@ fn read_names<S: Stream>(
     answer_max: Duration,
 ) -> Result<Vec<Name>, Errno> {
     let mut names = Vec::new();
-    let (mut count, mut bytes) = (0, 0);
+    let mut said = ListingBound::default();
     while let Some(more) = client.readdir(handle)? {
-        count += more.len();
-        bytes += more.iter().map(|name| name.name.len()).sum::<usize>();
-        if count > LISTED_MAX || bytes > LISTED_BYTES_MAX {
-            return Err(libc::EOVERFLOW);
-        }
-        names.extend(more.into_iter().filter(|name| is_name(&name.name)));
+        said.add(more.len(), more.iter().map(|name| name.name.len()).sum())?;
+        names.extend(more.into_iter().filter(|name| is_name(OsStr::from_bytes(&name.name))));
         client.begin(Instant::now() + answer_max);
     }
     Ok(names)
@@ -173,7 +166,7 @@ impl<S: Server> SftpFs<S> {
     /// The folder `top` of `server`, a path there that is relative to the
     /// home folder of the account signed in. Its files are shown as
     /// `shown`'s, and what a listing said of them is kept for `keeps`, which
-    /// is also how long the kernel may keep it.
+    /// is also how long the kernel may keep it. All is there by `until`.
     ///
     /// # Errors
     ///
@@ -184,8 +177,8 @@ impl<S: Server> SftpFs<S> {
         top: PathBuf,
         shown: Who,
         keeps: Duration,
+        until: Instant,
     ) -> Result<SftpFs<S>, Errno> {
-        let until = Instant::now() + ANSWER_MAX;
         let mut client = Client::new(server.connect(until)?, until)?;
         let asked = top.into_os_string().into_vec();
         let top = client.realpath(if asked.is_empty() { b"." } else { &asked })?;
@@ -213,6 +206,7 @@ impl<S: Server> SftpFs<S> {
             open: HashMap::new(),
             last_handle: 0,
             links: None,
+            looked: None,
         })
     }
 
@@ -308,14 +302,24 @@ impl<S: Server> SftpFs<S> {
         let connection = self.connection;
         let open = self.open.get(&handle).ok_or(libc::EBADF)?;
         if open.connection != connection {
-            let (node, flags) = (open.node, open.flags);
+            let (node, flags, mut was) = (open.node, open.flags, open.known);
             // What it was may be gone from its path meanwhile.
             let stale = |error| if error == libc::ENOENT { libc::ESTALE } else { error };
             let path = self.path(node).map_err(stale)?;
-            let opened = self.once(until, |client| client.open(&path, flags, Attrs::default()));
+            let opened = self.once(until, |client| {
+                let handle = client.open(&path, flags, Attrs::default())?;
+                match client.fstat(&handle).and_then(|now| was.is_again(&known(&now))) {
+                    Ok(()) => Ok(handle),
+                    Err(error) => {
+                        // Why it is not the file is the error to tell.
+                        let _ = client.close(&handle);
+                        Err(error)
+                    }
+                }
+            });
             let open = self.open.get_mut(&handle).ok_or(libc::EBADF)?;
             open.handle = opened.map_err(stale)?;
-            open.connection = connection;
+            (open.connection, open.known) = (connection, was);
         }
         let handle = self.open.get(&handle).ok_or(libc::EBADF)?.handle.clone();
         self.once(until, |client| call(client, &handle))
@@ -357,15 +361,17 @@ impl<S: Server> SftpFs<S> {
         self.changed(folder);
     }
 
-    /// Lets go of what a listing said of node `node`.
+    /// Lets go of what a listing or a look said of node `node`.
     fn changed(&mut self, node: u64) {
+        self.looked = self.looked.filter(|(looked, _)| *looked != node);
         if let Some((folder, name)) = self.paths.place(node) {
             self.kept.changed(|listed| *listed == folder, name);
         }
     }
 
     /// The attributes of node `node`, of what the server says.
-    fn attr(&self, node: u64, attrs: &Attrs) -> FileAttr {
+    fn attr(&mut self, node: u64, attrs: &Attrs) -> FileAttr {
+        self.looked = Some((node, *attrs));
         let mode = attrs.mode.unwrap_or(libc::S_IFREG | 0o600);
         let is_anothers = self.signed_in.zip(attrs.owner).is_some_and(|(me, (uid, _))| me != uid);
         let mut perm = mode & 0o7777;
@@ -452,12 +458,37 @@ impl<S: Server> SftpFs<S> {
         }
     }
 
+    /// Why writing `length` bytes to node `node` failed: OpenSSH says no more
+    /// than `FAILURE` of a disk that is full.
+    fn why_not_written(&mut self, error: Errno, node: u64, length: u64) -> Errno {
+        if error != libc::EIO || !self.client.extensions().statvfs {
+            return error;
+        }
+        let Ok(path) = self.path(node) else { return error };
+        let room = self.twice(|client| client.statvfs(&path));
+        let is_full = room.is_ok_and(|room| room.available.saturating_mul(room.block) < length);
+        if is_full { libc::ENOSPC } else { error }
+    }
+
     /// Keeps a file that this connection opened as `flags` say.
-    fn keep_open(&mut self, node: u64, handle: Vec<u8>, flags: u32) -> u64 {
+    fn keep_open(&mut self, node: u64, handle: Vec<u8>, flags: u32, known: Known) -> u64 {
         self.last_handle += 1;
         let connection = self.connection;
-        self.open.insert(self.last_handle, Open { node, handle, connection, flags });
+        self.open.insert(self.last_handle, Open { node, handle, connection, flags, known });
         self.last_handle
+    }
+
+    /// What was said of node `node` just now, since the kernel looks at a
+    /// file before it opens it.
+    fn seen(&mut self, node: u64) -> Option<Attrs> {
+        let kept = self.paths.place(node).and_then(|(folder, name)| self.kept.find(&folder, name));
+        kept.copied().or(self.looked.filter(|(looked, _)| *looked == node).map(|(_, attrs)| attrs))
+    }
+
+    /// Notes what happens to node `node` wherever it is open.
+    fn note(&mut self, node: u64, happens: impl Fn(&mut Known)) {
+        let open = self.open.values_mut().filter(|open| open.node == node);
+        open.for_each(|open| happens(&mut open.known));
     }
 
     /// What `changes` ask of a file that is `before`, as SFTP says it.
@@ -511,6 +542,8 @@ impl<S: Server> Files for SftpFs<S> {
         let attrs = Self::new_attrs(changes, &before);
         if attrs != Attrs::default() {
             self.changed(node);
+            let length = attrs.size.or(before.size).unwrap_or(0);
+            self.note(node, |known| known.resizes(length));
             if let Some(handle) = handle {
                 self.on_file(handle, |client, handle| client.fsetstat(handle, attrs))?;
             } else {
@@ -523,6 +556,7 @@ impl<S: Server> Files for SftpFs<S> {
             }
         }
         let after = self.ask(node, handle)?;
+        self.note(node, |open| open.is_now(&known(&after)));
         Ok(self.attr(node, &after))
     }
 
@@ -589,6 +623,9 @@ impl<S: Server> Files for SftpFs<S> {
         to: (u64, &OsStr),
         replace: bool,
     ) -> Result<(), Errno> {
+        if self.paths.is_within(to.0, from) {
+            return Err(libc::EINVAL);
+        }
         let (source, target) = (self.path_in(from.0, from.1)?, self.path_in(to.0, to.1)?);
         let may_replace = replace && self.client.extensions().posix_rename;
         let done = self.single(|client| {
@@ -622,20 +659,29 @@ impl<S: Server> Files for SftpFs<S> {
         let is_cut = flags & libc::O_TRUNC != 0;
         if is_cut {
             self.changed(node);
+            self.note(node, |known| known.resizes(0));
         }
-        let handle = self.twice(|client| {
+        let seen = self.seen(node).filter(|_| !is_cut);
+        let (handle, attrs) = self.twice(|client| {
             let handle = client.open(&path, asked, Attrs::default())?;
             // `TRUNC` goes only with `CREAT`, which would make a file that
             // another has just removed.
             let empty = Attrs { size: Some(0), ..Attrs::default() };
-            if is_cut && let Err(error) = client.fsetstat(&handle, empty) {
-                // The error of the change is the one to tell.
-                let _ = client.close(&handle);
-                return Err(error);
+            let cut = if is_cut { client.fsetstat(&handle, empty) } else { Ok(()) };
+            let attrs = match seen {
+                Some(seen) => Ok(seen),
+                None => cut.and_then(|()| client.fstat(&handle)),
+            };
+            match attrs {
+                Ok(attrs) => Ok((handle, attrs)),
+                Err(error) => {
+                    // The error of the change or the look is the one to tell.
+                    let _ = client.close(&handle);
+                    Err(error)
+                }
             }
-            Ok(handle)
         })?;
-        Ok(self.keep_open(node, handle, asked))
+        Ok(self.keep_open(node, handle, asked, known(&attrs)))
     }
 
     fn create(
@@ -671,7 +717,7 @@ impl<S: Server> Files for SftpFs<S> {
         let (handle, attrs) =
             done.map_err(|error| if is_exclusive { self.taken(error, &path) } else { error })?;
         let file = self.given(folder, name, &attrs);
-        Ok((file, self.keep_open(file.ino, handle, open_flags(flags))))
+        Ok((file, self.keep_open(file.ino, handle, open_flags(flags), known(&attrs))))
     }
 
     fn read(&mut self, handle: u64, offset: u64, size: u32) -> Result<Vec<u8>, Errno> {
@@ -680,19 +726,23 @@ impl<S: Server> Files for SftpFs<S> {
 
     fn write(&mut self, handle: u64, offset: u64, data: &[u8]) -> Result<u32, Errno> {
         let length = u32::try_from(data.len()).map_err(|_| libc::EINVAL)?;
+        let end = offset.checked_add(length.into()).ok_or(libc::EFBIG)?;
         let node = self.open.get(&handle).ok_or(libc::EBADF)?.node;
         self.changed(node);
-        self.on_file(handle, |client, handle| client.write(handle, offset, data))?;
+        self.note(node, |known| known.writes(end));
+        let written = self.on_file(handle, |client, handle| client.write(handle, offset, data));
+        written.map_err(|error| self.why_not_written(error, node, length.into()))?;
+        self.note(node, |known| known.wrote(end));
         Ok(length)
     }
 
     fn sync(&mut self, handle: u64) -> Result<(), Errno> {
-        self.on_file(
-            handle,
-            |client, handle| {
-                if client.extensions().fsync { client.fsync(handle) } else { Ok(()) }
-            },
-        )
+        self.on_file(handle, |client, handle| {
+            if client.extensions().fsync { client.fsync(handle) } else { Ok(()) }
+        })?;
+        let node = self.open.get(&handle).ok_or(libc::EBADF)?.node;
+        self.note(node, Known::is_saved);
+        self.open.get_mut(&handle).ok_or(libc::EBADF)?.known.is_whole()
     }
 
     fn close(&mut self, handle: u64) -> Result<(), Errno> {
@@ -721,11 +771,11 @@ impl<S: Server> Files for SftpFs<S> {
         Ok(listed)
     }
 
-    fn space(&mut self, _: Who) -> Result<Space, Errno> {
+    fn space(&mut self, _: Who, node: u64) -> Result<Space, Errno> {
         if !self.client.extensions().statvfs {
             return Ok(Space::default());
         }
-        let path = self.path(ROOT)?;
+        let path = self.path(node)?;
         let room = self.twice(|client| client.statvfs(&path))?;
         let short = |size: u64| u32::try_from(size).unwrap_or(u32::MAX);
         Ok(Space {

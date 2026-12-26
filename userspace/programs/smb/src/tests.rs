@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use folder_server::{Changes, Errno, FileAttr, FileType, Files, KEEPS, Made, ROOT, Who};
+use folder_server::{
+    ANSWER_MAX, Changes, Errno, FileAttr, FileType, Files, KEEPS, Made, ROOT, Who,
+};
 
 use crate::share::{Account, Share};
 use crate::{Shown, SmbFs, shares};
@@ -96,7 +98,7 @@ impl Server {
 
     fn files(&self, answer_max: Duration) -> SmbFs {
         let account = self.account(smbd::testing::PASSWORD);
-        let mut share = Share::connect_within(&account, "Docs", answer_max).unwrap();
+        let mut share = Share::connect_and_wait(&account, "Docs", ANSWER_MAX, answer_max).unwrap();
         // Every call that may not be repeated looks first.
         share.stale_after = Duration::ZERO;
         let shown = Shown { uid: WHO.uid, gid: WHO.gid, file_mode: 0o644, dir_mode: 0o755 };
@@ -149,7 +151,7 @@ fn files_are_made_written_read_listed_and_cut() {
     assert_eq!((cut.size, cut.perm), (5, 0o444));
     assert_eq!(files.attributes(WHO, made.ino).unwrap().size, 5);
     files.close(handle).unwrap();
-    let space = files.space(WHO).unwrap();
+    let space = files.space(WHO, ROOT).unwrap();
     assert!(space.blocks >= space.free && space.block >= 512);
     files.end();
 }
@@ -181,13 +183,13 @@ fn renaming_replaces_only_when_asked_and_what_is_removed_is_gone() {
 #[test]
 fn a_wrong_password_is_refused_and_a_server_that_is_not_there_is_lost() {
     let server = Server::new("refused");
-    let refused = Share::connect(&server.account("wrong"), "Docs").err().unwrap();
+    let refused = Share::connect(&server.account("wrong"), "Docs", ANSWER_MAX).err().unwrap();
     assert!(refused.is_refused() && !refused.is_lost(), "{refused}");
-    let listed = shares(&server.account(smbd::testing::PASSWORD)).unwrap();
+    let listed = shares(&server.account(smbd::testing::PASSWORD), ANSWER_MAX).unwrap();
     assert!(listed.iter().any(|share| share.name == "Docs"));
     let unused = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let account = Account { addr: unused.to_string(), ..server.account("any") };
-    let lost = Share::connect(&account, "Docs").err().unwrap();
+    let lost = Share::connect(&account, "Docs", ANSWER_MAX).err().unwrap();
     assert!(lost.is_lost() && !lost.is_refused(), "{lost}");
 }
 
@@ -201,8 +203,15 @@ fn a_server_that_restarted_is_reached_again_with_the_open_files() {
     assert_eq!(files.read(handle, 0, 100).unwrap(), b"still here");
     fs::remove_file(server.folder.join("doomed")).unwrap();
     assert_eq!(files.read(doomed, 0, 1), Err(libc::ESTALE));
+    let (_, other) = create(&mut files, ROOT, "other", b"one");
+    fs::write(server.folder.join("other"), b"another").unwrap();
+    server.relay.restart();
+    assert_eq!(files.read(other, 0, 10), Err(libc::ESTALE), "it is not what was open");
+    files.remove(WHO, ROOT, name("other"), false).unwrap();
     server.relay.restart();
     assert_eq!(files.write(handle, 0, b"STILL").unwrap(), 5);
+    assert_eq!(files.sync(handle), Err(libc::EIO), "some was written before");
+    assert_eq!(files.sync(handle), Ok(()));
     server.relay.restart();
     files.make(WHO, ROOT, name("after"), Made::Folder, 0o755).unwrap();
     assert_eq!(names(&mut files, ROOT), ["after", "open"]);

@@ -10,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use file_work::lines;
 use file_work::network::Secret;
@@ -105,10 +105,10 @@ impl Authd for Link {
         }
     }
 
-    fn keys(&self) -> Result<Box<dyn Keys + Send>, String> {
+    fn keys(&self, until: Instant) -> Result<Box<dyn Keys + Send>, String> {
         let (ours, theirs) = UnixStream::pair().map_err(|error| error.to_string())?;
         self.ask(&Asked::Keys, &[theirs.as_fd()])?;
-        Ok(Box::new(Connection::new(ours)))
+        Ok(Box::new(Connection::new(ours, until)))
     }
 }
 

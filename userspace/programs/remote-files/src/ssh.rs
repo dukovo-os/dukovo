@@ -124,7 +124,7 @@ impl Meeting {
             Algorithm::Ecdsa { .. } => "ECDSA".into(),
             other => other.to_string(),
         };
-        Err(Trouble::HostKey { fingerprint, kind })
+        Err(Trouble::HostKey { fingerprint, kind, has_another: had().next().is_some() })
     }
 }
 
@@ -161,6 +161,18 @@ fn kinds(known: &[Met]) -> Vec<Algorithm> {
     first
 }
 
+/// What let the person in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LetIn {
+    /// Nothing that they know: the computer asked for nothing, or took a key
+    /// that is not sealed.
+    Freely,
+    /// The password.
+    ByPassword,
+    /// The passphrase of the key in this file.
+    ByPassphrase(String),
+}
+
 /// Signs by asking for it.
 struct Signer<'a, K: Keys> {
     keys: &'a mut K,
@@ -168,6 +180,8 @@ struct Signer<'a, K: Keys> {
     passphrase: &'a dyn Fn(&str) -> Option<Secret>,
     /// Whether the key is sealed and what was tried did not open it.
     sealed: Option<bool>,
+    /// Whether a passphrase opened it.
+    is_opened: bool,
 }
 
 /// Why there is no signature.
@@ -210,7 +224,10 @@ impl<K: Keys> Signer<'_, K> {
             let has_tried = passphrase.is_some();
             let (file, data) = (self.file.to_owned(), data.to_vec());
             match self.keys.ask(Ask::Sign { file, data, passphrase }).map_err(NotSigned)? {
-                Say::Signed(signature) => return Ok(signature),
+                Say::Signed(signature) => {
+                    self.is_opened = has_tried;
+                    return Ok(signature);
+                }
                 Say::Sealed if !has_tried => {
                     passphrase = (self.passphrase)(self.file);
                     if passphrase.is_none() {
@@ -234,9 +251,9 @@ async fn sign_in<K: Keys + Send>(
     session: &mut client::Handle<Meeting>,
     who: &Who<'_>,
     keys: &mut K,
-) -> Result<(), Trouble> {
+) -> Result<LetIn, Trouble> {
     let mut methods = match session.authenticate_none(who.user).await.map_err(lost)? {
-        AuthResult::Success => return Ok(()),
+        AuthResult::Success => return Ok(LetIn::Freely),
         AuthResult::Failure { remaining_methods, .. } => remaining_methods,
     };
     let mut sealed = None;
@@ -248,12 +265,14 @@ async fn sign_in<K: Keys + Send>(
         for key in own {
             let Ok(public) = PublicKey::from_openssh(&key.public) else { continue };
             let passphrase = who.passphrase;
-            let mut signer = Signer { keys, file: &key.file, passphrase, sealed: None };
+            let mut signer =
+                Signer { keys, file: &key.file, passphrase, sealed: None, is_opened: false };
             let done =
                 session.authenticate_publickey_with(who.user, public, None, &mut signer).await;
-            let is_sealed = signer.sealed;
+            let (is_sealed, is_opened) = (signer.sealed, signer.is_opened);
             match done {
-                Ok(AuthResult::Success) => return Ok(()),
+                Ok(AuthResult::Success) if is_opened => return Ok(LetIn::ByPassphrase(key.file)),
+                Ok(AuthResult::Success) => return Ok(LetIn::Freely),
                 Ok(AuthResult::Failure { remaining_methods, .. }) => methods = remaining_methods,
                 Err(why) => match is_sealed {
                     Some(is_wrong) => {
@@ -278,12 +297,12 @@ async fn sign_in<K: Keys + Send>(
     if methods.contains(&MethodKind::Password) {
         let done = session.authenticate_password(who.user, password.0.as_str()).await;
         match done.map_err(lost)? {
-            AuthResult::Success => return Ok(()),
+            AuthResult::Success => return Ok(LetIn::ByPassword),
             AuthResult::Failure { .. } => return Err(Trouble::SignIn { is_wrong: true }),
         }
     }
     if methods.contains(&MethodKind::KeyboardInteractive) {
-        return converse(session, who.user, password).await;
+        return converse(session, who.user, password).await.map(|()| LetIn::ByPassword);
     }
     Err(Trouble::Failed(Why::Refused))
 }
@@ -337,7 +356,7 @@ fn lost(error: russh::Error) -> Trouble {
 }
 
 /// Connects by `stream` to the SFTP server of the computer that is `name` in
-/// `known_hosts`, by `until`.
+/// `known_hosts`, by `until`. Tells what let the person in.
 ///
 /// # Errors
 ///
@@ -348,7 +367,7 @@ pub fn connect<K: Keys + Send>(
     who: &Who<'_>,
     keys: &mut K,
     until: Instant,
-) -> Result<SshStream, Trouble> {
+) -> Result<(SshStream, LetIn), Trouble> {
     let known = match keys.ask(Ask::Met(name.into())).map_err(Trouble::other)? {
         Say::Met(known) => known,
         other => return Err(Trouble::other(format!("no keys of the computer but {other:?}"))),
@@ -378,7 +397,7 @@ pub fn connect<K: Keys + Send>(
                 other => return Err(Trouble::other(format!("not written down: {other:?}"))),
             }
         }
-        sign_in(&mut session, who, keys).await?;
+        let by = sign_in(&mut session, who, keys).await?;
         let mut channel = session.channel_open_session().await.map_err(lost)?;
         channel.request_subsystem(true, "sftp").await.map_err(lost)?;
         loop {
@@ -391,12 +410,12 @@ pub fn connect<K: Keys + Send>(
                 Some(_) => {}
             }
         }
-        Ok((session, channel.into_stream()))
+        Ok((session, channel.into_stream(), by))
     };
-    let (session, stream) = runtime
+    let (session, stream, by) = runtime
         .block_on(async { timeout_at(until.into(), connected).await })
         .unwrap_or(Err(Trouble::Failed(Why::NoAnswer)))?;
-    Ok(SshStream { runtime, stream, until, _session: session })
+    Ok((SshStream { runtime, stream, until, _session: session }, by))
 }
 
 /// The stream to a computer's SFTP server. The connection ends with it.

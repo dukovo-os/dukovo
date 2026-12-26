@@ -24,7 +24,7 @@ const FAST: Duration = Duration::from_millis(100);
 const SLOW: Duration = Duration::from_millis(300);
 
 /// How long what was read ahead is good for: another computer may write to
-/// the file at any time.
+/// the file at any time, and so may a program here by another name of it.
 const GOOD: Duration = Duration::from_secs(10);
 
 /// How many open files have something read ahead at once.
@@ -282,7 +282,7 @@ mod tests {
         fn list(&mut self, _: Who, _: u64) -> Result<Vec<Listed>, Errno> {
             unreachable!()
         }
-        fn space(&mut self, _: Who) -> Result<Space, Errno> {
+        fn space(&mut self, _: Who, _: u64) -> Result<Space, Errno> {
             unreachable!()
         }
         fn end(&mut self) {

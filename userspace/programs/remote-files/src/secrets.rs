@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use file_work::network::{Address, Secret};
 
@@ -28,12 +29,13 @@ pub trait Authd: Send + Sync {
     /// Removes what is kept under `name`, if anything is.
     fn forget(&self, name: &str);
 
-    /// Starts the reader of the person's SSH keys.
+    /// Starts the reader of the person's SSH keys, for what is asked of it by
+    /// `until`.
     ///
     /// # Errors
     ///
     /// Why it was not started, in words for a log.
-    fn keys(&self) -> Result<Box<dyn Keys + Send>, String>;
+    fn keys(&self, until: Instant) -> Result<Box<dyn Keys + Send>, String>;
 }
 
 /// The passwords. A clone has the same ones.

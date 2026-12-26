@@ -99,7 +99,7 @@ impl Home {
     }
 
     fn folder(&self) -> SftpFs<Way> {
-        SftpFs::new(self.way(), "top".into(), DANA, Duration::from_secs(60)).unwrap()
+        SftpFs::new(self.way(), "top".into(), DANA, Duration::from_secs(60), soon()).unwrap()
     }
 
     fn how(&self) -> MutexGuard<'_, Shared> {
@@ -225,7 +225,7 @@ fn an_error_in_the_middle_of_a_long_read_leaves_nothing_on_the_way() {
     home.how().how.refuses = Some((kind::READ, status::PERMISSION_DENIED));
     assert_eq!(files.read(handle, 0, 4 << 20), Err(libc::EACCES));
     home.how().how.refuses = Some((kind::WRITE, status::FAILURE));
-    assert_eq!(files.write(handle, 0, &pattern(4 << 20)), Err(libc::EIO));
+    assert_eq!(files.write(handle, 0, &pattern(4 << 20)), Err(libc::ENOSPC));
     // An answer left over would be taken for this one.
     home.how().how.refuses = None;
     assert_eq!(files.read(handle, 0, 100).unwrap(), pattern(100));
@@ -423,7 +423,7 @@ fn room_is_told_and_data_made_to_last_where_the_server_can() {
         let handle = open_file(&mut files, "f", libc::O_WRONLY);
         home.asked();
         files.sync(handle).unwrap();
-        let space = files.space(DANA).unwrap();
+        let space = files.space(DANA, ROOT).unwrap();
         if is_plain {
             assert_eq!(space, Space::default());
             assert!(home.asked().is_empty());
@@ -510,10 +510,10 @@ fn the_folder_is_one_that_is_there_from_the_home_folder_on() {
     let home = Home::new(How::default());
     home.put("f", b"");
     for (top, error) in [("top/f", libc::ENOTDIR), ("none", libc::ENOENT)] {
-        let folder = SftpFs::new(home.way(), top.into(), DANA, Duration::ZERO);
+        let folder = SftpFs::new(home.way(), top.into(), DANA, Duration::ZERO, soon());
         assert_eq!(folder.err(), Some(error), "{top}");
     }
-    let mut files = SftpFs::new(home.way(), PathBuf::new(), DANA, Duration::ZERO).unwrap();
+    let mut files = SftpFs::new(home.way(), PathBuf::new(), DANA, Duration::ZERO, soon()).unwrap();
     assert_eq!(files.list(DANA, ROOT).unwrap()[0].name, "top");
 }
 
@@ -622,6 +622,71 @@ fn a_lost_connection_is_made_again_with_the_open_files() {
     fs::remove_file(home.on_disk("g")).unwrap();
     assert_eq!(files.write(written, 0, b"x"), Err(libc::ESTALE));
     assert!(files.list(DANA, ROOT).is_ok());
+}
+
+#[test]
+fn another_file_at_the_path_is_not_read_on_after_a_lost_connection() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    let names = ["same", "longer", "newer"];
+    names.iter().for_each(|name| home.put(name, b"12"));
+    // What was just looked at is not asked for again as it is opened.
+    let node = node(&mut files, "same");
+    home.asked();
+    let same = files.open(DANA, node, libc::O_RDONLY).unwrap();
+    assert_eq!(home.asked(), [kind::OPEN]);
+    let [longer, newer] = ["longer", "newer"].map(|file| open_file(&mut files, file, 0));
+    home.put("longer", b"123");
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    let file = fs::File::options().write(true).open(home.on_disk("newer")).unwrap();
+    file.set_modified(hour_ago).unwrap();
+    home.how().how.drops = true;
+    assert_eq!(files.read(longer, 0, 2), Err(libc::ESTALE));
+    assert_eq!(files.read(newer, 0, 2), Err(libc::ESTALE));
+    assert_eq!(files.read(same, 0, 2), Ok(b"12".to_vec()));
+}
+
+#[test]
+fn what_was_not_saved_before_the_connection_was_lost_is_not_called_saved() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    home.put("f", b"");
+    let written = open_file(&mut files, "f", libc::O_WRONLY);
+    files.write(written, 0, b"ab").unwrap();
+    files.sync(written).unwrap();
+    home.how().how.drops = true;
+    assert_eq!(files.sync(written), Ok(()), "it was saved before");
+    files.write(written, 2, b"cd").unwrap();
+    home.how().how.drops = true;
+    files.write(written, 4, b"ef").unwrap();
+    assert_eq!(files.sync(written), Err(libc::EIO));
+    assert_eq!(files.sync(written), Ok(()), "it is told once");
+    assert_eq!(home.data("f"), b"abcdef");
+}
+
+#[test]
+fn a_disk_that_is_full_is_called_that() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    home.put("f", b"");
+    let written = open_file(&mut files, "f", libc::O_WRONLY);
+    home.how().how.refuses = Some((kind::WRITE, status::FAILURE));
+    // The server has 50 blocks of 512 bytes.
+    assert_eq!(files.write(written, 0, &pattern(25_601)), Err(libc::ENOSPC));
+    assert_eq!(files.write(written, 0, &pattern(25_600)), Err(libc::EIO));
+}
+
+#[test]
+fn a_folder_is_not_moved_into_itself() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    fs::create_dir_all(home.on_disk("d/e")).unwrap();
+    let folder = node(&mut files, "d");
+    let inner = files.look_up(DANA, folder, name("e")).unwrap().ino;
+    home.asked();
+    let moved = files.rename(DANA, (ROOT, name("d")), (inner, name("f")), true);
+    assert_eq!(moved, Err(libc::EINVAL));
+    assert!(home.asked().is_empty(), "the server is not asked");
 }
 
 #[test]

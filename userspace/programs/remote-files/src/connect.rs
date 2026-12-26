@@ -4,27 +4,34 @@
 //! Connecting to a place on another computer: finding the computer, signing
 //! in to it, and the files it then has.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
-use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use file_work::network::{Address, Kind, Secret, Share, Why};
-use folder_server::{ANSWER_MAX, FileType, Files, KEEPS, ROOT};
+use folder_server::{ANSWER_MAX, FileType, Files, KEEPS, ROOT, is_name};
 use sftp::SftpFs;
 use smb::{Account, Fault, Shown, SmbFs};
 
 use crate::keys::Keys;
 use crate::secrets::{Secrets, passphrase_of, password_of};
-use crate::ssh::{self, SshStream};
+use crate::ssh::{self, LetIn, SshStream};
 use crate::trouble::Trouble;
 
 /// How long one address of a computer is tried, and how many are.
 const TRY: Duration = Duration::from_secs(5);
 const ADDRESSES_MAX: usize = 4;
+
+/// How long a computer that did not take a name is asked whether it lets
+/// guests in.
+const GUESTS_WITHIN: Duration = Duration::from_secs(5);
 
 /// How long the name that a computer was found by is the first that is looked
 /// for: longer than somebody takes to type a password.
@@ -43,7 +50,7 @@ pub struct Way {
 }
 
 /// What the person said for this one time.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Given<'a> {
     /// The password, which is not known otherwise yet.
     pub password: Option<&'a Secret>,
@@ -51,6 +58,9 @@ pub struct Given<'a> {
     pub passphrase: Option<(&'a str, &'a Secret)>,
     /// The fingerprint of the key that is the computer's.
     pub host_key: Option<&'a str>,
+    /// Whether the password or the passphrase let the person in. It is known
+    /// to be right only then: a computer may ask for neither.
+    pub is_right: Cell<bool>,
 }
 
 /// A place that was connected to.
@@ -113,10 +123,35 @@ fn names(host: &str, seen: Option<IpAddr>, found: Option<&str>) -> Vec<String> {
     names
 }
 
+/// The first addresses of `name`, if the name servers give them by `until`.
+/// They have no time limit of their own to be set here, so a thread waits for
+/// them, and ends with their answer.
+fn addresses(name: &str, port: u16, until: Instant) -> Vec<SocketAddr> {
+    let (told, heard) = channel();
+    let name = name.to_owned();
+    thread::spawn(move || {
+        let found = (name.as_str(), port).to_socket_addrs();
+        let found: Vec<_> = found.into_iter().flatten().take(ADDRESSES_MAX).collect();
+        // Nobody waits for it any more if it comes too late.
+        let _ = told.send(found);
+    });
+    heard.recv_timeout(left(until)).unwrap_or_default()
+}
+
+fn left(until: Instant) -> Duration {
+    until.saturating_duration_since(Instant::now())
+}
+
 /// A name to sign in to Windows with, and the domain it is of, from
 /// `DOMAIN\name`. A name with an `@` has its domain in itself.
 fn split_domain(user: &str) -> (&str, &str) {
     user.split_once('\\').map_or(("", user), |(domain, user)| (domain, user))
+}
+
+/// Whether a share of this name can be a folder beside the others: the name
+/// is what another computer says.
+fn can_be_shown(share: &str) -> bool {
+    is_name(OsStr::new(share)) && !share.chars().any(char::is_control)
 }
 
 /// What the trouble with a server of SMB is.
@@ -150,13 +185,16 @@ impl Connector {
         let before = self.found.of(&address.host, Instant::now());
         let mut why = Why::NoComputer;
         for name in names(&address.host, way.at, before.as_deref()) {
-            let Ok(found) = (name.as_str(), port).to_socket_addrs() else { continue };
-            for at in found.take(ADDRESSES_MAX) {
-                let left = until.saturating_duration_since(Instant::now()).min(TRY);
-                if left.is_zero() {
+            let found = addresses(&name, port, until);
+            if left(until).is_zero() {
+                return Err(Why::NoAnswer);
+            }
+            for at in found {
+                let within = left(until).min(TRY);
+                if within.is_zero() {
                     return Err(Why::NoAnswer);
                 }
-                match TcpStream::connect_timeout(&at, left) {
+                match TcpStream::connect_timeout(&at, within) {
                     Ok(stream) => {
                         self.found.note(&address.host, &name, Instant::now());
                         return Ok((stream, name));
@@ -172,7 +210,7 @@ impl Connector {
         Err(why)
     }
 
-    /// Connects to the place that `way` leads to.
+    /// Connects to the place that `way` leads to, in [`ANSWER_MAX`].
     ///
     /// # Errors
     ///
@@ -184,8 +222,9 @@ impl Connector {
             Kind::Smb => {
                 let account = self.account(way, given, until)?;
                 let share = way.address.folder.first().ok_or(Trouble::Failed(Why::NoFolder))?;
-                let share = smb::Share::connect(&account, share)
+                let share = smb::Share::connect(&account, share, left(until))
                     .map_err(|fault| smb_trouble(&fault, way.is_guest))?;
+                given.is_right.set(true);
                 let (protocol, is_encrypted) = (share.protocol(), share.is_encrypted());
                 let (uid, gid) = (self.owner.uid, self.owner.gid);
                 let shown = Shown { uid, gid, file_mode: 0o600, dir_mode: 0o700 };
@@ -199,8 +238,13 @@ impl Connector {
                 drop(stream);
                 let host = way.address.host.clone();
                 let target = nfs::Target { host, port: way.address.port, names: Vec::new() };
-                let within = Some(ANSWER_MAX);
-                let options = nfs::Options { addr, within, hard: false, ..Default::default() };
+                let options = nfs::Options {
+                    addr,
+                    within: Some(ANSWER_MAX),
+                    begins_within: Some(left(until)),
+                    hard: false,
+                    ..Default::default()
+                };
                 let connected = nfs::connect(&target, &options, &nfs::caller());
                 let (client, root) = connected.map_err(|error| {
                     Trouble::Failed(match error {
@@ -218,7 +262,7 @@ impl Connector {
             Kind::Sftp => {
                 let first = Some(self.ssh(way, given, until)?);
                 let way = Ssh { connector: self.clone(), way: way.clone(), first };
-                let files = SftpFs::new(way, "/".into(), self.owner, KEEPS);
+                let files = SftpFs::new(way, "/".into(), self.owner, KEEPS, until);
                 let files = files.map_err(Trouble::of)?.seen_at(seen_at.unwrap_or_default());
                 let home = files.home().iter().filter(|name| *name != OsStr::new("/"));
                 let home = home.map(|name| name.to_str().map(str::to_owned));
@@ -254,7 +298,7 @@ impl Connector {
         let address = &way.address;
         let user = address.user.as_deref().ok_or(Trouble::SignIn { is_wrong: false })?;
         let (stream, _) = self.reach(way, until).map_err(Trouble::Failed)?;
-        let mut keys = self.secrets.authd().keys().map_err(Trouble::other)?;
+        let mut keys = self.secrets.authd().keys(until).map_err(Trouble::other)?;
         let passphrase = |file: &str| match given.passphrase {
             Some((given, passphrase)) if given == file => Some(passphrase.clone()),
             _ => self.secrets.get(&passphrase_of(file)),
@@ -267,7 +311,13 @@ impl Connector {
             passphrase: &passphrase,
             trusted: given.host_key,
         };
-        ssh::connect(stream, &address.known_name(), &who, &mut keys, until)
+        let (stream, by) = ssh::connect(stream, &address.known_name(), &who, &mut keys, until)?;
+        given.is_right.set(match by {
+            LetIn::Freely => false,
+            LetIn::ByPassword => given.password.is_some(),
+            LetIn::ByPassphrase(file) => given.passphrase.is_some_and(|(given, _)| given == file),
+        });
+        Ok(stream)
     }
 
     /// What the computer that `way` leads to shares. All that one of NFS or
@@ -284,12 +334,14 @@ impl Connector {
             return Ok(vec![Share { address: way.address.clone(), name, note }]);
         }
         let account = self.account(way, given, until)?;
-        let shares = smb::shares(&account).map_err(|fault| smb_trouble(&fault, way.is_guest))?;
+        let shares = smb::shares(&account, left(until))
+            .map_err(|fault| smb_trouble(&fault, way.is_guest))?;
+        given.is_right.set(true);
         let share = |share: smb::ShareInfo| {
             let address = Address { folder: vec![share.name.clone()], ..way.address.clone() };
             Share { address, name: share.name, note: share.comment }
         };
-        Ok(shares.into_iter().map(share).collect())
+        Ok(shares.into_iter().filter(|share| can_be_shown(&share.name)).map(share).collect())
     }
 
     /// Whether the computer lets guests in. Only SMB has them.
@@ -299,11 +351,11 @@ impl Connector {
             return false;
         }
         let way = Way { is_guest: true, ..way.clone() };
-        let until = Instant::now() + ANSWER_MAX;
+        let until = Instant::now() + GUESTS_WITHIN;
         let Ok(account) = self.account(&way, &Given::default(), until) else { return false };
         match way.address.folder.first() {
-            Some(share) => smb::Share::connect(&account, share).is_ok(),
-            None => smb::shares(&account).is_ok(),
+            Some(share) => smb::Share::connect(&account, share, left(until)).is_ok(),
+            None => smb::shares(&account, left(until)).is_ok(),
         }
     }
 }
@@ -393,6 +445,19 @@ mod tests {
         assert_eq!(names("nas", None, Some("10.0.0.7")), ["nas", "nas.local"]);
         assert_eq!(names("nas.example.org", None, None), ["nas.example.org"]);
         assert_eq!(names("fe80::1", None, None), ["fe80::1"]);
+    }
+
+    #[test]
+    fn a_share_is_a_folder_only_by_a_name_that_is_one() {
+        assert!(["media", "Dana's files", "C$", "..."].into_iter().all(can_be_shown));
+        assert!(!["", "..", "a/b", "a\0", "a\x1b[2J"].into_iter().any(can_be_shown));
+    }
+
+    #[test]
+    fn a_name_that_no_server_answers_for_is_waited_for_in_time() {
+        let local = addresses("127.0.0.1", 445, Instant::now() + ANSWER_MAX);
+        assert_eq!(local, [SocketAddr::from(([127, 0, 0, 1], 445))]);
+        assert!(addresses("127.0.0.1", 445, Instant::now()).len() <= 1, "it does not wait");
     }
 
     #[test]

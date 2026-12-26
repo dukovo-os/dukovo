@@ -11,6 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use file_work::network::{
     Address, Ask, Connect, Kept, KeptList, Place, Say, Secret, SignIn, State, Typed, Why,
@@ -47,11 +48,11 @@ impl Authd for Person {
         self.keyring.lock().unwrap().remove(name);
     }
 
-    fn keys(&self) -> Result<Box<dyn Keys + Send>, String> {
+    fn keys(&self, until: Instant) -> Result<Box<dyn Keys + Send>, String> {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let reader = Reader::new(self.ssh.clone());
         thread::spawn(move || serve(&reader, &theirs));
-        Ok(Box::new(Connection::new(ours)))
+        Ok(Box::new(Connection::new(ours, until)))
     }
 }
 
@@ -191,6 +192,19 @@ fn a_windows_share_is_connected_to_with_a_password_that_is_kept() {
 }
 
 #[test]
+fn a_computer_that_shares_without_end_leaves_room_for_others() {
+    let network = Network::new("many");
+    let many = to_address("smb://many").to;
+    let share = |number| Address { folder: vec![format!("{number}")], ..many.clone() };
+    network.places.offer(&many, &(0..300).map(share).collect::<Vec<_>>());
+    assert_eq!(network.places.offered().len(), 256);
+    let films = nfsd::testing::serve(&[("Films", network.home())]).unwrap();
+    let films = network.connect(&format!("nfs://{films}/Films"), None);
+    assert!(matches!(films, Say::Connected(_)), "{films:?}");
+    assert_eq!(network.only().state, State::Connected);
+}
+
+#[test]
 fn what_a_computer_shares_is_in_its_folder_and_no_place_before_it_is_opened() {
     let network = Network::new("offered");
     fs::write(network.home().join("a"), "").unwrap();
@@ -311,6 +325,8 @@ struct Ssh {
     password: Option<&'static str>,
     /// Whether it asks for the password in a conversation.
     converses: bool,
+    /// Whether it lets everybody in who says a name.
+    is_open: bool,
     /// The home folder that its SFTP serves, if it does.
     home: Option<PathBuf>,
     channels: Arc<Mutex<BTreeMap<ChannelId, Channel<Msg>>>>,
@@ -323,6 +339,7 @@ impl Ssh {
             keys: Vec::new(),
             password: None,
             converses: false,
+            is_open: false,
             home: Some(home),
             channels: Arc::default(),
         }
@@ -391,6 +408,10 @@ impl russh::server::Handler for Ssh {
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, russh::Error> {
         accepts(user == "dana" && self.keys.contains(&bare(key.public_key).unwrap()))
+    }
+
+    async fn auth_none(&mut self, _: &str) -> Result<Auth, russh::Error> {
+        accepts(self.is_open)
     }
 
     async fn auth_password(&mut self, user: &str, word: &str) -> Result<Auth, russh::Error> {
@@ -472,7 +493,11 @@ fn a_new_ssh_computer_waits_for_the_persons_word_and_is_known_from_then_on() {
 
     let to = to_address(&format!("sftp://{at}"));
     let fingerprint = ssh.fingerprint();
-    let new = Say::HostKey { fingerprint: fingerprint.clone(), kind: "ED25519".into() };
+    let new = Say::HostKey {
+        fingerprint: fingerprint.clone(),
+        kind: "ED25519".into(),
+        has_another: false,
+    };
     assert_eq!(network.ask(&Ask::Connect(to.clone())), new);
     let other = Some(format!("{fingerprint}x"));
     assert_eq!(network.ask(&Ask::Connect(Connect { host_key: other, ..to.clone() })), new);
@@ -524,6 +549,27 @@ fn a_sealed_ssh_key_asks_for_its_passphrase() {
     let kept = network.person.secret(&format!("ssh {key}"));
     assert_eq!(kept, Some(Secret("horse".into())));
     assert!(matches!(meet(&network.again(), at, None), Say::Connected(_)));
+}
+
+/// A word that was typed and that the computer did not ask for may be wrong,
+/// and would then stand in the keyring as right.
+#[test]
+fn what_did_not_let_the_person_in_is_not_kept() {
+    let network = Network::new("open");
+    let ssh = Ssh { is_open: true, ..Ssh::new(network.home()) };
+    let at = ssh.serve();
+    let connected = meet(&network, at, password("dana", "anything", true));
+    assert!(matches!(connected, Say::Connected(_)), "{connected:?}");
+    fs::create_dir_all(network.folder.0.join("ssh")).unwrap();
+    network.folder.put("ssh/id_ed25519", &file(&key(3), ""));
+    let mut ssh = Ssh::new(network.home());
+    ssh.keys.push(public(&key(3)));
+    let key = network.folder.0.join("ssh/id_ed25519").to_string_lossy().into_owned();
+    let sign_in = SignIn::Key { key, passphrase: Secret("anything".into()), keep: true };
+    let connected = meet(&network, ssh.serve(), Some(sign_in));
+    assert!(matches!(connected, Say::Connected(_)), "{connected:?}");
+    assert!(network.person.keyring.lock().unwrap().is_empty());
+    assert!(!network.connector.secrets.has_typed());
 }
 
 #[test]

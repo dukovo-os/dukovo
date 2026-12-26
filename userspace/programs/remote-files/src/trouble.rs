@@ -30,6 +30,8 @@ pub enum Trouble {
         fingerprint: String,
         /// The key's kind.
         kind: String,
+        /// Whether it had a key of a kind that nothing here can check.
+        has_another: bool,
     },
     /// It failed.
     Failed(Why),
@@ -88,7 +90,9 @@ impl Trouble {
         match self {
             Trouble::SignIn { is_wrong } => Say::SignIn { name: name.into(), is_wrong, guests },
             Trouble::Passphrase { key, is_wrong } => Say::Passphrase { key, is_wrong },
-            Trouble::HostKey { fingerprint, kind } => Say::HostKey { fingerprint, kind },
+            Trouble::HostKey { fingerprint, kind, has_another } => {
+                Say::HostKey { fingerprint, kind, has_another }
+            }
             Trouble::Failed(why) => Say::Failed(why),
         }
     }

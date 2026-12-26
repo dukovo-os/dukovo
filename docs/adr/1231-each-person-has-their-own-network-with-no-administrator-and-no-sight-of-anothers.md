@@ -55,7 +55,8 @@ protocols, and whoever answers may not be who one thinks.
   sheet goes past it.
 - **Places that are kept are connected to when they are used**, not at sign-in.
   A computer that is away costs the first look a few seconds and the next
-  ones nothing, and no call waits longer than 20 seconds.
+  ones nothing. To reach one takes 20 seconds at most, and so does each call
+  to it after that.
 - **Both kinds stay.** What `smb mount` and `nfs mount` do is for services and for
   everyone here. Both use the same clients, in the crates `smb` and `nfs`.
 

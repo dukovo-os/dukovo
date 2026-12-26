@@ -132,10 +132,21 @@ impl Paths {
         }
     }
 
+    /// Whether folder `folder` is what is at `from`, a folder and a name in
+    /// it, or is in that: nothing can move into itself, whatever a server
+    /// says.
+    #[must_use]
+    pub fn is_within(&self, folder: u64, from: (u64, &OsStr)) -> bool {
+        let moves = self.nodes.get(&from.0).and_then(|node| node.children.get(from.1));
+        let above = |at: &u64| self.nodes.get(at)?.place.as_ref().map(|(above, _)| *above);
+        moves.is_some_and(|moves| std::iter::successors(Some(folder), above).any(|at| at == *moves))
+    }
+
     /// What was at `from`, a folder and a name in it, is at `to` now, in
-    /// place of what was there.
+    /// place of what was there. Nothing moves [within](Paths::is_within)
+    /// itself.
     pub fn moved(&mut self, from: (u64, &OsStr), to: (u64, &OsStr)) {
-        if from == to {
+        if from == to || self.is_within(to.0, from) {
             return;
         }
         self.removed(to.0, to.1);
@@ -233,6 +244,18 @@ mod tests {
         assert_eq!(give(&mut paths, &["x"]), folder);
         paths.moved((ROOT, name("x")), (ROOT, name("x")));
         assert_eq!(path(&paths, folder), "x");
+    }
+
+    #[test]
+    fn a_folder_does_not_go_into_itself() {
+        let mut paths = Paths::new();
+        let folder = give(&mut paths, &["d"]);
+        let inner = give(&mut paths, &["d", "e"]);
+        let from = (ROOT, name("d"));
+        assert!(paths.is_within(folder, from) && paths.is_within(inner, from));
+        assert!(!paths.is_within(ROOT, from) && !paths.is_within(ROOT, (ROOT, name("x"))));
+        paths.moved(from, (inner, name("f")));
+        assert_eq!((path(&paths, folder), path(&paths, inner)), ("d".into(), "d/e".into()));
     }
 
     #[test]

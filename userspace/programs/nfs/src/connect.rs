@@ -92,7 +92,7 @@ pub(crate) fn connect_with(
         timeout: options.timeout(),
         retrans: options.retrans,
         hard: false,
-        within: options.within,
+        within: options.begins_within.or(options.within),
     };
     let machine = hostname();
     let verifier: [u8; 8] = sysapi::random::bytes()
@@ -120,7 +120,7 @@ pub(crate) fn connect_with(
         None => server,
     };
     client.limit_io(least(options.rsize, a.max_read), least(options.wsize, a.max_write));
-    client.timing.hard = options.hard;
+    (client.timing.hard, client.timing.within) = (options.hard, options.within);
     Ok((client, root))
 }
 

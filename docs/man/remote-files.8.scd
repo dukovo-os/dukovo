@@ -39,11 +39,24 @@ A name without a dot is also looked for as _nas.local_.
 A place that is kept is there again after the next sign-in, and is connected to
 when somebody looks into it, never before, so a laptop away from home waits for
 nothing. A computer that does not answer is left alone for five seconds before
-it is tried again. No call waits for one longer than 20 seconds, or longer than
-it takes to stop the program that waits.
+it is tried again. To reach one takes 20 seconds at most and each call to it
+after that as long, and never longer than it takes to stop the program that
+waits.
 
 Names, dates and lists are kept for 5 seconds, so what somebody else changes on
 the other computer shows after that.
+
+# WRITING
+
+What a program writes is sent to the other computer on the way and is on its
+disk once *fsync*(2) says so. An error of an earlier write can come as late as
+that, so a program that has to know asks. An SSH server without the extension
+_fsync@openssh.com_ cannot be asked for its disk: there *fsync* says that the
+server has all that was written.
+
+A connection that is lost comes back by itself, and open files with it. If a
+file there is another one by then, or if what was written before may be lost,
+the program is told so (ESTALE or EIO), and opens it again.
 
 # WINDOWS FILE SHARING
 

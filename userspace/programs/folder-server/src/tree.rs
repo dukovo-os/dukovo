@@ -4,12 +4,13 @@
 //! The folders above the places, and which places there are.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsStr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::nodes::{LetGo, Node, Nodes};
 use crate::place::Place;
-use crate::{Files, Who};
+use crate::{Files, Who, is_name};
 
 /// A place of a tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,6 +34,8 @@ pub(crate) enum Child {
 pub struct Tree {
     pub(crate) owner: Who,
     pub(crate) made: SystemTime,
+    /// What takes in what no program hears of.
+    pub(crate) report: fn(&str),
     inner: Arc<Mutex<Inner>>,
 }
 
@@ -68,7 +71,15 @@ impl Tree {
             asked: Instant::now(),
             running: 0,
         };
-        Tree { owner, made: SystemTime::now(), inner: Arc::new(Mutex::new(inner)) }
+        let report = |why: &str| eprintln!("{why}");
+        Tree { owner, made: SystemTime::now(), report, inner: Arc::new(Mutex::new(inner)) }
+    }
+
+    /// Has `report` take in what goes wrong once no program hears of it. It
+    /// goes to standard error otherwise.
+    #[must_use]
+    pub fn reports(self, report: fn(&str)) -> Tree {
+        Tree { report, ..self }
     }
 
     /// One that is the place of `files` itself, as a mount of one share is.
@@ -94,9 +105,14 @@ impl Tree {
 
     /// Puts the place of `files` at `path`, the names from the root on,
     /// with the folders on the way. None when a place is there or on the
-    /// way, or folders are at the path itself; `files` then ends.
-    pub fn put(&self, path: &[&str], files: Box<dyn Files>) -> Option<PlaceId> {
-        let (&name, above) = path.split_last()?;
+    /// way, folders are at the path itself, or a name in it can be none;
+    /// `files` then ends.
+    pub fn put(&self, path: &[&str], mut files: Box<dyn Files>) -> Option<PlaceId> {
+        let is_path = path.iter().all(|name| is_name(OsStr::new(name)));
+        let Some((&name, above)) = path.split_last().filter(|_| is_path) else {
+            files.end();
+            return None;
+        };
         let id = self.start(files);
         let mut inner = self.lock();
         let folder = inner.make_folders(above).filter(|folder| {

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use file_work::lines;
 use file_work::network::{Address, Ask, Connect, Kind, Say, SignIn, Why};
-use folder_server::{Tree, Who};
+use folder_server::{Tree, Who, next_connection};
 use sysapi::poll::{PollFd, poll};
 
 use crate::connect::{Connector, Given, Way, look_for};
@@ -70,15 +70,11 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// What accept(2) fails with.
+    /// When `listener` cannot be waited at.
     pub fn answer(&self, listener: &UnixListener) -> io::Result<()> {
         listener.set_nonblocking(false)?;
         loop {
-            let stream = match listener.accept() {
-                Ok((stream, _)) => stream,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            };
+            let stream = next_connection(listener, crate::report);
             if self.connections.fetch_add(1, Ordering::SeqCst) >= CONNECTIONS_MAX {
                 self.connections.fetch_sub(1, Ordering::SeqCst);
                 continue;
@@ -134,7 +130,7 @@ impl Server {
     }
 
     /// Does `work` with what the person said in `ask`, and remembers it if it
-    /// was right.
+    /// turned out to be right.
     fn signing_in<T>(
         &self,
         ask: &Connect,
@@ -152,7 +148,7 @@ impl Server {
             let guests = asks && !way.is_guest && self.connector.takes_guests(way);
             trouble.said(way.address.user.as_deref().unwrap_or(&self.name), guests)
         })?;
-        match &ask.sign_in {
+        match ask.sign_in.as_ref().filter(|_| given.is_right.get()) {
             Some(SignIn::Name { password, keep, .. }) => {
                 self.connector.secrets.take(&password_of(&way.address), password, *keep);
             }

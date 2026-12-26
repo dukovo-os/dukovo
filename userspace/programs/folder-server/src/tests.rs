@@ -34,6 +34,7 @@ mod op {
     pub const OPEN: u32 = 14;
     pub const READ: u32 = 15;
     pub const WRITE: u32 = 16;
+    pub const STATFS: u32 = 17;
     pub const RELEASE: u32 = 18;
     pub const INIT: u32 = 26;
     pub const READDIR: u32 = 28;
@@ -340,7 +341,7 @@ impl Files for Memory {
 
     fn close(&mut self, handle: u64) -> Result<(), Errno> {
         self.log.add(format!("close {handle}"));
-        Ok(())
+        if self.named(handle)? == "full" { Err(libc::EDQUOT) } else { Ok(()) }
     }
 
     fn list(&mut self, _: Who, node: u64) -> Result<Vec<Listed>, Errno> {
@@ -349,8 +350,8 @@ impl Files for Memory {
         Ok(self.files.keys().map(|name| Listed { name: name.clone(), kind }).collect())
     }
 
-    fn space(&mut self, _: Who) -> Result<Space, Errno> {
-        Ok(Space::default())
+    fn space(&mut self, _: Who, node: u64) -> Result<Space, Errno> {
+        Ok(Space { blocks: 100, free: node, ..Space::default() })
     }
 
     fn end(&mut self) {
@@ -410,6 +411,40 @@ fn a_file_is_made_written_read_renamed_and_removed() {
     kernel.call(op::UNLINK, media, &named(&[], &["there"])).unwrap();
     assert_eq!(kernel.look_up(media, "there"), Err(libc::ENOENT));
     assert_eq!(log.take(), [format!("close {handle}"), "look up there".into()]);
+}
+
+#[test]
+fn a_file_whose_end_was_not_written_is_told_of_by_nobody_but_the_log() {
+    static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let (media, _) = Memory::with(&[]);
+    let tree = tree_with(&["media"], media).reports(|why| TOLD.lock().unwrap().push(why.into()));
+    let mut kernel = Kernel::new(&tree);
+    let media = kernel.look_up(ROOT, "media").unwrap();
+    for name in ["good", "full"] {
+        let (file, handle) = kernel.create(media, name).unwrap();
+        let mut release = handle.to_le_bytes().to_vec();
+        release.resize(24, 0);
+        kernel.call(op::RELEASE, file, &release).unwrap();
+    }
+    // The place does one thing after the other: this comes after both.
+    kernel.look_up(media, "good").unwrap();
+    let told = TOLD.lock().unwrap();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].starts_with("the end of a file may not have been written: "));
+}
+
+#[test]
+fn how_much_room_there_is_is_asked_of_the_place() {
+    let (media, _) = Memory::with(&["a"]);
+    let tree = tree_with(&["nas", "media"], media);
+    let mut kernel = Kernel::new(&tree);
+    let media = kernel.find(&["nas", "media"]);
+    let file = kernel.look_up(media, "a").unwrap();
+    for (node, its) in [(media, ROOT), (file, 10)] {
+        let room = kernel.call(op::STATFS, node, &[]).unwrap();
+        assert_eq!((word(&room, 0), word(&room, 8)), (100, its));
+    }
+    assert_eq!(kernel.call(op::STATFS, ROOT, &[]), Err(libc::EOPNOTSUPP), "there is none above");
 }
 
 #[test]
@@ -507,6 +542,9 @@ fn a_place_that_is_taken_away_fails_what_is_open_there() {
     assert!(tree.put(&["nas", "media"], another()).is_none());
     assert!(tree.put(&["nas", "media", "x"], another()).is_none());
     assert!(tree.put(&["nas"], another()).is_none());
+    for name in ["", "..", "a/b", &"x".repeat(1025)] {
+        assert!(tree.put(&["nas", name], another()).is_none());
+    }
     tree.take_away(id);
     assert_eq!(kernel.read(file, 10), Err(libc::ESTALE));
     assert_eq!(kernel.list(media, 0), Err(libc::ESTALE));

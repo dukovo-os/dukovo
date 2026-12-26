@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use std::process::exit;
 use std::time::Duration;
 
-use folder_server::{Begins, KEEPS, Tree, serve};
+use folder_server::{ANSWER_MAX, Begins, KEEPS, Tree, serve};
 use radix_abi::directory::{self, MountFlags};
 use radix_abi::startup;
 use sysapi::fd::{self, Standard};
@@ -207,8 +207,8 @@ impl Mount {
     /// Connects to the share and mounts it: its files, and the connection
     /// of /devices/fuse to serve them on.
     fn mounted(&self) -> Result<(Tree, OwnedFd), String> {
-        let mut share =
-            Share::connect(&self.account, &self.target.share).map_err(|e| e.to_string())?;
+        let mut share = Share::connect(&self.account, &self.target.share, ANSWER_MAX)
+            .map_err(|e| e.to_string())?;
         let source = self.target.source();
         if !self.target.path.is_empty() {
             let info = share.stat(&self.target.path).map_err(|e| format!("{source}: {e}"))?;
@@ -363,7 +363,7 @@ fn shares(args: &[String]) -> Result<(), Fail> {
         return Err(usage(format!("{server}: give the server alone (//{})", target.host)));
     }
     let account = account(&target, &mut options)?;
-    let shares = smb::shares(&account).map_err(|e| failed(e.to_string()))?;
+    let shares = smb::shares(&account, ANSWER_MAX).map_err(|e| failed(e.to_string()))?;
     let width = shares.iter().map(|share| share.name.chars().count()).max().unwrap_or(0);
     let mut out = io::stdout().lock();
     for share in &shares {
@@ -382,7 +382,8 @@ fn list(args: &[String]) -> Result<(), Fail> {
         return Err(usage(format!("{folder}: no share named")));
     }
     let account = account(&target, &mut options)?;
-    let mut share = Share::connect(&account, &target.share).map_err(|e| failed(e.to_string()))?;
+    let mut share =
+        Share::connect(&account, &target.share, ANSWER_MAX).map_err(|e| failed(e.to_string()))?;
     let listed = share.list(&target.path);
     share.disconnect();
     let mut entries = listed.map_err(|e| failed(format!("{}: {e}", target.source())))?;

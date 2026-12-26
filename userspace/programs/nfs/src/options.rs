@@ -106,6 +106,8 @@ pub struct Options {
     /// `ENOTCONN` and the next connects again, whatever `hard` says. No
     /// option of mount.nfs says it: a program that must not wait sets it.
     pub within: Option<Duration>,
+    /// The same for connecting, where it is less.
+    pub begins_within: Option<Duration>,
 }
 
 impl Default for Options {
@@ -122,6 +124,7 @@ impl Default for Options {
             read_only: false,
             sec: None,
             within: None,
+            begins_within: None,
         }
     }
 }

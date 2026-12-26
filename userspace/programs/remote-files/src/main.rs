@@ -82,8 +82,9 @@ fn run(before: u64) -> io::Result<()> {
     let connection = fd::handed_down(CONNECTION)?;
     let listener = UnixListener::from(fd::handed_down(LISTENER)?);
     let link = UnixStream::from(fd::handed_down(LINK)?);
-    let (done, ended) = channel();
-    let is_over = done.clone();
+    let (is_over, ended) = channel();
+    // Held here, so that nothing but a sign-out ends the wait below.
+    let _waits = is_over.clone();
     let lasts = Arc::new(AtomicBool::new(false));
     let is_left = lasts.clone();
     let link = Link::new(link, move |over| match over {
@@ -93,7 +94,7 @@ fn run(before: u64) -> io::Result<()> {
         Over::Gone => is_left.store(true, Ordering::SeqCst),
     })?;
     let owner = owner();
-    let tree = Tree::new(owner, first_node(before));
+    let tree = Tree::new(owner, first_node(before)).reports(report);
     let connector =
         Connector { owner, secrets: Secrets::new(Arc::new(link)), found: Found::default() };
     let places = Places::new(tree.clone(), connector.clone(), setting(STATE)?.as_ref());
@@ -105,10 +106,11 @@ fn run(before: u64) -> io::Result<()> {
     thread::spawn(move || {
         server.wait_idle();
         // While authd holds the folder's connection the next server goes on
-        // with it. Without authd it would end here, for programs that still
-        // see the folder.
+        // with it, and is asked again what the kernel asked of this one just
+        // now: none of that is answered by places that end. Without authd it
+        // would end here, for programs that still see the folder.
         if !lasts.load(Ordering::SeqCst) {
-            let _ = done.send(());
+            std::process::exit(0);
         }
     });
     let _ = ended.recv();

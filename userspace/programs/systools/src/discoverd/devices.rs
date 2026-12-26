@@ -7,12 +7,11 @@
 //! computer is asked for its name, once while it is there, by whichever
 //! client finds it first. The messages are netproto's `wsd`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,11 +30,13 @@ const WSD_PORT: u16 = 3702;
 const PROBE_EVERY: Duration = Duration::from_secs(30);
 const MISSED_MAX: u8 = 3;
 
-/// The most devices kept, and the most answers read in one look.
+/// The most devices kept, the most of them at one address, and the most
+/// answers read in one look.
 const DEVICES_MAX: usize = 256;
+const AT_ONE_MAX: usize = 8;
 const ANSWERS_MAX: usize = 64;
 
-/// The most computers asked for their names at once, how long each has
+/// The most addresses asked for a name at once, each for one, how long it has
 /// to answer, and the most it may send.
 const ASKING_MAX: usize = 4;
 const ASK_WAIT: Duration = Duration::from_secs(2);
@@ -48,10 +49,14 @@ type Name = OnceLock<String>;
 #[derive(Default)]
 pub(super) struct Names {
     asked: Mutex<HashMap<(Ipv4Addr, String), Weak<Name>>>,
-    asking: AtomicUsize,
+    asking: Mutex<BTreeSet<Ipv4Addr>>,
 }
 
 impl Names {
+    fn asking(&self) -> MutexGuard<'_, BTreeSet<Ipv4Addr>> {
+        self.asking.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The name of `device`, which answered from `from`, asking for it if
     /// no one has; None if it cannot be asked, or not yet.
     fn of(self: &Arc<Self>, from: Ipv4Addr, device: &Match) -> Option<Arc<Name>> {
@@ -62,20 +67,22 @@ impl Names {
         if let Some(name) = asked.get(&key).and_then(Weak::upgrade) {
             return Some(name);
         }
-        if self.asking.load(Ordering::Acquire) >= ASKING_MAX {
-            return None;
+        {
+            let mut asking = self.asking();
+            if asking.len() >= ASKING_MAX || !asking.insert(from) {
+                return None;
+            }
         }
         let name = Arc::new(Name::new());
         let (names, answer) = (Arc::clone(self), Arc::clone(&name));
         let (path, endpoint) = (path.to_string(), device.endpoint.clone());
-        self.asking.fetch_add(1, Ordering::AcqRel);
         let asking = move || {
             // The only one to set it.
             let _ = answer.set(ask(address, &path, &endpoint, ASK_WAIT).unwrap_or_default());
-            names.asking.fetch_sub(1, Ordering::AcqRel);
+            names.asking().remove(&from);
         };
         if thread::Builder::new().name("wsd-name".into()).spawn(asking).is_err() {
-            self.asking.fetch_sub(1, Ordering::AcqRel);
+            self.asking().remove(&from);
             return None;
         }
         asked.insert(key, Arc::downgrade(&name));
@@ -177,7 +184,9 @@ impl Devices {
             // it was found at stays while it answers there.
             Some(device) if device.missed < 2 => {}
             known => {
-                if known.is_some() || self.0.len() < DEVICES_MAX {
+                let is_new = known.is_none();
+                let beside = self.0.values().filter(|device| device.from == from).count();
+                if !is_new || self.0.len() < DEVICES_MAX && beside < AT_ONE_MAX {
                     let endpoint = said.endpoint.clone();
                     self.0.insert(endpoint, Device { from, said, missed: 0, name: None });
                 }
@@ -299,6 +308,31 @@ mod tests {
     }
 
     #[test]
+    fn one_address_leaves_room_for_the_others() {
+        let mut devices = Devices::default();
+        for number in 0..DEVICES_MAX {
+            devices.answered(OTHER, said(&format!("urn:{number}"), "pub:Computer"));
+        }
+        devices.answered(PC, said("urn:pc", "pub:Computer"));
+        let lines = lines(&mut devices);
+        assert_eq!(lines.len(), AT_ONE_MAX + 1);
+        assert!(lines.iter().any(|line| line.contains("urn:pc")));
+    }
+
+    #[test]
+    fn one_address_is_asked_for_one_name_at_a_time() {
+        let names = Arc::new(Names::default());
+        // A private address that no machine here is likely to have.
+        let from = Ipv4Addr::new(10, 255, 255, 2);
+        let device =
+            Match { xaddrs: "http://10.255.255.2:9/".into(), ..said("urn:1", "pub:Computer") };
+        names.asking().insert(from);
+        assert!(names.of(from, &device).is_none());
+        names.asking().remove(&from);
+        assert!(names.of(from, &device).is_some());
+    }
+
+    #[test]
     fn a_device_is_gone_after_three_probes_without_an_answer() {
         let mut devices = Devices::default();
         devices.probed();
@@ -341,7 +375,8 @@ mod tests {
     fn no_more_devices_are_kept_than_the_most() {
         let mut devices = Devices::default();
         for i in 0..DEVICES_MAX + 5 {
-            devices.answered(PC, said(&format!("urn:{i}"), ""));
+            let from = Ipv4Addr::from_bits(PC.to_bits() + i as u32);
+            devices.answered(from, said(&format!("urn:{i}"), ""));
         }
         assert_eq!(lines(&mut devices).len(), DEVICES_MAX);
     }
