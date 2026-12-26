@@ -446,7 +446,12 @@ fn a_large_job_is_offered_again_after_a_sign_out() {
     let jobs = program.asks(Ask::Jobs);
     program.asks(Ask::Do(work));
     // Else the end may be heard before the work is asked for.
+    let asked = Instant::now();
     while !fs::exists(&b).unwrap() {
+        assert!(
+            asked.elapsed() < Duration::from_secs(60),
+            "the copy did not begin; is there 1 GiB free for it?"
+        );
         thread::sleep(Duration::from_millis(1));
     }
     computer.ends();
