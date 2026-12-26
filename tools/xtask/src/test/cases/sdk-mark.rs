@@ -132,9 +132,9 @@ fn shows_in_settings(vm: &mut Vm, alice: u64) -> Result<(), String> {
 /// The app's button on the taskbar has its name, and a menu that removes
 /// it.
 fn goes_from_the_taskbar(vm: &mut Vm) -> Result<(), String> {
-    // The first button is the terminal's.
+    // The first button of an app is Atlas's.
     vm.press(&["meta_l-t"])?;
-    said(vm, "Terminal, ")?;
+    said(vm, "Atlas, button")?;
     go_to(vm, "tab", NAME)?;
     vm.press(&["shift-f10"])?;
     std::thread::sleep(PANEL_SHOWS);
