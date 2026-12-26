@@ -299,9 +299,7 @@ impl FileSystem for FuseFs {
 
     fn info_at(&self, node: &dyn Node) -> FsInfo {
         match Shared::own(&self.shared, node) {
-            Ok(node) if node.nodeid != abi::ROOT => {
-                self.ask_info(node.nodeid).unwrap_or_default()
-            }
+            Ok(node) if node.nodeid != abi::ROOT => self.ask_info(node.nodeid).unwrap_or_default(),
             _ => self.info(),
         }
     }

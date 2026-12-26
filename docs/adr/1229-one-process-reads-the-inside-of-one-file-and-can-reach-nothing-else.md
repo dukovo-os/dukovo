@@ -40,8 +40,9 @@ that unpacks to 4 TB. An archive also says names, and one that says
   one.
 
 - **It lives for one file.** A worker that a file took over never sees the next
-  one. Starting it costs a few milliseconds, so two wait ready while pictures are
-  asked for.
+  one. Starting it costs a few milliseconds, so up to two wait ready while files
+  are read. The first file waits for the start of its own: a folder whose pictures
+  are all kept starts none.
 
 - **It has 384 MiB of memory and 4 seconds of a processor,** and whoever asked
   waits 10 seconds at the most. Radix keeps the limits of POSIX for programs to

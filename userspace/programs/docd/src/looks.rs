@@ -46,7 +46,8 @@ use kept::{Kept, Key, SIDES};
 use smaller::smaller;
 use source::{Ours, Place, Source, leads_away};
 
-/// How many workers wait for a file while pictures are asked for.
+/// How many workers wait for a file at the most, from the first file that one
+/// is needed for: a folder whose pictures are kept needs none.
 const READY: usize = 2;
 
 /// How long a thread waits for something to do before it ends, and with the

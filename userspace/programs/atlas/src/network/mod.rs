@@ -90,10 +90,13 @@ impl Others {
         self.rooms.get(path).copied()
     }
 
-    /// Takes in which places are kept.
-    pub fn kept(&mut self, kept: &[Place]) {
-        self.places = joined(kept, &self.places);
+    /// Takes in which places are kept, and tells whether that changes any.
+    pub fn kept(&mut self, kept: &[Place]) -> bool {
+        let places = joined(kept, &self.places);
+        let is_new = places != self.places;
+        self.places = places;
         self.forget_rooms();
+        is_new
     }
 
     /// Takes in how the places stand. Those that come back are to be asked

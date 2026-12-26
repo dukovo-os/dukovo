@@ -104,8 +104,10 @@ impl Workers {
         Workers { start, spare, wanted, patience: PATIENCE }
     }
 
-    /// Has `count` started workers wait for a question from now on, so that
-    /// nobody waits for the start of one, or ends those over it.
+    /// Has up to `count` started workers wait for a question from now on, or
+    /// ends those over it. Each question starts one more until there are so
+    /// many, and none is started before the first: whoever asks here may
+    /// know the answers that are wanted without one.
     pub fn keep_ready(&self, count: usize) {
         self.wanted.store(count, Ordering::Relaxed);
         let over = {
@@ -115,7 +117,6 @@ impl Workers {
         };
         // Each is waited for as it goes: not while others want the list.
         drop(over);
-        while self.refill() {}
     }
 
     /// A picture of `file`, no side of it longer than `side`: smaller where
@@ -224,21 +225,18 @@ impl Workers {
         hear(&mut from)
     }
 
-    /// Starts one more to wait, if there are to be more, and says whether
-    /// it did.
-    fn refill(&self) -> bool {
+    /// Starts one more to wait, if there are to be more.
+    fn refill(&self) {
         let is_short = |spare: &Vec<Worker>| spare.len() < self.wanted.load(Ordering::Relaxed);
         if !is_short(&self.spare()) {
-            return false;
+            return;
         }
         // Without one the next question starts its own, or says why not.
-        let Ok(worker) = (self.start)() else { return false };
+        let Ok(worker) = (self.start)() else { return };
         let mut spare = self.spare();
-        let is_wanted = is_short(&spare);
-        if is_wanted {
+        if is_short(&spare) {
             spare.push(worker);
         }
-        is_wanted
     }
 
     fn spare(&self) -> MutexGuard<'_, Vec<Worker>> {

@@ -126,7 +126,7 @@ pub(super) struct Kind {
     pub(super) icon: &'static str,
     /// The endings of its files' names, without the dot, the usual one
     /// first.
-    pub(super) endings: &'static [String],
+    pub(super) endings: Vec<&'static str>,
     /// What it is for, which is not known of what an app brings.
     class: Option<Class>,
     /// The apps that open it, the one that does so by itself first.
@@ -141,7 +141,7 @@ impl Kind {
             name: kind.name().to_owned(),
             words: Words::Known(kind).words(),
             icon: kind.icon(),
-            endings: kind.endings(),
+            endings: kind.endings().collect(),
             class: Some(kind.class()),
             apps,
             installs: kind.acts() == Some(Acts::Bundle),
@@ -162,7 +162,7 @@ impl Kind {
             name: kind.kind,
             words,
             icon: if is_link { "emblem-symbolic-link" } else { "application-octet-stream" },
-            endings: &[],
+            endings: Vec::new(),
             class: None,
             apps: kind.apps,
             installs: false,
@@ -189,7 +189,7 @@ impl Kind {
     /// is not.
     fn rank(&self, asked: &str) -> Option<usize> {
         let ending = asked.trim_start_matches('*').trim_start_matches('.').to_lowercase();
-        if self.endings.contains(&ending) {
+        if self.endings.contains(&&*ending) {
             return Some(0);
         }
         // Who types a dot looks for an ending alone.

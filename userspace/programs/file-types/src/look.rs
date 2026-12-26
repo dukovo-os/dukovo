@@ -7,7 +7,8 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::{FileExt, PermissionsExt};
 
-use crate::first_bytes::{self, HEAD};
+use crate::first_bytes;
+use crate::kinds::form::HEAD;
 use crate::marks::Origin;
 use crate::{ANYTHING, Kind, Kinds, Opening, TEXT, opening};
 

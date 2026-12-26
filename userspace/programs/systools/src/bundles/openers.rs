@@ -368,7 +368,7 @@ impl<'a> Apps<'a> {
                 named.contains(kind.as_str()) && (kind != ANYTHING || asked.name == ANYTHING)
             })
         };
-        let types = self.kinds.iter().map(Kind::name);
+        let types = self.kinds.iter().map(|kind| -> &str { kind.name() });
         let brought = self.brought.iter().map(|brought| brought.own.name.0.as_str());
         let schemes = named.iter().copied().filter(|name| !name.contains('/'));
         types

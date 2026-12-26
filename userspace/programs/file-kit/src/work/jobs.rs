@@ -33,26 +33,39 @@ pub struct Jobs {
 }
 
 impl Jobs {
-    /// Takes in a change.
-    pub fn hear(&mut self, news: JobsNews) {
+    /// Takes in a change, and tells whether the list is another one now. As
+    /// a program begins to follow the list, it hears of one with nothing on
+    /// it most of the time.
+    pub fn hear(&mut self, news: JobsNews) -> bool {
         match news {
             JobsNews::All(rows) => {
-                self.newest = rows.iter().map(id).max().unwrap_or(0);
-                self.rows = rows;
+                let newest = rows.iter().map(id).max().unwrap_or(0);
+                self.become_these(Jobs { rows, newest })
             }
             JobsNews::Row(row) => {
                 self.newest = self.newest.max(id(&row));
                 match self.rows.iter_mut().find(|old| id(old) == id(&row)) {
+                    Some(old) if *old == *row => return false,
                     Some(old) => *old = *row,
                     None => self.rows.push(*row),
                 }
+                true
             }
             JobsNews::Off(job) => {
+                let is_newest = job > self.newest;
                 self.newest = self.newest.max(job);
+                let before = self.rows.len();
                 self.rows.retain(|row| id(row) != job);
+                is_newest || self.rows.len() < before
             }
-            JobsNews::Away => *self = Jobs::default(),
+            JobsNews::Away => self.become_these(Jobs::default()),
         }
+    }
+
+    fn become_these(&mut self, jobs: Jobs) -> bool {
+        let are_others = *self != jobs;
+        *self = jobs;
+        are_others
     }
 
     /// Every job, the oldest first.

@@ -3,80 +3,30 @@
 
 //! What the first bytes of a file say, compared at fixed places.
 
-/// How many bytes of a file its kind is told by, at most.
-pub const HEAD: usize = 1024;
-
 /// The fewest bytes that tell the kind of a file that is all text.
 const TEXT_LEAST: usize = 5;
 
-/// How files of a kind begin, as the list writes it (types(5)): bytes as
-/// two hexadecimal digits, characters in `'` and `'`, `..` for a byte that
-/// may be any, and `@8` for a place to go on at.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Pattern(Vec<(usize, u8)>);
-
-impl Pattern {
-    /// The pattern that `text` writes.
-    pub(crate) fn read(text: &str) -> Result<Pattern, String> {
-        let mut bytes = Vec::new();
-        let mut at = 0;
-        let mut rest = text.trim_start();
-        while !rest.is_empty() {
-            let after;
-            if let Some(quoted) = rest.strip_prefix('\'') {
-                let (characters, beyond) =
-                    quoted.split_once('\'').ok_or_else(|| format!("{text:?} has no second '"))?;
-                for byte in characters.bytes() {
-                    bytes.push((at, byte));
-                    at += 1;
-                }
-                after = beyond;
-            } else {
-                let (word, beyond) = rest.split_once(' ').unwrap_or((rest, ""));
-                let wrong = || format!("{word:?} in {text:?} is no byte and no place");
-                if let Some(place) = word.strip_prefix('@') {
-                    at = place.parse().map_err(|_| wrong())?;
-                } else if word == ".." {
-                    at += 1;
-                } else if word.len() == 2 && word.bytes().all(|digit| digit.is_ascii_hexdigit()) {
-                    bytes.push((at, u8::from_str_radix(word, 16).map_err(|_| wrong())?));
-                    at += 1;
-                } else {
-                    return Err(wrong());
-                }
-                after = beyond;
-            }
-            rest = after.trim_start();
+/// How many bytes of `head` the pattern `pattern` tells, if `head` is so. Of
+/// two patterns that fit, the one that tells more says more. In a pattern
+/// each run of bytes is its place in two bytes, its length in one, and itself.
+pub(crate) fn weight(mut pattern: &[u8], head: &[u8]) -> Option<usize> {
+    let mut weight = 0;
+    while let Some(([low, high, length], rest)) = pattern.split_first_chunk() {
+        let (run, rest) = rest.split_at_checked(usize::from(*length))?;
+        let at = usize::from(u16::from_le_bytes([*low, *high]));
+        if !head.get(at..)?.starts_with(run) {
+            return None;
         }
-        if bytes.is_empty() || bytes.iter().any(|(at, _)| *at >= HEAD) {
-            return Err(format!("{text:?} is not in a file's first {HEAD} bytes"));
-        }
-        Ok(Pattern(bytes))
+        weight += run.len();
+        pattern = rest;
     }
+    Some(weight)
+}
 
-    /// How many bytes of `head` it tells, if `head` is so. Of two patterns
-    /// that fit, the one that tells more says more.
-    pub(crate) fn weight(&self, head: &[u8]) -> Option<usize> {
-        let fits = self.0.iter().all(|(at, byte)| head.get(*at) == Some(byte));
-        fits.then_some(self.0.len())
-    }
-
-    /// Whether it says something of a file that is all text, which may
-    /// begin with any short word.
-    pub(crate) fn tells_of_text(&self) -> bool {
-        self.0.len() >= TEXT_LEAST
-    }
-
-    /// A short file that begins so.
-    #[cfg(test)]
-    pub(crate) fn example(&self) -> Vec<u8> {
-        let mut head = vec![0; self.0.iter().map(|(at, _)| at + 1).max().unwrap_or(0)];
-        self.0.iter().for_each(|(at, byte)| head[*at] = *byte);
-        if !self.tells_of_text() {
-            head.push(0);
-        }
-        head
-    }
+/// Whether a pattern of this `weight` says something of a file that is all
+/// text, which may begin with any short word.
+pub(crate) fn tells_of_text(weight: usize) -> bool {
+    weight >= TEXT_LEAST
 }
 
 /// The name of the program that the first line of a script names, without
@@ -181,19 +131,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pattern_is_bytes_characters_and_places() {
-        let read = |text: &str| Pattern::read(text).map(|pattern| pattern.0);
-        assert_eq!(read("89 'PN' .. 0d"), Ok(vec![(0, 0x89), (1, b'P'), (2, b'N'), (4, 0x0d)]));
-        assert_eq!(read("'a b' @8 'c'"), Ok(vec![(0, b'a'), (1, b' '), (2, b'b'), (8, b'c')]));
-        for wrong in
-            ["", "..", "'PNG", "8", "+1", "GG", "@x", "@1024 00", "@99999999999999999999 00"]
-        {
-            assert!(read(wrong).is_err(), "{wrong}");
-        }
-        let webp = Pattern::read("'RIFF' @8 'WEBP'").expect("a pattern");
-        assert_eq!(webp.weight(b"RIFF\x01\x02\x03\x04WEBPVP8 "), Some(8));
-        assert_eq!(webp.weight(b"RIFF\x01\x02\x03\x04WEB"), None);
-        assert_eq!(webp.weight(b"RIFF\x01\x02\x03\x04WAVEfmt "), None);
+    fn a_pattern_fits_where_all_its_runs_are() {
+        let webp = b"\0\0\x04RIFF\x08\0\x04WEBP";
+        assert_eq!(weight(webp, b"RIFF\x01\x02\x03\x04WEBPVP8 "), Some(8));
+        assert_eq!(weight(webp, b"RIFF\x01\x02\x03\x04WEB"), None);
+        assert_eq!(weight(webp, b"RIFF\x01\x02\x03\x04WAVEfmt "), None);
+        assert_eq!(weight(webp, b"RIFF"), None);
+        assert_eq!(weight(b"\0\x01\x01a", &[b'a'; 257]), Some(1));
+        assert!(tells_of_text(5) && !tells_of_text(4), "MZ begins a letter too");
     }
 
     #[test]
