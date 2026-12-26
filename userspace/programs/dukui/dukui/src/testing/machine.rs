@@ -27,7 +27,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// The time between two looks.
 const BETWEEN: Duration = Duration::from_millis(100);
 
-/// The app of a test on a Dukovo.
+/// Drives the app of a test on a Dukovo.
 #[derive(Debug)]
 pub struct MachineApp {
     driver: OsString,

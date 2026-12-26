@@ -1,0 +1,10 @@
+format = 1
+prefix = "weather"
+
+[commands.fetch]
+description = "Fetches the forecast."
+uses = ["network.outbound"]
+
+[internal.allowed]
+args = [{ name = "value", type = "native" }]
+value = "value"

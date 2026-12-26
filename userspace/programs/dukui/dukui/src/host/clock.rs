@@ -91,7 +91,7 @@ impl ClockWatch {
         alarm.chain(zone).collect()
     }
 
-    /// What there is to hear after a wait.
+    /// What there is to hear, once a wait found one of the sources readable.
     pub(super) fn heard(&mut self) -> ClockHeard {
         let mut heard = ClockHeard::default();
         match self.alarm.as_ref().map(Alarm::heard) {

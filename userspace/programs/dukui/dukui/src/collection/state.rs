@@ -13,8 +13,8 @@ use crate::text::Text;
 
 use super::busy::{FAINT, chip};
 
-/// How an item is shown beside the rest, which `.row_state`'s method gives
-/// for each: as it is, fainter, or busy with words of its own.
+/// Says how an item is shown beside the rest, which `.row_state`'s method
+/// gives for each: as it is, fainter, or busy with words of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowState<C> {
     faint: bool,

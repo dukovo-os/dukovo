@@ -15,6 +15,7 @@ use sdk_index::{Channel, Entry, Number, Package, Program, Rust};
 
 use super::commands::{install_on, list_on, remove_all, remove_one, use_on};
 use super::outside::Outside;
+use super::windows::of_window_on;
 use super::{Part, bring, config, download, store, update};
 use crate::Env;
 use crate::home::Home;
@@ -140,6 +141,7 @@ impl Scene {
             home: Home::in_folder(&self.dir.join("home")),
             here,
             package: None,
+            confined: None,
         }
     }
 
@@ -171,18 +173,24 @@ esac
             folder.display()
         );
         let path = folder.join("rustup");
-        // Written by a process of its own: a test beside this one that
-        // starts a program must not inherit it open for writing.
-        let mut writing = std::process::Command::new("sh")
-            .args(["-c", "cat > \"$0\" && chmod +x \"$0\""])
-            .arg(&path)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        writing.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
-        assert!(writing.wait().unwrap().success());
+        put_program(&path, &script);
         path
     }
+}
+
+/// Writes a program for the shell, by a process of its own: a test beside
+/// this one that starts a program must not inherit it open for writing.
+#[cfg(unix)]
+fn put_program(path: &Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writing = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod +x \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writing.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    assert!(writing.wait().unwrap().success());
 }
 
 fn one() -> Number {
@@ -457,7 +465,7 @@ fn install_brings_what_the_index_has_another_of() {
     // A `rust` package with no kit would stop at rustup, so it is left out.
     super::bring_with(&env, &outside, one(), &[Part::Dev], super::Fresh::Yes, None).unwrap();
     assert!(scene.sdk("1.0/dev/new").is_file() && !scene.sdk("1.0/dev/icons").exists());
-    let none = install_on(&env, &outside, Some("9.9".parse().unwrap())).unwrap_err();
+    let none = install_on(&env, &outside, Some("9.9".parse().unwrap()), false).unwrap_err();
     assert!(none.message.contains("there is no SDK 9.9"), "{none}");
 }
 
@@ -532,13 +540,60 @@ fn a_nightly_dukovo_installed_goes_with_the_last_sdk_that_takes_it() {
     assert!(!scene.dir.join("home/nightlies").join(NIGHTLY).exists());
 }
 
+/// What the index says of the program `name`, for this computer.
+fn program_of(name: &str, version: &str) -> Entry {
+    let (name, version) = (name.into(), version.into());
+    Entry::Program(Program { name, version, system: sdk_index::system() })
+}
+
+#[test]
+fn the_program_of_a_window_is_the_one_of_the_same_version_and_fetched_once() {
+    let scene = Scene::new("windows");
+    let targets: Vec<Target> = ["1.0.0", "99.0.0"]
+        .into_iter()
+        .map(|version| {
+            let file = scene.dir.join(format!("window-{version}"));
+            put(&file, version.as_bytes());
+            Target { entry: program_of("dukovo-preview", version), file }
+        })
+        .collect();
+    scene.write(tuf::time::now(), &targets);
+    let (env, outside) = (scene.env(false), scene.outside());
+    let old = scene.dir.join("home/windows/0.9.0");
+    put(&old.join("dukovo-preview"), b"old");
+    let why = of_window_on(&env, &outside, "dukovo-other").unwrap_err();
+    assert!(why.message.contains("no dukovo-other 1.0.0"), "{why}");
+    let program = of_window_on(&env, &outside, "dukovo-preview").unwrap();
+    assert_eq!(std::fs::read(&program).unwrap(), b"1.0.0");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(&program).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+    assert!(!old.exists());
+    // No index is read for one that is here.
+    let alone = Outside { mirror: None, root_file: None, ..scene.outside() };
+    assert_eq!(of_window_on(&env, &alone, "dukovo-preview").unwrap(), program);
+    // One beside `dukovo` is taken if it says that it is of this release.
+    #[cfg(unix)]
+    {
+        let beside = outside.program.with_file_name(program.file_name().unwrap());
+        for (version, wanted) in [("0.9.0", &program), ("1.0.0", &beside)] {
+            put_program(&beside, &format!("#!/bin/sh\necho dukovo-preview {version}\n"));
+            assert_eq!(&of_window_on(&env, &outside, "dukovo-preview").unwrap(), wanted);
+        }
+    }
+}
+
 #[test]
 fn update_replaces_a_downloaded_program_and_leaves_an_installed_one() {
     let scene = Scene::new("update");
     let file = scene.dir.join("newer");
     put(&file, b"the newer program");
-    let entry = Entry::Program(Program { version: "99.0.0".into(), system: sdk_index::system() });
-    scene.write(tuf::time::now(), &[Target { entry, file }]);
+    // Those of the windows are newer still, and no `dukovo`.
+    let window = Target { entry: program_of("dukovo-preview", "99.1.0"), file: file.clone() };
+    let entry = program_of("dukovo", "99.0.0");
+    scene.write(tuf::time::now(), &[window, Target { entry, file }]);
     let env = scene.env(true);
     let outside = scene.outside();
     put(&outside.program, b"the old one");

@@ -39,6 +39,9 @@ killed by* _signal_ *+++*. A record the kernel had no room for, when
 rtrace did not read fast enough, shows as *--- some records were lost
 here ---*.
 
+*dukovo trace* shows the calls of an app in its developer's folder beside
+what the app did meanwhile, in a window.
+
 Only a process's descendants may be traced, as Linux's Yama has it at
 level 1 (ADR 0214): with *-p*, those of rtrace itself, as when a shell
 runs *cmd & exec rtrace -p $!*. A process has one trace at a time:
@@ -124,5 +127,5 @@ Where a server spends its time:
 
 # SEE ALSO
 
-*lsof*(8), *kill*(1), *systools*(1), *radix-trace*(2),
+*dukovo*(1), *lsof*(8), *kill*(1), *systools*(1), *radix-trace*(2),
 *radix-debug*(7)

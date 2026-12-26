@@ -1,0 +1,9 @@
+format = 1
+prefix = "cart"
+
+[commands.fetch]
+description = "Gets what the shop has ready."
+
+[internal.came]
+args = [{ name = "value", type = "native" }]
+value = "value"

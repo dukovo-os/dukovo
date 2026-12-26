@@ -350,7 +350,7 @@ bundle-feed ports/bat/ ports/ripgrep/ tools/xtask/src/bundles.rs tools/xtask/src
 bundle-feed userspace/programs/catalog-repo/ userspace/programs/dkv/ userspace/programs/manifest/
 bundle-feed userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
 bundle-feed userspace/programs/systools/src/bundles/ userspace/programs/systools/src/netd.rs
-bundle-feed userspace/programs/tuf/
+bundle-feed userspace/programs/tuf/ userspace/programs/bundle-feed/
 bundle-feed catalog/
 bundle-folder-move kernel/fs/btrfs/ userspace/programs/dkv/ userspace/programs/manifest/
 bundle-folder-move userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
@@ -1455,6 +1455,18 @@ sdk-mark userspace/programs/settings/ userspace/launchers/ userspace/programs/du
 sdk-mark userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
 sdk-mark userspace/programs/systools/src/authd/runs.rs userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ userspace/programs/rubble/ ports/rubble/
 sdk-mark tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
+sdk-publish userspace/programs/sdk/dukovo/src/publish/ userspace/programs/sdk/dukovo/src/key.rs
+sdk-publish userspace/programs/sdk/app-build/ userspace/programs/bundle-feed/ userspace/programs/tuf/
+sdk-publish userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
+sdk-publish userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+sdk-trace abi/trace.ridl kernel/lib/posix/src/trace.rs kernel/radix/src/fs/trace.rs
+sdk-trace userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-macros/ userspace/programs/dukui/dukui-platform/ userspace/programs/dukui/dukui-driver/
+sdk-trace userspace/programs/dukui/dukui-tool/ userspace/programs/sdk/app-build/ userspace/programs/sdk/dukovo/templates/ userspace/programs/windowd/
+sdk-trace userspace/programs/sdk/trace-model/ userspace/programs/sdk/trace-told/ userspace/programs/sysapi/src/marks.rs
+sdk-trace userspace/programs/dkv/ userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundled.rs
+sdk-trace userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/ userspace/programs/systools/src/rtrace.rs
+sdk-trace tools/xtask/src/app.rs tools/xtask/src/bundles.rs tools/xtask/src/userspace.rs
+sdk-trace tools/xtask/src/test/cases/sdk-trace.rs tools/xtask/src/test/cases/sdk-watch.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 sdk-watch userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-macros/ userspace/programs/dukui/dukui-platform/ userspace/programs/dukui/dukui-driver/
 sdk-watch userspace/programs/dukui/dukui-tool/ userspace/programs/sdk/app-build/ userspace/programs/sdk/dukovo/templates/ userspace/programs/windowd/
 sdk-watch userspace/programs/dkv/ userspace/programs/systools/src/authd/runs.rs userspace/programs/systools/src/bundled/

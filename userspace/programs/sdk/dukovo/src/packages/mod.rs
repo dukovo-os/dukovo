@@ -18,6 +18,7 @@
 //! | `sdk/1.1/rust/` | A package, with the file that says it is whole |
 //! | `downloads/` | What was fetched of a file that is not unpacked yet |
 //! | `index/` | What was trusted of an index, for each first root |
+//! | `windows/1.1.0/` | The programs that draw the windows of `dukovo` 1.1.0 ([`windows`]) |
 //! | `nightlies/` | The nightlies `dukovo` had rustup install |
 //! | `lock` | Held by the `dukovo` that fetches, removes or makes a toolchain |
 
@@ -30,6 +31,7 @@ mod rustup;
 mod store;
 mod unpack;
 mod update;
+mod windows;
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +51,7 @@ use crate::say::{Tone, size_in_words};
 
 pub use self::commands::SDK;
 pub use self::outside::program;
+pub use self::windows::of_window;
 
 /// A part of an SDK that is fetched by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -99,6 +102,15 @@ pub fn need(env: &Env, sdk: &str, parts: &[Part]) -> Result<PathBuf> {
     bring(env, &Outside::here(), number, parts)
 }
 
+/// That the SDK `sdk` lacks something, which is not fetched or made for a
+/// client: the person decides what comes onto the computer.
+fn not_here(sdk: Number) -> Error {
+    Error::new(format!("the SDK {sdk} is not whole on this computer, and a client fetches nothing"))
+        .hint(format!(
+            "Type `dukovo sdk install {sdk}` in a terminal, and `dukovo build` in the app's folder."
+        ))
+}
+
 /// Makes the toolchain of `kit` with `program` as its compiler of C, and has
 /// `rustup` know it, unless both are so. Gives its folder. Of several
 /// `dukovo` at once one does it, and the others wait.
@@ -114,6 +126,10 @@ pub fn make_toolchain(env: &Env, rustup: &Path, kit: &Kit, program: &Path) -> Re
     let is_told = || toolchain::is_told(rustup, &name, &made);
     if is_made() && is_told() {
         return Ok(made);
+    }
+    if env.confined.is_some() {
+        let sdk: Result<Number> = kit.about.sdk.parse().map_err(|why| Error::new(format!("{why}")));
+        return Err(not_here(sdk?));
     }
     let _lock = store::lock(env.home.data(), || {
         env.say.news(Tone::Notice, "waiting", "another dukovo is at work", &[]);
@@ -145,6 +161,12 @@ pub fn chosen(env: &Env) -> Result<String> {
 #[must_use]
 pub fn offered(env: &Env) -> Option<Vec<Number>> {
     index::open(env, &Outside::here()).ok().map(|index| index.sdks())
+}
+
+/// Whether the package in `folder` is there, with nothing of it missing.
+#[must_use]
+pub fn is_whole(folder: &Path) -> bool {
+    store::whole(folder).is_some()
 }
 
 /// The number of the SDK of this `dukovo`'s release: its first two.
@@ -229,6 +251,9 @@ fn bring_with(
         if !whole_rust || installed_nightly(env, outside, sdk, &folder)?.is_none() {
             return Ok(folder);
         }
+    }
+    if env.confined.is_some() {
+        return Err(not_here(sdk));
     }
     let _lock = store::lock(env.home.data(), || {
         env.say.news(
@@ -423,21 +448,7 @@ fn package(env: &Env, folder: &Path, part: Part, offer: &Offer<Package>) -> Resu
         sha256: &offer.sha256,
         what: part.words(),
     };
-    let mut said = u64::MAX;
-    let fetched = download::fetch(&wanted, &archive, &mut |have| {
-        let megabytes = have / 1_000_000;
-        if megabytes != said {
-            said = megabytes;
-            env.say.progress(&format!(
-                "fetching {}  {} of {}",
-                part.words(),
-                size_in_words(have),
-                size_in_words(offer.length)
-            ));
-        }
-    });
-    env.say.progress("");
-    fetched?;
+    download::fetch_saying(env, &wanted, &archive)?;
     let partial = folder.join(format!(".{}.partial", part.name()));
     store::remove(&partial)?;
     env.say.progress(&format!("unpacking {}", part.words()));

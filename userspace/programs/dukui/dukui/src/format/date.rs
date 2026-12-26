@@ -30,7 +30,7 @@ use crate::Text;
 use crate::time::settings::{DateOrder, time_settings};
 use crate::time::{Date as Day, HourCycle, Time as TimeOfDay, TimeZone, Weekday};
 
-/// How long [`date`] writes a day.
+/// Says how long [`date`] writes a day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DateStyle {
@@ -46,7 +46,7 @@ pub enum DateStyle {
     Full,
 }
 
-/// How long [`weekday`] writes a day of the week.
+/// Says how long [`weekday`] writes a day of the week.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Width {
@@ -67,7 +67,7 @@ fn midnight_utc(day: Day) -> i64 {
     day.day_number() * MILLISECONDS_IN_DAY
 }
 
-/// A day in the person's language and calendar, as `style` says.
+/// Writes a day in the person's language and calendar, as `style` says.
 #[must_use]
 pub fn date(day: Day, style: DateStyle) -> Text {
     let id = match style {
@@ -80,29 +80,29 @@ pub fn date(day: Day, style: DateStyle) -> Text {
     Text::message(id).arg("when", midnight_utc(day))
 }
 
-/// A time of day in the person's language and hour cycle: `3:30 PM` or
-/// `15:30`. Seconds are left out.
+/// Writes a time of day in the person's language and hour cycle: `3:30 PM`
+/// or `15:30`. Seconds are left out.
 #[must_use]
 pub fn time(time: TimeOfDay) -> Text {
     let since_midnight = i64::from(time.seconds()) * MILLISECONDS_IN_SECOND;
     Text::message("dukui-format-time").arg("when", since_midnight)
 }
 
-/// As [`time`], with the seconds: `3:30:05 PM`, for a clock that shows them.
+/// Writes the time as [`time`] does, with the seconds: `3:30:05 PM`, for a clock that shows them.
 #[must_use]
 pub fn time_with_seconds(time: TimeOfDay) -> Text {
     let since_midnight = i64::from(time.seconds()) * MILLISECONDS_IN_SECOND;
     Text::message("dukui-format-time-seconds").arg("when", since_midnight)
 }
 
-/// The month, abbreviated, and the day of `day`: `Dec 9`, where the year
+/// Writes the month, abbreviated, and the day of `day`: `Dec 9`, where the year
 /// goes without saying.
 #[must_use]
 pub fn month_day(day: Day) -> Text {
     Text::message("dukui-format-month-day").arg("when", midnight_utc(day))
 }
 
-/// A day of the week by itself, as `width` says.
+/// Writes a day of the week by itself, as `width` says.
 #[must_use]
 pub fn weekday(weekday: Weekday, width: Width) -> Text {
     let id = match width {
@@ -113,14 +113,14 @@ pub fn weekday(weekday: Weekday, width: Width) -> Text {
     Text::message(id).arg("when", day * MILLISECONDS_IN_DAY)
 }
 
-/// The month and year of `day`: `December 2026`.
+/// Writes the month and year of `day`: `December 2026`.
 #[must_use]
 pub fn month_year(day: Day) -> Text {
     Text::message("dukui-format-month-year").arg("when", midnight_utc(day))
 }
 
-/// The month and day of `day` without its year, for a day of this year:
-/// `December 9`.
+/// Writes the month and day of `day` without its year, for a day of this
+/// year: `December 9`.
 #[must_use]
 pub fn long_month_day(day: Day) -> Text {
     Text::message("dukui-format-month-day-long").arg("when", midnight_utc(day))

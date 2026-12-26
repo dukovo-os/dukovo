@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The builds of dukovo that this release of setup-dukovo brings, a line each:
+# its version, the system it is for and its SHA-256. The SDK's release job
+# writes them (`ob sdk --action`).

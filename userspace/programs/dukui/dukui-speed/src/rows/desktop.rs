@@ -69,6 +69,10 @@ const STARTS_APART: Duration = Duration::from_secs(21);
 const STARTS_AT: Duration = Duration::from_secs(2);
 const DIGITS: Duration = Duration::from_mins(10);
 
+/// How long the machine has been up once its services have done what they do
+/// a while after they start: bundled(8) looks for updates after ten minutes.
+const SERVICES_DONE: Duration = Duration::from_mins(11);
+
 /// The new titles of a window.
 const TITLES: u32 = 50;
 
@@ -167,6 +171,11 @@ pub(super) const ROWS: &[Row] = &[
 fn begin(stage: &mut Stage) -> Result<(), String> {
     if stage.way() == Way::Counted {
         wait_until(STARTS_AT, DIGITS);
+        // A row counted alone would have the services' work in its count,
+        // and the same row after others not.
+        if Duration::from_nanos(monotonic_ns()) < SERVICES_DONE {
+            std::thread::sleep(DIGITS);
+        }
     }
     stage.start_shell()
 }

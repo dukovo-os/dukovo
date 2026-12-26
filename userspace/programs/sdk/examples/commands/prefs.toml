@@ -1,0 +1,20 @@
+format = 1
+prefix = "prefs"
+owner = "model"
+
+[commands.wrap-lines]
+description = "Whether long lines wrap."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+shortcut = ["Ctrl+Shift+L"]
+
+[commands.font-size]
+description = "The size of the text."
+args = [{ name = "value", type = "u16" }]
+value = "value"
+range = "8..=72"
+
+[commands.wide-page]
+description = "Whether the page is wide. It is part of the work, so Ctrl+Z takes it back."
+args = [{ name = "value", type = "bool" }]
+value = "value"

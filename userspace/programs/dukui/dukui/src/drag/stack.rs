@@ -23,9 +23,9 @@ const MOST: usize = 3;
 /// How far each picture is from the one in front of it, in logical pixels.
 const STEP: Point = Point::new(7.0, 5.0);
 
-/// The pictures of what is dragged, in a pile with the first in front: up
-/// to three of them, as more would not tell the person more. An empty pile
-/// takes no room.
+/// Piles up the pictures of what is dragged, the first in front: up to three
+/// of them, as more would not tell the person more. An empty pile takes no
+/// room.
 ///
 /// ```
 /// # use dukui::prelude::*;

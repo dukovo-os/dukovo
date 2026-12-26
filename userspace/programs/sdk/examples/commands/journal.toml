@@ -1,0 +1,14 @@
+format = 1
+prefix = "journal"
+
+[internal.open]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.listed]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.folder-changed]
+args = [{ name = "value", type = "native" }]
+value = "value"

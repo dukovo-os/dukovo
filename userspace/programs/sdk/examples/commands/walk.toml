@@ -1,0 +1,12 @@
+format = 1
+prefix = "walk"
+
+[commands.add]
+description = "Adds a stop."
+
+[commands.remove-last]
+description = "Removes the last stop."
+
+[internal.stop]
+args = [{ name = "value", type = "point" }]
+value = "value"

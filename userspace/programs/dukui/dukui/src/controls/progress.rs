@@ -57,8 +57,8 @@ enum Shows {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bar(Shows, MadeAt);
 
-/// A bar filled `fraction` of the way, from 0 to 1; a fraction outside
-/// that is held inside it, and one that is not a number is 0.
+/// Shows a bar filled `fraction` of the way, from 0 to 1. A fraction outside that is held inside
+/// it, and one that is not a number is 0.
 #[must_use]
 #[track_caller]
 pub fn progress(fraction: f64) -> Bar {
@@ -66,14 +66,14 @@ pub fn progress(fraction: f64) -> Bar {
     Bar(Shows::Fraction(fraction, false), MadeAt::here())
 }
 
-/// A bar for work whose end is not known: a shine sweeps along it.
+/// Shows a bar with a sweeping shine, for work whose end is not known.
 #[must_use]
 #[track_caller]
 pub fn busy() -> Bar {
     Bar(Shows::Busy, MadeAt::here())
 }
 
-/// A small ring that turns, for a row or a button.
+/// Shows a small ring that turns, for work in a row or a button.
 #[must_use]
 #[track_caller]
 pub fn ring() -> Bar {

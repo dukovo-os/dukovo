@@ -1,0 +1,109 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# Commands and menus
+
+Everything a person can do in your app is a command: a named, typed value that is the only
+way the app's state changes. You write it once. Buttons, menus, shortcuts, undo, the screen
+reader and the command palette all use that one definition.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:view}}
+```
+```ftl
+{{#include ../../../userspace/programs/sdk/examples/i18n/en-US/guide-commands.ftl:words}}
+```
+
+## Writing a command
+
+A command is a variant of an enum that derives `Commands`. Its doc comment describes it and
+its fields are its arguments. Its label comes from the Fluent message named after the prefix
+and the variant.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:commands}}
+```
+
+Attributes say what kind of command it is. `view` changes only what the window shows.
+`internal` is sent by the app's own code and no person sees it. `standard = New` and its
+like join a standard command, with its keys and menu place. `destructive`, `confirm` and
+`long` say that a command destroys something, asks first, or takes a while. A `confirm`
+message needs a `.confirm` attribute, which is the question.
+
+## Menus and the command bar
+
+`menu_bar!` holds menus, with the File, Edit and Help menus ready made. `command_bar!` is a
+row of commands and of `submenu(..)`s, with those of `.end(..)` at its other end. Those that do
+not fit go into a More menu, the ones at the end first, unless they are `.keep_visible()`. A
+press in the bar leaves the keyboard where the person works. `.context_menu(..)` gives the menu
+of a right click, the Menu key or a long press, and may begin with a row of icons for the
+commands used most. An item takes its label, icon and shortcut from its command.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:menus}}
+```
+
+The command palette (Ctrl+Shift+P) and the shortcuts window (Ctrl+?) list your commands
+without any code of yours.
+
+## When a command cannot be used
+
+`command_state` answers whether a command can run now, so that its button, menu item and key
+agree. Give a reason: the person sees it in the tooltip and a screen reader says it.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:state}}
+```
+
+`CommandState::available()` means that it can run. `unavailable(reason)` means not now, such
+as with nothing selected. `gone(reason)` means that what the command names no longer exists,
+so an undo step that needs it is dropped.
+
+## Shortcuts
+
+`shortcut = "Ctrl+Up"` gives a command of your own a key. A standard command's keys come from
+the desktop style, and an app cannot change them. The person can change any shortcut. A key
+matches the character it types on the person's layout, so `Ctrl+Z` is the key labeled Z.
+[Keys](dukui-keys.md) covers focus and keys inside your own widgets.
+
+## Over the whole desktop
+
+A global shortcut works while another program is in front, so it belongs to a model's
+command: no window has to be open for it. Name the key with `global_shortcut` and propose it
+with `cx.global_shortcut`. The person accepts it, chooses another key, or gives it none.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:global}}
+```
+
+For a key that is held, as for push to talk, use `cx.global_shortcut_held`: it sends your
+command with `true` on the press and `false` on the release.
+
+## Undo
+
+`cx.undo(inverse)` records the command that takes a change back. All that one command records,
+with the commands it sends, is one step, and Ctrl+Z runs it. A command that calls `cx.fail`
+records none.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:run}}
+```
+
+`cx.offer_undo(text)` also shows a bar with an Undo button. Prefer it to asking "Are you
+sure?". A run of typing in one field becomes one step when the command records its inverse.
+
+A test uses the commands as a person does:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:test}}
+```
+
+## Troubleshooting
+
+- A button stays dimmed: `command_state` answers unavailable. Read the reason in its tooltip,
+  in a test with `.reason()`, or in the [inspector](dukui-inspector.md).
+- A global shortcut does nothing: the person gave it no key, or another program holds that
+  key. Offer the command in a menu too.
+- Ctrl+Z does nothing: the command's arm records no `cx.undo`, or the command failed.

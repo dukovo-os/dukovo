@@ -1,17 +1,95 @@
-# Runs on each push and pull request (the Action is dukovo-os/setup-dukovo).
+# Tests the app at each push and pull request, publishes the version of a tag
+# such as v1.3.0, and signs the app's update feed again each week.
+#
+# To publish from here, run `dukovo publish` once on your computer, which asks
+# where to, and `dukovo key github`, which gives the key to the environment
+# "release" and to no other job. Then a version is out with
+#   git tag v1.3.0 && git push origin v1.3.0
 name: dukovo
 
 on:
   push:
+    branches: [main, master]
+    tags: ["v*"]
   pull_request:
+  schedule:
+    - cron: "41 5 * * 1"
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dukovo-os/setup-dukovo@v1
+        with:
+          persist-credentials: false
+      # A tag's build takes nothing that another job left.
+      - uses: dukovo-os/setup-dukovo@v{release}
+        with:
+          cache: ${{ github.ref_type != 'tag' }}
       - run: {run}
+      # What they found, the package to try and the pictures that differ, on
+      # the page of the run.
+      - uses: dukovo-os/setup-dukovo/report@v{release}
+        if: ${{ !cancelled() }}
+
+  # Has the app's key, and so runs none of the app's code: it signs the
+  # package that the job above made.
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: test
+    runs-on: ubuntu-latest
+    environment: release
+    concurrency:
+      group: dukovo-publish
+      queue: max # each waits for its turn, and none takes another's place
+    permissions:
+      contents: write # the release, and the branch gh-pages
+      pages: write # asks GitHub to serve what is on it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dukovo-os/setup-dukovo@v{release}
+        with:
+          cache: false
+          machine: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dukovo-package
+          path: ${{ runner.temp }}/built
+      - run: dukovo publish --built "$RUNNER_TEMP/built"
+        env:
+          DUKOVO_KEY: ${{ secrets.DUKOVO_KEY }}
+          GH_TOKEN: ${{ github.token }}
+
+  # A feed is good for 30 days, so that nobody can serve an old one as new.
+  renew:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+      deployment: false
+    concurrency:
+      group: dukovo-publish
+      queue: max # each waits for its turn, and none takes another's place
+    permissions:
+      actions: write # keeps this schedule on
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dukovo-os/setup-dukovo@v{release}
+        with:
+          cache: false
+          machine: false
+      - run: dukovo publish --renew
+        env:
+          DUKOVO_KEY: ${{ secrets.DUKOVO_KEY }}
+          GH_TOKEN: ${{ github.token }}
+      # GitHub stops a schedule after 60 days in which nothing was pushed.
+      - run: gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/dukovo.yml/enable"
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}

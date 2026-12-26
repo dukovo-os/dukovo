@@ -15,11 +15,12 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use dkv::actions::{COMMANDS, Declared, Finding, Severity, sockets};
+use dkv::rollover::FILE as ROLLOVER;
 use manifest::bundle::actions::SKILLS;
 use manifest::bundle::{Manifest, from_json};
 use serde_json::Value;
 
-use crate::bundle::FILE;
+use crate::bundle::{FILE, Kind};
 use crate::error::{make_folder, write};
 use crate::project::{Defaults, Project, Wrong};
 use crate::{Context, Error, Result, facts};
@@ -74,14 +75,8 @@ pub fn stage(stage: &Stage<'_>, folder: &Path, say: &dyn Fn(&Finding)) -> Result
         std::fs::remove_dir_all(folder).context(|| format!("removing {}", folder.display()))?;
     }
     make_folder(folder)?;
-    let programs: Vec<PathBuf> = stage.program.map(Path::to_path_buf).into_iter().collect();
-    let manifest = project.manifest(stage.defaults)?;
-    let added = add_actions(&project.folder, &manifest, &project.bundle.actions, &programs)?;
-    added.findings.iter().for_each(say);
-    if let Some(error) = refusal(&project.bundle.id, &added.findings) {
-        return Err(error);
-    }
-    write(&folder.join(dkv::MANIFEST), &added.manifest)?;
+    let manifest = manifest(project, stage.defaults, stage.program, say)?;
+    write(&folder.join(dkv::MANIFEST), &manifest)?;
     if let Some(program) = stage.program {
         let installed = folder.join("bin").join(project.program());
         copy(program, &installed)?;
@@ -93,7 +88,31 @@ pub fn stage(stage: &Stage<'_>, folder: &Path, say: &dyn Fn(&Finding)) -> Result
     if let Some(text) = stage.licenses {
         write(&folder.join(LICENSES), text)?;
     }
-    Ok(added.manifest)
+    Ok(manifest)
+}
+
+/// The text of the manifest of `project`'s bundle, with what the app offers
+/// AI clients. It is made of the project's files alone: `program`, the built
+/// one, is only read for the sockets it opens itself, which `say` is told of.
+///
+/// # Errors
+///
+/// If the app breaks a rule, after `say` has been told of each, or a file
+/// cannot be read.
+pub fn manifest(
+    project: &Project,
+    defaults: &Defaults,
+    program: Option<&Path>,
+    say: &dyn Fn(&Finding),
+) -> Result<String> {
+    let programs: Vec<PathBuf> = program.map(Path::to_path_buf).into_iter().collect();
+    let manifest = project.manifest(defaults)?;
+    let added = add_actions(&project.folder, &manifest, &project.bundle.actions, &programs)?;
+    added.findings.iter().for_each(say);
+    match refusal(&project.bundle.id, &added.findings) {
+        Some(error) => Err(error),
+        None => Ok(added.manifest),
+    }
 }
 
 /// A manifest with what the app offers AI clients, and what there is to say
@@ -435,14 +454,16 @@ pub fn named_icon(project: &Project, icons: &Path) -> Result<Option<(String, Pat
 }
 
 /// The files that the bundle of `project` takes from it as they are, each by
-/// its path in the bundle: an icon of its own, the translations, the skills
-/// and the folders of `[files]`.
+/// its path in the bundle: an icon of its own, the translations, the skills,
+/// the folders of `[files]`, and the `rollover` file of an app that moved to
+/// a new key (ADR 0592).
 ///
 /// # Errors
 ///
 /// The first of them that a bundle may not hold: a link, so that none leads
 /// what is packed out of the project, a device, or a name that is no path of
-/// a bundle; or a folder or an icon that is not there.
+/// a bundle; a folder or an icon that is not there; or that a bundle of the
+/// kind `files` has none, whose developer forgot to name them.
 pub fn own_files(project: &Project) -> Result<BTreeMap<String, PathBuf>, Wrong> {
     let bundle = &project.bundle;
     let mut files = BTreeMap::new();
@@ -465,6 +486,21 @@ pub fn own_files(project: &Project) -> Result<BTreeMap<String, PathBuf>, Wrong> 
             return Err(wrong.at(bundle.at(&format!("files.folders.{i}"))));
         }
         tree(&project.folder, name, &mut files)?;
+    }
+    let holds = |folder: &str| {
+        files.keys().any(|path| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')))
+    };
+    if bundle.kind == Kind::Files
+        && !holds(SKILLS)
+        && !bundle.folders.iter().any(|folder| holds(folder))
+    {
+        let wrong = Wrong::new(FILE, "it is a bundle of files, and it holds none");
+        return Err(wrong
+            .at(bundle.at("kind"))
+            .hint("Name the project's folders to carry along:\n[files]\nfolders = [\"NAME\"]"));
+    }
+    if is_there(&project.folder, Path::new(ROLLOVER), std::fs::Metadata::is_file)? {
+        files.insert(ROLLOVER.to_string(), PathBuf::from(ROLLOVER));
     }
     Ok(files)
 }
@@ -711,6 +747,30 @@ mod tests {
             let wrong = own_files(&project).unwrap_err();
             assert_eq!(wrong.file, Path::new("art/a\\b"), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn a_bundle_of_files_that_holds_none_is_refused() {
+        let folder = scratch("empty");
+        let bundle = "id = \"org.example.a\"\nname = \"A\"\nsummary = \"S\"\nsdk = \"1.0\"\n\
+                      license = \"MIT\"\npublisher = \"P\"\nkind = \"files\"\nversion = \"1.0.0\"\n";
+        let write = |more: &str| {
+            std::fs::write(folder.0.join(FILE), format!("{bundle}{more}")).unwrap();
+            Project::read(&folder.0).unwrap()
+        };
+        let project = write("");
+        let wrong = own_files(&project).unwrap_err();
+        assert_eq!(wrong.at, Some(project.bundle.at("kind")), "{wrong:?}");
+        // A folder with nothing in it is no better.
+        std::fs::create_dir(folder.0.join("fonts")).unwrap();
+        let project = write("[files]\nfolders = [\"fonts\"]\n");
+        assert_eq!(own_files(&project).unwrap_err(), wrong);
+        std::fs::write(folder.0.join("fonts/one"), "1").unwrap();
+        assert!(own_files(&project).is_ok());
+        // Skills are carried along without being named.
+        std::fs::create_dir_all(folder.0.join("skills/tally")).unwrap();
+        std::fs::write(folder.0.join("skills/tally/SKILL.md"), "1").unwrap();
+        assert!(own_files(&write("")).is_ok());
     }
 
     #[test]

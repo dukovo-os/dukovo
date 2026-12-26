@@ -1,0 +1,14 @@
+format = 1
+prefix = "memo"
+
+[commands.open]
+description = "Opens the newest memo in a window of its own."
+
+[commands.ask]
+description = "Asks before it deletes every memo."
+
+[commands.delete-all]
+flags = ["destructive"]
+description = "Deletes every memo."
+
+[internal.keep]

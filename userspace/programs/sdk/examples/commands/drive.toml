@@ -1,0 +1,11 @@
+format = 1
+prefix = "drive"
+
+[commands.load]
+description = "Loads the folders of the archive."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[internal.expand]
+args = [{ name = "value", type = "keys", of = "u32" }]
+value = "value"

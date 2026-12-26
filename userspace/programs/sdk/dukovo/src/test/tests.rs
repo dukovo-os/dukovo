@@ -15,6 +15,7 @@ pub(super) fn env(folder: &Scratch) -> Env {
         home: Home::in_folder(&folder.0),
         here: folder.0.clone(),
         package: None,
+        confined: None,
     }
 }
 

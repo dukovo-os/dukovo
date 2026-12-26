@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use crate::recording::kept::Own;
 
-/// A moment on the clock frames are shown by, which never jumps, whatever
-/// becomes of the time of day. A test's clock drives it.
+/// Marks a moment on the clock that frames are shown by, which never
+/// jumps, whatever becomes of the time of day. A test's clock drives it.
 ///
 /// One less another is the time between them, none where the second is the
 /// later, and one and a [`Duration`] is another.
@@ -41,7 +41,7 @@ impl Add<Duration> for FrameTime {
     }
 }
 
-/// A frame about to be built, which `frames` gives an animation.
+/// Describes the frame about to be built, which `frames` gives an animation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame {
     shown_at: FrameTime,

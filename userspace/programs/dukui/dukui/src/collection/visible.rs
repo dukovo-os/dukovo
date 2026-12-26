@@ -20,8 +20,8 @@ use crate::Keys;
 /// view: four a second.
 pub(crate) const REPORT_EVERY: Duration = Duration::from_millis(250);
 
-/// The items in view of a list, and those a screen beyond them in the way
-/// the person scrolls, for loading ahead.
+/// Holds the items in view of a list, and those a screen beyond them in the way the person scrolls,
+/// for loading ahead.
 #[derive(Clone, PartialEq)]
 pub struct Visible<K> {
     keys: Keys<K>,

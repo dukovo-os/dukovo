@@ -153,14 +153,13 @@ brings `main` in passes the check.
 **AI assistants.** Only a person can make the DCO's promises. An AI tool
 never signs off a commit in its own name, and `./ob signoff` ignores
 sign-offs from tool identities such as `noreply@anthropic.com` or GitHub
-Apps. When a tool writes a commit, it stays the commit's author or is
-credited with a `Co-Authored-By:` line, and the person who directed it,
-reviewed the change and submits it adds their own `Signed-off-by:`. That
-person is responsible for the change as if they had written it,
-including its licensing. The maintainer's sign-off on commits written
-with an AI tool is the maintainer's own certification, given for those
-commits and backed by a review of each pull request before it merges. No
-tool adds anyone else's sign-off.
+Apps. When a tool writes a commit, the person who directed it, reviewed
+the change and submits it adds their own `Signed-off-by:`. That person is
+responsible for the change as if they had written it, including its
+licensing. The maintainer's sign-off on commits written with an AI tool is
+the maintainer's own certification, given for those commits and backed by a
+review of each pull request before it merges. No tool adds anyone else's
+sign-off.
 
 ## Man pages
 

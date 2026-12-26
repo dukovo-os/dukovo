@@ -138,8 +138,11 @@ impl Bell {
     /// Reads the wake-up pipe empty: one wait answers every wake that
     /// came before it.
     fn drain(&self) {
-        let mut bytes = [0; 64];
-        while sysapi::fd::read(self.woken.as_fd(), &mut bytes).is_ok_and(|read| read > 0) {}
+        const MOST: usize = 64;
+        let mut bytes = [0; MOST];
+        // A read that leaves room took all there was, which nearly every one
+        // does. A wake after it ends the next wait.
+        while sysapi::fd::read(self.woken.as_fd(), &mut bytes).is_ok_and(|read| read == MOST) {}
     }
 }
 

@@ -508,7 +508,10 @@ fn links_that_lead_out_of_the_folder_show_as_what_they_lead_to() {
 #[test]
 fn going_elsewhere_drops_the_question_about_replacing() {
     let (mut app, home) = editor();
-    home.file("note.txt", "old");
+    // The folder above is the test's own too: above that one is a folder
+    // that every program shares, which may hold any number of files.
+    app.set_home(home.path().join("Documents"));
+    home.file("Documents/note.txt", "old");
     open(&mut app, "Save it");
     open(&mut app, "Save");
     app.find_containing(Role::Label, "is already here");

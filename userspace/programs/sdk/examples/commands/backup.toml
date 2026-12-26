@@ -1,0 +1,13 @@
+format = 1
+prefix = "backup"
+owner = "model"
+
+[commands.run]
+description = "Backs up the disks."
+
+[commands.show]
+description = "Shows the newest backup."
+
+[internal.remind]
+args = [{ name = "value", type = "date" }]
+value = "value"

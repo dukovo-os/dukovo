@@ -71,23 +71,28 @@ impl Timeline {
         self.records.push_back(record);
     }
 
-    /// The frame `number` showed at `time`.
-    pub(crate) fn presented(&mut self, number: u64, time: u64) {
-        if let Some(record) = self.find(number) {
-            record.presented = Some(time);
-        }
+    /// The frame `number`, if it is kept, showed at `time`.
+    pub(crate) fn presented(&mut self, number: u64, time: u64) -> Option<&Record> {
+        let record = self.find(number)?;
+        record.presented = Some(time);
+        Some(record)
     }
 
-    /// The frame `number` never showed.
-    pub(crate) fn discarded(&mut self, number: u64) {
-        if let Some(record) = self.find(number) {
-            record.discarded = true;
-        }
+    /// The frame `number`, if it is kept, never showed.
+    pub(crate) fn discarded(&mut self, number: u64) -> Option<&Record> {
+        let record = self.find(number)?;
+        record.discarded = true;
+        Some(record)
     }
 
     /// Its frames, oldest first.
     pub(crate) fn records(&self) -> impl DoubleEndedIterator<Item = &Record> {
         self.records.iter()
+    }
+
+    /// The frames of which nothing was heard yet, oldest first.
+    pub(crate) fn unheard(&self) -> impl Iterator<Item = &Record> {
+        self.records.iter().filter(|record| record.presented.is_none() && !record.discarded)
     }
 
     fn find(&mut self, number: u64) -> Option<&mut Record> {
@@ -114,5 +119,7 @@ mod tests {
         timeline.presented(1, 5);
         let last: Vec<&Record> = timeline.records().rev().take(3).collect();
         assert!(!last[0].missed() && last[1].missed() && last[2].discarded);
+        assert_eq!(timeline.unheard().last().map(|record| record.number), Some(296));
+        assert_eq!(timeline.unheard().count(), KEPT - 3);
     }
 }

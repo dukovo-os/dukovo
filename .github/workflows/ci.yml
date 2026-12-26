@@ -282,6 +282,10 @@ jobs:
       - name: ./ob docs site --check
         run: ./ob docs site --check
 
+      - name: ./ob docs developer --check
+        if: needs.scope.outputs.developer-site == 'true'
+        run: ./ob docs developer --check
+
   # The host unit tests and the boot tests run beside the lint job, the
   # boot tests split between several machines, so that a pull request's CI
   # takes the time of its slowest job rather than of all of them in turn.
@@ -374,6 +378,11 @@ jobs:
         run: ./ob test unit
         env:
           NTFS_IMAGES: ${{ github.workspace }}/out/ntfs-volumes
+
+      # developer.dukovo.org is made of the examples and samples that were
+      # just tested, with a picture of each (ADR 1254).
+      - name: ./ob docs developer --check
+        run: ./ob docs developer --check
 
       - name: Upload the NTFS volumes for Windows' chkdsk
         uses: actions/upload-artifact@v4
@@ -1251,6 +1260,7 @@ jobs:
       linux: ${{ steps.scope.outputs.linux }}
       wheels: ${{ steps.scope.outputs.wheels }}
       sdk: ${{ steps.scope.outputs.sdk }}
+      developer-site: ${{ steps.scope.outputs.developer-site }}
       dukui-speed: ${{ steps.scope.outputs.dukui-speed }}
       boot-parts: ${{ steps.boot.outputs.parts }}
       boot-shards: ${{ steps.boot.outputs.shards }}
@@ -1342,10 +1352,15 @@ jobs:
             # The SDK is made and tried on the three hosts for a change to
             # dukovo and its packages, to what an app is built with (dkv, the
             # manifest, tuf, DukUI, the crates patched for it, Rust's library
-            # and crates, the target and the toolchain) or to `ob sdk`. What
+            # and crates, the target and the toolchain), to what `dukovo mcp`
+            # speaks, to the developer site it holds, or to `ob sdk`. What
             # else the packages hold, such as the C library, changes often
             # and seldom breaks them: the nightly run tries it.
-            echo "sdk=$(needs '^(userspace/programs/(sdk|dkv|manifest|tuf|dukui|patches)/|userspace/targets/|ports/rust-|tools/xtask/src/sdk|rust-toolchain\.toml)')"
+            echo "sdk=$(needs '^(userspace/programs/(sdk|bundle-feed|dkv|manifest|mcp|tuf|dukui|patches)/|userspace/targets/|ports/rust-|docs/developer/|tools/xtask/src/(sdk|developer)|rust-toolchain\.toml)')"
+            # A pull request of documentation alone builds the developer site
+            # when it changes a chapter of the handbook that is a page there.
+            # Every other one builds it in the unit job.
+            echo "developer-site=$(needs '^docs/handbook/src/(dukui-|sdk\.md|first-dukui-app\.md|publishing-an-app\.md)')"
             # DukUI's renderer is tested on the other hosts and processors
             # for a change to it, to the crates it patches or how they are
             # patched, to the host lock or to the toolchain.
@@ -1833,19 +1848,21 @@ jobs:
           path: ${{ runner.temp }}/dukovo-target
           key: sdk-dukovo-${{ matrix.name }}-${{ hashFiles('tree/rust-toolchain.toml', 'tree/userspace/programs/host/Cargo.lock') }}
 
-      - name: Build dukovo, and the preview window's program, which it starts
+      - name: Build dukovo, and the programs of its windows, which it starts
         working-directory: tree
         run: |
           # The host lock as a path Cargo reads on every host.
           lock="$PWD/userspace/programs/host/Cargo.lock"
           if [ "$RUNNER_OS" = Windows ]; then lock=$(cygpath -m "$lock"); fi
           cargo build --release --locked --manifest-path userspace/programs/Cargo.toml \
-            -p dukovo -p dukovo-preview --config "resolver.lockfile-path='$lock'" \
+            -p dukovo -p dukovo-preview -p dukovo-trace \
+            --config "resolver.lockfile-path='$lock'" \
             --target-dir "$RUNNER_TEMP/dukovo-target"
           exe=""
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           mkdir "$RUNNER_TEMP/bin"
-          cp "$RUNNER_TEMP/dukovo-target/release/"{dukovo,dukovo-preview}"$exe" "$RUNNER_TEMP/bin/"
+          cp "$RUNNER_TEMP/dukovo-target/release/"{dukovo,dukovo-preview,dukovo-trace}"$exe" \
+            "$RUNNER_TEMP/bin/"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # Files that change are heard of in another way on each host, and so
@@ -1859,8 +1876,11 @@ jobs:
             --no-fail-fast -p app-watch -p dukui-host --features dukui-host/window \
             --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
 
+      # The Action is used further down, as an app's own workflow does it.
       - name: Remove the source tree
-        run: rm -rf tree
+        run: |
+          mv tree/userspace/programs/sdk/setup-dukovo setup-dukovo
+          rm -rf tree
 
       - name: Set up the SDK
         run: |
@@ -1923,6 +1943,50 @@ jobs:
           name: sdk-counter-${{ matrix.name }}
           path: ${{ runner.temp }}/dkv/counter.dkv
           retention-days: 3
+
+      # From here on this is the job of an app's repository, as `dukovo new
+      # --github` writes it. This run signed the SDK with keys of its own, so
+      # none of it is kept for another job. The app is committed first: a
+      # version that is published is made of a commit.
+      - name: The counter as a repository, with the key it is published with
+        run: |
+          key=$(dukovo key --json | jq -r 'select(.public).public')
+          cd "$RUNNER_TEMP/apps/counter"
+          printf '\n[publish]\nto = "../site"\naddress = "https://example.org/counter/"\nkey = "%s"\n' \
+            "$key" >> bundle.toml
+          git init --quiet
+          git config user.name CI
+          git config user.email ci@example.org
+          git config core.autocrlf false
+          git add .
+          git commit --quiet --message Counter
+          git tag "v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+
+      - uses: ./setup-dukovo
+        with:
+          folder: ${{ runner.temp }}/apps/counter
+          dukovo: ${{ runner.temp }}/bin/dukovo${{ runner.os == 'Windows' && '.exe' || '' }}
+          cache: false
+          machine: false
+
+      - name: Check and pack without the key
+        run: |
+          cd "$RUNNER_TEMP/apps/counter"
+          if [ "$RUNNER_OS" = Linux ]; then dukovo check; fi
+          dukovo pack
+
+      - uses: ./setup-dukovo/report
+        with:
+          folder: ${{ runner.temp }}/apps/counter
+
+      - name: Publish what was packed, with the key
+        run: |
+          cd "$RUNNER_TEMP/apps/counter"
+          echo 'The *first* one.' > ../notes.md
+          DUKOVO_KEY=$(cat "$RUNNER_TEMP/sdk/developer.key") \
+            dukovo publish --yes --notes ../notes.md --built "$RUNNER_TEMP/dukovo-gathered/built"
+          ls -R ../site
+          grep -q 'The <em>first</em> one.' ../site/index.html
 
   # The same sources, SDK and key pack to the same bytes on every host
   # (ADR 1241).

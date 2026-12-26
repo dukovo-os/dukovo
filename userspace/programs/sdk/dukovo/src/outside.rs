@@ -28,6 +28,23 @@ pub fn read(path: &Path, most: u64) -> Result<String> {
     Ok(text)
 }
 
+/// The bytes of `path`, at most `most` of them.
+///
+/// # Errors
+///
+/// If it cannot be read, or is larger.
+pub fn read_bytes(path: &Path, most: u64) -> Result<Vec<u8>> {
+    let context = || format!("reading {}", path.display());
+    let file = std::fs::File::open(path).context(context)?;
+    let mut bytes = Vec::new();
+    // One byte more than is allowed tells a larger file from one that fits.
+    file.take(most + 1).read_to_end(&mut bytes).context(context)?;
+    if bytes.len() as u64 > most {
+        return Err(Error::new(format!("{} is larger than {most} bytes", path.display())));
+    }
+    Ok(bytes)
+}
+
 /// The text of `path` as [`read`] gives it, or none if there is no such
 /// file.
 ///
@@ -161,6 +178,15 @@ impl Lines {
     }
 }
 
+/// The program `name` of Windows itself, by its whole path, so that one of
+/// the same name in the folder at hand is not started.
+#[cfg(windows)]
+pub fn system_program(name: &str) -> PathBuf {
+    let system = std::env::var_os("SystemRoot").filter(|folder| Path::new(folder).is_absolute());
+    let system = system.map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    system.join("System32").join(name)
+}
+
 /// The most bytes of a line of a program that is run here: longer than any
 /// that a person reads.
 pub const LINE_MOST: usize = 4096;
@@ -182,6 +208,31 @@ pub fn each_line(mut out: impl Read, mut line: impl FnMut(&str)) -> std::io::Res
         }
         lines.push(&chunk[..count], &mut line);
     }
+}
+
+/// What stands for the lines that [`add_line`] leaves out.
+pub const LEFT_OUT: &str = "[the middle is left out]\n";
+
+/// Adds `line` to `text`, of which `kept` bytes of the start and as many of
+/// the end stay, in whole lines, however much is added. A longer line than
+/// half of that is cut.
+pub fn add_line(text: &mut String, line: &str, kept: usize) {
+    text.push_str(&line[..line.floor_char_boundary(kept / 2)]);
+    text.push('\n');
+    if text.len() <= 2 * kept {
+        return;
+    }
+    let from = text.find(LEFT_OUT).unwrap_or_else(|| {
+        let start = &text[..text.floor_char_boundary(kept)];
+        let from = start.rfind('\n').map_or(0, |end| end + 1);
+        text.insert_str(from, LEFT_OUT);
+        from
+    });
+    let from = from + LEFT_OUT.len();
+    let over = text.floor_char_boundary(text.len() - kept).max(from);
+    // Whole lines go.
+    let to = text[over..].find('\n').map_or(text.len(), |end| over + end + 1);
+    text.drain(from..to);
 }
 
 /// A folder of a test's own, gone when the test ends.
