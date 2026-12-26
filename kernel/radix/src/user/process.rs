@@ -2040,7 +2040,11 @@ pub fn method(
         }
         process::KEEP => {
             let a = process::KeepArgs::decode(args)?;
-            keep(target, at(a.from))?;
+            // A program may put the capability to itself away, which it
+            // could not hand to anyone. Another one that a thread puts in
+            // that slot meanwhile goes to nobody either.
+            let is_own = a.from == slot && ProcessRef::ptr_eq(target, &user.process);
+            keep(target, at(a.from), is_own)?;
             answer(label, 0, [0; 8])
         }
         process::START => {
@@ -2255,14 +2259,20 @@ pub fn create_in(maker: &ProcessRef, domain: DomainRef, slots: u32, to: SlotRef)
 
 /// `process.keep`: moves the capability in `from` to the first free slot
 /// among `target`'s kept ones, with both spaces locked, so that two keeps
-/// at once find different slots.
-pub fn keep(target: &ProcessObject, from: SlotRef) -> Result<()> {
+/// at once find different slots. It needs the transfer right, unless
+/// `is_own`: it is the one by which `target` controls itself.
+///
+/// A process that has put that one away has no control of itself left, and
+/// goes on until its last thread ends. Deleting it would end the process.
+pub fn keep(target: &ProcessObject, from: SlotRef, is_own: bool) -> Result<()> {
     caps::with_tree(&[from.space, target.keep], |store| -> Result<()> {
         for slot in 1..=KEEP_SLOTS {
             let to = SlotRef::new(target.keep, slot);
             match store.get(to) {
                 Err(radix_cap::CapError::Empty) => {
-                    return store.move_cap(from, to).map_err(cap_error);
+                    let moved =
+                        if is_own { store.put_away(from, to) } else { store.move_cap(from, to) };
+                    return moved.map_err(cap_error);
                 }
                 Err(radix_cap::CapError::NoSuchSpace) => return Err(error(Kernel::Gone)),
                 _ => {}

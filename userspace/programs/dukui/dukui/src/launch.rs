@@ -73,6 +73,14 @@ impl Request {
         Request { opened, token, by: Origin::Person, quiet }
     }
 
+    /// This request, for the process that opens its files: with where each
+    /// is for the person, and whether the app may change it
+    /// ([`FileRef::told`]).
+    pub(crate) fn told(mut self) -> Request {
+        self.opened.files = FileRef::told(std::mem::take(&mut self.opened.files));
+        self
+    }
+
     /// On whose behalf the app's window comes forward for it, if anyone
     /// said.
     pub(crate) fn claim(&self) -> Option<Claim> {

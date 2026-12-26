@@ -32,24 +32,31 @@ that unpacks to 4 TB. An archive also says names, and one that says
 
 - **The worker lets go of everything before the file comes.** On Radix a process
   can do what its capabilities let it do. The worker deletes all but those of its
-  own thread, its memory, random numbers and the socket to whoever asked. It then
-  has no root at which a path could begin, no network, and nothing to start a
-  program or to signal another one with. There is no list of forbidden calls that
-  could lack one.
+  own thread, its memory, random numbers and the socket to whoever asked. The one
+  by which it controls itself goes where nobody can use it, since a process ends
+  with the last one to it (radix-process(2)'s `keep`). It then has no root at
+  which a path could begin, no network, and nothing to start a program or to
+  signal another one with. There is no list of forbidden calls that could lack
+  one.
 
 - **It lives for one file.** A worker that a file took over never sees the next
   one. Starting it costs a few milliseconds, so two wait ready while pictures are
   asked for.
 
 - **It has 384 MiB of memory and 4 seconds of a processor,** and whoever asked
-  waits 10 seconds at the most. The largest picture that is read has 64 million
+  waits 10 seconds at the most. Radix keeps the limits of POSIX for programs to
+  read and holds nobody to them, so the worker's own allocator ends it at the
+  first byte over the one, and a timer of its processor time at the other. Both
+  are for a file that asks for too much, which is what Rust does not take away.
+  The largest picture that is read has 64 million
   points. A file that needs more has no preview. Unpacking has the same memory
   and no limit of time, since a large archive takes long and the person can stop
   it.
 
 - **Its answer is checked as if the file had written it.** Every length, count
-  and name in it is held against its limits before it is used. Pixels come in
-  memory that is sealed, so they do not change after the check.
+  and name in it is held against its limits before it is used. Pixels come along
+  the socket into the memory of whoever asked, so they do not change after the
+  check.
 
 - **An archive is unpacked by two.** The worker says what the archive has, thing
   by thing, with its bytes. file-job makes the files. It takes no name that leads

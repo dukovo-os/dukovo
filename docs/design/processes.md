@@ -67,7 +67,12 @@ it; `notify_exit` asks for a notification when it has exited; `info`,
 with the read right, tells its phase, code, number and live threads.
 Each program also holds its own process in `SLOT_PROCESS`, with the read
 and control rights but not copy or transfer: it can end itself or start
-threads, but cannot hand control of itself to anyone.
+threads, but cannot hand control of itself to anyone. It can give that
+control up: `keep`, called by that very capability, moves it among the
+process's own kept ones, where nothing names it. A program that is about
+to read a stranger's file does so: it can then signal nobody, start
+nothing and open no socket, and it goes on, which it would not if it
+deleted the capability.
 
 ### Life
 

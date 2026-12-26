@@ -8,6 +8,8 @@
 //! worker says ends with the last [`Said`] that the question's kind has.
 //! Then it waits to be ended.
 
+use std::time::Duration;
+
 use file_work::archive::Unpack;
 use file_work::inside;
 use serde::{Deserialize, Serialize};
@@ -17,8 +19,8 @@ use serde::{Deserialize, Serialize};
 /// smaller picture come on top.
 pub const MEMORY: u64 = 384 << 20;
 
-/// How long a worker may keep a processor busy, in seconds.
-pub const PROCESSOR: u64 = 4;
+/// How long a worker may keep a processor busy.
+pub const PROCESSOR: Duration = Duration::from_secs(4);
 
 /// What a worker is asked: one question in its life.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -192,6 +192,14 @@ struct Given {
     copy: bool,
 }
 
+impl Given {
+    /// As `service` says that it `handed` the file over.
+    fn by(service: &Arc<Service>, handed: Handed) -> Given {
+        let Handed { place, change, copy, .. } = handed;
+        Given { service: Arc::clone(service), place: place.map(PathBuf::from), change, copy }
+    }
+}
+
 /// The right to read or write one file, or a folder and everything in it
 /// (section 20.6). Cloning it is cheap, and it moves into tasks and onto
 /// the pools like any value.
@@ -302,12 +310,35 @@ impl FileRef {
         file: Option<File>,
         known: bool,
     ) -> FileRef {
-        let Handed { path, place, change, copy, .. } = handed;
-        let (path, place) = (PathBuf::from(path), place.map(PathBuf::from));
-        let given = Given { service: Arc::clone(service), place, change, copy };
+        let path = PathBuf::from(&handed.path);
+        let given = Given::by(service, handed);
         let seen = if known { fs::metadata(&path).ok().as_ref().map(Seen::of) } else { None };
         let (seen, held) = seen.map(|seen| follow::hold(&path, seen)).unzip();
         let made = FileRef::with(At::Path(path), seen, (true, Some(given)), held.flatten());
+        made.state().direct = file.map(Held::new);
+        made
+    }
+
+    /// `files`, which the person opened with the app or the app kept, with
+    /// what docd says of those that it serves: where each is for the person,
+    /// and whether the app may change it. A path alone says neither. It waits
+    /// for docd if there are any.
+    pub(crate) fn told(files: Vec<FileRef>) -> Vec<FileRef> {
+        match Service::of_the_person() {
+            Some(service) => service.tells_of(files),
+            None => files,
+        }
+    }
+
+    /// This file, which `service` says that it `handed` over, with a
+    /// descriptor to read the file itself by if `file` is one. It takes the
+    /// place of this one, whose handle it gets.
+    fn told_by(&self, service: &Arc<Service>, handed: Handed, file: Option<File>) -> FileRef {
+        let (at, seen, held) = {
+            let mut state = self.state();
+            (state.at.clone(), state.seen, state.held.take())
+        };
+        let made = FileRef::with(at, seen, (true, Some(Given::by(service, handed))), held);
         made.state().direct = file.map(Held::new);
         made
     }

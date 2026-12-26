@@ -63,6 +63,38 @@ fn a_file_that_was_handed_over_is_shown_by_where_it_is() {
 }
 
 #[test]
+fn a_file_that_the_app_was_opened_with_is_shown_by_where_it_is_too() {
+    let docd = StandIn::new(true);
+    let file = docd.file("notes.txt", b"notes");
+    let served = docd.serves(&file);
+    let asked = docd.asked().len();
+    // One from a command line, which gives no more than the path that the
+    // app has, beside one of the app's own.
+    let (opened, own) = (FileRef::chosen(served.clone()), FileRef::at("/a/b"));
+    assert_eq!((opened.place(), opened.may_change()), (served.clone(), true));
+    let told = docd.service.tells_of(vec![own.clone(), opened.clone()]);
+    assert_eq!(told, [own, opened]);
+    assert_eq!((told[1].place(), told[1].may_change()), (file, false));
+    assert_eq!((told[1].path(), told[1].read_blocking().unwrap()), (served, b"notes".to_vec()));
+    assert_eq!(told[0].place(), PathBuf::from("/a/b"));
+    assert_eq!(docd.asked().len(), asked + 1);
+    // What docd told of once is not asked for again, nor what it does not
+    // serve.
+    docd.service.tells_of(told);
+    assert_eq!(docd.asked().len(), asked + 1);
+}
+
+#[test]
+fn a_file_that_docd_knows_nothing_of_stays_as_it_was() {
+    let docd = StandIn::new(true);
+    let served = docd.serves(&docd.file("notes.txt", b"notes"));
+    let file = FileRef::chosen(served.clone());
+    let gone = Service::at("/none".into(), docd.service.documents.clone(), true);
+    let told = gone.tells_of(vec![file]);
+    assert_eq!((told[0].place(), told[0].read_blocking().unwrap()), (served, b"notes".to_vec()));
+}
+
+#[test]
 fn a_large_file_is_read_from_the_disk_itself_until_it_is_another() {
     let docd = StandIn::new(true);
     let size = usize::try_from(DIRECT_FROM).unwrap();
