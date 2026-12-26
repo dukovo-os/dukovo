@@ -50,7 +50,7 @@ use radix_block::mem::CachePage;
 use radix_block::{DeviceRef, PAGE_SIZE, SECTOR, Segment};
 use radix_sync::Mutex;
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result};
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, nodes};
 
 use crate::boot::Geometry;
 use crate::edit::{self, Sizes, fix_down, put_u16};
@@ -784,18 +784,6 @@ impl Inner {
             return Err(Error::Corrupt);
         }
         NtfsNode::new(this.clone(), number, loaded)
-    }
-
-    /// The nodes in use.
-    fn live_nodes(&self) -> Result<KVec<KArc<NtfsNode>>> {
-        let nodes = self.nodes.lock();
-        let mut live = mem::vec_with_capacity(nodes.len())?;
-        for (_, weak) in nodes.iter() {
-            if let Some(node) = weak.upgrade() {
-                let _ = live.push_within_capacity(node);
-            }
-        }
-        Ok(live)
     }
 
     /// Keeps `node` alive until the next sync: it has changes in memory.
@@ -1599,13 +1587,7 @@ impl FileSystem for NtfsFs {
     fn shrink(&self, max: usize) -> usize {
         let mut dropped = self.inner.vol.cache.shrink(max);
         if dropped < max {
-            let Ok(live) = self.inner.live_nodes() else { return dropped };
-            for node in &live {
-                if dropped >= max {
-                    break;
-                }
-                dropped += node.shrink(max - dropped);
-            }
+            dropped += nodes::shrink(&self.inner.nodes, max - dropped, NtfsNode::shrink);
         }
         dropped
     }
