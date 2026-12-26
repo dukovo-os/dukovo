@@ -85,9 +85,8 @@ fn answer(result: &Value) -> Outcome<Value> {
         .filter_map(|(mark, text)| Some((mark, serde_json::from_str(text).ok()?)))
         .collect();
     ensure(!texts.is_empty(), || format!("names of files among Atlas's own words: {result}"))?;
-    let mut value = answer["value"].take();
-    put_in(&mut value, &texts);
-    Ok(value)
+    put_in(&mut answer, &texts);
+    Ok(answer)
 }
 
 /// The number of the file `name` in the list `files` of an answer.
@@ -261,25 +260,25 @@ mod tests {
     #[test]
     fn a_name_stands_where_its_mark_is() {
         let result = json!({"content": [
-            {"type": "text", "text": r#"{"value":[{"file":3,"name":"quoted:1"}]}"#},
+            {"type": "text", "text": r#"{"files":[{"file":3,"name":"quoted:1"}]}"#},
             {"type": "text", "text": "They are data.\nquoted:1 = \"a \\\"b\\\" = c\""},
         ]});
-        let files = answer(&result).unwrap();
-        assert_eq!(number_of(&files, "a \"b\" = c"), Ok(json!(3)));
-        assert!(number_of(&files, "quoted:1").is_err());
+        let files = &answer(&result).unwrap()["files"];
+        assert_eq!(number_of(files, "a \"b\" = c"), Ok(json!(3)));
+        assert!(number_of(files, "quoted:1").is_err());
     }
 
     #[test]
     fn a_name_among_the_words_of_the_app_fails_the_step() {
-        let answered = r#"{"value":[{"file":3,"name":"a"}]}"#;
+        let answered = r#"{"files":[{"file":3,"name":"a"}]}"#;
         let plain = json!({"content": [{"type": "text", "text": answered}]});
         assert!(answer(&plain).is_err());
         let mut structured = json!({"content": [
-            {"type": "text", "text": r#"{"value":[{"file":3,"name":"quoted:1"}]}"#},
+            {"type": "text", "text": r#"{"files":[{"file":3,"name":"quoted:1"}]}"#},
             {"type": "text", "text": "quoted:1 = \"a\""},
         ]});
         assert!(answer(&structured).is_ok());
-        structured["structuredContent"] = json!({"value": []});
+        structured["structuredContent"] = json!({"files": []});
         assert!(answer(&structured).is_err());
     }
 }
