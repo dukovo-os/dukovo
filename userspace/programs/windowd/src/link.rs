@@ -213,7 +213,7 @@ impl Link for Card {
     ) -> io::Result<u32> {
         let (width, height) = source.size;
         holder.make_picture(&Picture {
-            file: kernel::slot_of(file),
+            file: kernel::slot_of(&file),
             card,
             format: FORMAT_XRGB8888,
             width,
