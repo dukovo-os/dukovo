@@ -63,7 +63,8 @@ use radix_vfs::cache::{Backing, FileCache, READ_RUN, page_len};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
 use radix_vfs::path::check_name;
 use radix_vfs::{
-    Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Setting, Stat, now,
+    Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Setting, Stat,
+    Wanted, now,
 };
 
 use crate::edit::{self, I30, put_u16, put_u32};
@@ -551,9 +552,12 @@ impl NtfsNode {
         Ok(())
     }
 
-    /// Drops up to `max` pages of its data, which can be read again.
-    pub(crate) fn shrink(&self, max: usize) -> usize {
-        self.cache.as_ref().map_or(0, |cache| cache.shrink(max, &FileBacking(self)))
+    /// Drops pages of its data, which can be read again, as many as are
+    /// `wanted`.
+    pub(crate) fn shrink(&self, wanted: &mut Wanted) {
+        if let Some(cache) = &self.cache {
+            cache.shrink(wanted, &FileBacking(self));
+        }
     }
 
     /// Keeps it in memory until the volume syncs; false if there was no

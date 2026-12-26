@@ -6,7 +6,7 @@
 //! memory.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::vec::Vec;
 
 use proptest::prelude::*;
@@ -17,7 +17,7 @@ use crate::mem::CachePage;
 use crate::pagemap::PageMap;
 use crate::partition::{self, Kind, Scheme, Unique};
 use crate::ram::RamDisk;
-use crate::{BlockDevice, DeviceRef, Empty, Error, SECTOR, SegmentMut, Slice, check};
+use crate::{BlockDevice, DeviceRef, Empty, Error, SECTOR, SegmentMut, Slice, Wanted, check};
 
 fn shared(disk: RamDisk) -> (Arc<RamDisk>, DeviceRef) {
     let disk = Arc::new(disk);
@@ -832,21 +832,29 @@ fn failed_writes_stay_dirty_and_shrink_keeps_them() {
     disk.fail_after(0);
     assert_eq!(cache.sync(), Err(Error::Io));
     assert!(cache.is_dirty());
-    assert_eq!(cache.shrink(10), 1, "only the clean page goes");
+    assert_eq!(dropped(&cache), 1, "only the clean page goes");
     disk.fail_after(u32::MAX);
     cache.sync().unwrap();
     let mut raw = [0u8; 7];
     disk.dump(0, &mut raw);
     assert_eq!(&raw, b"keep me");
-    assert_eq!(cache.shrink(10), 1);
+    assert_eq!(dropped(&cache), 1);
     assert_eq!(cache.pages(), 0);
 }
 
-/// A disk whose every read needs memory first, which has clean pages dropped
-/// from the cache above it.
+/// Drops every clean page of `cache`; returns how many went.
+fn dropped(cache: &BlockCache) -> usize {
+    let mut wanted = Wanted::new(usize::MAX);
+    cache.shrink(&mut wanted);
+    wanted.dropped()
+}
+
+/// A disk whose reads need memory first, for which clean pages go through
+/// `passes` of the cache above it.
 struct Hungry {
     disk: RamDisk,
     cache: OnceLock<Weak<BlockCache>>,
+    passes: Mutex<Vec<(usize, bool)>>,
 }
 
 impl BlockDevice for Hungry {
@@ -855,9 +863,9 @@ impl BlockDevice for Hungry {
     }
 
     fn read(&self, sector: u64, segments: &mut [SegmentMut<'_>]) -> Result<(), Error> {
-        if let Some(cache) = self.cache.get().and_then(Weak::upgrade) {
-            assert_eq!(cache.shrink(usize::MAX), 0, "the reader has the cache");
-        }
+        let mut wanted = Wanted::new(1);
+        self.cache.get().and_then(Weak::upgrade).unwrap().shrink(&mut wanted);
+        self.passes.lock().unwrap().push((wanted.dropped(), wanted.passed_over()));
         self.disk.read(sector, segments)
     }
 
@@ -871,14 +879,19 @@ impl BlockDevice for Hungry {
 }
 
 #[test]
-fn a_read_that_waits_for_memory_does_not_hold_up_what_drops_pages() {
-    let disk = Arc::new(Hungry { disk: RamDisk::new(64, false), cache: OnceLock::new() });
+fn a_cache_whose_reader_waits_for_memory_is_passed_over() {
+    let disk = Arc::new(Hungry {
+        disk: RamDisk::new(64, false),
+        cache: OnceLock::new(),
+        passes: Mutex::default(),
+    });
     let cache = Arc::new(BlockCache::new(disk.clone()));
     disk.cache.set(Arc::downgrade(&cache)).unwrap();
     let mut out = [0u8; 4];
     cache.read(0, &mut out).unwrap();
     cache.read(16384, &mut out).unwrap();
-    assert_eq!(cache.shrink(usize::MAX), 2, "nobody uses it any more");
+    assert_eq!(*disk.passes.lock().unwrap(), [(0, true), (0, true)]);
+    assert_eq!(dropped(&cache), 2, "nobody uses it any more");
 }
 
 #[derive(Clone, Debug)]
@@ -938,7 +951,7 @@ proptest! {
                     prop_assert_eq!(&raw, &model);
                 }
                 CacheOp::Shrink => {
-                    cache.shrink(usize::MAX);
+                    dropped(&cache);
                 }
             }
         }

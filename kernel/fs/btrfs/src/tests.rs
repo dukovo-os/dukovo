@@ -16,7 +16,7 @@ use std::vec::Vec;
 use radix_block::DeviceRef;
 use radix_block::ram::RamDisk;
 use radix_vfs::mem::{self, KArc, KBox};
-use radix_vfs::{Access, Error, Kind};
+use radix_vfs::{Access, Error, Kind, Wanted};
 
 use crate::Volume;
 use crate::chunk::kind;
@@ -566,7 +566,9 @@ fn a_cache_full_of_blocks_still_reads() {
         assert_eq!(listing(&volume).unwrap(), names_of(3000));
         count(&volume, &fs).unwrap();
     }
-    assert!(volume.shrink(usize::MAX) > 0);
+    let mut wanted = Wanted::new(usize::MAX);
+    volume.shrink(&mut wanted);
+    assert!(wanted.dropped() > 0);
     assert_eq!(listing(&volume).unwrap(), names_of(3000));
     std::fs::remove_dir_all(dir).unwrap();
 }

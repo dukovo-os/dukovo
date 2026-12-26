@@ -42,7 +42,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use radix_block::mem::CachePage;
 use radix_block::pagemap::PageMap;
-use radix_block::{PAGE_SIZE, Page};
+use radix_block::{PAGE_SIZE, Page, Wanted};
 use radix_sync::{Mutex, MutexGuard};
 
 use crate::{APPEND, Error, In, Out, Result, mem};
@@ -757,16 +757,16 @@ impl FileCache {
         }
     }
 
-    /// Drops up to `max` clean pages, which the disk has; returns how many
-    /// went. Pages of a file without a disk are never dropped. A cache
-    /// whose lock is held is passed over, as while it is written back or
-    /// a writer that holds it waits for memory: shrinking never waits.
-    pub fn shrink(&self, max: usize, backing: &dyn Backing) -> usize {
-        if !backing.persistent() || max == 0 {
-            return 0;
+    /// Drops clean pages, which the disk has, as many as are `wanted`. Pages
+    /// of a file without a disk are never dropped. A cache whose lock is
+    /// held is passed over, as while it is written back or a writer that
+    /// holds it waits for memory.
+    pub fn shrink(&self, wanted: &mut Wanted, backing: &dyn Backing) {
+        if backing.persistent()
+            && let Some(mut state) = wanted.hold(&self.state)
+        {
+            wanted.count(state.shrink(wanted.left()));
         }
-        let Some(mut state) = self.state.try_lock() else { return 0 };
-        state.shrink(max)
     }
 
     /// Drops every page that the disk has, for the next read to come from

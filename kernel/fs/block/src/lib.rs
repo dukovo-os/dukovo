@@ -22,6 +22,7 @@
 //! - [`cache::BlockCache`] keeps a device's blocks in pages, for the
 //!   metadata of the filesystems on it, written back when they sync.
 //! - [`pagemap::PageMap`] is the radix tree that indexes page caches.
+//! - [`Wanted`] is what of the caches is wanted back when memory is short.
 //! - [`mem`] is where the storage compartments get memory.
 //! - [`swap`] reads the header of Linux's swap areas.
 //!
@@ -45,6 +46,7 @@ pub mod partition;
 pub mod ram;
 pub mod share;
 pub mod swap;
+mod wanted;
 
 #[cfg(test)]
 mod tests;
@@ -52,6 +54,8 @@ mod tests;
 use core::fmt;
 
 pub use radix_hw::{PAGE_SIZE, Page};
+
+pub use self::wanted::Wanted;
 
 use crate::mem::KArc;
 

@@ -16,7 +16,7 @@ use radix_block::cache::BlockCache;
 use radix_sync::rcu::RcuCell;
 use radix_sync::{Mutex, Once};
 use radix_vfs::mem::{self, Alloc, KBox, KVec};
-use radix_vfs::{Error, Result};
+use radix_vfs::{Error, Result, Wanted};
 
 use crate::chunk::{Chunk, ChunkMap, Place, Site, kind};
 use crate::format::{Key, RootItem, item, tree, u64_at, uuid_at};
@@ -637,14 +637,13 @@ impl Volume {
         self.blocks = Blocks::with_limit(limit);
     }
 
-    /// Drops up to `max` tree blocks and cached sectors nobody holds;
-    /// returns how many.
-    pub fn shrink(&self, max: usize) -> usize {
-        let mut dropped = self.blocks.shrink(max);
+    /// Drops tree blocks and cached sectors nobody holds, as many as are
+    /// `wanted`.
+    pub fn shrink(&self, wanted: &mut Wanted) {
+        self.blocks.shrink(wanted);
         for cache in self.disks().iter().filter_map(Disk::cache) {
-            dropped += cache.shrink(max.saturating_sub(dropped));
+            cache.shrink(wanted);
         }
-        dropped
     }
 }
 

@@ -942,6 +942,7 @@ machine asks for them.
 | Shared writable mappings of files other than `/dev/shm`'s, and `msync`, which SQLite's WAL between connections and its memory-mapped I/O need (ADR 0511) | posix design note, ADRs 0110, 0490, 0511, `lab/tests/services/sqlite-skips.txt` |
 | Read-ahead in the background; write clustering; `O_DIRECT` for files | storage design note, ADR 0133 |
 | FAT read-ahead | storage design note |
+| FAT, exFAT and NTFS reading a node without holding the table of those in use, so that one that waits for memory meanwhile does not keep the clean pages of the files on its disk | `radix_vfs::nodes` |
 | A quick way to a free short name in a FAT folder of thousands of files: each new file reads the whole folder for one, so that 16,000 files in one folder take 23 seconds of computing | ADR 1223 |
 | Folders of cloud services in Atlas: they would be one more kind of folder of another computer | No phase holds them |
 | Tags and colors on files, and an icon of a folder's own; favorites do most of it | No phase holds them |

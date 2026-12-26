@@ -49,7 +49,7 @@ use radix_sync::{Mutex, MutexGuard};
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
 use radix_vfs::unwritten::Held;
 use radix_vfs::{
-    Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, SocketBinding, nodes,
+    Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, SocketBinding, Wanted, nodes,
 };
 
 use crate::chunk::{Profiles, kind};
@@ -999,19 +999,19 @@ impl Inner {
     }
 
     /// Drops the packers of compressed writes, unless a write is under
-    /// way; returns the pages they held.
-    fn drop_packers(&self) -> usize {
-        let Some(mut packers) = self.packers.try_lock() else { return 0 };
-        let held = packers.iter().map(|packer| packer.held()).sum();
+    /// way.
+    fn drop_packers(&self, wanted: &mut Wanted) {
+        let Some(mut packers) = wanted.hold(&self.packers) else { return };
+        wanted.count(packers.iter().map(|packer| packer.held()).sum());
         packers.clear();
-        held
     }
 
     /// Drops the workspaces of compressed reads, unless a read is under
-    /// way; returns the pages they held.
-    fn drop_workspace(&self) -> usize {
-        let Some(mut slots) = self.workspaces.try_lock() else { return 0 };
-        slots.iter_mut().filter_map(Option::take).map(|workspace| workspace.pages()).sum()
+    /// way.
+    fn drop_workspace(&self, wanted: &mut Wanted) {
+        let Some(mut slots) = wanted.hold(&self.workspaces) else { return };
+        let taken = slots.iter_mut().filter_map(Option::take);
+        wanted.count(taken.map(|workspace| workspace.pages()).sum());
     }
 
     /// The node of inode `ino` of subvolume `subvol`, whose tree is
@@ -1225,18 +1225,11 @@ impl FileSystem for BtrfsFs {
         }
     }
 
-    fn shrink(&self, max: usize) -> usize {
-        let mut dropped = self.inner.volume.shrink(max);
-        if dropped < max {
-            dropped += self.inner.drop_workspace();
-        }
-        if dropped < max {
-            dropped += self.inner.drop_packers();
-        }
-        if dropped < max {
-            dropped += nodes::shrink(&self.inner.nodes, max - dropped, BtrfsNode::shrink);
-        }
-        dropped
+    fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.volume.shrink(wanted);
+        self.inner.drop_workspace(wanted);
+        self.inner.drop_packers(wanted);
+        nodes::shrink(&self.inner.nodes, wanted, BtrfsNode::shrink);
     }
 
     /// A node holds only memory: nothing is written when it goes, and a
