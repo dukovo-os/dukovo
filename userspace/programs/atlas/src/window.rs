@@ -423,7 +423,7 @@ impl Atlas {
             }
             AtlasCommand::Return(back) => self.return_versions(back, cx),
             AtlasCommand::Pasted(came) => self.pasted(came, cx),
-            AtlasCommand::Reply(reply, _) => self.replied(&reply, cx),
+            AtlasCommand::Reply(reply) => self.replied(&reply, cx),
             AtlasCommand::Choice(choice) => self.obey(choice.then, cx),
             AtlasCommand::Sidebar(said) => self.in_sidebar(said, cx),
             AtlasCommand::ToFavorite { place, from, is_gone } => {

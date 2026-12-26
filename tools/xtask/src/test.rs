@@ -688,7 +688,7 @@ const DUKUI_ACTIONS_FILES: u8 = 74;
 
 /// [`Disk::fat`] for the bundle of the app `slips` of the `atlas-apps` test
 /// ([`cases::atlas_apps::make_disk`]).
-const ATLAS_APPS_FILES: u8 = 81;
+const ATLAS_APPS_FILES: u8 = 83;
 
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).

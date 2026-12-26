@@ -137,7 +137,7 @@ fn start(archive: &File, folder: &Path) -> Result<Report, String> {
 /// bundled(8) does into the folder it made (ADR 0223).
 #[cfg(target_os = "radix")]
 pub fn unpack_into(archive: &File, folder: impl std::os::fd::AsFd) -> Result<Report, String> {
-    radix::start_with(archive, sysapi::kernel::slot_of(folder))
+    radix::start_with(archive, sysapi::kernel::slot_of(&folder))
 }
 
 /// Built for another system, for tests: the same work, in this process,

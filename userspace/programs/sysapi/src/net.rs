@@ -495,7 +495,7 @@ pub fn connect_beneath(folder: impl AsFd, path: &Path) -> io::Result<UnixStream>
     use crate::kernel::{SYS, io_error, slot_of};
     let stream = unconnected()?;
     let path = path.as_os_str().as_bytes();
-    radix_abi::directory::connect_socket(&SYS, slot_of(folder), path, slot_of(&stream))
+    radix_abi::directory::connect_socket(&SYS, slot_of(&folder), path, slot_of(&stream))
         .map_err(io_error)?;
     Ok(stream)
 }

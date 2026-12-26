@@ -212,6 +212,7 @@ file-kit-cannot-share-elsewhere = This is on another computer, or on a phone
 file-kit-cannot-in-several-folders = These are in several folders. Choose those of one
 file-kit-cannot-looking = You are only looking here, as administrator
 file-kit-cannot-here = Nothing can be put here
+file-kit-cannot-in-the-trash = This is in the Trash. Put it back first
 file-kit-cannot-in-the-past = This is how it was. Nothing here can be changed
 file-kit-cannot-managers = Whoever manages your account turned this off
 file-kit-cannot-not-connected = Not connected now

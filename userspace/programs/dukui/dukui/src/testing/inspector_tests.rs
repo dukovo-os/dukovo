@@ -5,7 +5,7 @@
 //! each of its panels shows, and that an app under it stays the app it was
 //! (section 24.1 of the design).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dukui_platform::Event;
 
@@ -379,7 +379,15 @@ fn frames_charts_the_last_frames_of_the_window() {
     let mut app = desk().frames();
     app.press("Ctrl+Shift+I");
     let _ = app.window(1);
-    let lines = show(&mut app, "Frames");
+    let mut lines = show(&mut app, "Frames");
+    // The render thread tells of a frame once it is drawn, for which a busy
+    // machine may need a while.
+    let given_up = Instant::now() + Duration::from_secs(10);
+    while lines.is_empty() && Instant::now() < given_up {
+        std::thread::sleep(Duration::from_millis(5));
+        look(&mut app);
+        lines = self::lines(&mut app, "Frames");
+    }
     assert!(!lines.is_empty(), "the window drew at least its first frame");
     assert!(lines.iter().all(|line| line.starts_with("Frame ")), "{lines:?}");
     // The keys choose the line: the frames are drawn by the real clock, and

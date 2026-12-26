@@ -11,6 +11,7 @@ use dukui::access::Role;
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
+use file_kit::drives::{Drives, Source};
 use file_kit::work::Docd;
 use file_versions::Snapshot;
 use file_versions::testing::add_place;
@@ -21,6 +22,7 @@ use file_work::said::{Checked, Ended, How, Left, Why};
 use super::rights::PropertiesLevel;
 use super::{Accounts, Of, Properties, PropertiesCommand, PropertiesPage};
 use crate::common::Common;
+use crate::insides::{Insides, shows};
 use crate::pictured::Pictured;
 use crate::scratch::Scratch;
 use file_work::testing::Played;
@@ -59,7 +61,16 @@ fn window(scratch: &Scratch, of: Of, socket: &str) -> TestApp {
 }
 
 fn window_at(page: PropertiesPage, scratch: &Scratch, of: Of, socket: &str) -> TestApp {
-    let common = scratch.common();
+    window_with(scratch.common(), page, scratch, of, socket)
+}
+
+fn window_with(
+    common: Common,
+    page: PropertiesPage,
+    scratch: &Scratch,
+    of: Of,
+    socket: &str,
+) -> TestApp {
     let (accounts, socket) = (accounts(scratch), socket.to_owned());
     let app = App::new("org.dukovo.atlas.test")
         .model_with(move || common)
@@ -144,6 +155,52 @@ fn a_new_name_goes_to_docd() {
     assert_eq!(items.items[0].to.as_deref(), Some(to.as_str()));
     assert!(items.items[0].seen.is_some(), "docd is told which file was meant");
     assert_eq!(title(&mut app), "Properties of new.txt");
+}
+
+#[test]
+fn a_folder_that_programs_look_for_is_asked_about_before_its_name_changes() {
+    let scratch = Scratch::new();
+    scratch.folder("documents");
+    let (from, to) = (scratch.path("documents"), scratch.path("papers"));
+    let moved = (from.clone(), to.clone());
+    let docd = Played::new(&scratch, move |_| {
+        fs::rename(&moved.0, &moved.1).unwrap();
+        vec![ended(Vec::new())]
+    });
+    let mut app = window(&scratch, Of::Files(vec![from]), &docd.socket);
+    for (answer, name) in [("Cancel", "documents"), ("Rename it", "papers")] {
+        app.find(Role::TextField, "Name").perform(dukui::access::Action::Focus);
+        app.press("ctrl+a");
+        app.type_text("papers");
+        app.press("enter");
+        app.settle();
+        app.expect(Role::AlertDialog, "Rename this folder?");
+        assert!(docd.was_left_alone(), "it is asked first");
+        app.click(Role::Button, answer);
+        app.settle();
+        assert_eq!(app.find(Role::TextField, "Name").value(), name);
+    }
+    let Ask::Do(Work { act, items, .. }) = docd.asked() else { panic!("no work was asked") };
+    assert_eq!((act, items.items[0].to.clone()), (Act::Rename, Some(to)));
+}
+
+#[test]
+fn the_question_about_the_trash_of_a_drive_has_words_on_each_answer() {
+    let scratch = Scratch::new();
+    let stick = r#"{"drives":[{"name":"SANDISK","device":"sdb1","place":"/volumes/SANDISK",
+        "kind":"usb","state":"open","size":32000000000,"whose":"files"}]}"#;
+    scratch.write("drives.json", stick);
+    let list = scratch.path("drives.json").into();
+    let drives = Drives::from_source(Source { list, me: ME, room: |_| None });
+    let common = scratch.common().with_drives(drives);
+    let of = Of::Drive("sdb1".into());
+    let page = PropertiesPage::General;
+    let mut app = window_with(common, page, &scratch, of, &no_docd(&scratch));
+    app.run(PropertiesCommand::AskEmpty);
+    app.settle();
+    // What cannot be taken back is never what Enter does.
+    assert!(app.find(Role::Button, "Keep them").has_focus());
+    app.expect(Role::Button, "Empty the Trash");
 }
 
 #[test]
@@ -461,6 +518,24 @@ fn a_version_is_looked_at_before_it_is_put_back_and_that_can_be_undone() {
     app.click(Role::Button, "Undo");
     app.settle();
     assert!(std::iter::from_fn(|| docd.asked_yet()).any(|ask| matches!(ask, Ask::Undo { .. })));
+}
+
+#[test]
+fn the_preview_of_a_version_shows_what_was_in_it_and_that_of_now_what_is() {
+    let scratch = letters();
+    let (insides, docd) = Insides::in_home(&scratch);
+    insides.put_text(scratch.path("was-1798034400/letter.odt"), "As it was");
+    insides.put_text(scratch.path("now/letter.odt"), "As it is");
+    let common = scratch.common().served_by(docd);
+    let of = Of::Files(vec![scratch.path("now/letter.odt")]);
+    let page = PropertiesPage::Earlier;
+    let mut app = window_with(common, page, &scratch, of, &no_docd(&scratch));
+    app.click(Role::Button, "Preview");
+    shows(&mut app, 1, "letter.odt", "As it was");
+    app.window(0);
+    app.click(Role::ListItem, "Now, December 6, 2019");
+    app.click(Role::Button, "Preview");
+    shows(&mut app, 2, "letter.odt", "As it is");
 }
 
 #[test]

@@ -125,13 +125,13 @@ fn access_of(status: &[u8; FileStatus::SIZE]) -> NameAccess {
 impl Keeping<'_> {
     /// The view's slot.
     fn view_slot(&self) -> u32 {
-        slot_of(self.view)
+        slot_of(&self.view)
     }
 
     /// The slot of the container's own memory filesystem, whose System V
     /// objects the ipc calls name by the empty path, its root.
     fn shm_slot(&self) -> Result<u32, Failed> {
-        self.shm.map(slot_of).ok_or_else(|| {
+        self.shm.map(|fd| slot_of(&fd)).ok_or_else(|| {
             "the container has no IPC namespace of its own, whose System V objects the keeper \
              holds"
                 .into()
@@ -331,7 +331,7 @@ impl Calls for Keeping<'_> {
         data: BorrowedFd<'_>,
         offset: u64,
     ) -> Result<Described, Failed> {
-        let data_slot = slot_of(data);
+        let data_slot = slot_of(&data);
         let mut data_size = 0;
         let described = Keeping::record(
             |buffer| {
@@ -518,7 +518,7 @@ impl Calls for Keeping<'_> {
         written_only: bool,
     ) -> Result<Option<Vec<PageRun>>, Failed> {
         let flags = if written_only { SaveFlags::WRITTEN_ONLY } else { SaveFlags::NONE };
-        let (end, file) = (start + size, slot_of(file));
+        let (end, file) = (start + size, slot_of(&file));
         let mut runs = Vec::new();
         let mut buffer = vec![0u8; BATCH * PageRun::SIZE];
         let (mut at, mut offset) = (start, offset);
@@ -631,7 +631,7 @@ impl Calls for Keeping<'_> {
         offset: u64,
         pages: u64,
     ) -> Result<(), Failed> {
-        address_space::load_pages(&SYS, space, at, slot_of(file), offset, pages)
+        address_space::load_pages(&SYS, space, at, slot_of(&file), offset, pages)
             .map_err(failed(&format!("loading its pages at {at:#x}")))
     }
 
@@ -741,7 +741,7 @@ impl Calls for Keeping<'_> {
     fn bind(&mut self, socket: u32, path: &[u8]) -> Result<(), Failed> {
         let text = String::from_utf8_lossy(path).into_owned();
         let bind =
-            || directory::bind_socket(&SYS, slot_of(self.view), relative(&text), socket, path);
+            || directory::bind_socket(&SYS, slot_of(&self.view), relative(&text), socket, path);
         match bind() {
             Err(status) if FileError::from_status(status) == Some(FileError::Exists) => {
                 // The node the checkpointed socket left, which its own close
@@ -833,7 +833,7 @@ impl Calls for Keeping<'_> {
         passed: &[u32],
     ) -> Result<(), Failed> {
         let passed: Vec<u8> = passed.iter().flat_map(|slot| slot.to_le_bytes()).collect();
-        file::restore(&SYS, file, record, slot_of(data), offset, &passed, startup::SLOT_NUMBERS)
+        file::restore(&SYS, file, record, slot_of(&data), offset, &passed, startup::SLOT_NUMBERS)
             .map_err(failed("restoring it"))
     }
 
@@ -843,7 +843,7 @@ impl Calls for Keeping<'_> {
         data: BorrowedFd<'_>,
         offset: u64,
     ) -> Result<u32, Failed> {
-        let data = slot_of(data);
+        let data = slot_of(&data);
         self.kernel.make("restoring a network socket", |to| {
             network_space::restore_socket(&SYS, KEEPER_SPACE, record, data, offset, to)
         })
@@ -856,7 +856,7 @@ impl Calls for Keeping<'_> {
         offset: u64,
     ) -> Result<(), Failed> {
         let (shm, numbers) = (self.shm_slot()?, startup::SLOT_NUMBERS);
-        directory::ipc_restore(&SYS, shm, b"", record, slot_of(data), offset, numbers)
+        directory::ipc_restore(&SYS, shm, b"", record, slot_of(&data), offset, numbers)
             .map_err(failed("restoring it"))
     }
 

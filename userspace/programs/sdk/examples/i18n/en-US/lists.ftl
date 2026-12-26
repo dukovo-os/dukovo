@@ -17,6 +17,6 @@ drive-load = Load
 song-play = Play
 by-size = Size
 
-shot-title = Photos on the card
-shot-copy = Copy photo
-shot-copying = Copying
+card-reader-title = Photos on the card
+card-reader-copy = Copy photo
+card-reader-copying = Copying

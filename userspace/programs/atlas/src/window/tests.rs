@@ -31,6 +31,7 @@ mod order;
 mod pictures;
 mod previewing;
 mod recent;
+mod renaming;
 mod searching;
 
 /// A home with a few folders and files.

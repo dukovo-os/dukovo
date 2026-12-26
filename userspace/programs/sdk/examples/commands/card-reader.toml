@@ -1,5 +1,5 @@
 format = 1
-prefix = "shot"
+prefix = "card-reader"
 
 [commands.copy]
 description = "Copies a photo from the card."

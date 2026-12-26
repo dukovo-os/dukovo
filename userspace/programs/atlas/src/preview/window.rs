@@ -156,8 +156,9 @@ impl Preview {
         match self.from.as_ref().map(|from| &from.place) {
             Some(Where::Folder(folder) | Where::Administrator(folder)) => item.path(folder),
             Some(Where::Earlier(was)) => item.path(was.path()),
-            // A row of any other place knows its path.
-            _ => item.path("/"),
+            // The rows of any other place, and files that were asked for by
+            // their paths, lie in many folders: the key of each is its path.
+            _ => item.key.to_string(),
         }
     }
 

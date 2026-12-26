@@ -4,12 +4,18 @@
 //! The links by which the desktop has Atlas do things: each opens the window
 //! that it is for, and one that names nothing opens none.
 
+use dukui::clipboard::ClipboardData;
+
 use super::*;
 use crate::app::app as whole;
+use crate::insides::{Insides, shows};
 
 /// The program with the windows of `links` open, beside one at home.
 fn opened(home: &Scratch, links: &[&str]) -> TestApp {
-    let common = home.common();
+    opened_with(home.common(), links)
+}
+
+fn opened_with(common: Common, links: &[&str]) -> TestApp {
     let mut app = TestApp::new(whole(move || common));
     app.settle();
     for link in links {
@@ -41,6 +47,24 @@ fn a_link_opens_the_window_that_it_is_for() {
     app.window(3);
     assert!(app.find(Role::Row, "anna.txt").is_selected());
     app.expect(Role::TextField, "Rename");
+}
+
+#[test]
+fn a_link_to_a_preview_shows_what_is_in_the_file_at_its_path() {
+    let home = home();
+    let (insides, docd) = Insides::in_home(&home);
+    let path = home.path("documents/plan.txt");
+    insides.put_text(path.clone(), "Walk Duke at 7.");
+    let link = format!("atlas://do/preview?{path}");
+    let mut app = opened_with(home.common().served_by(docd), &[&link]);
+    assert_eq!(titles(&mut app), ["plan.txt"]);
+    shows(&mut app, 1, "plan.txt", "Walk Duke at 7.");
+    // These are the keys that the boot test atlas-inside presses.
+    for key in ["tab", "ctrl+a", "ctrl+c"] {
+        app.press(key);
+        app.settle();
+    }
+    assert_eq!(app.clipboard(), Some(ClipboardData::text("Walk Duke at 7.")));
 }
 
 #[test]

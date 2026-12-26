@@ -115,8 +115,8 @@ pub enum AtlasCommand {
     SendTo(Act, Option<String>),
     /// The link at the path is to lead to this one, if one was chosen.
     PointLink(String, Option<String>),
-    /// An answer to the question in front, with the words on its button.
-    Reply(Reply, Text),
+    /// An answer to the question in front.
+    Reply(Reply),
     /// Something in the sheet with one field.
     Sheet(OnSheet),
     /// Something with the names of several files.
@@ -461,7 +461,7 @@ impl Commands for AtlasCommand {
                 None => attributes,
             };
         }
-        if let AtlasCommand::Reply(reply, _) = self
+        if let AtlasCommand::Reply(reply) = self
             && reply.is_for_good()
         {
             return Attributes::new().internal().destructive();
@@ -521,7 +521,6 @@ impl Commands for AtlasCommand {
             AtlasCommand::Key(does) => Some(words(does)),
             AtlasCommand::Line(line, _) => Some(line.words.clone()),
             AtlasCommand::Choice(choice) => Some(choice.words.clone()),
-            AtlasCommand::Reply(_, words) => Some(words.clone()),
             AtlasCommand::Sheet(OnSheet::Done) => Some(t!("atlas-sheet-done")),
             AtlasCommand::Sheet(OnSheet::Leave) => Some(t!("atlas-reply-cancel")),
             AtlasCommand::Names(said) => said.words(),

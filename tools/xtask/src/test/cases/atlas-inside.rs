@@ -8,11 +8,12 @@
 //!
 //! In the second boot alice has a folder with the system's wallpapers and a
 //! text. Once Atlas shows it, docd keeps a small picture of each wallpaper,
-//! where nobody else may look. The worker that waits for the next file holds
-//! no more than its thread, its memory, random numbers and the socket to
-//! docd: no folder, no network and no way to start a program.
+//! where nobody else may look. Each of the two workers that wait for the next
+//! files holds no more than its thread, its memory, random numbers and the
+//! socket to docd: no folder, no network and no way to start a program.
 //!
-//! The text opens in the preview. The folder is packed into a ZIP file with
+//! The text opens in the preview, and a copy of what it shows is what is in
+//! the file. The folder is packed into a ZIP file with
 //! the sheet and unpacked again from the menu, and both folders have the
 //! same in them. The text is changed after a snapshot was made, and the page
 //! with its versions puts back the one from before. Last, a search in the
@@ -33,7 +34,7 @@ const DISKS: &[Disk] =
 /// The test.
 pub const CASE: Case = Case {
     name: "atlas-inside",
-    about: "the insides of files in Atlas (ADR 1229): docd keeps a small picture of each of the system's wallpapers for alice alone, as file-worker made them, and the worker that waits holds its thread, its memory, random numbers and one socket and nothing else; the preview opens; a folder packed with the sheet and unpacked from the menu is the same; a changed text's version from the last snapshot is put back; the Super menu finds a file by a word in it, and opens it",
+    about: "the insides of files in Atlas (ADR 1229): docd keeps a small picture of each of the system's wallpapers for alice alone, as file-worker made them, and the two workers that wait hold their thread, their memory, random numbers and one socket each and nothing else; the preview shows what is in a text; a folder packed with the sheet and unpacked from the menu is the same; a changed text's version from the last snapshot is put back; the Super menu finds a file by a word in it, and opens it",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -74,50 +75,68 @@ fn looks_inside(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         as_root("snap create --name before /users")
     ))?;
     vm.expect("alice: made 0")?;
+    let pictures = format!("[ $(ls {KEPT} | wc -l) -ge $(ls {FOLDER}/*.svg | wc -l) ]");
+    looks_at_the_walls(vm, &pictures)?;
     opens_atlas(vm, alice)?;
 
     goes_to(vm, FOLDER)?;
-    let pictures = format!("[ $(ls {KEPT} | wc -l) -ge $(ls {FOLDER}/*.svg | wc -l) ]");
+    vm.expect("alice: 2 wait and hold 2, 2 of them sockets")?;
     on_the_disk(vm, "kept", &pictures, &format!("stat -c '%a %U' {KEPT}"))?;
     vm.expect("700 alice")?;
-    has_its_walls(vm)?;
 
     asked_for(vm, "preview", TEXT)?;
-    keys(vm, &["esc"])?;
+    is_read(vm)?;
     packs(vm)?;
     puts_back(vm)?;
     is_found(vm)?;
     powers_off(vm)
 }
 
-/// The worker that waits for a file can reach nothing but docd.
-fn has_its_walls(vm: &mut Vm) -> Result<(), String> {
-    to_the_terminal(vm)?;
+/// Has the shell say what the workers that wait can reach, which is docd
+/// alone, once `pictures` holds. It waits for that behind the terminal, since
+/// a worker with nothing to do ends before a person could ask.
+fn looks_at_the_walls(vm: &mut Vm, pictures: &str) -> Result<(), String> {
     vm.type_text(&format!(
-        "{HOLDS}; logger \"$(pgrep -c file-worker) wait and hold $({HOLDS} | wc -l), \
-         $({HOLDS} | grep -c -i sock) of them sockets\"\n"
-    ))?;
-    vm.expect("alice: 1 wait and hold 1, 1 of them sockets")
+        "(until {pictures}; do sleep 1; done 2>/devices/null; sleep 2; \
+         logger \"$(pgrep -c file-worker) wait and hold $({HOLDS} | wc -l), \
+         $({HOLDS} | grep -c -i sock) of them sockets\") &\n"
+    ))
 }
 
 /// Has Atlas do `what` with the file at `path`, in a window of its own that
 /// comes up over the terminal.
 fn asked_for(vm: &mut Vm, what: &str, path: &str) -> Result<(), String> {
     to_the_terminal(vm)?;
+    asks_for(vm, what, path)
+}
+
+/// The same with the terminal in front, whose button on the taskbar would put
+/// it away.
+fn asks_for(vm: &mut Vm, what: &str, path: &str) -> Result<(), String> {
     comes_up(vm, |vm| vm.type_text(&format!("clear; atlas 'atlas://do/{what}?{path}'\n")))
+}
+
+/// The preview shows the text: what is copied there is what the file holds.
+/// The preview closes, and the terminal is in front.
+fn is_read(vm: &mut Vm) -> Result<(), String> {
+    keys(vm, &["tab", "ctrl-a", "ctrl-c", "esc"])?;
+    vm.type_text("cat >seen\n")?;
+    keys(vm, &["ctrl-shift-v", "ctrl-d"])?;
+    vm.type_text(&format!("cmp seen {TEXT}; logger seen $?\n"))?;
+    vm.expect("alice: seen 0")
 }
 
 /// Packs the folder with what the sheet suggests, and unpacks the archive
 /// beside it.
 fn packs(vm: &mut Vm) -> Result<(), String> {
-    asked_for(vm, "compress", FOLDER)?;
+    asks_for(vm, "compress", FOLDER)?;
     vm.press(&["ret"])?;
     to_the_terminal(vm)?;
     vm.type_text("until [ -f w/in.zip ]; do sleep 1; done; logger packed\n")?;
     vm.expect("alice: packed")?;
 
-    // Atlas is the window that was used before the terminal.
-    keys(vm, &["meta_l-1"])?;
+    // The window of the sheet was used before the terminal.
+    keys(vm, &["alt-tab"])?;
     goes_to(vm, "/users/alice/w")?;
     vm.type_text("in.zip")?;
     // The first line of its menu.
@@ -126,12 +145,12 @@ fn packs(vm: &mut Vm) -> Result<(), String> {
     on_the_disk(vm, "unpacked", "diff -r w/in 'w/in (2)'", "ls w")
 }
 
-/// The text is another one now, and its page puts back what it was.
+/// The text is another one now, and the page with its versions puts back what it was.
 fn puts_back(vm: &mut Vm) -> Result<(), String> {
     to_the_terminal(vm)?;
     vm.type_text(&format!("echo nothing lands >{TEXT}; logger changed $?\n"))?;
     vm.expect("alice: changed 0")?;
-    asked_for(vm, "earlier-versions", TEXT)?;
+    asks_for(vm, "previous-versions", TEXT)?;
     // From the page's tab past the list, with the last version chosen, to
     // its first button.
     keys(vm, &["tab", "tab", "ret"])?;

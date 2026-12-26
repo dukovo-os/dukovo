@@ -71,7 +71,7 @@ pub fn is_top(path: &Path) -> bool {
 /// What the kernel fails with, as an errno.
 pub fn holding(file: impl AsFd) -> io::Result<Option<Subvolume>> {
     let mut buffer = [0u8; S::SIZE + NAME_MOST];
-    match directory::subvolume(&SYS, slot_of(file), b".", &mut buffer) {
+    match directory::subvolume(&SYS, slot_of(&file), b".", &mut buffer) {
         Ok(()) => Ok(Some(decode(&buffer))),
         Err(status)
             if matches!(

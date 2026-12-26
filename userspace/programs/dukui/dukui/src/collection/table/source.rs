@@ -140,10 +140,6 @@ impl ListSource for Rows {
         self.list.renames()
     }
 
-    fn selects_several(&self) -> bool {
-        self.list.selects_several()
-    }
-
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {
         self.list.keys_of(snapshot, indices)
     }

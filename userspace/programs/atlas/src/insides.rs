@@ -10,18 +10,33 @@ use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
+use dukui::access::Role;
+use dukui::testing::TestApp;
 use file_kit::work::Docd;
 use file_work::ask::{Ask, Asked, Hello};
-use file_work::inside::{self, Name, Nothing, Preview};
+use file_work::inside::{self, Colored, Name, Nothing, Preview};
 use file_work::lines;
 use file_work::said::Group;
-use file_work::testing::{hills, photo, say};
+use file_work::testing::{PATIENCE, hills, photo, say};
 
 use crate::scratch::Scratch;
 
 /// What a file has inside, and for an archive what it holds.
 type Inside = (Preview, Vec<Name>);
+
+/// Waits until the preview in the window at `at` shows `text` for the file
+/// `name`.
+pub(crate) fn shows(app: &mut TestApp, at: usize, name: &str, text: &str) {
+    let begun = Instant::now();
+    app.window(at);
+    while !app.has(Role::TextField, name) || app.find(Role::TextField, name).value() != text {
+        assert!(begun.elapsed() < PATIENCE, "the preview of {name} does not show {text:?}");
+        thread::sleep(Duration::from_millis(10));
+        app.settle();
+    }
+}
 
 /// The docd of a test, at a socket in the test's home.
 #[derive(Clone, Default)]
@@ -59,6 +74,12 @@ impl Insides {
     /// Has the photo at `path`, which is on a phone, be of the size `size`.
     pub(crate) fn put_away(&self, path: String, size: &str) {
         self.away.lock().unwrap().insert(path, size.to_owned());
+    }
+
+    /// Has the file at `path` be a text, which is `text`.
+    pub(crate) fn put_text(&self, path: String, text: &str) {
+        let text = Colored { text: text.into(), ..Colored::default() };
+        self.put(path, Preview { text: Some(text), ..Preview::default() }, Vec::new());
     }
 
     /// The names of the files that were asked for since the last time.
