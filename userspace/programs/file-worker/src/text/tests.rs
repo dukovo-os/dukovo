@@ -286,6 +286,15 @@ fn what_has_nothing_to_show_says_so() {
 }
 
 #[test]
+fn the_source_of_a_page_is_no_text() {
+    for start in ["%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n", "%!PS-Adobe-3.0\nshowpage\n"]
+    {
+        assert!(!is_one(&mut given("receipt.pdf", start.as_bytes())), "{start}");
+    }
+    assert!(is_one(&mut given("a.txt", b"% of all")));
+}
+
+#[test]
 fn a_language_is_known_by_name_ending_or_first_line() {
     let ending = |name, text| languages::of(name, text).map(|language| language.endings[0]);
     assert_eq!(ending("Makefile", ""), Some("mk"));
