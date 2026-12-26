@@ -43,7 +43,6 @@
 //! held, since dropping a removed file's last reference frees its
 //! clusters.
 
-use alloc::sync::Weak;
 use core::fmt;
 
 use radix_block::cache::BlockCache;
@@ -51,8 +50,9 @@ use radix_block::mem::CachePage;
 use radix_block::{BlockDevice, DeviceRef, read_sector};
 use radix_fat::chain::Chain;
 use radix_sync::Mutex;
-use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result, Wanted, nodes};
+use radix_vfs::mem::{self, KArc, KBox, KVec};
+use radix_vfs::nodes::Nodes;
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, NodeRef, Result, Wanted};
 
 use crate::boot::{self, FLAGS_AT, Geometry, REGION_SECTORS};
 use crate::dir::{self, Found, Names, Runs};
@@ -85,7 +85,7 @@ pub(crate) struct Inner {
     pub(crate) ns: Mutex<KBox<Names>>,
     space: Mutex<Space>,
     /// The nodes in use, by where their entries are ([`key`]), sorted.
-    nodes: Mutex<KVec<(u64, Weak<ExfatNode, Alloc>)>>,
+    nodes: Nodes<u64, ExfatNode>,
     /// Nodes with changes in memory, kept alive until they are synced.
     dirty: Mutex<KVec<KArc<ExfatNode>>>,
     /// Held by each sync from start to end, so that syncs take turns: a
@@ -179,7 +179,7 @@ impl ExfatFs {
             owner,
             ns: Mutex::new(names()?),
             space: Mutex::new(Space { free: None, hint: 2, marked }),
-            nodes: Mutex::new(mem::vec()),
+            nodes: Nodes::new(),
             dirty: Mutex::new(mem::vec()),
             syncing: Mutex::new(()),
             upcase,
@@ -363,9 +363,14 @@ impl FileSystem for ExfatFs {
         !self.inner.dirty.lock().is_empty() || self.inner.cache.is_dirty()
     }
 
+    fn is_syncing(&self) -> bool {
+        self.inner.syncing.try_lock().is_none()
+    }
+
     fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.nodes.forget_ended(wanted);
         self.inner.cache.shrink(wanted);
-        nodes::shrink(&self.inner.nodes, wanted, ExfatNode::shrink);
+        self.inner.nodes.shrink(wanted, ExfatNode::shrink);
     }
 }
 
@@ -737,30 +742,14 @@ impl Inner {
     ) -> Result<KArc<ExfatNode>> {
         let key = key(dir.dir_key(), found.index);
         let mut nodes = this.nodes.lock();
-        let at = nodes.binary_search_by_key(&key, |(k, _)| *k);
-        if let Ok(i) = at
-            && let Some(node) = nodes[i].1.upgrade()
-        {
+        if let Some(node) = nodes.find(key) {
             return Ok(node);
         }
         let node = ExfatNode::load(this.clone(), dir.clone(), found, runs)?;
-        let weak = KArc::downgrade(&node);
-        match at {
-            Ok(i) => nodes[i].1 = weak,
-            Err(_) => {
-                if nodes.len() == nodes.capacity() {
-                    // Room is made by forgetting nodes no longer in use
-                    // first; the table only grows past twice the nodes
-                    // in use.
-                    nodes.retain(|(_, weak)| weak.strong_count() > 0);
-                }
-                let i = nodes.binary_search_by_key(&key, |(k, _)| *k).unwrap_or_else(|i| i);
-                if mem::insert(&mut nodes, i, (key, weak)).is_err() {
-                    drop(nodes);
-                    drop(node);
-                    return Err(Error::NoMemory);
-                }
-            }
+        if let Err(err) = nodes.put(key, &node) {
+            drop(nodes);
+            drop(node);
+            return Err(err);
         }
         Ok(node)
     }
@@ -768,27 +757,15 @@ impl Inner {
     /// The node in use for `key`, taken out of the table: its entries are
     /// going. The caller holds `ns`.
     pub(crate) fn take_node(&self, key: u64) -> Option<KArc<ExfatNode>> {
-        let weak = {
-            let mut nodes = self.nodes.lock();
-            let i = nodes.binary_search_by_key(&key, |(k, _)| *k).ok()?;
-            nodes.remove(i).1
-        };
-        weak.upgrade()
+        self.nodes.lock().take(key)
     }
 
     /// Moves `node` from `old` to `new` in the table, after a rename. The
     /// caller holds `ns`.
     pub(crate) fn rekey(&self, old: u64, new: u64, node: &KArc<ExfatNode>) -> Result<()> {
         let mut nodes = self.nodes.lock();
-        if let Ok(i) = nodes.binary_search_by_key(&old, |(k, _)| *k) {
-            nodes.remove(i);
-        }
-        let weak = KArc::downgrade(node);
-        match nodes.binary_search_by_key(&new, |(k, _)| *k) {
-            Ok(i) => nodes[i].1 = weak,
-            Err(i) => mem::insert(&mut nodes, i, (new, weak))?,
-        }
-        Ok(())
+        nodes.take(old);
+        nodes.put(new, node)
     }
 
     /// Keeps `node` alive until the next sync: it has changes in memory.
@@ -819,7 +796,9 @@ impl Inner {
                 node.pin();
             }
         }
+        let count = pinned.len();
         drop(pinned);
+        self.nodes.let_go(count);
         self.cache.sync()?;
         if let Some(err) = failed {
             return Err(err);

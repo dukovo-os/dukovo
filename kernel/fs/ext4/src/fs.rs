@@ -44,15 +44,15 @@
 //! notes, if the file has no name left, that its inode is to be freed:
 //! the next commit frees it.
 
-use alloc::sync::Weak;
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use radix_block::cache::BlockCache;
 use radix_block::{DeviceRef, SECTOR};
 use radix_sync::{Mutex, MutexGuard};
-use radix_vfs::mem::{self, Alloc, KArc, KVec};
-use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Node, NodeRef, Result, Wanted, nodes};
+use radix_vfs::mem::{self, KArc, KVec};
+use radix_vfs::nodes::Nodes;
+use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Node, NodeRef, Result, Wanted};
 
 use crate::extent::{self, Extents};
 use crate::group::Group;
@@ -126,7 +126,7 @@ pub(crate) struct Inner {
     pub(crate) txn: Mutex<Txn>,
     pub(crate) space: Mutex<Space>,
     /// The nodes in use, by inode, sorted.
-    nodes: Mutex<KVec<(u32, Weak<Ext4Node, Alloc>)>>,
+    nodes: Nodes<u32, Ext4Node>,
     /// Nodes with changes in memory, kept alive until they are synced.
     dirty: Mutex<KVec<KArc<Ext4Node>>>,
     /// Held by each sync from start to end, so that syncs take turns: a
@@ -459,9 +459,14 @@ impl FileSystem for Ext4Fs {
             || !self.inner.doomed.lock().is_empty()
     }
 
+    fn is_syncing(&self) -> bool {
+        self.inner.syncing.try_lock().is_none()
+    }
+
     fn shrink(&self, wanted: &mut Wanted) {
+        self.inner.nodes.forget_ended(wanted);
         self.inner.cache.shrink(wanted);
-        nodes::shrink(&self.inner.nodes, wanted, Ext4Node::shrink);
+        self.inner.nodes.shrink(wanted, Ext4Node::shrink);
     }
 
     fn light_drops(&self) -> bool {
@@ -500,7 +505,7 @@ impl Inner {
                 dir_group: 0,
             }),
             space: Mutex::new(Space { free_blocks, free_inodes, reserved: 0, pending: 0 }),
-            nodes: Mutex::new(mem::vec()),
+            nodes: Nodes::new(),
             dirty: Mutex::new(mem::vec()),
             syncing: Mutex::new(()),
             doomed: Mutex::new(mem::vec()),
@@ -935,7 +940,9 @@ impl Inner {
                 node.pin();
             }
         }
+        let count = pinned.len();
         drop(pinned);
+        self.nodes.let_go(count);
         let mut txn = self.txn.lock();
         self.commit(&mut txn)?;
         match failed {
@@ -957,30 +964,12 @@ impl Inner {
 
     /// The node in use for inode `ino`.
     pub(crate) fn live(&self, ino: u32) -> Option<KArc<Ext4Node>> {
-        let nodes = self.nodes.lock();
-        let i = nodes.binary_search_by_key(&ino, |(k, _)| *k).ok()?;
-        nodes[i].1.upgrade()
+        self.nodes.find(ino)
     }
 
     /// Puts `node` in the table.
     pub(crate) fn add_node(&self, node: &KArc<Ext4Node>) -> Result<()> {
-        let ino = node.ino();
-        let weak = KArc::downgrade(node);
-        let mut nodes = self.nodes.lock();
-        match nodes.binary_search_by_key(&ino, |(k, _)| *k) {
-            Ok(i) => nodes[i].1 = weak,
-            Err(_) => {
-                if nodes.len() == nodes.capacity() {
-                    // Room is made by forgetting nodes no longer in use
-                    // first; the table only grows past twice the nodes in
-                    // use.
-                    nodes.retain(|(_, weak)| weak.strong_count() > 0);
-                }
-                let i = nodes.binary_search_by_key(&ino, |(k, _)| *k).unwrap_or_else(|i| i);
-                mem::insert(&mut nodes, i, (ino, weak))?;
-            }
-        }
-        Ok(())
+        self.nodes.lock().put(node.ino(), node)
     }
 
     /// Keeps `node` alive until the next sync: it has changes in memory.

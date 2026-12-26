@@ -156,12 +156,11 @@ static inline long check_anonymous_pages(void) {
 	return pages;
 }
 
-// The page faults the process has taken, minor and major, from
-// /processes/<pid>/status; -1 if they cannot be read. It takes none of
-// its own once the status file's text is made: it reads into a buffer
-// it touched first, through no buffer of the C library's, whose first
-// use would map pages.
-static inline long check_page_faults(void) {
+// The page faults the process has taken by now, minor and major, from
+// /processes/<pid>/status; -1 if they cannot be read. It reads into a
+// buffer it touched first, through no buffer of the C library's, whose
+// first use would map pages.
+static inline long check_read_page_faults(void) {
 	static char text[8192];
 	memset(text, 0, sizeof(text));
 	char path[64];
@@ -180,6 +179,17 @@ static inline long check_page_faults(void) {
 	if(!minor || !major)
 		return -1;
 	return strtol(minor + strlen("\nminor_faults: "), NULL, 10) + strtol(major + strlen("\nmajor_faults: "), NULL, 10);
+}
+
+// The page faults the process has taken, for a count of those between two
+// calls: neither call takes one that such a count has in it. What the first
+// call does after the text is made, as it finds the numbers in it, would
+// fault on the C library's code, so it is done twice.
+static inline long check_page_faults(void) {
+	static int is_mapped;
+	if(!is_mapped)
+		is_mapped = check_read_page_faults() >= 0;
+	return check_read_page_faults();
 }
 
 #endif
