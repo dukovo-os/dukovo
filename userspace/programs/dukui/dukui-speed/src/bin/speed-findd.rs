@@ -6,9 +6,6 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "radix")]
-use dukui_shared as _;
-
 use std::io;
 use std::path::Path;
 

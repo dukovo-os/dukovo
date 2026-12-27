@@ -26,9 +26,12 @@ const PACKAGE: &str = "dukui-speed";
 /// The programs of the system that some rows have, in both sorts: Atlas with
 /// the docd and the findd it works with, and the desktop. They have the parts of DukUI that
 /// only a desktop uses, so they are built after the apps, which are not to
-/// carry them.
+/// carry them. The two that show windows share DukUI, as the system's do, and
+/// the apps have it in themselves, as a person's do (ADR 1360).
 const OF_THE_DESKTOP: [&str; 4] = ["speed-atlas", "speed-desktop", "speed-docd", "speed-findd"];
+const SHARE_DUKUI: [&str; 2] = ["speed-atlas", "speed-desktop"];
 const THEIR_FEATURES: &str = "dukui-speed/atlas,dukui-speed/desktop";
+const MEASURE: &str = "dukui-speed/measure";
 
 /// The apps, in both sorts.
 const APPS: [&str; 10] = [
@@ -69,11 +72,11 @@ pub const SERVICES_FOLDER: &str = "services";
 /// If a program does not build, or a file cannot be copied.
 pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
     let apps = ["-p", "windowd", "-p", PACKAGE];
-    let shipped = build(ctx, SHIPPED_TARGET, &apps, "windowd/test-input")?;
-    let mut apart = vec!["-p", PACKAGE];
-    apart.extend(OF_THE_DESKTOP.iter().flat_map(|program| ["--bin", program]));
-    build(ctx, SHIPPED_TARGET, &apart, THEIR_FEATURES)?;
-    let measured = build(ctx, MEASURED_TARGET, &["-p", PACKAGE], "dukui-speed/measure")?;
+    let shipped = build(ctx, SHIPPED_TARGET, &apps, "windowd/test-input", false)?;
+    build(ctx, SHIPPED_TARGET, &bins(&OF_THE_DESKTOP), THEIR_FEATURES, false)?;
+    build(ctx, SHIPPED_TARGET, &bins(&SHARE_DUKUI), THEIR_FEATURES, true)?;
+    let measured = build(ctx, MEASURED_TARGET, &["-p", PACKAGE], MEASURE, false)?;
+    build(ctx, MEASURED_TARGET, &bins(&SHARE_DUKUI), MEASURE, true)?;
     if dir.exists() {
         std::fs::remove_dir_all(dir).context(|| format!("removing {}", dir.display()))?;
     }
@@ -87,11 +90,10 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
         copy(&shipped.join(app), &dir.join(SHIPPED).join(app))?;
         copy(&measured.join(app), &dir.join(MEASURED).join(app))?;
     }
-    // Each build's programs load the library of that build.
+    // Each folder's programs load the library that was built with them.
     let library = shared_dukui::FILE;
     copy(&shipped.join(library), &dir.join(SHIPPED).join(library))?;
     copy(&measured.join(library), &dir.join(MEASURED).join(library))?;
-    copy(&measured.join(library), &dir.join(library))?;
     let services = ctx.root.join(SERVICES_FROM);
     for service in SERVICES {
         copy(&services.join(service), &dir.join(SERVICES_FOLDER).join(service))?;
@@ -99,15 +101,25 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Cargo's words for `programs` of the package.
+fn bins<'a>(programs: &[&'a str]) -> Vec<&'a str> {
+    let mut words = vec!["-p", PACKAGE];
+    words.extend(programs.iter().flat_map(|program| ["--bin", program]));
+    words
+}
+
 /// Builds the programs that cargo's words `which` name for Radix with
-/// `features` in the folder `target` of the tree's build folder. Returns
-/// where they are.
-fn build(ctx: &Ctx, target: &str, which: &[&str], features: &str) -> Result<PathBuf> {
+/// `features` in the folder `target` of the tree's build folder, to load
+/// DukUI's library from beside them if they `share` it. Returns where they
+/// are.
+fn build(ctx: &Ctx, target: &str, which: &[&str], features: &str, share: bool) -> Result<PathBuf> {
     let toolchain = crate::ports::find_toolchain(ctx)?;
     let target = ctx.target.join(target);
     userspace::forget_stale_programs_in(ctx, &toolchain, &target)?;
     let mut cmd = userspace::std_cargo(ctx, "build", &toolchain)?;
-    shared_dukui::beside(&mut cmd, PACKAGE);
+    if share {
+        shared_dukui::beside(&mut cmd, PACKAGE);
+    }
     cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", features]).args(which);
     process::run(ctx, &mut cmd)?;
     Ok(target.join(userspace::STD_TARGET_NAME).join("release"))

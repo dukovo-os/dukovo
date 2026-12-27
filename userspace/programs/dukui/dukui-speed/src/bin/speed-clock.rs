@@ -6,9 +6,6 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "radix")]
-use dukui_shared as _;
-
 use dukui_speed::{CLOCKS, numbered};
 
 fn main() -> dukui::Result {

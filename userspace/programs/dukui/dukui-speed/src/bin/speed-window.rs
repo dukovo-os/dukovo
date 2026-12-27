@@ -6,9 +6,6 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "radix")]
-use dukui_shared as _;
-
 fn main() -> dukui::Result {
     let masonry = std::env::args().nth(1).is_some_and(|word| word == "--masonry");
     dukui_speed::window::app(dukui_speed::WINDOW, masonry).launch()

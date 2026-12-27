@@ -8,12 +8,14 @@
 //! program that loads libraries. Every other program, and each app that is
 //! made with the SDK, has the parts of DukUI it uses in itself.
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::elf::loaded::{self, Loaded};
 use crate::ports::Toolchain;
-use crate::userspace::{STD_TARGET_NAME, STD_TARGET_SPEC};
-use crate::{Context, Ctx, Result, process};
+use crate::userspace::{STD_ARCHIVE, STD_TARGET_NAME, STD_TARGET_SPEC};
+use crate::{Context, Ctx, Error, Result, process};
 
 /// The library's file, as Cargo names it.
 pub const FILE: &str = "libdukui_shared.so";
@@ -93,6 +95,65 @@ pub fn beside(cargo: &mut Command, package: &str) {
     link(cargo, package, &[prefers, dynamic, "-Clink-arg=-Wl,-rpath,$ORIGIN"]);
 }
 
+/// Checks that each of `files`, the boot archive's by their paths in it, that
+/// loads the library finds every name it needs there or in what the library
+/// needs in turn: one from another build has other names, and the program
+/// would stop at its start.
+///
+/// # Errors
+///
+/// If a file cannot be read, or a program misses a name or has DukUI in
+/// itself.
+pub fn check(files: &[(String, PathBuf)]) -> Result<()> {
+    let in_archive = |path: &str| {
+        files
+            .iter()
+            .find(|(name, _)| name == path)
+            .map(|(_, file)| file)
+            .ok_or_else(|| Error::new(format!("the boot archive has no {path}")))
+    };
+    let library = read(in_archive(PATH)?)?;
+    let mut has = exports(&library);
+    for needed in &library.needed {
+        has.extend(exports(&read(in_archive(&format!("system/libraries/{needed}"))?)?));
+    }
+    for program in PROGRAMS {
+        let paths = STD_ARCHIVE.iter().filter(|(_, package)| *package == program);
+        for (path, _) in paths {
+            let loaded = read(in_archive(path)?)?;
+            if !loaded.needed.iter().any(|needed| needed == FILE) {
+                return Err(Error::new(format!("{path} has DukUI in itself and does not load it")));
+            }
+            let missed: Vec<&str> = loaded
+                .symbols
+                .iter()
+                .filter(|symbol| symbol.needed() && !has.contains(&symbol.name))
+                .map(|symbol| symbol.name.as_str())
+                .collect();
+            if let Some(first) = missed.first() {
+                return Err(Error::new(format!(
+                    "{path} misses names in {PATH}, {} in all: {first}",
+                    missed.len()
+                ))
+                .hint("the two are of different builds: remove target/programs and build again"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What the dynamic linker reads of `file`.
+fn read(file: &Path) -> Result<Loaded> {
+    let bytes = std::fs::read(file).context(|| format!("reading {}", file.display()))?;
+    loaded::read(&bytes).map_err(|why| Error::new(format!("{}: {why}", file.display())))
+}
+
+/// The names other files may take from `library`.
+fn exports(library: &Loaded) -> BTreeSet<String> {
+    let exported = library.symbols.iter().filter(|symbol| symbol.exported());
+    exported.map(|symbol| symbol.name.clone()).collect()
+}
+
 /// Has Cargo give rustc the flags for what loads libraries, and `also`, for
 /// the crates of `package`.
 fn link(cargo: &mut Command, package: &str, also: &[&str]) {
@@ -106,11 +167,10 @@ fn link(cargo: &mut Command, package: &str, also: &[&str]) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::path::{Path, PathBuf};
+    use std::collections::BTreeMap;
 
     use super::*;
-    use crate::userspace::STD_ARCHIVE;
+    use crate::elf::loaded::tests::Fixture;
 
     /// The folder and `Cargo.toml` of each crate of the workspace of
     /// programs, by its package's name.
@@ -190,6 +250,41 @@ mod tests {
         let mut ours: serde_json::Value = serde_json::from_str(&target(tree).unwrap()).unwrap();
         assert_eq!(ours.as_object_mut().unwrap().remove(ALLOWS), Some(true.into()));
         assert_eq!(ours, serde_json::from_str::<serde_json::Value>(tree).unwrap());
+    }
+
+    #[test]
+    fn a_program_of_another_build_than_the_library_is_found() {
+        let folder = std::env::temp_dir().join(format!("ob-shared-dukui-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |path: &str, bytes: Vec<u8>| {
+            let file = folder.join(path.replace('/', "-"));
+            std::fs::write(&file, bytes).unwrap();
+            (path.to_string(), file)
+        };
+        let program = |name: &str| {
+            Fixture::new().needed(FILE.as_bytes()).undefined(name).undefined("strlen").bytes()
+        };
+        let library = Fixture::new().needed(b"libc.so").defined("draw-1").bytes();
+        let mut files = vec![
+            file(PATH, library),
+            file("system/libraries/libc.so", Fixture::new().defined("strlen").bytes()),
+        ];
+        let shares = |package: &str| PROGRAMS.contains(&package);
+        for (path, _) in STD_ARCHIVE.iter().filter(|(_, package)| shares(package)) {
+            files.push(file(path, program("draw-1")));
+        }
+        check(&files).unwrap();
+        let last = files.pop().unwrap().0;
+        let error = check(&files).unwrap_err();
+        assert!(error.message.contains(&format!("the boot archive has no {last}")), "{error}");
+        files.push(file(&last, program("draw-2")));
+        let error = check(&files).unwrap_err();
+        assert!(error.message.contains("in all: draw-2"), "{error}");
+        files.pop();
+        files.push(file(&last, Fixture::new().needed(b"libc.so").bytes()));
+        let error = check(&files).unwrap_err();
+        assert!(error.message.contains("has DukUI in itself"), "{error}");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

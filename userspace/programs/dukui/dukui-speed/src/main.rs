@@ -44,9 +44,6 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "radix")]
-use dukui_shared as _;
-
 mod apps;
 mod caller;
 mod copy;

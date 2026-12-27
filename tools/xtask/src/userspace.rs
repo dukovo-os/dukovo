@@ -1240,6 +1240,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     // Every program in the image must say it is Dukovo's, or the kernel
     // runs it as a Linux program (ADR 0610).
     crate::personality::check("the system image", &files)?;
+    shared_dukui::check(&files)?;
     // A crash report names their functions all the same (ADR 1359).
     if profile == Profile::Release {
         crate::names::pack(ctx, &ports.toolchain, &mut files)?;
