@@ -714,7 +714,9 @@ impl WindowHost {
         self.plan_frame(app, now);
         if self.due.is_some_and(|due| due <= now) {
             self.draw(app, now);
-            // Laying the frame out once more may have moved the focus again.
+            // Laying the frame out puts the focus where a new view asked,
+            // and what the focus leaving a widget ends may change the view
+            // again.
             self.focus_moved(app);
             self.plan_frame(app, now);
         }
@@ -1295,13 +1297,7 @@ impl WindowHost {
         self.drawn_for = Some(shows);
         self.tree.set_motion_time(self.motion_time(shows));
         self.lay_out(app);
-        // What a new view gives the focus hears of it before it is painted.
-        // Heard after, it asks for a second frame that differs by its ring,
-        // and for a field of text that is all of its lines again.
-        self.focus_moved(app);
-        if self.tree.needs_layout() {
-            self.lay_out(app);
-        }
+        self.focus_came(app);
         let laid_out = (app.clock)();
         let painting = crate::marks::paint();
         self.tree.set_layered(self.layered);
