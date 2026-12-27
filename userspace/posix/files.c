@@ -33,6 +33,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/sysmacros.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/xattr.h>
 
@@ -283,6 +284,10 @@ static void times(void) {
 	CHECK_ERROR(futimens(fd, bad), EINVAL);
 	struct timespec early[2] = {{.tv_sec = -1}, {.tv_nsec = UTIME_OMIT}};
 	CHECK_ERROR(futimens(fd, early), EINVAL);
+	struct timeval older[2] = {{.tv_sec = 3, .tv_usec = 4}, {.tv_sec = 5}};
+	CHECK(futimes(fd, older) == 0);
+	CHECK(fstat(fd, &st) == 0 && st.st_atim.tv_nsec == 4000 && st.st_mtim.tv_sec == 5);
+	CHECK(futimens(fd, set) == 0);
 	close(fd);
 	// A descriptor open to read sets them, and not that of another process,
 	// which is handed no more than the reading.
