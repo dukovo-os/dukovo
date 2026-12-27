@@ -867,6 +867,9 @@ fn main() {
         &seed(&[functions, "n=i9223372036854775807", "count=finf"]),
     );
     put("fluent-args", "broken-file", &seed(&["m = { $count -> [one] x\n  .a = {", "count=i2"]));
+    // An escape cut off by a letter of two bytes, and one of three.
+    let cut = "m = { \"\\u00é\" }\n    .a = { \"\\U01F€\" }\n";
+    put("fluent-args", "cut-escape", cut.as_bytes());
     put("fluent-args", "no-arguments", b"m = Hello\n");
 
     for (name, written) in [
@@ -1055,6 +1058,14 @@ fn main() {
         (
             "bidi-wrapped",
             &[3, 40, 8, 6, 7, 8, 9, 10, 11, 12, 10, 11, 1, 0, 10, 12, 0, 0, 10, 11, 2, 1][..],
+        ),
+        // A mark, a space and a mark in one cluster, which a line's end parts.
+        (
+            "space-between-marks",
+            &[
+                3, 40, 8, 6, 247, 12, 2, 109, 111, 114, 116, 1, 255, 255, 255, 5, 0, 0, 0, 10, 11,
+                2, 109, 111, 114, 116, 1,
+            ][..],
         ),
         ("emoji-backspace", &[0, 5, 13, 14, 15, 16, 16, 0, 5, 0, 0, 5, 0, 0, 6, 1][..]),
         ("composing", &[4, 2, 0, 0, 0, 4, 2, 21, 21, 0, 0, 3, 1, 21, 0, 4, 0, 0, 0][..]),

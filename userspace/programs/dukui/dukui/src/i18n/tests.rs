@@ -365,6 +365,20 @@ fn a_file_that_is_not_fluent_fails() {
 }
 
 #[test]
+fn an_escape_cut_off_by_a_letter_of_any_length_fails_and_keeps_the_other_messages() {
+    for letter in ["g", "é", "€", "👍"] {
+        let file = format!("cut = {{ \"\\u00{letter}\" }}\nnote-hello = Hallo, {{ $name }}\n");
+        let found = problems(&file);
+        assert!(found.iter().any(|line| line.contains("is not valid Fluent")), "{found:?}");
+        let mut catalog = Catalog::new();
+        catalog.add("de", file);
+        let translations = Translations::new(&["de"], &catalog);
+        let hello = Text::message("note-hello").arg("name", "Ada");
+        assert_eq!(translations.format(&hello), "Hallo, \u{2068}Ada\u{2069}");
+    }
+}
+
+#[test]
 fn a_folder_that_is_no_language_fails() {
     let root = crate_with(ENGLISH, "");
     write(&root, "i18n/not_a_language/main.ftl", "x = y\n");

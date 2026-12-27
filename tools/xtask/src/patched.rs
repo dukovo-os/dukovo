@@ -182,9 +182,17 @@ mod tests {
     fn the_programs_list_parses() {
         let text = include_str!("../../../userspace/programs/patches/crates.toml");
         let crates = parse(text, PROGRAMS.dir).unwrap();
-        for name in
-            ["smithay", "vello_common", "vello_cpu", "usvg", "resvg", "simplecss", "tiny-skia"]
-        {
+        for name in [
+            "smithay",
+            "vello_common",
+            "vello_cpu",
+            "usvg",
+            "resvg",
+            "simplecss",
+            "tiny-skia",
+            "fluent-syntax",
+            "parley",
+        ] {
             assert!(crates.iter().any(|krate| krate.name == name), "{name}");
         }
         for krate in &crates {

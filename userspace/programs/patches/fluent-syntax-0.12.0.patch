@@ -1,0 +1,30 @@
+SPDX-FileCopyrightText: the Project Fluent Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+A `\u` escape with too few digits is an error that quotes it with the
+character that ended it. One byte was taken for that character, whatever
+its length, so that a letter other than ASCII there was cut in two and the
+parser panicked: one wrong letter in a translation ended the program that
+read it.
+
+This quotes the whole character.
+
+diff -ruN a/src/parser/helper.rs b/src/parser/helper.rs
+--- a/src/parser/helper.rs
++++ b/src/parser/helper.rs
+@@ -48,11 +48,9 @@
+             }
+         }
+         if self.ptr - start != length {
+-            let end = if self.ptr >= self.length {
+-                self.ptr
+-            } else {
+-                self.ptr + 1
+-            };
++            // The character that ends the sequence is in the error, all of its bytes.
++            let next = self.source.as_ref()[self.ptr..].chars().next();
++            let end = self.ptr + next.map_or(0, char::len_utf8);
+             let seq = self.source.slice(start..end).as_ref().to_owned();
+             return error!(ErrorKind::InvalidUnicodeEscapeSequence(seq), self.ptr);
+         }

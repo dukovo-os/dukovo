@@ -81,3 +81,20 @@ name = "tiny-skia"
 version = "0.12.0"
 sha256 = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
 license = "BSD-3-Clause"
+
+# The parser of DukUI's messages. The patch has it report an escape that a
+# letter other than ASCII cuts off, where it panicked and ended the program.
+[[crate]]
+name = "fluent-syntax"
+version = "0.12.0"
+sha256 = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
+license = "Apache-2.0 OR MIT"
+
+# The layout of DukUI's text. The patch counts the word separators of a line
+# that ends inside a cluster by what it is once shaped again. The count went
+# below zero, which ended a program built with overflow checks.
+[[crate]]
+name = "parley"
+version = "0.14.0"
+sha256 = "61c998861be0826caf644770d2c2471af7c8167d39094dc863fa02e46de7ae73"
+license = "Apache-2.0 OR MIT"
