@@ -135,7 +135,7 @@ pub(crate) trait ElementKind: Any {
     }
 
     /// The words a text shows, for the reader of a hover card that holds
-    /// them: its other kinds give none.
+    /// them and for the tip of a button that does: other kinds give none.
     fn words(&self) -> Option<&Text> {
         None
     }

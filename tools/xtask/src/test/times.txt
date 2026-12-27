@@ -178,9 +178,9 @@ dukovo-check 240
 dukui-actions 700
 dukui-documents 240
 dukui-frames 82
-dukui-gallery 110
+dukui-gallery 155
 # An estimate, not measured.
-dukui-game-canvas 60
+dukui-game-canvas 155
 dukui-input 55
 dukui-reconnect 52
 dukui-text 46
@@ -202,8 +202,8 @@ framework-ec 29
 fuse 28
 fuzz 27
 # Estimates, not measured.
-games-ai 200
-games-play 280
+games-ai 300
+games-play 230
 games-text 100
 git-https 25
 git-keyring 148

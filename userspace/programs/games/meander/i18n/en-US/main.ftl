@@ -127,7 +127,7 @@ time-taken = { $minutes ->
 }
 long-time = { $hours ->
     [0] { $minutes } min
-   *[other] { $hours } h { $minutes } min
+   *[other] { $hours }:{ $minutes } h
 }
 rounds-won = { $rounds ->
     [one] 1 round

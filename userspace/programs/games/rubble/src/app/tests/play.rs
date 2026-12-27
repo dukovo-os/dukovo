@@ -103,6 +103,20 @@ fn after_go_on_a_ring_closes_for_a_second_before_the_ball_flies() {
 }
 
 #[test]
+fn how_to_send_the_ball_is_told_no_more_once_it_flew() {
+    let mut app = at_evening(TestApp::new(rubble()));
+    app.expect(Role::Heading, "Space or a press sends the ball");
+    app.press_code(KeyCode::Space);
+    app.advance(Duration::from_millis(400));
+    app.press("P");
+    app.expect(Role::Heading, "Paused");
+    app.press("Enter");
+    app.advance(Duration::from_millis(500));
+    assert!(status(&mut app).paused, "the ring still closes");
+    app.expect_none(Role::Heading, "Space or a press sends the ball");
+}
+
+#[test]
 fn a_game_waits_while_the_window_server_is_gone_and_goes_on_after_it() {
     let mut app = flying();
     app.advance(Duration::from_secs(1));

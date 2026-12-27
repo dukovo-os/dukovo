@@ -224,7 +224,7 @@ time-taken = { $minutes ->
 }
 long-time = { $hours ->
     [0] { $minutes } min
-   *[other] { $hours } h { $minutes } min
+   *[other] { $hours }:{ $minutes } h
 }
 helped-about = Played with help, so it is not among the best scores.
 not-kept = Your games can’t be kept

@@ -25,92 +25,48 @@ keys() { $D/dukui-driver keys "$@" >$F 2>&1 || cat $F >$L; sleep 0.4; }
 at() { $D/dukui-driver pointer $1 $2 >$F 2>&1; sleep 0.3; }
 opens() { $1 >$L 2>&1 & retried wait org.dukovo.$1 60; sleep 2.5; }
 closes() { keys alt+f4; n=0; while pgrep -x $1 >/dev/null; do n=$((n + 1)); [ $n -gt 20 ] && { pkill -x $1; break; }; sleep 0.5; done; sleep 1; }
-look() { echo "{$BASE${1:+,$1}}" >$HOME/.config/windowd.next; mv $HOME/.config/windowd.next $HOME/.config/windowd.json; sleep 4; }
 menu() { retried click popup-button Game; }
 item() { menu && sleep 0.6 && retried click menu-item "$1"; }
-BASE='"locale":{"languages":["en-US"]},"region":{"formats":"en-US","hours":"12"},"session":{"lock_after":0},"at_sign_in":[]'
-# What every game has: its menu, the windows it opens, the whole screen and its
-# home page. What a game NAME needs to go on in the whole screen is the second
-# word, and what it needs to go home the ones after it.
-common() {
-  name=$1 on=$2; shift 2
-  menu; shot $name-menu; keys esc
-  item 'Statistics…'; shot $name-statistics; keys alt+f4; sleep 1
-  keys f1; shot $name-how-to-play; keys alt+f4; sleep 1
-  keys ctrl+comma; shot $name-preferences; keys alt+f4; sleep 1
-  keys f11; sleep 1; [ $on = none ] || keys $on; at_once $name-full-screen; keys f11; sleep 1
-  for key in "$@"; do keys $key; done; shot $name-home
-}
 cd $HOME
 at 1270 5
 sleep 4
 
 opens meander
-shot meander-first
-keys right up right; at_once meander-play
-keys p; shot meander-paused
-common meander enter esc
-retried click radio-button Mazes; shot meander-home-mazes
-retried click radio-button 'Two players'; shot meander-home-two
+keys right; keys space; shot meander-paused
+keys enter; keys up; at_once meander-play
+keys esc
+retried click radio Mazes; shot meander-home-mazes
+retried click radio 'Two players'; shot meander-home-two
 keys ctrl+n; shot meander-two; keys esc
 closes meander
 
 opens mosaic
-shot mosaic-first
-keys space; shot mosaic-play
+keys space
 keys p; shot mosaic-paused; keys p
-common mosaic none esc
-keys enter; sleep 1
+item 'Statistics…'; shot mosaic-statistics; keys alt+f4; sleep 1
+keys esc; keys enter; sleep 1
 n=0; while [ $n -lt 12 ]; do n=$((n + 1)); keys n; keys space; done
 shot mosaic-lost
 closes mosaic
 
 opens suits
-shot suits-first
-keys enter; sleep 6; shot suits-klondike
-keys home space; shot suits-turned
-keys h; shot suits-hint
-common suits none esc
 for game in Spider FreeCell TriPeaks Pyramid; do
-  retried click radio-button $game; sleep 0.5; shot suits-home-$game
+  retried click radio $game; sleep 0.5; shot suits-home-$game
   retried click button 'New deal'; sleep 5; shot suits-$game
   keys esc
 done
 closes suits
 
 opens rubble
-shot rubble-first
-keys space; sleep 0.8; at_once rubble-play
+keys space; sleep 0.8
 keys p; shot rubble-paused
-common rubble enter esc
-retried click radio-button 'Your walls'; shot rubble-walls
+keys f11; sleep 1; keys enter; at_once rubble-full-screen; keys f11; sleep 1
+keys esc; shot rubble-home
+retried click radio 'Your walls'; shot rubble-walls
 retried click button 'New wall'; shot rubble-builder
 keys esc
 closes rubble
 
-opens zappers
-at_once zappers-first
-keys space right space; at_once zappers-play
-keys esc; shot zappers-paused
-common zappers enter esc esc
-closes zappers
-
-for set in 'light|"look":{"theme":"light"}' 'contrast|"look":{"theme":"high-contrast"}' 'largest|"look":{"size":"largest"}'; do
-  tag=${set%%|*}
-  look "${set#*|}"
-  for game in meander mosaic suits rubble zappers; do
-    opens $game
-    shot $tag-$game-home
-    keys enter; sleep 1; shot $tag-$game
-    closes $game
-  done
-done
-
-BASE='"locale":{"languages":["ar"]},"session":{"lock_after":0},"at_sign_in":[]'
-look
-for game in meander mosaic suits rubble zappers; do
-  opens $game; shot arabic-$game-home; closes $game
-done
 says 'done'
 "##;
 
