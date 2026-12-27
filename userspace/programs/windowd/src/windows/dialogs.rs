@@ -150,7 +150,7 @@ impl Windows {
 
     /// The shape of `window` as its program has drawn it, with a parent
     /// for `has_parent`: a modal dialog with a parent is attached.
-    pub(super) fn shape_of(window: &Window, has_parent: bool) -> Shape {
+    pub fn shape_of(window: &Window, has_parent: bool) -> Shape {
         if has_parent && modal(window) { Shape::Attached } else { Framed::drawn_shape(window) }
     }
 

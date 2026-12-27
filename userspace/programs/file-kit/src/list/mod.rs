@@ -94,8 +94,10 @@ const AT_ONCE: usize = 1_000;
 
 /// How long the window that opens a folder waits for its files before it
 /// shows it without them: about one refresh of the display. The thread that
-/// reads it tells those of a small one after 5 ms, on a slow processor too.
-const HOLD: Duration = Duration::from_millis(15);
+/// reads it tells those of a small one after 5 ms and the first of a large
+/// one after 12 ms, and has the rest of this time to sort them on a slow
+/// processor.
+const HOLD: Duration = Duration::from_millis(20);
 
 /// Counts the folders this program opened, for a number that no two have.
 static OPENED: AtomicU64 = AtomicU64::new(0);
@@ -291,13 +293,14 @@ impl Folder {
 
     fn of(source: Source, setup: Setup) -> Folder {
         let Setup { order, hidden, only, sizes, language, now } = setup;
+        let ranking = Ranking::new(order, language, now);
         Folder {
             source,
             number: OPENED.fetch_add(1, Ordering::Relaxed),
-            line: Arc::new(Line::new(language.clone(), order, sizes)),
+            line: Arc::new(Line::new(ranking.clone(), sizes)),
             phase: Phase::Reading,
             rows: Rows::new(),
-            ranking: Ranking::new(order, language, now),
+            ranking,
             sorted: Sorted::with_sections(Rank::group),
             shows: Shows { hidden, only },
             count: Count { whole: true, ..Count::default() },
