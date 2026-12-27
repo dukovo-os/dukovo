@@ -723,15 +723,23 @@ impl SpaceObject {
     /// # Errors
     ///
     /// busy, and nothing changes, while what is executable could still be
-    /// written: a page that is writable too; shared memory that is not
-    /// sealed against writes, which another mapping, a descriptor or
-    /// another process may write; or a frame that is not the kernel's own.
+    /// written: a page that is writable too; shared memory or a memory
+    /// file that is not sealed against writes, which another mapping, a
+    /// descriptor or another process may write; a frame that is not the
+    /// kernel's own; or a page that a device still fills
+    /// ([`lend`](Self::lend)), whose access may have changed since.
     pub fn deny_new_code(&self) -> Result<()> {
         let regions = self.regions.lock();
+        if self.is_lent() {
+            return Err(error(Kernel::Busy));
+        }
         let written = regions.iter().any(|region| {
             let (access, sealed) = match &region.backing {
                 Backing::Anon(anon) => {
-                    let sealed = match &anon.shared {
+                    // A private mapping of a memory file still takes the
+                    // pages that it has not touched from there.
+                    let file = || crate::fs::shm::pages_of(&anon.file.as_ref()?.node);
+                    let sealed = match anon.shared.clone().or_else(file) {
                         Some(pages) => pages.seals().contains(Seals::WRITE),
                         None => anon.segment.is_none(),
                     };

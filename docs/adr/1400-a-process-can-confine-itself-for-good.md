@@ -48,12 +48,15 @@ run later, which every dynamic linker does.
 - **It makes no code**, unless it says `keep_code`. The address space itself
   refuses, under the lock that every mapping takes, so that no thread's call
   slips between the look at what is there and the change. `confine` fails while
-  something executable can still be written: a page that is writable too, shared
-  memory that is not sealed, a frame. What is executable stays so, and neither
-  grows nor is mapped twice.
+  something executable can still be written: a page that is writable too, a
+  memory file that is not sealed, mapped shared or private, a System V segment,
+  a frame, or memory that a device is filling at that moment. What is executable
+  stays so, and neither grows nor is mapped twice.
 - **A terminal is for reading and writing.** Its other requests signal the
   processes of a session, move them or tell their numbers. They are refused,
-  and job control stops nobody for it.
+  and job control stops nobody for it. A control character that it types on a
+  pseudo-terminal's master signals nobody. Closing the last master hangs the
+  terminal up, as ever: whoever gives a process its only master gives it that.
 - **It makes no sockets**, unless it says `keep_sockets`, for a process that
   speaks to the network.
 - **It never gets looser.** There is no method that takes it away, a second
@@ -84,10 +87,14 @@ run later, which every dynamic linker does.
 - A program that confines itself must have done all that needs the refused
   methods, and has no children afterwards. It does so with one thread, or none
   that forks: a child whose fork another thread was in is confined too if the
-  fork sees it, and else is not.
+  fork sees it, and else is not. Even then the child can make no code until it
+  runs another program, or its start fails with busy.
 - Pages of a private mapping are read from their file when they are first
-  touched. A program that holds a file it runs with the write right could write
-  code there, so it must not.
+  touched. A program that holds a file it runs with the write right, or a
+  directory by which it can open one to write, could write code there, so it
+  must not. Memory files are the exception: `confine` sees them.
+- Programs that the kernel's own loader starts at boot run from frames. They
+  cannot confine themselves without `keep_code`.
 - Spark's command line has `--jit` beside `--firewall`, for the boot test of the
   busy answer.
 - The interface is version 22.

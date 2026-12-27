@@ -20,8 +20,10 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
+#include <sys/ipc.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <termios.h>
@@ -373,11 +375,25 @@ static void another_way_to_write(void) {
 		CHECK(shared != MAP_FAILED);
 		CHECK(is_busy());
 		CHECK(munmap(shared, PAGE) == 0);
+		// Nor is a mapping of its own: a page of it that is not there yet
+		// comes from the file as it is by then.
+		void *own = mmap(NULL, PAGE, PROT_READ | PROT_EXEC, MAP_PRIVATE, file, 0);
+		CHECK(own != MAP_FAILED);
+		CHECK(is_busy());
 		CHECK(fcntl(file, F_ADD_SEALS, F_SEAL_WRITE) == 0);
 		shared = mmap(NULL, PAGE, PROT_READ | PROT_EXEC, MAP_SHARED, file, 0);
 		CHECK(shared != MAP_FAILED);
+		// A segment, which nothing seals.
+		int segment = shmget(IPC_PRIVATE, PAGE, IPC_CREAT | 0700);
+		CHECK(segment >= 0);
+		void *attached = shmat(segment, NULL, SHM_RDONLY);
+		CHECK(attached != (void *)-1 && shmctl(segment, IPC_RMID, NULL) == 0);
+		CHECK(mprotect(attached, PAGE, PROT_READ | PROT_EXEC) == 0);
+		CHECK(is_busy());
+		CHECK(shmdt(attached) == 0);
 		confine(0);
 		CHECK(((int (*)(void))shared)() == 42);
+		CHECK(((int (*)(void))own)() == 42);
 		CHECK_ERROR(write(file, CODE, 1), EPERM);
 		CHECK(is_refused(shared, 0, PAGE, RADIX_REMAP_FLAGS_MAY_MOVE));
 		check_exit_child();
@@ -387,33 +403,37 @@ static void another_way_to_write(void) {
 
 // What runs may move, and shrink, and neither grow nor be mapped twice.
 static void growth(void) {
-	int file = memfd_create("growth", MFD_CLOEXEC);
+	int file = memfd_create("growth", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 	CHECK(file >= 0 && ftruncate(file, 4 * PAGE) == 0);
+	CHECK(fcntl(file, F_ADD_SEALS, F_SEAL_WRITE) == 0);
 	for(int private = 0; private < 2; private++) {
 		pid_t child = check_fork();
 		if(!child) {
 			int how = private ? MAP_PRIVATE : MAP_SHARED;
 			char *page = mmap(NULL, 2 * PAGE, PROT_READ | PROT_EXEC, how, file, 0);
-			CHECK(page != MAP_FAILED);
-			if(private) {
-				confine(0);
-				char *place = mmap(NULL, PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-				CHECK(place != MAP_FAILED);
-				void *moved;
-				CHECK(is_refused(page, 2 * PAGE, 3 * PAGE, RADIX_REMAP_FLAGS_MAY_MOVE));
-				CHECK(is_refused(page, 2 * PAGE, 3 * PAGE, 0));
-				CHECK(remap(page, 2 * PAGE, PAGE, 0, NULL, &moved) == 0 && moved == page);
-				CHECK(remap(page, PAGE, PAGE,
-						RADIX_REMAP_FLAGS_MAY_MOVE | RADIX_REMAP_FLAGS_FIXED, place, &moved) == 0);
-				CHECK(moved == place);
-				// What does not run grows as before.
-				char *data = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
-						MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-				CHECK(data != MAP_FAILED);
-				CHECK(remap(data, PAGE, 2 * PAGE, RADIX_REMAP_FLAGS_MAY_MOVE, NULL, &moved) == 0);
-			} else {
-				CHECK(is_busy());
-			}
+			char *bare = mmap(NULL, PAGE, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS,
+					-1, 0);
+			CHECK(page != MAP_FAILED && bare != MAP_FAILED);
+			confine(0);
+			char *place = mmap(NULL, PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+			CHECK(place != MAP_FAILED);
+			void *moved;
+			CHECK(is_refused(page, 2 * PAGE, 3 * PAGE, RADIX_REMAP_FLAGS_MAY_MOVE));
+			CHECK(is_refused(page, 2 * PAGE, 3 * PAGE, 0));
+			// The old place would fill again, from the file or with zeros.
+			uint32_t twice = RADIX_REMAP_FLAGS_MAY_MOVE | RADIX_REMAP_FLAGS_KEEP_OLD;
+			CHECK(is_refused(page, 2 * PAGE, 2 * PAGE, twice));
+			CHECK(is_refused(bare, PAGE, PAGE, twice));
+			CHECK(remap(page, 2 * PAGE, PAGE, 0, NULL, &moved) == 0 && moved == page);
+			CHECK(remap(page, PAGE, PAGE,
+					RADIX_REMAP_FLAGS_MAY_MOVE | RADIX_REMAP_FLAGS_FIXED, place, &moved) == 0);
+			CHECK(moved == place);
+			// What does not run grows, and leaves its old place, as before.
+			char *data = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+					MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+			CHECK(data != MAP_FAILED);
+			CHECK(remap(data, PAGE, 2 * PAGE, RADIX_REMAP_FLAGS_MAY_MOVE, NULL, &moved) == 0);
+			CHECK(remap(moved, PAGE, PAGE, twice, NULL, &moved) == 0);
 			check_exit_child();
 		}
 		CHECK_CHILD(child);
@@ -486,7 +506,7 @@ static void writable_code(void) {
 	CHECK_CHILD(child);
 }
 
-static _Atomic int racing;
+static _Atomic int racing, closed;
 
 static void *makes_writable_code(void *argument) {
 	(void)argument;
@@ -495,13 +515,16 @@ static void *makes_writable_code(void *argument) {
 		void *page = map_both(PAGE);
 		if(page == MAP_FAILED)
 			break;
+		// The page is there: `confine` has not succeeded, or it missed it.
+		CHECK(!atomic_load(&closed));
 		if(munmap(page, PAGE))
 			break;
 	}
 	return NULL;
 }
 
-// A thread that makes such pages all the while leaves none behind.
+// A thread that makes such pages all the while has none once this process is
+// confined.
 static void race(void) {
 	for(int turn = 0; turn < 40; turn++) {
 		pid_t child = check_fork();
@@ -515,6 +538,7 @@ static void race(void) {
 			int tries = 0;
 			while(is_busy() && ++tries < 1000000)
 				;
+			atomic_store(&closed, 1);
 			CHECK(tries < 1000000);
 			// The thread's next page is refused, which ends it.
 			CHECK(pthread_join(thread, NULL) == 0);
@@ -544,6 +568,10 @@ static void terminal(void) {
 		CHECK(side >= 0 && tcgetpgrp(side) == getpgid(0));
 		struct winsize size = {.ws_row = 5, .ws_col = 6};
 		struct termios settings;
+		// What a background group writes stops it, as what it reads does.
+		CHECK(tcgetattr(side, &settings) == 0);
+		settings.c_lflag |= TOSTOP;
+		CHECK(tcsetattr(side, TCSANOW, &settings) == 0);
 		pid_t background = check_fork();
 		if(!background) {
 			// A background group of two, whose other member would stop too.
@@ -558,6 +586,7 @@ static void terminal(void) {
 				confine(0);
 				char got;
 				CHECK_ERROR(read(side, &got, 1), EIO);
+				CHECK_ERROR(write(side, "x", 1), EIO);
 				check_exit_child();
 			}
 			CHECK_CHILD(reads);
@@ -573,6 +602,9 @@ static void terminal(void) {
 		CHECK(write(side, "shown", 5) == 5);
 		char got[8];
 		CHECK(read(master, got, sizeof(got)) == 5);
+		// The interrupt, quit and suspend characters, which would end or stop
+		// this very process.
+		CHECK(write(master, "\x03\x1c\x1a", 3) == 3);
 		CHECK_ERROR(ioctl(side, TIOCSWINSZ, &size), EPERM);
 		CHECK_ERROR(ioctl(master, TIOCSWINSZ, &size), EPERM);
 		CHECK_ERROR(tcsetattr(side, TCSANOW, &settings), EPERM);

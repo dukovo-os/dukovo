@@ -1014,7 +1014,8 @@ impl SpaceObject {
     /// `pages` 0 maps a shared mapping's pages a second time, from
     /// `start` on. Where no new code may be made
     /// ([`deny_new_code`](Self::deny_new_code)), what is executable is
-    /// neither grown nor mapped twice (not_permitted).
+    /// neither grown nor mapped twice, nor is its old place kept, which
+    /// would fill again (not_permitted).
     pub fn remap(&self, start: u64, pages: u64, new_pages: u64, how: Remap) -> Result<u64> {
         let invalid = |at| Err(Kernel::InvalidArgument.status(at));
         if new_pages == 0 {
@@ -1047,7 +1048,7 @@ impl SpaceObject {
         let Backing::Anon(anon) = &region.backing else {
             return Err(error(Kernel::WrongKind));
         };
-        if pages == 0 || new_pages > pages {
+        if pages == 0 || new_pages > pages || how.keep_old {
             self.check_new_code(anon.access)?;
         }
         let private = anon.shared.is_none() && anon.segment.is_none();
@@ -1593,6 +1594,11 @@ impl SpaceObject {
         }
         self.lending.fetch_add(1, Ordering::AcqRel);
         Pins::All
+    }
+
+    /// Whether any of its pages is lent to a device now.
+    pub(super) fn is_lent(&self) -> bool {
+        self.lending.load(Ordering::Acquire) & !FORK_WAITS != 0
     }
 
     /// What a fork waits on for lendings to finish.

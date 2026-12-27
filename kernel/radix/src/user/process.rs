@@ -1296,9 +1296,8 @@ impl ProcessObject {
     ///
     /// # Errors
     ///
-    /// busy without `keep_code` while a page of its is writable and
-    /// executable: that would be a way to go on making code. A page that
-    /// another thread makes meanwhile is that thread's call finishing.
+    /// As [`SpaceObject::deny_new_code`]'s without `keep_code`, with
+    /// nothing changed.
     pub fn confine(&self, keep_code: bool, keep_sockets: bool) -> Result<()> {
         if !keep_code && let Some(space) = self.space() {
             space.deny_new_code()?;

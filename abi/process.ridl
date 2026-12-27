@@ -1423,7 +1423,10 @@ interface process = 0x000a version 22 {
     /// A terminal it holds, it reads, writes and drains, and asks for its
     /// settings and size: every other request of radix-terminal(2) fails
     /// with not_permitted, and a read or write that job control would stop
-    /// its process group for fails with io.
+    /// its process group for fails with io. What it types on a
+    /// pseudo-terminal's master signals nobody, as a control character
+    /// would. The terminal still hangs up once its last master closes,
+    /// whoever held it.
     ///
     /// Without `keep_code` nothing in its address space becomes executable
     /// any more, not even what it could have made so without memory.jit
@@ -1431,10 +1434,14 @@ interface process = 0x000a version 22 {
     /// so, may move or shrink, and neither grows nor is mapped twice. While
     /// something executable could still be written, `confine` without
     /// `keep_code` fails with busy, and nothing changes: a page that is
-    /// writable too, a frame, and shared memory whose file is not sealed
-    /// with `write` (radix-file(2)). A private mapping of a file reads a
-    /// page of it as the page is first touched, so a process must not hold
-    /// a file it runs with the write right.
+    /// writable too, a frame, a memory file mapped shared or private that is
+    /// not sealed with `write` (radix-file(2)), a System V segment, and, for
+    /// that moment, any memory that a device is filling or reading. A private
+    /// mapping of a file reads a page of it as the page is first touched, so
+    /// a process must hold no other file it runs with the write right, nor a
+    /// directory by which it could open one to write. A program that the
+    /// kernel itself loaded at boot runs from frames, so it can never confine
+    /// itself without `keep_code`.
     ///
     /// What it holds stays its own, and it can be sent more, by those who
     /// mean it to have it; others reach it as before. What other
@@ -1444,7 +1451,9 @@ interface process = 0x000a version 22 {
     /// call can only add to it: what either refuses is refused. It holds
     /// for all threads once the call returns; a call that another thread
     /// was in by then may still finish, so it is best made while there is
-    /// one thread, or none that forks. It is in
+    /// one thread, or none that forks. `poll` on another process fails with
+    /// invalid_argument as ever, and missing_rights comes before
+    /// not_permitted. It is in
     /// `/processes/<n>/status`, and a restored process has it again. Needs
     /// the control right on the caller's own process. (Since version 22,
     /// ADR 1400.)

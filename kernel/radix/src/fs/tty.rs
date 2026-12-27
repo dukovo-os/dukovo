@@ -659,7 +659,8 @@ impl Tty {
     }
 
     /// The master's write: typing. Signal characters send their signals
-    /// to the foreground process group. Typing the terminal has no room
+    /// to the foreground process group, unless a confined process types
+    /// them, which signals nobody (ADR 1400). Typing the terminal has no room
     /// for (`Ldisc::receive`) waits for a read there to make some, as on
     /// Linux; `non_blocking`, the write stops there, failing with
     /// would_block if it took nothing. Once the terminal side, opened
@@ -699,9 +700,11 @@ impl Tty {
             }
             if taken > 0 {
                 self.changed();
-                for &signal in &signals[..count] {
-                    debug_assert!(matches!(signal, SIGINT | SIGQUIT | SIGTSTP));
-                    self.signal_foreground(signal);
+                if count > 0 && !typist_is_confined() {
+                    for &signal in &signals[..count] {
+                        debug_assert!(matches!(signal, SIGINT | SIGQUIT | SIGTSTP));
+                        self.signal_foreground(signal);
+                    }
                 }
                 done += taken;
                 continue;
@@ -1212,6 +1215,13 @@ fn makers() -> Access {
     let name = thread.as_ref().and_then(|thread| thread.user()).map(|user| user.process.identity());
     let (owner, group) = name.map_or((0, 0), |name| (name.user, name.group));
     Access { owner, group, mode: OWN_MODE }
+}
+
+/// Whether the running program confined itself.
+fn typist_is_confined() -> bool {
+    let thread = sched::current();
+    let user = thread.as_ref().and_then(|thread| thread.user());
+    user.is_some_and(|user| user.process.confinement().confined())
 }
 
 /// Makes a pseudo-terminal in `instance`, with the lowest free number, and
