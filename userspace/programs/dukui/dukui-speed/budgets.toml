@@ -22,10 +22,11 @@ machine = 18_511_361
 window = 18_308_343
 
 [rows.center]
+why = "The desktop's views take files, drags and what apps ask of it, which each step passes through; counted on the runners of the pull requests"
 [rows.center.counted]
-desktop = 23_407_310
-machine = 27_822_342
-window = 27_579_350
+desktop = 23_984_267
+machine = 28_402_111
+window = 28_158_802
 
 [rows.clocks]
 why = "The highest of its counts: how many wake-ups fall together differs by up to 5 percent"
@@ -195,8 +196,9 @@ window = 0
 windows = 4_976
 
 [rows.rest_findd]
+why = "How many pages the index has differs by 2 percent with how much is written down at once, which goes by the clock"
 [rows.rest_findd.counted]
-index = 2_220_032
+index = 2_269_184
 private = 732
 private_asked = 5_920
 program = 2_072
@@ -262,10 +264,11 @@ read = 1_686_463
 window = 160_052_865
 
 [rows.super_menu]
+why = "The Super menu finds files and has the recent ones, and the desktop's views take files and drags; counted on the runners of the pull requests"
 [rows.super_menu.counted]
-desktop = 25_407_665
-machine = 30_427_394
-window = 30_231_323
+desktop = 25_917_385
+machine = 30_871_734
+window = 30_677_535
 
 [rows.super_menu_first]
 why = "The Super menu lists the person's folders and this computer among its places"
