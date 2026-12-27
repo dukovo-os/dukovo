@@ -14,8 +14,9 @@ use text_checks::{Finding, Severity as Grave};
 use super::{Editor, EditorCommand};
 use crate::checks;
 
-/// How high the list is at the most: five rows and its header.
-const HIGHEST: f64 = 220.0;
+/// How high the rows are at the most: four of them and a part of the next,
+/// so that the text keeps its room where the letters are large.
+const HIGHEST: f64 = 126.0;
 
 impl Editor {
     /// The list with its header.

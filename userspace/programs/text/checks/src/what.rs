@@ -288,6 +288,11 @@ said! {
             /// The key.
             name: String,
         } => "schema-key-required",
+        /// An object without any of the keys of which the schema requires one.
+        OneRequired {
+            /// The keys.
+            names: String,
+        } => "schema-one-required",
         /// A key the schema does not have.
         KeyUnknown {
             /// The key.

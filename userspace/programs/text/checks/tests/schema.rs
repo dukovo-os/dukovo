@@ -138,6 +138,23 @@ fn the_one_form_of_a_value_s_type_says_what_is_wrong_with_it() {
 }
 
 #[test]
+fn where_one_key_of_several_has_to_be_there_they_are_named() {
+    let ids = |forms: &str, file: &str| {
+        let schema = Schema::from_json(&format!("{{\"anyOf\": [{forms}]}}")).expect("a schema");
+        let findings = check(file, Kind::Json, Some(&schema), &|| false);
+        findings.listed.into_iter().map(|finding| finding.what).collect::<Vec<_>>()
+    };
+    let either = r#"{"required": ["program"]}, {"required": ["container"]}"#;
+    let named = What::OneRequired { names: "program, container".into() };
+    assert_eq!(ids(either, "{}"), [named]);
+    assert_eq!(ids(either, "{\"container\": 1}"), []);
+    // Another form than those is not said to be a missing key.
+    assert_eq!(ids(either, "5"), []);
+    let more = format!("{either}, {{\"required\": [\"a\", \"b\"]}}");
+    assert_eq!(ids(&more, "{}"), [What::NoFormFits]);
+}
+
+#[test]
 fn a_file_with_a_mistake_of_syntax_is_not_held_to_the_schema() {
     let ids: Vec<&str> = found(Kind::Json, "{\"delay\": }").iter().map(|f| f.0).collect();
     assert_eq!(ids, ["value-missing"]);
