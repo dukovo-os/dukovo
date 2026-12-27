@@ -220,6 +220,10 @@ impl Shared {
                 *shelf = Some(loaded);
                 // A slow drive may take longer for them than they stay.
                 self.note_asked();
+                drop(shelf);
+                // What they were read with, and the lists that they outgrew,
+                // would stay with the program for as long as they do.
+                memory::give_back_freed();
             }
         }
     }

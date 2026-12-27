@@ -15,9 +15,11 @@ use super::chooser::part_node;
 use super::{Instance, Root, Runtime};
 use crate::chain::{Chain, DialogKind};
 use crate::command::{AnyCommand, Commands, Route};
+use crate::component::AnyComponent;
 use crate::deferred::{Idiom, SizeClass};
 use crate::dialog::{Open, Press, hosting};
 use crate::element::{Act, Element, Node};
+use crate::file::service::Service;
 use crate::ids::{Address, InstanceId};
 use crate::keep::Here;
 use crate::log;
@@ -27,10 +29,17 @@ use crate::print::{PrintJob, PrintOutcome};
 /// Builds the asking component's command from how the sheet ended.
 type Reply = Box<dyn FnOnce(PrintOutcome) -> Box<dyn AnyCommand>>;
 
+/// Makes the sheet for a job, over the files service of the app.
+type MakeSheet = fn(Box<dyn PrintJob>, Option<Arc<Service>>) -> Box<dyn AnyComponent>;
+
 /// A job a component asked to print.
 pub(crate) struct Ask {
     job: Box<dyn PrintJob>,
     by: By,
+    /// Taken where an app prints and nowhere else, so that the program of an
+    /// app that does not is linked without the sheet and the writer of PDFs,
+    /// 4 MB.
+    sheet: MakeSheet,
 }
 
 /// Who asked, in which chain, and what becomes of the answer.
@@ -48,7 +57,8 @@ impl Ask {
         make: impl FnOnce(PrintOutcome) -> C + 'static,
     ) -> Ask {
         let reply: Reply = Box::new(move |outcome| Box::new(make(outcome)));
-        Ask { job, by: By { asker, chain, reply } }
+        let sheet: MakeSheet = |job, service| Box::new(Sheet::new(job, service));
+        Ask { job, by: By { asker, chain, reply }, sheet }
     }
 }
 
@@ -76,7 +86,7 @@ impl Runtime {
     /// page, or the window has one: then `Canceled` answers it at once, in
     /// the same chain.
     pub(super) fn open_print(&mut self, window: InstanceId, ask: Ask) {
-        let Ask { job, by } = ask;
+        let Ask { job, by, sheet } = ask;
         let outside = self.is_from_outside(&by.chain);
         if outside || self.prints.0.contains_key(&window) {
             if outside {
@@ -96,7 +106,7 @@ impl Runtime {
         }
         let id = InstanceId::new();
         let root = Root {
-            component: Box::new(Sheet::new(job, self.service().cloned())),
+            component: sheet(job, self.service().cloned()),
             hidden: false,
             viewed: false,
             class: (SizeClass::Regular, Idiom::Desk),

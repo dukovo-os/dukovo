@@ -22,12 +22,16 @@ use super::clock::{ClockHeard, ClockWatch};
 use crate::command::Route;
 use crate::element::{Act, Element};
 use crate::i18n::Catalog;
+use crate::ids::Address;
 use crate::render::Record;
 use crate::runtime::Runtime;
 use crate::widget::probe::Tracer;
 use crate::widget::{Event as WidgetEvent, PointerPhase};
 use crate::window_tree::env::Shared;
-use crate::{Attributes, CommandState, Commands, Component, Cx, col};
+use crate::{
+    Attributes, CommandState, Commands, Component, Cx, IntoElement as _, Origin, Text, col,
+    text_field,
+};
 
 const MS: u64 = 1_000_000;
 const REFRESH: u64 = 16_666_667;
@@ -569,4 +573,56 @@ fn a_wait_that_the_time_zone_ends_leaves_nothing_of_it_for_the_next() {
     assert!(started.elapsed() < long);
     assert_eq!(host.clock.heard(), ClockHeard::default());
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A field of text that shows once there is a text, as an editor's does when
+/// its file is read.
+struct Written(Option<String>);
+
+#[derive(Commands)]
+enum WrittenCommand {
+    /// The text there is now.
+    #[command(internal)]
+    Is(String),
+}
+
+impl Component for Written {
+    type Command = WrittenCommand;
+
+    fn view(&self) -> Element<WrittenCommand> {
+        let named = |text: &String| {
+            text_field(text, WrittenCommand::Is).accessible_name(Text::data("Body"))
+        };
+        col![self.0.as_ref().map(named)]
+    }
+
+    fn run(&mut self, command: WrittenCommand, _cx: &mut Cx<Written>) {
+        let WrittenCommand::Is(text) = command;
+        self.0 = Some(text);
+    }
+}
+
+/// Each frame of a long text costs all of its lines, so none is drawn that
+/// differs by the ring around it alone.
+#[test]
+fn a_field_that_comes_into_view_is_drawn_once_with_the_keyboard_in_it() {
+    at(10);
+    let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
+    let root = runtime.open_root(Written(None));
+    let options = WindowOptions { app_id: "org.example.written".into(), ..Default::default() };
+    let platform = Headless::default();
+    let mut host =
+        AppHost::open_for_test(platform, runtime, root, options, Shared::for_tests(), clock)
+            .unwrap();
+    host.windows[0].keep_frames();
+    later(&mut host);
+    later(&mut host);
+    assert_eq!(host.windows[0].kept_frames().len(), 1, "nothing to show yet");
+    assert_eq!(host.windows[0].tree.focus(), None);
+    let read = Box::new(WrittenCommand::Is("Dear lake".into()));
+    host.app.runtime.send(Address::Instance(root), read, Origin::App);
+    later(&mut host);
+    later(&mut host);
+    assert!(host.windows[0].tree.focus().is_some());
+    assert_eq!(host.windows[0].kept_frames().len(), 1, "the text, with its ring and caret");
 }
