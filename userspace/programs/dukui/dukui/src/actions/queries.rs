@@ -12,8 +12,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::pin::Pin;
-
 use dukui_actions_protocol::{Arguments, Message, NAMES_MOST, Shown};
 use serde_json::{Map, Value};
 
@@ -24,6 +22,7 @@ use crate::i18n::pieces::{Raw, Var};
 use crate::ids::Address;
 use crate::query::{OfferedPrompts, OfferedQueries, PromptPart};
 use crate::runtime::Runtime;
+use crate::task::Making;
 
 /// The most characters of a name or a string that a prompt's text quotes
 /// (section 9.13).
@@ -35,7 +34,7 @@ pub enum Answer {
     /// It was in hand.
     Now(Result<Value, String>),
     /// A task makes it.
-    Later(Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>),
+    Later(Making<Result<Value, String>>),
 }
 
 impl std::fmt::Debug for Answer {

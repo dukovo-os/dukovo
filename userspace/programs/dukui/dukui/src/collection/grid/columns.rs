@@ -53,7 +53,7 @@ const SLACK: f64 = 1e-6;
 /// The cells side by side in a width: how many, how wide each is, where the
 /// first starts and how far apart two of them start.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(in super::super) struct Across {
+pub(crate) struct Across {
     pub(in super::super) count: usize,
     pub(in super::super) width: f64,
     pub(in super::super) step: f64,
@@ -61,12 +61,14 @@ pub(in super::super) struct Across {
     before: f64,
     /// The room between two of them, and from a row to the next.
     pub(in super::super) gap: f64,
+    /// The width that they stand in.
+    room: f64,
 }
 
 impl Across {
     /// One cell, `width` wide.
     pub(in super::super) fn one(width: f64) -> Across {
-        Across { count: 1, width, step: width, before: 0.0, gap: 0.0 }
+        Across { count: 1, width, step: width, before: 0.0, gap: 0.0, room: width }
     }
 
     /// The cells `columns` asks for in `room`, at least `gap` apart.
@@ -75,7 +77,7 @@ impl Across {
         let shared = |count: usize| {
             let gaps = gap * (count - 1) as f64;
             let width = ((room - gaps) / count as f64).max(0.0);
-            Across { count, width, step: width + gap, before: 0.0, gap }
+            Across { count, width, step: width + gap, before: 0.0, gap, room }
         };
         let fitting = |width: f64| (((room + gap + SLACK) / (width + gap)) as usize).max(1);
         match columns {
@@ -87,7 +89,7 @@ impl Across {
                 let width = width.min(room);
                 let taken = width * count as f64 + gap * (count - 1) as f64;
                 let more = (room - taken).max(0.0) / (count + 1) as f64;
-                Across { count, width, step: width + gap + more, before: more, gap }
+                Across { count, width, step: width + gap + more, before: more, gap, room }
             }
         }
     }
@@ -97,7 +99,18 @@ impl Across {
     pub(in super::super) fn stacked(height: f64, gap: f64, room: f64) -> Across {
         let step = (height + gap).max(LEAST);
         let count = (((room.max(0.0) + gap + SLACK) / step) as usize).max(1);
-        Across { count, width: height, step, before: 0.0, gap }
+        Across { count, width: height, step, before: 0.0, gap, room }
+    }
+
+    /// The cells `columns` asks for in the same room, as far apart.
+    pub(in super::super) fn with(&self, columns: GridColumns) -> Across {
+        Across::of(columns, self.gap, self.room)
+    }
+
+    /// The cell nearest to the middle of the cell `cell` of `other`, a row
+    /// of other cells in the same room.
+    pub(in super::super) fn along(&self, other: &Across, cell: usize) -> usize {
+        self.nearest(other.start(cell) + other.width / 2.0)
     }
 
     /// Where the cell `cell` starts, from the start of the row.
@@ -140,7 +153,8 @@ mod tests {
     #[test]
     fn a_count_shares_the_width_between_its_cells() {
         let across = Across::of(GridColumns::Count(4), 0.0, 400.0);
-        assert_eq!(across, Across { count: 4, width: 100.0, step: 100.0, before: 0.0, gap: 0.0 });
+        assert_eq!((across.count, across.width, across.step), (4, 100.0, 100.0));
+        assert_eq!((across.start(0), across.gap), (0.0, 0.0));
         let gapped = Across::of(GridColumns::Count(2), 10.0, 210.0);
         assert_eq!((gapped.width, gapped.start(1)), (100.0, 110.0));
         assert_eq!(Across::of(GridColumns::Count(0), 0.0, 90.0).count, 1);
@@ -201,5 +215,14 @@ mod tests {
         assert_eq!(across.touched(102.0, 108.0), 1..1, "the room between two");
         assert_eq!(across.touched(102.0, 111.0), 1..2);
         assert_eq!(across.touched(-20.0, -5.0), 0..0);
+    }
+
+    #[test]
+    fn other_columns_in_the_same_room_line_up_by_the_middle_of_a_cell() {
+        let cards = Across::of(GridColumns::Count(2), 10.0, 410.0);
+        let icons = cards.with(GridColumns::Count(4));
+        assert_eq!(icons, Across::of(GridColumns::Count(4), 10.0, 410.0));
+        assert_eq!([0, 1].map(|card| icons.along(&cards, card)), [0, 2]);
+        assert_eq!([0, 1, 2, 3].map(|icon| cards.along(&icons, icon)), [0, 0, 1, 1]);
     }
 }

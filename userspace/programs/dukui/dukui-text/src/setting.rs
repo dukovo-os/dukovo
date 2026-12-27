@@ -29,14 +29,18 @@ use parley::{
 use self::kept::{Kept, Shaping};
 use crate::cache::Key;
 use crate::fonts::{Fonts, Stack};
-use crate::laid::{Cell, Laid, Line};
+use crate::laid::{Cell, Laid, Line, Spelling};
 use crate::style::{Direction, TextAlign, Truncate};
 use crate::trim::{self, Atom};
 
 mod kept;
 
 /// U+2026, which ends a text that is cut.
-const ELLIPSIS: &str = "\u{2026}";
+pub(crate) const ELLIPSIS: &str = "\u{2026}";
+
+/// How many spaces lie between two of the stops that a tab goes to, as in a
+/// terminal.
+const STOPS: f32 = 8.0;
 
 /// How much longer than its room a line may be and still fit, in device
 /// pixels: the rounding of the sum of its letters, which differs with the
@@ -180,7 +184,48 @@ fn spaced(text: &str) -> Cow<'_, str> {
     Cow::Owned(spaced)
 }
 
+/// The text of `shaping` shaped, its lines to be broken.
 fn build(cx: &mut Context, shaping: Shaping<'_>) -> Layout<()> {
+    if !shaping.text.contains('\t') {
+        return shape(cx, shaping, &[]);
+    }
+    // Fonts have no glyph for a tab. A space is as many bytes, so each
+    // letter keeps its place in the text.
+    let spaces = shaping.text.replace('\t', " ");
+    let spaced = Shaping { text: &spaces, ..shaping };
+    let mut layout = shape(cx, spaced, &[]);
+    let gaps = to_stops(&mut layout, shaping.text);
+    shape(cx, spaced, &gaps)
+}
+
+/// What each tab of `text` is longer than a space, in Parley's units, so
+/// that it reaches the next stop: `layout` is that text with a space for each
+/// tab. Stops are counted from the start of a paragraph, also in the lines
+/// that it goes on in.
+fn to_stops(layout: &mut Layout<()>, text: &str) -> Vec<(usize, f32)> {
+    layout.break_all_lines(None);
+    let mut gaps = Vec::new();
+    for line in layout.lines() {
+        let line = line_of(&line);
+        let mut pen = 0.0;
+        for at in in_order(&line.placed) {
+            let Placed { start, advance, .. } = line.placed[at];
+            pen += advance;
+            if text.as_bytes()[start] == b'\t' && advance > 0.0 {
+                let apart = advance * STOPS;
+                // A tab is at least a space long.
+                let gap = (pen / apart - ROUNDING).ceil().mul_add(apart, -pen);
+                gaps.push((start, gap));
+                pen += gap;
+            }
+        }
+    }
+    gaps
+}
+
+/// The text of `shaping` as Parley shapes it, with each letter at a place in
+/// `gaps` longer by its gap.
+fn shape(cx: &mut Context, shaping: Shaping<'_>, gaps: &[(usize, f32)]) -> Layout<()> {
     let Shaping { text, families, style, options, weights, scale, .. } = shaping;
     let names: Vec<FontFamilyName<'_>> =
         families.iter().map(|family| FontFamilyName::Named(Cow::Borrowed(&**family))).collect();
@@ -188,7 +233,8 @@ fn build(cx: &mut Context, shaping: Shaping<'_>) -> Layout<()> {
     let features = [FontFeature::new(Tag::new(digits), 1)];
     let language = options.language.as_deref().and_then(|tag| Language::parse(tag).ok());
     #[expect(clippy::cast_possible_truncation, reason = "a scale is a small number")]
-    let mut builder = cx.layout.ranged_builder(&mut cx.fonts, text, scale as f32, true);
+    let scale = scale as f32;
+    let mut builder = cx.layout.ranged_builder(&mut cx.fonts, text, scale, true);
     builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Owned(names))));
     builder.push_default(StyleProperty::FontSize(style.text_size()));
     builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(style.line_height())));
@@ -200,6 +246,10 @@ fn build(cx: &mut Context, shaping: Shaping<'_>) -> Layout<()> {
     builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
     for (range, weight) in weights.iter().filter(|(range, _)| text.get(range.clone()).is_some()) {
         builder.push(StyleProperty::FontWeight(font_weight(weight.value())), range.clone());
+    }
+    for &(at, gap) in gaps {
+        // Parley takes it in logical pixels.
+        builder.push(StyleProperty::LetterSpacing(gap / scale), at..=at);
     }
     builder.set_base_direction(match options.direction {
         Direction::LeftToRight => BaseDirection::Ltr,
@@ -449,16 +499,21 @@ fn place(fonts: &Fonts, text: &Arc<str>, lines: &[SetLine], key: &Key, scale: f6
         let mut pen = x;
         let items = items(line);
         for item in &items {
+            let first = laid.cells.len();
             let (run, glyphs, advance) = match item {
                 Item::Atom(atom) => {
                     let mut left = pen;
-                    for (range, advance) in &line.clusters[atom.clusters.clone()] {
+                    for (at, (range, advance)) in
+                        line.clusters[atom.clusters.clone()].iter().enumerate()
+                    {
                         laid.cells.push(Cell {
                             range: range.clone(),
                             line: number,
                             x: logical(left),
                             width: logical(*advance),
                             rtl: atom.rtl,
+                            glyphs: if at == 0 { atom.glyphs.len() as u32 } else { 0 },
+                            joined: at > 0,
                         });
                         left += advance;
                     }
@@ -468,9 +523,10 @@ fn place(fonts: &Fonts, text: &Arc<str>, lines: &[SetLine], key: &Key, scale: f6
             };
             let whole = matches!(item, Item::Atom(atom) if close_set(text, line, atom));
             groups.add(run, glyphs, pen, whole);
+            groups.spell(first..laid.cells.len(), glyphs.len());
             pen += advance;
         }
-        for (run, start, glyphs, whole) in groups.done {
+        for (run, start, glyphs, whole, spelling) in groups.done {
             let Some(painted) = painted(run.face) else {
                 continue;
             };
@@ -492,6 +548,7 @@ fn place(fonts: &Fonts, text: &Arc<str>, lines: &[SetLine], key: &Key, scale: f6
                 glyph_run = glyph_run.on_whole_pixels();
             }
             laid.runs.push((glyph_run, Point::new(logical(start), baseline)));
+            laid.spelling.push(spelling);
         }
         laid.lines.push(Line {
             range: line.range.clone(),
@@ -556,7 +613,7 @@ fn close_set(text: &str, line: &SetLine, atom: &Placed) -> bool {
 /// Glyphs gathered into runs of one face, each from its left edge.
 #[derive(Default)]
 struct Groups<'a> {
-    done: Vec<(&'a RunFace, f32, Vec<parley::Glyph>, bool)>,
+    done: Vec<(&'a RunFace, f32, Vec<parley::Glyph>, bool, Spelling)>,
 }
 
 impl<'a> Groups<'a> {
@@ -564,13 +621,26 @@ impl<'a> Groups<'a> {
         let same = self
             .done
             .last()
-            .is_some_and(|(last, _, _, last_whole)| *last == run && *last_whole == whole);
+            .is_some_and(|(last, _, _, last_whole, _)| *last == run && *last_whole == whole);
         if !same {
-            self.done.push((run, left, Vec::new(), whole));
+            self.done.push((run, left, Vec::new(), whole, Spelling::default()));
         }
-        let (_, start, kept, _) = self.done.last_mut().expect("a group was pushed");
+        let (_, start, kept, ..) = self.done.last_mut().expect("a group was pushed");
         let offset = left - *start;
         kept.extend(glyphs.iter().map(|glyph| parley::Glyph { x: glyph.x + offset, ..*glyph }));
+    }
+
+    /// Notes that the last `glyphs` glyphs draw the clusters `cells`, or an
+    /// ellipsis where there are none.
+    fn spell(&mut self, cells: Range<usize>, glyphs: usize) {
+        let (_, _, kept, _, spelling) = self.done.last_mut().expect("a group was pushed");
+        if cells.is_empty() {
+            spelling.dots = Some((kept.len() - glyphs, glyphs));
+        } else if spelling.cells.is_empty() {
+            spelling.cells = cells;
+        } else {
+            spelling.cells.end = cells.end;
+        }
     }
 }
 

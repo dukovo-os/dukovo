@@ -149,6 +149,10 @@ pub struct Tone {
     /// The copy of the title a row lower, which sets it off. One that
     /// covers nothing is not drawn.
     pub title_shadow: Colour,
+    /// The dot before the title of a window with changes not saved, if
+    /// it is not the title's own.
+    #[serde(default)]
+    pub unsaved: Option<Colour>,
     /// How many rows under the frame its shadow shows.
     pub shadow_rows: i32,
     /// The shadow.

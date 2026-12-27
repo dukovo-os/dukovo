@@ -7,4 +7,5 @@ mod clock;
 mod import;
 mod models;
 mod parallel;
+mod pause;
 mod streams;

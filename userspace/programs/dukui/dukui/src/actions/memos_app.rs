@@ -19,6 +19,7 @@ use crate::ids::Address;
 use crate::part::part;
 use crate::rng::Rng;
 use crate::runtime::Runtime;
+use crate::window::Window;
 use crate::{
     ActsOn, App, CommandArg, CommandState, Commands, Component, Cx, Declare, Later, Model, ModelCx,
     Names, Part, Shared, Text, Url, col, list, queries, text,
@@ -116,6 +117,9 @@ pub(crate) enum MemoCommand {
     /// Stops the import.
     #[command(internal)]
     Stop,
+    /// Shows the memos on a page of their own.
+    #[command(view)]
+    Show,
 }
 
 impl Model for Memos {
@@ -211,6 +215,9 @@ impl Model for Memos {
             MemoCommand::Stop => {
                 cx.cancel_with("import", Text::data("The disk is gone."));
             }
+            MemoCommand::Show => {
+                cx.open_window(Window::new(Page::new(2)));
+            }
             MemoCommand::Size { .. } | MemoCommand::Locked | MemoCommand::Policy => {}
         }
     }
@@ -249,6 +256,12 @@ impl Memos {
             gate.notified().await;
             titles
         })
+    }
+
+    /// The titles, from a thread that may wait for the disk.
+    fn titles_read(&self) -> Later<Vec<String>> {
+        let titles = self.titles(None);
+        Later::spawn_blocking(move || titles)
     }
 }
 
@@ -378,5 +391,5 @@ pub(crate) fn started_in(ready: bool, folders: Folders) -> Runtime {
 /// The memos' app with its page, for a test on screen.
 pub(crate) fn on_screen() -> App {
     let app = App::new("org.dukovo.test").model(Memos::new(true)).model(Post { ran: 0 });
-    app.window(|| crate::window::Window::new(Page::new(1)))
+    app.window(|| Window::new(Page::new(1)))
 }

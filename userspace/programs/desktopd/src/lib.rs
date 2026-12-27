@@ -31,6 +31,7 @@
 pub mod apps;
 pub mod copies;
 pub mod desk;
+pub mod desktop_files;
 pub mod desktop_icons;
 pub mod desktops;
 pub mod files;

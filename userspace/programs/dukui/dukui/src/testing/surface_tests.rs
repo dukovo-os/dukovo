@@ -374,7 +374,7 @@ fn a_tap_in_the_popup_reaches_its_button_and_a_touch_in_the_window_closes_it() {
 
 #[test]
 fn a_dialog_is_a_window_of_its_own_that_has_the_focus_until_it_is_closed() {
-    let mut app = app_with(SurfaceKind::Dialog { modal: true });
+    let mut app = app_with(SurfaceKind::Dialog { modal: true, step: 0 });
     app.click(Role::Button, "Open");
     let surfaces = app.surfaces();
     let (dialog, place) = surfaces[0];

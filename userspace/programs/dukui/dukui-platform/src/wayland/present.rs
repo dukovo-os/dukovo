@@ -281,9 +281,13 @@ impl Drawing {
     /// Drops the buffers the window server does not hold.
     fn drop_free(&mut self) {
         for slot in self.ledger.free() {
-            self.buffers[slot] = None;
-            self.ledger.dropped(slot);
+            self.drop_slot(slot);
         }
+    }
+
+    fn drop_slot(&mut self, slot: usize) {
+        self.buffers[slot] = None;
+        self.ledger.dropped(slot);
     }
 }
 
@@ -647,6 +651,15 @@ impl Presenter for WaylandPresenter {
         if let Some(drawing) = self.drawn.windows.get_mut(&window) {
             drawing.spare = None;
             drawing.drop_free();
+        }
+    }
+
+    fn free_third(&mut self, window: WindowId) {
+        if let Some(drawing) = self.drawn.windows.get_mut(&window)
+            && let Some(slot) = drawing.ledger.third()
+        {
+            drawing.spare = drawing.spare.filter(|spare| *spare != slot);
+            drawing.drop_slot(slot);
         }
     }
 

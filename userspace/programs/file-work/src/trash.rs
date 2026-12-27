@@ -27,6 +27,19 @@ pub fn on_drive(uid: u32) -> String {
     format!(".Trash-{uid}")
 }
 
+/// Whether `path` is of something that was thrown away, whoever threw it.
+#[must_use]
+pub fn is_in_one(path: &str) -> bool {
+    let is_one = |folder: &str| {
+        let on_a_drive = folder.rsplit('/').next().and_then(|name| name.strip_prefix(".Trash-"));
+        folder.strip_suffix(IN_HOME).is_some_and(|home| home.is_empty() || home.ends_with('/'))
+            || on_a_drive
+                .is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    let files = format!("/{FILES}/");
+    path.match_indices(&files).any(|(at, _)| is_one(&path[..at]))
+}
+
 /// Where something in the Trash was, and when it went there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
@@ -124,7 +137,32 @@ fn decoded(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::Info;
+    use super::{Info, is_in_one};
+
+    #[test]
+    fn what_lies_in_a_trash_is_told_from_what_only_has_its_name() {
+        for thrown_away in [
+            "/users/dana/.local/share/Trash/files/Trip.md",
+            "/users/dana/.local/share/Trash/files/Trip/day 1.md",
+            "/volumes/BLUE/.Trash-1000/files/Trip.md",
+            "/users/dana/files/.local/share/Trash/files/Trip.md",
+        ] {
+            assert!(is_in_one(thrown_away), "{thrown_away}");
+        }
+        for kept in [
+            "/users/dana/Trip.md",
+            "/users/dana/files/Trip.md",
+            "/users/dana/Trash/files/Trip.md",
+            "/users/dana/my.local/share/Trash/files/Trip.md",
+            "/users/dana/.local/share/Trash/info/Trip.md.trashinfo",
+            "/users/dana/.local/share/Trash/files",
+            "/volumes/BLUE/.Trash-/files/Trip.md",
+            "/volumes/BLUE/.Trash-dana/files/Trip.md",
+            "/volumes/BLUE/old.Trash-1000/files/Trip.md",
+        ] {
+            assert!(!is_in_one(kept), "{kept}");
+        }
+    }
 
     fn info(path: &str) -> Info {
         Info { path: path.into(), when: "2026-12-23T17:04:09".into() }

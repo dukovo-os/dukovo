@@ -7,12 +7,17 @@
 //! What was done is only said once it is, and with its number: "212 of 214
 //! copied. 2 could not be read".
 
+use std::io;
+
 use dukui::{Text, t};
 use file_work::allow::Refused;
+use file_work::apps as hands;
+use file_work::archive::Trouble;
 use file_work::ask::{Doing, End, Refusal, Row, State};
 use file_work::places::Keeper;
 use file_work::plan::Act;
 use file_work::said::{Checked, How, Limits, NotKept, Why};
+use file_work::split;
 
 use super::Failure;
 use crate::names::{self, Units};
@@ -37,6 +42,21 @@ fn folder(path: Option<&String>, places: &Places) -> Text {
 /// SANDISK", "Copying film.mkv to SANDISK".
 #[must_use]
 pub fn doing(row: &Row, places: &Places) -> Text {
+    for_client(&row.doing, under_way(row, places))
+}
+
+/// `what`, with the name of the AI client that it is done for: "Moving a.txt
+/// to Letters (Helper)".
+fn for_client(doing: &Doing, what: Text) -> Text {
+    match &doing.client {
+        Some(client) => {
+            t!("file-kit-for-client", what = what, client = names::shown(client).into_owned())
+        }
+        None => what,
+    }
+}
+
+fn under_way(row: &Row, places: &Places) -> Text {
     let doing = &row.doing;
     let (count, name) = (doing.count, first(doing));
     if row.back {
@@ -63,6 +83,9 @@ pub fn doing(row: &Row, places: &Places) -> Text {
         (Act::MakeFolder, _) => t!("file-kit-doing-make-folder", count = count, name = name),
         (Act::MakeFile, _) => t!("file-kit-doing-make-file", count = count, name = name),
         (Act::Rights(_), _) => t!("file-kit-doing-rights", count = count, name = name),
+        (Act::Share(_), _) => t!("file-kit-doing-share", name = name),
+        (Act::Pack(_), _) => t!("file-kit-doing-pack", count = count, name = name, to = to),
+        (Act::Unpack(_), _) => t!("file-kit-doing-unpack", count = count, name = name, to = to),
         (Act::Empty, _) => t!("file-kit-doing-empty"),
         (Act::Undo, _) => t!("file-kit-doing-undo"),
         (Act::Look, _) => t!("file-kit-doing-look", name = name),
@@ -84,6 +107,9 @@ fn undone(doing: &Doing) -> Text {
         Act::MakeFolder => t!("file-kit-act-make-folder", name = name),
         Act::MakeFile => t!("file-kit-act-make-file", name = name),
         Act::Rights(_) => t!("file-kit-act-rights", count = count, name = name),
+        Act::Share(_) => t!("file-kit-act-share", name = name),
+        Act::Pack(_) => t!("file-kit-act-pack", count = count, name = name),
+        Act::Unpack(_) => t!("file-kit-act-unpack", count = count, name = name),
         Act::Empty | Act::Undo | Act::Look => t!("file-kit-act-last"),
     }
 }
@@ -91,13 +117,13 @@ fn undone(doing: &Doing) -> Text {
 /// The line of a menu that undoes it: "Undo moving 3 items".
 #[must_use]
 pub fn undo(doing: &Doing) -> Text {
-    t!("file-kit-undo", what = undone(doing))
+    for_client(doing, t!("file-kit-undo", what = undone(doing)))
 }
 
 /// The line of a menu that does it again: "Redo moving 3 items".
 #[must_use]
 pub fn redo(doing: &Doing) -> Text {
-    t!("file-kit-redo", what = undone(doing))
+    for_client(doing, t!("file-kit-redo", what = undone(doing)))
 }
 
 /// What the bar at the bottom of a window says once something was done:
@@ -117,6 +143,9 @@ pub fn done(doing: &Doing, places: &Places) -> Text {
         Act::Delete => t!("file-kit-done-delete", count = count, name = name),
         Act::MakeFolder | Act::MakeFile => t!("file-kit-done-make", count = count, name = name),
         Act::Rights(_) => t!("file-kit-done-rights", count = count, name = name),
+        Act::Share(_) => t!("file-kit-done-share", name = name),
+        Act::Pack(_) => t!("file-kit-done-pack", count = count, name = name, to = to),
+        Act::Unpack(_) => t!("file-kit-done-unpack", count = count, name = name, to = to),
         Act::Empty => t!("file-kit-done-empty"),
         Act::Undo | Act::Look => t!("file-kit-done-undo"),
     }
@@ -149,6 +178,8 @@ pub fn state(row: &Row, places: &Places) -> Text {
         State::Before(_) => t!("file-kit-state-before"),
         State::Clashes(count) => t!("file-kit-state-clashes", count = *count),
         State::Held { why, path, by_itself } => held(why, path, *by_itself, places),
+        State::Locked { wrong: false, .. } => t!("file-kit-state-locked"),
+        State::Locked { wrong: true, .. } => t!("file-kit-state-locked-wrong"),
         State::Asking => t!("file-kit-state-asking"),
         State::Ended(end) => row_ended(row, end, places),
         State::CutOff => cut_off(row, places),
@@ -165,6 +196,7 @@ fn held(why: &Why, path: &str, by_itself: bool, places: &Places) -> Text {
         Why::ServerGone => t!("file-kit-held-server-gone", drive = drive),
         Why::Denied => t!("file-kit-held-denied"),
         Why::ReadOnly => t!("file-kit-held-read-only", drive = drive),
+        Why::Archive(Trouble::Swells) => t!("file-kit-held-swells"),
         why => t!("file-kit-held-other", why = self::why(why)),
     }
 }
@@ -193,7 +225,13 @@ pub fn ended(doing: &Doing, end: &End, places: &Places) -> Text {
         return t!("file-kit-ended-stopped", done = how.done, of = how.of);
     }
     if how.left == 0 && how.stayed == 0 {
-        let done = self::done(doing, places);
+        // An archive may have got another name than was asked for.
+        let done = match (&doing.act, &end.made[..]) {
+            (Act::Pack(_), [made]) => {
+                self::done(&Doing { to: Some(made.clone()), ..doing.clone() }, places)
+            }
+            _ => self::done(doing, places),
+        };
         return match how.checked {
             Checked::No => done,
             Checked::Some(count) => {
@@ -216,6 +254,8 @@ pub fn ended(doing: &Doing, end: &End, places: &Places) -> Text {
         Act::Trash | Act::Delete | Act::Empty => {
             t!("file-kit-ended-some-deleted", done = done, of = of, left = left)
         }
+        Act::Pack(_) => t!("file-kit-ended-some-packed", done = done, of = of, left = left),
+        Act::Unpack(_) => t!("file-kit-ended-some-unpacked", done = done, of = of, left = left),
         _ => t!("file-kit-ended-some-done", done = done, of = of, left = left),
     }
 }
@@ -233,6 +273,40 @@ fn left_out(end: &End) -> Text {
         Some(Why::Changed) => t!("file-kit-left-out-changed", count = count),
         Some(Why::InUse) => t!("file-kit-left-out-in-use", count = count),
         _ => t!("file-kit-left-out", count = count),
+    }
+}
+
+/// The same where the person sees what became of the files and only wants to
+/// know what can be undone. None for a file with another name, which it shows
+/// itself, unless that makes it another kind.
+#[must_use]
+pub fn ended_here(doing: &Doing, end: &End, places: &Places) -> Option<Text> {
+    match (&doing.act, &doing.to) {
+        (Act::Rename, Some(to)) if doing.count == 1 => changed_ending(&doing.first, to),
+        _ => Some(ended(doing, end, places)),
+    }
+}
+
+/// That docd ended before the work did.
+#[must_use]
+pub fn lost() -> Text {
+    t!("file-kit-work-lost")
+}
+
+/// What to say when a file called `from` is at `to` now, with another
+/// ending.
+fn changed_ending(from: &str, to: &str) -> Option<Text> {
+    let ending = |path: &str| {
+        let name = split(path).map_or(path, |(_, name)| name);
+        let at = name.rfind('.').filter(|&at| at > 0)?;
+        Some(name[at..].to_owned())
+    };
+    match (ending(from), ending(to)) {
+        (Some(from), Some(to)) if from != to => {
+            Some(t!("file-kit-ending-changed", from = from, to = to))
+        }
+        (Some(from), None) => Some(t!("file-kit-ending-gone", ending = from)),
+        _ => None,
     }
 }
 
@@ -256,6 +330,12 @@ pub fn not_kept(what: NotKept, to: &str, places: &Places) -> Text {
 pub fn cut_off(row: &Row, places: &Places) -> Text {
     let done = row.progress.as_ref().map_or(0, |progress| progress.done);
     t!("file-kit-cut-off", what = doing(row, places), done = done)
+}
+
+/// What the system said when something could not be read, in words.
+#[must_use]
+pub fn error(error: &io::Error) -> Text {
+    why(&file_job::why::why(error))
 }
 
 /// Why one file was left out, as its row in the list says it.
@@ -282,7 +362,19 @@ pub fn why(why: &Why) -> Text {
         Why::DriveGone => t!("file-kit-why-drive-gone"),
         Why::ServerGone => t!("file-kit-why-server-gone"),
         Why::Kept(keeper) => kept(*keeper),
+        Why::Archive(trouble) => archive(*trouble),
         Why::Other(words) => t!("file-kit-why-other", words = words.clone()),
+    }
+}
+
+/// What is wrong with an archive, or with what is in it.
+fn archive(trouble: Trouble) -> Text {
+    match trouble {
+        Trouble::Damaged => t!("file-kit-archive-damaged"),
+        Trouble::Locked => t!("file-kit-archive-locked"),
+        Trouble::Method => t!("file-kit-archive-method"),
+        Trouble::Outside => t!("file-kit-archive-outside"),
+        Trouble::Swells => t!("file-kit-archive-swells"),
     }
 }
 
@@ -292,6 +384,7 @@ pub fn refused(failure: &Failure, places: &Places) -> Text {
     let refusal = match failure {
         Failure::NoService => return t!("file-kit-refused-no-service"),
         Failure::Refused(refusal) => refusal,
+        Failure::App(refused) => return not_handed(refused),
     };
     match refusal {
         Refusal::Kept(path) => match file_work::places::keeper(path, places.home()) {
@@ -304,6 +397,23 @@ pub fn refused(failure: &Failure, places: &Places) -> Text {
         Refusal::NoJob => t!("file-kit-refused-no-job"),
         Refusal::TooLong | Refusal::TooMany => t!("file-kit-refused-too-much"),
         Refusal::Words => t!("file-kit-refused-unclear"),
+    }
+}
+
+/// Why files were not handed to an app.
+fn not_handed(refused: &hands::Refused) -> Text {
+    match refused {
+        hands::Refused::NoApp => t!("file-kit-refused-no-app"),
+        hands::Refused::Busy => t!("file-kit-refused-chooser-open"),
+        hands::Refused::TooMany => t!("file-kit-refused-too-much"),
+        hands::Refused::Failed(failed) => why(failed),
+        // The app is started again, and so is what the person asked for.
+        hands::Refused::Unknown
+        | hands::Refused::NotAllowed
+        | hands::Refused::NotYours
+        | hands::Refused::NoTicket
+        | hands::Refused::NotKept(_)
+        | hands::Refused::NoDesktop => t!("file-kit-refused-unclear"),
     }
 }
 
@@ -376,4 +486,23 @@ pub fn delete_question(count: u64, first: &str) -> Text {
 pub fn delete_question_more(count: u64, first: &str) -> Text {
     let (more, name) = (count.saturating_sub(1), names::shown(first).into_owned());
     t!("file-kit-delete-question-more", more = more, name = name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_ending;
+    use crate::scratch::said;
+
+    #[test]
+    fn another_ending_is_worth_a_word() {
+        let says = |from, to| changed_ending(from, to).as_ref().map(said);
+        assert_eq!(says("a.txt", "/x/b.txt"), None);
+        assert_eq!(
+            says("a.txt", "/x/a.jpg").as_deref(),
+            Some("The ending changed from .txt to .jpg")
+        );
+        assert_eq!(says("a.txt", "/x.y/a").as_deref(), Some("The ending .txt is gone"));
+        assert_eq!(says("a", "/x/a.txt"), None);
+        assert_eq!(says(".a", "/x/.b"), None);
+    }
 }

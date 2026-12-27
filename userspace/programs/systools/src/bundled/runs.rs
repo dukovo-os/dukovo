@@ -40,6 +40,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use manifest::bundle::Manifest;
@@ -49,18 +50,19 @@ use sysapi::poll::{self, PollFd};
 
 use super::app_data::{Given, Runs, Tree};
 use super::develop::{self, Files};
+use super::programs::Unreached;
 use super::{
     Shared, account, bundle_folder, data_name, from_folder, installed_manifest, is_named, menus,
-    new_name, readable, runnable, with_manifest,
+    new_name, openers, readable, runnable, with_manifest,
 };
 use crate::bundles::catalogs;
 use crate::bundles::data_ask::{ASK_MAX, Asker, DataAsk, Reach};
 use crate::bundles::folder::Dir;
-use crate::bundles::grants::{self, Grant, Step};
+use crate::bundles::grants::{self, Grant, Said, Step};
 use crate::bundles::minisign::PublicKey;
 use crate::bundles::protocol::{
-    Answer, DATA_LINE_MAX, LINE_MAX, Offering, Request, RunOf, STARTED_MAX, Started, app_socket,
-    data_others, started_process,
+    Answer, AppFrom, DATA_LINE_MAX, LINE_MAX, Offering, Request, RunOf, STARTED_MAX, Started,
+    app_socket, data_others, started_process,
 };
 use crate::bundles::registry::{Installed, Place, Registry};
 use crate::{signin, util};
@@ -135,6 +137,8 @@ struct App {
     version: String,
     /// Its manifest asks to send urgent notifications (ADR 1205).
     critical: bool,
+    /// It may reach the network ([`reaches_network`]).
+    network: bool,
     /// Set once the run has its data, or will ask for none: until then the
     /// thread that answers that reads the connection, and nothing else does.
     handed: Arc<AtomicBool>,
@@ -225,7 +229,13 @@ pub(super) fn started(
     // Whatever came of it, the connection is read as every other's then:
     // one that ended, or that is ended here, is a run that is over.
     let of = Of { uid, id, key: run.installed.key, by, early };
-    let give = |others: &[String]| give(shared, uid, &run.installed, others, tree);
+    let give = |others: &[String]| {
+        let given = give(shared, uid, &run.installed, others, tree);
+        // The runner has said all that is read here. Once it has its data it
+        // may name the app's process and have somebody ask for it at once.
+        run.handed.store(true, Ordering::SeqCst);
+        given
+    };
     if let Err(why) = hand_over(shared, stream, &of, give) {
         ends(shared, stream, why);
     }
@@ -400,23 +410,25 @@ fn follow(
     let stream = stream.try_clone().map_err(|e| format!("{e}"))?;
     stream.set_nonblocking(true).map_err(|e| format!("{e}"))?;
     let mut watchers = shared.watchers();
-    for grant in shared.grants().of(uid, id, &installed.key) {
-        answers.extend(Answer::Granted(grant).bytes());
+    let said = shared.grants().of(uid, id, &installed.key);
+    for grant in &said {
+        answers.extend(Answer::Granted(grant.clone()).bytes());
     }
     answers.extend(Answer::Ok(format!("{id} {}", installed.version)).bytes());
     // A new connection takes far more at once than the longest answer.
     (&stream).write_all(&answers).map_err(|e| format!("{e}"))?;
     let handed = Arc::new(AtomicBool::new(false));
     let manifest = match developed {
-        Some((_, manifest)) => Ok(manifest),
-        None => installed_manifest(&registry, installed.place, id),
+        Some((_, manifest)) => manifest,
+        None => installed_manifest(&registry, installed.place, id)?,
     };
     let app = App {
         process: None,
         how,
         key: installed.key,
         version: installed.version.clone(),
-        critical: manifest.is_ok_and(|m| m.permissions.get("notifications.critical").is_some()),
+        critical: manifest.permissions.get("notifications.critical").is_some(),
+        network: reaches_network(&manifest, &said),
         handed: Arc::clone(&handed),
     };
     keep(&mut watchers, Watcher { uid, id: id.into(), stream, app: Some(app) });
@@ -426,6 +438,19 @@ fn follow(
         changed(shared, Place::User(uid));
     }
     Ok(Run { installed, handed })
+}
+
+/// Whether an app that starts may reach the network, so that what it saves
+/// may have come from there: its manifest asks for that, and by what the
+/// person `said` they did not refuse. One that is asked about as it starts
+/// may.
+fn reaches_network(manifest: &Manifest, said: &[Grant]) -> bool {
+    let refused = |name: &str| {
+        let said = said.iter().find(|grant| grant.permission == name);
+        said.is_some_and(|grant| grant.said == Said::Never)
+    };
+    let asks = |name: &&str| manifest.permissions.get(name).is_some() && !refused(name);
+    ["network.outbound", "network.listen", "network.local", "network.raw"].iter().any(asks)
 }
 
 /// Reads the line on `stream` in which a runner asks for its app's data,
@@ -569,40 +594,68 @@ pub(super) fn serve_account(shared: &Shared, uid: u32, stream: UnixStream, first
     let account = Arc::new(Account { uid, writer: Mutex::new(writer) });
     shared.accounts().push(Arc::clone(&account));
     let mut input = BufReader::new(Cursor::new(first).chain(Waits(stream)));
-    loop {
-        let mut line = Vec::new();
-        match input.by_ref().take(LINE_MAX as u64).read_until(b'\n', &mut line) {
-            Ok(read) if read > 0 && line.pop() == Some(b'\n') => {}
-            _ => break,
+    std::thread::scope(|scope| {
+        loop {
+            let mut line = Vec::new();
+            match input.by_ref().take(LINE_MAX as u64).read_until(b'\n', &mut line) {
+                Ok(read) if read > 0 && line.pop() == Some(b'\n') => {}
+                _ => break,
+            }
+            let request = String::from_utf8(line).map_err(|_| "not text".to_string());
+            let request = request.and_then(|line| Request::read(&line));
+            if answer(scope, shared, &account, request).is_err() {
+                break;
+            }
         }
-        let request = String::from_utf8(line).map_err(|_| "not text".to_string());
-        if answer(shared, &account, request.and_then(|line| Request::read(&line))).is_err() {
-            break;
-        }
-    }
-    shared.accounts().retain(|other| !Arc::ptr_eq(other, &account));
+        shared.accounts().retain(|other| !Arc::ptr_eq(other, &account));
+    });
 }
 
 /// Writes the whole answer to one request of an account's connection.
-fn answer(shared: &Shared, account: &Account, request: Result<Request, String>) -> io::Result<()> {
+/// What the person is to be asked goes on in `scope`.
+fn answer<'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    shared: &'scope Shared,
+    account: &Account,
+    request: Result<Request, String>,
+) -> io::Result<()> {
     let uid = account.uid;
+    if let Ok(Request::Wish { process }) = request {
+        let wish =
+            run_of(shared, uid, process).and_then(|run| openers::wish(shared, uid, process, &run));
+        let answer = match wish {
+            // The person takes their time, and nothing here waits for them.
+            Ok(Some(wish)) => {
+                scope.spawn(move || wish.ask(shared));
+                Answer::Ok("the person is asked".into())
+            }
+            Ok(None) => Answer::Ok("it opens all it can already".into()),
+            Err(why) => Answer::Error(why),
+        };
+        return send(&account.writer(), &answer.bytes(), &[]);
+    }
+    if let Ok(Request::Reach { id }) = request {
+        // Before the writer is held: a program of the system may take a
+        // while, and what changed is told meanwhile.
+        let (answer, link) = match reach(shared, uid, &id) {
+            Ok(link) => (Answer::Ok(format!("reached {id}")), Some(link)),
+            Err(Unreached::Gone(why)) => (Answer::Error(why), None),
+            Err(Unreached::Refused(why)) => (Answer::Refused(why), None),
+        };
+        let link: Vec<BorrowedFd<'_>> = link.iter().map(AsFd::as_fd).collect();
+        return send(&account.writer(), &answer.bytes(), &link);
+    }
     let stream = account.writer();
-    let mut link = None;
     let bytes = match request {
         Ok(Request::RunOf { process }) => {
             run_of(shared, uid, process).map_or_else(Answer::Error, Answer::Run).bytes()
         }
-        Ok(Request::Reach { id }) => match reach(shared, uid, &id) {
-            Ok(app) => {
-                link = Some(app);
-                Answer::Ok(format!("reached {id}")).bytes()
-            }
-            Err(why) => Answer::Error(why).bytes(),
-        },
         Ok(Request::Apps) => {
             let apps = apps(shared, uid).into_iter().map(Answer::App);
             apps.chain([Answer::End]).flat_map(|line| line.bytes()).collect()
         }
+        Ok(Request::Openers { of, at }) => openers::list(shared, uid, of.as_ref(), at)
+            .unwrap_or_else(|why| Answer::Error(why).bytes()),
         Ok(Request::Asked { number }) => {
             let asked = shared.asks.asked(uid, number);
             asked.map_or_else(|why| Answer::Error(why).bytes(), |asker| asker.line().into_bytes())
@@ -617,8 +670,7 @@ fn answer(shared: &Shared, account: &Account, request: Result<Request, String>) 
         }
         Err(why) => Answer::Error(why).bytes(),
     };
-    let link: Vec<BorrowedFd<'_>> = link.iter().map(AsFd::as_fd).collect();
-    send(&stream, &bytes, &link)
+    send(&stream, &bytes, &[])
 }
 
 /// Says `changed` to the accounts whose apps a change in `place` is one
@@ -649,9 +701,11 @@ fn is_dukovos(settings: &Path, defaults: &Path) -> bool {
     root(defaults).is_some_and(|shipped| root(settings) == Some(shipped))
 }
 
-/// The apps the account `uid` can run, those from its person's folders
-/// first. Those without actions are listed too: a client can be a program
-/// in one, and its card names the app.
+/// The programs of the system that AI clients use, and the apps the account
+/// `uid` can run, those from its person's folders first. Those without
+/// actions are listed too: a client can be a program in one, and its card
+/// names the app. A bundle that has the ID of a program of the system is not
+/// listed: a call to it would reach that.
 fn apps(shared: &Shared, uid: u32) -> Vec<Offering> {
     let dukovos = is_dukovos(Path::new(catalogs::SETTINGS), Path::new(catalogs::DEFAULTS));
     let mut apps = develop::offered(shared, uid);
@@ -663,7 +717,8 @@ fn apps(shared: &Shared, uid: u32) -> Vec<Offering> {
     });
     // On a test machine, one may run under the ID of its release.
     apps.extend(installed.into_iter().filter(|one| registry.developed(uid, &one.id).is_none()));
-    apps
+    apps.retain(|app| !shared.programs.has(&app.id));
+    shared.programs.offerings().chain(apps).collect()
 }
 
 /// The apps of `registry` that the account `uid` can run: their own of an
@@ -693,8 +748,11 @@ fn offering(
             apps.push(Offering {
                 id: id.clone(),
                 version: installed.version.clone(),
-                key: installed.key,
-                dukovo: dukovos && bound.is_some_and(|bound| bound.catalog == DUKOVO),
+                from: if dukovos && bound.is_some_and(|bound| bound.catalog == DUKOVO) {
+                    AppFrom::Dukovo(installed.key)
+                } else {
+                    AppFrom::Other(installed.key)
+                },
                 folder,
             });
         }
@@ -788,20 +846,30 @@ fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
     let run = watchers.iter().filter(|w| w.uid == uid).find_map(|w| {
         let app = w.app.as_ref().filter(|app| app.process == Some(process))?;
         let (id, version) = (w.id.clone(), app.version.clone());
-        Some(RunOf { id, key: app.key, how: app.how, version, critical: app.critical })
+        let App { key, how, critical, network, .. } = *app;
+        Some(RunOf { id, key, how, version, critical, network })
     });
     run.ok_or_else(|| format!("process {process} is no app that authd started"))
 }
 
-/// `reach`: a connection to the socket on which app `id` of `uid`'s takes
-/// what other programs hand it, in the app's own `/tmp`, which no other
-/// program of theirs enters. No link in it leads the connection out of it.
-fn reach(shared: &Shared, uid: u32, id: &str) -> Result<UnixStream, String> {
+/// `reach`: a connection to the program `id` of the system, as
+/// [`Programs::reach`] makes one, or to the socket on which app `id` of
+/// `uid`'s takes what other programs hand it, in the app's own `/tmp`, which
+/// no other program of theirs enters. No link in it leads the connection out
+/// of it.
+///
+/// [`Programs::reach`]: super::programs::Programs::reach
+fn reach(shared: &Shared, uid: u32, id: &str) -> Result<UnixStream, Unreached> {
+    if shared.programs.has(id) {
+        return shared.programs.reach(uid, id);
+    }
     let name = new_name(shared, &shared.lock(), id);
     let folder = Dir::open(&format!("{}/{uid}/{name}", signin::APPS_TMP));
-    let folder = folder.map_err(|_| format!("{id} has not run since the system started"))?;
-    sysapi::net::connect_beneath(&folder, &app_socket(id))
-        .map_err(|e| format!("{id} takes nothing now: {}", util::strip_os_error(&e)))
+    let folder = folder
+        .map_err(|_| Unreached::Gone(format!("{id} has not run since the system started")))?;
+    sysapi::net::connect_beneath(&folder, &app_socket(id)).map_err(|e| {
+        Unreached::Gone(format!("{id} takes nothing now: {}", util::strip_os_error(&e)))
+    })
 }
 
 #[cfg(test)]
@@ -829,7 +897,15 @@ pub(super) mod tests {
         ours.set_nonblocking(true).unwrap();
         let key = SecretKey::generate(&[7; 40]).unwrap().public();
         let handed = Arc::new(AtomicBool::new(true));
-        let app = App { process: None, how, key, version: "1.2".into(), critical: false, handed };
+        let app = App {
+            process: None,
+            how,
+            key,
+            version: "1.2".into(),
+            critical: false,
+            network: false,
+            handed,
+        };
         keep(&mut shared.watchers(), Watcher { uid, id: id.into(), stream: ours, app: Some(app) });
         runner
     }
@@ -1328,12 +1404,13 @@ pub(super) mod tests {
         };
         let said = |dukovos| {
             let apps = offering(&registry, 1000, dukovos, folder);
-            apps.into_iter().map(|a| (a.id, a.version, a.dukovo)).collect::<Vec<_>>()
+            let is_dukovos = |app: &Offering| matches!(app.from, AppFrom::Dukovo(_));
+            apps.into_iter().map(|a| (is_dukovos(&a), a.id, a.version)).collect::<Vec<_>>()
         };
-        let notes = ("org.example.notes".to_string(), "2.0".to_string(), true);
-        let mail = ("org.example.mail".to_string(), "1.0".to_string(), false);
+        let notes = (true, "org.example.notes".to_string(), "2.0".to_string());
+        let mail = (false, "org.example.mail".to_string(), "1.0".to_string());
         assert_eq!(said(true), [notes.clone(), mail.clone()]);
-        assert_eq!(said(false), [(notes.0, notes.1, false), mail]);
+        assert_eq!(said(false), [(false, notes.1, notes.2), mail]);
     }
 
     #[test]

@@ -71,6 +71,21 @@ pub(crate) fn input(app: &App, action: &Action, prefixes: &Prefixes) -> Value {
     schema
 }
 
+/// The schema of the answer of `action`, as a client is told it. An answer
+/// with texts that somebody else wrote has none: it is handed out in parts,
+/// not as one value.
+#[must_use]
+pub fn output(action: &Action) -> Option<Value> {
+    let schema = action.output_schema.as_ref().filter(|_| !action.quotes());
+    schema.map(|schema| schema.json().clone())
+}
+
+/// The media type of what the query `action` answers, read as a resource.
+#[must_use]
+pub fn media_type(action: &Action) -> &'static str {
+    if action.quotes() { "text/plain" } else { JSON }
+}
+
 /// The tool of `action`, a command or a query of `app`, none when the
 /// client is not offered it.
 #[must_use]
@@ -87,7 +102,7 @@ pub fn tool(app: &App, texts: &Texts, prefixes: &Prefixes, action: &Action) -> O
         title: title.clone(),
         description: action.description.as_ref().map_or_default(|d| d.0.clone()),
         input: input(app, action, prefixes),
-        output: action.output_schema.as_ref().map(|schema| schema.json().clone()),
+        output: output(action),
         annotations: Annotations {
             title,
             read_only: action.kind == ActionKind::Query || risk == Risk::View,
@@ -140,7 +155,7 @@ pub fn resources(app: &App, texts: &Texts, prefix: &str) -> Vec<Resource> {
             name: format!("{prefix}_{}", action.name),
             title: texts.title(&action.id.0).map(str::to_owned),
             description: action.description.as_ref().map(|d| d.0.clone()),
-            mime_type: Some(JSON.into()),
+            mime_type: Some(media_type(action).into()),
             size: None,
             icons: Vec::new(),
             audience: vec![Role::User, Role::Assistant],
@@ -160,7 +175,7 @@ pub fn templates(app: &App, texts: &Texts, prefix: &str) -> Vec<ResourceTemplate
                 name: format!("{prefix}_{}", action.name),
                 title: texts.title(&action.id.0).map(str::to_owned),
                 description: action.description.as_ref().map(|d| d.0.clone()),
-                mime_type: Some(JSON.into()),
+                mime_type: Some(media_type(action).into()),
                 icons: Vec::new(),
                 audience: vec![Role::User, Role::Assistant],
             })

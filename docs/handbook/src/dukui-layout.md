@@ -22,6 +22,12 @@ things that belong together, `Space::Margin` for a window's edge. `Length::Fill`
 room that is left, `.min_width(..)` stops a column from getting narrower, and `spacer()` pushes
 what follows to the end.
 
+Room that is not the same on each side is an `Inset`: `Inset::of(4.0, 8.0)` has 4 above and below
+and 8 at both ends of the line, and `.start(20.0)` sets one side of it. `.height_of(other)` has an
+element as high as another one would be, with letters of any size. `row_ends(start, end)` puts two
+parts at the ends of a line, and the second beneath the first where the line is too short for
+both, as with large text.
+
 ## Grids
 
 `grid` takes the column widths, then rows of cells that line up.
@@ -31,7 +37,8 @@ what follows to the end.
 ```
 
 `grid_auto` fits as many equal columns as there is room for. `wrap` starts a new row when one
-is full, and `stack!` lays elements over one another.
+is full, and `stack!` lays elements over one another. `facts([(label, value), ..])` lists what is
+known of something: labels in one column, what they say in the other.
 
 ## Splits and scrolls
 
@@ -67,8 +74,10 @@ Text takes a style by name, not a font size, so it follows the person's text siz
 {{#include ../../../userspace/programs/sdk/examples/src/guides/layout.rs:text}}
 ```
 
-`.max_lines(n)` cuts long text after `n` lines, and `.single_line()` keeps it to one. For what
-the text says, see [Words and languages](dukui-words.md).
+`.max_lines(n)` cuts long text after `n` lines, and `.single_line()` keeps it to one.
+`.color(token)` draws it in a color of the theme, such as `Token::Bad` for what cannot be. Say it
+in the words too, since many people do not see the color. For what the text says, see
+[Words and languages](dukui-words.md).
 
 ## Troubleshooting
 

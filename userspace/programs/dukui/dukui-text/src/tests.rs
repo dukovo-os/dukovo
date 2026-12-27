@@ -9,6 +9,7 @@ use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::painter::Painter;
+use dukui_render::paper::Part;
 use dukui_render::scene::Scene;
 use dukui_render::tiles::TileWorkers;
 
@@ -27,6 +28,9 @@ const BASMALA: &str = "بِسْمِ \u{627}\u{644}\u{644}\u{651}\u{670}\u{647} �
 
 /// The bytes of the name of God in [`BASMALA`].
 const LIGATURE: Range<usize> = 13..25;
+
+/// A page larger than any text here.
+const EVERYWHERE: Rect = Rect::new(Point::new(0.0, 0.0), Size::new(1000.0, 1000.0));
 
 /// `count` threads taking pieces in turn: the calling one and the rest
 /// made for the call.
@@ -189,6 +193,32 @@ fn a_line_break_starts_a_line() {
     let laid = lay("a\nb", &TextStyle::body(), &Options::default(), None);
     let ranges: Vec<_> = laid.lines().iter().map(|line| line.range.clone()).collect();
     assert_eq!(ranges, [0..2, 2..3]);
+}
+
+#[test]
+fn a_tab_reaches_the_next_stop() {
+    let style = TextStyle::mono();
+    let letter = lay("0", &style, &Options::default(), None).size().width;
+    // Seven letters and a tab end at a stop, and eight go on to the next.
+    let text = "\t1\n1234567\t2\n12345678\t3\nab\tc\t4";
+    for scale in [1.0, 1.25] {
+        let laid = shaper().layout(text, &style, &Options::default(), None, scale);
+        for (digit, letters) in [("\t1", 8.0), ("\t2", 8.0), ("\t3", 16.0), ("\t4", 16.0)] {
+            let at = text.find(digit).unwrap() + 1;
+            assert_close(left(&laid, at..at + 1), letters * letter);
+        }
+    }
+}
+
+#[test]
+fn a_tab_counts_for_what_fits_in_a_line() {
+    let style = TextStyle::mono();
+    let options = Options::default();
+    let letter = lay("0", &style, &options, None).size().width;
+    let laid = lay("one\ttwo", &style, &options, Some(letter * 10.0));
+    assert_eq!(laid.lines().len(), 2, "eleven letters wide");
+    let laid = lay("one\ttwo", &style, &options, Some(letter * 11.5));
+    assert_eq!(laid.lines().len(), 1);
 }
 
 #[test]
@@ -730,4 +760,73 @@ fn fonts_shapers_and_layouts_are_shared_between_threads() {
     shared::<Laid>();
     cloned::<Fonts>();
     cloned::<Shaper>();
+}
+
+/// What a page keeps of `laid`: each run's glyphs as the letters they stand
+/// for.
+fn spelled(laid: &Laid) -> Vec<Vec<String>> {
+    let mut scene = Scene::for_paper(4.0);
+    let mut painter = Painter::new(&mut scene, EVERYWHERE);
+    laid.paint(&mut painter, Point::new(0.0, 0.0), Color::rgb8(0, 0, 0), Antialias::Gray);
+    let run = |part: Part<'_>| {
+        let Part::Glyphs(glyphs) = part else { panic!("{part:?}") };
+        let (text, of) = glyphs.letters().expect("a page's glyphs have letters");
+        assert_eq!(of.len(), glyphs.glyphs().len());
+        of.iter().map(|range| text[range.clone()].to_owned()).collect()
+    };
+    scene.parts().map(run).collect()
+}
+
+#[test]
+fn a_few_lines_of_a_text_are_drawn_where_they_are_in_the_whole() {
+    let laid = lay("A long line about a lake", &TextStyle::body(), &Options::default(), Some(60.0));
+    let last = laid.lines().len() - 1;
+    assert!(last >= 2, "{:?}", laid.lines());
+    let places = |lines: Range<usize>| {
+        let mut scene = Scene::for_paper(4.0);
+        let mut painter = Painter::new(&mut scene, EVERYWHERE);
+        let (at, black) = (Point::new(5.0, 5.0), Color::rgb8(0, 0, 0));
+        laid.paint_lines(&mut painter, lines, at, black, Antialias::Gray);
+        let mut places = Vec::new();
+        for part in scene.parts() {
+            let Part::Glyphs(glyphs) = part else { panic!("{part:?}") };
+            places.extend(glyphs.glyphs().iter().map(|glyph| (glyph.id, glyph.x, glyph.y)));
+        }
+        places
+    };
+    let pieces = [places(0..1), places(1..last), places(last..last + 1)];
+    assert!(pieces.iter().all(|piece| !piece.is_empty()));
+    assert_eq!(pieces.concat(), places(0..last + 1));
+}
+
+#[test]
+fn a_shaper_apart_has_the_fonts_and_a_cache_of_its_own() {
+    let shaper = Shaper::new(Fonts::for_tests());
+    let apart = shaper.apart();
+    let lay = |shaper: &Shaper| {
+        shaper.layout("Lake", &TextStyle::body(), &Options::default(), None, 1.0).size()
+    };
+    let size = lay(&apart);
+    assert_eq!(shaper.cached_bytes(), (0, 0));
+    assert_eq!(lay(&shaper), size);
+}
+
+#[test]
+fn a_page_keeps_the_letters_each_glyph_stands_for() {
+    let laid = lay("Duke, 7\u{301}", &TextStyle::body(), &Options::default(), None);
+    let all = spelled(&laid).concat().concat();
+    // The accent is a glyph of its own, which stands for the whole letter.
+    assert!(all.starts_with("Duke, 7\u{301}"), "{all:?}");
+
+    let laid = lay(BASMALA, &TextStyle::body(), &Options::default(), None);
+    let name = &BASMALA[LIGATURE];
+    assert!(spelled(&laid).concat().iter().any(|letters| letters == name));
+
+    let trimmed = one_line(Truncate::End);
+    let laid = lay("A long line about a lake", &TextStyle::body(), &trimmed, Some(60.0));
+    let all = spelled(&laid).concat();
+    assert_eq!(all.last().map(String::as_str), Some("\u{2026}"), "{all:?}");
+    let shown = all.concat();
+    let shown = shown.trim_end_matches('\u{2026}');
+    assert!("A long line about a lake".starts_with(shown), "{all:?}");
 }

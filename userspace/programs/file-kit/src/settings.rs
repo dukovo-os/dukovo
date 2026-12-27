@@ -11,9 +11,10 @@
 //! that the system's file fixes is not changed: [`Settings::is_fixed`] says
 //! so before one offers it.
 //!
-//! The lines that the person took out of the menus are desktop.json(5)'s,
-//! which has those of every menu. They are read and watched here too, and
-//! [`Settings::edited`] leaves them out of a menu.
+//! Two things are desktop.json(5)'s, as they are the same on the desktop and
+//! in a window of files: whether one press opens ([`Settings::one_press`]),
+//! and the lines that the person took out of the menus, which
+//! [`Settings::edited`] leaves out. They are read and watched here too.
 //!
 //! What the files hold and which values a key takes is
 //! `settings_file::files`. How each folder was looked at last is
@@ -26,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dukui::{Commands, Subscription};
 use settings_file::desktop::{self, Desktop, Hidden};
 pub use settings_file::files::{
-    Favorite, Files, Look, NewIn, OpenAt, PLACES_MOST, Sidebar, Trash, When,
+    Favorite, Files, Kept, Look, NewIn, OpenAt, PLACES_MOST, Sidebar, Trash, When,
 };
 use settings_file::files::{PERSONAL, SYSTEM};
 use settings_file::{change, with, without};
@@ -44,8 +45,6 @@ pub enum Change {
     OpenAt(OpenAt),
     /// `new_in`.
     NewIn(NewIn),
-    /// `one_press`.
-    OnePress(bool),
     /// `tab_row`.
     TabRow(bool),
     /// `view.default`.
@@ -62,6 +61,8 @@ pub enum Change {
     CheckBoxes(When),
     /// `folder_sizes`.
     FolderSizes(When),
+    /// `pictures`.
+    Pictures(When),
     /// `units`: whether a kilobyte is 1,024 bytes.
     In1024s(bool),
     /// `ask_trash`.
@@ -88,6 +89,17 @@ pub enum Change {
     },
     /// Takes the favorite with this path out.
     NoFavorite(String),
+    /// Keeps a search, in place of the one that has its name.
+    KeepSearch(Kept),
+    /// Gives the search `from` the name `to`, which no other has.
+    NameSearch {
+        /// Its name.
+        from: String,
+        /// The new one.
+        to: String,
+    },
+    /// Keeps the search with this name no longer.
+    NoSearch(String),
     /// `sidebar.order`: the home folder's folders, in this order.
     Order(Vec<String>),
     /// Leaves the place with this path out of the sidebar.
@@ -103,7 +115,6 @@ impl Change {
         match self {
             Change::OpenAt(_) => "open_at",
             Change::NewIn(_) => "new_in",
-            Change::OnePress(_) => "one_press",
             Change::TabRow(_) => "tab_row",
             Change::DefaultLook(_) => "view.default",
             Change::SameView(_) => "view.same",
@@ -112,12 +123,16 @@ impl Change {
             Change::Endings(_) => "endings",
             Change::CheckBoxes(_) => "check_boxes",
             Change::FolderSizes(_) => "folder_sizes",
+            Change::Pictures(_) => "pictures",
             Change::In1024s(_) => "units",
             Change::AskTrash(_) => "ask_trash",
             Change::TrashDays(_) => "trash.days",
             Change::Join(_) => "sidebar.join",
             Change::Favorite { .. } | Change::NameFavorite { .. } | Change::NoFavorite(_) => {
                 "sidebar.favorites"
+            }
+            Change::KeepSearch(_) | Change::NameSearch { .. } | Change::NoSearch(_) => {
+                "search.kept"
             }
             Change::Order(_) => "sidebar.order",
             Change::Hide(_) | Change::Show(_) => "sidebar.hidden",
@@ -130,7 +145,6 @@ impl Change {
         match self {
             Change::OpenAt(at) => files.open_at = at.clone(),
             Change::NewIn(new_in) => files.new_in = *new_in,
-            Change::OnePress(is) => files.one_press = *is,
             Change::TabRow(is) => files.tab_row = *is,
             Change::DefaultLook(look) => files.view.default = *look,
             Change::SameView(is) => files.view.same = *is,
@@ -139,6 +153,7 @@ impl Change {
             Change::Endings(is) => files.endings = *is,
             Change::CheckBoxes(when) => files.check_boxes = *when,
             Change::FolderSizes(when) => files.folder_sizes = *when,
+            Change::Pictures(when) => files.pictures = *when,
             Change::In1024s(is) => files.in_1024s = *is,
             Change::AskTrash(is) => files.ask_trash = *is,
             Change::TrashDays(days) => files.trash.days = *days,
@@ -152,6 +167,23 @@ impl Change {
                 }
             }
             Change::NoFavorite(path) => sidebar.favorites.retain(|its| its.path != *path),
+            Change::KeepSearch(search) => {
+                let kept = &mut files.search.kept;
+                match kept.iter().position(|its| its.name == search.name) {
+                    Some(at) => kept[at].clone_from(search),
+                    None if kept.len() < PLACES_MOST => kept.push(search.clone()),
+                    None => {}
+                }
+            }
+            Change::NameSearch { from, to } => {
+                let kept = &mut files.search.kept;
+                if kept.iter().all(|its| its.name != *to)
+                    && let Some(its) = kept.iter_mut().find(|its| its.name == *from)
+                {
+                    its.name.clone_from(to);
+                }
+            }
+            Change::NoSearch(name) => files.search.kept.retain(|its| its.name != *name),
             Change::Order(order) => sidebar.order.clone_from(order),
             Change::Hide(path) => {
                 if !sidebar.hidden.contains(path) {
@@ -234,18 +266,29 @@ fn parts(key: &'static str) -> (Vec<&'static str>, &'static str) {
     }
 }
 
+/// What the desktop's files say of files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Shared {
+    /// The lines that the person took out of the menus.
+    hidden: Hidden,
+    /// Whether one press opens.
+    one_press: bool,
+    /// Whether the files that were opened lately are listed.
+    lists_recent: bool,
+}
+
 /// What a file holds by now.
 #[derive(Clone, Debug)]
 pub struct News {
     files: Arc<Files>,
-    hidden: Arc<Hidden>,
+    shared: Arc<Shared>,
     /// What is wrong in the files, a line for each thing, for the log.
     pub wrong: Arc<[String]>,
 }
 
 impl PartialEq for News {
     fn eq(&self, other: &News) -> bool {
-        Arc::ptr_eq(&self.files, &other.files) && Arc::ptr_eq(&self.hidden, &other.hidden)
+        Arc::ptr_eq(&self.files, &other.files) && Arc::ptr_eq(&self.shared, &other.shared)
     }
 }
 
@@ -257,8 +300,7 @@ pub struct Settings {
     system: PathBuf,
     person: PathBuf,
     files: Arc<Files>,
-    /// The lines that the person took out of the menus.
-    hidden: Arc<Hidden>,
+    shared: Arc<Shared>,
 }
 
 /// How many were made, by which the subscription of each is known.
@@ -272,15 +314,15 @@ impl Settings {
         Settings::of(SYSTEM.into(), Path::new(places.home()).join(PERSONAL))
     }
 
-    /// The settings that the files `system` and `person` hold, with the
-    /// lines of the menus as the desktop.json beside each has them.
+    /// The settings that the files `system` and `person` hold, with what the
+    /// desktop.json beside each has.
     #[must_use]
     pub fn of(system: PathBuf, person: PathBuf) -> Settings {
         // What is wrong in them comes with the first news.
         let (files, _) = Files::read(&system, Some(&person));
-        let hidden = Arc::new(hidden_in(&beside([&system, &person])));
+        let shared = Arc::new(shared_in(&beside([&system, &person])));
         let number = MADE.fetch_add(1, Ordering::Relaxed);
-        Settings { number, system, person, files: Arc::new(files), hidden }
+        Settings { number, system, person, files: Arc::new(files), shared }
     }
 
     /// Tells what the files hold, at first and whenever one changed, for
@@ -297,9 +339,9 @@ impl Settings {
     /// Takes what the files hold by now, and says whether it is something
     /// else than was held.
     pub fn hear(&mut self, news: News) -> bool {
-        let is_new = self.files != news.files || self.hidden != news.hidden;
+        let is_new = self.files != news.files || self.shared != news.shared;
         self.files = news.files;
-        self.hidden = news.hidden;
+        self.shared = news.shared;
         is_new
     }
 
@@ -309,11 +351,23 @@ impl Settings {
         &self.files
     }
 
+    /// Whether one press opens a file, and not two.
+    #[must_use]
+    pub fn one_press(&self) -> bool {
+        self.shared.one_press
+    }
+
+    /// Whether the files that were opened lately are listed.
+    #[must_use]
+    pub fn lists_recent(&self) -> bool {
+        self.shared.lists_recent
+    }
+
     /// `menu` as it is to be shown: without the lines that the person took
     /// out of it.
     #[must_use]
     pub fn edited(&self, menu: Menu) -> Menu {
-        menu.without(&self.hidden)
+        menu.without(&self.shared.hidden)
     }
 
     /// Whether an administrator fixed the key that `change` is of, so that
@@ -359,10 +413,15 @@ fn beside(files: [&Path; 2]) -> [PathBuf; 2] {
     files.map(|file| file.with_file_name(name))
 }
 
-/// The lines that the person took out of the menus, as the desktop's files
-/// have them. What is wrong in those is the desktop's to say.
-fn hidden_in([system, person]: &[PathBuf; 2]) -> Hidden {
-    Desktop::read(system, Some(person)).0.hidden_lines
+/// What the desktop's files have by now. What is wrong in those is the
+/// desktop's to say.
+fn shared_in([system, person]: &[PathBuf; 2]) -> Shared {
+    let (desktop, _) = Desktop::read(system, Some(person));
+    Shared {
+        hidden: desktop.hidden_lines,
+        one_press: desktop.icons.one_press,
+        lists_recent: desktop.super_menu.show_recent,
+    }
 }
 
 /// Reads the files at first and whenever one changed, until nobody listens.
@@ -371,8 +430,8 @@ fn follow(system: &Path, person: &Path, bell: &Bell, to: &UnboundedSender<News>)
     let mut watching = Watching::new([system, person, &desktop[0], &desktop[1]]);
     loop {
         let (files, wrong) = Files::read(system, Some(person));
-        let hidden = Arc::new(hidden_in(&desktop));
-        if to.send(News { files: Arc::new(files), hidden, wrong: wrong.into() }).is_err() {
+        let shared = Arc::new(shared_in(&desktop));
+        if to.send(News { files: Arc::new(files), shared, wrong: wrong.into() }).is_err() {
             return;
         }
         if watching.wait(bell, to, None) == Woken::Alone {
@@ -402,13 +461,28 @@ mod tests {
         std::fs::read_to_string(scratch.path("person.json")).unwrap()
     }
 
+    fn kept(name: &str) -> Kept {
+        let (looks_for, folder) = ("tax kind:text".to_owned(), Some("/shared".to_owned()));
+        Kept { name: name.into(), looks_for, folder, names_alone: false, hidden: true }
+    }
+
+    #[test]
+    fn a_kept_search_has_a_name_of_its_own() {
+        let mut files = Files::default();
+        for name in ["Tax", "Old", "Tax"] {
+            Change::KeepSearch(kept(name)).make(&mut files);
+        }
+        Change::NameSearch { from: "Tax".into(), to: "Old".into() }.make(&mut files);
+        let names: Vec<_> = files.search.kept.iter().map(|its| &*its.name).collect();
+        assert_eq!(names, ["Tax", "Old"]);
+    }
+
     #[test]
     fn every_change_is_there_at_once_and_reads_back_from_the_file() {
         let path = || "/shared/work".to_owned();
         let changes = [
             Change::OpenAt(OpenAt::Folder(path())),
             Change::NewIn(NewIn::Window),
-            Change::OnePress(true),
             Change::TabRow(true),
             Change::DefaultLook(Look::Tiles),
             Change::SameView(true),
@@ -417,6 +491,7 @@ mod tests {
             Change::Endings(false),
             Change::CheckBoxes(When::Always),
             Change::FolderSizes(When::Never),
+            Change::Pictures(When::Always),
             Change::In1024s(true),
             Change::AskTrash(true),
             Change::TrashDays(None),
@@ -424,6 +499,9 @@ mod tests {
             Change::Favorite { path: path(), before: None },
             Change::Favorite { path: "/shared".into(), before: Some(path()) },
             Change::NameFavorite { path: path(), name: Some("Work".into()) },
+            Change::KeepSearch(kept("Tax")),
+            Change::NameSearch { from: "Tax".into(), to: "Taxes".into() },
+            Change::NoSearch("Taxes".into()),
             Change::Order(vec![path()]),
             Change::Hide(path()),
         ];
@@ -477,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lines_that_were_taken_out_of_a_menu_are_the_desktops_file_to_say() {
+    fn the_lines_of_a_menu_and_the_press_that_opens_are_the_desktops_file_to_say() {
         let scratch = Scratch::new();
         let file = |whose: &str| PathBuf::from(scratch.path(whose)).join("files.json");
         let mut settings = Settings::of(file("system"), file("person"));
@@ -495,6 +573,7 @@ mod tests {
             settings.edited(menu).lines().map(|line| line.does.clone()).collect::<Vec<_>>()
         };
         assert_eq!(lines(&settings), [Does::Open, Does::Eject]);
+        assert!(!settings.one_press());
         let mut followed = start(settings.system.clone(), settings.person.clone());
         assert!(!settings.hear(next(&mut followed)));
         scratch.folder("person");
@@ -502,6 +581,9 @@ mod tests {
         assert!(settings.hear(next(&mut followed)));
         assert_eq!(lines(&settings), [Does::Eject]);
         assert_eq!(lines(&Settings::of(file("system"), file("person"))), [Does::Eject]);
+        scratch.write("person/desktop.json", r#"{"icons": {"one_press": true}}"#);
+        assert!(settings.hear(next(&mut followed)));
+        assert!(settings.one_press());
     }
 
     #[test]

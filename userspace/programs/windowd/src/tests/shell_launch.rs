@@ -9,16 +9,19 @@ use std::collections::BTreeMap;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
-use display::screen_link::{Launches, Says};
+use display::screen_link::{Launches, Opens, Says};
 use input::abi::KEY_A;
 use launchers::run::{BYTES_MAX, Command};
 use launchers::{Launcher, System, Task};
 use sysapi::memory::MemoryFile;
 use window_protocols::client::{ShellRun, ShellTold as Told};
+use window_protocols::consent::How as ForClient;
 use window_protocols::shell::{FOLDER_MOST, How, ID_MOST, state};
 
+use super::consent::Actionsd;
 use super::desks::active;
 use super::desktopd::{Desktopd, shows, titled};
+use super::foreign::{has_keys, shows_for};
 use super::typed::program;
 use super::who::app;
 use super::{Program, World};
@@ -42,6 +45,8 @@ fn system() -> Vec<System> {
         arguments: Vec::new(),
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
+        app: None,
     };
     let logs = System {
         launcher: launcher("logs", &["boot"]),
@@ -49,6 +54,8 @@ fn system() -> Vec<System> {
         arguments: words(&["-f"]),
         task_arguments: BTreeMap::from([("boot".to_owned(), words(&["-b"]))]),
         pages: vec!["this-week".to_owned()],
+        links: None,
+        app: Some("org.dukovo.logs".to_owned()),
     };
     vec![terminal, logs]
 }
@@ -369,6 +376,35 @@ fn a_window_that_the_person_did_not_ask_for_opens_behind() {
 }
 
 #[test]
+fn a_program_of_the_system_starts_for_a_client_by_its_launcher_and_opens_behind() {
+    let (mut world, _desktopd) = with_launchers();
+    world.desktop.sessiond_is_there(true);
+    let actionsd = Actionsd::on(&mut world);
+    let other = titled(&mut world, "Letter");
+    actionsd.consent.start(70, "org.dukovo.logs", ForClient::Quiet).unwrap();
+    actionsd.consent.start(71, "org.dukovo.logs", ForClient::Shown).unwrap();
+    // The launcher's own ID is no app's, and nor is an app a launcher.
+    actionsd.consent.start(72, "org.dukovo.terminal", ForClient::Quiet).unwrap();
+    actionsd.catches_up(&mut world);
+    let logs = |serial, how| {
+        let launcher = "logs".to_owned();
+        Says::Launch { serial, launcher, task: None, folder: None, how }
+    };
+    let app = Says::App { serial: 3, id: "org.dukovo.terminal".into(), opens: Opens::Nothing };
+    let says = world.desktop.take_says();
+    assert_eq!(says, [logs(1, Launches::Windowless), logs(2, Launches::Behind), app]);
+    // Each of its windows opens behind until the person used one.
+    world.desktop.app_started(1, Ok(40));
+    let _logs = ["Log", "Log of today"].map(|title| {
+        let log = program(&mut world, 40, Kind::Own);
+        shows(&mut world, &log, title);
+        assert!(active(&mut world, &other), "{title}");
+        log
+    });
+    assert_eq!(world.desktop.titles_shown(), ["Log", "Log of today", "Letter"]);
+}
+
+#[test]
 fn a_window_opens_behind_once_the_person_went_on_in_another() {
     let (mut world, desktopd) = with_launchers();
     let other = titled(&mut world, "Letter");
@@ -592,4 +628,20 @@ fn what_starts_quietly_is_only_what_the_person_s_launcher_says_and_it_opens_behi
     let [start] = &starts[..] else { panic!("{starts:?}") };
     assert_eq!((start.how, start.by_person), (How::Person, false));
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_chooser_that_is_started_quietly_has_the_keys_of_the_window_it_is_of() {
+    let (mut world, desktopd) = with_launchers();
+    let draw = world.window_of(app("org.example.draw"), 7);
+    let name = world.ask(&draw, |client| client.export().unwrap());
+    // The person pressed something in the app, and nothing of the desktop's.
+    desktopd.shell.launch(11, "logs", "this-week/3", "", How::Quiet, 0).unwrap();
+    desktopd.catches_up(&mut world);
+    let starts = world.desktop.take_launches();
+    let [start] = &starts[..] else { panic!("{starts:?}") };
+    world.desktop.launched(start.token, Ok(40));
+    let chooser = program(&mut world, 40, Kind::Own);
+    shows_for(&mut world, &chooser, name);
+    assert!(has_keys(&mut world, &chooser));
 }

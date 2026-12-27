@@ -157,7 +157,8 @@ of JSON each, and with *follow* goes on sending each new one as it comes:
 
 It has what was sent and besides: *user*, the number of the account the
 sender acted for, 0 for the system's own programs, left out if the kernel
-did not say; *bundle*, the app's ID; *timed*, that the sender said how long
+did not say; *desktop*, that *windowd*(1) of the account's desktop sent it (THE
+DESKTOP); *bundle*, the app's ID; *timed*, that the sender said how long
 it shows, without which *seconds* is notifyd's 8 and a program that shows
 notifications may use a time of its own; *banner*, whether it shows as one;
 *crowded*, how many of its sender's have come too fast for one; *asks*, that
@@ -194,6 +195,14 @@ were copied while no window showed that (*docd*(8)). What it sends on its
 connection is the system's, for its own account alone, never critical and
 without a picture; it withdraws nothing that another sent, and forgets no
 account.
+
+*windowd*(1) tells its person of the pictures of the screen that it saved, on a
+connection of its own. They are the account's, with their pictures, and are
+kept as the account's are, but they show as the system's, and the person's
+choice about those counts for them. notifyd takes only the windowd that authd
+started for that: its file and those of the processes above it are looked at
+as it connects (ADR 1097). Another program of the name is a program of the
+person's.
 
 # WHAT IS KEPT
 

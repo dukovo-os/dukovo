@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use dukui_platform::{Key, Named, Role as Shell};
 
-use crate::access::Role;
+use crate::access::{Action, Role};
 use crate::image::{ImageFailure, ImageSource, retry_button};
 use crate::testing::{TestApp, Variants};
 use crate::widget::Edge;
@@ -176,11 +176,37 @@ fn a_tooltip_shows_after_the_rest_as_a_popup_that_takes_no_input() {
 }
 
 #[test]
-fn a_command_with_a_tooltip_shows_it_and_one_without_shows_its_label() {
+fn a_command_with_a_tooltip_shows_it() {
     let mut app = app();
     app.hover(Role::Button, "Export");
     app.advance(MS(600));
     app.expect(Role::Label, "Export the notes as a file");
+}
+
+/// A button of a command that has a label and no more to say.
+struct Plain {
+    icon_only: bool,
+}
+
+impl Component for Plain {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        let button = button(Act::Write);
+        if self.icon_only { button.icon_only().into_element() } else { button.into_element() }
+    }
+
+    fn run(&mut self, _command: Act, _cx: &mut Cx<Plain>) {}
+}
+
+#[test]
+fn a_label_shows_as_a_tooltip_only_where_the_button_does_not_show_it() {
+    for icon_only in [true, false] {
+        let mut app = TestApp::showing(Plain { icon_only });
+        app.hover(Role::Button, "Write");
+        app.advance(MS(600));
+        assert_eq!(app.surfaces().len(), usize::from(icon_only));
+    }
 }
 
 #[test]
@@ -325,7 +351,7 @@ fn an_open_popover_is_a_popup_that_grabs_and_escape_sends_its_dismissal() {
 fn a_key_let_go_after_its_popover_closed_closes_the_next_one_too() {
     let mut app = app();
     for _ in 0..2 {
-        app.click(Role::ToggleButton, "Share");
+        app.click(Role::PopupButton, "Share");
         // The window server hears that the popover is gone only after it
         // sent it the release.
         let popover = app.surfaces()[0].0;
@@ -381,10 +407,21 @@ fn the_arrow_takes_room_that_arrow_false_gives_back() {
 #[test]
 fn a_popover_button_opens_and_closes_its_popover() {
     let mut app = app();
-    app.click(Role::ToggleButton, "Share");
+    app.click(Role::PopupButton, "Share");
     assert_eq!(ran(), [Act::Menu(true)]);
     assert_eq!(app.surfaces().len(), 1);
     app.press("Escape");
+    assert_eq!(ran(), [Act::Menu(true), Act::Menu(false)]);
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn a_screen_reader_opens_and_closes_a_popover_as_a_menu() {
+    let mut app = app();
+    assert!(!app.find(Role::PopupButton, "Share").is_expanded());
+    app.find(Role::PopupButton, "Share").perform(Action::Expand);
+    assert!(app.find(Role::PopupButton, "Share").is_expanded());
+    app.find(Role::PopupButton, "Share").perform(Action::Collapse);
     assert_eq!(ran(), [Act::Menu(true), Act::Menu(false)]);
     assert!(app.surfaces().is_empty());
 }

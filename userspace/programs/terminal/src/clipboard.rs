@@ -17,7 +17,8 @@ use std::rc::Rc;
 
 use sysapi::{Pid, fd};
 
-use crate::desktop::{Desktop, Number};
+use crate::desktop::{Desktop, Dropped, Number};
+use crate::paste;
 use crate::tab::OWED_MOST;
 
 /// The most text a paste is: what a tab owes its program at the most,
@@ -47,6 +48,8 @@ struct Pasting {
     window: Number,
     tab: Pid,
     text: Vec<u8>,
+    /// What it was dropped from, if it was not pasted.
+    dropped: Option<Dropped>,
 }
 
 /// A paste that came whole.
@@ -105,15 +108,34 @@ impl Clipboard {
     ///
     /// When no pipe can be made.
     pub fn paste(&mut self, desktop: &Desktop, window: Number, tab: Pid) -> io::Result<()> {
-        let (from, to) = fd::pipe()?;
-        fd::set_nonblocking(&from, true)?;
+        let (from, to) = pipe()?;
         if desktop.paste(to) {
-            if self.pastes.len() >= PASTES_MOST {
-                self.pastes.remove(0);
-            }
-            self.pastes.push(Pasting { from, window, tab, text: Vec::new() });
+            self.comes(Pasting { from, window, tab, text: Vec::new(), dropped: None });
         }
         Ok(())
+    }
+
+    /// Asks for the text of what was dropped on the window `window`, for
+    /// the tab of the process `tab`. It comes as a paste does: for files
+    /// that is their paths, each quoted for a shell.
+    ///
+    /// # Errors
+    ///
+    /// When no pipe can be made.
+    pub fn take_drop(&mut self, desktop: &mut Desktop, window: Number, tab: Pid) -> io::Result<()> {
+        let (from, to) = pipe()?;
+        if let Some(dropped) = desktop.take_drop(to) {
+            let dropped = Some(dropped);
+            self.comes(Pasting { from, window, tab, text: Vec::new(), dropped });
+        }
+        Ok(())
+    }
+
+    fn comes(&mut self, pasting: Pasting) {
+        if self.pastes.len() >= PASTES_MOST {
+            self.pastes.remove(0);
+        }
+        self.pastes.push(pasting);
     }
 
     /// The pipes to wait on, each with what it is waited for.
@@ -138,7 +160,10 @@ impl Clipboard {
                 Read::More => true,
                 Read::TooLong => false,
                 Read::Whole => {
-                    let text = String::from_utf8_lossy(&pasting.text).into_owned();
+                    let mut text = String::from_utf8_lossy(&pasting.text).into_owned();
+                    if pasting.dropped.as_ref().is_some_and(|dropped| dropped.paths) {
+                        text = paste::quoted(&text);
+                    }
                     pasted.push(Pasted { window: pasting.window, tab: pasting.tab, text });
                     false
                 }
@@ -147,6 +172,13 @@ impl Clipboard {
         });
         pasted
     }
+}
+
+/// The two ends of a pipe that is not waited for where it is read.
+fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let (from, to) = fd::pipe()?;
+    fd::set_nonblocking(&from, true)?;
+    Ok((from, to))
 }
 
 impl Sending {
@@ -202,7 +234,7 @@ mod tests {
     fn pasting() -> (Clipboard, OwnedFd) {
         let (from, to) = fd::pipe().unwrap();
         fd::set_nonblocking(&from, true).unwrap();
-        let pastes = vec![Pasting { from, window: 2, tab: 77, text: Vec::new() }];
+        let pastes = vec![Pasting { from, window: 2, tab: 77, text: Vec::new(), dropped: None }];
         (Clipboard { pastes, ..Clipboard::default() }, to)
     }
 

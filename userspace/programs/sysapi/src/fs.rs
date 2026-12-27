@@ -583,7 +583,7 @@ pub fn forget_pages(file: impl AsFd) -> io::Result<()> {
     #[cfg(target_os = "radix")]
     {
         use crate::kernel::{SYS, io_error, slot_of};
-        radix_abi::file::forget(&SYS, slot_of(file)).map_err(io_error)
+        radix_abi::file::forget(&SYS, slot_of(&file)).map_err(io_error)
     }
     #[cfg(not(target_os = "radix"))]
     {

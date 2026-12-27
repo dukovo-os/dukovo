@@ -278,6 +278,7 @@ pub struct PointerEvent {
     time: u64,
     movement: Vector,
     raw_movement: Vector,
+    scroll: Option<ScrollDelta>,
     coalesced: Vec<PointerSample>,
     predicted: Vec<PointerSample>,
 }
@@ -311,9 +312,17 @@ impl PointerEvent {
             time: u64::try_from(time.as_micros()).unwrap_or(u64::MAX),
             movement: Vector::new(0.0, 0.0),
             raw_movement: Vector::new(0.0, 0.0),
+            scroll: None,
             coalesced: Vec::new(),
             predicted: Vec::new(),
         }
+    }
+
+    /// The event of the pointer for `scroll`, where it was made.
+    pub(crate) fn of_scroll(scroll: ScrollDelta) -> PointerEvent {
+        let kind = if scroll.precise { PointerKind::Touchpad } else { PointerKind::Mouse };
+        let event = PointerEvent::builder(kind, PointerPhase::Scroll, scroll.position, scroll.time);
+        PointerEvent { scroll: Some(scroll), modifiers: scroll.modifiers, ..event }
     }
 
     /// The event for the pointer `pointer`.
@@ -520,6 +529,13 @@ impl PointerEvent {
     #[must_use]
     pub fn pen_gesture(&self) -> Option<PenGesture> {
         self.pen_gesture
+    }
+
+    /// How far a wheel or a touchpad scrolled, of a [`PointerPhase::Scroll`]
+    /// event.
+    #[must_use]
+    pub fn scroll(&self) -> Option<ScrollDelta> {
+        self.scroll
     }
 
     /// When it happened, in microseconds on the clock frames use.

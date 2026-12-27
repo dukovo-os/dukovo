@@ -29,6 +29,7 @@
 
 pub(crate) mod access;
 mod adapter;
+pub(crate) mod apart;
 mod columns;
 pub(crate) mod drawings;
 #[cfg(feature = "preview")]
@@ -537,8 +538,9 @@ impl WindowTree {
     }
 
     /// Records the window as [`WindowTree::paint`] does with everything
-    /// drawn anew, for a test of what is drawn again ([`drawings`]).
-    #[cfg(all(test, feature = "testing"))]
+    /// drawn anew, for a test of what is drawn again ([`drawings`]) and for
+    /// one that reads the words it draws.
+    #[cfg(feature = "testing")]
     pub(crate) fn paint_anew(&mut self) -> Scene {
         self.paint_with(None)
     }
@@ -669,7 +671,7 @@ impl WindowTree {
     /// The surfaces the window's widgets show are passed by: they are
     /// hit-tested alone ([`WindowTree::hit_layer`]).
     pub(crate) fn hit(&self, point: Point) -> Vec<Vec<usize>> {
-        self.hit_within(point, None)
+        self.out_of_still(self.hit_within(point, None))
     }
 
     /// Sends `event` to the widget it is for and up through the widgets
@@ -755,9 +757,11 @@ impl WindowTree {
     }
 
     /// Opens the menu of the widget at `path`, or of the nearest one around
-    /// it that has one, as the Menu key does.
-    pub(crate) fn show_menu(&mut self, path: &[usize]) -> Dispatched {
-        self.deliver(&above(path), &Event::Action(Action::ShowMenu))
+    /// it that has one: at the point `at` of the window, or as the Menu key
+    /// does.
+    pub(crate) fn show_menu(&mut self, path: &[usize], at: Option<Point>) -> Dispatched {
+        let event = at.map_or(Event::Action(Action::ShowMenu), Event::MenuAt);
+        self.deliver(&above(path), &event)
     }
 
     /// The path of the widget whose node is `node`, as the tree holds it:

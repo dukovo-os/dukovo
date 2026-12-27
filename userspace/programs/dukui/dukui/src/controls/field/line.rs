@@ -24,6 +24,7 @@
 use std::any::Any;
 use std::borrow::Cow;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -277,7 +278,7 @@ pub struct Field<C, G, V> {
     max_length: Option<usize>,
     submit: Option<Act>,
     cancel: Option<Act>,
-    selected: bool,
+    selected: Range<usize>,
     focus: Option<(Act, Act)>,
     error: Option<Text>,
     suggestions: Option<Rc<dyn SuggestionSource>>,
@@ -399,7 +400,7 @@ where
         max_length: None,
         submit: None,
         cancel: None,
-        selected: false,
+        selected: 0..0,
         focus: None,
         error: None,
         suggestions: None,
@@ -413,8 +414,23 @@ impl<C, G: Commands, V: Value> Field<C, G, V> {
     /// Has all of the value selected when the field opens, so that typing
     /// replaces it, as for a name that is being changed.
     #[must_use]
-    pub fn selected(mut self) -> Field<C, G, V> {
-        self.selected = true;
+    pub fn selected(self) -> Field<C, G, V> {
+        self.selected_to(usize::MAX)
+    }
+
+    /// Has the first `bytes` of the value selected when the field opens, as
+    /// the name of a file without its ending.
+    #[must_use]
+    pub fn selected_to(mut self, bytes: usize) -> Field<C, G, V> {
+        self.selected = 0..bytes;
+        self
+    }
+
+    /// Has the caret after the value when the field opens, for one that goes
+    /// on with what the person began elsewhere.
+    #[must_use]
+    pub fn caret_at_end(mut self) -> Field<C, G, V> {
+        self.selected = usize::MAX..usize::MAX;
         self
     }
 
@@ -647,8 +663,9 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) max_length: Option<usize>,
     pub(super) submit: Option<Act>,
     pub(super) cancel: Option<Act>,
-    /// Whether all of the value is selected when it opens.
-    pub(super) selected: bool,
+    /// The bytes of the value that are selected when it opens, with the
+    /// caret after them.
+    pub(super) selected: Range<usize>,
     /// The commands for the focus gained and lost.
     pub(super) focus: Option<(Act, Act)>,
     pub(super) error: Option<Text>,
@@ -781,9 +798,12 @@ impl<V: Value> LineWidget<V> {
         };
         widget.suggesting = widget.kind.suggestions.clone().map(Suggesting::new);
         widget.read(env);
-        if widget.kind.selected {
-            let all = vec![Selection::new(0, widget.text.len())];
-            widget.input.editing.select(all, &widget.text);
+        let boundary = |at| widget.text.floor_char_boundary(at);
+        let selected = &widget.kind.selected;
+        let (from, to) = (boundary(selected.start), boundary(selected.end));
+        if to > 0 {
+            let first = vec![Selection::new(from, to)];
+            widget.input.editing.select(first, &widget.text);
         }
         widget.select_draft();
         widget
@@ -1218,6 +1238,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                     painter,
                     outer,
                     ink(cx, self.shown.available),
+                    &[],
                     self.focused,
                 ),
             }

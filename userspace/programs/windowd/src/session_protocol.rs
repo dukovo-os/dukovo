@@ -328,6 +328,15 @@ impl Sessions {
         })
     }
 
+    /// Has the system's own launcher `launcher` started for an AI client's
+    /// call, `how` its window opens. Returns the number sessiond answers
+    /// with.
+    pub fn launch_for_client(&mut self, launcher: &str, how: Launches) -> u32 {
+        let (serial, launcher) = (self.next_number(), launcher.to_owned());
+        self.says.push(Says::Launch { serial, launcher, task: None, folder: None, how });
+        serial
+    }
+
     /// Has what desktopd asked for with `start` started. Returns the number
     /// sessiond answers with.
     pub fn launch(&mut self, start: &Start) -> u32 {

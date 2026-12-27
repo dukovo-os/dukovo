@@ -28,6 +28,8 @@ fn apps_in(language: &str, names: &[&str]) -> Apps {
         arguments: vec![],
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
+        app: None,
     };
     let bundles: Vec<Launcher> =
         names.iter().enumerate().map(|(at, name)| launcher(&format!("b{at}/x"), name)).collect();
@@ -48,9 +50,10 @@ fn usage() -> Usage {
 fn made(apps: &Apps, usage: &Usage, settings: &Settings, language: &str) -> Model {
     let person = Person { name: "Ana".into(), picture: None };
     let language = Language::new(language);
-    model(&Inputs {
+    model(Inputs {
         apps,
         usage,
+        files: Vec::new(),
         settings,
         person: &person,
         folders: &Places::new("/users/ana"),
@@ -88,7 +91,11 @@ fn the_menu_shows_the_person_the_places_that_open_and_what_is_pinned_and_recent(
         ("Ana", vec![Place::Help])
     );
     assert_eq!(model.pinned.as_ref().unwrap().len(), 7);
-    let recent: Vec<&str> = model.recent.as_ref().unwrap().iter().map(|t| t.app.as_str()).collect();
+    let recent = model.recent.as_ref().unwrap().iter().map(|used| match used {
+        Used::App(tile) => tile.app.as_str(),
+        Used::File(file) => file.path.as_str(),
+    });
+    let recent: Vec<&str> = recent.collect();
     assert_eq!(recent, ["b1/x", "b0/x"]);
     assert_eq!(model.power, Some(Ask::ShutDown));
     let none = made(&Apps::default(), &usage(), &settings(&["gone/x"]), "en");
@@ -265,6 +272,102 @@ fn found(query: &str) -> Results {
 }
 
 #[test]
+fn recent_has_files_and_apps_by_when_they_were_used() {
+    let apps = apps(&["A", "B", "C"]);
+    let mut usage = usage();
+    for (at, id) in [(NOW - 50, "b2/x"), (NOW - 30, "b0/x"), (NOW - 10, "b1/x")] {
+        usage.opened(id, "", at);
+    }
+    let file = |path: &str, ago: u64| UsedFile { path: path.into(), at: NOW - ago };
+    let made = model(Inputs {
+        apps: &apps,
+        usage: &usage,
+        files: vec![file("/users/ana/a.txt", 20), file("/users/ana/b.txt", 40)],
+        settings: &settings(&[]),
+        person: &Person::default(),
+        folders: &Places::new("/users/ana"),
+        language: &Language::new("en"),
+        administrator: false,
+        now: NOW,
+    });
+    let mut shown = Menu::open(made, size(1920, 1040));
+    let recent = |id: &str| Item::Recent(id.into());
+    let file = |path: &str| Item::RecentFile(path.into());
+    let rows = shown.rows(Area::Panel);
+    let expected = [
+        vec![Item::AllApps],
+        vec![Item::MoreRecent],
+        vec![recent("b1/x"), file("/users/ana/a.txt")],
+        vec![recent("b0/x"), file("/users/ana/b.txt")],
+    ];
+    assert_eq!(rows, expected);
+    let press = |shown: &mut Menu, item: &Item| shown.press(item, Key::Enter);
+    let opened = press(&mut shown, &file("/users/ana/a.txt"));
+    assert_eq!(opened, Outcome::File("/users/ana/a.txt".into()));
+    assert_eq!(press(&mut shown, &Item::MoreRecent), Outcome::Files(Opens::Recent));
+}
+
+/// Files that a search found, whose names begin with what was typed.
+fn files(names: &[&str]) -> Vec<Hit> {
+    let hit = |name: &&str| Hit {
+        target: Target::File(format!("/users/ana/{name}")),
+        name: (*name).to_owned(),
+        kind: crate::search::Kind::Start,
+        matched: Vec::new(),
+    };
+    names.iter().map(hit).collect()
+}
+
+/// What the rows of `shown` open, with a mark before the first of a group.
+fn listed(shown: &Menu) -> Vec<String> {
+    let row = |row: &Row| {
+        let mark = row.heading.map_or(String::new(), |heading| format!("{heading:?}: "));
+        format!("{mark}{}", row.hit.name)
+    };
+    shown.results().iter().map(row).collect()
+}
+
+#[test]
+fn three_files_show_beside_other_results_five_alone_and_all_when_they_are_asked_for() {
+    let names = ["1", "2", "3", "4", "5", "6", "7"];
+    let mut shown = menu(1920);
+    shown.typed("loc", &found("loc").with_files(files(&names), Some("loc")));
+    let among = listed(&shown);
+    assert_eq!(among[..2], ["Best: Lockpick", "Windows: Lock notes"]);
+    assert_eq!(among[2..6], ["Files: 1", "2", "3", "loc"]);
+    assert!(among[6].starts_with("Actions: "));
+    let groups = [Group::Apps, Group::Windows, Group::Files, Group::Actions];
+    assert_eq!(shown.groups(), groups);
+    shown.press(&Item::Group(Some(Group::Files)), Key::Enter);
+    assert_eq!(listed(&shown), ["Files: 1", "2", "3", "4", "5", "6", "7", "loc"]);
+
+    shown.typed("x", &Results::default().with_files(files(&names), Some("x")));
+    assert_eq!(listed(&shown), ["Best: 1", "Files: 2", "3", "4", "5", "6", "x"]);
+    assert_eq!(shown.key(Key::Enter), Outcome::File("/users/ana/1".into()));
+    shown.press(&Item::Result(6), Key::Enter);
+    assert_eq!(shown.press(&Item::Result(6), Key::Enter), Outcome::AllFiles("x".into()));
+}
+
+#[test]
+fn files_that_come_leave_the_choice_to_whoever_made_one() {
+    let near = found("lokcpick");
+    assert_eq!(near.best.as_ref().unwrap().kind, crate::search::Kind::Near);
+    let with_files = near.clone().with_files(files(&["lokcpick.txt"]), Some("lokcpick"));
+    let target = |shown: &Menu| shown.results()[shown.result().unwrap()].hit.target.clone();
+    let mut shown = menu(1920);
+    shown.typed("lokcpick", &near);
+    shown.files_came(&with_files);
+    assert_eq!(target(&shown), Target::File("/users/ana/lokcpick.txt".into()));
+
+    let few = found("loc");
+    shown.typed("loc", &few);
+    shown.key(Key::Down);
+    let before = target(&shown);
+    shown.files_came(&few.with_files(files(&["1", "2"]), Some("loc")));
+    assert_eq!(target(&shown), before);
+}
+
+#[test]
 fn typing_shows_rows_that_enter_opens_with_the_first_chosen() {
     let mut shown = menu(1920);
     shown.typed("loc", &found("loc"));
@@ -393,6 +496,8 @@ fn systems() -> Apps {
         arguments: vec![],
         task_arguments: std::collections::BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
+        app: None,
     };
     Apps::join(&[], &["atlas", "settings", "help"].map(system), &[], &Language::new("en"))
 }

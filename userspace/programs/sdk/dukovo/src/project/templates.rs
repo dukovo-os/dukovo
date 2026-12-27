@@ -103,6 +103,22 @@ pub const SAMPLES: &[Sample] = &[
     ),
     sample!("hello-http", [".gitignore", "Cargo.toml", "README.md", "bundle.toml", "src/main.rs"]),
     sample!(
+        "markdown",
+        [
+            ".gitignore",
+            "Cargo.toml",
+            "README.md",
+            "bundle.toml",
+            "commands/markdown.toml",
+            "i18n/en-US/main.ftl",
+            "src/look.rs",
+            "src/main.rs",
+            "src/page.rs",
+            "src/previews.rs",
+            "src/tests.rs",
+        ]
+    ),
+    sample!(
         "notes",
         [
             ".gitignore",
@@ -181,6 +197,18 @@ pub fn sample(name: &str) -> Result<&'static Sample> {
 }
 
 impl Sample {
+    /// What it is, in the first sentence of its `README.md`.
+    pub fn what(&self) -> String {
+        let readme = self.files.iter().find(|(path, _)| *path == "README.md");
+        let told = readme
+            .map_or("", |(_, text)| text)
+            .lines()
+            .skip_while(|line| line.is_empty() || line.starts_with('#'));
+        let told: Vec<&str> = told.take_while(|line| !line.is_empty()).collect();
+        let told = told.join(" ").replace('`', "");
+        told.split_once(". ").map_or(told.clone(), |(first, _)| format!("{first}."))
+    }
+
     /// What kind of project it is, as its `bundle.toml` says.
     pub fn kind(&self) -> Result<Kind> {
         let bundle = self.files.iter().find(|(path, _)| *path == "bundle.toml");
@@ -585,6 +613,8 @@ mod tests {
                 .filter(|(path, _)| Path::new(path).extension().is_some_and(|end| end == "rs"));
             let tests: usize = sources.map(|(_, text)| text.matches("#[test]").count()).sum();
             assert!(tests >= 2, "{}", sample.name);
+            let what = sample.what();
+            assert!(what.ends_with('.') && (20..160).contains(&what.len()), "{what}");
         }
     }
 

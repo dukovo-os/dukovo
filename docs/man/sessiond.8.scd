@@ -608,7 +608,7 @@ From the window server:
 	Start the app _ID_ in the session: sessiond has *authd*(8) start
 	it (*screen-app*) and answers *started* or *not-started*.
 
-*launch* _SERIAL_ *shown*|*quiet*|*terminal*|*administrator* _LAUNCHER_ [_TASK_] [<tab>_FOLDER_]
+*launch* _SERIAL_ *shown*|*quiet*|*windowless*|*terminal*|*administrator* _LAUNCHER_ [_TASK_] [<tab>_FOLDER_]
 	The person chose a launcher on the desktop, or one of its tasks
 	(*launchers*(5), ADR 1203): _BUNDLE/ID_ for an app's, which *authd*(8)
 	starts with *screen-app*, and one word for one of the system's own,
@@ -616,7 +616,9 @@ From the window server:
 	with a slash between them, for a page of Settings and the row on it
 	that is meant: *added-by-you/backup-photos*. *terminal* runs an app's program
 	in a terminal's window, and *administrator*, for the system's own
-	alone, runs one through *elevate*(8). One of the system's own starts
+	alone, runs one through *elevate*(8). *windowless*, for the system's
+	own alone too, starts one for an AI client's call: it opens no window
+	until it is asked for one. One of the system's own starts
 	in _FOLDER_, the rest of the line after a tab, if the person may enter
 	it; an app's takes none. The answer is *started* or
 	*not-started*: a session that is locked or not in front starts nothing.

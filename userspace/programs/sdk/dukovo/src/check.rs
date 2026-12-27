@@ -22,7 +22,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use app_build::bundle::{self, At, Bundle};
+use app_build::bundle::{self, At, Bundle, Kind};
 use app_build::cargo::Profile;
 use app_build::facts::{self, Facts, Use};
 use app_build::project::{self, Defaults, Project, Wrong};
@@ -40,6 +40,7 @@ use crate::{outside, work};
 
 mod allowed;
 mod licenses;
+mod own_settings;
 mod previews;
 mod takes;
 mod unrecorded;
@@ -308,6 +309,7 @@ pub fn of_project(folder: &Path) -> Result<Read> {
     if let Err(wrong) = stage::own_files(&project) {
         findings.push(of_wrong(folder, "files", &wrong));
     }
+    findings.extend(unanswered(&project)?);
     words(&project, findings)?;
     cut(findings);
     read.project = Some(project);
@@ -594,8 +596,8 @@ pub fn of_icon(project: &Project, icons: &Path) -> Option<Finding> {
 
 /// What there is to say of the app of `read` before it is handed out, and that
 /// a run does not wait for: what its previews show, with `timed` how long they
-/// take to open, and what the licenses of its crates ask for. `ready` has
-/// built it.
+/// take to open, what the licenses of its crates ask for, and what the
+/// developer's own settings change in it. `ready` has built it.
 ///
 /// # Errors
 ///
@@ -607,6 +609,7 @@ pub fn closer(env: &Env, read: &Read, ready: &work::Ready, timed: bool) -> Resul
     let mut looked = previews::look(env, project, ready, sources, timed)?;
     looked.findings.extend(unrecorded);
     looked.findings.extend(licenses::look(read, ready)?);
+    looked.findings.extend(own_settings::look());
     cut(&mut looked.findings);
     Ok(looked)
 }
@@ -645,8 +648,36 @@ fn permissions(project: &Project, facts: &Facts, sources: &[Source], findings: &
     }
 }
 
-/// Advice for each command of the app's own code that its commands folder,
-/// which the tests write, does not have.
+/// The commands folder of a project that is no app with a window. The bundle
+/// would offer what it names, and only a window's program answers a call.
+fn unanswered(project: &Project) -> Result<Option<Finding>> {
+    if project.bundle.kind == Kind::App {
+        return Ok(None);
+    }
+    Ok(folder_groups(&project.folder)?.first().map(|group| {
+        let what = format!(
+            "the `{}` folder offers commands to scripts and AI clients, and nothing answers them \
+             in a project of the kind `{}`",
+            dkv::actions::COMMANDS,
+            project.bundle.kind.word(),
+        );
+        Finding::new(Level::Error, "unanswered", what)
+            .at(Place::new(&Path::new(dkv::actions::COMMANDS).join(&group.file), 1))
+            .fixed_by("Delete the folder. Only an app with a window can offer commands.")
+    }))
+}
+
+/// The rule of a commands folder that is not what the code declares.
+const FOLDER: &str = "commands-folder";
+
+/// Whether `finding` is of the commands folder.
+pub fn is_of_folder(finding: &Finding) -> bool {
+    finding.rule == FOLDER
+}
+
+/// What the commands folder, which the tests write, has too little or too
+/// much: advice for each command of the app's own code that is not there, and
+/// an error for each file whose commands the program does not have.
 fn recorded(project: &Project, facts: &Facts, findings: &mut Vec<Finding>) -> Result<()> {
     let Some(cargo) = &project.cargo else { return Ok(()) };
     let known = folder_ids(&project.folder)?;
@@ -655,10 +686,37 @@ fn recorded(project: &Project, facts: &Facts, findings: &mut Vec<Finding>) -> Re
             findings.push(
                 Finding::new(
                     Level::Advice,
-                    "commands",
+                    FOLDER,
                     format!("the command `{id}` is not in the commands folder"),
                 )
-                .fixed_by("`dukovo test` writes what the code declares."),
+                .fixed_by(
+                    "`dukovo test`, `dukovo run` and `dukovo pack` write what the code declares.",
+                ),
+            );
+        }
+    }
+    // A program without DukUI declares nothing, and its folder is its own.
+    if facts.dukui.is_none() {
+        return Ok(());
+    }
+    for group in folder_groups(&project.folder)? {
+        let (file, prefix) = (&group.file, &group.prefix);
+        let part = (cargo.name.clone(), format!("commands {prefix}"));
+        if !facts.offers.contains_key(&part) {
+            findings.push(
+                Finding::new(
+                    Level::Error,
+                    FOLDER,
+                    format!(
+                        "this offers the commands of `{prefix}` to scripts and AI clients, and \
+                         the program has none"
+                    ),
+                )
+                .at(Place::new(&Path::new(dkv::actions::COMMANDS).join(file), 1))
+                .fixed_by(
+                    "Delete the file. Commands that only tests have belong in a package of \
+                     their own.",
+                ),
             );
         }
     }
@@ -667,10 +725,23 @@ fn recorded(project: &Project, facts: &Facts, findings: &mut Vec<Finding>) -> Re
 
 /// The IDs of the commands the app's `commands/` folder records, whether or
 /// not the manifest offers them: a private one is there and not offered.
-fn folder_ids(folder: &Path) -> Result<BTreeSet<String>> {
-    let mut ids = BTreeSet::new();
+pub fn folder_ids(folder: &Path) -> Result<BTreeSet<String>> {
+    let groups = folder_groups(folder)?;
+    Ok(groups.into_iter().flat_map(|group| group.ids).collect())
+}
+
+/// A file of the commands folder.
+struct FolderGroup {
+    file: String,
+    prefix: String,
+    /// Its commands' IDs.
+    ids: Vec<String>,
+}
+
+fn folder_groups(folder: &Path) -> Result<Vec<FolderGroup>> {
+    let mut groups = Vec::new();
     let commands = folder.join(dkv::actions::COMMANDS);
-    let Ok(entries) = std::fs::read_dir(&commands) else { return Ok(ids) };
+    let Ok(entries) = std::fs::read_dir(&commands) else { return Ok(groups) };
     for entry in entries.take(SOURCES_MAX) {
         let path = entry.context(|| format!("reading {}", commands.display()))?.path();
         let small = path.metadata().is_ok_and(|meta| meta.len() <= SOURCE_MAX);
@@ -680,13 +751,17 @@ fn folder_ids(folder: &Path) -> Result<BTreeSet<String>> {
         // A file that is no TOML is a finding of the actions'.
         let Ok(text) = outside::read(&path, SOURCE_MAX) else { continue };
         let Ok(table) = text.parse::<toml::Table>() else { continue };
-        let prefix = table.get("prefix").and_then(toml::Value::as_str);
+        let Some(prefix) = table.get("prefix").and_then(toml::Value::as_str) else { continue };
         let listed = table.get("commands").and_then(toml::Value::as_table);
-        if let (Some(prefix), Some(listed)) = (prefix, listed) {
-            ids.extend(listed.keys().map(|name| format!("{prefix}.{name}")));
-        }
+        let names = listed.into_iter().flat_map(toml::Table::keys);
+        groups.push(FolderGroup {
+            file: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            prefix: prefix.to_string(),
+            ids: names.map(|name| format!("{prefix}.{name}")).collect(),
+        });
     }
-    Ok(ids)
+    groups.sort_by(|a, b| a.file.cmp(&b.file));
+    Ok(groups)
 }
 
 /// The commands of a manifest's `actions`, by their IDs, with the schema of

@@ -74,7 +74,7 @@ export const staged = () => ({ ...good(), staged: { from: 'nas', at: '2026-11-14
 export const listOf = (places, settings = {}) => ({
   format: 1,
   places,
-  settings: { daily: 7, weekly: 4, places: ['/users', '/shared', '/system/settings'], ...settings },
+  settings: { hourly: 24, daily: 7, weekly: 4, places: ['/users', '/shared', '/system/settings'], ...settings },
   update: [],
 });
 

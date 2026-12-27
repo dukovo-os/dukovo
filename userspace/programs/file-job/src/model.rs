@@ -6,18 +6,26 @@
 //! forgets what was not written out when the power goes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
 use std::time::Duration;
 
+use acl::{Acl, Entry, NO_ID, Tag};
+use file_inside::unpack::{Failed, Out, Unpacking};
+use file_work::archive::Unpack;
+use file_work::lines;
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
 
 pub use others::{ELSEWHERE, Others};
 
-use crate::files::{Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights, reach};
+use crate::files::{
+    Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, ListsFrom, Marks, NewRights, reach,
+};
 use crate::why::error;
 
 mod others;
@@ -70,6 +78,7 @@ struct Node {
     modified: Moment,
     changed: Moment,
     lists: Lists,
+    marks: Marks,
     /// When its content was written last, by the count of calls.
     written: u64,
 }
@@ -222,9 +231,9 @@ impl Computer {
     fn node(&mut self, what: What) -> Node {
         let now = self.tick();
         let links = 1;
-        let (owner, lists, written) = ((1000, 1000), Lists::default(), self.calls);
-        let (accessed, modified, changed) = (now, now, now);
-        Node { what, links, mode: 0o600, owner, accessed, modified, changed, lists, written }
+        let (owner, lists, marks) = ((1000, 1000), Lists::default(), Marks::new());
+        let (accessed, modified, changed, written) = (now, now, now, self.calls);
+        Node { what, links, mode: 0o600, owner, accessed, modified, changed, lists, marks, written }
     }
 
     pub fn tick(&mut self) -> Moment {
@@ -304,7 +313,8 @@ impl Computer {
     /// Has the drive `source` hold what it may after it lost its power: all
     /// that was written out, and of what came after some of the changes, in
     /// their order. One that is not of the system's own kind may have names
-    /// of files whose content never came.
+    /// of files whose content never came. Another computer has every name, but
+    /// only the content of the files that were saved.
     fn lose_power(&mut self, source: &str) {
         let on_it = |disk: &&mut Disk| disk.source == source;
         let past = self.disks.iter_mut().filter(on_it).flat_map(|disk| disk.past.iter());
@@ -312,6 +322,15 @@ impl Computer {
         let last = *self.rng.of(&moments);
         let empties = self.rng.one_in(2);
         for disk in self.disks.iter_mut().filter(on_it) {
+            if disk.kind.remote {
+                for node in disk.nodes.values_mut().filter(|node| node.written > disk.saved) {
+                    if let What::File(_) = node.what {
+                        Arc::make_mut(node).what = What::File(Vec::new());
+                    }
+                }
+                disk.past = vec![(self.calls, disk.nodes.clone())];
+                continue;
+            }
             let kept = disk.past.iter().rposition(|&(calls, _)| calls <= last).unwrap_or(0);
             disk.nodes = disk.past.swap_remove(kept).1;
             if empties && disk.kind.removable {
@@ -333,6 +352,22 @@ impl Computer {
                 disk.dev += 100;
             }
         }
+    }
+
+    /// Gives every file and folder of the drive that is attached at `path` a
+    /// new number, as a server does that forgot them.
+    pub fn number_anew(&mut self, path: &str) {
+        let disk = self.disks.iter_mut().find(|disk| disk.path == path).expect("a drive");
+        let by = disk.next;
+        let anew = |number: u64| if number == TOP { TOP } else { number + by };
+        let nodes = std::mem::take(&mut disk.nodes);
+        disk.nodes = nodes.into_iter().map(|(number, node)| (anew(number), node)).collect();
+        for node in disk.nodes.values_mut() {
+            if let What::Folder(names) = &mut Arc::make_mut(node).what {
+                names.values_mut().for_each(|number| *number = anew(*number));
+            }
+        }
+        disk.next += by;
     }
 
     /// The name in `names` that is `name` to the drive.
@@ -411,7 +446,8 @@ impl Computer {
             self.put(above, What::Folder(BTreeMap::new()));
         }
         let above = self.look(above).expect("just made");
-        self.make(above, name, what, 0o644).expect("nothing is there");
+        let mode = if matches!(what, What::Folder(_)) { 0o755 } else { 0o644 };
+        self.make(above, name, what, mode).expect("nothing is there");
         self.save(above.dev).expect("the drive is there");
     }
 
@@ -436,8 +472,27 @@ impl Computer {
     /// Gives what is at `path` to another person and group, with `mode`.
     pub fn give(&mut self, path: &str, owner: (u32, u32), mode: u32) {
         let at = self.look(path).expect("it is there");
-        self.change(at, |node| (node.owner, node.mode) = (owner, mode)).expect("it is there");
+        if self.disk(at.dev).expect("the drive is there").kind.fat {
+            return;
+        }
+        let given = self.change(at, |node| {
+            (node.owner, node.mode) = (owner, mode);
+            node.lists.access = node.lists.access.take().map(|list| set_mode(&list, mode));
+        });
+        given.expect("it is there");
         self.save(at.dev).expect("the drive is there");
+    }
+
+    /// Gives the file at `path` these marks.
+    pub fn give_marks(&mut self, path: &str, marks: Marks) {
+        let at = self.look(path).expect("it is there");
+        self.change(at, |node| node.marks = marks).expect("it is there");
+        self.save(at.dev).expect("the drive is there");
+    }
+
+    /// The marks of the file at `path`.
+    pub fn marks_of(&self, path: &str) -> Marks {
+        self.get(self.look(path).expect("it is there")).expect("it is there").marks.clone()
     }
 
     /// Gives what is at `path` these access lists.
@@ -483,8 +538,28 @@ impl Computer {
         if kind.fat && matches!(what, What::Link(_)) {
             return Err(error(libc::EOPNOTSUPP));
         }
-        let node = self.node(what);
-        let mode = if kind.fat { 0o755 } else { mode };
+        let mut node = self.node(what);
+        let above = self.get(at)?;
+        let inherited = above.lists.inherited.clone();
+        // A folder that has it passes its group on, and that it does so.
+        let passes_on = above.mode & 0o2000;
+        if passes_on != 0 {
+            node.owner.1 = above.owner.1;
+        }
+        let mode = match &inherited {
+            _ if kind.fat => 0o700,
+            Some(value) if !matches!(node.what, What::Link(_)) => {
+                // The list for new files stands in for the umask.
+                node.lists = with_mode(value, mode);
+                if matches!(node.what, What::Folder(_)) {
+                    node.lists.inherited.clone_from(&inherited);
+                }
+                mode_with(value, mode)
+            }
+            _ => mode & !0o022,
+        };
+        let is_folder = matches!(node.what, What::Folder(_));
+        let mode = if is_folder && !kind.fat { mode | passes_on } else { mode };
         let disk = &mut self.disks[disk];
         let ino = disk.next;
         disk.next += 1;
@@ -493,6 +568,14 @@ impl Computer {
             names.insert(name.to_owned(), ino);
         })?;
         Ok(Handle { dev: at.dev, ino })
+    }
+
+    /// Whether the folder `at` is `top`, or somewhere in it on the same drive.
+    fn is_in(&self, at: Handle, top: Handle) -> bool {
+        let inside = |names: &BTreeMap<String, u64>| {
+            names.values().any(|&ino| self.is_in(at, Handle { ino, ..top }))
+        };
+        at == top || self.folder(top).is_ok_and(inside)
     }
 
     /// Every file and link, by path, with what it holds, and every folder
@@ -667,6 +750,10 @@ impl Files for Model {
         computer.disks.iter().filter(here).map(|disk| disk.path.clone()).collect()
     }
 
+    fn umask(&self) -> u32 {
+        0o022
+    }
+
     fn drive(&self, path: &str) -> Drive {
         let computer = self.now();
         let here = |disk: &&Disk| disk.present && file_work::is_in(path, &disk.path);
@@ -693,7 +780,17 @@ impl Files for Model {
     }
 
     fn write_out(&self, folder: &Handle) -> io::Result<()> {
-        self.call()?.save(folder.dev)
+        let mut computer = self.call()?;
+        let is_remote = computer.disk(folder.dev)?.kind.remote;
+        if is_remote { Ok(()) } else { computer.save(folder.dev) }
+    }
+
+    fn save(&self, file: &Handle) -> io::Result<()> {
+        let mut computer = self.call()?;
+        if !computer.disk(file.dev)?.kind.remote {
+            return computer.save(file.dev);
+        }
+        computer.change(*file, |node| node.written = 0)
     }
 
     fn make_folder(&self, folder: &Handle, name: &str, mode: u32) -> io::Result<()> {
@@ -728,7 +825,8 @@ impl Files for Model {
                 return Err(error(libc::EXDEV));
             }
             computer.may_add(*to)?;
-            if computer.disk(at.dev)?.kind.fat {
+            // A folder has one name, on every drive.
+            if computer.disk(at.dev)?.kind.fat || computer.folder(at).is_ok() {
                 return Err(error(libc::EPERM));
             }
             if computer.find(*to, new)?.is_some() {
@@ -755,6 +853,10 @@ impl Files for Model {
             if folder != to {
                 // A folder's own `..` changes.
                 computer.may(at)?;
+            }
+            // Another may have moved the one into the other meanwhile.
+            if computer.is_in(*to, at) {
+                return Err(error(libc::EINVAL));
             }
             let disk = computer.disk(at.dev)?;
             if disk.kind.fat && Names::Windows.check(new).is_err() {
@@ -847,6 +949,28 @@ impl Files for Model {
         })
     }
 
+    fn append(&self, folder: &Handle, name: &str, lines: &[u8]) -> io::Result<()> {
+        self.changing(folder.dev, |computer| {
+            computer.may_add(*folder)?;
+            let at = match computer.find(*folder, name)? {
+                Some(at) => at,
+                None => computer.make(*folder, name, What::File(Vec::new()), 0o600)?,
+            };
+            let (now, calls) = (computer.tick(), computer.calls);
+            computer.change(at, |node| {
+                if let What::File(content) = &mut node.what {
+                    if content.last().is_some_and(|last| *last != b'\n') {
+                        content.push(b'\n');
+                    }
+                    content.extend(lines);
+                }
+                (node.modified, node.written) = (now, calls);
+            })
+        })?;
+        // The power can go in between.
+        self.call()?.save(folder.dev)
+    }
+
     fn read(&self, file: &Handle, at: u64, to: &mut [u8]) -> io::Result<usize> {
         let computer = self.call()?;
         let What::File(content) = &computer.get(*file)?.what else {
@@ -917,10 +1041,16 @@ impl Files for Model {
     ) -> io::Result<Vec<NotKept>> {
         let to = of(to);
         self.changing(to.dev, |computer| {
-            let lists = match from {
-                Some(from) if dress.lists => computer.get(of(from))?.lists.clone(),
-                _ => computer.get(to)?.lists.clone(),
-            };
+            let mut lists = computer.get(to)?.lists.clone();
+            if dress.lists == ListsFrom::SourceAlone {
+                lists = Lists::default();
+            }
+            if let Some(from) = from.filter(|_| dress.lists != ListsFrom::Folder) {
+                // One that the old file does not have stays as it is.
+                let Lists { access, inherited } = computer.get(of(from))?.lists.clone();
+                lists.access = access.or(lists.access);
+                lists.inherited = inherited.or(lists.inherited);
+            }
             computer.wear(to, dress, lists)
         })
     }
@@ -929,6 +1059,25 @@ impl Files for Model {
         self.changing(folder.dev, |computer| {
             let at = computer.find(*folder, name)?.ok_or_else(|| error(libc::ENOENT))?;
             computer.wear(at, dress, Lists::default())
+        })
+    }
+
+    fn inherited(&self, folder: &Handle) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.call()?.get(*folder)?.lists.inherited.clone())
+    }
+
+    fn marks(&self, file: &Handle) -> io::Result<Marks> {
+        Ok(self.call()?.get(*file)?.marks.clone())
+    }
+
+    fn mark(&self, file: &Handle, marks: &Marks) -> io::Result<()> {
+        self.changing(file.dev, |computer| {
+            let keeps = !computer.disk(file.dev)?.kind.fat;
+            computer.change(*file, |node| {
+                if keeps {
+                    node.marks.clone_from(marks);
+                }
+            })
         })
     }
 
@@ -962,6 +1111,31 @@ impl Files for Model {
         })
     }
 
+    /// The archives of the tests are what a worker says of them, after a
+    /// line with their password if they have one.
+    fn unpack(&self, file: &Handle, _: &str, how: Unpack) -> io::Result<Unpacking> {
+        let What::File(mut said) = self.call()?.get(*file)?.what.clone() else {
+            return Err(error(libc::EISDIR));
+        };
+        if said.starts_with(b"locked ") {
+            let end = said.iter().position(|&byte| byte == b'\n').expect("a password has an end");
+            let password = String::from_utf8_lossy(&said[7..end]).into_owned();
+            let failed = match how.password {
+                None => Some(Failed::Locked),
+                Some(given) => (given.0 != password).then_some(Failed::WrongPassword),
+            };
+            said.drain(..=end);
+            if failed.is_some() {
+                said.clear();
+                lines::write(&mut said, &Out::Over(failed)).expect("a list takes it");
+            }
+        }
+        let (here, mut there) = UnixStream::pair()?;
+        // It is gone when the job is done with it.
+        thread::spawn(move || there.write_all(&said));
+        Ok(Unpacking::played(here))
+    }
+
     fn wall_clock(&self) -> String {
         "2026-12-23T17:04:09".into()
     }
@@ -984,10 +1158,39 @@ impl Computer {
                 node.mode = dress.mode;
                 node.owner = dress.owner.unwrap_or(node.owner);
                 node.lists = lists;
+                node.lists.access =
+                    node.lists.access.take().map(|list| set_mode(&list, dress.mode));
             }
         })?;
         Ok(if fat { vec![NotKept::Rights] } else { Vec::new() })
     }
+}
+
+/// The access list `value` once a file that has it was given `mode`, as the
+/// kernel does it.
+pub fn set_mode(value: &[u8], mode: u32) -> Vec<u8> {
+    let mut list = Acl::from_value(value).expect("a list");
+    let limit = if list.mask().is_some() { Tag::Mask } else { Tag::GroupObj };
+    for (tag, shift) in [(Tag::UserObj, 6), (limit, 3), (Tag::Other, 0)] {
+        list.set(Entry { tag, id: NO_ID, perm: (mode >> shift & 7) as u8 });
+    }
+    list.to_value()
+}
+
+/// The permissions of what is made with `mode` in a folder that has the list
+/// `value` for it.
+fn mode_with(value: &[u8], mode: u32) -> u32 {
+    let list = Acl::from_value(value).expect("a list");
+    let perm = |tag| list.get(tag, NO_ID).map_or(0, |entry| u32::from(entry.perm));
+    let group = list.mask().map_or_else(|| perm(Tag::GroupObj), u32::from);
+    (perm(Tag::UserObj) << 6 | group << 3 | perm(Tag::Other)) & mode
+}
+
+/// The access list of the same, if that says more than its permissions.
+fn with_mode(value: &[u8], mode: u32) -> Lists {
+    let access = set_mode(value, mode_with(value, mode));
+    let is_base = Acl::from_value(&access).expect("a list").is_base();
+    Lists { access: (!is_base).then_some(access), inherited: None }
 }
 
 fn of(held: Held<'_, Model>) -> Handle {

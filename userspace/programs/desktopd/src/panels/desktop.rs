@@ -5,21 +5,26 @@
 //! the work area, with the icons on it, their menus and the menu of the
 //! ground between them.
 //!
-//! What the person does goes to the screen's [`Surface`], which is the model,
-//! and what changes the settings goes to the desk. The panel is there with
-//! the icons hidden too, for a right press on the ground.
+//! What the person does goes to the screen's [`Surface`], which is the model.
+//! What changes the settings goes to the desk, and work on files to docd(8).
+//! The panel is there with the icons hidden too, for a right press on the
+//! ground.
 
+mod acts;
 mod add;
 mod cell;
 mod drag;
+mod files;
+mod menu;
+mod shown;
 mod step;
 mod surface;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use dukui::drag::{DataKind, DropData};
-use dukui::layout::{Point, Rect, Size};
+use dukui::layout::Point;
 use dukui::prelude::*;
 use dukui::shell;
 use dukui::shell::{
@@ -27,47 +32,45 @@ use dukui::shell::{
     ShellWindow, edge,
 };
 use dukui::{Attributes, Commands};
-use settings_file::desktop::ICON_NAME_MOST;
+use file_kit::list::{Folder, News};
+use file_kit::names::Name;
+use file_kit::paste::Came;
+use file_kit::pictures::Wanted;
+use file_kit::work::{Step, Working};
+use settings_file::desktop::Sort;
 
-use self::cell::{Cell, cell};
-use self::drag::Moved;
+use self::drag::{Asked, Moved};
+use self::files::{Landing, Made};
 use self::step::Moving;
 use self::surface::{Field, surface};
-use super::super_menu::{self, At as MenuAt};
 use super::views::parts::{Lie, at as boxes, list};
-use super::{Dragged, acts, app_icon, lay, lines};
+use super::{Dragged, lines};
 use crate::desk::{Desk, DeskCommand, DesktopCommand as Desked};
-use crate::desktop_icons::edit::Change;
-use crate::desktop_icons::grid::{self, ABOVE, Grid, LINE, Placed, Rules as Drops};
-use crate::desktop_icons::keys::by_order;
+use crate::desktop_files::DesktopFiles;
 use crate::desktop_icons::pointer::Held;
-use crate::desktop_icons::{Deed, Icon, Key, Surface};
-use crate::icons::Side;
-use crate::look::{Ground, ground, words};
-use crate::menus::{self, Action, Entry, IconsAct, Line};
-
-/// The room of the line that offers to undo a removal.
-const UNDO: Size = Size::new(300.0, 40.0);
+use crate::desktop_icons::{Deed, Id, Key, Surface};
+use crate::files::Opens;
+use crate::menus::Line;
 
 /// What reaches a desktop.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum DesktopCommand {
     /// The primary button went down, on an icon or on the ground.
-    Press(Option<String>, Point, Held),
+    Press(Option<Id>, Point, Held),
     /// The pointer moved with it down.
     Move(Point),
     /// It came up.
-    Up(Option<String>),
+    Up(Option<Id>),
     /// The pointer was lost, or Escape ended the frame.
     Cancel,
     /// A key, and whether Shift is held.
     Key(Key, bool),
     /// The menu is asked for with the secondary button.
-    MenuAt(Option<String>),
+    MenuAt(Option<Id>),
     /// The keyboard is on this icon.
-    Focused(String),
-    /// The screen reader asks to open this icon's app.
-    Open(String),
+    Focused(Id),
+    /// The screen reader asks to open what this icon is.
+    Open(Id),
     /// A line of a menu was chosen.
     Act(Line),
     /// The system told of a change.
@@ -84,11 +87,27 @@ pub(super) enum DesktopCommand {
     Due,
     /// The keys that move icons rest.
     Rested,
-    /// Something was dropped.
+    /// Something was dropped on the ground.
     Drop(DropData),
+    /// Something was dropped on this icon.
+    DropOn(Id, DropData),
+    /// Something was found about the Desktop folder.
+    Files(News),
+    /// docd told something of the work with this number.
+    Work(u64, Step),
+    /// Undo the act with this number.
+    TakeBack(u64),
+    /// The clipboard's files are here, or there are none any more.
+    Pasted(Came),
+    /// Open the folder with this path.
+    OpenFolder(String),
+    /// Copy the files with these paths into this folder.
+    CopyTo(Vec<String>, String),
     /// The window server told something.
     Told(ShellEvent),
     /// The desktop's state changed.
+    Desk,
+    /// What shows here is to be brought up to what the models say.
     Look,
 }
 
@@ -112,7 +131,15 @@ impl Commands for DesktopCommand {
             DesktopCommand::System(_) => "desktop.system",
             DesktopCommand::Rested => "desktop.rested",
             DesktopCommand::Drop(_) => "desktop.drop",
+            DesktopCommand::DropOn(..) => "desktop.drop-on",
+            DesktopCommand::Files(_) => "desktop.files",
+            DesktopCommand::Work(..) => "desktop.work",
+            DesktopCommand::TakeBack(_) => "desktop.take-back",
+            DesktopCommand::Pasted(_) => "desktop.pasted",
+            DesktopCommand::OpenFolder(_) => "desktop.open-folder",
+            DesktopCommand::CopyTo(..) => "desktop.copy-to",
             DesktopCommand::Told(_) => "desktop.told",
+            DesktopCommand::Desk => "desktop.desk",
             DesktopCommand::Look => "desktop.look",
         }
     }
@@ -127,7 +154,7 @@ impl Commands for DesktopCommand {
     fn message(&self) -> Option<Text> {
         match self {
             DesktopCommand::Act(line) => lines::message(line),
-            DesktopCommand::Undo => Some(t!("undo")),
+            DesktopCommand::Undo | DesktopCommand::TakeBack(_) => Some(t!("undo")),
             _ => None,
         }
     }
@@ -146,11 +173,14 @@ enum Part {
     /// The icon at this place of the list.
     Icon(usize),
     Name,
+    /// What holds the menu of files that were dropped with the other button.
+    Dropped,
 }
 
 /// The desktop of one screen.
 pub(super) struct Desktop {
     desk: Shared<Desk>,
+    files: Shared<DesktopFiles>,
     screen: ScreenId,
     surface: Surface,
     /// Whether it is read from the right.
@@ -161,18 +191,47 @@ pub(super) struct Desktop {
     moving: Option<Moving>,
     /// Whether the person works in a window.
     in_window: bool,
+    /// Which [`Desk::ground`] shows.
+    ground: u64,
+    /// The Desktop folder, while its files show here.
+    folder: Option<Folder>,
+    /// The order that the settings had last.
+    sort: Option<Sort>,
+    /// The files whose facts were asked for: those that show.
+    asked_for: Vec<Name>,
+    /// The files whose pictures it asked for.
+    pictured: Vec<Wanted>,
+    /// The work on files that was asked for here.
+    working: Working,
+    landing: Option<Landing>,
+    made: Option<Made>,
+    /// The name that a file was given here last, after the one it had, until
+    /// it shows with it.
+    named: Option<(Name, Name)>,
+    asking: Option<Asked>,
 }
 
 /// The desktop of `screen`.
 pub(super) fn on(screen: ScreenId) -> Window<Desktop> {
     let desktop = Desktop {
         desk: Shared::of_app(),
+        files: Shared::of_app(),
         screen,
         surface: Surface::default(),
         mirrored: Arc::default(),
         from: Point::new(0.0, 0.0),
         moving: None,
         in_window: false,
+        ground: 0,
+        folder: None,
+        sort: None,
+        asked_for: Vec::new(),
+        pictured: Vec::new(),
+        working: Working::default(),
+        landing: None,
+        made: None,
+        named: None,
+        asking: None,
     };
     let place = PanelPlace {
         size: (0, 0),
@@ -193,165 +252,22 @@ pub(super) fn on(screen: ScreenId) -> Window<Desktop> {
 }
 
 impl Desktop {
-    /// How large the panel is: what the taskbar leaves of its screen.
-    fn area(&self, desk: &Desk) -> Size {
-        let text = system::accessibility().text_size();
-        let (width, height) = lay::work_area(desk, self.screen).size();
-        Size::new(f64::from(width) / text, f64::from(height) / text)
-    }
-
-    fn grid(&self, desk: &Desk) -> Grid {
-        Grid::new(self.area(desk), desk.icon_settings().size)
-    }
-
-    fn rules(desk: &Desk) -> Drops {
-        let icons = desk.icon_settings();
-        Drops { grid: icons.grid, arrange: icons.arrange }
-    }
-
-    /// The icons as this screen shows them, in the grid's order.
-    fn icons(&self, desk: &Desk) -> Vec<Icon> {
-        if !desk.icons_on(self.screen) {
-            return Vec::new();
-        }
-        let grid = self.grid(desk);
-        let items = desk.desktop_items();
-        let own: Vec<_> = items.iter().map(|icon| icon.item.at).collect();
-        let places = grid.place(&own, Self::rules(desk));
-        let mut icons: Vec<Icon> = items
-            .into_iter()
-            .zip(places)
-            .map(|(icon, at)| {
-                let drifts = icon.item.at.is_none();
-                let mut placed = Placed { launcher: icon.item.launcher, at, drifts };
-                if let Some(moved) = self.moving.as_ref().and_then(|m| m.of(&placed.launcher)) {
-                    placed.at = moved;
-                }
-                Icon { rect: grid.rect(placed.at), placed, name: icon.name }
-            })
-            .collect();
-        icons.sort_by(by_order);
-        icons
-    }
-
-    fn placed(&self, desk: &Desk) -> Vec<Placed> {
-        self.icons(desk).into_iter().map(|icon| icon.placed).collect()
-    }
-
     fn send(&self, command: Desked, cx: &mut Cx<Desktop>) {
         cx.send(&self.desk, DeskCommand::Desktop(command));
     }
 
-    /// Has the keyboard on the icon of `launcher`, or on the ground.
-    fn focus(&self, launcher: Option<&str>, cx: &mut Cx<Desktop>) {
+    /// Has the keyboard on the icon of `id`, or on the ground.
+    fn focus(&self, id: Option<&Id>, cx: &mut Cx<Desktop>) {
         let icons = self.icons(&self.desk.get());
-        let found = launcher.and_then(|id| icons.iter().position(|icon| icon.launcher() == id));
+        let found = id.and_then(|id| icons.iter().position(|icon| icon.id() == id));
         cx.focus(found.map_or(Part::Ground, Part::Icon));
     }
 
-    fn deed(&mut self, deed: Deed, cx: &mut Cx<Desktop>) {
-        // An administrator's list takes no change, so none is offered.
-        let changes = matches!(deed, Deed::Rename(_) | Deed::Remove(_) | Deed::Move(..));
-        if changes && menus::desktop::fixed(self.desk.get().settings(), "items") {
-            return;
-        }
-        match deed {
-            Deed::Open(apps) => self.send(Desked::Open(apps), cx),
-            Deed::Rename(id) => {
-                let icons = self.icons(&self.desk.get());
-                self.surface.rename(&id, &icons);
-                cx.focus(Part::Name);
-            }
-            Deed::Remove(ids) => self.remove(&ids, cx),
-            Deed::Details(id) => {
-                super_menu::open(&MenuAt::Details(id), self.screen, &self.desk, cx);
-            }
-            Deed::Move(way, ids) => self.step(way, ids, cx),
-            Deed::Undo => self.bring_back(cx),
-        }
-    }
-
-    fn bring_back(&mut self, cx: &mut Cx<Desktop>) {
-        if let Some(change) = self.surface.undo() {
-            self.send(Desked::Change(change), cx);
-        }
-    }
-
-    /// Takes the icons of `ids` off, and offers to undo that.
-    fn remove(&mut self, ids: &[String], cx: &mut Cx<Desktop>) {
-        let (icons, items, arrange) = {
-            let desk = self.desk.get();
-            let set = desk.icon_settings();
-            (self.icons(&desk), set.items.clone(), set.arrange)
-        };
-        let Some(first) = icons.iter().find(|icon| ids.contains(&icon.placed.launcher)) else {
-            return;
-        };
-        let mut taken = Change::taken(&items, ids);
-        let mut kept = Vec::new();
-        if !arrange {
-            for (_, item) in &mut taken {
-                let placed = icons.iter().find(|icon| icon.placed.launcher == item.launcher);
-                item.at = item.at.or(placed.map(|icon| icon.placed.at));
-            }
-            let placed: Vec<_> = icons.iter().map(|icon| icon.placed.clone()).collect();
-            kept = grid::kept(&placed, ids);
-        }
-        self.surface.took(taken, first.rect, cx.now());
-        self.send(Desked::Change(Change::Remove(ids.to_vec(), kept)), cx);
-        cx.announce(t!("removed-said"));
-    }
-
-    fn act(&mut self, line: Line, cx: &mut Cx<Desktop>) {
-        let Some(action) = line.action else { return };
-        let Action::Icons(act) = action else {
-            acts::act(action, self.screen, &self.desk, cx);
-            return;
-        };
-        match act {
-            IconsAct::Rename(id) => self.deed(Deed::Rename(id), cx),
-            IconsAct::Remove(ids) => self.remove(&ids, cx),
-            IconsAct::Details(id) => self.deed(Deed::Details(id), cx),
-            IconsAct::AddDialog => add::open(self.screen, &self.desk, cx),
-            act => {
-                // Each of these keeps the icons where they are now.
-                let change = {
-                    let desk = self.desk.get();
-                    let placed = self.placed(&desk);
-                    match act {
-                        IconsAct::Arrange(true) => {
-                            let order = placed.into_iter().map(|icon| icon.launcher).collect();
-                            Some(Change::Order(order))
-                        }
-                        IconsAct::Grid(true) => Some(grid::lined_up(&self.grid(&desk), &placed)),
-                        _ => None,
-                    }
-                };
-                if let Some(change) = change {
-                    self.send(Desked::Change(change), cx);
-                }
-                if let Some(command) = Desked::of(act) {
-                    self.send(command, cx);
-                }
-            }
-        }
-    }
-
-    fn keep_name(&mut self, cx: &mut Cx<Desktop>) {
-        let own = |id: &str| {
-            let desk = self.desk.get();
-            let app = desk.apps().get(id);
-            app.map_or_else(String::new, |app| app.launcher.name.clone())
-        };
-        if let Some(change) = self.surface.keep_name(own) {
-            self.send(Desked::Change(change), cx);
-        }
-    }
-
-    fn press(&mut self, hit: Option<&str>, at: Point, held: Held, cx: &mut Cx<Desktop>) {
-        let other = self.surface.renaming().is_some_and(|r| Some(r.launcher.as_str()) != hit);
-        if other {
-            self.keep_name(cx);
+    fn press(&mut self, hit: Option<&Id>, at: Point, held: Held, cx: &mut Cx<Desktop>) {
+        let other = self.surface.renaming().is_some_and(|renaming| Some(&renaming.id) != hit);
+        if other && !self.keep_name(cx) {
+            // Something is wrong with it, and the person went on.
+            self.leave_name(cx);
         }
         let icons = self.icons(&self.desk.get());
         self.from = at;
@@ -361,220 +277,88 @@ impl Desktop {
         }
     }
 
+    fn leave_name(&mut self, cx: &mut Cx<Desktop>) {
+        self.surface.leave_name();
+        self.forget_made(true, cx);
+    }
+
     fn key(&mut self, key: &Key, shift: bool, cx: &mut Cx<Desktop>) {
         if self.surface.renaming().is_some() {
             return;
         }
         let icons = self.icons(&self.desk.get());
-        let deed = self.surface.key(key, shift, &icons, self.desk.get().steady().now());
+        let now = self.desk.get().steady().now();
+        let deed = self.surface.key(key, shift, &icons, now, &|name| cx.words(name));
         let moves =
             matches!(key, Key::Arrow(_) | Key::Walk(_) | Key::Home | Key::End | Key::Letters(_));
         if moves {
-            let focus = self.surface.focus().map(str::to_owned);
-            self.focus(focus.as_deref(), cx);
+            let focus = self.surface.focus().cloned();
+            self.focus(focus.as_ref(), cx);
         }
         if let Some(deed) = deed {
             self.deed(deed, cx);
         }
     }
 
-    /// What is dropped at `point`: icons of the desktop, or an app from
-    /// elsewhere.
-    fn dropped(&mut self, data: &DropData, cx: &mut Cx<Desktop>) {
-        let mut point = data.point();
-        let change = {
-            let desk = self.desk.get();
-            if !desk.icons_on(self.screen) {
-                return;
-            }
-            if self.mirrored.load(Ordering::Relaxed) {
-                point.x = self.area(&desk).width - point.x;
-            }
-            let (grid, placed) = (self.grid(&desk), self.placed(&desk));
-            let rules = Self::rules(&desk);
-            if let Some(moved) = data.own::<Moved>() {
-                let by = point - moved.from();
-                grid::dropped(&grid, rules, &placed, &moved.launchers, (&moved.pressed, by))
-            } else if let Some(app) = data.own::<Dragged>() {
-                let launcher = app.launcher;
-                match placed.iter().find(|icon| icon.launcher == launcher) {
-                    Some(there) => {
-                        let middle = grid.rect(there.at).center();
-                        let moved = [launcher.clone()];
-                        grid::dropped(&grid, rules, &placed, &moved, (&launcher, point - middle))
-                    }
-                    None => Some(grid::added(&grid, rules, &placed, &launcher, point)),
-                }
-            } else {
-                None
-            }
-        };
-        self.surface.canceled();
-        if let Some(change) = change {
-            self.send(Desked::Change(change), cx);
-        }
-    }
-
     fn told(&mut self, event: &ShellEvent, cx: &mut Cx<Desktop>) {
         if let ShellEvent::Windows(list) = event {
             let in_window = list.windows.iter().any(ShellWindow::active);
-            if in_window && !self.in_window {
+            if in_window == self.in_window {
+                return cx.keep_view();
+            }
+            if in_window {
                 self.surface.leave();
             }
             self.in_window = in_window;
+            return;
         }
-        let ShellEvent::Key(key) = event else { return };
+        let ShellEvent::Key(key) = event else { return cx.keep_view() };
         if key.kind != ShellKeyKind::Desk
             || self.desk.get().keyboard_desktop(key.screen) != self.screen
         {
-            return;
+            return cx.keep_view();
         }
         cx.take_keyboard();
         let icons = self.icons(&self.desk.get());
         self.surface.enter(&icons);
-        let focus = self.surface.focus().map(str::to_owned);
-        self.focus(focus.as_deref(), cx);
+        let focus = self.surface.focus().cloned();
+        self.focus(focus.as_ref(), cx);
     }
-
-    /// The icon number `n` of `icons`, with its menu.
-    fn icon(&self, desk: &Desk, icons: &[Icon], n: usize) -> Element<DesktopCommand> {
-        let icon = &icons[n];
-        let id = icon.launcher();
-        let size = desk.icon_settings().size;
-        let side = f64::from(size);
-        let renaming = self.surface.renaming().is_some_and(|r| r.launcher == id);
-        let words = if renaming { "" } else { &icon.name };
-        let shaded = desk.bright_under(self.screen, self.under_name(desk, icon.rect, side));
-        let chosen = self.surface.is_chosen(id);
-        let shown = Cell {
-            launcher: id.to_owned(),
-            name: Text::data(&icon.name),
-            icon: side,
-            chosen,
-            resting: self.in_window,
-            shaded,
-            position: (n + 1, icons.len()),
-        };
-        let with = if chosen { self.surface.chosen(icons) } else { vec![id.to_owned()] };
-        let menu = menu_of(move |desk| {
-            menus::desktop::icon(&with, desk.apps(), desk.settings(), desk.rules())
-        });
-        cell(shown, picture(desk, id), name(words))
-            .context_menu(menu)
-            .id(Part::Icon(n))
-            .key(id.to_owned())
-    }
-
-    /// Where the name of the icon in `cell` lies, in the points of the
-    /// screen.
-    fn under_name(&self, desk: &Desk, cell: Rect, icon: f64) -> Rect {
-        let text = system::accessibility().text_size();
-        let left = if self.mirrored.load(Ordering::Relaxed) {
-            self.area(desk).width - cell.right()
-        } else {
-            cell.left()
-        };
-        let top = cell.top() + ABOVE + icon;
-        let free = lay::work_area(desk, self.screen);
-        Rect::new(
-            Point::new(f64::from(free.left) + left * text, f64::from(free.top) + top * text),
-            Size::new(cell.width() * text, 2.0 * LINE * text),
-        )
-    }
-
-    /// The field that types a name, over the name of its icon.
-    fn field(&self, desk: &Desk, icons: &[Icon]) -> Option<(Rect, Lie, Element<DesktopCommand>)> {
-        let renaming = self.surface.renaming()?;
-        let icon = icons.iter().find(|icon| icon.launcher() == renaming.launcher)?;
-        let top = icon.rect.top() + ABOVE + f64::from(desk.icon_settings().size);
-        let place = Rect::new(
-            Point::new((icon.rect.left() - 12.0).max(0.0), top),
-            Size::new(icon.rect.width() + 24.0, 28.0),
-        );
-        let field = text_field(&renaming.text, DesktopCommand::Name)
-            .on_submit(DesktopCommand::KeepName)
-            .on_cancel(DesktopCommand::LeaveName)
-            .max_length(ICON_NAME_MOST)
-            .selected()
-            .width(Length::Fill)
-            .into_element()
-            .accessible_name(t!("name-of-icon"))
-            .initial_focus()
-            .id(Part::Name)
-            .key("name");
-        Some((place, Lie::Fill, field))
-    }
-
-    /// The line that offers to undo, where the icon was.
-    fn undo(&self, desk: &Desk) -> Option<(Rect, Lie, Element<DesktopCommand>)> {
-        let removed = self.surface.removed()?;
-        let area = self.area(desk);
-        let within = |at: f64, most: f64| at.min(most).max(0.0);
-        let corner = Point::new(
-            within(removed.at.left(), area.width - UNDO.width),
-            within(removed.at.top(), area.height - UNDO.height),
-        );
-        let said = words(t!("removed-from-desktop")).halo().into_element();
-        let line = row![said, spacer().width(Length::Fill), button(DesktopCommand::Undo)]
-            .spacing(8.0)
-            .padding(8.0)
-            .align(Align::Center)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .scheme(desk.on_frame());
-        Some((Rect::new(corner, UNDO), Lie::Fill, ground(Ground::Frame, line).key("undo")))
-    }
-}
-
-/// The menu of `entries`, made when it opens: every icon has one.
-fn menu_of(
-    entries: impl Fn(&Desk) -> Vec<Entry> + 'static,
-) -> impl Fn(&Desktop) -> Menu<DesktopCommand> + 'static {
-    move |desktop| {
-        let desk = desktop.desk.get();
-        lines::menu(&desk, entries(&desk), DesktopCommand::Act)
-    }
-}
-
-/// The picture of the icon of `launcher`.
-fn picture(desk: &Desk, launcher: &str) -> Element<DesktopCommand> {
-    let size = desk.icon_settings().size;
-    app_icon(desk, Some(launcher), Side::Desktop(size as u16), f64::from(size))
-}
-
-/// The name under an icon.
-fn name(words: &str) -> Element<DesktopCommand> {
-    let words = crate::look::words(Text::data(words)).style(TextStyle::caption());
-    words.two_lines(LINE).centered().halo().into_element()
 }
 
 impl Component for Desktop {
     type Command = DesktopCommand;
 
     fn view(&self) -> Element<DesktopCommand> {
-        let desk = self.desk.get();
+        let (desk, files) = (self.desk.get_by(Desk::ground), self.files.get());
         let icons = self.icons(&desk);
         let size = self.area(&desk);
-        let rects = icons.iter().map(|icon| (icon.launcher().to_owned(), icon.rect)).collect();
-        let cells =
-            (0..icons.len()).map(|n| (icons[n].rect, Lie::Fill, self.icon(&desk, &icons, n)));
-        let placed = cells.chain(self.field(&desk, &icons)).chain(self.undo(&desk)).collect();
+        let rects = icons.iter().map(|icon| (icon.id().clone(), icon.rect)).collect();
+        let cells = (0..icons.len())
+            .map(|n| (icons[n].rect, Lie::Fill, self.icon(&desk, &files, &icons, n)));
+        let placed = cells.chain(self.field(&desk, &icons)).chain(self.undo(&desk));
+        let placed = placed.chain(self.drop_menu()).collect();
         let field = Field {
             icons: rects,
             frame: self.surface.frame(),
             typing: self.surface.renaming().is_some(),
             mirrored: self.mirrored.clone(),
         };
-        let ground = surface(field, list(t!("desktop-list"), boxes(size, true, placed)));
-        let menu =
-            menu_of(|desk| menus::desktop::ground(desk.apps(), desk.settings(), desk.rules()));
-        ground
+        let kinds = [DataKind::own::<Moved>(), DataKind::own::<Dragged>(), DataKind::Files];
+        surface(field, list(t!("desktop-list"), boxes(size, true, placed)))
             .drag(Desktop::carry)
+            .drag_with_secondary()
             .drag_preview(Desktop::copies)
-            .drop(&[DataKind::own::<Moved>(), DataKind::own::<Dragged>()], DesktopCommand::Drop)
+            .drop(&kinds, DesktopCommand::Drop)
+            .accepts(Desktop::ground_takes)
+            .drop_words(Desktop::ground_words)
             .drop_unmarked()
-            .context_menu(menu)
+            .context_menu(Desktop::ground_menu)
             .id(Part::Ground)
+    }
+
+    fn start(&self, cx: &mut Cx<Desktop>) {
+        cx.run_next(DesktopCommand::Look);
     }
 
     fn run(&mut self, command: DesktopCommand, cx: &mut Cx<Desktop>) {
@@ -584,14 +368,17 @@ impl Component for Desktop {
             DesktopCommand::Key(Key::Move(_), _)
                 | DesktopCommand::Focused(_)
                 | DesktopCommand::Told(_)
+                | DesktopCommand::Files(_)
+                | DesktopCommand::Work(..)
                 | DesktopCommand::Due
+                | DesktopCommand::Desk
                 | DesktopCommand::Look
         );
         if !waits {
             self.rest(cx);
         }
         match command {
-            DesktopCommand::Press(hit, at, held) => self.press(hit.as_deref(), at, held, cx),
+            DesktopCommand::Press(hit, at, held) => self.press(hit.as_ref(), at, held, cx),
             DesktopCommand::Move(at) => {
                 let icons = self.icons(&self.desk.get());
                 self.surface.moved(at, &icons);
@@ -601,26 +388,27 @@ impl Component for Desktop {
                     let desk = self.desk.get();
                     (desk.icon_settings().one_press, desk.steady().now())
                 };
-                if let Some(deed) = self.surface.up(hit.as_deref(), now, one_press) {
+                if let Some(deed) = self.surface.up(hit.as_ref(), now, one_press) {
                     self.deed(deed, cx);
                 }
             }
             DesktopCommand::Cancel => self.surface.canceled(),
             DesktopCommand::Key(key, shift) => self.key(&key, shift, cx),
-            DesktopCommand::MenuAt(hit) => self.surface.menu_at(hit.as_deref()),
-            DesktopCommand::Focused(id) => self.surface.follow_focus(&id),
-            DesktopCommand::Open(id) => self.send(Desked::Open(vec![id]), cx),
+            DesktopCommand::MenuAt(hit) => self.surface.menu_at(hit.as_ref()),
+            DesktopCommand::Focused(id) => self.surface.follow_focus(id),
+            DesktopCommand::Open(id) => self.deed(Deed::Open(vec![id]), cx),
             DesktopCommand::Act(line) => self.act(line, cx),
             DesktopCommand::Name(name) => self.surface.typed_name(&name),
             DesktopCommand::KeepName => {
-                let focus = self.surface.renaming().map(|r| r.launcher.clone());
-                self.keep_name(cx);
-                self.focus(focus.as_deref(), cx);
+                let focus = self.surface.renaming().map(|renaming| renaming.id.clone());
+                if self.keep_name(cx) {
+                    self.focus(focus.as_ref(), cx);
+                }
             }
             DesktopCommand::LeaveName => {
-                let focus = self.surface.renaming().map(|r| r.launcher.clone());
-                self.surface.leave_name();
-                self.focus(focus.as_deref(), cx);
+                let focus = self.surface.renaming().map(|renaming| renaming.id.clone());
+                self.leave_name(cx);
+                self.focus(focus.as_ref(), cx);
             }
             DesktopCommand::Undo => self.bring_back(cx),
             // It did its work above.
@@ -636,11 +424,20 @@ impl Component for Desktop {
             }
             DesktopCommand::System(_) => {}
             DesktopCommand::Drop(data) => self.dropped(&data, cx),
+            DesktopCommand::DropOn(id, data) => self.dropped_on(&id, &data, cx),
+            DesktopCommand::Files(news) => self.heard(news, cx),
+            DesktopCommand::Work(number, step) => self.worked(number, step, cx),
+            DesktopCommand::TakeBack(act) => self.take_back(act, cx),
+            DesktopCommand::Pasted(came) => self.pasted(came, cx),
+            DesktopCommand::OpenFolder(folder) => self.open(Opens::Folder(folder.into()), cx),
+            DesktopCommand::CopyTo(paths, folder) => self.copy_to(paths, folder, cx),
             DesktopCommand::Told(event) => self.told(&event, cx),
-            DesktopCommand::Look => {
+            DesktopCommand::Desk if self.desk.get().ground() == self.ground => cx.keep_view(),
+            DesktopCommand::Desk | DesktopCommand::Look => {
+                self.ground = self.desk.get().ground();
                 self.written();
-                let icons = self.icons(&self.desk.get());
-                self.surface.keep(&icons);
+                self.follow_files(cx);
+                self.look(cx);
             }
         }
     }
@@ -651,7 +448,9 @@ impl Component for Desktop {
         subscriptions![
             shell::events(DesktopCommand::Told),
             system::events(DesktopCommand::System),
-            changes(&self.desk, DesktopCommand::Look),
+            changes(&self.desk, DesktopCommand::Desk),
+            changes(&self.files, DesktopCommand::Look),
+            self.folder.as_ref().map(|folder| folder.news(DesktopCommand::Files)),
             due.map(|due| at(due, |_| DesktopCommand::Due)),
             rests.map(|due| at(due, |_| DesktopCommand::Rested)),
         ]

@@ -12,6 +12,7 @@
 //! In Columns the folders beside its own show too ([`columns`]).
 
 mod columns;
+mod earlier;
 mod gone;
 mod looking;
 
@@ -20,22 +21,28 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui::layout::Edge;
 use dukui::{Cx, DateTime, Keys, Selection};
-use file_kit::list::{Folder, Item, News, Phase};
+use file_kit::list::{Folder, Item, News, Only, Phase};
 use file_kit::names::Name;
 use file_kit::order::{Column, Groups, Order};
 use file_kit::places::Where;
+use file_kit::search::Search;
 use file_kit::views::View;
 use settings_file::files::Look;
 
+use self::earlier::Known;
 use self::gone::Gone;
 use self::looking::Looking;
 use crate::address::beneath::Beneath;
 use crate::address::field::Field;
+use crate::bring_in::BringIn;
+use crate::choosing::Chooser;
 use crate::common::Common;
 use crate::history::{Along, History};
-use crate::listed::{self, ListId, Listed};
+use crate::listed::{ListId, Listed};
 use crate::look::Folded;
 use crate::window::Atlas;
+
+pub use self::earlier::Moments;
 
 /// Which pane, in all windows: it keeps its number when its tab goes to
 /// another one.
@@ -86,6 +93,9 @@ pub struct With<'a> {
     pub hidden: bool,
     /// The instant that dates are said beside.
     pub now: DateTime,
+    /// The chooser that the window is, if it is one: it says which files
+    /// show, and how.
+    pub chooser: Option<&'a Chooser>,
 }
 
 /// Whether the person gives something that was made its name.
@@ -135,6 +145,12 @@ pub struct Pane {
     coming: Option<Left>,
     looking: Option<Looking>,
     gone: Option<Gone>,
+    earlier: Known,
+    /// What is typed that the rows are to fit, where they are sifted.
+    sifted: String,
+    /// The page that brings in photos, while it is at one. It stays while
+    /// the pane rests, with what is chosen on it.
+    pub photos: Option<BringIn>,
 }
 
 impl Pane {
@@ -157,6 +173,7 @@ impl Pane {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Pane {
             id: PaneId(NEXT.fetch_add(1, Ordering::Relaxed)),
+            earlier: Known::default().at(history.now()),
             own: Listed::unread(history.now().clone()),
             history,
             beside: Vec::new(),
@@ -169,6 +186,8 @@ impl Pane {
             coming: Some(coming),
             looking: None,
             gone: None,
+            sifted: String::new(),
+            photos: None,
         }
     }
 
@@ -199,7 +218,7 @@ impl Pane {
     /// The path of the folder it shows, whoever looks at it.
     #[must_use]
     pub fn path(&self) -> Option<&str> {
-        listed::path(self.place())
+        self.place().path()
     }
 
     /// The places it was at.
@@ -231,16 +250,28 @@ impl Pane {
         &self.own.chosen
     }
 
+    /// Whether rows are still to be chosen that the place was opened for.
+    #[must_use]
+    pub fn waits_for_rows(&self) -> bool {
+        self.coming.is_some()
+    }
+
     /// The same, to be changed.
     pub fn chosen_mut(&mut self) -> &mut Selection<Name> {
         &mut self.own.chosen
+    }
+
+    /// Whether it shows what uses the space in the folder.
+    #[must_use]
+    pub fn is_by_size(&self) -> bool {
+        self.visit == Visit::BySize
     }
 
     /// How much of all that is in the folder the row `item` takes, from 0 to
     /// 1, while the folder is sorted by size to show that.
     #[must_use]
     pub fn part_of_whole(&self, item: &Item) -> Option<f64> {
-        let rows = self.rows().filter(|_| self.visit == Visit::BySize)?;
+        let rows = self.rows().filter(|_| self.is_by_size())?;
         let all = rows.count().bytes;
         (all > 0).then(|| item.size().unwrap_or(0) as f64 / all as f64)
     }
@@ -272,15 +303,32 @@ impl Pane {
     /// Reads the place it is at and follows it from now on, unless it does.
     pub fn wake(&mut self, with: With<'_>) {
         if self.rows().is_none() {
-            self.view = self.view_here(with.common);
+            self.view = self.view_here(with);
             self.own.read(&self.view, true, with);
             self.lay_columns(with);
         }
     }
 
+    /// Has the page that brings in photos while it is at one, and lets go of
+    /// it elsewhere. True for one that is new.
+    pub fn lay_photos(&mut self, common: &Common) -> bool {
+        let path = match self.place() {
+            Where::Photos(path) => Some(path),
+            _ => None,
+        };
+        if path.map(String::as_str) == self.photos.as_ref().map(BringIn::path) {
+            return false;
+        }
+        self.photos = path.map(|path| BringIn::new(path, common));
+        self.photos.is_some()
+    }
+
     /// The view that it is to have of the place it is at.
-    fn view_here(&self, common: &Common) -> View {
-        let view = common.view(self.place());
+    fn view_here(&self, with: With<'_>) -> View {
+        let view = match with.chooser {
+            Some(chooser) => chooser.view(self.place()).clone(),
+            None => with.common.view(self.place()),
+        };
         match self.visit {
             Visit::Own => view,
             Visit::BySize => largest_first(view),
@@ -311,6 +359,7 @@ impl Pane {
     pub fn go(&mut self, to: Where, coming: Left, with: With<'_>, cx: &mut Cx<Atlas>) {
         if self.history.go(to, self.left()) {
             self.arrive(coming, with, cx);
+            cx.focus(self.list());
         } else {
             // It is there already, and stays as it is where nothing more is
             // said of it.
@@ -323,35 +372,82 @@ impl Pane {
         }
     }
 
-    /// Goes to the drives, of a pane that rests.
-    pub fn step_out(&mut self) {
-        self.history.go(Where::Computer, self.left());
-        self.own = Listed::unread(Where::Computer);
+    /// Goes to `to`, of a pane that rests.
+    pub fn step_out(&mut self, to: &Where) {
+        self.history.go(to.clone(), self.left());
+        self.own = Listed::unread(to.clone());
         self.coming = Some(Left::default());
     }
 
     /// Goes `steps` places `along` its history.
     pub fn walk(&mut self, along: Along, steps: usize, with: With<'_>, cx: &mut Cx<Atlas>) {
+        self.step(along, steps, with, cx);
+        cx.focus(self.list());
+    }
+
+    /// The same, and leaves the keyboard where it is.
+    pub(crate) fn step(&mut self, along: Along, steps: usize, with: With<'_>, cx: &mut Cx<Atlas>) {
         if let Some(coming) = self.history.step(along, steps, self.left()) {
             self.arrive(coming, with, cx);
         }
     }
 
+    /// Goes to `to` and leaves the keyboard where it is.
+    pub(crate) fn come_to(&mut self, to: Where, with: With<'_>, cx: &mut Cx<Atlas>) {
+        if self.history.go(to, self.left()) {
+            self.arrive(Left::default(), with, cx);
+        }
+    }
+
+    /// Looks for `search` from now on, and leaves the keyboard where it is.
+    /// If it looks for something already, that is the same place still.
+    pub fn look_for(&mut self, search: Arc<Search>, with: With<'_>, cx: &mut Cx<Atlas>) {
+        let to = Where::Search(Arc::clone(&search));
+        if self.search().is_none() {
+            return self.come_to(to, with, cx);
+        }
+        if self.history.instead(to) {
+            self.own.look_for(search, cx);
+        }
+    }
+
+    /// Shows what `typed` fits, where the pane [is sifted](Self::is_sifted).
+    pub fn sift(&mut self, typed: String, cx: &mut Cx<Atlas>) {
+        if self.is_sifted() && self.sifted != typed {
+            self.own.show_only(Only::fitting(&typed), cx);
+            self.sifted = typed;
+        }
+    }
+
+    /// Whether what is typed in the field for a search picks among the rows
+    /// that are there: they lie in many folders, and all are known.
+    #[must_use]
+    pub fn is_sifted(&self) -> bool {
+        matches!(self.place(), Where::Trash | Where::Recent | Where::Shared | Where::Network)
+    }
+
+    /// What is typed that the rows of such a place are to fit.
+    #[must_use]
+    pub fn sifted(&self) -> &str {
+        &self.sifted
+    }
+
     fn arrive(&mut self, coming: Left, with: With<'_>, cx: &mut Cx<Atlas>) {
+        self.sifted.clear();
         self.field = None;
         self.beneath = None;
         self.naming = None;
         self.coming = Some(coming);
         self.looks_elsewhere();
         self.gone = None;
+        self.earlier = std::mem::take(&mut self.earlier).at(self.history.now());
         let along = self.turn_column();
         self.visit = if along { Visit::Along } else { Visit::Own };
-        self.view = self.view_here(with.common);
+        self.view = self.view_here(with);
         self.own.read(&self.view, true, with);
         // The rows of a column are there already.
         self.come(cx);
         self.lay_columns(with);
-        cx.focus(self.list());
     }
 
     /// Takes in what the reader of the list `list` found. True once the place
@@ -365,6 +461,9 @@ impl Pane {
             self.arrived(arrived, cx);
         }
         self.come(cx);
+        if is_read {
+            self.moments_are_old();
+        }
         is_read
     }
 
@@ -455,7 +554,7 @@ impl Pane {
 
     /// The settings or the views changed, here or in another window.
     pub fn follow(&mut self, with: With<'_>, cx: &mut Cx<Atlas>) {
-        let (view, visit) = (self.view_here(with.common), self.visit);
+        let (view, visit) = (self.view_here(with), self.visit);
         if visit != Visit::BySize && view != self.view {
             self.show_as(view, cx);
             self.visit = visit;
@@ -469,6 +568,11 @@ impl Pane {
     /// Shows hidden files, or does not.
     pub fn show_hidden(&mut self, show: bool, cx: &mut Cx<Atlas>) {
         self.lists_mut().for_each(|list| list.show_hidden(show, cx));
+    }
+
+    /// Shows `only` these files, and folders.
+    pub fn show_only(&mut self, only: &Only, cx: &mut Cx<Atlas>) {
+        self.lists_mut().for_each(|list| list.show_only(only.clone(), cx));
     }
 
     /// It is the day of `now`.

@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use dukui::prelude::*;
 use file_kit::order::Column;
 
+use crate::bring_in::Habits;
+
 /// What is remembered.
 #[derive(Stored, Clone, Debug, PartialEq)]
 #[stored(name = "windows")]
@@ -19,7 +21,9 @@ pub struct Kept {
     pub sidebar: bool,
     /// Whether the pane with details shows.
     pub details: bool,
-    /// Whether the row of favorites and drives above the home folder shows.
+    /// Whether the pane with the preview shows.
+    pub preview: bool,
+    /// Whether the row of recent files above the home folder shows.
     pub home_row: bool,
     /// Whether the line for somebody who is new here was read.
     pub greeted: bool,
@@ -31,6 +35,8 @@ pub struct Kept {
     /// How wide the columns are that were made wider or narrower, by their
     /// names.
     pub widths: BTreeMap<String, f64>,
+    /// How photos are brought in.
+    pub photos: Habits,
 }
 
 impl Default for Kept {
@@ -38,11 +44,13 @@ impl Default for Kept {
         Kept {
             sidebar: true,
             details: true,
+            preview: false,
             home_row: true,
             greeted: false,
             folded: Vec::new(),
             known: None,
             widths: BTreeMap::new(),
+            photos: Habits::default(),
         }
     }
 }
@@ -57,6 +65,9 @@ pub enum KeptCommand {
     /// The pane with details is to show, or not.
     #[command(internal)]
     Details(bool),
+    /// The pane with the preview is to show, or not.
+    #[command(internal)]
+    Preview(bool),
     /// The row above the home folder is to show, or not.
     #[command(internal)]
     HomeRow(bool),
@@ -75,6 +86,9 @@ pub enum KeptCommand {
     /// The columns have the widths they had at first.
     #[command(internal)]
     WidthsBack,
+    /// Photos are brought in like this.
+    #[command(internal)]
+    Photos(Habits),
 }
 
 impl Kept {
@@ -92,6 +106,7 @@ impl Model for Kept {
         match command {
             KeptCommand::Sidebar(show) => self.sidebar = show,
             KeptCommand::Details(show) => self.details = show,
+            KeptCommand::Preview(show) => self.preview = show,
             KeptCommand::HomeRow(show) => self.home_row = show,
             KeptCommand::Greeted => self.greeted = true,
             KeptCommand::Folded(groups) => self.folded = groups,
@@ -105,6 +120,7 @@ impl Model for Kept {
                 self.widths.extend(widths.iter().map(|&(column, px)| (name(column).into(), px)));
             }
             KeptCommand::WidthsBack => self.widths.clear(),
+            KeptCommand::Photos(habits) => self.photos = habits,
         }
     }
 }
@@ -123,5 +139,8 @@ fn name(column: Column) -> &'static str {
         Column::Deleted => "deleted",
         Column::From => "from",
         Column::Goes => "goes",
+        Column::Best => "best",
+        Column::Folder => "folder",
+        Column::Opened => "opened",
     }
 }

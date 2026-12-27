@@ -9,6 +9,7 @@
 mod handover;
 mod layers;
 pub(crate) mod pacing;
+pub(crate) mod picture;
 mod thread;
 mod timeline;
 mod window;
@@ -21,6 +22,7 @@ pub use dukui_render::geometry::Transform;
 pub use dukui_render::painter::{Mask, Paint, Painter, Shadow};
 pub use dukui_render::scene::BlendMode;
 pub use dukui_render::stroke::{Cap, Join, StrokeStyle};
+pub use picture::{Background, PictureOptions, Static, picture};
 pub use timeline::Record;
 
 pub(crate) use handover::{Frame, Note};

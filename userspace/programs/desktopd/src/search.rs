@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The Super menu's search: over the apps and their tasks, the open
-//! windows, the pages of Settings, the session's actions and sums.
+//! windows, the pages of Settings, the session's actions and sums. The files
+//! come from elsewhere, a moment later
+//! ([`found`](crate::files::found)), and join what is found here
+//! ([`Results::with_files`]).
 //!
 //! Every word typed must match, in any order: at the start of a word of the
 //! name, of a keyword or as initials; failing that anywhere in a word; and
@@ -160,6 +163,10 @@ pub enum Target {
     Action(Action),
     /// The page of Settings with this ID.
     Setting(String),
+    /// The file or folder at this path.
+    File(String),
+    /// Every file that this finds, in Atlas.
+    AllFiles(String),
     /// A sum, with what it comes to, which Enter copies.
     Sum(String),
     /// The typed text as a command, offered where nothing is found.
@@ -201,10 +208,61 @@ pub struct Results {
     pub windows: Vec<Hit>,
     /// Session actions.
     pub actions: Vec<Hit>,
+    /// Files and folders.
+    pub files: Vec<Hit>,
+    /// The way to all the files that were found.
+    pub all_files: Option<Hit>,
     /// Pages of Settings.
     pub settings: Vec<Hit>,
     /// What the text comes to, when it is a sum: a view shows it first.
     pub sum: Option<Hit>,
+}
+
+impl Results {
+    /// These with `files` among them, the best first. The first of them is
+    /// the best match of all if its name matches better than whatever else is
+    /// called: an app comes before a file that matches as well. `everywhere`
+    /// is what Atlas is to look for to show every file.
+    #[must_use]
+    pub fn with_files(mut self, mut files: Vec<Hit>, everywhere: Option<&str>) -> Results {
+        let leads = |file: &Hit| {
+            let is_better = |best: &Hit| {
+                // A page that only has the words on it is not what is typed.
+                let is_on_a_page =
+                    matches!(best.target, Target::Setting(_)) && best.matched.is_empty();
+                file.kind < best.kind || is_on_a_page && file.kind == best.kind
+            };
+            file.kind != Kind::Near && self.best.as_ref().is_none_or(is_better)
+        };
+        if files.first().is_some_and(leads) {
+            let file = files.remove(0);
+            if let Some(before) = self.best.replace(file)
+                && let Some(group) = self.group_of(&before.target)
+            {
+                group.insert(0, before);
+            }
+        }
+        self.files = files;
+        self.all_files = everywhere.map(|typed| Hit {
+            target: Target::AllFiles(typed.to_owned()),
+            name: typed.to_owned(),
+            kind: Kind::Start,
+            matched: Vec::new(),
+        });
+        self
+    }
+
+    /// The group that `target` is listed in.
+    fn group_of(&mut self, target: &Target) -> Option<&mut Vec<Hit>> {
+        match target {
+            Target::App(_) | Target::Task { .. } => Some(&mut self.apps),
+            Target::Window(_) => Some(&mut self.windows),
+            Target::Action(_) => Some(&mut self.actions),
+            Target::Setting(_) => Some(&mut self.settings),
+            Target::File(_) => Some(&mut self.files),
+            Target::Sum(_) | Target::AllFiles(_) | Target::Run(_) => None,
+        }
+    }
 }
 
 /// A text as it is searched.
@@ -344,6 +402,8 @@ impl Entry {
             Target::Window(_) => 1,
             Target::Action(_) => 2,
             Target::Setting(_) => 3,
+            // Files are found and put in order elsewhere.
+            Target::File(_) | Target::AllFiles(_) => 4,
         }
     }
 

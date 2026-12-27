@@ -1,31 +1,28 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The paths of the files that DukUI hands over, from the clipboard, a drop
-//! or a window that asks for a folder.
+//! What there is at a path, for a window that waits for the answer.
 
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use dukui::FileRef;
-
-/// The path of `file`, unless it has a name that is no text, which docd
-/// cannot be told.
-#[must_use]
-pub fn of(file: &FileRef) -> Option<String> {
-    // Atlas sees every file by its own path, so it is what leads to it from
-    // the top. No names lead to the top itself, which alone is called "/".
-    if file.name() == "/" {
-        return Some("/".into());
-    }
-    let below = FileRef::at("/").path_of(file)?;
-    Some(format!("/{}", below.as_str()))
-}
-
 /// How long what waits for a size waits for it.
 pub const SOON: Duration = Duration::from_millis(500);
+
+/// How long a window that opens waits to hear of the folder it begins in.
+const AT_ONCE: Duration = Duration::from_millis(50);
+
+/// Whether a folder is at `path`. One on a drive that takes its time to say
+/// so counts as there: the window says what comes of it.
+#[must_use]
+pub fn is_folder(path: &str) -> bool {
+    let (sender, receiver) = mpsc::channel();
+    let path = path.to_owned();
+    thread::spawn(move || sender.send(Path::new(&path).is_dir()));
+    receiver.recv_timeout(AT_ONCE).unwrap_or(true)
+}
 
 /// What the files and folders at `paths` take, in bytes, with everything in
 /// them, or nothing if that is not known after the time `within`: they may
@@ -60,16 +57,15 @@ fn of_all(path: &Path, until: Instant) -> Option<u64> {
 mod tests {
     use std::time::Duration;
 
-    use dukui::FileRef;
-
-    use super::{of, taken};
+    use super::{is_folder, taken};
     use crate::scratch::Scratch;
 
     #[test]
-    fn a_file_has_the_path_it_was_named_by() {
-        for path in ["/a/b c", "/a", "/"] {
-            assert_eq!(of(&FileRef::at(path)).as_deref(), Some(path));
-        }
+    fn a_folder_is_there_and_a_file_is_none() {
+        let scratch = Scratch::new();
+        scratch.write("old/a.txt", "12345");
+        let is = |name| is_folder(&scratch.path(name));
+        assert!(is("old") && !is("old/a.txt") && !is("gone"));
     }
 
     #[test]

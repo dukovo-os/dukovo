@@ -1068,8 +1068,9 @@ mod tests {
         assert!(lines[0].starts_with("NAME  NAMES"), "{table}");
         assert!(lines[0].contains("TRIES") && lines[0].ends_with("WHY"), "{table}");
         assert!(lines[1].starts_with("shop  shop.example, www.shop.example  2  "), "{table}");
-        assert!(lines[1].contains("2027-01-15 08:00:00  2027-01-15 10:00:00  port 80"), "{table}");
-        assert!(lines[2].contains("31     2027-01-15 08:00:00  given up"), "{table}");
+        let [first, next] = [NOW, NOW + 7_200].map(|at| util::local_time(at, "%F %T"));
+        assert!(lines[1].contains(&format!("{first}  {next}  port 80")), "{table}");
+        assert!(lines[2].contains(&format!("31     {first}  given up")), "{table}");
         let why = lines[0].find("WHY").unwrap();
         assert_eq!(lines[1].find("port 80").unwrap(), why);
         assert_eq!(lines[2].find("port 80").unwrap(), why);

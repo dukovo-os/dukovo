@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use file_work::allow::Refused;
+use file_work::apps::{self, Manage, Recent};
 use file_work::ask::{Answer, Ask, Back, Doing, Refusal, Trashed};
 use file_work::plan::{Act, Moment};
 use file_work::said::{Entry, Group, Why};
@@ -27,7 +28,7 @@ use crate::kinds::Kind;
 use crate::language::Language;
 use crate::names::Name;
 use crate::order::{Column, Order};
-use crate::scratch::Scratch;
+use crate::scratch::{Scratch, said};
 use crate::work::played::Played;
 
 /// How long a test waits for what is to come, however busy the machine is.
@@ -112,6 +113,7 @@ impl Window {
             Told::Phase(phase) => self.phases.push(phase.clone()),
             Told::Facts(there, of) => self.facts.push((*there, *of)),
             Told::About(may, room) => self.about = Some((*may, *room)),
+            Told::Search(_) => {}
         }
     }
 
@@ -144,7 +146,8 @@ fn a_small_folder_comes_in_one_piece_with_its_facts() {
     assert_eq!(window.pieces, [3]);
     assert_eq!(window.size("notes.txt"), Some(12));
     let notes = &window.rows["notes.txt"];
-    assert_eq!((notes.what, notes.kind, notes.hidden), (What::File, Kind::Text, false));
+    assert_eq!((notes.what, notes.hidden), (What::File, false));
+    assert_eq!(said(&notes.kind.words()), "Text document");
     assert!(notes.facts.as_ref().unwrap().seen.is_some());
     assert!(window.rows[".profile"].hidden);
     assert_eq!(window.rows["photos"].kind, Kind::Folder);
@@ -274,8 +277,12 @@ fn a_downloaded_script_is_marked_until_it_may_be_run() {
     let downloaded = |window: &Window, name: &str| window.rows[name].access().unwrap().downloaded;
     assert!(downloaded(&window, "get.sh"));
     assert!(!downloaded(&window, "page.html"));
+    // The right to run is not a yes: an archive or a copy brings it too.
     fs::set_permissions(folder.path("get.sh"), Permissions::from_mode(0o755)).unwrap();
-    window.until("the right to run", |window| !downloaded(window, "get.sh"));
+    window.until("the right to run", |window| window.rows["get.sh"].runs());
+    assert!(downloaded(&window, "get.sh"));
+    file_types::marks::trust(fs::File::open(folder.path("get.sh")).unwrap()).unwrap();
+    window.until("the yes", |window| !downloaded(window, "get.sh"));
 }
 
 #[test]
@@ -480,8 +487,15 @@ fn the_trash_is_what_docd_says_with_the_names_things_had() {
     assert_eq!(window.rows["/nowhere/files/b"].size(), Some(7), "and docd says how large it is");
     // Something was put back: docd says that another act is the last, and
     // is asked again.
-    let doing =
-        Doing { id: 2, act: Act::PutBack, count: 1, first: "b".into(), from: None, to: None };
+    let doing = Doing {
+        id: 2,
+        act: Act::PutBack,
+        count: 1,
+        first: "b".into(),
+        from: None,
+        to: None,
+        client: None,
+    };
     played.answer(back, Answer::Back(Box::new(Back { undo: Some(doing), redo: None })));
     let trash = played.asked_for(&Ask::Trash);
     let rows = vec![trashed(&at, Some("/users/dana/a.txt"))];
@@ -492,6 +506,46 @@ fn the_trash_is_what_docd_says_with_the_names_things_had() {
     let trash = played.asked_for(&Ask::Trash);
     played.answer(trash, Answer::Trashed(Group { rows: Vec::new(), more: false }));
     window.until("an empty Trash", |window| window.rows.is_empty());
+}
+
+#[test]
+fn recent_files_are_those_docd_says_that_are_there_and_no_folders() {
+    let folder = Scratch::new();
+    folder.write("a.txt", "12345");
+    folder.write("b.txt", "1");
+    fs::create_dir(folder.path("sub")).unwrap();
+    let ask = Ask::Manage(Manage::Recent { since: None });
+    let used = |names: &[(&str, i64)]| {
+        let rows = names.iter().map(|&(name, at)| Recent {
+            path: folder.path(name),
+            at: Moment(at, 0),
+            times: 1,
+            app: None,
+        });
+        Answer::App(apps::Answer::Recent(Group { rows: rows.collect(), more: false }))
+    };
+    let mut played = Played::new();
+    let mut window = Window::of(Source::Recent(played.docd()), Column::Opened, false);
+    played.accept();
+    let follows = played.asked_for(&Ask::Manage(Manage::Recents));
+    let recent = played.asked_for(&ask);
+    played.answer(follows, Answer::App(apps::Answer::Recents));
+    played.answer(recent, used(&[("a.txt", 50), ("sub", 40), ("gone.txt", 30)]));
+    window.until_ready();
+    let row = &window.rows[&*folder.path("a.txt")];
+    assert_eq!((&*row.name, row.size()), ("a.txt", Some(5)));
+    assert_eq!(row.opened, Some(Box::new(Moment(50, 0))));
+    assert_eq!(window.rows.len(), 1);
+    // Another file is opened.
+    played.answer(follows, Answer::App(apps::Answer::Recents));
+    let recent = played.asked_for(&ask);
+    played.answer(recent, used(&[("b.txt", 60), ("a.txt", 50)]));
+    window.until("the second file", |window| window.rows.len() == 2);
+    // One of them goes, and docd says nothing of it.
+    folder.remove("a.txt");
+    let recent = played.asked_for(&ask);
+    played.answer(recent, used(&[("b.txt", 60), ("a.txt", 50)]));
+    window.until("the row that went", |window| window.rows.len() == 1);
 }
 
 #[test]

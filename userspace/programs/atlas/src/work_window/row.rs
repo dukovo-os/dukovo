@@ -14,7 +14,6 @@ use super::block::Block;
 use super::left::LeftOut;
 use super::{Note, WorkCommand, WorkWindow, details, left, separator_line};
 use crate::common::Common;
-use crate::look::{Inset, toned};
 
 /// The most a bar shows of work that is not over: it is full only when the
 /// work is done, and then it is gone.
@@ -28,7 +27,7 @@ impl WorkWindow {
         let unknown = Note::default();
         let note = self.notes.get(&job).unwrap_or(&unknown);
         let state = words::state(row, common.places());
-        let state = toned(state, TextStyle::body().size(13.5), Token::Instruction);
+        let state = text(state).style(TextStyle::body().size(13.5)).color(Token::Instruction);
         let bar = bar_of(row).map(|(done, held)| {
             progress(done.min(MOST)).paused(held).into_element().width(Length::Fill)
         });
@@ -47,7 +46,7 @@ impl WorkWindow {
                 .spacing(Space::Tight),
             under(row, note, &common),
         ];
-        let content = Inset::of(10.0, 14.0).around(content.spacing(Space::Related));
+        let content = content.spacing(Space::Related).padding(Inset::of(10.0, 14.0));
         let content = col![content, separator_line()].spacing(0.0);
         Block::holding(job, doing, content)
     }
@@ -58,7 +57,11 @@ impl WorkWindow {
 fn bar_of(row: &Row) -> Option<(f64, bool)> {
     let held = match row.state {
         State::Ended(_) | State::CutOff => return None,
-        State::Paused | State::Held { .. } | State::Before(_) | State::Clashes(_) => true,
+        State::Paused
+        | State::Held { .. }
+        | State::Before(_)
+        | State::Clashes(_)
+        | State::Locked { .. } => true,
         State::Waiting | State::Running | State::Stopping | State::Asking => false,
     };
     Some((f64::from(work::jobs::progress(row).unwrap_or(0.0)), held))
@@ -105,7 +108,7 @@ fn buttons(row: &Row, left: &LeftOut) -> impl Iterator<Item = WorkCommand> {
         State::Waiting => both(say(Saying::First, t!("atlas-work-first"))),
         State::Paused => both(go(t!("atlas-work-go"))),
         State::Before(limits) => both(go(past(limits))),
-        State::Clashes(_) => both(WorkCommand::Answer(job)),
+        State::Clashes(_) | State::Locked { .. } => both(WorkCommand::Answer(job)),
         State::Held { why: Why::ServerGone, by_itself: true, .. } => {
             both(go(t!("atlas-work-try-now")))
         }

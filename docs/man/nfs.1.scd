@@ -72,13 +72,19 @@ server gives, when an account here has it. The kernel checks them, as
 the server does again. Files, folders, symbolic and hard links, FIFOs
 and sockets are made on the server; device nodes are not.
 
-What is asked of the kernel is answered for a second: another client's
-change shows after it. Data written is the server's at once, and on its
-disk after *fsync*(2), or once nfs has it committed, past 16 MiB or when
-the kernel lets the file go; nfs keeps it until then, and writes it
-again if the server restarts before. A server that restarts, or a network that drops
-for a while, is connected again as the folder is used. Locks are this
-machine's alone: other clients do not see them.
+What a file is, as the server told it, is kept for a second, and what a
+listing told of its files while they are looked at, 10 seconds at most.
+A file read from front to back is read ahead, and what was read is good
+for 10 seconds. Another client's change shows after these times.
+
+Data written is the server's at once, and on its disk after *fsync*(2),
+or once nfs has it committed, past 16 MiB or when the kernel lets the
+file go; nfs keeps it until then, and writes it again if the server
+restarts before. If a *soft* mount cannot reach the server as a file is
+let go, nfs keeps the file's data, and commits it as the folder is next
+used or as it is unmounted. A server that restarts, or a network that
+drops for a while, is connected again as the folder is used. Locks are
+this machine's alone: other clients do not see them.
 
 # OPTIONS
 

@@ -42,7 +42,7 @@ pub(super) fn set_mode(_file: &File, _mode: Mode) -> io::Result<()> {
 
 /// Makes the file `path`, which must not be there.
 pub(super) fn create_new(path: &Path, _private: bool) -> io::Result<File> {
-    OpenOptions::new().write(true).create_new(true).open(path)
+    OpenOptions::new().read(true).write(true).create_new(true).open(path)
 }
 
 /// Windows opens no folder as a file; a name that a power cut takes from a

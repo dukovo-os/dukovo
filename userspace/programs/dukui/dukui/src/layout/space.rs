@@ -4,9 +4,13 @@
 //! The spacing grid (section 11.4 of the design) and where an element sits
 //! in the room it is given (sections 11.3 and 11.5).
 
+use std::fmt;
+
+use dukui_render::geometry::{Rect, Size, Vector};
 use dukui_tokens::Resolved;
 
 use crate::style::token_size;
+use crate::window_tree::env::Direction;
 
 /// Names a size of the spacing grid by its use. Each is a `space.*` token, so a theme may set it
 /// apart from the others.
@@ -75,6 +79,131 @@ impl From<Space> for Gap {
 impl From<f64> for Gap {
     fn from(px: f64) -> Gap {
         Gap::Px(px)
+    }
+}
+
+/// Gives the room on each side of an element's content, for `.padding(..)`: the same all round
+/// from a [`Space`] or a number of logical pixels, or by side.
+///
+/// ```
+/// # use dukui::prelude::*;
+/// let row = Inset::of(4.0, Space::Related);
+/// let under_a_heading = row.top(12.0);
+/// let indented = Inset::default().start(Space::Indent);
+/// ```
+#[derive(Clone, Copy, PartialEq)]
+pub struct Inset {
+    top: Gap,
+    end: Gap,
+    bottom: Gap,
+    start: Gap,
+}
+
+impl Inset {
+    /// `across` above and below, and `along` where a line of text begins and
+    /// where it ends.
+    #[must_use]
+    pub fn of(across: impl Into<Gap>, along: impl Into<Gap>) -> Inset {
+        let (across, along) = (across.into(), along.into());
+        Inset { top: across, end: along, bottom: across, start: along }
+    }
+
+    /// The same with `room` above.
+    #[must_use]
+    pub fn top(self, room: impl Into<Gap>) -> Inset {
+        Inset { top: room.into(), ..self }
+    }
+
+    /// The same with `room` where a line of text ends.
+    #[must_use]
+    pub fn end(self, room: impl Into<Gap>) -> Inset {
+        Inset { end: room.into(), ..self }
+    }
+
+    /// The same with `room` below.
+    #[must_use]
+    pub fn bottom(self, room: impl Into<Gap>) -> Inset {
+        Inset { bottom: room.into(), ..self }
+    }
+
+    /// The same with `room` where a line of text begins.
+    #[must_use]
+    pub fn start(self, room: impl Into<Gap>) -> Inset {
+        Inset { start: room.into(), ..self }
+    }
+
+    /// The room in logical pixels in `tokens`.
+    pub(crate) fn px(self, tokens: &Resolved) -> Sides {
+        let side = |gap: Gap| gap.px(tokens);
+        Sides {
+            top: side(self.top),
+            end: side(self.end),
+            bottom: side(self.bottom),
+            start: side(self.start),
+        }
+    }
+}
+
+/// No room on any side.
+impl Default for Inset {
+    fn default() -> Inset {
+        Inset::from(0.0)
+    }
+}
+
+impl<G: Into<Gap>> From<G> for Inset {
+    fn from(all_round: G) -> Inset {
+        let all_round = all_round.into();
+        Inset::of(all_round, all_round)
+    }
+}
+
+/// One that is the same all round is written as that, for the inspector.
+impl fmt::Debug for Inset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Inset { top, end, bottom, start } = self;
+        if [end, bottom, start].into_iter().all(|side| side == top) {
+            return top.fmt(f);
+        }
+        f.debug_struct("Inset")
+            .field("top", top)
+            .field("end", end)
+            .field("bottom", bottom)
+            .field("start", start)
+            .finish()
+    }
+}
+
+/// An [`Inset`] in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Sides {
+    pub(crate) top: f64,
+    pub(crate) end: f64,
+    pub(crate) bottom: f64,
+    pub(crate) start: f64,
+}
+
+impl Sides {
+    /// The room at both sides, and that above and below.
+    pub(crate) fn both(self) -> Size {
+        Size::new(self.start + self.end, self.top + self.bottom)
+    }
+
+    /// What is left of `outer` inside it, for content that runs along
+    /// `direction`.
+    pub(crate) fn inside(self, outer: Rect, direction: Direction) -> Rect {
+        let left = match direction {
+            Direction::LeftToRight => self.start,
+            Direction::RightToLeft => self.end,
+        };
+        let both = self.both();
+        Rect::new(
+            outer.origin + Vector::new(left, self.top),
+            Size::new(
+                (outer.width() - both.width).max(0.0),
+                (outer.height() - both.height).max(0.0),
+            ),
+        )
     }
 }
 

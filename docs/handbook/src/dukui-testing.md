@@ -25,8 +25,10 @@ role and a name. A name that is not found fails with a list of what is there.
 ```
 
 `click`, `double_click`, `right_click`, `press` and `type_text` act as the
-person does. `within` looks inside one element, and `run(command)` sends a
-command without a control.
+person does. `within` looks inside one element, `find_nth` gives one of several
+with the same name, and `run(command)` sends a command without a control.
+`has` says whether an element is there, for a test that waits for something
+from outside.
 
 ## Time and waiting
 

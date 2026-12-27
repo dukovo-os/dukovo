@@ -85,8 +85,8 @@ impl ListWidget {
         let height = if room.max.height.is_finite() {
             height
         } else {
-            let held = self.across.count.min(self.snapshot_items());
-            let cells = self.across.step * held as f64 - gap;
+            let held = self.whole.count.min(self.snapshot_items());
+            let cells = self.whole.step * held as f64 - gap;
             (cells + self.track + 2.0 * self.inset).max(room.min.height)
         };
         self.viewport = Size::new(height, width);
@@ -197,7 +197,7 @@ impl ListWidget {
         let length = self.entries.estimate() * columns as f64 - self.sideways.after;
         let scrolls = length + 2.0 * self.inset > size.width + SLACK;
         self.track = if scrolls && !self.touchpad { TRACK } else { 0.0 };
-        self.across = Across::stacked(cell, gap, tall - self.track);
+        self.whole = Across::stacked(cell, gap, tall - self.track);
         self.split_rows();
     }
 }

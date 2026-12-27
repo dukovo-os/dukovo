@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! AI clients for the boot test `dukui-actions`: `window-test mcp SCRIPT`
+//! AI clients for the boot tests `dukui-actions` and, with the scripts of
+//! [`mcp_files`](crate::mcp_files), `atlas-client`: `window-test mcp SCRIPT`
 //! starts `actions mcp` with pipes and is one MCP client of actionsd(8),
 //! of the protocol of 2025-11-25, with its handshake, and of 2026-07-28,
 //! where each request says who asks.
@@ -30,7 +31,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use window_test::Outcome;
 
-use crate::{TURN, ensure, say_in_log, write};
+use crate::{TURN, ensure, mcp_files, say_in_log, write};
 
 /// The thread's name, with which the log starts the lines.
 const NAME: &str = "mcp";
@@ -49,6 +50,9 @@ const LEGACY: &str = "2025-11-25";
 
 /// How long an answer or a signal is waited for: longer than a card shows.
 const LIMIT: Duration = Duration::from_secs(150);
+
+/// The app's name.
+const NAMED: &str = "Notes";
 
 /// The resource the app's list of notes is read at.
 const NOTES: &str = "dukovo://notes/note.list";
@@ -266,12 +270,12 @@ impl Peer {
 }
 
 /// The text of a tool's result.
-fn text(result: &Value) -> &str {
+pub fn text(result: &Value) -> &str {
     result["content"][0]["text"].as_str().unwrap_or_default()
 }
 
 /// What a tool that was to do its work answered.
-fn done(result: &Value) -> Outcome<&Value> {
+pub fn done(result: &Value) -> Outcome<&Value> {
     ensure(result["isError"] != true, || format!("the tool failed: {}", text(result)))?;
     Ok(&result["structuredContent"])
 }
@@ -285,7 +289,7 @@ fn undone_by(result: &Value) -> Outcome {
 }
 
 /// Fails unless the tool refused with `why`.
-fn refused(result: &Value, why: &str) -> Outcome {
+pub fn refused(result: &Value, why: &str) -> Outcome {
     ensure(result["isError"] == true && text(result) == why, || {
         format!("not refused with \"{why}\": {result}")
     })
@@ -318,16 +322,18 @@ impl Signals {
     }
 }
 
-/// `request_access`, which asks the person when the client has no grant.
-fn asks_for_notes(peer: &mut Peer) -> Outcome {
-    let number = peer.calls("request_access", json!({"app": "notes"}))?;
-    let result = peer.told(number)?;
-    ensure(text(&result).starts_with("You may use Notes"), || format!("no access: {result}"))
+/// `request_access` to the app `name`, which asks the person when the client
+/// has no grant.
+pub fn asks_for(peer: &mut Peer, name: &str) -> Outcome {
+    let result = command(peer, "request_access", json!({"app": name}))?;
+    ensure(text(&result).starts_with(&format!("You may use {name}")), || {
+        format!("no access: {result}")
+    })
 }
 
 /// A call of the app's command `tool`, which the person answers, or which
 /// needs no answer.
-fn command(peer: &mut Peer, tool: &str, arguments: Value) -> Outcome<Value> {
+pub fn command(peer: &mut Peer, tool: &str, arguments: Value) -> Outcome<Value> {
     let number = peer.calls(tool, arguments)?;
     peer.told(number)
 }
@@ -337,7 +343,7 @@ fn pin(note: u32, pinned: bool) -> Value {
 }
 
 /// A call that the person is asked about, which the host hears of first.
-fn asked(peer: &mut Peer, action: &str, tool: &str, arguments: Value) -> Outcome<Value> {
+pub fn asked(peer: &mut Peer, action: &str, tool: &str, arguments: Value) -> Outcome<Value> {
     write(&format!("asks {action}"));
     command(peer, tool, arguments)
 }
@@ -375,7 +381,7 @@ fn first(signals: &Signals) -> Outcome {
     own.sort();
     ensure(own == ["apps", "call", "request_access"], || format!("tools: {own:?}"))?;
     write("asks for notes");
-    asks_for_notes(&mut legacy)?;
+    asks_for(&mut legacy, NAMED)?;
     legacy.notification("notifications/tools/list_changed", |_| true)?;
     let tools = legacy.tools()?;
     ensure(tools.iter().any(|tool| tool == "notes_note_list"), || format!("tools: {tools:?}"))?;
@@ -606,7 +612,7 @@ fn asker(signals: &Signals) -> Outcome {
 fn again(signals: &Signals) -> Outcome {
     let mut peer = Peer::start(Era::Legacy)?;
     write("asks again after the restart");
-    asks_for_notes(&mut peer)?;
+    asks_for(&mut peer, NAMED)?;
     let result = command(&mut peer, "notes_note_list", json!({}))?;
     done(&result)?;
     write("answered with the window minimized");
@@ -618,7 +624,7 @@ fn again(signals: &Signals) -> Outcome {
     let why = peer.response(number)?.err().ok_or("the tool is still there")?;
     ensure(why == "Unknown tool", || format!("after remove: {why}"))?;
     write("asks again after remove");
-    asks_for_notes(&mut peer)?;
+    asks_for(&mut peer, NAMED)?;
     write("has the app again");
     asked_to_send(&mut peer, "eighth")?;
     write("sent once the no was taken back");
@@ -666,14 +672,16 @@ fn knock(path: &Path) -> Outcome {
 pub fn run(words: &[&str]) -> Outcome {
     say_in_log(NAME)?;
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    let signals = Signals::in_folder(PathBuf::from(home));
+    let home = PathBuf::from(home);
+    let signals = Signals::in_folder(home.clone());
     match words {
         ["first"] => first(&signals),
         ["asker"] => asker(&signals),
         ["again"] => again(&signals),
+        ["files"] => mcp_files::works(&signals, &home),
         ["direct"] => direct(),
         ["knock", path] => knock(Path::new(path)),
-        _ => Err("usage: window-test mcp first|asker|again|direct|knock PATH".to_owned()),
+        _ => Err("usage: window-test mcp first|asker|again|files|direct|knock PATH".to_owned()),
     }
 }
 

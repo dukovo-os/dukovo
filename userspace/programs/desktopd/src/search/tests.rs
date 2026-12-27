@@ -106,6 +106,8 @@ fn index(apps: &[Launcher]) -> Index {
             arguments: Vec::new(),
             task_arguments: std::collections::BTreeMap::new(),
             pages: Vec::new(),
+            links: None,
+            app: None,
         })
         .collect();
     Index::new(&Apps::join(apps, &system, &[], &language), &language)
@@ -137,6 +139,8 @@ fn key(target: &Target) -> String {
         Target::Run(line) => line.clone(),
         Target::Sum(value) => format!("={value}"),
         Target::Setting(page) => format!("setting:{page}"),
+        Target::File(path) => format!("file:{path}"),
+        Target::AllFiles(typed) => format!("files:{typed}"),
     }
 }
 
@@ -446,4 +450,57 @@ fn a_page_that_matches_better_than_every_app_is_the_best() {
     let results = index.search("display", &[], &usage("pages-stay"), NOW, '.');
     assert_eq!(results.best.unwrap().target, Target::Setting("display".into()));
     assert!(results.apps.is_empty());
+}
+
+/// A file of this name that matches so.
+fn file(name: &str, kind: Kind) -> Hit {
+    Hit { target: Target::File(name.into()), name: name.into(), kind, matched: Vec::new() }
+}
+
+#[test]
+fn a_file_is_the_best_match_only_where_its_name_matches_better() {
+    let index = made_up();
+    let usage = usage("search-files");
+    let best = |query: &str, kind: Kind| {
+        let found = index.search(query, &[], &usage, NOW, '.');
+        let results = found.with_files(vec![file("a", kind), file("b", kind)], Some(query));
+        let files: Vec<String> = results.files.iter().map(|hit| hit.name.clone()).collect();
+        (results.best.unwrap().name, files.concat())
+    };
+    let said = |name: &str, files: &str| (name.to_owned(), files.to_owned());
+    // An app comes before a file that matches as well.
+    assert_eq!(best("calc", Kind::Start), said("Calculator", "ab"));
+    // "lend" is in the middle of the calendar's name.
+    assert_eq!(best("lend", Kind::Start), said("a", "b"));
+    assert_eq!(best("lend", Kind::Inside), said("Calendar", "ab"));
+    // One letter of the calculator is wrong.
+    assert_eq!(best("calcolator", Kind::Inside), said("a", "b"));
+}
+
+#[test]
+fn what_was_the_best_match_goes_back_to_its_group() {
+    let found = made_up().search("lend", &[], &usage("search-back"), NOW, '.');
+    let results = found.with_files(vec![file("lend.txt", Kind::Start)], None);
+    assert_eq!(results.apps[0].name, "Calendar");
+    assert_eq!((results.files, results.all_files), (Vec::new(), None));
+}
+
+#[test]
+fn a_file_found_by_what_is_inside_it_is_no_best_match() {
+    let results = Results::default().with_files(vec![file("a", Kind::Near)], Some("tax"));
+    assert_eq!((results.best, results.files.len()), (None, 1));
+    assert_eq!(results.all_files.unwrap().target, Target::AllFiles("tax".into()));
+}
+
+#[test]
+fn a_file_comes_before_a_page_that_only_has_the_words_on_it() {
+    let page = Hit { target: Target::Setting("search".into()), ..file("Search", Kind::Start) };
+    let found = Results { best: Some(page.clone()), ..Results::default() };
+    let results = found.with_files(vec![file("tax", Kind::Start)], None);
+    assert_eq!((results.best.unwrap().name, results.settings), ("tax".into(), vec![page.clone()]));
+    #[expect(clippy::single_range_in_vec_init, reason = "it is one range")]
+    let titled = Hit { matched: vec![0..3], ..page };
+    let found = Results { best: Some(titled.clone()), ..Results::default() };
+    let results = found.with_files(vec![file("tax", Kind::Start)], None);
+    assert_eq!(results.best, Some(titled));
 }

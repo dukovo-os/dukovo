@@ -112,6 +112,7 @@ mod origin;
 pub mod outbound;
 pub mod par;
 mod part;
+pub mod pdf;
 mod permission;
 mod pool;
 mod popover;
@@ -119,7 +120,9 @@ mod power;
 pub mod prelude;
 #[cfg(feature = "preview")]
 mod preview;
+pub mod print;
 mod query;
+mod quoted;
 mod reconcile;
 pub mod recording;
 pub mod render;
@@ -208,9 +211,9 @@ pub use controls::{
     CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Link, Mark, Meter, NextKeys, NumberField,
     Picture, Presence, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, Toggle,
     TokenField, TokenLook, Words, avatar, avatar_stack, button, calendar, canvas, card, choice,
-    choices, combo_field, double_tap_at, image, keys_label, link, meter, next_keys, number_field,
-    password_field, pen_gesture, progress, search_field, slider, status_page, stepper, swatch,
-    text, text_area, text_editor, text_field, toggle, token_field,
+    choices, combo_field, double_tap_at, facts, image, keys_label, link, meter, next_keys,
+    number_field, password_field, pen_gesture, progress, search_field, slider, status_page,
+    stepper, swatch, text, text_area, text_editor, text_field, toggle, token_field,
 };
 pub use controls::{
     CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, Page, Tab,
@@ -219,8 +222,12 @@ pub use controls::{
 };
 pub use cx::{Cx, ModelCx, Noting, Recipient, Sending};
 pub use deferred::{Idiom, SizeClass};
-pub use dialog::{Dialog, dialog, task_dialog};
-pub use document::{Edit, EditKind, TextDocument};
+pub use dialog::{Dialog, dialog, sheet, task_dialog};
+pub use document::{
+    Autosave, Doc, DocChange, DocEdit, DocRead, DocState, Document, DocumentError, DocumentReader,
+    DocumentWriter, Edit, EditKind, Loaded, Package, PackageWriter, RecentDocument, StartCommand,
+    StartPage, TextDocument, ToOpen, doc_changes, recent_documents,
+};
 pub use dukui_macros::{
     CommandArg, Commands, QueryValue, Reason, Settings, Stored, allow, library, preview, prompts,
     queries, t, test,
@@ -234,7 +241,9 @@ pub use file::{
 };
 pub use icon::icon;
 pub use keys::{Iter as KeysIter, Keys};
-pub use layout::{Adaptive, Pane, Room, Split, adaptive, col, pane, responsive, row, split, wrap};
+pub use layout::{
+    Adaptive, Inset, Pane, Room, Split, adaptive, col, pane, responsive, row, row_ends, split, wrap,
+};
 pub use memory::TrimLevel;
 pub use model::{Model, Read, Shared};
 pub use network::{Connectivity, Network};
@@ -256,6 +265,7 @@ pub use power::{Power, PowerSource, Thermal};
 #[doc(hidden)]
 pub use preview::native;
 pub use query::{DocumentId, Later, Names, Prompt, Query};
+pub use quoted::Quoted;
 pub use recording::{Played, Recording};
 pub use restore::Restore;
 pub use secret::Secret;
@@ -268,8 +278,8 @@ pub use sorted::{Rebuilding, Sorted};
 pub use standard::{Standard, StandardGroup};
 pub use stored::{Stored, StoredFile, StoredStatus};
 pub use subscription::{
-    Backoff, Connection, Subscription, Subscriptions, at, changed_keys, changes, every, frames,
-    service, watch,
+    Backoff, Connection, Subscription, Subscriptions, after, at, changed_keys, changes, every,
+    frames, service, watch,
 };
 pub use system_event::SystemEvent;
 pub use task::{Priority, Progress, Report, Sender, Spawning, TaskEnd};

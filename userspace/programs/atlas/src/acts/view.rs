@@ -10,6 +10,7 @@ use file_kit::order::{Column, Groups, Order};
 use file_kit::views::{POINTS, View};
 use settings_file::files::Look;
 
+use crate::bring_in::PhotosCommand;
 use crate::common::CommonCommand;
 use crate::kept::KeptCommand;
 use crate::pane::{Pane, PaneId};
@@ -32,7 +33,13 @@ impl Atlas {
                 cx.focus(pane.list());
             }
             pane.show_as(view.clone(), cx);
-            cx.send(&self.common, CommonCommand::Keep(place, view));
+            match &mut self.chooser {
+                // Atlas's own views stay as they are.
+                Some(chooser) => *chooser.view_mut(&place) = view,
+                None => {
+                    cx.send(&self.common, CommonCommand::Keep(place, view));
+                }
+            }
         }
     }
 
@@ -104,6 +111,9 @@ impl Atlas {
     }
 
     pub(super) fn toggle_hidden(&mut self, cx: &mut Cx<Atlas>) {
+        if let Some(search) = self.used().search().cloned() {
+            return self.toggle_hidden_found(&search, cx);
+        }
         let show = !self.shows_hidden();
         self.hidden = Some(show);
         self.halves_mut().iter_mut().for_each(|pane| pane.show_hidden(show, cx));
@@ -125,7 +135,25 @@ impl Atlas {
         cx.send(&self.kept, KeptCommand::Details(show));
     }
 
+    pub(super) fn toggle_preview(&mut self, cx: &mut Cx<Atlas>) {
+        match &mut self.chooser {
+            Some(chooser) => chooser.toggle_preview(),
+            None => {
+                let show = !self.kept.get().preview;
+                cx.send(&self.kept, KeptCommand::Preview(show));
+            }
+        }
+    }
+
+    pub(super) fn toggle_recent_row(&mut self, cx: &mut Cx<Atlas>) {
+        let show = !self.kept.get().home_row;
+        cx.send(&self.kept, KeptCommand::HomeRow(show));
+    }
+
     pub(super) fn select_all(&mut self, cx: &mut Cx<Atlas>) {
+        if self.used().photos.is_some() {
+            self.on_photos(self.used().id(), PhotosCommand::ChooseAll(true), cx);
+        }
         let pane = self.halves_mut().used_mut();
         let all = pane.keys();
         pane.chosen_mut().select_keys(all.iter().cloned());

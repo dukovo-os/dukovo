@@ -42,6 +42,9 @@ impl Component for Flight {
             // ANCHOR: month_year
             text(format::month_year(self.day)).heading(),
             // ANCHOR_END: month_year
+            // ANCHOR: month
+            text(format::month(self.day)),
+            // ANCHOR_END: month
             // ANCHOR: date
             // ANCHOR: DateStyle
             text(format::date(self.day, DateStyle::Long)),
@@ -91,13 +94,14 @@ fn flight() -> Flight {
 
 #[dukui::preview]
 fn date_picture() -> App {
-    shown(flight, 280.0, 300.0)
+    shown(flight, 280.0, 330.0)
 }
 
 #[test]
 fn a_flight_says_when_in_the_person_s_words() {
     let mut app = TestApp::showing(flight());
     app.expect(Role::Label, "June 12, 2026");
+    app.expect(Role::Label, "June");
     app.expect(Role::Label, "Jun 12");
     app.expect(Role::Label, "June 12");
     app.expect(Role::Label, "Friday");

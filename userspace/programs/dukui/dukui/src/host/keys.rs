@@ -1138,6 +1138,9 @@ fn shown_rest(
     if !focus.starts_with(path) {
         held_by(node, path, into);
     }
+    if node.modifiers.still {
+        return;
+    }
     for (index, child) in node.children.iter().enumerate() {
         path.push(index);
         shown_rest(child, tree, focus, path, into);

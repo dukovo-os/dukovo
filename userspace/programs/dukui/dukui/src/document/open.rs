@@ -1,0 +1,1156 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! [`Open`], the model behind each open document (section 21.4 of the
+//! design): the document, and [`Saves`], where it is saved and how that went.
+//! [`Doc`](super::Doc) is the app's handle to it, and the window around the
+//! app's component (`shell.rs`) sends it what the person asks for.
+//!
+//! [`Saving`] decides what is written when, `disk.rs` writes it, and this
+//! takes the results. One write runs at a time. A new value takes the old
+//! one's place in one function, [`Open::put`], as a step that can be undone.
+
+use std::cell::Cell;
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use file_work::versions::Kept;
+use serde::Serialize;
+
+use super::contract::{Autosave, Document, DocumentError, Loaded};
+use super::disk::{self, Done, Found, Job, Moved, NotInFile, NotWritten, Target, Turns};
+use super::doc::{DocChange, DocState};
+use super::drafts::{About, Draft, Drafts, Tells};
+use super::keeper::{self, Keep};
+use super::saving::{Hold, Rules, Save, Saving, To};
+use crate::command::{AnyCommand, Attributes};
+use crate::component::Declare;
+use crate::cx::ModelCx;
+use crate::file::Stamp;
+use crate::subscription::{Subscriptions, at};
+use crate::{
+    Carried, Commands, DateTime, FileErrorKind, FileKind, FileRef, Model, ModelCommands, Text, log,
+};
+
+/// How long a copy of a document may take on the thread that draws the
+/// windows, before a debug build says so.
+const LONG_COPY: Duration = Duration::from_millis(1);
+
+/// What a command changed, as the model's subscribers hear it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub(super) enum Touched {
+    /// The document, by a window that holds it.
+    Content,
+    /// The document, by DukUI.
+    Replaced(#[serde(skip)] DocChange),
+    /// Where it is saved, or how that went.
+    Status,
+    /// It did not go on with the file that the person chose ([`NotAs`]).
+    NotSavedAs,
+}
+
+/// A document in a command, which equals its own copies alone.
+pub(crate) struct Held<T> {
+    value: T,
+    number: u64,
+}
+
+impl<T> Held<T> {
+    pub(super) fn into_value(self) -> T {
+        self.value
+    }
+
+    pub(super) fn new(value: T) -> Held<T> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Held { value, number: NEXT.fetch_add(1, Ordering::Relaxed) }
+    }
+}
+
+impl<T: Clone> Clone for Held<T> {
+    fn clone(&self) -> Held<T> {
+        Held { value: self.value.clone(), number: self.number }
+    }
+}
+
+impl<T> PartialEq for Held<T> {
+    fn eq(&self, other: &Held<T>) -> bool {
+        self.number == other.number
+    }
+}
+
+impl<T> fmt::Debug for Held<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Held({})", self.number)
+    }
+}
+
+/// What happens to an open document.
+#[derive(Clone)]
+pub(crate) enum Act<T> {
+    /// A window changed it.
+    Edited,
+    /// It is what it was before a step that is undone, or after one that is
+    /// done again.
+    Put(Held<T>),
+    /// The person took this earlier version back, of which this could not be
+    /// read.
+    Restore(Held<T>, Option<Text>),
+    /// What waited is written.
+    Due,
+    /// Its window closes, and what no write has taken is written now.
+    Keep,
+    /// The person went to another window.
+    Left,
+    /// The person pressed Save.
+    Save,
+    /// It goes on with this file, which is written over, and which may lose
+    /// what its kind cannot hold if this says so.
+    SaveAs(FileRef, bool),
+    Went(Carried<Done>),
+    /// Something happened to its file.
+    Look,
+    Looked(Option<Stamp>, Carried<Looked<T>>),
+    /// The file has another name or another place now.
+    Moved(Moved),
+    /// The person keeps their own of two changes.
+    KeepMine,
+    /// The person takes the file's.
+    UseTheirs,
+    Took(Carried<Result<Found<T>, NotTaken>>),
+    /// The file may lose what its kind cannot hold.
+    Flatten,
+    /// The person lets go of what is not in the file.
+    LeaveOut,
+    /// That is a version now, or it is not, for this reason, and the person
+    /// was not told.
+    LeftOut(Result<(), Text>),
+    /// The disk's work is done, and nobody waits for it.
+    Done,
+    /// The person chose this in Settings.
+    Manner(Manner),
+}
+
+/// What became of a document's file.
+pub(crate) enum Looked<T> {
+    Same,
+    Changed(Box<Found<T>>),
+    /// It is no longer in its folder.
+    Gone {
+        in_trash: bool,
+    },
+    Unread(DocumentError),
+}
+
+impl<T: Document> Looked<T> {
+    /// Looks at `file`, which was `stamp`.
+    fn at(file: &FileRef, stamp: Option<Stamp>) -> Looked<T> {
+        match file.stamp() {
+            Ok(now) if Some(now) == stamp => Looked::Same,
+            Ok(_) => match disk::read(file) {
+                Ok(found) => Looked::Changed(Box::new(found)),
+                Err(error) => Looked::Unread(error),
+            },
+            Err(error) if error.kind() == FileErrorKind::NotFound => {
+                Looked::Gone { in_trash: file.is_in_trash() }
+            }
+            Err(error) => Looked::Unread(DocumentError::of_file(error)),
+        }
+    }
+}
+
+/// Why the document did not become what its file holds.
+pub(crate) enum NotTaken {
+    /// The person's own would be lost, since it is no version, for this
+    /// reason.
+    NotKept(Text),
+    Unread(DocumentError),
+}
+
+/// Why the document did not go on with the file that the person chose.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum NotAs {
+    /// A file of this kind cannot hold all of it.
+    Unfit(FileRef, FileKind),
+    Failed(Text),
+}
+
+/// What the person chose for every document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Manner {
+    /// Whether documents save by themselves.
+    pub(crate) in_place: bool,
+    /// Whether those saved by hand are written as the person goes to another
+    /// window.
+    pub(crate) on_leaving: bool,
+}
+
+impl Default for Manner {
+    fn default() -> Manner {
+        Manner { in_place: true, on_leaving: false }
+    }
+}
+
+/// What a document's window gives it to be saved with.
+#[derive(Clone)]
+pub(super) struct Means {
+    pub(super) manner: Manner,
+    /// None in a private window, which leaves nothing behind.
+    pub(super) drafts: Option<Drafts>,
+    pub(super) keeper: Option<Arc<dyn Keep>>,
+    /// The new draft's ID.
+    pub(super) id: String,
+}
+
+impl Means {
+    /// What tells of the drafts, if anybody hears of them.
+    fn tells(&self) -> Option<Tells> {
+        let (drafts, keeper) = (self.drafts.clone()?, self.keeper.clone()?);
+        Some(Tells { drafts, keeper })
+    }
+}
+
+/// Why a document could not be written where it should be.
+pub(super) struct Trouble {
+    pub(super) reason: Text,
+    /// The app's command that puts it right.
+    pub(super) fix: Option<Box<dyn AnyCommand>>,
+    /// Whether the draft has the document.
+    pub(super) in_draft: bool,
+    pub(super) file: Option<FileErrorKind>,
+}
+
+/// Where a document is saved, and how that went.
+pub(super) struct Saves {
+    pub(super) saving: Saving,
+    pub(super) file: Option<FileRef>,
+    /// What the file is written as; none for one that can be read alone.
+    pub(super) kind: Option<FileKind>,
+    /// Which untitled document it is, counted from 1.
+    pub(super) number: u32,
+    /// When the file was written last.
+    pub(super) written: Option<DateTime>,
+    pub(super) trouble: Option<Trouble>,
+    /// What of the file could not be read.
+    pub(super) lossy: Option<Text>,
+    /// Whether the file is in the Trash, for one that is gone.
+    pub(super) in_trash: bool,
+    /// When another program wrote the file, for a conflict.
+    pub(super) theirs: Option<DateTime>,
+    /// How the last Save As went, if it went wrong.
+    pub(super) not_as: Option<NotAs>,
+    /// Why no version was kept of what the person left out.
+    unkept: Option<Text>,
+    means: Means,
+    pub(super) turns: Turns,
+    stamp: Option<Stamp>,
+    /// What the file was before its window moved it last, and after that.
+    moved: Option<(Stamp, Stamp)>,
+    /// Whether it moved since the write under way began.
+    moved_meanwhile: bool,
+    draft: Option<Draft>,
+    /// Whether the document wrote its file since it was opened.
+    begun: bool,
+    /// The file that Save As writes now.
+    writes_as: Option<FileRef>,
+    /// The one it writes once the write under way is done, and whether that
+    /// may lose what its kind cannot hold.
+    then_as: Option<(FileRef, bool)>,
+    /// The file changed while it was being written.
+    look_again: bool,
+    /// The person wants what is on the disk written over.
+    over: bool,
+}
+
+impl Saves {
+    fn new(means: Means, rules: Rules, file: Option<FileRef>) -> Saves {
+        Saves {
+            saving: Saving::new(rules, file.is_some()),
+            file,
+            kind: None,
+            number: 1,
+            written: None,
+            trouble: None,
+            lossy: None,
+            in_trash: false,
+            theirs: None,
+            not_as: None,
+            unkept: None,
+            turns: Turns::default(),
+            stamp: None,
+            moved: None,
+            moved_meanwhile: false,
+            draft: means.drafts.as_ref().map(|drafts| drafts.draft(&means.id)),
+            means,
+            begun: false,
+            writes_as: None,
+            then_as: None,
+            look_again: false,
+            over: false,
+        }
+    }
+
+    /// The ID of its draft, for the window that comes back.
+    pub(super) fn draft_id(&self) -> Option<&str> {
+        self.draft.as_ref().map(Draft::id)
+    }
+
+    fn state(&self) -> DocState {
+        if self.saving.hold() == Some(Hold::Conflict) {
+            DocState::Conflict
+        } else if self.saving.writes_file() {
+            DocState::Saving
+        } else if self.saving.is_edited() {
+            DocState::Edited
+        } else {
+            DocState::Saved
+        }
+    }
+
+    /// The file to write now, with the version to keep of it before that.
+    fn target(&self, by_person: bool, after_rest: bool, versions: bool) -> Option<Target> {
+        let before = if self.over {
+            Some(Kept::LeftOut)
+        } else if !self.begun {
+            Some(Kept::Opened)
+        } else {
+            after_rest.then_some(Kept::Resumed)
+        };
+        let file = self.file.clone()?;
+        let stamp = self.stamp.filter(|_| !self.over);
+        Some(Target {
+            previous: stamp.map(|stamp| (file.clone(), stamp)),
+            file,
+            kind: self.kind?,
+            stamp,
+            moves: Some(self.turns.moves()),
+            keeper: self.means.keeper.clone().filter(|_| versions),
+            before,
+            must_keep: self.over && self.unkept(versions).is_none(),
+            by_person,
+        })
+    }
+
+    /// The file `file` to write instead of the document's own, whatever is
+    /// there.
+    fn other_target(&self, file: FileRef, kind: FileKind, versions: bool) -> Target {
+        let is_same = self.kind.is_some_and(|own| own.is_same(kind));
+        Target {
+            file,
+            kind,
+            stamp: None,
+            moves: None,
+            previous: self.file.clone().zip(self.stamp).filter(|_| is_same),
+            keeper: self.means.keeper.clone().filter(|_| versions),
+            before: Some(Kept::LeftOut),
+            must_keep: false,
+            by_person: true,
+        }
+    }
+
+    /// Why what the file loses would be no version, as far as that is known:
+    /// of a document that has none, or where one could not be kept.
+    fn unkept(&self, versions: bool) -> Option<Text> {
+        let has_none = !versions || self.kind.is_none_or(FileKind::is_package);
+        match &self.unkept {
+            Some(why) => Some(why.clone()),
+            None if has_none => Some(keeper::never()),
+            None => self.means.keeper.is_none().then(keeper::none),
+        }
+    }
+
+    /// The file is `stamp`, as the write or the look that found it says,
+    /// which may have been before it moved.
+    fn takes_stamp(&mut self, stamp: Stamp) {
+        let moved = self.moved.filter(|(was, _)| *was == stamp);
+        self.stamp = Some(moved.map_or(stamp, |(_, now)| now));
+    }
+
+    fn draft_to_write(
+        &self,
+        words: impl Fn(&Text) -> String,
+        name: &Text,
+        detail: Option<&Text>,
+    ) -> Option<(Draft, About)> {
+        let draft = self.draft.clone().filter(|_| self.saving.rules().drafts)?;
+        let about = About {
+            number: self.number,
+            name: words(name),
+            file: self.file.as_ref().map(FileRef::keep),
+            stamp: self.stamp.map(Stamp::keep),
+            detail: detail.map_or_else(String::new, &words),
+            lossy: self.lossy.as_ref().filter(|_| self.saving.is_held_by(Hold::Lossy)).map(&words),
+            ..About::default()
+        };
+        Some((draft, about))
+    }
+
+    /// The file holds the document: it was read from it just now.
+    fn is_as_found(&mut self, stamp: Stamp, written: Option<DateTime>, lossy: Option<Text>) {
+        (self.stamp, self.written) = (Some(stamp), written);
+        self.is_settled();
+        self.saving.is_as_in_file();
+        self.lossy = lossy;
+        if self.lossy.is_some() {
+            self.saving.held(Hold::Lossy);
+        }
+        self.check_file();
+    }
+
+    /// The file holds what the document held, whatever was said of it.
+    fn is_settled(&mut self) {
+        (self.trouble, self.theirs, self.unkept, self.over) = (None, None, None, false);
+    }
+
+    /// Holds a file that may not be written, or that the document has no way
+    /// to write.
+    fn check_file(&mut self) {
+        let Some(file) = &self.file else { return };
+        if !file.may_change() {
+            self.saving.held(Hold::ReadOnly);
+        } else if self.kind.is_none() {
+            self.saving.held(Hold::Unfit);
+        }
+    }
+}
+
+/// An open document.
+pub(crate) struct Open<T> {
+    value: T,
+    /// None for one that is saved nowhere.
+    saves: Option<Saves>,
+    /// Whether a new document had nothing in it at a revision, since looking
+    /// takes a while.
+    was_blank: Cell<Option<(u64, bool)>>,
+}
+
+impl<T: Document> Open<T> {
+    /// `value`, which is saved nowhere.
+    pub(super) fn apart(value: T) -> Open<T> {
+        Open { value, saves: None, was_blank: Cell::default() }
+    }
+
+    /// The new document `value`, untitled number `number`. One that has
+    /// something in it, such as a copy of a version, is `edited`.
+    pub(super) fn untitled(
+        value: T,
+        number: u32,
+        edited: Option<DateTime>,
+        means: Means,
+    ) -> Open<T> {
+        let mut saves = Saves::new(means, rules(&value, Manner::default(), false), None);
+        saves.number = number;
+        if let Some(now) = edited {
+            saves.saving.is_new(now);
+        }
+        Open::with(value, saves)
+    }
+
+    /// What `found` holds of `file`.
+    pub(super) fn of_file(file: FileRef, found: Found<T>, means: Means) -> Open<T> {
+        let Found { loaded: Loaded { document, lossy }, stamp, written } = found;
+        let mut saves = Saves::new(means, rules(&document, Manner::default(), false), None);
+        saves.kind = disk::kind_written::<T>(&file);
+        saves.file = Some(file);
+        saves.is_as_found(stamp, written, lossy);
+        Open::with(document, saves)
+    }
+
+    /// `value`, which its draft `about` holds, with its file, if it has one
+    /// that is there, and what that is now.
+    pub(super) fn of_draft(
+        value: T,
+        about: &About,
+        file: Option<(FileRef, Option<Stamp>)>,
+        means: Means,
+    ) -> Open<T> {
+        let mut saves = Saves::new(means, rules(&value, Manner::default(), false), None);
+        saves.number = about.number.max(1);
+        if let Some((file, now)) = file {
+            saves.kind = disk::kind_written::<T>(&file);
+            saves.file = Some(file);
+            saves.saving.is_as_in_file();
+            let as_it_was = now.is_some() && now.map(Stamp::keep) == about.stamp;
+            saves.stamp = now.filter(|_| as_it_was);
+            match now {
+                None => saves.saving.held(Hold::Gone),
+                Some(_) if !as_it_was => saves.saving.held(Hold::Conflict),
+                Some(_) => saves.check_file(),
+            }
+            if let Some(what) = &about.lossy {
+                saves.lossy = Some(Text::data(what));
+                saves.saving.held(Hold::Lossy);
+            }
+            if !fits(&value, saves.kind) {
+                saves.saving.held(Hold::Unfit);
+            }
+        }
+        saves.saving.is_as_in_draft();
+        Open::with(value, saves)
+    }
+
+    fn with(value: T, saves: Saves) -> Open<T> {
+        let mut open = Open { value, saves: Some(saves), was_blank: Cell::default() };
+        open.set_rules();
+        open
+    }
+
+    pub(super) fn value(&self) -> &T {
+        &self.value
+    }
+
+    pub(super) fn value_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+
+    pub(super) fn saves(&self) -> Option<&Saves> {
+        self.saves.as_ref()
+    }
+
+    pub(super) fn file(&self) -> Option<&FileRef> {
+        self.saves.as_ref()?.file.as_ref()
+    }
+
+    pub(super) fn state(&self) -> DocState {
+        self.saves.as_ref().map_or(DocState::Saved, Saves::state)
+    }
+
+    pub(super) fn name(&self) -> Text {
+        match &self.saves {
+            Some(Saves { file: Some(file), .. }) => Text::from(file.name()),
+            Some(Saves { number, .. }) => untitled(*number),
+            None => untitled(1),
+        }
+    }
+
+    /// The words that a document with no name begins with, if it says any.
+    pub(super) fn first_words(&self) -> Option<String> {
+        self.saves.as_ref().filter(|saves| saves.file.is_none())?;
+        first_words(&self.value.begins_with()?)
+    }
+
+    /// What the person knows it by in a list of drafts.
+    fn known_as(&self) -> Text {
+        let quoted = |words| Text::message("dukui-document-quoted").arg("words", words);
+        self.first_words().map_or_else(|| self.name(), quoted)
+    }
+
+    /// Whether it is a new document with nothing in it, which nobody would
+    /// miss: its file would hold what that of one just made does.
+    pub(super) fn is_blank(&self) -> bool {
+        let Some(saves) = self.saves.as_ref().filter(|saves| saves.file.is_none()) else {
+            return false;
+        };
+        if !saves.saving.is_edited() {
+            return true;
+        }
+        let revision = saves.saving.revision();
+        if let Some((_, was)) = self.was_blank.get().filter(|(looked, _)| *looked == revision) {
+            return was;
+        }
+        let kind = T::writes().into_iter().find(|kind| !kind.is_package());
+        let bytes = |value: &T| disk::bytes(value, kind?).ok();
+        let is = bytes(&self.value).is_some_and(|now| Some(now) == bytes(&T::default()));
+        self.was_blank.set(Some((revision, is)));
+        is
+    }
+
+    /// Why what the person leaves out of the file would not be a version of
+    /// it with all it has, as far as that is known.
+    pub(super) fn unkept(&self) -> Option<Text> {
+        let saves = self.saves.as_ref()?;
+        let unfit = saves.kind.filter(|_| !fits(&self.value, saves.kind)).and_then(short_name);
+        let unfit = unfit.map(|kind| Text::message("dukui-document-unfit").arg("kind", kind));
+        unfit.or_else(|| saves.unkept(self.value.keeps_versions()))
+    }
+
+    /// Takes up what the document and the person say of saving now.
+    fn set_rules(&mut self) {
+        let Some(saves) = &mut self.saves else { return };
+        let rules = rules(&self.value, saves.means.manner, saves.draft.is_some());
+        saves.saving.set_rules(rules);
+    }
+
+    /// The document changed at `now`.
+    fn changed(&mut self, now: DateTime) {
+        let Some(saves) = &mut self.saves else { return };
+        saves.saving.changed(now);
+        self.check_fits(now);
+        self.set_rules();
+    }
+
+    /// Sees whether the file's kind can hold the document.
+    fn check_fits(&mut self, now: DateTime) {
+        let Some(saves) = &mut self.saves else { return };
+        if saves.kind.is_some() {
+            saves.saving.fits(fits(&self.value, saves.kind), now);
+        }
+    }
+
+    /// Puts `value` in the document's place, as a step that can be undone.
+    fn put(&mut self, value: T, change: DocChange, cx: &mut ModelCx<Open<T>>) {
+        let before = std::mem::replace(&mut self.value, value);
+        cx.undo(Act::Put(Held::new(before)));
+        cx.touched(Touched::Replaced(change));
+    }
+
+    /// A copy to write while the person goes on.
+    fn copy(&self) -> T {
+        let began = Instant::now();
+        let copy = self.value.clone();
+        let took = began.elapsed();
+        if took > LONG_COPY {
+            log::debug(format_args!(
+                "a copy of a {} took {took:?}, for which its window stood still: keep what is large \
+                 in a `TextDocument`, an `Image` or an `Arc`",
+                std::any::type_name::<T>()
+            ));
+        }
+        copy
+    }
+
+    /// Begins the write `to`, if there is one.
+    fn begin(&mut self, to: Option<To>, cx: &mut ModelCx<Open<T>>) {
+        cx.touched(Touched::Status);
+        let (Some(to), Some(saves)) = (to, &mut self.saves) else { return };
+        saves.moved_meanwhile = false;
+        let versions = self.value.keeps_versions();
+        let to = match to {
+            To::File { by_person, after_rest } => {
+                saves.target(by_person, after_rest, versions).map(disk::To::File)
+            }
+            // Undo may have taken it back to what the file holds.
+            To::Draft if saves.saving.hold().is_none() => {
+                Some(disk::To::Draft(saves.target(false, false, false)))
+            }
+            To::Draft => Some(disk::To::Draft(None)),
+            To::As => saves.writes_as.clone().and_then(|file| {
+                let kind = disk::kind_written::<T>(&file)?;
+                Some(disk::To::File(saves.other_target(file, kind, versions)))
+            }),
+        };
+        let to = to.unwrap_or_else(|| {
+            log::bug(format_args!("a document was to be written that has no file to write"));
+            disk::To::Draft(None)
+        });
+        let (tells, turns) = (saves.means.tells(), saves.turns.clone());
+        let (name, detail) = (self.known_as(), self.value.summary());
+        let words = |text: &Text| cx.words(text);
+        let saves = self.saves.as_ref();
+        let draft = saves.and_then(|saves| saves.draft_to_write(words, &name, detail.as_ref()));
+        let job = Job { document: self.copy(), to, draft, tells, turns };
+        cx.spawn_blocking(move || job.run(), Act::Went).latest("write");
+    }
+
+    /// Goes on with `file`, once the write under way is done. One of a kind
+    /// that cannot hold the document is written only if it `flattens`.
+    fn save_as(&mut self, file: FileRef, flattens: bool, cx: &mut ModelCx<Open<T>>) {
+        let Some(saves) = &mut self.saves else { return };
+        if saves.saving.is_writing() {
+            saves.then_as = Some((file, flattens));
+            return;
+        }
+        let kind = disk::kind_written::<T>(&file);
+        saves.not_as = match kind {
+            None => Some(NotAs::Failed(Text::message("dukui-document-only-read-kind"))),
+            Some(kind) if !flattens && !fits(&self.value, Some(kind)) => {
+                Some(NotAs::Unfit(file.clone(), kind))
+            }
+            Some(_) => None,
+        };
+        if saves.not_as.is_some() {
+            return cx.touched(Touched::NotSavedAs);
+        }
+        saves.saving.save_as(flattens);
+        saves.writes_as = Some(file);
+        self.begin(Some(To::As), cx);
+    }
+
+    /// Takes how a write went.
+    fn went(&mut self, done: Done, cx: &mut ModelCx<Open<T>>) {
+        let Some(saves) = &mut self.saves else { return };
+        let now = cx.now();
+        let other = saves.writes_as.take();
+        let next = match done {
+            // The document let go of what this wrote.
+            _ if !saves.saving.counts() => saves.saving.wrote(false),
+            Done::InFile { stamp, written } => {
+                saves.begun |= saves.saving.writes_file();
+                if let Some(file) = other {
+                    saves.kind = disk::kind_written::<T>(&file);
+                    (saves.file, saves.lossy) = (Some(file), None);
+                }
+                saves.takes_stamp(stamp);
+                saves.written = written;
+                let next = saves.saving.wrote(true);
+                if saves.saving.is_held_by(Hold::Conflict) {
+                    // Another program wrote it since, and nothing of the
+                    // document's own is left to choose from.
+                    saves.look_again = true;
+                } else {
+                    saves.is_settled();
+                }
+                next
+            }
+            Done::InDraft => saves.saving.wrote(false),
+            Done::NotInFile { why, in_draft } => {
+                let hold = if other.is_some() {
+                    saves.not_as = Some(NotAs::Failed(why.why.reason()));
+                    cx.touched(Touched::NotSavedAs);
+                    None
+                } else {
+                    saves.not_written(why, in_draft)
+                };
+                saves.saving.failed(hold, in_draft, now);
+                None
+            }
+            Done::Nowhere(error) => {
+                saves.trouble = Some(Trouble::of(error, false));
+                saves.saving.failed(Some(Hold::Failed), false, now);
+                None
+            }
+        };
+        let (looks, other) = (std::mem::take(&mut saves.look_again), saves.then_as.take());
+        if next.is_some() {
+            saves.then_as = other;
+            self.begin(next, cx);
+        } else if let Some((file, flattens)) = other {
+            self.save_as(file, flattens, cx);
+        }
+        if looks {
+            self.look(cx);
+        }
+        // What the document was written as may be another kind.
+        self.check_fits(now);
+        self.set_rules();
+        cx.touched(Touched::Status);
+    }
+
+    /// Looks at what is there of the file now.
+    fn look(&mut self, cx: &mut ModelCx<Open<T>>) {
+        let Some(saves) = &mut self.saves else { return };
+        if saves.saving.writes_file() {
+            saves.look_again = true;
+            return;
+        }
+        let Some(file) = saves.file.clone() else { return };
+        let stamp = saves.stamp;
+        cx.spawn_blocking(
+            move || Looked::at(&file, stamp),
+            move |looked| Act::Looked(stamp, looked),
+        )
+        .replacing("look");
+    }
+
+    fn looked(&mut self, stamp: Option<Stamp>, looked: Looked<T>, cx: &mut ModelCx<Open<T>>) {
+        let Some(saves) = &mut self.saves else { return };
+        if saves.saving.writes_file() || saves.stamp != stamp {
+            // The document wrote it meanwhile.
+            return self.look(cx);
+        }
+        match looked {
+            Looked::Same => {
+                // It was away and is there again.
+                if [Hold::Failed, Hold::Gone].iter().any(|&hold| saves.saving.is_held_by(hold)) {
+                    saves.trouble = None;
+                    saves.saving.is_free(cx.now());
+                }
+            }
+            Looked::Changed(found) if saves.saving.is_edited() => {
+                saves.saving.held(Hold::Conflict);
+                (saves.trouble, saves.theirs) = (None, found.written);
+            }
+            Looked::Changed(found) => self.took(*found, DocChange::Reloaded, cx),
+            Looked::Gone { in_trash } => {
+                saves.saving.held(Hold::Gone);
+                (saves.trouble, saves.in_trash) = (None, in_trash);
+            }
+            Looked::Unread(error) => {
+                let in_draft = saves.saving.is_in_draft();
+                let hold = if error.file.is_some() { Hold::Failed } else { Hold::Conflict };
+                saves.saving.held(hold);
+                saves.trouble = Some(Trouble::of(error, in_draft));
+            }
+        }
+        cx.touched(Touched::Status);
+    }
+
+    /// The person chose what the file holds, which was read, or was not.
+    fn took_theirs(&mut self, took: Result<Found<T>, NotTaken>, cx: &mut ModelCx<Open<T>>) {
+        let Some(saves) = &mut self.saves else { return };
+        if !saves.saving.is_held_by(Hold::Conflict) {
+            // They chose their own meanwhile.
+            return;
+        }
+        match took {
+            Ok(found) => return self.took(found, DocChange::Reloaded, cx),
+            Err(NotTaken::NotKept(why)) => saves.unkept = Some(why),
+            Err(NotTaken::Unread(error)) => {
+                let in_draft = saves.saving.is_in_draft();
+                saves.trouble = Some(Trouble::of(error, in_draft));
+            }
+        }
+        cx.touched(Touched::Status);
+    }
+
+    /// The document is what its file holds, as `found`.
+    fn took(&mut self, found: Found<T>, change: DocChange, cx: &mut ModelCx<Open<T>>) {
+        let Found { loaded: Loaded { document, lossy }, stamp, written } = found;
+        self.put(document, change, cx);
+        if let Some(saves) = &mut self.saves {
+            saves.is_as_found(stamp, written, lossy);
+        }
+        self.drop_draft(cx);
+        self.set_rules();
+        cx.touched(Touched::Status);
+    }
+
+    /// Takes the draft away. The next has a folder of its own, so that it
+    /// does not matter when this one's is gone.
+    fn drop_draft(&mut self, cx: &mut ModelCx<Open<T>>) {
+        let Some(saves) = &mut self.saves else { return };
+        let (id, tells) = (Drafts::id(cx.random()), saves.means.tells());
+        let next = saves.means.drafts.as_ref().map(|drafts| drafts.draft(&id));
+        if let Some(draft) = std::mem::replace(&mut saves.draft, next) {
+            let end = move || {
+                if draft.end() {
+                    tells.iter().for_each(Tells::tell);
+                }
+            };
+            cx.spawn_blocking(end, |()| Act::Done).latest(id);
+        }
+    }
+
+    /// Keeps the document as a version of its file, as something the person
+    /// left out of it, or says why it is none.
+    fn leaves_out(&self) -> impl FnOnce() -> Result<(), Text> + Send + 'static {
+        let kept = self.saves.as_ref().and_then(|saves| {
+            let kind = saves.kind.filter(|kind| !kind.is_package())?;
+            let keeper = saves.means.keeper.clone().filter(|_| self.value.keeps_versions())?;
+            Some((keeper, saves.file.clone()?, kind, self.copy()))
+        });
+        move || {
+            let (keeper, file, kind, copy) = kept.ok_or_else(keeper::never)?;
+            let bytes = disk::bytes(&copy, kind).map_err(|error| error.reason())?;
+            keeper.keep_left_out(&file, &bytes)
+        }
+    }
+
+    /// The person lets go of what is not in the file, once that is a
+    /// version. If it cannot be one, they are told, and it goes as they say
+    /// so again.
+    fn leave_out(&mut self, cx: &mut ModelCx<Open<T>>) {
+        if self.file().is_none() {
+            return self.let_go(cx);
+        }
+        let (leave_out, is_told) = (self.leaves_out(), self.unkept().is_some());
+        cx.spawn_blocking(
+            move || leave_out().or_else(|why| if is_told { Ok(()) } else { Err(why) }),
+            |kept: Result<(), Text>| Act::LeftOut(kept),
+        )
+        .latest("left out");
+    }
+
+    fn let_go(&mut self, cx: &mut ModelCx<Open<T>>) {
+        if let Some(saves) = &mut self.saves {
+            saves.saving.is_dropped();
+        }
+        self.drop_draft(cx);
+        cx.touched(Touched::Status);
+    }
+
+    /// Reads what the file holds in place of the document, once that is a
+    /// version, as [`leave_out`](Open::leave_out) has it.
+    fn use_theirs(&self, cx: &mut ModelCx<Open<T>>) {
+        let Some(file) = self.file().cloned() else { return };
+        let (leave_out, is_told) = (self.leaves_out(), self.unkept().is_some());
+        let read = move || match leave_out() {
+            Err(why) if !is_told => Err(NotTaken::NotKept(why)),
+            _ => disk::read(&file).map_err(NotTaken::Unread),
+        };
+        cx.spawn_blocking(read, Act::Took).replacing("look");
+    }
+}
+
+/// Whether a file of `kind` can hold all of `value`.
+fn fits<T: Document>(value: &T, kind: Option<FileKind>) -> bool {
+    kind.is_none_or(|kind| !kind.is_lossy() || value.fits(&kind))
+}
+
+/// The kind as people say it: PNG.
+pub(super) fn short_name(kind: FileKind) -> Option<Text> {
+    kind.extensions().into_iter().next().map(|ending| ending.to_uppercase().into())
+}
+
+/// The first words of `text`, as many as a name has room for: whole ones of
+/// its first line that has any.
+pub(super) fn first_words(text: &str) -> Option<String> {
+    const MOST: usize = 50;
+    let line = text.lines().map(str::trim).find(|line| line.chars().any(char::is_alphanumeric))?;
+    let Some((end, _)) = line.char_indices().nth(MOST) else { return Some(line.to_owned()) };
+    let words = &line[..end];
+    // A language that puts no space between words is cut where it is.
+    let whole = match words.rsplit_once(char::is_whitespace) {
+        Some((whole, _)) if !line[end..].starts_with(char::is_whitespace) => whole,
+        _ => words,
+    };
+    Some(whole.trim_end().to_owned())
+}
+
+/// How `value` is saved: `manner` is what the person chose.
+fn rules<T: Document>(value: &T, manner: Manner, drafts: bool) -> Rules {
+    let in_place = match value.autosave() {
+        Autosave::InPlace => true,
+        Autosave::Drafts => false,
+        Autosave::Setting => manner.in_place,
+    };
+    Rules { in_place, drafts, on_leaving: manner.on_leaving }
+}
+
+impl Saves {
+    /// The file was not written, for `why`. It gives what holds it, if it
+    /// did not just move.
+    fn not_written(&mut self, why: NotInFile, in_draft: bool) -> Option<Hold> {
+        let NotInFile { why, stamp } = why;
+        if let Some(stamp) = stamp {
+            // What is there is the document's own.
+            self.takes_stamp(stamp);
+            self.over = false;
+        }
+        let (hold, error) = match why {
+            NotWritten::Changed => (Hold::Conflict, None),
+            NotWritten::Gone if self.moved_meanwhile => return None,
+            NotWritten::Gone => (Hold::Gone, None),
+            NotWritten::NotKept(why) => {
+                (self.unkept, self.over) = (Some(*why), false);
+                (Hold::Conflict, None)
+            }
+            NotWritten::Failed(error) if error.file.is_some() => (Hold::Failed, Some(*error)),
+            NotWritten::Failed(error) => (Hold::Refused, Some(*error)),
+        };
+        self.trouble = error.map(|error| Trouble::of(error, in_draft));
+        self.in_trash = false;
+        // When it was that another program wrote it, or where it went.
+        self.look_again |= matches!(hold, Hold::Conflict | Hold::Gone);
+        Some(hold)
+    }
+}
+
+impl NotWritten {
+    /// Why, as the person reads it.
+    fn reason(self) -> Text {
+        match self {
+            NotWritten::Failed(error) => error.reason(),
+            NotWritten::NotKept(why) => *why,
+            NotWritten::Changed | NotWritten::Gone => Text::message("dukui-document-not-written"),
+        }
+    }
+}
+
+impl Trouble {
+    fn of(error: DocumentError, in_draft: bool) -> Trouble {
+        let file = error.file.as_ref().map(crate::FileError::kind);
+        Trouble { reason: error.reason(), fix: error.fix, in_draft, file }
+    }
+}
+
+/// "Untitled", or "Untitled 3" for the third.
+pub(super) fn untitled(number: u32) -> Text {
+    if number <= 1 {
+        Text::message("dukui-document-untitled")
+    } else {
+        Text::message("dukui-document-untitled-number").arg("number", i64::from(number))
+    }
+}
+
+impl<T: Document> Model for Open<T> {
+    type Command = Act<T>;
+
+    fn run(&mut self, act: Act<T>, cx: &mut ModelCx<Open<T>>) {
+        let now = cx.now();
+        match act {
+            Act::Edited => {
+                self.changed(now);
+                cx.touched(Touched::Content);
+            }
+            Act::Put(value) => {
+                self.put(value.value, DocChange::Reverted, cx);
+                self.changed(now);
+            }
+            Act::Restore(value, lossy) => {
+                // Undo has what this replaces, and so has a version if it can.
+                let leave_out = self.leaves_out();
+                cx.spawn_blocking(move || drop(leave_out()), |()| Act::Done).latest("restored");
+                self.put(value.value, DocChange::Restored, cx);
+                if let Some(saves) = self.saves.as_mut().filter(|_| lossy.is_some()) {
+                    saves.lossy = lossy;
+                    saves.saving.held(Hold::Lossy);
+                }
+                self.changed(now);
+            }
+            Act::Due => {
+                let due = self.saves.as_mut().and_then(|saves| saves.saving.due(now));
+                self.begin(due, cx);
+            }
+            Act::Keep => {
+                let kept = self.saves.as_mut().and_then(|saves| saves.saving.keep());
+                self.begin(kept, cx);
+            }
+            Act::Left => {
+                let left = self.saves.as_mut().and_then(|saves| saves.saving.left());
+                if left.is_some() {
+                    self.begin(left, cx);
+                }
+            }
+            Act::Save => {
+                if let Some(saves) = &mut self.saves
+                    && let Save::Write(to) = saves.saving.save()
+                {
+                    self.begin(Some(to), cx);
+                }
+            }
+            Act::SaveAs(file, flattens) => self.save_as(file, flattens, cx),
+            Act::Went(done) => self.went(done.into_inner(), cx),
+            Act::Look => self.look(cx),
+            Act::Looked(stamp, looked) => self.looked(stamp, looked.into_inner(), cx),
+            Act::Moved(Moved { file, stamps }) => {
+                if let Some(saves) = &mut self.saves {
+                    // One in the Trash is the document's no more, which is
+                    // written where it was if the person says so.
+                    if file_work::trash::is_in_one(&file.path().to_string_lossy()) {
+                        saves.saving.held(Hold::Gone);
+                        (saves.trouble, saves.in_trash) = (None, true);
+                    } else {
+                        saves.file = Some(file);
+                        saves.moved_meanwhile = true;
+                        saves.moved = stamps.or(saves.moved);
+                        saves.stamp.into_iter().for_each(|stamp| saves.takes_stamp(stamp));
+                        if saves.saving.is_held_by(Hold::Gone) {
+                            saves.saving.is_free(now);
+                        }
+                    }
+                }
+                cx.touched(Touched::Status);
+            }
+            Act::KeepMine => {
+                if let Some(saves) = &mut self.saves {
+                    saves.over = true;
+                    saves.saving.is_free(now);
+                    saves.check_file();
+                    if let Save::Write(to) = saves.saving.save() {
+                        self.begin(Some(to), cx);
+                    }
+                }
+                cx.touched(Touched::Status);
+            }
+            Act::UseTheirs => self.use_theirs(cx),
+            Act::Took(took) => self.took_theirs(took.into_inner(), cx),
+            Act::Flatten => {
+                if let Some(saves) = &mut self.saves {
+                    saves.saving.flattens();
+                    if let Save::Write(to) = saves.saving.save() {
+                        self.begin(Some(to), cx);
+                    }
+                }
+                cx.touched(Touched::Status);
+            }
+            Act::LeaveOut => self.leave_out(cx),
+            Act::LeftOut(Ok(())) => self.let_go(cx),
+            Act::LeftOut(Err(why)) => {
+                if let Some(saves) = &mut self.saves {
+                    saves.unkept = Some(why);
+                }
+                cx.touched(Touched::Status);
+            }
+            Act::Done => {}
+            Act::Manner(manner) => {
+                if let Some(saves) = &mut self.saves {
+                    saves.means.manner = manner;
+                }
+                self.set_rules();
+                cx.touched(Touched::Status);
+            }
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<Act<T>> {
+        let next = self.saves.as_ref().and_then(|saves| saves.saving.next());
+        Subscriptions::none().add(next.map(|next| at(next, |_| Act::Due).in_background()))
+    }
+
+    fn declare(d: &mut Declare<Open<T>>) {
+        d.reports_touched();
+    }
+}
+
+impl<T: Document> ModelCommands for Act<T> {
+    type Model = Open<T>;
+}
+
+impl<T: Document> Commands for Act<T> {
+    fn id(&self) -> &'static str {
+        match self {
+            Act::Edited => "dukui-document.edited",
+            Act::Put(_) => "dukui-document.put",
+            Act::Restore(..) => "dukui-document.restore",
+            Act::Due => "dukui-document.due",
+            Act::Keep => "dukui-document.keep",
+            Act::Left => "dukui-document.left",
+            Act::Save => "dukui-document.save",
+            Act::SaveAs(..) => "dukui-document.save-as",
+            Act::Went(_) => "dukui-document.went",
+            Act::Look => "dukui-document.look",
+            Act::Looked(..) => "dukui-document.looked",
+            Act::Moved(_) => "dukui-document.moved",
+            Act::KeepMine => "dukui-document.keep-mine",
+            Act::UseTheirs => "dukui-document.use-theirs",
+            Act::Took(_) => "dukui-document.took",
+            Act::Flatten => "dukui-document.flatten",
+            Act::LeaveOut => "dukui-document.leave-out",
+            Act::LeftOut(_) => "dukui-document.left-out",
+            Act::Done => "dukui-document.done",
+            Act::Manner(_) => "dukui-document.manner",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new().internal()
+    }
+
+    /// What names the step in which each replaces the document.
+    fn message(&self) -> Option<Text> {
+        let name = match self {
+            Act::Look | Act::Looked(..) | Act::UseTheirs | Act::Took(_) => "reload",
+            Act::Restore(..) => "restore",
+            _ => return None,
+        };
+        Some(Text::message(format!("dukui-document-{name}")))
+    }
+}
+
+impl<T: Document> PartialEq for Act<T> {
+    fn eq(&self, other: &Act<T>) -> bool {
+        match (self, other) {
+            (Act::Put(one), Act::Put(other)) | (Act::Restore(one, _), Act::Restore(other, _)) => {
+                one == other
+            }
+            (Act::SaveAs(one, flattens), Act::SaveAs(other, others)) => {
+                one == other && flattens == others
+            }
+            (Act::Moved(one), Act::Moved(other)) => one == other,
+            (Act::LeftOut(one), Act::LeftOut(other)) => one == other,
+            (Act::Went(one), Act::Went(other)) => one == other,
+            (Act::Looked(_, one), Act::Looked(_, other)) => one == other,
+            (Act::Took(one), Act::Took(other)) => one == other,
+            (Act::Manner(one), Act::Manner(other)) => one == other,
+            _ => Commands::id(self) == Commands::id(other),
+        }
+    }
+}
+
+impl<T: Document> fmt::Debug for Act<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(Commands::id(self))
+    }
+}

@@ -81,6 +81,10 @@
 //! test, which has actions that AI clients call. The test installs the
 //! program in a bundle. It is described in `sample.rs`, and takes no socket.
 //!
+//! `dukui-test slips [FILE]` runs the app of slips for the `atlas-apps`
+//! test, which opens, saves and is handed files. The test installs the
+//! program in a bundle. It is described in `slips.rs`, and takes no socket.
+//!
 //! The window server going away ends the program with status 1, but for
 //! the whole apps, which look for the next one for a minute. A window
 //! that is not visible has no frame drawn, and the timeline is read on a
@@ -112,6 +116,7 @@ mod frames;
 mod input;
 mod notes;
 mod sample;
+mod slips;
 mod socket;
 mod text;
 mod time;
@@ -126,7 +131,7 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test notes [LINK]\n       dukui-test sample [LINK]\n       dukui-test time FILE";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test notes [LINK]\n       dukui-test sample [LINK]\n       dukui-test slips [FILE]\n       dukui-test time FILE";
 
 /// How the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +152,8 @@ enum Mode {
     Time,
     /// The app of the `dukui-actions` test, run whole.
     Sample,
+    /// The app of the `atlas-apps` test, run whole.
+    Slips,
 }
 
 /// What the command line asks for: the mode and the window's name.
@@ -171,6 +178,9 @@ fn command_of(words: &[String]) -> Result<(Mode, String), String> {
     }
     if words.first().is_some_and(|word| word == "sample") && words.len() <= 2 {
         return Ok((Mode::Sample, "sample".to_owned()));
+    }
+    if words.first().is_some_and(|word| word == slips::MODE) && words.len() <= 2 {
+        return Ok((Mode::Slips, slips::MODE.to_owned()));
     }
     if words.first().is_some_and(|word| word == "time") && words.len() == 2 {
         return Ok((Mode::Time, "time".to_owned()));
@@ -225,6 +235,7 @@ fn main() -> ExitCode {
         Mode::Notes => notes::run(),
         Mode::Time => time::run(),
         Mode::Sample => sample::run(),
+        Mode::Slips => slips::run(),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,
@@ -286,6 +297,14 @@ mod tests {
         for line in ["widgets --name w", "widgets menu", "widgets widgets"] {
             assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
         }
+    }
+
+    #[test]
+    fn the_slips_mode_takes_one_file_at_most() {
+        for line in ["slips", "slips one.md"] {
+            assert_eq!(command_of(&words(line)), Ok((Mode::Slips, "slips".to_owned())), "{line}");
+        }
+        assert_eq!(command_of(&words("slips one.md two.md")), Err(USAGE.to_owned()));
     }
 
     #[test]

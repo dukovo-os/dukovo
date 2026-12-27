@@ -655,6 +655,9 @@ fn first_of(node: &Retained, path: &[usize], takes: fn(&Retained) -> bool) -> Op
     if takes(node) {
         return Some(path.to_vec());
     }
+    if node.modifiers.still {
+        return None;
+    }
     let entry = node.state.as_ref().and_then(|widget| widget.entry());
     let others = (0..node.children.len()).filter(|index| Some(*index) != entry);
     entry
@@ -692,6 +695,7 @@ fn gather(
             }
             return;
         }
+        Focus::None if node.modifiers.still => return,
         Focus::None => {}
     }
     for (index, child) in node.children.iter().enumerate() {
@@ -730,6 +734,9 @@ fn item_paths(node: &Retained, path: &mut Vec<usize>, items: &mut Vec<Vec<usize>
         items.push(path.clone());
         return;
     }
+    if node.modifiers.still {
+        return;
+    }
     for (index, child) in node.children.iter().enumerate() {
         path.push(index);
         item_paths(child, path, items);
@@ -750,12 +757,14 @@ fn group_above(root: &Retained, path: &[usize]) -> Option<Vec<usize>> {
     found
 }
 
-/// The node at `path`, if the last layout placed it and every node above
-/// it: what a loading placeholder unplaces keeps its own marks.
+/// The node at `path`, if something in it may take the focus: the last layout
+/// placed it and every node above it, as what a loading placeholder unplaces
+/// keeps its own marks, and none of them is a picture of itself.
 fn placed_at<'a>(root: &'a Retained, path: &[usize]) -> Option<&'a Retained> {
     let mut node = root;
     for &index in path {
-        node = node.children.get(index).filter(|child| child.laid.placed)?;
+        let open = |child: &&Retained| child.laid.placed && !child.modifiers.still;
+        node = node.children.get(index).filter(open)?;
     }
     Some(node)
 }

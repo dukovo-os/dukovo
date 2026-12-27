@@ -122,6 +122,16 @@ impl Kind {
         })
     }
 
+    /// What a new one is, in a line.
+    const fn what(self) -> &'static str {
+        match self {
+            Kind::App => "A window with buttons, shortcuts, previews and a test. The default.",
+            Kind::Command => "A program for the terminal.",
+            Kind::Service => "A program that runs in the background, here one that answers HTTP.",
+            Kind::Files => "Fonts, pictures or other files for people and apps, with no program.",
+        }
+    }
+
     /// Whether it has a program, and so a `Cargo.toml` and a toolchain.
     pub const fn has_program(self) -> bool {
         !matches!(self, Kind::Files)

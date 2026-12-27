@@ -13,7 +13,6 @@
 
 use std::any::Any;
 use std::collections::HashSet;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -27,7 +26,7 @@ use crate::ids::{Address, InstanceId, ModelId, StepId};
 use crate::inspector::record::Via;
 use crate::key::ModelKey;
 use crate::task::tasks::{Outcome, Spawner};
-use crate::task::{Priority, Report, TaskRecord};
+use crate::task::{Making, Priority, Report, TaskRecord};
 
 /// The most items one call is noted to have touched: more than the person
 /// looks through in the log. The first ones stay.
@@ -260,13 +259,13 @@ impl Runtime {
         }
     }
 
-    /// Has a task of `owner`'s in `chain`, a client's, await the answer of a
+    /// Has a task of `owner`'s in `chain`, a client's, make the answer of a
     /// query it asked, which `land` takes.
     pub(crate) fn answer_later<O: Send + 'static>(
         &mut self,
         owner: Address,
         chain: &Arc<Chain>,
-        answer: Pin<Box<dyn Future<Output = O> + Send>>,
+        answer: Making<O>,
         land: impl FnOnce(O) + 'static,
     ) {
         let by = Spawner {

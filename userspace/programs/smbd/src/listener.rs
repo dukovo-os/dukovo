@@ -18,6 +18,8 @@
 //! minute at most, three wrong passwords end a connection, and at most
 //! 64 connections sign in at once; authd makes each wrong password wait
 //! longer, by the name and the PC's address.
+//!
+//! While it listens, discoverd(8) offers it as `_smb._tcp`.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -32,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use accounts::ntlm;
 use accounts::request::{Answer, Request};
-use sysapi::{fd, net, poll, random, signal};
+use sysapi::{discovery, fd, net, poll, random, signal};
 
 use crate::auth::{self, Names, State};
 use crate::crypto::{self, dialect};
@@ -618,6 +620,7 @@ pub fn run() -> ExitCode {
         eprintln!("smbd: cannot start the thread that waits for SIGTERM: {err}");
     }
     eprintln!("smbd: listening on port {PORT}");
+    discovery::offer("_smb._tcp", PORT);
     accept(&ipv4, server_guid, &active);
     ExitCode::SUCCESS
 }

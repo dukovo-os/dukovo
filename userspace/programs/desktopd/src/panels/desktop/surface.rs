@@ -20,17 +20,18 @@ use dukui::widget::{
     AccessCx, BuildCx, Constraints, Direction, Event, EventCx, Handled, KeyCode, KeyEvent,
     KeyPhase, LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx, Widget,
 };
+use file_kit::menus::Does;
 
 use super::DesktopCommand;
 use crate::desktop_icons::pointer::Held;
-use crate::desktop_icons::{Arrow, Key};
+use crate::desktop_icons::{Arrow, Id, Key};
 use crate::look::letter;
 
 /// What the desktop's ground knows.
 #[derive(Clone, Debug)]
 pub(super) struct Field {
     /// Where each icon lies.
-    pub icons: Arc<[(String, Rect)]>,
+    pub icons: Arc<[(Id, Rect)]>,
     /// The frame that is being dragged.
     pub frame: Option<Rect>,
     /// Whether a name is being typed, whose field has the keys.
@@ -76,14 +77,25 @@ pub(super) fn key_of(key: &KeyEvent, right_to_left: bool) -> Option<(Key, bool)>
     }
     let found = match key.code() {
         KeyCode::Enter | KeyCode::NumpadEnter if held.alt && !held.control => Key::Details,
-        _ if letter(key) == Some('a') && held.control && !held.alt => Key::All,
-        _ if letter(key) == Some('z') && held.control && !held.alt && !held.shift => Key::Undo,
+        code if held.control && !held.alt => match (letter(key), held.shift) {
+            (Some('a'), _) => Key::All,
+            (Some('z'), false) => Key::Undo,
+            (Some('z'), true) | (Some('y'), false) => Key::Files(Does::Redo),
+            (Some('x'), false) => Key::Files(Does::Cut),
+            (Some('c'), false) => Key::Files(Does::Copy),
+            (Some('c'), true) => Key::Files(Does::CopyPath),
+            (Some('v'), false) => Key::Files(Does::Paste),
+            (Some('n'), true) => Key::Files(Does::NewFolder),
+            _ if code == KeyCode::Space => Key::Choose,
+            _ => return None,
+        },
         KeyCode::Space if !held.alt => Key::Choose,
         _ if held.alt || held.control => return None,
         KeyCode::Home => Key::Home,
         KeyCode::End => Key::End,
         KeyCode::Enter | KeyCode::NumpadEnter => Key::Open,
         KeyCode::F2 => Key::Rename,
+        KeyCode::Delete if held.shift => Key::Files(Does::DeleteForGood),
         KeyCode::Delete => Key::Delete,
         _ => return None,
     };
@@ -128,17 +140,18 @@ impl Ground {
         }
     }
 
-    fn over(&self, at: Point) -> Option<String> {
+    fn over(&self, at: Point) -> Option<Id> {
         let found = self.field.icons.iter().find(|(_, rect)| rect.contains(at));
-        found.map(|(launcher, _)| launcher.clone())
+        found.map(|(id, _)| id.clone())
     }
 
     fn pointer(&mut self, cx: &mut EventCx<'_, DesktopCommand>, pointer: &PointerEvent) -> Handled {
         let at = self.mirror(pointer.position(), cx.direction());
         match pointer.phase() {
             PointerPhase::Down if pointer.button() == Some(PointerButton::Secondary) => {
-                // One on an icon is the icon's, which does not come here.
-                cx.send(DesktopCommand::MenuAt(None));
+                // The icons hear of one with their menus: this may begin a
+                // drag.
+                cx.send(DesktopCommand::MenuAt(self.over(at)));
                 return Handled::No;
             }
             PointerPhase::Down if pointer.button() != Some(PointerButton::Middle) => {

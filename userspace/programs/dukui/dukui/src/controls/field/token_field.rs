@@ -854,6 +854,7 @@ impl<K: Clone + PartialEq + From<String> + 'static> AnyWidget for TokenWidget<K>
                     painter,
                     outer,
                     ink(cx, self.shown.available),
+                    &[],
                     self.focused && self.selected.is_none(),
                 ),
             }

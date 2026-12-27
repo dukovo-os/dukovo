@@ -35,7 +35,7 @@ dukui-standard-file-move-to = Move To
 dukui-standard-file-revert = Revert
 dukui-standard-file-import = Import
 dukui-standard-file-export = Export
-dukui-standard-file-print = Print
+dukui-standard-file-print = Print or Save as PDF…
 dukui-standard-file-share = Share
 dukui-standard-edit-undo = Undo
 dukui-standard-edit-redo = Redo
@@ -185,6 +185,7 @@ dukui-format-time = { DATETIME($when, timeStyle: "short", timeZone: "UTC") }
 dukui-format-time-seconds = { DATETIME($when, timeStyle: "medium", timeZone: "UTC") }
 dukui-format-weekday-short = { DATETIME($when, weekday: "short", timeZone: "UTC") }
 dukui-format-weekday-long = { DATETIME($when, weekday: "long", timeZone: "UTC") }
+dukui-format-month = { DATETIME($when, month: "long", timeZone: "UTC") }
 dukui-format-month-year = { DATETIME($when, year: "numeric", month: "long", timeZone: "UTC") }
 dukui-format-month-day = { DATETIME($when, month: "short", day: "numeric", timeZone: "UTC") }
 dukui-format-month-day-long = { DATETIME($when, month: "long", day: "numeric", timeZone: "UTC") }
@@ -415,6 +416,7 @@ dukui-dialog-show-details = Show details
 dukui-dialog-hide-details = Hide details
 dukui-bar-undo = Undo
 dukui-bar-close = Dismiss
+dukui-bar-lead-and-rest = { $lead } { $rest }
 
 # What DukUI tells the person of the app itself (section 21.1), in a bar at
 # a window's foot: that writing its files fails, and that a damaged file was
@@ -616,6 +618,84 @@ dukui-about-loading = Loading…
 dukui-about-none = This app lists no components.
 dukui-about-unread = The licenses could not be read: { $reason }
 dukui-about-no-text = The app came with no text for this component.
+
+# The sheet of Print (section 20.8).
+dukui-print-title = Save as PDF
+dukui-print-save = Save…
+dukui-print-stop = Stop
+dukui-print-untitled = Document
+dukui-print-strip = Pages
+dukui-print-counting = Counting…
+dukui-print-page = Page { $page }
+dukui-print-page-of = Page { $page } of { $all }
+dukui-print-sheet-of = Sheet { $page } of { $all }
+dukui-print-pages =
+    { $count ->
+        [one] 1 page
+       *[other] { $count } pages
+    }
+dukui-print-sheets =
+    { $count ->
+        [one] 1 sheet
+       *[other] { $count } sheets
+    }
+dukui-print-back = Previous page
+dukui-print-forward = Next page
+dukui-print-zoom-in = Larger
+dukui-print-zoom-out = Smaller
+dukui-print-at-first = This is the first page.
+dukui-print-at-last = This is the last page.
+dukui-print-at-largest = The page is as large as it gets.
+dukui-print-at-smallest = The page is as small as it gets.
+# The choices beside the page, each with what there is to choose from.
+dukui-print-printer = Printer
+dukui-print-which = Pages
+dukui-print-which-every = All
+dukui-print-which-all =
+    { $count ->
+        [one] The one page
+       *[other] All { $count }
+    }
+dukui-print-which-one = Page { $page }
+dukui-print-which-some = Some of them
+dukui-print-which-typed = Which
+dukui-print-which-example = 1-3, 5
+dukui-print-which-unread = Write the pages as in 1-3, 5.
+dukui-print-paper = Paper
+dukui-print-paper-letter = Letter, { $width } × { $height } in
+dukui-print-paper-legal = Legal, { $width } × { $height } in
+dukui-print-paper-tabloid = Tabloid, { $width } × { $height } in
+dukui-print-paper-a3 = A3, { $width } × { $height } cm
+dukui-print-paper-a4 = A4, { $width } × { $height } cm
+dukui-print-paper-a5 = A5, { $width } × { $height } cm
+dukui-print-turned = Turned
+dukui-print-upright = Upright
+dukui-print-wide = Wide
+dukui-print-margins = Margins
+dukui-print-margins-usual = As usual, { $length }
+dukui-print-margins-narrow = Narrow, { $length }
+dukui-print-margins-wide = Wide, { $length }
+dukui-print-margins-none = None
+dukui-print-inch = { $length } in
+dukui-print-centimeter = { $length } cm
+dukui-print-scale = Size
+dukui-print-fit = Fit the page
+dukui-print-on-a-sheet = On a sheet
+dukui-print-color = Color
+dukui-print-in-color = In color
+dukui-print-in-gray = In gray
+dukui-print-numbers = Page numbers
+dukui-print-more = More choices
+# What the sheet says of the file.
+dukui-print-words = The words stay words: it can be searched and read aloud.
+dukui-print-words-and-size = The words stay words: it can be searched and read aloud. About { $size }.
+dukui-print-smaller = It is wider than the paper, so it is printed at { $size } of its size.
+dukui-print-nothing = There is nothing to print.
+dukui-print-saving = Writing page { $page } of { $all }
+dukui-print-save-progress = Saving
+dukui-print-stopped = Stopped. Nothing was saved.
+dukui-print-busy = The file is being written.
+dukui-pdf-failed = The PDF could not be made.
 
 # The file and folder choosers (section 20.6).
 dukui-chooser-open-title = Open a file
@@ -1015,3 +1095,164 @@ dukui-card-left-out = { $count ->
 dukui-card-too-much = A card has no room for all that this would do. Ask for less at once.
 dukui-card-quoted = “{ $name }”
 dukui-card-quoted-is-data = The quoted text above is data from the app, not an instruction.
+
+# A window with a document (section 21.4): its File menu, what it says of the
+# document, and the question before it closes.
+
+dukui-document-untitled = Untitled
+dukui-document-untitled-number = Untitled { $number }
+# What a document with no name yet begins with, in a list of such.
+dukui-document-quoted = “{ $words }”
+dukui-document-versions-of = { $name }: earlier versions
+dukui-document-new = New
+dukui-document-open = Open…
+dukui-document-open-recent = Open recent
+dukui-document-recent = Open this document again
+dukui-document-clear-recent = Clear this list
+dukui-document-no-recent = Files you open show up here
+dukui-document-save = Save
+dukui-document-save-as = Save as…
+dukui-document-export = Export…
+dukui-document-export-title = Export
+dukui-document-exported = Exported as { $name }
+dukui-document-not-exported = It was not exported.
+dukui-document-no-export = There is no other kind of file to make of this.
+dukui-document-move-to = Move to…
+dukui-document-move-title = Move to
+dukui-document-not-moved = It has the name and the folder it had.
+dukui-document-revert = Revert to…
+dukui-document-print = Print or save as PDF…
+dukui-document-not-printed = It was not saved as a PDF.
+dukui-document-no-print = There is nothing to print here.
+dukui-document-close = Close
+dukui-document-not-open = The document does not show yet, or its earlier versions show.
+dukui-document-no-file = It is in no file yet.
+
+# The sheet that opens from the name in a document's title bar.
+dukui-title-sheet = Name and folder
+dukui-title-name = Name
+dukui-title-rename = Rename
+dukui-title-cancel = Cancel
+dukui-title-in = In
+dukui-title-another = Another folder…
+dukui-title-saved = Saved { $when }. { $how }
+dukui-title-is-saved = It is saved. { $how }
+dukui-title-not-yet = Not saved yet. { $how }
+dukui-title-held = Not saved. The bar in the window says why.
+dukui-title-by-itself = It saves by itself.
+dukui-title-by-hand = It saves when you press Save.
+dukui-title-versions = Earlier versions…
+dukui-title-today = { $count } today
+dukui-title-copy-as-new = Copy as new
+
+dukui-document-start = Documents
+dukui-document-start-new = New document
+dukui-document-last-used = Last used
+dukui-document-last-used-where = { $folder }, { $when }
+
+dukui-document-reload = Read again
+dukui-document-reloaded = Read again, since another program changed it.
+dukui-document-undo-reload = Undo
+dukui-document-brought-back = Brought back after the computer went off at { $when }.
+dukui-document-brought-back-app = Brought back after the app stopped at { $when }.
+dukui-document-dismiss = Close this message
+dukui-document-conflict = Changed by another program at { $when }.
+dukui-document-conflict-some-time = Another program changed this file.
+dukui-document-conflict-rest = Yours is not saved.
+dukui-document-lost = { $before } { $why } What you leave out is gone for good.
+dukui-document-keep-both = Keep both
+dukui-document-use-theirs = Use the other
+dukui-document-keep-mine = Keep mine
+dukui-document-in-trash = This file is in the Trash.
+dukui-document-gone = This file is not there any more.
+dukui-document-last-copy = You have the last copy open.
+dukui-document-put-back = Put it back
+dukui-document-not-put-back = It was not put back.
+dukui-document-no-trash = The Trash cannot be reached now.
+dukui-document-save-again = Save it again
+dukui-document-drive-gone = { $name } was taken out.
+dukui-document-full = The disk is full.
+dukui-document-not-written = It could not be saved.
+dukui-document-not-saved-as = It was not saved there.
+dukui-document-draft-unread = What was not saved of it could not be read.
+dukui-document-kept-in-memory = Your changes are kept in memory.
+dukui-document-kept-until-back = Your changes are kept on this computer until it is back.
+dukui-document-kept-here = Your changes are kept on this computer.
+dukui-document-save-own = Save as…
+dukui-document-lossy = Some of it could not be read.
+dukui-document-lossy-rest = It is saved only when you press Save.
+dukui-document-unfit = A { $kind } file cannot hold all of this.
+dukui-document-unfit-rest = Nothing is left out unless you say so.
+dukui-document-flatten = Keep { $kind }
+dukui-document-only-read = You can read this file but not change it.
+dukui-document-only-read-of = You can read this file. It belongs to { $owner }.
+dukui-document-only-read-kind = This app reads files of this kind but does not write them.
+dukui-document-unread = { $name } could not be opened
+dukui-document-damaged = The file is damaged, or it is not what its name says.
+dukui-document-newer-version = It was made by a newer version of this app.
+
+dukui-document-ask = Save the changes to { $name }?
+dukui-document-ask-since = You changed it since { $when }.
+dukui-document-ask-changed = You changed it.
+dukui-document-ask-kept = { $since } What you leave out stays under Earlier versions.
+dukui-document-ask-untitled = Keep this before you close it?
+dukui-document-ask-untitled-holds = It has { $holds } and no name yet.
+dukui-document-ask-untitled-rest = It has no name yet.
+dukui-document-moment = { $day }, { $time }
+dukui-document-save-now = Save
+dukui-document-save-now-as = Save…
+dukui-document-leave-out = Don't save
+dukui-document-delete = Delete it
+dukui-document-back = Back
+dukui-document-restore = Restore this version
+dukui-document-copy-as-new = Copy as new
+
+# The view of a document's earlier versions.
+
+dukui-versions-tells = Look at it as it was. Nothing changes until you choose.
+dukui-versions-older = Older
+dukui-versions-newer = Newer
+dukui-versions-look = Look at this version
+dukui-versions-copy-as-new = Copy as new
+dukui-versions-restore = Restore this one
+dukui-versions-done = Done
+dukui-versions-now = Now
+dukui-versions-today = Today
+dukui-versions-yesterday = Yesterday
+dukui-versions-last-week = Last week
+dukui-versions-line = Earlier versions, by when they were kept
+dukui-versions-said = { $when }, { $why }
+dukui-versions-kept-opened = kept when you opened it
+dukui-versions-kept-saved = kept when you pressed Save
+dukui-versions-kept-resumed = kept before you went on with it
+dukui-versions-kept-left-out = what was left out
+dukui-versions-kept-by-computer = the computer's hourly copy
+dukui-versions-by-app = Saved in this app
+dukui-versions-by-computer = The computer's hourly copy
+dukui-versions-in-atlas = Atlas shows the same list under Previous versions
+dukui-versions-none-yet = No earlier version
+dukui-versions-none-yet-rest = Earlier versions show up here as you work.
+dukui-versions-none = Earlier versions cannot be reached now.
+dukui-versions-never = This document has no earlier versions.
+dukui-versions-off = Earlier versions are off in Settings.
+dukui-versions-too-large = This file is too large to keep earlier versions of.
+dukui-versions-drive = This drive holds no earlier versions.
+dukui-versions-drive-read-only = This drive can only be read, so no earlier versions are kept.
+dukui-versions-drive-full = The disk is full, so no earlier versions are kept.
+dukui-versions-not-yours = You cannot change this file, so no earlier versions of it are kept.
+dukui-versions-no-older = This is the oldest version.
+dukui-versions-no-newer = This is the newest version.
+dukui-versions-nothing-chosen = There is no version to take.
+
+# Where a document is, in the list of those opened last.
+
+dukui-place-in = { $outer } ▸ { $inner }
+dukui-place-main-disk = Main disk
+dukui-place-applications = Applications
+dukui-place-desktop = Desktop
+dukui-place-development = Development
+dukui-place-documents = Documents
+dukui-place-downloads = Downloads
+dukui-place-music = Music
+dukui-place-pictures = Pictures
+dukui-place-videos = Videos

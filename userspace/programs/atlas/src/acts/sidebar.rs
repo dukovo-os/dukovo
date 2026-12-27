@@ -8,6 +8,7 @@ use std::fs;
 use std::io::ErrorKind;
 
 use dukui::prelude::*;
+use file_kit::paste::path_of;
 use file_kit::places::Where;
 use file_kit::settings::Change;
 use file_kit::sidebar::of_home;
@@ -17,7 +18,7 @@ use crate::common::CommonCommand;
 use crate::kept::KeptCommand;
 use crate::pane::Left;
 use crate::questions::Question;
-use crate::sidebar::{OnSidebar, Row, favorite_words, group, place_of};
+use crate::sidebar::{OnSidebar, Row, favorite_words, group, is_new, place_of};
 use crate::tabs::Beside;
 use crate::window::Atlas;
 
@@ -67,6 +68,15 @@ impl Atlas {
             && let Some(folders) = self.sidebar.folders(home)
         {
             cx.send(&self.kept, KeptCommand::Known(folders));
+        }
+    }
+
+    /// A folder of the home is new until somebody goes to it.
+    pub(crate) fn note_known(&self, cx: &mut Cx<Atlas>) {
+        if let Where::Folder(path) = self.used().place()
+            && is_new(path, &self.common.get(), &self.kept.get())
+        {
+            cx.send(&self.kept, KeptCommand::Known(vec![path.clone()]));
         }
     }
 
@@ -123,6 +133,11 @@ impl Atlas {
             (Row::Favorite(path), before) => {
                 let before = match before {
                     Some(Row::Favorite(before)) => Some(before.to_string()),
+                    // Those lately opened stay above the favorites.
+                    Some(Row::Recent) => {
+                        let common = self.common.get();
+                        common.files().sidebar.favorites.first().map(|first| first.path.clone())
+                    }
                     // Before the next group is at the end of this one.
                     Some(Row::Home) | None => None,
                     Some(_) => return,
@@ -181,7 +196,7 @@ impl Atlas {
     /// Makes favorites of the folders that were dropped.
     fn keep_dropped(&mut self, data: &DropData, before: Option<&str>, cx: &mut Cx<Atlas>) {
         let files = data.files().unwrap_or_default();
-        for path in files.iter().filter_map(crate::paths::of) {
+        for path in files.iter().filter_map(path_of) {
             let change = Change::Favorite { path, before: before.map(str::to_owned) };
             cx.send(&self.common, CommonCommand::Change(change));
         }

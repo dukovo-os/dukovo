@@ -188,6 +188,10 @@ pub(crate) struct WindowSpec {
     /// never saved.
     #[serde(skip)]
     pub(crate) panel: Option<Box<Panel>>,
+    /// The name of another program's window that it is a dialog of, which
+    /// means nothing in another run.
+    #[serde(skip)]
+    pub(crate) over: Option<String>,
 }
 
 impl WindowSpec {
@@ -223,6 +227,7 @@ impl Default for WindowSpec {
             unique: None,
             owned: false,
             panel: None,
+            over: None,
         }
     }
 }
@@ -359,6 +364,25 @@ impl<C: Component> Window<C> {
         self
     }
 
+    /// The window is a modal dialog of another program's window, which the
+    /// window server gave that program the name `name` for, as the desktop's
+    /// chooser of files is of the app that asks (ADR 1226). It lies under
+    /// that window's title bar and has neither a frame nor a ground: its view
+    /// is a [`sheet`](crate::sheet).
+    ///
+    /// For half a second after it shows and has the keyboard, what the
+    /// person presses and types runs no command: it was meant for the other
+    /// program. What they type into a control stays, and Escape works.
+    ///
+    /// The window server takes this from the person's own programs, and from
+    /// no app in a sandbox. Without it, and once the other window is gone,
+    /// the window stands by itself.
+    #[must_use]
+    pub fn over(mut self, name: impl Into<String>) -> Window<C> {
+        self.options.over = Some(name.into());
+        self
+    }
+
     /// The window is a panel of the desktop's, fixed to a screen as `panel`
     /// says: it has no frame and no ground of its own, and `.panel_place`
     /// in its view moves it. Its lengths are the screen's points, as
@@ -377,6 +401,12 @@ impl<C: Component> Window<C> {
     pub fn panel(mut self, panel: Panel) -> Window<C> {
         self.options.panel = Some(Box::new(panel));
         self
+    }
+
+    /// The window of `component` with `options`, whose tabbing is decided.
+    pub(crate) fn with_spec(component: C, options: WindowSpec) -> Window<C> {
+        let tabbing = Some(options.tabbing);
+        Window { component, options, tabbing }
     }
 
     /// The component and the options it opens with, its tabbing decided.
@@ -416,11 +446,12 @@ fn size_of(option: &str, width: f64, height: f64) -> (f64, f64) {
 /// Starts a window's root component in the app's runtime.
 pub(crate) type MakeRoot = Box<dyn FnOnce(&mut Runtime) -> InstanceId>;
 
-/// What a component asked of the app's windows, which the app host
+/// What a component or a model asked of the app's windows, which the app host
 /// carries out once the batch that asked has run.
 pub(crate) enum WindowCall {
     /// Opens the window `id`, whose root `make` starts. Its owner, for an
-    /// `.owned()` window, is the window of the component that asked.
+    /// `.owned()` window, is the window of the component that asked; a
+    /// model has none.
     Open { id: WindowId, make: MakeRoot, spec: WindowSpec, origin: Origin },
     /// Brings the open window `id` forward. In front only in a chain
     /// the person began, as a window that opens
@@ -430,6 +461,12 @@ pub(crate) enum WindowCall {
     TakeKeyboard { origin: Origin },
     /// Opens the command palette over the asking component's window.
     Palette,
+    /// Has the asking component's window found by this `.unique` key from
+    /// now on, as a document's is by its file.
+    Rekey(Option<UniqueKey>),
+    /// Undoes the last step of the asking component's window, as the
+    /// person's Undo does.
+    Undo,
     /// Closes the window `id` as the person's close does, through its
     /// Close command if it has one; or, with `None`, the asking
     /// component's own window, at once, as that command does.
@@ -456,6 +493,8 @@ impl fmt::Debug for WindowCall {
                 f.debug_struct("Focus").field("id", id).field("origin", origin).finish()
             }
             WindowCall::Palette => f.write_str("Palette"),
+            WindowCall::Rekey(key) => f.debug_tuple("Rekey").field(key).finish(),
+            WindowCall::Undo => f.write_str("Undo"),
             WindowCall::TakeKeyboard { origin } => {
                 f.debug_struct("TakeKeyboard").field("origin", origin).finish()
             }

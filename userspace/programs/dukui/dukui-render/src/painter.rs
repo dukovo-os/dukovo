@@ -23,6 +23,7 @@ use crate::geometry::{Path, Point, Rect, Shape, Size, Transform, Vector};
 use crate::glyph::{Antialias, Glyph, GlyphRun, Run, outline_path};
 use crate::gradient::{Gradient, Kind};
 use crate::image::Image;
+use crate::paper::Spelled;
 use crate::scene::{
     BlendMode, Brush, Fill, Geometry, GroupKind, Item, Scene, Shadow as SceneShadow,
 };
@@ -141,7 +142,7 @@ pub struct Drawn {
 /// ```
 #[derive(Debug)]
 pub struct Painter<'a> {
-    scene: &'a mut Scene,
+    pub(crate) scene: &'a mut Scene,
     visible: Rect,
     transform: Transform,
 }
@@ -227,15 +228,20 @@ impl<'a> Painter<'a> {
         let size = (f64::from(run.size) * a) as f32;
         let cached =
             b == 0.0 && c == 0.0 && a == d && a > 0.0 && size > 0.0 && size <= LARGEST_CACHED;
-        if cached {
+        let paper = self.for_paper();
+        if cached || paper {
+            // How large they are however they are turned, for the pixels they touch.
+            #[expect(clippy::cast_possible_truncation, reason = "a text size is a small number")]
+            let size = if cached { size } else { run.size * self.length_scale() as f32 };
             #[expect(clippy::cast_possible_truncation, reason = "device pixels fit an f32")]
             let glyphs: Vec<Glyph> = run
                 .glyphs
                 .iter()
-                .map(|glyph| Glyph {
-                    id: glyph.id,
-                    x: (a * f64::from(glyph.x) + e) as f32,
-                    y: (d * f64::from(glyph.y) + f) as f32,
+                .map(|glyph| (glyph.id, f64::from(glyph.x), f64::from(glyph.y)))
+                .map(|(id, x, y)| Glyph {
+                    id,
+                    x: (a * x + c * y + e) as f32,
+                    y: (b * x + d * y + f) as f32,
                 })
                 .filter(|glyph| glyph.x.is_finite() && glyph.y.is_finite())
                 .collect();
@@ -247,6 +253,7 @@ impl<'a> Painter<'a> {
                 one_position: run.one_position,
                 color,
                 antialias,
+                spelled: paper.then(|| Arc::new(spelled(run, device, cached))),
             });
             return;
         }
@@ -326,6 +333,17 @@ impl<'a> Painter<'a> {
         } else if fraction > 0.0 {
             self.layer(fraction, None, f);
         }
+    }
+
+    /// Calls `f` to draw something of which only what lies in `rect` shows,
+    /// and nothing beyond is in view: a page's part of what is longer than
+    /// the page. What `f` leaves out because it is not in view is not in the
+    /// scene, where a clip alone would only hide it.
+    pub fn only(&mut self, rect: Rect, f: impl FnOnce(&mut Painter<'_>)) {
+        let outer = self.visible;
+        self.visible = moved(&self.transform, &rect);
+        self.clip(&rect, f);
+        self.visible = outer;
     }
 
     /// Calls `f` to draw a layer shown at `opacity` (0 to 1) and cut to `mask`.
@@ -538,6 +556,17 @@ impl<'a> Painter<'a> {
             }
         };
         Some(Fill { geometry, rule: FillRule::NonZero, brush })
+    }
+}
+
+/// `run` as it was given, for a page.
+fn spelled(run: &GlyphRun, space: Transform, straight: bool) -> Spelled {
+    Spelled {
+        letters: run.letters.as_deref().cloned(),
+        size: run.size,
+        glyphs: run.glyphs.as_slice().into(),
+        space,
+        straight,
     }
 }
 

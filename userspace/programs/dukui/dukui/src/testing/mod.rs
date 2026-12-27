@@ -40,6 +40,8 @@
 //! `owner.rs` runs a component or a model. [`layout_of`] runs a layout of
 //! an app's own alone, over children of given sizes (section 11.10).
 
+#[cfg(test)]
+mod across_tests;
 mod app;
 #[cfg(test)]
 mod app_host_tests;
@@ -51,6 +53,7 @@ mod chooser;
 #[cfg(test)]
 mod chooser_tests;
 mod clipboard;
+mod documents;
 mod drag;
 #[cfg(feature = "preview")]
 mod drawn;
@@ -78,11 +81,14 @@ mod confirm_tests;
 #[cfg(test)]
 mod damage_tests;
 #[cfg(test)]
+mod desktop_chooser_tests;
+#[cfg(test)]
 mod dialog_part_tests;
 #[cfg(test)]
 mod dialog_tests;
 #[doc(hidden)]
 pub mod frames;
+mod image;
 mod input;
 #[cfg(test)]
 mod kept_tests;
@@ -120,6 +126,7 @@ mod power;
 #[cfg(test)]
 mod power_tests;
 mod preview;
+mod print;
 mod query;
 #[cfg(test)]
 mod reconnect_tests;
@@ -186,6 +193,7 @@ pub use effects::{Effects, SpawnedTask};
 pub use explore::{Explore, Step};
 pub use files::{TestFile, TestFolder, file_ref};
 pub use found::{Found, Moving, MovingKind};
+pub use image::snapshot_image;
 pub use input::Modifiers;
 pub use keyboard::KeyboardLayout;
 pub use layout::layout_of;
@@ -198,6 +206,7 @@ pub use power::TestPower;
 pub use preview::Preview;
 #[doc(hidden)]
 pub use preview::{Previewed, run_preview};
+pub use print::PrintDialog;
 pub use restarted::Ending;
 pub use serde_json::json;
 pub use service::{Answer, CallResult, ShownCard, TestCall};
@@ -217,7 +226,7 @@ use owner::{Owner, Recording};
 
 use crate::chain::{Chain, WorkOf};
 use crate::command::uses;
-use crate::cx::{CxCore, TaskSeam};
+use crate::cx::{CxCore, TaskSeam, UiCall};
 use crate::rng::Rng;
 use crate::task::Inbox;
 use crate::task::tasks::chain_priority;
@@ -318,6 +327,9 @@ fn run_with<K, T: Owner<K>>(
     core.chain.note_command(work.id);
     for _ in &core.links {
         core.chain.note_use(work, uses::LINK_OPEN);
+    }
+    for used in core.ui.iter().filter_map(UiCall::uses) {
+        core.chain.note_use(work, used);
     }
     // A client's or a page's chain opens no sign-in, so it sends nothing.
     for _ in &core.sign_ins {

@@ -39,7 +39,7 @@ use super::line::{Errand, Line, Over};
 use super::looking::{self, At, Eye, HIDDEN, identity, may};
 use super::news::{Change, Told};
 use super::watching::{Changes, Watching};
-use super::{Phase, Source, by_docd};
+use super::{Phase, Source, by_docd, by_findd};
 use crate::drives::Room;
 use crate::names::Name;
 
@@ -82,6 +82,9 @@ pub(super) fn run(line: &Line, errand: &Arc<Errand>, source: Source, first: bool
         Source::Folder(path) => Reader::new(line, errand, path, first).run(),
         Source::Administrator(path, docd) => by_docd::folder(line, errand, &path, &docd, first),
         Source::Trash(docd) => by_docd::trash(line, errand, &docd, first),
+        Source::Recent(docd) => by_docd::recent(line, errand, &docd, first),
+        Source::Shared(list) => by_docd::shared(line, errand, &list, first),
+        Source::Search(finder) => by_findd::run(line, errand, &finder, first),
     };
 }
 
@@ -105,7 +108,7 @@ struct Row {
     /// Whether its facts were never asked for, or may be old.
     ask: bool,
     /// The reading of the folder in which it was met last.
-    round: u64,
+    round: u32,
 }
 
 /// The folder as it was opened.
@@ -126,7 +129,7 @@ struct Reader<'a> {
     eye: Eye,
     counter: Counter,
     rows: HashMap<Name, Row>,
-    round: u64,
+    round: u32,
     hidden: HashSet<String>,
     /// The rows on the screen, and those of them that are still to be
     /// asked, the last first.
@@ -406,7 +409,7 @@ impl<'a> Reader<'a> {
     /// were, or gone. The facts of all others may be old from now on.
     fn read_names(&mut self, at: &At, far: bool) -> Result<(), Stop> {
         let (began, turn) = (Instant::now(), self.line.turn());
-        self.round += 1;
+        self.round = self.round.wrapping_add(1);
         self.hidden = looking::hidden_names(&at.dir);
         let mut names = at.dir.names_iter().map_err(|error| self.failed(&error))?;
         let mut met = Vec::new();

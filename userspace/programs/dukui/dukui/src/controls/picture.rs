@@ -32,8 +32,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use dukui_render::color::Color;
-use dukui_render::geometry::{Circle, Path, Point, Rect, Size};
+use dukui_render::geometry::{Circle, Path, Point, Rect, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
+use dukui_render::stroke::StrokeStyle;
 use dukui_text::TextStyle;
 use dukui_tokens::Token;
 
@@ -77,6 +78,7 @@ pub struct Picture<C = ()> {
     source: ImageSource,
     description: Option<Text>,
     fit: Fit,
+    framed: bool,
     hint: Option<(f64, f64)>,
     autoplay: bool,
     placeholder: Option<Element<C>>,
@@ -98,6 +100,7 @@ impl<C> Picture<C> {
             source,
             description,
             fit: Fit::Contain,
+            framed: false,
             hint: None,
             autoplay: true,
             placeholder: None,
@@ -115,6 +118,16 @@ impl<C> Picture<C> {
     #[must_use]
     pub fn fit(mut self, fit: Fit) -> Picture<C> {
         self.fit = fit;
+        self
+    }
+
+    /// Has the picture look like a print: a thin white edge, and a dark
+    /// line around that where it is not tiny, which set it off from any
+    /// ground, for a small picture of what is in a file. The edge is on the
+    /// picture and takes no room beside it.
+    #[must_use]
+    pub fn framed(mut self) -> Picture<C> {
+        self.framed = true;
         self
     }
 
@@ -175,6 +188,7 @@ impl<C> IntoElement<C> for Picture<C> {
             source: self.source,
             description: self.description,
             fit: self.fit,
+            framed: self.framed,
             hint: self.hint,
             autoplay: self.autoplay,
             placeholder,
@@ -191,6 +205,7 @@ pub(crate) struct PictureKind {
     source: ImageSource,
     description: Option<Text>,
     fit: Fit,
+    framed: bool,
     hint: Option<(f64, f64)>,
     autoplay: bool,
     /// Whether child 0 is the placeholder; the failed elements follow.
@@ -205,6 +220,7 @@ impl PictureKind {
     fn same_look(&self, other: &PictureKind) -> bool {
         self.source == other.source
             && self.fit == other.fit
+            && self.framed == other.framed
             && self.hint == other.hint
             && self.autoplay == other.autoplay
             && self.placeholder == other.placeholder
@@ -238,6 +254,8 @@ impl ElementKind for PictureKind {
             natural: Cell::new(None),
             animated: Cell::new(false),
             shown: RefCell::new(None),
+            #[cfg(feature = "measure")]
+            held: RefCell::new(None),
             animation: RefCell::new(None),
             touch: Touch::default(),
             logged: Cell::new(false),
@@ -267,6 +285,9 @@ struct PictureWidget {
     /// The decoded picture last drawn, whose lease keeps it in the cache
     /// while the widget shows it.
     shown: RefCell<Option<Shown>>,
+    /// The picture of the app's own last drawn.
+    #[cfg(feature = "measure")]
+    held: RefCell<Option<Image>>,
     /// The animation playing, and the box in device pixels it decodes for.
     animation: RefCell<Playing>,
     touch: Touch,
@@ -540,6 +561,8 @@ impl PictureWidget {
         let bounds = cx.bounds();
         let source = &self.kind.source;
         let image = if let Some(held) = source.held_image() {
+            #[cfg(feature = "measure")]
+            self.count_held(held);
             Some(held.clone())
         } else if self.animated.get() {
             self.animated_image(cx, bounds)
@@ -549,12 +572,33 @@ impl PictureWidget {
         let Some(image) = image else { return false };
         let aspect = pixels(&image);
         let area = fill_rect(bounds, aspect, self.kind.fit);
-        if self.kind.fit == Fit::Cover {
-            painter.clip(&bounds, |painter| painter.image(&image, area));
+        let cut = self.kind.fit == Fit::Cover;
+        let mut shown = if cut { bounds } else { area };
+        if self.kind.framed {
+            // In whole pixels, so that the edge is sharp.
+            shown = paint_mount(painter, shown.snapped(cx.scale()));
+        }
+        if cut {
+            painter.clip(&shown, |painter| painter.image(&image, area));
         } else {
-            painter.image(&image, area);
+            painter.image(&image, shown);
+        }
+        if self.kind.framed {
+            let edge = shown.inset(0.5);
+            let white = Color::rgb8(255, 255, 255).with_alpha(0.8);
+            painter.stroke(&edge, white, &StrokeStyle::new(1.0));
         }
         true
+    }
+
+    /// Counts the picture `held`, which the app decoded before it came here,
+    /// unless it is the one that was drawn last.
+    #[cfg(feature = "measure")]
+    fn count_held(&self, held: &Image) {
+        let last = self.held.replace(Some(held.clone()));
+        if !last.is_some_and(|last| last.is_clone_of(held)) {
+            crate::measure::pictured();
+        }
     }
 
     /// The decoded picture for the box being painted, or the one at
@@ -638,7 +682,7 @@ impl PictureWidget {
             painter.stroke(
                 &Circle::new(bounds.center(), side / 2.0 + 2.0),
                 cx.color(Token::Accent),
-                &dukui_render::stroke::StrokeStyle::new(2.0),
+                &StrokeStyle::new(2.0),
             );
         }
     }
@@ -671,6 +715,23 @@ fn drawn_size(room: Size, natural: Option<Size>, fit: Fit) -> Size {
 fn decoded_for(room: Size, natural: Option<Size>, fit: Fit, scale: f64) -> (u16, u16) {
     let fit = if fit == Fit::Fill { Fit::Cover } else { fit };
     within(drawn_size(room, natural, fit) * scale)
+}
+
+/// The smallest longer side, in logical pixels, of a print that has the dark line
+/// too: on a smaller one it would take too much of what is to be seen.
+const PRINT_LINED: f64 = 32.0;
+/// How round the corners of that line are.
+const PRINT_CORNER: f64 = 2.0;
+
+/// Draws the dark line around a print that takes `rect`, and says where the
+/// picture goes in it.
+fn paint_mount(painter: &mut Painter<'_>, rect: Rect) -> Rect {
+    if rect.width().max(rect.height()) < PRINT_LINED {
+        return rect;
+    }
+    let black = Color::rgb8(0, 0, 0).with_alpha(0.45);
+    painter.fill(&RoundedRect::new(rect, PRINT_CORNER), black);
+    rect.inset(1.0)
 }
 
 /// Where a picture of `natural`'s shape is drawn in `bounds`, in the middle.

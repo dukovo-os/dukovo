@@ -7,8 +7,8 @@
 
 use crate::element::{Element, IntoElement};
 use crate::layout::{
-    Align, Anchor, Children, Constraints, Layout, Length, Point, Rect, Size, Space, Vector, grid,
-    grid_auto, layout, scroll, spacer,
+    Align, Anchor, Children, Constraints, Inset, Layout, Length, Point, Rect, Size, Space, Vector,
+    grid, grid_auto, layout, row_ends, scroll, spacer,
 };
 use crate::log;
 use crate::widget::probe::{probe, reading};
@@ -85,6 +85,86 @@ fn buttons_of_a_row_share_it_without_the_one_left_out() {
     let window = shown(&button_row![probe(20.0, 10.0), None::<E>], 200.0, 20.0);
     let alone = shown(&button_row![probe(20.0, 10.0)], 200.0, 20.0);
     assert_eq!(place(&window, &[0]), place(&alone, &[0]));
+}
+
+#[test]
+fn padding_by_side_goes_by_the_way_text_runs() {
+    let inset = Inset::of(2.0, Space::Related).start(20.0).bottom(9.0);
+    let view: E = col![probe(10.0, 10.0).height(Length::Fill).width(Length::Fill)].padding(inset);
+    let inside = |env: Env| place(&shown_in(env, &view, 100.0, 50.0), &[0]);
+    assert_eq!(inside(Env::for_tests()), rect(20.0, 2.0, 73.0, 39.0));
+    assert_eq!(inside(right_to_left()), rect(7.0, 2.0, 73.0, 39.0));
+    let alone: E = row![probe(10.0, 10.0)].padding(Inset::default().end(30.0).top(5.0));
+    let around = shown(&col![alone], 100.0, 50.0);
+    assert_eq!(place(&around, &[0]), rect(0.0, 0.0, 40.0, 15.0), "it makes the element larger");
+}
+
+#[test]
+fn an_inset_is_written_as_the_call_that_makes_it() {
+    let written = |inset: Inset| format!("{inset:?}");
+    assert_eq!(written(Space::Margin.into()), written(Inset::of(Space::Margin, Space::Margin)));
+    assert_eq!(written(4.0.into()), format!("{:?}", crate::layout::Gap::from(4.0)));
+    assert!(written(Inset::of(4.0, 2.0)).starts_with("Inset {"));
+}
+
+#[test]
+fn the_ends_of_a_line_go_beneath_each_other_where_it_has_no_room_for_both() {
+    let line = |width: f64, env: Env| {
+        let view: E = col![row_ends(probe(50.0, 10.0), probe(30.0, 20.0))];
+        let window = shown_in(env, &view, width, 100.0);
+        [&[0][..], &[0, 0], &[0, 1]].map(|path| place(&window, path))
+    };
+    assert_eq!(
+        line(100.0, Env::for_tests()),
+        [rect(0.0, 0.0, 100.0, 20.0), rect(0.0, 5.0, 50.0, 10.0), rect(70.0, 0.0, 30.0, 20.0)]
+    );
+    assert_eq!(
+        line(80.0, Env::for_tests()),
+        [rect(0.0, 0.0, 80.0, 37.0), rect(0.0, 0.0, 50.0, 10.0), rect(50.0, 17.0, 30.0, 20.0)],
+        "7 px are to be between them"
+    );
+    assert_eq!(
+        line(100.0, right_to_left())[1..],
+        [rect(50.0, 5.0, 50.0, 10.0), rect(0.0, 0.0, 30.0, 20.0)]
+    );
+}
+
+#[test]
+fn the_first_lines_of_a_grids_row_are_on_one_line_where_its_cells_ask_for_that() {
+    let words = |words: &'static str| crate::text(crate::Text::verbatim(words));
+    let cells = |align: Align| -> E {
+        let label = words("Where").caption().cell_align(align);
+        let value = words("In a folder with a long name").cell_align(align);
+        grid([Length::Shrink, Length::Fixed(90.0)]).rows([[label, value]]).into_element()
+    };
+    let top = |align: Align, cell: usize| {
+        place(&shown(&col![cells(align)], 200.0, 200.0), &[0, cell]).top()
+    };
+    assert!(top(Align::Start, 0) > 10.0, "in the middle of the lines beside it");
+    let label = top(Align::Baseline, 0);
+    assert!((0.5..=2.0).contains(&label), "a smaller text begins {label} lower");
+    assert_eq!(top(Align::Baseline, 1), 0.0);
+    // One that has no line stays in the middle, and so does what is beside it.
+    let view: E = grid([Length::Shrink, Length::Fixed(90.0)])
+        .rows([[words("Owner").cell_align(Align::Baseline), probe(20.0, 60.0)]])
+        .into_element();
+    let window = shown(&col![view], 200.0, 200.0);
+    let label = place(&window, &[0, 0]);
+    // To the nearest whole pixel.
+    assert!((label.top() + label.size.height / 2.0 - 30.0).abs() <= 0.5, "{label:?}");
+}
+
+#[test]
+fn a_part_is_as_high_as_another_one_would_be() {
+    let row = || -> E { probe(500.0, 24.0) };
+    let list = |rows: usize| scroll(crate::col((0..rows).map(|at| probe(40.0, 10.0).key(at))));
+    for rows in [1, 40] {
+        let view: E = col![list(rows).height_of(row()), probe(10.0, 10.0)].spacing(0.0);
+        let window = shown(&view, 100.0, 200.0);
+        assert_eq!(place(&window, &[0]).size.height, 24.0);
+        assert_eq!(place(&window, &[1]).top(), 24.0);
+        assert_eq!(place(&window, &[0, 0]).size, Size::default(), "the other one does not show");
+    }
 }
 
 #[test]

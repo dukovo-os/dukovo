@@ -70,6 +70,12 @@ const FORMATS: [&str; 2] = ["date", "date-time"];
 /// The types a schema may name.
 const TYPES: [&str; 7] = ["array", "boolean", "integer", "null", "number", "object", "string"];
 
+/// The keyword of a text in an answer that somebody else wrote, such as a
+/// file's name. actionsd hands a client's model such texts apart from the
+/// answer, as data (ADR 1267). `x-` begins what is no keyword of JSON Schema,
+/// so a validator passes it over.
+pub const QUOTED: &str = "x-dukovo-quoted";
+
 /// Where a reference in a schema leads: its own `$defs`.
 const DEFS: &str = "#/$defs/";
 
@@ -145,7 +151,8 @@ impl ValueSchema {
     }
 
     /// Checks the root, an object that takes no property it does not name;
-    /// of a schema of arguments, that no property is one DukUI keeps.
+    /// of a schema of arguments, that no property is one DukUI keeps, and
+    /// that none holds a quoted text, which only an answer has.
     pub(super) fn check_root(&self, arguments: bool) -> Result<(), String> {
         if self.0.get("type").and_then(Value::as_str) != Some("object")
             || self.0.get("additionalProperties") != Some(&Value::Bool(false))
@@ -157,6 +164,9 @@ impl ValueSchema {
                 "`{name}` is no argument's name: names are in kebab case, and those that begin \
                  with _ are DukUI's"
             ));
+        }
+        if arguments && self.quotes() {
+            return Err(format!("an argument has no {QUOTED}: the client itself writes it"));
         }
         Ok(())
     }
@@ -213,7 +223,13 @@ impl ValueSchema {
         self.holds(|schema| schema.get("not").is_some())
     }
 
-    /// Whether an argument's schema, or one inside it, is `sought`.
+    /// Whether an answer of this schema has a text that somebody else wrote.
+    #[must_use]
+    pub fn quotes(&self) -> bool {
+        self.holds(|schema| schema.get(QUOTED).is_some())
+    }
+
+    /// Whether a member's schema, or one inside it, is `sought`.
     fn holds(&self, sought: impl Fn(&Value) -> bool) -> bool {
         let mut met = BTreeSet::new();
         let mut next: Vec<&Value> = self.members().map(|(_, schema)| schema).collect();
@@ -325,6 +341,9 @@ fn check(schema: &Value, defs: &BTreeSet<&str>, root: bool) -> Result<(), String
             "format" => one_of(value, &FORMATS),
             "pattern" => one_of(value, &PATTERNS),
             "additionalProperties" => value == &Value::Bool(false),
+            QUOTED => {
+                value == &Value::Bool(true) && schema.get("type") == Some(&Value::from("string"))
+            }
             "const" => value == &Value::Bool(true),
             // What only the person can give: nothing a client writes fits.
             "not" => value.as_object().is_some_and(Map::is_empty),

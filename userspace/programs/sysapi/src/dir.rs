@@ -101,6 +101,23 @@ impl Dir {
         self.open_with(name, flags, mode)
     }
 
+    /// Opens the file `name` beneath it to read it and to add at its end,
+    /// and makes it with `mode` less the process's mask if it is not there.
+    /// What several add at once does not mix.
+    ///
+    /// # Errors
+    ///
+    /// ELOOP for a link, and what opening or making it fails with.
+    pub fn open_to_append(
+        &self,
+        name: impl AsRef<OsStr>,
+        mode: libc::mode_t,
+    ) -> io::Result<OwnedFd> {
+        let flags =
+            libc::O_RDWR | libc::O_APPEND | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        self.open_with(name, flags, mode)
+    }
+
     fn open_with(
         &self,
         name: impl AsRef<OsStr>,

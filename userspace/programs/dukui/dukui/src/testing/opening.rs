@@ -5,8 +5,10 @@
 //! design): the app is asked as a launch asks it, its first one if the
 //! test has not started it yet.
 
+use std::ffi::OsString;
+
 use super::{TestApp, TestFile};
-use crate::launch::Request;
+use crate::launch::{self, Request};
 use crate::opened::Opened;
 use crate::{FileRef, Origin, Url};
 
@@ -30,6 +32,13 @@ impl TestApp {
     pub fn open_link(&mut self, address: &str, by: Origin) {
         let link: Url = address.parse().unwrap_or_else(|why| panic!("{address:?} is {why}"));
         self.open(Opened { links: vec![link], ..Opened::default() }, by);
+    }
+
+    /// Starts the app as a command line with `arguments` does, its first
+    /// start or one while it runs: a name is a file, and an address a link.
+    pub fn launch_with<A: Into<OsString>>(&mut self, arguments: impl IntoIterator<Item = A>) {
+        let opened = launch::opened(arguments.into_iter().map(Into::into));
+        self.open(opened, Origin::Person);
     }
 
     /// Starts the app once more with nothing to open, as the person does

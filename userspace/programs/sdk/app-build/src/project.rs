@@ -370,9 +370,18 @@ impl Project {
         }
     }
 
-    /// The interfaces, the update feed and the translations.
+    /// What the app opens, the interfaces, the update feed and the
+    /// translations.
     fn rest(&self, out: &mut Writer) -> Result<(), Wrong> {
         let bundle = &self.bundle;
+        let opening = [("opens", &bundle.opens), ("types", &bundle.types)].into_iter();
+        let opening = opening.filter_map(|(key, value)| {
+            Some((key.to_owned(), value.clone()?, Origin::Bundle(key.into())))
+        });
+        let opening: Vec<_> = opening.collect();
+        if !opening.is_empty() {
+            out.members("entries", opening);
+        }
         for (key, value) in
             [("provides", &bundle.provides), ("uses", &bundle.uses), ("update", &bundle.update)]
         {
@@ -909,12 +918,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_it_opens_goes_among_its_entries_beside_the_app_itself() {
+        let folder = scratch("opens");
+        let project = counter(
+            &folder.0,
+            "[[opens]]\ntypes = [\"text/csv\"]\nrole = \"view\"\n\
+             [[types]]\ntype = \"application/vnd.example.count\"\nwords = \"Count\"\n\
+             endings = [\"count\"]\n",
+        )
+        .unwrap();
+        let manifest = parsed(&project);
+        let opens = manifest.opens();
+        assert_eq!(opens.len(), 1);
+        assert_eq!(opens[0].role, Some(manifest::bundle::opens::Role::View));
+        let entries = manifest.entries.unwrap();
+        assert_eq!(entries.types[0].endings[0].0, "count");
+        // The app still has the launcher that every app of windows has.
+        assert!(entries.launchers.is_empty());
+    }
+
+    #[test]
     fn an_error_of_the_manifest_names_the_line_of_bundle_toml() {
         let folder = scratch("line");
         for (more, line) in [
             ("[permissions]\nnetwork.listen = \"Serves.\"\n", 6),
             ("short_name = \"Not Lower\"\n", 5),
             ("support = \"nobody\"\n", 5),
+            ("opens = [{ types = [\"text/csv\"], role = \"read\" }]\n", 5),
+            ("types = [{ type = \"csv\", words = \"Table\", endings = [\"csv\"] }]\n", 5),
         ] {
             let error = counter(&folder.0, more).unwrap().manifest(&defaults()).unwrap_err();
             let at = format!("{}:{line}: ", folder.0.join(bundle::FILE).display());

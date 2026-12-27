@@ -31,7 +31,7 @@ use super::menus::reaches;
 use super::notices::Answer;
 use super::{AppHost, Common, WindowHost};
 use crate::element::Node;
-use crate::{Standard, log};
+use crate::{Standard, context, log};
 
 /// Why the app's windows are closing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,7 +129,9 @@ impl<P: Platform> AppHost<P> {
     }
 
     fn go_on(&mut self) {
-        self.session.closing = None;
+        if self.session.closing.take().is_some_and(|closing| closing.said) {
+            self.note_run();
+        }
         self.app.runtime.hurry_writes(false);
         self.save_soon();
     }
@@ -138,6 +140,7 @@ impl<P: Platform> AppHost<P> {
     /// The one used last is asked last, so that it stays the one used
     /// last.
     pub(super) fn close_every_window(&mut self) {
+        context::set_ending(true);
         for index in self.by_use() {
             let window = &mut self.windows[index];
             if window.open {
@@ -175,6 +178,7 @@ impl<P: Platform> AppHost<P> {
                     }
                 }
                 self.app.platform.signed_out(serial);
+                self.end_run();
                 if let Some(closing) = &mut self.session.closing {
                     closing.said = true;
                 }

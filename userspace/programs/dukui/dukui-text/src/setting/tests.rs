@@ -70,6 +70,17 @@ fn atoms_place_glyphs_where_parley_does() {
 }
 
 #[test]
+fn a_tab_is_not_drawn_as_a_letter_that_no_font_has() {
+    for style in [TextStyle::body(), TextStyle::mono()] {
+        let (parley, ours) = both("a\tb\t\tc", &style, None);
+        assert!(parley.iter().all(|glyph| glyph.0 != 0), "{parley:?}");
+        for (theirs, mine) in parley.iter().zip(&ours) {
+            assert!((theirs.1 - mine.1).abs() < 1e-3, "{theirs:?} {mine:?}");
+        }
+    }
+}
+
+#[test]
 fn a_text_that_is_kept_shaped_is_set_as_one_shaped_anew() {
     let names = ["Holiday picture 995 at the lake.jpeg", "صورة من البحيرة.jpeg", "写真 12.jpeg"];
     let widths = [None, Some(300.0), Some(120.0), Some(60.0), Some(121.0)];

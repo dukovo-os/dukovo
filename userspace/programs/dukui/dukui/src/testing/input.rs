@@ -588,16 +588,20 @@ impl TestApp {
         modifiers: Modifiers,
     ) {
         if self.engine().host.platform().dragging().is_some() {
-            return self.carry_drag(kind, (x, y));
+            return self.carry_drag(kind, (x, y), modifiers);
+        }
+        if let PointerKind::Button { pressed, .. } = kind {
+            self.button_down = pressed;
         }
         let engine = self.engine_mut();
         let (window, (left, top)) =
             engine.host.shown().surface_at((x, y)).unwrap_or((engine.window(), (0.0, 0.0)));
+        let held = modifiers;
         let modifiers = modifiers.platform();
         let event = PointerEvent { window, kind, x: x - left, y: y - top, modifiers, time };
         engine.host.platform_mut().push(Event::Pointer(event));
-        // With one window open, no drag leaves it.
-        if engine.host.windows().len() < 2 {
+        // A drag begins as the pointer moves with a button down.
+        if kind != PointerKind::Move || !self.button_down {
             return;
         }
         self.turn();
@@ -605,7 +609,7 @@ impl TestApp {
         if platform.dragging().is_some() {
             let left = PointerEvent { kind: PointerKind::Leave, ..event };
             platform.push(Event::Pointer(left));
-            self.carry_drag(PointerKind::Move, (x, y));
+            self.carry_drag(PointerKind::Move, (x, y), held);
         }
     }
 

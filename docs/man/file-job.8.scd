@@ -14,7 +14,8 @@ file-job - do one piece of work on files
 # DESCRIPTION
 
 file-job copies, moves, links, throws away, puts back, deletes or makes files,
-changes who may use them, or undoes what another file-job did (ADR 1224). It
+changes who may use them, packs them into an archive or unpacks one, or undoes
+what another file-job did (ADR 1224). It
 does one plan and ends. *docd*(8) starts it for the person's programs, and
 *authd*(8) as root for what an administrator allowed; on a console, *cp*(1),
 *mv*(1) and *rm*(1) do the like.
@@ -51,9 +52,24 @@ room or the drive is back. It looks every second for the one that was taken out
 and knows it by its number (_/system/live/disk/drives.json_), so another drive
 of the same name gets nothing unless it is told to go on.
 
+A job can be told to write down what came to its place, as "Bring in photos"
+is: a line for each file in a ledger, once the file is written out and, if
+copies are checked, was read back. A move takes the old file away after that.
+A job as root writes none down.
+
 A stop keeps what is whole and takes away what is not. After a power cut, what
 is half copied stays with its _.part-_ name until docd has the job go on or be
 cleared.
+
+# ARCHIVES
+
+file-job packs files into a ZIP, 7Z or TAR.ZST by itself, since a packer reads
+no meaning into what it packs. It reads no archive: *file-worker*(8) does that,
+and says one thing after another with its name, its size and what is in it.
+file-job makes the files, below the folder it was told and nowhere else: it
+follows no link that the archive or anybody else puts in the way, and leaves out
+devices and what lies outside. A password never stands in the plan; docd
+answers it when file-job asks.
 
 # EXIT STATUS
 
@@ -63,4 +79,4 @@ error; 2 for a mistake in the command line.
 
 # SEE ALSO
 
-*docd*(8), *authd*(8), *cp*(1), *mv*(1), *rm*(1)
+*docd*(8), *file-worker*(8), *authd*(8), *cp*(1), *mv*(1), *rm*(1)

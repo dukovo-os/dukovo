@@ -145,3 +145,25 @@ fn an_apps_button_has_its_menu() {
         },
     );
 }
+
+/// How often the taskbar looked at the desktop so far.
+fn looks(stage: &mut Stage) -> usize {
+    stage.app.settle();
+    let is_look = |command: &&&str| **command == "taskbar.look";
+    stage.app.chains().iter().flat_map(|chain| &chain.commands).filter(is_look).count()
+}
+
+#[test]
+fn a_battery_and_a_network_that_are_as_they_were_are_no_news() {
+    let mut stage = Stage::new(&["web"]);
+    // What waits at the start of a session is over by then.
+    stage.app.advance(Duration::from_mins(3));
+    let before = looks(&mut stage);
+    stage.app.run(DeskCommand::Machine(machine()));
+    stage.app.advance(Duration::from_mins(3));
+    assert_eq!(looks(&mut stage), before);
+    let mut emptier = machine();
+    emptier.battery.as_mut().unwrap().charge.percent = 40;
+    stage.app.run(DeskCommand::Machine(emptier));
+    assert!(looks(&mut stage) > before);
+}

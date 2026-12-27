@@ -79,7 +79,9 @@ fn unlocks(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
     vm.type_text("not the password\n")?;
     vm.expect(&format!(" of session {alice} answered"))?;
-    vm.expect(&format!(" of session {alice} shows"))?;
+    // Her session was in front while authd tried the password, and has what
+    // is typed before the prompt is drawn again.
+    vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
     vm.type_text(&format!("{PASSWORD}\n"))?;
     opened(vm, "with a key typed")?;
     vm.expect_ahead("alice: unlock 2 ended 0")?;
@@ -123,7 +125,7 @@ fn unlocks(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 
 /// Plugs the stick in. It is locked.
 fn plug(vm: &mut Vm) -> Result<(), String> {
-    vm.monitor("device_add usb-storage,drive=stick-disk,bus=xhci.0,port=3,id=stick")?;
+    vm.plug_in("usb-storage,drive=stick-disk,bus=xhci.0,port=3,id=stick")?;
     vm.expect("volumed: sdb is a locked BitLocker volume; ")
 }
 

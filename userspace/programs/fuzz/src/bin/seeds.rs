@@ -6,6 +6,10 @@
 //! in this folder. The corpus is kept in git, and `ob test fuzz` copies
 //! it into the cache the targets grow it in.
 //!
+//! Most seeds of `file-worker` are none of these: they are the files that
+//! the tests of its crate make, up to 1.6 KB each, as they were when the
+//! target was new.
+//!
 //! The seeds of `authenticode-parse` are signed with the test keys of
 //! `tools/test-keys/secure-boot/`; RSA PKCS #1 v1.5 signatures are the
 //! same each time, so a run writes the bytes the last one did.
@@ -28,6 +32,7 @@ use file_work::ask::{Answered, Asked};
 use file_work::lines;
 use file_work::plan::Plan;
 use font_index::{Face, Index, Style};
+use launchers::openers::{self, Opener, Openers, Step};
 use moxcms::ColorProfile;
 use radix_bpf::seccomp::AUDIT_ARCH_X86_64;
 use serde::de::DeserializeOwned;
@@ -40,7 +45,9 @@ use startup_image::modules::{self, FileRef, Module, Modules};
 use startup_image::pe;
 use startup_image::request;
 use system_release::list::{Entry, FORMAT, Kind, Release};
-use update_fuzz::{canary_report, root, root_of_version, snapshot, targets, timestamp, value};
+use update_fuzz::{
+    canary_report, phone, root, root_of_version, snapshot, targets, timestamp, value,
+};
 
 /// The test keys of `tools/test-keys/secure-boot/`, which `ob` signs
 /// test builds with.
@@ -168,6 +175,34 @@ fn picture_seeds(profile: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
         ("webp-lossless", still.encode(PictureKind::WebP).expect("the picture is written")),
         ("jpeg", TURNED_JPEG.to_vec()),
     ];
+    // A TIFF page of 2 by 1 pixels of gray, turned a quarter clockwise, and
+    // a BMP, an ICO and a QOI file.
+    let mut tiff = b"II*\0\x0a\0\0\0\x07\x09\x08\0".to_vec();
+    for (tag, value) in
+        [(256, 2), (257, 1), (258, 8), (262, 1), (273, 8), (274, 6), (278, 1), (279, 2)]
+    {
+        let entry: [u16; 6] = [tag, 3, 1, 0, value, 0];
+        tiff.extend(entry.iter().flat_map(|number| number.to_le_bytes()));
+    }
+    tiff.extend([0; 4]);
+    seeds.push(("tiff", tiff));
+    // An info header for 2 by `height` pixels of 24 bits.
+    let dib = |height: u8| {
+        let mut dib = vec![40, 0, 0, 0, 2, 0, 0, 0, height, 0, 0, 0, 1, 0, 24, 0];
+        dib.resize(40, 0);
+        dib
+    };
+    let rows = [0, 0, 255, 255, 0, 0, 0, 0].repeat(2);
+    let mut bmp = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0".to_vec();
+    bmp.extend([dib(2), rows.clone()].concat());
+    seeds.push(("bmp", bmp));
+    // One picture of 2 by 2 with its mask.
+    let mut ico = vec![0, 0, 1, 0, 1, 0, 2, 2, 0, 0, 1, 0, 24, 0, 64, 0, 0, 0, 22, 0, 0, 0];
+    ico.extend([dib(4), rows, vec![0x80, 0, 0, 0, 0, 0, 0, 0]].concat());
+    seeds.push(("ico", ico));
+    let mut qoi = b"qoif\0\0\0\x04\0\0\0\x01\x04\0".to_vec();
+    qoi.extend([0xfe, 10, 20, 30, 0xc0, 0x7f, 0xff, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 1]);
+    seeds.push(("qoi", qoi));
     // An extended WebP with its profile and Exif.
     seeds.push((
         "webp-extended",
@@ -338,6 +373,27 @@ fn file_manager() {
         ),
     ] {
         put("files-json", name, text.as_bytes());
+    }
+
+    for name in ["green.jpg", "locked.7z", "things.tar.gz", "things.zip"] {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../file-worker/tests/files");
+        let bytes = std::fs::read(Path::new(folder).join(name)).expect("a file of the tests");
+        // The first byte says what is asked of the file: a picture, or all
+        // that is in it, with a password.
+        let ask = if name.ends_with("jpg") { b"0" } else { b"7" };
+        put("file-worker", name, &[ask, name.as_bytes(), b"\0", &bytes].concat());
+    }
+    // What a worker says, in place of a file.
+    for (name, text) in [
+        ("says-picture", "8a\0{\"inside\":{\"picture\":{\"width\":1,\"height\":1}}}\nabcd"),
+        ("says-preview", "9a\0{\"inside\":{\"preview\":{\"text\":{\"text\":\"a\"}}}}\n"),
+        ("says-words", ":a\0{\"words\":{\"bytes\":2}}\nab"),
+        (
+            "says-things",
+            ";a\0{\"thing\":{\"path\":\"a\",\"what\":\"file\"}}\n{\"bytes\":{\"count\":1,\"taken\":0}}\na{\"end\":null}\n{\"over\":null}\n",
+        ),
+    ] {
+        put("file-worker", name, text.as_bytes());
     }
 }
 
@@ -600,6 +656,10 @@ fn main() {
 
     put("fatmap-locate", "volume", &fat_volume());
 
+    for (name, input) in phone::seeds() {
+        put("phone-device", name, &input);
+    }
+
     put("startup-image", "image", &startup_image());
     put("startup-image", "sbat", SBAT.as_bytes());
     let start = cmdline::slot_start(&SlotStart {
@@ -854,6 +914,51 @@ fn main() {
         put("desktop-json", name, text.as_bytes());
     }
 
+    // file-opens: a name, the two marks and the first bytes of a file with a
+    // zero between them, an answer of bundled's, or what an app opens.
+    for (name, text) in [
+        (
+            "script",
+            "backup.sh\0https://dana:secret@example.org:8080/backup.sh\0\
+             [ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.org/\r\n\0#!/bin/sh\n",
+        ),
+        ("saved", "tool\0\0ZoneId=3\r\nLastWriterPackageFamilyName=org.example.app\0\u{7f}ELF"),
+        ("link", "site.url\0\0\0[InternetShortcut]\r\nURL=https://example.org/a\r\n"),
+        ("launcher", "app.desktop\0about:internet\0ZoneId=2\0[Desktop Entry]\nExec=app\n"),
+        ("bundle", "chess.dkv\0\0ZoneId=9\0PK\u{3}\u{4}"),
+        (
+            "manifest",
+            r#""opens": [{"types": ["text/markdown", "image/*"], "role": "edit",
+  "related": ["NAME.srt", "."]}, {"schemes": ["mailto"]}],
+ "types": [{"type": "application/x-sketch", "words": "Sketch", "endings": ["sketch"],
+  "parent": "application/zip"}]"#,
+        ),
+        (
+            "round",
+            r#""types": [{"type": "application/x-a", "words": "A", "endings": ["a1"],
+  "parent": "application/x-b"}, {"type": "application/x-b", "words": "B", "endings": ["b1"],
+  "parent": "application/x-a"}]"#,
+        ),
+    ] {
+        put("file-opens", name, text.as_bytes());
+    }
+    let opener = Opener {
+        launcher: "org.example.notes/main".into(),
+        key: Some("0123abcd".into()),
+        name: "Notes".into(),
+        change: true,
+        terminal: false,
+        step: Some(Step::Person),
+        related: vec!["NAME.srt".into()],
+    };
+    let answer = Openers {
+        kind: "text/markdown".into(),
+        words: "Markdown document".into(),
+        apps: [opener].into(),
+    };
+    let same = Openers { kind: "text/plain".into(), words: "Text".into(), ..answer.clone() };
+    put("file-opens", "answer", &openers::write(&[answer, same]));
+
     file_manager();
 
     for (name, text) in [
@@ -918,6 +1023,29 @@ fn main() {
         ("list", b"\xff{\"ask\":\"list\"}\n{\"ask\":\"answers\"}\n"),
     ] {
         put("notification-lines", name, lines);
+    }
+
+    // ws-discovery: a ProbeMatches answering the target's probe, and a
+    // computer's description.
+    for (name, text) in [
+        (
+            "probe-matches",
+            "<s:Envelope><s:Header><a:RelatesTo>urn:uuid:11111111-2222-4333-8444-555555555555\
+             </a:RelatesTo></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch>\
+             <a:EndpointReference><a:Address>urn:uuid:1234</a:Address></a:EndpointReference>\
+             <d:Types>wsdp:Device pub:Computer</d:Types>\
+             <d:XAddrs>http://192.168.1.5:5357/1234</d:XAddrs></d:ProbeMatch>\
+             </d:ProbeMatches></s:Body></s:Envelope>",
+        ),
+        (
+            "description",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml\r\n\r\n<s:Envelope><s:Body>\
+             <wsdp:Host><wsdp:Types>pub:Computer</wsdp:Types>\
+             <pub:Computer>DESKTOP-4F/Workgroup:WORKGROUP</pub:Computer></wsdp:Host>\
+             </s:Body></s:Envelope>",
+        ),
+    ] {
+        put("ws-discovery", name, text.as_bytes());
     }
 
     // dukui-text-edit: a flags byte, a text of pieces, then intents, each

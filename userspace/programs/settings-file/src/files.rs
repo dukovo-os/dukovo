@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What files.json(5) holds: how Atlas and the desktop show files, how long
-//! the Trash keeps them, and which drives are for everyone.
+//! the Trash keeps them, what is in the index they are found with, and
+//! which drives are for everyone.
 //!
 //! Two files hold it, as desktop.json(5) is held: the system's, [`SYSTEM`],
 //! for everyone, and the person's own, [`PERSONAL`] in their home folder,
-//! which is laid over it key by key. Atlas, the Settings program, docd and
-//! volumed read it here, so that all of them take it for the same.
+//! which is laid over it key by key. Atlas, the Settings program, docd,
+//! findd and volumed read it here, so that all of them take it for the
+//! same.
 //!
 //! Which view a folder has of its own is no setting but the state of a
 //! window, and is not in it.
@@ -31,8 +33,7 @@ pub const SYSTEM: &str = "/system/settings/files.json";
 /// The person's own file, in their home folder.
 pub const PERSONAL: &str = ".config/files.json";
 
-/// How many favorites, and how many folders the sidebar leaves out, the
-/// files have at the most.
+/// How many entries each list of folders in the files has at the most.
 pub const PLACES_MOST: usize = 256;
 
 /// How many days the Trash keeps a file at the most.
@@ -44,8 +45,12 @@ const DRIVES_MOST: usize = 256;
 /// How many bytes a path has at the most, which is the kernel's limit.
 const PATH_MOST: usize = 4_096;
 
-/// How many bytes the person's own name for a favorite has at the most.
+/// How many bytes the person's own name for a favorite or a search has at
+/// the most.
 const NAME_MOST: usize = 255;
+
+/// How many bytes there are at the most in what a kept search looks for.
+const WORDS_MOST: usize = 4_096;
 
 /// What a new window opens on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -119,7 +124,7 @@ impl Look {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum When {
     /// Where it makes sense: boxes to tick with a touch screen, the sizes
-    /// of folders on the drives of this computer.
+    /// of folders and small pictures on the drives of this computer.
     #[default]
     Fitting,
     /// Always.
@@ -132,6 +137,8 @@ impl When {
     /// The words of `check_boxes`.
     pub const CHECK_BOXES: [(&str, When); 3] =
         [("auto", When::Fitting), ("always", When::Always), ("never", When::Never)];
+    /// The words of `pictures`.
+    pub const PICTURES: [(&str, When); 3] = When::FOLDER_SIZES;
     /// The words of `folder_sizes`.
     pub const FOLDER_SIZES: [(&str, When); 3] =
         [("here", When::Fitting), ("always", When::Always), ("never", When::Never)];
@@ -176,9 +183,97 @@ pub struct Trash {
     pub days: Option<u32>,
 }
 
-/// What is done with drives.
+/// What is in the index that files are found with, as findd(8) keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Search {
+    /// Whether there is an index. Without one, folders are looked through
+    /// at each question.
+    pub files: bool,
+    /// Whether what is inside files is in it, and not their names alone.
+    pub inside: bool,
+    /// Whether files are read for it while a battery runs down.
+    pub battery: bool,
+    /// The folders beside the home that are in it.
+    pub add: Vec<String>,
+    /// The folders that are left out.
+    pub skip: Vec<String>,
+    /// Whether the folders that programs fill in a person's projects are in
+    /// it too: what they hold is made again from the rest.
+    pub built: bool,
+    /// Whether Atlas remembers what the person looked for.
+    pub remember: bool,
+    /// The searches that the person keeps, in their order.
+    pub kept: Vec<Kept>,
+}
+
+/// A search that the person keeps in the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// Its name, by which it is known.
+    pub name: String,
+    /// What is looked for, as it can be typed.
+    pub looks_for: String,
+    /// The path of the folder it looks in; none for the whole computer.
+    pub folder: Option<String>,
+    /// Whether it looks at names alone, and not inside files.
+    pub names_alone: bool,
+    /// Whether it looks at hidden files, too.
+    pub hidden: bool,
+}
+
+impl Default for Search {
+    fn default() -> Search {
+        Search {
+            files: true,
+            inside: true,
+            battery: true,
+            add: Vec::new(),
+            skip: Vec::new(),
+            built: false,
+            remember: false,
+            kept: Vec::new(),
+        }
+    }
+}
+
+/// What the desktop does when something is plugged in or put in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Plugged {
+    /// It says so in a notification, which offers what can be done.
+    #[default]
+    Notice,
+    /// It opens it in Atlas.
+    Open,
+    /// It has Atlas bring in the photos on it.
+    Photos,
+    /// Nothing.
+    Nothing,
+}
+
+impl Plugged {
+    /// The words of `drives.stick` and `drives.disc`, in the order in which
+    /// they are offered.
+    pub const DRIVE: [(&str, Plugged); 3] =
+        [("notice", Plugged::Notice), ("open", Plugged::Open), ("nothing", Plugged::Nothing)];
+    /// The words of `drives.phone`.
+    pub const PHONE: [(&str, Plugged); 4] = [
+        ("notice", Plugged::Notice),
+        ("open", Plugged::Open),
+        ("photos", Plugged::Photos),
+        ("nothing", Plugged::Nothing),
+    ];
+}
+
+/// What is done with drives and phones.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Drives {
+    /// `drives.stick`: what comes of a stick, a card or a disk that is
+    /// plugged in.
+    pub stick: Plugged,
+    /// `drives.phone`: what comes of a phone, a camera or a music player.
+    pub phone: Plugged,
+    /// `drives.disc`: what comes of a disc that is put in.
+    pub disc: Plugged,
     /// The numbers of the drives that everyone here may use, as volumed(8)
     /// names them. It counts in the system's file alone.
     pub everyone: BTreeSet<String>,
@@ -191,8 +286,6 @@ pub struct Files {
     pub open_at: OpenAt,
     /// `new_in`.
     pub new_in: NewIn,
-    /// `one_press`: whether one press opens, and not two.
-    pub one_press: bool,
     /// `tab_row`: whether the row of tabs shows with one tab, too.
     pub tab_row: bool,
     /// `view`.
@@ -207,6 +300,8 @@ pub struct Files {
     pub check_boxes: When,
     /// `folder_sizes`: whether what folders hold is counted.
     pub folder_sizes: When,
+    /// `pictures`: whether files show a small picture of what is in them.
+    pub pictures: When,
     /// `units`: whether a kilobyte is 1,024 bytes, and not 1,000.
     pub in_1024s: bool,
     /// `ask_trash`: whether a question comes before a move to the Trash.
@@ -215,6 +310,8 @@ pub struct Files {
     pub sidebar: Sidebar,
     /// `trash`.
     pub trash: Trash,
+    /// `search`.
+    pub search: Search,
     /// `drives`.
     pub drives: Drives,
     /// The keys that the person's file does not change, such as
@@ -227,7 +324,6 @@ impl Default for Files {
         Files {
             open_at: OpenAt::Home,
             new_in: NewIn::Tab,
-            one_press: false,
             tab_row: false,
             view: View::default(),
             folders_first: true,
@@ -235,6 +331,7 @@ impl Default for Files {
             endings: true,
             check_boxes: When::Fitting,
             folder_sizes: When::Fitting,
+            pictures: When::Fitting,
             in_1024s: false,
             ask_trash: false,
             sidebar: Sidebar {
@@ -244,6 +341,7 @@ impl Default for Files {
                 hidden: Vec::new(),
             },
             trash: Trash { days: Some(30) },
+            search: Search::default(),
             drives: Drives::default(),
             fixed: BTreeSet::new(),
         }
@@ -256,7 +354,6 @@ const KEYS: &[(&str, Lay<Files>)] = &[
     ("new_in", |set, file, key, value| {
         put(&mut set.new_in, file.word(key, value, &NewIn::WORDS));
     }),
-    ("one_press", |set, file, key, value| put(&mut set.one_press, file.flag(key, value))),
     ("tab_row", |set, file, key, value| put(&mut set.tab_row, file.flag(key, value))),
     ("view.default", |set, file, key, value| {
         put(&mut set.view.default, file.word(key, value, &Look::WORDS));
@@ -273,6 +370,9 @@ const KEYS: &[(&str, Lay<Files>)] = &[
     ("folder_sizes", |set, file, key, value| {
         put(&mut set.folder_sizes, file.word(key, value, &When::FOLDER_SIZES));
     }),
+    ("pictures", |set, file, key, value| {
+        put(&mut set.pictures, file.word(key, value, &When::PICTURES));
+    }),
     ("units", |set, file, key, value| put(&mut set.in_1024s, file.units(key, value))),
     ("ask_trash", |set, file, key, value| put(&mut set.ask_trash, file.flag(key, value))),
     ("sidebar.join", |set, file, key, value| put(&mut set.sidebar.join, file.flag(key, value))),
@@ -286,6 +386,27 @@ const KEYS: &[(&str, Lay<Files>)] = &[
         put(&mut set.sidebar.hidden, file.paths(key, value));
     }),
     ("trash.days", |set, file, key, value| put(&mut set.trash.days, file.days(key, value))),
+    ("search.files", |set, file, key, value| put(&mut set.search.files, file.flag(key, value))),
+    ("search.inside", |set, file, key, value| put(&mut set.search.inside, file.flag(key, value))),
+    ("search.battery", |set, file, key, value| {
+        put(&mut set.search.battery, file.flag(key, value));
+    }),
+    ("search.add", |set, file, key, value| put(&mut set.search.add, file.paths(key, value))),
+    ("search.skip", |set, file, key, value| put(&mut set.search.skip, file.paths(key, value))),
+    ("search.built", |set, file, key, value| put(&mut set.search.built, file.flag(key, value))),
+    ("search.remember", |set, file, key, value| {
+        put(&mut set.search.remember, file.flag(key, value));
+    }),
+    ("search.kept", |set, file, key, value| put(&mut set.search.kept, file.kept(key, value))),
+    ("drives.stick", |set, file, key, value| {
+        put(&mut set.drives.stick, file.word(key, value, &Plugged::DRIVE));
+    }),
+    ("drives.phone", |set, file, key, value| {
+        put(&mut set.drives.phone, file.word(key, value, &Plugged::PHONE));
+    }),
+    ("drives.disc", |set, file, key, value| {
+        put(&mut set.drives.disc, file.word(key, value, &Plugged::DRIVE));
+    }),
     ("drives.everyone", |set, file, key, value| {
         put(&mut set.drives.everyone, file.drives(key, value));
     }),
@@ -396,6 +517,16 @@ impl Reading<'_> {
         self.list(key, value, ("whole paths or objects with a \"path\"", PLACES_MOST), favorite)
     }
 
+    /// `value`, which is to be a list of searches, each with a name of its
+    /// own.
+    fn kept(&mut self, key: &str, value: &Value) -> Option<Vec<Kept>> {
+        let what = ("searches with a \"name\" and what it \"looks_for\"", PLACES_MOST);
+        let mut searches = self.list(key, value, what, kept)?;
+        let mut names = BTreeSet::new();
+        searches.retain(|one| names.insert(one.name.clone()));
+        Some(searches)
+    }
+
     /// `value`, which is to be a list of drives' numbers.
     fn drives(&mut self, key: &str, value: &Value) -> Option<BTreeSet<String>> {
         let drives = self.list(key, value, ("drives' numbers", DRIVES_MOST), |entry| {
@@ -423,8 +554,47 @@ fn favorite(entry: &Value) -> Option<Favorite> {
     }
 }
 
-/// Whether `name` can be the person's name for a favorite.
-fn is_name(name: &str) -> bool {
+/// The search that `entry` of the list holds.
+fn kept(entry: &Value) -> Option<Kept> {
+    let entry = entry.as_object()?;
+    let text = |key| entry.get(key).and_then(Value::as_str);
+    let is = |key| entry.get(key).map_or(Some(false), Value::as_bool);
+    let folder = match text("in") {
+        Some(path) => Some(is_path(path).then(|| path.to_owned())?),
+        None if entry.contains_key("in") => return None,
+        None => None,
+    };
+    Some(Kept {
+        name: text("name").filter(|name| is_name(name))?.to_owned(),
+        looks_for: text("looks_for").filter(|words| words.len() <= WORDS_MOST)?.to_owned(),
+        folder,
+        names_alone: is("names_alone")?,
+        hidden: is("hidden")?,
+    })
+}
+
+impl Kept {
+    /// The search as an entry of `search.kept`.
+    #[must_use]
+    pub fn entry(&self) -> Value {
+        let mut entry = Map::new();
+        entry.insert("name".into(), self.name.clone().into());
+        entry.insert("looks_for".into(), self.looks_for.clone().into());
+        if let Some(folder) = &self.folder {
+            entry.insert("in".into(), folder.clone().into());
+        }
+        for (key, is) in [("names_alone", self.names_alone), ("hidden", self.hidden)] {
+            if is {
+                entry.insert(key.into(), true.into());
+            }
+        }
+        entry.into()
+    }
+}
+
+/// Whether `name` can be the person's name for a favorite or a search.
+#[must_use]
+pub fn is_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= NAME_MOST && !name.chars().any(char::is_control)
 }
 
@@ -507,7 +677,6 @@ mod tests {
         let person = json!({
             "open_at": "/home/dana/work",
             "new_in": "window",
-            "one_press": true,
             "tab_row": true,
             "view": {"default": "tiles", "same": true},
             "folders_first": false,
@@ -515,6 +684,7 @@ mod tests {
             "endings": false,
             "check_boxes": "always",
             "folder_sizes": "never",
+            "pictures": "always",
             "units": 1024,
             "ask_trash": true,
             "sidebar": {
@@ -524,6 +694,20 @@ mod tests {
                 "hidden": ["/home/dana/videos"],
             },
             "trash": {"days": 7},
+            "search": {
+                "files": false,
+                "inside": false,
+                "battery": false,
+                "add": ["/shared/b"],
+                "skip": ["/home/dana/old"],
+                "built": true,
+                "remember": true,
+                "kept": [
+                    {"name": "Big videos", "looks_for": "kind:video size:>1gb"},
+                    {"name": "Tax", "looks_for": "tax", "in": "/home/dana", "names_alone": true},
+                ],
+            },
+            "drives": {"stick": "open", "phone": "photos", "disc": "nothing"},
         });
         let (files, wrong) = laid(&json!({"drives": {"everyone": ["1A2B-3C4D"]}}), &person);
         let favorite = |path: &str, name: Option<&str>| Favorite {
@@ -533,7 +717,6 @@ mod tests {
         let read = Files {
             open_at: OpenAt::Folder("/home/dana/work".to_owned()),
             new_in: NewIn::Window,
-            one_press: true,
             tab_row: true,
             view: View { default: Look::Tiles, same: true },
             folders_first: false,
@@ -541,6 +724,7 @@ mod tests {
             endings: false,
             check_boxes: When::Always,
             folder_sizes: When::Never,
+            pictures: When::Always,
             in_1024s: true,
             ask_trash: true,
             sidebar: Sidebar {
@@ -550,7 +734,37 @@ mod tests {
                 hidden: vec!["/home/dana/videos".to_owned()],
             },
             trash: Trash { days: Some(7) },
-            drives: Drives { everyone: BTreeSet::from(["1A2B-3C4D".to_owned()]) },
+            search: Search {
+                files: false,
+                inside: false,
+                battery: false,
+                add: vec!["/shared/b".to_owned()],
+                skip: vec!["/home/dana/old".to_owned()],
+                built: true,
+                remember: true,
+                kept: vec![
+                    Kept {
+                        name: "Big videos".to_owned(),
+                        looks_for: "kind:video size:>1gb".to_owned(),
+                        folder: None,
+                        names_alone: false,
+                        hidden: false,
+                    },
+                    Kept {
+                        name: "Tax".to_owned(),
+                        looks_for: "tax".to_owned(),
+                        folder: Some("/home/dana".to_owned()),
+                        names_alone: true,
+                        hidden: false,
+                    },
+                ],
+            },
+            drives: Drives {
+                stick: Plugged::Open,
+                phone: Plugged::Photos,
+                disc: Plugged::Nothing,
+                everyone: BTreeSet::from(["1A2B-3C4D".to_owned()]),
+            },
             fixed: BTreeSet::new(),
         };
         assert_eq!((files, wrong), (read, vec![]));
@@ -561,6 +775,20 @@ mod tests {
         for entry in [json!("/a"), json!({"path": "/b", "name": "B"})] {
             assert_eq!(favorite(&entry).map(|read| read.entry()), Some(entry));
         }
+    }
+
+    #[test]
+    fn a_kept_search_is_written_as_it_is_read_and_its_name_is_its_own() {
+        let whole = json!({"name": "Old", "looks_for": "-new", "in": "/a", "hidden": true});
+        assert_eq!(kept(&whole).map(|read| read.entry()), Some(whole.clone()));
+        let other = json!({"name": "Old", "looks_for": "old"});
+        let person = json!({"search": {"kept": [whole, other, {"name": "None"}]}});
+        let (files, wrong) = laid(&json!({}), &person);
+        assert_eq!(
+            files.search.kept.iter().map(|one| &*one.looks_for).collect::<Vec<_>>(),
+            ["-new"]
+        );
+        assert_eq!(wrong.len(), 1, "{wrong:?}");
     }
 
     #[test]

@@ -8,6 +8,7 @@ use dukui::prelude::*;
 use dukui::testing::TestApp;
 use dukui::{ColumnLayout, MOST_SORTS, table_copy};
 
+use crate::reference::roles;
 use crate::shown;
 
 #[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -159,4 +160,10 @@ fn a_click_on_a_header_sorts_by_it() {
     let mut top = |name| app.find(Role::RowHeader, name).place().map(|[_, top, ..]| top);
     assert!(top("Train tickets") < top("Hotel"));
     assert_eq!(kept(&Sorts::by(By::Size)), [By::Size]);
+}
+
+#[test]
+fn the_files_are_read_as_a_table() {
+    let mut app = TestApp::new(table_picture());
+    roles::hold(&mut app, &[("table", Role::Table, "Files")]);
 }

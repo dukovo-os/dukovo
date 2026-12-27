@@ -91,6 +91,10 @@ pub struct Open {
     peeking: Option<u64>,
 }
 
+/// How long previews stay that opened for something the person drags: the
+/// desktop does not hear where the pointer goes meanwhile.
+const HELD: Duration = Duration::from_secs(5);
+
 /// The previews of one desktop.
 #[derive(Debug, Default)]
 pub struct Previews {
@@ -209,6 +213,17 @@ impl Previews {
         // The press that opened them came from the button.
         open.on_button = first.is_none();
         requests.into_iter().chain(self.choose(first, now)).collect()
+    }
+
+    /// Opens the previews of `which` under something that the person drags,
+    /// for a while.
+    pub fn open_held(&mut self, screen: ScreenId, which: Which, now: Instant) -> Vec<ShellRequest> {
+        let requests = self.open_now(screen, which, None, now);
+        if let Some(open) = &mut self.open {
+            open.on_button = false;
+            open.closes = Some(now + HELD);
+        }
+        requests
     }
 
     fn show(&mut self, screen: ScreenId, which: Which) {

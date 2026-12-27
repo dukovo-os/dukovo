@@ -6,6 +6,7 @@
 mod boxes;
 mod custom;
 mod drawing;
+mod ends;
 mod grids;
 mod panes;
 mod rooms;

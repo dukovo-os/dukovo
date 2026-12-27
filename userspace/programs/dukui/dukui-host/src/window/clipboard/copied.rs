@@ -99,12 +99,12 @@ impl Copied {
 
     /// What of an app's offer the system can be given.
     pub fn of(offer: &Offer) -> Copied {
-        let text = |mime: &str| String::from_utf8(offer.bytes(mime)?.to_vec()).ok();
+        let text = |mime: &str| String::from_utf8(offer.bytes(mime)?.get().to_vec()).ok();
         Copied {
             files: text(FILES).map_or_else(Vec::new, |list| files::files_of(&list)),
             html: text(HTML),
             text: PLAIN.iter().find_map(|mime| text(mime)),
-            picture: offer.bytes(PNG).and_then(|bytes| Picture::from_png(&bytes)),
+            picture: offer.bytes(PNG).and_then(|bytes| Picture::from_png(&bytes.get())),
         }
     }
 
@@ -213,7 +213,7 @@ mod tests {
         let told = copied.offer();
         let kinds = ["text/uri-list", "text/html", "text/plain;charset=utf-8", "text/plain"];
         assert_eq!(told.kinds(), kinds);
-        assert_eq!(told.bytes(FILES).as_deref(), Some(address));
+        assert_eq!(told.bytes(FILES), Some(address.to_vec().into()));
         assert_eq!(Copied::of(&told), copied, "and is the same on its way back");
         assert_eq!(Copied::default().offer(), Offer::default());
     }

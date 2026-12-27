@@ -22,7 +22,7 @@ use crate::access::Role;
 use crate::element::IntoElement;
 use crate::layout::{Length, Vector, scroll};
 use crate::{
-    App, Commands, Component, Cx, DateTime, Element, FileRef, FileRequest, Model, ModelCx,
+    App, Commands, Component, Cx, DateTime, Element, FileRef, FileRequest, Model, ModelCx, Opened,
     PermissionRequest, PermissionState, Recording, Restore, Secret, Shared, Stored, Subscriptions,
     Text, col, every, password_field, subscription, subscriptions, text, text_field,
 };
@@ -162,6 +162,12 @@ impl Desk {
     fn file(file: FileRef) -> Desk {
         Desk::new(&format!("of {}", file.name()))
     }
+
+    /// The one desk of two files that come at once.
+    fn together(opened: &Opened) -> Option<Desk> {
+        let [one, other] = opened.files() else { return None };
+        Some(Desk::new(&format!("of {} and {}", one.name(), other.name())))
+    }
 }
 
 impl Component for Desk {
@@ -254,6 +260,7 @@ fn ledger() -> App {
         .stored::<Ledger>()
         .window(|| Desk::new("first"))
         .opens_files(Desk::file)
+        .opens_together(Desk::together)
         .restores::<Desk>()
 }
 
@@ -382,15 +389,18 @@ fn windows_open_and_close_again() {
     let mut app = TestApp::new(ledger());
     app.run(DeskCommand::Another("second".to_owned()));
     app.run(DeskCommand::Another("third".to_owned()));
-    let file = app.test_folder().file("Plan.txt", "a plan");
-    app.open_files([&file]);
+    let folder = app.test_folder();
+    let [plan, notes] = ["Plan.txt", "Notes.txt"].map(|name| folder.file(name, "a plan"));
+    app.open_files([&plan]);
+    app.open_files([&plan, &notes]);
+    assert!(state(&mut app)[4].contains("of Plan.txt and Notes.txt"));
     let _ = app.window(1);
     app.press("Ctrl+W");
     let _ = app.window(0);
     app.run(DeskCommand::Leave);
     app.press("Ctrl+Shift+N");
     app.run(DeskCommand::Draw);
-    assert_eq!(app.windows(), 3, "{:?}", state(&mut app));
+    assert_eq!(app.windows(), 4, "{:?}", state(&mut app));
     plays_as_it_was(app);
 }
 

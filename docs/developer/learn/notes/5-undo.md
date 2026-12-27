@@ -58,7 +58,7 @@ step:
 
 ## Try it
 
-Run `DUKUI_BLESS=1 dukovo test`, then `dukovo run`. Make a note and type a few
+Run `dukovo test`, then `dukovo run`. Make a note and type a few
 words. Press Ctrl+Z until the words and then the note are gone. Press
 Ctrl+Shift+Z to bring them back. Select a note, delete it and undo that too.
 

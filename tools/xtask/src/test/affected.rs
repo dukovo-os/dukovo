@@ -69,10 +69,18 @@ const NOTHING: &[&str] = &[
     "tools/xtask/src/corpus.rs",
     "tools/xtask/src/riscv.rs",
     "tools/xtask/src/scaling.rs",
-    // The index of the SDK's packages and the samples: CI's SDK jobs sign
-    // the one, and build and test the others.
+    // The index of the SDK's packages and the samples but `markdown`, which
+    // `dukui-documents` runs: CI's SDK jobs sign the one, and build and test
+    // the others.
     "tools/xtask/src/sdk/index.rs",
-    "userspace/programs/sdk/samples/",
+    "userspace/programs/sdk/samples/clock/",
+    "userspace/programs/sdk/samples/counter/",
+    "userspace/programs/sdk/samples/hello-http/",
+    "userspace/programs/sdk/samples/notes/",
+    "userspace/programs/sdk/samples/pictures/",
+    "userspace/programs/sdk/samples/preferences/",
+    "userspace/programs/sdk/samples/tasks/",
+    "userspace/programs/sdk/samples/wordcount/",
     "tools/xtask/src/shellbench.rs",
     "tools/xtask/src/signoff.rs",
     "tools/xtask/src/tla.rs",

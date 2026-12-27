@@ -112,9 +112,13 @@ pub struct Look<'a> {
     /// Whether the window is of an app that runs from its developer's
     /// folder.
     pub developed: bool,
-    /// Whether the window has changes not saved: its close button has a
-    /// dot in the place of its cross until the pointer is on it.
+    /// Whether the window has changes not saved: a dot stands before its
+    /// title, and its close button has one in the place of its cross until
+    /// the pointer is on it.
     pub edited: bool,
+    /// Whether the title opens something of the program's: an arrow after
+    /// it says so ([`title_at`]).
+    pub opens: bool,
     /// Whether the window is kept on top: a pin shows left of its buttons.
     pub kept: bool,
     /// How far each button is lit: the one the pointer is on in full,
@@ -127,6 +131,16 @@ pub struct Look<'a> {
 /// How wide the dot of unsaved changes is, as a share of a mark's side
 /// in quarters.
 const DOT_QUARTERS: i32 = 3;
+
+/// The dot of unsaved changes before a title and the arrow after a title
+/// that opens something, in sixteenths of an icon's side: how wide the dot
+/// is and the room after it, the room before the arrow, and how wide and
+/// high the arrow is.
+const BEFORE_TITLE: (i32, i32) = (6, 7);
+const AFTER_TITLE: (i32, (i32, i32)) = (6, (6, 4));
+
+/// How much of the title's color the arrow after it has, of 255.
+const ARROW_COVER: u8 = 180;
 
 /// The side of the box the buttons' marks are given in.
 const MARK_BOX: f32 = 10.0;
@@ -604,26 +618,76 @@ fn title_in<'a>(
     fitted(letters, theme.text.title_face(), room, look.title)
 }
 
-/// Where the mark goes on a bar of windowd's own whose title has the room
-/// `room`, and the title as it shows before it: the mark follows the title,
+/// `sixteenths` of the side of an icon of `theme`.
+fn of_icon(theme: &Theme, sixteenths: i32) -> i32 {
+    theme.icon_side * sixteenths / 16
+}
+
+/// What stands in a row on a bar of windowd's own, after the icon.
+struct Titled<'a> {
+    /// The dot of unsaved changes.
+    dot: Option<Rect>,
+    /// The title as it shows, if there is room for any of it, and its room.
+    title: Option<Cow<'a, str>>,
+    room: Rect,
+    /// The arrow of a title that opens something.
+    arrow: Option<Rect>,
+    /// The mark of the AI client that acts in the window.
+    mark: Option<Rect>,
+}
+
+/// The row of `look` in `room`, which is `layout.title` or what the word of
+/// an elevated window leaves of it. The mark of a client follows the title,
 /// so that the two are read together.
-fn following_title<'a>(
+fn titled<'a>(
     theme: &Theme,
     letters: &dyn Letters,
     layout: &Layout,
     look: &Look<'a>,
-    who: Who<'_>,
     room: Rect,
-) -> (Rect, Option<Cow<'a, str>>) {
-    let mark = named_mark(theme, letters, who, room)
-        .or_else(|| named_mark(theme, letters, who, layout.title))
-        .unwrap_or_else(|| sign_mark(theme, letters, who, layout.title));
-    let title = title_in(theme, letters, look, room.w - mark.w - theme.title_gap);
-    let width = |title: &Cow<'_, str>| letters.width(theme.text.title_face(), title);
-    let taken = title.as_ref().map_or(0, width);
-    let from = room.x + if taken > 0 { taken + theme.title_gap } else { 0 };
-    let x = from.min(layout.title.right() - mark.w).max(0);
-    (Rect { x, ..mark }, title)
+) -> Titled<'a> {
+    let mark = look.acting.map(|who| {
+        named_mark(theme, letters, who, room)
+            .or_else(|| named_mark(theme, letters, who, layout.title))
+            .unwrap_or_else(|| sign_mark(theme, letters, who, layout.title))
+    });
+    let (dot_side, dot_gap) =
+        (of_icon(theme, BEFORE_TITLE.0).max(2), of_icon(theme, BEFORE_TITLE.1));
+    let (arrow_gap, arrow_size) = AFTER_TITLE;
+    let (arrow_gap, arrow_wide, arrow_high) = (
+        of_icon(theme, arrow_gap),
+        of_icon(theme, arrow_size.0).max(4),
+        of_icon(theme, arrow_size.1).max(2),
+    );
+    let before = if look.edited { dot_side + dot_gap } else { 0 };
+    let after = if look.opens { arrow_gap + arrow_wide } else { 0 };
+    let marked = mark.map_or(0, |mark| mark.w + theme.title_gap);
+
+    let in_middle =
+        |x: i32, wide: i32, high: i32| Rect::new(x, room.y + (room.h - high) / 2, wide, high);
+    let words = Rect { x: room.x + before, w: room.w - before, ..room };
+    let title = title_in(theme, letters, look, words.w - after - marked);
+    let wide = title.as_ref().map_or(0, |title| letters.width(theme.text.title_face(), title));
+    let end = words.x + wide;
+    let dot =
+        (look.edited && room.w - marked >= dot_side).then(|| in_middle(room.x, dot_side, dot_side));
+    let arrow =
+        (look.opens && wide > 0).then(|| in_middle(end + arrow_gap, arrow_wide, arrow_high));
+    let mark = mark.map(|mark| {
+        let from = match (arrow, wide) {
+            (Some(arrow), _) => arrow.right() + theme.title_gap,
+            (None, 1..) => end + theme.title_gap,
+            (None, _) => dot.map_or(room.x, |_| words.x),
+        };
+        Rect { x: from.min(layout.title.right() - mark.w).max(0), ..mark }
+    });
+    Titled { dot, title, room: words, arrow, mark }
+}
+
+/// The room a title has in `layout`: in an elevated window's the word that
+/// marks it comes first.
+fn title_room(theme: &Theme, letters: &dyn Letters, layout: &Layout, look: &Look<'_>) -> Rect {
+    if look.elevated { after_word(theme, letters, layout.title) } else { layout.title }
 }
 
 /// Where the mark goes on a shared bar: at the end of what the program
@@ -686,11 +750,29 @@ pub fn mark_at(
     Some(match layout.bar {
         Bar::Shared => on_shared_bar(theme, letters, layout, who),
         Bar::Full => {
-            let room =
-                if look.elevated { after_word(theme, letters, layout.title) } else { layout.title };
-            following_title(theme, letters, layout, look, who, room).0
+            let room = title_room(theme, letters, layout, look);
+            titled(theme, letters, layout, look, room).mark?
         }
     })
+}
+
+/// Where the frame of `layout` as `look` has it shows a title that opens
+/// something, the full height of the bar, from the dot before it to the
+/// arrow after it: a press there is the title's. None of a title that
+/// opens nothing or has no room, and on a bar the program draws of.
+pub fn title_at(
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+) -> Option<Rect> {
+    if !look.opens || !layout.shape.framed() || layout.bar == Bar::Shared {
+        return None;
+    }
+    let layout = &pinned(layout, look);
+    let room = title_room(theme, letters, layout, look);
+    let arrow = titled(theme, letters, layout, look, room).arrow?;
+    Some(Rect { w: arrow.right() - room.x, ..room })
 }
 
 /// Writes `title` in `room`, a part of the title bar of a window that looks
@@ -715,6 +797,24 @@ fn write_title(
         title_shadow(canvas, letters, at, room.w, face, title, shadow, spread);
     }
     words(canvas, letters, at, room.w, face, title, tone.title, under);
+}
+
+/// Draws the dot before the title of `row` and the arrow after it, each
+/// over a copy of itself as the title is.
+fn beside_title(canvas: &mut Canvas<'_>, theme: &Theme, row: &Titled<'_>, look: &Look<'_>) {
+    let tone = theme.tone(look.active, look.elevated);
+    let twice = [(theme.hairline, tone.title_shadow), (0, tone.unsaved.unwrap_or(tone.title))];
+    if let Some(dot) = row.dot {
+        for (down, colour) in twice {
+            canvas.round(dot.moved(0, down), all_round(dot.w / 2), |_| colour);
+        }
+    }
+    if let Some(arrow) = row.arrow {
+        let (left, right) = (arrow.x as f32, arrow.right() as f32);
+        let (top, tip) = (arrow.y as f32, arrow.bottom() as f32);
+        let colour = Colour { cover: ARROW_COVER, ..tone.title };
+        canvas.shape(&[(left, top), (right, top), ((left + right) / 2.0, tip)], colour);
+    }
 }
 
 /// Draws the line and the ring around the content of `layout`, below what
@@ -796,15 +896,13 @@ fn furnish(
         } else {
             layout.title
         };
-        let title = match look.acting {
-            Some(who) => {
-                let (mark, title) = following_title(theme, letters, layout, look, who, room);
-                pill::draw(theme, letters, OnBar, who, mark, canvas);
-                title
-            }
-            None => title_in(theme, letters, look, room.w),
-        };
-        write_title(canvas, theme, letters, room, title.as_deref().unwrap_or_default(), look);
+        let row = titled(theme, letters, layout, look, room);
+        if let Some((who, mark)) = look.acting.zip(row.mark) {
+            pill::draw(theme, letters, OnBar, who, mark, canvas);
+        }
+        let title = row.title.as_deref().unwrap_or_default();
+        write_title(canvas, theme, letters, row.room, title, look);
+        beside_title(canvas, theme, &row, look);
     }
     for each in Button::ALL {
         button(canvas, theme, layout, look, each);
@@ -1046,6 +1144,7 @@ pub(crate) mod tests {
         elevated: false,
         developed: false,
         edited: false,
+        opens: false,
         lit: Lit::NONE,
         kept: false,
         pressed: None,
@@ -1468,9 +1567,68 @@ pub(crate) mod tests {
         assert_ne!(at(&plain, bounds, middle.0, middle.1 - 3), dot);
         // Under the pointer it is the cross again.
         let lit = Lit::on(Some(Button::Close));
-        let hot = drawn(&layout, &Look { lit, ..PLAIN }, bounds);
-        let edited = drawn(&layout, &Look { edited: true, lit, ..PLAIN }, bounds);
+        let hot = drawn(&layout, &Look { lit, ..PLAIN }, close);
+        let edited = drawn(&layout, &Look { edited: true, lit, ..PLAIN }, close);
         assert_eq!(edited, hot);
+    }
+
+    /// Where the frame of `layout` and `look` has a title that opens
+    /// something.
+    fn opens_at(layout: &Layout, look: Look<'_>) -> Option<Rect> {
+        title_at(&Theme::basic(), &Fixed::new(), layout, &Look { opens: true, ..look })
+    }
+
+    #[test]
+    fn a_dot_stands_before_the_title_of_an_edited_window() {
+        let (layout, theme) = (normal(), Theme::basic());
+        let edited = Look { title: "Lake trip.md", edited: true, ..PLAIN };
+        let title = layout.title;
+        let row = titled(&theme, &Fixed::new(), &layout, &edited, title);
+        let dot = row.dot.unwrap();
+        assert!(dot.x == title.x && dot.right() < row.room.x, "{dot:?}");
+        let pixels = drawn(&layout, &edited, title);
+        let amber = theme.tone(true, false).unsaved.unwrap();
+        assert_eq!(
+            at(&pixels, title, dot.x + dot.w / 2, dot.y + dot.h / 2),
+            [amber.red, amber.green, amber.blue, 255]
+        );
+        // The title is what it is without the dot, further along.
+        let bare = drawn(&layout, &Look { edited: false, ..edited }, title);
+        for (x, y) in (0..60).flat_map(|x| (title.y..title.bottom()).map(move |y| (x, y))) {
+            let without = at(&bare, title, title.x + x, y);
+            assert_eq!(at(&pixels, title, row.room.x + x, y), without, "{x} {y}");
+        }
+        // An elevated frame is amber, and its dot is as its title.
+        assert_eq!(theme.tone(true, true).unsaved, None);
+    }
+
+    #[test]
+    fn an_arrow_follows_a_title_that_opens_something_and_a_press_is_told_from_dot_to_arrow() {
+        let layout = normal();
+        let title = layout.title;
+        let look = Look { title: "Lake trip.md", ..PLAIN };
+        assert_eq!(title_at(&Theme::basic(), &Fixed::new(), &layout, &look), None);
+        let wide = Fixed::new().width(Theme::basic().text.title_face(), look.title);
+        let place = opens_at(&layout, look).unwrap();
+        assert_eq!((place.x, place.y, place.h), (title.x, title.y, title.h));
+        assert!((8..20).contains(&(place.w - wide)), "{place:?}");
+        let edited = opens_at(&layout, Look { edited: true, ..look }).unwrap();
+        assert_eq!(edited.x, title.x);
+        assert!((8..20).contains(&(edited.w - place.w)), "{edited:?}");
+        // The arrow is in the title's color, thinner.
+        let arrow = drawn(&layout, &Look { opens: true, ..look }, place);
+        let [red, .., cover] = at(&arrow, place, place.right() - 3, place.y + place.h / 2 - 1);
+        assert!(red > 150 && cover == 255, "{red}");
+        // A long title leaves it its room, and so does the mark of a client.
+        let long = Look { title: &"A long title ".repeat(9), ..PLAIN };
+        assert!(opens_at(&layout, long).unwrap().right() <= title.right());
+        let marked = Look { acting: Some(ASSISTANT), opens: true, ..long };
+        let mark = mark_at(&Theme::basic(), &Fixed::new(), &layout, &marked).unwrap();
+        assert!(opens_at(&layout, marked).unwrap().right() < mark.x);
+        // Where the program draws of the bar, the title is its own.
+        let region = Some(Rect::new(40, 4, 60, 28));
+        let shared = Layout::of(&Theme::basic(), (420, 240), Shape::Normal, Bar::Shared, region);
+        assert_eq!(opens_at(&shared, look), None);
     }
 
     #[test]

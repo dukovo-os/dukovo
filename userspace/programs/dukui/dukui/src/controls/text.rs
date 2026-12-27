@@ -19,6 +19,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_text::{Direction, Laid, Options, TextAlign, TextStyle, Truncate, Weight};
@@ -42,7 +43,8 @@ pub enum Mark {
     Strong,
     /// Slanted: a title, a word of another language.
     Emphasis,
-    /// On the find ground: the letters that matched a search.
+    /// On the find ground, or with a line under it in high contrast: the
+    /// letters that matched a search.
     Highlight,
     /// With a line under it: the letters that matched a search, in a row
     /// that has a ground of its own when it is chosen.
@@ -53,40 +55,20 @@ pub enum Mark {
     Code,
 }
 
-/// Which text token a role draws in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
-    Body,
-    Instruction,
-    Category,
-    Caption,
-    Link,
-}
-
-impl Tone {
-    fn token(self) -> Token {
-        match self {
-            Tone::Body => Token::Text,
-            Tone::Instruction => Token::Instruction,
-            Tone::Category => Token::Category,
-            Tone::Caption => Token::Muted,
-            Tone::Link => Token::Link,
-        }
-    }
-}
-
 /// What a text is, as the view describes it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WordsKind {
     text: Text,
     style: TextStyle,
-    tone: Tone,
+    color: Token,
     level: Option<u8>,
     options: Options,
     marks: Vec<(Range<usize>, Mark)>,
     /// The color of the texts that a message is filled in with, where it is
     /// not that of the rest.
     filled_in: Option<Token>,
+    /// Whether those texts are bold.
+    filled_in_strong: bool,
 }
 
 impl WordsKind {
@@ -107,19 +89,20 @@ pub fn text(words: impl Into<Text>) -> Words {
     let kind = WordsKind {
         text: words.into(),
         style: TextStyle::body(),
-        tone: Tone::Body,
+        color: Token::Text,
         level: None,
         options: Options::default(),
         marks: Vec::new(),
         filled_in: None,
+        filled_in_strong: false,
     };
     Words(kind, MadeAt::here())
 }
 
 impl Words {
-    fn role(mut self, style: TextStyle, tone: Tone, level: Option<u8>) -> Words {
+    fn role(mut self, style: TextStyle, color: Token, level: Option<u8>) -> Words {
         self.0.style = style;
-        self.0.tone = tone;
+        self.0.color = color;
         self.0.level = level;
         self
     }
@@ -128,65 +111,66 @@ impl Words {
     /// heading of level 1 for the screen reader.
     #[must_use]
     pub fn heading(self) -> Words {
-        self.role(TextStyle::heading(), Tone::Instruction, Some(1))
+        self.role(TextStyle::heading(), Token::Instruction, Some(1))
     }
 
     /// The main instruction as a heading of `level`, from 1, for the
     /// deeper headings of long pages.
     #[must_use]
     pub fn heading_level(self, level: u8) -> Words {
-        self.role(TextStyle::heading(), Tone::Instruction, Some(level.max(1)))
+        self.role(TextStyle::heading(), Token::Instruction, Some(level.max(1)))
     }
 
     /// A group header (15/20).
     #[must_use]
     pub fn group_header(self) -> Words {
-        self.role(TextStyle::group_header(), Tone::Instruction, None)
+        self.role(TextStyle::group_header(), Token::Instruction, None)
     }
 
     /// A category heading (15/20 semibold).
     #[must_use]
     pub fn category(self) -> Words {
-        self.role(TextStyle::category(), Tone::Category, None)
+        self.role(TextStyle::category(), Token::Category, None)
     }
 
     /// A caption (12/16) in the muted color.
     #[must_use]
     pub fn caption(self) -> Words {
-        self.role(TextStyle::caption(), Tone::Caption, None)
+        self.role(TextStyle::caption(), Token::Muted, None)
     }
 
     /// The color of a link, in the size it has: for words inside something
     /// that is pressed as a whole.
     #[must_use]
     pub fn link(mut self) -> Words {
-        self.0.tone = Tone::Link;
+        self.0.color = Token::Link;
         self
     }
 
     /// The same words in the muted color, for what stands beside what
     /// matters more.
-    pub(crate) fn muted(mut self) -> Words {
-        self.0.tone = Tone::Caption;
+    #[must_use]
+    pub fn muted(mut self) -> Words {
+        self.0.color = Token::Muted;
         self
     }
 
     /// Code and fixed-width text (12/18 in the mono family).
     #[must_use]
     pub fn mono(self) -> Words {
-        self.role(TextStyle::mono(), Tone::Body, None)
+        self.role(TextStyle::mono(), Token::Text, None)
     }
 
     /// A large number on its own (32/40 light).
     #[must_use]
     pub fn display(self) -> Words {
-        self.role(TextStyle::display(), Tone::Body, None)
+        self.role(TextStyle::display(), Token::Text, None)
     }
 
     /// A style of the app's own, for its own content.
     #[must_use]
     pub fn style(self, style: TextStyle) -> Words {
-        self.role(style, Tone::Body, None)
+        self.role(style, Token::Text, None)
     }
 
     /// Ends a long line with an ellipsis instead of wrapping it.
@@ -242,12 +226,31 @@ impl Words {
         self
     }
 
+    /// Draws the text in the color `token`, in the style it has: red for a
+    /// name that cannot be given, amber for a drive that is nearly full. The
+    /// words have to say it too, since a color alone tells nothing to many.
+    /// A role that is set after this has its own color.
+    #[must_use]
+    pub fn color(mut self, token: Token) -> Words {
+        self.0.color = token;
+        self
+    }
+
     /// Draws the texts that the message is filled in with, such as the names
     /// of files and places, in the color `token`, wherever a translation puts
     /// them. Its numbers stay in the color of the rest.
     #[must_use]
     pub fn filled_in(mut self, token: Token) -> Words {
         self.0.filled_in = Some(token);
+        self
+    }
+
+    /// Draws the texts that the message is filled in with in bold, wherever a
+    /// translation puts them, as the names in a sentence that a person checks
+    /// before they go on. Its numbers stay as the rest.
+    #[must_use]
+    pub fn filled_in_strong(mut self) -> Words {
+        self.0.filled_in_strong = true;
         self
     }
 }
@@ -278,7 +281,8 @@ struct WordsWidget {
     string: String,
     /// The translations `string` was formatted in.
     translations: Rc<Translations>,
-    /// Where in `string` the texts are that have a color of their own.
+    /// Where in `string` the texts are that have a color or a weight of
+    /// their own.
     filled_in: Vec<Range<usize>>,
     laid: Option<Arc<Laid>>,
 }
@@ -292,10 +296,20 @@ impl WordsWidget {
         WordsWidget { kind, string, translations, filled_in, laid: None }
     }
 
+    /// How the text is laid out where text runs in `direction`.
+    fn options(&self, env: &Env, direction: Direction) -> Options {
+        let mut options = text_options(env, direction, &self.kind.options);
+        if self.kind.filled_in_strong {
+            let strong = self.filled_in.iter().map(|range| (range.clone(), Weight::Bold));
+            options.weights.extend(strong);
+        }
+        options
+    }
+
     /// Draws the letters: those that the message is filled in with in their
     /// own color, if they have one.
     fn paint_letters(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, laid: &Laid) {
-        let (origin, ink) = (cx.bounds().origin, cx.ink(self.kind.tone.token()));
+        let (origin, ink) = (cx.bounds().origin, cx.ink(self.kind.color));
         let Some(token) = self.kind.filled_in.filter(|_| !self.filled_in.is_empty()) else {
             laid.paint(painter, origin, ink, Antialias::Gray);
             return;
@@ -317,11 +331,13 @@ impl WordsWidget {
     }
 }
 
-/// Where in `string` the texts are that `kind` gives a color of their own.
+/// Where in `string` the texts are that `kind` gives a color or a weight of
+/// their own.
 fn filled_in(kind: &WordsKind, string: &str, env: &Env) -> Vec<Range<usize>> {
-    match kind.filled_in {
-        Some(_) => env.translations.filled_in(&kind.text, string),
-        None => Vec::new(),
+    if kind.filled_in.is_some() || kind.filled_in_strong {
+        env.translations.filled_in(&kind.text, string)
+    } else {
+        Vec::new()
     }
 }
 
@@ -352,7 +368,7 @@ impl AnyWidget for WordsWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let options = text_options(cx.env(), cx.inherited.direction, &self.kind.options);
+        let options = self.options(cx.env(), cx.inherited.direction);
         let width = room.max.width.is_finite().then_some(room.max.width);
         let scale = cx.scale();
         let first = cx.shaper().layout(&self.string, &self.kind.style, &options, width, scale);
@@ -386,11 +402,8 @@ impl AnyWidget for WordsWidget {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let Some(laid) = &self.laid else { return };
         let origin = cx.bounds().origin;
-        let ink = cx.ink(self.kind.tone.token());
-        paint_marks(cx, painter, laid, origin, &self.kind.marks);
-        for (range, _) in self.kind.marks.iter().filter(|(_, mark)| *mark == Mark::Underline) {
-            underline(painter, laid, origin, range.clone(), ink);
-        }
+        let ink = cx.ink(self.kind.color);
+        paint_marks(cx, painter, laid, origin, &self.kind.marks, ink);
         self.paint_letters(cx, painter, laid);
     }
 
@@ -412,23 +425,34 @@ impl AnyWidget for WordsWidget {
     }
 }
 
-/// Draws what the marks put behind or through the text.
+/// Draws what the marks put behind, under or through the text, whose color is
+/// `ink`.
 fn paint_marks(
     cx: &PaintCx<'_>,
     painter: &mut Painter<'_>,
     laid: &Laid,
     origin: Point,
     marks: &[(Range<usize>, Mark)],
+    ink: Color,
 ) {
     for (range, mark) in marks {
         let ground = match mark {
+            // The find ground is black in high contrast, as the window's is.
+            Mark::Highlight if cx.high_contrast() => {
+                underline(painter, laid, origin, range.clone(), ink);
+                continue;
+            }
             Mark::Highlight => Token::WarnSoft,
             Mark::Code => Token::Sunken,
             Mark::Struck => {
                 laid.strike(painter, origin, range.clone(), cx.ink(Token::Text));
                 continue;
             }
-            Mark::Strong | Mark::Emphasis | Mark::Underline => continue,
+            Mark::Underline => {
+                underline(painter, laid, origin, range.clone(), ink);
+                continue;
+            }
+            Mark::Strong | Mark::Emphasis => continue,
         };
         for rect in laid.range_rects(range.clone()) {
             let corner = Point::new(origin.x + rect.left(), origin.y + rect.top());
@@ -451,4 +475,27 @@ pub(crate) fn extent(widget: &dyn AnyWidget) -> Option<Rect> {
     let words = widget.downcast_ref::<WordsWidget>()?;
     let lines = words.laid.as_ref()?.range_rects(0..words.string.len());
     lines.into_iter().reduce(|one, other| one.union(&other))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_message_is_filled_in_with_can_be_bold() {
+        let words = Text::message_in("test-on", "test-on = { $folder } on { $computer }\n");
+        let words = words.arg("folder", "family").arg("computer", "nas");
+        let bold = |words: Words| {
+            let env = Env::for_tests();
+            let widget = WordsWidget::new(words.0, &env);
+            let options = widget.options(&env, Direction::LeftToRight);
+            let bold = options.weights.into_iter().map(|(range, weight)| {
+                assert_eq!(weight, Weight::Bold);
+                widget.string[range].to_owned()
+            });
+            bold.collect::<Vec<String>>()
+        };
+        assert_eq!(bold(text(words.clone()).filled_in_strong()), ["family", "nas"]);
+        assert!(bold(text(words)).is_empty());
+    }
 }

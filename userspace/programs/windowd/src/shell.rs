@@ -94,6 +94,7 @@ use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::tablet_manager::TabletSeatHandler;
 use smithay::wayland::viewporter::ViewporterState;
+use smithay::wayland::xdg_foreign::XdgForeignState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 use smithay::{
     delegate_compositor, delegate_cursor_shape, delegate_fractional_scale, delegate_output,
@@ -101,7 +102,7 @@ use smithay::{
     delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_shell,
 };
 use sysapi::time::monotonic_ns;
-use window_frame::{Bar, Edge};
+use window_frame::{Bar, Edge, Rect};
 
 use crate::access;
 use crate::activation::Forward;
@@ -175,6 +176,8 @@ pub struct Shell {
     /// Kept for as long as programs may say that a window is a modal
     /// dialog of its parent.
     _dialogs: XdgDialogState,
+    /// The windows that programs let another's be a dialog of.
+    pub(crate) foreign: XdgForeignState,
     _views: ViewporterState,
     /// Kept for as long as programs may make a buffer of one color,
     /// which a viewport shows at any size.
@@ -338,6 +341,7 @@ impl Shell {
             _outputs: OutputManagerState::new_with_xdg_output::<Shell>(display),
             _decorations: XdgDecorationState::new::<Shell>(display),
             _dialogs: XdgDialogState::new::<Shell>(display),
+            foreign: XdgForeignState::new::<Shell>(display),
             _views: ViewporterState::new::<Shell>(display),
             _single_pixels: SinglePixelBufferState::new::<Shell>(display),
             _fractions: FractionalScaleManagerState::new::<Shell>(display),
@@ -509,6 +513,22 @@ impl Shell {
         self.changed.windows = true;
     }
 
+    /// Where the title of `window` lies from its corner, if that opens
+    /// something and `at` is on it.
+    pub fn title_pressed(&self, window: &Window, at: Point<f64, Logical>) -> Option<Rect> {
+        let framed = self.windows.framed(window)?;
+        let title = framed.title_at().filter(|title| title.to_f64().contains(at))?;
+        let from = title.loc - framed.geometry_at();
+        Some(Rect::new(from.x, from.y, title.size.w, title.size.h))
+    }
+
+    /// Tells the program of `window` that the person pressed its title, if
+    /// that opens something and `at` is on it.
+    pub fn press_title(&mut self, window: &Window, at: Point<f64, Logical>) {
+        let Some(place) = self.title_pressed(window, at) else { return };
+        TitleBar::of(window).say_pressed(&self.display, SERIAL_COUNTER.next_serial(), place);
+    }
+
     /// Has every xdg toplevel have the `suspended` state, or not: the
     /// toplevels that are there are configured anew, and those that
     /// come are born with it. A program of version 5 or less of
@@ -520,6 +540,7 @@ impl Shell {
     /// else hides every window from the person.
     pub fn suspend(&mut self, on: bool) {
         self.suspended = on;
+        self.end_drag();
         self.panels_locked(on);
         for toplevel in self.xdg.toplevel_surfaces() {
             toplevel.with_pending_state(|state| {
@@ -957,12 +978,13 @@ impl Shell {
         // minimized, leaves the keyboard where it is, and so does one
         // that is kept above while the person works in another. One that no
         // input of theirs asked for shows behind theirs, and so does the
-        // first of an app that is not to come up, unless the person asked
+        // first of a program that is not to come up, unless the person asked
         // for it since.
         let asked = self.first_shows(&window);
-        let behind = match asked {
-            Some(asked) => asked == Forward::Behind,
-            None => self.windows.opens_behind(&window),
+        let behind = match (self.waits_there(&window), asked) {
+            (Some(waits), _) => waits,
+            (None, Some(asked)) => asked == Forward::Behind,
+            (None, None) => self.is_of_quiet(&window) && !self.windows.is_of_used(&window),
         };
         if behind {
             self.keep_in_front();
@@ -1002,6 +1024,7 @@ impl Shell {
     /// Tidies what the programs' requests left: windows and popups that
     /// went.
     pub fn refresh(&mut self) {
+        self.go_to_dropped();
         self.windows.refresh();
         self.refresh_panels();
         self.settle_popups();
@@ -1027,6 +1050,16 @@ impl Shell {
         matches!(&self.pointer, CursorImageStatus::Surface(shown) if shown == surface)
     }
 
+    /// The surfaces that are drawn at the pointer: its own picture, where a
+    /// program gave it, and what is dragged.
+    fn at_the_pointer(&self) -> impl Iterator<Item = &WlSurface> {
+        let own = match &self.pointer {
+            CursorImageStatus::Surface(surface) => Some(surface),
+            _ => None,
+        };
+        own.into_iter().chain(self.clipboard.drag_picture().map(|(surface, _)| surface))
+    }
+
     /// The windows that show on `screen`, each once: on the first of
     /// the screens it is on, or for one that only a view of the desktop's
     /// shows, on its own.
@@ -1049,18 +1082,18 @@ impl Shell {
     /// next beat, and not at once.
     pub fn owes_frame(&self, screen: &Output) -> bool {
         let panels = self.desktopd.surfaces.owe_frame(screen);
-        panels
-            || self.windows.views.go_on()
-            || self.windows_on(screen).any(|window| {
-                let mut owed = false;
-                window.with_surfaces(|_, states| {
-                    let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-                    owed |= !attributes.current().frame_callbacks.is_empty();
-                    let mut asked = states.cached_state.get::<PresentationFeedbackCachedState>();
-                    owed |= !asked.current().callbacks.is_empty();
-                });
-                owed
-            })
+        let mut owed = false;
+        let mut look = |_: &WlSurface, states: &SurfaceData| {
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            owed |= !attributes.current().frame_callbacks.is_empty();
+            let mut asked = states.cached_state.get::<PresentationFeedbackCachedState>();
+            owed |= !asked.current().callbacks.is_empty();
+        };
+        if let Some((picture, _)) = self.clipboard.drag_picture() {
+            with_surfaces_surface_tree(picture, &mut look);
+        }
+        self.windows_on(screen).for_each(|window| window.with_surfaces(&mut look));
+        panels || self.windows.views.go_on() || owed
     }
 
     /// Takes what the programs asked to be told of when the frame that
@@ -1085,7 +1118,7 @@ impl Shell {
             window.with_surfaces(&mut take);
         }
         self.desktopd.surfaces.with_surfaces(screen, &mut take);
-        if let CursorImageStatus::Surface(surface) = &self.pointer {
+        for surface in self.at_the_pointer() {
             with_surfaces_surface_tree(surface, &mut take);
         }
         taken
@@ -1099,7 +1132,7 @@ impl Shell {
             window.send_frame(screen, time, None, |_, _| Some(screen.clone()));
         }
         self.desktopd.surfaces.frame_shown(screen, time);
-        if let CursorImageStatus::Surface(surface) = &self.pointer {
+        for surface in self.at_the_pointer() {
             send_frames_surface_tree(surface, screen, time, None, |_, _| Some(screen.clone()));
         }
     }
@@ -1220,6 +1253,7 @@ impl CompositorHandler for Shell {
                 self.windows.restack();
             }
         }
+        self.clipboard.picture_drawn(surface);
         self.changed.pointer |= self.is_pointer(surface);
         self.changed.windows = true;
     }

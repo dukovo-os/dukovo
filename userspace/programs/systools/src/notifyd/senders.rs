@@ -91,6 +91,9 @@ pub struct Sender {
     pub name: String,
     /// The account it acted for when it connected.
     pub user: Option<u32>,
+    /// It is the window server of the account's desktop, as authd started
+    /// it: what it sends shows as the system's.
+    pub desktop: bool,
     /// It came to the socket of the apps in a sandbox.
     pub sandboxed: bool,
     /// The app it is of, if bundled knows one.
@@ -164,6 +167,7 @@ impl Sender {
             name,
             user,
             bundle: self.app.as_ref().map(|app| app.id.clone()),
+            desktop: self.desktop,
             app,
             urgency,
             title,
@@ -379,6 +383,20 @@ pub(super) mod tests {
         assert_eq!(urgency(&alarm), Urgency::Critical);
         // An app that root runs is not the system.
         assert_eq!(urgency(&app(9, "org.example.nosy", ROOT)), Urgency::Normal);
+    }
+
+    #[test]
+    fn what_the_desktop_itself_sends_shows_as_the_system_s_and_is_the_account_s() {
+        let windowd = Sender { desktop: true, ..program(9, "windowd", 1000) };
+        let app = Some("Pictures of the screen".into());
+        let urgency = Some(Urgency::Critical);
+        let note = made(&windowd, &Send { app, urgency, ..send("Picture saved") });
+        assert_eq!((note.group(), note.user), (Group::System, Some(1000)));
+        assert!(note.is_for(Some(1000)) && !note.is_for(Some(1001)));
+        assert_eq!(note.urgency, Urgency::Normal);
+        // A program that only has the name is one of the person's own.
+        let named = made(&program(9, "windowd", 1000), &send("Picture saved"));
+        assert_eq!(named.group(), Group::Program("windowd".into()));
     }
 
     #[test]

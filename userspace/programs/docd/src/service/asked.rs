@@ -6,16 +6,17 @@
 use std::collections::VecDeque;
 
 use file_work::allow::Refused;
+use file_work::apps;
 use file_work::ask::{
     Answer, Ask, Asked, End, Hello, ITEMS_MAX, Items, Refusal, Row, Say, Saying, VERSION, Work,
 };
-use file_work::is_plain;
 use file_work::lines::grouped;
 use file_work::plan::{Act, Item, Word};
 use file_work::said::{Checked, Clash, Ended, Group, How, Left};
+use file_work::{is_plain, ledger};
 
 use super::{Does, JOBS_MAX, Service};
-use crate::desk::{Conn, Open, check};
+use crate::desk::{Conn, Desk, Open, check};
 use crate::jobs::{For, Halted, Job, Order, Stage};
 
 impl Service {
@@ -32,7 +33,16 @@ impl Service {
     pub(super) fn refuse(&mut self, conn: Conn, id: u32, why: Refusal) {
         let sense = why != Refusal::Words;
         self.answer(conn, id, Answer::Refused(why));
-        if self.desks.get_mut(&conn).is_some_and(|desk| !desk.made_sense(sense)) {
+        if sense {
+            self.desks.get_mut(&conn).map(|desk| desk.made_sense(true));
+        } else {
+            self.made_no_sense(conn);
+        }
+    }
+
+    /// Takes that a line made no sense: a few in a row end the connection.
+    fn made_no_sense(&mut self, conn: Conn) {
+        if self.desks.get_mut(&conn).is_some_and(|desk| !desk.made_sense(false)) {
             self.let_go(conn);
         }
     }
@@ -51,6 +61,12 @@ impl Service {
         if desk.greeted && goes_on && !is_open {
             // It was said before they heard that the request is over.
             return;
+        }
+        let may = desk.who.may(&ask);
+        if let (true, Err(why)) = (desk.greeted, may) {
+            // It learns nothing by asking on, and is let go.
+            self.answer(conn, id, Answer::App(apps::Answer::Refused(why)));
+            return self.made_no_sense(conn);
         }
         let asked = if desk.greeted && goes_on == is_open {
             self.ask(conn, id, ask)
@@ -81,6 +97,10 @@ impl Service {
                 let rows = self.jobs.iter().filter(|job| job.shown).map(Job::row).collect();
                 let size = |row: &Row| serde_json::to_vec(row).map_or(0, |line| line.len());
                 self.answer_rows(conn, id, rows, size, Answer::Jobs);
+                // Who opened something for a job that was over by now learns it.
+                if let Some(job) = self.gone {
+                    self.answer(conn, id, Answer::NoRow(job));
+                }
             }
             Ask::Clashes { job } => {
                 let job = self.jobs.get(job).filter(|job| job.halted == Some(Halted::Clashes));
@@ -139,21 +159,24 @@ impl Service {
                 self.answer(conn, id, Answer::Ok);
             }
             Ask::Close => self.closed(conn, id),
+            Ask::App(ask) => self.ask_app(conn, id, ask)?,
+            Ask::Manage(ask) => self.manage(conn, id, ask)?,
+            Ask::Inside(ask) => self.inside(conn, id, ask)?,
         }
         Ok(())
     }
 
-    fn open(&mut self, conn: Conn, id: u32, open: Open) -> Result<(), Refusal> {
+    pub(super) fn open(&mut self, conn: Conn, id: u32, open: Open) -> Result<(), Refusal> {
         self.desks.get_mut(&conn).map_or(Ok(()), |desk| desk.open(id, open))
     }
 
-    fn has_room(&self) -> Result<(), Refusal> {
+    pub(super) fn has_room(&self) -> Result<(), Refusal> {
         if self.jobs.iter().count() < JOBS_MAX { Ok(()) } else { Err(Refusal::TooMany) }
     }
 
     /// Answers with `rows` in groups: one of them, though it is empty, when
     /// there is none.
-    fn answer_rows<T>(
+    pub(super) fn answer_rows<T>(
         &mut self,
         conn: Conn,
         id: u32,
@@ -177,7 +200,8 @@ impl Service {
     fn gather(&mut self, conn: Conn, id: u32, items: Items) -> Result<(), Refusal> {
         let Some(desk) = self.desks.get_mut(&conn) else { return Ok(()) };
         let Some(Open::Gathers(work)) = desk.opened(id) else { return Err(Refusal::Words) };
-        let further = Work { act: work.act.clone(), items, check: false };
+        let (act, ledger) = (work.act.clone(), work.ledger.clone());
+        let further = Work { act, items, check: false, ledger, client: None };
         let is_long = work.items.items.len() + further.items.items.len() > ITEMS_MAX;
         let sound = if is_long { Err(Refusal::TooLong) } else { check(&further) };
         let more = further.items.more;
@@ -192,17 +216,29 @@ impl Service {
         self.begin(conn, id, *work)
     }
 
-    fn begin(&mut self, conn: Conn, id: u32, work: Work) -> Result<(), Refusal> {
+    fn begin(&mut self, conn: Conn, id: u32, mut work: Work) -> Result<(), Refusal> {
         self.has_room()?;
+        // The plan is written down, and what the job does is seen by others.
+        let password = work.act.take_password();
         let mut order = self.items(work.act, work.items.items);
         order.plan.check = work.check;
-        self.work((conn, id), order, For::New)?;
+        order.client = work.client;
+        order.plan.ledger = work.ledger.map(|name| ledger::path(&self.person.home, &name));
+        let number = self.work((conn, id), order, For::New)?;
+        if let Some(job) = self.jobs.get_mut(number) {
+            job.password = password;
+        }
         Ok(())
     }
 
     /// Has a job do `order`, which answers `asker` when it ends, and gives
     /// its number.
-    fn work(&mut self, asker: (Conn, u32), order: Order, is_for: For) -> Result<u64, Refusal> {
+    pub(super) fn work(
+        &mut self,
+        asker: (Conn, u32),
+        order: Order,
+        is_for: For,
+    ) -> Result<u64, Refusal> {
         let number = self.add(order, is_for, Some(asker));
         if let Err(why) = self.open(asker.0, asker.1, Open::Job(number)) {
             self.drop_job(number);
@@ -214,7 +250,11 @@ impl Service {
     /// Takes that nobody waits for the request `id` any more. Work goes on
     /// without it. A prompt for a look that nobody waits for closes.
     fn closed(&mut self, conn: Conn, id: u32) {
-        self.close(conn, id);
+        self.apps_closed(|asker| asker == (conn, id));
+        if self.close(conn, id) == Some(Open::Inside) {
+            self.does.push(Does::Unwanted { conn, id });
+            return;
+        }
         let mut in_vain = None;
         for job in self.jobs.iter_mut() {
             job.asker = job.asker.filter(|asker| *asker != (conn, id));
@@ -250,6 +290,7 @@ impl Service {
     /// gone would puzzle whoever sees it.
     pub(super) fn left(&mut self, conn: Conn) {
         self.desks.remove(&conn);
+        self.apps_closed(|asker| asker.0 == conn);
         let (mut given_up, mut looks) = (Vec::new(), Vec::new());
         for job in self.jobs.iter_mut() {
             if matches!(&job.is_for, For::Look { conn: whose, .. } if *whose == conn) {
@@ -292,7 +333,7 @@ impl Service {
                 job.paused = true;
             }
             (Saying::Go, Stage::Alive)
-                if job.halted.as_ref().is_some_and(|halted| *halted != Halted::Clashes) =>
+                if matches!(job.halted, Some(Halted::Before(_) | Halted::Held { .. })) =>
             {
                 (job.paused, job.holds) = (false, false);
                 word = Some(Word::Go);
@@ -300,6 +341,14 @@ impl Service {
             (Saying::Answer(answer), Stage::Alive) if job.halted == Some(Halted::Clashes) => {
                 (job.paused, job.holds) = (false, false);
                 word = Some(Word::Answer(answer));
+            }
+            (Saying::Password(password), Stage::Alive)
+                if matches!(job.halted, Some(Halted::Locked { .. })) =>
+            {
+                (job.paused, job.holds) = (false, false);
+                // The next archive may have the same.
+                job.password = Some(password.clone());
+                word = Some(Word::Password(password));
             }
             (Saying::Go, Stage::New | Stage::Alive) if job.halted.is_none() => job.paused = false,
             (Saying::Check(check), Stage::New | Stage::Asking | Stage::Alive) => {
@@ -321,7 +370,7 @@ impl Service {
             (Saying::First, Stage::New | Stage::Alive) => self.jobs.go_first(number, now),
             (Saying::Go, Stage::CutOff) => {
                 // Its prompt, if it has one, opens where they said so.
-                job.program = self.desks.get(&conn).map_or(0, |desk| desk.program);
+                job.program = self.desks.get(&conn).map_or(0, Desk::program);
                 self.does.push(Does::Load { job: number });
             }
             (Saying::Seen, Stage::CutOff) => {
@@ -349,6 +398,7 @@ impl Service {
     ) -> Result<(), Refusal> {
         let job = self.jobs.get(number).ok_or(Refusal::NoJob)?;
         let administrator = administrator || job.administrator;
+        let password = job.password.clone();
         let (order, is_for) = match &job.is_for {
             For::Undo(done) => (self.steps(job.rest.clone(), true), For::Undo(done.clone())),
             For::Redo(done) => (self.steps(job.rest.clone(), true), For::Redo(done.clone())),
@@ -356,9 +406,18 @@ impl Service {
                 // What is in the Trash is deleted like anything else.
                 let act = Some(job.doing.act.clone()).filter(|act| *act != Act::Empty);
                 let act = act.unwrap_or(Act::Delete);
-                let items = job.left.iter().map(|left| again(&act, left, job.free)).collect();
+                let is_archive = matches!(act, Act::Pack(_) | Act::Unpack(_));
+                if is_archive && administrator {
+                    return Err(Refusal::NoJob);
+                }
+                // What did not go into an archive or come out of one has no
+                // place to go by itself.
+                let left = job.left.iter().filter(|left| !is_archive || left.to.is_some());
+                let items = left.map(|left| again(&act, left, job.free)).collect();
                 let mut order = self.items(act, items);
                 order.plan.check = job.check;
+                // As root it would write to a file of the person's.
+                order.plan.ledger = job.ledger.clone().filter(|_| !administrator);
                 (order, For::New)
             }
         };
@@ -369,6 +428,7 @@ impl Service {
         if let Some(job) = self.jobs.get_mut(new) {
             job.administrator = administrator;
             job.instead_of = Some(number);
+            job.password = password;
         }
         Ok(())
     }
@@ -398,7 +458,7 @@ impl Service {
         let waits = VecDeque::from([(Some(id), folder.clone())]);
         let number = self.add(order, For::Look { conn, top: folder, waits }, None);
         if let Some(job) = self.jobs.get_mut(number) {
-            job.program = self.desks.get(&conn).map_or(0, |desk| desk.program);
+            job.program = self.desks.get(&conn).map_or(0, Desk::program);
         }
     }
 
@@ -448,18 +508,18 @@ pub(super) fn nothing_done(job: &Job) -> End {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    End { act: None, ended, left: Vec::new(), made: Vec::new() }
+    End { act: None, ended, left: Vec::new(), made: Vec::new(), went: Vec::new() }
 }
 
 /// The item that does what was left out.
 fn again(act: &Act, left: &Left, free: bool) -> Item {
-    let Left { path, to, .. } = left.clone();
+    let Left { path, to, entry, .. } = left.clone();
     match act {
         // What is made of nothing goes by where it was to be.
         Act::MakeFolder => Item { free, ..Item::going("", to.unwrap_or(path)) },
         Act::MakeFile if to.as_ref().is_none_or(|to| *to == path) => {
             Item { free, ..Item::going("", path) }
         }
-        _ => Item { path, to, free, seen: None, into: None },
+        _ => Item { to, free, entry, ..Item::new(path) },
     }
 }

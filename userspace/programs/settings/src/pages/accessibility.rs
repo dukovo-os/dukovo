@@ -73,7 +73,7 @@ fn seeing() -> Vec<Row> {
             (Windows("look.transparency"), t!("less-transparency"), "reduced", "full"),
             (Windows("look.motion"), t!("less-motion"), "reduced", "full"),
         ])
-        .dimmed_one(Windows("look.transparency"), in_contrast),
+        .dimmed_some(&[Windows("look.transparency")], in_contrast),
         choice(
             Windows("colors.filter"),
             t!("color-filter"),

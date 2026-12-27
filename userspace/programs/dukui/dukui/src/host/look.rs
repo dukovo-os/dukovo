@@ -36,6 +36,7 @@ pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
     env.text_size = text_size(look);
     env.reduce_motion = look.reduce_motion;
     env.reduce_transparency = look.reduce_transparency;
+    crate::print::looks_as(&env);
     env
 }
 

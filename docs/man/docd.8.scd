@@ -5,7 +5,7 @@ docd(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-docd - a person's file service
+docd - a person's file service, for their programs and apps
 
 # SYNOPSIS
 
@@ -29,6 +29,121 @@ one asked for first goes first; another begins at once all the same and is
 paused after a second, so that a small job never waits for a large one. 32
 run at once at the most.
 
+docd starts *findd*(8) too, which finds files for the person's programs, and
+starts it again when it ended.
+
+# FILES IN THE HANDS OF APPS
+
+An app in a sandbox comes to docd by a socket of its own,
+_/system/live/authd/files/NUMBER/apps_, the only one in its view. docd learns
+from the kernel and *bundled*(8) which app it is, and answers it about nothing
+but what the person put into its hands (ADR 1221): what they chose for it in
+Atlas's chooser, opened with it, or dropped or pasted there.
+
+It finds such a file at _/documents/7/NAME_, where 7 is a number that is that
+app's alone, and reads and saves it there as any other file (ADR 1225). A new
+version of a file is put in place of the old one whole, with the old one's
+rights and where it came from. An app that may only read gets an error when it
+writes. A folder that was handed over is there with all in it, but for links
+that lead out of it and for what programs keep in the person's home, such as
+_~/.ssh_. What the desktop runs or goes by, such as its settings, can be read
+there but not changed.
+
+What an app has in its hands it keeps, over restarts too, until the person takes
+it back in *settings*(1), on the page *Default apps*. That works at once,
+but for what the app has open to read. At most 1,000 files and folders are kept
+for each app, and the one that was used longest ago goes first.
+
+An app may give a file that it may change another name, move it into another
+folder that it has, move it to the Trash and take it out again. No file is ever
+replaced by that, and an app cannot change what a file is: a name keeps its
+ending and gets no dot at its start. What the app has open goes on at the new
+place. Such a move is a job like any other: it is in the list if it takes long,
+and the person can undo it.
+
+Files on their way from one program to another, by a drag or the clipboard, go
+by a ticket: a word that nobody can guess, good for one use within 30 seconds
+(ADR 1227).
+
+# EARLIER VERSIONS
+
+When an app says so, docd keeps a copy of a document as it is on the disk (ADR
+1250): before the first change since it was opened, when the person presses
+Save, and when they go on after a pause. The app hears that there is a version
+once the copy is written out, and one that is the same as the last is not kept
+twice. docd lists them for the app and gives it one to read.
+
+The versions of a file are on its own drive, in a folder that only the person
+can look into and that no app is shown: in _~/.local/share/versions_ on the
+drive of the home folder, and in _.Versions-NUMBER_ at the top of any other,
+where NUMBER is that of the person's account. A file keeps its versions when it
+is saved over, renamed or moved, by whichever program, and when it is thrown
+away. docd takes them along when it moves the file to another drive. They go
+when the file is deleted for good, and when the Trash is emptied.
+
+Not all of them stay:
+
+- every version of the last day,
+- one for each hour of the last week, the last of the hour,
+- one for each day of the last month,
+- one for each week before that.
+
+The versions of one document take ten times its size at the most, where a
+small one counts as a megabyte, and are 10,000 at the most. Those of one app
+take 5 % of a drive at the most, or what *versions.percent* of
+*documents.json*(5) says; the oldest go first, and the newest one of a document
+is the last to go. A document that is larger than that has none. How old a
+version is goes by a clock that *timed*(8) has set: while the clock is wrong,
+none goes for its age.
+
+Once a day docd looks through all versions. Those of an app go when it has not
+been installed for 30 days, or at once when the person says so in
+*settings*(1). With *versions.keep* of *documents.json*(5) *false* docd keeps
+no new ones, and those that there are stay.
+
+# WHAT WAS NEVER SAVED
+
+An app tells docd of what it has in its own keeping that was never saved as a
+file: the title and a line about each. The person finds these in *settings*(1)
+and can delete them there, also while the app is not running. The app hears of
+it when it tells docd the next time, and deletes them then. docd notes 500 of
+an app at the most.
+
+# FILES USED LAST
+
+docd notes which files were opened or saved, by whichever program, at most
+1,000. The menu of an app's button on the taskbar shows its last ones. The list
+stays on this computer. With *super_menu.show_recent* of *desktop.json*(5)
+*false* docd notes nothing and forgets what it noted.
+
+# SMALL PICTURES AND PREVIEWS
+
+docd hands out small pictures of files, and what a preview shows of one. It
+reads no file's inside itself: *file-worker*(8) does, a process for each file
+that can reach nothing else (ADR 1229). As many run at once as the machine has
+processors, but from two to eight, and at most half of them for files on another
+computer. A file nobody looks at any more is not read.
+
+The pictures of files on the drive that holds the system are kept in
+_/system/state/files/NUMBER/pictures_, at most 512 MB, and the ones that were not
+used for the longest time go first. *pictures* of *files.json*(5) says which
+drives' files get them; *settings*(1) says how much room they take, on the page
+*Storage*, and clears them. A photo on a phone or a camera has a small picture
+there already: docd asks *phone-files*(8) for that and does not keep it.
+
+# SHARED FOLDERS
+
+What is put into a folder that has a default access list, as one that is shared
+in Atlas has, gets the rights of that list, whether it is copied, moved or
+unpacked. What moves within such a folder keeps its own, and so does what moves
+out to a folder that has none (ADR 1264).
+
+After each job that gave rights, or moved or deleted folders, docd tells
+*authd*(8) which folders of the person's name other people in their access
+lists, or groups that those people are in, and so it does at its start. Those
+people find them under *Shared with me* in Atlas. A folder in one that is shared with the same people is not listed
+beside it, and what is on a drive that is not plugged in stays listed.
+
 # UNDO
 
 docd keeps the last 100 acts while the person is signed in. An undo takes back
@@ -41,7 +156,8 @@ administrator again.
 
 Files are thrown away as freedesktop.org lays it out: into
 _~/.local/share/Trash_, and on other drives into _.Trash-NUMBER_ at their
-top. Once a day docd deletes what has been there for as many days as
+top. What was in _/shared_ goes into _.Trash-NUMBER_ there, which *authd*(8)
+makes for each person, so that a file stays its owner's. Once a day docd deletes what has been there for as many days as
 *trash.days* of *files.json*(5) says, 30 as built. The days count from when
 docd first saw a file there, at its daily look or when the Trash was opened,
 and only by a clock that *timed*(8) has set.
@@ -61,6 +177,31 @@ _~/.local/state/files/jobs/_
 _~/.local/state/files/trash.json_
 	Since when each file has been in the Trash.
 
+_~/.local/state/files/handed_
+	What each app has in its hands.
+
+_~/.local/state/files/recent.json_
+	The files used last.
+
+_/system/state/files/NUMBER/pictures/_
+	The small pictures of files.
+
+_~/.local/state/files/ledgers/photos_
+	The photos that were brought in from phones and cameras, a line for each,
+	so that none is offered as new again, also after it was renamed, deleted
+	or taken back. Without the file every photo is new.
+
+_~/.local/state/files/drafts_
+	What each app says that it has and that was never saved.
+
+_~/.local/share/versions_, _.Versions-NUMBER_ at the top of a drive
+	The earlier versions, a folder for each document: _index.json_, the
+	list of them, and a file for each, by its number. A version can be
+	copied from there by hand.
+
+_~/.local/state/files/versions.json_
+	Which apps with versions are gone, and since when.
+
 # EXIT STATUS
 
 0 when authd told it to end, 1 when it cannot serve, with the reason in the
@@ -68,4 +209,5 @@ log, and 2 for a mistake in the command line.
 
 # SEE ALSO
 
-*file-job*(8), *files.json*(5), *authd*(8), *timed*(8)
+*atlas*(1), *open*(1), *file-job*(8), *file-worker*(8), *findd*(8),
+*files.json*(5), *documents.json*(5), *authd*(8), *bundled*(8), *timed*(8)

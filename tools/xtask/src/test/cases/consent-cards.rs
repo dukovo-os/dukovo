@@ -182,7 +182,7 @@ fn starts_an_app(vm: &mut Vm, alice: u64) -> Result<(), String> {
     // programs reaches (ADR 1099): one that runs as root passes it on to
     // the log. It has no terminal, so it runs beside what is typed there.
     let relays =
-        as_root("/system/tests/posix/window-test relays /users/.app-data/1000/notes/said");
+        as_root("/system/tests/posix/window-test relays notes /users/.app-data/1000/notes/said");
     vm.type_text(&format!("{relays} > /dev/null 2>&1 &\n"))?;
     vm.type_text("bundle run org.example.notes propose\n")?;
     heard(vm, "notes: has proposed its key")?;

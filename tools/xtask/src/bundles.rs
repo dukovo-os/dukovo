@@ -22,6 +22,7 @@
 
 pub(crate) mod actions;
 mod libraries;
+pub(crate) mod system;
 
 use std::fmt::Write as _;
 use std::io::Read as _;

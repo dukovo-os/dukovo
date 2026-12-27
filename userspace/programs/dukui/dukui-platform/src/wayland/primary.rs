@@ -214,6 +214,10 @@ impl Clipboard for WaylandPrimary {
         let _ = flush(&self.connection);
     }
 
+    fn is_own(&self) -> bool {
+        !locked(&self.held).sources.is_empty()
+    }
+
     fn kinds(&self) -> Vec<String> {
         locked(&self.held).kinds.clone()
     }

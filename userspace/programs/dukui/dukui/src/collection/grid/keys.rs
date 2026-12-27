@@ -16,9 +16,18 @@ use super::super::entries::Entry;
 use super::super::input::Step;
 use super::super::source::Gesture;
 use super::super::widget::ListWidget;
-use super::{Grid, GridFlow};
+use super::{Across, Grid, GridFlow};
 
 impl ListWidget {
+    /// The cells of the grid's row `row`: as its section has them, where that
+    /// has columns of its own.
+    pub(in super::super) fn across(&self, row: usize) -> Across {
+        match (self.source.grid(), &self.snapshot) {
+            (Some(grid), Some(snapshot)) => grid.across(snapshot, row, &self.whole),
+            _ => self.whole,
+        }
+    }
+
     /// The entry at `point` of the widget, and in a grid the cell of its
     /// row; none where no row is, as below the last, between two cells or
     /// over the scroll bar.
@@ -34,34 +43,35 @@ impl ListWidget {
         else {
             return Some((entry, 0));
         };
-        let cell = self.across.at(from_start)?;
+        let cell = self.across(row).at(from_start)?;
         let there = cell < grid.held(snapshot, row) && !self.in_gap_under(row, at.y + self.offset);
         there.then_some((entry, cell))
     }
 
-    /// Where the cell `cell` of a grid's row is, which is at `row` in the
-    /// widget. The whole row in a list.
-    pub(in super::super) fn cell_place(&self, row: Rect, cell: usize) -> Rect {
+    /// Where the cell `cell` of the grid's row `row` is, which is at `place`
+    /// in the widget. The whole row in a list.
+    pub(in super::super) fn cell_place(&self, place: Rect, row: usize, cell: usize) -> Rect {
         if self.source.grid().is_none() {
-            return row;
+            return place;
         }
-        let start = self.across.start(cell);
+        let across = self.across(row);
+        let start = across.start(cell);
         if self.sideways.on {
-            let size = Size::new(row.width(), self.across.width);
-            return Rect::new(Point::new(row.left(), row.top() + start), size);
+            let size = Size::new(place.width(), across.width);
+            return Rect::new(Point::new(place.left(), place.top() + start), size);
         }
         let left = match self.direction {
-            Direction::LeftToRight => row.left() + start,
-            Direction::RightToLeft => row.right() - start - self.across.width,
+            Direction::LeftToRight => place.left() + start,
+            Direction::RightToLeft => place.right() - start - across.width,
         };
-        let height = (row.height() - self.across.gap).max(0.0);
-        Rect::new(Point::new(left, row.top()), Size::new(self.across.width, height))
+        let height = (place.height() - across.gap).max(0.0);
+        Rect::new(Point::new(left, place.top()), Size::new(across.width, height))
     }
 
     /// Where the item of the row `row` in its cell `cell` is in the widget.
     pub(in super::super) fn item_place(&self, row: usize, cell: usize) -> Option<Rect> {
         let at = self.entries.index_of(Entry::Item(row))?;
-        Some(self.cell_place(self.placed(self.entry_area(at)), cell))
+        Some(self.cell_place(self.placed(self.entry_area(at)), row, cell))
     }
 
     /// The cell of its row that the keyboard is on, in a grid; none in a
@@ -126,7 +136,7 @@ impl ListWidget {
     fn line_of(&self, row: usize) -> usize {
         if self.sideways.on || self.source.grid().is_none_or(|it| it.shape().flow != GridFlow::Down)
         {
-            return self.across.count;
+            return self.across(row).count;
         }
         match self.entries.section_of(row) {
             Some(section) => self.entries.section_items(section).len(),
@@ -190,6 +200,28 @@ impl ListWidget {
         }
         cx.relayout();
         Handled::Yes
+    }
+
+    /// Puts the keyboard on `entry`, which is above or below where it is. In
+    /// a grid it keeps its place along the rows, also where a section has
+    /// cells of another width than the one it comes from.
+    pub(in super::super) fn go_to_entry(&mut self, entry: Entry) {
+        let from = match self.cursor {
+            Some(Entry::Item(row)) => Some(self.across(row)),
+            Some(Entry::Header(_)) => self.left.take(),
+            None => None,
+        };
+        match (entry, from) {
+            (Entry::Header(_), _) => self.left = from,
+            (Entry::Item(row), Some(from)) => {
+                let across = self.across(row);
+                if across != from {
+                    self.cell = across.along(&from, self.cell);
+                }
+            }
+            (Entry::Item(_), None) => {}
+        }
+        self.cursor = Some(entry);
     }
 
     /// The row `entry` that `step` went to in a grid, with the keyboard on

@@ -17,14 +17,14 @@ use dukui_platform::shell::{PanelManner, PanelPlace};
 
 use crate::Text;
 use crate::element::{Act, Node};
-use crate::layout::{Align, Gap, Length, Point, Transform, Vector};
+use crate::layout::{Align, Gap, Inset, Length, Point, Transform, Vector};
 use crate::motion::{Motion, Transition};
 use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
 
 /// The modifiers of one element. The default changes nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Modifiers {
-    pub(crate) padding: Option<Gap>,
+    pub(crate) padding: Option<Inset>,
     /// The gap between a container's children.
     pub(crate) spacing: Option<Gap>,
     /// The gap between a wrap's lines, or a grid's rows.
@@ -68,6 +68,11 @@ pub(crate) struct Modifiers {
     pub(crate) heading_level: Option<u8>,
     pub(crate) marker: Option<DataColor>,
     pub(crate) tint: Option<DataColor>,
+    /// Whether a page shows the element whole or not at all.
+    pub(crate) keep_together: bool,
+    /// Whether what is in the element is there to be looked at alone: it can
+    /// be scrolled, and no press, key or focus and no command reaches it.
+    pub(crate) still: bool,
     /// Whether a form sets the element in by the indent, as a dependent
     /// option.
     pub(crate) indent: bool,
@@ -98,6 +103,9 @@ pub(crate) struct Modifiers {
     pub(crate) window_title: Option<Option<Text>>,
     /// What `.edited(..)` says.
     pub(crate) edited: Option<bool>,
+    /// Whether the window's title opens something, which the window of a
+    /// document says of its own.
+    pub(crate) title_opens: Option<bool>,
     /// What `.full_screen(..)` says.
     pub(crate) full_screen: Option<FullScreen>,
     /// The content `.title_bar(..)` puts in the title bar.
@@ -131,6 +139,7 @@ impl Modifiers {
         let of_the_window = Modifiers {
             window_title: other.window_title.clone(),
             edited: other.edited,
+            title_opens: other.title_opens,
             full_screen: other.full_screen.clone(),
             taskbar_progress: other.taskbar_progress,
             ..self.clone()

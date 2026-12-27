@@ -693,6 +693,9 @@ fn a_query_that_answers_later_has_ten_seconds() {
     Memos::open_gate();
     let value = json!(["Bread"]);
     assert_eq!(test.turn_until_said(), [ended(1, End::Value { value })]);
+    assert_eq!(test.call(4, "memo.titles-read", json!({})), []);
+    let value = json!(["Plans", "Bread"]);
+    assert_eq!(test.turn_until_said(), [ended(4, End::Value { value })]);
 
     assert_eq!(test.call(2, "memo.titles-later", json!({})), []);
     assert_eq!(test.calls.due(), Some(NOW.get() + 10 * SECOND));

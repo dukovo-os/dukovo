@@ -29,7 +29,7 @@
 //!
 //! All of them say in the system's log what the system told them, where
 //! the host reads it. A sandbox has no way to the log, so the app says it
-//! in a file of its own data, and `relays FILE`, which runs as root,
+//! in a file of its own data, and `relays NAME FILE`, which runs as root,
 //! passes that on ([`relays`]).
 
 use std::fs::File;
@@ -52,7 +52,6 @@ use crate::{PATIENCE, STEP_PATIENCE, TURN, ensure, say_in, say_in_log, write};
 
 /// The threads' names, with which the log starts their lines.
 const SERVICE: &str = "actionsd";
-const APP: &str = "notes";
 const POSER: &str = "poser";
 
 /// The programs whose files the service knows its clients' by.
@@ -429,11 +428,11 @@ pub fn app(only_proposes: bool) -> Outcome {
     Ok(())
 }
 
-/// Says in the log, as the app does it, each line the app adds to `file`,
-/// from its first on. It waits for the app to make the file, and never
-/// ends by itself.
-pub fn relays(file: &Path) -> Outcome {
-    say_in_log(APP)?;
+/// Says in the log, as the app `name` does it, each line the app adds to
+/// `file`, from its first on. It waits for the app to make the file, and
+/// never ends by itself.
+pub fn relays(name: &str, file: &Path) -> Outcome {
+    say_in_log(name)?;
     let mut said = loop {
         match File::open(file) {
             Ok(file) => break BufReader::new(file),

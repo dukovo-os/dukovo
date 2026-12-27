@@ -338,6 +338,13 @@ path = "userspace/programs/systools/notices/LICENSE-boringtun.md"
 SPDX-FileCopyrightText = "2019 Cloudflare, Inc."
 SPDX-License-Identifier = "BSD-3-Clause"
 
+# What file-worker's tests read: pictures of one or two plain colors, made
+# with Pillow, and archives of a few made-up files.
+[[annotations]]
+path = "userspace/programs/file-worker/tests/files/**"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The documents the commands' --json options print, which their unit tests
 # hold against (ADR 0541). JSON has no comments.
 [[annotations]]
@@ -598,6 +605,13 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # (userspace/programs/dukui/dukui-gallery/src/tests.rs).
 [[annotations]]
 path = "userspace/programs/dukui/dukui-gallery/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The pages that the examples of printing give
+# (userspace/programs/sdk/examples/src/guides/printing.rs).
+[[annotations]]
+path = "userspace/programs/sdk/examples/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

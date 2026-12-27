@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use dukui_platform::{Key, KeyEvent as PlatformKey, Modifiers, Named, WindowId};
 use dukui_render::color::Color;
-use dukui_render::geometry::{Point, Rect, Size};
+use dukui_render::geometry::{Point, Rect, Size, Vector};
 use dukui_render::layer::Property;
 use dukui_render::painter::Painter;
 use dukui_tokens::{NamedColor, Resolved};
@@ -39,7 +39,7 @@ use crate::time::settings::{begin_batch, forget_batches, set_zone_for_test};
 use crate::time::{Date, DateTime, TimeZone, Weekday};
 use crate::widget::{
     Event, Focus, KeyEvent, KeySet, PadControl, PadEvent, PenGesture, PointerEvent, PointerKind,
-    PointerPhase, pointer,
+    PointerPhase, ScrollDelta, ScrollPhase, pointer,
 };
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::Direction;
@@ -1068,6 +1068,27 @@ fn a_pointer_a_canvas_answers_is_taken_and_one_it_does_not_goes_on_up() {
     let moved =
         window.event(&pointer(PointerPhase::Move, Point::new(at.left() + 20.0, at.top() + 5.0)));
     assert!(!moved.handled && moved.sent.is_empty());
+}
+
+#[test]
+fn a_canvas_gets_a_scroll_as_an_event_of_the_pointer() {
+    let view = blank().on_pointer(|event| {
+        let scroll = event.scroll()?;
+        assert_eq!(event.phase(), PointerPhase::Scroll);
+        (scroll.delta().y > 0.0).then(|| Cmd::Pin(event.position().x > 50.0))
+    });
+    let mut window = canvas_window(view);
+    let corner = place(&window, &[0]).origin;
+    let at = Point::new(corner.x + 80.0, corner.y + 5.0);
+    let by = |y| {
+        let (phase, time) = (ScrollPhase::Update, Duration::ZERO);
+        Event::Scroll(ScrollDelta::new(at, Vector::new(0.0, y), false, phase, time))
+    };
+    let down = window.event(&by(20.0));
+    assert!(down.handled);
+    assert_eq!(down.sent[0].1.command.as_any().downcast_ref::<Cmd>(), Some(&Cmd::Pin(true)));
+    let up = window.event(&by(-20.0));
+    assert!(!up.handled && up.sent.is_empty(), "what is around it scrolls");
 }
 
 #[test]

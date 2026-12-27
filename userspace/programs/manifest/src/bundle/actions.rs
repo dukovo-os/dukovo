@@ -36,7 +36,7 @@ use super::{Manifest, Map, Name, RunsWith, SocketRef, check_bundle_path};
 use crate::service;
 use crate::unseen::hides_characters;
 
-pub use self::schema::{PATTERNS, ValueSchema, pattern};
+pub use self::schema::{PATTERNS, QUOTED, ValueSchema, pattern};
 
 /// The version that brought `actions`, `short_name` and
 /// `arguments_reach_data`.
@@ -679,6 +679,13 @@ impl Action {
         let carries_out = self.sends_what_it_takes(actions, &actions.id_types())
             || self.opens_a_link_from_a_view();
         if self.local && below && carries_out { Risk::Change } else { self.risk }
+    }
+
+    /// Whether its answer has texts that somebody else wrote ([`QUOTED`]),
+    /// which reach a client's model apart from the rest.
+    #[must_use]
+    pub fn quotes(&self) -> bool {
+        self.output_schema.as_ref().is_some_and(ValueSchema::quotes)
     }
 
     /// Whether what a client puts in its arguments could leave the app,

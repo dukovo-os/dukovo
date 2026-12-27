@@ -18,4 +18,14 @@ tasks = [
   { id = "empty-trash", name = "Empty the Trash", arguments = ["atlas://empty-trash"] },
   { id = "here", name = "Files of this folder", arguments = ["."] },
   { id = "by-size", name = "See what uses space", arguments = ["atlas://by-size", "."] },
+  { id = "bring-in", name = "Bring in photos", arguments = ["atlas://bring-in", "."] },
 ]
+# What the desktop opens for docd(8) by its number: the chooser of files, and
+# the questions what becomes of names that are taken and for the password of
+# an archive. The work it asked for, in a window that closes with it. And the
+# files that were used last, a place of the Super menu, and the window that
+# connects to another computer, for Settings.
+pages = ["choose", "names", "password", "following", "recent", "connect"]
+links = "atlas"
+# What AI clients know it by (actionsd(8)).
+app = "org.dukovo.atlas"

@@ -35,7 +35,6 @@
 //! render thread's frame timeline beside `plan`.
 
 pub(crate) mod beside;
-#[cfg(feature = "testing")]
 mod chooser;
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "host/elsewhere/clock.rs")]
 mod clock;
@@ -109,8 +108,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dukui_platform::{
-    CursorShape, Event, EventLoop, Hints, Look, Platform, PlatformError, PointerKind, Role, Size,
-    WindowId, WindowOptions, WindowState,
+    CursorShape, Event, EventLoop, Hints, Key, Look, Named, Platform, PlatformError, PointerKind,
+    Role, Size, WindowId, WindowOptions, WindowState,
 };
 use dukui_render::damage::Damage;
 use dukui_render::geometry;
@@ -156,9 +155,7 @@ pub(crate) use drag::START as DRAG_START;
 #[cfg(feature = "testing")]
 pub(crate) use input::LONG_PRESS;
 pub(crate) use notices::Answer as NoticeAnswer;
-#[cfg(any(test, feature = "shell"))]
-pub(crate) use opening::MadeWindow;
-pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
+pub(crate) use opening::{MadeWindow, Opens, OwnWindow, OwnWindows};
 #[cfg(test)]
 pub(crate) use pointed::Pointed;
 use title_bar::FrameTold;
@@ -195,8 +192,8 @@ pub(crate) struct Common<P: Platform> {
     client_ran: u64,
     /// Which was the last that ran a client's `view` command.
     client_viewed: u64,
-    /// A drag that left the window it began in, while windowd carries it
-    /// to the app's other windows.
+    /// The drag that windowd carries: one of the app's that left the window
+    /// it began in, or another program's over a window of the app's.
     drag: Option<drag::AppDrag>,
     /// What DukUI tells the person of the app.
     notices: notices::Notices,
@@ -365,6 +362,10 @@ pub(crate) struct WindowHost {
     /// When the earliest configure that gave the window another size, and
     /// that no frame answers yet, came.
     resized_at: Option<u64>,
+    /// Until when the window, a panel that goes to another edge of its
+    /// screen, waits to hear how large it is there: its view for the new
+    /// edge is not drawn as large as it was at the old one.
+    turns_until: Option<u64>,
     /// The app's ID, which its dialogs' windows say too.
     app_id: String,
     /// The window's title, which its tree gives the screen reader too.
@@ -481,7 +482,7 @@ impl WindowHost {
     ) -> Result<WindowHost, PlatformError> {
         let started = app.runtime.steady();
         let mut tree = WindowTree::new(look::env(&app.look, 1.0, &mut app.shared));
-        if spec.panel.is_some() {
+        if spec.panel.is_some() || spec.over.is_some() {
             tree.clear_ground();
         }
         let sizes = Sizes::of(spec, base.size);
@@ -500,6 +501,7 @@ impl WindowHost {
             },
             above: spec.keep_above,
             hints,
+            over: spec.over.clone(),
             ..base.clone()
         })?;
         // A game's window opens full screen, and F11 or Escape leave it.
@@ -528,7 +530,7 @@ impl WindowHost {
             view: None,
             states: Rc::default(),
             asked: app.batches,
-            guard: Guard::default(),
+            guard: if spec.over.is_some() { Guard::over_another() } else { Guard::default() },
             layering: Layering::default(),
             base: None,
             layered: true,
@@ -542,6 +544,7 @@ impl WindowHost {
             drawn: None,
             configure: None,
             resized_at: None,
+            turns_until: None,
             app_id: base.app_id.clone(),
             opened_title: title.clone(),
             title,
@@ -746,7 +749,8 @@ impl WindowHost {
             return;
         }
         self.planner.heard(&app.render.timeline(self.id));
-        let soonest = self.planner.start(now);
+        let turned = self.turns_until.filter(|until| *until > now).unwrap_or(0);
+        let soonest = self.planner.start(now).max(turned);
         self.due = Some(if eases {
             soonest.max(self.planner.animation(now, self.drawn_for, self.rate).0)
         } else {
@@ -792,7 +796,8 @@ impl WindowHost {
                 self.ask_close(app);
             }
             Event::Key(key) => {
-                self.guard.arrives(Some(By::Key));
+                let is_escape = key.key == Key::Named(Named::Escape);
+                self.guard.arrives(Some(if is_escape { By::Escape } else { By::Key }));
                 self.input.get_or_insert(nanos(key.time));
                 if key.pressed {
                     app.runtime.person_input();
@@ -837,6 +842,7 @@ impl WindowHost {
                 app.runtime.person_input();
                 self.text_input(app, event);
             }
+            Event::Exported { handle, .. } => self.exported(app, handle),
             Event::AboutToShow(_) => app.render.note(Note::AboutToShow(self.id)),
             Event::ShowCanceled(_) => app.render.note(Note::ShowCanceled(self.id)),
             Event::Focus { focused: false, .. } => self.keyboard_left(app),
@@ -845,7 +851,7 @@ impl WindowHost {
             | Event::Look(_)
             | Event::Clipboard(_)
             | Event::Drag { .. }
-            | Event::DragEnded { .. }
+            | Event::DragEnded(_)
             | Event::Shortcut(_)
             | Event::SigningOut { .. }
             | Event::SignOutCanceled { .. }
@@ -861,7 +867,8 @@ impl WindowHost {
             | Event::Presented { .. }
             | Event::Discarded { .. }
             | Event::Free(_)
-            | Event::Placed { .. } => {}
+            | Event::Placed { .. }
+            | Event::TitlePressed { .. } => {}
         }
     }
 
@@ -882,6 +889,9 @@ impl WindowHost {
             self.size = size;
             self.resized = true;
             self.resized_at.get_or_insert((app.clock)());
+            if self.turns_until.take().is_some() {
+                self.due = None;
+            }
             self.sync_window_class(app);
         }
         if scale != self.scale {
@@ -1052,7 +1062,8 @@ impl WindowHost {
         if bar_changed && by_client {
             self.guard.bar_changed((app.clock)());
         }
-        let dock_changed = bar_changed | self.take_chooser(app);
+        self.ask_for_chooser(app);
+        let dock_changed = bar_changed | self.take_dialogs(app);
         let taken = app.runtime.take_window_view(self.root);
         if taken.is_none() && !ran && !dock_changed {
             return;
@@ -1260,6 +1271,17 @@ impl WindowHost {
         self.tree.moving()
     }
 
+    /// Records the window's scene. One that a test looks at is drawn anew:
+    /// what is drawn again has none of its words
+    /// (`Scene::words`).
+    fn paint(&mut self) -> Scene {
+        #[cfg(feature = "testing")]
+        if !self.layered {
+            return self.tree.paint_anew();
+        }
+        self.tree.paint()
+    }
+
     /// Builds the window's frame, begun at `start`, and hands it to the
     /// render thread.
     fn draw<P: Platform>(&mut self, app: &mut Common<P>, start: u64) {
@@ -1274,7 +1296,7 @@ impl WindowHost {
         let painting = crate::marks::paint();
         self.tree.set_layered(self.layered);
         self.tree.set_lifting(self.lifting());
-        let scene = Arc::new(self.tree.paint());
+        let scene = Arc::new(self.paint());
         // Taken after the paint, which counts where an element left the
         // window's scene for a layer of its own or came back to it.
         let damaged = self.tree.take_damage();
@@ -1305,7 +1327,9 @@ impl WindowHost {
         }
         self.resized = false;
         if self.drawn.is_none() {
-            self.drawn = Some((app.clock)());
+            let now = (app.clock)();
+            self.drawn = Some(now);
+            self.guard.first_drawn(now);
         }
         app.render.put(self.id, frame);
         self.draw_surfaces(app, (start, end), &damaged);
@@ -1509,6 +1533,7 @@ impl<P: Platform> AppHost<P> {
     /// The person's own dialog open in the driven window.
     pub(crate) fn open_dialog(&self) -> Option<DialogKind> {
         self.open_chooser()
+            .or_else(|| self.open_print())
             .or_else(|| self.shown().emoji.is_open().then_some(DialogKind::EmojiPicker))
     }
 

@@ -1,0 +1,12 @@
+format = 1
+prefix = "atlas-pictured"
+owner = "model"
+
+[internal.shows]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
+
+[internal.came]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.settings]

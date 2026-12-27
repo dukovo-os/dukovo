@@ -21,12 +21,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
-    Claim, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Look, Named, Platform,
-    PlatformError, Presenter, WindowId, WindowOptions,
+    Area, Claim, DragEnd, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Look,
+    Modifiers, Named, PicturePlace, Platform, PlatformError, Presenter, WindowId, WindowOptions,
 };
 
 use super::clock::ClockWatch;
-use super::drag::AppDrag;
+use super::drag::{AppDrag, Whose};
 use super::inspecting::Machine;
 use super::memory::Unseen;
 use super::network::{self, NetworkWatch};
@@ -39,11 +39,12 @@ use super::taskbar;
 use super::{AppHost, Common, WindowHost, lock};
 use crate::context;
 use crate::find_window::WindowAsk;
-use crate::ids::InstanceId;
+use crate::ids::{Address, InstanceId};
 use crate::inspector::Switches;
 use crate::inspector::record::SystemValue;
 use crate::keep;
 use crate::log;
+use crate::origin::Origin;
 use crate::recording::batch::OwnKind;
 use crate::render::{RenderThread, Report};
 use crate::runtime::Runtime;
@@ -478,6 +479,7 @@ impl<P: Platform> AppHost<P> {
         self.turn_memory(woke);
         self.run_first_batch();
         self.settle_windows();
+        context::set_ending(false);
         self.hold_frames();
         let now = (self.app.clock)();
         self.turn_connection(now)?;
@@ -583,6 +585,31 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
+    /// The person went from the window of `root` to another: a document that
+    /// it shows may be saved now.
+    fn document_left(&mut self, root: InstanceId) {
+        let Some(desk) = context::desk() else { return };
+        let left = self.app.runtime.with_component(root, |component| desk.left(component));
+        if let Some(command) = left.flatten() {
+            self.app.runtime.send(Address::Instance(root), command, Origin::App);
+        }
+    }
+
+    /// The person pressed the title of `window`, which is at `at`: the
+    /// document that it shows says more of itself there.
+    fn title_pressed(&mut self, window: WindowId, at: Area) {
+        let Some(desk) = context::desk() else { return };
+        let Some(shown) = self.windows.iter().find(|shown| shown.id == window) else { return };
+        let text_size = shown.tree.env().text_size;
+        let start = f64::from(at.x) / text_size;
+        let root = shown.root;
+        let sheet = self.app.runtime.with_component(root, |root| desk.title_pressed(root, start));
+        if let Some(command) = sheet.flatten() {
+            self.app.runtime.person_input();
+            self.app.runtime.send(Address::Instance(root), command, Origin::App);
+        }
+    }
+
     /// Sends `event` to the window it is for.
     fn route(&mut self, event: Event) {
         match event {
@@ -595,11 +622,12 @@ impl<P: Platform> AppHost<P> {
                 }
                 self.tell_look();
             }
+            Event::TitlePressed { window, at } => self.title_pressed(window, at),
             Event::Clipboard(mimes) => self.app.runtime.clipboard_changed(mimes),
             Event::Drag { window, event } => self.drag_over(window, event),
-            // The drop came first, to the window it was on.
-            Event::DragEnded { .. } => self.drag_ended(),
-            Event::Key(key) if self.app.drag.is_some() => self.key_in_drag(key),
+            // A drop on a window of the app's came first, to that window.
+            Event::DragEnded(end) => self.drag_ended(end),
+            Event::Key(key) if self.app.drags() => self.key_in_drag(key),
             Event::Key(key) => {
                 if let Some(index) = self.index_hearing(&key) {
                     self.handle_at(index, Event::Key(key));
@@ -617,6 +645,9 @@ impl<P: Platform> AppHost<P> {
                         self.app.runtime.tell_of_system(SystemEvent::Returned);
                     }
                     self.handle_at(index, event);
+                    if !focused {
+                        self.document_left(root);
+                    }
                 }
             }
             Event::Shortcut(told) => self.global_shortcut(told),
@@ -704,31 +735,54 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// Opens, brings forward or closes a window as `call` asks, from a
-    /// component of the window whose root is `from`.
-    pub(super) fn carry_out(&mut self, from: InstanceId, call: WindowCall) {
+    /// component of the window whose root is `from`, or from a model.
+    pub(super) fn carry_out(&mut self, from: Option<InstanceId>, call: WindowCall) {
         match call {
             WindowCall::Open { id, make, spec, origin } => {
                 self.app.runtime.note_open_asked();
+                self.wake_quiet_for_window();
                 let root = make(&mut self.app.runtime);
-                let owner = spec.owned.then_some(from);
+                let owner = from.filter(|_| spec.owned);
                 let claim = Some(claim_of(&origin));
                 let opening = Opening { owner, claim, returning: None };
                 or_logged(self.open_window(id, root, &spec, opening));
             }
             WindowCall::Focus { id, origin } => self.bring_forward(id, claim_of(&origin)),
             WindowCall::TakeKeyboard { origin } => {
-                if let Some(id) = self.windows.iter().find(|w| w.root == from).map(|w| w.public) {
+                if let Some(id) =
+                    self.windows.iter().find(|w| Some(w.root) == from).map(|w| w.public)
+                {
                     self.bring_forward(id, claim_of(&origin));
                 }
             }
             WindowCall::Palette => {
-                if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
+                if let Some(window) =
+                    self.windows.iter_mut().find(|w| w.open && Some(w.root) == from)
+                {
                     window.enter();
                     window.open_palette(&mut self.app);
                 }
             }
+            WindowCall::Rekey(key) => {
+                let Some(index) = self.windows.iter().position(|w| w.open && Some(w.root) == from)
+                else {
+                    return;
+                };
+                context::rekey_window(self.windows[index].public, key.clone());
+                self.is_now_of(index, key);
+            }
+            WindowCall::Undo => {
+                if let Some(window) =
+                    self.windows.iter_mut().find(|w| w.open && Some(w.root) == from)
+                {
+                    window.enter();
+                    window.replay(&mut self.app, false);
+                }
+            }
             WindowCall::Close(None) => {
-                if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
+                if let Some(window) =
+                    self.windows.iter_mut().find(|w| w.open && Some(w.root) == from)
+                {
                     window.enter();
                     // The app does so by itself when a recording is played.
                     window.end(&mut self.app);
@@ -743,9 +797,31 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
-    /// windowd's drag of the app's does `event` over the app's `surface`:
+    /// The drag that windowd carries does `event` over the app's `surface`:
     /// the window there has the drag until it goes elsewhere.
-    fn drag_over(&mut self, surface: WindowId, event: DragEvent) {
+    fn drag_over(&mut self, surface: WindowId, mut event: DragEvent) {
+        if let DragEvent::Enter { from, .. } = &mut event
+            && let Some(incoming) = from.take()
+        {
+            // Nothing of an earlier one is left.
+            self.drag_ended(DragEnd::Nowhere);
+            self.app.drag = Some(AppDrag::brought(incoming));
+        }
+        let ends = matches!(event, DragEvent::Leave | DragEvent::Drop { .. });
+        match event {
+            DragEvent::Held(held) => self.held_in_drag(held),
+            DragEvent::Picture(place) => self.picture_in_drag(place),
+            event => self.drag_at(surface, &event),
+        }
+        // Another program's drag that comes back is told of anew.
+        if ends && !self.app.drags() {
+            self.drag_ended(DragEnd::Nowhere);
+        }
+    }
+
+    /// The drag windowd carries comes to a place on the app's `surface`,
+    /// leaves it or is dropped there, as `event` says.
+    fn drag_at(&mut self, surface: WindowId, event: &DragEvent) {
         let Some(index) = self.index_showing(surface) else { return };
         let takes = self.windows[index].takes_drag(surface);
         self.recall_drag(|window| takes && window.shows_window(surface));
@@ -753,7 +829,7 @@ impl<P: Platform> AppHost<P> {
             self.windows[index].enter();
             self.windows[index].drag_carried(&mut self.app, event);
         } else if matches!(event, DragEvent::Drop { .. }) {
-            self.drag_ended();
+            self.drag_ended(DragEnd::Nowhere);
         } else {
             self.app.platform.set_drop(None);
         }
@@ -777,31 +853,28 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
-    /// windowd's drag of the app's ended. One that was dropped told its
-    /// source already; any other tells it, in the window it began in,
-    /// that nothing was dropped.
-    pub(super) fn drag_ended(&mut self) {
+    /// The drag windowd carries ended as `end` says. One of the app's that
+    /// was dropped on one of its windows told its source already; any other
+    /// tells it, in the window it began in, what another program did with
+    /// it, or that nothing was dropped. Another program hears it as what it
+    /// brought is let go of.
+    pub(super) fn drag_ended(&mut self, end: DragEnd) {
         self.recall_drag(|_| false);
-        let Some(AppDrag { from, session: Some(session), .. }) = self.app.drag.take() else {
+        let Some(AppDrag { from: Whose::Own(from), session: Some(session), .. }) =
+            self.app.drag.take()
+        else {
             return;
         };
         // With that window closed there is no one to tell.
         if let Some(index) = self.index_showing(from) {
             self.windows[index].enter();
-            self.windows[index].carried_nowhere(&mut self.app, session);
+            self.windows[index].carried_away(&mut self.app, session, end);
         }
     }
 
-    /// The window with the keyboard hears `key` while windowd carries a
-    /// drag: the window that has the drag asks its target again with the
-    /// modifiers now held, and Escape ends the drag, for a window server
-    /// that does not itself.
-    fn key_in_drag(&mut self, key: dukui_platform::KeyEvent) {
-        if key.pressed && key.key == Key::Named(Named::Escape) {
-            self.app.platform.end_drag();
-            return self.drag_ended();
-        }
-        let held = key.modifiers;
+    /// The person holds the modifiers `held` while windowd carries a drag:
+    /// the window that has the drag asks its target again.
+    fn held_in_drag(&mut self, held: Modifiers) {
         if let Some(drag) = &mut self.app.drag
             && mem::replace(&mut drag.modifiers, held) != held
         {
@@ -810,6 +883,30 @@ impl<P: Platform> AppHost<P> {
                 window.drag_modifiers(&mut self.app, held);
             }
         }
+    }
+
+    /// The picture of another program's drag lies at `place` from the
+    /// pointer now.
+    fn picture_in_drag(&mut self, place: PicturePlace) {
+        let Some(AppDrag { from: Whose::Theirs(incoming), .. }) = &mut self.app.drag else {
+            return;
+        };
+        incoming.picture = place;
+        for window in &mut self.windows {
+            window.beside_changed(&self.app);
+        }
+    }
+
+    /// The window with the keyboard hears `key` while windowd carries a
+    /// drag of the app's: the window that has the drag asks its target again with the
+    /// modifiers now held, and Escape ends the drag, for a window server
+    /// that does not itself.
+    fn key_in_drag(&mut self, key: dukui_platform::KeyEvent) {
+        if key.pressed && key.key == Key::Named(Named::Escape) {
+            self.app.platform.end_drag();
+            return self.drag_ended(DragEnd::Nowhere);
+        }
+        self.held_in_drag(key.modifiers);
         if let Some(index) = self.index_hearing(&key) {
             self.handle_at(index, Event::Key(key));
         }
@@ -852,10 +949,12 @@ impl<P: Platform> AppHost<P> {
         for mut window in closed {
             self.keep_place(&mut window);
             context::window_gone(window.public);
-            if self.app.drag.as_ref().is_some_and(|drag| window.shows_window(drag.from)) {
+            if let Some(AppDrag { from: Whose::Own(from), .. }) = &self.app.drag
+                && window.shows_window(*from)
+            {
                 // The drag's source is gone, and what it dragged with it.
                 self.app.platform.end_drag();
-                self.drag_ended();
+                self.drag_ended(DragEnd::Nowhere);
             }
             #[cfg(feature = "testing")]
             self.closed.push(window);
@@ -1078,7 +1177,7 @@ impl WindowHost {
         let mods = window_mods(view, self.tree.focus());
         let retitle = mods.title != self.mods.title;
         let progressed = mods.progress != self.mods.progress;
-        let hints = Hints { edited: mods.edited, ..self.hints };
+        let hints = Hints { edited: mods.edited, opens: mods.title_opens, ..self.hints };
         let full = mods.full_screen.as_ref().map(|(full, _)| *full);
         self.mods = mods;
         self.tell_title_and_hints(app, retitle, hints);
@@ -1165,6 +1264,7 @@ pub(super) fn hints_of(spec: &WindowSpec) -> Hints {
     Hints {
         private: spec.private,
         edited: false,
+        opens: false,
         glass: spec.extend_glass,
         kind: match spec.kind {
             WindowKind::Normal => HintKind::Normal,
@@ -1180,6 +1280,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
     match event {
         Event::Configure { window, .. }
         | Event::Room { window, .. }
+        | Event::TitlePressed { window, .. }
         | Event::Placed { window, .. }
         | Event::Dismissed { window }
         | Event::Focus { window, .. }
@@ -1189,6 +1290,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::Discarded { window, .. }
         | Event::TreeWanted { window, .. }
         | Event::Act { window, .. }
+        | Event::Exported { window, .. }
         | Event::Drag { window, .. } => Some(*window),
         Event::Close(window)
         | Event::Free(window)
@@ -1200,7 +1302,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::Look(_)
         | Event::Clipboard(_)
         | Event::Shortcut(_)
-        | Event::DragEnded { .. }
+        | Event::DragEnded(_)
         | Event::SigningOut { .. }
         | Event::SignOutCanceled { .. }
         | Event::Updated { .. }

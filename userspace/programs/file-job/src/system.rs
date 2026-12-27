@@ -6,13 +6,16 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, fchown};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use acl::{ACCESS, DEFAULT};
+use file_inside::unpack::Unpacking;
+use file_types::marks;
+use file_work::archive::Unpack;
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
@@ -20,7 +23,9 @@ use sysapi::dir::Dir;
 use sysapi::fs::Time;
 use sysapi::mounts::Mount;
 
-use crate::files::{Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights};
+use crate::files::{
+    Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, ListsFrom, Marks, NewRights,
+};
 use crate::why::error;
 
 /// How much is read ahead at once.
@@ -70,6 +75,11 @@ impl Files for System {
         path.into_string().map_err(|_| error(libc::EILSEQ))
     }
 
+    fn umask(&self) -> u32 {
+        // Its type is not this one on every target.
+        sysapi::process::current_umask() as u32
+    }
+
     fn drive(&self, path: &str) -> Drive {
         let mut drive = drive_of(&sysapi::mounts::mounts().unwrap_or_default(), path, &block);
         if drive.removable {
@@ -106,6 +116,10 @@ impl Files for System {
 
     fn write_out(&self, folder: &Dir) -> io::Result<()> {
         folder.sync_filesystem()
+    }
+
+    fn save(&self, file: &File) -> io::Result<()> {
+        file.sync_all()
     }
 
     fn make_folder(&self, folder: &Dir, name: &str, mode: u32) -> io::Result<()> {
@@ -147,6 +161,20 @@ impl Files for System {
 
     fn create(&self, folder: &Dir, name: &str, mode: u32) -> io::Result<File> {
         folder.create_new(name, mode).map(File::from)
+    }
+
+    fn append(&self, folder: &Dir, name: &str, lines: &[u8]) -> io::Result<()> {
+        let mut file = File::from(folder.open_to_append(name, 0o600)?);
+        let size = file.metadata()?.len();
+        let mut last = *b"\n";
+        if size > 0 {
+            file.read_exact_at(&mut last, size - 1)?;
+        }
+        // At once, as another job may add to it too.
+        let lines = if last == *b"\n" { lines } else { &[b"\n", lines].concat() };
+        file.write_all(lines)?;
+        file.sync_all()?;
+        if size == 0 { folder.sync() } else { Ok(()) }
     }
 
     fn read(&self, file: &File, at: u64, to: &mut [u8]) -> io::Result<usize> {
@@ -206,9 +234,15 @@ impl Files for System {
             kept(fchown(to, Some(uid), Some(gid)), NotKept::Rights, &mut not_kept)?;
         }
         if let Some(from) = from.map(fd) {
+            if dress.lists == ListsFrom::SourceAlone {
+                for list in [ACCESS, DEFAULT] {
+                    kept(sysapi::fs::set_xattr_of(to, list, None), NotKept::Rights, &mut not_kept)?;
+                }
+            }
             let is_list = |name: &OsStr| name == ACCESS || name == DEFAULT;
             let is_note = |name: &OsStr| name.as_encoded_bytes().starts_with(b"user.");
-            let is_copied = |name: &OsStr| is_note(name) || dress.lists && is_list(name);
+            let lists = dress.lists != ListsFrom::Folder;
+            let is_copied = |name: &OsStr| is_note(name) || lists && is_list(name);
             let copied = sysapi::fs::copy_xattrs_or(from, to, is_copied, |name, e| {
                 let what = if is_list(name) { NotKept::Rights } else { NotKept::Notes };
                 kept(Err(e), what, &mut not_kept)
@@ -231,12 +265,34 @@ impl Files for System {
         Ok(not_kept)
     }
 
+    fn inherited(&self, folder: &Dir) -> io::Result<Option<Vec<u8>>> {
+        if_any(sysapi::fs::xattr_of(folder, DEFAULT))
+    }
+
+    fn marks(&self, file: &File) -> io::Result<Marks> {
+        let mut marks = Marks::new();
+        for mark in [marks::URL, marks::ZONE] {
+            match sysapi::fs::xattr_of(file, mark) {
+                Ok(value) => marks.push((mark, value)),
+                Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(marks)
+    }
+
+    fn mark(&self, file: &File, marks: &Marks) -> io::Result<()> {
+        for (mark, value) in marks {
+            match sysapi::fs::set_xattr_of(file, mark, Some(value)) {
+                Err(e) if errno(&e) == libc::EOPNOTSUPP => return Ok(()),
+                set => set?,
+            }
+        }
+        Ok(())
+    }
+
     fn lists(&self, folder: &Dir, name: &str) -> io::Result<Lists> {
-        let list = |attribute| match folder.xattr_at(name, attribute) {
-            Ok(value) => Ok(Some(value)),
-            Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
-            Err(e) => Err(e),
-        };
+        let list = |attribute| if_any(folder.xattr_at(name, attribute));
         Ok(Lists { access: list(ACCESS)?, inherited: list(DEFAULT)? })
     }
 
@@ -280,17 +336,29 @@ impl Files for System {
                 }
             }
         }
-        match &held {
-            Some(held) => sysapi::fs::set_mode(held, *mode)?,
-            None => folder.set_mode_at(name, *mode)?,
+        let set_mode = || match &held {
+            Some(held) => sysapi::fs::set_mode(held, *mode),
+            None => folder.set_mode_at(name, *mode),
+        };
+        let set_list = |attribute, list: &Option<Vec<u8>>| match &held {
+            Some(held) => sysapi::fs::set_xattr_of(held, attribute, list.as_deref()),
+            None => folder.set_xattr_at(name, attribute, list.as_deref()),
+        };
+        // The middle bits of a mode are what everyone in a list can have at
+        // most, and without one what the group has: nobody is to have more
+        // than either says, however short.
+        if lists.access.is_some() {
+            set_list(ACCESS, &lists.access)?;
+            set_mode()?;
+        } else {
+            set_mode()?;
+            set_list(ACCESS, &None)?;
         }
-        for (attribute, list) in [(ACCESS, &lists.access), (DEFAULT, &lists.inherited)] {
-            match &held {
-                Some(held) => sysapi::fs::set_xattr_of(held, attribute, list.as_deref())?,
-                None => folder.set_xattr_at(name, attribute, list.as_deref())?,
-            }
-        }
-        Ok(())
+        set_list(DEFAULT, &lists.inherited)
+    }
+
+    fn unpack(&self, file: &File, name: &str, how: Unpack) -> io::Result<Unpacking> {
+        Unpacking::start(file, name, how)
     }
 
     fn wall_clock(&self) -> String {
@@ -322,6 +390,15 @@ fn fd(held: Held<'_, System>) -> BorrowedFd<'_> {
 
 fn errno(error: &io::Error) -> i32 {
     error.raw_os_error().unwrap_or(libc::EIO)
+}
+
+/// The value of an attribute, where the file has it and its drive keeps any.
+fn if_any(value: io::Result<Vec<u8>>) -> io::Result<Option<Vec<u8>>> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Takes a `done` that the drive or the person's rights do not allow as

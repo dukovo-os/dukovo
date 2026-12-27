@@ -312,6 +312,8 @@ pub struct Scene {
     pub(crate) items: Vec<Item>,
     /// The `Begin`s not yet ended, innermost last, while recording.
     pub(crate) open: Vec<usize>,
+    /// What a scene for paper keeps besides.
+    pub(crate) paper: Option<Box<crate::paper::Paper>>,
     /// The words it draws, in the order they are drawn.
     #[cfg(feature = "testing")]
     pub(crate) words: Vec<crate::words::Words>,
@@ -331,6 +333,7 @@ impl Scene {
             scale,
             items: Vec::new(),
             open: Vec::new(),
+            paper: None,
             #[cfg(feature = "testing")]
             words: Vec::new(),
             #[cfg(feature = "testing")]
@@ -371,6 +374,7 @@ impl Scene {
         self.scale = scale;
         self.items.clear();
         self.open.clear();
+        self.paper = self.paper.is_some().then(Box::default);
         #[cfg(feature = "testing")]
         self.words.clear();
     }
@@ -505,6 +509,7 @@ impl Scene {
         };
         if bounds.is_empty() {
             self.items.truncate(begin);
+            self.untag_from(begin);
             #[cfg(feature = "testing")]
             self.words.retain(|words| words.items.end <= begin);
             return;

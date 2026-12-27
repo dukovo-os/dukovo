@@ -40,6 +40,11 @@ pub(super) struct Desktop {
 /// screen, in points.
 const BESIDE_BAR: i32 = 2;
 
+/// The longest a panel that goes to another edge waits to hear its size
+/// there before it is drawn, in nanoseconds: the window server says none
+/// where the panel is as large as before.
+const TURN_MOST: u64 = 100_000_000;
+
 /// A panel, as a window of the app's.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Placed {
@@ -278,8 +283,15 @@ impl WindowHost {
         if placed.told == place {
             return;
         }
+        let turns = placed.told.edges != place.edges && placed.told.size != place.size;
         match app.platform.place_panel(self.id, place) {
-            Ok(()) => placed.told = place,
+            Ok(()) => {
+                placed.told = place;
+                if turns {
+                    self.turns_until = Some((app.clock)().saturating_add(TURN_MOST));
+                    self.due = None;
+                }
+            }
             Err(error) => {
                 log::info(format_args!("{} could not be placed: {error}", placed.panel.name));
             }
