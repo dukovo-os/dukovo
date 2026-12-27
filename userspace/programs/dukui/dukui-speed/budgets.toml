@@ -38,15 +38,15 @@ wakes_2 = 548
 window = 112_303_719
 
 [rows.desktop_rest]
-why = "The desktop has the person's files on it, with their menus, small pictures and drags; a minute in which nothing changed draws nothing"
+why = "The desktop has the person's files on it, with their menus, small pictures and drags; a minute in which nothing changed draws nothing. Its program is larger by what every app has for documents, their earlier versions and printing"
 [rows.desktop_rest.counted]
-desktop = 3_176_958
-machine = 7_115_094
-private = 25_624
-private_used = 29_320
-program = 12_704
-program_used = 13_664
-window = 3_670_709
+desktop = 3_124_450
+machine = 6_952_446
+private = 25_552
+private_used = 29_248
+program = 12_988
+program_used = 13_948
+window = 3_529_371
 windows = 4_216
 windows_used = 4_216
 
@@ -131,14 +131,14 @@ windows_folder = 4_976
 windows_left = 7_456
 
 [rows.memory_counter]
-why = "DukUI has lists with columns, grids, names changed in place, drags of files and a header of an app's own; every app opens TIFF, BMP, ICO and QOI pictures and takes a file that is handed to it, and its program is larger by as much"
+why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
 [rows.memory_counter.counted]
-private = 6_288
-private_idle = 6_288
-private_menu = 6_392
-program = 6_964
-program_idle = 6_964
-program_menu = 7_680
+private = 6_348
+private_idle = 6_348
+private_menu = 6_520
+program = 7_068
+program_idle = 7_068
+program_menu = 7_864
 windows = 3_920
 windows_idle = 3_920
 windows_menu = 4_008
@@ -159,12 +159,12 @@ machine = 69_826_450
 window = 69_019_022
 
 [rows.open_file]
-why = "DukUI has lists with columns, grids, names changed in place, drags of files and a header of an app's own; every app opens TIFF, BMP, ICO and QOI pictures and takes a file that is handed to it"
+why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
 [rows.open_file.counted]
-machine = 529_665_067
-program = 32_825_784
-read = 20_686_463
-window = 521_724_999
+machine = 531_404_377
+program = 33_618_832
+read = 20_686_492
+window = 523_447_064
 
 [rows.previews]
 why = "The highest of its counts, most of which lie at 90 million: it is what ten seconds with the previews cost over ten without them, and either may hold more turns of the window server than the other"
@@ -183,13 +183,13 @@ machine = 9_278_319
 window = 9_225_363
 
 [rows.rest_atlas]
-why = "The same program as start_atlas; docd hands files to apps and to AI clients, and keeps the looks and the lists of apps for that"
+why = "The same program as start_atlas; docd keeps earlier versions of files, beside handing them to apps and to AI clients"
 [rows.rest_atlas.counted]
-machine = 2_902_126
-private = 21_648
-private_docd = 776
-program = 14_460
-program_docd = 1_684
+machine = 2_888_599
+private = 21_228
+private_docd = 796
+program = 14_612
+program_docd = 1_724
 wakes = 0
 wakes_docd = 0
 window = 0
@@ -240,42 +240,42 @@ machine = 210_343_027
 window = 209_893_691
 
 [rows.start_atlas]
-why = "Atlas has other computers, phones, sharing and what an AI client can ask of it, beside previews, search, archives, the installing of apps and earlier versions of files; bundled says which apps open which files, and a process that can reach nothing else makes the small pictures"
+why = "Atlas has other computers, phones, sharing and what an AI client can ask of it, beside previews, search, archives, the installing of apps and earlier versions of files; its program is larger by what every app has for documents and printing. Counted after another row of the same boot, as the whole gate does: 8 million instructions of the start are then counted to the window that a boot's first row counts to the machine alone, whose total is the same"
 [rows.start_atlas.counted]
-machine = 343_142_004
-program = 50_439_160
-read = 1_369_619
-window = 315_438_532
+machine = 343_572_128
+program = 51_311_152
+read = 1_371_855
+window = 323_833_518
 
 [rows.start_counter]
-why = "DukUI has lists with columns, grids, names changed in place, drags of files and a header of an app's own; every app opens TIFF, BMP, ICO and QOI pictures and takes a file that is handed to it"
+why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
 [rows.start_counter.counted]
-machine = 76_155_651
-program = 32_645_864
+machine = 76_628_841
+program = 33_425_320
 read = 686_433
-window = 68_733_625
+window = 69_160_940
 
 [rows.start_editor]
-why = "DukUI has lists with columns, grids, names changed in place, drags of files and a header of an app's own; every app opens TIFF, BMP, ICO and QOI pictures and takes a file that is handed to it"
+why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
 [rows.start_editor.counted]
-machine = 168_034_028
-program = 32_825_784
+machine = 169_556_785
+program = 33_618_832
 read = 1_686_463
-window = 160_052_865
+window = 161_528_229
 
 [rows.super_menu]
 why = "The Super menu finds files and has the recent ones, and the desktop's views take files and drags; counted on the runners of the pull requests"
 [rows.super_menu.counted]
-desktop = 25_917_385
-machine = 30_871_734
-window = 30_677_535
+desktop = 23_525_691
+machine = 28_149_281
+window = 27_956_711
 
 [rows.super_menu_first]
 why = "The Super menu lists the person's folders and this computer among its places"
 [rows.super_menu_first.counted]
-desktop = 88_693_033
-machine = 98_263_987
-window = 94_779_445
+desktop = 83_676_501
+machine = 92_478_941
+window = 89_023_641
 
 [rows.tabs]
 [rows.tabs.counted]
