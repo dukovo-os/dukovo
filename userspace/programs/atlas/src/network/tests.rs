@@ -320,6 +320,8 @@ fn rooms_are_asked_for_once_and_forgotten_with_the_connection() {
     let mut others = Others::new(Network::of(1, "/", "desk"));
     others.kept(&[place("smb://nas/media", State::Waiting)]);
     let path = "/network/nas/media".to_owned();
+    // One that is away may have come back since somebody missed it.
+    assert_eq!(others.stand(two().into()), [&*path, "/network/nas/backups"]);
     assert_eq!(others.stand(two().into()), [&*path], "only what is connected has room");
     let room = Room { free: 1, total: 2 };
     others.told(path.clone(), Some(room));

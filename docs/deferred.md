@@ -998,6 +998,7 @@ machine asks for them.
 | K1 kept off on the two Meteor Lake laptops Linux lists for it (Dell Pro 16 Plus PB16250, ThinkPad P14s Gen 5): the list goes by the machine's DMI names, which the driver does not see | ADR 0580 |
 | Promiscuous mode for packet capture | ADR 0346 |
 | Firewall rules for outbound traffic and rate limits | ADR 0334 |
+| A share's firewall rules following IPv6 on a network that the computer stays on: they name the networks of the moment when the folder was shared, so an IPv6 prefix that comes later, as many providers change it, is not let in until the folder is shared again. Other computers reach it by its IPv4 address, which stays. It needs a rule that goes by the card and knows its network again, for a share is not to open itself on every network that the computer joins | ADR 1265 |
 | `netcheck` saying that a firewall rule stops this machine's own DNS, HTTPS or time (NET-151): the firewall filters only what other machines start, so no rule can until it has outbound rules | ADR 0334, ADR 0489 |
 | Routing beyond a tunnel's subnet before the routing table | ADR 0339 |
 | Private access to the networks the machine is on: a device added with `wireguard add` reaches the server's address on the tunnel alone, as the kernel does not forward between network cards; forwarding, with firewall rules for it, would let a device reach the other machines there | ADR 0562 |

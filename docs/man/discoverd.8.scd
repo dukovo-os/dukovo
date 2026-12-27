@@ -60,7 +60,8 @@ client keeps it open:
 *resolve* _name_
 	A line for each address of _name_, a name under *.local*, IPv4
 	first, once a machine answers, or none if none does within five
-	seconds. This machine's own name is answered with the
+	seconds. One that gave IPv6 addresses alone has half a second more
+	for an IPv4 one. This machine's own name is answered with the
 	addresses of its cards. A link-local IPv6 address is left out, as
 	a DNS answer cannot say its card.
 
