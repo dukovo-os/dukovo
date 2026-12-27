@@ -328,6 +328,7 @@ book-holds-games = Games played
 book-query-statistics = The best score of each way to play
 
 settings-show = Page
+statistics-results = Results
 statistics-show = Page
 statistics-speed = Speed
 statistics-copy-as-text = Copy as text

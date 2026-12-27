@@ -414,8 +414,10 @@ fn one_more_reading_maps_its_own_mark_and_nothing_on_the_loop() {
     fed.make_mut().push(30_000.0);
     window.show(&view(&fed, &still).node);
     window.layout(Size::new(300.0, 200.0));
-    // The model once, and the cut of it, which may be there with it.
-    assert!((1..=2).contains(&settle(&mut window)));
+    // The model once, and the cut of it. Either may be there as soon as it is
+    // asked for, which needs no turn.
+    let turns = settle(&mut window);
+    assert!(turns <= 2, "{turns} turns");
     assert_eq!(counts(), [0, 30_001, 0]);
 }
 

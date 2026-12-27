@@ -9,7 +9,9 @@ use std::time::Duration;
 use dukui::icon;
 use dukui::prelude::*;
 use dukui::serde::{Deserialize, Serialize};
-use dukui::{Need, Paged, Ranges, Sorts, TableColumn, paged_list};
+use dukui::{Need, Paged, Ranges, Sorts, TableColumn, paged_list, paged_table, table_copy};
+
+use crate::code::LookCommand;
 
 use super::shown;
 
@@ -28,6 +30,8 @@ pub struct Lists {
     /// The lines of the record that are here.
     record: Paged<u64>,
     marked: Ranges,
+    /// The names that the person can change.
+    names: Vec<String>,
 }
 
 /// How many lines the record has.
@@ -52,11 +56,13 @@ impl Default for Lists {
             reads: false,
             record,
             marked: Ranges::new(),
+            names: FILES.map(|file| file.name.to_owned()).to_vec(),
         }
     }
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum ListsCommand {
     /// Selects in the list.
     #[command(internal)]
@@ -87,6 +93,16 @@ pub enum ListsCommand {
     /// Selects in the record.
     #[command(internal)]
     Marked(Ranges),
+    /// Gives a file another name.
+    #[command(internal)]
+    Rename {
+        /// The file's number.
+        file: u32,
+        /// Its new name.
+        name: String,
+    },
+    /// Copies the files as a table.
+    Copy,
 }
 
 /// A file of the small app: its icon, name, caption, size and date.
@@ -187,6 +203,12 @@ fn branch_name(n: u32) -> Text {
     })
 }
 
+/// The folders of one column.
+fn folders(numbers: [u32; 2]) -> Element<ListsCommand> {
+    let folder = |n: u32| row![icon::decorative("folder"), text(branch_name(n))].key(n);
+    col(numbers.map(folder)).padding(Space::Related)
+}
+
 #[allow(
     clippy::unused_self,
     clippy::trivially_copy_pass_by_ref,
@@ -228,6 +250,20 @@ impl Lists {
         } else {
             TreeChildren::None
         }
+    }
+
+    fn renamed(&self) -> Keys<u32> {
+        (0..4).collect()
+    }
+
+    fn name(&self, n: &u32) -> Text {
+        Text::data(&self.names[*n as usize])
+    }
+
+    /// Copies the files with their sizes, to paste as a table.
+    fn copy(&self, cx: &mut Cx<Lists>) {
+        let rows = self.names.iter().zip(FILES);
+        cx.copy(table_copy(rows.map(|(name, file)| [name.clone(), file.kilobytes.to_string()])));
     }
 
     fn nothing(&self) -> Keys<u32> {
@@ -331,6 +367,51 @@ impl Component for Lists {
                 .height(Length::Fixed(112.0)),
             ),
             shown(
+                t!("caption-paged-table"),
+                paged_table(
+                    &self.record,
+                    [
+                        table_column(t!("lists-record"), |_: &Lists, line: &u64| {
+                            text(t!("lists-record-line", line = *line + 1))
+                        }),
+                        table_column(t!("lists-size"), |_: &Lists, line: &u64| {
+                            text(t!("lists-kilobytes", size = *line % 90 + 1))
+                        })
+                        .cell_align(Align::End),
+                    ]
+                )
+                .on_need(ListsCommand::Need)
+                .accessible_name(t!("lists-record-table"))
+                .height(Length::Fixed(112.0)),
+            ),
+            shown(
+                t!("caption-rename"),
+                col![
+                    list(Lists::renamed, |page: &Lists, n: &u32| text(page.name(n)))
+                        .selection(&self.gridded, ListsCommand::Gridded)
+                        .row_name(Lists::name)
+                        .edit_row_with(
+                            row_edit(Lists::name, |file, name| ListsCommand::Rename { file, name })
+                                .check(|_: &Lists, _: &u32, name: &str| {
+                                    name.contains('/').then(|| t!("lists-no-slash"))
+                                })
+                                .tab_goes_on(),
+                        )
+                        .accessible_name(t!("lists-names"))
+                        .height(Length::Fixed(112.0)),
+                    button(ListsCommand::Copy),
+                ],
+            ),
+            shown(
+                t!("caption-columns"),
+                column_browser([
+                    browser_column(0u32, folders([1, 2])).label(t!("lists-tree")).width(160.0),
+                    browser_column(1, folders([10, 11])).label(branch_name(1)).width(160.0),
+                ])
+                .into_element()
+                .height(Length::Fixed(72.0)),
+            ),
+            shown(
                 t!("caption-tree"),
                 tree(Lists::roots, Lists::children, |_: &Lists, n: &u32| {
                     row![icon::decorative("folder"), text(branch_name(*n))]
@@ -374,7 +455,7 @@ impl Component for Lists {
         subscriptions![self.reads.then(|| every(Duration::from_secs(1), |_| ListsCommand::Reading)),]
     }
 
-    fn run(&mut self, command: ListsCommand, _cx: &mut Cx<Lists>) {
+    fn run(&mut self, command: ListsCommand, cx: &mut Cx<Lists>) {
         match command {
             ListsCommand::Listed(change) => self.listed.apply(change),
             ListsCommand::Gridded(change) => self.gridded.apply(change),
@@ -387,6 +468,8 @@ impl Component for Lists {
                 self.record.take(&need, need.range());
             }
             ListsCommand::Marked(marked) => self.marked = marked,
+            ListsCommand::Rename { file, name } => self.names[file as usize] = name,
+            ListsCommand::Copy => self.copy(cx),
             ListsCommand::Sort(sorts) => {
                 self.sorts = sorts;
                 let mut files: Vec<u32> = self.files.iter().copied().collect();

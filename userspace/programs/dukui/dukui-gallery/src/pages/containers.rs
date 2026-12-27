@@ -5,6 +5,8 @@
 
 use dukui::prelude::*;
 
+use crate::code::LookCommand;
+
 use super::scenery::hills;
 use super::{beside, shown};
 
@@ -12,6 +14,7 @@ pub struct Containers {
     tab: Side,
     path: Vec<u32>,
     open: bool,
+    shared: bool,
     /// The page that the pane of groups has chosen.
     place: Side,
     /// The picture that the pager shows, whether it is large, and how it is
@@ -28,6 +31,7 @@ impl Default for Containers {
             tab: Side::First,
             path: vec![1],
             open: false,
+            shared: true,
             place: Side::First,
             picture: 1,
             large: false,
@@ -38,6 +42,7 @@ impl Default for Containers {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum ContainersCommand {
     /// Shows one tab.
     Tab(Side),
@@ -61,6 +66,8 @@ pub enum ContainersCommand {
     /// Zooms the large picture.
     #[command(view)]
     Zoom(Transform),
+    /// Shares the folder.
+    Share(bool),
     /// Shows an unavailable disclosure.
     LockedOpen(bool),
     /// Shows unavailable tabs.
@@ -108,6 +115,12 @@ impl Containers {
 
     fn stacked(&self) -> Element<ContainersCommand> {
         col![text(t!("side-first")), text(t!("side-second"))]
+    }
+
+    /// A square as high as its room.
+    fn cover(&self, room: Room) -> Element<ContainersCommand> {
+        let side = Length::Fixed(room.size().height);
+        row![card(text(t!("folder-music"))).width(side).height(side)]
     }
 
     fn side_by_side(&self) -> Element<ContainersCommand> {
@@ -184,10 +197,13 @@ impl Component for Containers {
                 nav_pane(
                     &self.place,
                     ContainersCommand::Place,
-                    [
-                        nav_item("folder", t!("side-first"), Side::First),
-                        nav_item("folder", t!("side-second"), Side::Second),
-                    ],
+                    [nav_section(
+                        t!("containers-form"),
+                        [
+                            nav_item("folder", t!("side-first"), Side::First),
+                            nav_item("folder", t!("side-second"), Side::Second),
+                        ],
+                    )],
                 )
                 .beside(col![
                     text(match self.place {
@@ -197,12 +213,15 @@ impl Component for Containers {
                     .title(),
                     text(t!("containers-pages")),
                 ])
-                .height(Length::Fixed(110.0)),
+                .height(Length::Fixed(140.0)),
             ),
             shown(
                 t!("caption-split"),
                 split![
-                    text(t!("side-first")).min_width(100.0),
+                    pane(text(t!("side-first")))
+                        .min_width(100.0)
+                        .collapsible()
+                        .title(t!("side-first")),
                     text(t!("side-second")).min_width(100.0)
                 ]
                 .height(Length::Fixed(60.0)),
@@ -221,7 +240,36 @@ impl Component for Containers {
             ),
             shown(
                 t!("caption-form"),
-                form![section![t!("containers-form"), text(t!("side-first"))]]
+                form![section![
+                    t!("containers-form"),
+                    labeled(t!("grid-owner"), text(t!("grid-owner-value"))),
+                    form_row(
+                        toggle(self.shared, ContainersCommand::Share).switch(),
+                        text(t!("grid-size-value")).caption(),
+                    ),
+                ]]
+            ),
+            shown(
+                t!("caption-ends"),
+                row_ends(
+                    text(t!("containers-pages")),
+                    toggle(self.shared, ContainersCommand::Share).as_button(),
+                )
+                .width(Length::Fill),
+            )
+            .width(Length::Fill),
+            shown(
+                t!("caption-spacer"),
+                row![text(t!("side-first")), spacer(), text(t!("side-second"))]
+                    .width(Length::Fill)
+                    .height(Length::Fixed(24.0)),
+            )
+            .width(Length::Fill),
+            shown(
+                t!("caption-scroll"),
+                scroll(col((1..=9u32).map(|n| text(t!("containers-page", number = n)).key(n))))
+                    .id("scroll")
+                    .height(Length::Fixed(72.0)),
             ),
             beside(
                 t!("caption-crumbs"),
@@ -246,6 +294,12 @@ impl Component for Containers {
                 t!("caption-adaptive"),
                 adaptive(Containers::stacked).regular(Containers::side_by_side),
             ),
+            shown(
+                t!("caption-responsive"),
+                responsive(Containers::cover)
+                    .width(Length::Fixed(240.0))
+                    .height(Length::Fixed(90.0)),
+            ),
         ]
     }
 
@@ -254,6 +308,7 @@ impl Component for Containers {
             ContainersCommand::Tab(tab) => self.tab = tab,
             ContainersCommand::Path(path) => self.path = path,
             ContainersCommand::Open(open) => self.open = open,
+            ContainersCommand::Share(shared) => self.shared = shared,
             ContainersCommand::Place(place) => self.place = place,
             ContainersCommand::Picture(picture) => {
                 self.picture = picture;

@@ -1,0 +1,28 @@
+format = 1
+prefix = "house"
+owner = "model"
+
+[commands.water]
+description = "Waters beds. Undo takes it back."
+args = [{ name = "beds", type = "keys", of = "bed-id" }]
+
+[commands.remove]
+standard = "Delete"
+flags = ["destructive"]
+description = "Takes beds off the list. Undo puts them back."
+args = [{ name = "beds", type = "keys", of = "bed-id" }]
+
+[internal.put-back]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[queries.beds]
+flags = ["sensitive"]
+description = "Each bed, with its name and how moist it is in percent."
+returns = { type = "list", of = "told-bed" }
+
+[types.bed-id]
+type = "u32"
+
+[types.told-bed]
+fields = [{ name = "number", type = "bed-id" }, { name = "name", type = "quoted" }, { name = "moisture", type = "u8" }]

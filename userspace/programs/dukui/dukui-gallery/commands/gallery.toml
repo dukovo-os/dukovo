@@ -1,5 +1,6 @@
 format = 1
 prefix = "gallery"
+uses = ["look"]
 
 [commands.go]
 flags = ["view"]

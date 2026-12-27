@@ -1,5 +1,6 @@
 format = 1
 prefix = "drawing"
+uses = ["look"]
 
 [commands.stars]
 description = "Rates with stars."
@@ -18,3 +19,9 @@ value = "value"
 description = "Sets the part of the picture to keep."
 args = [{ name = "value", type = "rect" }]
 value = "value"
+
+[internal.stop]
+args = [{ name = "value", type = "point" }]
+value = "value"
+
+[internal.back]

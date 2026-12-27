@@ -1,5 +1,6 @@
 format = 1
 prefix = "charts"
+uses = ["look"]
 
 [commands.at]
 flags = ["view"]

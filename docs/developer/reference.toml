@@ -334,7 +334,7 @@ names = [
 title = "What a menu holds"
 names = [
     "item", "check_item", "radio_item", "radio_items", "radio_items_of", "heading",
-    "separator", "icon_row",
+    "separator", "icon_row", "slider_item",
 ]
 
 [[group.topic]]
@@ -853,7 +853,7 @@ from = [
     "dukui/dukui/src/recording",
     "dukui/dukui/src/chain/record.rs",
 ]
-also = ["test", "preview", "span"]
+also = ["test", "preview", "sample_rows", "span"]
 
 [[group.topic]]
 title = "Opening an app and using it"
@@ -889,7 +889,7 @@ names = ["Explore", "Recording", "Played", "ScanStop"]
 
 [[group.topic]]
 title = "Pictures"
-names = ["#[dukui::preview]", "Preview", "snapshot_image"]
+names = ["#[dukui::preview]", "Preview", "sample_rows!", "snapshot_image"]
 
 [[group.topic]]
 title = "Speed"

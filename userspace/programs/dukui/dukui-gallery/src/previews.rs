@@ -33,6 +33,11 @@ fn code() -> App {
 }
 
 #[dukui::preview]
+fn reading() -> App {
+    app(PageName::Reading)
+}
+
+#[dukui::preview]
 fn choices() -> App {
     app(PageName::Choices)
 }
@@ -85,4 +90,9 @@ fn drawing() -> App {
 #[dukui::preview]
 fn games() -> App {
     app(PageName::Games)
+}
+
+#[dukui::preview]
+fn work() -> App {
+    app(PageName::Work)
 }

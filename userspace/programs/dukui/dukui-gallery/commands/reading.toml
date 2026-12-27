@@ -1,5 +1,6 @@
 format = 1
 prefix = "reading"
+uses = ["look"]
 
 [commands.pick]
 flags = ["view"]

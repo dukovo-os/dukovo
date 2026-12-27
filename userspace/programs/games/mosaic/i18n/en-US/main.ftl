@@ -485,6 +485,7 @@ shelf-show = Show a picture
 shelf-show-all = All pictures
 
 settings-show = Page
+statistics-results = Results
 statistics-show = Page
 statistics-size = Size
 statistics-boards = Boards

@@ -51,6 +51,8 @@ enum Act {
     Reveal(u64),
     /// Other lines are asked for, all of them short.
     Short,
+    /// No row is left.
+    Clear,
 }
 
 impl Commands for Act {
@@ -64,6 +66,7 @@ impl Commands for Act {
             Act::To(_) => "wide.to",
             Act::Reveal(_) => "wide.reveal",
             Act::Short => "wide.short",
+            Act::Clear => "wide.clear",
         }
     }
 
@@ -80,12 +83,14 @@ impl Commands for Act {
 }
 
 /// A log of `has` lines, each of `letters` letters but those before `short`,
-/// which read from the left in every language where it `keeps` its direction.
+/// and twice as many from `longer` on, which read from the left in every
+/// language where it `keeps` its direction.
 struct Log {
     lines: Paged<Rc<str>>,
     has: u64,
     letters: usize,
     short: u64,
+    longer: u64,
     keeps: bool,
 }
 
@@ -93,7 +98,7 @@ impl Log {
     fn of(has: u64, letters: usize) -> Log {
         let mut lines = Paged::new();
         lines.set_positions(0..has);
-        Log { lines, has, letters, short: 0, keeps: false }
+        Log { lines, has, letters, short: 0, longer: u64::MAX, keeps: false }
     }
 
     /// The log in a window of 400 by 300.
@@ -106,7 +111,11 @@ impl Log {
 
     fn line(&self, at: u64) -> Rc<str> {
         let start = format!("Line {at} ok");
-        let letters = if at < self.short { 0 } else { self.letters };
+        let letters = match at {
+            at if at < self.short => 0,
+            at if at < self.longer => self.letters,
+            _ => 2 * self.letters,
+        };
         let rest = " the disk answered late;".chars().cycle();
         start.chars().chain(rest).take(letters.max(start.len())).collect::<String>().into()
     }
@@ -216,6 +225,7 @@ impl Component for Processes {
             Act::End(id) => SEEN.with_borrow_mut(|seen| seen.ended.push(id)),
             Act::Scrolled(at) => SEEN.with_borrow_mut(|seen| seen.at = Some(at)),
             Act::To(edge) => cx.scroll_to("log", edge),
+            Act::Clear => self.ids = Keys::default(),
             _ => {}
         }
     }
@@ -344,6 +354,38 @@ fn the_bar_under_the_rows_is_dragged_and_pressed() {
         assert_eq!(across(&mut app), 20.0, "{direction:?}: a page back, less the names");
         assert!(seen().chosen.is_empty(), "{direction:?}: no row is under the bar");
     }
+}
+
+#[test]
+fn a_thumb_that_is_held_stands_still_while_longer_lines_come_near() {
+    let mut app = Log { longer: 500, ..Log::of(1_000, 400) }.show();
+    app.press_at((20.0, 295.0));
+    app.drag_to((120.0, 295.0));
+    app.settle();
+    let held = line(&mut app, 3).0;
+    assert!(held < -500, "the thumb is held: {held}");
+    app.run(Act::Reveal(700));
+    app.drag_to((121.0, 295.0));
+    app.settle();
+    let step = held - line(&mut app, 700).0;
+    assert!((1..20).contains(&step), "a pixel of the bar is {step} of the lines");
+    app.release_at((121.0, 295.0));
+    app.run(Act::To(Edge::End));
+    let long = line(&mut app, 700).0;
+    assert!(long < 3 * held, "then the longer ones are read to their end: {long}");
+}
+
+#[test]
+fn a_table_that_loses_its_rows_has_nothing_to_scroll_sideways() {
+    let mut app = Processes::new().show();
+    app.run(Act::To(Edge::End));
+    assert_eq!(seen().at.map(|at| at.offset().x), Some(290.0));
+    app.run(Act::Clear);
+    let headers = place(&mut app, Role::ColumnHeader, "CPU");
+    // Where the bar was, a press moves nothing.
+    press(&mut app, (3.0, 295.0));
+    assert_eq!(place(&mut app, Role::ColumnHeader, "CPU"), headers);
+    assert_eq!(headers.0, 120, "the headers stand at their start");
 }
 
 #[test]

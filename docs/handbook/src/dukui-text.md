@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
-# Text to read
+# Rich text
 
 `rich_text(&text)` shows a text to be read: headings, lists, quotes, notes,
 code and tables, as one page. Help, the descriptions in a store and the
@@ -13,6 +13,15 @@ all of it:
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui-gallery/src/pages/reading.rs:reading}}
 ```
+
+## `rich_text`, `text` or `text_table`?
+
+| What there is to show | Use |
+| --- | --- |
+| A label or a sentence of your own | `text(..)` |
+| A page with headings, lists or links, or words that came as Markdown | `rich_text(..)` |
+| Some tens of rows of words and numbers to read and copy | `text_table(..)` |
+| Rows that the person sorts or chooses, or thousands of them | a [table](dukui-lists.md) |
 
 ## The text
 
@@ -93,3 +102,11 @@ is in view stay where the two agree.
 
 The screen reader is told of headings with their levels, of items with their
 places in their lists, of tables, notes, code and links, for what is in view.
+
+## Three faults people make
+
+- **The window stops while a long text is read.** `from_markdown` is called in `run` or in `view`.
+  Read the text once, in a task, and keep the `RichText`.
+- **A stranger's text looks like part of the app.** Show it with `.basic()`.
+- **A page of many screens is slow to show.** It stands in a `scroll(..)`, where all of it is laid
+  out. Give the text room that has an end and it scrolls itself.

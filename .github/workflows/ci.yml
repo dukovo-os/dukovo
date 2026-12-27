@@ -1925,7 +1925,8 @@ jobs:
           dukovo new fresh-app
           dukovo new fresh-command --kind command
           dukovo new fresh-game --kind game
-          for sample in clock comet hello-http markdown notes pictures preferences tasks wordcount; do
+          dukovo new fresh-tool --kind tool
+          for sample in clock comet greenhouse hello-http markdown notes pictures preferences tasks wordcount; do
             dukovo new "$sample" --from "$sample"
           done
           for app in *; do

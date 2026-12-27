@@ -8,6 +8,8 @@ use std::ops::RangeInclusive;
 use dukui::prelude::*;
 use dukui::{Edit, TextDocument};
 
+use crate::code::LookCommand;
+
 use super::{beside, shown};
 
 pub struct Fields {
@@ -70,6 +72,7 @@ fn some_day(day: u8) -> Date {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum FieldsCommand {
     /// Sets the name.
     Name(String),

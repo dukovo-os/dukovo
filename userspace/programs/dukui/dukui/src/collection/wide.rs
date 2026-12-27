@@ -10,7 +10,8 @@
 //! a list the widest row says it, and nobody knows that one before it is
 //! described: the width grows as wider rows come near the view, and starts
 //! anew with other rows. So a bar whose thumb gets shorter as the person
-//! scrolls down is no fault.
+//! scrolls down is no fault. While they hold the thumb it stays as it is
+//! under their hand, and what is wider counts once they let go.
 //!
 //! What marks a row, as the ground of a selected one, is as wide as the view
 //! and stays where it is while the row moves over it. The headers of
@@ -71,6 +72,12 @@ impl ListWidget {
         self.wide.width = 0.0;
     }
 
+    /// Has nothing to scroll sideways, as the list, `room` wide, shows no row.
+    pub(super) fn end_across(&mut self, room: f64) {
+        self.wide = Wide::default();
+        self.source.moved_across(-self.check_room(), room, &mut []);
+    }
+
     /// How far the rows are moved across, and how wide the widest is.
     pub(super) fn across_now(&self) -> (f64, f64) {
         (self.wide.at, self.wide.width.max(self.rows_width()))
@@ -117,7 +124,9 @@ impl ListWidget {
             .collect();
         if self.look.wide {
             let widest = sizes.iter().map(|size| size.width).fold(0.0, f64::max);
-            self.wide.width = self.wide.width.max(widest);
+            if self.wide.grab.is_none() {
+                self.wide.width = self.wide.width.max(widest);
+            }
             self.wide.widths = sizes.iter().map(|size| size.width).collect();
         }
         sizes.into_iter().map(|size| size.height).collect()
@@ -237,7 +246,9 @@ impl ListWidget {
     ) -> Option<Handled> {
         match pointer.phase() {
             PointerPhase::Up | PointerPhase::Cancel => {
-                return self.wide.grab.take().map(|_| Handled::Yes);
+                self.wide.grab.take()?;
+                cx.relayout();
+                return Some(Handled::Yes);
             }
             PointerPhase::Move if self.wide.grab.is_some() => {}
             PointerPhase::Down if pointer.button() == Some(PointerButton::Primary) => {}

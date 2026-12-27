@@ -1,5 +1,6 @@
 format = 1
 prefix = "numbers"
+uses = ["look"]
 
 [commands.pause]
 description = "Covers the scene."

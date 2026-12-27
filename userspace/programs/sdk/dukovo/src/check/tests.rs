@@ -59,13 +59,48 @@ fn a_key_that_is_not_one_is_at_its_line_and_fix_writes_the_near_one() {
 #[test]
 fn a_literal_shown_as_data_is_advice_and_data_alone_is_not() {
     let main = "fn view() {\n    text(format!(\"Count: {}\", 1));\n    Text::data(\"{x}\");\n    \
-                // Text::data(\"Words\")\n    Text::data(name);\n}\n";
+                // Text::data(\"Words\")\n    Text::data(name);\n}\n\
+                #[cfg(test)]\nmod tests {\n    Text::data(\"Words\");\n}\n";
     let folder = project("words", BUNDLE, &[("src/main.rs", main)]);
     let read = of_project(&folder.0).unwrap();
     assert_eq!(rules(&read.findings), [("words", Level::Advice)]);
     let place = read.findings[0].place.as_ref().unwrap();
     assert_eq!((place.line, read.findings[0].column), (2, Some(5)));
     assert_eq!(place.file, "src/main.rs");
+}
+
+#[test]
+fn a_chart_without_words_is_advice_at_its_line() {
+    let main = "fn view() {\n    let a = chart![line(x)]\n        .height(h);\n    \
+                let b = chart![line(y)].height(h).describe(t!(\"b\"));\n    \
+                let c = chart![line(z)];\n    c\n        .describe(t!(\"c\"));\n    \
+                let d = chart![line(d)];\n    card(d.height(h)\n  .describe(t!(\"d\")));\n    \
+                chart![line(w)]\n        // The unit.\n        .describe(t!(\"e\"));\n}\n";
+    let folder = project("charts", BUNDLE, &[("src/main.rs", main)]);
+    let read = of_project(&folder.0).unwrap();
+    assert_eq!(rules(&read.findings), [("chart-words", Level::Advice)]);
+    let place = read.findings[0].place.as_ref().unwrap();
+    assert_eq!((place.line, read.findings[0].column), (2, Some(13)));
+}
+
+#[test]
+fn a_command_that_loses_something_asks_or_can_be_undone() {
+    let commands = "prefix = \"note\"\n[commands.delete]\nflags = [\"destructive\"]\n\
+                    [commands.clear]\nflags = [\"destructive\"]\n\
+                    [commands.wipe]\nflags = [\"destructive\", \"confirm\"]\n";
+    let words = "note-delete = Delete\nnote-clear = Clear\n    .undo = Clear\nnote-wipe = Wipe\n";
+    let folder = project(
+        "destructive",
+        BUNDLE,
+        &[("commands/note.toml", commands), ("i18n/en-US/main.ftl", words)],
+    );
+    let read = of_project(&folder.0).unwrap();
+    let told: Vec<&Finding> =
+        read.findings.iter().filter(|finding| finding.rule == "destructive").collect();
+    assert_eq!(told.len(), 1, "{:?}", read.findings);
+    assert!(told[0].message.starts_with("`note.delete`"), "{}", told[0].message);
+    let place = told[0].place.as_ref().unwrap();
+    assert_eq!((place.file.as_str(), place.line), ("commands/note.toml", 2));
 }
 
 #[test]

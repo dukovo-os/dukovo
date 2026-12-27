@@ -8,6 +8,10 @@ use dukui::Measure;
 use dukui::prelude::*;
 use dukui::rich::{Find, Link, RichText, StyledText};
 
+use crate::code::LookCommand;
+
+use super::shown;
+
 /// The guide's page, as its writer keeps it.
 const GUIDE: &str = "\
 # A walk to the lake
@@ -64,6 +68,7 @@ pub struct Reading {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum ReadingCommand {
     /// Goes to a heading.
     #[command(view)]
@@ -110,10 +115,10 @@ impl Component for Reading {
             .measure(Measure::Start)
             .accessible_name(t!("reading-name"))
             .id("guide");
-        row![self.beside(), guide.width(Length::Fill)]
+        let both = row![self.beside(), guide.width(Length::Fill)]
             .align(Align::Start)
-            .height(Length::Fixed(480.0))
-            .into_element()
+            .height(Length::Fixed(480.0));
+        shown(t!("caption-reading"), both)
     }
 
     fn run(&mut self, command: ReadingCommand, cx: &mut Cx<Reading>) {

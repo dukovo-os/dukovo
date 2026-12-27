@@ -1,5 +1,6 @@
 format = 1
 prefix = "containers"
+uses = ["look"]
 
 [commands.tab]
 description = "Shows one tab."
@@ -44,6 +45,11 @@ description = "Goes back from the large picture."
 flags = ["view"]
 description = "Zooms the large picture."
 args = [{ name = "value", type = "transform" }]
+value = "value"
+
+[commands.share]
+description = "Shares the folder."
+args = [{ name = "value", type = "bool" }]
 value = "value"
 
 [commands.locked-open]

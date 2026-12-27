@@ -117,7 +117,7 @@ impl<G: Commands + SetsValue<Option<FileRef>>> Parts<G> {
         }
         let clears = self.clearable && self.file.is_some() && self.unavailable.is_none();
         if clears {
-            let clear = ClearKind { send: Rc::clone(&send) };
+            let clear = ClearKind { shown: shown.clone(), send: Rc::clone(&send) };
             children.push(Element::new(Kind::Widget(Rc::new(clear)), Vec::new(), false));
         }
         let unavailable = self.unavailable;
@@ -192,8 +192,8 @@ impl<C, G> FileField<C, G> {
     }
 
     /// Dims the field while there is a reason `why` it cannot be used, which
-    /// a drop on it and the screen reader say: `command_state` is never asked
-    /// about an internal command.
+    /// a drop on it and the screen reader say. `command_state` can say so too,
+    /// as of any control's command.
     #[must_use]
     pub fn unavailable(mut self, why: Option<Text>) -> FileField<C, G> {
         self.parts.unavailable = why;
@@ -246,8 +246,8 @@ impl<C, G> FolderField<C, G> {
     }
 
     /// Dims the field while there is a reason `why` it cannot be used, which
-    /// a drop on it and the screen reader say: `command_state` is never asked
-    /// about an internal command.
+    /// a drop on it and the screen reader say. `command_state` can say so too,
+    /// as of any control's command.
     #[must_use]
     pub fn unavailable(mut self, why: Option<Text>) -> FolderField<C, G> {
         self.parts.unavailable = why;

@@ -214,10 +214,10 @@ fn write_bundle(
     let kind = given.value(KIND.name).map(Kind::named).transpose()?;
     plan.kind =
         kind.unwrap_or_else(|| if depends_on_dukui(cargo) { Kind::App } else { Kind::Command });
-    if plan.kind == Kind::Game {
-        return Err(
-            Error::new("`init` writes no game").hint("`dukovo new NAME --kind game` writes one.")
-        );
+    if plan.kind.is_written_by_new_alone() {
+        let name = plan.kind.name();
+        return Err(Error::new(format!("`init` writes no {name}"))
+            .hint(format!("`dukovo new NAME --kind {name}` writes one.")));
     }
     if !plan.kind.has_program() {
         return Err(Error::new("a project of files has no program, and this one has")

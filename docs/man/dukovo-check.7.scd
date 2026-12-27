@@ -71,9 +71,10 @@ with a title that never ends, and with what went wrong.
 # RULES OF A PREVIEW
 
 *nameless*
-	A control has no name, or a picture or an icon that the screen reader
-	reads has no description. Who cannot see it hears "button" and has to
-	guess, and a voice cannot press it.
+	A control, a list, a grid or a table has no name, or a picture or an
+	icon that the screen reader reads has no description. Who cannot see it
+	hears "button" or "list, 12 items" and has to guess, and a voice cannot
+	press it.
 
 	Give the control its label, with *.icon_only()* where only its icon is
 	to show, or a name with *.accessible_name(t!("*_id_*"))*. A picture or an
@@ -251,6 +252,16 @@ the function calls.
 
 	Where the answer changes nothing in the app, as in a line of its log,
 	allow it on the function.
+
+*chart-words*
+	A chart is made with no *.describe(*_words_*)*. A screen reader reads its
+	numbers, and nothing says what they are of. Advice.
+
+*destructive*
+	A command of the commands folder is marked *destructive*, it neither asks
+	first nor names an undo step, and no code of the app records one with
+	*cx.undo*. Give it *confirm* and a *.confirm* question, or record how to
+	take it back. Advice.
 
 *words*
 	The app shows words that are in no Fluent file, a message is

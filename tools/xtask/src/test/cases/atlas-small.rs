@@ -35,7 +35,7 @@ pub const CASE: Case = Case {
     media: Media::Usb,
     cmdline: "",
     cpus: 2,
-    memory: "1536M",
+    memory: "1G",
     reboot: false,
     image: TestImage::Plain,
     cpu_model: None,

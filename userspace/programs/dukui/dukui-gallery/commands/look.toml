@@ -1,0 +1,15 @@
+format = 1
+prefix = "look"
+owner = "model"
+
+[commands.for]
+flags = ["view"]
+description = "Shows only what these words are in."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.code]
+flags = ["view"]
+description = "Shows or hides the code of a place, named by its caption's message."
+args = [{ name = "place", type = "string" }, { name = "open", type = "bool" }]
+value = "open"

@@ -16,10 +16,11 @@ use crate::cx::dialog_kind;
 
 impl WindowHost {
     /// Asks for the window's name for other programs, if the desktop's
-    /// chooser is to open over it.
+    /// chooser is to open over it: the name of the modal dialog that it
+    /// shows, where it has one, as the chooser is asked for from there.
     pub(super) fn ask_for_chooser<P: Platform>(&self, app: &mut Common<P>) {
         if app.runtime.chooser_wanted(self.root)
-            && let Err(error) = app.platform.export(self.id)
+            && let Err(error) = app.platform.export(self.asking().unwrap_or(self.id))
         {
             app.runtime.choose_here(self.root, &error);
         }

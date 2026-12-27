@@ -9,7 +9,7 @@ Settings, results, a game under way: `#[derive(Stored)]` gives a type a file of
 its own in the app's data folder, and DukUI keeps it whole. This page is about
 values that the app reads and writes when it says so, with a window or in a
 terminal. For a model that DukUI reads at the start and writes after each
-change, all by itself, see [Settings in DukUI apps](dukui-settings.md).
+change, all by itself, see [Settings pages](dukui-settings.md).
 
 Its example counts the points of a card evening, in a window or as `tally 12`
 in a terminal. The whole of it is

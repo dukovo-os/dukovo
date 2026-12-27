@@ -17,8 +17,9 @@ and let a test hold the window to these rules.
 ## Names and descriptions
 
 A button or a toggle takes its name from its command. What has no words
-needs one. `.accessible_name(..)` names a field or a list with no visible
-label. `.description(..)` adds what a name leaves out, such as a row's
+needs one. `.accessible_name(..)` names a field with no visible label, and
+every list, grid and table, also under a heading: say what it holds, such as
+"Files". `.description(..)` adds what a name leaves out, such as a row's
 preview. `icon(name, description)` takes the words a screen reader reads; a
 decorative picture is left unread.
 
@@ -76,10 +77,11 @@ What you draw yourself uses the theme's colors and reads
 ## The check
 
 `check_accessibility()` in a test, and the Accessibility panel of the
-[inspector](dukui-inspector.md), apply the same rules. Every control has a
-name and room for a finger, every image and icon that is read has a
-description, a name holds the label it shows, names tell controls apart, and
-the keyboard reaches every control and every drag.
+[inspector](dukui-inspector.md), apply the same rules. Every list, grid and
+table has a name, every control has a name and room for a finger, every
+image and icon that is read has a description, a name holds the label it
+shows, names tell controls apart, and the keyboard reaches every control and
+every drag.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:check}}

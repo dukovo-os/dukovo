@@ -95,6 +95,7 @@ pub fn page(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         })
         .collapsible();
     let cards = cards.id(list).context_menu(Atlas::network_menu);
+    let cards = cards.accessible_name(t!("atlas-network-cards"));
     if id == atlas.used().id() && atlas.begins_in_files() { cards.initial_focus() } else { cards }
 }
 

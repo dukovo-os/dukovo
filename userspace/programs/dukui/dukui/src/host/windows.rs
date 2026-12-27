@@ -36,7 +36,7 @@ use super::saving::{Returning, Saving};
 use super::service::Service;
 use super::session::Session;
 use super::taskbar;
-use super::{AppHost, Common, WindowHost, lock};
+use super::{AppHost, Common, WindowHost, lock, look};
 use crate::context;
 use crate::find_window::WindowAsk;
 use crate::ids::{Address, InstanceId};
@@ -144,7 +144,7 @@ impl<P: Platform> AppHost<P> {
     pub(crate) fn start(
         mut platform: P,
         mut runtime: Runtime,
-        shared: Shared,
+        mut shared: Shared,
         options: WindowOptions,
         clock: fn() -> u64,
     ) -> Result<AppHost<P>, PlatformError> {
@@ -157,11 +157,13 @@ impl<P: Platform> AppHost<P> {
         shared.pictures.attach(event_loop.waker());
         runtime.attach_clipboard(platform.clipboard());
         runtime.set_app_name(options.title.clone());
+        let look = Look::default();
+        look::without_windows(&look, &mut shared);
         let app = Common {
             platform,
             runtime,
             event_loop,
-            look: Look::default(),
+            look,
             shared,
             render,
             reports,
@@ -645,6 +647,9 @@ impl<P: Platform> AppHost<P> {
         match event {
             Event::Look(look) => {
                 self.app.look = look;
+                if self.windows.is_empty() {
+                    look::without_windows(&self.app.look, &mut self.app.shared);
+                }
                 for window in &mut self.windows {
                     window.enter();
                     window.retheme(&mut self.app);

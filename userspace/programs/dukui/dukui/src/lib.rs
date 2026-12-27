@@ -136,6 +136,7 @@ mod restore;
 pub mod rich;
 mod rng;
 mod runtime;
+mod sample_rows;
 #[cfg(feature = "testing")]
 mod sdk_files;
 mod secret;
@@ -187,6 +188,7 @@ pub mod __private {
         answer_result, component_declared, model_declared, only_arguments, read_argument,
     };
     pub use crate::recording::kept;
+    pub use crate::sample_rows::read as sample_rows;
     pub use serde_json::{Map, Value as Json};
     /// What `#[derive(Stored)]` names.
     pub mod stored {

@@ -7,6 +7,8 @@ use dukui::layout::{Point, Rect};
 use dukui::prelude::*;
 use dukui::render::StrokeStyle;
 
+use crate::code::LookCommand;
+
 use super::{beside, shown};
 
 pub struct Choices {
@@ -23,6 +25,7 @@ impl Default for Choices {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum ChoicesCommand {
     /// Ticks or clears the check box.
     Check(bool),
@@ -46,8 +49,9 @@ pub enum ChoicesCommand {
     LockedDays(Vec<Day>),
 }
 
-#[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(CommandArg, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Size {
+    #[default]
     Small,
     Large,
 }

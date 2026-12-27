@@ -1180,6 +1180,7 @@ impl ListWidget {
         self.viewport = self.area_from_start(Rect::new(Point::default(), size)).size;
         self.limit = 0.0;
         self.offset = 0.0;
+        self.end_across(width);
         self.described.nothing();
         size
     }

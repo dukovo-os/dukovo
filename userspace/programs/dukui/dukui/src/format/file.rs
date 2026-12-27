@@ -11,9 +11,7 @@
 
 use std::borrow::Cow;
 
-use icu_properties::props::{
-    DefaultIgnorableCodePoint, Emoji, GeneralCategory, UnifiedIdeograph,
-};
+use icu_properties::props::{DefaultIgnorableCodePoint, Emoji, GeneralCategory, UnifiedIdeograph};
 use icu_properties::{CodePointMapData, CodePointSetData};
 
 use super::number::size_of;

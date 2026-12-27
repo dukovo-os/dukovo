@@ -1076,23 +1076,30 @@ impl WindowHost {
         }
     }
 
+    /// Finds the focus again in the view that shows now. Where nothing in
+    /// the window is left that takes it, the next that comes does.
+    pub(super) fn refocus(&mut self) {
+        let Some(moved) = self.tree.refocus() else { return };
+        let was_in_window = moved.from.is_some_and(|path| !in_surface(&path));
+        self.focus_waits |= was_in_window && moved.to.is_none();
+    }
+
     /// Puts the focus where the window's view now wants it: on the first
-    /// stop when the window first shows, else where it was, followed to
+    /// stop when the window first shows one, else where it was, followed to
     /// the element that took the place of one that went; then on each
     /// element `cx.focus` named, the last one asked winning.
     pub(super) fn place_focus<P: Platform>(&mut self, app: &mut Common<P>, first: bool) {
-        let in_surface = self
-            .tree
-            .focus()
-            .is_some_and(|path| path.first().is_some_and(|layer| *layer >= super::surfaces::FIRST));
+        let in_surface = self.tree.focus().is_some_and(in_surface);
+        let waited = std::mem::take(&mut self.focus_waits) && self.tree.focus().is_none();
         if first && in_surface {
             // A dialog open as the window first shows took its own initial
             // focus (`focus_dialog`), which the window's first stop must
             // not override.
-        } else if first {
+        } else if first || waited {
             self.tree.focus_first();
+            self.focus_waits = self.tree.focus().is_none();
         } else {
-            self.tree.refocus();
+            self.refocus();
         }
         let Some(view) = self.view.clone() else { return };
         for (instance, name) in app.runtime.take_focus_asks(self.root) {
@@ -1108,6 +1115,11 @@ impl WindowHost {
             }
         }
     }
+}
+
+/// Whether the widget at `path` is in a surface over the window.
+fn in_surface(path: &[usize]) -> bool {
+    path.first().is_some_and(|layer| *layer >= super::surfaces::FIRST)
 }
 
 /// Whether `command` can run now, which a component or a model answers to

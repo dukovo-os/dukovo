@@ -16,6 +16,7 @@ atlas-this-computer = This computer
 atlas-details = Details
 atlas-places-menu = Places
 atlas-views = Views
+atlas-icon-size = Icon size
 atlas-help = Help
 atlas-title-two = { $left } | { $right }
 atlas-side-by-side = { $left } and { $right }, side by side
@@ -1057,6 +1058,7 @@ atlas-photos-open = Open the folder
 atlas-photos-no-folder = The folder for them could not be made. { $why }
 
 # Other computers: the page Network.
+atlas-network-cards = Places and computers
 atlas-network-places = Places you keep
 atlas-network-computers = Computers on this network
 atlas-network-line = { $computers ->

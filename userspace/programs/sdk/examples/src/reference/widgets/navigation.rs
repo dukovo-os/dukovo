@@ -403,7 +403,10 @@ fn a_recipe_of_a_chapter_can_be_opened() {
 #[test]
 fn the_ways_through_the_mail_are_read_as_lists_of_places() {
     let mut app = TestApp::new(nav_pane_picture());
-    roles::hold(&mut app, &[("nav_pane", Role::List, ""), ("tabs", Role::TabList, "Settings")]);
+    roles::hold(
+        &mut app,
+        &[("nav_pane", Role::List, "Pages"), ("tabs", Role::TabList, "Settings")],
+    );
 }
 
 #[test]

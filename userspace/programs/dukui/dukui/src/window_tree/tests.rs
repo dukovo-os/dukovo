@@ -151,6 +151,72 @@ fn children_that_swap_places_are_laid_out_where_they_now_are() {
     );
 }
 
+/// A layout that takes all the width it may, whatever its child takes, and
+/// gives it to the child.
+struct Wide;
+
+impl Layout for Wide {
+    fn size(&self, room: Constraints, children: &mut Children<'_>) -> Size {
+        let child = children.measure(0, room);
+        Size::new(room.max.width, child.height)
+    }
+
+    fn place(&self, bounds: Rect, children: &mut Children<'_>) {
+        children.place(0, bounds.origin, bounds.size);
+    }
+}
+
+/// The scroll lays its content out once without its bar and once beside it.
+#[test]
+fn a_child_given_less_beside_a_scroll_bar_is_not_clipped() {
+    let short = col![probe(20.0, 10.0)];
+    let content = col![layout(Wide, [short]), probe(20.0, 300.0)];
+    let view: E = scroll(content).into_element();
+    let mut window = shown(&view, 200.0, 100.0);
+    window.paint();
+    let place = window.node(&[0, 0, 0]).unwrap().place;
+    assert!(place.width() < 200.0, "the bar has room: {place:?}");
+    assert_eq!(crate::log::take(), [""; 0]);
+}
+
+/// A [`Wide`] that counts how often it is laid out.
+struct Counted;
+
+thread_local! {
+    static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Layout for Counted {
+    fn size(&self, room: Constraints, children: &mut Children<'_>) -> Size {
+        LAID_OUT.set(LAID_OUT.get() + 1);
+        Wide.size(room, children)
+    }
+
+    fn place(&self, bounds: Rect, children: &mut Children<'_>) {
+        Wide.place(bounds, children);
+    }
+}
+
+/// A layout of a parent is one of its child, and not of each below it twice as
+/// many as of the one above.
+#[test]
+fn a_deep_tree_beside_a_scroll_bar_is_laid_out_twice_at_each_depth() {
+    let laid_out = |depth: usize, height: f64| {
+        let mut deep: E = col![probe(20.0, 10.0)];
+        for _ in 0..depth {
+            deep = layout(Counted, [deep]);
+        }
+        let view: E = scroll(col![deep, probe(20.0, height)]).into_element();
+        LAID_OUT.set(0);
+        shown(&view, 200.0, 100.0);
+        LAID_OUT.get()
+    };
+    for depth in [1, 4, 16] {
+        assert_eq!(laid_out(depth, 20.0), depth, "with no bar");
+        assert_eq!(laid_out(depth, 300.0), 2 * depth, "once without the bar and once beside it");
+    }
+}
+
 /// A layout that asks its child twice under the same constraints.
 struct Twice;
 

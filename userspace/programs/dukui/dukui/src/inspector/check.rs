@@ -6,8 +6,9 @@
 //! inspector lists what breaks them, and `TestApp::check_accessibility`
 //! fails.
 //!
-//! Seven rules run: every control has a name, every image and icon the
-//! reader reads has a description (a decorative one is not read at all),
+//! Seven rules run: every control, list, grid and table has a name, every
+//! image and icon the reader reads has a description (a decorative one is
+//! not read at all),
 //! and a finger has at least 24 by 24 logical pixels for every control
 //! (section 16.3), however small it is drawn; a control's name holds the
 //! label it shows; names tell controls apart, unless a named group around
@@ -165,6 +166,10 @@ impl Finding {
     }
 }
 
+/// The collections a person goes into: each needs a name that says what it
+/// holds, since the screen reader reads "list, 12 items" for any other.
+const COLLECTIONS: [Reader; 3] = [Reader::List, Reader::Grid, Reader::Table];
+
 /// What a developer calls an element of `role`.
 pub(crate) fn called(role: Reader) -> &'static str {
     match role {
@@ -189,6 +194,9 @@ pub(crate) fn called(role: Reader) -> &'static str {
         Reader::Cell | Reader::GridCell => "cell",
         Reader::ColumnHeader | Reader::RowHeader => "header",
         Reader::Terminal => "terminal",
+        Reader::List => "list",
+        Reader::Grid => "grid",
+        Reader::Table => "table",
         Reader::Image => "picture",
         Reader::Heading => "heading",
         Reader::Label => "text",
@@ -203,6 +211,11 @@ fn failures_of(tree: &Tree, node: &Node) -> Vec<Finding> {
     if control && as_read(&node.name).trim().is_empty() {
         let wrong = ("has no name", "has no name");
         failures.push(Finding::of(tree, node, Rule::Nameless, wrong));
+    }
+    if COLLECTIONS.contains(&node.role) && as_read(&node.name).trim().is_empty() {
+        let sentence = "has no name: a few words for what it holds, such as \"Files\", tell it \
+                        from the other parts of the window";
+        failures.push(Finding::of(tree, node, Rule::Nameless, (sentence, "has no name")));
     }
     if node.role == Reader::Image
         && as_read(&node.name).trim().is_empty()
@@ -574,6 +587,16 @@ mod tests {
         assert_eq!(found, ["Role::Button inside Role::Group \"Tools\" at 8,4 has no name"]);
         let unnamed = failures(vec![node(3, Reader::Check, "", [8, 4, 32, 32], &[])]);
         assert_eq!(unnamed, ["Role::CheckBox inside Role::Group \"Tools\" at 8,4 has no name"]);
+    }
+
+    #[test]
+    fn a_list_a_grid_and_a_table_without_a_name_fail() {
+        for role in [Reader::List, Reader::Grid, Reader::Table] {
+            let found = failures(vec![node(3, role, "", [0, 0, 200, 100], &[])]);
+            assert_eq!(found.len(), 1, "{role:?}: {found:?}");
+            assert!(found[0].contains("has no name"), "{found:?}");
+            assert!(failures(vec![node(3, role, "Files", [0, 0, 200, 100], &[])]).is_empty());
+        }
     }
 
     #[test]

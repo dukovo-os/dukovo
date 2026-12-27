@@ -8,11 +8,13 @@ use dukui::menu;
 use dukui::prelude::*;
 use file_kit::menus::{Around, Does, Line, Part};
 use file_kit::places::Where;
+use file_kit::views::POINTS;
 
 use super::address::{choices, first_places};
 use crate::bring_in::{PhotosCommand, Size};
-use crate::commands::{About, AtlasCommand};
+use crate::commands::{About, AtlasCommand, Said};
 use crate::menu::{entry, put};
+use crate::pane::Pane;
 use crate::sidebar::favorite_words;
 use crate::window::Atlas;
 
@@ -53,7 +55,7 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool, side: Option<Does>) -> Element<
     let help =
         pane.was().is_none().then(|| help(&around).icon("help-browser").icon_only().keep_visible());
     command_bar![places, lines, rule, pictures]
-        .end(views(&around).icon("view-list-details").icon_only().keep_visible())
+        .end(views(&around, pane).icon("view-list-details").icon_only().keep_visible())
         .end(side)
         .end(help)
         .into_element()
@@ -86,9 +88,14 @@ fn in_words(part: &Part) -> Part {
 }
 
 /// The menu of views.
-fn views(around: &file_kit::menus::Around<'_>) -> menu::Entry<AtlasCommand> {
+fn views(around: &file_kit::menus::Around<'_>, pane: &Pane) -> menu::Entry<AtlasCommand> {
+    let (id, points) = (pane.id(), pane.view().icon_points());
     menu::submenu_of(t!("atlas-views"), |entries| {
         put(&around.views().parts, &About::Chosen, entries);
+        entries.push(separator());
+        entries.push(menu::slider_item(points, POINTS, move |points| {
+            AtlasCommand::Pane(id, Said::Sized(f64::from(points)))
+        }));
     })
 }
 

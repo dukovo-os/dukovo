@@ -175,6 +175,10 @@ impl RichWidget {
             }
             BlockKind::Table(table) => {
                 node.set_role(Role::Table);
+                // A table of a text has no title of its own: the names of its
+                // columns tell it from another.
+                let columns: Vec<_> = table.words_of(0).iter().map(StyledText::text).collect();
+                node.set_name(Text::data(&columns.join(", ")));
                 node.set_description(
                     Text::message("dukui-rich-table")
                         .arg("rows", table.rows() as f64)

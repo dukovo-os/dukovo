@@ -25,6 +25,7 @@ mod commands;
 mod completions;
 mod docs;
 mod doctor;
+mod gallery;
 mod hash;
 mod home;
 mod key;

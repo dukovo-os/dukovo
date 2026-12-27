@@ -1,5 +1,6 @@
 format = 1
 prefix = "sliders"
+uses = ["look"]
 
 [commands.level]
 description = "Sets the level the slider, meter and bar show."

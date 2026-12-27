@@ -22,8 +22,8 @@ use crate::access::{self, Action, Role, State};
 use crate::command::label_message;
 use crate::controls::field::frame::{NoteKind, Notes, PAD_X};
 use crate::controls::look::{
-    DIMMED, Emphasis, Face, Touch, button_face, control_height, face_ink, from_start, paint_cross,
-    same_act,
+    DIMMED, Emphasis, Face, Shown, Touch, button_face, control_height, face_ink, from_start,
+    paint_cross, same_act,
 };
 use crate::element::{Act, ElementKind};
 use crate::file::{FileKind, FileRef};
@@ -104,8 +104,8 @@ pub(super) struct FieldKind {
     pub(super) send: Send,
     /// Whether there is a file to take away, and the person may.
     pub(super) clears: bool,
-    /// Why the field cannot be used. The window has nothing to say of an
-    /// internal command.
+    /// Why the field cannot be used, as the view says. `command_state` may say
+    /// so too.
     pub(super) unavailable: Option<Text>,
 }
 
@@ -133,6 +133,7 @@ impl ElementKind for FieldKind {
         cx.effects.extend(self.file.clone().map(Effect::LookAt));
         Box::new(FieldWidget {
             kind: self.clone(),
+            state: Shown::of(cx.env, &self.shown),
             touch: Touch::default(),
             is_gone: false,
             dropped: None,
@@ -161,6 +162,8 @@ struct Laidout {
 
 struct FieldWidget {
     kind: FieldKind,
+    /// What `command_state` says of the command.
+    state: Shown,
     touch: Touch,
     /// Whether the last look did not find the file.
     is_gone: bool,
@@ -172,6 +175,15 @@ struct FieldWidget {
 }
 
 impl FieldWidget {
+    fn is_available(&self) -> bool {
+        self.kind.unavailable.is_none() && self.state.available
+    }
+
+    /// Why the field cannot be used.
+    fn why_not(&self) -> Option<Text> {
+        self.kind.unavailable.clone().or_else(|| self.state.reason.clone())
+    }
+
     /// The name as it shows and is read.
     fn name(&self) -> Text {
         match &self.kind.file {
@@ -206,12 +218,12 @@ impl FieldWidget {
     /// Does what the window has for the field.
     fn own(&mut self, cx: &mut EventCx<'_>, command: &FileCmd) {
         match command {
-            FileCmd::Chosen(file) => match self.kind.unavailable.clone() {
+            FileCmd::Chosen(file) => match self.why_not() {
                 // The app took the field back while the chooser was open.
                 Some(why) => self.refuse(cx, why),
                 None => self.take(cx, file.clone()),
             },
-            FileCmd::Dropped(files) => match (self.kind.unavailable.clone(), files.as_slice()) {
+            FileCmd::Dropped(files) => match (self.why_not(), files.as_slice()) {
                 (Some(why), _) => self.refuse(cx, why),
                 (None, []) => {}
                 (None, [file]) => {
@@ -224,8 +236,7 @@ impl FieldWidget {
                 if self.dropped.take_if(|dropped| dropped == file).is_some() {
                     // The app may have taken the field back while the disk
                     // was asked.
-                    let unavailable = self.kind.unavailable.clone();
-                    match unavailable.or_else(|| self.kind.holds.refusal_of(file, *found)) {
+                    match self.why_not().or_else(|| self.kind.holds.refusal_of(file, *found)) {
                         Some(why) => self.refuse(cx, why),
                         None => self.take(cx, file.clone()),
                     }
@@ -260,15 +271,15 @@ impl AnyWidget for FieldWidget {
             (self.is_gone, self.refusal) = (false, None);
             cx.effects.extend(kind.file.clone().map(Effect::LookAt));
         }
-        if is_other
-            || kind.clears != self.kind.clears
-            || kind.unavailable != self.kind.unavailable
-            || !same_act(&kind.shown, &self.kind.shown)
-        {
+        let before = (self.is_available(), self.why_not());
+        let is_changed =
+            is_other || kind.clears != self.kind.clears || !same_act(&kind.shown, &self.kind.shown);
+        self.kind = kind.clone();
+        self.state = Shown::of(cx.env, &self.kind.shown);
+        if is_changed || before != (self.is_available(), self.why_not()) {
             cx.relayout();
             cx.accessibility_changed();
         }
-        self.kind = kind.clone();
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
@@ -312,7 +323,7 @@ impl AnyWidget for FieldWidget {
         let middle =
             |words: &Laid| row.top() + ((row.height() - words.size().height) / 2.0).round();
         let button = FieldWidget::button_in(row, laid.button, cx);
-        let is_available = self.kind.unavailable.is_none();
+        let is_available = self.is_available();
         let dim = if is_available { 1.0 } else { DIMMED };
         painter.opacity(dim, |painter| {
             cx.paint_children(painter);
@@ -334,7 +345,7 @@ impl AnyWidget for FieldWidget {
     }
 
     fn focus(&self) -> Focus {
-        if self.kind.unavailable.is_none() { Focus::Stop } else { Focus::None }
+        if self.is_available() { Focus::Stop } else { Focus::None }
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
@@ -344,7 +355,7 @@ impl AnyWidget for FieldWidget {
             }
             return Handled::Yes;
         }
-        if self.kind.unavailable.is_some() {
+        if !self.is_available() {
             return Handled::No;
         }
         if let Event::Key(key) = event
@@ -377,8 +388,8 @@ impl AnyWidget for FieldWidget {
             node.set_state(State::Invalid);
             node.add_to_description([why.clone()]);
         }
-        match &self.kind.unavailable {
-            Some(why) => node.set_disabled(why.clone()),
+        match self.why_not() {
+            Some(why) => node.set_disabled(why),
             None => node.add_action(Action::Default),
         }
     }
@@ -387,6 +398,7 @@ impl AnyWidget for FieldWidget {
 /// The button on a field that takes the file away.
 #[derive(Clone)]
 pub(super) struct ClearKind {
+    pub(super) shown: Act,
     pub(super) send: Send,
 }
 
@@ -395,26 +407,37 @@ impl ElementKind for ClearKind {
         "file_field_clear"
     }
 
+    fn command(&self) -> Option<&Act> {
+        Some(&self.shown)
+    }
+
     fn tooltip(&self) -> Option<Text> {
         Some(message("clear"))
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(ClearWidget { kind: self.clone(), touch: Touch::default() })
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        let state = Shown::of(cx.env, &self.shown);
+        Box::new(ClearWidget { kind: self.clone(), state, touch: Touch::default() })
     }
 }
 
 struct ClearWidget {
     kind: ClearKind,
+    state: Shown,
     touch: Touch,
 }
 
 impl AnyWidget for ClearWidget {
-    fn update(&mut self, element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
-        if let Some(kind) = element.downcast_ref::<ClearKind>() {
-            self.kind = kind.clone();
+        let Some(kind) = element.downcast_ref::<ClearKind>() else { return };
+        self.kind = kind.clone();
+        let state = Shown::of(cx.env, &self.kind.shown);
+        if (state.available, &state.reason) != (self.state.available, &self.state.reason) {
+            cx.repaint();
+            cx.accessibility_changed();
         }
+        self.state = state;
     }
 
     fn layout(&mut self, _cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
@@ -422,15 +445,20 @@ impl AnyWidget for ClearWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let ink = cx.color(if self.touch.hovered { Token::Text } else { Token::Muted });
+        let is_hovered = self.touch.hovered && self.state.available;
+        let ink = cx.color(if is_hovered { Token::Text } else { Token::Muted });
+        // The field dims it with itself.
         paint_cross(painter, cx.bounds().center(), (4.0, 1.5), ink);
     }
 
     fn focus(&self) -> Focus {
-        Focus::Stop
+        if self.state.available { Focus::Stop } else { Focus::None }
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        if !self.state.available {
+            return Handled::No;
+        }
         let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
         if touched.changed {
             cx.repaint();
@@ -444,6 +472,9 @@ impl AnyWidget for ClearWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::Button);
         node.set_name(message("clear"));
-        node.add_action(Action::Default);
+        match &self.state.reason {
+            Some(why) if !self.state.available => node.set_disabled(why.clone()),
+            _ => node.add_action(Action::Default),
+        }
     }
 }

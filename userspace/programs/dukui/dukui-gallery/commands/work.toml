@@ -1,5 +1,6 @@
 format = 1
 prefix = "work"
+uses = ["look"]
 
 [commands.path]
 description = "Moves between the steps."

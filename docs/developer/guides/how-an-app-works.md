@@ -88,6 +88,24 @@ which:
   [AI clients](../../handbook/src/dukui-ai-clients.md). `dukovo` writes it from your
   code, and you commit it, so that a change of it is seen in a review.
 
+## An app with several pages
+
+`dukovo new my-tool --kind tool` writes one, [Greenhouse](page:samples/greenhouse): a list
+of its pages at the left, a chart, a table, settings and help. Each page is a method that
+`view` picks by where the person is, and what the pages are about is in a model that knows
+of no window:
+
+| File | What is in it |
+| --- | --- |
+| `src/house.rs` | the model: its rows, its commands, and what an AI client is asked about |
+| `src/main.rs` | the window: the list, a method for each page, and the keys that go to one |
+| `src/prefs.rs` | the settings, a field for each |
+| `previews/` | the made-up rows, until yours take their place |
+
+```rust
+{{#include ../../../userspace/programs/sdk/samples/greenhouse/src/main.rs:fn view}}
+```
+
 ## In a terminal too
 
 An app with windows can work in a terminal as well, as a game that plays in text

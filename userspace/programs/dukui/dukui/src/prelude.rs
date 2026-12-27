@@ -32,7 +32,7 @@ pub use crate::layout::{
 };
 pub use crate::menu::{
     ContextMenu, Menu, MenuBar, check_item, heading, item, menu_button, radio_item, radio_items,
-    separator, split_button, submenu,
+    separator, slider_item, split_button, submenu,
 };
 pub use crate::motion::{Motion, Transition};
 pub use crate::print::{Paper, PrintJob, PrintOutcome};
@@ -67,11 +67,11 @@ pub use crate::{
     long_press_at, menu, menu_bar, meter, nav_group, nav_item, nav_pane, nav_pane_within,
     nav_section, next_keys, number_field, outcomes, pager, pages, pan, pane, part, password_field,
     pdf, pen_gesture, plate, popover_button, print, progress, prompts, queries, range_slider,
-    rating, rating_shown, render, responsive, rich_text, row, row_edit, search_field, section,
-    service, shelf, shortcut_field, slider, split, stack, status_bar, status_page, stepper,
-    submenu, subscription, subscriptions, swatch, system, t, tab, table, table_column, tabs,
-    task_dialog, teaching_tip, text, text_area, text_editor, text_field, text_table, time_field,
-    time_ruler, toggle, token_field, tree, watch, week, wrap, zoomable,
+    rating, rating_shown, render, responsive, rich_text, row, row_edit, sample_rows, search_field,
+    section, service, shelf, shortcut_field, slider, split, stack, status_bar, status_page,
+    stepper, submenu, subscription, subscriptions, swatch, system, t, tab, table, table_column,
+    tabs, task_dialog, teaching_tip, text, text_area, text_editor, text_field, text_table,
+    time_field, time_ruler, toggle, token_field, tree, watch, week, wrap, zoomable,
 };
 pub use crate::{
     Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks, Indent,

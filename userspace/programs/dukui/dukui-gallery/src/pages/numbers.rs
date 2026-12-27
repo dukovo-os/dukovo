@@ -7,6 +7,8 @@
 use dukui::image;
 use dukui::prelude::*;
 
+use crate::code::LookCommand;
+
 use super::{gradient, shown};
 
 /// How high the scene is.
@@ -19,6 +21,7 @@ pub struct Numbers {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum NumbersCommand {
     /// Covers the scene.
     Pause,
@@ -82,7 +85,10 @@ impl Component for Numbers {
                 outcomes(went, t!("numbers-dry"), t!("numbers-outcomes", days = 7, dry = 5)),
             ),
             shown(t!("caption-divider"), divider()),
-            shown(t!("caption-text-table"), text_table(titles, days)),
+            shown(
+                t!("caption-text-table"),
+                text_table(titles, days).accessible_name(t!("caption-text-table")),
+            ),
             shown(t!("caption-plate"), self.scene()),
         ]
     }

@@ -34,6 +34,31 @@ the one you accepted ([Testing](dukui-testing.md)).
 
 An app that is packed has none of them.
 
+## Give charts and lists their rows
+
+A chart with nothing in it shows nothing worth seeing. Keep its rows in a file of
+the project, as JSON or as CSV from a spreadsheet, and name it with
+`sample_rows!`:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/testing/made_up.rs:sample_rows}}
+```
+
+```csv
+{{#include ../../../userspace/programs/sdk/examples/previews/week.csv}}
+```
+
+A row is a type of yours that derives serde's `Deserialize`, and a column goes to the
+field of its name. Change a number in the file and save it, and the preview shows it.
+When a row does not fit, the preview says where:
+
+```
+previews/week.csv, line 4: rain: invalid value: string "wet", expected f64
+```
+
+The same rows are good for your tests, and for the app itself until it reads the real
+ones: `dukovo new my-tool --kind tool` begins that way.
+
 ## The window
 
 The app in the middle is alive: press it, type in it, scroll it. Once you

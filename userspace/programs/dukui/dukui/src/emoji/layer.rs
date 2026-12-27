@@ -94,7 +94,7 @@ pub(crate) enum Piece {
     /// One skin tone, drawn as an emoji of that tone.
     Tone(Glyph),
     /// The lines of the list.
-    List,
+    List(Text),
     /// A section's title.
     Title(String),
     /// A line of cells.
@@ -144,7 +144,11 @@ pub(crate) fn overlay(
         .collect();
     let panel = node(
         Piece::Panel(panel),
-        vec![field, node(Piece::Tones(tones_name), swatches), node(Piece::List, lines)],
+        vec![
+            field,
+            node(Piece::Tones(tones_name), swatches),
+            node(Piece::List(Text::message("dukui-emoji-results")), lines),
+        ],
     );
     node(Piece::Backdrop { window }, vec![panel]).into_element().node
 }
@@ -171,7 +175,7 @@ impl AnyWidget for PieceWidget {
         match self.piece.clone() {
             Piece::Backdrop { window } => lay_out_backdrop(cx, room, window),
             Piece::Panel(_) => column(cx, room, PADDING, PADDING),
-            Piece::List => column(cx, room, 0.0, 0.0),
+            Piece::List(_) => column(cx, room, 0.0, 0.0),
             Piece::Tones(_) => side_by_side(cx, room, SWATCH),
             Piece::Line => side_by_side(cx, room, (room.max.width / COLUMNS as f64).min(CELL)),
             Piece::Tone(glyph) | Piece::Cell(glyph) => self.lay_out_glyph(cx, room, &glyph.text),
@@ -193,7 +197,7 @@ impl AnyWidget for PieceWidget {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         match &self.piece {
-            Piece::Backdrop { .. } | Piece::Tones(_) | Piece::List | Piece::Line => {
+            Piece::Backdrop { .. } | Piece::Tones(_) | Piece::List(_) | Piece::Line => {
                 cx.paint_children(painter);
             }
             Piece::Panel(_) => {
@@ -259,7 +263,10 @@ impl AnyWidget for PieceWidget {
                     node.set_state(State::Checked);
                 }
             }
-            Piece::List => node.set_role(Role::List),
+            Piece::List(name) => {
+                node.set_role(Role::List);
+                node.set_name(name.clone());
+            }
             Piece::Cell(glyph) => {
                 node.set_role(Role::ListItem);
                 node.set_name(Text::data(&glyph.name));

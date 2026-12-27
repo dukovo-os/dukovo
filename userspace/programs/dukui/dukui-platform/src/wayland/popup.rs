@@ -171,9 +171,7 @@ impl Told {
         if let Some(panel) = parent.panel() {
             panel.get_popup(&popup.id()).map_err(not_sent)?;
         }
-        if grab
-            && let (Some(seat), Some(serial)) = (self.seat.as_ref(), self.pressed)
-        {
+        if grab && let (Some(seat), Some(serial)) = (self.seat.as_ref(), self.pressed) {
             popup.grab(seat, serial);
         }
         self.bound((surface, role), placement, grab || pointer, handle);

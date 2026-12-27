@@ -25,6 +25,8 @@ and for commands. Other languages follow once it has proved itself in Rust.
 - What people can do in an app is offered to their
   [AI clients](../handbook/src/dukui-ai-clients.md) too, with the person asked before a
   change. `dukovo` keeps what an app offers in its manifest by itself.
+- [`dukovo gallery`](../handbook/src/sdk.md) shows every control on the computer
+  you have, each with the code that makes it.
 - `dukovo docs` has these pages without a network, and `dukovo mcp` gives them
   to an AI client.
 

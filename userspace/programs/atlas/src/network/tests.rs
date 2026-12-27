@@ -209,7 +209,7 @@ fn network_shows_the_places_and_the_computers_that_share_files() {
     app.expect(Role::GridCell, "studio");
     app.expect(Role::TreeItem, "media on nas");
     app.check_accessibility();
-    stage.pictures(Role::Grid, "", "network");
+    stage.pictures(Role::Grid, "Places and computers", "network");
 }
 
 #[test]

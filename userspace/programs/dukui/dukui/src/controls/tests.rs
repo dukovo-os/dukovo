@@ -1053,6 +1053,26 @@ fn a_busy_bar_sweeps_by_the_window_s_clock_also_for_a_person_who_has_less_motion
 }
 
 #[test]
+fn a_busy_bar_sweeps_the_way_the_person_reads_and_has_a_place_also_where_it_has_no_width() {
+    let bar = |width| col![progress::busy().width(crate::layout::Length::Fixed(width))];
+    let mut window = shown_in(env(), &bar(100.0), 100.0, 14.0);
+    let mut mirrored = env();
+    mirrored.direction = Direction::RightToLeft;
+    let mut other = shown_in(mirrored, &bar(100.0), 100.0, 14.0);
+    let (ours, theirs) = (pixels(&mut window, 100, 14), pixels(&mut other, 100, 14));
+    for x in 0..100 {
+        let (one, two) = (pixel(&ours, 100, x, 7), pixel(&theirs, 100, 99 - x, 7));
+        assert!(
+            one.iter().zip(two).all(|(one, two)| one.abs_diff(two) < 4),
+            "{x}: {one:?} {two:?}"
+        );
+    }
+    let mut none = shown_in(env(), &bar(0.0), 100.0, 14.0);
+    pixels(&mut none, 100, 14);
+    assert!(none.loops().iter().all(|sweep| sweep.part.left().is_finite()));
+}
+
+#[test]
 fn a_busy_bar_runs_a_loop_on_the_render_thread_and_the_others_run_none() {
     let window = shown(&col![progress(0.5), progress::busy(), progress::ring()]);
     let loops = window.loops();

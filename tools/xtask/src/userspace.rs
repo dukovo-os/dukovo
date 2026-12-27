@@ -846,6 +846,7 @@ pub const HOST_TESTED: &[&str] = &[
     "finding",
     "folder-server",
     "font-index",
+    "function-names",
     "git-https-test",
     "input",
     "inputd",
@@ -1247,8 +1248,16 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     // Every program in the image must say it is Dukovo's, or the kernel
     // runs it as a Linux program (ADR 0610).
     crate::personality::check("the system image", &files)?;
+    // A crash report names their functions all the same (ADR 1359).
+    if profile == Profile::Release {
+        crate::names::pack(ctx, &ports.toolchain, &mut files)?;
+    }
     let epoch = crate::image::source_date_epoch(ctx);
     let archive = write_archive(&files, epoch.clone())?;
+    // A debug build's programs are many times as large.
+    if profile == Profile::Release {
+        check_archive_size(&files, archive.len(), ARCHIVE_BUDGET)?;
+    }
     std::fs::write(&bootfs, &archive).context(|| format!("writing {}", bootfs.display()))?;
     step(&format!(
         "Boot archive of {} programs written to {} ({} KiB)",
@@ -1265,6 +1274,33 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
         archive.len() / 1024
     ));
     Ok(Programs { usertests: installed, bootfs, startup, ports })
+}
+
+/// The most the boot archive may take. The installer's stick has all of it in
+/// a computer's memory, and an installed system on its disk in each slot.
+///
+/// A release that needs more is a decision, made here with its reason, and
+/// after a look at what grew: the build names the largest files.
+const ARCHIVE_BUDGET: usize = 600 << 20;
+
+/// Fails when the boot archive of `files` takes `size` bytes, more than
+/// `budget`, and names the ten largest files.
+fn check_archive_size(files: &[(String, PathBuf)], size: usize, budget: usize) -> Result<()> {
+    if size <= budget {
+        return Ok(());
+    }
+    let sized = |(path, file): &(String, PathBuf)| {
+        Some((std::fs::metadata(file).ok()?.len() / 1024, path.clone()))
+    };
+    let mut largest: Vec<(u64, String)> = files.iter().filter_map(sized).collect();
+    largest.sort_unstable_by(|a, b| b.cmp(a));
+    let largest = largest.iter().take(10).map(|(kib, path)| format!("{path} ({kib} KiB)"));
+    Err(crate::Error::new(format!(
+        "the boot archive takes {} MiB, over its budget of {} MiB (ADR 1359)",
+        size.div_ceil(1 << 20),
+        budget >> 20
+    ))
+    .hint(format!("its largest files: {}", largest.collect::<Vec<_>>().join(", "))))
 }
 
 /// Where the fonts of the image are in the boot archive, and the index of
@@ -2158,6 +2194,25 @@ mod tests {
         let without: Vec<&str> =
             lab.iter().copied().filter(|a| *a != "--features" && *a != LAB_FEATURE).collect();
         assert_eq!(without, people);
+    }
+
+    #[test]
+    fn an_archive_over_its_budget_names_its_largest_files() {
+        let folder = std::env::temp_dir().join(format!("ob-archive-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |name: &str, kib: usize| {
+            let path = folder.join(name);
+            std::fs::write(&path, vec![0; kib << 10]).unwrap();
+            (format!("system/commands/{name}"), path)
+        };
+        let files = [file("small", 1), file("large", 3), file("middle", 2)];
+        assert!(check_archive_size(&files, 1 << 20, 1 << 20).is_ok());
+        let error = check_archive_size(&files, (1 << 20) + 1, 1 << 20).unwrap_err();
+        assert!(error.message.contains("takes 2 MiB, over its budget of 1 MiB"), "{error}");
+        let hint = error.hint.unwrap();
+        let at = |name: &str| hint.find(name).unwrap_or_else(|| panic!("{name}: {hint}"));
+        assert!(at("large (3 KiB)") < at("middle (2 KiB)") && at("middle") < at("small (1 KiB)"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

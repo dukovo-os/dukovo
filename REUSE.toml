@@ -186,7 +186,8 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # Noto Sans Regular 2.015, the pinned file of the noto-sans port, cut with
 # fontTools' subsetter (hinting kept, no layout features) to what plain English
 # is written in, which `Fonts::for_tests` lists: the face DukUI's renderer tests
-# and golden images set their words in.
+# and golden images set their words in. Noto Sans has no ▸, so that glyph is a
+# triangle of this project's own, added to the cut file.
 [[annotations]]
 path = "userspace/programs/dukui/dukui-render/testdata/NotoSans-Ascii.ttf"
 SPDX-FileCopyrightText = "2022 The Noto Project Authors (https://github.com/notofonts/)"
@@ -685,6 +686,12 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # (userspace/programs/dukui/dukui-gallery/src/tests.rs).
 [[annotations]]
 path = "userspace/programs/dukui/dukui-gallery/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The rows of the reference's example of `sample_rows!`: CSV has no comments.
+[[annotations]]
+path = "userspace/programs/sdk/examples/previews/week.csv"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

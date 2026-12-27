@@ -1,10 +1,14 @@
 format = 1
 prefix = "lists"
+uses = ["look"]
 
 [commands.read]
 description = "Has the load of the programs read, and a line come, each second."
 args = [{ name = "value", type = "bool" }]
 value = "value"
+
+[commands.copy]
+description = "Copies the files as a table."
 
 [internal.listed]
 args = [{ name = "value", type = "native" }]
@@ -39,3 +43,6 @@ value = "value"
 [internal.marked]
 args = [{ name = "value", type = "native" }]
 value = "value"
+
+[internal.rename]
+args = [{ name = "file", type = "u32" }, { name = "name", type = "string" }]

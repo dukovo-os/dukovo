@@ -810,6 +810,10 @@ impl AnyWidget for PaneWidget {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(if self.kind.tree { Role::Tree } else { Role::List });
+        // The app names the pane around it, not these rows.
+        if !self.kind.tree {
+            node.set_name(Text::message("dukui-nav-pages"));
+        }
         if let Some(reason) = &self.shown.reason
             && !self.shown.available
         {

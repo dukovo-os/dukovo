@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
-# Settings
+# Settings pages
 
 A model that is a set of plain settings derives its commands. Each field gets
 one command, named after it, that sets it, so a toggle in any window shows
@@ -17,6 +17,13 @@ window follows.
 ```ftl
 {{#include ../../../userspace/programs/sdk/examples/i18n/en-US/guide-settings.ftl:prefs}}
 ```
+
+## Is it a setting?
+
+A setting is a choice that the person makes once and that holds in every window: whether long
+lines wrap, the size of the text. What they do again and again is a command in a menu or on the
+window's bar. What belongs to one document is kept with the document. Offer no setting for what
+the system already asks, such as the scheme or the size of the system's text.
 
 ## The commands it makes
 
@@ -53,6 +60,24 @@ yours runs when the person changes one.
 `.preferences(..)` on the `App` opens such a window from the Edit menu, with
 Ctrl+Comma.
 
+## A page that has grown
+
+| Settings | Lay them out as |
+| --- | --- |
+| Up to a dozen | one `form!` |
+| A few kinds of them | `section!` headings over the rows of one `form!` |
+| More than a window holds | `tabs(..)`, or a `nav_pane(..)` with a page each |
+
+A change holds at once: a settings window has no OK and no Apply.
+
+## What the kit does by itself
+
+- The Preferences window is one: asked for again, it comes forward.
+- Each control takes its label from its field's message, which is also what the screen reader
+  reads. Every control works from the keyboard, and a shortcut of the field works in any window
+  whose component lists the group.
+- `form!` puts the labels above the controls when the window is narrow, and mirrors right to left.
+
 ## What a field takes
 
 `#[setting(..)]` takes the attributes of a command, such as `range`,
@@ -69,10 +94,10 @@ A program of the app with no window, such as its command in a terminal, reaches 
 may run meanwhile: before it writes the file, and when the person comes back to it, it takes what the
 command changed. [What a DukUI app keeps](dukui-stored.md) has such a program.
 
-## Troubleshooting
+## Three faults people make
 
-- A control cannot be used from a window: the window does not list the group
-  in `#[commands(uses(..))]`.
-- A number starts outside its range: `Default` gives a value the range
-  refuses. Implement `Default` yourself, as above.
-- A setting is lost between runs: the app lacks `.stored::<..>()`.
+- **A control is dim in its window.** The window does not list the group in
+  `#[commands(uses(..))]`.
+- **A number starts outside its range.** `Default` gives a value that the range refuses.
+  Implement `Default` yourself, as above.
+- **A setting is lost between runs.** The app lacks `.stored::<..>()`.

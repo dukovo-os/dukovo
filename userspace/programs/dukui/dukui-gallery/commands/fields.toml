@@ -1,5 +1,6 @@
 format = 1
 prefix = "fields"
+uses = ["look"]
 
 [commands.name]
 description = "Sets the name."

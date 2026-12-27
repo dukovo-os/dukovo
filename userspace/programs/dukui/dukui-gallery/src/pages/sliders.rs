@@ -10,6 +10,8 @@ use dukui::prelude::*;
 use dukui::style::NamedColor;
 use dukui::{CanvasCx, progress};
 
+use crate::code::LookCommand;
+
 use super::{beside, shown};
 
 pub struct Sliders {
@@ -47,6 +49,7 @@ impl Default for Sliders {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum SlidersCommand {
     /// Sets the level the slider, meter and bar show.
     Level(u32),

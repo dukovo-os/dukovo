@@ -129,7 +129,9 @@ fn the_bar_under_a_wide_table_scrolls_it() {
         place(app, Role::ColumnHeader, &format!("Column {at} of the table"))[0]
     };
     let first = x(&mut app, 0);
-    let [left, top, _, tall] = place(&mut app, Role::Table, "");
+    // A table is named by its columns.
+    let columns: Vec<_> = (0..20).map(|at| format!("Column {at} of the table")).collect();
+    let [left, top, _, tall] = place(&mut app, Role::Table, &columns.join(", "));
     let page = place(&mut app, Role::Document, "Help");
     app.press_at((left + 10.0, top + tall - 5.0));
     app.drag_to((page[0] + page[2], top + tall + 80.0));

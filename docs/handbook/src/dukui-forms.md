@@ -18,6 +18,9 @@ component or model.
 
 ## Choosing a control
 
+Dates, colors, fonts and files have [a chapter of their own](dukui-fields.md), as have
+[work that takes long](dukui-progress.md) and [a form of several pages](dukui-flows.md).
+
 | Function | For |
 | --- | --- |
 | `toggle(bool, ..)` | On or off |
@@ -60,18 +63,6 @@ takes its words with 12 pixels at each side, and 75 pixels at least: a choice of
 {{#include ../../../userspace/programs/sdk/examples/src/guides/forms.rs:state}}
 ```
 
-## Dates, times and ranges
-
-The fields of dates and times hold a whole value at all times: the person changes the day, the
-month or the year by itself, and your command gets the new date. `.range(..)` bounds the days, and
-`.shortcuts(..)` offers ranges such as the last 7 days beside the calendar.
-
-```rust
-{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:date_range_field}}
-{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:time_field}}
-{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:range_slider}}
-```
-
 ## Phone numbers, cards and codes
 
 `.pattern(..)` on a text field puts the spaces into a phone number, a card number, an IBAN, a
@@ -91,60 +82,6 @@ keys already, and the command that takes them from there.
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:shortcut_field}}
 ```
-
-## Colors
-
-A `color_well` shows a color and opens a chooser under itself: a field and a bar to drag on, a box
-for the code, and the colors of `.swatches(..)`, which are the theme's named ones when you give
-none. Your command gets the color with each move, and one undo takes back all of them. The box
-takes `#5C8FCB`, `rgb(92 143 203)` and the names that CSS has. `.alpha()` adds a bar for how much
-the color lets through, and `.readable_on(token)` says whether words in the color can be read on
-that ground and offers the nearest color that can. `.eyedropper()` adds Pick from Screen where the
-system has a magnifier to pick with.
-
-```rust
-{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/choosers.rs:color_well}}
-```
-
-In a test, `TestApp::pick_color_at((x, y))` picks the color that the window shows there.
-
-## Fonts
-
-A `font_field` holds a `FontFamily`, which is a family's name, and opens a list with a search. The
-fonts that write the person's language come first and the others by their scripts. The list has the
-system's fonts and none that the person installed, since the fonts of a computer tell it from
-another. `.size(points, ..)` adds a box for the size of the letters. A family that a document or a
-setting names and that is not there keeps its name in the field, which says that it is missing;
-text in it shows in the system's font. Give the name to `TextStyle::font`.
-
-```rust
-{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/choosers.rs:font_field}}
-```
-
-## Files and folders
-
-A `file_field` shows the icon and the name of a file with a button after it, and a `folder_field`
-those of a folder. The button opens the system's chooser, and a file dropped on the field goes the
-same way: your command gets it once, as an `Option<FileRef>`, and with it the right to read that
-file and no other. A cancel sends nothing. `.kinds(..)` says which files the chooser offers, and a
-drop of another kind is refused with a sentence under the field. `.clearable()` lets the person
-take the file away, and the command then holds `None`. The whole path is in the tip and is read
-out. A file that is gone since keeps its name in the field, which says that it is missing.
-
-A `FileRef` is no argument that another program or an AI client can give, so mark the command
-`internal`. An internal command has no label, so `.accessible_name(..)` names the field, in the
-form as for a screen reader. Nor is `command_state` asked about it: while the field cannot be
-used, say why with `.unavailable(Some(reason))`, which dims it and takes the focus and drops from
-it.
-
-```rust
-{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/paths.rs:file_field}}
-```
-
-A test answers the chooser with `TestApp::answer_file_chooser`, cancels it with
-`cancel_file_chooser`, and drops files with `drop_files`. For a file that is chosen once and not
-kept in a form, such as one to open, use `cx.choose_file`
-([Files](dukui-files.md)).
 
 ## Passwords
 
@@ -180,60 +117,6 @@ The button stays dimmed until the name is good:
 {{#include ../../../userspace/programs/sdk/examples/src/guides/forms.rs:test}}
 ```
 
-## A flow of steps
-
-A setup, an import or an account to add is a short row of pages that ends in
-one action. `pages(..).steps(..)` shows the steps above the pages, and
-`Page::step_buttons` ends each page with Back and a main button, which is
-Next or, on the last page, what the flow does. Enter presses it. While a page
-is not complete, `command_state` says why, and the button is dim. Give
-`.leave_asks(..)` a command only while leaving would lose something: closing
-the window and quitting then ask first. Mark that command `#[command(confirm)]`
-and a Cancel button that holds it asks the same.
-
-```rust
-{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/work.rs:steps}}
-```
-
-## Work that goes on
-
-A copy, a download or a backup shows with `job_view`, and several with
-`job_list`: an icon, a sentence whose names are bold, a bar, the amount, the
-speed and the time left, and the buttons of its state. What a `Job` is not
-given does not show. A `Pace` is fed with what is done and when, smooths the
-speed and keeps the time left from jumping; let it `rest` while the work is
-paused. The screen reader hears the start, each quarter, the end, and at once
-a failure.
-
-```rust
-{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/work.rs:job_view}}
-```
-
-A window with much work, such as the one of Atlas, says more: `Job::plain`
-leaves the icon out, `.status(..)` puts words of your own over the bar ("The
-drive is full. Make room and go on"), `.button(..)` adds what no other button
-says, and `.below(..)` holds what folds out, such as a small chart of
-`pace.speeds()`. A job that did all but a part of its work is
-`JobState::Partly`. In a `job_list`, the arrows go from job to job, Space
-pauses one or has it go on, and Delete sends what `.on_delete(..)` was given,
-which asks before it throws work away. What `.on_arrows(..)` was given tells
-that the person goes through the list, for a window that closes by itself
-once the work is done.
-
-## A ruler of time
-
-`time_ruler(range, at, make)` goes along a span of time, such as a recording
-or the last hour of a chart: ticks on the clock of the person's zone, one
-place chosen, and time running to the right in every language. `.trim(..)`
-adds two ends that never cross, `.moments(..)` marks named times, `.gaps(..)`
-marks spans with nothing there, and `.behind(..)` draws behind the ticks. The
-arrows go by one step, with Shift by ten, Page Up and Page Down to the next
-named moment.
-
-```rust
-{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/work.rs:time_ruler}}
-```
-
 ## Undo and settings
 
 Record the inverse in `run`, and a run of typing in one field is one undo step.
@@ -243,7 +126,7 @@ Record the inverse in `run`, and a run of typing in one field is one undo step.
 ```
 
 For preferences, derive `Settings` on a stored model: each field gets a command that a control
-can send. See [Settings in DukUI apps](dukui-settings.md).
+can send. See [Settings pages](dukui-settings.md).
 
 ## Troubleshooting
 

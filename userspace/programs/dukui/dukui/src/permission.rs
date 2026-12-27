@@ -31,7 +31,7 @@ use crate::ids::Address;
 use crate::runtime::Runtime;
 #[cfg(feature = "testing")]
 use crate::system_event::SystemEvent;
-use crate::{Component, Cx, Model, ModelCx, Text, Url, log};
+use crate::{Component, Cx, Model, ModelCx, Text, log};
 
 mod pages;
 
@@ -351,18 +351,19 @@ impl Runtime {
             PermissionCall::Settings(page) => {
                 #[cfg(feature = "testing")]
                 self.permissions.opened.push(page);
-                self.open_page(pages::of_settings(page), &format!("{page:?}"));
+                match pages::of_settings(page) {
+                    Some(address) => self.open_for_control(address),
+                    None => log::bug(format_args!("Settings has no page {page:?}: none opens")),
+                }
             }
-            PermissionCall::Manual(page) => self.open_page(pages::of_manual(&page), &page),
-        }
-    }
-
-    /// Opens the page at `address` as a link that the person follows;
-    /// without one, `page` names none.
-    fn open_page(&mut self, address: Option<Url>, page: &str) {
-        match address {
-            Some(address) => self.open_for_control(address),
-            None => log::bug(format_args!("{page:?} is no page's name, and opens none")),
+            PermissionCall::Manual(page) => match pages::of_manual(&page) {
+                Some(address) => self.open_for_control(address),
+                None => {
+                    if let Some(window) = self.last_used() {
+                        self.show_note(window, pages::no_manual(&page));
+                    }
+                }
+            },
         }
     }
 
@@ -551,7 +552,9 @@ macro_rules! permission_calls {
             /// Opens the page `page` of the manual, once the batch is done.
             /// It is named as the manual names it, with its section:
             /// `"service.toml(5)"`. It opens as
-            /// [`open_settings`](Self::open_settings) does.
+            /// [`open_settings`](Self::open_settings) does. The name may be
+            /// what the person typed: one that no page can have opens
+            /// nothing, and the window says so.
             pub fn open_manual(&mut self, page: impl Into<String>) {
                 if self.core.chain.is_outside() {
                     self.core.chain.note_unopened("manual");

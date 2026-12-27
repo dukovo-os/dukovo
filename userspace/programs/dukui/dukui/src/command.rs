@@ -7,11 +7,12 @@
 //! A command group is an enum that `#[derive(Commands)]` makes a
 //! [`Commands`]: each variant's ID, and what its attributes say of it, as
 //! [`Attributes`]. The runtime reads those to check a command before it
-//! runs: whether `command_state` is asked at all (not for an internal
-//! command), what a client's chain may reach (`uses`), and what a reply
-//! must be (`returns`). [`Uses`] lets a component's views hold a model's
-//! commands, and [`ModelCommands`] names the model a group belongs to,
-//! so `impl Model` does not compile for a group that does not say so.
+//! runs: whether `command_state` is asked again (not for an internal
+//! command, which only a control asks about), what a client's chain may
+//! reach (`uses`), and what a reply must be (`returns`). [`Uses`] lets a
+//! component's views hold a model's commands, and [`ModelCommands`] names
+//! the model a group belongs to, so `impl Model` does not compile for a
+//! group that does not say so.
 //!
 //! [`CommandState`] is a command's answer to "can it run now", which
 //! every surface asks and shows alike.
@@ -745,8 +746,8 @@ pub fn in_range<T: Number + PartialOrd>(value: &T, range: impl RangeBounds<T>) -
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Attributes {
-    /// Only the app sends it: no person, script or client reaches it, and
-    /// `command_state` is not asked.
+    /// Only the app sends it: no script or client reaches it. `command_state`
+    /// locks the control that sends it, and is not asked again as it runs.
     pub internal: bool,
     /// It changes only what the window shows, and records no undo step.
     pub view: bool,

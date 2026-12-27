@@ -4,7 +4,7 @@
 app-name = DukUI Gallery
 section-controls = Controls
 section-content = Content
-section-more = Bars, drawing and games
+section-more = Bars, drawing and work
 gallery-go = Go to Page
 page-name-welcome = Welcome
 page-name-buttons = Buttons
@@ -43,6 +43,7 @@ buttons-erase = Erase
 buttons-install = Install
 buttons-stop = Stop
 buttons-bold = Bold
+buttons-set-count = Presses
 buttons-locked-bold = Italic
 buttons-more = More
 buttons-count = Pressed { $count } times
@@ -121,7 +122,7 @@ display-card = Holiday plans
 display-picture-card = Sunrise
 display-open = New note
 display-locked = Import notes
-display-opened = Cards, opened { $count } times
+display-opened = Opened { $count } times
 display-swatch = Blue
 display-badge-muted = today
 display-badge-highlighted = gold frame
@@ -454,3 +455,56 @@ reading-nothing-found = Nothing found
 reading-next = Next
 reading-open = Open
 reading-opened = Opened: { $page }
+look-for = Look for a control
+look-code = Show code
+look-nothing = Nothing found
+look-nothing-about = No page has a control or a caption with these words. Try the name of a control, such as “slider”.
+code-show = Code
+code-hide = Hide code
+code-show-of = Code: { $place }
+code-hide-of = Hide code: { $place }
+code-of = The code of “{ $place }”
+welcome-code = “Code” under a control shows what makes it. The field above the pages finds a control by its caption, by its name in code, such as “range_slider”, or by what other kits call it, such as “dropdown”.
+caption-styles = Styles of text
+caption-reading = Text to read, with its headings and a search
+caption-sheet = Sheet, which stays on its page
+caption-entries = Menu with a check mark, a choice of one and a menu in it
+buttons-entries = Print Options
+buttons-size = Paper size
+buttons-begin = Count from None
+caption-next-key = Press it, and the next key is for it alone
+games-jump = Jump: { $key }
+games-clear-notes = Remove notes
+caption-finger = A finger that rests here leaves a note
+games-notes = { $count ->
+    [0] No notes yet
+    [one] { $count } note
+   *[other] { $count } notes
+}
+caption-job = One job
+work-checking = Checking the disk
+caption-map = A double tap puts a stop on the map, a squeeze of the pen takes one away
+drawing-map = { $stops ->
+    [one] A map with { $stops } stop
+   *[other] A map with { $stops } stops
+}
+containers-share = Share
+caption-ends = Two ends of a line, one over the other where it is narrow
+caption-spacer = Room between two texts
+caption-scroll = Part that scrolls
+caption-responsive = Layout that is told the room it has
+charts-too-cold = too cold
+caption-paged-table = The same lines in columns
+lists-record-table = Record in columns
+caption-rename = Names to change: F2, or a second, slow press
+lists-names = Names of files
+lists-no-slash = A name cannot hold /
+lists-copy = Copy as Table
+caption-columns = Columns, each a folder of the one before
+caption-link = Link
+caption-cards-pressed = Card that is pressed as a whole
+caption-asking-dialog = Dialog with a field
+bars-rename = Rename Item…
+bars-name = Name
+bars-take = Rename
+games-add-note = Leave Note

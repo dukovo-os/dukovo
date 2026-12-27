@@ -9,6 +9,19 @@ You say how each item of your data is drawn, as a mark. DukUI chooses the scales
 axes and the legend, lets the person read the values with the pointer and the keys, and tells
 the chart to the screen reader.
 
+## A chart, a number, a meter or a table?
+
+| What the person wants to know | Show |
+| --- | --- |
+| How something went over time, or how a few things compare | a chart |
+| One count, such as moves made or files left | `figure(label, value)` |
+| How full or how high one value is in its range | `meter(value, range)` |
+| Parts of one whole, at most a handful | `sector_mark`, with `.inner_radius(..)` for a ring |
+| The exact values, to sort or to take along | a [table](dukui-lists.md) |
+
+A chart of one number is a picture that has to be read. `progress::ring()` is no chart either: it
+says that work goes on ([Long work and progress](dukui-progress.md)).
+
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/charts.rs:chart}}
 ```
@@ -77,4 +90,18 @@ runs over; left alone, it runs between round numbers around the data. `.compact(
 marks alone, for a table's cell.
 
 `.describe(..)` says what the chart shows. Without it the screen reader is told the kind of
-chart, what it runs over, and where each series is lowest and highest.
+chart, what it runs over, and where each series is lowest and highest. Those
+numbers do not say what they are of, so `dukovo check` advises it for a chart
+without one.
+
+## Right to left and less motion
+
+The axis of values stays at the left and time runs to the right in every language. The words
+around them mirror. For a person who has less motion, new data shows at once.
+
+## Three faults people make
+
+- **The chart shows old data.** Items were changed without `Rows::make_mut`.
+- **A missing reading is drawn as zero.** Give `None` for it, and the line has a gap.
+- **The screen reader hears only numbers.** The chart has no `.describe(..)` that says what they
+  are of.

@@ -58,6 +58,17 @@ and what a person sets with `set_text_size`, `set_scheme`, `set_languages`
 and `resize`. `test_folder()` gives a folder that is removed when the test
 ends, for [files](dukui-files.md).
 
+A test also answers what the system would ask or tell, in a line each:
+
+| What | How a test says it |
+| --- | --- |
+| A permission the person gave or refused | `set_permission(kind, state)` |
+| The permission question the app asked | `permission_question()`, `answer_permission(state)` |
+| The network | `set_network(TestNetwork::metered())` |
+| Mains, battery and heat | `set_power(TestPower::battery(0.2).thermal(Thermal::Serious))` |
+| The clock and its time zone | `set_now(when)`, `set_time_zone(zone)` |
+| Units | `set_units(measurement, temperature)` |
+
 The person of a test reads English and has the formats of the United States, whose
 week begins on Sunday, with a clock of 24 hours. `set_languages(&["de"], "de-DE")`
 makes them another person.

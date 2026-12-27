@@ -8,6 +8,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use dukui::prelude::*;
 
+use crate::code::LookCommand;
+
 use super::shown;
 
 pub struct Work {
@@ -29,6 +31,7 @@ impl Default for Work {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum WorkCommand {
     /// Moves between the steps.
     Path(Vec<u32>),
@@ -88,6 +91,14 @@ impl Component for Work {
                     .steps([t!("work-where"), t!("work-what"), t!("work-done")])
                     .into_element()
                     .height(Length::Fixed(170.0)),
+            ),
+            shown(
+                t!("caption-job"),
+                job_view(
+                    Job::new("drive-harddisk", t!("work-checking"))
+                        .state(JobState::Running)
+                        .bytes(700_000_000, 2_100_000_000)
+                ),
             ),
             shown(t!("caption-jobs"), job_list([(0, writing), (1, backed_up)])),
             shown(

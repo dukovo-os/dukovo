@@ -13,6 +13,7 @@ use dukui::testing::TestApp;
 
 use crate::shown;
 
+// ANCHOR: setup_flow
 struct Setup {
     path: Vec<u32>,
     name: String,
@@ -86,6 +87,7 @@ impl Component for Setup {
         }
     }
 }
+// ANCHOR_END: setup_flow
 
 #[dukui::preview]
 fn steps_picture() -> App {

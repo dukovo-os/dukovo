@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
-# For AI clients
+# Being usable by AI clients
 
 A person can let an AI client use their apps
 ([What AI clients may do](ai-clients.md)). An app's commands and queries are
@@ -14,16 +14,33 @@ examples are from a shopping list.
 {{#include ../../../userspace/programs/dukui/dukui/examples/groceries.rs:commands}}
 ```
 
+## The five classes
+
+Every command and query has one of five classes, which decides whether the
+person sees a card. Give each the strictest one that is true of it.
+
+| Class | What a client's call does | How you write it |
+| --- | --- | --- |
+| Looks | Runs with no card once the app was let in. It tells nothing of the person | A `view` command that sends nothing out; a query with no mark |
+| Reads | Asks, and says what will be read | `#[query(sensitive)]` |
+| Changes | Asks until the person chooses "Don't ask again" | A command with no mark |
+| Always asked | Asks each time | `destructive`, `confirm`, `always_ask`, or `uses(..)` naming the camera, microphone, location, screen capture or elevation |
+| Never offered | The client does not see it | `internal`, `not_scriptable`, `#[query(private)]` |
+
+## A command or a query?
+
+A command does something, and a client's call of it is what a press is for a person. A query only
+answers, and changes nothing. What a client should be able to find out, such as what is on the
+list, is a query: do not make it guess from what the window shows. A prompt offers a task to start
+from, and does nothing by itself.
+
 ## Commands
 
 Each command of a model or a component is offered under its ID, with its doc
-comment as the description. The person is asked before a client's command
-runs, unless it changes only what a window shows (`view`) and sends nothing
-out. With no mark, each call is asked about until the person chooses "Don't
-ask again". `destructive`, `confirm` and `always_ask` are asked about each
-time, as is a command whose `uses` names the camera, microphone, location,
-screen capture or elevation. `internal` and `not_scriptable` are never
-offered.
+comment as the description. A command that nothing closes is offered, so
+look at the list when you add one. A `destructive` command also asks the
+person who presses it: give it `confirm`, or name its undo step with `.undo`,
+or `dukovo check` says so.
 
 `uses(..)` names what the work needs, such as `network.outbound`, so that the
 card can say it. `local` promises that nothing leaves the computer.
@@ -117,10 +134,17 @@ The test does not read the app's manifest, so it asks nothing about a query or
 a `view` command only because an argument could carry text out of the
 computer, and it takes `local` at the app's word.
 
+## Three faults people make
+
+- **A command is offered that should not be.** A command that nothing closes is offered. Mark what
+  is for the window alone `internal` or `not_scriptable`.
+- **A card shows a number.** The ID type has no `Names`. Implement it on the model.
+- **A stranger's words arrive as the app's own.** A name of a file or a subject of a letter is
+  returned as `String`. Return it as `Quoted`.
+
 ## Troubleshooting
 
 - A client does not see a command: it is `internal` or `not_scriptable`. One you
   just added is offered from the next `dukovo run` on.
-- A card shows a number: the ID type has no `Names`. Implement it on the model.
 - A test fails over a mark: the command that changed the thing leaves that use
   out of its `uses`.

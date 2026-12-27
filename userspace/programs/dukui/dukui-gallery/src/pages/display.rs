@@ -7,6 +7,8 @@ use dukui::image;
 use dukui::prelude::*;
 use dukui::style::{Border, NamedColor};
 
+use crate::code::LookCommand;
+
 use super::{beside, gradient, shown};
 
 #[derive(Default)]
@@ -17,6 +19,7 @@ pub struct Display {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum DisplayCommand {
     /// Counts one opening.
     Open,
@@ -45,8 +48,12 @@ impl Component for Display {
                 ]
             ),
             beside(
-                t!("display-opened", count = self.opened),
-                card(text(t!("display-card"))).on_activate(DisplayCommand::Open),
+                t!("caption-cards-pressed"),
+                card(col![
+                    text(t!("display-card")),
+                    text(t!("display-opened", count = self.opened)).caption(),
+                ])
+                .on_activate(DisplayCommand::Open),
                 card(text(t!("display-card"))).on_activate(DisplayCommand::Locked),
             ),
             shown(

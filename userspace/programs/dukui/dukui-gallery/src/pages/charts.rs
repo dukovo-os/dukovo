@@ -5,9 +5,12 @@
 //! chart.
 
 use std::ops::RangeInclusive;
+use std::panic::Location;
 
 use dukui::prelude::*;
 use dukui::time::Weekday;
+
+use crate::code::{self, LookCommand};
 
 /// How high a chart is.
 const HIGH: f64 = 190.0;
@@ -56,6 +59,7 @@ pub struct Charts {
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum ChartsCommand {
     /// Chooses a time of the chart of lines.
     #[command(view)]
@@ -155,15 +159,17 @@ fn weekdays() -> [Text; 7] {
     .map(|day| format::weekday(day, Width::Short))
 }
 
-/// A chart in a card, under its title and over a line about it.
+/// A chart in a card, over a line about it, its title and its code. None
+/// while the person looks for something else.
+#[track_caller]
 fn shown(
     title: Text,
     chart: impl IntoElement<ChartsCommand>,
     about: Option<Text>,
-) -> Element<ChartsCommand> {
+) -> Option<Element<ChartsCommand>> {
     let chart = chart.height(Length::Fixed(HIGH));
-    card(col![text(title).subheading(), chart, about.map(|about| text(about).caption())])
-        .min_width(CARD)
+    let chart = col![chart, about.map(|about| text(about).caption())];
+    Some(card(code::place(Location::caller(), title, chart)?).min_width(CARD))
 }
 
 impl Charts {
@@ -184,6 +190,7 @@ impl Charts {
             band_x(hour(21)..=hour(33)).label(t!("charts-asleep")),
             line_mark(&self.readings, |one| (one.at, one.read)),
         ]
+        .describe(t!("charts-gap"))
         .into_element()
     }
 
@@ -199,6 +206,7 @@ impl Charts {
                 .series(t!("charts-talk"))
                 .stacked(),
         ]
+        .describe(t!("charts-parts"))
         .into_element()
     }
 
@@ -210,6 +218,7 @@ impl Charts {
                 .series(t!("charts-last-year")),
         ]
         .x_axis(Axis::x().title(t!("charts-gigabytes")))
+        .describe(t!("charts-flat"))
         .into_element()
     }
 
@@ -223,6 +232,7 @@ impl Charts {
                 .stacked(),
         ]
         .y_axis(Axis::y().title(t!("charts-megabytes")))
+        .describe(t!("charts-areas"))
         .into_element()
     }
 }
@@ -231,24 +241,34 @@ impl Component for Charts {
     type Command = ChartsCommand;
 
     fn view(&self) -> Element<ChartsCommand> {
-        let bars = chart![bar_mark(&self.days, |day| (day.name.clone(), day.work))];
-        let play = chart![bar_mark(&self.days, |day| (day.name.clone(), day.play))];
-        let colors = chart![line_mark(&self.kinds, |one| (one.0, one.2)).series_by(|one| one.1)];
+        let bars = chart![bar_mark(&self.days, |day| (day.name.clone(), day.work))]
+            .describe(t!("charts-bars"));
+        let play = chart![bar_mark(&self.days, |day| (day.name.clone(), day.play))]
+            .describe(t!("charts-table"));
+        let colors = chart![line_mark(&self.kinds, |one| (one.0, one.2)).series_by(|one| one.1)]
+            .describe(t!("charts-colors"));
         let points =
-            chart![point_mark(&self.points, |one| (one.0, one.1)).series_by(|one| one.2.clone())];
+            chart![point_mark(&self.points, |one| (one.0, one.1)).series_by(|one| one.2.clone())]
+                .describe(t!("charts-points"));
         let squares =
-            chart![rect_mark(&self.squares, |one| (one.0, one.1.clone())).shade_by(|one| one.2)];
+            chart![rect_mark(&self.squares, |one| (one.0, one.1.clone())).shade_by(|one| one.2)]
+                .describe(t!("charts-squares"));
         let ring = chart![
             sector_mark(&self.folders, |one| (one.name.clone(), one.size)).inner_radius(0.7)
-        ];
+        ]
+        .describe(t!("charts-ring"));
         let rule = chart![
             line_mark(&self.readings, |one| (one.at, one.written)),
+            band_y(0.0..=30.0).label(t!("charts-too-cold")),
             rule_y(80.0).label(t!("charts-too-warm")),
+            rule_x(Duration::from_mins(9 * 60 + 40)),
         ]
-        .y_axis(Axis::y().format(|value: f64| t!("charts-degrees", value = value)));
+        .y_axis(Axis::y().format(|value: f64| t!("charts-degrees", value = value)))
+        .describe(t!("charts-rule"));
         let much = chart![area_mark(&self.long, |one| *one)]
             .x_visible(Some(self.part.clone()), ChartsCommand::Part)
-            .overview();
+            .overview()
+            .describe(t!("charts-much"));
         let cards = [
             shown(t!("charts-lines"), self.lines(), Some(t!("charts-lines-about"))),
             shown(t!("charts-gap"), self.gap(), Some(t!("charts-gap-about"))),
@@ -267,7 +287,10 @@ impl Component for Charts {
             shown(t!("charts-colors"), colors, Some(t!("charts-colors-about"))),
             shown(t!("charts-table"), play, Some(t!("charts-table-about"))),
         ];
-        col![grid_auto(CARD, cards), shown(t!("charts-much"), much, Some(t!("charts-much-about"))),]
+        col![
+            grid_auto(CARD, cards.into_iter().flatten()),
+            shown(t!("charts-much"), much, Some(t!("charts-much-about"))),
+        ]
     }
 
     fn run(&mut self, command: ChartsCommand, _cx: &mut Cx<Charts>) {

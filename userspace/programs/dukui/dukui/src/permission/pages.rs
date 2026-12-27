@@ -13,21 +13,28 @@ use crate::{Text, Url};
 /// The most bytes of a page's name.
 const NAME_MOST: usize = 200;
 
+/// How many letters the person reads of a name that is no page's.
+const TOLD: usize = 60;
+
 /// The address of the page `page` of Settings, if it names one.
 pub(super) fn of_settings(page: SettingsPage) -> Option<Url> {
     let name = match page {
         SettingsPage::Permissions => "permissions",
         SettingsPage::Named(name) => name,
     };
-    let is_page = name.len() <= NAME_MOST && name.split('/').all(is_name);
+    // The first part stands where a site has its name, and `sound@home` would
+    // be one's with an account before it.
+    let is_page = name.len() <= NAME_MOST
+        && name.split('/').all(is_name)
+        && name.split('/').next().is_some_and(is_plain);
     Url::parse(&format!("settings://{name}")).ok().filter(|_| is_page)
 }
 
 /// The address of the page `page` of the manual, if it is a name with a
-/// section, as `service.toml(5)` is.
+/// section, as `service.toml(5)` and `File::Find(3pm)` are.
 pub(super) fn of_manual(page: &str) -> Option<Url> {
     let (name, section) = page.strip_suffix(')')?.rsplit_once('(')?;
-    let is_page = page.len() <= NAME_MOST && is_name(name) && is_name(section);
+    let is_page = page.len() <= NAME_MOST && is_name(name) && is_plain(section);
     Url::parse(&format!("manual://{section}/{name}")).ok().filter(|_| is_page)
 }
 
@@ -40,16 +47,33 @@ pub(crate) fn unopened(link: &Url) -> Text {
     }
 }
 
-/// Whether `text` can stand in an address as it is, and not for the folder
-/// above.
+/// What the person is told when `page` names no page of the manual: an app
+/// may have the name from the person or from a file.
+pub(super) fn no_manual(page: &str) -> Text {
+    let mut told: String = page.chars().take(TOLD).collect();
+    if told.len() < page.len() {
+        told.push('…');
+    }
+    Text::message("dukui-link-no-page").arg("page", told)
+}
+
+/// Whether `text` can stand in the path of an address as it is, and not for
+/// the folder above.
 fn is_name(text: &str) -> bool {
-    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-._+@".contains(c);
-    text.starts_with(|c: char| c.is_ascii_alphanumeric()) && text.chars().all(is_plain)
+    let is_of_name = |c: char| c.is_ascii_alphanumeric() || "-._+@:".contains(c);
+    text.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && text.chars().all(is_of_name)
+}
+
+/// Whether `text` can stand where an address has a site's name.
+fn is_plain(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SettingsPage, of_manual, of_settings, unopened};
+    use super::{SettingsPage, no_manual, of_manual, of_settings, unopened};
     use crate::{Text, Url};
 
     fn settings(name: &'static str) -> Option<String> {
@@ -68,6 +92,9 @@ mod tests {
         assert_eq!(permissions.map(|url| url.host().to_owned()).as_deref(), Some("permissions"));
         assert_eq!(manual("service.toml(5)").as_deref(), Some("manual://5/service.toml"));
         assert_eq!(manual("useradd(8)").as_deref(), Some("manual://8/useradd"));
+        assert_eq!(manual("getty@.service(8)").as_deref(), Some("manual://8/getty@.service"));
+        assert_eq!(manual("_exit(2)").as_deref(), Some("manual://2/_exit"));
+        assert_eq!(manual("File::Find(3pm)").as_deref(), Some("manual://3pm/File::Find"));
     }
 
     #[test]
@@ -81,14 +108,45 @@ mod tests {
 
     #[test]
     fn what_names_no_page_has_none() {
-        for name in ["", "/apps", "apps/", "apps/../users", "apps documents", "a?b", "a@b:1"] {
+        for name in [
+            "",
+            "/apps",
+            "apps/",
+            "apps/../users",
+            "apps documents",
+            "a?b",
+            "a@b:1",
+            "a@b",
+            "a:1",
+            "apps%2f..",
+            "apps\n",
+        ] {
             assert_eq!(settings(name), None, "{name:?}");
         }
-        for name in
-            ["", "useradd", "(5)", "useradd()", "../passwd(5)", "a/b(5)", "useradd(8", "a b(1)"]
-        {
+        for name in [
+            "",
+            "useradd",
+            "(5)",
+            "useradd()",
+            "../passwd(5)",
+            "a/b(5)",
+            "useradd(8",
+            "a b(1)",
+            "a%2fb(5)",
+            "a\n(5)",
+            "a(5@b)",
+            "a(5:1)",
+        ] {
             assert_eq!(manual(name), None, "{name:?}");
         }
-        assert_eq!(manual(&format!("{}(1)", "a".repeat(300))), None);
+        assert_eq!(manual(&format!("{}(1)", "a".repeat(10_000))), None);
+    }
+
+    #[test]
+    fn a_long_name_that_is_no_page_s_is_told_in_short() {
+        let told = |page: &str| no_manual(page);
+        let of = |page: &str| Text::message("dukui-link-no-page").arg("page", page.to_owned());
+        assert_eq!(told("useradd"), of("useradd"));
+        assert_eq!(told(&"ä".repeat(10_000)), of(&format!("{}…", "ä".repeat(60))));
     }
 }

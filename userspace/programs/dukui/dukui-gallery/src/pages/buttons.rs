@@ -9,6 +9,9 @@ use dukui::menu;
 use dukui::prelude::*;
 use dukui::style::ControlSize;
 
+use crate::code::LookCommand;
+
+use super::choices::Size;
 use super::{beside, shown, unavailable};
 
 /// How long the button that erases is held.
@@ -18,9 +21,11 @@ const HOLD: Duration = Duration::from_secs(1);
 pub struct Buttons {
     pressed: u32,
     bold: bool,
+    size: Size,
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum ButtonsCommand {
     /// Counts one press.
     #[command(icon = "edit-copy")]
@@ -52,6 +57,12 @@ pub enum ButtonsCommand {
     Bold(bool),
     /// Shows an unavailable toggle button.
     LockedBold(bool),
+    /// Picks a size in the menu.
+    Size(Size),
+    /// Counts from none again.
+    Begin,
+    /// Sets the count, on a slider in the menu.
+    SetCount(u32),
 }
 
 impl Component for Buttons {
@@ -80,9 +91,9 @@ impl Component for Buttons {
                             .into_element()
                             .accessible_name(t!("buttons-locked-badge")),
                     ]),
+                    text(t!("buttons-count", count = self.pressed)),
                 ],
             ),
-            text(t!("buttons-count", count = self.pressed)),
             shown(
                 t!("caption-held"),
                 wrap![
@@ -133,6 +144,26 @@ impl Component for Buttons {
                 ],
             ),
             shown(
+                t!("caption-entries"),
+                menu_button(
+                    t!("buttons-entries"),
+                    menu![
+                        t!("buttons-entries"),
+                        menu::check_item(self.bold, ButtonsCommand::Bold),
+                        menu::separator(),
+                        menu::heading(t!("buttons-size")),
+                        menu::radio_items(self.size, ButtonsCommand::Size),
+                        menu::separator(),
+                        menu::slider_item(self.pressed.min(20), 0..=20, ButtonsCommand::SetCount),
+                        submenu![
+                            t!("buttons-more"),
+                            menu::radio_item(self.pressed == 0, ButtonsCommand::Begin),
+                            menu::item(ButtonsCommand::Press),
+                        ],
+                    ]
+                ),
+            ),
+            shown(
                 t!("caption-row"),
                 col![button_row![
                     button(ButtonsCommand::Press),
@@ -167,6 +198,9 @@ impl Component for Buttons {
             | ButtonsCommand::Stop
             | ButtonsCommand::Save => self.pressed += 1,
             ButtonsCommand::Bold(bold) => self.bold = bold,
+            ButtonsCommand::Size(size) => self.size = size,
+            ButtonsCommand::Begin => self.pressed = 0,
+            ButtonsCommand::SetCount(count) => self.pressed = count,
             ButtonsCommand::Locked | ButtonsCommand::LockedBold(_) => {}
         }
     }

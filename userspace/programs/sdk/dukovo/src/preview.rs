@@ -66,6 +66,21 @@ fn preview(env: &Env, given: &Given) -> Result<()> {
     if let Some(folder) = given.value("png") {
         return write_all(env, &project, &resources, name, &env.here.join(folder));
     }
+    open_window(env, project, resources, name)
+}
+
+/// Opens the window with the previews of the app at hand, beginning with the
+/// one that `name` calls, until it is closed.
+///
+/// # Errors
+///
+/// As [`app`], or if the window cannot be had or does not open.
+pub fn open(env: &Env, name: Option<&str>) -> Result<()> {
+    let (project, resources) = app(env)?;
+    open_window(env, project, resources, name)
+}
+
+fn open_window(env: &Env, project: Project, resources: PathBuf, name: Option<&str>) -> Result<()> {
     let program = packages::of_window(env, WINDOW)?;
     let data = env.home.config().join("preview");
     env.say.done("opening", "the window of the previews, which Ctrl+C closes");

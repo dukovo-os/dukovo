@@ -182,11 +182,18 @@ pub(crate) fn place(
     };
     if !node.laid.arranged.is_some_and(|(_, measure)| is_as_measured(&measure)) {
         let measured = &node.laid.measured;
-        let asked = measured.iter().find(|(_, measure)| is_as_measured(measure)).or_else(|| {
-            measured.iter().rev().find(|(_, measure)| {
-                measure.size.width >= size.width && measure.size.height >= size.height
-            })
-        });
+        // What the child chose in an earlier layout of its parent is no
+        // answer to this one's room: a scroll lays its content out again in
+        // less of it once its bar shows.
+        let is_chosen_now = |(room, measure): &&(Constraints, Measure)| {
+            node.laid.asked.contains(room)
+                && measure.size.width >= size.width
+                && measure.size.height >= size.height
+        };
+        let asked = measured
+            .iter()
+            .find(|(_, measure)| is_as_measured(measure))
+            .or_else(|| measured.iter().rev().find(is_chosen_now));
         let room = match asked {
             Some((room, _)) => *room,
             None => {

@@ -210,7 +210,7 @@ fn focused(app: &mut TestApp) -> Option<String> {
 fn a_pane_of_pages_is_a_pane_holding_a_list() {
     let mut app = app_of(Kind::Pages, Spot::Network);
     app.expect(Role::Pane, "");
-    app.expect(Role::List, "");
+    app.expect(Role::List, "Pages");
     for name in ["Network", "Display", "Sound"] {
         app.expect(Role::ListItem, name);
     }

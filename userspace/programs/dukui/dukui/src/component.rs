@@ -35,6 +35,10 @@ pub trait Component: Sized + 'static {
 
     /// Whether a command can run now. Every command is available unless
     /// this says otherwise.
+    ///
+    /// What the app's own code sends is not held to it where the command is
+    /// `internal`; a control that shows such a command, as a text editor
+    /// does, is.
     fn command_state(&self, command: &Self::Command) -> CommandState {
         let _ = command;
         CommandState::available()

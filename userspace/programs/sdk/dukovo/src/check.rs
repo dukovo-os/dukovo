@@ -465,8 +465,10 @@ const fn calls(used: Use) -> &'static [&'static str] {
 /// shows, messages that some language does not translate or gives other
 /// arguments than English, and two messages with one key.
 fn words(project: &Project, findings: &mut Vec<Finding>) -> Result<()> {
-    for source in sources(&project.folder)? {
-        literals(&source, findings);
+    let sources = sources(&project.folder)?;
+    for source in &sources {
+        literals(source, findings);
+        charts(source, findings);
     }
     let messages = match project::messages(&project.folder) {
         Ok(messages) => messages,
@@ -507,6 +509,11 @@ fn words(project: &Project, findings: &mut Vec<Finding>) -> Result<()> {
     }
     let english: BTreeMap<&str, &project::Message> =
         messages.iter().filter(|m| m.language == "en-US").map(|m| (m.id.as_str(), m)).collect();
+    // Whether a command records how to take it back shows only as it runs, so
+    // an app that records it anywhere is left to its author.
+    if first_of(&sources, &["cx.undo("]).is_none() {
+        destructive(&project.folder, &english, findings)?;
+    }
     let translated: BTreeSet<&str> =
         messages.iter().filter(|m| m.language != "en-US").map(|m| m.id.as_str()).collect();
     let languages = messages.iter().any(|m| m.language != "en-US");
@@ -541,7 +548,13 @@ fn words(project: &Project, findings: &mut Vec<Finding>) -> Result<()> {
 /// never translated.
 fn literals(source: &Source, findings: &mut Vec<Finding>) {
     const SHOWN: [&str; 3] = ["Text::data(\"", "text(String::from(\"", "text(format!(\""];
-    for (number, line) in source.text.lines().enumerate() {
+    let mut lines = source.text.lines().enumerate().peekable();
+    while let Some((number, line)) = lines.next() {
+        // What a module of tests at a file's end writes, no person sees.
+        let tests = |(_, next): &(usize, &str)| next.starts_with("mod ") && next.ends_with('{');
+        if line == "#[cfg(test)]" && lines.peek().is_some_and(tests) {
+            break;
+        }
         if line.trim_start().starts_with("//") {
             continue;
         }
@@ -567,6 +580,126 @@ fn literals(source: &Source, findings: &mut Vec<Finding>) {
             findings.push(finding);
         }
     }
+}
+
+/// Advice for each chart that the author gives no words: what the reader
+/// makes of its numbers says nothing about what they are of. A chart that
+/// another function describes is told too, as the source alone is read.
+fn charts(source: &Source, findings: &mut Vec<Finding>) {
+    let mut from = 0;
+    while let Some(found) = source.text[from..].find("chart![") {
+        let at = from + found;
+        from = at + "chart![".len();
+        let line_start = source.text[..at].rfind('\n').map_or(0, |end| end + 1);
+        let before = &source.text[line_start..at];
+        if before.trim_start().starts_with("//")
+            || before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            || chain(&source.text[at..]).contains(".describe(")
+            || bound(before).is_some_and(|name| is_described(&source.text[at..], name))
+        {
+            continue;
+        }
+        let spot = Spot {
+            place: Place::new(&source.file, source.text[..at].matches('\n').count() + 1),
+            column: Some(before.chars().count() + 1),
+            code: Some(snippet(source.text[line_start..].lines().next().unwrap_or_default())),
+        };
+        let finding = Finding::new(
+            Level::Advice,
+            "chart-words",
+            "a screen reader reads this chart's numbers, and nothing says what they are of",
+        )
+        .found_at(spot)
+        .fixed_by("Say what it shows: .describe(t!(\"ID\")).");
+        findings.push(finding);
+    }
+}
+
+/// The name that `before`, the code ahead of a value on its line, gives it.
+fn bound(before: &str) -> Option<&str> {
+    let name = before.trim().strip_prefix("let ")?.strip_suffix('=')?.trim();
+    Some(name.strip_prefix("mut ").unwrap_or(name))
+}
+
+/// Whether `code` describes the chart it calls `name`, also after other
+/// methods.
+fn is_described(code: &str, name: &str) -> bool {
+    let is_of_name = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices(name).any(|(at, _)| {
+        !code[..at].ends_with(is_of_name)
+            && code[at + name.len()..].trim_start().starts_with('.')
+            && chain(&code[at..]).contains(".describe(")
+    })
+}
+
+/// The value or macro call that `code` begins with and the methods called on
+/// it. A bracket in a string or a comment counts too, which no chart's words have
+/// by themselves.
+fn chain(code: &str) -> &str {
+    let mut depth = 0_u32;
+    for (at, c) in code.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                let Some(less) = depth.checked_sub(1) else { return &code[..at] };
+                depth = less;
+                if depth == 0 && !past_comments(&code[at + 1..]).starts_with(['.', '(', '[']) {
+                    return &code[..=at];
+                }
+            }
+            _ => {}
+        }
+    }
+    code
+}
+
+/// `code` from its first character that is neither space nor in a line's
+/// comment.
+fn past_comments(code: &str) -> &str {
+    let mut rest = code.trim_start();
+    while let Some(comment) = rest.strip_prefix("//") {
+        rest = comment.split_once('\n').map_or("", |(_, after)| after.trim_start());
+    }
+    rest
+}
+
+/// Advice for each command of the commands folder that loses something and
+/// neither asks first nor can be undone.
+fn destructive(
+    folder: &Path,
+    english: &BTreeMap<&str, &project::Message>,
+    findings: &mut Vec<Finding>,
+) -> Result<()> {
+    for group in folder_groups(folder)? {
+        for (name, command) in &group.commands {
+            let flags = command.get("flags").and_then(toml::Value::as_array);
+            let has = |flag| flags.is_some_and(|all| all.iter().any(|v| v.as_str() == Some(flag)));
+            let own = command.get("message").and_then(toml::Value::as_str);
+            let id = own.map_or_else(|| format!("{}-{name}", group.prefix), str::to_owned);
+            let has_undo = english.get(id.as_str()).is_some_and(|message| {
+                message.written.lines().any(|line| line.trim_start().starts_with(".undo"))
+            });
+            if !has("destructive") || has("confirm") || has_undo {
+                continue;
+            }
+            let place = Path::new(dkv::actions::COMMANDS).join(&group.file);
+            let table = format!("[commands.{name}]");
+            let line = group.text.lines().position(|line| line.trim() == table);
+            let what = format!(
+                "`{}.{name}` loses something, and it neither asks first nor can be undone",
+                group.prefix
+            );
+            findings.push(
+                Finding::new(Level::Advice, "destructive", what)
+                    .at(Place::new(&place, line.map_or(1, |line| line + 1)))
+                    .fixed_by(
+                        "Give it `confirm` with a .confirm question in its message, or make it a \
+                     step that can be undone and name the step with .undo.",
+                    ),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Whether `literal` has letters outside what `format!` fills in.
@@ -765,6 +898,10 @@ struct FolderGroup {
     prefix: String,
     /// Its commands' IDs.
     ids: Vec<String>,
+    /// What the file says of each command, by its name.
+    commands: toml::Table,
+    /// The file as it is written.
+    text: String,
 }
 
 fn folder_groups(folder: &Path) -> Result<Vec<FolderGroup>> {
@@ -782,11 +919,13 @@ fn folder_groups(folder: &Path) -> Result<Vec<FolderGroup>> {
         let Ok(table) = text.parse::<toml::Table>() else { continue };
         let Some(prefix) = table.get("prefix").and_then(toml::Value::as_str) else { continue };
         let listed = table.get("commands").and_then(toml::Value::as_table);
-        let names = listed.into_iter().flat_map(toml::Table::keys);
+        let commands = listed.cloned().unwrap_or_default();
         groups.push(FolderGroup {
             file: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             prefix: prefix.to_string(),
-            ids: names.map(|name| format!("{prefix}.{name}")).collect(),
+            ids: commands.keys().map(|name| format!("{prefix}.{name}")).collect(),
+            commands,
+            text,
         });
     }
     groups.sort_by(|a, b| a.file.cmp(&b.file));

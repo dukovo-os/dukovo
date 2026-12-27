@@ -31,6 +31,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, Loop, PaintCx,
     UpdateCx,
 };
+use crate::window_tree::env::Direction;
 
 /// How wide a bar is when its parent does not say: the spec's 150 px
 /// field width.
@@ -168,7 +169,10 @@ impl AnyWidget for BarWidget {
             }
             Shows::Busy => {
                 paint_track(cx, painter, bounds);
-                let sweep = Bar::sweep(bounds, self.sweeping.map_or(0.0, Sweeping::part));
+                let mut sweep = Bar::sweep(bounds, self.sweeping.map_or(0.0, Sweeping::part));
+                if cx.direction() == Direction::RightToLeft {
+                    sweep.origin.x = bounds.left() + bounds.right() - sweep.right();
+                }
                 painter.clip(&inside(cx, bounds), |painter| paint_shine(cx, painter, sweep));
             }
         }
@@ -233,7 +237,7 @@ impl Bar {
     fn sweep(bounds: Rect, part: f64) -> Rect {
         let width = (bounds.width() * 0.28).round();
         let round = bounds.width() + width;
-        let left = (bounds.width() * 0.3 + width + part * round) % round - width;
+        let left = (bounds.width() * 0.3 + width + part * round) % round.max(1.0) - width;
         Rect::new(
             Point::new(bounds.left() + left.round(), bounds.top() + 1.0),
             Size::new(width, bounds.height() - 2.0),

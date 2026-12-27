@@ -137,6 +137,7 @@ dukui-standard-media-choose-output = Choose Output
 dukui-palette-title = Command Palette
 dukui-palette-search = Search commands
 dukui-palette-placeholder = Type a command
+dukui-palette-results = Commands
 dukui-palette-none = No command matches.
 dukui-palette-unavailable = This command cannot run right now.
 dukui-palette-choice = { $name }: { $choice }
@@ -742,6 +743,7 @@ dukui-token-most = This field holds at most { $count } items.
 dukui-emoji-title = Emoji & Symbols
 dukui-emoji-search = Search emoji and symbols
 dukui-emoji-placeholder = Search by name
+dukui-emoji-results = Emoji and symbols
 dukui-emoji-none = No emoji or symbol matches.
 dukui-emoji-recent = Recent
 dukui-emoji-tones = Skin tone
@@ -1048,6 +1050,8 @@ dukui-notice-restore = Restore Windows
 dukui-link-no-app = No app on this computer opens links to { $site }.
 dukui-link-no-settings = Settings cannot be opened from an app yet.
 dukui-link-no-manual = The manual cannot be opened from an app yet.
+# { $page } is what was asked for, such as "useradd" where "useradd(8)" is one.
+dukui-link-no-page = The manual has no page “{ $page }”.
 
 # { $name } is the name of a file or a folder, and { $reason } a sentence.
 dukui-show-in-folder-failed = “{ $name }” cannot be shown in its folder. { $reason }
@@ -2262,3 +2266,6 @@ dukui-script-khmer = Khmer
 dukui-script-mongolian = Mongolian
 dukui-script-japanese = Japanese
 dukui-script-chinese = Chinese
+
+# What the screen reader calls the list of a sidebar's pages.
+dukui-nav-pages = Pages

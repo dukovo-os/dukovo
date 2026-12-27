@@ -1230,8 +1230,10 @@ impl Runtime {
     /// What `command_state` answers now for `act`, held by the element at
     /// `path` of `view`, the window view of `root`: asked of where
     /// [`Runtime::send_act`] would send it, unless a value it carries is out
-    /// of range. A command nothing receives any more, and an internal one,
-    /// which `command_state` is never asked of, can run.
+    /// of range. A command nothing receives any more can run. An internal one
+    /// is asked about too: an editor's edits and a game's keys are internal,
+    /// as no client can send them, and the control that sends them may be
+    /// locked as any other.
     pub(crate) fn act_state(
         &mut self,
         root: InstanceId,
@@ -1241,9 +1243,6 @@ impl Runtime {
     ) -> CommandState {
         if !act.command.in_range() {
             return CommandState::unavailable(out_of_range());
-        }
-        if act.command.attributes().internal {
-            return CommandState::available();
         }
         self.act_address(root, view, path, act)
             .and_then(|to| self.state_at(to, &*act.command))
@@ -1692,7 +1691,12 @@ impl Runtime {
     pub(crate) fn open_for_control(&mut self, url: Url) {
         #[cfg(feature = "testing")]
         self.opened_links.push(OpenedLink { url: url.clone(), origin: Origin::Person });
-        self.links.push((self.used.last().copied(), url));
+        self.links.push((self.last_used(), url));
+    }
+
+    /// The root of the window that the person used last.
+    pub(crate) fn last_used(&self) -> Option<InstanceId> {
+        self.used.last().copied()
     }
 
     /// The sounds and haptics asked for since the last call, in order.

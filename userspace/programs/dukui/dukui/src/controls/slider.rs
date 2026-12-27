@@ -78,7 +78,7 @@ const NATURAL_WIDTH: f64 = 182.0;
 const TRACK: f64 = 5.0;
 
 /// The thumb's diameter.
-const THUMB: f64 = 13.0;
+pub(super) const THUMB: f64 = 13.0;
 
 /// The marker that a bar has in a thumb's place.
 const MARKER: Size = Size::new(5.0, 17.0);
@@ -195,12 +195,33 @@ pub trait SliderValue: sealed::Position + PartialOrd + fmt::Debug + 'static {}
 
 impl<V: sealed::Position + PartialOrd + fmt::Debug + 'static> SliderValue for V {}
 
+/// What a value of a type `V` is on a track, for a line of a menu that is a
+/// slider: the value's place, the scale of `range`, the value at a place and
+/// how it is said.
+pub(super) fn on_track<V: SliderValue>(value: V, range: &RangeInclusive<V>) -> (f64, Scale) {
+    let low = sealed::Position::position(*range.start());
+    let high = sealed::Position::position(*range.end()).max(low);
+    let place = sealed::Position::position(value);
+    let place = if place.is_finite() { place.clamp(low, high) } else { low };
+    (place, Scale::new(low, high, None, V::LEAST_STEP))
+}
+
+/// The value of type `V` at `place` on its track.
+pub(super) fn value_at<V: SliderValue>(place: f64) -> V {
+    V::at_position(place)
+}
+
+/// The value of type `V` at `place` as a person reads and hears it.
+pub(super) fn words_at<V: SliderValue>(place: f64) -> Text {
+    <V as sealed::Position>::spoken(place)
+}
+
 /// What a slider spans and how far each key moves it, as places on the
 /// track's scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Scale {
-    low: f64,
-    high: f64,
+pub(crate) struct Scale {
+    pub(super) low: f64,
+    pub(super) high: f64,
     /// A key's step, and the page's, both at least the value type's least.
     small: f64,
     page: f64,
@@ -221,7 +242,7 @@ impl Scale {
     }
 
     /// How far along the track `position` is, from 0 to 1.
-    fn fraction(&self, position: f64) -> f64 {
+    pub(super) fn fraction(&self, position: f64) -> f64 {
         let span = self.high - self.low;
         if span > 0.0 { ((position - self.low) / span).clamp(0.0, 1.0) } else { 0.0 }
     }
@@ -270,7 +291,7 @@ impl Scale {
 
     /// `position` moved up by `steps` of a key's step, or of a page's when
     /// `by_page`; down when `steps` is negative.
-    fn moved(&self, position: f64, steps: f64, by_page: bool) -> f64 {
+    pub(super) fn moved(&self, position: f64, steps: f64, by_page: bool) -> f64 {
         let length = if by_page { self.page } else { self.small };
         self.settle(position + steps * length)
     }
@@ -1097,7 +1118,13 @@ fn tip_surface(words: Text, version: u64, middle: f64, height: f64) -> Surface {
 
 /// Draws the track in `bounds`, filled with the slider's blue for `length`
 /// from `start`, both from the track's start edge.
-fn paint_track(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, start: f64, length: f64) {
+pub(super) fn paint_track(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    bounds: Rect,
+    start: f64,
+    length: f64,
+) {
     let high = cx.high_contrast();
     let top = bounds.top() + ((bounds.height() - TRACK) / 2.0).round();
     let track = Rect::new(Point::new(bounds.left(), top), Size::new(bounds.width(), TRACK));
@@ -1139,7 +1166,7 @@ fn paint_word(word: &Laid, start: f64, cx: &PaintCx<'_>, painter: &mut Painter<'
 /// Draws a thumb with its middle `along` from the start edge of `bounds`:
 /// lit while the pointer is over it (`hot`), and pressed while it is dragged
 /// (`held`).
-fn paint_thumb(
+pub(super) fn paint_thumb(
     cx: &PaintCx<'_>,
     painter: &mut Painter<'_>,
     bounds: Rect,

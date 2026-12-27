@@ -1,5 +1,6 @@
 format = 1
 prefix = "choices"
+uses = ["look"]
 
 [commands.check]
 description = "Ticks or clears the check box."
@@ -53,6 +54,3 @@ value = "value"
 
 [types.day]
 variants = ["saturday", "sunday"]
-
-[types.size]
-variants = ["small", "large"]

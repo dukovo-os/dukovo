@@ -97,6 +97,7 @@ fn files(atlas: &Atlas, id: PaneId, width: f64) -> Element<AtlasCommand> {
         .inset(EDGE)
         .id(RowOf(id))
         .context_menu(Atlas::recent_menu)
+        .accessible_name(t!("atlas-recent-row"))
 }
 
 /// The file `key`: its picture, its name, and the day it was opened on.

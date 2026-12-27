@@ -20,7 +20,9 @@ use crate::testing::{DialogKind, TestApp, TestFolder};
 use crate::widget::Event;
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::Env;
-use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, SetsValue, Text, col};
+use crate::{
+    Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, SetsValue, Text, col,
+};
 
 thread_local! {
     static RAN: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
@@ -76,6 +78,7 @@ struct Album {
     folder: Option<FileRef>,
     is_clearable: bool,
     is_shared: bool,
+    is_locked: bool,
 }
 
 impl Component for Album {
@@ -88,6 +91,14 @@ impl Component for Album {
             Command::SaveIn(folder) => Command::SaveIn(std::mem::replace(&mut self.folder, folder)),
         };
         cx.undo(before);
+    }
+
+    fn command_state(&self, _: &Command) -> CommandState {
+        if self.is_locked {
+            CommandState::unavailable(Text::verbatim("The album is being saved"))
+        } else {
+            CommandState::available()
+        }
     }
 
     fn view(&self) -> Element<Command> {
@@ -289,6 +300,23 @@ fn a_field_that_cannot_run_takes_no_focus_and_says_why() {
     let field = app.find(PICTURE.0, PICTURE.1);
     assert_eq!(field.reason(), "Others see this album");
     assert!(field.description().contains("Others see this album"), "of the drop");
+}
+
+/// The command is internal, as that of every file field, and the control is
+/// locked as one of another command is.
+#[test]
+fn a_field_whose_command_cannot_run_is_locked_with_its_button() {
+    let (mut app, folder) =
+        showing(|folder| Album { is_locked: true, is_clearable: true, ..with_lake(folder) });
+    app.press("Tab Enter Delete");
+    app.click(PICTURE.0, PICTURE.1);
+    app.click(Role::Button, "Clear");
+    assert_eq!(app.open_dialog(), None);
+    app.drop_files(PICTURE, &[folder.path().join("hill.png")]);
+    assert_eq!(ran(), []);
+    for name in ["Picture", "Clear", "Save in"] {
+        assert_eq!(app.find(Role::Button, name).reason(), "The album is being saved", "{name}");
+    }
 }
 
 #[test]

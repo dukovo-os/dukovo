@@ -39,12 +39,14 @@ app's name, version and SDK.
 	Writes a project that builds, runs and passes its test, in the new folder
 	_name_, and makes a Git repository of it, unless there is no Git or the
 	folder is in a repository already. _kind_ is *app* (a window, the
-	default), *game* (a small game in a window, with its rules and tests),
+	default), *tool* (a window with pages beside a list: a chart, a table,
+	settings, help and commands for AI clients, on made-up rows), *game* (a
+	small game in a window, with its rules and tests),
 	*command* (a program for the terminal), *service* (a network service) or
 	*files* (fonts, pictures and other files, with no program).
 	*--from* copies a sample instead: *counter*, *notes*, *tasks*,
-	*preferences*, *clock*, *pictures*, *markdown*, *wordcount*, *comet* or
-	*hello-http*. *new --list* says what each kind and each sample is, and
+	*preferences*, *clock*, *pictures*, *markdown*, *wordcount*, *comet*,
+	*greenhouse* or *hello-http*. *new --list* says what each kind and each sample is, and
 	writes nothing.
 	*--editor* adds tasks to run and test the app for *code* or *zed*,
 	*--github* the files with which GitHub tests, packs and publishes it,
@@ -57,7 +59,7 @@ app's name, version and SDK.
 	Makes an app of the project in this folder: writes _bundle.toml_ and
 	_rust-toolchain.toml_, shows what it would add to _Cargo.toml_, and
 	changes no file without a yes. The options are those of *new*, but
-	there is no _kind_ *game*.
+	there is no _kind_ *tool* or *game*, which are whole programs.
 
 *preview* [_name_] [*--png* _folder_]
 	Opens a window with the app's previews: the functions marked
@@ -412,6 +414,14 @@ app's name, version and SDK.
 	each for the computer, the key and the app. An app published from here
 	is named in the last week before its feed ends. With *--json* each row is
 	an object.
+
+*gallery* [_page_]
+	Opens the window of *preview* with DukUI's gallery: every control on a
+	page, each with the code that makes it, and a field that finds one by
+	its caption or by its name in code. _page_ is the page it begins with,
+	such as *sliders*. The gallery is built the first time, which takes some
+	minutes, in a folder of the SDK's data for each release; that of another
+	release goes. On a Dukovo, *dukui-gallery*(1) opens it without the SDK.
 
 *docs* [_words_]... [*--open*]
 	Shows the developer pages, those of developer.dukovo.org, which come

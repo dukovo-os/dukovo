@@ -113,6 +113,16 @@ A test uses the commands as a person does:
 {{#include ../../../userspace/programs/sdk/examples/src/guides/commands.rs:test}}
 ```
 
+## A number in a menu
+
+`menu::slider_item(value, range, make)` is a line with a slider and the value beside it, for a
+number that is set by eye, such as the size of icons. Left and Right change it while the line is
+lit, Up and Down leave it, and the menu stays open.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/menus/photos.rs:slider_item}}
+```
+
 ## Troubleshooting
 
 - A button stays dimmed: `command_state` answers unavailable. Read the reason in its tooltip,

@@ -19,6 +19,12 @@ beside it. The pages show the widgets and containers of DukUI at rest,
 turned on or filled, and unavailable. The controls work, and a page keeps
 what was done on it while another page shows.
 
+*Code* under a control shows the code that makes it, which is the code that
+runs. The field above the pages finds controls by the words of their captions
+or by their names in code, such as *range_slider*, and shows those alone.
+
+*dukovo gallery* opens the same pages on a computer without Dukovo.
+
 The app has no switches of its own. Press Ctrl+Shift+I for the inspector,
 whose Switches panel changes the scheme, text size, direction and motion.
 
@@ -37,4 +43,4 @@ start or go on, and 2 when _name_ is no page's name.
 
 # SEE ALSO
 
-*dukui*(1), *dukui*(7)
+*dukovo*(1), *dukui*(1), *dukui*(7)
