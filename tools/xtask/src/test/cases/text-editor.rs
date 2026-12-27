@@ -51,7 +51,7 @@ fn writes(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
     next_terminal(vm, alice)?;
     waits_as_for_git(vm)?;
-    opens_what_open_gives(vm, alice)?;
+    opens_what_open_gives(vm)?;
     begins_a_file(vm)?;
     powers_off(vm)
 }
@@ -80,11 +80,8 @@ fn waits_as_for_git(vm: &mut Vm) -> Result<(), String> {
 }
 
 /// Nobody chose what opens text, so the editor does.
-fn opens_what_open_gives(vm: &mut Vm, alice: u64) -> Result<(), String> {
-    comes_up(vm, |vm| {
-        vm.type_text("printf 'a note' > note.txt; clear; open note.txt\n")?;
-        vm.expect(&format!("sessiond: session {alice} has a new app: process "))
-    })?;
+fn opens_what_open_gives(vm: &mut Vm) -> Result<(), String> {
+    comes_up(vm, |vm| vm.type_text("printf 'a note' > note.txt; clear; open note.txt\n"))?;
     vm.type_text("This is ")?;
     keys(vm, &["ctrl-s"])?;
     on_the_disk(vm, "saved the note", "grep -q '^This is a note$' note.txt", "true")

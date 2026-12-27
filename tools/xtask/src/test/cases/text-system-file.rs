@@ -22,7 +22,7 @@
 //! check.
 
 use super::super::*;
-use super::atlas_files::{goes_to, keys, on_the_disk_beside_work};
+use super::atlas_files::{comes_up, goes_to, keys, on_the_disk_beside_work};
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched, start};
 use super::desktop_windows::CARD_AND_TABLET;
 use super::dukui_actions::disk_with;
@@ -123,7 +123,8 @@ fn mends(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let relays =
         as_root("/system/tests/posix/window-test relays mends /users/.app-data/1000/mends/said");
     vm.type_text(&format!("{relays} >/dev/null 2>&1 &\n"))?;
-    start(vm, alice, "mends")?;
+    // The keys that follow are for its window, and not for the terminal.
+    comes_up(vm, |vm| start(vm, alice, "mends"))?;
     says(vm, "opens a window")?;
 
     keys(vm, &["ctrl-o"])?;

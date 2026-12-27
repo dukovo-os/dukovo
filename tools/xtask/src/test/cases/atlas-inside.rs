@@ -12,12 +12,13 @@
 //! files holds no more than its thread, its memory, random numbers and the
 //! socket to docd: no folder, no network and no way to start a program.
 //!
-//! open(1) opens the text in the preview where that is asked for, and a copy of what it shows is what is in the file. The folder is packed into a
-//! ZIP file with the sheet and unpacked again from the menu, and both folders
-//! have the same in them. The text is changed after a snapshot was made, and
-//! the page with its versions puts back the one from before. Last, a search in
-//! the Super menu finds the text by a word that is in it alone, and Enter
-//! opens it in the Text editor, the system's own app for texts.
+//! open(1) opens the text in the preview where that is asked for, and a copy
+//! of what it shows is what is in the file. The folder is packed into a ZIP
+//! file with the sheet and unpacked again from the menu, and both folders have
+//! the same in them. The text is changed after a snapshot was made, and the
+//! page with its versions puts back the one from before. Last, a search in the
+//! Super menu finds the text by a word that is in it alone, and Enter opens it
+//! in the Text editor, the system's own app for texts.
 
 use super::super::*;
 use super::atlas_files::{comes_up, goes_to, keys, on_the_disk, opens_atlas, to_the_terminal};

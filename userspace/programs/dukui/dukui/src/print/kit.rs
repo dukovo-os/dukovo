@@ -197,9 +197,11 @@ impl Kit {
 /// The fonts and the look of a program that has no window: the system's.
 fn without_windows() -> (Shaper, Arc<Look>) {
     static SYSTEM: OnceLock<(Shaper, Arc<Look>)> = OnceLock::new();
-    #[cfg(not(any(test, feature = "testing")))]
+    // Dukovo's own test app is built with `testing` too, and runs where no
+    // source tree is.
+    #[cfg(not(any(test, all(feature = "testing", not(target_os = "radix")))))]
     let (fonts, icons) = (Fonts::system, || PathBuf::from(SYSTEM_ICONS));
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(any(test, all(feature = "testing", not(target_os = "radix"))))]
     let (fonts, icons) = (Fonts::for_tests, || IconSet::for_tests().directory().to_owned());
     let made = SYSTEM.get_or_init(|| {
         let look = Look {
