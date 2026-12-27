@@ -5,7 +5,7 @@
 //! and the desktop, so there is one Trash and one history: what is thrown
 //! away here can be undone there.
 
-mod service;
+pub(crate) mod service;
 #[cfg(test)]
 mod tests;
 
@@ -22,7 +22,7 @@ use crate::args::{Arg, Args};
 use crate::json;
 use crate::log;
 use crate::prompt;
-use crate::util::{self, Fail, fail, usage};
+use crate::util::{self, Fail, fail, shown, usage};
 use service::Service;
 
 /// What is asked for.
@@ -316,7 +316,9 @@ fn place(word: &str) -> String {
 /// is 0 when nothing was.
 fn works(service: &mut Service, act: Act, items: Vec<Item>) -> Result<i32, Fail> {
     let items = Items { items, more: false };
-    service.work(Ask::Do(Work { act, items, check: false })).map(|end| tells(&end))
+    service
+        .work(Ask::Do(Work { act, items, check: false, ledger: None, client: None }))
+        .map(|end| tells(&end))
 }
 
 fn tells(end: &End) -> i32 {
@@ -334,10 +336,4 @@ fn tells(end: &End) -> i32 {
 /// Says to standard error what is in the way, while the rest goes on.
 fn complain(what: &str) {
     eprintln!("trash: {what}");
-}
-
-/// A path as a terminal may show it: a name can hold any character but a
-/// slash.
-fn shown(path: &str) -> String {
-    path.replace(char::is_control, "?")
 }

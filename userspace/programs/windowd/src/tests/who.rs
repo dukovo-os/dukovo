@@ -207,7 +207,7 @@ fn every_program_is_offered_the_same_interfaces_but_for_the_clipboard_s_watch_an
     // Whatever is added here acts on a program's own windows alone, or
     // is listed with who may have it (ADR 0843): nothing a program is
     // offered shows it another program's windows or sends them input.
-    const EVERY: [&str; 34] = [
+    const EVERY: [&str; 35] = [
         "dukovo_accessibility_manager_v1",
         "dukovo_app_actions_v1",
         "dukovo_frame_clock_manager_v1",
@@ -217,6 +217,7 @@ fn every_program_is_offered_the_same_interfaces_but_for_the_clipboard_s_watch_an
         SCREENS,
         "dukovo_session_manager_v1",
         "dukovo_taskbar_v1",
+        "dukovo_tabs_manager_v1",
         "dukovo_title_bar_manager_v1",
         "wl_compositor",
         "wl_data_device_manager",
@@ -270,9 +271,15 @@ fn every_program_is_offered_the_same_interfaces_but_for_the_clipboard_s_watch_an
         if cfg!(feature = "test-input") && kind == Kind::Own {
             wanted.push("dukovo_test_input_v1");
         }
-        // They alone may have the window of another process shown.
+        // Files go between the person's own programs and their apps, and
+        // root's have a chooser of their own.
+        if kind != Kind::Elevated {
+            wanted.extend(["dukovo_drag_v1", "zxdg_exporter_v2"]);
+        }
+        // They alone may have the window of another process shown, and hang
+        // one of theirs on it.
         if kind == Kind::Own {
-            wanted.push("dukovo_find_window_v1");
+            wanted.extend(["dukovo_find_window_v1", "zxdg_importer_v2"]);
         }
         wanted.sort_unstable();
         assert_eq!(offered, wanted, "{kind:?}");

@@ -28,6 +28,7 @@ use crate::holders::component_in;
 use crate::ids::InstanceId;
 use crate::inspector::Switches;
 use crate::log;
+use crate::system::WindowTraits;
 
 use super::{Common, WindowHost};
 
@@ -233,17 +234,19 @@ impl WindowHost {
         find(self, &app.runtime, self.view.as_deref()?, &mut Vec::new(), self.root)
     }
 
-    /// Tells the views of this thread the window's size class and the
-    /// idiom, and has every view built again when either changed, as a
-    /// view that read `system::size_class()` or `system::idiom()` needs.
-    pub(super) fn sync_window_class<P: Platform>(&mut self, app: &mut Common<P>) {
+    /// Tells the views of this thread the window's size class, the idiom and
+    /// whether it is full screen, and has every view built again when one of
+    /// them changed, as a view that read `system::size_class()`,
+    /// `system::idiom()` or `system::is_full_screen()` needs.
+    pub(super) fn sync_window_traits<P: Platform>(&mut self, app: &mut Common<P>) {
         let switched = self.switched(app);
         let class = switched.and_then(Switches::class);
         let class = class.unwrap_or_else(|| SizeClass::of(self.logical_size().width));
         let idiom = switched.and_then(Switches::idiom);
-        self.class = (class, idiom.unwrap_or_else(crate::system::chosen_idiom));
+        let idiom = idiom.unwrap_or_else(crate::system::chosen_idiom);
+        self.traits = WindowTraits { class, idiom, full_screen: self.full_screen };
         self.enter();
-        app.runtime.set_window_class(self.root, class, self.class.1);
+        app.runtime.set_window_traits(self.root, self.traits);
     }
 
     /// The window's size in logical pixels, which the window's first

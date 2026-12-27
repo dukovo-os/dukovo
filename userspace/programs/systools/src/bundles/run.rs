@@ -30,7 +30,8 @@
 //! runs with the network only as its manifest asks, a clean environment,
 //! and the terminal as descriptors 0 to 2. One that was given `display` also
 //! finds the desktop it was started in, through a socket of its own
-//! (`bundles::desktop`, ADR 0841).
+//! (`bundles::desktop`, ADR 0841), and the files it is handed at
+//! `/documents` (`bundles::handed`, ADR 1225).
 //!
 //! A person's app is started so by authd, which `bundle run` asks and then
 //! waits for (`bundles::started`, ADR 1098): this is the runner's part,
@@ -115,6 +116,9 @@ pub const ALWAYS: &[(&str, bool)] = &[
     ("/system/resources", false),
     ("/system/settings", false),
     ("/system/live/network", false),
+    // coded's socket, where an app gets the process that reads the code it
+    // shows (ADR 1358). It says nothing to coded but that it wants one.
+    ("/system/live/coded", false),
     ("/processes", false),
     ("/kernel", false),
     ("/devices/null", true),
@@ -162,7 +166,7 @@ pub(super) const ACTIVATION_TOKEN: &str = "XDG_ACTIVATION_TOKEN";
 /// What the environment of an app says that was started for a call of an AI
 /// client's which takes no window: DukUI opens none until the person asks
 /// for one.
-const STARTED_FOR_CLIENT: &str = "DUKUI_STARTED_FOR=client";
+pub(crate) const STARTED_FOR_CLIENT: &str = "DUKUI_STARTED_FOR=client";
 
 /// The most characters of an activation token that is passed on.
 const TOKEN_MOST: usize = 256;
@@ -994,12 +998,17 @@ pub fn environment(user: &accounts::User, home: &str, caller: &[(String, String)
 }
 
 /// Whether a sandboxed program's environment has something of `setting`,
-/// one of the caller's: its terminal type, language and time zone.
+/// one of the caller's: its terminal type and whether it wants no color,
+/// language and time zone.
 pub(super) fn passes_on((name, value): &(String, String)) -> bool {
     let zone = name == "TZ"
         && value.len() <= 64
         && value.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-:,.".contains(c));
-    zone || name == "TERM" || crate::elevate::language_setting(&format!("{name}={value}"))
+    // Whether a program in a terminal is to leave its text uncolored.
+    let no_color = name == "NO_COLOR" && value.len() <= 64;
+    zone || no_color
+        || name == "TERM"
+        || crate::elevate::language_setting(&format!("{name}={value}"))
 }
 
 /// The activation token in `caller`, an environment, if what it holds
@@ -1702,6 +1711,7 @@ mod sandbox {
 
 #[cfg(target_os = "radix")]
 pub(crate) mod sandbox {
+    use std::fs::File;
     use std::io::{BufReader, Write};
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
@@ -1710,18 +1720,24 @@ pub(crate) mod sandbox {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
+    use file_work::allow;
     use radix_abi::capability::{self, ObjectKind, Rights};
     use radix_abi::directory::{self, OpenFlags};
     use radix_abi::{Status, jit, network, process, startup};
 
     use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, left_of, say_within, stopped_line, tree};
     use crate::bundles::advice::{self, Following, Listening};
+    use crate::bundles::handed::{self, Handed};
     use crate::bundles::protocol::Answer;
     use crate::bundles::tracing::{self, Tracing};
     use crate::bundles::{desktop, keyring, started};
     use crate::notifyd;
     use crate::signin::{self, Spares};
     use crate::sys::{self, SYS};
+    use crate::util;
+
+    /// What a program serves a filesystem by.
+    const FUSE: &str = "/devices/fuse";
 
     /// How long a program whose permission was taken away has to end
     /// after SIGTERM, before SIGKILL.
@@ -1763,6 +1779,7 @@ pub(crate) mod sandbox {
         // Read before the spare slots are taken: an empty spare is a free
         // descriptor to the C library, which reading a folder would take.
         let links = links();
+        let mut documents = files(plan);
         let tracing = Tracing::of(plan)?;
         // A process has one trace.
         let following = if tracing.is_none() { Following::of(plan) } else { None };
@@ -1770,7 +1787,7 @@ pub(crate) mod sandbox {
         let [base, view, given, scratch, child, network, trace] =
             [0, 1, 2, 3, 4, 5, 6].map(|i| spares.slot(i));
         let slots = Slots { base, view, given, scratch, child, network, trace };
-        let number = build_and_start(plan, &slots, &links, tracing.as_ref())?;
+        let number = build_and_start(plan, &slots, &links, &mut documents, tracing.as_ref())?;
         let trace = spares.into_last();
         // Before the app is followed: what it was refused is said after it.
         if let Some(run) = plan.run {
@@ -1793,6 +1810,10 @@ pub(crate) mod sandbox {
         if let Some(shown) = plan.shown {
             shown.follow();
         }
+        let documents = documents.map(|(files, root)| {
+            drop(root);
+            files.follow(number)
+        });
         let id = plan.sealed.manifest.full_id();
         let followed = Followed::start(watching, number, plan.given.names.clone(), id);
         let code = wait(number, plan.run.is_some());
@@ -1800,6 +1821,7 @@ pub(crate) mod sandbox {
             run.ended();
         }
         followed.ended(plan.run);
+        drop(documents);
         // The trace is whole before the app's end is said.
         if let Some(tracing) = tracing {
             tracing.ended(code);
@@ -1810,6 +1832,29 @@ pub(crate) mod sandbox {
             developed.not_followed(plan.given);
         }
         Ok(code)
+    }
+
+    /// The filesystem in which the app finds the files it is handed, and the
+    /// folder at its root: for an app that authd started and that shows
+    /// windows or names what it opens, as a program of a terminal may.
+    fn files(plan: &Plan<'_>) -> Option<(Handed, OwnedFd)> {
+        plan.run?;
+        if plan.shown.is_none() && plan.sealed.manifest.opens().is_empty() {
+            return None;
+        }
+        let made = File::options().read(true).write(true).open(FUSE).and_then(|served| {
+            let connection = sysapi::kernel::slot_of(&served);
+            let root = sysapi::kernel::new_descriptor(|to| {
+                directory::serve_fuse(&SYS, startup::SLOT_ROOT, connection, to, 0)
+            });
+            let root = root.map_err(sysapi::kernel::io_error)?;
+            Ok((Handed::new(sysapi::process::uid(), served)?, root))
+        });
+        made.inspect_err(|why| no_files(&util::strip_os_error(why))).ok()
+    }
+
+    fn no_files(why: &str) {
+        eprintln!("bundle: the app can be handed no files: {why}");
     }
 
     /// A run that follows bundled, to stop the program when a permission
@@ -1974,6 +2019,7 @@ pub(crate) mod sandbox {
         plan: &Plan<'_>,
         s: &Slots,
         links: &[(String, Vec<u8>)],
+        documents: &mut Option<(Handed, OwnedFd)>,
         tracing: Option<&Tracing>,
     ) -> Result<u64, String> {
         // Without the bypass right or control, whatever this program's
@@ -2075,13 +2121,35 @@ pub(crate) mod sandbox {
             .is_ok()
             .then_some((notifyd::APPS_FOLDER, notifyd::APPS_AT))
             .filter(|_| advice::may_notify(plan.developed, plan.given));
-        for (folder, at) in keyring.into_iter().chain(desktop).chain(notices) {
+        let attach_folder = |folder: &str, at: &str| -> Result<(), String> {
             let from = folder.trim_start_matches('/');
             directory::open(&SYS, s.base, from.as_bytes(), flags, READ_ONLY, s.scratch, 0)
                 .map_err(failed(format!("opening {folder}")))?;
             let attached = directory::attach(&SYS, s.view, at.as_bytes(), s.scratch, false);
             let _ = capability::delete(&SYS, s.scratch);
-            attached.map_err(failed(format!("attaching {folder}")))?;
+            attached.map_err(failed(format!("attaching {folder}")))
+        };
+        for (folder, at) in keyring.into_iter().chain(desktop).chain(notices) {
+            attach_folder(folder, at)?;
+        }
+        // The app's first process, by whose number bundled knows it from here
+        // on, and docd what files it has.
+        process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, s.child)
+            .map_err(failed("making its process".into()))?;
+        let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
+        let starting = plan.run.map(|run| run.starting(number)).transpose()?;
+        if let Some((files, root)) = documents {
+            match files.begin(number) {
+                Ok(()) => {
+                    attach_handed(s, handed::AT, root, true)?;
+                    let folder = allow::apps_folder(sysapi::process::uid());
+                    attach_folder(&folder, allow::APPS_AT)?;
+                }
+                Err(why) => {
+                    no_files(&why);
+                    *documents = None;
+                }
+            }
         }
         for (at, target) in links {
             // A name the view has already keeps what it has.
@@ -2091,8 +2159,6 @@ pub(crate) mod sandbox {
         capability::derive(&SYS, s.view, s.given, GIVEN, 0)
             .map_err(failed("narrowing its view".into()))?;
 
-        process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, s.child)
-            .map_err(failed("making its process".into()))?;
         let mut shares = vec![
             (s.given, startup::SLOT_ROOT),
             (startup::SLOT_RANDOM, startup::SLOT_RANDOM),
@@ -2124,7 +2190,6 @@ pub(crate) mod sandbox {
             plan.env,
         );
         let program = sys::slot_of(plan.program.as_raw_fd());
-        let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
         // From its first call on, so before it starts.
         let trace =
             |flags| process::trace_new(&SYS, startup::SLOT_PROCESS, s.child, flags, s.trace);
@@ -2136,7 +2201,6 @@ pub(crate) mod sandbox {
             let why = sys::status_name(status.0);
             eprintln!("bundle: {}: what it is refused is not said: {why}", plan.path);
         }
-        let starting = plan.run.map(|run| run.starting(number)).transpose()?;
         process::exec(&SYS, s.child, program, &block).map_err(failed("starting it".into()))?;
         drop(starting);
         Ok(number)
@@ -2622,6 +2686,7 @@ mod tests {
             ("LANG", "en_US.UTF-8"),
             ("LC_TIME", "C"),
             ("TZ", "Europe/Paris"),
+            ("NO_COLOR", "1"),
             ("SECRET", "x"),
             ("LD_PRELOAD", "/tmp/x.so"),
             ("PATH", "/users/alice/bin"),
@@ -2641,6 +2706,7 @@ mod tests {
                 "LANG=en_US.UTF-8",
                 "LC_TIME=C",
                 "TZ=Europe/Paris",
+                "NO_COLOR=1",
             ]
         );
     }

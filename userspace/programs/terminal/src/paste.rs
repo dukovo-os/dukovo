@@ -48,9 +48,33 @@ pub fn bytes(text: &str, bracketed: bool) -> Vec<u8> {
     out
 }
 
+/// `paths`, a line for each, as a shell takes them: each between single
+/// quotes if it has anything in it that a shell acts on, and a space after
+/// it, for what is typed next. A line end in a name begins a path of its own
+/// here, which is quoted too, so that no name can have a shell run anything.
+pub fn quoted(paths: &str) -> String {
+    let plain = |character: char| character.is_alphanumeric() || "/._-+,:@%".contains(character);
+    let quoted = |path: &str| {
+        if path.chars().all(plain) {
+            format!("{path} ")
+        } else {
+            format!("'{}' ", path.replace('\'', r"'\''"))
+        }
+    };
+    paths.split(['\n', '\r']).filter(|path| !path.is_empty()).map(quoted).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_files_are_paths_that_a_shell_takes_as_they_are() {
+        assert_eq!(quoted("/users/sam/notes.txt"), "/users/sam/notes.txt ");
+        assert_eq!(quoted("/users/sam/my film.mkv\n/a"), "'/users/sam/my film.mkv' /a ");
+        assert_eq!(quoted("/it's $(reboot)"), r"'/it'\''s $(reboot)' ");
+        assert_eq!(quoted("/a\nreboot;\r~"), "/a 'reboot;' '~' ");
+    }
 
     #[test]
     fn a_paste_is_sent_as_typed_with_return_for_each_line_end() {

@@ -527,6 +527,21 @@ const KEYS: &[(&str, Lay<Desktop>)] = &[
     ("icons.screens", |set, file, key, value| {
         put(&mut set.icons.screens, file.word(key, value, &IconScreens::WORDS));
     }),
+    ("icons.files", |set, file, key, value| {
+        put(&mut set.icons.files, file.flag(key, value));
+    }),
+    ("icons.home", |set, file, key, value| {
+        put(&mut set.icons.home, file.flag(key, value));
+    }),
+    ("icons.computer", |set, file, key, value| {
+        put(&mut set.icons.computer, file.flag(key, value));
+    }),
+    ("icons.trash", |set, file, key, value| {
+        put(&mut set.icons.trash, file.flag(key, value));
+    }),
+    ("icons.drives", |set, file, key, value| {
+        put(&mut set.icons.drives, file.flag(key, value));
+    }),
     ("desktops", |set, file, key, value| {
         file.desktops(key, value, &mut set.desktops);
     }),
@@ -843,6 +858,9 @@ impl Desktop {
         laid::read_both(system, personal)
     }
 }
+
+#[cfg(test)]
+mod known;
 
 #[cfg(test)]
 mod tests {

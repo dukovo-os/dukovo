@@ -69,6 +69,43 @@ value = "value"
 standard = "Refresh"
 description = "Shows the preview from its beginning."
 
+[commands.play-game]
+icon = "media-playback-start"
+flags = ["view"]
+description = "Has the app's game go on, or holds it."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+shortcut = ["F8"]
+
+[commands.next-frame]
+icon = "media-frame-next"
+flags = ["view"]
+description = "Has the held one show its next frame."
+shortcut = ["F7"]
+
+[commands.frame-before]
+icon = "media-frame-previous"
+flags = ["view"]
+description = "Has it show the frame before."
+shortcut = ["Shift+F7"]
+
+[commands.show-frame]
+flags = ["view"]
+description = "Holds it at the frame of this number."
+args = [{ name = "value", type = "u64" }]
+value = "value"
+
+[commands.pace-game]
+flags = ["view"]
+description = "Has it go at this pace."
+args = [{ name = "value", type = "pace" }]
+value = "value"
+
+[commands.begin-game]
+icon = "media-skip-backward"
+flags = ["view"]
+description = "Begins it again."
+
 [commands.larger]
 standard = "ZoomIn"
 description = "Draws the picture larger."
@@ -199,6 +236,8 @@ value = "value"
 [internal.point-at]
 args = [{ name = "0", type = "f64" }, { name = "1", type = "f64" }]
 
+[internal.left-game]
+
 [internal.leave-picture]
 
 [internal.staged]
@@ -240,6 +279,9 @@ args = [{ name = "0", type = "native" }, { name = "1", type = "spot" }]
 [internal.done]
 args = [{ name = "value", type = "native" }]
 value = "value"
+
+[types.pace]
+variants = ["tenth", "quarter", "half", "full", "double"]
 
 [types.spot]
 fields = [{ name = "file", type = "string" }, { name = "line", type = "u32" }, { name = "column", type = "u32" }]

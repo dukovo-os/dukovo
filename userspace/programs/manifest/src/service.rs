@@ -45,6 +45,8 @@ use crate::limits::{
 
 mod container;
 mod image;
+#[cfg(test)]
+mod known;
 
 use container::ContainerFile;
 pub use container::{

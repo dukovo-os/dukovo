@@ -179,8 +179,8 @@ fn full<'a>(
                 // against.
                 "inputSchema": catalog_tool::input(app, action, prefixes),
             });
-            if let Some(output) = &action.output_schema {
-                entry["outputSchema"] = output.json().clone();
+            if let Some(output) = catalog_tool::output(action) {
+                entry["outputSchema"] = output;
             }
             if size(&entry) > ANSWER_MOST - 2 * AROUND {
                 entry = json!({

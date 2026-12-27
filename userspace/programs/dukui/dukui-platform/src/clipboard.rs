@@ -44,18 +44,87 @@ pub const SENSITIVE_HINT: &str = "x-kde-passwordManagerHint";
 /// What the hint's kind holds when it is read.
 const SENSITIVE_VALUE: &[u8] = b"secret";
 
+/// The bytes of one kind.
+#[derive(Clone)]
+pub enum Bytes {
+    /// These.
+    Held(Arc<[u8]>),
+    /// Made each time a program reads the kind, on a thread of its own, so
+    /// that making them may wait: what is good for one reader alone, as a
+    /// ticket for files is, is made here. Nothing is what a reader takes
+    /// for a refusal.
+    Made(Arc<dyn Fn() -> Vec<u8> + Send + Sync>),
+}
+
+impl Bytes {
+    /// The bytes, made now if they are made for each reader.
+    #[must_use]
+    pub fn get(&self) -> Arc<[u8]> {
+        match self {
+            Bytes::Held(bytes) => Arc::clone(bytes),
+            Bytes::Made(make) => make().into(),
+        }
+    }
+}
+
+impl<B: Into<Arc<[u8]>>> From<B> for Bytes {
+    fn from(bytes: B) -> Bytes {
+        Bytes::Held(bytes.into())
+    }
+}
+
+/// Bytes that are held are equal when they are the same, and what makes
+/// bytes only to itself.
+impl PartialEq for Bytes {
+    fn eq(&self, other: &Bytes) -> bool {
+        match (self, other) {
+            (Bytes::Held(one), Bytes::Held(other)) => one == other,
+            (Bytes::Made(one), Bytes::Made(other)) => Arc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Bytes {}
+
+/// Another process is told the bytes themselves, made now if they are made
+/// for each reader.
+#[cfg(feature = "serde")]
+impl serde::Serialize for Bytes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.get().serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Bytes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Bytes, D::Error> {
+        Arc::deserialize(deserializer).map(Bytes::Held)
+    }
+}
+
+/// How many there are alone, as they may be a password.
+impl fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Bytes::Held(bytes) => write!(f, "{} bytes", bytes.len()),
+            Bytes::Made(_) => f.write_str("made when read"),
+        }
+    }
+}
+
 /// One kind of what is on the clipboard, with its bytes.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Content {
     /// The kind, as a MIME type: `text/plain;charset=utf-8`.
     pub mime: String,
-    /// The bytes of that kind, which the kinds that say the same share.
-    pub bytes: Arc<[u8]>,
+    /// The bytes of that kind.
+    pub bytes: Bytes,
 }
 
-/// What a program puts on the clipboard: the same thing in each kind it
-/// can be read as.
+/// What a program puts on the clipboard, or gives to a drag: the same thing
+/// in each kind it can be read as.
 #[derive(Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Offer {
@@ -77,21 +146,20 @@ impl Offer {
 
     /// The bytes of the kind `mime`, if the offer holds it.
     #[must_use]
-    pub fn bytes(&self, mime: &str) -> Option<Arc<[u8]>> {
+    pub fn bytes(&self, mime: &str) -> Option<Bytes> {
         if self.sensitive && mime == SENSITIVE_HINT {
-            return Some(SENSITIVE_VALUE.into());
+            return Some(Bytes::Held(SENSITIVE_VALUE.into()));
         }
-        let content = self.contents.iter().find(|content| content.mime == mime)?;
-        Some(Arc::clone(&content.bytes))
+        let content = self.contents.iter().find(|content| content.mime == mime);
+        content.map(|content| content.bytes.clone())
     }
 }
 
 /// What an offer prints leaves out its bytes, which may be a password.
 impl fmt::Debug for Offer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kinds: Vec<(&str, usize)> = (self.contents.iter())
-            .map(|content| (content.mime.as_str(), content.bytes.len()))
-            .collect();
+        let kinds: Vec<(&str, &Bytes)> =
+            self.contents.iter().map(|content| (content.mime.as_str(), &content.bytes)).collect();
         f.debug_struct("Offer").field("kinds", &kinds).field("sensitive", &self.sensitive).finish()
     }
 }
@@ -112,6 +180,9 @@ pub trait Clipboard: fmt::Debug + Send + Sync {
     /// something was copied since. Does nothing when this program put
     /// nothing there.
     fn clear(&self);
+
+    /// Whether what is there now is what [`Clipboard::set`] put there last.
+    fn is_own(&self) -> bool;
 
     /// The kinds, as MIME types, that the clipboard holds now, without
     /// their bytes.
@@ -140,6 +211,10 @@ impl Clipboard for Lacking {
 
     fn clear(&self) {}
 
+    fn is_own(&self) -> bool {
+        false
+    }
+
     fn kinds(&self) -> Vec<String> {
         Vec::new()
     }
@@ -156,7 +231,7 @@ impl Clipboard for Lacking {
 /// # Errors
 ///
 /// When the pipe or the thread cannot be made.
-pub(crate) fn pipe_with(bytes: Arc<[u8]>) -> io::Result<PipeReader> {
+pub(crate) fn pipe_with(bytes: Bytes) -> io::Result<PipeReader> {
     let (reader, writer) = io::pipe()?;
     serve(writer, bytes)?;
     Ok(reader)
@@ -191,7 +266,7 @@ impl Readers {
     }
 
     /// As [`serve`], one of these.
-    fn serve(&'static self, writer: PipeWriter, bytes: Arc<[u8]>) -> io::Result<()> {
+    fn serve(&'static self, writer: PipeWriter, bytes: Bytes) -> io::Result<()> {
         let reader = self.one_more().ok_or_else(|| {
             let why = format!("{SERVED_MOST} readers of the clipboard are served already");
             io::Error::new(io::ErrorKind::ResourceBusy, why)
@@ -199,7 +274,7 @@ impl Readers {
         std::thread::Builder::new().name("clipboard-serve".into()).spawn(move || {
             // A reader that closed its end before the last byte, or took
             // too long, wanted no more of them.
-            let _ = write_within(writer, &bytes, TAKEN_WITHIN);
+            let _ = write_within(writer, &bytes.get(), TAKEN_WITHIN);
             drop(reader);
         })?;
         Ok(())
@@ -221,7 +296,7 @@ impl Drop for Reader {
 /// # Errors
 ///
 /// When the thread cannot be made, or that many are served.
-pub(crate) fn serve(writer: PipeWriter, bytes: Arc<[u8]>) -> io::Result<()> {
+pub(crate) fn serve(writer: PipeWriter, bytes: Bytes) -> io::Result<()> {
     SERVED.serve(writer, bytes)
 }
 
@@ -325,8 +400,7 @@ impl Memory {
         let mut inner = self.inner();
         for (pipe, mime, generation) in std::mem::take(&mut inner.asked) {
             let held = inner.offer.as_ref().filter(|_| generation == inner.generation);
-            let bytes = held.and_then(|offer| offer.bytes(&mime));
-            if let Some(bytes) = bytes {
+            if let Some(bytes) = held.and_then(|offer| offer.bytes(&mime)) {
                 // A pipe that cannot be served is closed with it.
                 let _ = serve(pipe, bytes);
             }
@@ -394,6 +468,11 @@ impl Clipboard for Memory {
         }
     }
 
+    fn is_own(&self) -> bool {
+        let inner = self.inner();
+        inner.offer.is_some() && inner.ours == Some(inner.generation)
+    }
+
     fn kinds(&self) -> Vec<String> {
         self.inner().offer.as_ref().map_or_default(Offer::kinds)
     }
@@ -425,7 +504,8 @@ mod tests {
     use super::*;
 
     fn text(words: &str) -> Offer {
-        let content = Content { mime: "text/plain".into(), bytes: words.as_bytes().into() };
+        let content =
+            Content { mime: "text/plain".into(), bytes: words.as_bytes().to_vec().into() };
         Offer { contents: vec![content], sensitive: false }
     }
 
@@ -445,6 +525,23 @@ mod tests {
         };
         memory.set(offer).unwrap();
         assert_eq!(read(memory.receive("image/png").unwrap()), big);
+    }
+
+    #[test]
+    fn a_kind_that_is_made_when_read_is_made_for_each_reader() {
+        let made = Mutex::new(0_u8);
+        let make = move || {
+            let mut made = made.lock().unwrap();
+            *made += 1;
+            vec![*made]
+        };
+        let bytes = Bytes::Made(Arc::new(make));
+        let memory = Memory::default();
+        let contents = vec![Content { mime: "application/x-ticket".into(), bytes }];
+        memory.set(Offer { contents, sensitive: false }).unwrap();
+        for wanted in [[1], [2]] {
+            assert_eq!(read(memory.receive("application/x-ticket").unwrap()), wanted);
+        }
     }
 
     #[test]
@@ -468,10 +565,10 @@ mod tests {
     #[test]
     fn a_reader_beyond_the_most_finds_its_pipe_closed_and_has_its_turn_when_another_is_done() {
         static READERS: Readers = Readers(AtomicUsize::new(0));
-        let big: Arc<[u8]> = vec![7_u8; 1 << 20].into();
+        let big = Bytes::Held(vec![7_u8; 1 << 20].into());
         let asks = || {
             let (reader, writer) = io::pipe().unwrap();
-            let served = READERS.serve(writer, Arc::clone(&big)).is_ok();
+            let served = READERS.serve(writer, big.clone()).is_ok();
             (reader, served)
         };
         let mut held: Vec<PipeReader> = Vec::new();
@@ -483,7 +580,7 @@ mod tests {
         let (reader, served) = asks();
         assert!(!served);
         assert_eq!(read(reader), b"");
-        assert_eq!(read(held.pop().unwrap()).len(), big.len());
+        assert_eq!(read(held.pop().unwrap()).len(), big.get().len());
         // The thread closes the pipe a moment before it counts itself out.
         let until = Instant::now() + Duration::from_secs(10);
         while !asks().1 {
@@ -503,7 +600,7 @@ mod tests {
     fn a_sensitive_offer_tells_the_hint_last_and_serves_it() {
         let offer = Offer { sensitive: true, ..text("hunter2") };
         assert_eq!(offer.kinds(), ["text/plain", SENSITIVE_HINT]);
-        assert_eq!(offer.bytes(SENSITIVE_HINT).as_deref(), Some(&b"secret"[..]));
+        assert_eq!(offer.bytes(SENSITIVE_HINT), Some(b"secret".to_vec().into()));
         assert_eq!(text("plain").bytes(SENSITIVE_HINT), None);
     }
 
@@ -530,7 +627,9 @@ mod tests {
         memory.clear();
         assert_eq!(memory.contents(), None);
         memory.set(text("mine")).unwrap();
+        assert!(memory.is_own());
         memory.put(text("theirs"));
+        assert!(!memory.is_own());
         memory.clear();
         assert_eq!(memory.contents(), Some(text("theirs")));
     }

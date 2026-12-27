@@ -3,7 +3,7 @@
 
 [package]
 name = "nfs"
-description = "nfs(1): mounts a folder a Linux or other Unix machine shares over NFS 4.1 or 4.2 as a filesystem it serves through /devices/fuse, and lists folders (ADR 0344)"
+description = "nfs(1): mounts a folder a Linux or other Unix machine shares over NFS 4.1 or 4.2 as a filesystem it serves through /devices/fuse, and lists folders; its client is a library for other programs too (ADR 0344)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,9 +14,9 @@ publish.workspace = true
 # The users and groups (ADR 0218): the groups AUTH_SYS names a caller's,
 # and the numbers of owners a server gives by name.
 accounts = { path = "../accounts" }
-# The filesystem's side of Linux's FUSE protocol, which ob patches in
-# from the rust-crates port (ADR 0226), at the protocol's version 7.31.
-fuser = { version = "0.16.0", default-features = false, features = ["abi-7-31"] }
+# The filesystem's side: the kernel's requests of /devices/fuse, given to
+# the files here (ADR 1231).
+folder-server = { path = "../folder-server" }
 # Kerberos (ADR 0397): each caller's ticket for the server, and the
 # GSS-API contexts RPCSEC_GSS runs on (sec=krb5, krb5i and krb5p).
 kerberos = { path = "../kerberos" }

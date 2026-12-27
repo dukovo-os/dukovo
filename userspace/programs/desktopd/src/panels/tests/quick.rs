@@ -25,7 +25,7 @@ const SOUND: &str = r#"{"percent":60,"muted":false,"outputs":[
 pub(super) fn drives(carried: &[(&str, Kind)]) -> String {
     let drive = |name: Option<&str>, place: String, kind| Drive {
         name: name.map(str::to_owned),
-        device: "sdb1".to_owned(),
+        device: name.map_or_else(|| "sda2".to_owned(), |name| format!("{}1", name.to_lowercase())),
         place: Some(place),
         kind,
         state: State::Open,
@@ -504,8 +504,15 @@ fn what_a_sign_was_refused_is_a_notice_while_no_center_is_open() {
 #[test]
 fn what_was_read_before_a_change_was_written_does_not_undo_it() {
     let (mut stage, _) = open();
+    // The write waits for this lock, so what was read comes before its end.
+    let personal = stage.home.join(settings_file::desktop::PERSONAL);
+    let folder = personal.parent().unwrap();
+    fs::create_dir_all(folder).unwrap();
+    let lock = fs::File::create(folder.join(settings_file::locked_by("desktop.json"))).unwrap();
+    lock.lock().unwrap();
     stage.app.run_unasked(QuickCommand::Show(Tile::Dark, false));
     stage.app.run_unasked(QuickCommand::Files(Box::default()));
+    drop(lock);
     stage.app.run_unasked(QuickCommand::Show(Tile::Night, false));
     stage.app.expect(Role::ToggleButton, "Do not disturb");
     let tiles = stage.settings()["center"]["tiles"].clone();

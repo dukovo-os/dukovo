@@ -27,9 +27,11 @@
 //! by the text of the first, which is numbered from its number (`group`).
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use dukui_render::geometry::{self, Point, Rect};
 
+use super::focus::covered_to;
 use crate::Text;
 use crate::access::{Action, Node, PartNode, Role};
 use crate::command::label_message;
@@ -46,7 +48,9 @@ pub(crate) struct AccessNode {
     pub(crate) id: u32,
     /// The child indexes from the root to the node.
     pub(crate) path: Vec<usize>,
-    pub(crate) node: Node,
+    /// What its widget says of it. A part's is the widget's own while the
+    /// part is as it was.
+    pub(crate) node: Rc<Node>,
     /// Its bounds in the window's points, after every transform.
     pub(crate) bounds: Rect,
     /// The commands its element offers, which the reader runs by name.
@@ -119,7 +123,7 @@ impl Numbers {
 }
 
 /// The nodes `node` gives its parent: its own, or its children's in its
-/// place. `to_window` takes logical pixels in `node`'s parent's space to
+/// place, but for what a cover lies over, which waits. `to_window` takes logical pixels in `node`'s parent's space to
 /// the window's points; a node described for the first time takes a
 /// number of `numbers`.
 pub(crate) fn describe(
@@ -133,12 +137,16 @@ pub(crate) fn describe(
     let own = node.transform.map_or(to_window, |transform| transform.then(&to_window));
     let inner = node.turn.map_or(own, |turn| turn.then(&own));
     let mut children = Vec::new();
-    for (index, child) in node.children.iter_mut().enumerate() {
+    let covered = covered_to(node);
+    for (index, child) in node.children.iter_mut().enumerate().skip(covered) {
         if child.laid.placed {
             path.push(index);
             describe(child, inner, path, keymap, numbers, &mut children);
             path.pop();
         }
+    }
+    if node.modifiers.still {
+        children.iter_mut().for_each(only_read);
     }
     link_labels(&mut children);
     if let Some(widget) = &node.state {
@@ -155,9 +163,11 @@ pub(crate) fn describe(
     for run in written.text_runs_mut() {
         run.rect = bounds(inner, run.rect);
     }
-    let kept = std::mem::take(&mut node.part_ids);
-    for part in written.take_part_nodes() {
-        children.push(describe_part(part, inner, path, numbers, &kept, &mut node.part_ids));
+    let parts = written.take_part_nodes();
+    if !parts.is_empty() || !node.part_ids.is_empty() {
+        let mut ids = PartIds::after(std::mem::take(&mut node.part_ids), numbers);
+        children.extend(parts.iter().map(|part| describe_part(part, inner, path, &mut ids)));
+        node.part_ids = ids.into_sorted();
     }
     let modifiers = &node.modifiers;
     if let Some(name) = &modifiers.accessible_name {
@@ -208,7 +218,7 @@ pub(crate) fn describe(
         } else if let Some(first) = children.first_mut() {
             // A wrapper with no role of its own, as a context menu's is,
             // passes what it describes to the control inside it.
-            first.node.add_to_description(words);
+            Rc::make_mut(&mut first.node).add_to_description(words);
         }
     }
     if written.reads_content() {
@@ -229,13 +239,21 @@ pub(crate) fn describe(
     out.push(AccessNode {
         id: *node.access_id.get_or_insert_with(|| numbers.take()),
         path: path.clone(),
-        node: written,
+        node: Rc::new(written),
         bounds: bounds(own, node.place),
         offers: node.offers.clone(),
         sends: node.sends.clone(),
         children,
         part: None,
     });
+}
+
+/// Has nothing offered of `node` and what is in it but to be read.
+fn only_read(node: &mut AccessNode) {
+    Rc::make_mut(&mut node.node).offer_nothing();
+    node.offers.clear();
+    node.sends = None;
+    node.children.iter_mut().for_each(only_read);
 }
 
 /// The words a hover card's content shows, in reading order, which the
@@ -251,41 +269,66 @@ pub(crate) fn card_words(node: &crate::element::Node, out: &mut Vec<Text>) {
     }
 }
 
+/// The numbers of a widget's parts, by their keys.
+struct PartIds<'a> {
+    numbers: &'a mut Numbers,
+    /// Those the parts had, in the order of their keys, and which of them a
+    /// part has again.
+    kept: Vec<(u64, u32)>,
+    taken: Vec<bool>,
+    /// Those the parts have.
+    ids: Vec<(u64, u32)>,
+}
+
+impl<'a> PartIds<'a> {
+    fn after(kept: Vec<(u64, u32)>, numbers: &'a mut Numbers) -> PartIds<'a> {
+        let taken = vec![false; kept.len()];
+        PartIds { numbers, ids: Vec::with_capacity(kept.len()), kept, taken }
+    }
+
+    /// The number of the part `key`: the one it had, or else one of the
+    /// window's.
+    fn number(&mut self, key: u64) -> u32 {
+        let had = self.kept.binary_search_by_key(&key, |(had, _)| *had).ok();
+        let had = had.filter(|at| !std::mem::replace(&mut self.taken[*at], true));
+        let id = had.map_or_else(|| self.numbers.take(), |at| self.kept[at].1);
+        self.ids.push((key, id));
+        id
+    }
+
+    fn into_sorted(mut self) -> Vec<(u64, u32)> {
+        self.ids.sort_by_key(|(key, _)| *key);
+        self.ids
+    }
+}
+
 /// The node of `part`, which the widget at `path` wrote, and of its own
-/// parts below it. A part keeps the number it had under its key in `kept`,
-/// or takes one of `numbers`; `ids` gathers each part's number by its key.
+/// parts below it, each with its number among `ids`.
 fn describe_part(
-    part: PartNode,
+    part: &PartNode,
     to_window: geometry::Transform,
     path: &[usize],
-    numbers: &mut Numbers,
-    kept: &[(u64, u32)],
-    ids: &mut Vec<(u64, u32)>,
+    ids: &mut PartIds<'_>,
 ) -> AccessNode {
-    let PartNode { key, rect, node: mut written } = part;
-    let had = kept.iter().find(|(had, _)| *had == key).map(|(_, id)| *id);
-    let id = match had {
-        Some(id) if !ids.iter().any(|(taken, _)| *taken == key) => id,
-        _ => numbers.take(),
-    };
-    ids.push((key, id));
-    for run in written.text_runs_mut() {
-        run.rect = bounds(to_window, run.rect);
+    let PartNode { key, rect, node } = part;
+    let id = ids.number(*key);
+    let mut written = Rc::clone(node);
+    if !written.text_runs().is_empty() {
+        for run in Rc::make_mut(&mut written).text_runs_mut() {
+            run.rect = bounds(to_window, run.rect);
+        }
     }
-    let children = written
-        .take_part_nodes()
-        .into_iter()
-        .map(|child| describe_part(child, to_window, path, numbers, kept, ids))
-        .collect();
+    let below = node.part_nodes().iter();
+    let children = below.map(|child| describe_part(child, to_window, path, ids)).collect();
     AccessNode {
         id,
         path: path.to_vec(),
         node: written,
-        bounds: bounds(to_window, rect),
+        bounds: bounds(to_window, *rect),
         offers: Vec::new(),
         sends: None,
         children,
-        part: Some(key),
+        part: Some(*key),
     }
 }
 
@@ -295,7 +338,7 @@ fn link_labels(nodes: &mut [AccessNode]) {
     for index in 1..nodes.len() {
         if nodes[index - 1].node.labels_next() {
             let label = nodes[index - 1].id;
-            nodes[index].node.set_labelled_by(label);
+            Rc::make_mut(&mut nodes[index].node).set_labelled_by(label);
         }
     }
 }
@@ -345,7 +388,7 @@ fn group_node(members: Vec<AccessNode>, path: &[usize]) -> Vec<AccessNode> {
     vec![AccessNode {
         id: Numbers::group(header.id),
         path: path.to_vec(),
-        node: written,
+        node: Rc::new(written),
         bounds,
         offers: Vec::new(),
         sends: None,

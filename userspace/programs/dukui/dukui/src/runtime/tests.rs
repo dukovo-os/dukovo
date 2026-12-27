@@ -892,6 +892,87 @@ fn a_hidden_window_hears_its_changes_before_a_command_reaches_it() {
     );
 }
 
+// Views that would be described again for nothing.
+
+/// Shows how many notes there are, and their names too if it `names` them.
+struct Counter {
+    library: Shared<Library>,
+    names: bool,
+}
+
+impl Component for Counter {
+    type Command = WindowCommand;
+
+    fn view(&self) -> Element<WindowCommand> {
+        let library = self.library.get_by(|library| library.notes.len());
+        let names = self.names.then(|| self.library.get().notes.len());
+        trace(format!("view of {} notes, {names:?} by name", library.notes.len()));
+        boxed("list", Vec::new()).id("notes")
+    }
+
+    fn run(&mut self, command: WindowCommand, cx: &mut Cx<Counter>) {
+        match command {
+            WindowCommand::Later => cx.keep_view(),
+            WindowCommand::Add(_) => {
+                cx.keep_view();
+                cx.focus("notes");
+            }
+            _ => {}
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<WindowCommand> {
+        trace("subscriptions");
+        Subscriptions::none()
+    }
+}
+
+/// What the views do after `command` of the library.
+fn after(runtime: &mut Runtime, library: &Shared<Library>, command: NoteCommand) -> Vec<String> {
+    take_trace();
+    runtime.send(to_model(library), Box::new(command), Origin::Person);
+    runtime.run_until_idle();
+    let mut trace = take_trace();
+    trace.retain(|line| line.starts_with("view"));
+    trace
+}
+
+#[test]
+fn a_view_that_reads_one_thing_of_a_model_is_described_again_when_that_changes() {
+    let (mut runtime, library) = notes_app();
+    runtime.open_root(Counter { library: library.clone(), names: false });
+    runtime.run_until_idle();
+    let add = |id| NoteCommand::Add(id, "a".into());
+    assert_eq!(after(&mut runtime, &library, add(1)), ["view of 1 notes, None by name"]);
+    let rename = || NoteCommand::Rename(1, "b".into());
+    assert_eq!(after(&mut runtime, &library, rename()), [""; 0]);
+    // The view that stayed goes by what it showed.
+    assert_eq!(after(&mut runtime, &library, add(2)), ["view of 2 notes, None by name"]);
+
+    // One that reads all of it as well follows each change.
+    runtime.open_root(Counter { library: library.clone(), names: true });
+    runtime.run_until_idle();
+    assert_eq!(after(&mut runtime, &library, rename()), ["view of 2 notes, Some(2) by name"]);
+}
+
+#[test]
+fn a_command_that_changed_nothing_to_be_seen_keeps_the_view() {
+    let (mut runtime, library) = notes_app();
+    let window = runtime.open_root(Counter { library, names: false });
+    runtime.run_until_idle();
+    let mut after = |command| {
+        take_trace();
+        runtime.send(Address::Instance(window), Box::new(command), Origin::Person);
+        runtime.run_until_idle();
+        take_trace()
+    };
+    let view = "view of 0 notes, None by name";
+    assert_eq!(after(WindowCommand::Done(Ok(()))), [view, "subscriptions"]);
+    assert_eq!(after(WindowCommand::Later), ["subscriptions"], "they may be others all the same");
+    // The focus goes to an element of the view that comes.
+    assert_eq!(after(WindowCommand::Add(1)), [view, "subscriptions"]);
+}
+
 // Models made more than once, and offers.
 
 struct Editor {

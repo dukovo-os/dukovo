@@ -10,8 +10,8 @@ use dukui::prelude::*;
 use settings_file::desktop::At;
 
 use super::Desktop;
-use crate::desktop_icons::Arrow;
 use crate::desktop_icons::grid::{self, Placed};
+use crate::desktop_icons::{Arrow, Id};
 
 /// How long the keys rest before the places are written.
 const REST: Duration = Duration::from_millis(600);
@@ -19,16 +19,16 @@ const REST: Duration = Duration::from_millis(600);
 /// Where the icons stand while keys move some of them.
 pub(super) struct Moving {
     placed: Vec<Placed>,
-    moved: Vec<String>,
+    moved: Vec<Id>,
     /// When the keys have rested; none once the places are sent to be
     /// written, which show until the desk has them.
     due: Option<DateTime>,
 }
 
 impl Moving {
-    /// Where the icon of `launcher` stands meanwhile.
-    pub fn of(&self, launcher: &str) -> Option<At> {
-        self.placed.iter().find(|icon| icon.launcher == launcher).map(|icon| icon.at)
+    /// Where the icon of `id` stands meanwhile.
+    pub fn of(&self, id: &Id) -> Option<At> {
+        self.placed.iter().find(|icon| icon.id == *id).map(|icon| icon.at)
     }
 
     /// When the places are to be written.
@@ -44,7 +44,10 @@ impl Moving {
 
 impl Desktop {
     /// Moves the icons of `moved` one place `way`.
-    pub(super) fn step(&mut self, way: Arrow, moved: Vec<String>, cx: &mut Cx<Desktop>) {
+    pub(super) fn step(&mut self, way: Arrow, mut moved: Vec<Id>, cx: &mut Cx<Desktop>) {
+        if self.has_fixed_apps() {
+            moved.retain(|id| id.app().is_none());
+        }
         if self.moving.as_ref().is_some_and(|moving| moving.moved != moved) {
             self.rest(cx);
         }
@@ -56,8 +59,8 @@ impl Desktop {
         let Some(placed) = placed else { return };
         self.moving = Some(Moving { placed, moved, due: Some(cx.now().plus(REST)) });
         // Its place in the list may be another.
-        let focus = self.surface.focus().map(str::to_owned);
-        self.focus(focus.as_deref(), cx);
+        let focus = self.surface.focus().cloned();
+        self.focus(focus.as_ref(), cx);
     }
 
     /// Sends the places of icons the keys moved, if they are not sent yet.
@@ -68,7 +71,7 @@ impl Desktop {
         }
         let rules = Self::rules(&self.desk.get());
         let change = grid::step_change(rules, &moving.placed, &moving.moved);
-        self.send(super::Desked::Change(change), cx);
+        self.change(change, cx);
     }
 
     /// The desk's state changed, so what was sent is in it.

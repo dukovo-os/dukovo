@@ -10,8 +10,9 @@
 
 use dukui::Attributes;
 use dukui::prelude::*;
+use file_kit::places::{self, Place};
 use serde_json::{Value, json};
-use settings_file::desktop::{At, ICON_SIZES, ICONS_MOST, Item, items_over};
+use settings_file::desktop::{At, ICON_SIZES, ICONS_MOST, Item, Sort, items_over};
 
 use super::{Group, Page};
 use crate::change::Edit;
@@ -25,8 +26,10 @@ const SORT: Key = Desktop("icons.sort");
 const ARRANGE: Key = Desktop("icons.arrange");
 const STRIP: Key = Desktop("taskbar.show_desktop");
 
-/// The apps that have a box of their own, in the order of the boxes.
-const BOXED: [&str; 3] = ["settings", "help", "terminal"];
+/// What has a box of its own beside the files and the drives, in the order
+/// of the boxes: the places, each with its key, and apps.
+const PLACES: [Key; 3] = [Desktop("icons.computer"), Desktop("icons.home"), Desktop("icons.trash")];
+const APPS: [&str; 3] = ["settings", "help", "terminal"];
 
 pub(super) const PAGE: Page = Page {
     id: "desktop",
@@ -47,10 +50,16 @@ fn rows() -> Vec<Row> {
     vec![
         heading(t!("desktop-icons")),
         ticks([(SHOW, t!("icons-show"))]),
-        own("desktop-apps", [ITEMS], Apps::new)
-            .label(t!("show"))
+        ticks([
+            (Desktop("icons.files"), t!("icons-files")),
+            (Desktop("icons.drives"), t!("icons-drives")),
+        ])
+        .label(t!("show"))
+        .words(t!("icons-files-words"))
+        .dimmed(hidden),
+        own("desktop-shown", PLACES.into_iter().chain([ITEMS]), Boxes::new)
             .words(t!("desktop-apps-words"))
-            .only_with(|store| BOXED.iter().any(|id| store.has_app(id))),
+            .beside(),
         slider(Desktop("icons.size"), t!("bar-size"))
             .whole(ICON_SIZES, 1)
             .ends(t!("small"), t!("large"))
@@ -162,7 +171,8 @@ fn ordered(items: &mut [Item], order: &[String]) {
 }
 
 /// The icons of `items` whose apps are among `apps`, in the order `sort`.
-/// By kind the system's own come first.
+/// By kind the system's own come first. An app has no size and no time: any
+/// other order has them by name.
 fn sorted(items: &[Item], apps: &[App], sort: &str, systems: impl Fn(&str) -> bool) -> Vec<String> {
     let mut there: Vec<(bool, &str, &str)> = items
         .iter()
@@ -180,28 +190,58 @@ fn sorted(items: &[Item], apps: &[App], sort: &str, systems: impl Fn(&str) -> bo
     there.into_iter().map(|(.., id)| id.to_owned()).collect()
 }
 
-/// What an app of [`BOXED`] is called.
-fn name(id: &str) -> Text {
-    match id {
-        "settings" => t!("place-settings"),
-        "help" => t!("place-help"),
-        _ => t!("desktop-terminal"),
+/// What a box of [`Boxes`] is of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Boxed {
+    /// One of [`PLACES`].
+    Place(Key),
+    /// One of [`APPS`].
+    App(&'static str),
+}
+
+impl Boxed {
+    /// What it is called.
+    fn name(self) -> Text {
+        match self {
+            Boxed::Place(Desktop("icons.computer")) => places::computer(),
+            Boxed::Place(Desktop("icons.trash")) => places::trash(),
+            Boxed::Place(_) => Place::Home.words(),
+            Boxed::App("settings") => t!("place-settings"),
+            Boxed::App("help") => t!("place-help"),
+            Boxed::App(_) => t!("desktop-terminal"),
+        }
+    }
+
+    /// The key that it changes.
+    fn key(self) -> Key {
+        match self {
+            Boxed::Place(key) => key,
+            Boxed::App(_) => ITEMS,
+        }
+    }
+
+    /// The ID of its box.
+    fn id(self) -> &'static str {
+        match self {
+            Boxed::Place(key) => key.name(),
+            Boxed::App(id) => id,
+        }
     }
 }
 
-/// A box for each app of [`BOXED`] that the computer has, ticked while its
-/// icon is on the desktop.
-struct Apps {
+/// A box for each of [`PLACES`], and of [`APPS`] that the computer has,
+/// ticked while its icon is on the desktop.
+struct Boxes {
     store: Shared<Store>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum AppsCommand {
+enum BoxesCommand {
     /// The icon is on the desktop or not.
-    On(&'static str, bool),
+    On(Boxed, bool),
 }
 
-impl Commands for AppsCommand {
+impl Commands for BoxesCommand {
     fn id(&self) -> &'static str {
         "desktop.icon"
     }
@@ -211,50 +251,59 @@ impl Commands for AppsCommand {
     }
 
     fn message(&self) -> Option<Text> {
-        let AppsCommand::On(id, _) = self;
-        Some(name(id))
+        let BoxesCommand::On(boxed, _) = self;
+        Some(boxed.name())
     }
 }
 
-impl SetsValue<bool> for AppsCommand {
-    fn with_value(self, value: bool) -> AppsCommand {
-        let AppsCommand::On(id, _) = self;
-        AppsCommand::On(id, value)
+impl SetsValue<bool> for BoxesCommand {
+    fn with_value(self, value: bool) -> BoxesCommand {
+        let BoxesCommand::On(boxed, _) = self;
+        BoxesCommand::On(boxed, value)
     }
 }
 
-impl Apps {
-    fn new(store: Shared<Store>) -> Apps {
-        Apps { store }
+impl Boxes {
+    fn new(store: Shared<Store>) -> Boxes {
+        Boxes { store }
     }
 }
 
-impl Component for Apps {
-    type Command = AppsCommand;
+impl Component for Boxes {
+    type Command = BoxesCommand;
 
-    fn view(&self) -> Element<AppsCommand> {
+    fn view(&self) -> Element<BoxesCommand> {
         let store = self.store.get();
         let items = items_of(&store.value(ITEMS));
-        let boxes = BOXED.into_iter().filter(|id| store.has_app(id)).map(|id| {
-            let there = items.iter().any(|item| item.launcher == id);
-            let tick = toggle(there, move |on| AppsCommand::On(id, on));
-            tick.id(id).key(id).min_height(TARGET)
+        let apps = APPS.into_iter().filter(|id| store.has_app(id)).map(Boxed::App);
+        let boxes = PLACES.into_iter().map(Boxed::Place).chain(apps).map(|boxed| {
+            let there = match boxed {
+                Boxed::Place(key) => store.is_on(key),
+                Boxed::App(id) => items.iter().any(|item| item.launcher == id),
+            };
+            let tick = toggle(there, move |on| BoxesCommand::On(boxed, on));
+            tick.id(boxed.id()).key(boxed.id()).min_height(TARGET)
         });
-        let why = hidden(&store).map(|why| text(why).caption());
-        col![wrap(boxes).spacing(Space::Unrelated), why].spacing(Space::Tight)
+        wrap(boxes).spacing(Space::Unrelated)
     }
 
-    fn command_state(&self, _: &AppsCommand) -> CommandState {
+    fn command_state(&self, command: &BoxesCommand) -> CommandState {
+        let BoxesCommand::On(boxed, _) = command;
         let store = self.store.get();
-        if store.is_fixed(ITEMS) {
+        if store.is_fixed(boxed.key()) {
             return CommandState::unavailable(t!("fixed")).managed();
         }
         hidden(&store).map_or_else(CommandState::available, CommandState::unavailable)
     }
 
-    fn run(&mut self, command: AppsCommand, cx: &mut Cx<Apps>) {
-        let AppsCommand::On(id, on) = command;
-        cx.send(&self.store, put_icon(id.to_owned(), on));
+    fn run(&mut self, command: BoxesCommand, cx: &mut Cx<Boxes>) {
+        let change = match command {
+            BoxesCommand::On(Boxed::App(id), on) => put_icon(id.to_owned(), on),
+            BoxesCommand::On(Boxed::Place(key), on) => {
+                StoreCommand::Edit(key, Edit::new(move |_| json!(on)))
+            }
+        };
+        cx.send(&self.store, change);
     }
 }
 
@@ -300,10 +349,12 @@ impl Component for Order {
     fn view(&self) -> Element<OrderCommand> {
         let now = self.store.get().value(SORT).as_str().unwrap_or_default().to_owned();
         dukui::choice(now, OrderCommand::Choose)
-            .of(["none", "name", "kind"].map(str::to_owned))
+            .of(Sort::WORDS.map(|(word, _)| word.to_owned()))
             .label(|word: &String| match word.as_str() {
                 "name" => t!("order-name"),
+                "changed" => t!("order-changed"),
                 "kind" => t!("order-kind"),
+                "size" => t!("order-size"),
                 _ => t!("order-mine"),
             })
             .combo()

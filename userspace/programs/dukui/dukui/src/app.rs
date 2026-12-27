@@ -15,6 +15,7 @@
 
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use manifest::bundle::Manifest;
 use unic_langid::LanguageIdentifier;
@@ -22,6 +23,7 @@ use unic_langid::LanguageIdentifier;
 use crate::about::{About, Facts};
 use crate::component::Component;
 use crate::context;
+use crate::document::{AnyDesk, Chosen, Desk, Doc, Document, DocumentWindow, Recent, Source};
 use crate::error::{Error, Result};
 use crate::host::{MakePanel, Opens, OwnWindow, OwnWindows};
 use crate::i18n::{self, Catalog, Translations};
@@ -51,6 +53,7 @@ pub(crate) mod beside;
     path = "app/elsewhere.rs"
 )]
 mod desktop;
+mod outside;
 #[cfg(any(
     target_os = "radix",
     feature = "wayland",
@@ -60,6 +63,8 @@ mod desktop;
 pub(crate) mod past;
 #[cfg(any(target_os = "radix", feature = "wayland", all(test, target_os = "linux")))]
 mod told;
+
+pub use outside::data_folder_of;
 
 /// The priority of the line an app that cannot start writes to the
 /// system's log (logd(8)): the user facility's error, `<11>`.
@@ -93,6 +98,8 @@ pub struct App {
     pub(crate) panels: Vec<MakePanel>,
     /// What it has of a past as it starts.
     pub(crate) begin: Begin,
+    /// What it has for its documents (`App::documents`).
+    desk: Option<Rc<dyn AnyDesk>>,
 }
 
 /// What an app has of a past as it starts, and whether it keeps what comes.
@@ -232,6 +239,7 @@ impl App {
             stays: None,
             panels: Vec::new(),
             begin: Begin::Plain,
+            desk: None,
         }
     }
 
@@ -272,6 +280,12 @@ impl App {
     /// the first window is made, and written, off the UI thread, half a
     /// second after a command changed it. Without a file, or with one that
     /// cannot be read, the model is its `Default`.
+    ///
+    /// Another program of the app may write the file meanwhile, such as a
+    /// command in a terminal with [`stored::write`](crate::stored::write).
+    /// The model takes what is new in it before its next write and when the
+    /// person comes back to the app; a field that both changed stays as it
+    /// is here.
     ///
     /// # Panics
     ///
@@ -345,7 +359,23 @@ impl App {
         mut self,
         open: impl Fn(FileRef) -> W + 'static,
     ) -> App {
-        self.opens.files_with(move |file| open(file).into_window());
+        self.opens.files_with(move |file, _| open(file).into_window());
+        self
+    }
+
+    /// Makes a window with `open` for each file, as [`App::opens_files`]
+    /// does, and says which line it is to show, counted from 1, where the
+    /// person started the app with `--line N`: for an app that shows text,
+    /// so that another program can lead to a line of a file. `open` is
+    /// called for a file that is open already too, whose window then comes
+    /// forward and has to be told of the line.
+    #[must_use]
+    pub fn opens_files_at<C: Component, W: IntoWindow<C>>(
+        mut self,
+        open: impl Fn(FileRef, Option<u32>) -> W + 'static,
+    ) -> App {
+        self.opens.files_with(move |file, line| open(file, line).into_window());
+        self.opens.takes_line = true;
         self
     }
 
@@ -372,13 +402,32 @@ impl App {
         self
     }
 
+    /// Makes one window with `open` for all the files and links of one
+    /// request, where `open` gives one, as for pictures that are opened at
+    /// once and looked at one after the other. What it gives no window goes
+    /// the ways of [`App::opens_files`], [`App::opens_links`] and
+    /// [`App::on_open`]. An app started so opens that window and not its
+    /// first.
+    ///
+    /// `open` runs on the UI thread and so decides by the names alone, not
+    /// by what a disk or the network says of them.
+    #[must_use]
+    pub fn opens_together<C: Component, W: IntoWindow<C>>(
+        mut self,
+        open: impl Fn(&Opened) -> Option<W> + 'static,
+    ) -> App {
+        self.opens.together_with(move |opened| open(opened).map(IntoWindow::into_window));
+        self
+    }
+
     /// Makes a command with `make` of the files and links the app is
     /// opened with, one for each request, and sends it to the component of
     /// [`App::window`], in the window the person used last, or to a model
     /// of the app: `.on_open(NotesCommand::Opened)`. A command that starts
     /// the app comes once the window has started. In an app with
     /// [`App::opens_files`] too, only the links come here, and with
-    /// [`App::opens_links`] those that it gives no window.
+    /// [`App::opens_links`] or [`App::opens_together`] those that they give
+    /// no window.
     ///
     /// The command is `#[command(internal)]`: only the system sends it. It
     /// belongs to the person's chain, but for a link that was followed in
@@ -433,6 +482,51 @@ impl App {
         );
         self.restorers.push(restorer);
         self
+    }
+
+    /// Has the app documents of the type `T`, each in a window of its own
+    /// that `make` describes: `.documents(|doc: Doc<Letter>| Editor::new(doc))`,
+    /// or the component in a [`Window`] with the window's options, which are
+    /// the same for every document.
+    ///
+    /// The window reads the document, saves it by itself, keeps what is in no
+    /// file yet, and asks before anything would be lost. The app has the File
+    /// menu's commands from New to Print, which its component does not
+    /// handle, and opens the files it is launched with. It starts with a new
+    /// document, or with [`App::start_page`]. The app describes no
+    /// [`App::window`] of its own.
+    ///
+    /// # Panics
+    ///
+    /// If the app has documents of another type already.
+    #[must_use]
+    pub fn documents<T: Document, C: Component, W: IntoWindow<C>>(
+        mut self,
+        make: impl Fn(Doc<T>) -> W + 'static,
+    ) -> App {
+        assert!(self.desk.is_none(), "the app has documents already: `.documents` is said once");
+        let desk = Desk::new(move |document| make(document).into_window());
+        let new = Rc::clone(&desk);
+        self.window = Some(OwnWindow::new(move || new.window(Source::New)));
+        let files = Rc::clone(&desk);
+        self.opens.files_with(move |file, _| files.window(Source::File(file.into())));
+        self.opens.takes_line = T::has_lines();
+        self.desk = Some(desk);
+        self.model(Chosen::default()).stored::<Recent>().restores::<DocumentWindow<T, C>>()
+    }
+
+    /// Starts an app of [`App::documents`] with the window `make` describes
+    /// in place of a new document, when the person starts it with no file and
+    /// nothing comes back: a [`StartPage`](crate::StartPage), or a component
+    /// of the app's own.
+    ///
+    /// # Panics
+    ///
+    /// If the app has no documents.
+    #[must_use]
+    pub fn start_page<C: Component, W: IntoWindow<C>>(self, make: impl Fn() -> W + 'static) -> App {
+        assert!(self.desk.is_some(), "`.start_page` comes after `.documents`, which it opens");
+        self.window(make)
     }
 
     /// Has the app one window of its first kind at most: New Window is not
@@ -501,11 +595,30 @@ impl App {
     pub fn launch(self) -> Result {
         crate::marks::start();
         #[cfg(feature = "preview")]
+        if let Some(refused) = crate::preview::refused(&self.id) {
+            return Err(refused);
+        }
+        #[cfg(feature = "preview")]
         if crate::preview::launches() {
             return crate::preview::launch(self);
         }
         let id = self.id.clone();
-        reported(&id, desktop::run(self))
+        reported(&id, desktop::run(self, false))
+    }
+
+    /// Runs the app as [`App::launch`] does, and returns once the windows of
+    /// the files and links it was started with are closed, also where the
+    /// app runs already and opens them: for a program that has a person edit
+    /// a file and goes on when they are done, as Git does with `EDITOR`.
+    /// Where the app does not run, it is started as a process of its own,
+    /// which goes on with the other windows that the person opens in it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`App::launch`].
+    pub fn launch_and_wait(self) -> Result {
+        let id = self.id.clone();
+        reported(&id, desktop::run(self, true))
     }
 
     /// The app's ID, and how much of its pictures is kept.
@@ -556,6 +669,10 @@ impl App {
         }
         for (_, make) in self.models {
             make(&mut runtime);
+        }
+        if let Some(desk) = self.desk {
+            desk.begin(&self.id, runtime.split_rng());
+            context::set_desk(desk);
         }
         runtime.start_app_models();
         runtime
@@ -613,18 +730,20 @@ fn logged(fonts: dukui_text::Fonts) -> dukui_text::Fonts {
     fonts
 }
 
-/// The bundle `program` runs from, if it runs from one, its manifest
-/// checked to give `id`: a bundle holds its programs in `bin/`, beside its
-/// `manifest.json` (manifest.json(5)).
-fn checked_bundle(id: &str, program: &Path) -> Result<Option<(PathBuf, Manifest)>> {
-    let Some(bundle) = program
+/// The bundle `program` runs from, if it runs from one: a bundle holds its
+/// programs in `bin/`, beside its `manifest.json` (manifest.json(5)).
+pub(crate) fn bundle_of(program: &Path) -> Option<&Path> {
+    program
         .parent()
         .filter(|bin| bin.file_name().is_some_and(|name| name == "bin"))
         .and_then(Path::parent)
         .filter(|bundle| bundle.join("manifest.json").is_file())
-    else {
-        return Ok(None);
-    };
+}
+
+/// The bundle `program` runs from, as [`bundle_of`] finds it, its manifest
+/// checked to give `id`.
+fn checked_bundle(id: &str, program: &Path) -> Result<Option<(PathBuf, Manifest)>> {
+    let Some(bundle) = bundle_of(program) else { return Ok(None) };
     let path = bundle.join("manifest.json");
     let unread = |why: String| {
         Error::new(

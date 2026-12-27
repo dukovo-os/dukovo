@@ -179,6 +179,10 @@ it nothing. A program's questions, such as those for the colors and the
 version, are answered with fixed words and numbers, never with text the
 program chose.
 
+Text dropped on a window is pasted in its tab in front. Files dropped there are
+typed as their paths with a space after each, between single quotes where a
+shell would take a character in them for something else.
+
 The clipboard is the desktop's one (*desktop*(1), *CLIPBOARD*). A
 program in a tab may put text on it (OSC 52) and never reads it. micro
 and lazygit of the catalog copy this way (ADR 0892): what is copied in

@@ -5,6 +5,7 @@
 //! the kernel's own display layer on the other ([`rig`]), and the
 //! desktop told of each thing as `main` tells it.
 
+mod across;
 mod acting;
 mod activation;
 mod again;
@@ -19,12 +20,15 @@ mod desks;
 mod desktopd;
 mod dialogs;
 mod direct;
+mod drag_edge;
 mod dragged;
 mod drawn;
 mod dukui;
 mod dukui_panels;
+mod dukui_tabs;
 mod feedback;
 mod find_window;
+mod foreign;
 mod full;
 mod given;
 mod glass;
@@ -71,6 +75,8 @@ mod slides;
 mod snap;
 mod stuck;
 mod suspended;
+mod tab_bar;
+mod tabs;
 mod taskbar;
 #[cfg(feature = "test-input")]
 mod test_input;
@@ -602,9 +608,11 @@ fn look(active: bool) -> Look<'static> {
         elevated: false,
         developed: false,
         edited: false,
+        opens: false,
         kept: false,
         lit: Lit::NONE,
         pressed: None,
+        tabs: None,
     }
 }
 

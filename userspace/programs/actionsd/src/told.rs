@@ -54,6 +54,9 @@ pub enum Told {
     TookTooLong,
     /// The app takes no commands now, whatever the reason.
     NotNow,
+    /// The app is a program of the system that was not opened from the
+    /// desktop: this says so, and what the person can do.
+    NotSoOpened(String),
     /// A command that replies did not in ten minutes.
     NoReply,
     /// The work of a long command goes on without the call.
@@ -85,7 +88,10 @@ impl fmt::Display for Told {
             Told::HasItsOwnTool { tool } => {
                 return write!(f, "This action has its own tool, `{tool}`; call that.");
             }
-            Told::Arguments(why) | Told::App(why) | Told::Stopped(Some(why)) => why,
+            Told::Arguments(why)
+            | Told::App(why)
+            | Told::NotSoOpened(why)
+            | Told::Stopped(Some(why)) => why,
             Told::SomeoneElseSetThis => "Someone else set this.",
             Told::Declined => "The person declined.",
             Told::NotAnswered => "The person did not answer.",

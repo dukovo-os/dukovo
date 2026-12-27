@@ -320,3 +320,21 @@ fn a_menu_shows_the_icon_of_the_standard_command_that_an_item_handles() {
     assert_eq!(icon(Desk::Handles), Some("document-save"));
     assert_eq!(icon(Desk::View(1)), None);
 }
+
+#[test]
+fn plus_is_written_as_a_plus_and_is_equals_with_shift() {
+    let shift = Modifiers { shift: true, ..Modifiers::default() };
+    let plus = key(Key::Character("+".into()), shift);
+    assert!(is("+", &plus));
+    assert!(is("Shift+=", &plus));
+    assert!(is("+", &key(Key::Character("+".into()), Modifiers::default())));
+    assert_eq!(chord("Ctrl+Shift+="), chord("Ctrl++"));
+    assert_eq!(chord("Shift + ="), chord("+"));
+    assert!(!is("=", &plus));
+    let both = written::parse_sequence("Ctrl+K +").unwrap();
+    assert_eq!(both, [chord("Ctrl+K"), chord("+")]);
+    let first = written::parse_sequence("+ Ctrl+K").unwrap();
+    assert_eq!(first, [chord("+"), chord("Ctrl+K")]);
+    let parts = crate::controls::look::shortcut_parts("+").expect("a key with no modifier");
+    assert_eq!(parts.len(), 1);
+}

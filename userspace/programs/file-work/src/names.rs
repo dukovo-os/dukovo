@@ -43,15 +43,19 @@ pub enum Refused {
     Device,
 }
 
-/// The names Windows keeps for devices, with or without an ending.
-const DEVICES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
+/// The names Windows keeps for devices, with or without an ending. After
+/// `COM` and `LPT` comes the number of one.
+const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
 
 fn is_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
-    DEVICES.iter().any(|device| device.eq_ignore_ascii_case(stem))
+    let is_port = || {
+        let mut letters = stem.chars();
+        // To Windows a raised digit is one too.
+        let has_number = letters.next_back().is_some_and(|last| "123456789¹²³".contains(last));
+        has_number && ["COM", "LPT"].iter().any(|port| port.eq_ignore_ascii_case(letters.as_str()))
+    };
+    DEVICES.iter().any(|device| device.eq_ignore_ascii_case(stem)) || is_port()
 }
 
 fn windows_refuses(c: char) -> bool {
@@ -320,6 +324,8 @@ mod tests {
             ("What? 12:30.txt", "What_ 12_30.txt"),
             ("Wait...", "Wait.._"),
             ("con", "con_"),
+            ("lpt³.txt", "lpt³_.txt"),
+            ("CONIN$", "CONIN$_"),
             ("aux.h", "aux_.h"),
             (" ", "_"),
         ] {

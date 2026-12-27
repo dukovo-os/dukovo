@@ -169,8 +169,8 @@ impl Dispatch<zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, ()> 
         _handle: &QueueHandle<Told>,
     ) {
         match event {
-            zwp_primary_selection_source_v1::Event::Send { fd, .. } => {
-                told.clipboard.write(&source.id(), fd);
+            zwp_primary_selection_source_v1::Event::Send { mime_type, fd } => {
+                told.clipboard.write(&source.id(), mime_type, fd);
             }
             zwp_primary_selection_source_v1::Event::Cancelled => {
                 told.clipboard.forget(&source.id());

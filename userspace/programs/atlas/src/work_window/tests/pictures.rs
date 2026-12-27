@@ -40,6 +40,7 @@ fn jobs(bytes: u64) -> Vec<Row> {
         first: "a".into(),
         from: Some("/users/dana/downloads".into()),
         to: Some("/net/nas/media".into()),
+        client: None,
     };
     moved.progress = Some(progress(5, 23_700_000));
     vec![photos, film, moved]

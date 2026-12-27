@@ -81,3 +81,12 @@ name = "tiny-skia"
 version = "0.12.0"
 sha256 = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
 license = "BSD-3-Clause"
+
+# PDF files. The patch has its decoders of JPEG and GIF without the features
+# DukUI goes without: those of one processor, which are unsafe code, and
+# the palettes that only writing a GIF needs.
+[[crate]]
+name = "krilla"
+version = "0.8.2"
+sha256 = "27da593198b20eeba65caeb73c2bbeec3e53ab08fa549898312ce81c4fce5e33"
+license = "MIT OR Apache-2.0"

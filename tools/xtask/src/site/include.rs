@@ -4,7 +4,9 @@
 //! The files a Markdown page takes in by name: `{{#include path}}` for a
 //! whole file and `{{#include path:part}}` for what stands between its
 //! `ANCHOR: part` and `ANCHOR_END: part` lines, as mdBook reads them in the
-//! handbook. The support center and the developer site show the same
+//! handbook. A sample that people copy has no such lines, and
+//! `{{#include path:fn count}}` takes the function `count` of it, or another
+//! item, by its name. The support center and the developer site show the same
 //! chapters, so both put them in place with this.
 
 use crate::{Error, Result};
@@ -84,8 +86,16 @@ fn named(line: &str) -> Option<Named<'_>> {
 }
 
 /// The lines between `ANCHOR: name` and `ANCHOR_END: name`, moved to the
-/// left edge, without the lines of other parts' anchors.
+/// left edge, without the lines of other parts' anchors. A `name` of two
+/// words, such as `fn count` or `struct Counts`, is an item of Rust, and
+/// `message recipe-count` a message of a Fluent file.
 pub fn part(text: &str, name: &str) -> Option<String> {
+    if let Some(id) = name.strip_prefix("message ") {
+        return message(text, id);
+    }
+    if name.contains(' ') {
+        return item(text, name);
+    }
     let mut lines = text.lines();
     lines.by_ref().find(|line| anchor(line, "ANCHOR:") == Some(name))?;
     let mut found = Vec::new();
@@ -96,6 +106,47 @@ pub fn part(text: &str, name: &str) -> Option<String> {
         found.push(line);
     }
     None
+}
+
+/// The item of Rust that `name` begins, such as `fn count`, with its comment
+/// and attributes, moved to the left edge. The code is as `cargo fmt` writes
+/// it: an item of more than a line ends at a bracket as far in as it begins.
+fn item(text: &str, name: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().position(|line| begins(line, name))?;
+    let indent = &lines[at][..lines[at].len() - lines[at].trim_start().len()];
+    let above = |line: &&&str| {
+        let line = line.trim_start();
+        line.starts_with("///") || line.starts_with("#[")
+    };
+    let first = at - lines[..at].iter().rev().take_while(above).count();
+    let ends = |line: &&str| {
+        line.strip_prefix(indent).is_some_and(|line| line.starts_with(['}', ']', ')']))
+    };
+    let last = if lines[at].ends_with([';', '}']) {
+        at
+    } else {
+        at + 1 + lines[at + 1..].iter().position(|line| ends(line) && line.ends_with(['}', ';']))?
+    };
+    Some(dedent(&lines[first..=last].join("\n")))
+}
+
+/// The message `id` of a Fluent file: its line and those further in under it.
+fn message(text: &str, id: &str) -> Option<String> {
+    let begins =
+        |line: &str| line.strip_prefix(id).is_some_and(|rest| rest.trim_start().starts_with('='));
+    let mut lines = text.lines().skip_while(|line| !begins(line));
+    let first = lines.next()?;
+    let under = lines.take_while(|line| line.starts_with([' ', '}']));
+    Some(std::iter::once(first).chain(under).collect::<Vec<_>>().join("\n"))
+}
+
+/// Whether `line` begins the item `name`.
+fn begins(line: &str, name: &str) -> bool {
+    let line = line.trim_start();
+    let line = line.strip_prefix("pub ").unwrap_or(line);
+    line.strip_prefix(name)
+        .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
 }
 
 /// A whole file as a page shows it: without its license header and the
@@ -155,6 +206,20 @@ mod tests {
     }
 
     #[test]
+    fn takes_an_item_by_its_name() {
+        let text = "/// Most.\nconst MOST: u8 = 1;\n\nfn count_all() {}\n\n/// Counts.\n#[inline]\n\
+                    pub fn count(\n    a: u8,\n) -> u8 {\n    if a {\n    }\n}\n\nmod tests {\n    \
+                    #[test]\n    fn two() {\n        one();\n    }\n}\n";
+        assert_eq!(part(text, "const MOST").unwrap(), "/// Most.\nconst MOST: u8 = 1;");
+        assert_eq!(
+            part(text, "fn count").unwrap(),
+            "/// Counts.\n#[inline]\npub fn count(\n    a: u8,\n) -> u8 {\n    if a {\n    }\n}"
+        );
+        assert_eq!(part(text, "fn two").unwrap(), "#[test]\nfn two() {\n    one();\n}");
+        assert_eq!(part(text, "fn three"), None);
+    }
+
+    #[test]
     fn puts_a_part_in_a_titled_block() {
         let page = "Text.\n\n```rust\n{{#include a.rs:inner}}\n```\n\n  {{#include b.md}}\n";
         let mut asked = Vec::new();
@@ -179,5 +244,16 @@ mod tests {
     fn says_the_line_of_an_include_that_fails() {
         let failed = expand("a\n{{#include gone.rs}}\n", &mut |_| Err(Error::new("no such file")));
         assert_eq!(failed.unwrap_err().to_string(), "line 2: no such file");
+    }
+
+    #[test]
+    fn a_message_is_found_with_all_its_forms() {
+        let file = "recipe-add = Add recipe\nrecipe-count = { $count ->\n    [one] One\n   *[other] More\n}\nrecipe = Recipe\n";
+        assert_eq!(
+            part(file, "message recipe-count").as_deref(),
+            Some("recipe-count = { $count ->\n    [one] One\n   *[other] More\n}")
+        );
+        assert_eq!(part(file, "message recipe").as_deref(), Some("recipe = Recipe"));
+        assert_eq!(part(file, "message recip"), None);
     }
 }

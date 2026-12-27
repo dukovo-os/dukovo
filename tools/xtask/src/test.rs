@@ -670,6 +670,10 @@ const DUKUI_TEXT_FILES: u8 = 69;
 const DUKUI_WIDGETS_FILES: u8 = 70;
 
 /// [`Disk::fat`] for the same programs with the script of the
+/// `dukui-game-canvas` test ([`cases::dukui_game_canvas::make_disk`]).
+const DUKUI_GAME_FILES: u8 = 85;
+
+/// [`Disk::fat`] for the same programs with the script of the
 /// `dukui-reconnect` test ([`cases::dukui_reconnect::make_disk`]).
 const DUKUI_RECONNECT_FILES: u8 = 71;
 
@@ -682,9 +686,21 @@ const DUKUI_TIME_FILES: u8 = 72;
 /// ([`cases::dukui_gallery::make_disk`]).
 const DUKUI_GALLERY_FILES: u8 = 73;
 
+/// [`Disk::fat`] for the same programs with the script of the `window-tabs`
+/// test ([`cases::window_tabs::make_disk`]).
+const WINDOW_TABS_FILES: u8 = 86;
+
 /// [`Disk::fat`] for the bundle of the app of notes of the `dukui-actions`
 /// test ([`cases::dukui_actions::make_disk`]).
 const DUKUI_ACTIONS_FILES: u8 = 74;
+
+/// [`Disk::fat`] for the bundle of the app `slips` of the `atlas-apps` test
+/// ([`cases::atlas_apps::make_disk`]).
+const ATLAS_APPS_FILES: u8 = 83;
+
+/// [`Disk::fat`] for the bundle of the app `mends` of the `text-system-file`
+/// test ([`cases::text_system_file::make_disk`]).
+const TEXT_SYSTEM_FILES: u8 = 87;
 
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
@@ -707,6 +723,11 @@ const SDK_PUBLISH_FILES: u8 = 81;
 /// and a counter that is slow, with the script of the `sdk-trace` test
 /// ([`cases::sdk_trace::make_disk`]).
 const SDK_TRACE_FILES: u8 = 82;
+
+/// [`Disk::fat`] for the window server, the driver and the SDK's sample
+/// `markdown`, with the script of the `dukui-documents` test
+/// ([`cases::dukui_documents::make_disk`]).
+const DUKUI_DOCUMENTS_FILES: u8 = 84;
 
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
@@ -2302,9 +2323,11 @@ fn needs_dukui_programs(case: &Case) -> bool {
             disk.fat,
             DESKTOP_RESTART_FILES
                 | DESKTOP_YOURS_FILES
+                | DUKUI_DOCUMENTS_FILES
                 | DUKUI_FILES
                 | DUKUI_FRAMES_FILES
                 | DUKUI_GALLERY_FILES
+                | DUKUI_GAME_FILES
                 | DUKUI_INPUT_FILES
                 | DUKUI_RECONNECT_FILES
                 | DUKUI_TEXT_FILES
@@ -2312,6 +2335,7 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_WIDGETS_FILES
                 | SDK_TRACE_FILES
                 | SDK_WATCH_FILES
+                | WINDOW_TABS_FILES
         )
     })
 }
@@ -6455,6 +6479,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == DUKUI_GAME_FILES {
+            cases::dukui_game_canvas::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == DUKUI_RECONNECT_FILES {
             cases::dukui_reconnect::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6475,8 +6504,23 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == ATLAS_APPS_FILES {
+            cases::atlas_apps::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == TEXT_SYSTEM_FILES {
+            cases::text_system_file::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == DUKUI_GALLERY_FILES {
             cases::dukui_gallery::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == WINDOW_TABS_FILES {
+            cases::window_tabs::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -6487,6 +6531,11 @@ fn make_disks(
         }
         if disk.fat == SDK_TRACE_FILES {
             cases::sdk_trace::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_DOCUMENTS_FILES {
+            cases::dukui_documents::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -8169,6 +8218,22 @@ impl Vm {
         match reply.trim() {
             r#"{"return": ""}"# => Ok(()),
             other => Err(format!("QEMU's monitor, asked to `{command}`: {other}")),
+        }
+    }
+
+    /// Plugs in `device`, in the words of QEMU's `device_add`. QEMU lets go of
+    /// the drive of a device that was pulled out only a while after the guest
+    /// saw it go, and until then refuses another device with that drive.
+    pub fn plug_in(&mut self, device: &str) -> Result<(), String> {
+        const LETS_GO_WITHIN: Duration = Duration::from_secs(30);
+        let until = Instant::now() + LETS_GO_WITHIN;
+        loop {
+            match self.monitor(&format!("device_add {device}")) {
+                Err(why) if why.contains("Permission conflict") && Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                plugged => return plugged,
+            }
         }
     }
 
@@ -14232,7 +14297,8 @@ mod tests {
         let mut seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let place = cases.iter().position(|case| case.name == "desktop-yours").unwrap();
         assert!(needs_dukui_programs(cases[place]));
-        for measured in 1..=300 {
+        // Beyond that they take more than an even share, and are shared out.
+        for measured in 1..=200 {
             seconds[place] = measured;
             let shard_of = shards_of(&cases, &seconds, affected::MOST_PARTS);
             let builds = |&(case, _): &(&&Case, usize)| needs_dukui_programs(case);

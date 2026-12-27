@@ -95,9 +95,18 @@ item that a command sends with `cx.sending_from`. Start your app's own next job 
 `cx.run_apart`. Do not pass a client's content to a thread of your own: give it to a task.
 [Letting AI clients use your app](dukui-ai-clients.md) says more.
 
+What the person starts in one window and a `Sender` takes to another is the
+app's own there: `cx.origin()` says `Origin::App` and not `Origin::Person`. A
+command that asks the person before it replaces something therefore refuses
+`Origin::Client` and `Origin::Page`, and asks for all others.
+
 ## Troubleshooting
 
 - The view does not change after a model does: the view reads a copy kept earlier. Read the
   model with `get()` in `view`.
+- A trace shows a view described over and over, and nothing changes in it. If a model that
+  changes often is why, read it with `get_by(|model| ..)`: the view is described again only
+  when the closure gives another value. If a command of the component's own is why, call
+  `cx.keep_view()` in it.
 - `Shared::of_app()` panics: the app registers no model of that type. Add `.model(..)`.
 - A command of a model does not compile in a view: add it to the group's `uses(..)`.

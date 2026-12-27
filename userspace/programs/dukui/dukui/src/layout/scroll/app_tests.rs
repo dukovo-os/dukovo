@@ -11,7 +11,7 @@ use dukui_platform::PointerKind;
 use crate::access::{Action, Role};
 use crate::collection::list;
 use crate::element::{Element, IntoElement};
-use crate::layout::{Arrangement, Edge, arrange, scroll};
+use crate::layout::{Arrangement, Edge, Inset, Length, arrange, scroll};
 use crate::testing::{Direction, Modifiers, TestApp};
 use crate::{Attributes, Commands, Component, Cx, Keys, Text, button, text};
 
@@ -110,6 +110,44 @@ fn pane(opened: bool) -> TestApp {
 /// Where the line `number` is in the window, from the window's top.
 fn line_top(app: &mut TestApp, number: usize) -> i32 {
     app.find(Role::Label, &format!("Line {number}")).place().expect("the line has a place")[1]
+}
+
+/// A page with room round it, of so many lines.
+struct Roomy(usize);
+
+impl Component for Roomy {
+    type Command = Pane;
+
+    fn view(&self) -> Element<Pane> {
+        let line = |at| text(Text::data(&format!("Line {at}"))).width(Length::Fill);
+        let room = Inset::of(10.0, 20.0).bottom(30.0);
+        scroll(crate::col((1..=self.0).map(line)).spacing(0.0)).around(room).id("roomy")
+    }
+
+    fn run(&mut self, command: Pane, cx: &mut Cx<Roomy>) {
+        if let Pane::ScrollTo(edge) = command {
+            cx.scroll_to("roomy", edge);
+        }
+    }
+}
+
+#[test]
+fn a_bar_stands_in_the_room_round_the_content_and_moves_none_of_it() {
+    let first = |app: &mut TestApp| {
+        app.resize(300, 100);
+        app.find(Role::Label, "Line 1").place().expect("a place")
+    };
+    let short = first(&mut TestApp::showing(Roomy(1)));
+    assert_eq!([short[0], short[1], short[2]], [20, 10, 260]);
+    let mut long = TestApp::showing(Roomy(20));
+    assert_eq!(first(&mut long), short, "a bar shows, and nothing has moved");
+    // The room below comes after the last line.
+    long.run(Pane::ScrollTo(Edge::Bottom));
+    let [_, top, _, high] = long.find(Role::Label, "Line 20").place().expect("a place");
+    assert_eq!(top + high, 100 - 30);
+    long.set_direction(Direction::RightToLeft);
+    let [left, _, width, _] = long.find(Role::Label, "Line 20").place().expect("a place");
+    assert_eq!((left, width), (20, 260));
 }
 
 #[test]

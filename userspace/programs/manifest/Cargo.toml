@@ -30,6 +30,9 @@ schema = ["bundle", "dep:schemars"]
 # The interface the limits of src/limits.rs are held to. It is generated from
 # abi/*.ridl, which a build outside the source tree does not have.
 radix-abi = { path = "../../../kernel/abi" }
+# The Text editor's checks, which src/known.rs holds its schemas of
+# service and shares files to these readers with (design section 8).
+text-checks = { path = "../text/checks", features = ["testing"] }
 
 [lints]
 workspace = true

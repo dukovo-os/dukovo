@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What Dukovo shows and asks about the app (bundle.toml(5)).
+id = "org.dukovo.rubble"
+name = "Rubble Rebound"
+icon = "icon.svg"
+sdk = "1.0"
+
+# A wall is a document of the game's own type, which Atlas opens with it.
+[[types]]
+type = "application/vnd.dukovo.rubble"
+words = "Rubble Rebound wall"
+endings = ["rubble"]
+
+[[opens]]
+types = ["application/vnd.dukovo.rubble"]
+role = "edit"

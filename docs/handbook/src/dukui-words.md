@@ -68,6 +68,13 @@ Switches panel of the [inspector](dukui-inspector.md).
 {{#include ../../../userspace/programs/sdk/examples/src/guides/words.rs:test}}
 ```
 
+## In a program with no window
+
+A program with no window, such as an app's command in a terminal, reads a text
+with `Translations::of_person().format_plain(&text)`: in the languages of the
+session's variables (`LANG` and its neighbors), from the bundle that the program
+is in.
+
 ## Troubleshooting
 
 - The build says that a message is missing: add it to the `en-US` file.

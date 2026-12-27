@@ -8,6 +8,7 @@ use dukui::prelude::*;
 use dukui::testing::TestApp;
 use dukui::widget::{Key, Named};
 
+use crate::reference::roles;
 use crate::shown;
 
 struct Controls {
@@ -70,4 +71,10 @@ fn the_next_key_is_the_jump() {
     app.click(Role::Button, "Jump");
     app.press("J");
     assert_eq!(app.find(Role::Button, "Jump").value(), "J");
+}
+
+#[test]
+fn the_key_to_change_is_read_as_a_button() {
+    let mut app = TestApp::new(next_keys_picture());
+    roles::hold(&mut app, &[("next_keys", Role::Button, "Jump")]);
 }

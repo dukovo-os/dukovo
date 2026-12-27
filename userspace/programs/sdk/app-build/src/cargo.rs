@@ -46,6 +46,9 @@ pub const SDK: &str = "/dukovo-sdk";
 const CARGO_HOME: &str = "/cargo";
 /// What a build folder outside the project is called there.
 const BUILD: &str = "/app-target";
+/// What the folder is called that a crate beside the project is in, by its
+/// name.
+const CRATES: &str = "/crates";
 
 /// The variables that would change what a build writes, or say otherwise
 /// than what it is given here.
@@ -226,6 +229,13 @@ impl Cargo<'_> {
         cmd
     }
 
+    /// The name that the app's `Cargo.toml` has for DukUI, if its program
+    /// takes it.
+    #[must_use]
+    pub fn dukui(&self) -> Option<String> {
+        dukui_in(&read(&self.package.manifest).ok()?)
+    }
+
     /// Builds the app's program for the developer's own computer with
     /// `features`, as [`Self::host_with`] and with [`Profile::Watch`], and
     /// gives its file.
@@ -324,7 +334,8 @@ impl Cargo<'_> {
     /// one, and [`Self::settle`] has nothing to change in it.
     #[must_use]
     pub fn keeps_the_lock(&self) -> bool {
-        let patches = [self.kit.given(), self.kit.changed()].concat();
+        let offered = given::offered(self.kit, &self.package.workspace);
+        let patches = [offered, self.kit.changed()].concat();
         let lock = std::fs::read_to_string(self.package.workspace.join(kit::LOCK));
         lock.is_ok_and(|lock| patches::is_settled(&lock, &self.package.name, &patches))
     }
@@ -453,8 +464,8 @@ impl Cargo<'_> {
             (self.kit.folder.clone(), SDK),
             (self.folder(), BUILD),
         ];
-        if let Some(home) = cargo_home() {
-            named.push((home, CARGO_HOME));
+        if let Some(folder) = home() {
+            named.push((folder, CARGO_HOME));
         }
         // Cargo names a folder that is reached through a link by either
         // path.
@@ -508,13 +519,24 @@ fn not_built(what: String, settled: &Settled) -> Error {
 /// as the wrapper [`Cargo`] names: None when it is not.
 #[must_use]
 pub fn run_rustc(argv: &[String]) -> Option<ExitCode> {
+    let variable = |name| std::env::var(name).unwrap_or_default();
     let maps = Maps::decode(&std::env::var(MAPS).ok()?);
-    let crate_folder = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+    let crate_folder = variable("CARGO_MANIFEST_DIR");
+    let maps = with_crate(maps, &crate_folder, &variable("CARGO_PKG_NAME"));
     let mut argv = argv.to_vec();
     if is_of_the_sdk(&crate_folder, &maps) && !argv.iter().any(|arg| arg.starts_with(CAP_LINTS)) {
         argv.push(format!("{CAP_LINTS}=allow"));
     }
     identity::run("dukovo", &argv, &maps, Some(TARGET), std::env::var_os(NEXT))
+}
+
+/// `maps` and, for the crate `name` in a `folder` that is in none of theirs,
+/// as one beside the project is, that folder by the crate's name.
+fn with_crate(maps: Maps, folder: &str, name: &str) -> Maps {
+    if folder.is_empty() || maps.has(folder) {
+        return maps;
+    }
+    maps.and([(folder.to_string(), format!("{CRATES}/{name}"))])
 }
 
 /// rustc's option for how much of a crate's warnings is said. Cargo has none
@@ -554,7 +576,8 @@ fn programs_of(messages: &str, tests: bool) -> Vec<PathBuf> {
 }
 
 /// Cargo's home: `$CARGO_HOME`, or `.cargo` in the home folder.
-fn cargo_home() -> Option<PathBuf> {
+#[must_use]
+pub fn home() -> Option<PathBuf> {
     std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
@@ -695,6 +718,19 @@ mod tests {
         assert_eq!(not_built("it".into(), &settled(&[])).hint, None);
         let one = not_built("it".into(), &settled(&["rustix 0.38.44 (Dukovo's: 1.1.5)"]));
         assert!(one.hint.unwrap().contains("\n  rustix 0.38.44 (Dukovo's: 1.1.5)\n"));
+    }
+
+    #[test]
+    fn a_crate_beside_the_project_is_written_by_its_name() {
+        let maps = Maps::new([("/home/ana/counter".to_string(), APP.to_string())]);
+        let within = with_crate(maps.clone(), "/home/ana/counter/parts/words", "words");
+        assert_eq!(within, maps);
+        let beside = with_crate(maps, "/home/ana/counter-words", "words");
+        assert_eq!(
+            beside.normalize("/home/ana/counter-words/src/lib.rs"),
+            "/crates/words/src/lib.rs"
+        );
+        assert_eq!(beside.normalize("/home/ana/counter/src/main.rs"), "/app/src/main.rs");
     }
 
     #[test]

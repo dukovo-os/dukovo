@@ -7,6 +7,7 @@
 //! language).
 
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroU8;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -15,6 +16,11 @@ pub const UI_FAMILY: &str = "Noto Sans";
 
 /// The family of the monospaced role.
 pub const MONO_FAMILY: &str = "JetBrains Mono";
+
+/// The font of names and titles that belong to the brand or to a scene, such
+/// as a window's title and a game's: `TextStyle::display().font(BRAND_FAMILY)`.
+/// Where the system has none, the interface's font stands in.
+pub const BRAND_FAMILY: &str = "Sora";
 
 /// The largest text size, in logical pixels. No screen shows a glyph
 /// larger, and a size from an app's data cannot ask the shaper and the
@@ -121,6 +127,11 @@ pub struct Options {
     /// The ranges of the text, in bytes, that have a weight other than its
     /// style's. One that does not begin and end on a character is ignored.
     pub weights: Vec<(Range<usize>, Weight)>,
+    /// How many columns, each as wide as a digit, there are from one tab
+    /// stop to the next, for text set as code: a tab ends at the next stop,
+    /// and the lines a wrapped line goes on in keep its indentation. `None`
+    /// sets the text as prose, where a tab is a space.
+    pub tab_stops: Option<NonZeroU8>,
 }
 
 impl Weight {

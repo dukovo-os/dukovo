@@ -20,13 +20,14 @@ use std::io::PipeWriter;
 use std::sync::Arc;
 
 use super::{Headless, refused};
-use crate::clipboard::serve;
+use crate::clipboard::{Bytes, serve};
 use crate::shell::{
     PICTURES_MOST, Panel, PanelKeyboard, PanelManner, PanelPlace, PictureOf, Pictured, Screen,
     ScreenId, ShellEvent, ShellRequest, check_place, edge,
 };
 use crate::{
-    Area, Event, PlatformError, PointerEvent, PointerKind, Role, Size, WindowId, WindowState,
+    Area, DragEvent, Event, PlatformError, PointerEvent, PointerKind, Role, Size, WindowId,
+    WindowState,
 };
 
 /// The most panels that windowd has on the screens.
@@ -64,7 +65,7 @@ impl Desk {
     fn write_copy(&self, kind: u32, pipe: &PipeWriter) -> Result<(), PlatformError> {
         let bytes = self.copied.iter().find(|(of, _)| *of == kind);
         let bytes = bytes.map_or_else(Arc::default, |(_, bytes)| Arc::clone(bytes));
-        serve(pipe.try_clone()?, bytes)?;
+        serve(pipe.try_clone()?, Bytes::Held(bytes))?;
         Ok(())
     }
 
@@ -90,10 +91,14 @@ impl Desk {
 }
 
 /// Whether `event` is something the person did, which the app can ask the
-/// window server something for.
+/// window server something for: a drag that they carry over it lets it bring
+/// a window up.
 fn is_an_act(event: &Event) -> bool {
     match event {
         Event::Key(_) | Event::Act { .. } | Event::Shell(ShellEvent::Key(_)) => true,
+        Event::Drag { event, .. } => {
+            matches!(event, DragEvent::Enter { .. } | DragEvent::Motion { .. })
+        }
         Event::Pointer(PointerEvent { kind, .. }) => matches!(kind, PointerKind::Button { .. }),
         _ => false,
     }

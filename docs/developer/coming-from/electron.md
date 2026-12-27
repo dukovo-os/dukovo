@@ -32,6 +32,8 @@ Written for Electron 45.
 | `setInterval` | `every`, `at` in `subscriptions` | Declared from state, not cleared by hand |
 | Files in `app.getPath('userData')` | `#[derive(Stored, Settings)]` | A typed struct, saved as TOML |
 | `dialog.showOpenDialog` | `FileRef`, `cx.choose_file(..)` | The answer comes back as a command |
+| `setDocumentEdited`, your own File menu | `App::documents`, `Document` | A window, a menu and saving for each file |
+| `webContents.print`, `printToPDF` | `cx.print(..)`, `pdf::write` | A view prints as it is, or your own pages |
 | A localization library | Fluent files, `t!` | Fluent is built in |
 | ARIA attributes | `.accessible_name(..)` | A button is named by its command |
 | Reload in the window | `#[dukui::preview]`, `dukovo preview` | Builds again as you save |

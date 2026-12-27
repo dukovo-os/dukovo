@@ -101,6 +101,17 @@ fn a_file_renamed_in_its_folder_is_still_the_same_file() {
 }
 
 #[test]
+fn a_part_of_a_file_ends_where_the_file_does() {
+    let folder = Folder::new();
+    let file = handed(&folder.file("log.txt", b"one two three"));
+    let part = |range| file.read_part_blocking(range).unwrap();
+    assert_eq!(part(4..7), b"two");
+    assert_eq!(part(8..100), b"three");
+    assert_eq!(part(100..200), b"");
+    assert_eq!(part(0..0), b"");
+}
+
+#[test]
 fn a_file_moved_away_is_read_through_its_handle_and_not_written() {
     let folder = Folder::new();
     let other = Folder::new();
@@ -120,6 +131,19 @@ fn a_file_saved_by_rename_is_the_new_file_at_its_path() {
     save_by_rename(&path, b"saved");
     assert_eq!(file.read_blocking().unwrap(), b"saved");
     assert_eq!(child.read_blocking().unwrap(), b"saved");
+}
+
+#[test]
+fn a_file_replaced_between_a_look_and_the_open_is_still_written() {
+    let folder = Folder::new();
+    let path = folder.file("a.txt", b"old");
+    let file = handed(&path);
+    let looked = fs::metadata(&path).unwrap();
+    save_by_rename(&path, b"new");
+    file.take(&path, &looked);
+    assert_eq!(file.read_blocking().unwrap(), b"new");
+    file.write_blocking(b"mine").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"mine");
 }
 
 #[test]

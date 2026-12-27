@@ -11,14 +11,13 @@
 //! `general`, `several`, `drive` and `rights` put the pages together, `front`
 //! the dialogs before them.
 
-mod access;
 mod checksum;
 mod drive;
-mod facts;
+mod earlier;
+pub(crate) mod facts;
 mod front;
 mod general;
-mod parts;
-mod people;
+pub(crate) mod parts;
 mod rights;
 mod several;
 mod work;
@@ -26,25 +25,27 @@ mod work;
 #[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use dukui::clipboard::{ClipboardData, PasteError};
 use dukui::prelude::*;
+use file_kit::earlier::{Back, Past, Version, Was};
 use file_kit::list::{Folder, Inside, Item, News};
 use file_kit::names;
+use file_kit::people::People;
 use file_kit::places::Where;
 use file_kit::work::{Docd, Failure, Step};
 
 use crate::asking::Asker;
 use crate::common::Common;
-use crate::look::Inset;
 use crate::paths;
 use crate::questions::Reply;
-use access::Bit;
+use earlier::Versions;
 use facts::Thing;
+use file_kit::access::Bit;
 use front::Front;
-use people::People;
-use rights::{PropertiesLevel, PropertiesWhom};
+pub use rights::{PropertiesLevel, PropertiesWhom};
 
 /// What the window is about.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,8 +59,19 @@ pub enum Of {
         /// The rows chosen there.
         items: Vec<Arc<Item>>,
     },
-    /// The folder, or the file, at this path.
-    Folder(String),
+    /// The folders and files at these paths.
+    Files(Vec<String>),
+}
+
+impl Of {
+    /// What is at `path`, which can be a drive's own folder.
+    #[must_use]
+    pub fn at(path: String, common: &Common) -> Of {
+        match common.top_of_drive(&path) {
+            Some(drive) => Of::Drive(drive.said.device.clone()),
+            None => Of::Files(vec![path]),
+        }
+    }
 }
 
 /// How large the window opens, in points: the same for whatever it is about,
@@ -84,6 +96,8 @@ pub enum PropertiesPage {
     General,
     /// Its owner and its access list.
     Rights,
+    /// What it was before.
+    Earlier,
 }
 
 /// The checksum of the file.
@@ -113,8 +127,8 @@ pub struct Read {
 /// The files of the accounts.
 #[derive(Clone, Debug)]
 struct Accounts {
-    passwd: String,
-    group: String,
+    passwd: PathBuf,
+    group: PathBuf,
 }
 
 /// The window.
@@ -143,6 +157,7 @@ pub struct Properties {
     /// The folders that [`Properties::inside`] was counted for.
     counted: Vec<file_work::plan::Seen>,
     sum: Sum,
+    versions: Versions,
     /// The sum that was on the clipboard as this one was asked for.
     copied: Option<String>,
     detailed: bool,
@@ -161,9 +176,10 @@ pub struct Properties {
 #[commands(prefix = "atlas-properties")]
 pub enum PropertiesCommand {
     /// Closes the window.
-    #[command(shortcut = "escape")]
+    #[command(not_scriptable, shortcut = "escape")]
     Close,
     /// Shows this page.
+    #[command(not_scriptable)]
     Show(PropertiesPage),
     /// The disk was read.
     #[command(internal)]
@@ -230,8 +246,10 @@ pub enum PropertiesCommand {
     #[command(internal)]
     PointedTo(Option<String>),
     /// Shows in Atlas what the link leads to.
+    #[command(not_scriptable)]
     ShowTarget,
     /// What a line of the list may do.
+    #[command(not_scriptable)]
     Level {
         /// Whom the line is about.
         whom: PropertiesWhom,
@@ -240,13 +258,16 @@ pub enum PropertiesCommand {
         value: PropertiesLevel,
     },
     /// Whether the file may be run as a program.
+    #[command(not_scriptable)]
     Run(bool),
     /// Whether changes go to everything inside the folder too.
+    #[command(not_scriptable)]
     Inside(bool),
     /// Folds the detailed rights out, or in.
     #[command(internal)]
     Detailed(bool),
     /// One of the nine detailed rights.
+    #[command(not_scriptable)]
     Bit {
         /// Which.
         bit: u64,
@@ -255,12 +276,16 @@ pub enum PropertiesCommand {
         value: bool,
     },
     /// Asks who is to be added to the list.
+    #[command(not_scriptable)]
     AddPerson,
     /// This one of those that can be added.
+    #[command(not_scriptable)]
     Pick(PropertiesWhom),
     /// Adds the one that was picked.
+    #[command(not_scriptable)]
     Add,
     /// Closes the dialog in front.
+    #[command(not_scriptable)]
     Cancel,
     /// Docd told of work with this number.
     #[command(internal)]
@@ -269,6 +294,7 @@ pub enum PropertiesCommand {
     #[command(internal)]
     Told(Result<(), Failure>),
     /// Ejects the drive, after the questions there may be.
+    #[command(not_scriptable)]
     Eject,
     /// An answer to the question in front.
     #[command(internal)]
@@ -277,15 +303,68 @@ pub enum PropertiesCommand {
     #[command(internal)]
     AskEmpty,
     /// Lets everyone here use the drive, or only the person.
+    #[command(not_scriptable)]
     Everyone(bool),
+    /// The versions of the file from before, or why they cannot be read.
+    #[command(internal)]
+    Versions(Result<Past<Version>, Text>),
+    /// Another version was chosen.
+    #[command(internal)]
+    PickVersion(SelectionChange<String>),
+    /// Puts the version that is chosen in the place of the file.
+    #[command(not_scriptable)]
+    PutVersionBack,
+    /// It goes back by this work.
+    #[command(internal)]
+    Return(Result<Back, Text>),
+    /// Shows what is in the version that is chosen.
+    #[command(not_scriptable)]
+    PreviewVersion,
+    /// That is this file, which is from before if it says when.
+    #[command(internal)]
+    ShowVersion(Option<Arc<Item>>, Option<Was>),
+    /// Asks for a folder to copy the version to that is chosen.
+    #[command(not_scriptable)]
+    CopyVersion,
+    /// The version at the path goes into this folder, if one was chosen.
+    #[command(internal)]
+    CopyVersionTo(String, Option<String>),
+    /// docd asked for this many names that the work with the number in its
+    /// list needs and that are taken.
+    #[command(internal)]
+    AskNames {
+        /// The number of the work.
+        job: u64,
+        /// How many names.
+        count: u64,
+        /// Whether docd has its answer.
+        is_answered: bool,
+    },
+    /// Undoes the act with this number.
+    #[command(not_scriptable)]
+    TakeBack(u64),
+    /// Opens the settings that say what is copied, and how often.
+    #[command(not_scriptable)]
+    StorageSettings,
 }
 
 impl Properties {
     /// The window about `of`, at `now`.
     pub fn window(common: Shared<Common>, of: Of, now: DateTime) -> Window<Properties> {
+        Properties::window_at(PropertiesPage::General, common, of, now)
+    }
+
+    /// The same, which opens with the page `page`.
+    pub fn window_at(
+        page: PropertiesPage,
+        common: Shared<Common>,
+        of: Of,
+        now: DateTime,
+    ) -> Window<Properties> {
         let docd = common.get().docd().clone();
         let accounts = Accounts { passwd: accounts::PASSWD.into(), group: accounts::GROUP.into() };
         let properties = Properties::new(common, of, now, docd, sysapi::process::uid(), accounts);
+        let properties = Properties { page, ..properties };
         Window::new(properties).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
     }
 
@@ -299,7 +378,7 @@ impl Properties {
     ) -> Properties {
         let subject = match of {
             Of::Drive(device) => Subject::Drive(device),
-            Of::Folder(path) => Subject::Files(vec![path]),
+            Of::Files(paths) => Subject::Files(paths),
             Of::Items { folder, items } => {
                 Subject::Files(items.iter().map(|item| item.path(&folder)).collect())
             }
@@ -321,6 +400,7 @@ impl Properties {
             inside: None,
             counted: Vec::new(),
             sum: Sum::Idle,
+            versions: Versions::default(),
             copied: None,
             detailed: false,
             everything_inside: false,
@@ -361,8 +441,8 @@ impl Properties {
         let (paths, accounts) = (self.paths(), self.accounts.clone());
         let home = self.common.get().places().home().to_owned();
         let trash = match &self.subject {
-            Subject::Drive(device) => self.trash_folder(device),
-            Subject::Files(_) => None,
+            Subject::Drive(device) => self.trash_folders(device),
+            Subject::Files(_) => Vec::new(),
         };
         let work = move || {
             let folder = match &paths[..] {
@@ -373,7 +453,7 @@ impl Properties {
                 beside: folder.map_or_else(Vec::new, facts::beside),
                 things: facts::read(&paths, &home),
                 people: People::read(&accounts.passwd, &accounts.group),
-                trash: trash.map_or(Some(0), |folder| paths::taken(vec![folder], paths::SOON)),
+                trash: paths::taken(trash, paths::SOON),
             })
         };
         cx.spawn_blocking(work, PropertiesCommand::Read);
@@ -390,6 +470,7 @@ impl Properties {
             self.sum = Sum::Idle;
         }
         self.count_folders(cx);
+        self.read_versions(cx);
         if std::mem::take(&mut self.stale) {
             self.read_again(cx);
         }
@@ -463,17 +544,16 @@ impl Properties {
     fn content(&self) -> Element<PropertiesCommand> {
         let general = || self.page_of(|| self.general());
         let rights = || self.page_of(|| self.rights());
-        let tabs = tabs(
-            &self.page,
-            PropertiesCommand::Show,
-            [
-                tab(t!("properties-page-general"), general),
-                tab(t!("properties-page-rights"), rights),
-            ],
-        );
+        let earlier = || self.framed(self.shown(|| self.earlier_page()).height(Length::Fill));
+        let pages = [
+            tab(t!("properties-page-general"), general),
+            tab(t!("properties-page-rights"), rights),
+            tab(t!("properties-page-earlier"), earlier).only_if(self.has_versions()),
+        ];
+        let tabs = tabs(&self.page, PropertiesCommand::Show, pages);
         let tabs = tabs.height(Length::Fill);
-        let top = Inset { top: 8.0, end: 0.0, bottom: 0.0, start: 0.0 };
-        col![top.around(tabs).height(Length::Fill), foot()].spacing(0.0)
+        let top = Inset::default().top(8.0);
+        col![tabs.padding(top).height(Length::Fill), foot()].spacing(0.0)
     }
 
     /// A page with what it has to say first, which scrolls.
@@ -481,18 +561,30 @@ impl Properties {
         &self,
         page: impl FnOnce() -> Element<PropertiesCommand>,
     ) -> Element<PropertiesCommand> {
+        scroll(self.framed(self.shown(page))).into_element().height(Length::Fill)
+    }
+
+    /// `content` with room around it, and over it what was not done.
+    fn framed(&self, content: Element<PropertiesCommand>) -> Element<PropertiesCommand> {
         let trouble =
             self.trouble.clone().map(|why| info_bar(InfoKind::Warning, why).into_element());
-        let content = match &self.read {
+        let inside = content.padding(Inset::of(13.0, 16.0));
+        col![trouble, inside].spacing(0.0).width(Length::Fill)
+    }
+
+    /// What `page` says of the files, once they are read and if they are
+    /// there.
+    fn shown(
+        &self,
+        page: impl FnOnce() -> Element<PropertiesCommand>,
+    ) -> Element<PropertiesCommand> {
+        match &self.read {
             None => Element::empty(),
             Some(read) if read.things.is_empty() && !matches!(self.subject, Subject::Drive(_)) => {
                 status_page("dialog-warning", t!("atlas-properties-gone")).into_element()
             }
             Some(_) => page(),
-        };
-        let inside = Inset { top: 13.0, end: 16.0, bottom: 13.0, start: 16.0 }.around(content);
-        let inside = col![trouble, inside].spacing(0.0).width(Length::Fill);
-        scroll(inside).into_element().height(Length::Fill)
+        }
     }
 
     fn run_more(&mut self, command: PropertiesCommand, cx: &mut Cx<Properties>) {
@@ -517,6 +609,21 @@ impl Properties {
             PropertiesCommand::Reply(reply) => self.replied(&reply, cx),
             PropertiesCommand::AskEmpty => self.ask_empty(),
             PropertiesCommand::Everyone(everyone) => self.set_everyone(everyone, cx),
+            PropertiesCommand::Versions(found) => self.take_versions(found),
+            PropertiesCommand::PickVersion(change) => self.pick_version(change),
+            PropertiesCommand::PutVersionBack => self.put_version_back(cx),
+            PropertiesCommand::Return(back) => self.return_version(back, cx),
+            PropertiesCommand::PreviewVersion => self.preview_version(cx),
+            PropertiesCommand::ShowVersion(item, was) => self.show_version(item, was, cx),
+            PropertiesCommand::CopyVersion => self.ask_version_goal(cx),
+            PropertiesCommand::CopyVersionTo(path, to) => self.copy_version(path, to, cx),
+            PropertiesCommand::AskNames { job, count, is_answered } => {
+                if !is_answered {
+                    self.ask_names(job, count, cx);
+                }
+            }
+            PropertiesCommand::TakeBack(act) => self.take_back(act, cx),
+            PropertiesCommand::StorageSettings => self.storage_settings(),
             _ => {}
         }
     }
@@ -539,7 +646,10 @@ impl Component for Properties {
     fn run(&mut self, command: PropertiesCommand, cx: &mut Cx<Properties>) {
         match command {
             PropertiesCommand::Close => cx.close_window(),
-            PropertiesCommand::Show(page) => self.page = page,
+            PropertiesCommand::Show(page) => {
+                self.page = page;
+                self.read_versions(cx);
+            }
             PropertiesCommand::Read(read) => self.take(*read, cx),
             PropertiesCommand::Folder(news) => {
                 if let Some(watch) = &mut self.watch {
@@ -595,6 +705,7 @@ impl Component for Properties {
             PropertiesCommand::AddPerson if self.to_add().is_empty() => {
                 Some(t!("atlas-properties-nobody-to-add"))
             }
+            PropertiesCommand::PutVersionBack => self.cannot_put_version_back(),
             _ => None,
         };
         why.map_or_else(CommandState::available, CommandState::unavailable)

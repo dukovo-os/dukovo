@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Reading picture files: PNG, JPEG, GIF, WebP and SVG (section 22.5 of
-//! the DukUI design).
+//! Reading picture files: PNG, JPEG, GIF, WebP, SVG, TIFF, BMP, ICO and
+//! QOI (section 22.5 of the DukUI design).
 //!
 //! A file is first known by its signature, then its header is checked
 //! against [`Limits`] before any pixel buffer is made, so a file that
@@ -17,7 +17,7 @@
 //! Rust, and SVG is drawn without scripts, animation, or any file or link
 //! it names.
 
-use std::io::{BufRead, Cursor, Seek};
+use std::io::{BufRead, Cursor, Read, Seek};
 use std::num::NonZeroU64;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
@@ -25,6 +25,7 @@ use std::sync::Arc;
 use super::exif;
 use super::scale::{Orientation, Pixels};
 use super::{Alpha, Image, ImageError, Profile};
+use super::{bmp, ico, qoi, tiff_file};
 
 mod svg;
 mod webp;
@@ -66,6 +67,15 @@ pub enum Format {
     WebP,
     /// SVG, drawn without scripts, animation or outside files.
     Svg,
+    /// TIFF, its first page.
+    Tiff,
+    /// Windows' bitmap.
+    Bmp,
+    /// Windows' icon or cursor, which holds a picture in several sizes; its
+    /// size is the largest of them.
+    Ico,
+    /// QOI, "Quite OK Image".
+    Qoi,
 }
 
 /// What a file says about its picture before any pixel is decoded.
@@ -78,6 +88,13 @@ pub struct Header {
 }
 
 impl Header {
+    /// The header of a still picture of `width` by `height` that is drawn
+    /// and comes from no file, as a page is before it is printed.
+    #[must_use]
+    pub fn still(width: u16, height: u16) -> Header {
+        Header { format: Format::Png, width: width.max(1), height: height.max(1), animated: false }
+    }
+
     /// The file's format.
     #[must_use]
     pub fn format(&self) -> Format {
@@ -192,8 +209,28 @@ pub fn probe(bytes: &[u8]) -> Result<Header, ImageError> {
             let (width, height) = svg_size(size.width(), size.height(), None);
             (width, height, false)
         }
+        Format::Tiff => still(tiff_file::size(Cursor::new(bytes))?),
+        Format::Bmp => still(bmp::size(bytes)?),
+        Format::Ico => still(ico::size(bytes)?),
+        Format::Qoi => still(qoi::size(bytes)?),
     };
     Ok(Header { format, width, height, animated })
+}
+
+/// Reads the header of the TIFF file `file`, as [`probe`] does, without
+/// holding the file.
+///
+/// # Errors
+///
+/// As [`probe`].
+pub fn probe_tiff(file: impl Read + Seek) -> Result<Header, ImageError> {
+    let (width, height) = tiff_file::size(file)?;
+    Ok(Header { format: Format::Tiff, width, height, animated: false })
+}
+
+/// A header's size and whether it moves, of a format that never does.
+fn still((width, height): (u16, u16)) -> (u16, u16, bool) {
+    (width, height, false)
 }
 
 impl Image {
@@ -217,6 +254,54 @@ impl Image {
     /// As [`probe`].
     pub fn decode_within(bytes: &[u8], width: u16, height: u16) -> Result<Image, ImageError> {
         decode(bytes, Some((width.max(1), height.max(1))))
+    }
+
+    /// The picture of `width` by `height` pixels that `rgba` holds, straight
+    /// alpha and row after row, at the size [`Image::decode_within`] would
+    /// give it: what another crate decoded, shrunk without being copied
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// [`ImageError::Empty`] where a side is 0, and [`ImageError::Length`]
+    /// where `rgba` is not 4 bytes a pixel.
+    pub fn from_rgba_within(
+        width: u16,
+        height: u16,
+        rgba: Vec<u8>,
+        within: (u16, u16),
+    ) -> Result<Image, ImageError> {
+        if width == 0 || height == 0 {
+            return Err(ImageError::Empty);
+        }
+        let (width, height) = (usize::from(width), usize::from(height));
+        let expected = width * height * 4;
+        if rgba.len() != expected {
+            return Err(ImageError::Length { expected, actual: rgba.len() });
+        }
+        let pixels = Pixels { width, height, bytes: rgba };
+        let orientation = Orientation::Upright;
+        let decoded =
+            Decoded { pixels, alpha: Alpha::Straight, orientation, profile: Profile::Srgb };
+        decoded.into_image(Some((within.0.max(1), within.1.max(1))))
+    }
+
+    /// Decodes the TIFF file `file` as [`Image::decode_within`] does, a strip
+    /// or tile at a time, so that a file larger than memory can be shown. No
+    /// more than `room` bytes are taken for the pixels at their own size and
+    /// for what is read at once.
+    ///
+    /// # Errors
+    ///
+    /// As [`probe`], with [`ImageError::TooLarge`] for a file that needs more
+    /// than `room`.
+    pub fn decode_tiff_within(
+        file: impl Read + Seek,
+        width: u16,
+        height: u16,
+        room: usize,
+    ) -> Result<Image, ImageError> {
+        tiff_file::decode(file, room)?.into_image(Some((width.max(1), height.max(1))))
     }
 }
 
@@ -261,6 +346,11 @@ pub(super) fn decode(bytes: &[u8], within: Option<(u16, u16)>) -> Result<Image, 
         }
         Format::WebP => decode_webp(bytes)?,
         Format::Svg => return unless_it_panics(|| decode_svg(bytes, within)),
+        // The caller holds the file and the limits bound the pixels.
+        Format::Tiff => tiff_file::decode(Cursor::new(bytes), usize::MAX)?,
+        Format::Bmp => bmp::decode(bytes)?,
+        Format::Ico => ico::decode(bytes, within)?,
+        Format::Qoi => qoi::decode(bytes)?,
     };
     decoded.into_image(within)
 }
@@ -281,6 +371,18 @@ pub(super) fn sniff(bytes: &[u8]) -> Result<Format, ImageError> {
     }
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         return Ok(Format::WebP);
+    }
+    if tiff_file::is_one(bytes) {
+        return Ok(Format::Tiff);
+    }
+    if bytes.starts_with(b"qoif") {
+        return Ok(Format::Qoi);
+    }
+    if bmp::is_one(bytes) {
+        return Ok(Format::Bmp);
+    }
+    if ico::is_one(bytes) {
+        return Ok(Format::Ico);
     }
     if needs_extra_codecs(bytes) {
         return Err(ImageError::ExtraCodecs);
@@ -494,7 +596,7 @@ fn into_rgba(
     Ok(buffer)
 }
 
-fn decode_png(bytes: &[u8]) -> Result<Decoded, ImageError> {
+pub(super) fn decode_png(bytes: &[u8]) -> Result<Decoded, ImageError> {
     let mut reader = png_reader(Cursor::new(bytes))?;
     let info = reader.info();
     let (width, height) = checked(info.width, info.height, Limits::PIXELS)?;

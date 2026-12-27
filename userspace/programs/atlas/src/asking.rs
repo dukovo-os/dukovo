@@ -11,6 +11,7 @@
 //! of it is told by the window that it was asked from, and with a
 //! notification if that is closed.
 
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Weak};
 
 use dukui::{Text, t};
@@ -47,6 +48,14 @@ impl By {
 impl PartialEq for By {
     fn eq(&self, other: &By) -> bool {
         self.0.ptr_eq(&other.0)
+    }
+}
+
+impl Eq for By {}
+
+impl Hash for By {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_ptr().hash(state);
     }
 }
 
@@ -194,6 +203,7 @@ mod tests {
             first: "a".into(),
             from: Some("/users/dana".into()),
             to: Some(to.into()),
+            client: None,
         };
         Row {
             doing,

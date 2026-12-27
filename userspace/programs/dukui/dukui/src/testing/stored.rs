@@ -35,7 +35,7 @@ impl TestApp {
         assert!(self.engine.is_none(), "`set_stored` comes before the app starts");
         let tree = Tree::that_reads_back(&value)
             .unwrap_or_else(|why| panic!("{} is not stored: {why}", T::NAME));
-        let written = self.disk::<T>().write(tree, &[]);
+        let written = self.disk::<T>().write(tree, &[], crate::system::today());
         written.unwrap_or_else(|why| panic!("{} is not stored: {why}", T::NAME));
     }
 
@@ -52,7 +52,7 @@ impl TestApp {
         let disk = self.disk::<T>();
         let loaded = disk.load(|value: &T| Tree::of(value).unwrap_or(Tree::List(Vec::new())));
         assert!(
-            loaded.set_aside.is_none() && !disk.is_left_alone(),
+            loaded.set_aside.is_none() && disk.why_left_alone().is_none(),
             "{}.toml cannot be read as a {}",
             T::NAME,
             std::any::type_name::<T>()
@@ -60,13 +60,16 @@ impl TestApp {
         loaded.value.unwrap_or_default()
     }
 
-    /// Has every write of a stored file fail as `kind`, or succeed again.
+    /// Has every write of a stored file fail as `kind`, or succeed again:
+    /// those of the app's stored models and of `cx.write_stored`.
     pub fn fail_stored_writes(&mut self, kind: impl Into<Option<FileErrorKind>>) {
         self.start();
-        self.engine_mut().host.runtime_mut().store().refuse(kind.into());
+        let kind = kind.into();
+        self.engine_mut().host.runtime_mut().store().refuse(kind);
+        crate::context::refuse_writes(kind);
     }
 
     fn disk<T: StoredFile>(&self) -> Disk {
-        Disk::new(self.data.path().join(format!("{}.toml", T::NAME)))
+        Disk::of::<T>(self.data.path())
     }
 }

@@ -14,8 +14,8 @@
 use std::time::Duration;
 
 use dukui_platform::{
-    Button, CursorShape, DragEvent, DropEffect, Event, Modifiers, PlatformError, PointerEvent,
-    PointerKind, Size, WindowId,
+    Button, CursorShape, DragEnd, DragEvent, DropEffect, Event, Modifiers, PlatformError,
+    PointerEvent, PointerKind, Size, WindowId,
 };
 use window_frame::{Bar, Button as Knob, Edge, Layout, Margins, Part, Shape};
 
@@ -547,7 +547,7 @@ impl Server {
     /// Ends the app's drag with nothing dropped, and says so if `told`.
     pub fn end_drag(&mut self, told: bool) {
         if self.pointer.drag.take().is_some() && told {
-            self.events.push(Event::DragEnded { dropped: false });
+            self.events.push(Event::DragEnded(DragEnd::Nowhere));
         }
     }
 
@@ -572,8 +572,11 @@ impl Server {
         }
         if let Some(window) = over {
             let (x, y) = self.place_on(window);
-            let event =
-                if before == over { DragEvent::Motion { x, y } } else { DragEvent::Enter { x, y } };
+            let event = if before == over {
+                DragEvent::Motion { x, y }
+            } else {
+                DragEvent::Enter { x, y, from: None }
+            };
             self.events.push(Event::Drag { window, event });
         }
     }
@@ -593,7 +596,8 @@ impl Server {
             }
             (None, None) => {}
         }
-        self.events.push(Event::DragEnded { dropped: dropped.is_some() });
+        let end = if dropped.is_some() { DragEnd::Here } else { DragEnd::Nowhere };
+        self.events.push(Event::DragEnded(end));
         self.pointer.grip = Grip::None;
         self.hover();
     }

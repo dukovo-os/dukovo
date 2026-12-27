@@ -1985,7 +1985,9 @@ export CARGO_ENCODED_RUSTFLAGS='--sysroot={rust}'"$us"-Zunstable-options{remaps}
 export CARGO_TARGET_X86_64_UNKNOWN_RADIX_LINKER='{cc}'
 export CC_x86_64_unknown_radix='{cc}'
 export AR_x86_64_unknown_radix='{ar}'
-export CFLAGS_x86_64_unknown_radix=-O2
+# tree-sitter's own endian.h knows the systems that have one by name, and
+# asks this of the others (ADR 1358).
+export CFLAGS_x86_64_unknown_radix='-O2 -DHAVE_ENDIAN_H'
 export CARGO_FUTURE_INCOMPAT_REPORT_FREQUENCY=never
 exec cargo "$command" "$@"
 "#,

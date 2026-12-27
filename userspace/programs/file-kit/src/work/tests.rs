@@ -3,6 +3,10 @@
 
 //! The client, against a docd that is played.
 
+use std::time::Duration;
+
+use file_work::apps::{self, Choose, Choosing, Manage, Refused};
+use file_work::archive::Unpack;
 use file_work::ask::{
     Answer, Ask, Back, Doing, End, Items, OPEN_MAX, Refusal, Row, Say, Saying, State,
 };
@@ -16,7 +20,7 @@ use crate::places::Places;
 use crate::scratch::{next, said};
 
 fn doing(id: u64, act: Act) -> Doing {
-    Doing { id, act, count: 1, first: "a".into(), from: None, to: None }
+    Doing { id, act, count: 1, first: "a".into(), from: None, to: None, client: None }
 }
 
 /// `done` files were done, and `left` were left out.
@@ -34,7 +38,8 @@ fn ended(done: u64, left: u64) -> Ended {
 }
 
 fn end(done: u64) -> Box<End> {
-    Box::new(End { act: Some(1), ended: ended(done, 0), left: Vec::new(), made: Vec::new() })
+    let (left, made, went) = (Vec::new(), Vec::new(), Vec::new());
+    Box::new(End { act: Some(1), ended: ended(done, 0), left, made, went })
 }
 
 fn row(id: u64, state: State) -> Row {
@@ -51,11 +56,34 @@ fn row(id: u64, state: State) -> Row {
 }
 
 fn left(path: &str, why: Why) -> Left {
-    Left { path: path.into(), to: None, why }
+    Left { path: path.into(), to: None, why, entry: None }
 }
 
 fn copies(count: usize, path: &str) -> Vec<Item> {
     (0..count).map(|n| Item::going(format!("/{n}{path}"), "/b")).collect()
+}
+
+#[test]
+fn a_chooser_waits_for_what_it_is_to_show_and_hears_when_nobody_waits() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let mut waits = docd.choosing(7);
+    played.accept();
+    assert_eq!(waits.wait(Duration::from_millis(1)), None, "docd has not said it");
+    let choose = Choose {
+        how: apps::How::One,
+        kinds: Vec::new(),
+        title: None,
+        window: "cards".into(),
+        folder: None,
+    };
+    let asked = Choosing { choose, app: None, folder: None };
+    let id = played.asked_for(&Ask::Manage(Manage::Choosing { chooser: 7 }));
+    played.answer(id, Answer::App(apps::Answer::Choosing(Box::new(asked.clone()))));
+    assert_eq!(waits.wait(Duration::from_secs(20)), Some(asked));
+    let mut waits = waits.with_end();
+    played.answer(id, Answer::App(apps::Answer::Refused(Refused::NotAllowed)));
+    assert_eq!(next(&mut waits), None);
 }
 
 #[test]
@@ -128,6 +156,30 @@ fn who_asked_is_told_each_time_that_the_job_waits_for_an_answer_about_names() {
     assert_eq!(next(&mut told), Step::Names { job: 3, count: 1 });
     assert_eq!(next(&mut told), Step::Names { job: 3, count: 1 });
     assert_eq!(next(&mut told), Step::Ended(end(5)));
+}
+
+#[test]
+fn who_asked_is_told_once_that_the_job_waits_for_a_password() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let _jobs = docd.jobs();
+    played.accept();
+    let list = played.asked_for(&Ask::Jobs);
+    played.answer(list, Answer::Jobs(Group { rows: Vec::new(), more: false }));
+    let mut told = docd.act(Act::Unpack(Unpack::default()), copies(1, ""));
+    let asked = played.asked().id;
+    played.answer(asked, Answer::Job(3));
+    let locked = |wrong| State::Locked { path: "/a.zip".into(), wrong };
+    // Until it has the right one, the window that asks stays.
+    for state in [locked(false), locked(true), State::Running, locked(false)] {
+        played.answer(list, Answer::Row(Box::new(row(3, state))));
+    }
+    played.answer(asked, Answer::Ended(end(1)));
+    assert_eq!(next(&mut told), Step::Job(3));
+    assert_eq!(next(&mut told), Step::GoesOn);
+    assert_eq!(next(&mut told), Step::Locked { job: 3 });
+    assert_eq!(next(&mut told), Step::Locked { job: 3 });
+    assert_eq!(next(&mut told), Step::Ended(end(1)));
 }
 
 #[test]
@@ -371,6 +423,21 @@ fn the_list_of_jobs_follows_and_says_how_far_all_are() {
 }
 
 #[test]
+fn a_list_that_is_as_it_was_is_no_change() {
+    let mut jobs = Jobs::default();
+    assert!(!jobs.hear(JobsNews::All(Vec::new())), "most of the time there are none");
+    assert!(jobs.hear(JobsNews::All(vec![row(1, State::Running)])));
+    assert!(!jobs.hear(JobsNews::All(vec![row(1, State::Running)])));
+    assert!(!jobs.hear(JobsNews::Row(Box::new(row(1, State::Running)))));
+    assert!(jobs.hear(JobsNews::Row(Box::new(row(1, State::Waiting)))));
+    assert!(jobs.hear(JobsNews::Off(1)));
+    assert!(!jobs.hear(JobsNews::Off(1)));
+    assert!(jobs.hear(JobsNews::Off(2)), "it is known to be over from now on");
+    assert!(jobs.hear(JobsNews::Away));
+    assert!(!jobs.hear(JobsNews::Away));
+}
+
+#[test]
 fn a_job_that_is_off_the_list_is_told_from_one_that_is_not_on_it_yet() {
     let mut jobs = Jobs::default();
     assert!(!jobs.is_off(1));
@@ -382,6 +449,8 @@ fn a_job_that_is_off_the_list_is_told_from_one_that_is_not_on_it_yet() {
     assert!(!jobs.is_off(5));
     jobs.hear(JobsNews::Off(5));
     assert!(jobs.is_off(5));
+    jobs.hear(JobsNews::Off(7));
+    assert!(jobs.is_off(7), "it was over before this program asked");
     jobs.hear(JobsNews::Away);
     assert!(!jobs.is_off(5), "the next docd counts for itself");
 }
@@ -400,6 +469,8 @@ fn what_is_done_and_what_was_left_out_is_said_in_words() {
     let trashed = act(Act::Trash, 1, None);
     assert_eq!(said(&words::done(&trashed, &places)), "a.txt moved to the Trash");
     assert_eq!(said(&words::undo(&trashed)), "Undo moving a.txt to the Trash");
+    let by_client = Doing { client: Some("Helper".into()), ..trashed };
+    assert_eq!(said(&words::undo(&by_client)), "Undo moving a.txt to the Trash (Helper)");
     let some = |left: Vec<Left>| End { left, ended: ended(212, 2), ..*end(0) };
     let left = |why| self::left("/a", why);
     let words = |end: &End| said(&words::ended(&copied, end, &places));

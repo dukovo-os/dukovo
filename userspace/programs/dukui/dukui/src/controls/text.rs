@@ -13,17 +13,30 @@
 //! is set in the person's first, so a Chinese character takes the face
 //! their language writes it in. The screen reader moves through the text
 //! line by line, a run each.
+//!
+//! The numbers of a `.rolling()` text count to their new values (`rolling`).
+//! The room it takes and what the screen reader has are those of the values
+//! it counts to, from the first moment.
+
+mod rolling;
+#[cfg(test)]
+mod rolling_tests;
 
 use std::any::Any;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
+use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
-use dukui_text::{Direction, Laid, Options, TextAlign, TextStyle, Truncate, Weight};
+use dukui_text::{
+    BRAND_FAMILY, Direction, Laid, Numerals, Options, TextAlign, TextStyle, Truncate, Weight,
+};
 use dukui_tokens::Token;
 
+use self::rolling::Count;
 use super::look::{text_options, underline};
 use crate::Text;
 use crate::access::{self, Role, TextRun};
@@ -35,6 +48,10 @@ use crate::widget::{
 };
 use crate::window_tree::env::Env;
 
+/// How large the name of a page is, and of one that is the whole window.
+const TITLE: f32 = 26.0;
+const LARGE_TITLE: f32 = 38.0;
+
 /// Says how a range of a text from the person's data is marked (section 14.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -42,7 +59,8 @@ pub enum Mark {
     Strong,
     /// Slanted: a title, a word of another language.
     Emphasis,
-    /// On the find ground: the letters that matched a search.
+    /// On the find ground, or with a line under it in high contrast: the
+    /// letters that matched a search.
     Highlight,
     /// With a line under it: the letters that matched a search, in a row
     /// that has a ground of its own when it is chosen.
@@ -53,40 +71,28 @@ pub enum Mark {
     Code,
 }
 
-/// Which text token a role draws in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
-    Body,
-    Instruction,
-    Category,
-    Caption,
-    Link,
-}
-
-impl Tone {
-    fn token(self) -> Token {
-        match self {
-            Tone::Body => Token::Text,
-            Tone::Instruction => Token::Instruction,
-            Tone::Category => Token::Category,
-            Tone::Caption => Token::Muted,
-            Tone::Link => Token::Link,
-        }
-    }
-}
-
 /// What a text is, as the view describes it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WordsKind {
     text: Text,
     style: TextStyle,
-    tone: Tone,
+    color: Token,
     level: Option<u8>,
     options: Options,
     marks: Vec<(Range<usize>, Mark)>,
     /// The color of the texts that a message is filled in with, where it is
     /// not that of the rest.
     filled_in: Option<Token>,
+    /// Whether those texts are bold.
+    filled_in_strong: bool,
+    rolling: Option<Rolling>,
+}
+
+/// How the numbers of a text count.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rolling {
+    /// The number they count from when the text appears, if they do then.
+    from: Option<f64>,
 }
 
 impl WordsKind {
@@ -107,86 +113,111 @@ pub fn text(words: impl Into<Text>) -> Words {
     let kind = WordsKind {
         text: words.into(),
         style: TextStyle::body(),
-        tone: Tone::Body,
+        color: Token::Text,
         level: None,
         options: Options::default(),
         marks: Vec::new(),
         filled_in: None,
+        filled_in_strong: false,
+        rolling: None,
     };
     Words(kind, MadeAt::here())
 }
 
 impl Words {
-    fn role(mut self, style: TextStyle, tone: Tone, level: Option<u8>) -> Words {
+    fn role(mut self, style: TextStyle, color: Token, level: Option<u8>) -> Words {
         self.0.style = style;
-        self.0.tone = tone;
+        self.0.color = color;
         self.0.level = level;
         self
+    }
+
+    /// The name of a page at its top, in the brand's face (26), a heading of
+    /// level 1 for the screen reader. The parts of the page have a
+    /// [`subheading`](Words::subheading).
+    #[must_use]
+    pub fn title(self) -> Words {
+        self.role(TextStyle::display().font(BRAND_FAMILY).size(TITLE), Token::Text, Some(1))
+    }
+
+    /// The same, larger (38), for the page that is the whole window, such as
+    /// where a game begins.
+    #[must_use]
+    pub fn large_title(self) -> Words {
+        self.role(TextStyle::display().font(BRAND_FAMILY).size(LARGE_TITLE), Token::Text, Some(1))
+    }
+
+    /// The name of a part of a page: the body's size, semibold, a heading of
+    /// level 2 for the screen reader.
+    #[must_use]
+    pub fn subheading(self) -> Words {
+        self.role(TextStyle::body().weight(Weight::Semibold), Token::Text, Some(2))
     }
 
     /// The main words of a page or a dialog: 16 points high and blue, a
     /// heading of level 1 for the screen reader.
     #[must_use]
     pub fn heading(self) -> Words {
-        self.role(TextStyle::heading(), Tone::Instruction, Some(1))
+        self.role(TextStyle::heading(), Token::Instruction, Some(1))
     }
 
     /// The main instruction as a heading of `level`, from 1, for the
     /// deeper headings of long pages.
     #[must_use]
     pub fn heading_level(self, level: u8) -> Words {
-        self.role(TextStyle::heading(), Tone::Instruction, Some(level.max(1)))
+        self.role(TextStyle::heading(), Token::Instruction, Some(level.max(1)))
     }
 
     /// A group header (15/20).
     #[must_use]
     pub fn group_header(self) -> Words {
-        self.role(TextStyle::group_header(), Tone::Instruction, None)
+        self.role(TextStyle::group_header(), Token::Instruction, None)
     }
 
     /// A category heading (15/20 semibold).
     #[must_use]
     pub fn category(self) -> Words {
-        self.role(TextStyle::category(), Tone::Category, None)
+        self.role(TextStyle::category(), Token::Category, None)
     }
 
     /// A caption (12/16) in the muted color.
     #[must_use]
     pub fn caption(self) -> Words {
-        self.role(TextStyle::caption(), Tone::Caption, None)
+        self.role(TextStyle::caption(), Token::Muted, None)
     }
 
     /// The color of a link, in the size it has: for words inside something
     /// that is pressed as a whole.
     #[must_use]
     pub fn link(mut self) -> Words {
-        self.0.tone = Tone::Link;
+        self.0.color = Token::Link;
         self
     }
 
     /// The same words in the muted color, for what stands beside what
     /// matters more.
-    pub(crate) fn muted(mut self) -> Words {
-        self.0.tone = Tone::Caption;
+    #[must_use]
+    pub fn muted(mut self) -> Words {
+        self.0.color = Token::Muted;
         self
     }
 
     /// Code and fixed-width text (12/18 in the mono family).
     #[must_use]
     pub fn mono(self) -> Words {
-        self.role(TextStyle::mono(), Tone::Body, None)
+        self.role(TextStyle::mono(), Token::Text, None)
     }
 
     /// A large number on its own (32/40 light).
     #[must_use]
     pub fn display(self) -> Words {
-        self.role(TextStyle::display(), Tone::Body, None)
+        self.role(TextStyle::display(), Token::Text, None)
     }
 
     /// A style of the app's own, for its own content.
     #[must_use]
     pub fn style(self, style: TextStyle) -> Words {
-        self.role(style, Tone::Body, None)
+        self.role(style, Token::Text, None)
     }
 
     /// Ends a long line with an ellipsis instead of wrapping it.
@@ -242,12 +273,66 @@ impl Words {
         self
     }
 
+    /// Draws the text in the color `token`, in the style it has: red for a
+    /// name that cannot be given, amber for a drive that is nearly full. The
+    /// words have to say it too, since a color alone tells nothing to many.
+    /// A role that is set after this has its own color.
+    #[must_use]
+    pub fn color(mut self, token: Token) -> Words {
+        self.0.color = token;
+        self
+    }
+
     /// Draws the texts that the message is filled in with, such as the names
     /// of files and places, in the color `token`, wherever a translation puts
     /// them. Its numbers stay in the color of the rest.
     #[must_use]
     pub fn filled_in(mut self, token: Token) -> Words {
         self.0.filled_in = Some(token);
+        self
+    }
+
+    /// Draws the texts that the message is filled in with in bold, wherever a
+    /// translation puts them, as the names in a sentence that a person checks
+    /// before they go on. Its numbers stay as the rest.
+    #[must_use]
+    pub fn filled_in_strong(mut self) -> Words {
+        self.0.filled_in_strong = true;
+        self
+    }
+
+    /// Has the numbers in the text count to their new values when a view
+    /// changes them, as a score does:
+    ///
+    /// ```
+    /// use dukui::format::number;
+    /// use dukui::prelude::*;
+    ///
+    /// fn score<C>(points: u32) -> Element<C> {
+    ///     text(number(points)).display().rolling().into_element()
+    /// }
+    /// ```
+    ///
+    /// The text can be a message with words round its numbers, whose plurals
+    /// follow the count. It counts for six tenths of a second at the most,
+    /// and a small change sooner. Text whose words change too, such as from
+    /// one player's points to another's, shows the new ones at once.
+    ///
+    /// Its digits are all as wide as each other, and it takes the room of
+    /// the new number from the start, so nothing beside it moves on the way.
+    /// The screen reader has the new number at once, and never one on the
+    /// way to it. Where the person reduces motion, nothing counts.
+    #[must_use]
+    pub fn rolling(mut self) -> Words {
+        self.0.rolling.get_or_insert(Rolling { from: None });
+        self
+    }
+
+    /// As [`Words::rolling`], and has the numbers count from `start` when
+    /// the text appears: `.rolling_from(0)` for the results of a game.
+    #[must_use]
+    pub fn rolling_from(mut self, start: impl Into<f64>) -> Words {
+        self.0.rolling = Some(Rolling { from: Some(start.into()) });
         self
     }
 }
@@ -278,9 +363,21 @@ struct WordsWidget {
     string: String,
     /// The translations `string` was formatted in.
     translations: Rc<Translations>,
-    /// Where in `string` the texts are that have a color of their own.
+    /// Where in `string` the texts are that have a color or a weight of
+    /// their own.
     filled_in: Vec<Range<usize>>,
     laid: Option<Arc<Laid>>,
+    /// Where its numbers are on their way to those of `kind`, and what they
+    /// look like there.
+    count: Option<Count>,
+    counted: Option<Counted>,
+}
+
+/// A text whose numbers are on their way, laid out.
+struct Counted {
+    filled_in: Vec<Range<usize>>,
+    length: usize,
+    laid: Arc<Laid>,
 }
 
 impl WordsWidget {
@@ -289,22 +386,88 @@ impl WordsWidget {
         check_marks(&string, &kind.marks);
         let filled_in = filled_in(&kind, &string, env);
         let translations = Rc::clone(&env.translations);
-        WordsWidget { kind, string, translations, filled_in, laid: None }
+        let start = kind.rolling.and_then(|rolling| rolling.from);
+        let count = start
+            .filter(|_| !env.reduce_motion)
+            .and_then(|start| Count::new(rolling::with_numbers(&kind.text, start), &kind.text));
+        WordsWidget { kind, string, translations, filled_in, laid: None, count, counted: None }
+    }
+
+    /// The numbers' way from what shows to those of `text`, for a text that
+    /// counts them.
+    fn count_to(&self, text: &Text, rolling: Option<Rolling>, env: &Env) -> Option<Count> {
+        rolling.filter(|_| !env.reduce_motion)?;
+        let shown = self.count.as_ref().map_or_else(|| self.kind.text.clone(), Count::shown);
+        Count::new(shown, text)
+    }
+
+    /// `string` laid out in `room`, and the size it takes.
+    /// `filled_in` are the places in it that the message is filled in with.
+    fn lay(
+        &self,
+        cx: &LayoutCx<'_>,
+        room: Constraints,
+        (string, filled_in): (&str, &[Range<usize>]),
+    ) -> (Arc<Laid>, Size) {
+        let options = self.options(cx.env(), cx.inherited.direction, filled_in);
+        // Digits of one width, so that a count does not shake.
+        let tabular = |style: &TextStyle| style.clone().numerals(Numerals::Tabular);
+        let style = &self.kind.style;
+        let style = &self.kind.rolling.map_or_else(|| style.clone(), |_| tabular(style));
+        let width = room.max.width.is_finite().then_some(room.max.width);
+        let scale = cx.scale();
+        let first = cx.shaper().layout(string, style, &options, width, scale);
+        // Only the text's own ends break its lines: it is as wide as the
+        // widest of them, and not as the room, which text that was wrapped
+        // takes.
+        let unwrapped = first.lines().len() <= string.split('\n').count();
+        let own = (first.size().width * scale).ceil() / scale;
+        let boxed = own.max(room.min.width);
+        // Lines that fit are laid out again at the width of the box they are
+        // drawn in, which aligns them in that box; those at the left of any
+        // box are there already.
+        let left = options.align == TextAlign::Start && options.direction == Direction::LeftToRight;
+        let laid = if unwrapped && !left && (width.is_some() || boxed > own) {
+            cx.shaper().layout(string, style, &options, Some(boxed), scale)
+        } else {
+            first
+        };
+        let size = match width {
+            Some(width) if !unwrapped => Size::new(width, laid.size().height),
+            _ => laid.size(),
+        };
+        (laid, room.fit(size))
+    }
+
+    /// How the text is laid out where text runs in `direction` and it is
+    /// filled in at `filled_in`.
+    fn options(&self, env: &Env, direction: Direction, filled_in: &[Range<usize>]) -> Options {
+        let mut options = text_options(env, direction, &self.kind.options);
+        if self.kind.filled_in_strong {
+            let strong = filled_in.iter().map(|range| (range.clone(), Weight::Bold));
+            options.weights.extend(strong);
+        }
+        options
     }
 
     /// Draws the letters: those that the message is filled in with in their
     /// own color, if they have one.
-    fn paint_letters(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, laid: &Laid) {
-        let (origin, ink) = (cx.bounds().origin, cx.ink(self.kind.tone.token()));
-        let Some(token) = self.kind.filled_in.filter(|_| !self.filled_in.is_empty()) else {
+    fn paint_letters(
+        &self,
+        cx: &PaintCx<'_>,
+        painter: &mut Painter<'_>,
+        (laid, length, filled_in): (&Laid, usize, &[Range<usize>]),
+    ) {
+        let (origin, ink) = (cx.bounds().origin, cx.ink(self.kind.color));
+        let Some(token) = self.kind.filled_in.filter(|_| !filled_in.is_empty()) else {
             laid.paint(painter, origin, ink, Antialias::Gray);
             return;
         };
-        let ends = self.filled_in.iter().map(|range| range.end);
-        let starts = self.filled_in.iter().map(|range| range.start);
-        let between = std::iter::once(0).chain(ends).zip(starts.chain([self.string.len()]));
+        let ends = filled_in.iter().map(|range| range.end);
+        let starts = filled_in.iter().map(|range| range.start);
+        let between = std::iter::once(0).chain(ends).zip(starts.chain([length]));
         let between = between.map(|(from, to)| (from..to, ink));
-        let own = self.filled_in.iter().map(|range| (range.clone(), cx.ink(token)));
+        let own = filled_in.iter().map(|range| (range.clone(), cx.ink(token)));
         for (range, color) in between.chain(own) {
             for rect in laid.range_rects(range) {
                 let at = Point::new(origin.x + rect.left(), origin.y + rect.top());
@@ -317,11 +480,13 @@ impl WordsWidget {
     }
 }
 
-/// Where in `string` the texts are that `kind` gives a color of their own.
+/// Where in `string` the texts are that `kind` gives a color or a weight of
+/// their own.
 fn filled_in(kind: &WordsKind, string: &str, env: &Env) -> Vec<Range<usize>> {
-    match kind.filled_in {
-        Some(_) => env.translations.filled_in(&kind.text, string),
-        None => Vec::new(),
+    if kind.filled_in.is_some() || kind.filled_in_strong {
+        env.translations.filled_in(&kind.text, string)
+    } else {
+        Vec::new()
     }
 }
 
@@ -343,6 +508,9 @@ impl AnyWidget for WordsWidget {
         if *kind == self.kind && Rc::ptr_eq(&self.translations, &cx.env.translations) {
             return;
         }
+        if kind.text != self.kind.text {
+            self.count = self.count_to(&kind.text, kind.rolling, cx.env);
+        }
         self.string = cx.env.text(&kind.text);
         self.translations = Rc::clone(&cx.env.translations);
         check_marks(&self.string, &kind.marks);
@@ -352,46 +520,59 @@ impl AnyWidget for WordsWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let options = text_options(cx.env(), cx.inherited.direction, &self.kind.options);
-        let width = room.max.width.is_finite().then_some(room.max.width);
-        let scale = cx.scale();
-        let first = cx.shaper().layout(&self.string, &self.kind.style, &options, width, scale);
-        // Only the text's own ends break its lines: it is as wide as the
-        // widest of them, and not as the room, which text that was wrapped
-        // takes.
-        let unwrapped = first.lines().len() <= self.string.split('\n').count();
-        let own = (first.size().width * scale).ceil() / scale;
-        let boxed = own.max(room.min.width);
-        // Lines that fit are laid out again at the width of the box they are
-        // drawn in, which aligns them in that box; those at the left of any
-        // box are there already.
-        let left = options.align == TextAlign::Start && options.direction == Direction::LeftToRight;
-        let laid = if unwrapped && !left && (width.is_some() || boxed > own) {
-            cx.shaper().layout(&self.string, &self.kind.style, &options, Some(boxed), scale)
-        } else {
-            first
-        };
-        let size = match width {
-            Some(width) if !unwrapped => Size::new(width, laid.size().height),
-            _ => laid.size(),
-        };
+        let (laid, mut size) = self.lay(cx, room, (&self.string, &self.filled_in));
         self.laid = Some(laid);
-        room.fit(size)
+        self.counted = self.count.as_ref().map(|count| {
+            // The room of the widest there is on the way: digits are of one
+            // width, so that is the first or the last.
+            let from = cx.env().text(count.from());
+            let places = filled_in(&self.kind, &from, cx.env());
+            let (_, first) = self.lay(cx, room, (&from, &places));
+            size = Size::new(size.width.max(first.width), size.height.max(first.height));
+            let string = cx.env().text(&count.shown());
+            let filled_in = filled_in(&self.kind, &string, cx.env());
+            let (laid, _) = self.lay(cx, Constraints { min: size, ..room }, (&string, &filled_in));
+            Counted { filled_in, length: string.len(), laid }
+        });
+        size
     }
 
     fn baseline(&self) -> Option<f64> {
         self.laid.as_ref().map(|laid| laid.first_baseline())
     }
 
+    fn wants_window(&self) -> bool {
+        self.kind.rolling.is_some()
+    }
+
+    fn due(&self) -> Option<Duration> {
+        self.count.as_ref().map(Count::due)
+    }
+
+    fn tick(&mut self, now: Duration) -> bool {
+        let Some(count) = &mut self.count else { return false };
+        let changed = count.tick(now);
+        if count.is_over() {
+            self.count = None;
+        }
+        changed
+    }
+
+    #[cfg(feature = "testing")]
+    fn settle(&mut self) -> bool {
+        self.count.take().is_some()
+    }
+
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        if let Some(Counted { filled_in, length, laid }) = &self.counted {
+            self.paint_letters(cx, painter, (laid, *length, filled_in));
+            return;
+        }
         let Some(laid) = &self.laid else { return };
         let origin = cx.bounds().origin;
-        let ink = cx.ink(self.kind.tone.token());
-        paint_marks(cx, painter, laid, origin, &self.kind.marks);
-        for (range, _) in self.kind.marks.iter().filter(|(_, mark)| *mark == Mark::Underline) {
-            underline(painter, laid, origin, range.clone(), ink);
-        }
-        self.paint_letters(cx, painter, laid);
+        let ink = cx.ink(self.kind.color);
+        paint_marks(cx, painter, laid, origin, &self.kind.marks, ink);
+        self.paint_letters(cx, painter, (laid, self.string.len(), &self.filled_in));
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
@@ -412,23 +593,34 @@ impl AnyWidget for WordsWidget {
     }
 }
 
-/// Draws what the marks put behind or through the text.
+/// Draws what the marks put behind, under or through the text, whose color is
+/// `ink`.
 fn paint_marks(
     cx: &PaintCx<'_>,
     painter: &mut Painter<'_>,
     laid: &Laid,
     origin: Point,
     marks: &[(Range<usize>, Mark)],
+    ink: Color,
 ) {
     for (range, mark) in marks {
         let ground = match mark {
+            // The find ground is black in high contrast, as the window's is.
+            Mark::Highlight if cx.high_contrast() => {
+                underline(painter, laid, origin, range.clone(), ink);
+                continue;
+            }
             Mark::Highlight => Token::WarnSoft,
             Mark::Code => Token::Sunken,
             Mark::Struck => {
                 laid.strike(painter, origin, range.clone(), cx.ink(Token::Text));
                 continue;
             }
-            Mark::Strong | Mark::Emphasis | Mark::Underline => continue,
+            Mark::Underline => {
+                underline(painter, laid, origin, range.clone(), ink);
+                continue;
+            }
+            Mark::Strong | Mark::Emphasis => continue,
         };
         for rect in laid.range_rects(range.clone()) {
             let corner = Point::new(origin.x + rect.left(), origin.y + rect.top());
@@ -451,4 +643,27 @@ pub(crate) fn extent(widget: &dyn AnyWidget) -> Option<Rect> {
     let words = widget.downcast_ref::<WordsWidget>()?;
     let lines = words.laid.as_ref()?.range_rects(0..words.string.len());
     lines.into_iter().reduce(|one, other| one.union(&other))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_message_is_filled_in_with_can_be_bold() {
+        let words = Text::message_in("test-on", "test-on = { $folder } on { $computer }\n");
+        let words = words.arg("folder", "family").arg("computer", "nas");
+        let bold = |words: Words| {
+            let env = Env::for_tests();
+            let widget = WordsWidget::new(words.0, &env);
+            let options = widget.options(&env, Direction::LeftToRight, &widget.filled_in);
+            let bold = options.weights.into_iter().map(|(range, weight)| {
+                assert_eq!(weight, Weight::Bold);
+                widget.string[range].to_owned()
+            });
+            bold.collect::<Vec<String>>()
+        };
+        assert_eq!(bold(text(words.clone()).filled_in_strong()), ["family", "nas"]);
+        assert!(bold(text(words)).is_empty());
+    }
 }

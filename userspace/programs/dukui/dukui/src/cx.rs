@@ -31,27 +31,34 @@ use crate::chain::{Chain, DialogKind};
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
 use crate::context;
+use crate::document::{Document, ToOpen};
+use crate::drag::DropData;
 use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::file::FileRef;
 use crate::find_window::WindowAsk;
 use crate::global_shortcuts::Proposal;
+use crate::host::MadeWindow;
 use crate::i18n::pieces;
-use crate::ids::Address;
+use crate::ids::{Address, ModelId};
 use crate::key::{ElementKey, ModelKey};
-use crate::layout::Edge;
+use crate::layout::{Edge, Point};
 use crate::log;
 use crate::model::{Model, Shared};
 use crate::notification::NotifyCall;
 use crate::part::Part;
 use crate::permission::PermissionCall;
+use crate::print::PrintOutcome;
 use crate::rng::Rng;
-use crate::runtime::Ask;
+use crate::runtime::{Ask, PrintAsk};
 use crate::sign_in::SignInCall;
+use crate::stored::{self, StoredFile, Turn};
 use crate::task::{Handing, Inbox, MadeIn, Progress, Sender, Spawning, TaskRecord};
 use crate::time::{Date, settings::time_settings};
-use crate::window::{IntoWindow, MakeRoot, WindowCall, WindowId};
-use crate::{Commands, Component, DateTime, NewId, Origin, Priority, Reason, Report, Text, Url};
+use crate::window::{IntoWindow, MakeRoot, UniqueKey, WindowCall, WindowId};
+use crate::{
+    Commands, Component, DateTime, FileError, NewId, Origin, Priority, Reason, Report, Text, Url,
+};
 
 /// What a `cx` holds for one `run` or `start`, and what it gathers.
 pub(crate) struct CxCore {
@@ -61,6 +68,8 @@ pub(crate) struct CxCore {
     pub(crate) command: Option<&'static str>,
     pub(crate) returns: Option<Returns>,
     pub(crate) now: DateTime,
+    /// The clock of spans as the batch began.
+    pub(crate) steady: std::time::Duration,
     pub(crate) rng: Rng,
     /// The priority of the tasks spawned here that ask for none.
     pub(crate) priority: Priority,
@@ -78,6 +87,8 @@ pub(crate) struct CxCore {
     /// The keys among those touched whose items are gone.
     pub(crate) removed: Vec<ModelKey>,
     pub(crate) ui: Vec<UiCall>,
+    /// Whether the command says that it changed nothing that shows.
+    pub(crate) keeps_view: bool,
     pub(crate) tasks: Vec<TaskRecord>,
     /// Each `cancel`, after how many of `tasks` it was asked.
     pub(crate) cancels: Vec<(usize, ElementKey, Option<Text>)>,
@@ -95,6 +106,8 @@ pub(crate) struct CxCore {
     pub(crate) shell_asks: Vec<ShellRequest>,
     /// What was asked about the windows of other programs.
     pub(crate) window_asks: Vec<WindowAsk>,
+    /// What docd is to ask an administrator or a program of the system.
+    pub(crate) administrator_asks: Vec<crate::runtime::administrator::Asks>,
     /// What was asked of the permissions and of Settings.
     pub(crate) permission_calls: Vec<PermissionCall>,
     /// The kinds of permission asked for, those answered at once included,
@@ -133,6 +146,7 @@ impl CxCore {
             command: None,
             returns: None,
             now,
+            steady: std::time::Duration::ZERO,
             rng,
             priority,
             inbox,
@@ -146,6 +160,7 @@ impl CxCore {
             touched_all: false,
             removed: Vec::new(),
             ui: Vec::new(),
+            keeps_view: false,
             tasks: Vec::new(),
             cancels: Vec::new(),
             progress: Vec::new(),
@@ -155,6 +170,7 @@ impl CxCore {
             links: Vec::new(),
             shell_asks: Vec::new(),
             window_asks: Vec::new(),
+            administrator_asks: Vec::new(),
             permission_calls: Vec::new(),
             #[cfg(feature = "testing")]
             permissions_asked: Vec::new(),
@@ -263,11 +279,17 @@ pub(crate) enum UiCall {
         list: ElementKey,
         key: ElementKey,
     },
-    ShowMenu(ElementKey),
+    /// With the point of the window to open it at, if it is not to open as
+    /// the Menu key opens it.
+    ShowMenu(ElementKey, Option<Point>),
+    /// Record what the element draws, for its picture.
+    Picture(ElementKey, picture::Take),
     Announce(Text),
     PickEmoji(Pick),
     Choose(Box<Ask>),
     Chosen(Vec<FileRef>, Option<PathBuf>),
+    Print(Box<PrintAsk>),
+    PrintDone(PrintOutcome),
     Bar(BarAsk),
     Window(WindowCall),
 }
@@ -281,10 +303,13 @@ impl UiCall {
             | UiCall::Reveal { list: name, .. }
             | UiCall::ScrollTo { name, .. }
             | UiCall::EditRow { list: name, .. }
-            | UiCall::ShowMenu(name) => Some(name),
+            | UiCall::ShowMenu(name, _)
+            | UiCall::Picture(name, _) => Some(name),
             UiCall::Announce(_)
             | UiCall::Choose(_)
             | UiCall::Chosen(..)
+            | UiCall::Print(_)
+            | UiCall::PrintDone(_)
             | UiCall::PickEmoji(_)
             | UiCall::Bar(_)
             | UiCall::Window(_) => None,
@@ -296,7 +321,7 @@ impl UiCall {
     pub(crate) fn is_replaced_by(&self, newer: &UiCall) -> bool {
         match (self, newer) {
             (UiCall::Focus(_), UiCall::Focus(_))
-            | (UiCall::ShowMenu(_), UiCall::ShowMenu(_))
+            | (UiCall::ShowMenu(..), UiCall::ShowMenu(..))
             | (UiCall::Announce(_), UiCall::Announce(_))
             | (UiCall::Bar(_), UiCall::Bar(_)) => true,
             (UiCall::Reveal { list: of, .. }, UiCall::Reveal { list, .. })
@@ -445,9 +470,29 @@ macro_rules! shared_calls {
 
             /// The instant the current batch began, the same for every
             /// command of the batch.
+            ///
+            /// It is the computer's clock, which the person or the network
+            /// sets, forward and back: right for the date of a note, and wrong
+            /// for how long something took or is to last. For how long it took
+            /// compare two of [`steady`](Self::steady); for a thing to happen
+            /// after a while give `subscriptions` an [`after`](crate::after)
+            /// or an [`every`](crate::every).
             #[must_use]
             pub fn now(&self) -> DateTime {
                 self.core.now
+            }
+
+            /// The instant the current batch began on a clock that only goes
+            /// forward, which nobody sets: what one of them takes from a
+            /// later one is how long went by between their batches, such as
+            /// the time a game took. It counts from a start that says
+            /// nothing, so it is not kept beyond the app's run. In a test
+            /// [`TestApp::advance`](crate::testing::TestApp::advance) moves
+            /// it and [`TestApp::set_now`](crate::testing::TestApp::set_now)
+            /// does not.
+            #[must_use]
+            pub fn steady(&self) -> std::time::Duration {
+                self.core.steady
             }
 
             /// The person's local date at the instant the current batch
@@ -706,6 +751,49 @@ macro_rules! shared_calls {
                 self.core.cancels.push((spawned, ElementKey::new(key), Some(reason.reason())));
             }
 
+            /// Writes `value` as its type's file in `folder`, such as
+            /// [`app::data_folder()`](crate::app::data_folder), off the UI
+            /// thread, and sends the command `make` builds from how it went.
+            /// The app does not quit before it is written.
+            ///
+            /// A file is written once at a time. A value that waits for that
+            /// gives way to a newer one of the same file, and no command
+            /// tells of it.
+            ///
+            /// [`stored::write`](crate::stored::write) says what stays in
+            /// the file and what can go wrong. A model of
+            /// [`App::stored`](crate::App::stored) is written by itself.
+            pub fn write_stored<V: StoredFile>(
+                &mut self,
+                folder: impl Into<PathBuf>,
+                value: V,
+                make: impl FnOnce(Result<(), FileError>) -> T::Command + 'static,
+            ) {
+                let folder = folder.into();
+                let (file, today) = ((V::NAME, folder.clone()), self.today());
+                let refused = context::refused_writes();
+                let write = move || match refused {
+                    Some(kind) => Err(FileError::of(kind)),
+                    None => stored::write_on(today, &folder, &value),
+                };
+                self.spawn_blocking(write, make).latest(file);
+            }
+
+            /// Has the app's stored models take what another program wrote in
+            /// their files. DukUI looks by itself before it writes one and
+            /// when the person comes back to the app, so this is for a time
+            /// that only the app knows of: it took a
+            /// [`Turn`](crate::stored::Turn).
+            pub fn read_stored_again(&mut self) {
+                context::look_at_stored();
+            }
+
+            /// Lets go of `turn` once everything the app still writes is on
+            /// the disk, its stored models too, or could not be written.
+            pub fn let_go(&mut self, turn: Turn) {
+                context::let_go(turn);
+            }
+
             /// Reports how far this command's own work has come, from 0
             /// to 1, for a command whose work `run` does in steps: a
             /// script's or a client's call waiting on it hears it.
@@ -864,29 +952,80 @@ pub struct ModelCx<T> {
 shared_calls!(Cx, Component);
 shared_calls!(ModelCx, Model);
 
+impl CxCore {
+    /// Asks for `window`, or for the open one with its `.unique` key to come
+    /// forward.
+    fn open_window<C: Component>(&mut self, window: impl IntoWindow<C>) -> WindowId {
+        self.open_made(MadeWindow::of(window.into_window()))
+    }
+
+    /// Opens a window with a new document that holds `value`.
+    fn open_new<D: Document>(&mut self, value: D) {
+        let window = context::desk().and_then(|desk| desk.window_with(Box::new(value), self.now));
+        let window = window.expect("the app has documents of this type: `App::documents` in main");
+        self.open_made(window);
+    }
+
+    /// Opens a window whose component's type is not known, as
+    /// [`Core::open_window`] does.
+    fn open_made(&mut self, MadeWindow { component, make, spec }: MadeWindow) -> WindowId {
+        let origin = self.chain.origin().clone();
+        if let Some(key) = &spec.unique
+            && let Some(id) = context::unique_window(component, key)
+        {
+            self.ui.push(UiCall::Window(WindowCall::Focus { id, origin }));
+            return id;
+        }
+        let id = WindowId::new();
+        context::window_asked(id, component, spec.unique.clone());
+        // What a client's command makes a window of is the client's.
+        let marks = self.chain.leaves(self.what(), self.now);
+        let make: MakeRoot = Box::new(move |runtime| runtime.made_with(marks, make));
+        self.ui.push(UiCall::Window(WindowCall::Open { id, make, spec: Box::new(spec), origin }));
+        id
+    }
+}
+
 impl<T: Component> Cx<T> {
     /// Opens `window` and returns its ID; for a `.unique` key that is
     /// already open, brings that window forward and returns its ID, making
     /// nothing new (section 7.2). The window opens once the batch is done;
     /// an `.owned()` one belongs to this component's window.
     pub fn open_window<C: Component>(&mut self, window: impl IntoWindow<C>) -> WindowId {
-        let origin = self.core.chain.origin().clone();
-        let (component, spec) = window.into_window().into_parts();
-        let kind = TypeId::of::<C>();
-        if let Some(key) = &spec.unique
-            && let Some(id) = context::unique_window(kind, key)
-        {
-            self.core.ui.push(UiCall::Window(WindowCall::Focus { id, origin }));
-            return id;
-        }
-        let id = WindowId::new();
-        context::window_asked(id, kind, spec.unique.clone());
-        // What a client's command makes a window of is the client's.
-        let marks = self.core.chain.leaves(self.core.what(), self.core.now);
-        let make: MakeRoot =
-            Box::new(move |runtime| runtime.made_with(marks, |made| made.open_root(component)));
-        self.core.ui.push(UiCall::Window(WindowCall::Open { id, make, spec, origin }));
-        id
+        self.core.open_window(window)
+    }
+
+    /// Opens `file` as a document in a window of its own, as File > Open
+    /// does, or brings forward the window that has it: for an app's own list
+    /// of documents.
+    ///
+    /// # Panics
+    ///
+    /// In an app that has no [`App::documents`](crate::App::documents).
+    pub fn open_document(&mut self, file: impl Into<ToOpen>) {
+        let desk = context::desk().expect("the app has documents: `App::documents` in main");
+        self.core.open_made(desk.window_of(file.into()));
+    }
+
+    /// Opens a window with a new document, as File > New does.
+    ///
+    /// # Panics
+    ///
+    /// In an app that has no [`App::documents`](crate::App::documents).
+    pub fn new_document(&mut self) {
+        let desk = context::desk().expect("the app has documents: `App::documents` in main");
+        self.core.open_made(desk.window_of_new());
+    }
+
+    /// Opens a window with a new document that holds `value`, which no file
+    /// has yet: what the app made of another document, say.
+    ///
+    /// # Panics
+    ///
+    /// In an app whose [`App::documents`](crate::App::documents) are of
+    /// another type.
+    pub fn new_document_with<D: Document>(&mut self, value: D) {
+        self.core.open_new(value);
     }
 
     /// Brings the window `id` forward, if it is open.
@@ -910,7 +1049,20 @@ impl<T: Component> Cx<T> {
     /// focus on it: for the desktop's own key that opens a menu of a panel's.
     #[cfg(any(test, feature = "shell"))]
     pub fn show_menu<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {
-        self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name)));
+        self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name), None));
+    }
+
+    /// Opens the context menu of the element named `name` with `.id`, in the
+    /// rebuilt view, where `dropped` was dropped: what a target does with a
+    /// drop that asks ([`DropData::asks`]). The menu has nothing to do with
+    /// a press on the element, so it is one with no size, which holds the
+    /// menu and shows nothing.
+    pub fn show_drop_menu<N>(&mut self, name: N, dropped: &DropData)
+    where
+        N: Hash + Eq + fmt::Debug + 'static,
+    {
+        let at = Some(dropped.in_window());
+        self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name), at));
     }
 
     /// Opens the command palette over the window this component is in, as
@@ -918,6 +1070,37 @@ impl<T: Component> Cx<T> {
     /// not know the key.
     pub fn show_palette(&mut self) {
         self.core.ui.push(UiCall::Window(WindowCall::Palette));
+    }
+
+    /// Says that the window this component is the root of is that of the
+    /// document `model`.
+    pub(crate) fn shows_document(&self, model: ModelId) {
+        if let Address::Instance(me) = self.core.me {
+            context::document_opened(model, me);
+        }
+    }
+
+    /// Has the window this component is the root of found by the `.unique`
+    /// key `key` from now on, or by none.
+    pub(crate) fn rekey_window(&mut self, key: Option<UniqueKey>) {
+        self.core.ui.push(UiCall::Window(WindowCall::Rekey(key)));
+    }
+
+    /// Undoes the last step of the window this component is in, as Ctrl+Z
+    /// does.
+    pub(crate) fn undo_in_window(&mut self) {
+        self.core.ui.push(UiCall::Window(WindowCall::Undo));
+    }
+
+    /// Runs `standard` where the keyboard is in the window this component
+    /// is in, as its key does: for a button that opens the find bar of the
+    /// editor that `cx.focus` names. Nothing happens where nothing takes it.
+    /// It is the person's to ask for, so a command no person began asks for
+    /// nothing.
+    pub fn run_standard(&mut self, standard: crate::Standard) {
+        if self.core.chain.origin().is_person() {
+            self.core.ui.push(UiCall::Window(WindowCall::Standard(standard)));
+        }
     }
 
     /// Closes the window this component is in, once the batch is done and
@@ -932,6 +1115,17 @@ impl<T: Component> Cx<T> {
     /// changes not saved, and with none the window closes.
     pub fn close_window_id(&mut self, id: WindowId) {
         self.core.ui.push(UiCall::Window(WindowCall::Close(Some(id))));
+    }
+
+    /// Keeps the view as it is: says that this command changed nothing that
+    /// shows, here or in a part or a holder that reads this component. They
+    /// are all described again after a command that does not say so. It is
+    /// for a command that comes often and mostly changes nothing to be seen,
+    /// such as the word of a list which rows are on the screen. A view is
+    /// described all the same after a change of a model it reads, and when
+    /// the command asks something of the window, such as the focus.
+    pub fn keep_view(&mut self) {
+        self.core.keeps_view = true;
     }
 
     /// Moves the keyboard focus to the element named `name` with `.id`,
@@ -1093,6 +1287,26 @@ impl<T: Component> Cx<T> {
 }
 
 impl<T: Model> ModelCx<T> {
+    /// Opens `window` and returns its ID, as
+    /// [`Cx::open_window`] does: for a command that a client, a widget or a
+    /// notification's button sends, which finds no window of the app open. A
+    /// window that no person asked for opens behind the one in front, and an
+    /// `.owned()` one belongs to no other.
+    pub fn open_window<C: Component>(&mut self, window: impl IntoWindow<C>) -> WindowId {
+        self.core.open_window(window)
+    }
+
+    /// Opens a window with a new document that holds `value`, as
+    /// [`Cx::new_document_with`] does: for a command that a client sends.
+    ///
+    /// # Panics
+    ///
+    /// In an app whose [`App::documents`](crate::App::documents) are of
+    /// another type.
+    pub fn new_document_with<D: Document>(&mut self, value: D) {
+        self.core.open_new(value);
+    }
+
     /// Says this command changed the item of `key`, for `changed_keys`
     /// subscribers and for a client's mark (section 18.2).
     pub fn touched<K>(&mut self, key: K)
@@ -1133,7 +1347,10 @@ impl<T: Model> ModelCx<T> {
     }
 }
 
+mod administrator;
 mod chooser;
+pub(crate) mod picture;
+mod print;
 #[cfg(test)]
 mod tests;
 

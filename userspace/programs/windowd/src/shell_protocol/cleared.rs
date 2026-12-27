@@ -11,6 +11,10 @@
 //! meanwhile: that is cleared away over them, and comes back with them. One
 //! that is shown by itself, as from the taskbar, comes back alone.
 //!
+//! Its program draws nothing for the edge meanwhile, as for any window that
+//! is minimized. Only when the desk gets another look is it asked for one
+//! more picture, or the edge would show the look of before.
+//!
 //! No window goes out at the bottom, where the taskbar lies over it: one that
 //! fills the screen would leave nothing to be seen.
 
@@ -37,6 +41,9 @@ struct Off<W> {
     from: f64,
     to: f64,
     way: Way,
+    /// Whether its program is yet to draw it in the look that the desk has
+    /// now.
+    is_old: bool,
 }
 
 impl<W> Off<W> {
@@ -77,7 +84,7 @@ impl<W: Clone + PartialEq> Cleared<W> {
         for window in windows {
             let known = self.off.iter().position(|off| off.window == window);
             let mut off = known.map_or_else(
-                || Off { window, from: 0.0, to: 0.0, way: Way::new(0, false) },
+                || Off { window, from: 0.0, to: 0.0, way: Way::new(0, false), is_old: false },
                 |at| self.off.remove(at),
             );
             off.turn(true, still);
@@ -85,6 +92,22 @@ impl<W: Clone + PartialEq> Cleared<W> {
         }
         self.active = active.or_else(|| self.active.take());
         self.untold = true;
+    }
+
+    /// The desk has another look now, in which no program has drawn yet.
+    pub fn look_changed(&mut self) {
+        self.off.iter_mut().for_each(|off| off.is_old = true);
+    }
+
+    /// The program of `window` drew it.
+    pub fn drew(&mut self, window: &W) {
+        let drawn = self.off.iter_mut().find(|off| off.window == *window);
+        drawn.into_iter().for_each(|off| off.is_old = false);
+    }
+
+    /// Whether the edge of `window` shows a look that the desk has no more.
+    pub fn is_old(&self, window: &W) -> bool {
+        self.off.iter().any(|off| off.is_old && off.window == *window)
     }
 
     /// The windows that are off, from the back to the front.

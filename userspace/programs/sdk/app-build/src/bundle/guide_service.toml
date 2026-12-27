@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What the developer site's guides show of a service's bundle.toml.
+
+id = "org.example.hello-http"
+name = "Hello HTTP"
+icon = "network-server"
+sdk = "1.0"
+kind = "service"
+
+[permissions]
+"network.listen" = { why = "Answers requests on port 8080.", ports = [8080] }
+
+# ANCHOR: service
+[service]
+start = "at-boot"
+restart = "on-failure"
+ready = { when = "listening", port = 8080 }
+limits = { memory = "256M" }
+# ANCHOR_END: service

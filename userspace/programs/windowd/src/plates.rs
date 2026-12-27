@@ -29,9 +29,16 @@ use crate::picture::Picture;
 /// or two are late now and then on every machine.
 const LATE_MOST: u8 = 3;
 
-/// For how long they are plates in every motion after that, in nanoseconds:
-/// what slowed the machine down is likely to go on for some minutes.
-const PLATES_NS: u64 = 600_000_000_000;
+/// For how long they are plates in every motion after that, in nanoseconds,
+/// the first time: a short stall of a machine that is fast enough is over
+/// then.
+const PLATES_FIRST_NS: u64 = 10_000_000_000;
+
+/// How many times as long they are plates each time the pictures come late
+/// again, and the longest, in nanoseconds: a machine that is too slow for
+/// them tries them seldom.
+const PLATES_GROW: u64 = 4;
+const PLATES_MOST_NS: u64 = 600_000_000_000;
 
 /// How wide a title on a plate is at the most, in points: as much as fits
 /// on the plates of a dozen windows side by side.
@@ -44,8 +51,9 @@ pub struct Beats {
     /// and how many in a row came late: a screen whose windows rest has
     /// none.
     screens: BTreeMap<String, (u64, u8)>,
-    /// Until when windows that move are plates.
+    /// Until when windows that move are plates, and for how long that was.
     until_ns: u64,
+    plates_ns: u64,
 }
 
 impl Beats {
@@ -57,9 +65,23 @@ impl Beats {
         let in_time = now_ns.saturating_sub(last) <= refresh_ns.saturating_add(refresh_ns / 2);
         let late = if in_time || refresh_ns == 0 { 0 } else { late + 1 };
         if late >= LATE_MOST {
-            self.until_ns = now_ns.saturating_add(PLATES_NS);
+            self.plates_ns = self.plates_from(now_ns);
+            self.until_ns = now_ns.saturating_add(self.plates_ns);
         }
         self.screens.insert(screen.to_owned(), (now_ns, late.min(LATE_MOST - 1)));
+    }
+
+    /// For how long windows that move are plates from `now_ns` on, where
+    /// frames came late: longer where the pictures had just had another try,
+    /// and as long as before where the plates come late too.
+    fn plates_from(&self, now_ns: u64) -> u64 {
+        if self.plates_ns == 0 || now_ns >= self.until_ns.saturating_add(PLATES_MOST_NS) {
+            PLATES_FIRST_NS
+        } else if self.have_plates(now_ns) {
+            self.plates_ns
+        } else {
+            self.plates_ns.saturating_mul(PLATES_GROW).min(PLATES_MOST_NS)
+        }
     }
 
     /// The windows of the screens that none `moves` on rest: the time until
@@ -184,15 +206,41 @@ mod tests {
     }
 
     #[test]
-    fn three_frames_in_a_row_that_come_late_have_plates_for_ten_minutes() {
+    fn three_frames_in_a_row_that_come_late_have_plates_for_some_seconds() {
         let mut beats = Beats::default();
         // The first says nothing, and two after it are late.
         let last = frames(&mut beats, 10, 2, 3);
         assert!(!beats.have_plates(last));
         let last = frames(&mut beats, 16, 2, 1);
         assert!(beats.have_plates(last));
-        assert!(beats.have_plates(last + PLATES_NS - 1));
-        assert!(!beats.have_plates(last + PLATES_NS));
+        assert!(beats.have_plates(last + PLATES_FIRST_NS - 1));
+        assert!(!beats.have_plates(last + PLATES_FIRST_NS));
+    }
+
+    /// Has `beats` stumble at `now_ns`, and returns for how long windows are
+    /// plates after that.
+    fn stumbles(beats: &mut Beats, now_ns: u64) -> u64 {
+        beats.rest_but(|_| false);
+        let last = frames(beats, now_ns / REFRESH, 2, 4);
+        let ends = beats.until_ns;
+        assert!(beats.have_plates(last) && !beats.have_plates(ends));
+        ends - last
+    }
+
+    #[test]
+    fn pictures_that_come_late_at_each_try_are_tried_less_and_less() {
+        const SECOND: u64 = 1_000_000_000;
+        let mut beats = Beats::default();
+        let mut now = SECOND;
+        for seconds in [10, 40, 160, 600, 600] {
+            assert_eq!(stumbles(&mut beats, now), seconds * SECOND);
+            // Plates that come late too say nothing of the pictures.
+            assert_eq!(stumbles(&mut beats, now + SECOND), seconds * SECOND);
+            now = beats.until_ns + SECOND;
+        }
+        // Once they kept their beat for as long as that, a stall is short.
+        let kept = beats.until_ns + PLATES_MOST_NS;
+        assert_eq!(stumbles(&mut beats, kept), 10 * SECOND);
     }
 
     #[test]

@@ -55,9 +55,31 @@ spot-projects = Projects
 spot-reports = Reports
 spot-music = Music
 
+# The pages of the tests of a window of pages, and what is on them.
+place-sound = Sound
+place-controls = Controls
+place-rules = Rules
+loudness-quiet = Quiet
+loudness-medium = Medium
+loudness-loud = Loud
+place-show = Pages
+place-loudness = Loudness
+place-test = Test the Sound
+
+# The game that the tests of plates and covers have under them.
+scene-move = Move
+scene-pause = Pause
+scene-go-on = Go on
+scene-again = Again
+scene-leave = Leave
+
 # The settings of the `Settings` derive's tests' `WritePrefs`.
 write-prefs-wrap-lines = Wrap lines
 write-prefs-font-size = Font size
 write-prefs-wide-page = Wide page
 write-prefs-preview = Preview
 write-window-another = Another
+
+# A command whose words say which lid it is about.
+lidded-close = Close: { $value }
+    .title = Close

@@ -13,6 +13,7 @@ use dukui::widget::{
 };
 use dukui::{Commands, Element, IntoElement};
 
+use super::past::amber;
 use super::{black, down};
 
 /// How wide the edge is of the half that the keyboard is in.
@@ -23,17 +24,32 @@ const CARD_CORNER: f64 = 4.0;
 /// The ground of a part, which what is on it covers whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
+    /// The sidebar and the files of a chooser, with an edge around them. It
+    /// cuts what is on it.
+    Frame,
+    /// A question that stands in a window and not over it.
+    Asks,
     /// The head of a folder, with its name: a line under it.
     Head,
     /// The pane at the bottom of the window: a line over it.
     Foot,
+    /// The pane at the side of the files, which the handle between the two
+    /// sets off.
+    Side,
     /// The foot of a window with its buttons: a line over it.
     Area,
     /// The heads of the columns of a list: a line over it and one under it.
     Heads,
+    /// What the words over a group leave of their row: a line across it.
+    Rule,
     /// The field of the address, on the frame's glass. It cuts what is on
     /// it.
-    Field,
+    Field {
+        /// Whether it is that of a folder as it was.
+        past: bool,
+    },
+    /// The band over a folder as it was.
+    Past,
     /// A card that stands by itself among others, with an edge of its own
     /// until it is chosen: then it lies on the ground of what is chosen.
     Card {
@@ -60,8 +76,15 @@ impl Laid {
     /// of.
     fn edge(&self) -> f64 {
         match self.0 {
-            Ground::Head | Ground::Foot | Ground::Area | Ground::Heads | Ground::Card { .. } => 0.0,
-            Ground::Field => 1.0,
+            Ground::Head
+            | Ground::Foot
+            | Ground::Side
+            | Ground::Area
+            | Ground::Heads
+            | Ground::Rule
+            | Ground::Past
+            | Ground::Card { .. } => 0.0,
+            Ground::Field { .. } | Ground::Frame | Ground::Asks => 1.0,
             Ground::Half { .. } => HALF_EDGE,
         }
     }
@@ -93,6 +116,7 @@ impl<C: Commands> Widget<C> for Laid {
         match self.0 {
             Ground::Head => head(cx, painter, bounds),
             Ground::Foot => foot(cx, painter, bounds),
+            Ground::Side => painter.fill(&bounds, cx.color(Token::Pane)),
             Ground::Area => {
                 painter.fill(&bounds, cx.color(Token::Area));
                 painter.fill(&line(&bounds, bounds.top()), cx.color(Token::AreaBorder));
@@ -103,10 +127,33 @@ impl<C: Commands> Widget<C> for Laid {
                     painter.fill(&line(&bounds, top), cx.color(Token::Border));
                 }
             }
-            Ground::Field => {
+            Ground::Rule => {
+                let middle = (bounds.top() + bounds.height() / 2.0).floor();
+                painter.fill(&line(&bounds, middle), cx.color(Token::Border));
+            }
+            Ground::Field { past } => {
                 field(cx, painter, bounds);
                 painter.clip(&bounds.inset(1.0), |painter| cx.paint_child(0, painter));
+                if past {
+                    let edge = RoundedRect::new(bounds.inset(1.0), 1.5);
+                    painter.stroke(&edge, amber(cx), &StrokeStyle::new(2.0));
+                }
                 return;
+            }
+            Ground::Past => {
+                painter.fill(&bounds, cx.color(Token::Background));
+                painter.fill(&bounds, amber(cx).with_alpha(0.1));
+                let under = line(&bounds, bounds.bottom() - 1.0);
+                painter.fill(&under, amber(cx).with_alpha(0.65));
+            }
+            Ground::Frame => {
+                edge(cx, painter, bounds, Token::Border);
+                painter.clip(&bounds.inset(1.0), |painter| cx.paint_child(0, painter));
+                return;
+            }
+            Ground::Asks => {
+                painter.fill(&RoundedRect::new(bounds, CARD_CORNER), cx.color(Token::Area));
+                edge(cx, painter, bounds, Token::Warn);
             }
             Ground::Card { chosen } => card(cx, painter, bounds, chosen),
             Ground::Half { used } => half(cx, painter, bounds, used),
@@ -174,11 +221,16 @@ fn field(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
     painter.stroke(&edge, border, &StrokeStyle::new(1.0));
 }
 
+/// A thin edge in the color `token` around `rect`, inside it.
+fn edge(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, token: Token) {
+    let shape = RoundedRect::new(rect.inset(0.5), CARD_CORNER - 0.5);
+    painter.stroke(&shape, cx.color(token), &StrokeStyle::new(1.0));
+}
+
 fn card(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, chosen: bool) {
     if !chosen {
         painter.fill(&RoundedRect::new(rect, CARD_CORNER), cx.color(Token::Pane));
-        let edge = RoundedRect::new(rect.inset(0.5), CARD_CORNER - 0.5);
-        painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(1.0));
+        edge(cx, painter, rect, Token::Border);
     }
 }
 

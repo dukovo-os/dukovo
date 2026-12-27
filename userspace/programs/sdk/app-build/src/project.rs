@@ -332,6 +332,9 @@ impl Project {
             });
             out.items("commands", commands.collect());
         }
+        if bundle.terminal {
+            out.field("terminal", &json!(true), Some(Origin::Bundle("app.terminal".into())));
+        }
         if bundle.kind == Kind::Service {
             let mut service = bundle.service.clone().unwrap_or_default();
             service.entry("name").or_insert_with(|| json!(program));
@@ -351,7 +354,12 @@ impl Project {
         }
         let permissions = permissions.into_iter().map(|(name, permission)| {
             let mut request = Map::new();
-            let need = permission.need.unwrap_or_else(|| "required".into());
+            // A terminal app runs where there is no desktop, so it does
+            // without one unless it says otherwise.
+            let without_it = bundle.terminal && name == "display";
+            let need = permission
+                .need
+                .unwrap_or_else(|| if without_it { "optional" } else { "required" }.into());
             request.insert("need".into(), json!(need));
             if let Some(why) = permission.why {
                 request.insert("why".into(), json!(why));
@@ -370,9 +378,18 @@ impl Project {
         }
     }
 
-    /// The interfaces, the update feed and the translations.
+    /// What the app opens, the interfaces, the update feed and the
+    /// translations.
     fn rest(&self, out: &mut Writer) -> Result<(), Wrong> {
         let bundle = &self.bundle;
+        let opening = [("opens", &bundle.opens), ("types", &bundle.types)].into_iter();
+        let opening = opening.filter_map(|(key, value)| {
+            Some((key.to_owned(), value.clone()?, Origin::Bundle(key.into())))
+        });
+        let opening: Vec<_> = opening.collect();
+        if !opening.is_empty() {
+            out.members("entries", opening);
+        }
         for (key, value) in
             [("provides", &bundle.provides), ("uses", &bundle.uses), ("update", &bundle.update)]
         {
@@ -866,6 +883,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_app_that_works_in_a_terminal_does_without_a_display() {
+        use manifest::bundle::Need;
+        let folder = scratch("terminal");
+        let need = |more: &str| {
+            let manifest = parsed(&counter(&folder.0, more).unwrap());
+            (manifest.terminal, manifest.permissions.get("display").unwrap().need)
+        };
+        assert_eq!(need(""), (false, Need::Required));
+        assert_eq!(need("[app]\nterminal = true\n"), (true, Need::Optional));
+        let why = "[app]\nterminal = true\n[permissions]\ndisplay = \"Shows the board.\"\n";
+        assert_eq!(need(why), (true, Need::Optional));
+        let needed = "[app]\nterminal = true\n[permissions]\n\
+                      display = { need = \"required\", why = \"Shows the board.\" }\n";
+        assert_eq!(need(needed), (true, Need::Required));
+        let project = counter(&folder.0, "[app]\nterminal = true\n").unwrap();
+        assert_eq!(parsed(&project).commands[0].name.to_string(), "counter");
+    }
+
+    #[test]
     fn cargo_and_the_workspace_say_what_bundle_toml_leaves_out() {
         let folder = scratch("workspace");
         std::fs::write(
@@ -909,12 +945,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_it_opens_goes_among_its_entries_beside_the_app_itself() {
+        let folder = scratch("opens");
+        let project = counter(
+            &folder.0,
+            "[[opens]]\ntypes = [\"text/csv\"]\nrole = \"view\"\n\
+             [[types]]\ntype = \"application/vnd.example.count\"\nwords = \"Count\"\n\
+             endings = [\"count\"]\n",
+        )
+        .unwrap();
+        let manifest = parsed(&project);
+        let opens = manifest.opens();
+        assert_eq!(opens.len(), 1);
+        assert_eq!(opens[0].role, Some(manifest::bundle::opens::Role::View));
+        let entries = manifest.entries.unwrap();
+        assert_eq!(entries.types[0].endings[0].0, "count");
+        // The app still has the launcher that every app of windows has.
+        assert!(entries.launchers.is_empty());
+    }
+
+    #[test]
     fn an_error_of_the_manifest_names_the_line_of_bundle_toml() {
         let folder = scratch("line");
         for (more, line) in [
             ("[permissions]\nnetwork.listen = \"Serves.\"\n", 6),
             ("short_name = \"Not Lower\"\n", 5),
             ("support = \"nobody\"\n", 5),
+            ("opens = [{ types = [\"text/csv\"], role = \"read\" }]\n", 5),
+            ("types = [{ type = \"csv\", words = \"Table\", endings = [\"csv\"] }]\n", 5),
         ] {
             let error = counter(&folder.0, more).unwrap().manifest(&defaults()).unwrap_err();
             let at = format!("{}:{line}: ", folder.0.join(bundle::FILE).display());

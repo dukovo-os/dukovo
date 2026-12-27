@@ -7,10 +7,11 @@
 //! A managed account is a Standard account with one to [`MANAGERS_MAX`]
 //! managers, who set its rules and answer its asks. Its rules here are
 //! those enforced now: what it may install ([`Installs`]), where it signs
-//! in ([`Places`]) and when ([`Window`]); and whether an AI client may act
-//! for its person ([`AiActions`]). A preset ([`Preset`]) is a way to fill
-//! them, named for what a person needs, never for an age: Dukovo asks for,
-//! estimates and keeps no age (ADR 0126).
+//! in ([`Places`]) and when ([`Window`]); whether an AI client may act for
+//! its person ([`AiActions`]); and whether the person connects to other
+//! computers and shares folders ([`Allows`]). A preset ([`Preset`]) is a
+//! way to fill them, named for what a person needs, never for an age:
+//! Dukovo asks for, estimates and keeps no age (ADR 0126).
 //!
 //! authd's file of these rules, and what it does at their limits, are in
 //! authd(8); `user rules` shows and changes them.
@@ -85,6 +86,36 @@ impl AiActions {
             AiActions::Allowed => "allowed",
             AiActions::Ask => "ask",
             AiActions::Never => "never",
+        }
+    }
+}
+
+/// Whether a person may do a thing that is never asked for, such as
+/// connecting to other computers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allows {
+    /// As on an account with no managers. What a managed account has with
+    /// no rule.
+    Allowed,
+    /// The person does not.
+    Never,
+}
+
+impl Allows {
+    /// The rule named `word`.
+    pub fn parse(word: &str) -> Option<Allows> {
+        match word {
+            "allowed" => Some(Allows::Allowed),
+            "never" => Some(Allows::Never),
+            _ => None,
+        }
+    }
+
+    /// Its name.
+    pub fn word(self) -> &'static str {
+        match self {
+            Allows::Allowed => "allowed",
+            Allows::Never => "never",
         }
     }
 }
@@ -341,6 +372,10 @@ pub struct RulesChange {
     pub more: Option<u32>,
     /// Whether an AI client may act for its person.
     pub ai_actions: Option<AiActions>,
+    /// Whether the person connects to other computers.
+    pub connecting: Option<Allows>,
+    /// Whether the person shares folders with other people here.
+    pub sharing: Option<Allows>,
 }
 
 impl RulesChange {
@@ -393,29 +428,25 @@ impl Preset {
                 AiActions::Allowed,
             ),
         };
+        let allows = match self {
+            Preset::Strict => Allows::Never,
+            Preset::Balanced | Preset::Light => Allows::Allowed,
+        };
         RulesChange {
             installs: Some(installs),
             places: Some(places),
             hours: Some(hours),
             more: None,
             ai_actions: Some(ai_actions),
+            connecting: Some(allows),
+            sharing: Some(allows),
         }
     }
 
-    /// The preset whose rules these are, if any.
-    pub fn of(
-        installs: Installs,
-        places: Places,
-        hours: &[Window],
-        ai_actions: AiActions,
-    ) -> Option<Preset> {
-        Preset::ALL.into_iter().find(|preset| {
-            let rules = preset.rules();
-            rules.installs == Some(installs)
-                && rules.places == Some(places)
-                && rules.hours.as_deref() == Some(hours)
-                && rules.ai_actions == Some(ai_actions)
-        })
+    /// The preset whose rules are `rules`, if any: each rule of an account
+    /// and no more time.
+    pub fn of(rules: &RulesChange) -> Option<Preset> {
+        Preset::ALL.into_iter().find(|preset| preset.rules() == *rules)
     }
 }
 
@@ -499,19 +530,26 @@ mod tests {
     }
 
     #[test]
+    fn allows_reads_back_its_two_words() {
+        for rule in [Allows::Allowed, Allows::Never] {
+            assert_eq!(Allows::parse(rule.word()), Some(rule));
+        }
+        assert_eq!(Allows::parse("ask"), None);
+    }
+
+    #[test]
     fn presets_are_found_from_their_rules() {
         for preset in Preset::ALL {
-            let rules = preset.rules();
-            let found = Preset::of(
-                rules.installs.unwrap(),
-                rules.places.unwrap(),
-                rules.hours.as_deref().unwrap(),
-                rules.ai_actions.unwrap(),
-            );
-            assert_eq!(found, Some(preset));
+            assert_eq!(Preset::of(&preset.rules()), Some(preset));
         }
-        let of = |installs, ai| Preset::of(installs, Places::DEFAULT, &[], ai);
-        assert_eq!(of(Installs::Never, AiActions::Ask), None);
-        assert_eq!(of(Installs::Ask, AiActions::Allowed), None);
+        let balanced = Preset::Balanced.rules();
+        for other in [
+            RulesChange { installs: Some(Installs::Never), ..balanced.clone() },
+            RulesChange { ai_actions: Some(AiActions::Allowed), ..balanced.clone() },
+            RulesChange { connecting: Some(Allows::Never), ..balanced.clone() },
+            RulesChange { sharing: Some(Allows::Never), ..balanced },
+        ] {
+            assert_eq!(Preset::of(&other), None);
+        }
     }
 }

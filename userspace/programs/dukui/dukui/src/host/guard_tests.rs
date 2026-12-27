@@ -423,3 +423,60 @@ fn a_yes_to_a_question_waits_while_a_client_opened_another_memo_under_it() {
     key(&mut host, Named::Enter, 28);
     assert_eq!(left(&mut host), 0, "the question was still there");
 }
+
+/// The app with the tray over a window of another program's, which has just
+/// shown and has the keyboard.
+fn tray_over_another() -> AppHost<Headless> {
+    let mut host = app();
+    let tray = Tray { memos: vec![1, 2, 3], open: 1, deleted: Vec::new() };
+    open(&mut host, Window::new(tray).over("another"));
+    settle(&mut host);
+    has_keyboard(&mut host);
+    host
+}
+
+fn has_keyboard(host: &mut AppHost<Headless>) {
+    let window = host.windows[0].id;
+    host.app.platform.push(Event::Focus { window, focused: true });
+    host.turn().unwrap();
+}
+
+#[test]
+fn what_was_meant_for_the_program_beneath_runs_nothing_in_a_window_that_came_over_it() {
+    let mut host = tray_over_another();
+    let at = deletes(&host, 1, 0);
+    // A run of them does not get through either.
+    for _ in 0..5 {
+        pass(400 * MS);
+        chord(&mut host, 'K', 37);
+        click(&mut host, at);
+        assert_eq!(deleted(&mut host), NONE);
+    }
+    pass(500 * MS);
+    chord(&mut host, 'K', 37);
+    click(&mut host, at);
+    assert_eq!(deleted(&mut host), [1, 1]);
+    // It is once: the keyboard that comes back is no reason to wait.
+    has_keyboard(&mut host);
+    click(&mut host, at);
+    chord(&mut host, 'K', 37);
+    assert_eq!(deleted(&mut host), [1; 4]);
+}
+
+#[test]
+fn a_window_that_waited_for_the_person_takes_their_first_press_and_no_key_at_once() {
+    let mut host = app();
+    let tray = Tray { memos: vec![1, 2, 3], open: 1, deleted: Vec::new() };
+    open(&mut host, Window::new(tray).over("another"));
+    settle(&mut host);
+    pass(REST);
+    has_keyboard(&mut host);
+    chord(&mut host, 'K', 37);
+    assert_eq!(deleted(&mut host), NONE);
+    let at = deletes(&host, 1, 0);
+    click(&mut host, at);
+    assert_eq!(deleted(&mut host), [1]);
+    // Who pressed here means this window with the keys too.
+    chord(&mut host, 'K', 37);
+    assert_eq!(deleted(&mut host), [1, 1]);
+}

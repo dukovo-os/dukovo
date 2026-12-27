@@ -15,8 +15,7 @@ use crate::acts::FieldId;
 use crate::address::field::{Astray, Field};
 use crate::commands::{About, AtlasCommand, MenuOf, OnAddress, Said};
 use crate::common::Common;
-use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, sized, steps};
-use crate::menu::context;
+use crate::look::{Face, Ground, Sign, ground, press, sign, sized, steps};
 use crate::pane::Pane;
 use crate::window::Atlas;
 
@@ -42,9 +41,10 @@ fn said(pane: &Pane, said: OnAddress) -> AtlasCommand {
 fn written(pane: &Pane, field: &Field) -> Element<AtlasCommand> {
     let id = pane.id();
     let typed = move |text| AtlasCommand::Pane(id, Said::Address(OnAddress::Typed(text)));
-    text_field(&field.text, typed)
-        .selected()
-        .suggestions(move |atlas: &Atlas, _: &str| found(atlas, id))
+    let line = text_field(&field.text, typed);
+    // One that began with a typed letter goes on after it.
+    let line = if field.is_begun { line.caret_at_end() } else { line.selected() };
+    line.suggestions(move |atlas: &Atlas, _: &str| found(atlas, id))
         .tab_completes()
         .on_submit(said(pane, OnAddress::Enter))
         .on_cancel(said(pane, OnAddress::Leave))
@@ -83,9 +83,23 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         Where::Administrator(path) => as_administrator(common.places().steps(path)),
         Where::Computer => vec![Step { to: Where::Computer, words: places::computer() }],
         Where::Trash => vec![Step { to: Where::Trash, words: places::trash() }],
+        Where::Recent => vec![Step { to: Where::Recent, words: places::recent() }],
+        Where::Shared => vec![Step { to: Where::Shared, words: places::shared() }],
+        Where::Network => vec![Step { to: Where::Network, words: places::network() }],
+        place @ Where::Search(search) => {
+            vec![Step { to: place.clone(), words: search.address(common.places()) }]
+        }
+        place @ Where::Earlier(was) => {
+            let name = common.places().words(&was.now());
+            vec![Step { to: place.clone(), words: was.address(name, atlas.now) }]
+        }
+        place @ Where::Photos(path) => {
+            let page = Step { to: place.clone(), words: places::photos() };
+            common.places().steps(path).into_iter().chain([page]).collect()
+        }
     };
-    let (_, icon) = name_at(pane.place(), common.places());
-    let begin = choices(pane, first_places(&common));
+    let (_, icon) = name_at(pane.place(), common.places(), atlas.now);
+    let begin = choices(pane, first_places(atlas));
     let begin = menu::Menu::untitled(|entries| entries.push(begin));
     let lead =
         row![sized(icon::decorative(icon), ICON), arrow(pane, 0, t!("atlas-places"), begin, None),];
@@ -93,10 +107,10 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let above = row![
         press(Face::Step, t!("atlas-steps-above"), AtlasCommand::Opens(dots))
             .opens(false)
-            .holds(Inset::of(1.0, 3.0).around(text(Text::verbatim("…"))))
+            .holds(text(Text::verbatim("…")).padding(Inset::of(1.0, 3.0)))
             .id(dots)
             .context_menu(steps_above(pane, &all)),
-        Inset::of(4.0, 6.0).around(sign(Sign::Beneath, ARROW, Token::Muted)),
+        row![sign(Sign::Beneath, ARROW, Token::Muted)].padding(Inset::of(4.0, 6.0)),
     ];
     let row = |part: Element<_>| part.spacing(Space::Tight).align(Align::Center);
     let units = all.iter().enumerate().map(|(at, step)| {
@@ -108,16 +122,32 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         let drives =
             || menu::Menu::untitled(|entries| entries.push(choices(pane, drives(&common))));
         let behind = match &step.to {
-            Where::Folder(path) => Some(arrow(pane, at + 1, words, beneath, Some(path.clone()))),
+            to @ (Where::Folder(_) | Where::Earlier(_)) => {
+                Some(arrow(pane, at + 1, words, beneath, Some(to.clone())))
+            }
             Where::Computer => Some(arrow(pane, at + 1, t!("atlas-drives"), drives(), None)),
-            Where::Administrator(_) | Where::Trash => None,
+            Where::Network => {
+                let there = menu::Menu::untitled(|entries| {
+                    entries.push(choices(pane, on_network(&common)));
+                });
+                Some(arrow(pane, at + 1, words, there, None))
+            }
+            Where::Administrator(_)
+            | Where::Trash
+            | Where::Recent
+            | Where::Shared
+            | Where::Search(_)
+            | Where::Photos(_) => None,
         };
+        // Where there is no room for both, the name ends sooner.
+        let behind = behind.map(|arrow| arrow.shrink_priority(1));
         row(row![self::step(atlas, pane, step), behind]).key(at)
     });
     let empty = said(pane, OnAddress::Edit);
     let steps =
         steps(&pane.folded, row(lead).key("lead"), row(above).key("above"), units.collect(), empty);
-    ground(Ground::Field, Inset::of(0.0, 6.0).around(steps)).height(Length::Fixed(HEIGHT))
+    ground(Ground::Field { past: pane.was().is_some() }, steps.padding(Inset::of(0.0, 6.0)))
+        .height(Length::Fixed(HEIGHT))
 }
 
 /// A step, which takes files and has a menu.
@@ -128,10 +158,10 @@ fn step(atlas: &Atlas, pane: &Pane, step: &Step) -> Element<AtlasCommand> {
     let around = file_kit::menus::Around { at: &step.to, ..around };
     let go = AtlasCommand::Pane(pane.id(), Said::Go(step.to.clone()));
     let middle = AtlasCommand::OpenTab(step.to.clone());
-    let step_menu = context(&common, around.step(), &about);
+    let step_menu = atlas.context(&common, around.step(), &about);
     let element = press(Face::Step, step.words.clone(), go)
         .middle(middle)
-        .holds(Inset::of(1.0, 3.0).around(text(step.words.clone()).single_line()))
+        .holds(text(step.words.clone()).single_line().padding(Inset::of(1.0, 3.0)))
         .context_menu(step_menu);
     drops::onto(element, &step.to)
 }
@@ -142,7 +172,7 @@ fn arrow(
     at: usize,
     name: Text,
     menu: ContextMenu<AtlasCommand>,
-    above: Option<String>,
+    above: Option<Where>,
 ) -> Element<AtlasCommand> {
     let id = MenuOf::Arrow(pane.id(), at);
     let lists = match above {
@@ -151,7 +181,7 @@ fn arrow(
     };
     press(Face::Step, name, lists)
         .opens(false)
-        .holds(Inset::of(4.0, 6.0).around(sign(Sign::Beneath, ARROW, Token::Muted)))
+        .holds(row![sign(Sign::Beneath, ARROW, Token::Muted)].padding(Inset::of(4.0, 6.0)))
         .id(id)
         .context_menu(menu)
 }
@@ -173,22 +203,39 @@ pub(super) fn choices(
     places.into_iter().map(line).collect()
 }
 
-/// Where one can begin: the home, the drives and the Trash.
-pub(super) fn first_places(common: &Common) -> Vec<(Text, &'static str, Where)> {
+/// Where one can begin: the home, the recent files, the drives, the phones,
+/// other computers and, but in a chooser, the Trash.
+pub(super) fn first_places(atlas: &Atlas) -> Vec<(Text, &'static str, Where)> {
+    let common = &*atlas.common.get();
     let home = Where::Folder(common.places().home().to_owned());
     let named = |to: Where| {
-        let (words, icon) = name_at(&to, common.places());
+        let (words, icon) = name_at(&to, common.places(), atlas.now);
         (words, icon, to)
     };
-    let first = [named(home), named(Where::Computer)];
-    first.into_iter().chain(drives(common)).chain([named(Where::Trash)]).collect()
+    let trash = atlas.chooser.is_none().then(|| named(Where::Trash));
+    let first = [named(home), named(Where::Recent), named(Where::Computer)];
+    let network = common.may_connect().then(|| named(Where::Network));
+    first.into_iter().chain(drives(common)).chain(network).chain(trash).collect()
 }
 
-/// The drives that can be looked into.
-fn drives(common: &Common) -> impl Iterator<Item = (Text, &'static str, Where)> {
-    common.drives().all().iter().filter_map(|drive| {
-        Some((drive.words(), drive.icon(), Where::Folder(drive.path()?.to_owned())))
+/// The places on other computers.
+fn on_network(common: &Common) -> impl Iterator<Item = (Text, &'static str, Where)> {
+    common.others().places().iter().map(|place| {
+        let (places, path) = (common.places(), &place.path);
+        (places.words(path), places.icon(path), Where::Folder(path.clone()))
     })
+}
+
+/// The drives that can be looked into, and the phones.
+fn drives(common: &Common) -> impl Iterator<Item = (Text, &'static str, Where)> {
+    let drives = common.drives().all().iter().filter_map(|drive| {
+        Some((drive.words(), drive.icon(), Where::Folder(drive.path()?.to_owned())))
+    });
+    let phones = common.phones_there().unwrap_or_default().iter().map(|phone| {
+        let (places, path) = (common.places(), &phone.path);
+        (places.words(path), places.icon(path), Where::Folder(path.clone()))
+    });
+    drives.chain(phones)
 }
 
 /// The steps that the row has no room for, the nearest first.
@@ -198,7 +245,7 @@ fn steps_above(pane: &Pane, all: &[Step]) -> impl Fn(&Atlas) -> ContextMenu<Atla
         menu::Menu::untitled(|entries| {
             let Some(pane) = atlas.pane(id) else { return };
             for step in all.iter().take(pane.folded.load(Ordering::Relaxed)).rev() {
-                let (_, icon) = name_at(&step.to, atlas.common.get().places());
+                let (_, icon) = name_at(&step.to, atlas.common.get().places(), atlas.now);
                 let go = AtlasCommand::Pane(id, Said::Go(step.to.clone()));
                 entries.push(item(AtlasCommand::choice(step.words.clone(), icon, go)));
             }

@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What Dukovo shows and asks about the app (bundle.toml(5)).
+id = "org.dukovo.zappers"
+name = "Zenith Zappers"
+icon = "icon.svg"
+sdk = "1.0"

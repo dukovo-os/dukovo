@@ -21,13 +21,14 @@
 //! the reader how the drag ended once the person answers.
 //!
 //! The pointer the press holds reaches the window it was made in alone.
-//! So while the app has another window open, windowd is asked to carry
-//! the drag ([`Carrier::Desktop`]) as soon as it starts, or as soon as
-//! that other window opens: it says which of the app's windows the
-//! pointer is over, the one the drag began in included, and offers it to
-//! no other program's (ADR 0844). The session goes from window to window
-//! with it (`AppHost::drag_over`), waiting in [`AppDrag`] between them,
-//! and shows its preview in the one that has it. When a drop
+//! So where the drag has something for another program, or the app has
+//! another window open, windowd is asked to carry it
+//! ([`Carrier::Desktop`]) as soon as it starts, or as soon as that other
+//! window opens: it says which of the app's windows the pointer is over,
+//! the one the drag began in included (ADR 0844). The session goes from
+//! window to window with it (`AppHost::drag_over`), waiting in [`AppDrag`]
+//! between them, and shows its preview in the one that has it. What other
+//! programs are offered, and what they drag here, is in `across`. When a drop
 //! goes astray, compare the offers a target's `.accepts` was asked with
 //! its answers; the log names a drop whose data could not be made, and a
 //! test reads `drag_outcome`.
@@ -41,11 +42,12 @@
 //! own, which sends the app its `Move`, and over anything else the drag
 //! carries what the collection's `.drag` gave, or nothing.
 //!
-//! Where a collection lets the secondary button drag
+//! Where a collection or an element lets the secondary button drag
 //! (`.drag_with_secondary`), the menu a press of it opens waits for its
 //! release: the press is held here, and given to the widgets when the
 //! button comes up where it went down.
 
+mod across;
 mod pace;
 mod place;
 
@@ -55,15 +57,17 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use dukui_platform::{
-    Button, CursorShape, DragEvent, DropEffect, Modifiers, Platform, PointerEvent, PointerKind,
-    WindowId,
+    Button, CursorShape, DragEvent, DragOut, Incoming, Modifiers, Platform, PointerEvent,
+    PointerKind, WindowId,
 };
 
 use crate::access::Politeness;
 use crate::clipboard::ClipboardData;
 use crate::command::Route;
 use crate::controls::badge;
-use crate::drag::{DataKind, DragData, Dragging, DropOperation, DropSpec, Landed};
+use crate::drag::{
+    DataKind, DragData, Dragging, DropOperation, DropSpec, Landed, Secondary, Wanted,
+};
 use crate::element::{Act, Element, Node};
 use crate::ids::{Address, InstanceId};
 use crate::inspector::record::Via;
@@ -74,7 +78,7 @@ use crate::window_tree::NodeRef;
 use crate::{Origin, Priority, Text, log};
 
 use super::dock::Held;
-use super::keys::owner_at;
+use super::keys::{node_at, owner_at};
 use super::{Common, WindowHost};
 use pace::{Edging, Rest};
 use place::Over;
@@ -159,9 +163,12 @@ pub(super) struct Session {
     home: Option<NodeRef>,
     /// The keys of the rows dragged, where a collection's are.
     keys: Option<Rc<dyn Any>>,
-    /// The button that is held, whose release drops.
+    /// The button that is held, whose release drops: the secondary one asks
+    /// the person what the drop does.
     button: Button,
     carrier: Carrier,
+    /// Whether another program started it.
+    brought: bool,
 }
 
 impl Session {
@@ -187,6 +194,7 @@ impl Session {
             keys: None,
             button: Button::Primary,
             carrier: Carrier::Pointer,
+            brought: false,
         }
     }
 
@@ -216,16 +224,22 @@ struct Preview {
     size: Option<Size>,
 }
 
-/// A drag that windowd carries over the app's windows, while its data
-/// stays here.
+/// A drag that windowd carries over the app's windows.
 pub(crate) struct AppDrag {
-    /// The window the drag began in, which windowd's drag is of.
-    pub(super) from: WindowId,
+    pub(super) from: Whose,
     /// The drag, while it is over none of the app's windows.
     pub(super) session: Option<Box<Session>>,
     /// The modifiers held, which the operation proposed follows: the
     /// window with the keyboard hears of them, whichever has the drag.
     pub(super) modifiers: Modifiers,
+}
+
+/// Where a drag that windowd carries began.
+pub(super) enum Whose {
+    /// In this window of the app's, whose data stays here.
+    Own(WindowId),
+    /// In another program.
+    Theirs(Incoming),
 }
 
 /// A drop served to its target, whose source and reader are told how the
@@ -278,6 +292,31 @@ fn dragging_at<'v>(view: &'v Node, path: &[usize]) -> Option<&'v Dragging> {
     node.modifiers.drag.as_deref()
 }
 
+/// Whether the element at `path` of `view` is one the person drags.
+pub(super) fn drags_at(view: &Node, path: &[usize]) -> bool {
+    dragging_at(view, path)
+        .is_some_and(|dragging| dragging.source.is_some() || dragging.reorder.is_some())
+}
+
+/// The path of the element that the wrappers at `path` of `view`, as a context
+/// menu's is, stand for.
+pub(super) fn behind_wrappers(view: &Node, path: &[usize]) -> Vec<usize> {
+    let mut path = path.to_vec();
+    let mut node = node_at(view, &path);
+    while let Some(wrapper) = node.filter(|node| node.wraps()) {
+        path.push(0);
+        node = wrapper.children.first().map(|wrapped| &**wrapped);
+    }
+    path
+}
+
+/// Whether a widget inside the element at `source` of `view` took a press,
+/// the one at `taken_by`. The element behind the wrappers there is not inside
+/// it: its press is the whole element's.
+pub(super) fn is_taken_inside(view: &Node, source: &[usize], taken_by: Option<&[usize]>) -> bool {
+    taken_by.is_some_and(|taken| taken.len() > behind_wrappers(view, source).len())
+}
+
 /// The node at `path` of `view`.
 fn node_of(view: &Rc<Node>, path: &[usize]) -> Option<Rc<Node>> {
     let mut node = view;
@@ -310,28 +349,20 @@ fn shape(operation: Option<DropOperation>) -> CursorShape {
     }
 }
 
-/// What windowd shows with the pointer for a drop of `operation`.
-fn effect(operation: DropOperation) -> DropEffect {
-    match operation {
-        DropOperation::Copy => DropEffect::Copy,
-        DropOperation::Move => DropEffect::Move,
-        DropOperation::Link => DropEffect::Link,
-    }
-}
-
 impl WindowHost {
     /// The serial of each element with `.drag` from which no Cut, Copy or
     /// Move To command is reached by keyboard, in the view, a menu or a
     /// shortcut, and what names it, or where it is in points: every drag
     /// has such a twin (section 16.4), which the accessibility check asks
-    /// for.
+    /// for. Behind a modal dialog nothing drags.
     pub(crate) fn drags_without_twin<P: Platform>(
         &mut self,
         app: &mut Common<P>,
     ) -> Vec<(u64, String)> {
         use super::keys::Reached;
         use crate::{Commands, Standard};
-        let Some(view) = self.view.clone() else { return Vec::new() };
+        let view = self.view.clone().filter(|_| self.surfaces.modal().is_none());
+        let Some(view) = view else { return Vec::new() };
         let mut sources = Vec::new();
         drag_sources(&view, &mut Vec::new(), &mut sources);
         let twins = [Standard::Cut, Standard::Copy, Standard::MoveTo].map(|twin| twin.id());
@@ -346,19 +377,22 @@ impl WindowHost {
                 standard.is_some_and(|id| twins.contains(&id))
             })
         });
-        let named = |host: &mut Self, path: Vec<usize>| {
-            let name = match host.tree.name_at(&path) {
-                Some(name) => format!("{name:?}"),
-                None => {
-                    let text_size = host.tree.env().text_size;
-                    let corner = host.tree.window_place(&path)?.origin;
-                    let points = |logical: f64| (logical * text_size).round();
-                    format!("the element at {},{}", points(corner.x), points(corner.y))
-                }
-            };
-            Some((host.tree.serial_at(&path)?, name))
+        sources.into_iter().filter_map(|path| self.named_at(&path)).collect()
+    }
+
+    /// The serial of the element at `path`, and what names it, or where it is
+    /// in points, for what an accessibility check says of it.
+    pub(super) fn named_at(&mut self, path: &[usize]) -> Option<(u64, String)> {
+        let name = match self.tree.name_at(path) {
+            Some(name) => format!("{name:?}"),
+            None => {
+                let text_size = self.tree.env().text_size;
+                let corner = self.tree.window_place(path)?.origin;
+                let points = |logical: f64| (logical * text_size).round();
+                format!("the element at {},{}", points(corner.x), points(corner.y))
+            }
         };
-        sources.into_iter().filter_map(|path| named(self, path)).collect()
+        Some((self.tree.serial_at(path)?, name))
     }
 
     /// The press of `button` that `chain` was given in the window, at `at`
@@ -377,13 +411,13 @@ impl WindowHost {
         let Some(view) = self.view.clone() else { return false };
         let drags = |dragging: &Dragging| {
             let source = dragging.source.is_some() || dragging.reorder.is_some();
-            source && (button == Button::Primary || dragging.secondary)
+            source && (button == Button::Primary || dragging.secondary != Secondary::Nothing)
         };
         let Some(source) = chain.iter().find(|path| dragging_at(&view, path).is_some_and(drags))
         else {
             return false;
         };
-        if taken_by.is_some_and(|taken| taken.len() > source.len()) {
+        if is_taken_inside(&view, source, taken_by) {
             return false;
         }
         let (Some(noted), Some(local)) =
@@ -395,15 +429,17 @@ impl WindowHost {
         let shown = part.as_deref().unwrap_or(source);
         let corner = self.tree.window_place(shown).map_or(at, |place| place.origin);
         let grab = Point::new(at.x - corner.x, at.y - corner.y);
-        let dragged = part.is_some();
+        let whole = dragging_at(&view, source).is_some_and(|its| its.secondary == Secondary::Whole);
+        let dragged = part.is_some() || whole;
         let part = part.and_then(|part| self.tree.node_ref(&part));
         self.drag.state = State::Pressed(Press { at, source: noted, part, grab, button });
         dragged
     }
 
     /// Holds back the press `event` of the secondary button, at `at` in
-    /// the window over `chain`, where it may begin a drag of a row: the
-    /// collection chooses the row at once, and the rest of what the press
+    /// the window over `chain`, where it may begin a drag of a row or of an
+    /// element: the collection or the element hears of it, to choose what is
+    /// pressed at once, and the rest of what the press
     /// does, as opening a menu, waits for the button to come up. Returns
     /// the commands it sent, or none where the press is not held back.
     pub(super) fn hold_back_press(
@@ -724,8 +760,13 @@ impl WindowHost {
         };
         let wanted: Vec<DataKind> =
             spec.kinds.iter().filter(|kind| session.kinds.contains(kind)).copied().collect();
-        let landed =
-            Landed { place: over.place, operation, point: over.point, asks: session.asks() };
+        let landed = Landed {
+            place: over.place,
+            operation,
+            point: over.point,
+            in_window: session.pointer,
+            asks: session.asks(),
+        };
         let name = self.tree.name_at(&over.named);
         if session.data.needs_later(&wanted) {
             self.make_later(app, *session, (&over.path, spec), (wanted, landed), name);
@@ -867,9 +908,10 @@ impl WindowHost {
         };
         let (answer, made) = mpsc::channel();
         let waker = app.event_loop.waker();
+        let asked = Wanted { kinds: wanted.clone(), change: session.modifiers.alt };
         let job = move || {
             // A window that closed meanwhile has no drop to serve.
-            let _ = answer.send(task());
+            let _ = answer.send(task(&asked));
             waker.wake();
         };
         pool::pools().blocking.push(
@@ -1042,16 +1084,25 @@ impl WindowHost {
         }
     }
 
-    /// Hands the drag under way to windowd, if the app has another window
-    /// open for it to go to, and returns whether it did: windowd says at
-    /// once which of the app's windows the pointer is over. A drag that
-    /// windowd cannot carry stays with the pointer.
+    /// Hands the drag under way to windowd, if it has something for other
+    /// programs or the app has another window open for it to go to, and
+    /// returns whether it did: windowd says at once which of the app's
+    /// windows the pointer is over. A drag that windowd cannot carry stays
+    /// with the pointer.
     fn hand_to_desktop<P: Platform>(&mut self, app: &mut Common<P>, modifiers: Modifiers) -> bool {
         let State::Dragging(session) = &mut self.drag.state else { return false };
-        if session.carrier != Carrier::Pointer || app.open_windows < 2 || app.drag.is_some() {
+        if session.carrier != Carrier::Pointer || app.drag.is_some() {
             return false;
         }
-        if let Err(error) = app.platform.start_drag(self.id) {
+        let offer = session.data.offer(app.runtime.service());
+        if app.open_windows < 2 && offer.contents.is_empty() {
+            return false;
+        }
+        let effects = session.data.allowed().iter().copied().map(DropOperation::effect).collect();
+        let picture = Some(()).filter(|()| !offer.contents.is_empty());
+        let picture = picture.and_then(|()| self.tree.drag_picture());
+        let out = DragOut { offer, effects, asks: session.asks(), picture };
+        if let Err(error) = app.platform.start_drag(self.id, out) {
             log::info(format_args!("the drag stays in its window: {error}"));
             session.carrier = Carrier::PointerAlone;
             return false;
@@ -1059,7 +1110,8 @@ impl WindowHost {
         session.carrier = Carrier::Desktop;
         self.pointer.released_elsewhere();
         self.set_cursor(app, CursorShape::Default);
-        app.drag = Some(AppDrag { from: self.id, session: self.give_drag(app), modifiers });
+        let session = self.give_drag(app);
+        app.drag = Some(AppDrag { from: Whose::Own(self.id), session, modifiers });
         true
     }
 
@@ -1090,11 +1142,12 @@ impl WindowHost {
     /// the app's `drag` as it comes: the place under the pointer is
     /// asked as it is of a drag the pointer carries, and a drop goes
     /// there.
-    pub(super) fn drag_carried<P: Platform>(&mut self, app: &mut Common<P>, event: DragEvent) {
+    pub(super) fn drag_carried<P: Platform>(&mut self, app: &mut Common<P>, event: &DragEvent) {
         let Some(drag) = app.drag.as_mut() else { return };
         let modifiers = drag.modifiers;
-        let (DragEvent::Enter { x, y } | DragEvent::Motion { x, y } | DragEvent::Drop { x, y }) =
-            event
+        let (&DragEvent::Enter { x, y, .. }
+        | &DragEvent::Motion { x, y }
+        | &DragEvent::Drop { x, y }) = event
         else {
             let given = self.give_drag(app);
             if let Some(drag) = app.drag.as_mut()
@@ -1106,27 +1159,20 @@ impl WindowHost {
         };
         let text_size = self.tree.env().text_size;
         let at = Point::new(x / text_size, y / text_size);
-        if let Some(session) = drag.session.take() {
+        if !self.drag.dragging()
+            && let Some(session) = drag.session.take().or_else(|| self.brought_here(app, at))
+        {
             if let Some(preview) = &session.preview {
                 let count = session.data.how_many();
                 self.show_in_hand(preview, count, (at, session.grab));
             }
             self.drag.state = State::Dragging(session);
+            self.show_beside(app, at);
         }
         self.drag_moved(app, at, modifiers);
         if matches!(event, DragEvent::Drop { .. }) {
             self.drop_here(app);
         }
-    }
-
-    /// The drag `session`, which began in this window, ended with
-    /// nothing dropped after windowd carried it.
-    pub(super) fn carried_nowhere<P: Platform>(
-        &mut self,
-        app: &mut Common<P>,
-        session: Box<Session>,
-    ) {
-        self.end_drag(app, *session);
     }
 }
 

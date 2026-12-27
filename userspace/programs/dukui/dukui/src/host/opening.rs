@@ -5,22 +5,24 @@
 //! the windows of the app's start, and in the app that runs those of each
 //! launch after it.
 //!
-//! Files go to `App::opens_files` and links to `App::opens_links`, a window
-//! for each, and what is left to `App::on_open`, as one command, to the
-//! window of its component that the person used last or to its model. A launch with neither has a window:
-//! a new one, or for an app of a single window that one. A launch that
-//! says nothing of who asked for it opens its windows as a program that
-//! starts does, with the keyboard, and leaves an open window that it is
-//! for behind the one the person works in.
+//! A launch that `App::opens_together` has a window for opens that alone.
+//! Otherwise files go to `App::opens_files` and links to
+//! `App::opens_links`, a window for each, and what is left to
+//! `App::on_open`, as one command, to the window of its component that the
+//! person used last or to its model. A launch with neither has a window: a
+//! new one, or for an app of a single window that one. A launch that says
+//! nothing of who asked for it opens its windows as a program that starts
+//! does, with the keyboard, and leaves an open window that it is for behind
+//! the one the person works in.
 
-use std::any::TypeId;
+use std::any::{TypeId, type_name};
 use std::mem;
 
 use dukui_platform::{Claim, Platform, PlatformError};
 
-use super::AppHost;
 use super::saving::Saving;
 use super::windows::{Opening, or_logged};
+use super::{AppHost, WindowHost};
 use crate::command::AnyCommand;
 use crate::component::Component;
 use crate::ids::{Address, InstanceId};
@@ -39,9 +41,9 @@ use crate::{Commands, FileRef, Origin, Url, context, inspector};
 pub(crate) struct MadeWindow {
     /// The type of its root component, by which `.unique` keys are told
     /// apart.
-    pub(super) component: TypeId,
-    pub(super) make: MakeRoot,
-    pub(super) spec: WindowSpec,
+    pub(crate) component: TypeId,
+    pub(crate) make: MakeRoot,
+    pub(crate) spec: WindowSpec,
 }
 
 impl MadeWindow {
@@ -59,12 +61,18 @@ pub(crate) struct OwnWindow {
     make: Box<dyn Fn() -> MadeWindow>,
     /// The type of its root component.
     component: TypeId,
+    /// The name of that type.
+    pub(super) component_name: &'static str,
 }
 
 impl OwnWindow {
     /// The kind of window `make` makes one of each time.
     pub(crate) fn new<C: Component>(make: impl Fn() -> Window<C> + 'static) -> OwnWindow {
-        OwnWindow { make: Box::new(move || MadeWindow::of(make())), component: TypeId::of::<C>() }
+        OwnWindow {
+            make: Box::new(move || MadeWindow::of(make())),
+            component: TypeId::of::<C>(),
+            component_name: type_name::<C>(),
+        }
     }
 
     /// A new window of the kind.
@@ -109,8 +117,14 @@ impl OwnWindows {
 /// `main` describes it.
 #[derive(Default)]
 pub(crate) struct Opens {
+    /// Makes one window of all of a request, if that has one
+    /// (`App::opens_together`).
+    together: Option<Box<MakeOfRequest>>,
     /// Makes the window of one file (`App::opens_files`).
-    file: Option<Box<dyn Fn(FileRef) -> MadeWindow>>,
+    file: Option<Box<MakeOfFile>>,
+    /// Whether `--line N` names a line of the files
+    /// (`App::opens_files_at`).
+    pub(crate) takes_line: bool,
     /// Each makes the window of one link, if it has one
     /// (`App::opens_links`).
     links: Vec<Box<MakeOfLink>>,
@@ -126,6 +140,12 @@ pub(crate) struct Opens {
 /// type of its group.
 type MakeNotified = dyn Fn(NotificationEvent) -> (TypeId, Box<dyn AnyCommand>);
 
+/// Makes the window of a file, which is to show the line with this number.
+type MakeOfFile = dyn Fn(FileRef, Option<u32>) -> MadeWindow;
+
+/// Makes the one window of a request, if it has one.
+type MakeOfRequest = dyn Fn(&OpenedWith) -> Option<MadeWindow>;
+
 /// Makes the window of a link, if it has one.
 type MakeOfLink = dyn Fn(&Url) -> Option<MadeWindow>;
 
@@ -133,11 +153,18 @@ type MakeOfLink = dyn Fn(&Url) -> Option<MadeWindow>;
 type MakeCommand = dyn Fn(OpenedWith) -> Box<dyn AnyCommand>;
 
 impl Opens {
+    pub(crate) fn together_with<C: Component>(
+        &mut self,
+        open: impl Fn(&OpenedWith) -> Option<Window<C>> + 'static,
+    ) {
+        self.together = Some(Box::new(move |opened| open(opened).map(MadeWindow::of)));
+    }
+
     pub(crate) fn files_with<C: Component>(
         &mut self,
-        open: impl Fn(FileRef) -> Window<C> + 'static,
+        open: impl Fn(FileRef, Option<u32>) -> Window<C> + 'static,
     ) {
-        self.file = Some(Box::new(move |file| MadeWindow::of(open(file))));
+        self.file = Some(Box::new(move |file, line| MadeWindow::of(open(file, line))));
     }
 
     pub(crate) fn links_with<C: Component>(
@@ -147,15 +174,21 @@ impl Opens {
         self.links.push(Box::new(move |link| open(link).map(MadeWindow::of)));
     }
 
-    /// The windows that files and links of `opened` have, which it takes,
-    /// each with what a recording has of it. All were sent by `by`.
-    fn windows_of(&self, opened: &mut OpenedWith, by: &Origin) -> Vec<(MadeWindow, Opened)> {
+    /// The windows that files and links of `request` have, which it takes,
+    /// each with what a recording has of it.
+    fn windows_of(&self, request: &mut Request) -> Vec<(MadeWindow, Opened)> {
+        let Request { opened, by, line, .. } = request;
+        let by = &*by;
+        if let Some(window) = self.window_of_request(opened) {
+            // One that no recording holds ends the playing there.
+            let kept = Own::keep(&mem::take(opened)).unwrap_or_default();
+            return vec![(window, Opened::Together { opened: kept, by: by.into() })];
+        }
         let mut windows = Vec::new();
         if let Some(open) = &self.file {
             for file in mem::take(&mut opened.files) {
-                // One that no recording holds ends the playing there.
                 let path = Own::keep(&file).unwrap_or_default();
-                windows.push((open(file), Opened::File { path, by: by.into() }));
+                windows.push((open(file, *line), Opened::File { path, by: by.into() }));
             }
         }
         opened.links.retain(|link| {
@@ -164,6 +197,10 @@ impl Opens {
             false
         });
         windows
+    }
+
+    fn window_of_request(&self, opened: &OpenedWith) -> Option<MadeWindow> {
+        self.together.as_ref().filter(|_| !opened.is_empty())?(opened)
     }
 
     fn window_of_link(&self, link: &Url) -> Option<MadeWindow> {
@@ -186,7 +223,8 @@ impl<P: Platform> AppHost<P> {
     /// Opens the windows the app's last run left to be opened again, and
     /// what the launch asks for in `request`; with neither, the app's
     /// first window, of the first kind of `own`, whose windows the app's
-    /// own commands open from then on.
+    /// own commands open from then on. Gives the windows of the launch's
+    /// files and links.
     ///
     /// # Errors
     ///
@@ -195,9 +233,9 @@ impl<P: Platform> AppHost<P> {
         &mut self,
         own: OwnWindows,
         mut request: Request,
-    ) -> Result<(), PlatformError> {
+    ) -> Result<Vec<PublicId>, PlatformError> {
         let claim = request.claim();
-        let windows = own.opens.windows_of(&mut request.opened, &request.by);
+        let windows = own.opens.windows_of(&mut request);
         self.take_own(own);
         let sent = !request.opened.is_empty();
         // The window of what the launch opens comes in front of those that
@@ -205,7 +243,8 @@ impl<P: Platform> AppHost<P> {
         // front, never brought there, so the windows open as they would.
         let given = !windows.is_empty() || (sent && claim.is_some());
         self.open_saved(if given { Some(&Claim::Nobody) } else { claim.as_ref() });
-        self.open_each(windows, &request.by, claim.as_ref());
+        let opened = self.open_each(windows, &request.by, claim.as_ref());
+        self.goes_to_line(&opened, request.line, &request.by);
         if self.windows.is_empty() {
             self.open_own(OwnKind::First, claim.clone())?;
             request.opened.has_new_window = true;
@@ -221,13 +260,14 @@ impl<P: Platform> AppHost<P> {
         {
             self.inspect(first.public, false);
         }
-        Ok(())
+        Ok(opened)
     }
 
     /// The app describes the windows `own` in `main`.
     pub(super) fn take_own(&mut self, mut own: OwnWindows) {
         self.saving = Saving::new(mem::take(&mut own.restorers));
-        self.app.new_window = !own.single;
+        // New makes the next window of an app with documents.
+        self.app.new_window = !own.single && context::desk().is_none();
         self.app.preferences = own.preferences.is_some();
         self.own = Some(own);
     }
@@ -269,13 +309,14 @@ impl<P: Platform> AppHost<P> {
     ) -> Result<(), PlatformError> {
         let own = self.own.as_ref().and_then(|own| own.of(which));
         let Some(window) = own.map(OwnWindow::window) else { return Ok(()) };
-        self.open_made(window, claim, Some(Opened::Own(which)))
+        self.open_made(window, Opening::by(claim), Some(Opened::Own(which))).map(drop)
     }
 
     /// Opens what the launches that came ask for. An app that quits, or
     /// that a sign-out is ending, leaves them unanswered: each waits, and
     /// is the app itself once this process has ended.
     pub(super) fn answer_launches(&mut self) {
+        self.let_waiting_go();
         let runs = self.open_count() > 0 || self.goes_on_unseen();
         if !runs || self.leaving.is_some() || self.is_closing() {
             return;
@@ -283,33 +324,71 @@ impl<P: Platform> AppHost<P> {
         let launches = self.serving.as_ref().map_or_else(Vec::new, Serving::take);
         for mut launch in launches {
             let request = mem::take(&mut launch.request);
+            let (quiet, waits) = (request.quiet, request.waits);
             // For a client it is enough that the app runs.
-            if !request.quiet {
-                if self.is_quiet_start() {
-                    self.wake_quiet(request);
-                } else {
-                    self.open_request(request);
-                }
+            let windows = if quiet {
+                Vec::new()
+            } else if self.is_quiet_start() {
+                self.wake_quiet(request)
+            } else {
+                self.open_request(request)
+            };
+            if waits {
+                self.waiting.push((windows, launch.taken_and_waits()));
+            } else {
+                launch.taken();
             }
-            launch.taken();
         }
     }
 
+    /// Lets each launch end whose windows are closed.
+    fn let_waiting_go(&mut self) {
+        let open = &self.windows;
+        let is_open = |id: &PublicId| open.iter().any(|window| window.public == *id);
+        self.waiting.retain(|(windows, _)| windows.iter().any(is_open));
+    }
+
+    /// Has the window that shows a new document with nothing in it show the
+    /// first file of `request` in its place, if there is one, and returns
+    /// that window.
+    fn fill_blank(&mut self, request: &mut Request) -> Option<PublicId> {
+        let desk = context::desk()?;
+        let file = request.opened.files.first()?.clone();
+        let (window, root, command) = self.by_use().into_iter().rev().find_map(|index| {
+            let WindowHost { public, root, open: true, .. } = self.windows[index] else {
+                return None;
+            };
+            let goes = self.app.runtime.with_component(root, |shown| desk.go_to(shown, &file));
+            Some((public, root, goes.flatten()?))
+        })?;
+        request.opened.files.remove(0);
+        let by = request.by.clone();
+        self.app.runtime.send_opened(Address::Instance(root), command, by);
+        Some(window)
+    }
+
     /// Opens what `request`, of a launch while the app runs, asks for.
-    pub(crate) fn open_request(&mut self, mut request: Request) {
+    /// Gives the windows of its files and links.
+    pub(crate) fn open_request(&mut self, mut request: Request) -> Vec<PublicId> {
         let claim = request.claim();
+        let filled = self.fill_blank(&mut request);
         let own = self.own.as_ref();
-        let of = &request.by;
-        let windows = own.map_or_default(|own| own.opens.windows_of(&mut request.opened, of));
-        let opened = !windows.is_empty();
-        self.open_each(windows, &request.by, claim.as_ref());
+        let windows = own.map_or_default(|own| own.opens.windows_of(&mut request));
+        let opened = self.open_each(windows, &request.by, claim.as_ref());
+        self.goes_to_line(filled.as_slice(), request.line, &request.by);
+        self.goes_to_line(&opened, request.line, &request.by);
         if !request.opened.is_empty()
             && let Some(window) = self.send_opened(request)
         {
-            return self.bring_forward(window, claim.unwrap_or(Claim::Nobody));
+            self.bring_forward(window, claim.unwrap_or(Claim::Nobody));
+            return opened;
         }
-        if opened {
-            return;
+        if !opened.is_empty() {
+            return opened;
+        }
+        if let Some(window) = filled {
+            self.bring_forward(window, claim.unwrap_or(Claim::Nobody));
+            return vec![window];
         }
         let single = self.own.as_ref().is_some_and(|own| own.single);
         match self.used_last().filter(|_| single) {
@@ -318,29 +397,55 @@ impl<P: Platform> AppHost<P> {
             }
             None => or_logged(self.open_own(OwnKind::First, claim)),
         }
+        opened
+    }
+
+    /// Has the documents in `windows` show the line `line`, if `by` led to
+    /// one. Windows that the app itself makes for files are given theirs.
+    fn goes_to_line(&mut self, windows: &[PublicId], line: Option<u32>, by: &Origin) {
+        let Some((line, desk)) = line.zip(context::desk()) else { return };
+        for window in windows {
+            let open = self.windows.iter().find(|open| open.public == *window);
+            let Some(root) = open.map(|open| open.root) else { continue };
+            let command = self.app.runtime.with_component(root, |shown| desk.to_line(shown, line));
+            if let Some(command) = command.flatten() {
+                self.app.runtime.send_opened(Address::Instance(root), command, by.clone());
+            }
+        }
     }
 
     /// Opens `windows`, of files and links that `by` sent, the last in front.
+    /// Gives those that are open.
     fn open_each(
         &mut self,
         windows: Vec<(MadeWindow, Opened)>,
         by: &Origin,
         claim: Option<&Claim>,
-    ) {
+    ) -> Vec<PublicId> {
         let last = windows.len();
+        let mut open = Vec::new();
         for (index, (window, opened)) in windows.into_iter().enumerate() {
             let in_front = index + 1 == last;
             let claim = if in_front { claim.cloned() } else { Some(Claim::Nobody) };
             let window = self.sent_by(window, by);
-            or_logged(self.open_made(window, claim, Some(opened)));
+            let made = self.open_made(window, Opening::by(claim), Some(opened));
+            or_logged(made.map(|window| open.push(window)));
         }
+        open
+    }
+
+    /// The one window the app opens for all of `opened`, which `by` sent, if
+    /// it has one.
+    pub(super) fn window_of_request(&self, opened: &OpenedWith, by: &Origin) -> Option<MadeWindow> {
+        let window = self.own.as_ref()?.opens.window_of_request(opened)?;
+        Some(self.sent_by(window, by))
     }
 
     /// The window the app opens for `file`, which `by` sent, if it opens
     /// one for each.
     pub(super) fn window_of_file(&self, file: FileRef, by: &Origin) -> Option<MadeWindow> {
         let open = self.own.as_ref()?.opens.file.as_ref()?;
-        Some(self.sent_by(open(file), by))
+        Some(self.sent_by(open(file, None), by))
     }
 
     /// The window the app opens for `link`, which `by` sent, if it has one.
@@ -405,9 +510,9 @@ impl<P: Platform> AppHost<P> {
             return None;
         };
         self.app.runtime.send_opened(to, command, by);
-        let window = match to {
-            Address::Instance(root) => self.windows.iter().position(|window| window.root == root),
-            Address::Model(_) => self.used_last(),
+        let window = match self.app.runtime.window_of(to) {
+            Some(root) => self.windows.iter().position(|window| window.root == root),
+            None => self.used_last(),
         };
         window.map(|index| self.windows[index].public)
     }
@@ -415,13 +520,13 @@ impl<P: Platform> AppHost<P> {
     /// Who runs the commands of `group`: the component of the open window
     /// the person used last of those that do, or a model of the app.
     fn receiver(&self, group: TypeId) -> Option<Address> {
-        let window = self.app.runtime.window_running(group).map(Address::Instance);
+        let window = self.app.runtime.runner_in_use(group).map(Address::Instance);
         window.or_else(|| self.app.runtime.model_running(group))
     }
 
     /// Opens `window`, or brings forward the open one of its kind and key,
     /// on behalf of whom `claim` says. A recording has it as `opened`,
-    /// if it is one of the app's own.
+    /// if it is one of the app's own. Gives the window.
     ///
     /// # Errors
     ///
@@ -429,14 +534,14 @@ impl<P: Platform> AppHost<P> {
     pub(super) fn open_made(
         &mut self,
         MadeWindow { component, make, spec }: MadeWindow,
-        claim: Option<Claim>,
+        opening: Opening,
         opened: Option<Opened>,
-    ) -> Result<(), PlatformError> {
+    ) -> Result<PublicId, PlatformError> {
         if let Some(open) =
             spec.unique.as_ref().and_then(|key| context::unique_window(component, key))
         {
-            self.bring_forward(open, claim.unwrap_or(Claim::Nobody));
-            return Ok(());
+            self.bring_forward(open, opening.claim.unwrap_or(Claim::Nobody));
+            return Ok(open);
         }
         let public = PublicId::new();
         context::window_asked(public, component, spec.unique.clone());
@@ -444,6 +549,6 @@ impl<P: Platform> AppHost<P> {
             self.app.runtime.note_open(opened);
         }
         let root = make(&mut self.app.runtime);
-        self.open_window(public, root, &spec, Opening { claim, ..Opening::default() })
+        self.open_window(public, root, &spec, opening).map(|()| public)
     }
 }

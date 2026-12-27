@@ -5,6 +5,7 @@
 
 use dukui::menu;
 use dukui::prelude::*;
+use dukui::style::ControlSize;
 
 use super::{beside, shown, unavailable};
 
@@ -108,6 +109,18 @@ impl Component for Buttons {
                     button(ButtonsCommand::Save).primary(),
                 ]]
                 .accessible_name(t!("caption-row")),
+            ),
+            shown(
+                t!("caption-over-scene"),
+                card(
+                    button_row![
+                        button(ButtonsCommand::Press),
+                        button(ButtonsCommand::Save).prominent(),
+                    ]
+                    .accessible_name(t!("caption-over-scene"))
+                    .control_size(ControlSize::Scene)
+                )
+                .over_scene(),
             ),
         ]
     }

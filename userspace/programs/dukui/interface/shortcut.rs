@@ -104,9 +104,10 @@ impl Shortcut {
     /// Why `written` is no shortcut, in words for the app's author.
     pub fn parse(written: &str) -> Result<Shortcut, String> {
         let keys: String = written.chars().filter(|character| *character != ' ').collect();
-        // `Ctrl++` presses the `+` key.
+        // `Ctrl++` presses the `+` key, and so does `+` alone.
         let (held, key) = match keys.strip_suffix("++") {
             Some(held) => (held, "+"),
+            None if keys == "+" => ("", "+"),
             None => keys.rsplit_once('+').unwrap_or(("", keys.as_str())),
         };
         let key = key_of(key).ok_or_else(|| {
@@ -134,6 +135,11 @@ impl Shortcut {
                 return Err(format!("Shortcut `{written}` holds `{modifier}` twice."));
             }
         }
+        // `+` is what `=` types with Shift, on the US layout and others.
+        let key = match key {
+            Key::Character('=') if modifiers.shift => Key::Character('+'),
+            key => key,
+        };
         modifiers.shift &= key.takes_shift();
         Ok(Shortcut { modifiers, key })
     }
@@ -150,7 +156,11 @@ pub fn parse_sequence(written: &str) -> Result<Vec<Shortcut>, String> {
     let mut chords: Vec<String> = Vec::new();
     for word in written.split_whitespace() {
         match chords.last_mut() {
-            Some(last) if last.ends_with('+') && !last.ends_with("++") || word.starts_with('+') => {
+            // A `+` alone, first or after a whole chord, is a chord of its own.
+            Some(last)
+                if last.ends_with('+') && last != "+" && !last.ends_with("++")
+                    || word.starts_with('+') && (word != "+" || !whole(last)) =>
+            {
                 last.push_str(word);
             }
             _ => chords.push(word.to_owned()),
@@ -167,6 +177,13 @@ pub fn parse_sequence(written: &str) -> Result<Vec<Shortcut>, String> {
         return Err("A shortcut names no key: it is empty.".to_owned());
     }
     Ok(read)
+}
+
+/// Whether `chord` has its key, so that a `+` after it does not join a
+/// modifier to one.
+fn whole(chord: &str) -> bool {
+    let key = chord.rsplit_once('+').map_or(chord, |(_, key)| key);
+    !["ctrl", "control", "alt", "shift", "super", "meta"].contains(&&*key.to_ascii_lowercase())
 }
 
 /// The named key `name` stands for, in either case.

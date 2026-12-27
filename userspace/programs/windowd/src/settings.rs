@@ -49,6 +49,8 @@ use screen_colors::filter::Kind;
 
 pub mod at_sign_in;
 mod files;
+#[cfg(test)]
+mod known;
 pub mod screens;
 mod writer;
 

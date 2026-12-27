@@ -6,17 +6,15 @@
 //! A grid list's items run in rows of so many cells, a section's last row
 //! holding what is left, and a section never shares a row with the next.
 //! The list works on the rows, so the grid maps each cell to its item and
-//! an item to its row and cell. Each section is one [`Block`], so a
-//! hundred thousand items cost as little to lay out again, when the grid
-//! grows wider, as ten.
+//! an item to its row and cell. Each section is one [`Block`], which may
+//! have rows of its own number of cells, so a hundred thousand items cost
+//! as little to lay out again, when the grid grows wider, as ten.
 
 use super::GridFlow;
 
 /// The rows of a grid list.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Rows {
-    /// How many cells a full row holds.
-    cells: usize,
     flow: GridFlow,
     /// Those with items, in order.
     blocks: Vec<Block>,
@@ -25,6 +23,10 @@ pub(super) struct Rows {
 /// The rows of one section, or of every item of a grid without sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Block {
+    /// Which of the sections it is.
+    section: usize,
+    /// How many cells a full row of it holds.
+    cells: usize,
     /// The first item, and how many there are.
     item: usize,
     items: usize,
@@ -34,32 +36,27 @@ struct Block {
 }
 
 impl Rows {
-    /// The rows of `items` items in rows of `cells`, at least one, grouped
-    /// by the sections `sections` counts, if there are any.
+    /// The rows of `items` items, grouped by the sections `sections`
+    /// counts, if there are any. `cells` says how many a full row of a
+    /// section holds, which is at least one.
     pub(super) fn new(
-        cells: usize,
         flow: GridFlow,
         items: usize,
         sections: Option<&[usize]>,
+        cells: impl Fn(usize) -> usize,
     ) -> Rows {
-        let cells = cells.max(1);
         let whole = [items];
         let (mut item, mut row) = (0, 0);
         let mut blocks = Vec::new();
-        for items in sections.unwrap_or(&whole).iter().copied() {
+        let sections = sections.unwrap_or(&whole).iter().copied().enumerate();
+        for (section, items) in sections.filter(|(_, items)| *items > 0) {
+            let cells = cells(section).max(1);
             let rows = items.div_ceil(cells);
-            if items > 0 {
-                blocks.push(Block { item, items, row, rows });
-            }
+            blocks.push(Block { section, cells, item, items, row, rows });
             item += items;
             row += rows;
         }
-        Rows { cells, flow, blocks }
-    }
-
-    /// How many cells a full row holds.
-    pub(super) fn cells(&self) -> usize {
-        self.cells
+        Rows { flow, blocks }
     }
 
     /// How many rows there are.
@@ -67,16 +64,26 @@ impl Rows {
         self.blocks.last().map_or(0, |block| block.row + block.rows)
     }
 
-    /// How many rows each of the sections `counts` holds.
-    pub(super) fn of_sections(&self, counts: &[usize]) -> Vec<usize> {
-        counts.iter().map(|count| count.div_ceil(self.cells)).collect()
+    /// How many rows each of `count` sections holds.
+    pub(super) fn of_sections(&self, count: usize) -> Vec<usize> {
+        let mut rows = vec![0; count];
+        for block in &self.blocks {
+            rows[block.section] = block.rows;
+        }
+        rows
+    }
+
+    /// The section that the row `row` is of, if there is one: the first
+    /// where there are no sections.
+    pub(super) fn section(&self, row: usize) -> Option<usize> {
+        self.block_of_row(row).map(|block| block.section)
     }
 
     /// How many items the row `row` holds, if there is one.
     pub(super) fn held(&self, row: usize) -> Option<usize> {
         let block = self.block_of_row(row)?;
         Some(match self.flow {
-            GridFlow::Across => self.cells.min(block.items - (row - block.row) * self.cells),
+            GridFlow::Across => block.cells.min(block.items - (row - block.row) * block.cells),
             // The first columns are full, and the last holds the rest.
             GridFlow::Down => (block.items - (row - block.row)).div_ceil(block.rows),
         })
@@ -90,7 +97,7 @@ impl Rows {
         let block = self.block_of_row(row)?;
         let down = row - block.row;
         Some(match self.flow {
-            GridFlow::Across => block.item + down * self.cells + cell,
+            GridFlow::Across => block.item + down * block.cells + cell,
             GridFlow::Down => block.item + cell * block.rows + down,
         })
     }
@@ -104,7 +111,7 @@ impl Rows {
             return None;
         }
         Some(match self.flow {
-            GridFlow::Across => (block.row + into / self.cells, into % self.cells),
+            GridFlow::Across => (block.row + into / block.cells, into % block.cells),
             GridFlow::Down => (block.row + into % block.rows, into / block.rows),
         })
     }
@@ -130,18 +137,16 @@ mod tests {
     use super::*;
 
     fn across(cells: usize, items: usize, sections: Option<&[usize]>) -> Rows {
-        Rows::new(cells, GridFlow::Across, items, sections)
+        Rows::new(GridFlow::Across, items, sections, |_| cells)
     }
 
     fn down(cells: usize, items: usize, sections: Option<&[usize]>) -> Rows {
-        Rows::new(cells, GridFlow::Down, items, sections)
+        Rows::new(GridFlow::Down, items, sections, |_| cells)
     }
 
     /// The items of each row.
     fn all(rows: &Rows) -> Vec<Vec<usize>> {
-        (0..rows.len())
-            .map(|row| (0..rows.cells()).filter_map(|cell| rows.item(row, cell)).collect())
-            .collect()
+        (0..rows.len()).map(|row| (0..).map_while(|cell| rows.item(row, cell)).collect()).collect()
     }
 
     #[test]
@@ -162,14 +167,25 @@ mod tests {
     fn a_section_starts_a_row_of_its_own() {
         let rows = across(3, 7, Some(&[4, 3]));
         assert_eq!(all(&rows), [vec![0, 1, 2], vec![3], vec![4, 5, 6]]);
-        assert_eq!(rows.of_sections(&[4, 3]), [2, 1]);
+        assert_eq!(rows.of_sections(2), [2, 1]);
     }
 
     #[test]
     fn an_empty_section_has_no_rows() {
         let rows = across(2, 3, Some(&[0, 3, 0]));
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows.of_sections(&[0, 3, 0]), [0, 2, 0]);
+        assert_eq!(rows.of_sections(3), [0, 2, 0]);
+        assert_eq!((rows.section(1), rows.section(2)), (Some(1), None));
+    }
+
+    #[test]
+    fn a_section_may_have_rows_of_another_number_of_cells() {
+        let wide = |section: usize| [3, 0, 1, 2][section];
+        let rows = Rows::new(GridFlow::Across, 9, Some(&[4, 0, 2, 3]), wide);
+        assert_eq!(all(&rows), [vec![0, 1, 2], vec![3], vec![4], vec![5], vec![6, 7], vec![8]]);
+        assert_eq!(rows.of_sections(4), [2, 0, 2, 2]);
+        let rows = Rows::new(GridFlow::Down, 9, Some(&[4, 0, 2, 3]), wide);
+        assert_eq!(all(&rows), [vec![0, 2], vec![1, 3], vec![4], vec![5], vec![6, 8], vec![7]]);
     }
 
     #[test]
@@ -187,12 +203,12 @@ mod tests {
             down(3, 8, Some(&[5, 3])),
             down(4, 9, None),
             across(1, 3, None),
+            Rows::new(GridFlow::Across, 7, Some(&[4, 3]), |section| 2 + section),
         ] {
             for row in 0..rows.len() {
-                for cell in 0..rows.cells() {
-                    if let Some(item) = rows.item(row, cell) {
-                        assert_eq!(rows.place(item), Some((row, cell)), "{rows:?}");
-                    }
+                for cell in 0..rows.held(row).unwrap_or(0) {
+                    let item = rows.item(row, cell).expect("it holds the cell");
+                    assert_eq!(rows.place(item), Some((row, cell)), "{rows:?}");
                 }
             }
             let held: usize = (0..rows.len()).filter_map(|row| rows.held(row)).sum();

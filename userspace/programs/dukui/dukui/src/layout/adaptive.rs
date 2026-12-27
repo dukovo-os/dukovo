@@ -179,6 +179,32 @@ struct Responsive<C, T> {
 /// room's size changes: the general form of [`adaptive`], for a layout that depends on the height,
 /// or on a width between classes. On the first build, before the element has a room, the window's
 /// size is the room.
+///
+/// It fills the room it is given, whatever its layout takes of it, in an
+/// overlay too: a plate that lies over a part of a page and lets the rest be
+/// seen is not wrapped in it, and the page asks for the room instead.
+///
+/// A page that scrolls has its `scroll` inside. Around this element, the
+/// scroll bar would take from the room, so that where a page in two
+/// columns fits and one in a single column is too tall, the bar and with
+/// it the columns would come and go:
+///
+/// ```
+/// use dukui::layout::Room;
+/// use dukui::prelude::*;
+///
+/// /// A page of cards, one beside the other where there is room for two.
+/// fn page<T, C>(cards: impl Fn(&T, usize) -> Element<C> + 'static) -> Element<C>
+/// where
+///     T: Component<Command = C>,
+///     C: Commands,
+/// {
+///     responsive(move |page: &T, room: Room| {
+///         let columns = if room.width() < 640.0 { 1 } else { 2 };
+///         scroll(cards(page, columns)).into_element()
+///     })
+/// }
+/// ```
 #[track_caller]
 pub fn responsive<C, T>(method: impl Fn(&T, Room) -> Element<C> + 'static) -> Element<C>
 where

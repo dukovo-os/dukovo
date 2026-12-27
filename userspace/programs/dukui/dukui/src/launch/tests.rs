@@ -3,20 +3,21 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use sysapi::net::FDS_MAX;
 
-use super::single::{self, HandedOver, Joined, Serving, Whose};
-use super::{Request, is_for_client, opened};
+use super::single::{self, HandedOver, Joined, Service, Serving, Whose};
+use super::{Request, is_for_client, line_of, opened};
 use crate::FileRef;
 use crate::opened::Opened;
 
@@ -44,7 +45,7 @@ impl Folder {
 
     /// Joins the app as a launch with `request` does.
     fn join(&self, request: &Request) -> Joined {
-        single::join(&self.0, APP, request, PATIENCE).unwrap()
+        single::join(&self.0, APP, request, &Service::Brought, PATIENCE).unwrap()
     }
 
     /// The app, as its first launch.
@@ -58,7 +59,7 @@ impl Folder {
     /// Joins the app from another thread, as another process does.
     fn launch(&self, request: Request) -> thread::JoinHandle<std::io::Result<Joined>> {
         let folder = self.0.clone();
-        thread::spawn(move || single::join(&folder, APP, &request, PATIENCE))
+        thread::spawn(move || single::join(&folder, APP, &request, &Service::Brought, PATIENCE))
     }
 }
 
@@ -115,6 +116,7 @@ fn a_second_launch_hands_over_its_request_and_the_files_it_could_read() {
                 .into_iter(),
         ),
         token: Some("a1".into()),
+        line: Some(12),
         ..Request::default()
     };
     let launch = folder.launch(request.clone());
@@ -178,8 +180,14 @@ fn a_launch_while_the_app_quits_is_the_app_once_it_has_ended() {
 fn a_launch_gives_up_on_an_app_that_does_not_answer() {
     let folder = Folder::new();
     let _app = folder.app();
-    let given_up =
-        single::join(&folder.0, APP, &Request::default(), Duration::from_millis(100)).unwrap_err();
+    let given_up = single::join(
+        &folder.0,
+        APP,
+        &Request::default(),
+        &Service::Brought,
+        Duration::from_millis(100),
+    )
+    .unwrap_err();
     // Which of the two waits ended it, only the wait knows.
     assert_eq!(given_up.kind(), ErrorKind::TimedOut);
 }
@@ -198,8 +206,14 @@ fn an_app_that_ended_without_tidying_up_is_no_hindrance() {
 fn two_apps_know_nothing_of_each_other() {
     let folder = Folder::new();
     let _notes = folder.app();
-    let other =
-        single::join(&folder.0, "org.example.mail", &Request::default(), Duration::ZERO).unwrap();
+    let other = single::join(
+        &folder.0,
+        "org.example.mail",
+        &Request::default(),
+        &Service::Brought,
+        Duration::ZERO,
+    )
+    .unwrap();
     assert!(matches!(other, Joined::App(_)));
 }
 
@@ -261,6 +275,56 @@ fn the_app_s_user_launches_it_and_the_system_alone_brings_the_service() {
     assert_eq!(single::who(0, 0), Some(Whose::Launch));
 }
 
+/// What the app that is knocked at has for the service, and what bundled
+/// heard of it, which answers `line`.
+fn fetched(line: &str) -> (std::io::Result<UnixStream>, String) {
+    let folder = Folder::new();
+    let socket = folder.0.join("bundled");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let line = line.to_owned();
+    let bundled = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut heard = String::new();
+        BufReader::new(&stream).read_line(&mut heard).unwrap();
+        stream.write_all(line.as_bytes()).unwrap();
+        heard
+    });
+    let (knock, _root) = UnixStream::pair().unwrap();
+    let comes = Service::Fetched(socket).comes(knock, APP);
+    (comes, bundled.join().unwrap())
+}
+
+#[test]
+fn a_program_of_the_system_makes_the_service_s_connection_when_root_knocks() {
+    let (service, heard) = fetched("ok org.example.notes takes calls\nhello");
+    assert_eq!(heard, "takes-calls\torg.example.notes\n");
+    // Nothing of what the service says at once is lost.
+    let mut said = String::new();
+    let service = service.unwrap();
+    service.set_nonblocking(false).unwrap();
+    (&service).read_to_string(&mut said).unwrap();
+    assert_eq!(said, "hello");
+
+    for (refusal, kind) in [
+        ("error Notes was not opened from the desktop\n", ErrorKind::PermissionDenied),
+        ("", ErrorKind::UnexpectedEof),
+        ("ok without an end", ErrorKind::UnexpectedEof),
+    ] {
+        assert_eq!(fetched(refusal).0.unwrap_err().kind(), kind, "{refusal:?}");
+    }
+}
+
+#[test]
+fn an_app_in_a_bundle_has_the_connection_that_root_makes() {
+    let (service, mut root) = UnixStream::pair().unwrap();
+    let mut service = Service::Brought.comes(service, APP).unwrap();
+    root.write_all(b"hello").unwrap();
+    drop(root);
+    let mut said = String::new();
+    service.read_to_string(&mut said).unwrap();
+    assert_eq!(said, "hello");
+}
+
 #[test]
 fn a_folder_that_others_write_in_is_refused() {
     let folder = Folder::new();
@@ -273,4 +337,56 @@ fn a_folder_that_others_write_in_is_refused() {
     let link = folder.0.join("link");
     std::os::unix::fs::symlink(&folder.0, &link).unwrap();
     assert!(single::own_folder(&link).is_err());
+}
+
+#[test]
+fn a_line_is_a_number_after_its_word_and_no_file() {
+    let read = |arguments: &[&str]| {
+        let mut arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+        let line = line_of(&mut arguments);
+        (line, arguments.join(" ".as_ref()).into_string().unwrap())
+    };
+    assert_eq!(read(&["--line", "12", "a.txt"]), (Some(12), "a.txt".into()));
+    assert_eq!(read(&["a.txt", "--line", "12"]), (Some(12), "a.txt".into()));
+    assert_eq!(read(&["--line", "x", "a.txt"]), (None, "a.txt".into()));
+    assert_eq!(read(&["--", "--line", "12"]), (None, "-- --line 12".into()));
+    assert_eq!(read(&["--line"]), (None, String::new()));
+}
+
+#[test]
+fn a_launch_that_waits_ends_with_the_windows_it_opened() {
+    let folder = Folder::new();
+    let app = folder.app();
+    let request = Request { waits: true, ..Request::default() };
+    let path = folder.0.clone();
+    let launch = thread::spawn(move || {
+        single::join_and_wait(&path, APP, &request, PATIENCE, || panic!("the app runs"))
+    });
+    let handed = next(&app);
+    assert!(handed.request.waits);
+    let waiting = handed.taken_and_waits();
+    thread::sleep(Duration::from_millis(50));
+    assert!(!launch.is_finished());
+    drop(waiting);
+    launch.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_launch_that_waits_starts_the_app_where_it_does_not_run() {
+    let folder = Folder::new();
+    let request = Request { waits: true, ..Request::default() };
+    let (path, started) = (folder.0.clone(), Arc::new(AtomicU32::new(0)));
+    let starts = Arc::clone(&started);
+    let launch = thread::spawn(move || {
+        single::join_and_wait(&path, APP, &request, PATIENCE, || {
+            starts.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+    });
+    while started.load(Ordering::Relaxed) == 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let app = folder.app();
+    drop(next(&app).taken_and_waits());
+    launch.join().unwrap().unwrap();
 }

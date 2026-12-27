@@ -58,9 +58,17 @@ aer 112
 aml-off 30
 ansible 121
 app-data 559
+atlas-apps 720
+atlas-client 300
+atlas-desktop 300
 atlas-drives 260
 atlas-files 694
+atlas-find 150
+atlas-inside 240
+atlas-network 420
+atlas-phone 300
 atlas-settings 572
+atlas-sharing 420
 atlas-small 351
 atlas-troubles 362
 atlas-unlock 220
@@ -169,6 +177,7 @@ disk-readers 139
 disk-writers 62
 dukovo-check 240
 dukui-actions 700
+dukui-documents 240
 dukui-frames 82
 dukui-gallery 110
 dukui-input 55
@@ -283,6 +292,7 @@ ntfs-write 57
 offered-sockets 67
 ollama 72
 oom 38
+open-files 90
 open-webui 680
 optical 136
 optical-ide 105

@@ -159,7 +159,7 @@ impl Atlas {
     pub(crate) fn chosen_app(&self) -> Option<Installed> {
         let [item]: [Arc<Item>; 1] = self.used().chosen_items().try_into().ok()?;
         let common = self.common.get();
-        common.apps().get(self.used().path()?, &item.name).cloned()
+        common.apps().get(self.used().own().folder_of(&item)?, &item.name).cloned()
     }
 
     /// Asks whether the app that is chosen is to be uninstalled.
@@ -218,6 +218,7 @@ mod tests {
     use crate::apps::Starts;
     use crate::kept::Kept;
     use crate::pane::Left;
+    use crate::pictured::Pictured;
     use crate::scratch::Scratch;
 
     const NOTES: &str = "org.example.notes";
@@ -231,6 +232,7 @@ mod tests {
         let folder = Where::Folder(scratch.path("applications"));
         let app = App::new("org.dukovo.atlas")
             .model_with(move || common)
+            .model_with(|| Pictured::new(Shared::of_app()))
             .stored::<Kept>()
             .window(move || Atlas::at(folder.clone(), Left::default()).window());
         let mut app = TestApp::new(app);
@@ -279,7 +281,10 @@ mod tests {
             starts: Starts::Nothing,
         };
         let socket = socket.to_owned();
-        let app = App::new("org.dukovo.atlas").model_with(move || common).stored::<Kept>();
+        let app = App::new("org.dukovo.atlas")
+            .model_with(move || common)
+            .model_with(|| Pictured::new(Shared::of_app()))
+            .stored::<Kept>();
         let app = app.window(move || {
             let mut atlas = Atlas::at(home.clone(), Left::default());
             atlas.sheet = Some(Sheet::Uninstall(Uninstalling::of(&notes, &socket)));

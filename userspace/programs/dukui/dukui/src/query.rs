@@ -14,7 +14,6 @@
 use std::any::{Any, TypeId};
 use std::fmt;
 use std::future::Future;
-use std::pin::Pin;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value as Json};
@@ -24,6 +23,8 @@ use crate::actions::Answer as Asked;
 use crate::component::{Component, Declare};
 use crate::encoding::{Out, Value, read_newtype};
 use crate::folder::{FolderType, PromptSchema, QuerySchema, TypeRef, Types};
+use crate::ids::ModelId;
+use crate::task::Making;
 use crate::{CommandArg, Model, Text};
 
 /// A model or a component that gives names to the IDs of type `K`, which
@@ -352,7 +353,7 @@ pub struct Later<T>(Answer<T>);
 
 enum Answer<T> {
     Ready(T),
-    Spawned(Pin<Box<dyn Future<Output = T> + Send>>),
+    Made(Making<T>),
 }
 
 impl<T> Later<T> {
@@ -367,7 +368,15 @@ impl<T> Later<T> {
     /// from `&self`, so it cannot change the model.
     #[must_use]
     pub fn spawn(task: impl Future<Output = T> + Send + 'static) -> Later<T> {
-        Later(Answer::Spawned(Box::pin(task)))
+        Later(Answer::Made(Making::Awaits(Box::pin(task))))
+    }
+
+    /// An answer that `work` makes, which waits in the kernel (a file, a
+    /// service call that blocks), on the app's blocking pool. It holds
+    /// only what the method copied from `&self`, as [`Later::spawn`] does.
+    #[must_use]
+    pub fn spawn_blocking(work: impl FnOnce() -> T + Send + 'static) -> Later<T> {
+        Later(Answer::Made(Making::Blocks(Box::new(work))))
     }
 
     /// The answer as JSON, which `write` makes of the value.
@@ -377,7 +386,7 @@ impl<T> Later<T> {
     {
         match self.0 {
             Answer::Ready(value) => Asked::Now(write(value)),
-            Answer::Spawned(task) => Asked::Later(Box::pin(async move { write(task.await) })),
+            Answer::Made(making) => Asked::Later(making.then(write)),
         }
     }
 
@@ -385,7 +394,7 @@ impl<T> Later<T> {
     pub(crate) fn into_ready(self) -> Result<T, Later<T>> {
         match self.0 {
             Answer::Ready(value) => Ok(value),
-            spawned @ Answer::Spawned(_) => Err(Later(spawned)),
+            made @ Answer::Made(_) => Err(Later(made)),
         }
     }
 }
@@ -394,7 +403,8 @@ impl<T> fmt::Debug for Later<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
             Answer::Ready(_) => f.write_str("Later::ready(..)"),
-            Answer::Spawned(_) => f.write_str("Later::spawn(..)"),
+            Answer::Made(Making::Awaits(_)) => f.write_str("Later::spawn(..)"),
+            Answer::Made(Making::Blocks(_)) => f.write_str("Later::spawn_blocking(..)"),
         }
     }
 }
@@ -476,6 +486,11 @@ impl Prompt {
 pub struct DocumentId(u64);
 
 impl DocumentId {
+    /// The ID of the document whose model is `model`.
+    pub(crate) fn of_model(model: ModelId) -> DocumentId {
+        DocumentId(model.number())
+    }
+
     /// The ID with this number.
     #[cfg(test)]
     pub(crate) fn from_number(number: u64) -> DocumentId {
@@ -693,6 +708,8 @@ mod tests {
         let spawned = Later::spawn(async { 3 });
         assert_eq!(format!("{spawned:?}"), "Later::spawn(..)");
         assert!(spawned.into_ready().is_err());
+        let blocking = Later::spawn_blocking(|| 3);
+        assert_eq!(format!("{blocking:?}"), "Later::spawn_blocking(..)");
     }
 
     #[test]

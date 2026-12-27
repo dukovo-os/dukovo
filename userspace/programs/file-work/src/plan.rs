@@ -9,8 +9,16 @@
 //! never through a link, so whoever writes a plan follows the links on the
 //! way to a folder first. The last part is the thing itself, a link too.
 
+use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::fs::Metadata;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+
 use serde::{Deserialize, Serialize};
 
+use crate::archive::{Pack, Password, Unpack};
+use crate::is_in;
 use crate::said::Answer;
 
 /// The version of these words, in each plan. A job that reads another ends.
@@ -40,6 +48,24 @@ pub struct Seen {
     /// When anything of it was changed last, as only the kernel sets it.
     /// FAT and exFAT keep no such time, and give `modified`.
     pub changed: Moment,
+}
+
+// DukUI needs the plans on every system that previews an app, and no system
+// but these has such numbers.
+#[cfg(unix)]
+impl From<&Metadata> for Seen {
+    fn from(of: &Metadata) -> Seen {
+        let moment =
+            |seconds, nanoseconds| Moment(seconds, u32::try_from(nanoseconds).unwrap_or(0));
+        Seen {
+            dev: of.dev(),
+            ino: of.ino(),
+            folder: of.is_dir(),
+            size: of.len(),
+            modified: moment(of.mtime(), of.mtime_nsec()),
+            changed: moment(of.ctime(), of.ctime_nsec()),
+        }
+    }
 }
 
 impl Seen {
@@ -90,12 +116,36 @@ pub enum Act {
     MakeFile,
     /// Changes who may use it.
     Rights(Rights),
+    /// Shares a folder: it and those above it, which let its people through,
+    /// each get the rights that stand under their path here. What is in one
+    /// whose rights are for everything inside gets the same.
+    Share(BTreeMap<String, Rights>),
     /// Undoes the steps of another job.
     Undo,
     /// Says what is in the folder, and in those beneath it that
     /// [`Word::Look`] names, for [`LOOK_SECONDS`]: names, sizes and dates,
     /// for a person whom an administrator let look.
     Look,
+    /// Packs the items into an archive.
+    Pack(Pack),
+    /// Unpacks the item, an archive.
+    Unpack(Unpack),
+}
+
+impl Act {
+    /// The rights that the item at `path` gets, if it is given some.
+    #[must_use]
+    pub fn rights(&self, path: &str) -> Option<&Rights> {
+        match self {
+            Act::Rights(rights) => Some(rights),
+            Act::Share(each) => each.get(path).or_else(|| {
+                let above = each.iter().filter(|(folder, _)| is_in(path, folder));
+                let above = above.filter(|(_, rights)| rights.inside);
+                above.max_by_key(|(folder, _)| folder.len()).map(|(_, rights)| rights)
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// How long a job goes on looking into folders.
@@ -128,13 +178,17 @@ pub struct Item {
     /// The number of the filesystem and the folder `to` is in, likewise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub into: Option<(u64, u64)>,
+    /// What the plan's [`ledger`](Plan::ledger) says once the item, a file
+    /// or a link, is at `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
 }
 
 impl Item {
     /// An item that is only a path.
     #[must_use]
     pub fn new(path: impl Into<String>) -> Item {
-        Item { path: path.into(), to: None, free: false, seen: None, into: None }
+        Item { path: path.into(), to: None, free: false, seen: None, into: None, entry: None }
     }
 
     /// An item that goes to `to`.
@@ -160,12 +214,16 @@ pub enum Whom {
     People(u32),
 }
 
-/// What somebody may do with a file, in the words of its properties.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// What somebody may do with a file, in the words of its properties, the
+/// least first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum May {
     /// Nothing at all.
     Nothing,
+    /// Go through a folder to what is in it that they may use, without
+    /// seeing what else is there. Nothing, for a file.
+    Pass,
     /// Read a file, or look into a folder.
     Read,
     /// Change it too.
@@ -197,6 +255,11 @@ pub struct Rights {
     /// Whether everything in a folder changes too.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub inside: bool,
+    /// Whether what lies in a folder, and what is made there later, is closed
+    /// to all who are named in none of its own lists: those who are let
+    /// through the folder then find nothing else in it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closes: bool,
 }
 
 /// Who the work is for.
@@ -239,6 +302,10 @@ pub struct Plan {
     /// later is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub as_of: Option<Moment>,
+    /// The path of the [`ledger`](crate::ledger) that the items' entries are
+    /// added to. A plan done as root has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger: Option<String>,
 }
 
 impl Plan {
@@ -254,6 +321,7 @@ impl Plan {
             check: false,
             mark: 0,
             as_of: None,
+            ledger: None,
         }
     }
 }
@@ -281,6 +349,8 @@ pub enum Word {
     Check(bool),
     /// Look into this folder too.
     Look(String),
+    /// The password that was asked for.
+    Password(Password),
 }
 
 /// One thing a job did, so that it can be undone. The steps of a job are
@@ -345,6 +415,9 @@ pub enum Step {
     },
     /// It took `path` out of the Trash. Undone by the Trash.
     Back {
+        /// Its path in the Trash; none in notes of before it was kept.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        at: String,
         /// Where it is again.
         path: String,
         /// The file or folder as it was then.
@@ -437,6 +510,7 @@ impl Step {
         let lists = match self {
             Step::Rights { access, inherited, .. } => list(access) + list(inherited),
             Step::Pointed { to, .. } => to.len(),
+            Step::Back { at, .. } => at.len(),
             _ => 0,
         };
         200 + paths + lists
@@ -485,6 +559,27 @@ mod tests {
             line(&Act::Rights(rights)),
             r#"{"rights":{"may":[["others","read"],[{"person":1001},"change"]],"inside":true}}"#
         );
+    }
+
+    #[test]
+    fn a_share_says_the_rights_of_each_and_of_what_is_in_the_folder() {
+        let may = |may, inside| Rights {
+            may: vec![(Whom::Person(1001), may)],
+            inside,
+            ..Rights::default()
+        };
+        let (shared, passed) = (may(May::Read, true), may(May::Pass, false));
+        let each = [("/home/lake", &shared), ("/home", &passed)];
+        let act = Act::Share(each.map(|(path, rights)| (path.into(), rights.clone())).into());
+        assert_eq!(
+            line(&act),
+            r#"{"share":{"/home":{"may":[[{"person":1001},"pass"]]},"/home/lake":{"may":[[{"person":1001},"read"]],"inside":true}}}"#
+        );
+        assert_eq!(act.rights("/home"), Some(&passed));
+        assert_eq!(act.rights("/home/lake"), Some(&shared));
+        assert_eq!(act.rights("/home/lake/a/b"), Some(&shared));
+        assert_eq!(act.rights("/home/lakes"), None);
+        assert_eq!(Act::Trash.rights("/home"), None);
     }
 
     #[test]

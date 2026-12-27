@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use dukui_platform::Platform;
 
+use crate::drag::DataKind;
 use crate::element::{Act, Node};
 use crate::key::ElementKey;
 use crate::layout::Point;
@@ -115,14 +116,14 @@ impl Session {
 }
 
 impl WindowHost {
-    /// What the pointer over the elements of `chain` rests on that
-    /// springs: the item that opens under it, at `over`, else the deepest
+    /// What the pointer with data of `kinds` rests on that springs, of the
+    /// elements of `chain`: the item that opens under it, at `over`, else the deepest
     /// element with `.spring_loaded`, where its command can run now.
     pub(super) fn rest_on<P: Platform>(
         &mut self,
         app: &mut Common<P>,
         view: &Rc<Node>,
-        chain: &[Vec<usize>],
+        (chain, kinds): (&[Vec<usize>], &[DataKind]),
         over: Option<&Over>,
     ) -> Option<Springs> {
         if let Some(over) = over
@@ -137,8 +138,10 @@ impl WindowHost {
             }
         }
         let (path, spring) = chain.iter().find_map(|path| {
-            let spring = dragging_at(view, path)?.spring.as_ref()?;
-            Some((path, spring.act()))
+            let dragging = dragging_at(view, path)?;
+            let its = &dragging.springs_for;
+            let is_for = its.is_empty() || its.iter().any(|kind| kinds.contains(kind));
+            Some((path, dragging.spring.as_ref().filter(|_| is_for)?.act()))
         })?;
         let state = app.runtime.act_state(self.root, view, path, &spring);
         state.is_available().then_some(((self.tree.node_ref(path)?, None), Some(spring)))

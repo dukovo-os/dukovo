@@ -25,7 +25,7 @@ use input::abi::{
     KEY_UP, KEY_Z,
 };
 use reading::says;
-use reading::tree::{Node, Role, Tree, Update};
+use reading::tree::{Node, Role, State, Tree, Update};
 use window_protocols::accessibility::accessible::PARTS_SINCE;
 use window_protocols::accessibility::{PIECES_MOST, UPDATE_MOST};
 use window_protocols::client::{NotSent, Reader};
@@ -1159,4 +1159,31 @@ fn a_second_ai_client_of_the_same_name_is_said_too() {
         let said = says_of_own(&mut own, world.reader_told(&reader));
         assert_eq!(said, ["Terminal's client, an AI client, is acting."]);
     }
+}
+
+#[test]
+fn a_bar_of_tabs_is_a_list_of_tabs_and_a_turn_says_which_is_reached() {
+    let mut world = World::one_screen();
+    let program = world.tabbed(3);
+    world.tells(&program, |client| {
+        client.tab_hints(1, false, true).unwrap();
+        client.commit_tab(1).unwrap();
+    });
+    let reader = world.reads();
+    let mut own = Tree::default();
+    assert_eq!(says(&mut world, &reader, &mut own), ["tab 3 of 3"]);
+    let mut bars = own.order().into_iter().filter_map(|id| own.node(id));
+    let bar = bars.find(|node| node.role == Role::Tabs).expect("no bar is read").clone();
+    assert_eq!(bar.name, "Tabs of Tab 3");
+    let tabs: Vec<_> = bar.children.iter().filter_map(|id| own.node(*id)).collect();
+    let said: Vec<_> = tabs
+        .iter()
+        .map(|tab| (tab.name.as_str(), tab.description.as_str(), tab.is(State::Selected)))
+        .collect();
+    let expected = [("Tab 1", "", false), ("Tab 2", "not saved", false), ("Tab 3", "", true)];
+    assert_eq!((said, tabs[0].role), (expected.to_vec(), Role::Tab));
+    world.tells(&program, |client| client.tabs_object(2).unwrap().show_previous().unwrap());
+    let told = world.reader_told(&reader);
+    assert!(told.iter().any(|told| matches!(told, Told::Keyboard(_))), "{told:?}");
+    assert_eq!(says_of_own(&mut own, told), ["tab 2 of 3, not saved"]);
 }

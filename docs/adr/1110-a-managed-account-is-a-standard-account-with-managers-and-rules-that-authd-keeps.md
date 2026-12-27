@@ -66,6 +66,12 @@ sets its rules, and where they are kept.
   `balanced` has; `strict` sets `never` and `light` `allowed`. actionsd
   runs as the person, so the rule is asked for it: `ai-actions NUMBER`
   answers root and the system's own accounts.
+- `connecting` is whether the person connects to other computers in Atlas
+  (ADR 1231), and `sharing` whether they share folders with other people
+  here: `allowed` or `never`, never asked for, and `allowed` where there
+  is no line. `strict` sets `never` for both. `sharing` is about what
+  Atlas offers and lists, not about what a terminal can do to an access
+  list.
 - The keys of later rules are reserved, so that their steps do not
   collide: `permission` (an app's permission: allowed, not allowed, ask a
   manager), `app-time` (a daily limit for an app), `web` (the web

@@ -12,6 +12,7 @@ use serde_json::Value;
 use settings_file::desktop::{IconScreens, Icons, Item, Sort};
 
 use super::{Desk, DeskCommand};
+use crate::desktop_icons::Id;
 use crate::desktop_icons::edit::Change;
 use crate::icons::Side;
 use crate::menus::IconsAct;
@@ -44,22 +45,30 @@ impl DesktopCommand {
     #[must_use]
     pub fn of(act: IconsAct) -> Option<DesktopCommand> {
         Some(match act {
-            IconsAct::Open(apps) => DesktopCommand::Open(apps),
+            IconsAct::Open(ids) => DesktopCommand::Open(apps_of(&ids)),
             IconsAct::Add(launcher) => {
                 DesktopCommand::Change(Change::Add { launcher, at: None, before: None })
             }
-            IconsAct::Remove(launchers) => {
-                DesktopCommand::Change(Change::Remove(launchers, Vec::new()))
-            }
+            IconsAct::Remove(ids) => DesktopCommand::Change(Change::Remove(ids, Vec::new())),
             IconsAct::Pin(pins, ids) => DesktopCommand::Pin(pins, ids),
             IconsAct::Size(size) => DesktopCommand::Size(size),
             IconsAct::Grid(on) => DesktopCommand::Grid(on),
             IconsAct::Arrange(on) => DesktopCommand::Arrange(on),
             IconsAct::Show(on) => DesktopCommand::Show(on),
             IconsAct::Sort(sort) => DesktopCommand::Sort(sort),
-            IconsAct::Rename(_) | IconsAct::Details(_) | IconsAct::AddDialog => return None,
+            IconsAct::Rename(_)
+            | IconsAct::Details(_)
+            | IconsAct::Files(_)
+            | IconsAct::Atlas(..)
+            | IconsAct::Eject(_)
+            | IconsAct::AddDialog => return None,
         })
     }
+}
+
+/// The launchers of the apps among `ids`.
+fn apps_of(ids: &[Id]) -> Vec<String> {
+    ids.iter().filter_map(|id| id.app().map(str::to_owned)).collect()
 }
 
 /// An icon that is on the desktop and whose app is there.
@@ -139,7 +148,7 @@ impl Desk {
 
     pub(super) fn desktop_command(&mut self, command: DesktopCommand, cx: &mut ModelCx<Desk>) {
         let done = match command {
-            DesktopCommand::Change(change) => self.preferences.change_icons(change),
+            DesktopCommand::Change(change) => self.change_icons(change),
             DesktopCommand::Show(on) => self.preferences.set_icons("show", Value::from(on)),
             DesktopCommand::Size(size) => self.preferences.set_icons("size", Value::from(size)),
             DesktopCommand::Grid(on) => self.preferences.set_icons("grid", Value::from(on)),
@@ -159,7 +168,22 @@ impl Desk {
         self.draw_desktop(cx);
     }
 
-    /// Puts the icons in the order `sort`, once, and keeps the word.
+    /// Does `change` to the list of the apps, and to the switches of what
+    /// else is there.
+    fn change_icons(&mut self, change: Change) -> Result<(), Text> {
+        let (ids, on) = match &change {
+            Change::Remove(ids, _) => (&ids[..], false),
+            Change::PutBack(_, ids) => (&ids[..], true),
+            _ => (&[][..], true),
+        };
+        for key in ids.iter().filter_map(Id::switch) {
+            self.preferences.set_icons(key, Value::from(on))?;
+        }
+        self.preferences.change_icons(change)
+    }
+
+    /// Puts the icons in the order `sort`, once, and keeps the word. Files
+    /// are read in that order from then on.
     fn sort_icons(&mut self, sort: Sort) -> Result<(), Text> {
         let mut items = self.desktop_items();
         items.sort_by_cached_key(|icon| {

@@ -264,6 +264,9 @@ fn in_ssl_folder(table: &Table, key: &str) -> Result<Option<std::path::PathBuf>,
 }
 
 #[cfg(test)]
+mod known;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

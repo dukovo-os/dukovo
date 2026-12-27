@@ -34,6 +34,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use window_protocols::client::{Global, Taskbar, TypedEnter};
+use window_protocols::drag::FILES_KIND;
 
 /// The number the terminal knows a window by.
 pub type Number = u32;
@@ -112,6 +113,30 @@ pub enum Heard {
     /// Another program copied: the terminal's text is the clipboard's
     /// no more.
     Replaced,
+    /// The person let go of a drag over the window, whose text
+    /// [`Desktop::take_drop`] asks for.
+    Dropped(Number),
+}
+
+/// What a person dropped on a window, until its text came. The program it
+/// came from is told then that the terminal is done with it.
+#[derive(Debug)]
+pub struct Dropped {
+    offer: wl_data_offer::WlDataOffer,
+    /// Whether the text is the paths of files, a line for each.
+    pub paths: bool,
+}
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.offer.finish();
+        self.offer.destroy();
+    }
+}
+
+/// The kind of text that a clipboard or a drag with `kinds` has.
+fn text_of(kinds: &[String]) -> Option<&'static str> {
+    TEXT_KINDS.into_iter().find(|kind| kinds.iter().any(|other| other == kind))
 }
 
 /// What the window server offers, bound, and what was heard.
@@ -165,6 +190,10 @@ pub struct Told {
     /// has, and the one that is the clipboard.
     offers: Vec<(wl_data_offer::WlDataOffer, Vec<String>)>,
     clipboard: Option<wl_data_offer::WlDataOffer>,
+    /// What a person drags over a window and can drop there, and the one
+    /// that was dropped and is not yet asked for.
+    dragged: Option<(Number, wl_data_offer::WlDataOffer)>,
+    dropped: Option<wl_data_offer::WlDataOffer>,
     /// The text the terminal copied, while it is the clipboard's.
     source: Option<wl_data_source::WlDataSource>,
 }
@@ -295,13 +324,23 @@ impl Desktop {
     /// there is any text to ask for.
     pub fn paste(&self, to: OwnedFd) -> bool {
         let Some(offer) = &self.told.clipboard else { return false };
-        let kinds =
-            self.told.offers.iter().find(|(other, _)| other == offer).map(|(_, kinds)| kinds);
-        let has = |kind: &str| kinds.is_some_and(|kinds| kinds.iter().any(|other| other == kind));
-        let Some(kind) = TEXT_KINDS.into_iter().find(|kind| has(kind)) else { return false };
+        let Some(kind) = text_of(self.told.kinds_of(offer)) else { return false };
         offer.receive(kind.to_owned(), to.as_fd());
         drop(to);
         true
+    }
+
+    /// Asks for the text of what was dropped last, written to `to` as
+    /// [`Desktop::paste`] says.
+    pub fn take_drop(&mut self, to: OwnedFd) -> Option<Dropped> {
+        let offer = self.told.dropped.take()?;
+        let at = self.told.offers.iter().position(|(other, _)| *other == offer)?;
+        let (offer, kinds) = self.told.offers.swap_remove(at);
+        let paths = kinds.iter().any(|kind| kind == FILES_KIND);
+        let dropped = Dropped { offer, paths };
+        dropped.offer.receive(text_of(&kinds)?.to_owned(), to.as_fd());
+        drop(to);
+        Some(dropped)
     }
 
     /// Tells the window server, where it wants to know, that the Enter
@@ -388,11 +427,19 @@ impl Told {
         surface.data::<Number>().copied()
     }
 
-    /// Lets go of the offers that are not the clipboard.
-    fn keep_only_clipboard(&mut self) {
-        let clipboard = self.clipboard.clone();
+    /// The kinds that `offer` has.
+    fn kinds_of(&self, offer: &wl_data_offer::WlDataOffer) -> &[String] {
+        let known = self.offers.iter().find(|(other, _)| other == offer);
+        known.map_or(&[], |(_, kinds)| kinds)
+    }
+
+    /// Lets go of the offers that are neither the clipboard nor a drag that
+    /// can still be dropped.
+    fn keep_only_what_counts(&mut self) {
+        let dragged = self.dragged.as_ref().map(|(_, offer)| offer);
+        let counts = [self.clipboard.clone(), dragged.cloned(), self.dropped.clone()];
         self.offers.retain(|(offer, _)| {
-            let kept = Some(offer) == clipboard.as_ref();
+            let kept = counts.iter().flatten().any(|counts| counts == offer);
             if !kept {
                 offer.destroy();
             }
@@ -688,10 +735,33 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Told {
             wl_data_device::Event::DataOffer { id } => told.offers.push((id, Vec::new())),
             wl_data_device::Event::Selection { id } => {
                 told.clipboard = id;
-                told.keep_only_clipboard();
+                told.keep_only_what_counts();
             }
-            // What is dragged over a window is not taken: its offer is
-            // let go when the next clipboard comes.
+            // Text can be dropped anywhere on a window: it is typed in the
+            // tab in front.
+            wl_data_device::Event::Enter { serial, surface, id: Some(offer), .. } => {
+                let kind = text_of(told.kinds_of(&offer));
+                offer.accept(serial, kind.map(str::to_owned));
+                let copies = match kind {
+                    Some(_) => wl_data_device_manager::DndAction::Copy,
+                    None => wl_data_device_manager::DndAction::None,
+                };
+                offer.set_actions(copies, copies);
+                told.dragged =
+                    Told::window_of(&surface).filter(|_| kind.is_some()).zip(Some(offer));
+                told.keep_only_what_counts();
+            }
+            wl_data_device::Event::Leave => {
+                told.dragged = None;
+                told.keep_only_what_counts();
+            }
+            wl_data_device::Event::Drop => {
+                if let Some((window, offer)) = told.dragged.take() {
+                    told.dropped = Some(offer);
+                    told.heard.push_back(Heard::Dropped(window));
+                }
+                told.keep_only_what_counts();
+            }
             _ => {}
         }
     }

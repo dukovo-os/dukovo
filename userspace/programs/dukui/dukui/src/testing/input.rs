@@ -368,9 +368,12 @@ impl TestApp {
 
     /// Sets the layout of the keyboard the test types on, over the US
     /// layout's, so a test reaches `Ctrl+Z` by the key a Russian or a
-    /// French person presses (ADR 1033).
+    /// French person presses (ADR 1033), and a view's
+    /// [`KeyCode::label`](crate::widget::KeyCode::label) is that layout's.
     pub fn set_layout(&mut self, layout: KeyboardLayout) {
         self.layout = layout;
+        self.give_prints();
+        self.settle_if_started();
     }
 
     /// Sends the key of `chord` down and up, with the modifiers held.
@@ -441,7 +444,8 @@ impl TestApp {
     }
 
     /// Has a finger hold the element of `role` named `name`, at its
-    /// middle, for long enough to open its context menu, and lift.
+    /// middle, for as long as a [`long_press`](crate::long_press) of it takes
+    /// or its context menu to open, and lift.
     ///
     /// # Panics
     ///
@@ -471,6 +475,10 @@ impl TestApp {
         (x, y): (f64, f64),
         down: bool,
     ) {
+        if down {
+            self.press_brings_the_window();
+            self.turn();
+        }
         let time = self.input_time();
         self.engine_mut().host.touch(window, (x - left, y - top), down, time);
     }
@@ -588,16 +596,23 @@ impl TestApp {
         modifiers: Modifiers,
     ) {
         if self.engine().host.platform().dragging().is_some() {
-            return self.carry_drag(kind, (x, y));
+            return self.carry_drag(kind, (x, y), modifiers);
+        }
+        if let PointerKind::Button { pressed, .. } = kind {
+            self.button_down = pressed;
+            if pressed {
+                self.press_brings_the_window();
+            }
         }
         let engine = self.engine_mut();
         let (window, (left, top)) =
             engine.host.shown().surface_at((x, y)).unwrap_or((engine.window(), (0.0, 0.0)));
+        let held = modifiers;
         let modifiers = modifiers.platform();
         let event = PointerEvent { window, kind, x: x - left, y: y - top, modifiers, time };
         engine.host.platform_mut().push(Event::Pointer(event));
-        // With one window open, no drag leaves it.
-        if engine.host.windows().len() < 2 {
+        // A drag begins as the pointer moves with a button down.
+        if kind != PointerKind::Move || !self.button_down {
             return;
         }
         self.turn();
@@ -605,7 +620,17 @@ impl TestApp {
         if platform.dragging().is_some() {
             let left = PointerEvent { kind: PointerKind::Leave, ..event };
             platform.push(Event::Pointer(left));
-            self.carry_drag(PointerKind::Move, (x, y));
+            self.carry_drag(PointerKind::Move, (x, y), held);
+        }
+    }
+
+    /// Gives the window the keyboard that another program's has, as windowd
+    /// does before it tells the window of a press.
+    fn press_brings_the_window(&mut self) {
+        let engine = self.engine_mut();
+        let window = engine.window();
+        if engine.host.shown().is_without_keyboard() {
+            engine.host.platform_mut().push(Event::Focus { window, focused: true });
         }
     }
 

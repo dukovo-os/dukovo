@@ -8,6 +8,7 @@
 //! the pictures behind the windows have files of their own.
 
 mod any;
+mod carried;
 mod corners;
 mod driven;
 mod hiding;
@@ -22,6 +23,7 @@ mod seen;
 mod spoken;
 mod swiped;
 mod switched;
+mod tabs;
 mod thumbnails;
 mod wheel;
 mod work_area;
@@ -165,6 +167,40 @@ fn a_panel_lies_at_its_edges_as_far_in_as_its_margins_and_in_the_middle_with_non
     desk.shows(&mut world, Layer::Panel, nowhere, inner);
     assert_eq!(world.colour(462, 359), pattern::colour(4, 0, 0));
     assert_eq!(world.colour(461, 359), BACKGROUND);
+}
+
+#[test]
+fn a_panel_that_goes_to_another_edge_stays_where_it_is_until_it_is_drawn_for_it() {
+    let mut world = World::one_screen();
+    let desk = Desk::on(&mut world);
+    let panel = desk.shows(&mut world, Layer::Panel, TASKBAR, Ink::Pattern(3));
+    let turns = |world: &mut World, lies| {
+        desk.does(world, move |client| {
+            client.lay_panel(panel, lies)?;
+            client.commit_panel(panel)
+        });
+    };
+    let is_at_the_bottom = |world: &mut World| {
+        assert_eq!(world.colour(500, 720), pattern::colour(3, 500, 0));
+        assert_eq!(world.colour(500, 384), BACKGROUND);
+    };
+    let at_the_left =
+        Lies { size: (62, 0), edges: LEFT | TOP | BOTTOM, margin: [0; 4], reserve: 62 };
+    turns(&mut world, at_the_left);
+    is_at_the_bottom(&mut world);
+    // A commit that does not answer the size it is told leaves it there,
+    // and so does one that has it go to a third edge meanwhile.
+    desk.does(&mut world, move |client| client.commit_panel(panel));
+    is_at_the_bottom(&mut world);
+    turns(&mut world, Lies { edges: RIGHT | TOP | BOTTOM, ..at_the_left });
+    is_at_the_bottom(&mut world);
+    desk.does(&mut world, move |client| client.draw_panel(panel, Ink::Pattern(4)));
+    assert_eq!(world.colour(962, 0), pattern::colour(4, 0, 0));
+    assert_eq!(world.colour(500, 720), BACKGROUND);
+    // It is as large at the edge across from there, and lies there at once.
+    turns(&mut world, at_the_left);
+    assert_eq!(world.colour(0, 767), pattern::colour(4, 0, 767));
+    assert_eq!(world.colour(962, 0), BACKGROUND);
 }
 
 #[test]

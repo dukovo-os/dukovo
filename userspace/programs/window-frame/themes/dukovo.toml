@@ -110,6 +110,7 @@ outline = "#000000"
 edge = 1
 title = "#FFFFFF"
 title-shadow = "#000000"
+unsaved = "#FFC27A"
 shadow-rows = 6
 shadow = "#00000059"
 mark = "#FFFFFF"
@@ -127,6 +128,7 @@ outline = "#000000"
 edge = 1
 title = "#C9D6E6"
 title-shadow = "#000000"
+unsaved = "#D9A66B"
 shadow-rows = 4
 shadow = "#0000004D"
 mark = "#FFFFFF"
@@ -289,6 +291,36 @@ below = 6
 shadow-rows = 3
 shadow = "#0000004D"
 
+# The tabs in the title bar of a frame that several windows share.
+[tabs]
+height = 27
+radius = 4
+widest = 190
+least = 104
+between = 2
+room = 8
+gap = 5
+icon-side = 15
+sign = 18
+stroke-tenths = 16
+dot = 8
+edited = "#FFB454"
+front = { top = "#96C8FF6B", bottom = "#5A8CC842" }
+front-line = "#96C3FF8C"
+top-rows = 0
+top = "#96C3FF"
+other = "#0A142359"
+line = "#96C3FF59"
+lit = "#3C649680"
+sign-lit = "#6EAFF04D"
+sign-pressed = "#6EAFF080"
+sign-line = "#96C8FF99"
+# The line that shows where a tab in the hand goes.
+mark-width = 3
+mark = "#FFB454"
+# The dashes around the window such a tab makes.
+outline = "#8CC8FF"
+
 # The level: the box shown near the bottom of a screen for a moment
 # when the brightness changes, the touchpad is switched or the charger
 # is plugged in or pulled.
@@ -352,6 +384,8 @@ area-border = "#263852"
 sunken = "#0B131F"
 border = "#263852"
 control = "#6F88A8"
+# What stands out over a scene, as a prominent button does.
+highlight = "#FFB866"
 
 # A button at rest: a fill of four stops and its border. Then under the pointer,
 # and pressed.
@@ -370,6 +404,29 @@ button.pressed.2 = "#163254"
 button.pressed.3 = "#102845"
 button.pressed.4 = "#183B63"
 button.pressed.border = "#9CD0FF"
+
+# The one button that goes on, over a scene: its fill, its border and its words.
+button.prominent.1 = "#FFE2B0"
+button.prominent.2 = "#F8B75C"
+button.prominent.3 = "#E8912C"
+button.prominent.4 = "#FFC879"
+button.prominent.border = "#6B3B06"
+button.prominent.text = "#2A1500"
+
+# The chosen part of a segmented choice: its fill, its border and its words.
+segment.chosen.1 = "#A8D3FC"
+segment.chosen.2 = "#8CC4FA"
+segment.chosen.3 = "#6AACF1"
+segment.chosen.4 = "#68AAF0"
+segment.chosen.border = "#9CD0FF"
+segment.chosen.text = "#06121F"
+
+# The ground of a plate, which holds words over a scene that shows through a
+# little: words on it keep 7:1 over any scene. Its edge is a line of the
+# border's color with one of the line's inside it.
+plate.fill = "#0E1828E6"
+plate.border = "#000000BF"
+plate.line = "#AAD2FF3D"
 
 # An item of a list, a tree or a menu under the pointer, and a selected one.
 item.hover.1 = "#1C314F"
@@ -577,6 +634,7 @@ area-border = "#DAE1E9"
 sunken = "#ECF1F6"
 border = "#D4DDE7"
 control = "#6B7989"
+highlight = "#E08A1E"
 
 # A button at rest: a fill of four stops and its border. Then under the pointer,
 # and pressed.
@@ -595,6 +653,24 @@ button.pressed.2 = "#C6E3F5"
 button.pressed.3 = "#9ACDEB"
 button.pressed.4 = "#6BB0D8"
 button.pressed.border = "#2B5E8C"
+
+button.prominent.1 = "#FFE2B0"
+button.prominent.2 = "#F8B75C"
+button.prominent.3 = "#E8912C"
+button.prominent.4 = "#FFC879"
+button.prominent.border = "#6B3B06"
+button.prominent.text = "#2A1500"
+
+segment.chosen.1 = "#E4F2FB"
+segment.chosen.2 = "#C6E3F5"
+segment.chosen.3 = "#9ACDEB"
+segment.chosen.4 = "#6BB0D8"
+segment.chosen.border = "#2B5E8C"
+segment.chosen.text = "#1B1F24"
+
+plate.fill = "#FAFCFEF0"
+plate.border = "#2A4A6880"
+plate.line = "#FFFFFFCC"
 
 # An item of a list, a tree or a menu under the pointer, and a selected one.
 item.hover.1 = "#F6FAFE"
@@ -663,6 +739,7 @@ line = "#F3F6FA"
 outline = "#273A55"
 title = "#14181D"
 title-shadow = "#FFFFFFB3"
+unsaved = "#8A4B00"
 shadow = "#00000038"
 mark = "#1B2A3D"
 buttons = { stops = ["#F6F8FB", "#E7ECF4", "#D4DDEB", "#E2E8F2"], ring = "#FFFFFF" }
@@ -677,6 +754,7 @@ line = "#F5F7FA"
 outline = "#5F7391"
 title = "#4E5966"
 title-shadow = "#00000000"
+unsaved = "#8A5A1E"
 shadow = "#00000029"
 mark = "#5A6675"
 close-mark = "#5A6675"
@@ -793,6 +871,20 @@ outline = "#5F7391"
 words = "#1B1F24"
 shadow = "#00000029"
 
+[light.tabs]
+edited = "#C2560A"
+front = { top = "#FFFFFFD9", bottom = "#FFFFFFD9" }
+front-line = "#14284666"
+top = "#1C62B0"
+other = "#FFFFFF59"
+line = "#14284666"
+lit = "#FFFFFF99"
+sign-lit = "#4682C833"
+sign-pressed = "#4682C866"
+sign-line = "#285AA099"
+mark = "#C2560A"
+outline = "#1C62B0"
+
 [light.level]
 fill = { top = "#FFFFFFEB", bottom = "#F5F8FCEB" }
 line = "#5F7391"
@@ -878,6 +970,7 @@ area-border = "#FFFFFF"
 sunken = "#000000"
 border = "#FFFFFF"
 control = "#FFFFFF"
+highlight = "#FFD166"
 
 # A button at rest: a fill of four stops and its border. Then under the pointer,
 # and pressed.
@@ -896,6 +989,24 @@ button.pressed.2 = "#FFD166"
 button.pressed.3 = "#FFD166"
 button.pressed.4 = "#FFD166"
 button.pressed.border = "#FFD166"
+
+button.prominent.1 = "#FFD166"
+button.prominent.2 = "#FFD166"
+button.prominent.3 = "#FFD166"
+button.prominent.4 = "#FFD166"
+button.prominent.border = "#FFFFFF"
+button.prominent.text = "#000000"
+
+segment.chosen.1 = "#FFD166"
+segment.chosen.2 = "#FFD166"
+segment.chosen.3 = "#FFD166"
+segment.chosen.4 = "#FFD166"
+segment.chosen.border = "#FFD166"
+segment.chosen.text = "#000000"
+
+plate.fill = "#000000"
+plate.border = "#FFFFFF"
+plate.line = "#FFFFFF"
 
 # An item of a list, a tree or a menu under the pointer, and a selected one.
 item.hover.1 = "#000000"
@@ -964,6 +1075,7 @@ line = "#000000"
 outline = "#FFD166"
 edge = 2
 title-shadow = "#00000000"
+unsaved = "#FFFFFF"
 shadow-rows = 0
 buttons = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
 close = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
@@ -979,6 +1091,7 @@ line = "#000000"
 outline = "#FFFFFF"
 title = "#FFFFFF"
 title-shadow = "#00000000"
+unsaved = "#FFFFFF"
 shadow-rows = 0
 buttons = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
 close = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
@@ -1089,6 +1202,22 @@ line = "#FFFFFF"
 outline = "#000000"
 words = "#FFFFFF"
 shadow-rows = 0
+
+[high-contrast.tabs]
+edited = "#FFD166"
+front = { top = "#000000", bottom = "#000000" }
+front-line = "#FFD166"
+top-rows = 3
+top = "#FFD166"
+other = "#000000"
+line = "#FFFFFF"
+lit = "#000000"
+sign-lit = "#000000"
+sign-pressed = "#FFFFFF"
+sign-line = "#FFD166"
+sign-pressed-ink = "#000000"
+mark = "#FFD166"
+outline = "#FFD166"
 
 [high-contrast.level]
 fill = { top = "#000000", bottom = "#000000" }

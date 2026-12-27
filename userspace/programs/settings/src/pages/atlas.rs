@@ -22,7 +22,7 @@ use serde_json::Value;
 use settings_file::files::Look;
 
 use super::{Group, Page};
-use crate::key::Key::{self, Files};
+use crate::key::Key::{self, Desktop, Files};
 use crate::rows::{Row, choice, heading, own, ticks};
 
 pub(super) const PAGE: Page = Page {
@@ -49,7 +49,7 @@ fn rows() -> Vec<Row> {
         )
         .words(t!("new-in-words")),
         choice(
-            Files("one_press"),
+            Desktop("icons.one_press"),
             t!("press"),
             [("false", t!("press-two")), ("true", t!("press-one"))],
         )
@@ -77,6 +77,16 @@ fn rows() -> Vec<Row> {
                 ("never", t!("folder-sizes-never")),
             ],
         ),
+        choice(
+            Files("pictures"),
+            t!("small-pictures"),
+            [
+                ("here", t!("folder-sizes-here")),
+                ("always", t!("folder-sizes-always")),
+                ("never", t!("folder-sizes-never")),
+            ],
+        )
+        .words(t!("small-pictures-words")),
         choice(
             Files("check_boxes"),
             t!("check-boxes"),

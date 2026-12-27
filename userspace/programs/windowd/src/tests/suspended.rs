@@ -7,12 +7,16 @@
 //! window of one color that a viewport shows at any size
 //! (`wp_single_pixel_buffer_v1`).
 
-use input::abi::{KEY_D, KEY_LEFT, KEY_LEFTALT, KEY_RIGHT, KEY_TAB, KEY_UP};
+use input::abi::{KEY_D, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA, KEY_RIGHT, KEY_TAB, KEY_UP};
+use window_frame::theme::Scheme;
 use window_test::Heard;
 
 use super::desks::{SUPER_CTRL, chord};
+use super::glass::dress;
+use super::moving::press;
 use super::snap::arrow;
 use super::{PATIENCE, Program, World, framed, look};
+use crate::settings::Looks;
 
 /// The size of the windows' own pixels, unless a test says another.
 const SIZE: (u32, u32) = (320, 200);
@@ -92,6 +96,28 @@ fn a_minimized_window_is_suspended_and_a_restored_one_is_not() {
     world.chord(KEY_LEFTALT, KEY_TAB);
     world.settle();
     assert_eq!(world.suspensions(&program), [false]);
+}
+
+#[test]
+fn the_edge_of_a_cleared_window_is_drawn_once_more_in_another_look() {
+    let mut world = World::one_screen();
+    let program = world.watching(SIZE, 5);
+    press(&mut world, &[KEY_LEFTMETA], KEY_D);
+    world.settle();
+    assert_eq!(world.suspensions(&program), [true]);
+    dress(&mut world, Looks { scheme: Scheme::HighContrast, ..Looks::default() });
+    assert_eq!(world.suspensions(&program), [false]);
+    world.ask(&program, |client| client.show_plain(SIZE, 0).unwrap());
+    world.settle();
+    assert_eq!(world.suspensions(&program), [true]);
+    // One that is minimized leaves nothing to be seen.
+    press(&mut world, &[KEY_LEFTMETA], KEY_D);
+    world.settle();
+    world.ask(&program, |client| client.minimize().unwrap());
+    world.settle();
+    world.suspensions(&program);
+    dress(&mut world, Looks::default());
+    assert!(world.suspensions(&program).is_empty());
 }
 
 #[test]

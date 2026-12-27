@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+mod across;
 mod activation;
 mod appearance;
 mod asks;
@@ -25,6 +26,7 @@ pub mod panels;
 mod power;
 mod primary;
 mod screen_numbers;
+mod tabs;
 mod text_input;
 
 use std::collections::VecDeque;
@@ -77,15 +79,18 @@ use wayland_protocols::xdg::shell::client::{
 };
 use window_protocols::client;
 
+pub use across::Picture;
 pub use appearance::{LookSaid, WindowColor};
 pub use clipboard::{KINDS, Takes};
 pub use described::ReaderTold;
 pub use dialogs::{Area, Surface};
 pub use paced::{Paced, Timing};
 pub use power::{PowerState, PowerTold};
+pub use tabs::{TabOf, TabTold};
 pub use text_input::{ContentHint, ContentPurpose, TextSent};
 pub use window_protocols::accessibility::{Action, Spot};
 pub use window_protocols::client::Asked;
+pub use window_protocols::client::DragTold;
 pub use window_protocols::client::{BarSaid, ToneSaid};
 pub use window_protocols::title_bar::{Mode, Scheme};
 
@@ -289,6 +294,8 @@ enum Role {
     Popup,
     /// The dialog of this number.
     Dialog(usize),
+    /// The window of this number that may be a tab.
+    Tab(usize),
 }
 
 /// A screen the window server told of.
@@ -324,6 +331,10 @@ struct Told {
     /// version the window server has of it.
     registry: Option<wl_registry::WlRegistry>,
     title_bars: Option<client::Global>,
+    /// The tabs' manager's global, and what the window server told of each
+    /// window that may be a tab.
+    tab_bars: Option<client::Global>,
+    tabs: Vec<tabs::TabTold>,
     taskbar: Option<client::Global>,
     /// The global a terminal says where Enter went through, if the
     /// window server offers it to the program.
@@ -331,6 +342,7 @@ struct Told {
     /// The global that finds the window of a process, which the window
     /// server offers to the person's own programs.
     finds: Option<client::Global>,
+    across: across::Kept,
     /// The global actionsd asks the person through, which the window
     /// server offers to none but the one it started.
     consent: Option<client::Global>,
@@ -515,6 +527,8 @@ pub struct Client {
     popup: Option<Popup>,
     /// The dialogs, by their numbers.
     dialogs: Vec<dialogs::Dialog>,
+    /// The windows that may be tabs, by their numbers.
+    tabs: Vec<tabs::TabWindow>,
     /// The pointer's picture over the window, and its pixels' file.
     pointer_shown: Option<(wl_surface::WlSurface, wl_buffer::WlBuffer, File)>,
     /// Whether the buffers say how much each pixel covers, and if so,
@@ -598,6 +612,7 @@ impl Client {
             window,
             popup,
             dialogs: Vec::new(),
+            tabs: Vec::new(),
             pointer_shown,
             covers,
             asks_shown,
@@ -2003,6 +2018,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             wl_registry::Event::Global { name, interface, version } => match interface.as_str() {
                 "dukovo_typed_v1" => told.typed = Some((name, version)),
                 "dukovo_find_window_v1" => told.finds = Some((name, version)),
+                "dukovo_drag_v1" => told.across.hands = Some((name, version)),
+                "zxdg_exporter_v2" => {
+                    told.across.exporter = Some(registry.bind(name, 1, handle, ()));
+                }
+                "zxdg_importer_v2" => {
+                    told.across.importer = Some(registry.bind(name, 1, handle, ()));
+                }
                 "dukovo_consent_v1" => told.consent = Some((name, version)),
                 "dukovo_shell_manager_v1" => told.desk = Some((name, version)),
                 "wl_subcompositor" => told.parts = Some(registry.bind(name, 1, handle, ())),
@@ -2039,6 +2061,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                     told.dialogs.manager = Some(registry.bind(name, 1, handle, ()));
                 }
                 "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
+                "dukovo_tabs_manager_v1" => told.tab_bars = Some((name, version)),
                 "dukovo_taskbar_v1" => told.taskbar = Some((name, version)),
                 "dukovo_session_manager_v1" => told.names = Some(name),
                 "dukovo_accessibility_manager_v1" => told.describes = Some((name, version)),
@@ -2269,6 +2292,7 @@ impl Dispatch<xdg_surface::XdgSurface, Role> for Told {
                 }
                 Role::Popup => told.popup_configured = Some(serial),
                 Role::Dialog(number) => dialogs::configured(told, *number, serial),
+                Role::Tab(number) => tabs::configured(told, *number, serial),
             }
         }
     }

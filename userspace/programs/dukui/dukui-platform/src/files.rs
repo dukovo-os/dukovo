@@ -8,10 +8,11 @@
 //! type a file's name gives ([`content_type`]).
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 // What a developer's macOS or Windows does its own way, where an app is
 // previewed, has a file for each.
@@ -37,6 +38,8 @@ pub enum FileErrorKind {
     TooLarge,
     /// The disk could not read it.
     Damaged,
+    /// A newer version of the app wrote it, and this one leaves it as it is.
+    Newer,
     /// Anything else.
     Other,
 }
@@ -115,6 +118,16 @@ pub fn content_type(name: &OsStr) -> Option<&'static str> {
         .map(|(content, _)| *content)
 }
 
+/// The extensions of the content types that `asked` says it takes, by which
+/// a program that knows files by their names shows those kinds.
+pub fn extensions_of(asked: impl Fn(&'static str) -> bool) -> Vec<&'static str> {
+    TYPES
+        .iter()
+        .filter(|(content, _)| asked(content))
+        .flat_map(|(_, extensions)| extensions.iter().copied())
+        .collect()
+}
+
 /// The longest name a filesystem takes, in bytes (`NAME_MAX`).
 const NAME_MOST: usize = 255;
 
@@ -156,6 +169,58 @@ pub fn write_whole_with(path: &Path, bytes: &[u8], name: &str, value: &[u8]) -> 
     })
 }
 
+/// What [`write_whole_unless`] did.
+#[derive(Debug)]
+pub enum Written {
+    /// The new file is in place: what the system says of it.
+    Whole(Metadata),
+    /// The new file is in place, but the disk did not say that it is there
+    /// after a power cut.
+    Unsure(Metadata, io::Error),
+    /// The file was left as it is.
+    Not,
+}
+
+/// [`write_whole`], with the content put in by `fill` and, once it is on the
+/// disk, `stands` asked whether the file at `path` is still one to write
+/// over: it is given what the system says of the file, or none where there is
+/// no file. Little time is left after that for another program to change the
+/// file unseen.
+///
+/// # Errors
+///
+/// As [`write_whole`].
+pub fn write_whole_unless(
+    path: &Path,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+    stands: impl FnOnce(Option<&Metadata>) -> bool,
+) -> io::Result<Written> {
+    let (mut new, mut refused) = (None, false);
+    let done = put_in_place(path, |copy, _| {
+        fill(copy)?;
+        copy.sync_all()?;
+        let there = match fs::metadata(path) {
+            Ok(there) => Some(there),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        refused = !stands(there.as_ref());
+        if refused {
+            // An error takes the copy away and leaves the file.
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        new = Some(copy.metadata()?);
+        Ok(())
+    });
+    match (done, new) {
+        (Err(_), _) if refused => Ok(Written::Not),
+        (Ok(None), Some(new)) => Ok(Written::Whole(new)),
+        (Ok(Some(error)), Some(new)) => Ok(Written::Unsure(new, error)),
+        (Ok(_), None) => Ok(Written::Not),
+        (Err(error), _) => Err(error),
+    }
+}
+
 /// Writes `bytes` as the whole file at `path`, which its owner alone may read,
 /// for another program that runs now: whoever opens it meanwhile has the old
 /// file or the new one, but neither is made to last through a power cut. A
@@ -176,6 +241,30 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     written
 }
 
+/// How old a copy is that no writer still fills: a write takes seconds.
+const LEFT_BEHIND: Duration = Duration::from_hours(1);
+
+/// Removes the copies that programs which crashed while they wrote the file
+/// at `path` left beside it. One of the last hour stays, since another program
+/// may be writing it.
+pub fn clear_left_behind(path: &Path) {
+    let Ok((folder, name)) = place_of(path) else { return };
+    let name = system::cut(name, NAME_MOST - 8);
+    let begin = [b".", name.as_encoded_bytes(), b"."].concat();
+    let is_copy = |name: &OsStr| {
+        let end = name.as_encoded_bytes().strip_prefix(&begin[..]);
+        end.is_some_and(|end| end.len() == 6 && end.iter().all(u8::is_ascii_hexdigit))
+    };
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let written = entry.metadata().and_then(|copy| copy.modified());
+        let age = written.ok().and_then(|written| written.elapsed().ok());
+        if is_copy(&entry.file_name()) && age.is_some_and(|age| age > LEFT_BEHIND) {
+            // One that stays takes some room and does no harm.
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// The extended attribute `name` of the file at `path`: `Ok(None)` when it
 /// has none, and an error of the kind `Unsupported` when its filesystem
 /// keeps none.
@@ -185,6 +274,16 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// The system's.
 pub fn attribute(path: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
     system::attribute(path, name)
+}
+
+/// Has the names in `folder` last through a power cut.
+///
+/// # Errors
+///
+/// What the system says when it could not, but not of a disk that has no
+/// way to, such as a network drive.
+pub fn sync_folder(folder: &Path) -> io::Result<()> {
+    system::sync_folder(folder)
 }
 
 /// The folder of the file at `path`, and its name there.
@@ -197,6 +296,15 @@ fn place_of(path: &Path) -> io::Result<(&Path, &OsStr)> {
 /// [`write_whole`], with the copy's content put in by `fill`, which gets
 /// the copy and its path.
 fn replace(path: &Path, fill: impl FnOnce(&mut File, &Path) -> io::Result<()>) -> io::Result<()> {
+    put_in_place(path, fill)?.map_or(Ok(()), Err)
+}
+
+/// [`replace`], which gives the error of the last step alone apart: the new
+/// file is in place, and may be gone after a power cut.
+fn put_in_place(
+    path: &Path,
+    fill: impl FnOnce(&mut File, &Path) -> io::Result<()>,
+) -> io::Result<Option<io::Error>> {
     let path = link_end(path)?;
     let (folder, name) = place_of(&path)?;
     let mode = match fs::metadata(&path) {
@@ -213,7 +321,7 @@ fn replace(path: &Path, fill: impl FnOnce(&mut File, &Path) -> io::Result<()>) -
         let _ = fs::remove_file(&made);
     }
     written?;
-    system::sync_folder(folder)
+    Ok(sync_folder(folder).err())
 }
 
 fn fill_and_rename(
@@ -371,6 +479,42 @@ mod tests {
         assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::StorageFull);
         assert_eq!(fs::read(&file).unwrap(), b"old");
         assert_eq!(folder.names(), ["note.txt"]);
+    }
+
+    #[test]
+    fn a_file_that_does_not_stand_is_left_and_one_that_does_is_told_of() {
+        let folder = Folder::new();
+        let file = folder.0.join("note.txt");
+        fs::write(&file, b"theirs").unwrap();
+        let fill = |copy: &mut File| copy.write_all(b"mine");
+        let left = write_whole_unless(&file, fill, |there| there.is_none()).unwrap();
+        assert!(matches!(left, Written::Not));
+        assert_eq!(fs::read(&file).unwrap(), b"theirs");
+        assert_eq!(folder.names(), ["note.txt"]);
+        let size = |there: Option<&Metadata>| there.map(Metadata::len);
+        let done = write_whole_unless(&file, fill, |there| size(there) == Some(6)).unwrap();
+        let Written::Whole(new) = done else { panic!("it stands") };
+        let there = fs::metadata(&file).unwrap();
+        assert_eq!((new.len(), new.modified().unwrap()), (4, there.modified().unwrap()));
+        let full = |_: &mut File| Err(io::Error::from(io::ErrorKind::StorageFull));
+        let failed = write_whole_unless(&file, full, |_| true).unwrap_err();
+        assert_eq!(failed.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read(&file).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn what_a_crash_left_beside_a_file_goes_and_nothing_else_does() {
+        let folder = Folder::new();
+        let names = [".note.txt.00ab3f", ".note.txt.00ab40", ".note.txt.backup", ".other.00ab3f"];
+        for name in names {
+            let made = File::create(folder.0.join(name)).unwrap();
+            let long_ago = std::time::SystemTime::now() - 2 * LEFT_BEHIND;
+            // The second one is as another program writes it at this moment.
+            made.set_modified(if name == names[1] { long_ago + 2 * LEFT_BEHIND } else { long_ago })
+                .unwrap();
+        }
+        clear_left_behind(&folder.0.join("note.txt"));
+        assert_eq!(folder.names(), &names[1..]);
     }
 
     #[test]

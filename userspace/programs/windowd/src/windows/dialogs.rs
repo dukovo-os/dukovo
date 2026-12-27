@@ -104,8 +104,7 @@ fn around(layout: &Layout) -> Rect {
 /// Where the corner of a dialog `size` wide and high goes that is
 /// attached to a window whose frame's corner is `parent` and whose
 /// content is `content` from there: under the title bar, in the middle
-/// of the content's width, and all of it on `screen` if it fits. The
-/// size is the program's, and nothing it names overflows.
+/// of the content's width, and all of it on `screen` if it fits.
 fn attached_corner(
     parent: Point<i32, Logical>,
     content: Rect,
@@ -114,13 +113,23 @@ fn attached_corner(
 ) -> Point<i32, Logical> {
     let x = parent.x.saturating_add(content.x).saturating_add(content.w.saturating_sub(size.w) / 2);
     let y = parent.y.saturating_add(content.y);
-    // A dialog larger than the screen has its corner at the screen's.
+    kept_on(screen, (x, y).into(), size)
+}
+
+/// The place nearest to `at` for the corner of something `size` wide and high
+/// that keeps all of it on `screen`, or its corner at the screen's where it is
+/// larger. Nothing a program names as a size overflows.
+fn kept_on(
+    screen: Rectangle<i32, Logical>,
+    at: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+) -> Point<i32, Logical> {
     let kept = |at: i32, from: i32, room: i32, taken: i32| {
         at.min(from.saturating_add(room - taken.clamp(0, room.max(0)))).max(from)
     };
     Point::from((
-        kept(x, screen.loc.x, screen.size.w, size.w),
-        kept(y, screen.loc.y, screen.size.h, size.h),
+        kept(at.x, screen.loc.x, screen.size.w, size.w),
+        kept(at.y, screen.loc.y, screen.size.h, size.h),
     ))
 }
 
@@ -165,20 +174,21 @@ impl Windows {
     }
 
     /// The window `window` is fastened to, and the one that is fastened
-    /// to, and so on: the window that comes forward, moves and
-    /// minimizes for it. A window that is not attached is its own.
+    /// to, and so on, or the tab in front of the frame that is in: the
+    /// window that comes forward, moves and minimizes for it. A window that
+    /// is not attached and alone in its frame is its own.
     pub(super) fn holder(&self, window: &Window) -> Window {
         let mut holder = window.clone();
         while let Some(framed) = self.framed(&holder).filter(|framed| framed.attached()) {
             let Some(parent) = framed.parent.clone() else { break };
             holder = parent;
         }
-        holder
+        self.front_tab(&holder).clone()
     }
 
     /// The first of the windows that `window` is a dialog of, and is a
     /// dialog of, and so on.
-    pub(super) fn root(&self, window: &Window) -> Window {
+    pub fn root(&self, window: &Window) -> Window {
         let mut root = window.clone();
         while let Some(parent) = self.parent(&root) {
             root = parent.clone();
@@ -256,15 +266,15 @@ impl Windows {
     }
 
     /// Where the corner of a frame `size` wide and high goes over the
-    /// window `parent`: in the middle of it, with some of its title bar
-    /// on a screen.
+    /// window `parent`: in the middle of it, and all of it on the screen
+    /// that most of `parent` is on, clear of the taskbar, if it fits.
     pub(super) fn over_parent(
         &self,
         parent: &Window,
         size: (i32, i32),
     ) -> Option<Point<i32, Logical>> {
         let frame = self.framed(parent)?.frame();
-        Some(self.reachable(centered(frame, size), size.0))
+        Some(kept_on(self.work_under(frame), centered(frame, size), size.into()))
     }
 
     /// `window` went: its dialogs are dialogs of the window it was a
@@ -292,11 +302,13 @@ impl Windows {
         }
     }
 
-    /// Shows `window` again, with the windows it is a dialog of and
+    /// Shows `window` again, or the tab in front of its frame, with the
+    /// windows it is a dialog of and
     /// their dialogs, each that is minimized where it was, the dialogs
     /// in front of their windows.
     pub(super) fn unminimize_family(&mut self, window: &Window) {
-        for window in self.family_of(&self.root(window)) {
+        let root = self.root(window);
+        for window in self.family_of(self.front_tab(&root)) {
             let Some(index) = self.framed.iter().position(|framed| framed.window == window) else {
                 continue;
             };
@@ -308,7 +320,7 @@ impl Windows {
 
     /// Brings to the front the window `window` is fastened to, and its
     /// dialogs in front of it.
-    pub(super) fn raise_family(&mut self, window: &Window) {
+    pub fn raise_family(&mut self, window: &Window) {
         for window in self.family_of(&self.holder(window)) {
             self.space.raise_element(&window, false);
         }

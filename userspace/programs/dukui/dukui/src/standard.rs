@@ -183,6 +183,18 @@ pub enum Standard {
     AddCursorBelow,
     /// `code.add-next-match`.
     AddNextMatch,
+    /// `code.move-line-up`.
+    MoveLineUp,
+    /// `code.move-line-down`.
+    MoveLineDown,
+    /// `code.delete-line`.
+    DeleteLine,
+    /// `code.next-problem`.
+    NextProblem,
+    /// `code.previous-problem`.
+    PreviousProblem,
+    /// `code.show-details`.
+    ShowDetails,
     /// `media.play`.
     Play,
     /// `media.pause`.
@@ -270,7 +282,7 @@ struct Entry {
 
 /// Every standard command, in the order of the enum, so that a command's
 /// discriminant is its index.
-const ENTRIES: [Entry; 107] = [
+const ENTRIES: [Entry; 113] = [
     Entry { standard: Standard::Quit, group: StandardGroup::App, id: "app.quit", icon: None },
     Entry {
         standard: Standard::NewWindow,
@@ -304,7 +316,12 @@ const ENTRIES: [Entry; 107] = [
         icon: None,
     },
     Entry { standard: Standard::Restart, group: StandardGroup::App, id: "app.restart", icon: None },
-    Entry { standard: Standard::New, group: StandardGroup::File, id: "file.new", icon: None },
+    Entry {
+        standard: Standard::New,
+        group: StandardGroup::File,
+        id: "file.new",
+        icon: Some("text-x-generic"),
+    },
     Entry {
         standard: Standard::Open,
         group: StandardGroup::File,
@@ -315,7 +332,7 @@ const ENTRIES: [Entry; 107] = [
         standard: Standard::OpenRecent,
         group: StandardGroup::File,
         id: "file.open-recent",
-        icon: None,
+        icon: Some("text-x-log"),
     },
     Entry {
         standard: Standard::Save,
@@ -327,17 +344,27 @@ const ENTRIES: [Entry; 107] = [
         standard: Standard::SaveAs,
         group: StandardGroup::File,
         id: "file.save-as",
-        icon: None,
+        icon: Some("edit-copy"),
     },
     Entry {
         standard: Standard::MoveTo,
         group: StandardGroup::File,
         id: "file.move-to",
-        icon: None,
+        icon: Some("edit-rename"),
     },
-    Entry { standard: Standard::Revert, group: StandardGroup::File, id: "file.revert", icon: None },
+    Entry {
+        standard: Standard::Revert,
+        group: StandardGroup::File,
+        id: "file.revert",
+        icon: Some("folder-snapshots"),
+    },
     Entry { standard: Standard::Import, group: StandardGroup::File, id: "file.import", icon: None },
-    Entry { standard: Standard::Export, group: StandardGroup::File, id: "file.export", icon: None },
+    Entry {
+        standard: Standard::Export,
+        group: StandardGroup::File,
+        id: "file.export",
+        icon: Some("share"),
+    },
     Entry {
         standard: Standard::Print,
         group: StandardGroup::File,
@@ -698,6 +725,42 @@ const ENTRIES: [Entry; 107] = [
         id: "code.add-next-match",
         icon: None,
     },
+    Entry {
+        standard: Standard::MoveLineUp,
+        group: StandardGroup::Code,
+        id: "code.move-line-up",
+        icon: None,
+    },
+    Entry {
+        standard: Standard::MoveLineDown,
+        group: StandardGroup::Code,
+        id: "code.move-line-down",
+        icon: None,
+    },
+    Entry {
+        standard: Standard::DeleteLine,
+        group: StandardGroup::Code,
+        id: "code.delete-line",
+        icon: None,
+    },
+    Entry {
+        standard: Standard::NextProblem,
+        group: StandardGroup::Code,
+        id: "code.next-problem",
+        icon: None,
+    },
+    Entry {
+        standard: Standard::PreviousProblem,
+        group: StandardGroup::Code,
+        id: "code.previous-problem",
+        icon: None,
+    },
+    Entry {
+        standard: Standard::ShowDetails,
+        group: StandardGroup::Code,
+        id: "code.show-details",
+        icon: None,
+    },
     Entry { standard: Standard::Play, group: StandardGroup::Media, id: "media.play", icon: None },
     Entry { standard: Standard::Pause, group: StandardGroup::Media, id: "media.pause", icon: None },
     Entry {
@@ -826,7 +889,7 @@ const ENTRIES: [Entry; 107] = [
 ];
 
 /// Every standard command, in the order of the enum.
-const ALL: [Standard; 107] = [
+const ALL: [Standard; 113] = [
     Standard::Quit,
     Standard::NewWindow,
     Standard::Close,
@@ -909,6 +972,12 @@ const ALL: [Standard; 107] = [
     Standard::AddCursorAbove,
     Standard::AddCursorBelow,
     Standard::AddNextMatch,
+    Standard::MoveLineUp,
+    Standard::MoveLineDown,
+    Standard::DeleteLine,
+    Standard::NextProblem,
+    Standard::PreviousProblem,
+    Standard::ShowDetails,
     Standard::Play,
     Standard::Pause,
     Standard::PlayPause,

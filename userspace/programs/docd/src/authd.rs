@@ -1,26 +1,36 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What docd asks of authd(8), which started it: the socket to serve, and
-//! work as root ([`file_work::allow`]). Each request is a connection of its
-//! own.
+//! What docd asks of authd(8), which started it: the sockets to serve, a
+//! connection to bundled(8), and work as root ([`file_work::allow`]). Each
+//! request is a connection of its own.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, BufReader, Read};
 use std::net::Shutdown;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use accounts::request::{Answer, Request};
-use file_work::allow::{Asked, Refused, Told};
+use file_work::allow::{Asked, Refused, Socket, Told};
+use file_work::lines;
+use file_work::write::{Write, Wrote};
 use sysapi::net;
+use sysapi::poll::wait_readable;
 
 use crate::jobs::Order;
 use crate::records::write_order;
 
 /// The longest line of authd's.
 const LINE_MAX: usize = 64 << 10;
+
+/// The most descriptors that come with one answer.
+const GIVEN_MAX: usize = Socket::ALL.len();
+
+/// How often it is looked whether the program that asked still waits.
+const HEARD_EVERY: Duration = Duration::from_millis(500);
 
 /// Where authd answers.
 #[derive(Clone, Debug)]
@@ -93,7 +103,7 @@ impl Line {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "a line without an end"));
             }
             let mut bytes = [0; 4096];
-            match net::receive_with_fds(&self.stream, &mut bytes, &mut self.given, 1) {
+            match net::receive_with_fds(&self.stream, &mut bytes, &mut self.given, GIVEN_MAX) {
                 Ok(0) => return Ok(None),
                 Ok(read) => self.read.extend_from_slice(&bytes[..read]),
                 Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
@@ -110,16 +120,36 @@ impl Line {
         })
     }
 
-    /// Asks for the socket to serve.
+    /// Asks for the sockets to serve, which come with which each is.
+    ///
+    /// # Errors
+    ///
+    /// Why there are none.
+    pub fn serve(&mut self) -> io::Result<Vec<(Socket, UnixListener)>> {
+        self.ask(&Asked::Serve, &[])?;
+        self.done()?;
+        let given = std::mem::take(&mut self.given);
+        if given.len() != Socket::ALL.len() {
+            return Err(io::Error::other(format!("authd gave {} sockets", given.len())));
+        }
+        Ok(Socket::ALL.into_iter().zip(given.into_iter().map(UnixListener::from)).collect())
+    }
+
+    /// Asks for a connection to bundled that speaks for the person.
     ///
     /// # Errors
     ///
     /// Why there is none.
-    pub fn serve(&mut self) -> io::Result<UnixListener> {
-        self.ask(&Asked::Serve, &[])?;
-        self.answer()?.map_err(|why| io::Error::other(format!("authd: {}", why.write())))?;
-        let listener = self.given.pop().ok_or_else(|| io::Error::other("authd gave no socket"))?;
-        Ok(UnixListener::from(listener))
+    pub fn bundled(mut self) -> io::Result<UnixStream> {
+        self.ask(&Asked::Bundled, &[])?;
+        self.done()?;
+        let given = self.given.pop().ok_or_else(|| io::Error::other("authd gave no connection"))?;
+        Ok(UnixStream::from(given))
+    }
+
+    /// Waits for an `ok`.
+    fn done(&mut self) -> io::Result<()> {
+        self.answer()?.map_err(|why| io::Error::other(format!("authd: {}", why.write())))
     }
 
     /// What authd tells the docd that serves; none once it is gone. A line
@@ -140,7 +170,7 @@ impl Line {
     /// When it did not.
     pub fn say(mut self, asked: &Asked) -> io::Result<()> {
         self.ask(asked, &[])?;
-        self.answer()?.map_err(|why| io::Error::other(format!("authd: {}", why.write())))
+        self.done()
     }
 
     /// Has `order` done as root, once an administrator allows it to the
@@ -164,5 +194,39 @@ impl Line {
         self.answer().map_err(failed)??;
         let file = |fd: OwnedFd| File::from(fd);
         Ok(AsRoot { reports: file(reports.into()), words: file(words_to.into()) })
+    }
+
+    /// Has the sealed `text` written as `write` says, once an administrator
+    /// allows it at the screen of the app whose first process is `program`.
+    /// The prompt goes when `is_heard` says that nobody waits any more.
+    ///
+    /// # Errors
+    ///
+    /// Why nobody allowed it. What came of one that was allowed is
+    /// [`Wrote`].
+    pub fn write(
+        mut self,
+        program: u32,
+        write: Write,
+        text: BorrowedFd<'_>,
+        is_heard: &dyn Fn() -> bool,
+    ) -> Result<Wrote, Refused> {
+        let failed = |why: io::Error| Refused::Failed(why.to_string());
+        let (says, says_to) = io::pipe().map_err(failed)?;
+        let asked = Asked::Write { program, write: Box::new(write) };
+        self.ask(&asked, &[text, says_to.as_fd()]).map_err(failed)?;
+        drop(says_to);
+        while !wait_readable(&self.stream, HEARD_EVERY).map_err(failed)? {
+            if !is_heard() {
+                // The end of the connection takes the prompt away.
+                return Err(Refused::Canceled);
+            }
+        }
+        self.answer().map_err(failed)??;
+        // It is being written: whoever asked, there is no way back but by
+        // another write.
+        let wrote = lines::read(&mut BufReader::new(says.take(LINE_MAX as u64)));
+        let wrote = wrote.map_err(|why| Refused::Failed(why.to_string()))?;
+        wrote.ok_or_else(|| Refused::Failed("nothing was said of the file".into()))
     }
 }

@@ -32,7 +32,6 @@ use app_build::bundle::Bundle;
 use app_build::patches::{self, Patch};
 use app_build::project::{Defaults, Project};
 use app_build::stage::{Stage, stage};
-use dkv::actions::Declared;
 
 use crate::process::{self, step};
 use crate::{Args, Context, Ctx, Error, Result, bundles, image, ports, qemu, userspace};
@@ -238,18 +237,13 @@ fn seed_lock(ctx: &Ctx, app: &Project) -> Result<()> {
 }
 
 /// A program of the tree that a boot test installs as an app of its own.
+#[derive(Clone, Copy)]
 pub(crate) struct OfTheTree<'a> {
     /// The crate's folder, whose `commands/`, `skills/` and `i18n/` say
     /// what the app offers.
     pub(crate) folder: &'a Path,
-    /// The bundle's ID.
-    pub(crate) id: &'a str,
-    /// What people call the app.
-    pub(crate) name: &'a str,
-    /// The name of an icon of the system's set.
-    pub(crate) icon: &'a str,
-    /// What the app is to AI clients, as a `bundle.toml`'s `[actions]`.
-    pub(crate) actions: Declared,
+    /// The text of the app's `bundle.toml`(5).
+    pub(crate) says: &'a str,
 }
 
 /// Packs `of` as [`bundle`] packs an app's folder, and gives the bundle's
@@ -267,13 +261,9 @@ pub(crate) fn bundle_of_the_tree(
 ) -> Result<PathBuf> {
     let name = program.file_name().map(|name| name.to_string_lossy().into_owned());
     let name = name.unwrap_or_default();
-    let bundle = Bundle {
-        id: of.id.to_owned(),
-        name: of.name.to_owned(),
-        icon: of.icon.to_owned(),
-        actions: of.actions,
-        ..Bundle::default()
-    };
+    let bundle = Bundle::parse(of.says).map_err(|problem| {
+        Error::new(format!("line {} of what {name} says: {}", problem.at.line, problem.message))
+    })?;
     let app = Project::of_the_tree(of.folder, bundle, &name);
     let folder = target_of(ctx, &app)?.join("bundle");
     stage_into(ctx, &app, entry, &folder)?;
@@ -541,17 +531,14 @@ mod tests {
         let (entry, program) = (ctx.root.join("entry"), ctx.root.join("dukui-test"));
         std::fs::write(&entry, "#!/bin/sh\n").unwrap();
         std::fs::write(&program, "program").unwrap();
-        let of = OfTheTree {
-            folder: &folder,
-            id: "org.example.notes",
-            name: "Notes",
-            icon: "accessories-calculator",
-            actions: Declared::default(),
-        };
+        let says = "id = \"org.example.notes\"\nname = \"Notes\"\n\
+                    icon = \"accessories-calculator\"\nopens = [{ schemes = [\"notes\"] }]\n";
+        let of = OfTheTree { folder: &folder, says };
         let file = bundle_of_the_tree(&ctx, of, &entry, &program).unwrap();
         assert_eq!(file, ctx.out.join("apps/org.example.notes-0.1.0.dkv"));
         let bundle = ctx.target.join("apps/dukui-test/bundle");
-        dkv::signed::check_folder(&bundle).unwrap();
+        let manifest = dkv::signed::check_folder(&bundle).unwrap().manifest;
+        assert_eq!(manifest.opens()[0].schemes[0].0, "notes");
         assert_eq!(std::fs::read_to_string(bundle.join("bin/notes")).unwrap(), "#!/bin/sh\n");
         assert_eq!(std::fs::read_to_string(bundle.join("bin/dukui-test")).unwrap(), "program");
         let _ = std::fs::remove_dir_all(&ctx.root);

@@ -22,6 +22,11 @@
 //! than one that marks a month. The days outside the month show muted and
 //! can be pressed, which moves the calendar to them.
 //!
+//! `.tiles()` makes the month a page of its own, for a window that is about
+//! what was done on which day: the month is a heading at the start, each
+//! day is a tile, a marked day's tile is filled, and the chosen day has a
+//! ring. The days after today and those outside the month are faint.
+//!
 //! The screen reader gets a grid whose value is the chosen day in full
 //! ("Wednesday, December 9, 2026"), which it may move by a day with
 //! Increment and Decrement, and a grid cell for each day the grid shows,
@@ -34,6 +39,10 @@
 //! When the grid is wrong on a day, compare `Month::new`'s tests with the
 //! first weekday and the month's length.
 
+mod week;
+
+pub use week::{Week, week};
+
 use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -42,10 +51,10 @@ use dukui_platform::{Key, Named};
 use dukui_render::geometry::{Circle, Path, Point, Rect, RoundedRect, Size, Vector};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::StrokeStyle;
-use dukui_text::{Laid, TextStyle};
+use dukui_text::{BRAND_FAMILY, Laid, TextStyle, Weight};
 use dukui_tokens::Token;
 
-use super::look::{Shown, from_start, same_act};
+use super::look::{DIMMED, Shown, from_start, same_act, two_stops};
 use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
@@ -60,17 +69,31 @@ use crate::widget::{
 };
 use crate::window_tree::env::Direction;
 
-/// How wide a day's cell is.
-const CELL_WIDTH: f64 = 30.0;
+/// The sizes of a calendar's parts.
+struct Sizes {
+    /// A day's cell.
+    cell: Size,
+    /// How tall the header with the month and its chevrons is.
+    header: f64,
+    /// How tall the row of weekday names is.
+    weekdays: f64,
+}
 
-/// How tall a day's cell is.
-const CELL_HEIGHT: f64 = 26.0;
+/// The sizes among a window's other controls.
+const SMALL: Sizes = Sizes { cell: Size::new(30.0, 26.0), header: 30.0, weekdays: 22.0 };
 
-/// How tall the header with the month and its chevrons is.
-const HEADER: f64 = 30.0;
+/// The sizes as tiles.
+const LARGE: Sizes = Sizes { cell: Size::new(47.0, 42.0), header: 40.0, weekdays: 26.0 };
 
-/// How tall the row of weekday names is.
-const WEEKDAYS: f64 = 22.0;
+/// The room between two tiles, and how round their corners are.
+const TILE_GAP: Size = Size::new(7.0, 8.0);
+const TILE_CORNER: f64 = 5.0;
+
+/// The colors of a filled tile, from its top to its bottom.
+const FILLED_TILE: (&str, &str) = ("button.prominent.4", "button.prominent.3");
+
+/// The size of the month's name over the tiles.
+const HEADING: f32 = 26.0;
 
 /// How many days before a month's first, and after its last, its grid
 /// can show: the rest of a week.
@@ -81,6 +104,7 @@ pub struct Calendar<C, G> {
     date: Date,
     command: G,
     marked: Vec<Date>,
+    tiles: bool,
     send: Rc<dyn Fn(Date) -> G>,
     /// Where the app's code made it.
     made: MadeAt,
@@ -103,6 +127,7 @@ where
         date,
         command,
         marked: Vec::new(),
+        tiles: false,
         send: Rc::new(make),
         made: MadeAt::here(),
         _commands: std::marker::PhantomData,
@@ -123,6 +148,14 @@ impl<C, G> Calendar<C, G> {
         self
     }
 
+    /// Shows the days as large tiles, the marked ones filled, for a page
+    /// that is about what was done on which day.
+    #[must_use]
+    pub fn tiles(mut self) -> Calendar<C, G> {
+        self.tiles = true;
+        self
+    }
+
     /// The marked days it keeps, in order.
     #[cfg(test)]
     pub(crate) fn marked_days(&self) -> &[Date] {
@@ -140,6 +173,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<Date>> IntoElement<C> for Calendar<C, G
             today: settings::today(),
             shown: Act::new(Rc::new(self.command), route),
             marked: self.marked,
+            tiles: self.tiles,
             send: Rc::new(move |day| Act::new(Rc::new(send(day)), route)),
         };
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
@@ -153,7 +187,18 @@ struct CalendarKind {
     /// The command made for the day that shows.
     shown: Act,
     marked: Vec<Date>,
+    tiles: bool,
     send: Rc<dyn Fn(Date) -> Act>,
+}
+
+impl CalendarKind {
+    fn sizes(&self) -> &'static Sizes {
+        if self.tiles { &LARGE } else { &SMALL }
+    }
+
+    fn is_marked(&self, day: Date) -> bool {
+        self.marked.binary_search(&day).is_ok()
+    }
 }
 
 impl ElementKind for CalendarKind {
@@ -171,6 +216,7 @@ impl ElementKind for CalendarKind {
             kind: self.clone(),
             first_day: time_settings().first_day(),
             numbers: Vec::new(),
+            strong: Vec::new(),
             names: Vec::new(),
             title: None,
             direction: Direction::LeftToRight,
@@ -209,6 +255,8 @@ struct CalendarWidget {
     first_day: Weekday,
     /// The digits of days 1 to 31.
     numbers: Vec<Arc<Laid>>,
+    /// The same for filled tiles, in a heavier weight.
+    strong: Vec<Arc<Laid>>,
     /// The seven weekday names from the first day.
     names: Vec<Arc<Laid>>,
     title: Option<Arc<Laid>>,
@@ -222,34 +270,158 @@ impl CalendarWidget {
         Month::new(self.kind.date, self.first_day)
     }
 
-    fn width() -> f64 {
-        CELL_WIDTH * 7.0
+    fn width(&self) -> f64 {
+        self.kind.sizes().cell.width * 7.0
+    }
+
+    /// How far the days begin under the widget's top.
+    fn above_days(&self) -> f64 {
+        let sizes = self.kind.sizes();
+        sizes.header + sizes.weekdays
     }
 
     /// The place of cell `index`, from the widget's top left, with the
     /// columns running the way the text does.
-    fn cell(index: usize, direction: Direction) -> Rect {
+    fn cell(&self, index: usize, direction: Direction) -> Rect {
+        let size = self.kind.sizes().cell;
         let (row, column) = (index / 7, index % 7);
-        let along = column as f64 * CELL_WIDTH;
+        let along = column as f64 * size.width;
         let x = match direction {
             Direction::LeftToRight => along,
-            Direction::RightToLeft => Self::width() - along - CELL_WIDTH,
+            Direction::RightToLeft => self.width() - along - size.width,
         };
-        Rect::new(
-            Point::new(x, HEADER + WEEKDAYS + row as f64 * CELL_HEIGHT),
-            Size::new(CELL_WIDTH, CELL_HEIGHT),
-        )
+        Rect::new(Point::new(x, self.above_days() + row as f64 * size.height), size)
     }
 
-    /// The chevron areas of the header: the one at the start goes back.
-    fn chevrons(direction: Direction) -> (Rect, Rect) {
-        let side = Size::new(CELL_WIDTH, HEADER);
-        let start = Rect::new(Point::new(0.0, 0.0), side);
-        let end = Rect::new(Point::new(Self::width() - CELL_WIDTH, 0.0), side);
-        match direction {
-            Direction::LeftToRight => (start, end),
-            Direction::RightToLeft => (end, start),
+    /// The chevron areas of the header, the one that goes back first: at
+    /// its two ends, or both at its end over tiles, where the month's name
+    /// is at the start.
+    fn chevrons(&self, direction: Direction) -> (Rect, Rect) {
+        let side = Size::new(SMALL.cell.width, self.kind.sizes().header);
+        let back = if self.kind.tiles { self.width() - 2.0 * side.width } else { 0.0 };
+        let at = |along: f64| {
+            let x = match direction {
+                Direction::LeftToRight => along,
+                Direction::RightToLeft => self.width() - along - side.width,
+            };
+            Rect::new(Point::new(x, 0.0), side)
+        };
+        (at(back), at(self.width() - side.width))
+    }
+
+    /// The place of cell `index` in the window.
+    fn cell_in(&self, cx: &PaintCx<'_>, index: usize) -> Rect {
+        placed(cx.bounds(), self.cell(index, cx.direction()))
+    }
+
+    fn paint_header(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        let direction = cx.direction();
+        let at = |area: Rect| placed(bounds, area);
+        let (back, ahead) = self.chevrons(direction);
+        paint_chevron(cx, painter, at(back), direction == Direction::LeftToRight);
+        paint_chevron(cx, painter, at(ahead), direction == Direction::RightToLeft);
+        let Some(title) = &self.title else { return };
+        let size = title.size();
+        let left = if self.kind.tiles {
+            from_start(bounds, direction, 0.0, size.width)
+        } else {
+            bounds.left() + ((self.width() - size.width) / 2.0).round()
+        };
+        let top = bounds.top() + ((self.kind.sizes().header - size.height) / 2.0).round();
+        title.paint(painter, Point::new(left, top), cx.color(Token::Text), Antialias::Gray);
+    }
+
+    fn paint_names(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+        let sizes = self.kind.sizes();
+        for (column, name) in self.names.iter().enumerate() {
+            let mut place = self.cell_in(cx, column);
+            place.origin.y = cx.bounds().top() + sizes.header;
+            place.size.height = sizes.weekdays;
+            name.paint(painter, centered(name, place), cx.color(Token::Muted), Antialias::Gray);
         }
+    }
+
+    /// Draws `day` among a window's other controls: a disc under the chosen
+    /// day, a ring round today and a dot under a marked day.
+    fn paint_day(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, day: Date, cell: Rect) {
+        let chosen = day == self.kind.date;
+        let radius = (cell.height() / 2.0 - 1.0).floor();
+        if chosen {
+            painter.fill(&Circle::new(cell.center(), radius), cx.color(Token::Accent));
+        } else if day == self.kind.today {
+            let ink = if cx.high_contrast() { Token::Text } else { Token::Accent };
+            painter.stroke(
+                &Circle::new(cell.center(), radius - 0.75),
+                cx.color(ink),
+                &StrokeStyle::new(1.5),
+            );
+        }
+        let ink = match (chosen, self.is_of_month(day)) {
+            (true, _) => Token::OnAccent,
+            (false, true) => Token::Text,
+            (false, false) => Token::Muted,
+        };
+        if let Some(number) = self.numbers.get(usize::from(day.day()) - 1) {
+            // One pixel above the middle, for the dot.
+            let origin = centered(number, cell) - Vector::new(0.0, 1.0);
+            number.paint(painter, origin, cx.color(ink), Antialias::Gray);
+        }
+        if self.kind.is_marked(day) {
+            let dot = Point::new(cell.center().x, cell.bottom() - 4.0);
+            let ink = if chosen { Token::OnAccent } else { Token::Accent };
+            painter.fill(&Circle::new(dot, 1.5), cx.color(ink));
+        }
+    }
+
+    /// Draws `day` as a tile: filled when it is marked, with a ring when it
+    /// is chosen, and with a line when it is today: round it in the accent
+    /// color, or under its number on the fill, whose edge the ring is at.
+    fn paint_tile(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, day: Date, cell: Rect) {
+        let gap = Vector::new((TILE_GAP.width / 2.0).round(), (TILE_GAP.height / 2.0).round());
+        let size = Size::new(cell.width() - TILE_GAP.width, cell.height() - TILE_GAP.height);
+        let place = Rect::new(cell.origin + gap, size);
+        let (marked, today) = (self.kind.is_marked(day), day == self.kind.today);
+        let inside = self.is_of_month(day);
+        let on_fill = cx.color_named("button.prominent.text");
+        if marked {
+            let (top, bottom) = FILLED_TILE;
+            let fill = two_stops(&place, cx.color_named(top), cx.color_named(bottom));
+            painter.fill(&RoundedRect::new(place, TILE_CORNER), fill);
+            if today {
+                let (width, height) = (14.0, 2.0);
+                let left = (place.center().x - width / 2.0).round();
+                let bar = Point::new(left, place.bottom() - 7.0);
+                painter.fill(&Rect::new(bar, Size::new(width, height)), on_fill);
+            }
+        } else if today || inside {
+            let (line, width) = match today {
+                true if cx.high_contrast() => (Token::Text, 2.0),
+                true => (Token::Accent, 1.5),
+                false => (Token::Border, 1.0),
+            };
+            let edge = RoundedRect::new(place.inset(width / 2.0), TILE_CORNER);
+            painter.stroke(&edge, cx.color(line), &StrokeStyle::new(width));
+        }
+        if day == self.kind.date {
+            let ring = RoundedRect::new(place.outset(2.0), TILE_CORNER + 2.0);
+            painter.stroke(&ring, cx.color(Token::Highlight), &StrokeStyle::new(2.0));
+        }
+        let (numbers, ink) = if marked {
+            (&self.strong, on_fill)
+        } else if inside && day <= self.kind.today {
+            (&self.numbers, cx.color(Token::Text))
+        } else {
+            (&self.numbers, cx.color(Token::Muted))
+        };
+        if let Some(number) = numbers.get(usize::from(day.day()) - 1) {
+            number.paint(painter, centered(number, place), ink, Antialias::Gray);
+        }
+    }
+
+    /// Whether `day` is in the month that shows.
+    fn is_of_month(&self, day: Date) -> bool {
+        day.first_of_month() == self.kind.date.first_of_month()
     }
 
     fn go_to(&self, cx: &mut EventCx<'_>, day: Date) {
@@ -287,7 +459,7 @@ impl CalendarWidget {
 
     fn press(&self, cx: &mut EventCx<'_>, at: Point) {
         let direction = cx.direction();
-        let (back, ahead) = Self::chevrons(direction);
+        let (back, ahead) = self.chevrons(direction);
         if back.contains(at) {
             self.go_to(cx, self.kind.date.plus_months(-1));
         } else if ahead.contains(at) {
@@ -295,7 +467,7 @@ impl CalendarWidget {
         } else {
             let month = self.month();
             if let Some(index) =
-                (0..month.rows * 7).find(|&index| Self::cell(index, direction).contains(at))
+                (0..month.rows * 7).find(|&index| self.cell(index, direction).contains(at))
             {
                 self.go_to(cx, month.day(index));
             }
@@ -309,7 +481,7 @@ impl AnyWidget for CalendarWidget {
         let Some(kind) = element.downcast_ref::<CalendarKind>() else { return };
         let moved = kind.date.first_of_month() != self.kind.date.first_of_month();
         let first_day = time_settings().first_day();
-        let relayout = moved || first_day != self.first_day;
+        let relayout = moved || first_day != self.first_day || kind.tiles != self.kind.tiles;
         let changed = kind.date != self.kind.date
             || kind.today != self.kind.today
             || kind.marked != self.kind.marked
@@ -333,101 +505,58 @@ impl AnyWidget for CalendarWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         self.direction = cx.inherited.direction;
-        let style = TextStyle::body();
-        self.numbers = (1..=31)
-            .map(|day| {
+        let numbers = |style: &TextStyle| {
+            let line = |day: u8| {
                 let words = cx.env().text(&format::number(f64::from(day)));
-                cx.line(&words, &style, None)
-            })
-            .collect();
+                cx.line(&words, style, None)
+            };
+            (1..=31).map(line).collect()
+        };
+        self.numbers = numbers(&TextStyle::body());
+        self.strong = if self.kind.tiles {
+            numbers(&TextStyle::body().weight(Weight::Semibold))
+        } else {
+            Vec::new()
+        };
+        // Over tiles the row of names is as quiet as it can be.
+        let width = if self.kind.tiles { Width::Narrow } else { Width::Short };
         self.names = (0..7)
             .map(|offset| {
                 let weekday = nth_weekday(self.first_day, offset);
-                let words = cx.env().text(&format::weekday(weekday, Width::Short));
+                let words = cx.env().text(&format::weekday(weekday, width));
                 cx.line(&words, &TextStyle::caption(), None)
             })
             .collect();
         let title = cx.env().text(&format::month_year(self.kind.date));
-        self.title = Some(cx.line(&title, &TextStyle::body(), None));
-        let rows = self.month().rows as f64;
-        room.fit(Size::new(Self::width(), HEADER + WEEKDAYS + rows * CELL_HEIGHT))
+        let style = if self.kind.tiles {
+            TextStyle::display().font(BRAND_FAMILY).size(HEADING)
+        } else {
+            TextStyle::body()
+        };
+        self.title = Some(cx.line(&title, &style, None));
+        let days = self.month().rows as f64 * self.kind.sizes().cell.height;
+        room.fit(Size::new(self.width(), self.above_days() + days))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let dim = if self.shown.available || cx.high_contrast() { 1.0 } else { 0.55 };
-        // High contrast dims nothing, so there the ink says it.
-        let muted = cx.high_contrast() && !self.shown.available;
-        let text = if muted { Token::Muted } else { Token::Text };
+        let dim = if self.shown.available { 1.0 } else { DIMMED };
         painter.opacity(dim, |painter| {
-            let bounds = cx.bounds();
-            let direction = cx.direction();
-            let at = |rect: Rect| {
-                Rect::new(bounds.origin + Vector::new(rect.origin.x, rect.origin.y), rect.size)
-            };
-            let (back, ahead) = Self::chevrons(direction);
-            paint_chevron(cx, painter, at(back), direction == Direction::LeftToRight, text);
-            paint_chevron(cx, painter, at(ahead), direction == Direction::RightToLeft, text);
-            if let Some(title) = &self.title {
-                let size = title.size();
-                let origin = Point::new(
-                    bounds.left() + ((Self::width() - size.width) / 2.0).round(),
-                    bounds.top() + ((HEADER - size.height) / 2.0).round(),
-                );
-                title.paint(painter, origin, cx.color(text), Antialias::Gray);
-            }
-            for (column, name) in self.names.iter().enumerate() {
-                let cell = at(Rect::new(Point::new(0.0, HEADER), Size::new(CELL_WIDTH, WEEKDAYS)));
-                let left = from_start(bounds, direction, column as f64 * CELL_WIDTH, CELL_WIDTH);
-                let size = name.size();
-                let origin = Point::new(
-                    left + ((CELL_WIDTH - size.width) / 2.0).round(),
-                    cell.top() + ((WEEKDAYS - size.height) / 2.0).round(),
-                );
-                name.paint(painter, origin, cx.color(Token::Muted), Antialias::Gray);
-            }
+            self.paint_header(cx, painter);
+            self.paint_names(cx, painter);
             let month = self.month();
-            let this_month = self.kind.date.first_of_month();
             for index in 0..month.rows * 7 {
                 let day = month.day(index);
-                let cell = at(Self::cell(index, direction));
-                let chosen = day == self.kind.date;
-                let inside = day.first_of_month() == this_month;
-                let disc = Circle::new(cell.center(), (CELL_HEIGHT / 2.0 - 1.0).floor());
-                if chosen {
-                    painter.fill(&disc, cx.color(Token::Accent));
-                }
-                if day == self.kind.today && !chosen {
-                    let ink = if cx.high_contrast() { Token::Text } else { Token::Accent };
-                    painter.stroke(
-                        &Circle::new(cell.center(), (CELL_HEIGHT / 2.0 - 1.0).floor() - 0.75),
-                        cx.color(ink),
-                        &StrokeStyle::new(1.5),
-                    );
-                }
-                let ink = match (chosen, inside) {
-                    (true, _) => Token::OnAccent,
-                    (false, true) => text,
-                    (false, false) => Token::Muted,
-                };
-                if let Some(laid) = self.numbers.get(usize::from(day.day()) - 1) {
-                    let size = laid.size();
-                    let origin = Point::new(
-                        cell.left() + ((CELL_WIDTH - size.width) / 2.0).round(),
-                        cell.top() + ((CELL_HEIGHT - size.height) / 2.0).round() - 1.0,
-                    );
-                    laid.paint(painter, origin, cx.color(ink), Antialias::Gray);
-                }
-                if self.kind.marked.binary_search(&day).is_ok() {
-                    let dot = Point::new(cell.center().x, cell.bottom() - 4.0);
-                    let ink = if chosen { Token::OnAccent } else { Token::Accent };
-                    painter.fill(&Circle::new(dot, 1.5), cx.color(ink));
+                let cell = self.cell_in(cx, index);
+                if self.kind.tiles {
+                    self.paint_tile(cx, painter, day, cell);
+                } else {
+                    self.paint_day(cx, painter, day, cell);
                 }
             }
             if cx.ringed() {
                 let index = usize::try_from(month.start.days_until(self.kind.date)).unwrap_or(0);
-                let cell = at(Self::cell(index, direction));
                 painter.stroke(
-                    &RoundedRect::new(cell.inset(-1.0), 5.0),
+                    &RoundedRect::new(self.cell_in(cx, index).inset(-1.0), 5.0),
                     cx.color(Token::Focus),
                     &StrokeStyle::new(2.0),
                 );
@@ -486,7 +615,6 @@ impl AnyWidget for CalendarWidget {
                 node.add_action(Action::Decrement);
             }
         }
-        let origin = cx.bounds().origin;
         let month = self.month();
         for index in 0..month.rows * 7 {
             let day = month.day(index);
@@ -506,8 +634,7 @@ impl AnyWidget for CalendarWidget {
             if self.shown.available {
                 cell.add_action(Action::Default);
             }
-            let place = Self::cell(index, self.direction);
-            let place = Rect::new(origin + Vector::new(place.origin.x, place.origin.y), place.size);
+            let place = placed(cx.bounds(), self.cell(index, self.direction));
             node.add_part(day_key(day), place, cell);
         }
     }
@@ -536,20 +663,29 @@ pub(crate) fn nth_weekday(first: Weekday, offset: usize) -> Weekday {
     WEEK[(usize::from(first.days_from_monday()) + offset) % 7]
 }
 
+/// `area`, which is from the top left of a widget at `bounds`, in the window.
+fn placed(bounds: Rect, area: Rect) -> Rect {
+    Rect::new(bounds.origin + Vector::new(area.origin.x, area.origin.y), area.size)
+}
+
+/// Where `words` begin that are in the middle of `area`, whole pixels from
+/// its corner.
+fn centered(words: &Laid, area: Rect) -> Point {
+    let size = words.size();
+    Point::new(
+        area.left() + ((area.width() - size.width) / 2.0).round(),
+        area.top() + ((area.height() - size.height) / 2.0).round(),
+    )
+}
+
 /// A chevron in the middle of `area`, pointing at the start edge when
 /// `toward_start`: the way back in a left-to-right region.
-fn paint_chevron(
-    cx: &PaintCx<'_>,
-    painter: &mut Painter<'_>,
-    area: Rect,
-    toward_start: bool,
-    ink: Token,
-) {
+fn paint_chevron(cx: &PaintCx<'_>, painter: &mut Painter<'_>, area: Rect, toward_start: bool) {
     let center = area.center();
     let (tip, tail) = if toward_start { (-3.0, 3.0) } else { (3.0, -3.0) };
     let mut path = Path::new();
     path.move_to(Point::new(center.x + tail, center.y - 5.0));
     path.line_to(Point::new(center.x + tip, center.y));
     path.line_to(Point::new(center.x + tail, center.y + 5.0));
-    painter.stroke(&path, cx.color(ink), &StrokeStyle::new(1.5));
+    painter.stroke(&path, cx.color(Token::Text), &StrokeStyle::new(1.5));
 }

@@ -48,16 +48,24 @@ fn end(done: u64, stayed: u64, left: Vec<Left>) -> Answer {
         not_kept: Vec::new(),
         checked: file_work::said::Checked::No,
     };
-    Answer::Ended(Box::new(End { act: None, ended, left, made: Vec::new() }))
+    Answer::Ended(Box::new(End { act: None, ended, left, made: Vec::new(), went: Vec::new() }))
 }
 
 fn throws(path: &str) -> Ask {
     let items = Items { items: vec![Item::new(path)], more: false };
-    Ask::Do(Work { act: Act::Trash, items, check: false })
+    Ask::Do(Work { act: Act::Trash, items, check: false, ledger: None, client: None })
 }
 
 fn row(id: u64, state: State) -> Answer {
-    let doing = Doing { id, act: Act::Trash, count: 1, first: "/a".into(), from: None, to: None };
+    let doing = Doing {
+        id,
+        act: Act::Trash,
+        count: 1,
+        first: "/a".into(),
+        from: None,
+        to: None,
+        client: None,
+    };
     Answer::Row(Box::new(Job {
         doing,
         back: false,
@@ -96,7 +104,7 @@ fn work_that_is_done_at_once_is_one_request() {
 
 #[test]
 fn what_was_left_out_is_an_error_and_its_row_goes_off_the_list() {
-    let left = Left { path: "/a".into(), to: None, why: Why::NoTrash };
+    let left = Left { path: "/a".into(), to: None, entry: None, why: Why::NoTrash };
     let (mut service, plays) = played(vec![
         (throws("/a"), vec![Answer::Job(7)]),
         (Ask::Jobs, vec![end(0, 0, vec![left])]),

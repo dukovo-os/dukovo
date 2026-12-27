@@ -4,12 +4,14 @@
 //! Going about: back, forward and up, and to an address that is typed.
 
 use dukui::Cx;
-use file_kit::places::Where;
+use file_kit::places::{NETWORK, Where};
 use file_work::split;
 
 use crate::address::beneath::beneath;
 use crate::address::field::{self, Field, Ground};
+use crate::bring_in::PhotosCommand;
 use crate::commands::{About, AtlasCommand, MenuOf, OnAddress, Said};
+use crate::connecting::OnConnecting;
 use crate::history::Along;
 use crate::pane::{Left, Pane, PaneId};
 use crate::window::Atlas;
@@ -44,13 +46,25 @@ impl Atlas {
     pub(crate) fn above_of<'a>(&self, pane: &'a Pane) -> Option<(Where, &'a str)> {
         let common = self.common.get();
         match pane.place() {
-            Where::Computer | Where::Trash => None,
+            Where::Computer
+            | Where::Trash
+            | Where::Recent
+            | Where::Shared
+            | Where::Network
+            | Where::Search(_) => None,
+            Where::Earlier(was) => {
+                let (_, name) = split(was.path())?;
+                Some((Where::Earlier(was.parent()?), name))
+            }
+            Where::Photos(path) => Some((Where::Folder(path.clone()), "")),
             place @ (Where::Folder(path) | Where::Administrator(path)) => {
-                let Some((above, name)) =
-                    split(path).filter(|_| common.top_of_drive(path).is_none())
-                else {
+                let Some((above, name)) = split(path).filter(|_| !common.is_top(path)) else {
                     return Some((Where::Computer, ""));
                 };
+                // The card of a place has its path for a key.
+                if above == NETWORK {
+                    return Some((Where::Network, path));
+                }
                 let above = above.to_owned();
                 Some(match place {
                     Where::Administrator(_) => (Where::Administrator(above), name),
@@ -76,7 +90,10 @@ impl Atlas {
         self.use_goes(Where::Folder(path), Left::default(), cx);
     }
 
-    pub(super) fn read_again(&mut self) {
+    pub(super) fn read_again(&mut self, cx: &mut Cx<Atlas>) {
+        if self.used().photos.is_some() {
+            self.on_photos(self.used().id(), PhotosCommand::LookAgain, cx);
+        }
         if let Some(rows) = self.halves_mut().used_mut().rows_mut() {
             rows.read_again();
         }
@@ -94,6 +111,16 @@ impl Atlas {
         let field = Field::opened(text, pane.field.as_ref());
         cx.focus(FieldId(pane.id(), field.again));
         pane.field = Some(field);
+    }
+
+    /// The path that is typed begins with `text`.
+    pub(crate) fn write_address(&mut self, text: String, cx: &mut Cx<Atlas>) {
+        self.edit_path(&About::Chosen, cx);
+        let id = self.used().id();
+        if let Some(field) = &mut self.halves_mut().used_mut().field {
+            field.is_begun = true;
+        }
+        self.addressed(id, OnAddress::Typed(text), cx);
     }
 
     /// What was typed, or found for it, in the address of the pane `id`.
@@ -145,6 +172,11 @@ impl Atlas {
             OnAddress::Leads(Ok(there)) => {
                 let coming = there.chosen.map_or_default(Left::on);
                 self.go(id, there.at, coming, cx);
+            }
+            OnAddress::Leads(Err(wrong)) if wrong.is_elsewhere => {
+                let Some(pane) = self.pane_mut(id) else { return };
+                let Some(typed) = pane.field.take().map(|field| field.text) else { return };
+                self.connecting(OnConnecting::To(id, typed), cx);
             }
             OnAddress::Leads(Err(wrong)) => {
                 if let Some(field) = self.field(id) {

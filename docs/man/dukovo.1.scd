@@ -39,10 +39,13 @@ app's name, version and SDK.
 	Writes a project that builds, runs and passes its test, in the new folder
 	_name_, and makes a Git repository of it, unless there is no Git or the
 	folder is in a repository already. _kind_ is *app* (a window, the
-	default), *command* (a program for the terminal), *service* (a network
-	service) or *files* (fonts, pictures and other files, with no program).
+	default), *game* (a small game in a window, with its rules and tests),
+	*command* (a program for the terminal), *service* (a network service) or
+	*files* (fonts, pictures and other files, with no program).
 	*--from* copies a sample instead: *counter*, *notes*, *tasks*,
-	*preferences*, *clock*, *pictures*, *wordcount* or *hello-http*.
+	*preferences*, *clock*, *pictures*, *markdown*, *wordcount*, *comet* or
+	*hello-http*. *new --list* says what each kind and each sample is, and
+	writes nothing.
 	*--editor* adds tasks to run and test the app for *code* or *zed*,
 	*--github* the files with which GitHub tests, packs and publishes it,
 	for an app at the top of its repository. The app's ID is
@@ -53,7 +56,8 @@ app's name, version and SDK.
 *init* [*--kind* _kind_] [*--editor* _editor_] [*--github*] [*--id* _id_] [*--sdk* _number_]
 	Makes an app of the project in this folder: writes _bundle.toml_ and
 	_rust-toolchain.toml_, shows what it would add to _Cargo.toml_, and
-	changes no file without a yes. The options are those of *new*.
+	changes no file without a yes. The options are those of *new*, but
+	there is no _kind_ *game*.
 
 *preview* [_name_] [*--png* _folder_]
 	Opens a window with the app's previews: the functions marked
@@ -68,7 +72,7 @@ app's name, version and SDK.
 	written into _folder_ as a picture for each theme, language and size,
 	such as _editor-long_titles-dark.png_.
 
-*run* [*--watch*] [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
+*run* [*--watch*] [*--text*] [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
 	Builds the app and runs it from its folder on the test machine, which
 	starts while Cargo builds, or on the one *--on* names: a computer
 	*machine add* kept, or a test machine of another name. *--here* runs it
@@ -79,10 +83,11 @@ app's name, version and SDK.
 	Its log comes with the time of each line, and a refused permission is
 	said once, when it happens. Ctrl+C stops the app, and then *run* says
 	what it was refused and did not ask for, and what it asks for and has
-	not used. An app that ends badly leaves its message, the lines of its
-	code and the end of the log in _target/dukovo/report-\*.txt_, of which
-	the last five are kept. A second *run* of an app takes its place on the
-	machine.
+	not used. While the app runs, the _commands_ folder is brought up to
+	date with the code. An app that ends badly leaves its message, the
+	lines of its code and the end of the log in
+	_target/dukovo/report-\*.txt_, of which the last five are kept. A second
+	*run* of an app takes its place on the machine.
 
 	*--watch* follows the app's code and the files it reads: at each change
 	the app is built and sent while the last one runs, and starts again.
@@ -93,6 +98,16 @@ app's name, version and SDK.
 	is. Ctrl+C ends it, with what the app was refused in all its starts.
 	*Make a Test of This* in the app's inspector writes a test that begins
 	at the chosen step, with its recording in _tests/recordings/_.
+
+	*--text* is for an app that also works in a terminal, which
+	_bundle.toml_ says with *terminal* = _true_ in *[app]*
+	(*bundle.toml*(5)): the app is built and sent in the same way, and
+	then its standard input, output and error are those of this terminal,
+	on the test machine and wherever else *run* runs it. It is given
+	*--text* before the words after *--*, and *run* ends with its exit
+	status. No news of the run comes between: there is no log with times,
+	no advice and no report. *NO_COLOR* is passed to it. Without the key,
+	*run* says which lines to add.
 
 	*--fresh* begins with no data, and *--open* hands the app _file_, up to
 	32 of them, as the desktop does. The words after *--* go to the program.
@@ -118,6 +133,11 @@ app's name, version and SDK.
 	_target/dukovo/pictures/_ and _target/dukovo/golden/_, as it is now and
 	with each place framed.
 
+	The tests write the _commands_ folder, which says what the app offers
+	scripts and AI clients, as the code declares it (*dukui-commands*(5)).
+	Where the *CI* variable is set they compare it, and one that differs
+	fails.
+
 	*--explore* goes on for _time_, such as *60s*, *5m* or *1h* and a day at
 	most, with the tests that use the app at random: each again and again
 	with another seed, all with as much of the time. A failure is said when
@@ -138,7 +158,9 @@ app's name, version and SDK.
 	no Fluent file holds, and for what would keep the app from being packed
 	or installed. Then it shows every preview in each theme, size and
 	language, and says what a person could not read, reach or make out.
-	*dukovo-check*(7) has every rule. *--fix* corrects what has one right
+	*dukovo-check*(7) has every rule. An app that says it works in a
+	terminal is also started with no display and given *--help*, which it
+	must answer without a window. *--fix* corrects what has one right
 	answer, and says each change before it makes it. *--sarif* writes the
 	findings as SARIF, with the paths that the files have in the Git
 	repository, and code hosts show them beside the code.
@@ -228,7 +250,9 @@ app's name, version and SDK.
 
 *pack* [*--out* _file_]
 	Looks for what *check* does, builds the app for release and writes the
-	signed _.dkv_, the same bytes on every system. For an app that is
+	signed _.dkv_, the same bytes on every system. If the code offers scripts
+	and AI clients something else than the _commands_ folder says, it writes
+	the folder first, or refuses where the *CI* variable is set. For an app that is
 	published with a page, the pictures of its previews marked
 	*#[dukui::preview(page)]* are beside it, in _target/dukovo/page/_.
 

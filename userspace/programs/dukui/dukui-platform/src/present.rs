@@ -21,14 +21,12 @@
 //! file can be given back, so freeing a buffer gives back its memory.
 //!
 //! A window has two buffers, and a third only while a frame finds both
-//! held by the window server. A buffer is behind the last frame by the
-//! rows the frames since its own changed: [`Canvas::behind`] says which,
+//! held by the window server. A buffer is behind the last frame by what
+//! the frames since its own changed: [`Canvas::behind`] says where,
 //! and the newest frame's pixels are lent beside it to bring them up to
 //! date from ([`Canvas::last`]).
 
-use std::ops::Range;
-
-use crate::{Event, Interest, PlatformError, Rect, Wait, Waker, WindowId};
+use crate::{Event, Interest, PlatformError, Rect, Stale, Wait, Waker, WindowId};
 
 /// The bytes of a pixel: premultiplied BGRA in native-endian words
 /// (Wayland's ARGB8888).
@@ -62,10 +60,10 @@ pub struct Canvas<'a> {
     pub stride: usize,
     /// Its rows, `stride` bytes each, `height` of them.
     pub pixels: &'a mut [u8],
-    /// The rows that are older than the last frame committed, which the
-    /// frame brings up to date as well as drawing what it changes: from
-    /// [`Canvas::last`] where it is given, and by drawing them where not.
-    pub behind: Range<u32>,
+    /// What is older than the last frame committed, which the frame brings
+    /// up to date as well as drawing what it changes: from [`Canvas::last`]
+    /// where it is given, and by drawing it where not.
+    pub behind: Stale,
     /// The last frame's pixels, of this size and stride, where they can
     /// be read.
     pub last: Option<&'a [u8]>,
@@ -77,25 +75,24 @@ pub struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
-    /// Copies the rows of [`Canvas::behind`] from [`Canvas::last`], on
-    /// the calling thread, but for those of `except`, which the frame
-    /// draws anyway. Returns whether it could: with no last frame to
-    /// copy from, the rows must be drawn.
-    pub fn catch_up(&mut self, except: Range<u32>) -> bool {
-        let Range { start, end } = self.behind.clone();
-        let parts = [start..except.start.clamp(start, end), except.end.clamp(start, end)..end];
-        let stride = self.stride;
-        let bytes = |rows: &Range<u32>| rows.start as usize * stride..rows.end as usize * stride;
-        let pass: usize = parts.iter().map(|rows| bytes(rows).len()).sum();
-        if pass > 0 {
-            let Some(last) = self.last else { return false };
-            measure!(crate::measure::copied(pass));
-            let writer = sysapi::memory::rows::RowWriter::for_pass(pass);
-            for span in parts.iter().filter(|rows| !rows.is_empty()).map(bytes) {
-                writer.write(&mut self.pixels[span.clone()], &last[span]);
-            }
+    /// Copies [`Canvas::behind`] from [`Canvas::last`], on the calling
+    /// thread, but for what lies in `drawn`, all of which the frame draws
+    /// anyway. Returns whether it could: with no last frame to copy from,
+    /// what is behind must be drawn.
+    pub fn catch_up(&mut self, drawn: &[Rect]) -> bool {
+        self.behind.remove(drawn);
+        if self.behind.is_empty() {
+            return true;
         }
-        self.behind = 0..0;
+        let Some(last) = self.last else { return false };
+        let mut pass = 0;
+        self.behind.each_span(self.stride, |span| pass += span.len());
+        measure!(crate::measure::copied(pass));
+        let writer = sysapi::memory::rows::RowWriter::for_pass(pass);
+        self.behind.each_span(self.stride, |span| {
+            writer.write(&mut self.pixels[span.clone()], &last[span]);
+        });
+        self.behind = Stale::default();
         true
     }
 }
@@ -242,6 +239,11 @@ pub trait Presenter: Send {
     /// Frees every buffer of `window` the window server does not hold,
     /// as when the show a spare was made for does not come.
     fn free_spare(&mut self, window: WindowId);
+
+    /// Gives the memory of a third buffer of `window` back, if it has one
+    /// that the window server does not hold: it was made while that held
+    /// both others, as at the start of a window or in a quick motion.
+    fn free_third(&mut self, window: WindowId);
 
     /// Frees all of `window`'s memory but the buffer the window server
     /// shows: its free buffers and its picture, as for a window hidden

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+use file_work::archive::Password;
 use file_work::ask::{AT_ONCE, Doing, End, Row, State};
 use file_work::plan::{Act, Item, Moment, Plan, Step, Word};
 use file_work::said::{Clash, Left, Limits, Progress, Why};
@@ -18,6 +19,7 @@ use file_work::{is_in, split};
 use crate::desk::Conn;
 use crate::history::Done;
 use crate::records::{Record, Way};
+use crate::versions::Follow;
 
 /// How long a job runs beside another that has its disk.
 const TRIAL: Duration = Duration::from_secs(1);
@@ -37,6 +39,8 @@ pub struct Order {
     pub items: Vec<Item>,
     /// The steps to undo.
     pub steps: Vec<Step>,
+    /// The AI client that it is done for.
+    pub client: Option<String>,
 }
 
 /// What a job is for.
@@ -81,6 +85,13 @@ pub enum Halted {
         /// Whether it tries again by itself.
         by_itself: bool,
     },
+    /// The password of an archive.
+    Locked {
+        /// The archive.
+        path: String,
+        /// Whether it got one that is not right.
+        wrong: bool,
+    },
 }
 
 /// Whose turn it is with a disk that several jobs want.
@@ -122,6 +133,8 @@ pub struct Job {
     pub check: bool,
     /// Whether what it makes takes the next free name.
     pub free: bool,
+    /// The path of its ledger, if it has one.
+    pub ledger: Option<String>,
     /// Who asked for it, and under which number.
     pub asker: Option<(Conn, u32)>,
     /// The process that did.
@@ -139,6 +152,8 @@ pub struct Job {
     /// The items that got another name than was asked for, until there is a
     /// record.
     pub named: Vec<(String, String)>,
+    /// The password for its archives, which is written down nowhere.
+    pub password: Option<Password>,
     /// How far on its way it is.
     pub stage: Stage,
     /// The disks it is on, once it said so.
@@ -165,6 +180,9 @@ pub struct Job {
     pub left: Vec<Left>,
     /// What it did.
     pub steps: Vec<Step>,
+    /// The paths of its items, if it is done for an AI client: that is told
+    /// where each is afterwards.
+    pub items: BTreeSet<String>,
     /// What an undo did not undo.
     pub rest: Vec<Step>,
 }
@@ -174,6 +192,10 @@ impl Job {
     #[must_use]
     pub fn new(doing: Doing, is_for: For, order: Order, now: (Moment, Duration)) -> Job {
         let free = order.items.iter().all(|item| item.free);
+        let items = match order.client {
+            Some(_) => order.items.iter().map(|item| item.path.clone()).collect(),
+            None => BTreeSet::new(),
+        };
         Job {
             rank: i64::try_from(doing.id).unwrap_or(i64::MAX),
             administrator: match &is_for {
@@ -185,6 +207,7 @@ impl Job {
             is_for,
             check: order.plan.check,
             free,
+            ledger: order.plan.ledger.clone(),
             asker: None,
             program: 0,
             instead_of: None,
@@ -193,6 +216,7 @@ impl Job {
             noted: None,
             goes_on: false,
             named: Vec::new(),
+            password: None,
             stage: Stage::New,
             disks: None,
             turn: Turn::Trial(now.1 + TRIAL),
@@ -205,6 +229,7 @@ impl Job {
             clashes: Vec::new(),
             left: Vec::new(),
             steps: Vec::new(),
+            items,
             rest: Vec::new(),
         }
     }
@@ -271,6 +296,29 @@ impl Job {
         }
     }
 
+    /// Whether it deletes files for good.
+    fn deletes(&self) -> bool {
+        let is_act = matches!(self.doing.act, Act::Delete | Act::Empty);
+        is_act && matches!(self.is_for, For::New | For::Age)
+    }
+
+    /// What the versions of files are told as it begins with `order`: what it
+    /// deletes for good, if it does.
+    #[must_use]
+    pub fn goes(&self, order: &Order) -> Option<Follow> {
+        self.deletes().then(|| {
+            let paths = || order.items.iter().map(|item| item.path.clone()).collect();
+            let paths = (self.doing.act == Act::Delete).then(paths);
+            Follow::Goes { job: self.doing.id, paths }
+        })
+    }
+
+    /// What they are told as it ends.
+    #[must_use]
+    pub fn went(&self) -> Option<Follow> {
+        self.deletes().then_some(Follow::Went { job: self.doing.id })
+    }
+
     fn state(&self) -> State {
         match (&self.stage, &self.halted) {
             (Stage::Asking, _) => State::Asking,
@@ -281,6 +329,9 @@ impl Job {
             (_, Some(Halted::Clashes)) => State::Clashes(self.clashes.len() as u64),
             (_, Some(Halted::Held { why, path, by_itself })) => {
                 State::Held { why: why.clone(), path: path.clone(), by_itself: *by_itself }
+            }
+            (_, Some(Halted::Locked { path, wrong })) => {
+                State::Locked { path: path.clone(), wrong: *wrong }
             }
             _ if self.paused => State::Paused,
             _ if self.stage == Stage::New || self.turn == Turn::Waits => State::Waiting,
@@ -317,14 +368,19 @@ pub fn doing(id: u64, order: &Order) -> Doing {
         let first = folder(of(items.first()?))?;
         items.iter().all(|item| folder(of(item)).as_ref() == Some(&first)).then_some(first)
     };
-    let renamed = order.plan.act == Act::Rename && items.len() == 1;
+    let named = match order.plan.act {
+        Act::Rename => items.len() == 1,
+        Act::Pack(_) => !items.is_empty(),
+        _ => false,
+    };
     Doing {
         id,
         act: order.plan.act.clone(),
         count: items.len() as u64,
         first: items.first().and_then(path).unwrap_or_default(),
         from: common(&path),
-        to: if renamed { items[0].to.clone() } else { common(&|item| item.to.clone()) },
+        to: if named { items[0].to.clone() } else { common(&|item| item.to.clone()) },
+        client: order.client.clone(),
     }
 }
 

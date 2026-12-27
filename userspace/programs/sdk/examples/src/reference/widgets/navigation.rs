@@ -9,6 +9,7 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
+use crate::reference::roles;
 use crate::shown;
 
 #[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +182,7 @@ impl Contents {
     /// Shown by `responsive(Self::contents)`, which tells the room there is.
     fn contents(&self, room: Room) -> Element<ContentsCommand> {
         nav_pane_within(room.height(), &self.open, ContentsCommand::Open, Self::chapters())
+            .into_element()
     }
     // ANCHOR_END: nav_pane_within
 }
@@ -390,4 +392,22 @@ fn a_recipe_of_a_chapter_can_be_opened() {
     let mut app = TestApp::new(shown(Contents::default, 240.0, 220.0));
     app.click(Role::TreeItem, "Minestrone");
     assert!(app.find(Role::TreeItem, "Minestrone").is_selected());
+}
+
+#[test]
+fn the_ways_through_the_mail_are_read_as_lists_of_places() {
+    let mut app = TestApp::new(nav_pane_picture());
+    roles::hold(&mut app, &[("nav_pane", Role::List, ""), ("tabs", Role::TabList, "Settings")]);
+}
+
+#[test]
+fn a_path_is_read_as_a_way_through() {
+    let mut app = TestApp::new(breadcrumb_picture());
+    roles::hold(&mut app, &[("breadcrumb", Role::Navigation, "Path")]);
+}
+
+#[test]
+fn a_disclosure_is_read_as_a_button() {
+    let mut app = TestApp::new(disclosure_picture());
+    roles::hold(&mut app, &[("disclosure", Role::Button, "Details")]);
 }

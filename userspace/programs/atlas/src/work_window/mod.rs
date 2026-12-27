@@ -17,6 +17,7 @@ pub mod clashes;
 mod command;
 mod details;
 mod left;
+pub mod locked;
 mod row;
 mod speed;
 #[cfg(test)]
@@ -167,6 +168,10 @@ impl WorkWindow {
         cx.open_window(clashes::window(self.common.clone(), self.docd.clone(), job, count));
     }
 
+    fn ask_for_password(&self, job: u64, cx: &mut Cx<WorkWindow>) {
+        cx.open_window(locked::window(self.common.clone(), self.docd.clone(), job));
+    }
+
     /// The keyboard is always on some row, if there is one.
     fn keep_a_row_chosen(&mut self, cx: &mut Cx<WorkWindow>) {
         if !self.chosen.is_some_and(|job| self.jobs.contains(&job)) {
@@ -209,6 +214,7 @@ impl WorkWindow {
     fn tried_again(&mut self, job: u64, step: Step, cx: &mut Cx<WorkWindow>) {
         match step {
             Step::Names { job, count } => self.ask_about_names(job, count, cx),
+            Step::Locked { job } => self.ask_for_password(job, cx),
             // The new job stands for what was left: the old row has said its
             // part. A job tells its end after its number.
             Step::Job(_) | Step::GoesOn | Step::Ended(_) => {
@@ -220,7 +226,7 @@ impl WorkWindow {
             // Somebody who closed the prompt needs no word of it.
             Step::Refused(failure) if failure.is_canceled() => {}
             Step::Refused(failure) => self.refused(&failure),
-            Step::Lost => self.trouble = Some(t!("atlas-work-lost")),
+            Step::Lost => self.trouble = Some(words::lost()),
         }
     }
 
@@ -387,9 +393,11 @@ impl Component for WorkWindow {
             WorkCommand::Again(job, step) => self.tried_again(job, step, cx),
             WorkCommand::TryAgain(job, administrator) => self.again(job, administrator, cx),
             WorkCommand::Answer(job) => {
-                let count = self.common.get().jobs().get(job).map(|row| row.state.clone());
-                if let Some(State::Clashes(count)) = count {
-                    self.ask_about_names(job, count, cx);
+                let state = self.common.get().jobs().get(job).map(|row| row.state.clone());
+                match state {
+                    Some(State::Clashes(count)) => self.ask_about_names(job, count, cx),
+                    Some(State::Locked { .. }) => self.ask_for_password(job, cx),
+                    _ => {}
                 }
             }
             WorkCommand::More(job, more) => self.notes.entry(job).or_default().more = more,

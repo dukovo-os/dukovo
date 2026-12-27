@@ -330,6 +330,13 @@ impl WindowHost {
     pub(super) fn send_list_commands<P: Platform>(&mut self, app: &mut Common<P>) {
         let now = (app.clock)();
         let mut sent = self.tree.sized();
+        let age = self.age(app);
+        let (sends, said) = self.tree.widget_sends(age);
+        sent.extend(sends);
+        for said in said {
+            let words = self.tree.env().text(&said);
+            self.tree.say(words, crate::access::Politeness::Polite);
+        }
         self.tree.each_list(|path, list| {
             sent.extend(list.take_sends(now).into_iter().map(|act| (path.to_vec(), act)));
         });

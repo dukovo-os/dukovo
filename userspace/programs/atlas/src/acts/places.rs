@@ -6,7 +6,9 @@
 
 use dukui::prelude::*;
 use file_kit::names::{self, Name};
+use file_kit::paste::path_of;
 use file_kit::places::Where;
+use file_kit::search::Search;
 use file_kit::settings::Change;
 use file_work::names::stem_and_ending;
 use file_work::plan::{Act, Item as Planned};
@@ -16,12 +18,12 @@ use crate::commands::{About, AtlasCommand};
 use crate::common::CommonCommand;
 use crate::name_sheet::{NameSheet, Names};
 use crate::pane::{Left, Pane};
+use crate::programs;
 use crate::properties::{Of, Properties};
 use crate::questions::{InTrash, Question};
 use crate::window::{Atlas, Sheet};
 use crate::work_window::WorkWindow;
-use crate::working::Asked;
-use crate::{paths, programs};
+use file_kit::work::Asked;
 
 /// Atlas's page of the settings.
 const SETTINGS_PAGE: &str = "atlas";
@@ -47,6 +49,9 @@ impl Atlas {
     }
 
     pub(super) fn remove_favorites(&mut self, about: &About, cx: &mut Cx<Atlas>) {
+        if let About::Place(Where::Search(search)) = about {
+            return self.forget_search(search, cx);
+        }
         for path in self.paths_of(about) {
             self.remove_favorite(path, cx);
         }
@@ -58,6 +63,9 @@ impl Atlas {
 
     /// Asks for the name that a favorite has in the sidebar alone.
     pub(super) fn rename_favorite(&mut self, about: &About, cx: &mut Cx<Atlas>) {
+        if let About::Place(Where::Search(search)) = about {
+            return self.rename_search(search, cx);
+        }
         let Some(path) = self.paths_of(about).into_iter().next() else { return };
         let common = self.common.get();
         let favorites = &common.files().sidebar.favorites;
@@ -93,6 +101,14 @@ impl Atlas {
         self.on_pane(id, |pane, _| pane.show_by_size(cx));
     }
 
+    /// Looks for the largest files in the folder that is open, and below.
+    pub(super) fn largest_files(&mut self, cx: &mut Cx<Atlas>) {
+        if let Some(folder) = self.used().path() {
+            let (id, search) = (self.used().id(), Search::for_largest(folder));
+            self.look_for(id, search, cx);
+        }
+    }
+
     pub(crate) fn properties(&mut self, about: &About, cx: &mut Cx<Atlas>) {
         let of = match about {
             About::Drive(device) => Some(Of::Drive(device.clone())),
@@ -104,8 +120,8 @@ impl Atlas {
                 let items = self.used().chosen_items();
                 (!items.is_empty()).then_some(Of::Items { folder, items })
             }
-            About::Place(_) | About::Tab(_) => {
-                self.paths_of(about).into_iter().next().map(Of::Folder)
+            About::Place(_) | About::Tab(_) | About::Lately(_) => {
+                self.paths_of(about).into_iter().next().map(|path| Of::Files(vec![path]))
             }
         };
         match of {
@@ -118,10 +134,7 @@ impl Atlas {
 
     pub(super) fn folder_properties(&mut self, cx: &mut Cx<Atlas>) {
         if let Some(path) = self.used().path().map(str::to_owned) {
-            let of = match self.common.get().top_of_drive(&path) {
-                Some(drive) => Of::Drive(drive.said.device.clone()),
-                None => Of::Folder(path),
-            };
+            let of = Of::at(path, &self.common.get());
             cx.open_window(Properties::window(self.common.clone(), of, self.now));
         }
     }
@@ -149,11 +162,20 @@ impl Atlas {
 
     /// Asks whether all that is in the Trash is to go for good.
     pub(super) fn ask_to_empty(&mut self, _cx: &mut Cx<Atlas>) {
-        // The list on the screen has counted the folders in it.
+        // The list on the screen has counted the folders in it, but has not
+        // all of the Trash while something is typed that its rows are to fit.
         let pane = self.used();
-        let rows = pane.rows().filter(|_| *pane.place() == Where::Trash);
+        let has_all = *pane.place() == Where::Trash && pane.sifted().is_empty();
+        let rows = pane.rows().filter(|_| has_all);
         let there = rows.or(self.sidebar.trash()).map(InTrash::of);
         self.question = Some(Question::Empty { drive: None, there });
+    }
+
+    /// Takes the files at `paths` off the list of recent files, or all that
+    /// are in it if none is named. The list says itself that they are gone.
+    pub(crate) fn forget(&self, paths: Vec<String>, cx: &mut Cx<Atlas>) {
+        let docd = self.common.get().docd().clone();
+        cx.spawn(async move { docd.forget(paths).await }, AtlasCommand::Forgot);
     }
 
     /// Empties the Trash, or all of it that is on the drive attached at
@@ -190,9 +212,8 @@ impl Atlas {
         };
         let link = item.path(self.used().path().unwrap_or("/"));
         let title = t!("atlas-choose-target", name = names::shown(&item.name).into_owned());
-        let then = move |to: Option<FileRef>| {
-            AtlasCommand::PointLink(link, to.as_ref().and_then(paths::of))
-        };
+        let then =
+            move |to: Option<FileRef>| AtlasCommand::PointLink(link, to.as_ref().and_then(path_of));
         let name = split(&leads.to).map_or(&*leads.to, |(_, name)| name);
         if stem_and_ending(name).1.is_empty() {
             cx.choose_folder(FolderRequest::new().title(title), then);

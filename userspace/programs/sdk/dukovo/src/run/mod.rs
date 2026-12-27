@@ -38,6 +38,7 @@ use crate::check;
 use crate::cli::{Command, Given, Group, flag};
 use crate::key;
 use crate::machine::{self, Machine, Wanted};
+use crate::offers;
 use crate::pack::{self, For, Staged};
 use crate::packages::{self, Part};
 use crate::permissions::{self, Asked};
@@ -70,9 +71,14 @@ pub const RUN: Command = Command {
     brief: "run it on a Dukovo (--watch follows the code)",
     help: "Builds the app, runs it from its folder on the test machine and shows what it\n\
            writes. What follows -- is given to the app. Ctrl+C stops it. With FILE.dkv,\n\
-           runs that package instead, signed with your key.",
+           runs that package instead, signed with your key.\n\
+           \n\
+           With --text, an app that works in a terminal, as bundle.toml says with\n\
+           terminal = true in [app], runs in this one: its input and output are yours,\n\
+           and it is given --text before what follows --.",
     flags: &[
         flag("watch", None, "follow the code: build, send and start it again at each change"),
+        flag("text", None, "run it in this terminal, and give it --text"),
         flag("on", Some("MACHINE"), "a computer `machine add` kept, or another test machine"),
         flag("here", None, "run it on this computer, which is a Dukovo"),
         flag("fresh", None, "empty the app's data first"),
@@ -244,6 +250,10 @@ struct Options<'a> {
     begins: Option<&'a Begins>,
     /// What of it is traced.
     trace: Option<Watched>,
+    /// Whether it runs in this terminal, and is given --text.
+    text: bool,
+    /// Whether this terminal asks for no color, with `NO_COLOR`.
+    no_color: bool,
 }
 
 impl<'a> Options<'a> {
@@ -261,6 +271,8 @@ impl<'a> Options<'a> {
             watched: given.has("watch"),
             begins: None,
             trace: None,
+            text: given.has("text"),
+            no_color: std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()),
         })
     }
 
@@ -295,6 +307,14 @@ fn run(env: &Env, given: &Given) -> Result<()> {
 /// Runs what the line names, and gives the exit code the command has when
 /// that is not 0.
 fn drive(env: &Env, given: &Given) -> Result<Option<u8>> {
+    if given.has("text") {
+        if given.has("watch") {
+            return Err(Error::new("--text takes the terminal, so it does not go with --watch"));
+        }
+        if !given.operands.is_empty() {
+            return Err(Error::new("--text runs the project here, and is given no file"));
+        }
+    }
     match given.operands.as_slice() {
         [] => project(env, given, None),
         [_] if given.has("watch") => {
@@ -370,6 +390,9 @@ impl Ready {
             return Err(Error::new("a bundle of files has nothing to run")
                 .hint("`dukovo pack` puts the files in a .dkv file."));
         }
+        if given.has("text") && !bundle.terminal {
+            return Err(not_for_a_terminal(bundle.kind));
+        }
         let place = Where::of(env, given, &bundle.sdk, std::env::consts::OS)?;
         // A mistake in the project is said before anything is fetched or
         // started.
@@ -387,6 +410,11 @@ impl Ready {
         let making = making(env, &bundle.id)?;
         let profile = options.trace.map_or(Profile::Run, |watched| watched.profile);
         let (machine, staged) = build_and_open(env, place, &bundle.sdk, profile)?;
+        // A trace is of the app alone, with nothing at work beside it.
+        let _behind = match options.trace {
+            None => offers::behind(env, &staged, ". AI clients see it from the next run on")?,
+            Some(_) => None,
+        };
         if let Some(begins) = options.begins {
             // Before it is signed: a folder holds only what was. The next run
             // makes the folder anew without it.
@@ -496,6 +524,16 @@ fn develop(
     options: &Options<'_>,
     making: File,
 ) -> Result<Ran> {
+    if options.text {
+        let mut words = send(machine, app, options, true)?;
+        if options.no_color {
+            words = with(vec!["NO_COLOR=1".into()], words);
+        }
+        drop(making);
+        let code = machine.terminal(&words)?;
+        let code = (code != 0).then(|| exit_code(true, code));
+        return Ok(Ran { code, trace: None });
+    }
     let asks = options.asks(app.kind, false);
     let words = with(asks, send(machine, app, options, true)?);
     let trace = options.trace.map(|_| Kept::begin(&app.keep().join(trace::FILE))).transpose()?;
@@ -570,7 +608,10 @@ fn send(
 ) -> Result<Vec<String>> {
     let there = format!("{THERE}/{}", app.id);
     machine.send(&app.folder, &there)?;
-    let mut words = ["bundle", "develop", &there, "--news"].map(String::from).to_vec();
+    let mut words = ["bundle", "develop", &there].map(String::from).to_vec();
+    if !options.text {
+        words.push("--news".into());
+    }
     if options.fresh && first {
         words.push("--fresh".into());
     }
@@ -584,8 +625,10 @@ fn send(
         words.push("--trace".into());
         words.extend(watched.data.then(|| "--data".into()));
     }
-    if !options.words.is_empty() {
+    let text = options.text.then(|| "--text".to_string());
+    if text.is_some() || !options.words.is_empty() {
         words.push("--".into());
+        words.extend(text);
         words.extend_from_slice(options.words);
     }
     Ok(words)
@@ -608,6 +651,17 @@ fn seen_before(env: &Env, app: &App) -> Seen {
     });
     let program = app.program.as_deref().unwrap_or(Path::new(""));
     Seen::new(program, app.asked.as_deref().unwrap_or_default(), before.unwrap_or_default())
+}
+
+/// Why `--text` is refused for a project of the kind `kind` that does not
+/// say it works in a terminal.
+fn not_for_a_terminal(kind: Kind) -> Error {
+    let why = "--text runs an app that works in a terminal, and bundle.toml does not say that \
+               this one does";
+    Error::new(why).hint(match kind {
+        Kind::App => "Add these two lines to the end of bundle.toml:\n[app]\nterminal = true",
+        _ => "A command runs in a terminal as it is: leave --text out.",
+    })
 }
 
 /// Why nothing runs though `bundle develop` was asked to: it said that

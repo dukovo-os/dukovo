@@ -49,7 +49,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use accounts::User;
-use accounts::request::{Answer, Launched, Opens};
+use accounts::request::{Answer, Launched, Opens, StartedFor};
 use display::apps::Noted;
 use manifest::bundle::launchers::check_launcher_id;
 use radix_abi::process::LoginKind;
@@ -246,7 +246,7 @@ impl Authd {
             command.extend(task.iter().flat_map(|task| ["--task", task]));
         }
         command.push(id);
-        match self.start_in_screen(files, number, user, &command, None) {
+        match self.start_in_screen(files, number, user, (&command, StartedFor::Person), None) {
             Ok(process) => {
                 audit!(
                     "{} started {id} in a terminal in screen session {number}: process {process}",
@@ -394,9 +394,8 @@ impl Authd {
             return screens::failed("authd holds no names capability to open folders with");
         };
         let groups = guest::other_groups(files, &user);
-        let line = protocol::Request::Account { uid: user.uid }.line();
         let store = ai_store::open(names, &user, &groups);
-        match store.and_then(|store| Ok([store, tell_bundled(&line, None)?])) {
+        match store.and_then(|store| Ok([store, to_bundled_for(user.uid)?])) {
             Ok(descriptors) => {
                 self.clients[i].answer_fds = descriptors.into();
                 Answer::Done(String::new())
@@ -502,6 +501,11 @@ pub(super) fn tell_home(uid: u32) {
     if let Err(why) = tell_bundled(&protocol::Request::Home { uid }.line(), None) {
         eprintln!("authd: the apps' data in the home of user {uid} is not looked for: {why}");
     }
+}
+
+/// A connection to bundled that speaks for the account `uid`.
+pub(super) fn to_bundled_for(uid: u32) -> Result<OwnedFd, String> {
+    tell_bundled(&protocol::Request::Account { uid }.line(), None)
 }
 
 /// A connection to bundled that has said `line`, as root, with the

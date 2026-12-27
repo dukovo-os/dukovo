@@ -1,0 +1,193 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+malloc_trim() gives back what the allocator keeps of freed memory for the
+next that is asked for (ADR 1342): the idle units of the last 32 slabs that
+came to have many, the last large blocks, and the calling thread's cache.
+mlibc had no malloc_trim. A service that did much and comes to rest calls
+it: up to 24 MiB stayed with it for good.
+
+As glibc's it returns 1 if there was any, and is safe on any thread. Its
+argument, how much to leave at the top of a heap, means nothing here.
+Meant for upstream, the slab pool's part in frigg.
+
+--- a/options/ansi/generic/stdlib.cpp
++++ b/options/ansi/generic/stdlib.cpp
+@@ -926,19 +926,24 @@
+ 
+ } // namespace
+ 
+-void mlibc::thread_cache_close() {
++void mlibc::thread_cache_release() {
+ 	if(!mlibc::tcb_available_flag)
+ 		return;
+ 	auto &cache = threadCache;
+-	cache.state = CacheState::closed;
+ 	for(unsigned int bucket = cacheFirst; bucket <= cacheLast; bucket++) {
+ 		if(cache.counts[bucket])
+ 			releaseBlocks(cache, cache.heads[bucket], bucket, cache.counts[bucket]);
+ 		cache.heads[bucket] = nullptr;
+ 		cache.counts[bucket] = 0;
+ 	}
+ }
+ 
++void mlibc::thread_cache_close() {
++	if(mlibc::tcb_available_flag)
++		threadCache.state = CacheState::closed;
++	mlibc::thread_cache_release();
++}
++
+ #endif // !MLIBC_DEBUG_ALLOCATOR
+ 
+ namespace {
+--- a/options/internal/include/mlibc/allocator.hpp
++++ b/options/internal/include/mlibc/allocator.hpp
+@@ -32,6 +32,9 @@
+ 
+ namespace mlibc {
+ 
++// Gives the blocks in the calling thread's cache back to the pool.
++void thread_cache_release();
++
+ // Gives the blocks the calling thread's cache of freed blocks holds back
+ // to the pool, and sends the thread's later frees there: thread_exit
+ // calls it, before the thread's TLS goes.
+--- a/options/linux/generic/malloc.cpp
++++ b/options/linux/generic/malloc.cpp
+@@ -3,6 +3,8 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ 
++#include <mlibc/allocator.hpp>
++
+ void *memalign(size_t alignment, size_t size) {
+ 	// As glibc's: an alignment that is not a power of two is rounded up to
+ 	// one, and one past the largest power of two fails with EINVAL.
+@@ -20,3 +22,12 @@
+ 	}
+ 	return p;
+ }
++
++int malloc_trim(size_t) {
++#if !MLIBC_DEBUG_ALLOCATOR
++	mlibc::thread_cache_release();
++	return getAllocator().trim();
++#else
++	return 0;
++#endif
++}
+--- a/options/linux/include/malloc.h
++++ b/options/linux/include/malloc.h
+@@ -18,6 +18,10 @@
+ void *realloc(void *__pointer, size_t __size);
+ void *memalign(size_t __alignment, size_t __size);
+ 
++/* Gives back what is kept of freed memory, and returns whether there was
++ * any. */
++int malloc_trim(size_t __pad);
++
+ #if __MLIBC_GLIBC_OPTION
+ #include <bits/glibc/glibc_malloc.h>
+ #endif
+--- a/subprojects/frigg/include/frg/slab.hpp
++++ b/subprojects/frigg/include/frg/slab.hpp
+@@ -220,6 +220,34 @@
+ 		return _usedPages;
+ 	}
+ 
++	// Gives back what is kept for the next allocation: the idle units of
++	// the last slabs that came to have many, and the large blocks. Returns
++	// whether there was any.
++	bool trim() {
++		bool gave = false;
++		for(slab_frame *&place : _keptSlabs) {
++			slab_frame *slb;
++			{
++				unique_lock<Mutex> tree_guard(_tree_mutex);
++				slb = place;
++				place = nullptr;
++			}
++			if(slb && give_back_(slb))
++				gave = true;
++		}
++
++		frame *gone[kept_blocks];
++		size_t gone_count = 0;
++		{
++			unique_lock<Mutex> tree_guard(_tree_mutex);
++			while(_keptCount)
++				gone[gone_count++] = take_kept_(0);
++		}
++		for(size_t i = 0; i < gone_count; i++)
++			unmap_huge_(gone[i]);
++		return gave || gone_count;
++	}
++
+ 	// Calls `each` with every lock of the pool, in an order in which one
+ 	// thread may take them all.
+ 	template<typename F>
+@@ -603,13 +631,14 @@
+ 	}
+ 
+ 	// Gives back the memory of the slab's idle units if it still has many.
+-	void give_back_(slab_frame *slb) {
++	// Returns whether it had.
++	bool give_back_(slab_frame *slb) {
+ 		if constexpr (is_detected_v<policy_release_t, Policy>) {
+ 			auto bkt = &_bkts[slb->index];
+ 			unique_lock<Mutex> bucket_guard(bkt->bucket_mutex);
+ 			slb->kept = false;
+ 			if(!has_much_idle_(slb))
+-				return;
++				return false;
+ 			uint64_t idle = slb->idle;
+ 			slb->idle = 0;
+ 			slb->num_idle = 0;
+@@ -641,7 +670,9 @@
+ 			slb->untouched |= idle;
+ 			if(reinsert_into_bucket)
+ 				attach_slab_(bkt, slb);
++			return true;
+ 		}
++		return false;
+ 	}
+ 
+ 	//--------------------------------------------------------------------------------------
+@@ -717,14 +748,18 @@
+ 			}
+ 		}
+ 
+-		for(size_t i = 0; i < gone_count; i++) {
+-			// Note: we cannot access the frame after poison().
+-			auto sb_base = gone[i]->sb_base;
+-			auto sb_reservation = gone[i]->sb_reservation;
+-			if constexpr (slab::has_poisoning_support<Policy>)
+-				_plcy.poison(gone[i], sizeof(frame));
+-			_plcy.unmap(sb_base, sb_reservation);
+-		}
++		for(size_t i = 0; i < gone_count; i++)
++			unmap_huge_(gone[i]);
++	}
++
++	// Gives a large block that was freed back to the system.
++	void unmap_huge_(frame *sup) {
++		// Note: we cannot access the frame after poison().
++		auto sb_base = sup->sb_base;
++		auto sb_reservation = sup->sb_reservation;
++		if constexpr (slab::has_poisoning_support<Policy>)
++			_plcy.poison(sup, sizeof(frame));
++		_plcy.unmap(sb_base, sb_reservation);
+ 	}
+ 
+ 	//--------------------------------------------------------------------------------------
+@@ -1350,6 +1385,10 @@
+ 		pool_->free_batch(index, blocks, count);
+ 	}
+ 
++	bool trim() {
++		return pool_->trim();
++	}
++
+ private:
+ 	slab_pool<Policy, Mutex> *pool_;
+ };

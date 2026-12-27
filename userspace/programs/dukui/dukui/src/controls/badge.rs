@@ -3,7 +3,8 @@
 
 //! A count in a pill: the badge of a button (section 12) and, as
 //! `.badge(count)` on an element, the one at the end of a list's row
-//! (section 13.1).
+//! (section 13.1). And `badge(words)`, a few words in a pill that stands by
+//! itself.
 //!
 //! The drawing is shared: [`lay_out`], [`width`] and [`paint`] make and draw
 //! the pill. A button draws one itself; any other element that takes
@@ -23,11 +24,13 @@ use std::sync::Arc;
 
 use dukui_render::geometry::{Point, Rect, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
+use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Laid, TextStyle, Weight};
+use dukui_tokens::Token;
 
 use super::look::from_start;
 use crate::access::{self, Role};
-use crate::element::{Element, ElementKind, Kind};
+use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::log;
 use crate::render::Painter;
 use crate::text::Text;
@@ -198,5 +201,148 @@ impl AnyWidget for BadgedWidget {
         }
         node.set_role(Role::Label);
         node.set_badge_words(spoken(self.kind.count, self.kind.label.as_ref()));
+    }
+}
+
+/// Room at each end of a badge's words.
+const WORDS_PADDING: f64 = 8.0;
+
+/// What a badge of words says of what it stands by, which colors it. The
+/// words say it too, since a color is not seen by everyone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeTone {
+    /// A remark beside something, such as "today".
+    #[default]
+    Muted,
+    /// What should be seen first, in the theme's accent.
+    Highlighted,
+    /// Success, in [`Token::Ok`].
+    Ok,
+    /// Caution, in [`Token::Warn`].
+    Warning,
+    /// Failure or danger, in [`Token::Bad`].
+    Danger,
+}
+
+/// A few words in a pill, as `badge(words)` makes them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Badge {
+    words: Text,
+    tone: BadgeTone,
+    /// Where the app's code made it.
+    made: MadeAt,
+}
+
+/// A small round label, such as "today" or "gold frame", muted until
+/// [`Badge::tone`] says another tone. It only says something: it takes no
+/// press and no focus. For a count at the end of a row or a button there is
+/// `.badge(count)`.
+#[track_caller]
+pub fn badge(words: impl Into<Text>) -> Badge {
+    Badge { words: words.into(), tone: BadgeTone::default(), made: MadeAt::here() }
+}
+
+impl Badge {
+    /// Colors it as `tone` says.
+    #[must_use]
+    pub fn tone(mut self, tone: BadgeTone) -> Badge {
+        self.tone = tone;
+        self
+    }
+}
+
+impl<C> IntoElement<C> for Badge {
+    fn into_element(self) -> Element<C> {
+        let made = self.made;
+        Element::new(Kind::Widget(Rc::new(self)), Vec::new(), false).made(made)
+    }
+}
+
+impl ElementKind for Badge {
+    fn name(&self) -> &'static str {
+        "badge of words"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(BadgeWidget { kind: self.clone(), text: None, height: 0.0 })
+    }
+}
+
+struct BadgeWidget {
+    kind: Badge,
+    text: Option<Arc<Laid>>,
+    /// How high the pill is.
+    height: f64,
+}
+
+impl BadgeWidget {
+    /// How far `text` is below the pill's top.
+    fn text_top(&self, text: &Laid) -> f64 {
+        ((self.height - text.size().height) / 2.0).round()
+    }
+}
+
+impl AnyWidget for BadgeWidget {
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(kind) = element.downcast_ref::<Badge>() else { return };
+        let worded = kind.words != self.kind.words;
+        let toned = kind.tone != self.kind.tone;
+        self.kind = kind.clone();
+        if worded {
+            cx.relayout();
+            cx.accessibility_changed();
+        } else if toned {
+            cx.repaint();
+        }
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let style = TextStyle::body().size(COUNT_SIZE).weight(Weight::Bold);
+        let available = room.max.width.is_finite();
+        let available = available.then(|| (room.max.width - 2.0 * WORDS_PADDING).max(0.0));
+        let laid = cx.line(&cx.env().text(&self.kind.words), &style, available);
+        let height = (laid.size().height + 2.0).max(HEIGHT);
+        let width = (laid.size().width + 2.0 * WORDS_PADDING).max(height);
+        self.text = Some(laid);
+        let size = room.fit(Size::new(width, height));
+        self.height = size.height;
+        size
+    }
+
+    fn baseline(&self) -> Option<f64> {
+        self.text.as_ref().map(|text| self.text_top(text) + text.first_baseline())
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let Some(text) = &self.text else { return };
+        let bounds = cx.bounds();
+        let (ground, edge, ink) = match self.kind.tone {
+            BadgeTone::Muted => (Token::Sunken, Token::Border, Token::Muted),
+            BadgeTone::Highlighted => (Token::Accent, Token::Accent, Token::OnAccent),
+            BadgeTone::Ok => (Token::OkSoft, Token::Ok, Token::Text),
+            BadgeTone::Warning => (Token::WarnSoft, Token::Warn, Token::Text),
+            BadgeTone::Danger => (Token::BadSoft, Token::Bad, Token::Text),
+        };
+        let radius = bounds.height() / 2.0;
+        painter.fill(&RoundedRect::new(bounds, radius), cx.color(ground));
+        let line = 1.0 + f64::from(cx.high_contrast());
+        let outline = RoundedRect::new(bounds.inset(line / 2.0), radius);
+        painter.stroke(&outline, cx.color(edge), &StrokeStyle::new(line));
+        let size = text.size();
+        let at = Point::new(
+            bounds.left() + ((bounds.width() - size.width) / 2.0).round(),
+            bounds.top() + self.text_top(text),
+        );
+        text.paint(painter, at, cx.color(ink), Antialias::Gray);
+    }
+
+    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
+        Handled::No
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        node.set_role(Role::Label);
+        node.set_name(self.kind.words.clone());
     }
 }

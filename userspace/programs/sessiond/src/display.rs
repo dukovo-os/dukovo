@@ -312,7 +312,7 @@ impl Display {
     ///
     /// What the layer refuses it with.
     pub fn lend(&self, to: BorrowedFd<'_>) -> io::Result<()> {
-        self.holder.lend(kernel::slot_of(to))
+        self.holder.lend(kernel::slot_of(&to))
     }
 
     /// Takes the front back from the holder it was lent to.

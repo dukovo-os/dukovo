@@ -136,16 +136,20 @@ pub struct Copies {
 impl Copies {
     /// The history is on or off, as `on` says, and a copy stays in it for
     /// `hours`: takes out what is over at `now`, and all of it when it is
-    /// off.
-    pub fn follow(&mut self, on: bool, hours: Duration, now: Now) {
-        if !on {
+    /// off. Whether that changed anything.
+    pub fn follow(&mut self, on: bool, hours: Duration, now: Now) -> bool {
+        let shape =
+            |copies: &Copies| (copies.on(), copies.entries().len(), copies.left_out.is_some());
+        let before = shape(self);
+        if on {
+            let stays = |at: Now| !at.is_over(hours, now);
+            let history = self.history.get_or_insert_default();
+            history.retain(|entry| entry.pinned || stays(entry.at));
+            self.left_out = self.left_out.filter(|at| stays(*at));
+        } else {
             (self.history, self.left_out) = (None, None);
-            return;
         }
-        let stays = |at: Now| !at.is_over(hours, now);
-        let history = self.history.get_or_insert_default();
-        history.retain(|entry| entry.pinned || stays(entry.at));
-        self.left_out = self.left_out.filter(|at| stays(*at));
+        shape(self) != before
     }
 
     /// When the next copy is over that stays for `hours`, by the wall clock

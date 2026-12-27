@@ -145,6 +145,14 @@ pub const DISPLAY: &str = "display";
 /// The [`DISPLAY`] group's number, which the kernel gives the two control
 /// files and the backlights' files.
 pub const DISPLAY_GROUP: u32 = 13;
+
+/// The group of every person with an account here, but for the guest: the
+/// folder for everyone is its (ADR 1234). The group file names nobody in it
+/// ([`is_member`]).
+pub const EVERYONE: &str = "everyone";
+
+/// The [`EVERYONE`] group's number, which authd makes it with.
+pub const EVERYONE_GROUP: u32 = 14;
 /// The folders a new home has, as the security design names them: each
 /// of the user's own, with `applications` for their bundles. What their
 /// apps keep is in [`APP_DATA`].
@@ -691,6 +699,27 @@ pub fn set_console(groups: &mut Table<Group>, name: &str, member: bool) -> Resul
     set_member(groups, CONSOLE, CONSOLE_GROUP, name, member)
 }
 
+/// Adds the [`EVERYONE`] group, if there is none: whether it did.
+///
+/// # Errors
+///
+/// When its name or its number is another group's.
+pub fn add_everyone(groups: &mut Table<Group>) -> Result<bool, String> {
+    let has = |group: &&Group| group.name == EVERYONE || group.gid == EVERYONE_GROUP;
+    if let Some(group) = groups.entries().find(has) {
+        if group.name == EVERYONE && group.gid == EVERYONE_GROUP {
+            return Ok(false);
+        }
+        return Err(format!(
+            "the group {} has the number {}: there is no group of everyone",
+            shown(&group.name),
+            group.gid
+        ));
+    }
+    groups.push(Group { name: EVERYONE.into(), gid: EVERYONE_GROUP, members: Vec::new() });
+    Ok(true)
+}
+
 /// Lists `name` in the [`DISPLAY`] group, made if there is none, or takes
 /// it out.
 pub fn set_display(groups: &mut Table<Group>, name: &str, member: bool) -> Result<(), String> {
@@ -824,16 +853,21 @@ pub fn may_use_console(user: &User, groups: &Table<Group>) -> bool {
             || groups.entries().any(|g| g.name == CONSOLE && g.members.contains(&user.name)))
 }
 
+/// Whether `user` is in `group` without its being their own: the group lists
+/// them, or it is the one of every person.
+pub fn is_member(user: &User, group: &Group) -> bool {
+    let is_everyone = group.gid == EVERYONE_GROUP && group.name == EVERYONE;
+    group.members.contains(&user.name)
+        || is_everyone && user.is_person() && !guest::BLOCK.contains(&user.uid)
+}
+
 /// The groups `user` is in besides its own, as initgroups(3) finds
-/// them: each group that lists it, once, without its own group, and at
-/// most `max`.
+/// them: each that it is a member of ([`is_member`]), once, without its own
+/// group, and at most `max`.
 pub fn other_groups(user: &User, groups: &Table<Group>, max: usize) -> Vec<u32> {
     let mut found: Vec<u32> = Vec::new();
     for group in groups.entries() {
-        if group.gid != user.gid
-            && group.members.contains(&user.name)
-            && !found.contains(&group.gid)
-        {
+        if group.gid != user.gid && is_member(user, group) && !found.contains(&group.gid) {
             found.push(group.gid);
         }
     }

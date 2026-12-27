@@ -1,0 +1,20 @@
+format = 1
+prefix = "mender"
+
+[commands.mend]
+description = "Gives the shop a minute to stop."
+
+[commands.undo]
+description = "Has the file be as it was."
+
+[internal.read]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.checked]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.written]
+args = [{ name = "value", type = "native" }]
+value = "value"

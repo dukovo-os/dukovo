@@ -6,14 +6,15 @@
 
 use manifest::bundle::actions::{Action, ActionKind, VALUE};
 use mcp::content::Block;
-use mcp::resource::Resource;
+use mcp::resource::{Body, Contents, Resource};
 use mcp::server::Failure;
 use mcp::tool::ToolResult;
 use serde_json::{Value, json};
 
-use super::{View, arguments, resource};
+use super::{View, arguments, quoted, resource};
 use crate::catalog::App;
 use crate::catalog::address::Address;
+use crate::catalog::tool as catalog_tool;
 use crate::told::Told;
 
 /// The key of a result's `_meta` that says the app stopped the work.
@@ -73,7 +74,7 @@ fn link(view: &View<'_>, app: &App, action: &Action, value: &Value) -> Option<Re
     Some(Resource {
         uri: address.to_string(),
         name: format!("{prefix}_{}", query.name),
-        mime_type: Some(resource::JSON.into()),
+        mime_type: Some(catalog_tool::media_type(query).into()),
         ..Resource::default()
     })
 }
@@ -89,7 +90,7 @@ pub(super) fn of(
     match came {
         Ok(Some(value)) => {
             let linked = link(view, app, action, &value);
-            let result = ToolResult::value(value, action.output_wrapped);
+            let mut result = ToolResult::value(value, action.output_wrapped);
             // The client's own check against the schema would fail on it,
             // and its model would see a fault of the protocol.
             let fits = action.output_schema.as_ref().is_none_or(|schema| {
@@ -98,6 +99,17 @@ pub(super) fn of(
             });
             if !fits {
                 return ToolResult::error(NOT_WHAT_IT_SAYS);
+            }
+            if action.quotes()
+                && let Some(mut answer) = result.structured.take()
+            {
+                // With no structured answer: many clients show their model
+                // that alone, which would be marks with no texts.
+                let Ok(texts) = quoted::marked(action, &mut answer) else {
+                    return ToolResult::error(NOT_WHAT_IT_SAYS);
+                };
+                let parts = [Some(answer.to_string()), texts];
+                result.content = parts.into_iter().flatten().map(Block::Text).collect();
             }
             match linked {
                 Some(link) => result.with_link(link),
@@ -118,13 +130,20 @@ pub(super) fn done(undo: Option<&str>) -> ToolResult {
     ToolResult::value(value, false)
 }
 
-/// The text of a result.
+/// What the resource `uri` holds, which is what the query `action` answered
+/// in `result`.
+pub(super) fn contents(uri: String, action: &Action, result: &ToolResult) -> Contents {
+    let body = Body::Text(text(result));
+    Contents { uri, mime_type: Some(catalog_tool::media_type(action).into()), body }
+}
+
+/// The text of a result, its parts one under the other.
 pub(super) fn text(result: &ToolResult) -> String {
     let texts = result.content.iter().filter_map(|block| match block {
         Block::Text(text) => Some(text.as_str()),
         _ => None,
     });
-    texts.collect()
+    texts.collect::<Vec<_>>().join("\n\n")
 }
 
 /// The error that answers, in another method than a tool's call, what was

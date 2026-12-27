@@ -21,7 +21,9 @@ go-to-page = Go to page
 group-system = System
 group-personalize = Personalize
 group-devices = Devices
+group-network = Network
 group-apps = Apps
+group-search = Search
 group-date-and-time = Date and time
 group-accessibility = Accessibility
 # What ends a sentence whose last word is a link to a page.
@@ -311,10 +313,120 @@ empty-and-eject = Empty it and eject
 eject-not = Leave it in
 trash-days = Delete for good after
 trash-days-words = recycle bin empty by itself automatically days
+storage-versions = Earlier versions of documents
 trash-days-some = { $days ->
     [one] { $days } day
    *[other] { $days } days
 }
+
+keeps-words = thumbnails cache small pictures index what search knows clear free space
+keeps-clear = Clear
+keeps-nothing = Nothing is kept now
+keeps-pictures = Small pictures of files
+keeps-pictures-line = Made again when they are needed
+keeps-clear-pictures = Clear the small pictures of files
+keeps-index = What search knows
+keeps-index-line = Built again when it is cleared
+keeps-clear-index = Clear what search knows
+earlier = Copies of earlier versions
+earlier-words = previous versions file history backup snapshots restore
+earlier-every-hour = Made every hour, kept for { $time }.
+earlier-every-day = Made once a day, kept for { $time }.
+earlier-none = None are made of your files.
+earlier-unread = It is not known how long they are kept: { $why }
+earlier-share = They take only the room of what was changed or deleted since.
+earlier-week = a week
+earlier-month = a month
+earlier-quarter = three months
+earlier-year = a year
+earlier-hours = { $count ->
+    [one] an hour
+   *[other] { $count } hours
+}
+earlier-days = { $count ->
+    [one] a day
+   *[other] { $count } days
+}
+earlier-weeks = { $count ->
+    [one] a week
+   *[other] { $count } weeks
+}
+earlier-change = An administrator can change this
+earlier-busy = An administrator is asked for
+earlier-ask = How long are copies of earlier versions kept?
+earlier-ask-line = The latest day keeps one of each hour, the latest week one of each day, and the time before that one of each week. Copies that are older are deleted, for everyone on this computer.
+earlier-keep = For { $time }
+earlier-so-now = They are kept so long now
+
+## Drives and phones
+
+drives = Drives and phones
+drives-words = usb stick disk card reader camera phone photos disc dvd cd autoplay automount removable media eject everyone
+plugged = When I plug something in
+plugged-stick = Sticks and drives
+plugged-phone = Phones and cameras
+plugged-disc = Discs
+plugged-notice = Show the notice
+plugged-open = Open it in Atlas
+plugged-photos = Bring in its photos
+plugged-nothing = Do nothing
+plugged-or = Or open it in Atlas, bring in its photos, or do nothing.
+drives-never = Nothing on a drive or phone ever runs by itself. This cannot be turned off.
+drives-everyone = Drives for everyone here
+drives-yours = A drive you plug in is yours alone. An administrator can open one to all people of this computer.
+drives-all-change = Everyone can change it
+drives-take-back = Take back
+drives-add = Add a drive...
+drives-none-to-add = To add a drive, plug it in first.
+drives-number = Drive { $number }
+drives-away = Not plugged in
+drives-plug-in = Plug it in to take it back
+
+## Shared folders
+
+shared = Shared folders
+shared-words = network share smb samba nfs sftp ssh windows mac connect server nas map drive people family
+shared-here = Shared from this computer
+shared-nothing = Nothing is shared from this computer
+shared-reading = Looking at what is shared
+shared-look = { $who }, can look
+shared-can-change = { $who }, can change
+shared-network = Network
+shared-share = Share a folder...
+shared-share-title = Choose a folder to share
+shared-change = Change
+shared-end = End
+shared-asks = An administrator is asked
+shared-ended = { $folder } is no longer shared
+shared-not-ended = { $folder } is still shared: { $why }
+shared-places = Places on other computers
+shared-no-places = No place on another computer is kept
+shared-connect = Connect to one...
+shared-forget = Forget
+shared-place-guest = as a guest
+shared-place-kept = as { $name }, password kept
+shared-place-asks = as { $name }, asks each time
+shared-place-asks-who = asks each time
+shared-place-key = as { $name }, with your key
+shared-place-own-key = with your key
+shared-place-nobody = without a name
+shared-forget-line = Forgetting a place also forgets its password. Nothing on the other computer changes.
+shared-not-forgotten = The place on { $computer } was not forgotten: { $why }
+shared-no-atlas = Atlas did not open: { $why }
+shared-password = Set your sharing password...
+shared-password-line = On another computer, sign in with your name, { $name }, and your sharing password.
+shared-password-title = Your sharing password
+shared-password-ask = Other computers use it with your name, { $name }, to open what is shared here. Choose another one than you sign in with.
+shared-password-now = The password you sign in with
+shared-password-new = New sharing password
+shared-password-again = The same again
+shared-password-set = Set password
+shared-password-setting = It is being set
+shared-password-empty = Type all three first
+shared-password-not-same = This is not the same as the line above
+shared-password-is-set = Your sharing password is set
+shared-password-weak = Your sharing password is set. { $warning }
+shared-password-not-set = It was not set, and nothing says why
 
 ## Power and lock
 
@@ -507,17 +619,22 @@ desktop-page-words = icons shortcuts virtual desktops workspaces corner show des
 desktop-icons = Icons
 icons-show = Show icons on the desktop
 icons-hidden = Icons do not show
-desktop-apps-words = settings help terminal icon
+icons-files = What is in the Desktop folder
+icons-files-words = files shortcuts usb stick drive
+icons-drives = Drives plugged in
+desktop-apps-words = this pc my computer home recycle bin trash settings help terminal icon
 desktop-terminal = Terminal
 icon-order = Order
 order-mine = Where I put them
 order-name = Name
+order-changed = Date changed
 order-kind = Kind
+order-size = Size
 icons-grid = Line up on a grid
 icons-arrange = Arrange by itself
-icons-one-press = Open with one press
+icons-one-press = Open with one press, here and in Atlas
 icons-on = On
-icons-drag = Drag an app from the Super menu to put it on the desktop.
+icons-drag = Drag an app from the Super menu or a file from Atlas to put it on the desktop.
 desktops-heading = Desktops
 desktops-together = Switch all screens together
 desktops-keep = Keep my desktops when I sign out
@@ -627,6 +744,8 @@ folder-sizes = Sizes of folders
 folder-sizes-here = On this computer's drives
 folder-sizes-always = Always
 folder-sizes-never = Never
+small-pictures = Show small pictures
+small-pictures-words = thumbnails preview photos icons network
 check-boxes = Boxes to tick on items
 check-boxes-words = item check boxes select
 check-boxes-touch = With a touch screen
@@ -654,6 +773,123 @@ favorite-none = Select a favorite first
 folder-show = Show in the sidebar
 menu-of = Menu of
 line-show = Show in the menu
+
+## Default apps
+
+default-apps = Default apps
+default-apps-words = open with file associations file types always browser viewer editor
+defaults-for = For
+defaults-web = Web pages
+defaults-mail = Mail
+defaults-pictures = Pictures
+defaults-music = Music
+defaults-videos = Videos
+defaults-text = Text
+defaults-archives = Archives
+defaults-folders = Folders
+defaults-kinds = By kind of file
+defaults-find = Find a kind or an ending, such as .md
+defaults-none-found = No kind of file is called that
+defaults-more-kinds =
+    { $more ->
+        [one] { $more } more is called that. Type more of its name.
+       *[other] { $more } more are called that. Type more of the name.
+    }
+defaults-by-app = By app
+defaults-nothing = Nothing yet
+defaults-several = Several apps
+defaults-systems = Use the system's
+defaults-install = Install
+defaults-no-app = No app here opens it
+# The app runs in a window of Terminal.
+defaults-in-terminal = { $app } in Terminal
+defaults-part-of-dukovo = { $app }, part of Dukovo
+defaults-web-links = Links to the web
+defaults-mail-links = Links that write a mail
+defaults-links = Links that begin with { $scheme }:
+defaults-opens = Opens { $kind }.
+defaults-opens-more = Opens { $kind } and { $more } more.
+defaults-change = Change...
+defaults-has = Can use { $file }.
+defaults-has-more =
+    { $more ->
+        [one] Can use { $file } and { $more } more file.
+       *[other] Can use { $file } and { $more } more files.
+    }
+defaults-files-more = { $files } and { $more } more
+defaults-take-back = Take back...
+defaults-take-back-ask =
+    { $count ->
+        [one] Take the file back from { $app }?
+       *[other] Take { $count } files back from { $app }?
+    }
+defaults-take-back-note = { $files }. What { $app } has open now it can read until it is closed.
+defaults-take-back-so = Take back
+defaults-leave = Leave them
+defaults-silent = What opens files is not known: { $why }
+defaults-held-silent = Which files the apps can use is not known: { $why }
+
+## Documents
+
+documents = Documents
+documents-words = save autosave versions history backup draft paper letter a4 print
+documents-saving = Saving
+documents-save = Documents save
+documents-by-themselves = By themselves
+documents-when-asked = When I press Save
+documents-when-leaving = Also when I go to another window
+documents-saved-already = They save by themselves
+documents-versions = Earlier versions
+documents-keep = Keep them
+documents-keep-spoken = Keep earlier versions
+documents-keep-fewer = Fewer as they get older
+documents-keep-none = No new ones
+documents-room = Room, at the most
+documents-keeps-none = No new versions are kept
+documents-room-now = Now
+documents-room-none = None yet, and { $most } at the most for each app
+documents-room-taken = { $size }, and { $most } at the most for each app
+# What the screen reader calls the bar beside an app's name.
+documents-share = { $app }, of all earlier versions
+documents-clear = Clear
+documents-clear-of = Clear the earlier versions of { $app }
+documents-clear-ask = Clear the earlier versions of { $app }?
+documents-clear-note =
+    { $count ->
+        [one] One version, { $size }, goes for good. The documents stay as they are.
+       *[other] { $count } versions, { $size }, go for good. The documents stay as they are.
+    }
+documents-clear-leave = Leave them
+documents-never-saved = Never saved
+documents-none-unsaved = What you write and do not save is listed here until you save or delete it.
+# After what it begins with: "Markdown, today", "Paint, December 11".
+documents-draft =
+    { $when ->
+        [today] { $app }, today
+        [yesterday] { $app }, yesterday
+       *[before] { $app }, { $day }
+    }
+# With how much it holds: "Markdown, today, 46 words".
+documents-draft-holds =
+    { $when ->
+        [today] { $app }, today, { $holds }
+        [yesterday] { $app }, yesterday, { $holds }
+       *[before] { $app }, { $day }, { $holds }
+    }
+documents-open = Open
+documents-open-of = Open { $title }
+documents-delete = Delete
+documents-delete-of = Delete { $title }
+documents-delete-ask = Delete { $title }?
+documents-delete-note = It was never saved, so nothing of it is left then.
+documents-delete-leave = Keep it
+documents-no-app = The app is not on this computer any more
+documents-not-opened = The app did not start: { $why }
+documents-paper = Paper
+documents-paper-size = Size
+documents-paper-spoken = Paper size
+documents-letter = Letter
+documents-a4 = A4
 
 ## Startup apps
 
@@ -982,6 +1218,60 @@ mouse-keys-by = { $keys } turns this on and off.
 mouse-keys-speed = Pointer speed
 mouse-keys-ramp = Time to full speed
 mouse-keys-off = The number pad does not move the pointer
+
+## Search
+
+index-words = find files index folders content inside spotlight locate windows search
+index-files-heading = Files
+index-files = Find files as well as apps
+index-files-words = super menu index
+index-off = Files are not in search now
+index-inside = Look at what is inside files
+index-remember = Remember my searches
+index-remember-words = history privacy recent searches battery power
+index-battery = Work on battery too
+index-ready = Ready
+index-unknown = It is not known now how far search is
+index-nothing = No files are in search for this account
+index-names-some = Names: { $count } files so far
+index-names-all = Names: all { $count } files
+index-inside-some = Inside files: { $read } of { $all }
+index-inside-all = Inside files: all { $count }
+index-goes-on = It goes on when you are not busy.
+index-stays-here = Nothing leaves this computer.
+index-notes = { $first } { $then }
+index-broken = What search knew could not be read, and is built again.
+index-unwatched = { $count ->
+    [one] One folder more than can be watched is looked at every 15 minutes.
+   *[other] { $count } folders more than can be watched are looked at every 15 minutes.
+}
+index-in = Where it looks
+index-out = What it leaves out
+index-lists-words = exclude include add folder rebuild
+index-all-but = Everything but what is below
+index-names-inside = Names and inside
+index-names-only = Names only
+index-folder-in = { $name }, in { $folder }
+index-built = Build folders in { $folder }
+index-made-again = Made again by programs
+index-away = Sticks, phones and other computers
+index-when-asked = Looked through when you ask
+index-you-left = You left it out
+index-put-in = Add
+index-add = Add a folder...
+index-add-title = Choose a folder to have in search
+index-leave-out = Leave out a folder...
+index-leave-out-title = Choose a folder to leave out of search
+index-again = Build it again
+index-takes = It takes { $size } on { $drive }.
+index-list-full = Not more than { $most } folders can be here
+index-is-in = It is in search already.
+index-is-out = It is not in search.
+index-in-left-out = It is in { $folder }, which is left out. Remove that first.
+index-is-away = What can be taken out or is on another computer is looked through when you ask.
+index-not-this = This folder cannot be in search as a whole.
+index-not-home = Your home cannot be left out. Search can be turned off for files above.
+index-not-done = It could not be done: { $why }
 
 ## Date and time
 

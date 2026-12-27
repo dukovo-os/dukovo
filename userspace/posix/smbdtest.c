@@ -2,21 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 // What the smbd boot test runs (ADR 0228): Spark starts it as root with
-// the services, authd(8) among them, the names capability and the
-// network. It makes alice's account with user(8), sets her sharing
-// password with share(1) as root, and then, as alice, she changes it
-// given her login password and not without it, shares nothing and reads
-// no sharing password. It shares a folder of her home twice, to read and
-// write and only to read, and share(1) refuses a name that is taken or
-// cannot be a share's, a folder that is not there, and a share that is
-// not there to remove. `share on` starts smbd(8) on port 445; the host's
-// smbclient, which QEMU forwards a port of the host's loopback to it,
-// lists the shares, copies files both ways, makes a folder, and is
+// the services, authd(8) among them, the names capability, the firewall
+// and the network. It makes alice's account with user(8), sets her
+// sharing password with share(1) as root, and then, as alice, she changes
+// it given her login password and not without it, shares nothing and
+// reads no sharing password. It shares a folder of her home twice, to
+// read and write and only to read, and share(1) refuses a name that is
+// taken or cannot be a share's, a folder that is not there, and a share
+// that is not there to remove. `share on` starts smbd(8) on port 445; the
+// host's smbclient, which QEMU forwards a port of the host's loopback to
+// it, lists the shares, copies files both ways, makes a folder, and is
 // refused a wrong password, a write to the read-only share and SMB 1.
 // When the host's last file is there, the test checks what the host
 // wrote, as alice's, and the sign-ins last(1) and lastb(1) show; then
 // `share off` stops smbd and closes the port, and the shares and the
-// sharing password are taken away again.
+// sharing password are taken away again. Last, `share set` shares a
+// folder in one command, with port 445 open to the computer's own network
+// alone, and `share remove` closes it all again (ADR 1265).
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -35,6 +37,8 @@
 #define SHARE "/system/commands/share"
 // Where authd keeps the sharing passwords' hashes.
 #define SHARING "/system/state/authd/sharing"
+// The firewall's rules.
+#define FIREWALL "/system/settings/firewall"
 #define ALICE 1000
 // The folder shared, both ways, and the files the host writes there.
 #define PUBLIC "/users/alice/Public"
@@ -236,6 +240,24 @@ static void off(void) {
 	CHECK(strstr(contents(SHARING), "alice:") == NULL);
 }
 
+// `share set` shares the folder, turns sharing on and opens the port to
+// QEMU's network and no other. Set again, the share is as it was said last.
+// With its last share gone, sharing is off and the firewall as before.
+static void set(void) {
+	SAYS(0, "", "Port 445 is open to 10.0.2.0/24", "", SHARE, "set", "Lake", PUBLIC);
+	CHECK(port_becomes(1, 30));
+	SAYS(0, "", "Shared /users/alice/Public as Lake, read-only.", "", SHARE, "set",
+			"--read-only", "Lake", PUBLIC);
+	SAYS(0, "", "read-only", "", SHARE, "list");
+	const char *rules = contents(FIREWALL);
+	CHECK(strstr(rules, "allow tcp 445 from 10.0.2.0/24\n") != NULL);
+	CHECK(strstr(rules, "deny tcp 445\n") != NULL);
+	SAYS(0, "", "Stopped sharing Lake", "", SHARE, "remove", "Lake");
+	CHECK(port_becomes(0, 30));
+	CHECK(strstr(contents(FIREWALL), "tcp 445") == NULL);
+	SAYS(0, "", "Sharing is off", "", SHARE, "list");
+}
+
 int main(int argc, char **argv) {
 	if(argc == 2 && !strcmp(argv[1], "alice"))
 		return alice();
@@ -253,5 +275,6 @@ int main(int argc, char **argv) {
 	RUN(on);
 	RUN(host);
 	RUN(off);
+	RUN(set);
 	return check_end();
 }

@@ -37,6 +37,7 @@ pub mod layouts;
 mod shape;
 mod stack;
 mod stuck;
+pub mod tabs;
 pub use known::{Known, PutBack};
 pub mod resize;
 mod told;
@@ -55,7 +56,7 @@ use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{IsAlive, Logical, Point, Rectangle, Size};
+use smithay::utils::{IsAlive, Logical, Point, Rectangle, Serial, Size};
 use smithay::wayland::compositor::{SurfaceData, send_surface_state, with_states};
 use smithay::wayland::fractional_scale::with_fractional_scale;
 use smithay::wayland::seat::WaylandFocus;
@@ -77,7 +78,7 @@ use shape::Lead;
 use work::Reserved;
 use zones::{Divider, Fills, Outer, Side, Splits, Zone};
 
-use crate::clients::{self, Kind, Peer};
+use crate::clients::{self, Peer};
 use crate::look::Dress;
 use crate::picture::{On, Picture};
 use crate::plates::Plate;
@@ -288,9 +289,11 @@ struct Shown {
     icon: Option<Rc<AppIcon>>,
     active: bool,
     edited: bool,
+    opens: bool,
     kept: bool,
     lit: Lit,
     pressed: Option<Button>,
+    tabs: Option<tabs::Bar>,
 }
 
 /// How far along a fade's first frame shows it, in nanoseconds: the
@@ -337,6 +340,8 @@ pub struct Framed {
     /// Where its frame shows the mark of that client, from the corner of
     /// the frame's box: a press there is windowd's.
     mark: Option<Rect>,
+    /// Where it shows a title that opens something, in the same way.
+    title_at: Option<Rect>,
     /// The ID of its app's launcher, whose icon its frame shows, and
     /// whether that was looked for.
     launcher: Option<String>,
@@ -413,6 +418,12 @@ pub struct Framed {
     veil_picture: Option<Picture>,
     /// How it shows where a slow machine moves it.
     plate: Plate,
+    /// The bar of tabs its frame shows, whether another tab shows in its
+    /// place, and the configure whose size it is yet to draw there
+    /// ([`tabs`]).
+    tabs: Option<tabs::Bar>,
+    behind: bool,
+    catches_up: Option<Serial>,
 }
 
 impl Framed {
@@ -496,16 +507,21 @@ impl Framed {
         self.mark
     }
 
-    /// Keeps where `mark`, in the pixels the frame is drawn for, is in
-    /// points: all the points it touches.
-    fn keep_mark(&mut self, mark: Option<Rect>) {
+    /// Where the frame shows a title that opens something, on the desktop.
+    pub fn title_at(&self) -> Option<Rectangle<i32, Logical>> {
+        let title = self.title_at?;
+        Some(Rectangle::new(self.at + Point::from((title.x, title.y)), (title.w, title.h).into()))
+    }
+
+    /// Where `part`, in the pixels the frame is drawn for, is in points:
+    /// all the points it touches.
+    fn in_points(&self, part: Option<Rect>) -> Option<Rect> {
         let zoom = self.zoom.number();
         let from = |pixels: i32| (f64::from(pixels) / zoom).floor() as i32;
         let to = |pixels: i32| (f64::from(pixels) / zoom).ceil() as i32;
-        self.mark = mark.map(|mark| {
-            let (x, y) = (from(mark.x), from(mark.y));
-            Rect::new(x, y, to(mark.right()) - x, to(mark.bottom()) - y)
-        });
+        let part = part?;
+        let (x, y) = (from(part.x), from(part.y));
+        Some(Rect::new(x, y, to(part.right()) - x, to(part.bottom()) - y))
     }
 
     /// Whether the window is off the screens.
@@ -719,6 +735,13 @@ impl Framed {
         self.fade.is_some()
     }
 
+    /// The layout of the frame, of `shape`, as the program has drawn the
+    /// window now.
+    fn laid(&self, theme: &Theme, shape: Shape) -> Layout {
+        let row = self.tabs.as_ref().map(tabs::Bar::row);
+        Windows::layout_of(theme, &self.window, shape).with_tabs(theme, row)
+    }
+
     /// Where the parts of the frame are in the pixels of a screen at
     /// `zoom`, laid out from `theme`, the theme in those pixels: the
     /// surface is as many pixels as its program draws for that zoom.
@@ -734,6 +757,7 @@ impl Framed {
         let glass = layout.glass.map_or(0, |glass| zoom.pixels(glass.h));
         Layout::of(theme, zoom.size((surface.w, surface.h)), layout.shape, layout.bar, region)
             .extended(glass)
+            .with_tabs_of(layout, zoom)
     }
 
     /// Draws the strips anew if they do not show the frame already as
@@ -752,9 +776,13 @@ impl Framed {
         let theme = dress.theme.zoomed(zoom);
         let layout = self.laid_for(&theme, zoom);
         let (elevated, developed, lit) = (self.elevated, self.developed, self.lit);
-        let (edited, kept) = {
-            let bar = TitleBar::of(&self.window);
-            (bar.hints().edited, bar.above())
+        // The close button closes every tab: its dot is for any of them.
+        let any =
+            self.tabs.as_ref().is_some_and(|bar| bar.tabs().iter().any(|(_, edited)| *edited));
+        let edited = any || self.edited();
+        let (opens, kept) = {
+            let own = TitleBar::of(&self.window);
+            (own.hints().opens, own.above())
         };
         let icon = self.launcher.as_ref().and_then(|app| icons.show(app, theme.icon_side, false));
         let title = self.title_shown();
@@ -767,14 +795,17 @@ impl Framed {
             shown.acting == self.acting
                 && shown.icon == icon
                 && shown.edited == edited
+                && shown.opens == opens
                 && shown.kept == kept
                 && shown.lit == lit
                 && shown.pressed == pressed
+                && shown.tabs == self.tabs
         });
         if framed && titled && beside_as_before {
             return false;
         }
         let (title, acting) = (title.into_owned(), named(self.acting.as_ref()));
+        let tabs = self.tabs.as_ref().map(tabs::Bar::drawn);
         let look = Look {
             title: &title,
             acting,
@@ -783,17 +814,20 @@ impl Framed {
             elevated,
             developed,
             edited,
+            opens,
             kept,
             lit,
             pressed,
+            tabs: self.tabs.as_ref().zip(tabs.as_deref()).map(|(bar, tabs)| bar.shown(tabs)),
         };
         let anew = match (framed, beside_as_before) {
             (false, _) => Anew::Frame,
             // The mark of an AI client follows the title.
-            (true, true) if acting.is_none() => Anew::Title,
+            (true, true) if acting.is_none() && tabs.is_none() => Anew::Title,
             (true, _) => Anew::Bar,
         };
         let mark = window_frame::draw::mark_at(&theme, &*dress.letters, &layout, &look);
+        let title_at = window_frame::draw::title_at(&theme, &*dress.letters, &layout, &look);
         (self.zoom, self.drawn) = (zoom, layout);
         // What lay beneath the strips of a frame of glass lies there
         // until it is looked at again ([`Windows::glaze`]), unless the
@@ -813,9 +847,11 @@ impl Framed {
                 elevated,
                 developed,
                 edited: false,
+                opens: false,
                 kept: false,
                 lit: Lit::NONE,
                 pressed: None,
+                tabs: None,
             };
             let rects = layout.halo();
             self.halo.resize_with(rects.len(), Picture::default);
@@ -825,7 +861,7 @@ impl Framed {
                 });
             }
         }
-        self.keep_mark(mark);
+        (self.mark, self.title_at) = (self.in_points(mark), self.in_points(title_at));
         let acting = self.acting.clone();
         self.shown = Some(Shown {
             zoom,
@@ -835,9 +871,11 @@ impl Framed {
             icon,
             active,
             edited,
+            opens,
             kept,
             lit,
             pressed,
+            tabs: self.tabs.clone(),
         });
         true
     }
@@ -850,6 +888,7 @@ impl Framed {
         let Some(shown) = &self.shown else { return };
         let (zoom, active) = (shown.zoom, shown.active);
         let theme = dress.theme.zoomed(zoom);
+        let tabs = shown.tabs.as_ref().map(tabs::Bar::drawn);
         let look = Look {
             title: &shown.title,
             acting: named(shown.acting.as_ref()),
@@ -858,9 +897,11 @@ impl Framed {
             elevated: self.elevated,
             developed: self.developed,
             edited: shown.edited,
+            opens: shown.opens,
             kept: shown.kept,
             lit: shown.lit,
             pressed: shown.pressed,
+            tabs: shown.tabs.as_ref().zip(tabs.as_deref()).map(|(bar, tabs)| bar.shown(tabs)),
         };
         let pictures = (&mut self.strips, self.beneath.as_slice());
         draw_strips(pictures, zoom, &theme, &*dress.letters, &shown.drawn, &look, Anew::Frame);
@@ -881,9 +922,11 @@ impl Framed {
             elevated: self.elevated,
             developed: self.developed,
             edited: false,
+            opens: false,
             kept: false,
             lit: Lit::NONE,
             pressed: None,
+            tabs: None,
         };
         // What lies beneath the first strip is known for these too
         // ([`Framed::bands`]).
@@ -986,6 +1029,11 @@ pub struct Windows {
     /// The applications whose windows' contents the person hides in
     /// previews.
     pub hidden: BTreeSet<String>,
+    /// Which windows share a frame, what the person does with the bar of
+    /// tabs of one, and whether such a bar goes from right to left.
+    tabs: tabs::sets::Sets<Window>,
+    touch: Option<(Window, tabs::Touch)>,
+    mirrored: bool,
     /// Which windows are side by side as one.
     groups: groups::Groups,
     /// What was arranged of each screen, by the screen's name.
@@ -1015,6 +1063,7 @@ impl Windows {
     /// draw it at the size that fills it inside the new frame.
     pub fn dress_in(&mut self, dress: Dress) {
         self.dress = Rc::new(dress);
+        self.views.cleared.look_changed();
         let theme = self.dress.theme;
         for index in 0..self.framed.len() {
             let framed = &mut self.framed[index];
@@ -1024,7 +1073,7 @@ impl Windows {
             // and no other frame is drawn over anything.
             (framed.beneath, framed.seen) = (Vec::new(), None);
             let before = framed.layout;
-            framed.layout = Windows::layout_of(&theme, &framed.window, before.shape);
+            framed.layout = framed.laid(&theme, before.shape);
             if framed.layout == before {
                 continue;
             }
@@ -1087,6 +1136,7 @@ impl Windows {
             framed.screen == screen
                 && (framed.desk == desk || framed.everywhere())
                 && !framed.minimized
+                && !framed.behind
         });
         all
     }
@@ -1096,7 +1146,7 @@ impl Windows {
     /// holds.
     pub fn listed(&self) -> Vec<&Framed> {
         let mut listed = self.by_use();
-        listed.retain(|framed| self.on_shown_desk(framed));
+        listed.retain(|framed| !framed.behind && self.on_shown_desk(framed));
         listed
     }
 
@@ -1199,10 +1249,11 @@ impl Windows {
         self.framed(window).is_some_and(|framed| framed.screen == screen)
     }
 
-    /// Whether `window` shows: it is not minimized, and on a desktop
-    /// that shows.
+    /// Whether `window` shows: it is not minimized nor behind another tab,
+    /// and on a desktop that shows.
     pub fn showing(&self, window: &Window) -> bool {
-        self.framed(window).is_some_and(|framed| !framed.minimized && self.on_shown_desk(framed))
+        self.framed(window)
+            .is_some_and(|framed| !framed.minimized && !framed.behind && self.on_shown_desk(framed))
     }
 
     /// The window last used of those that show on the screen named
@@ -1212,15 +1263,13 @@ impl Windows {
         self.by_use().into_iter().find(shows).map(|framed| framed.window.clone())
     }
 
-    /// Whether `window` is of an app that was started quietly and none of
-    /// whose windows the person has used: it opens behind.
-    pub fn opens_behind(&self, window: &Window) -> bool {
+    /// Whether the person has used a window of the program of `window`.
+    pub fn is_of_used(&self, window: &Window) -> bool {
         let client = |window: &Window| Resource::client(&*window.wl_surface()?);
         let Some(its) = client(window) else { return false };
-        let Kind::App(app) = &Peer::of(&its).who.kind else { return false };
         let used =
             |framed: &Framed| framed.used > 0 && client(&framed.window).as_ref() == Some(&its);
-        app.quiet && !self.framed.iter().any(used)
+        self.framed.iter().any(used)
     }
 
     /// `window`, and the windows it is a dialog of, the nearest first.
@@ -1826,7 +1875,7 @@ impl Windows {
         self.join(index);
         let framed = &self.framed[index];
         let window = framed.window.clone();
-        if framed.minimized || !self.on_shown_desk(framed) {
+        if !self.showing(&window) {
             self.space.unmap_elem(&window);
             return;
         }
@@ -1847,7 +1896,7 @@ impl Windows {
     }
 
     /// The layout of a window's frame as the window's program has drawn
-    /// it now.
+    /// it now, but for its tabs.
     fn layout_of(theme: &Theme, window: &Window, shape: Shape) -> Layout {
         let size = window.geometry().size;
         let drawn = TitleBar::of(window);
@@ -1919,6 +1968,8 @@ impl Windows {
             }
         };
         let title = title_of(&window);
+        let behind = parent.as_ref().and_then(|parent| self.framed(parent));
+        let behind = behind.is_some_and(Framed::behind);
         let desk = match home {
             Some((name, desk)) if name == screen.0 => desk,
             _ => self.desk_for(known, &screen.0),
@@ -1934,6 +1985,7 @@ impl Windows {
             title,
             acting: None,
             mark: None,
+            title_at: None,
             launcher: None,
             named: false,
             elevated: elevated(&window),
@@ -1965,6 +2017,9 @@ impl Windows {
             veiled: Veil::None,
             veil_picture: None,
             plate: Plate::default(),
+            tabs: None,
+            behind,
+            catches_up: None,
         });
         let within = Point::from((layout.surface.x, layout.surface.y));
         self.tell(&window);
@@ -1993,6 +2048,7 @@ impl Windows {
     /// `window` is gone. Its dialogs are dialogs of the window it was a
     /// dialog of, as xdg-shell has it.
     pub fn gone(&mut self, window: &Window) {
+        self.leave_tabs(window);
         self.space.unmap_elem(window);
         let parent = self.parent(window).cloned();
         self.framed.retain(|framed| framed.window != *window);
@@ -2012,6 +2068,7 @@ impl Windows {
             .filter(|framed| !framed.window.alive())
             .map(|framed| (framed.window.clone(), framed.parent.clone()))
             .collect();
+        dead.iter().for_each(|(window, _)| self.leave_tabs(window));
         if !dead.is_empty() {
             self.framed.retain(|framed| framed.window.alive());
             self.forget_icons();
@@ -2043,10 +2100,15 @@ impl Windows {
         self.tell(window);
         let framed = &mut self.framed[index];
         let Some(toplevel) = framed.window.toplevel().cloned() else { return false };
+        // What a program draws once it was told that its window is seen.
+        if !toplevel.current_state().states.contains(State::Suspended) {
+            self.views.cleared.drew(window);
+        }
         framed.keep_within_limits();
+        framed.caught_up(&toplevel);
         let shape = Windows::shape_of(window, framed.parent.is_some());
         let before = framed.layout;
-        framed.layout = Windows::layout_of(&theme, window, shape);
+        framed.layout = framed.laid(&theme, shape);
         if framed.layout == before && framed.resize.is_none() {
             // An attached dialog of another window than before is under
             // that window's title bar.

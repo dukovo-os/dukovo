@@ -1,0 +1,12 @@
+format = 1
+prefix = "station"
+
+[commands.name]
+flags = ["view"]
+description = "Finds stations by their name."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.find]
+args = [{ name = "value", type = "date-time" }]
+value = "value"

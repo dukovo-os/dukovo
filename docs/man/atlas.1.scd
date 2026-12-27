@@ -36,7 +36,8 @@ _file_
 
 With several of them, the first shows in the new window, and the rest open
 in tabs, or in windows of their own, as _new_in_ of *files.json*(5) says.
-While Atlas runs, they go to it in the same way.
+While Atlas runs, they go to it in the same way, and a folder that its
+window has open already shows in the tab it has.
 
 These have a new window of their own each time:
 
@@ -48,14 +49,99 @@ These have a new window of their own each time:
 	The Trash.
 *atlas://empty-trash*
 	The Trash, with the question whether to empty it.
+*atlas://recent*
+	The files used last.
+*atlas://search?*_WORDS_
+	A search for _WORDS_ in every place. A space in them is _%20_.
+*atlas://network*
+	The computers on the network and the places on them.
+*atlas://connect*
+	The same, with the window that connects to another one.
 *atlas://work*
 	The window with the work under way, which comes forward if it is
 	open.
 
-With *atlas://by-size* beside them, folders open with the largest first.
+With *atlas://by-size* beside them, folders open with the largest first, with
+*atlas://preview* files show in one window of the preview, and with
+*atlas://bring-in* beside the folder of a phone, _/phones/NAME_, the window that
+brings in its photos opens.
+*atlas://choose/*_N_, *atlas://names/*_N_, *atlas://following/*_N_ and
+*atlas://do/*... are for the desktop, which opens the chooser of files and what
+*docd*(8) has to ask the person by them.
 
 Atlas has no options. An argument that begins with _-_ is passed over, up
 to a _--_, after which every argument is a _place_.
+
+# OPENING FILES
+
+A file opens with the app that is chosen for its kind (*open*(1)): by the person
+in _Open with_, or in *settings*(1) on the page _Default apps_, else by an
+administrator for everyone. Until somebody chooses, pictures, texts and archives
+open in the preview, where the arrow keys go on to the next file of the folder,
+and other kinds in the first app that was installed for them. The app is handed
+that file and nothing else of yours. Where no app opens the kind, Atlas says so
+and offers what there is to do. Programs never start by a double
+press: a window says what the program is and where it came from, and has it
+started. A file that ends in _.dkv_ is an app, and opens the window that
+installs it.
+
+Files can be dragged, or copied and pasted, between Atlas, the desktop and the
+windows of apps. A drag within a drive moves, one to another drive or another
+program copies; _Ctrl_ copies, _Shift_ moves, _Ctrl+Shift_ makes links, and with
+the other button a menu asks. Dropped on *terminal*(1), files are typed as their
+paths.
+
+# LOOKING AND FINDING
+
+_Space_ shows what is in a file, and what an archive holds, without opening it.
+The file is read by a process that has it alone and can reach nothing else
+(*file-worker*(8)).
+
+_Ctrl+F_ finds files by their names and by the words in them, with the words of
+*search*(1). *findd*(8) answers from its index, which stays on this computer; a
+folder that is not in it is looked through at the question, and Atlas says so.
+
+_Previous versions_ in the menu of a file or folder lists it as it is in the
+snapshots of *snap*(1), and puts one of them back.
+
+# CHOOSING FILES FOR AN APP
+
+An app that opens or saves a file shows a window of Atlas over its own. The app
+hears only of what you choose there, and keeps it in its hands until you take it
+back in *settings*(1), on the page _Default apps_.
+
+# OTHER COMPUTERS AND PHONES
+
+The folders of other computers are in _/network_ (*remote-files*(8)), and the
+phones and cameras that are plugged in while you are at the screen in _/phones_
+(*phone-files*(8)): paths as any other, for every program of yours. Atlas has
+the windows for them: the one that connects, asks for a name and a password
+and shows the key of a computer that is new, and the one that brings in the
+photos that are not here yet.
+
+_Share_ in the menu of a folder opens the sheet that shares it, with people of
+this computer by its access list (*setfacl*(1)), and with other computers by
+*share*(1), for which an administrator is asked.
+
+# AI CLIENTS
+
+A program that acts for you, which you let use Atlas (*actions*(1)), can look at
+your files and work on them: list folders, search, read the details of a file,
+show a file to you, open one with its app, make folders, rename, copy, move,
+pack into a ZIP, and put files in the Trash and back. A card asks you before
+each look and each change, and names the files and their folders. The window
+with the running work shows what takes longer, where you can stop it, and
+_Ctrl+Z_ in Atlas takes it back.
+
+A client reaches your home, the folder For everyone and drives. It has nothing
+that is hidden and nothing that is on another computer or a phone. It cannot
+read what is in a file through Atlas, empty the Trash, delete for good, change
+who may use a file, share, or eject a drive, and nothing it asks for opens the
+administrator's prompt. Where a name is taken, what it makes gets a number
+behind its name.
+
+Atlas has to be opened from the desktop for this. One that was started in a
+terminal answers no client.
 
 # KEYS
 
@@ -68,6 +154,10 @@ ones used most:
 :  Back, forward, the folder above
 |  _Ctrl+L_
 :  Type where to go
+|  _Space_
+:  What is in the file
+|  _Ctrl+F_
+:  Find files
 |  _Ctrl+T_, _Ctrl+N_
 :  A new tab, a new window
 |  _Ctrl+X_, _Ctrl+C_, _Ctrl+V_
@@ -89,8 +179,13 @@ _{old}_ for the name it had. The ending of a name stays.
 _~/.local/state/files/_
 	The views of folders and the folders opened lately.
 
+_$XDG_RUNTIME_DIR/atlas/numbers_
+	The numbers by which AI clients name files, until you sign out.
+
 # SEE ALSO
 
-*desktop*(1), *files.json*(5), *docd*(8), *launchers*(5)
+*actions*(1), *desktop*(1), *open*(1), *search*(1), *settings*(1), *share*(1),
+*snap*(1), *files.json*(5), *launchers*(5), *actionsd*(8), *docd*(8),
+*findd*(8), *phone-files*(8), *remote-files*(8)
 
 The handbook's chapter "Your files" tells how to use it.

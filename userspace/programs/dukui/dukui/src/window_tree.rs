@@ -29,12 +29,14 @@
 
 pub(crate) mod access;
 mod adapter;
+pub(crate) mod apart;
 mod columns;
 pub(crate) mod drawings;
 #[cfg(feature = "preview")]
 pub(crate) mod drawn;
 pub(crate) mod env;
 pub(crate) mod focus;
+mod hand;
 mod hit;
 pub(crate) mod inspected;
 mod kept;
@@ -44,6 +46,7 @@ pub(crate) mod motion;
 pub(crate) mod paint;
 pub(crate) mod pass;
 mod paths;
+mod pressed;
 mod preview;
 mod scrolls;
 mod surfaces;
@@ -71,17 +74,21 @@ use dukui_tokens::Token;
 use crate::access::{Action, Politeness};
 use crate::access_keys::AccessKey;
 use crate::command::Route;
+use crate::controls::look::Shown;
 use crate::element::{Act, Kind, Node};
+use crate::game::link::{self, Game};
 use crate::keep::Place;
 use crate::key::ElementKey;
 use crate::layout::Layers;
-use crate::modifiers::Modifiers;
-use crate::reconcile::{Retained, StashKey, path_in, reconcile_keeping};
+use crate::modifiers::{Modifiers, OnEscape, PressOutside};
+use crate::reconcile::{
+    Retained, StashKey, path_in, reconcile_keeping, warn_of_shared_transition_ids,
+};
 use crate::render::Painter;
 use crate::style::{ControlSize, Scheme};
 use crate::widget::{
-    AnyWidget, BuildCx, Constraints, Dirty, Effect, Event, EventCx, Handled, KeyEvent, Loop,
-    TextInputState, UpdateCx,
+    AnyWidget, BuildCx, Constraints, Dirty, Effect, Event, EventCx, Handled, KeyCode, KeyEvent,
+    Loop, PointerButton, PointerPhase, TextInputState, UpdateCx,
 };
 use access::{AccessNode, Numbers};
 use adapter::Adapter;
@@ -168,6 +175,19 @@ pub(crate) struct WindowTree {
     drop_highlight: Option<Rect>,
     /// What a drag under way shows at the pointer.
     preview: Option<Box<preview::Preview>>,
+    /// Where a finger rests that may become a long press, and for which share
+    /// of its time.
+    long_press: Option<(Point, f64)>,
+    /// The nodes the last paint drew above all else, in that order.
+    raised: Vec<u64>,
+    /// Those of them in the hand, with where the corner of each one's layer
+    /// was before the hand moved it, in the window's device pixels.
+    held: Vec<(u64, [f64; 2])>,
+    /// Whether the hand moved them since the last paint.
+    hand_moved: bool,
+    /// Whether some of what is in the hand is drawn among its neighbors, so
+    /// that a move of the hand paints it again.
+    holds_drawn_in: bool,
     /// The view last measured by itself, at which width, and how high it is
     /// there.
     measured: Option<(Rc<Node>, f64, f64)>,
@@ -283,6 +303,11 @@ impl WindowTree {
             stashed_focus: HashMap::new(),
             drop_highlight: None,
             preview: None,
+            long_press: None,
+            raised: Vec::new(),
+            held: Vec::new(),
+            hand_moved: false,
+            holds_drawn_in: false,
             measured: None,
             marks: inspected::Marks::default(),
             marked: false,
@@ -380,13 +405,12 @@ impl WindowTree {
 
     /// Has the window's lists draw their rows into layers of their own,
     /// which the render thread scrolls (`layered`), or into the window's
-    /// scene.
-    pub(crate) fn set_layered(&mut self, layered: bool) {
-        if layered != self.layered {
-            self.layered = layered;
-            // The lists' rows leave the window's scene, or come back to it.
-            self.damaged.anew = true;
-        }
+    /// scene. Returns whether that is a change.
+    pub(crate) fn set_layered(&mut self, layered: bool) -> bool {
+        let changes = layered != std::mem::replace(&mut self.layered, layered);
+        // The lists' rows leave the window's scene, or come back to it.
+        self.damaged.anew |= changes;
+        changes
     }
 
     /// Has the next frames draw everything anew: a scene does not tell the
@@ -416,9 +440,10 @@ impl WindowTree {
 
     /// Has an element that moves at the window's top level be lifted into
     /// a layer of its own, which the render thread moves, or be painted
-    /// flat at each frame, as a test's animation clock has it.
-    pub(crate) fn set_lifting(&mut self, lifts: bool) {
-        self.motion.lifting = lifts;
+    /// flat at each frame, as a test's animation clock has it. Returns
+    /// whether that is a change.
+    pub(crate) fn set_lifting(&mut self, lifts: bool) -> bool {
+        lifts != std::mem::replace(&mut self.motion.lifting, lifts)
     }
 
     /// The environment the widgets read.
@@ -429,6 +454,7 @@ impl WindowTree {
     /// Shows the view whose root is `root`. The last view's nodes it no
     /// longer has leave with their transitions.
     pub(crate) fn show(&mut self, root: &Rc<Node>) {
+        warn_of_shared_transition_ids(root);
         let focused = self.focused_serial();
         let mut left = Vec::new();
         let (mut retained, kept) =
@@ -517,6 +543,7 @@ impl WindowTree {
         );
         self.motion.first_view = false;
         self.motion.instant = false;
+        self.motion.thrown = None;
         self.damaged.anew |= resized;
         for (index, (child, kept)) in root.children.iter().zip(kept).enumerate() {
             if kept != Some(arranged(child)) || !child.laid.placed {
@@ -537,8 +564,9 @@ impl WindowTree {
     }
 
     /// Records the window as [`WindowTree::paint`] does with everything
-    /// drawn anew, for a test of what is drawn again ([`drawings`]).
-    #[cfg(all(test, feature = "testing"))]
+    /// drawn anew, for a test of what is drawn again ([`drawings`]) and for
+    /// one that reads the words it draws.
+    #[cfg(feature = "testing")]
     pub(crate) fn paint_anew(&mut self) -> Scene {
         self.paint_with(None)
     }
@@ -553,8 +581,10 @@ impl WindowTree {
         // later content covers where it moves keeps its place among the
         // content, painted flat until its motion ends, and a list or a
         // scroll that something is drawn over does until nothing is.
+        let raised = hand::Raised::default();
         let (mut scene, (layers, over_rows), lifting) = loop {
-            let (scene, layers, lifting) = self.paint_walk(stamps);
+            raised.borrow_mut().clear();
+            let (scene, layers, lifting) = self.paint_walk(stamps, &raised);
             let (elements, scrolls) = (lifting.covered(), layers.covered());
             if elements.is_empty() && scrolls == self.flat_scrolls {
                 break (scene, layers.into_layers(), lifting);
@@ -562,12 +592,21 @@ impl WindowTree {
             self.motion.held_flat.extend(elements);
             self.flat_scrolls = scrolls;
         };
+        let window = Rect::new(Point::new(0.0, 0.0), self.size);
+        let raised = raised.into_inner();
+        let mut elements = lifting.into_layers();
+        elements.extend(over_rows);
+        if self.layered {
+            let above = self.raised_layers(&self.walk(None), &raised);
+            self.note_raised(&raised, &above);
+            elements.extend(above);
+        } else {
+            self.paint_raised(&self.walk(None), &raised, &mut Painter::new(&mut scene, window));
+            self.note_raised(&raised, &[]);
+        }
         if let Some(root) = &mut self.root {
             clear(root, |dirty| dirty.paint = false);
         }
-        let mut elements = lifting.into_layers();
-        elements.extend(over_rows);
-        let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let over = self.drop_highlight.is_some() || self.preview.is_some() || self.marks.show();
         if self.layered && over {
             // Over every scroll and element layer, as the render thread
@@ -580,6 +619,11 @@ impl WindowTree {
             elements.push(over);
         } else {
             self.paint_over(&mut Painter::new(&mut scene, window));
+        }
+        if self.layered {
+            elements.extend(self.long_press_layer());
+        } else {
+            self.paint_long_press(&mut Painter::new(&mut scene, window));
         }
         self.scroll_layers = layers;
         self.motion.layer_scenes =
@@ -594,6 +638,7 @@ impl WindowTree {
     fn paint_walk(
         &self,
         stamps: Option<&drawings::Stamps>,
+        raised: &hand::Raised,
     ) -> (Scene, paint::Scrolls, paint::Lifting) {
         let mut scene = Scene::new(self.env.device_scale());
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
@@ -609,29 +654,40 @@ impl WindowTree {
             );
             painter.fill(&ground, paint::color(self.env.tokens().color(Token::Background)));
         }
+        let layers = paint::Scrolls::new(self.flat_scrolls.clone());
+        let lifting = paint::Lifting::default();
+        if let Some(root) = &self.root {
+            let layers = self.layered.then_some(&layers);
+            let walk = paint::PaintWalk {
+                layers,
+                elements: Some(&lifting),
+                raised: Some(raised),
+                ..self.walk(stamps)
+            };
+            paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
+        }
+        (scene, layers, lifting)
+    }
+
+    /// A walk that draws what it paints as it comes, into no layers.
+    fn walk<'w>(&'w self, stamps: Option<&'w drawings::Stamps>) -> paint::PaintWalk<'w> {
         let ring = match (&self.root, self.focus()) {
             (Some(root), Some(path)) if self.ring_shown() => {
                 focus::node_at(root, path).map(|node| node.serial)
             }
             _ => None,
         };
-        let layers = paint::Scrolls::new(self.flat_scrolls.clone());
-        let lifting = paint::Lifting::default();
-        if let Some(root) = &self.root {
-            let layers = self.layered.then_some(&layers);
-            let walk = paint::PaintWalk {
-                env: &self.env,
-                ring,
-                layers,
-                elements: Some(&lifting),
-                over: None,
-                motion: &self.motion,
-                over_frame: self.over_frame,
-                stamps,
-            };
-            paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
+        paint::PaintWalk {
+            env: &self.env,
+            ring,
+            layers: None,
+            elements: None,
+            raised: None,
+            over: None,
+            motion: &self.motion,
+            over_frame: self.over_frame,
+            stamps,
         }
-        (scene, layers, lifting)
     }
 
     /// Draws what shows over the window's content: what the inspector
@@ -644,7 +700,10 @@ impl WindowTree {
             // the accent color, so the place reads as the one a drop goes
             // to. A place no thicker than the outline is a line between two
             // rows, which is filled.
-            let tokens = self.env.tokens();
+            // In the scheme of the region it is in.
+            let under = self.hit(highlight.center()).into_iter().next();
+            let region = under.and_then(|path| self.region_in(&path));
+            let tokens = region.map_or(self.env.tokens(), |region| region.tokens);
             let color = paint::color_named(tokens, "focus");
             if highlight.width().min(highlight.height()) <= DROP_LINE {
                 painter.fill(&highlight, color);
@@ -669,7 +728,7 @@ impl WindowTree {
     /// The surfaces the window's widgets show are passed by: they are
     /// hit-tested alone ([`WindowTree::hit_layer`]).
     pub(crate) fn hit(&self, point: Point) -> Vec<Vec<usize>> {
-        self.hit_within(point, None)
+        self.out_of_still(self.hit_within(point, None))
     }
 
     /// Sends `event` to the widget it is for and up through the widgets
@@ -755,9 +814,11 @@ impl WindowTree {
     }
 
     /// Opens the menu of the widget at `path`, or of the nearest one around
-    /// it that has one, as the Menu key does.
-    pub(crate) fn show_menu(&mut self, path: &[usize]) -> Dispatched {
-        self.deliver(&above(path), &Event::Action(Action::ShowMenu))
+    /// it that has one: at the point `at` of the window, or as the Menu key
+    /// does.
+    pub(crate) fn show_menu(&mut self, path: &[usize], at: Option<Point>) -> Dispatched {
+        let event = at.map_or(Event::Action(Action::ShowMenu), Event::MenuAt);
+        self.deliver(&above(path), &event)
     }
 
     /// The path of the widget whose node is `node`, as the tree holds it:
@@ -1080,6 +1141,12 @@ impl WindowTree {
         self.adapter.update(&nodes, (title, self.size), focus, &self.env)
     }
 
+    /// How many nodes the last update for the screen reader made anew.
+    #[cfg(test)]
+    pub(crate) fn access_made(&self) -> usize {
+        self.adapter.made()
+    }
+
     /// Has the screen reader say `words`: why a key's command cannot run,
     /// or what an app announced. The reader speaks what the window with the
     /// keyboard says, which one of its dialogs may be, so each of them says
@@ -1288,6 +1355,55 @@ impl WindowTree {
         focused.and_then(|node| node.state.as_ref()).is_some_and(|state| state.holds_keys())
     }
 
+    /// The widget with the focus, by its serial, if it wants the pointer held
+    /// for it ([`AnyWidget::locks_pointer`](crate::widget::AnyWidget::locks_pointer)).
+    pub(crate) fn locks_pointer(&self) -> Option<u64> {
+        let focused = self.node(self.focus()?)?;
+        focused.state.as_ref()?.locks_pointer().then_some(focused.serial)
+    }
+
+    /// Whether the widget with the focus takes the key at `code` before the
+    /// window does ([`AnyWidget::captures`](crate::widget::AnyWidget::captures)).
+    pub(crate) fn focus_captures(&self, code: KeyCode) -> bool {
+        let focused = self.focus().and_then(|path| self.node(path));
+        focused.and_then(|node| node.state.as_ref()).is_some_and(|state| state.captures(code))
+    }
+
+    /// Whether Tab is the focused widget's own, and F6 leads out of it
+    /// ([`AnyWidget::keeps_tab`](crate::widget::AnyWidget::keeps_tab)).
+    pub(crate) fn focus_keeps_tab(&self) -> bool {
+        let focused = self.focus().and_then(|path| self.node(path));
+        focused.and_then(|node| node.state.as_ref()).is_some_and(|state| state.keeps_tab())
+    }
+
+    /// Whether the widget with the focus is a game's view.
+    pub(crate) fn focus_plays(&self) -> bool {
+        let focused = self.focus().and_then(|path| self.node(path));
+        focused.and_then(|node| node.state.as_ref()).is_some_and(|state| state.plays())
+    }
+
+    /// The games' views in the window, those of a page that doesn't show
+    /// now too.
+    pub(crate) fn games(&self) -> Vec<Game> {
+        fn walk(node: &Retained, path: &mut Vec<usize>, found: &mut Vec<Game>) {
+            if let Some(link) = node.state.as_ref().and_then(|state| state.game()) {
+                found.push(Game { serial: node.serial, path: path.clone(), link: link.clone() });
+            }
+            for (index, child) in node.children.iter().enumerate() {
+                path.push(index);
+                walk(child, path, found);
+                path.pop();
+            }
+        }
+        let mut found = Vec::new();
+        if let Some(root) = &self.root
+            && link::any()
+        {
+            walk(root, &mut Vec::new(), &mut found);
+        }
+        found
+    }
+
     /// The serial of the widget with the focus, which stays its own while
     /// the views around it change.
     pub(crate) fn focused_serial(&self) -> Option<u64> {
@@ -1338,14 +1454,21 @@ impl WindowTree {
 
     /// Tells the widgets that overhear ([`AnyWidget::overhears`]) whether
     /// the keyboard is in them, for a window that has it or not. While what
-    /// the person opened `over` the window has it, it counts as in each.
+    /// the person opened `over` the window has it, it counts as in each, but
+    /// as in no game's view, which pauses for it.
     pub(crate) fn tell_focus_within(&mut self, keyboard: bool, over: bool) -> Dispatched {
         let mut told = Vec::new();
         if let Some(root) = &self.root {
             focus::walk(root, &mut Vec::new(), &mut |node, path| {
-                if node.state.as_ref().is_some_and(|widget| widget.overhears()) {
+                let Some(widget) = &node.state else { return };
+                if widget.overhears() || widget.plays() {
                     let within = self.focus().is_some_and(|focus| focus.starts_with(path));
-                    told.push((path.to_vec(), over || keyboard && within));
+                    let within = if widget.plays() {
+                        within && keyboard && !over
+                    } else {
+                        over || keyboard && within
+                    };
+                    told.push((path.to_vec(), within));
                 }
             });
         }
@@ -1410,10 +1533,13 @@ impl WindowTree {
             if dispatched.handled && !(event.is_overheard() && self.overhears(path)) {
                 continue;
             }
-            let event = match event.position().and_then(|point| self.local(path, point)) {
+            let mut event = match event.position().and_then(|point| self.local(path, point)) {
                 Some(local) => event.at(local),
                 None => event.clone(),
             };
+            if let (Event::Pointer(pointer), Some(node)) = (&mut event, self.node(path)) {
+                pointer.is_for(node.content.size, node.laid.direction);
+            }
             let mut sent = Vec::new();
             let below = target.strip_prefix(path.as_slice()).unwrap_or_default();
             let part = part.filter(|_| below.is_empty());
@@ -1425,7 +1551,85 @@ impl WindowTree {
                 dispatched.by = Some(path.clone());
             }
         }
+        if !dispatched.handled && !chain.is_empty() && begins_press(event) {
+            dispatched.sent.extend(self.pressed_outside(chain));
+        }
         dispatched
+    }
+
+    /// The path and command of the element that an Escape goes to: the last
+    /// that shows and can run of those `.on_escape(..)` names one for, which
+    /// is the inmost, and of two beside each other the one on top. What a
+    /// cover lies over doesn't hear it.
+    pub(crate) fn escape_command(&self) -> Option<(Vec<usize>, Act)> {
+        self.last_that_hears(&|modifiers| modifiers.on_escape.as_ref().map(|OnEscape(act)| act))
+    }
+
+    /// The same for the key at `code`, which `.on_key_of(..)` names.
+    pub(crate) fn key_command(&self, code: KeyCode) -> Option<(Vec<usize>, Act)> {
+        self.last_that_hears(&|modifiers| {
+            let heard = modifiers.on_keys.iter().find(|heard| heard.keys.contains(&Some(code)));
+            heard.map(|heard| &heard.act)
+        })
+    }
+
+    fn last_that_hears(
+        &self,
+        hears: &dyn Fn(&Modifiers) -> Option<&Act>,
+    ) -> Option<(Vec<usize>, Act)> {
+        type Heard = Option<(Vec<usize>, Act)>;
+        fn walk(
+            node: &Retained,
+            path: &mut Vec<usize>,
+            env: &Env,
+            hears: &dyn Fn(&Modifiers) -> Option<&Act>,
+            found: &mut Heard,
+        ) {
+            if let Some(act) = hears(&node.modifiers).filter(|act| Shown::of(env, act).available) {
+                *found = Some((path.clone(), act.clone()));
+            }
+            for (index, child) in focus::in_reach(node) {
+                path.push(index);
+                walk(child, path, env, hears, found);
+                path.pop();
+            }
+        }
+        let mut found = None;
+        if let Some(root) = &self.root {
+            walk(root, &mut Vec::new(), &self.env, hears, &mut found);
+        }
+        found
+    }
+
+    /// The commands of the elements that `.on_press_outside(..)` names one
+    /// for and that are not in `chain`, which a press went to and nobody
+    /// took. A press on a surface is outside of what is on it alone, and one
+    /// on a cover isn't outside of what the cover lies over.
+    fn pressed_outside(&self, chain: &[Vec<usize>]) -> Vec<(Vec<usize>, Act)> {
+        fn walk(
+            node: &Retained,
+            path: &mut Vec<usize>,
+            found: &mut impl FnMut(&[usize], &PressOutside),
+        ) {
+            if let Some(outside) = &node.modifiers.press_outside {
+                found(path, outside);
+            }
+            for (index, child) in focus::in_reach(node) {
+                path.push(index);
+                walk(child, path, found);
+                path.pop();
+            }
+        }
+        let mut sent = Vec::new();
+        let layer = chain.first().and_then(|pressed| self.layer_of(pressed));
+        if let Some(root) = &self.root {
+            walk(root, &mut Vec::new(), &mut |path, PressOutside(act)| {
+                if self.layer_of(path) == layer && !chain.iter().any(|pressed| pressed == path) {
+                    sent.push((path.to_vec(), act.clone()));
+                }
+            });
+        }
+        sent
     }
 
     /// Sends `event` to the widget at `path`, coming up from the widget
@@ -1525,7 +1729,7 @@ fn link_tips(nodes: &mut [AccessNode], tips: &[(Vec<usize>, usize)]) {
             None => find_mut(nodes, &|node| node.path.starts_with(element)),
         };
         if let Some(node) = found {
-            node.node.set_described_by(tip);
+            Rc::make_mut(&mut node.node).set_described_by(tip);
         }
     }
 }
@@ -1684,6 +1888,14 @@ fn update(
     }
     node.dirty.merge(dirty);
     node.dirty
+}
+
+/// Whether `event` is the first button of a mouse going down, or a finger
+/// or a pen.
+fn begins_press(event: &Event) -> bool {
+    let Event::Pointer(pointer) = event else { return false };
+    pointer.phase() == PointerPhase::Down
+        && matches!(pointer.button(), None | Some(PointerButton::Primary))
 }
 
 /// Whether `kept` and `offered` are the same commands, in the same order.

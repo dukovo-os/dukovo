@@ -1,0 +1,229 @@
+format = 1
+prefix = "mosaic"
+owner = "component"
+uses = ["preferences", "book"]
+
+[commands.new-game]
+description = "Starts a board with the choices of the home page, of the size that is named or else of the one that is chosen. With a board of more than a minute under way it answers that and does nothing; `replace-game` takes its place."
+args = [{ name = "value", type = "option", of = "board-size" }]
+value = "value"
+bind = { "Ctrl+N" = { none = true } }
+
+[commands.new-today]
+flags = ["not-scriptable"]
+description = "Starts today's board, or asks as [`AppCommand::NewGame`] does."
+
+[commands.replace-game]
+flags = ["always-ask"]
+description = "Starts a board in place of the one under way, which is lost."
+args = [{ name = "value", type = "option", of = "board-size" }]
+value = "value"
+
+[commands.replace]
+flags = ["not-scriptable"]
+description = "Starts the board the person was asked about."
+
+[commands.replace-again]
+flags = ["not-scriptable"]
+description = "Starts this board again, which the person was asked about."
+
+[commands.pause]
+description = "Covers the board, and its clock stands."
+shortcut = ["P"]
+
+[commands.go-home]
+description = "Shows the home page, and keeps the board under way."
+shortcut = ["Escape"]
+
+[commands.go-on]
+flags = ["not-scriptable"]
+description = "Goes on with the board under way."
+
+[commands.go-on-with]
+flags = ["not-scriptable"]
+description = "Goes on with the board under way, which has so many mines left."
+args = [{ name = "mines", type = "i32", description = "The mines without a flag." }]
+
+[commands.go-on-anyway]
+flags = ["not-scriptable"]
+description = "Goes on after a loss, with the mine flagged."
+
+[commands.start-again]
+flags = ["not-scriptable"]
+description = "Starts this board again from its first clearing."
+shortcut = ["Ctrl+R"]
+
+[commands.onward]
+flags = ["not-scriptable"]
+description = "Does what the page's prominent button does."
+shortcut = ["Enter"]
+
+[commands.open]
+description = "Opens tiles of the board, one after another, and answers with the board as it is then. An open number with as many flags around it as it says opens the rest around it. The game counts as played with help from then on."
+args = [{ name = "tiles", type = "list", of = "place", description = "One to fifty tiles." }]
+returns = "table"
+
+[commands.flag]
+description = "Sets a flag on each of these closed tiles, or takes off the one that is there, and answers with the board as it is then. The game counts as played with help from then on."
+args = [{ name = "tiles", type = "list", of = "place", description = "One to fifty tiles." }]
+returns = "table"
+
+[commands.flag-mode]
+flags = ["not-scriptable"]
+description = "Has a press flag and a right press open, or the other way round."
+
+[commands.larger]
+flags = ["not-scriptable"]
+description = "Makes the tiles larger."
+shortcut = ["="]
+
+[commands.smaller]
+flags = ["not-scriptable"]
+description = "Makes the tiles smaller, down to where the board fits."
+shortcut = ["-"]
+
+[commands.show-days]
+flags = ["view"]
+description = "Shows the month's boards, one for everybody each day."
+
+[commands.show-statistics]
+flags = ["view"]
+description = "Shows the best times and what is counted of all games."
+
+[commands.show-pictures]
+flags = ["view"]
+description = "Shows the pictures found."
+
+[commands.how-to-play]
+flags = ["view"]
+description = "Shows how to play."
+shortcut = ["F1"]
+
+[commands.show-preferences]
+flags = ["not-scriptable"]
+description = "Shows the preferences."
+
+[commands.save-picture]
+flags = ["not-scriptable"]
+description = "Saves the picture of a board that is won."
+shortcut = ["Ctrl+S"]
+
+[commands.bring-it-here]
+flags = ["not-scriptable"]
+description = "Brings the board that is in another window here, and shows it."
+
+[commands.understood]
+flags = ["not-scriptable"]
+description = "Goes on after a notice, which the person has read."
+
+[internal.keep-it]
+
+[internal.press]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.hold]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.let-go]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.not-held]
+
+[internal.over]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.long-press]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.move]
+args = [{ name = "across", type = "i8" }, { name = "down", type = "i8" }, { name = "far", type = "bool" }]
+
+[internal.next]
+args = [{ name = "back", type = "bool" }]
+
+[internal.at-ring]
+args = [{ name = "value", type = "act" }]
+value = "value"
+
+[internal.zoom-at]
+args = [{ name = "cell", type = "native" }, { name = "larger", type = "bool" }]
+
+[internal.play-day]
+args = [{ name = "value", type = "date" }]
+value = "value"
+
+[internal.pictured]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.save-to]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.picture-saved]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.book-changed]
+
+[internal.laid]
+args = [{ name = "number", type = "u64" }, { name = "game", type = "native" }]
+
+[internal.laying-is-slow]
+
+[internal.explained]
+args = [{ name = "number", type = "u64" }, { name = "why", type = "native" }]
+
+[internal.answer-is-slow]
+
+[internal.tick]
+
+[internal.show-next]
+
+[internal.spread]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.end-seen]
+
+[internal.looked-at]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[queries.status]
+description = "Which page shows, and how the board under way stands."
+returns = "standing"
+
+[queries.board]
+description = "The board under way or just over, row by row as it is seen."
+returns = { type = "option", of = "table" }
+
+[queries.why]
+description = "Why the board was lost: what could have been known before the last press, and how. Nothing unless a loss shows."
+returns = { type = "option", of = "answer" }
+
+[types.act]
+variants = ["open", "flag", "next"]
+
+[types.answer]
+fields = [{ name = "says", type = "list", of = "string" }, { name = "numbers", type = "list", of = "tile" }, { name = "safe", type = "list", of = "tile" }]
+
+[types.board-size]
+variants = ["small", "medium", "large", "yours"]
+
+[types.place]
+fields = [{ name = "row", type = "u8" }, { name = "column", type = "u8" }]
+
+[types.standing]
+fields = [{ name = "page", type = "string" }, { name = "game", type = "option", of = "string" }, { name = "mines-left", type = "i32" }, { name = "seconds", type = "u64" }, { name = "paused", type = "bool" }, { name = "helped", type = "bool" }, { name = "says", type = "list", of = "string" }]
+
+[types.table]
+fields = [{ name = "rows", type = "list", of = "string" }, { name = "mines-left", type = "i32" }, { name = "status", type = "string" }]
+
+[types.tile]
+fields = [{ name = "row", type = "u8" }, { name = "column", type = "u8" }]

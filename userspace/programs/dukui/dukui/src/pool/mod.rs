@@ -41,7 +41,9 @@ use std::time::Duration;
 pub(crate) use cpu::{BlockingKind, BlockingRules, CpuRules};
 pub(crate) use engine::{Engine, Job, JobId};
 use keeper::Keeper;
-pub(crate) use work::run_loop;
+#[cfg(feature = "testing")]
+pub(crate) use system::thread_cpu;
+pub(crate) use work::{compute, run_loop};
 
 use crate::{Priority, log};
 

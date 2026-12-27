@@ -1,0 +1,224 @@
+format = 1
+prefix = "rubble"
+owner = "component"
+uses = ["preferences", "book", "walls"]
+
+[commands.new-game]
+description = "Starts a game with the choices of the home page: the journey from the chosen level, or the chosen wall. With a game of more than a minute under way it answers that and does nothing; `replace-game` takes its place."
+args = [{ name = "value", type = "option", of = "mode" }]
+value = "value"
+bind = { "Ctrl+N" = { none = true } }
+
+[commands.from-the-start]
+flags = ["not-scriptable"]
+description = "Starts the journey at its first level."
+
+[commands.replace-game]
+flags = ["always-ask"]
+description = "Starts a game in place of the one under way, which is lost."
+args = [{ name = "value", type = "option", of = "mode" }]
+value = "value"
+
+[commands.replace]
+flags = ["not-scriptable"]
+description = "Starts the game the person was asked about."
+
+[commands.pause]
+description = "Pauses the game under way."
+
+[commands.toggle-pause]
+flags = ["not-scriptable"]
+description = "Pauses the game, or goes on with it."
+shortcut = ["P"]
+
+[commands.resume]
+description = "Shows the game under way, paused. The person goes on with it."
+
+[commands.go-home]
+description = "Shows the home page, and keeps the game under way."
+shortcut = ["Escape"]
+
+[commands.go-on]
+flags = ["not-scriptable"]
+description = "Goes on with the game under way."
+
+[commands.play-again]
+flags = ["not-scriptable"]
+description = "Starts the same again after a game."
+
+[commands.start-again]
+flags = ["not-scriptable"]
+description = "Starts this level or wall again from its beginning."
+shortcut = ["Ctrl+R"]
+
+[commands.next-level]
+flags = ["not-scriptable"]
+description = "Goes on with the next level."
+
+[commands.onward]
+flags = ["not-scriptable"]
+description = "Does what the page's prominent button does."
+shortcut = ["Enter"]
+
+[commands.level]
+flags = ["not-scriptable"]
+description = "Chooses the level to start at."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+
+[commands.play-level]
+flags = ["not-scriptable"]
+description = "Starts the journey at this level."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+
+[commands.play-wall]
+flags = ["not-scriptable"]
+description = "Plays one of the person's own walls."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.play-chosen]
+flags = ["not-scriptable"]
+description = "Plays the chosen wall."
+
+[commands.new-wall]
+flags = ["not-scriptable"]
+description = "Begins a wall in the builder."
+
+[commands.change-wall]
+flags = ["not-scriptable"]
+description = "Shows the chosen wall in the builder."
+shortcut = ["F2"]
+
+[commands.copy-file]
+standard = "Copy"
+flags = ["not-scriptable"]
+description = "Puts the chosen wall's file on the clipboard."
+
+[commands.copy-wall]
+flags = ["not-scriptable"]
+description = "Makes a copy of the chosen wall, or of the one in the builder."
+
+[commands.save-wall]
+flags = ["not-scriptable"]
+description = "Saves the chosen wall, or the one in the builder, as a file."
+shortcut = ["Ctrl+S"]
+
+[commands.take-out]
+flags = ["not-scriptable"]
+description = "Takes the chosen wall out. Undo brings it back."
+shortcut = ["Delete"]
+
+[commands.back-to-building]
+flags = ["not-scriptable"]
+description = "Goes back to the wall that was tried."
+
+[commands.open-walls]
+flags = ["not-scriptable"]
+description = "Chooses files with walls."
+shortcut = ["Ctrl+O"]
+
+[commands.open-another]
+flags = ["not-scriptable"]
+description = "Chooses files again after one that could not be opened."
+
+[commands.show-statistics]
+flags = ["view"]
+description = "Shows the best scores and what is counted of all games."
+
+[commands.how-to-play]
+flags = ["view"]
+description = "Shows how to play."
+shortcut = ["F1"]
+
+[commands.show-preferences]
+flags = ["not-scriptable"]
+description = "Shows the preferences."
+
+[commands.show-help]
+flags = ["not-scriptable"]
+description = "Shows the page of preferences that makes playing easier."
+
+[commands.no-help]
+flags = ["not-scriptable"]
+description = "Goes on without help."
+
+[commands.understood]
+flags = ["not-scriptable"]
+description = "Goes on after a notice, which the person has read."
+
+[commands.bring-it-here]
+flags = ["not-scriptable"]
+description = "Brings the game that is in another window here, and shows it."
+
+[commands.new-game-here]
+flags = ["not-scriptable"]
+description = "Starts a game here, in the window that has none."
+
+[internal.keep-it]
+
+[internal.choose-wall]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.save-to]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.was-saved]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.try-it]
+
+[internal.chosen]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.dropped]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.opened]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.were-read]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.close-trouble]
+
+[internal.book-changed]
+
+[internal.shelf-changed]
+
+[internal.happened-around]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.hold]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.moves]
+
+[internal.end-seen]
+
+[internal.frames-late]
+
+[internal.late-said]
+
+[internal.counts]
+args = [{ name = "number", type = "u64" }, { name = "seen", type = "native" }, { name = "loose", type = "option", of = "u32" }]
+
+[internal.stands]
+args = [{ name = "number", type = "u64" }, { name = "game", type = "native" }]
+
+[queries.status]
+description = "Which page shows, and how the game under way stands."
+returns = "standing"
+
+[types.standing]
+fields = [{ name = "page", type = "string" }, { name = "game", type = "option", of = "string" }, { name = "wall", type = "option", of = "string" }, { name = "score", type = "u32" }, { name = "paused", type = "bool" }, { name = "helped", type = "bool" }, { name = "says", type = "list", of = "string" }]

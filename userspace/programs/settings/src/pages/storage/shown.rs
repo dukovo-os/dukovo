@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The cards of the drives, the row of the Trash and the questions, as they
-//! show for what is known.
+//! The cards of the drives, the rows of what Atlas keeps and the questions,
+//! as they show for what is known.
 
 use dukui::Weight;
 use dukui::icon::decorative;
@@ -23,8 +23,10 @@ const CARD: f64 = 290.0;
 /// The icon of a drive, across.
 const DRIVE: f64 = 40.0;
 
-/// The icon of the Trash, across.
-const TRASH: f64 = 20.0;
+/// The icon of what Atlas keeps, across, and the least room for the button of
+/// its row.
+const SMALL: f64 = 20.0;
+const ACT: f64 = 90.0;
 
 /// How high the bar of a drive's room is.
 const BAR: f64 = 11.0;
@@ -47,7 +49,10 @@ pub(super) fn page(storage: &Storage) -> Element<StorageCommand> {
         .iter()
         .map(|drive| drive_card(storage, drive).key(drive.said.device.clone()));
     let keeps = title(t!("storage-keeps"), TextStyle::body().weight(Weight::Semibold), 2);
-    col![trouble, grid_auto(CARD, cards).spacing(BETWEEN), keeps, trash(storage)]
+    let line = |row| Ground::Line.under(row);
+    let kept = col![line(trash(storage)), line(pictures(storage)), index(storage)];
+    let kept = Ground::Card.under(kept.spacing(0.0));
+    col![trouble, grid_auto(CARD, cards).spacing(BETWEEN), keeps, kept]
         .spacing(Space::Unrelated)
         .dialog(storage.question.as_ref().and_then(|question| dialog(storage, question)))
 }
@@ -57,9 +62,9 @@ fn picture(name: &str, points: f64) -> Element<StorageCommand> {
     decorative(name).width(Length::Fixed(points)).height(Length::Fixed(points))
 }
 
-/// The card that has `its` parts beside each other.
+/// `its` parts beside each other, with room around them.
 fn flat(its: Element<StorageCommand>) -> Element<StorageCommand> {
-    Ground::Card.under(its.spacing(BETWEEN).align(Align::Center).padding(BETWEEN))
+    its.spacing(BETWEEN).align(Align::Center).padding(BETWEEN)
 }
 
 fn units(storage: &Storage) -> Units {
@@ -94,7 +99,7 @@ fn drive_card(storage: &Storage, drive: &Drive) -> Element<StorageCommand> {
         uses,
     ];
     let below = below.spacing(Space::Tight).width(Length::Fill);
-    flat(row![picture(drive.icon(), DRIVE), below])
+    Ground::Card.under(flat(row![picture(drive.icon(), DRIVE), below]))
 }
 
 /// How full `drive` is, amber when it is nearly full; nothing while its room
@@ -151,7 +156,37 @@ fn trash(storage: &Storage) -> Element<StorageCommand> {
         (None, Phase::Refused(_)) => button(StorageCommand::Again),
         _ => button(StorageCommand::Empty),
     };
-    flat(row![picture(icon, TRASH), below, size, act.min_width(90.0)])
+    flat(row![picture(icon, SMALL), below, size, act.min_width(ACT)])
+}
+
+/// The row of something that is made again after it was cleared, which takes
+/// so many `bytes`, if that is known.
+fn made_again(
+    icon: &str,
+    (name, line): (Text, Text),
+    bytes: Option<u64>,
+    (command, called): (StorageCommand, Text),
+    units: Units,
+) -> Element<StorageCommand> {
+    let below = col![text(name), text(line).caption()].spacing(Space::Tight);
+    let size = bytes.map(|bytes| text(names::size(bytes, units)).single_line());
+    let act = button(command).accessible_name(called).min_width(ACT);
+    flat(row![picture(icon, SMALL), below.width(Length::Fill), size, act])
+}
+
+/// The small pictures that docd keeps.
+fn pictures(storage: &Storage) -> Element<StorageCommand> {
+    let act = (StorageCommand::ClearPictures, t!("keeps-clear-pictures"));
+    let words = (t!("keeps-pictures"), t!("keeps-pictures-line"));
+    made_again("image-x-generic", words, storage.pictures, act, units(storage))
+}
+
+/// The index of the files.
+fn index(storage: &Storage) -> Element<StorageCommand> {
+    let act = (StorageCommand::ClearIndex, t!("keeps-clear-index"));
+    let words = (t!("keeps-index"), t!("keeps-index-line"));
+    let bytes = storage.index.as_ref().map(|index| index.bytes);
+    made_again("edit-find", words, bytes, act, units(storage))
 }
 
 /// What is asked; nothing about a drive that is gone by now.

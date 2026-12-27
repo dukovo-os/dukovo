@@ -394,6 +394,8 @@ pub(crate) fn polled_by(object: &Object, each: &mut dyn FnMut(&Polled)) {
                 each(crate::fs::device_changes::SUPPLIES.polled());
             } else if file.is_ipmi() {
                 each(&crate::fs::ipmi::POLLED);
+            } else if file.still_image().is_some() {
+                each(&crate::fs::still_image::POLLED);
             // The kernel's own files (ADR 0613).
             } else if let Some(counter) = file.counter() {
                 each(counter.polled());
@@ -546,6 +548,8 @@ fn file_events(file: &FileObject) -> u16 {
         crate::fs::device_changes::SUPPLIES.events(file)
     } else if file.is_ipmi() {
         crate::fs::ipmi::events(file)
+    } else if let Some(opened) = file.still_image() {
+        crate::fs::still_image::events(opened)
     // The kernel's own files (ADR 0613).
     } else if let Some(counter) = file.counter() {
         counter.events()

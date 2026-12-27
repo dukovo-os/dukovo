@@ -4,6 +4,7 @@
 //! A docd that a test plays: it hears what is asked and answers what the
 //! test says, one line at a time.
 
+use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -12,7 +13,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use file_work::ask::{Answer, Answered, Ask, Asked, Hello, VERSION};
-use file_work::lines;
+use file_work::inside::{self, Picture};
+use file_work::{lines, wire};
+use sysapi::memory::MemoryFile;
 use sysapi::poll::wait_readable;
 
 use super::Docd;
@@ -63,6 +66,17 @@ impl Played {
 
     pub(crate) fn answer(&mut self, id: u32, answer: Answer) {
         self.say(&Answered { id, answer });
+    }
+
+    /// Answers with a picture of so many pixels, all of one `color`.
+    pub(crate) fn answer_picture(&mut self, id: u32, (width, height): (u32, u32), color: [u8; 4]) {
+        let mut memory = File::from(MemoryFile::new().and_then(MemoryFile::into_fd).unwrap());
+        memory.write_all(&color.repeat((width * height) as usize)).unwrap();
+        let picture = Picture { width, height, frames: Vec::new() };
+        let answer = Answer::Inside(inside::Answer::Picture(picture));
+        let mut line = Vec::new();
+        lines::write(&mut line, &Answered { id, answer }).unwrap();
+        wire::send(self.stream.as_ref().unwrap(), &line, &[memory.as_fd()]).unwrap();
     }
 
     /// Ends, as after a crash. The next connection is another docd's.

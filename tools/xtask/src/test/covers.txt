@@ -52,6 +52,21 @@ app-data userspace/programs/systools/src/bundles/ userspace/programs/systools/sr
 app-data userspace/programs/systools/src/snap.rs kernel/fs/btrfs/ kernel/fs/vfs/
 app-data userspace/programs/actions/ userspace/programs/actionsd/ userspace/programs/consent/
 app-data userspace/programs/nukesh/src/typed.rs userspace/programs/windowd/src/consent/
+atlas-apps userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-types/
+atlas-apps userspace/programs/file-kit/ userspace/programs/file-work/ userspace/programs/file-job/
+atlas-apps userspace/programs/launchers/ userspace/programs/uninstall/ userspace/programs/manifest/
+atlas-apps userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-platform/
+atlas-apps userspace/programs/dukui/dukui-test/ userspace/programs/sdk/app-build/
+atlas-apps userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/
+atlas-apps userspace/programs/systools/src/open/ userspace/programs/windowd/
+atlas-desktop userspace/programs/desktopd/ userspace/programs/atlas/ userspace/programs/docd/
+atlas-desktop userspace/programs/file-kit/ userspace/programs/file-work/ userspace/programs/file-job/
+atlas-client userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
+atlas-client userspace/programs/file-kit/ userspace/programs/file-work/ userspace/programs/launchers/
+atlas-client userspace/programs/systools/src/bundled/ userspace/programs/systools/src/started_by.rs
+atlas-client userspace/programs/actionsd/ userspace/programs/window-test/ userspace/launchers/
+atlas-client userspace/programs/dukui/dukui/src/launch/ userspace/programs/dukui/dukui/src/host/
+atlas-client tools/xtask/src/bundles/system.rs
 atlas-drives userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/at_screen.rs
 atlas-drives userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/eject.rs
 atlas-drives userspace/programs/systools/src/findmnt.rs userspace/programs/sysapi/src/watch.rs
@@ -75,6 +90,31 @@ atlas-settings userspace/programs/systools/src/authd/file_service.rs
 atlas-settings userspace/programs/desktopd/src/super_menu.rs userspace/programs/desktopd/src/files/
 atlas-settings userspace/programs/desktopd/src/panels/super_menu/ userspace/launchers/
 atlas-settings userspace/programs/desktop-reader/ userspace/programs/reading/
+atlas-sharing userspace/programs/atlas/src/sharing/ userspace/programs/file-kit/
+atlas-sharing userspace/programs/file-job/src/engine/rights.rs userspace/programs/file-work/
+atlas-sharing userspace/programs/docd/ userspace/programs/acl/
+atlas-sharing userspace/programs/systools/src/authd/everyone.rs
+atlas-sharing userspace/programs/systools/src/share.rs userspace/programs/systools/src/share/
+atlas-find userspace/programs/findd/ userspace/programs/finding/ userspace/programs/docd/src/finder.rs
+atlas-find userspace/programs/systools/src/search.rs userspace/programs/settings-file/src/files.rs
+atlas-inside userspace/programs/file-worker/ userspace/programs/file-inside/
+atlas-inside userspace/programs/file-versions/ userspace/programs/docd/src/looks.rs
+atlas-inside userspace/programs/docd/src/looks/ userspace/programs/sysapi/src/walls.rs
+atlas-inside userspace/programs/atlas/ userspace/programs/file-job/
+atlas-inside userspace/launchers/preview.toml
+atlas-network userspace/programs/remote-files/ userspace/programs/folder-server/
+atlas-network userspace/programs/sftp/ userspace/programs/smb/ userspace/programs/nfs/
+atlas-network userspace/programs/smbd/ userspace/programs/nfsd/ userspace/programs/sshd/
+atlas-network userspace/programs/atlas/ userspace/programs/file-kit/src/network/
+atlas-network userspace/programs/file-work/src/network.rs userspace/programs/file-work/src/network/
+atlas-network userspace/programs/systools/src/discoverd.rs userspace/programs/systools/src/discoverd/
+atlas-network userspace/programs/systools/src/share.rs userspace/programs/systools/src/share/
+atlas-network userspace/posix/nastest.c
+atlas-phone userspace/programs/phone-files/ userspace/programs/folder-server/
+atlas-phone userspace/programs/systools/src/authd/served.rs userspace/programs/systools/src/authd/served/
+atlas-phone userspace/programs/systools/src/signin/served.rs userspace/programs/systools/src/at_screen.rs
+atlas-phone kernel/drivers/usb/src/image.rs kernel/drivers/usb/src/image/ kernel/radix/src/usb/image.rs
+atlas-phone kernel/radix/src/fs/still_image.rs
 atlas-small userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
 atlas-small userspace/programs/file-kit/
 atlas-troubles userspace/programs/docd/ userspace/programs/file-job/
@@ -434,6 +474,10 @@ cloud-config userspace/programs/systools/src/rdisk.rs userspace/programs/systool
 cloud-config userspace/programs/systools/src/netd.rs
 cloud-metadata userspace/programs/systools/src/cloud.rs userspace/programs/systools/src/cloud/
 cloud-metadata userspace/defaults/spark/services/cloud-setup.toml
+code-service userspace/programs/code-parser/ userspace/programs/coded/ userspace/programs/code-test/
+code-service userspace/programs/dukui/dukui-code/ userspace/programs/dukui/dukui-code-protocol/
+code-service userspace/programs/dukui/dukui/src/document/ userspace/programs/sysapi/src/walls.rs
+code-service userspace/defaults/spark/services/coded.toml
 console-access kernel/lib/fbcon/ tools/xtask/src/screen.rs userspace/defaults/console/
 console-access userspace/programs/consoled/ userspace/programs/systools/src/reader.rs
 console-screens kernel/lib/display/ kernel/radix/src/display/ kernel/drivers/virtio/ userspace/programs/display/
@@ -786,6 +830,13 @@ dukui-window kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkey
 dukui-window userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
 dukui-window userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
 dukui-window tools/xtask/src/userspace.rs tools/xtask/src/app.rs tools/xtask/src/bundles.rs userspace/programs/dukui/dukui-tool/ userspace/programs/sdk/app-build/ userspace/programs/dukui/dukui-driver/ tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
+dukui-documents userspace/programs/dukui/ userspace/programs/docd/ userspace/programs/file-work/ userspace/programs/file-kit/
+dukui-documents userspace/programs/sdk/samples/markdown/ userspace/programs/sdk/app-build/ userspace/programs/windowd/
+dukui-documents userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
+dukui-documents userspace/programs/systools/src/bundles/ userspace/programs/systools/src/open.rs userspace/programs/systools/src/open/
+dukui-documents userspace/programs/systools/src/trash.rs userspace/programs/systools/src/trash/
+dukui-documents tools/xtask/src/app.rs tools/xtask/src/bundles.rs tools/xtask/src/userspace.rs
+dukui-documents tools/xtask/src/test/cases/dukui-documents.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 dukui-frames userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 dukui-frames userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 dukui-frames kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
@@ -830,6 +881,13 @@ dukui-widgets kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xke
 dukui-widgets userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
 dukui-widgets userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
 dukui-widgets tools/xtask/src/userspace.rs tools/xtask/src/test/cases/dukui-widgets.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
+dukui-game-canvas userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
+dukui-game-canvas userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+dukui-game-canvas kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+dukui-game-canvas kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ userspace/programs/window-frame/
+dukui-game-canvas userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
+dukui-game-canvas userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
+dukui-game-canvas tools/xtask/src/userspace.rs tools/xtask/src/test/cases/dukui-game-canvas.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 dukui-gallery userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 dukui-gallery userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 dukui-gallery kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
@@ -837,6 +895,13 @@ dukui-gallery kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xke
 dukui-gallery userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
 dukui-gallery userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
 dukui-gallery tools/xtask/src/userspace.rs tools/xtask/src/test/cases/dukui-gallery.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
+window-tabs userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
+window-tabs userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+window-tabs kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+window-tabs kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ userspace/programs/window-frame/
+window-tabs userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
+window-tabs userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
+window-tabs tools/xtask/src/userspace.rs tools/xtask/src/test/cases/window-tabs.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 dukui-reader-v2 userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs
 dukui-reader-v2 userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/consoled/ userspace/programs/window-protocols/
 dukui-reader-v2 userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
@@ -1231,6 +1296,11 @@ ollama userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/s
 ollama userspace/programs/systools/src/bundles/ userspace/programs/systools/src/authd.rs
 ollama ports/mlibc/
 oom kernel/mm/
+open-files userspace/launchers/nano.toml userspace/types/ userspace/programs/file-types/
+open-files userspace/programs/docd/ userspace/programs/launchers/ userspace/programs/manifest/
+open-files userspace/programs/systools/src/bundled/openers.rs
+open-files userspace/programs/systools/src/bundles/openers.rs
+open-files userspace/programs/systools/src/open.rs userspace/programs/systools/src/open/
 open-webui ports/open-webui/ wheels/ tools/xtask/src/wheels.rs tools/xtask/src/wheels/
 open-webui tools/xtask/src/python_packages.rs tools/xtask/src/python_packages/
 open-webui tools/xtask/src/bundles.rs tools/xtask/src/bundles/ tools/xtask/src/licenses.rs
@@ -1582,6 +1652,7 @@ smep kernel/arch/
 snapshots kernel/fs/btrfs/ kernel/radix/src/user/files.rs ports/mlibc/ ports/uutils-coreutils/
 snapshots userspace/defaults/snap.toml userspace/defaults/spark/services/snap.toml userspace/spark/
 snapshots userspace/programs/systools/src/snap.rs userspace/programs/systools/src/snap/
+snapshots userspace/programs/file-versions/ userspace/programs/sysapi/src/subvolume.rs
 snapshots userspace/programs/systools/src/subvolume.rs userspace/programs/systools/src/bundles.rs
 sockets kernel/net/ userspace/sockets/
 spark userspace/hello/
@@ -1630,6 +1701,14 @@ storage-uas kernel/fs/block/ userspace/storage/
 storage-usb kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/
 storage-usb kernel/fs/block/ userspace/storage/
 swap kernel/mm/ userspace/posix/swaptest.c userspace/programs/systools/src/swap.rs
+text-editor userspace/programs/text/ userspace/programs/dukui/dukui/src/controls/field/ userspace/programs/dukui/dukui-code/
+text-editor userspace/programs/dukui/dukui/src/launch/ userspace/programs/dukui/dukui/src/file/ userspace/programs/file-kit/
+text-editor userspace/programs/launchers/ userspace/launchers/ userspace/programs/systools/src/open.rs userspace/programs/systools/src/open/
+text-editor userspace/programs/windowd/ tools/xtask/src/bundles/system.rs
+text-system-file userspace/programs/docd/ userspace/programs/file-work/ userspace/programs/file-job/
+text-system-file userspace/programs/systools/src/authd/ userspace/programs/systools/src/authd.rs
+text-system-file userspace/programs/systools/src/servicefiles.rs userspace/programs/sessiond/
+text-system-file userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-test/
 timers userspace/programs/systools/src/timerd.rs userspace/programs/systools/src/timerd/
 timers userspace/spark/tests/services/timers/ userspace/programs/manifest/
 timers userspace/defaults/spark/services/timerd.toml userspace/programs/systools/src/service.rs

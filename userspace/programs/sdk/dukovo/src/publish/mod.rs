@@ -232,6 +232,10 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
         }
         None => {
             let staged = made(env, &site, before.as_deref())?;
+            // Packing brings `commands/` up to date with the code, and the
+            // version is of what is committed.
+            let (project, publish) = published(folder)?;
+            commit_of(&git, &project, &publish, None)?;
             let pictures = staged.builds.join(page::PICTURES);
             (staged.folder, staged.builds, pictures)
         }

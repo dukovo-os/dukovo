@@ -30,6 +30,8 @@ unwritten = [
     "IntoMenuSource", "KeepVisible", "Kept", "MenuCommand",
     # clipboard
     "OwnKind",
+    # files: what a start page and `cx.open_document` take
+    "StartCommand", "ToOpen",
     # widgets
     "Bar", "Field", "NumberField",
     # lists
@@ -49,10 +51,66 @@ unwritten = [
     "Arg",
 ]
 
+# Macros that make an element, which their declarations do not say.
+elements = [
+    "button_row!", "col!", "command_bar!", "form!", "menu_bar!", "row!", "section!",
+    "split!", "stack!", "status_bar!", "wrap!",
+]
+
+# Traits whose methods an app calls and never writes.
+called = ["IntoElement"]
+
 words = """
 Every public name of the SDK, with what it does, an example and how it is
 declared. Search finds each by its name, and by the name of anything on its page.
 """
+
+# What people who know another kit look for, beside the name that has it here.
+[other-names]
+avatar = ["profile picture"]
+button = ["push button"]
+busy = ["spinner", "loading", "indeterminate progress"]
+calendar = ["date picker"]
+canvas = ["custom drawing", "painting"]
+card = ["panel", "group box"]
+choice = ["radio button", "dropdown", "drop-down", "combo box", "select", "picker", "segmented control"]
+choices = ["check boxes", "multi select"]
+"col!" = ["column", "vstack", "vertical box"]
+combo_field = ["autocomplete", "editable combo box", "suggestions"]
+"command_bar!" = ["toolbar", "ribbon"]
+"context_menu!" = ["right-click menu", "popup menu"]
+dialog = ["modal", "alert", "message box", "popup"]
+disclosure = ["accordion", "expander", "collapsible"]
+grid_auto = ["responsive grid"]
+grid_list = ["collection view", "icon view", "tiles"]
+info_bar = ["banner", "snackbar", "toast", "inline message"]
+link = ["hyperlink"]
+list = ["list view", "list box", "lazy column", "virtual list"]
+meter = ["gauge", "level indicator"]
+nav_pane = ["sidebar", "navigation view", "drawer"]
+Notification = ["toast"]
+number_field = ["spin box", "numeric input"]
+pages = ["navigation stack", "router"]
+popover_button = ["popover", "flyout"]
+progress = ["progress bar"]
+ring = ["spinner", "loading"]
+"row!" = ["hstack", "horizontal box"]
+Shared = ["observable", "store", "signal", "provider"]
+slider = ["range input", "track bar"]
+spacer = ["flexible space"]
+split_button = ["drop-down button"]
+"stack!" = ["zstack", "overlay"]
+status_page = ["empty state", "placeholder page"]
+stepper = ["spin button", "counter"]
+table = ["data grid"]
+tabs = ["tab view", "notebook"]
+text = ["label"]
+text_area = ["multiline text", "text box"]
+text_field = ["text input", "text box", "entry", "line edit"]
+toggle = ["check box", "checkbox", "switch"]
+token_field = ["tags", "chips"]
+tree = ["tree view", "outline"]
+"wrap!" = ["flow layout", "flex wrap"]
 
 [[group]]
 title = "Apps and components"
@@ -71,9 +129,36 @@ from = [
     "dukui/dukui/src/origin.rs",
     "dukui/dukui/src/part.rs",
     "dukui/dukui/src/restore.rs",
+    "dukui/dukui/src/shows.rs",
     "dukui/dukui/src/stored.rs",
 ]
 also = ["Stored", "Settings", "library", "allow"]
+
+[[group.topic]]
+title = "Starting an app"
+names = [
+    "App", "part!", "Part", "Declare", "DUKUI", "Opened", "Origin", "Version", "ClientName",
+    "library!", "can_show_windows",
+]
+
+[[group.topic]]
+title = "What a window shows"
+names = ["Component", "Element", "IntoElement", "memo", "Cx"]
+
+[[group.topic]]
+title = "State that windows share"
+names = ["Model", "ModelCx", "Shared", "Read"]
+
+[[group.topic]]
+title = "What is kept between two runs"
+names = [
+    "Stored", "Settings", "StoredFile", "StoredStatus", "stored_status", "Restore",
+    "data_folder", "cache_folder",
+]
+
+[[group.topic]]
+title = "When something fails"
+names = ["Error", "Result", "#[dukui::allow]", "TrimLevel", "VersionError"]
 
 [[group]]
 title = "Commands"
@@ -90,11 +175,69 @@ from = [
     "dukui/dukui-macros/",
 ]
 
+[[group.topic]]
+title = "Writing commands"
+names = ["Commands", "Command", "CommandArg", "Choices", "ActsOn", "Uses", "Returns"]
+
+[[group.topic]]
+title = "Whether a command can be used"
+names = ["CommandState"]
+
+[[group.topic]]
+title = "Commands that every app knows"
+names = ["Standard", "StandardGroup"]
+
+[[group.topic]]
+title = "What followed a command"
+names = ["Changed", "NewId", "SendError"]
+
+[[group.topic]]
+title = "Permissions, as `uses(..)` names them"
+names = [
+    "NETWORK_OUTBOUND", "NETWORK_LOCAL", "DEVICE_CAMERA", "DEVICE_MICROPHONE", "LOCATION",
+    "SCREEN_CAPTURE", "LINK_OPEN", "PRINT", "SHARE", "MAIL_SEND", "MESSAGES_SEND",
+    "SENDING", "SYSTEM_ELEVATE", "ALWAYS_ASKED",
+]
+
 [[group]]
 title = "Widgets"
 at = "widgets"
 words = "What a person presses, types in, chooses from and reads."
 from = ["dukui/dukui/src/controls/", "dukui/dukui/src/popover.rs"]
+
+[[group.topic]]
+title = "Buttons and links"
+names = ["button", "link", "popover_button", "disclosure", "next_keys"]
+
+[[group.topic]]
+title = "Text to read"
+names = ["text", "avatar", "avatar_stack", "swatch", "keys_label", "status_page"]
+
+[[group.topic]]
+title = "Text to write"
+names = [
+    "text_field", "text_area", "text_editor", "search_field", "password_field",
+    "combo_field", "token_field",
+]
+
+[[group.topic]]
+title = "Values to set"
+names = ["toggle", "choice", "choices", "slider", "stepper", "number_field", "calendar"]
+
+[[group.topic]]
+title = "How far something is"
+names = ["progress", "busy", "ring", "meter"]
+
+[[group.topic]]
+title = "Ways through an app"
+names = [
+    "tabs", "tab", "nav_pane", "nav_pane_within", "nav_item", "nav_group", "nav_section",
+    "pages", "Page", "breadcrumb", "Crumb",
+]
+
+[[group.topic]]
+title = "Groups of controls"
+names = ["form!", "section!", "card"]
 
 [[group]]
 title = "Menus and bars"
@@ -102,11 +245,53 @@ at = "menus"
 words = "Where an app's commands are shown beside its content: menus, command bars and what a window says of itself."
 from = ["dukui/dukui/src/controls/menu/", "dukui/dukui/src/controls/bars/"]
 
+[[group.topic]]
+title = "Menus"
+names = [
+    "menu_bar!", "menu!", "submenu!", "context_menu!", "menu_button", "split_button",
+    "PopupButton",
+]
+
+[[group.topic]]
+title = "What a menu holds"
+names = [
+    "item", "check_item", "radio_item", "radio_items", "radio_items_of", "heading",
+    "separator", "icon_row",
+]
+
+[[group.topic]]
+title = "Menus that are ready made"
+names = ["file!", "edit!", "format!", "view!", "window!", "help!"]
+
+[[group.topic]]
+title = "Bars of a window"
+names = ["command_bar!", "info_bar", "InfoKind", "status_bar!"]
+
 [[group]]
 title = "Lists, tables and trees"
 at = "lists"
 words = "Many things of one kind, with what is chosen among them, sorted, moved and shown only as far as they are seen."
 from = ["dukui/dukui/src/collection/", "dukui/dukui/src/sorted/"]
+
+[[group.topic]]
+title = "Views of many items"
+names = ["list", "table", "table_column", "tree", "grid_list", "column_browser", "browser_column"]
+
+[[group.topic]]
+title = "What the person selected"
+names = ["Selection", "SelectionChange", "Selecting"]
+
+[[group.topic]]
+title = "Order and columns"
+names = ["Sorted", "Sort", "Sorts", "ColumnLayout", "MOST_SORTS", "table_copy"]
+
+[[group.topic]]
+title = "Rows"
+names = ["row_edit", "RowState", "Move", "Place", "TreeChildren"]
+
+[[group.topic]]
+title = "What is in view"
+names = ["Visible", "ScrollMark", "MarkKind", "GridColumns", "GridFlow"]
 
 [[group]]
 title = "Layout"
@@ -119,11 +304,50 @@ from = [
     "dukui/dukui-render/src/geometry",
 ]
 
+[[group.topic]]
+title = "Putting things beside each other"
+names = ["row!", "col!", "wrap!", "stack!", "grid", "grid_auto", "button_row!", "spacer"]
+
+[[group.topic]]
+title = "Room and size"
+names = ["Space", "Length", "Align", "Gap", "Anchor"]
+
+[[group.topic]]
+title = "Panes and scrolling"
+names = ["split!", "pane", "scroll", "ScrollPosition", "layout::Edge", "Snap"]
+
+[[group.topic]]
+title = "Layouts that follow the room"
+names = ["adaptive", "responsive", "Room"]
+
+[[group.topic]]
+title = "A layout of your own"
+names = ["layout", "Layout", "Children", "Constraints"]
+
+[[group.topic]]
+title = "Shapes and places"
+names = [
+    "Point", "Size", "Rect", "RoundedRect", "Circle", "Line", "Path", "Vector", "Transform",
+    "render::Transform", "Shape",
+]
+
 [[group]]
 title = "Windows and dialogs"
 at = "windows"
 words = "An app's windows, the questions it asks in them, and the system's own dialogs."
 from = ["dukui/dukui/src/window.rs", "dukui/dukui/src/dialog/", "dukui/dukui/src/chooser.rs"]
+
+[[group.topic]]
+title = "Windows"
+names = ["Window", "IntoWindow", "WindowKind", "WindowId", "WindowKey", "Tabbing"]
+
+[[group.topic]]
+title = "Questions"
+names = ["dialog", "Dialog", "task_dialog", "sheet"]
+
+[[group.topic]]
+title = "Choosing files and folders"
+names = ["FileRequest", "FolderRequest", "OpenOne", "OpenMany", "SaveAs"]
 
 [[group]]
 title = "Words and languages"
@@ -138,17 +362,71 @@ from = [
 ]
 also = ["t", "Reason"]
 
+[[group.topic]]
+title = "The words of an app"
+names = ["t!", "Text", "Reason", "Catalog", "Translations"]
+
+[[group.topic]]
+title = "How text looks"
+names = ["TextStyle", "Weight", "TextAlign", "Truncate"]
+
+[[group.topic]]
+title = "The order and the finding of names"
+names = ["compare", "contains", "SortKey"]
+
+[[group.topic]]
+title = "Languages"
+names = ["Direction", "direction_of", "Numerals", "Composition", "check", "check_folder"]
+
 [[group]]
 title = "Numbers and formats"
 at = "formats"
 words = "Numbers, money, sizes, names and dates as each person writes them."
 from = ["dukui/dukui/src/format", "dukui/dukui/src/number/"]
 
+[[group.topic]]
+title = "Numbers and money"
+names = [
+    "number", "NumberStyle", "NumberFormat", "percent", "bytes", "in_words", "Currency",
+    "Decimal", "decimal_point",
+]
+
+[[group.topic]]
+title = "Dates and times"
+names = [
+    "date", "time", "time_with_seconds", "relative", "duration", "weekday", "month_day",
+    "long_month_day", "month_year", "DateStyle", "DurationStyle", "Width",
+]
+
+[[group.topic]]
+title = "People's names"
+names = ["person_name", "PersonName", "NameStyle"]
+
+[[group.topic]]
+title = "What a field takes"
+names = ["Number", "NumberError", "ParseDecimalError"]
+
 [[group]]
 title = "Dates and times"
 at = "time"
 words = "Days, times and time zones, and how the person has them shown."
 from = ["dukui/dukui/src/time"]
+
+[[group.topic]]
+title = "Now"
+names = ["now", "today", "Frame", "FrameTime"]
+
+[[group.topic]]
+title = "Days and times"
+names = ["Date", "Time", "DateTime", "Weekday", "TimeZone"]
+
+[[group.topic]]
+title = "How the person has them shown"
+names = ["time_settings", "HourCycle", "Measurement", "Temperature"]
+
+[[group.topic]]
+title = "When something fails"
+names = ["DateTimeError", "ParseError"]
 
 [[group]]
 title = "Colors and style"
@@ -161,6 +439,18 @@ from = [
     "dukui/dukui-render/src/gradient",
 ]
 also = ["Scheme"]
+
+[[group.topic]]
+title = "Colors of the theme"
+names = ["Token", "Scheme", "NamedColor"]
+
+[[group.topic]]
+title = "Colors of your data"
+names = ["Color", "DataColor", "ColorSpace", "Gradient", "ColorError"]
+
+[[group.topic]]
+title = "The look of an element"
+names = ["Border", "Corner", "Elevation", "Outline", "ControlSize"]
 
 [[group]]
 title = "Pictures and drawing"
@@ -175,6 +465,54 @@ from = [
     "dukui/dukui-render/",
 ]
 
+[[group.topic]]
+title = "Pictures and icons"
+names = [
+    "image", "ImageSource", "Image", "Fit", "icon", "decorative", "decorative_or",
+    "retry_button", "ImageFailure", "ImageError",
+]
+
+[[group.topic]]
+title = "Drawing by hand"
+names = [
+    "canvas", "CanvasCx", "Painter", "Paint", "StrokeStyle", "Cap", "Join", "Shadow",
+    "BlendMode", "Mask",
+]
+
+[[group.topic]]
+title = "What a person does on a canvas"
+names = ["CanvasGesture", "double_tap_at", "pen_gesture", "CanvasNode"]
+
+[[group.topic]]
+title = "Pictures of your own"
+names = [
+    "picture", "PictureOptions", "Background", "PixelFormat", "Alpha", "Profile",
+    "ImageKind", "Static",
+]
+
+[[group.topic]]
+title = "Drawing with the graphics card"
+names = ["Vulkan", "FrameImage"]
+
+[[group]]
+title = "Printing"
+at = "printing"
+words = "Pages that a person prints or saves as a PDF, from a document, a table, a picture, a view or a job of your own."
+from = ["dukui/dukui/src/print/", "dukui/dukui/src/pdf.rs"]
+also = ["Tag"]
+
+[[group.topic]]
+title = "What is printed"
+names = ["PrintJob", "View", "print::Text", "Table", "Picture", "pdf::write"]
+
+[[group.topic]]
+title = "Paper and pages"
+names = ["Paper", "Orientation", "PageText", "Tag"]
+
+[[group.topic]]
+title = "How it ended"
+names = ["PrintOutcome", "pdf::Error"]
+
 [[group]]
 title = "Motion and feedback"
 at = "motion"
@@ -184,6 +522,14 @@ from = [
     "dukui/dukui/src/feedback.rs",
     "dukui/dukui-render/src/motion.rs",
 ]
+
+[[group.topic]]
+title = "Things that move"
+names = ["Transition", "Motion", "Spring", "ease"]
+
+[[group.topic]]
+title = "What is heard and felt"
+names = ["Sound", "Haptic", "Feedback"]
 
 [[group]]
 title = "Keys, pointers and touch"
@@ -195,6 +541,25 @@ from = [
     "dukui/dukui-platform/",
 ]
 
+[[group.topic]]
+title = "Keys"
+names = ["Key", "KeyCode", "KeyEvent", "KeyPhase", "Keys", "KeySet", "widget::Modifiers", "Named"]
+
+[[group.topic]]
+title = "The mouse, the finger and the pen"
+names = [
+    "PointerEvent", "PointerPhase", "PointerKind", "PointerButton", "PointerButtons",
+    "PointerSample", "PointerId", "CursorShape",
+]
+
+[[group.topic]]
+title = "Pens and tablets"
+names = ["PenGesture", "PadEvent", "PadControl", "Tool", "Tilt"]
+
+[[group.topic]]
+title = "What a field takes"
+names = ["Content", "Capitalize", "SubmitLabel"]
+
 [[group]]
 title = "Accessibility"
 at = "access"
@@ -204,8 +569,42 @@ from = ["dukui/dukui/src/access.rs"]
 [[group]]
 title = "Files and documents"
 at = "files"
-words = "The files a person gives an app, and a text document that keeps its undo."
+words = "The files a person gives an app, documents that save themselves, and a text that keeps its undo."
 from = ["dukui/dukui/src/file", "dukui/dukui/src/document/", "dukui/dukui/src/restore/"]
+
+[[group.topic]]
+title = "Files"
+names = [
+    "FileRef", "FileHandle", "FileInfo", "Files", "FileKind", "RelativePath", "FileToken",
+    "Access", "FileChange",
+]
+
+[[group.topic]]
+title = "A file of the system's"
+names = [
+    "SystemFile", "FileSaving", "NeverSaved", "FileCheck", "FileMistake", "NotChecked",
+    "SavedAsAdministrator", "NotSaved",
+]
+
+[[group.topic]]
+title = "Documents"
+names = [
+    "Document", "DocumentReader", "DocumentWriter", "Doc", "DocState", "Autosave",
+    "Package", "PackageWriter", "StartPage", "recent_documents", "RecentDocument", "Loaded",
+    "doc_changes", "DocChange", "doc_states", "DocRead", "StartCommand", "ToOpen",
+]
+
+[[group.topic]]
+title = "A text with its undo"
+names = ["TextDocument", "Edit", "EditKind", "DocEdit", "EditError"]
+
+[[group.topic]]
+title = "Letters in a file"
+names = ["Encoding", "LegacyEncoding", "LineEnding", "Decoded", "Unencodable"]
+
+[[group.topic]]
+title = "When something fails"
+names = ["FileError", "DocumentError", "READ_MOST"]
 
 [[group]]
 title = "Clipboard and dragging"
@@ -217,6 +616,14 @@ from = [
     "dukui/dukui/src/drag/",
     "dukui/dukui/src/carried.rs",
 ]
+
+[[group.topic]]
+title = "Copying and pasting"
+names = ["clipboard", "ClipboardData", "DataKind", "PasteError", "SECRET_EXPIRY"]
+
+[[group.topic]]
+title = "Dragging"
+names = ["DragData", "DropData", "DropOffer", "DropOperation", "Carried", "drag_stack"]
 
 [[group]]
 title = "The system"
@@ -234,18 +641,77 @@ from = [
     "dukui/dukui/src/deferred.rs",
 ]
 
+[[group.topic]]
+title = "Notifications"
+names = [
+    "Notification", "NotificationKey", "NotificationEvent", "NotifyAt", "Recurrence",
+    "Urgency", "LockScreen",
+]
+
+[[group.topic]]
+title = "Permissions"
+names = ["permission", "PermissionKind", "PermissionRequest", "ReasonedRequest", "PermissionState"]
+
+[[group.topic]]
+title = "The computer"
+names = [
+    "supports", "Feature", "power", "PowerSource", "Thermal", "network", "Connectivity",
+    "idiom", "Idiom", "SystemEvent",
+]
+
+[[group.topic]]
+title = "What the person has set"
+names = ["accessibility", "locale", "SettingsPage"]
+
+[[group.topic]]
+title = "The window's size"
+names = ["size_class", "SizeClass", "window_is_open"]
+
+[[group.topic]]
+title = "Links, secrets and signing in"
+names = ["Url", "UrlError", "Secret", "Authentication"]
+
 [[group]]
 title = "Tasks and subscriptions"
 at = "tasks"
 words = "Work beside the window's thread, and news that comes by itself: timers, files, streams and other processors."
 from = ["dukui/dukui/src/task/", "dukui/dukui/src/subscription", "dukui/dukui/src/par/"]
 
+[[group.topic]]
+title = "Work beside the window"
+names = ["Spawning", "Progress", "Report", "Priority", "TaskEnd", "Sender", "Backoff"]
+
+[[group.topic]]
+title = "News that comes by itself"
+names = [
+    "subscriptions!", "Subscriptions", "Subscription", "every", "at", "frames", "watch",
+    "changes", "changed_keys", "stream", "Connection", "service", "events",
+]
+
+[[group.topic]]
+title = "Many processors"
+names = [
+    "compute", "join", "scope", "Scope", "workers", "IntoParallelIterator",
+    "ParallelIterator", "IndexedParallelIterator", "ParallelSlice", "ParallelSliceMut",
+]
+
 [[group]]
 title = "AI clients"
 at = "ai-clients"
 words = "What a client may ask an app that acts for a person, beside its commands."
-from = ["dukui/dukui/src/query.rs", "dukui/dukui/src/outbound.rs"]
+from = ["dukui/dukui/src/query.rs", "dukui/dukui/src/quoted.rs", "dukui/dukui/src/outbound.rs"]
 also = ["queries", "prompts", "QueryValue"]
+
+[[group.topic]]
+title = "What a client may ask"
+names = [
+    "#[dukui::queries]", "Query", "QueryValue", "Names", "Later", "#[dukui::prompts]",
+    "Prompt",
+]
+
+[[group.topic]]
+title = "What leaves the app"
+names = ["outbound", "OutboundError"]
 
 [[group]]
 title = "Testing"
@@ -257,3 +723,50 @@ from = [
     "dukui/dukui/src/chain/record.rs",
 ]
 also = ["test", "preview", "span"]
+
+[[group.topic]]
+title = "Opening an app and using it"
+names = [
+    "#[dukui::test]", "TestApp", "Found", "TestWindow", "DialogKind", "Variants",
+    "KeyboardLayout", "testing::Modifiers", "layout_of",
+]
+
+[[group.topic]]
+title = "What the app did"
+names = [
+    "PostedNotification", "OpenedLink", "Announcement", "ShownCard", "ShownNote",
+    "PrintDialog", "PendingAuthentication", "SignOut",
+]
+
+[[group.topic]]
+title = "The world around it"
+names = [
+    "TestFolder", "TestFile", "TestNetwork", "TestPower", "TestStream", "file_ref",
+    "with_workers",
+]
+
+[[group.topic]]
+title = "Commands without a window"
+names = [
+    "run", "run_as", "run_at", "Effects", "Step", "SpawnedTask", "Ending", "Answer",
+    "TestCall", "CallResult", "ChainRecord", "ChainMark",
+]
+
+[[group.topic]]
+title = "Random use and recordings"
+names = ["Explore", "Recording", "Played", "ScanStop"]
+
+[[group.topic]]
+title = "Pictures"
+names = ["#[dukui::preview]", "Preview", "snapshot_image"]
+
+[[group.topic]]
+title = "Speed"
+names = [
+    "span!", "FrameTimes", "FRAME_P99_60HZ", "FRAME_P99_120HZ", "TYPING_MEDIAN",
+    "TYPING_P99", "RESIZE_P99", "Moving", "MovingKind",
+]
+
+[[group.topic]]
+title = "On a Dukovo"
+names = ["MachineApp"]

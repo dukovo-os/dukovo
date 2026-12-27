@@ -94,6 +94,17 @@ pub struct Run {
     pub version: String,
 }
 
+/// Why there is no connection to an app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unreached {
+    /// It does not run, or does not answer, for this reason: it may be
+    /// started.
+    Gone(String),
+    /// It is a program of the system that runs, and no client may use it as
+    /// it was opened (ADR 1266). This tells the person what to do.
+    Refused(String),
+}
+
 /// What bundled answered.
 #[derive(Debug)]
 pub enum FromBundled {
@@ -109,7 +120,7 @@ pub enum FromBundled {
         /// The app asked for.
         app: AppKey,
         /// The connection.
-        link: Result<UnixStream, String>,
+        link: Result<UnixStream, Unreached>,
     },
     /// The apps that offer actions, all of them.
     Installed(Vec<Listed>),
@@ -270,10 +281,12 @@ impl Bundled {
                 FromBundled::Run { process, run }
             }
             Ask::Reach(app) => {
-                let link = match error {
-                    Some(why) => Err(why.to_owned()),
-                    None if line.starts_with("ok ") => Ok(self.link()?),
-                    None => return Err(odd()),
+                let refused = line.strip_prefix("refused\t");
+                let link = match (error, refused) {
+                    (Some(why), _) => Err(Unreached::Gone(why.to_owned())),
+                    (_, Some(why)) => Err(Unreached::Refused(why.to_owned())),
+                    _ if line.starts_with("ok ") => Ok(self.link()?),
+                    _ => return Err(odd()),
                 };
                 FromBundled::Reached { app, link }
             }
@@ -438,8 +451,17 @@ mod tests {
         bundled.ask(Ask::Reach(app("notes"))).unwrap();
         asked(&mut bundled, &mut theirs);
         let answers = says(&mut bundled, &theirs, "error notes takes nothing now\n").unwrap();
-        assert!(matches!(&answers[..], [FromBundled::Reached { link: Err(why), .. }]
-            if why.contains("nothing")));
+        assert!(
+            matches!(&answers[..], [FromBundled::Reached { link: Err(Unreached::Gone(why)), .. }]
+            if why.contains("nothing"))
+        );
+        bundled.ask(Ask::Reach(app("atlas"))).unwrap();
+        asked(&mut bundled, &mut theirs);
+        let answers = says(&mut bundled, &theirs, "refused\tClose Atlas.\n").unwrap();
+        assert!(
+            matches!(&answers[..], [FromBundled::Reached { link: Err(Unreached::Refused(why)), .. }]
+            if why == "Close Atlas.")
+        );
         bundled.ask(Ask::Reach(app("notes"))).unwrap();
         asked(&mut bundled, &mut theirs);
         let bare = says(&mut bundled, &theirs, "ok reached notes\n");

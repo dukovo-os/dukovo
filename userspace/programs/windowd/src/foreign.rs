@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A window of one program that is a dialog of another program's
+//! (`xdg_foreign`, ADR 1226), as the chooser is: Atlas's window, in which the
+//! person chooses files for an app.
+//!
+//! The app exports its window and is given a name for it that nobody can
+//! guess. It passes the name on with what it asks docd(8), and the chooser
+//! imports the window by it. From then on the chooser is a dialog of that
+//! window as one of the app's own would be, and a modal one is fastened to it
+//! (`windows::dialogs`).
+//!
+//! Every program can export its windows but one that is elevated, whose
+//! windows no other program's go with. Only the person's own programs can
+//! import: an app in a sandbox puts no window on another's, by whatever name
+//! it learned.
+//!
+//! A dialog of another program's window has the keyboard when the person works
+//! in that window, and otherwise waits there for them ([`Shell::waits_there`]).
+//! So an app that asks for a chooser while they are elsewhere takes no key.
+
+use smithay::desktop::Window;
+use smithay::reexports::wayland_protocols::xdg::foreign::zv2::server::zxdg_exported_v2::ZxdgExportedV2;
+use smithay::reexports::wayland_protocols::xdg::foreign::zv2::server::zxdg_exporter_v2::ZxdgExporterV2;
+use smithay::reexports::wayland_protocols::xdg::foreign::zv2::server::zxdg_imported_v2::ZxdgImportedV2;
+use smithay::reexports::wayland_protocols::xdg::foreign::zv2::server::zxdg_importer_v2::ZxdgImporterV2;
+use smithay::reexports::wayland_server::{
+    Client, DataInit, DisplayHandle, GlobalDispatch, New, Resource, delegate_dispatch,
+};
+use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::xdg_foreign::{
+    XdgExportedUserData, XdgForeignHandler, XdgForeignState, XdgImportedUserData,
+};
+
+use crate::clients::{Kind, Peer};
+use crate::shell::Shell;
+
+impl Shell {
+    /// Whether `window`, which shows for the first time, is a dialog of
+    /// another program's window and waits there until the person comes to it;
+    /// none for a window that is no such dialog.
+    pub fn waits_there(&self, window: &Window) -> Option<bool> {
+        let program = |window: &Window| window.wl_surface()?.client();
+        let of = self.windows.parent(window)?;
+        if program(of) == program(window) {
+            return None;
+        }
+        let active = self.active();
+        Some(active.is_none_or(|active| self.windows.keys_for(active) != *window))
+    }
+}
+
+impl XdgForeignHandler for Shell {
+    fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
+        &mut self.foreign
+    }
+}
+
+impl GlobalDispatch<ZxdgExporterV2, ()> for Shell {
+    fn bind(
+        _shell: &mut Shell,
+        _display: &DisplayHandle,
+        _client: &Client,
+        exporter: New<ZxdgExporterV2>,
+        (): &(),
+        init: &mut DataInit<'_, Shell>,
+    ) {
+        init.init(exporter, ());
+    }
+
+    fn can_view(client: Client, (): &()) -> bool {
+        !Peer::of(&client).who.kind.elevated()
+    }
+}
+
+impl GlobalDispatch<ZxdgImporterV2, ()> for Shell {
+    fn bind(
+        _shell: &mut Shell,
+        _display: &DisplayHandle,
+        _client: &Client,
+        importer: New<ZxdgImporterV2>,
+        (): &(),
+        init: &mut DataInit<'_, Shell>,
+    ) {
+        init.init(importer, ());
+    }
+
+    fn can_view(client: Client, (): &()) -> bool {
+        Peer::of(&client).who.kind == Kind::Own
+    }
+}
+
+delegate_dispatch!(Shell: [ZxdgExporterV2: ()] => XdgForeignState);
+delegate_dispatch!(Shell: [ZxdgImporterV2: ()] => XdgForeignState);
+delegate_dispatch!(Shell: [ZxdgExportedV2: XdgExportedUserData] => XdgForeignState);
+delegate_dispatch!(Shell: [ZxdgImportedV2: XdgImportedUserData] => XdgForeignState);

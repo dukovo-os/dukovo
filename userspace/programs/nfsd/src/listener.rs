@@ -3,7 +3,8 @@
 
 //! `nfsd`: listens on port 2049 for NFS 4.1 and 4.2 over TCP, a thread
 //! for each connection, and keeps the workers authd starts, one for each
-//! person calls come as.
+//! person calls come as. While it listens, discoverd(8) offers it as
+//! `_nfs._tcp`.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -18,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use accounts::request::{Answer as AuthdAnswer, Request as AuthdRequest};
-use sysapi::{fd, net, poll, random, system};
+use sysapi::{discovery, fd, net, poll, random, system};
 
 use crate::contexts::Refused;
 use crate::gss::{self, Flavor, RPCSEC_GSS};
@@ -393,6 +394,7 @@ pub fn run() -> ExitCode {
             .spawn(move || accept(&ipv6, &server, &open));
     }
     eprintln!("nfsd: listening on port {PORT}");
+    discovery::offer("_nfs._tcp", PORT);
     accept(&ipv4, &server, &open);
     ExitCode::SUCCESS
 }

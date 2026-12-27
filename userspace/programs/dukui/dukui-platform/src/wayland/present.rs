@@ -46,7 +46,7 @@ use window_protocols::client::SurfaceAcks;
 use super::{begin_read, dispatching, gone};
 use crate::ledger::{Choice, Ledger, MOST, Shape, pick};
 use crate::present::{Canvas, Commit, Held, LARGEST, Presenter};
-use crate::{Event, Interest, PlatformError, Rect, Wait, WindowId};
+use crate::{Event, Interest, PlatformError, Rect, Stale, Wait, WindowId};
 
 /// A window's objects that the render thread draws through, which the
 /// UI thread made.
@@ -281,9 +281,13 @@ impl Drawing {
     /// Drops the buffers the window server does not hold.
     fn drop_free(&mut self) {
         for slot in self.ledger.free() {
-            self.buffers[slot] = None;
-            self.ledger.dropped(slot);
+            self.drop_slot(slot);
         }
+    }
+
+    fn drop_slot(&mut self, slot: usize) {
+        self.buffers[slot] = None;
+        self.ledger.dropped(slot);
     }
 }
 
@@ -650,6 +654,15 @@ impl Presenter for WaylandPresenter {
         }
     }
 
+    fn free_third(&mut self, window: WindowId) {
+        if let Some(drawing) = self.drawn.windows.get_mut(&window)
+            && let Some(slot) = drawing.ledger.third()
+        {
+            drawing.spare = drawing.spare.filter(|spare| *spare != slot);
+            drawing.drop_slot(slot);
+        }
+    }
+
     fn trim(&mut self, window: WindowId) {
         if let Some(drawing) = self.drawn.windows.get_mut(&window) {
             drawing.spare = None;
@@ -723,7 +736,7 @@ fn picture<'a>(drawing: &'a mut Drawing, shape: &Shape) -> Canvas<'a> {
             .filter(|picture| picture.len() >= shape.memory);
         drawing.picture = Some((memory.unwrap_or_else(|| vec![0; shape.memory]), *shape));
     }
-    let behind = if kept { 0..0 } else { 0..shape.size.1 };
+    let behind = if kept { Stale::default() } else { Stale::all(shape.size) };
     let pixels =
         drawing.picture.as_mut().map_or(&mut [][..], |(picture, _)| &mut picture[..shape.bytes()]);
     Canvas {

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "report.toml",
+  "description": "Where reports are sent and whether a hardware profile may be: report.toml(5).",
+  "type": "object",
+  "properties": {
+    "server": {
+      "title": "Server",
+      "description": "The reports server: https:// and a host, with a port if not 443, and no path.",
+      "type": "string",
+      "pattern": "^https://[^/\\s?#]+/*$"
+    },
+    "ca": {
+      "title": "Certificate authorities",
+      "description": "Whole paths of PEM files of authorities that may sign the server's certificate besides the system's.",
+      "type": "array",
+      "items": {"type": "string", "pattern": "^/"}
+    },
+    "security-recipients": {
+      "title": "Security team's keys",
+      "description": "The whole path of the file of age keys a security report is encrypted to.",
+      "type": "string",
+      "pattern": "^/"
+    },
+    "profiles": {
+      "title": "Hardware profiles",
+      "description": "Whether an administrator may send a list of this machine's parts. true by default.",
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+}

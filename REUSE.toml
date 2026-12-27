@@ -18,6 +18,11 @@ path = [
     "userspace/programs/Cargo.lock",
     "userspace/programs/host/Cargo.lock",
     "userspace/programs/fuzz/Cargo.lock",
+    "userspace/programs/games/meander/Cargo.lock",
+    "userspace/programs/games/mosaic/Cargo.lock",
+    "userspace/programs/games/rubble/Cargo.lock",
+    "userspace/programs/games/suits/Cargo.lock",
+    "userspace/programs/games/zappers/Cargo.lock",
 ]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
@@ -33,6 +38,13 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # for byte (dukui-commands(5)), so that a header would read as a difference.
 [[annotations]]
 path = "userspace/programs/**/commands/*.toml"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# Games written down as they were played, which tests play again: a line of
+# JSON for each frame (dukui::testing::TestFrame::replay).
+[[annotations]]
+path = "userspace/programs/**/*.jsonl"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
@@ -65,12 +77,55 @@ path = "userspace/programs/fuzz/corpus/**"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The public test suites the Text editor's checks are held to, byte for
+# byte: nst/JSONTestSuite, toml-lang/toml-test and yaml/yaml-test-suite, each
+# under the MIT license beside it.
+[[annotations]]
+path = "userspace/programs/text/checks/tests/suites/json/**"
+SPDX-FileCopyrightText = "2016 Nicolas Seriot"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/text/checks/tests/suites/toml/**"
+SPDX-FileCopyrightText = "2018 TOML authors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/text/checks/tests/suites/yaml/**"
+SPDX-FileCopyrightText = "2016-2020 Ingy döt Net"
+SPDX-License-Identifier = "MIT"
+
+# The schema the Text editor's golden words are checked against: JSON has no
+# comments.
+[[annotations]]
+path = "userspace/programs/text/checks/tests/words/schema.json"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The JSON Schemas of Dukovo's own settings files, which the Text editor
+# checks them with: JSON has no comments.
+[[annotations]]
+path = "userspace/schemas/*.json"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# What code-parser's tests read: a text of each language, some of which have
+# no comments, or say something else with a first line.
+[[annotations]]
+path = "userspace/programs/code-parser/tests/samples/*"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The drawings of Meander's mazes, Rubble Rebound's levels and Zenith
 # Zappers' stages (ADRs 0950, 0951): text the games read whole, which has
 # no comments to hold a header.
 [[annotations]]
 path = [
     "userspace/programs/meander/src/mazes/*.txt",
+    "userspace/programs/games/meander/mazes/*.txt",
+    "userspace/programs/games/meander/src/text/screens/*.txt",
+    "userspace/programs/games/rubble/levels/*.rubble",
+    "userspace/programs/games/zappers/stages/*.txt",
     "userspace/programs/rubble/src/levels/*.txt",
     "userspace/programs/zappers/src/stages/*.txt",
 ]
@@ -131,9 +186,10 @@ path = "releases/notes/*.md"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
-# Noto Sans Regular 2.015, the pinned file of the noto-sans port, cut to
-# the printable ASCII letters with fontTools' subsetter (hinting kept): the
-# face DukUI's renderer tests and golden images set their words in.
+# Noto Sans Regular 2.015, the pinned file of the noto-sans port, cut with
+# fontTools' subsetter (hinting kept, no layout features) to what plain English
+# is written in, which `Fonts::for_tests` lists: the face DukUI's renderer tests
+# and golden images set their words in.
 [[annotations]]
 path = "userspace/programs/dukui/dukui-render/testdata/NotoSans-Ascii.ttf"
 SPDX-FileCopyrightText = "2022 The Noto Project Authors (https://github.com/notofonts/)"
@@ -337,6 +393,40 @@ SPDX-License-Identifier = "MIT"
 path = "userspace/programs/systools/notices/LICENSE-boringtun.md"
 SPDX-FileCopyrightText = "2019 Cloudflare, Inc."
 SPDX-License-Identifier = "BSD-3-Clause"
+
+# The LICENSE files of the grammars whose crates.io packages leave them out,
+# verbatim, from their repositories at those versions (ADR 1358).
+[[annotations]]
+path = "userspace/programs/code-parser/notices/LICENSE-tree-sitter-diff"
+SPDX-FileCopyrightText = "2021 Michael Davis"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/code-parser/notices/LICENSE-tree-sitter-html"
+SPDX-FileCopyrightText = "2014 Max Brunsfeld"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/code-parser/notices/LICENSE-tree-sitter-json"
+SPDX-FileCopyrightText = "2014 Max Brunsfeld"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/code-parser/notices/LICENSE-tree-sitter-md"
+SPDX-FileCopyrightText = "2021 Matthias Deiml"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "userspace/programs/code-parser/notices/LICENSE-tree-sitter-toml-ng"
+SPDX-FileCopyrightText = "Ika"
+SPDX-License-Identifier = "MIT"
+
+# What file-worker's tests read: pictures of one or two plain colors, made
+# with Pillow, and archives of a few made-up files.
+[[annotations]]
+path = "userspace/programs/file-worker/tests/files/**"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
 # The documents the commands' --json options print, which their unit tests
 # hold against (ADR 0541). JSON has no comments.
@@ -601,10 +691,45 @@ path = "userspace/programs/dukui/dukui-gallery/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The pages that the examples of printing give
+# (userspace/programs/sdk/examples/src/guides/printing.rs).
+[[annotations]]
+path = "userspace/programs/sdk/examples/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The busiest frame of a game, which DukUI's speed is measured with
+# (userspace/programs/dukui/dukui-speed).
+[[annotations]]
+path = "userspace/programs/dukui/dukui-speed/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # Atlas's window as it is expected to look, drawn by its own tests
 # (userspace/programs/atlas/src/work_window/tests/pictures.rs).
 [[annotations]]
 path = "userspace/programs/atlas/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The Text editor's windows as they are expected to look, drawn by its own
+# tests (userspace/programs/text/app/src/window/tests/pictures.rs).
+[[annotations]]
+path = "userspace/programs/text/app/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The games' windows as they are expected to look, drawn by their own tests
+# (userspace/programs/games/*/src/app/tests).
+[[annotations]]
+path = "userspace/programs/games/*/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The window of `dukovo preview` as it is expected to look, drawn by its own
+# tests (userspace/programs/sdk/preview/src/window/tests/game.rs).
+[[annotations]]
+path = "userspace/programs/sdk/preview/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

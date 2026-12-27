@@ -88,6 +88,8 @@ pub(crate) enum What {
     Every(Duration),
     /// The clock, once at an instant.
     At(DateTime),
+    /// The clock, once so long after the subscription began.
+    After(Duration),
     /// What changes of the system.
     System,
     /// What the window server tells the desktop.
@@ -171,7 +173,10 @@ impl<C: Commands> Subscriptions<C> {
 }
 
 impl<C> Subscription<C> {
-    fn new(what: What, make: impl Fn(Delivery) -> Option<C> + 'static) -> Subscription<C> {
+    pub(crate) fn new(
+        what: What,
+        make: impl Fn(Delivery) -> Option<C> + 'static,
+    ) -> Subscription<C> {
         Subscription {
             what,
             key: None,
@@ -262,9 +267,9 @@ impl<C> Subscription<C> {
     /// Reports `method` on a subscription that is no timer, which it does
     /// nothing for.
     fn timers_alone(&self, method: &str) {
-        if !matches!(self.what, What::Every(_) | What::At(_)) {
+        if !matches!(self.what, What::Every(_) | What::At(_) | What::After(_)) {
             log::bug(format_args!(
-                "`.{method}` is for `every` and `at`, and changes nothing of {:?}",
+                "`.{method}` is for `every`, `at` and `after`, and changes nothing of {:?}",
                 self.what
             ));
         }
@@ -361,6 +366,36 @@ pub fn every<C: Commands>(
 /// can be seen, unless [`Subscription::in_background`] says otherwise.
 pub fn at<C: Commands>(time: DateTime, make: impl Fn(DateTime) -> C + 'static) -> Subscription<C> {
     timer(What::At(time), make)
+}
+
+/// Sends `make(now)` once, `delay` after the state first asked for it, and
+/// nothing before: for what is mostly quick and shows only once it takes a
+/// while, or for a pause in typing. While the state goes on asking for it, it
+/// does not come again; it starts over once a view was without it, or with
+/// another [`Subscription::key`]:
+///
+/// ```
+/// # use dukui::prelude::*;
+/// # #[derive(Commands)]
+/// # enum CopyCommand { #[command(internal)] TakesLong(DateTime) }
+/// # struct Copy { copying: bool }
+/// # impl Copy {
+/// fn subscriptions(&self) -> Subscriptions<CopyCommand> {
+///     subscriptions![
+///         self.copying.then(|| after(Duration::from_millis(400), CopyCommand::TakesLong)),
+///     ]
+/// }
+/// # }
+/// ```
+///
+/// It comes at once when the clock is set meanwhile, since how long it waited
+/// is not known then. It waits while none of the component's windows can be
+/// seen, unless [`Subscription::in_background`] says otherwise.
+pub fn after<C: Commands>(
+    delay: Duration,
+    make: impl Fn(DateTime) -> C + 'static,
+) -> Subscription<C> {
+    timer(What::After(delay), make)
 }
 
 fn timer<C: Commands>(what: What, make: impl Fn(DateTime) -> C + 'static) -> Subscription<C> {
@@ -539,6 +574,7 @@ impl fmt::Display for SubscriptionIdentity {
             What::ChangedKeys(_) => f.write_str("changed_keys")?,
             What::Every(interval) => write!(f, "every {interval:?}")?,
             What::At(at) => write!(f, "at {at:?}")?,
+            What::After(delay) => write!(f, "after {delay:?}")?,
             What::System => f.write_str("system::events")?,
             What::Shell => f.write_str("shell::events")?,
             What::Frames => f.write_str("frames")?,

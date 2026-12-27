@@ -19,12 +19,14 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
 
+use super::rolls::Rolls;
 use crate::command::label_message;
 use crate::element::Act;
 use crate::i18n::Translations;
 use crate::ids::InstanceId;
 use crate::image::Image;
 use crate::standard::Standard;
+use crate::widget::KeyCode;
 use crate::{CommandState, Text};
 
 /// What an item shows before its label.
@@ -77,18 +79,31 @@ impl Group {
     }
 }
 
+/// What shows at the end of an item in place of its command's shortcut.
+#[derive(Clone)]
+pub(crate) enum Beside {
+    /// Keys, such as `Super+E`.
+    Keys(Rc<str>),
+    /// A key that a person chose for a game.
+    Key(KeyCode),
+    /// Words that tell it from others, such as the folder of a file.
+    Words(Text),
+}
+
 /// One entry of a menu.
 #[derive(Clone)]
 pub(crate) enum Spec {
     /// An item that sends a command. `state` is what the window answered
     /// for it when the menu was built; none reads the window's answers.
-    /// `keys` shows in place of the command's shortcut.
+    /// `beside` shows in place of the command's shortcut. `own` is the menu
+    /// of the item itself, or empty.
     Command {
         act: Act,
         label: Option<Text>,
         check: Check,
         state: Option<CommandState>,
-        keys: Option<Rc<str>>,
+        beside: Option<Beside>,
+        own: Rc<Vec<Spec>>,
     },
     /// A standard command, which goes to the nearest offer. `state` and
     /// `label` are what the window answered; none while it is not asked.
@@ -116,7 +131,8 @@ impl Spec {
     /// menu asks for it before it shows.
     pub(crate) fn unresolved(&self) -> bool {
         match self {
-            Spec::Command { state, .. } | Spec::Standard { state, .. } => state.is_none(),
+            Spec::Command { state, own, .. } => state.is_none() || own.iter().any(Spec::unresolved),
+            Spec::Standard { state, .. } => state.is_none(),
             Spec::Details { path } => path.is_none(),
             Spec::Group { .. } => true,
             Spec::Submenu { items, .. } => items.iter().any(Spec::unresolved),
@@ -133,7 +149,10 @@ impl Spec {
     /// shows the menu to offer.
     pub(crate) fn acts(&self, into: &mut Vec<Act>) {
         match self {
-            Spec::Command { act, .. } => into.push(act.clone()),
+            Spec::Command { act, own, .. } => {
+                into.push(act.clone());
+                own.iter().for_each(|spec| spec.acts(into));
+            }
             Spec::Submenu { items, .. } => items.iter().for_each(|spec| spec.acts(into)),
             Spec::Group { extra, .. } => extra.iter().for_each(|spec| spec.acts(into)),
             Spec::Standard { .. }
@@ -202,6 +221,8 @@ pub(crate) struct Link {
     typed: RefCell<(String, Duration)>,
     /// The item of this menu the pointer is on, and when it came there.
     pointed: Cell<Option<(usize, Duration)>>,
+    /// How far this menu is scrolled.
+    rolls: Rolls,
 }
 
 impl Link {
@@ -214,6 +235,7 @@ impl Link {
             origin: Rc::default(),
             typed: RefCell::default(),
             pointed: Cell::default(),
+            rolls: Rolls::default(),
         })
     }
 
@@ -226,6 +248,7 @@ impl Link {
             origin: Rc::clone(&parent.origin),
             typed: RefCell::default(),
             pointed: Cell::default(),
+            rolls: Rolls::default(),
         })
     }
 
@@ -292,6 +315,11 @@ impl Link {
     /// The item of this menu the pointer is on, and since when.
     pub(crate) fn pointed(&self) -> Option<(usize, Duration)> {
         self.pointed.get()
+    }
+
+    /// How far this menu is scrolled, where it is higher than its room.
+    pub(super) fn rolls(&self) -> &Rolls {
+        &self.rolls
     }
 
     /// Notes the component whose methods build the chain's lazy menus.

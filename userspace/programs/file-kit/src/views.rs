@@ -17,6 +17,7 @@
 //! Settings forgets them all while a window of Atlas is open, which that
 //! window hears by [`Views::news`].
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -111,6 +112,15 @@ const TRASH_COLUMNS: [Column; 5] =
 /// they are for.
 const MAIN_DISK_COLUMNS: [Column; 2] = [Column::Name, Column::Kind];
 
+/// The columns that show what was found at first.
+const SEARCH_COLUMNS: [Column; 5] =
+    [Column::Name, Column::Folder, Column::Changed, Column::Kind, Column::Size];
+
+/// The columns that the recent files have at first.
+const RECENT_COLUMNS: [Column; 3] = [Column::Name, Column::Folder, Column::Opened];
+/// Those of the folders that others share.
+const SHARED_COLUMNS: [Column; 3] = [Column::Name, Column::Owner, Column::Changed];
+
 /// The view of the place `at` until the person changes it there.
 #[must_use]
 pub fn first(at: &Where, files: &Files, places: &Places) -> View {
@@ -118,11 +128,21 @@ pub fn first(at: &Where, files: &Files, places: &Places) -> View {
     let view = |look, order| View { look, points: None, order, columns: COLUMNS.to_vec() };
     let plain = view(files.view.default, order);
     match at {
+        Where::Earlier(was) => first(&Where::Folder(was.now()), files, places),
         // What went last is what is looked for, be it a folder or a file.
         Where::Trash => {
             let newest = Order { folders_first: false, ..order.sorted_by(Column::Deleted) };
             View { columns: TRASH_COLUMNS.to_vec(), ..view(Look::Details, newest) }
         }
+        // It has room for the words that were found in a file.
+        Where::Search(_) => {
+            View { columns: SEARCH_COLUMNS.to_vec(), ..view(Look::Content, Order::BEST) }
+        }
+        Where::Recent => {
+            let columns = RECENT_COLUMNS.to_vec();
+            View { columns, ..view(Look::Details, Order::LAST_OPENED) }
+        }
+        Where::Shared => View { columns: SHARED_COLUMNS.to_vec(), ..view(Look::Details, order) },
         Where::Folder(path) if !files.view.same => match places.place(path) {
             Some(Place::Pictures | Place::Videos) => view(Look::Large, order),
             Some(Place::Music) => view(Look::Details, order),
@@ -323,7 +343,7 @@ impl Views {
     #[must_use]
     pub fn view(&self, at: &Where, files: &Files, places: &Places) -> View {
         let first = first(at, files, places);
-        if files.view.same && *at != Where::Trash {
+        if files.view.same && !matches!(at, Where::Trash) && !at.gathers() {
             return first;
         }
         let name = name_of(at);
@@ -335,7 +355,7 @@ impl Views {
 
     /// Keeps `view` for the place `at`, and gives what writes it.
     pub fn keep(&mut self, at: &Where, view: &View) -> Write {
-        let kept = Kept::of(name_of(at), view);
+        let kept = Kept::of(&name_of(at), view);
         self.kept.keep(kept.clone());
         self.write(Some(kept))
     }
@@ -380,16 +400,24 @@ fn follow(file: &Path, written: &Written, bell: &Bell, to: &UnboundedSender<News
 }
 
 /// The name of a place in the file. No path is without a slash.
-fn name_of(at: &Where) -> &str {
-    match at {
+fn name_of(at: &Where) -> Cow<'_, str> {
+    Cow::Borrowed(match at {
         Where::Folder(path) | Where::Administrator(path) => path,
         Where::Computer => "computer",
+        Where::Photos(_) => "photos",
         Where::Trash => "trash",
-    }
+        Where::Recent => "recent",
+        Where::Shared => "shared",
+        Where::Network => "network",
+        // Whatever is looked for, it is shown in one way.
+        Where::Search(_) => "search",
+        // A folder looks the same at every moment.
+        Where::Earlier(was) => return Cow::Owned(was.now()),
+    })
 }
 
 /// The words of the orders and the groups in the file.
-const COLUMN_WORDS: [(&str, Column); 11] = [
+const COLUMN_WORDS: [(&str, Column); 14] = [
     ("name", Column::Name),
     ("changed", Column::Changed),
     ("made", Column::Made),
@@ -401,13 +429,17 @@ const COLUMN_WORDS: [(&str, Column); 11] = [
     ("deleted", Column::Deleted),
     ("from", Column::From),
     ("goes", Column::Goes),
+    ("best", Column::Best),
+    ("folder", Column::Folder),
+    ("opened", Column::Opened),
 ];
-const GROUPS_WORDS: [(&str, Groups); 5] = [
+const GROUPS_WORDS: [(&str, Groups); 6] = [
     ("no", Groups::No),
     ("name", Groups::Name),
     ("kind", Groups::Kind),
     ("day", Groups::Day),
     ("size", Groups::Size),
+    ("found", Groups::Found),
 ];
 
 /// The word of `value`. Each has one.
@@ -490,6 +522,9 @@ mod tests {
         let trash = first(&Where::Trash, &files, &places());
         assert!(trash.columns.contains(&Column::From), "the Trash has columns of its own");
         assert_eq!((trash.order.by, trash.order.folders_first), (Column::Deleted, false));
+        let recent = first(&Where::Recent, &files, &places());
+        assert_eq!(recent.columns, RECENT_COLUMNS, "so have the recent files");
+        assert_eq!(recent.order, Order::LAST_OPENED);
     }
 
     #[test]

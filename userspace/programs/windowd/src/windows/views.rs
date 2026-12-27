@@ -166,11 +166,11 @@ fn area_of(screens: &[Screen], name: &str) -> Option<Rectangle<i32, Logical>> {
 impl Windows {
     /// Where `framed`, a window of the screen whose area is `area`, lies on
     /// its desktop: in its own place, or past the screen's edge when the desk
-    /// was cleared. `None` for one that is minimized.
+    /// was cleared. `None` for one that is minimized or behind another tab.
     fn on_its_desk(&self, framed: &Framed, area: Rectangle<i32, Logical>) -> Option<Pose> {
         let whole = Pose::whole(framed.frame());
         let Some(out) = self.views.cleared.out(&framed.window) else {
-            return (!framed.minimized).then_some(whole);
+            return (!framed.minimized && !framed.behind).then_some(whole);
         };
         let past = past_the_edge(framed.frame(), area).to_f64();
         Some(whole.moved((past.x * out, past.y * out)))
@@ -392,10 +392,12 @@ impl Windows {
     /// Whether `framed` is seen though it is minimized, on another desktop
     /// than the one that shows, or behind other windows: a view, a look or a
     /// change of desktops shows it. The edge that a cleared window leaves is
-    /// not worth its program's drawing.
+    /// worth its program's drawing only when the desk's look changed.
     pub fn in_a_view(&self, framed: &Framed) -> bool {
         let (views, screen) = (&self.views, framed.screen.as_str());
-        if views.outlines.strength(screen, &framed.window, false) > 0.0 {
+        if views.outlines.strength(screen, &framed.window, false) > 0.0
+            || views.cleared.is_old(&framed.window)
+        {
             return true;
         }
         let sliding = views.slides.lives(screen) && !framed.minimized;
@@ -416,7 +418,7 @@ impl Windows {
     pub(super) fn with_drawn_frames(&mut self) -> impl Iterator<Item = &mut Framed> {
         let views = &self.views;
         self.framed.iter_mut().filter(|framed| {
-            !framed.minimized
+            (!framed.minimized && !framed.behind)
                 || views.cleared.out(&framed.window).is_some()
                 || views.scenes.lives(&framed.screen)
                 || views.outlines.peeked(&framed.screen).contains(&framed.window)
@@ -474,7 +476,7 @@ impl Windows {
     /// in its own place, and the other windows of its screen are outlines.
     /// It is the only one that is peeked at.
     pub fn peek(&mut self, window: &Window) {
-        let family = self.family_of(&self.holder(window));
+        let family = self.family_of(&self.root(window));
         let Some(screen) = self.framed(window).map(|framed| framed.screen.clone()) else { return };
         if self.views.scenes.lives(&screen) {
             return;
@@ -489,7 +491,7 @@ impl Windows {
 
     /// The person peeks at `window` no more.
     pub fn peek_no_more(&mut self, window: &Window) {
-        let at = self.views.outlines.peeked_at(&self.holder(window)).map(str::to_owned);
+        let at = self.views.outlines.peeked_at(&self.root(window)).map(str::to_owned);
         if let Some(screen) = at {
             self.views.outlines.back(&screen, &self.there_on(&screen));
         }

@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::archive::Trouble;
 use crate::lines::ROWS_BYTES;
 use crate::places::Keeper;
 use crate::plan::{Moment, Step};
@@ -56,6 +57,8 @@ pub enum Why {
     Kept(Keeper),
     /// None of these: the system's own words.
     Other(String),
+    /// It was to come out of an archive, or go into one.
+    Archive(Trouble),
 }
 
 /// Something that was left out.
@@ -68,13 +71,17 @@ pub struct Left {
     pub to: Option<String>,
     /// Why.
     pub why: Why,
+    /// The [`entry`](crate::plan::Item::entry) it did not get, likewise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
 }
 
 impl Left {
     /// How many bytes it takes in a line, about.
     #[must_use]
     pub fn size(&self) -> usize {
-        100 + self.path.len() + self.to.as_ref().map_or(0, String::len)
+        let more = [&self.to, &self.entry].into_iter().flatten().map(String::len);
+        100 + self.path.len() + more.sum::<usize>()
     }
 }
 
@@ -370,6 +377,15 @@ pub enum Report {
     },
     /// It ended.
     Ended(Ended),
+    /// It holds still until somebody says a
+    /// [`Password`](crate::plan::Word::Password) or
+    /// [`Stop`](crate::plan::Word::Stop).
+    Locked {
+        /// The archive.
+        path: String,
+        /// Whether the last one was wrong.
+        wrong: bool,
+    },
 }
 
 #[cfg(test)]
@@ -380,7 +396,7 @@ mod tests {
     fn the_words_are_these() {
         let line = |report: &Report| serde_json::to_string(report).unwrap();
         assert_eq!(line(&Report::Going), r#""going""#);
-        let left = |why| Report::Left(vec![Left { path: "/a".into(), to: None, why }]);
+        let left = |why| Report::Left(vec![Left { path: "/a".into(), to: None, why, entry: None }]);
         assert_eq!(line(&left(Why::NoTrash)), r#"{"left":[{"path":"/a","why":"no-trash"}]}"#);
         assert_eq!(
             line(&left(Why::Other("odd".into()))),

@@ -69,6 +69,7 @@ use crate::clients::{Clients, Serves, Who};
 use crate::consent::Status;
 use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
+use crate::drag_edge::DragEdge;
 use crate::drives::swiping::Goes;
 use crate::drives::{HeldBy, looking};
 #[cfg(test)]
@@ -279,6 +280,9 @@ where
     kept: Vec<u16>,
     /// The pointers' buttons that are held.
     held: Vec<u16>,
+    /// The pointer was last moved by a device that points at places, as a
+    /// tablet does, a virtual machine's window or a helper from afar.
+    points_at_places: bool,
     /// The keys and buttons that are down, and when each went down.
     down: Vec<(u16, u64)>,
     /// The banners over the windows.
@@ -379,6 +383,8 @@ where
     ctrl_tap: locator::Tap,
     /// The rings that show where the pointer is, while they show.
     locator: Option<Locator>,
+    /// The ring of a drag held at a screen's edge.
+    drag_edge: DragEdge,
     /// The picture of the screen that is under way ([`crate::screen_picture`]).
     picturing: Picturing,
 }
@@ -472,6 +478,7 @@ where
             alt_used: false,
             kept: Vec::new(),
             held: Vec::new(),
+            points_at_places: false,
             down: Vec::new(),
             banners: Banners::default(),
             almost_empty: None,
@@ -512,6 +519,7 @@ where
             locate: false,
             ctrl_tap: locator::Tap::default(),
             locator: None,
+            drag_edge: DragEdge::default(),
             picturing: Picturing::new(),
         };
         desktop.centre();
@@ -765,6 +773,7 @@ where
         let (places, wrong) = Places::read(file, again_at, desks_stay);
         self.shell.windows.set_desks(places.desks().clone());
         self.shell.windows.number_groups_after(places.highest_group());
+        self.shell.windows.number_tabs_after(places.highest_set());
         self.shell.places = places;
         self.said.extend(wrong.map(|wrong| format!("the windows' places: {wrong}")));
     }
@@ -832,6 +841,41 @@ where
         self.locator = None;
         self.shell.changed.windows = true;
         false
+    }
+
+    /// When a drag that came to a screen's edge, or left one, is to be
+    /// followed by [`Desktop::drag_edge_step`]: now.
+    fn drag_edge_due(&self, now_ns: u64) -> Option<u64> {
+        let held = self.shell.drag_at_edge().is_some();
+        (held != self.drag_edge.is_held()).then_some(now_ns)
+    }
+
+    /// Has the desktop beyond a screen's edge come once a drag was held
+    /// there long enough, and draws the ring that says so as it is at
+    /// `now_ns`. Returns whether the ring shows.
+    fn drag_edge_step(&mut self, now_ns: u64) -> bool {
+        let at = self.shell.drag_at_edge();
+        let held = self.drag_edge.is_held();
+        if self.drag_edge.held(at.clone(), now_ns)
+            && let Some((screen, side)) = at
+        {
+            self.shell.change_desks(&screen, side.desk(), None);
+            self.settle();
+            let beyond = self.shell.drag_at_edge();
+            self.drag_edge.held(beyond, now_ns);
+        }
+        let tip = self.shell.pointer_at();
+        let windows = &self.shell.windows;
+        let (_, zoom) = windows.on_at(tip);
+        self.drag_edge.draw(
+            now_ns,
+            (tip, windows.screen_at(tip)),
+            zoom,
+            (windows.theme(), windows.still),
+        );
+        let shows = self.drag_edge.is_held();
+        self.shell.changed.windows |= held && !shows;
+        shows
     }
 
     /// The area and the zoom of the screen the pointer is on.
@@ -1427,6 +1471,7 @@ where
                 self.manager.asked(&mut self.shell, asked, pointer.current_location());
             }
         }
+        self.shell.ask_tabs();
         self.manager.check(&mut self.shell);
         self.settle_drives();
         if self.shell.desktopd.take_clients_asked() && !self.locked {
@@ -1447,6 +1492,7 @@ where
             let keys = self.shell.shortcuts.own.words("card", "Super+A");
             let (consents, keys) = (&self.shell.consents, keys.as_deref());
             let own = Own::of(self.manager.showing(), &self.banners, &self.shell.windows)
+                .with_tabs(&self.shell.windows)
                 .with_clients(consents, self.status.first(), self.locked, keys)
                 .with_card(self.shell.cards.reads(), keys);
             if listens {
@@ -1466,6 +1512,7 @@ where
         self.settle_views();
         let changed = core::mem::take(&mut self.shell.changed);
         if changed.windows {
+            self.shell.settle_tabs();
             self.shell.windows.prune_groups();
             self.find_under();
             let placed = self.shell.windows.placed();
@@ -1612,6 +1659,12 @@ where
         self.manager.menu_beside()
     }
 
+    /// How many boxes of the manager's own lie over the windows.
+    #[cfg(test)]
+    pub fn boxes_over(&self) -> usize {
+        self.manager.overs().len()
+    }
+
     /// Whether a tip shows.
     #[cfg(test)]
     pub fn tip_shows(&self) -> bool {
@@ -1681,7 +1734,8 @@ where
                     && pointer.current_focus().as_ref() == Some(surface) =>
             {
                 let within = pointer.current_location() - *at;
-                let kind = constraints::takes(surface, &pointer, within);
+                let moves = !self.points_at_places;
+                let kind = constraints::takes(surface, &pointer, within, moves);
                 kind.map(|kind| Held { surface: surface.clone(), at: *at, kind })
             }
             _ => None,
@@ -1729,6 +1783,10 @@ where
             let (windows, cards) = (&self.shell.windows, &mut self.shell.cards);
             cards.screens(&dress, |at| windows.on_at(at));
         }
+        let mirrored = self.languages().first().is_some_and(|first| reads_from_the_right(first));
+        self.shell.windows.mirror_tabs(mirrored);
+        let on_tabs = self.manager.on_tabs(&self.shell, under);
+        self.shell.windows.touch_tabs(on_tabs);
         let mut changed = self.shell.windows.redraw(active.as_ref(), hot, pressed);
         self.shell.ask_icons();
         let own = match self.shell.clipboard.drag_shape() {
@@ -1938,9 +1996,10 @@ where
     }
 
     /// sessiond answered the start windowd numbered `serial`: the process
-    /// of the app's runner, or why there is none.
+    /// of the program, or of the app's runner, or why there is none.
     pub fn app_started(&mut self, serial: u32, started: Result<u64, &str>) {
-        if self.shell.consents.started(serial, started) || self.sessiond_launched(serial, started) {
+        if self.shell.started_for_client(serial, started) || self.sessiond_launched(serial, started)
+        {
             return;
         }
         if let Err(why) = started {
@@ -2280,7 +2339,10 @@ where
             && !whole
             && self.shell.shortcuts.own.super_alone();
         self.super_alone = pressed && keys::is_super(code) && keyboard.pressed_keys().len() == 1;
-        self.alt_used |= what.is_some() && modifiers.alt && !modifiers.ctrl;
+        // Alt says what a drop does, and then asks for no menu bar.
+        let dragging = self.shell.clipboard.drags();
+        self.alt_used |= (what.is_some() || dragging) && modifiers.alt && !modifiers.ctrl;
+        self.shell.clipboard.drag_held(self.shell.held());
         match what {
             Some(Kept::Chord(chord)) => self.asked.push(chord),
             Some(Kept::Ask(ask)) => self.ask(ask, at, HeldBy::keys(&modifiers)),
@@ -2590,6 +2652,7 @@ where
     /// that counted `counts`: a mouse's motion after the speed's
     /// curve, and what mouse keys move it by (ADR 0893).
     fn carry(&mut self, time_ns: u64, by: Point<f64, Logical>, counts: (f64, f64)) {
+        self.points_at_places = false;
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         if self.picturing.marks() {
             return self.put(time_ns, pointer.current_location() + by);
@@ -2619,6 +2682,7 @@ where
         let Some(first) = self.screens.first().map(Rectangle::to_f64) else {
             return;
         };
+        self.points_at_places = true;
         let mut at = pointer.current_location();
         if let Some(x) = x {
             at.x = first.loc.x + x.clamp(0.0, 1.0) * (first.size.w - 1.0);
@@ -2728,12 +2792,14 @@ where
         self.settle();
     }
 
-    /// Scrolls the card, or the list of AI clients, by `rows` of the
-    /// desktop, if the pointer is on it. Returns whether it is: no program
+    /// Scrolls the card, the list of AI clients or a bar of tabs by `rows`
+    /// of the desktop, if the pointer is on it. Returns whether it is: no program
     /// hears of it then.
     fn own_scrolls(&mut self, rows: f64) -> bool {
         let (dress, at) = (self.shell.windows.dress().clone(), self.shell.pointer_at());
-        if !self.shell.cards.scroll(&dress, rows) && !self.manager.scroll(&mut self.shell, at, rows)
+        if !self.shell.cards.scroll(&dress, rows)
+            && !self.manager.scroll(&mut self.shell, at, rows)
+            && !self.manager.scroll_tabs(&mut self.shell, &self.under, rows)
         {
             return false;
         }
@@ -3093,6 +3159,7 @@ where
             self.level.as_ref().map(OnScreen::until),
             self.shell.numbers.due(now_ns),
             self.turn_due(now_ns),
+            self.drag_edge_due(now_ns),
             self.aids.deadline().map(|at| self.ns_of(at)),
             self.mouse.as_ref().and_then(MouseKeys::due),
             self.tint_due,
@@ -3143,6 +3210,7 @@ where
         if self.manager.hint(&self.shell, now_ns) | self.corner_step(now_ns) {
             self.settle();
         }
+        let edging = self.drag_edge_step(now_ns);
         // A fade is stepped by the frames that are drawn: while one
         // goes on each screen is due its next frame, and once it is
         // over nothing is due for it (a desktop at rest draws nothing).
@@ -3213,10 +3281,12 @@ where
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
+            dragged: self.shell.dragged(),
             level: self.level.as_ref().map(OnScreen::over),
             numbers: &self.shell.numbers,
             mark: marked.map(|area| Mark { area, parts: &self.mark }),
             locator: self.locator.as_ref().filter(|_| locating).map(Locator::over),
+            drag_edge: self.drag_edge.over(),
             plates: None,
             picturing: self.picturing.stage.as_ref(),
         };
@@ -3234,7 +3304,7 @@ where
         let card_drawn = card.is_some_and(|area| {
             self.screens.is_drawn((area.loc + area.size.downscale(2).to_point()).to_f64())
         });
-        if fades || locating {
+        if fades || locating || edging {
             self.screens.stale();
         }
         match drawn {

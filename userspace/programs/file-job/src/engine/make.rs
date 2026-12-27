@@ -24,10 +24,16 @@ const FILE: u32 = 0o666;
 /// The largest template: one is read whole.
 const TEMPLATE_MAX: u64 = 64 << 20;
 
-/// Makes something with a name in a folder, and gives it to the owner and
-/// group there are.
-type Make<'a, F> =
-    dyn Fn(&F, &<F as Files>::Folder, &str, Option<(u32, u32)>) -> io::Result<()> + 'a;
+/// Whom something new goes to, if to somebody else than the person, and
+/// whether its drive saves each file by itself.
+#[derive(Clone, Copy)]
+struct Fresh {
+    owner: Option<(u32, u32)>,
+    saves: bool,
+}
+
+/// Makes something with a name in a folder.
+type Make<'a, F> = dyn Fn(&F, &<F as Files>::Folder, &str, Fresh) -> io::Result<()> + 'a;
 
 /// Makes a link that leads to `to`, for that owner and group if any.
 fn make_link<F: Files>(
@@ -49,8 +55,8 @@ fn make_link<F: Files>(
 impl<F: Files, T: Talk> Job<'_, F, T> {
     pub(super) fn link_item(&mut self, item: &Item) -> Done<()> {
         let Some((from, name, facts)) = self.source(item)? else { return Ok(()) };
-        let make: &Make<'_, F> = &|files, folder, new, owner| {
-            let made = make_link(files, folder, new, &item.path, owner);
+        let make: &Make<'_, F> = &|files, folder, new, fresh| {
+            let made = make_link(files, folder, new, &item.path, fresh.owner);
             made.map_err(|e| if is_unsupported(&e) { because(Why::NoLinks) } else { e })
         };
         self.make((&from, &name, &facts), item, Kind::Link, make)
@@ -105,16 +111,16 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     }
 
     pub(super) fn make_folder_item(&mut self, item: &Item) -> Done<()> {
-        self.make_new(item, Kind::Folder, &|files, folder, new, owner| {
+        self.make_new(item, Kind::Folder, &|files, folder, new, fresh| {
             files.make_folder(folder, new, FOLDER)?;
-            give_folder(files, folder, new, None, owner)
+            give_folder(files, folder, new, None, fresh.owner)
         })
     }
 
     pub(super) fn make_file_item(&mut self, item: &Item) -> Done<()> {
         if item.path.is_empty() {
-            return self.make_new(item, Kind::File, &|files, folder, new, owner| {
-                give_file(files, &files.create(folder, new, FILE)?, None, owner)
+            return self.make_new(item, Kind::File, &|files, folder, new, fresh| {
+                give_fresh(files, &files.create(folder, new, FILE)?, fresh)
             });
         }
         let Some((from, name, facts)) = self.source(item)? else { return Ok(()) };
@@ -129,10 +135,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let Some(text) = text else { return Ok(()) };
         // The person's umask holds for it, and it is new today: it is no
         // copy of the template but for what is in it.
-        self.make((&from, &name, &facts), item, Kind::File, &|files, folder, new, owner| {
+        self.make((&from, &name, &facts), item, Kind::File, &|files, folder, new, fresh| {
             let file = files.create(folder, new, FILE)?;
             let written = files.write(&file, 0, &text);
-            let given = written.and_then(|()| give_file(files, &file, None, owner));
+            let given = written.and_then(|()| give_fresh(files, &file, fresh));
             if given.is_err() {
                 let _ = files.remove(folder, new);
             }
@@ -163,7 +169,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             return Ok(());
         }
         let owner = self.as_root().then_some(into.owner);
-        let made = |files: &F, folder: &F::Folder, new: &str| make(files, folder, new, owner);
+        let fresh = Fresh { owner, saves: self.drive(&into).remote };
+        let made = |files: &F, folder: &F::Folder, new: &str| make(files, folder, new, fresh);
         if self.take_name(from, &into, &mut to, &made)? != Taken::Yes {
             return Ok(());
         }
@@ -232,6 +239,11 @@ pub(super) fn give_file<F: Files>(
     let facts = files.facts_of(Held::File(file))?;
     let dress = as_new(mode.unwrap_or(facts.mode), owner, &facts);
     files.dress(None, Held::File(file), &dress).map(|_| ())
+}
+
+fn give_fresh<F: Files>(files: &F, file: &F::File, fresh: Fresh) -> io::Result<()> {
+    give_file(files, file, None, fresh.owner)?;
+    if fresh.saves { files.save(file) } else { Ok(()) }
 }
 
 fn read_whole<F: Files>(files: &F, file: &F::File, size: u64) -> io::Result<Vec<u8>> {

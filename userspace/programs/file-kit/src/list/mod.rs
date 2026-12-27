@@ -39,6 +39,7 @@
 //! wrong place from [`order`](crate::order).
 
 mod by_docd;
+mod by_findd;
 mod changes;
 mod counting;
 mod fitting;
@@ -47,7 +48,10 @@ mod folder_tests;
 mod item;
 mod line;
 mod looking;
+mod named;
 mod news;
+mod only;
+mod page;
 mod reader;
 #[cfg(test)]
 mod reader_tests;
@@ -55,6 +59,7 @@ mod rows;
 mod watching;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -66,15 +71,21 @@ use crate::Language;
 use crate::drives::Room;
 use crate::names::Name;
 use crate::order::{Group, Order, Rank, Ranking};
+use crate::search::{Finder, Progress, Search};
 use crate::work::{Docd, Failure};
 
-pub(crate) use by_docd::local_time;
+pub use by_docd::local_time;
+pub use by_findd::Firsts;
 pub use counting::inside;
 use fitting::Pattern;
-pub use item::{Access, Facts, InTrash, Inside, Item, Leads, May, There, What};
+pub use item::{Access, Facts, Found, FoundIn, InTrash, Inside, Item, Leads, May, There, What};
 use line::Line;
+pub use named::{at, beside, in_full};
 pub use news::News;
 use news::Told;
+use only::Shows;
+pub use only::{Only, ends};
+pub use page::{Page, hidden_in, is_hidden, page};
 use rows::Rows;
 
 /// The most changed rows that are put in their places at once. More are
@@ -160,6 +171,8 @@ pub struct Setup {
     pub order: Order,
     /// Whether hidden files are shown.
     pub hidden: bool,
+    /// What is shown at all.
+    pub only: Only,
     /// Whether what folders hold is counted.
     pub sizes: bool,
     /// The language of the order.
@@ -177,6 +190,13 @@ pub(crate) enum Source {
     Administrator(String, Docd),
     /// The Trash of each drive, as docd knows it.
     Trash(Docd),
+    /// The files that were used lately.
+    Recent(Docd),
+    /// The folders that others share with the person, as this file of
+    /// authd's lists them.
+    Shared(Arc<Path>),
+    /// What findd finds.
+    Search(Finder),
 }
 
 /// The rows of a folder and their order. One tab has one, and makes a new
@@ -192,7 +212,7 @@ pub struct Folder {
     rows: Rows,
     ranking: Ranking,
     sorted: Sorted<Name, Rank, Group>,
-    hidden: bool,
+    shows: Shows,
     count: Count,
     hidden_count: usize,
     /// How many of the shown rows have a size that is not known yet.
@@ -200,6 +220,7 @@ pub struct Folder {
     facts: Option<(usize, usize)>,
     may: May,
     room: Option<Room>,
+    progress: Progress,
     /// The rows that are being deleted for good, each with its job.
     deleting: HashMap<Name, Option<u64>>,
     /// Rows the window took out before the thread said that they are gone,
@@ -229,8 +250,47 @@ impl Folder {
         Folder::of(Source::Trash(docd), setup)
     }
 
+    /// The files that were opened or saved lately, whichever program it was.
+    #[must_use]
+    pub fn recent(docd: Docd, setup: Setup) -> Folder {
+        Folder::of(Source::Recent(docd), setup)
+    }
+
+    /// The folders that others here share with the person, as the file at
+    /// `list` has them ([`file_work::shared`]).
+    #[must_use]
+    pub fn shared(list: Arc<Path>, setup: Setup) -> Folder {
+        Folder::of(Source::Shared(list), setup)
+    }
+
+    /// The files that fit `search`, wherever they are. Hidden ones among
+    /// them are shown, since they were asked for.
+    #[must_use]
+    pub fn search(finder: Finder, search: Arc<Search>, setup: Setup) -> Folder {
+        let folder = Folder::of(Source::Search(finder), Setup { hidden: true, ..setup });
+        folder.line.look_for(search);
+        folder
+    }
+
+    /// Looks for something else from now on. The rows stay until the first
+    /// of those that fit are there.
+    pub fn look_for(&mut self, search: Arc<Search>) {
+        self.line.look_for(search);
+    }
+
+    /// Ends the search with what it found until now.
+    pub fn end_search(&self) {
+        self.line.end_search();
+    }
+
+    /// How far the search is.
+    #[must_use]
+    pub fn progress(&self) -> &Progress {
+        &self.progress
+    }
+
     fn of(source: Source, setup: Setup) -> Folder {
-        let Setup { order, hidden, sizes, language, now } = setup;
+        let Setup { order, hidden, only, sizes, language, now } = setup;
         Folder {
             source,
             number: OPENED.fetch_add(1, Ordering::Relaxed),
@@ -238,26 +298,27 @@ impl Folder {
             phase: Phase::Reading,
             rows: Rows::new(),
             ranking: Ranking::new(order, language, now),
-            sorted: Sorted::with_sections(|rank: &Rank| rank.group),
-            hidden,
+            sorted: Sorted::with_sections(Rank::group),
+            shows: Shows { hidden, only },
             count: Count { whole: true, ..Count::default() },
             hidden_count: 0,
             uncounted: 0,
             facts: None,
             may: May { open: true, change: true },
             room: None,
+            progress: Progress::default(),
             deleting: HashMap::new(),
             left: HashMap::new(),
             expected: Vec::new(),
         }
     }
 
-    /// The path of the folder; none for the Trash.
+    /// The path of the folder; none for the Trash and a search.
     #[must_use]
     pub fn path(&self) -> Option<&str> {
         match &self.source {
             Source::Folder(path) | Source::Administrator(path, _) => Some(path),
-            Source::Trash(_) => None,
+            Source::Trash(_) | Source::Recent(_) | Source::Shared(_) | Source::Search(_) => None,
         }
     }
 
@@ -284,6 +345,7 @@ impl Folder {
             Told::Phase(phase) => self.phase = phase.clone(),
             Told::About(may, room) => (self.may, self.room) = (*may, *room),
             Told::Facts(there, of) => self.facts = (there < of).then_some((*there, *of)),
+            Told::Search(progress) => self.progress = progress.clone(),
         }
         heard
     }
@@ -362,6 +424,12 @@ impl Folder {
         self.line.want(visible.keys().iter().chain(visible.ahead().iter()).cloned().collect());
     }
 
+    /// The same for a place that shows all its rows at once, or the first of
+    /// them, and has no list.
+    pub fn show_rows(&self, keys: Vec<Name>) {
+        self.line.want(keys);
+    }
+
     /// The order.
     #[must_use]
     pub fn order(&self) -> Order {
@@ -379,18 +447,28 @@ impl Folder {
     /// Whether hidden files are shown.
     #[must_use]
     pub fn shows_hidden(&self) -> bool {
-        self.hidden
+        self.shows.hidden
     }
 
     /// Shows hidden files, or does not. Those that are no longer shown are
     /// given back as gone.
     pub fn show_hidden<T: Component>(&mut self, show: bool, cx: &mut Cx<T>) -> Heard {
-        if show == self.hidden {
+        self.show(Shows { hidden: show, only: self.shows.only.clone() }, cx)
+    }
+
+    /// Shows `only` these from now on. Those that are no longer shown are
+    /// given back as gone.
+    pub fn show_only<T: Component>(&mut self, only: Only, cx: &mut Cx<T>) -> Heard {
+        self.show(Shows { hidden: self.shows.hidden, only }, cx)
+    }
+
+    fn show<T: Component>(&mut self, shows: Shows, cx: &mut Cx<T>) -> Heard {
+        if shows == self.shows {
             return Heard::default();
         }
-        self.hidden = show;
-        let hidden = self.rows.iter().filter(|item| item.hidden && !show);
-        let gone = hidden.map(|item| Arc::clone(&item.key)).collect();
+        let gone = self.rows.iter().filter(|item| self.shows.item(item) && !shows.item(item));
+        let gone = gone.map(|item| Arc::clone(&item.key)).collect();
+        self.shows = shows;
         self.count_again();
         self.sort(cx);
         Heard { gone, arrived: None }

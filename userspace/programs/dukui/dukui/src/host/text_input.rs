@@ -199,7 +199,8 @@ impl WindowHost {
             let dispatched = self.tree.deliver_to_serial(left, &Event::Focus(false));
             self.send(app, &dispatched.sent);
         }
-        if let Some(entered) = now {
+        // A game's view hears of it below, if the window has the keyboard.
+        if let Some(entered) = now.filter(|_| !self.tree.focus_plays()) {
             let dispatched = self.tree.deliver_to_serial(entered, &Event::Focus(true));
             self.send(app, &dispatched.sent);
         }

@@ -26,11 +26,11 @@ use dukui_tokens::Resolved;
 use toml::Table;
 
 use super::tests::{Cmd, E, locked};
-use super::{Mark, button, image, progress, swatch, text, toggle};
+use super::{Mark, button, card, facts, image, progress, swatch, text, toggle};
 use crate::element::Element;
 use crate::image::{Alpha, DEFAULT_BUDGET, Image, ImageSource, Pictures};
 use crate::layout::{Length, Size};
-use crate::style::{Corner, Outline, Scheme};
+use crate::style::{ControlSize, Corner, Outline, Scheme};
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::{Direction, Env, Shared};
 use crate::{IntoElement, Text, col, row};
@@ -103,7 +103,7 @@ pub(crate) fn panel<C>(
     scale: f64,
     workers: &dyn TileWorkers,
 ) -> Picture {
-    panel_with(view, size, variant, scale, false, workers)
+    panel_with(view, size, variant, scale, false, &|_| {}, workers)
 }
 
 /// `panel`, with the person reducing motion where `reduce_motion`. Every
@@ -115,12 +115,14 @@ fn panel_with<C>(
     variant: (Scheme, f64, Direction),
     scale: f64,
     reduce_motion: bool,
+    prepare: &dyn Fn(&mut WindowTree),
     workers: &dyn TileWorkers,
 ) -> Picture {
     let (scheme, text_size, direction) = variant;
     let mut window = WindowTree::new(env_with(scheme, text_size, direction, scale, reduce_motion));
     window.show(&view.node);
     window.layout(size);
+    prepare(&mut window);
     let pictures = Rc::clone(&window.env().pictures);
     let start = std::time::Instant::now();
     loop {
@@ -160,6 +162,27 @@ pub(crate) fn sheets<C>(name: &str, size: Size, view: &Element<C>) {
 
 /// `sheets`, with the person reducing motion where `reduce_motion`.
 pub(crate) fn sheets_with<C>(name: &str, size: Size, view: &Element<C>, reduce_motion: bool) {
+    drawn(name, size, view, reduce_motion, &|_| {});
+}
+
+/// `sheets`, after `prepare` has had each panel's tree, for a look that an
+/// event leaves a widget in.
+pub(crate) fn sheets_after<C>(
+    name: &str,
+    size: Size,
+    view: &Element<C>,
+    prepare: &dyn Fn(&mut WindowTree),
+) {
+    drawn(name, size, view, false, prepare);
+}
+
+fn drawn<C>(
+    name: &str,
+    size: Size,
+    view: &Element<C>,
+    reduce_motion: bool,
+    prepare: &dyn Fn(&mut WindowTree),
+) {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let mut goldens = Golden::new(folder, std::env::temp_dir().join("dukui-golden"));
     let schemes = [Scheme::Dark, Scheme::Light, Scheme::HighContrast];
@@ -176,7 +199,9 @@ pub(crate) fn sheets_with<C>(name: &str, size: Size, view: &Element<C>, reduce_m
                 .flat_map(|&(text_size, direction)| {
                     schemes.map(|scheme| (scheme, text_size, direction))
                 })
-                .map(|variant| panel_with(view, size, variant, scale, reduce_motion, workers))
+                .map(|variant| {
+                    panel_with(view, size, variant, scale, reduce_motion, prepare, workers)
+                })
                 .collect();
             Picture::sheet(&panels, schemes.len())
         });
@@ -223,6 +248,19 @@ fn text_in_its_variants() {
 }
 
 #[test]
+fn facts_in_their_variants() {
+    let words = |words: &'static str| text(Text::verbatim(words)).into_element();
+    let owner = row![words("Alice"), button(Cmd::Save)].spacing(8.0);
+    let view: E = col![facts([
+        (Text::verbatim("Size"), words("2.1 MB")),
+        (Text::verbatim("Where it is"), words("In a folder whose name takes more than a line")),
+        (Text::verbatim("Owner"), owner),
+    ])]
+    .padding(8.0);
+    sheets("facts", Size::new(260.0, 150.0), &view);
+}
+
+#[test]
 fn images_in_their_variants() {
     let held = ImageSource::held(gradient_image(40, 28));
     let view: E = col![
@@ -253,6 +291,18 @@ fn buttons_in_their_variants() {
     .padding(8.0)
     .spacing(7.0);
     sheets("button", Size::new(220.0, 190.0), &view);
+}
+
+#[test]
+fn a_plate_with_its_buttons_over_a_scene() {
+    let view: E = card(
+        row![button(Cmd::Save).prominent(), button(Cmd::Pin(true)), button(Cmd::Locked(false))]
+            .spacing(9.0)
+            .control_size(ControlSize::Scene),
+    )
+    .over_scene()
+    .into_element();
+    sheets("plate", Size::new(360.0, 70.0), &col![view].padding(12.0));
 }
 
 #[test]

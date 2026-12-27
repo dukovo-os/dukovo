@@ -13,12 +13,16 @@
 //! the plan, with those notes, to `file-job` and becomes it; so the job
 //! does what the words said, and what docd wrote is read once. If there is
 //! no yes, authd lets go of it and it ends.
+//!
+//! A single file that gets another text ([`super::write`]) is asked about in
+//! the same way, by a child that writes it itself.
 
 use std::fs::File;
-use std::io::{self, BufReader, Read, Write};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::io::{self, BufReader, Read, Write as _};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -28,15 +32,17 @@ use file_job::start::Asked;
 use file_job::system::System;
 use file_work::allow::{PLAN_SECONDS, Refused};
 use file_work::plan::{Item, Moment, Step, Word};
+use file_work::write::Write;
 use file_work::{is_plain, lines};
 use sysapi::fd::{self, Standard};
 use sysapi::memory::MemoryFile;
 
 use super::super::helper::Helper;
 use super::super::yes::NotYet;
-use super::super::{Authd, Files, Peer, Prompting, Session, administrator};
+use super::super::{Authd, Files, Peer, Prompting, Session, administrator, desktop, run_notes};
 use super::check::{self, Person};
 use super::words::{Names, words};
+use super::write::{Told, WRITE_OPTION, called};
 use crate::args::{Arg, Args};
 use crate::proc;
 use crate::util::{self, Fail};
@@ -109,15 +115,15 @@ pub(in super::super) fn too_late() -> Answer {
 }
 
 impl Authd {
-    /// docd's question, `asked`, to have a plan done as root, for the
-    /// person's program `program`. The first time, it has the plan looked
+    /// docd's question, `asked`, to have a plan done as root, or one file
+    /// written, for the person's program `program`. The first time, it has the plan looked
     /// at; again when the prompt's words are there; and again with each
     /// password. None while there is nothing to answer yet.
     pub(super) fn allow(
         &mut self,
         i: usize,
         files: &Files,
-        (asked, program): (&str, u32),
+        (asked, program, write): (&str, u32, Option<Write>),
         password: Option<&[u8]>,
         peer: Peer,
         now: Instant,
@@ -132,26 +138,27 @@ impl Authd {
         if self.clients[i].file_work.is_some() {
             return self.decide(i, files, &person, password, peer, now);
         }
-        match self.look_at_plan(i, files, (asked, program), &person, now) {
+        match self.look_at_plan(i, files, (asked, program, write), &person, now) {
             Ok(()) => None,
             Err(refused) => Some((no(&refused), now)),
         }
     }
 
-    /// Starts the child that looks at the plan client `i` sent with its
-    /// question.
+    /// Starts the child that looks at what client `i` sent with its question:
+    /// a plan, or the text for a file.
     fn look_at_plan(
         &mut self,
         i: usize,
         files: &Files,
-        (asked, program): (&str, u32),
+        (asked, program, write): (&str, u32, Option<Write>),
         person: &User,
         now: Instant,
     ) -> Result<(), Refused> {
         let descriptors = std::mem::take(&mut self.clients[i].descriptors);
-        let Ok([plan, reports, words]) = <[OwnedFd; 3]>::try_from(descriptors) else {
-            return Err(Refused::Unclear("a plan comes with three descriptors".into()));
-        };
+        let (option, count) = if write.is_some() { (WRITE_OPTION, 2) } else { (CHECK_OPTION, 3) };
+        if descriptors.len() != count {
+            return Err(Refused::Unclear(format!("it comes with {count} descriptors")));
+        }
         let theirs = |client: &&super::super::Client| {
             client.peer.user == person.uid && client.file_work.is_some() && !client.done
         };
@@ -169,12 +176,19 @@ impl Authd {
             return Err(Refused::NoScreen);
         }
         let log = io::stderr();
-        let given = [plan.as_fd(), reports.as_fd(), log.as_fd(), words.as_fd()];
+        let mut given: Vec<BorrowedFd<'_>> = descriptors.iter().map(AsFd::as_fd).collect();
+        given.insert(2, log.as_fd());
         // In the asker's own domain, as what they elevate (ADR 0946).
         let domain = self.people.of(person);
         let uid = person.uid.to_string();
-        let child = Helper::start(CHECK_OPTION, &uid, &given, person, domain);
-        let child = child.map_err(|why| {
+        let child = Helper::start(option, &uid, &given, person, domain);
+        let told = child.and_then(|mut child| {
+            if let Some(write) = write {
+                child.tell(&told_of(write, program, person.uid)?)?;
+            }
+            Ok(child)
+        });
+        let child = told.map_err(|why| {
             eprintln!("authd: {why}");
             Refused::Failed(why)
         })?;
@@ -289,52 +303,79 @@ impl Authd {
 /// person UID, says on [`LINK`] what is to be asked or why nobody is, and
 /// becomes the job on authd's word.
 pub(in super::super) fn check_and_run(args: &mut Args) -> Result<i32, Fail> {
-    let uid = match args.next()? {
-        Some(Arg::Operand(word)) => word.to_str().and_then(|word| word.parse::<u32>().ok()),
-        _ => None,
-    };
-    let uid = uid.ok_or_else(|| util::fail("--file-work is for authd alone".into()))?;
+    let uid = person_of(args, CHECK_OPTION)?;
     let link = fd::handed_down(LINK).map_err(|err| util::failed(&"the connection", err))?;
     let mut link = UnixStream::from(link);
-    let said = |link: &mut UnixStream, line: String| {
-        link.write_all(line.as_bytes()).map_err(|err| util::failed(&"the connection", err))
-    };
-    let asked = match looked_at(uid) {
-        Ok((asked, words)) => {
-            said(&mut link, format!("{ASK}{}\n", words.encode()))?;
-            asked
-        }
-        Err(refused) => {
-            said(&mut link, format!("{NO}{}\n", refused.write()))?;
-            return Ok(1);
-        }
-    };
-    let mut yes = Vec::new();
-    link.take(YES.len() as u64)
-        .read_to_end(&mut yes)
-        .map_err(|err| util::failed(&"the connection", err))?;
-    if yes != YES {
-        return Ok(0);
-    }
+    let Some(asked) = ask(&mut link, looked_at(uid))? else { return Ok(1) };
     let plan = written(&asked).map_err(|err| util::failed(&"the plan", err))?;
     let err = Command::new(FILE_JOB).arg(WORDS).stdin(plan).exec();
     Err(util::failed(&FILE_JOB, err))
 }
 
+/// The person whose number is the operand of the child's option `option`.
+pub(super) fn person_of(args: &mut Args, option: &str) -> Result<u32, Fail> {
+    let uid = match args.next()? {
+        Some(Arg::Operand(word)) => word.to_str().and_then(|word| word.parse::<u32>().ok()),
+        _ => None,
+    };
+    uid.ok_or_else(|| util::fail(format!("--{option} is for authd alone")))
+}
+
+/// Says on `link` the words to ask with that the child `looked` up, and waits
+/// for the yes: what is to be done then, or none when it is not allowed.
+pub(super) fn ask<T>(
+    link: &mut UnixStream,
+    looked: Result<(T, FileWork), Refused>,
+) -> Result<Option<T>, Fail> {
+    let failed = |err| util::failed(&"the connection", err);
+    let (what, words) = match looked {
+        Ok(looked) => looked,
+        Err(refused) => {
+            link.write_all(format!("{NO}{}\n", refused.write()).as_bytes()).map_err(failed)?;
+            return Ok(None);
+        }
+    };
+    link.write_all(format!("{ASK}{}\n", words.encode()).as_bytes()).map_err(failed)?;
+    let mut yes = Vec::new();
+    link.take(YES.len() as u64).read_to_end(&mut yes).map_err(failed)?;
+    Ok((yes == YES).then_some(what))
+}
+
+/// What the child is told of the file that is to be written for `program`, a
+/// program of the account `uid`.
+fn told_of(write: Write, program: u32, uid: u32) -> Result<Vec<u8>, String> {
+    let program = u64::from(program);
+    let id = run_notes::read(Path::new(run_notes::FOLDER), program, uid).map(|note| note.id);
+    let app = called(desktop::app_of(program, uid), id);
+    let mut line = serde_json::to_vec(&Told { write, app }).map_err(|err| err.to_string())?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// `err` as authd refuses for it.
+pub(super) fn failed(err: &io::Error) -> Refused {
+    Refused::Failed(util::strip_os_error(err))
+}
+
 /// The plan on the standard input with what authd fills in, for the person
 /// `uid`, and the words to ask with.
 fn looked_at(uid: u32) -> Result<(Asked, FileWork), Refused> {
-    let failed = |err: io::Error| Refused::Failed(util::strip_os_error(&err));
-    let from = File::from(fd::take_standard(Standard::Input).map_err(failed)?);
+    let from = File::from(fd::take_standard(Standard::Input).map_err(|err| failed(&err))?);
     let until = Instant::now() + Duration::from_secs(PLAN_SECONDS);
     let mut asked = check::read(BufReader::new(Timely { from, until }))?;
-    let files = Files::read().map_err(Refused::Failed)?;
-    let (person, names) = person(&files, uid).ok_or(Refused::NotAdministrator)?;
+    let (person, names) = person_now(uid)?;
     check::is_fit(&asked, &person)?;
     // From here on nothing that is changed counts.
     let things = check::fill(&System, &mut asked, &person, wall_now());
     let words = words(&things, &asked.plan, &names);
     Ok((asked, words))
+}
+
+/// The person `uid` as the accounts say now, and the names in the words for
+/// them.
+pub(super) fn person_now(uid: u32) -> Result<(Person, Names), Refused> {
+    let files = Files::read().map_err(Refused::Failed)?;
+    person(&files, uid).ok_or(Refused::NotAdministrator)
 }
 
 /// Whom the job is for, and the names in its words.
@@ -387,9 +428,9 @@ fn written(asked: &Asked) -> io::Result<File> {
 }
 
 /// A reader that gives up at a moment, however slowly the other end writes.
-struct Timely<T> {
-    from: T,
-    until: Instant,
+pub(super) struct Timely<T> {
+    pub from: T,
+    pub until: Instant,
 }
 
 impl<T: Read + AsFd> Read for Timely<T> {

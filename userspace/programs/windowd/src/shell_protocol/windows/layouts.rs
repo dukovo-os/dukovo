@@ -112,7 +112,9 @@ impl Shell {
                 }
             }
             (windows::SHOW_GROUP, &[Argument::Uint(group), Argument::Uint(serial)]) => {
-                if self.person_has(serial, Use::Request, "show windows side by side") {
+                if self.person_carried()
+                    || self.person_has(serial, Use::Request, "show windows side by side")
+                {
                     self.show_group(group);
                     // What was typed after the key that led here is theirs.
                     self.held_keys_go();

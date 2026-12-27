@@ -10,6 +10,10 @@ value = "value"
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
+[internal.preview]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
 [internal.home-row]
 args = [{ name = "value", type = "bool" }]
 value = "value"
@@ -29,3 +33,7 @@ args = [{ name = "value", type = "native" }]
 value = "value"
 
 [internal.widths-back]
+
+[internal.photos]
+args = [{ name = "value", type = "native" }]
+value = "value"

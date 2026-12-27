@@ -243,14 +243,7 @@ fn bars(place: Rect, count: usize, direction: Direction) -> Vec<Rect> {
 /// top left, in the wrapper's content), as the window will not settle them.
 /// This follows `window_tree::pass::settle`'s placing of each child.
 fn leaves(node: &Retained, outer: Rect, around: Direction, out: &mut Vec<Leaf>) {
-    let padding = node.laid.padding;
-    let area = Rect::new(
-        outer.origin + Vector::new(padding, padding),
-        Size::new(
-            (outer.width() - 2.0 * padding).max(0.0),
-            (outer.height() - 2.0 * padding).max(0.0),
-        ),
-    );
+    let area = node.laid.padding.inside(outer, around);
     let content = node.laid.content;
     let align = node.modifiers.align_self.unwrap_or(Align::Start);
     let along = align.offset(area.width(), content.width);

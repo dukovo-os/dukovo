@@ -24,6 +24,9 @@ pub enum PreviewCommand {
     Unrest,
     /// The keyboard asks for a button's previews.
     Open(ScreenId, Which),
+    /// The person holds something that they drag over a button that has
+    /// windows: the one comes to the front, or their previews open.
+    Hold(ScreenId, Which),
     /// The pointer came onto the previews.
     PanelEnter,
     /// The pointer left them.
@@ -150,7 +153,12 @@ impl Desk {
     pub(super) fn preview_command(&mut self, command: PreviewCommand, cx: &mut ModelCx<Desk>) {
         let now = self.now;
         let requests = match command {
-            PreviewCommand::Rest(screen, which) => self.rest(screen, which, now),
+            PreviewCommand::Rest(screen, which) => {
+                // A file may be gone by the time that the button's menu
+                // opens, which docd does not say.
+                self.read_recent(cx);
+                self.rest(screen, which, now)
+            }
             PreviewCommand::Unrest => {
                 self.previews.leave_button(now);
                 Vec::new()
@@ -159,6 +167,10 @@ impl Desk {
                 self.open_previews(screen, which, true, cx);
                 Vec::new()
             }
+            PreviewCommand::Hold(screen, which) => match self.cards(screen, &which)[..] {
+                [card] => self.show_card(card),
+                _ => self.previews.open_held(screen, which, now),
+            },
             PreviewCommand::PanelEnter => {
                 self.previews.enter_panel();
                 Vec::new()

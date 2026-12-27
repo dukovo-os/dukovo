@@ -34,11 +34,12 @@ const RESERVED: &str = include_str!("../../../interface/reserved.toml");
 /// What the process's environment says to the check.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Environment {
-    /// `DUKUI_BLESS=1`: write the file from the code.
+    /// `DUKUI_BLESS=1`, or `DUKUI_COMMANDS=write`, which writes these files
+    /// alone and no golden image: write the file from the code.
     pub bless: bool,
     /// `CI` is set (to anything but `false`, `0` or nothing): a missing
     /// file fails as a different one does, instead of being written.
-    /// `DUKUI_BLESS=1` still writes it.
+    /// `bless` still writes it.
     pub ci: bool,
 }
 
@@ -47,7 +48,8 @@ impl Environment {
     #[must_use]
     pub fn of_process() -> Environment {
         Environment {
-            bless: std::env::var_os("DUKUI_BLESS").is_some_and(|value| value == "1"),
+            bless: std::env::var_os("DUKUI_BLESS").is_some_and(|value| value == "1")
+                || std::env::var_os("DUKUI_COMMANDS").is_some_and(|value| value == "write"),
             ci: std::env::var_os("CI").is_some_and(|value| {
                 !["", "0", "false"].contains(&value.to_string_lossy().as_ref())
             }),
@@ -271,7 +273,10 @@ fn difference(name: &str, file: &str, code: &str) -> String {
             j += 1;
         }
     }
-    report.push_str("Run `DUKUI_BLESS=1 cargo test` to write the file from the code.");
+    report.push_str(
+        "Run `dukovo test` to write the file from the code, or `DUKUI_BLESS=1 cargo test` where \
+         there is no `dukovo`.",
+    );
     report
 }
 

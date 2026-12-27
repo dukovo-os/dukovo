@@ -6,6 +6,7 @@
 //! accessibility tree. Every length is in logical pixels, from the text's
 //! top left.
 
+use std::iter;
 use std::mem::size_of;
 use std::ops::Range;
 use std::sync::Arc;
@@ -19,6 +20,8 @@ use dukui_render::stroke::StrokeStyle;
 use dukui_render::words::Words;
 use icu_segmenter::options::WordBreakInvariantOptions;
 use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter};
+
+use crate::setting::ELLIPSIS;
 
 /// How far the top of an underline is below the baseline.
 const UNDER: f64 = 2.0;
@@ -34,6 +37,8 @@ pub struct Laid {
     pub(crate) first_baseline: f64,
     pub(crate) truncated: bool,
     pub(crate) runs: Vec<(GlyphRun, Point)>,
+    /// What each run draws of the text, for a page.
+    pub(crate) spelling: Vec<Spelling>,
     pub(crate) lines: Vec<Line>,
     /// Each cluster drawn, line by line, left to right.
     pub(crate) cells: Vec<Cell>,
@@ -78,6 +83,21 @@ pub(crate) struct Cell {
     /// Whether its run goes right to left, so its text starts at its
     /// right edge.
     pub(crate) rtl: bool,
+    /// How many glyphs draw it, with the clusters that are one ligature
+    /// with it, which come after it and have none.
+    pub(crate) glyphs: u32,
+    /// Whether it goes on the ligature before it.
+    pub(crate) joined: bool,
+}
+
+/// What a run of glyphs draws: some of the clusters, and an ellipsis.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Spelling {
+    /// Its clusters, in [`Laid::cells`].
+    pub(crate) cells: Range<usize>,
+    /// The first glyph of the ellipsis that stands for what was trimmed,
+    /// and how many it has.
+    pub(crate) dots: Option<(usize, usize)>,
 }
 
 impl Laid {
@@ -88,6 +108,7 @@ impl Laid {
             first_baseline: 0.0,
             truncated: false,
             runs: Vec::new(),
+            spelling: Vec::new(),
             lines: Vec::new(),
             cells: Vec::new(),
             line_starts: Vec::new(),
@@ -155,11 +176,40 @@ impl Laid {
         color: Color,
         antialias: Antialias,
     ) {
+        self.paint_lines(painter, 0..self.lines.len(), origin, color, antialias);
+    }
+
+    /// Draws only the lines `lines`, each where [`paint`](Self::paint) draws
+    /// it, for a text that goes on over the end of a page.
+    pub fn paint_lines(
+        &self,
+        painter: &mut Painter<'_>,
+        lines: Range<usize>,
+        origin: Point,
+        color: Color,
+        antialias: Antialias,
+    ) {
+        let all = lines.start == 0 && lines.end >= self.lines.len() && !painter.for_paper();
+        // A page has none of the text that another page shows.
+        let view = painter.visible();
+        let in_view = |number: usize| {
+            self.lines.get(self.line_of(number)).is_none_or(|line| {
+                let middle = origin.y + line.top + line.height / 2.0;
+                (view.top()..view.bottom()).contains(&middle)
+            })
+        };
         let draw = |painter: &mut Painter<'_>| {
-            for (run, at) in &self.runs {
+            for (number, (run, at)) in self.runs.iter().enumerate() {
+                if !(all || lines.contains(&self.line_of(number)) && in_view(number)) {
+                    continue;
+                }
                 let by = Vector::new(origin.x + at.x, origin.y + at.y);
                 painter.transform(Transform::translate(by), |painter| {
-                    painter.glyphs(run, color, antialias);
+                    if painter.for_paper() {
+                        painter.glyphs(&self.spelled(number), color, antialias);
+                    } else {
+                        painter.glyphs(run, color, antialias);
+                    }
                 });
             }
         };
@@ -167,6 +217,36 @@ impl Laid {
         painter.words(|to_scene| crate::words::of(self, origin, to_scene), draw);
         #[cfg(not(feature = "testing"))]
         draw(painter);
+    }
+
+    /// The line the run `number` is on. One of nothing but an ellipsis ends
+    /// the text.
+    fn line_of(&self, number: usize) -> usize {
+        let cells = &self.spelling[number].cells;
+        let first = self.cells.get(cells.start).filter(|_| !cells.is_empty());
+        first.map_or(self.lines.len().saturating_sub(1), |cell| cell.line)
+    }
+
+    /// The run `number` with the letters its glyphs stand for.
+    fn spelled(&self, number: usize) -> GlyphRun {
+        let (run, _) = &self.runs[number];
+        let spelling = &self.spelling[number];
+        let mut of: Vec<Range<usize>> = Vec::new();
+        let mut cells = self.cells[spelling.cells.clone()].iter().peekable();
+        while let Some(cell) = cells.next() {
+            let mut range = cell.range.clone();
+            while let Some(more) = cells.next_if(|cell| cell.joined) {
+                range = range.start.min(more.range.start)..range.end.max(more.range.end);
+            }
+            of.extend(iter::repeat_n(range, cell.glyphs as usize));
+        }
+        let mut text = Arc::clone(&self.text);
+        if let Some((first, count)) = spelling.dots {
+            let dots = text.len()..text.len() + ELLIPSIS.len();
+            of.splice(first..first, iter::repeat_n(dots, count));
+            text = format!("{text}{ELLIPSIS}").into();
+        }
+        run.clone().standing_for(text, of)
     }
 
     /// Strikes `range` out: a line of `color`, a point high, through the
@@ -194,6 +274,55 @@ impl Laid {
         );
         #[cfg(not(feature = "testing"))]
         draw(painter);
+    }
+
+    /// Draws the text likewise, with each of `parts`, byte ranges of the
+    /// text in order and apart, in the color beside it.
+    pub fn paint_parts(
+        &self,
+        painter: &mut Painter<'_>,
+        origin: Point,
+        color: Color,
+        parts: &[(Range<usize>, Color)],
+        antialias: Antialias,
+    ) {
+        // The stretches of clusters in one color, line by line and left to
+        // right, as the clusters are.
+        let mut places: Vec<(usize, f64, f64, Color)> = Vec::new();
+        for cell in &self.cells {
+            let at = parts.partition_point(|(range, _)| range.end <= cell.range.start);
+            let part = parts.get(at).filter(|(range, _)| range.start < cell.range.end);
+            let Some((_, color)) = part else { continue };
+            let right = cell.x + cell.width;
+            match places.last_mut() {
+                // Cells meet where the one before ends, give or take the
+                // rounding of `f32` pens.
+                Some((line, _, end, last))
+                    if *line == cell.line && last == color && (*end - cell.x).abs() < 1e-3 =>
+                {
+                    *end = right;
+                }
+                _ => places.push((cell.line, cell.x, right, *color)),
+            }
+        }
+        for (run, at) in &self.runs {
+            // A run stands on the baseline of its line.
+            let line = self.lines.partition_point(|line| line.baseline < at.y - 1.0);
+            let first = places.partition_point(|(of, ..)| *of < line);
+            let here = &places[first..places.partition_point(|(of, ..)| *of <= line)];
+            let of = |glyph: &Glyph| {
+                // Half a point in, for what stands on the edge of two.
+                let x = at.x + f64::from(glyph.x) + 0.5;
+                let place = here.get(here.partition_point(|(_, _, right, _)| *right <= x));
+                place.filter(|(_, left, ..)| *left <= x).map_or(color, |(.., color)| *color)
+            };
+            let by = Vector::new(origin.x + at.x, origin.y + at.y);
+            painter.transform(Transform::translate(by), |painter| {
+                for (color, piece) in run.cut_by(of) {
+                    painter.glyphs(&piece, color, antialias);
+                }
+            });
+        }
     }
 
     /// The rectangles that cover the clusters of `range`, a byte range of
@@ -272,7 +401,7 @@ impl Laid {
         size_of::<Laid>()
             + self.text.len()
             + self.glyphs * size_of::<Glyph>()
-            + self.runs.len() * size_of::<(GlyphRun, Point)>()
+            + self.runs.len() * (size_of::<(GlyphRun, Point)>() + size_of::<Spelling>())
             + self.lines.len() * size_of::<Line>()
             + self.cells.len() * size_of::<Cell>()
             + self.line_starts.len() * size_of::<f64>()

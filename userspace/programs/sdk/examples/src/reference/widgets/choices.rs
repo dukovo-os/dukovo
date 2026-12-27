@@ -7,6 +7,7 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
+use crate::reference::roles;
 use crate::shown;
 
 #[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,4 +90,11 @@ fn another_meal_can_be_picked() {
     assert!(app.find(Role::RadioButton, "Lunch").is_checked());
     app.click(Role::CheckBox, "Vegan");
     assert!(app.find(Role::CheckBox, "Vegan").is_checked());
+}
+
+#[test]
+fn a_choice_is_read_as_one_group() {
+    let mut app = TestApp::new(choice_picture());
+    let elements = [("choice", Role::RadioGroup, "Meal"), ("choices", Role::Group, "Diets")];
+    roles::hold(&mut app, &elements);
 }

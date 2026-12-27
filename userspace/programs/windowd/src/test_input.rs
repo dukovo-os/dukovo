@@ -64,7 +64,8 @@ use smithay::reexports::wayland_server::backend::{
 };
 use window_protocols::power::State;
 use window_protocols::test_input::{
-    Axis, FINGERS_MOST, PART_MOST, TEST_INPUT, TEXT_INPUT_SINCE, TEXT_MOST, event, request,
+    Axis, COUNTS_MOST, FINGERS_MOST, PART_MOST, TEST_INPUT, TEXT_INPUT_SINCE, TEXT_MOST, event,
+    request,
 };
 
 use crate::access::{Accessible, Described};
@@ -100,6 +101,8 @@ pub enum Input {
     Fingers { dx: f64, dy: f64 },
     /// How the frames came is told.
     Frames,
+    /// A mouse moves this many counts right and down.
+    Mouse { dx: i32, dy: i32 },
 }
 
 /// A window a test was told of, and what it was told.
@@ -522,6 +525,13 @@ impl TestInput {
                 Some(Input::Fingers { dx, dy })
             }
             (request::FRAMES, []) => Some(Input::Frames),
+            (request::MOUSE, &[Argument::Int(dx), Argument::Int(dy)]) => {
+                if [dx, dy].iter().any(|by| by.unsigned_abs() > COUNTS_MOST.unsigned_abs()) {
+                    invalid(handle, object, c"a mouse reports at most 32767 counts at once");
+                    return;
+                }
+                Some(Input::Mouse { dx, dy })
+            }
             (request::TREES, &[Argument::Uint(wanted)]) => {
                 if wanted > 1 {
                     invalid(handle, object, c"whether the trees are wanted is 0 or 1");

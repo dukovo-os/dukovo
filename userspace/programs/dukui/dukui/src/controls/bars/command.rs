@@ -41,15 +41,16 @@ use dukui_tokens::Token;
 
 use super::customize::{self, MOST_ENTRIES, Mode, Row, Session};
 use crate::access::{self, Action, Role, State};
-use crate::command::label_message;
+use crate::command::{Commands, Route, label_message};
 use crate::controls::look::{
     LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act, two_stops,
 };
 use crate::controls::menu::{Check, Entry, Mark, MenuArg, MenuSource, Spec, bar_menu_button};
-use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
 use crate::log;
 use crate::render::Painter;
+use crate::standard::Standard;
 use crate::text::{Parts, Text};
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
@@ -99,7 +100,8 @@ struct Shows {
 pub struct Slots(Vec<Slot>);
 
 /// What a command bar takes as an entry: what `item(command)`,
-/// `check_item(..)` and `radio_items(..)` make, a menu that `submenu(..)`
+/// `check_item(..)` and `radio_items(..)` make, with `Standard::Undo` and
+/// `Standard::Redo` as the only standard commands, a menu that `submenu(..)`
 /// makes, `menu::separator()`, one marked `.keep_visible()` or
 /// `.icon_only()`, or an `Option` or a `Vec` of them.
 pub trait IntoBarEntries<C> {
@@ -187,9 +189,13 @@ fn slot_of(spec: Spec, shows: Shows) -> Option<Slot> {
         Spec::Command { .. } | Spec::Submenu { .. } | Spec::Lazy { .. } | Spec::Separator => {
             Some(Slot { spec, shows })
         }
+        Spec::Standard { standard: Standard::Undo | Standard::Redo, .. } => {
+            Some(Slot { spec, shows })
+        }
         Spec::Standard { .. } => {
             log::bug(format_args!(
-                "a command bar holds the app's own commands: a standard command is in a menu"
+                "of the standard commands a command bar holds Undo and Redo, which the window \
+                 itself runs: the others are in a menu"
             ));
             None
         }
@@ -223,6 +229,7 @@ pub struct CommandBar<C> {
     given: Vec<Slot>,
     optional: Vec<Slot>,
     end: Vec<Slot>,
+    inline: bool,
     name: Option<Rc<str>>,
     /// Where the app's code made it.
     made: MadeAt,
@@ -239,6 +246,7 @@ pub fn command_bar_of<C>(fill: impl FnOnce(&mut Collector<C>)) -> CommandBar<C> 
         given: entries.slots,
         optional: Vec::new(),
         end: Vec::new(),
+        inline: false,
         name: None,
         made: MadeAt::here(),
         _commands: PhantomData,
@@ -264,6 +272,15 @@ impl<C> CommandBar<C> {
     pub fn end(mut self, entries: impl IntoBarEntries<C>) -> CommandBar<C> {
         let at_end = |slot: Slot| Slot { shows: Shows { end: true, ..slot.shows }, ..slot };
         self.end.extend(entries.into_bar_entries().0.into_iter().map(at_end));
+        self
+    }
+
+    /// Has the bar as wide as its entries, on the ground it lies on: for a
+    /// few commands beside other controls. Entries still leave it when there
+    /// is less room than that.
+    #[must_use]
+    pub fn inline(mut self) -> CommandBar<C> {
+        self.inline = true;
         self
     }
 
@@ -307,6 +324,11 @@ impl Known {
                     false,
                 )
             }
+            Spec::Standard { standard, .. } => {
+                let act = Act::new(Rc::new(*standard), Route::Own);
+                let kind = ItemKind { act, label: None, check: Check::None, bare };
+                Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            }
             Spec::Submenu { label, mark, .. } | Spec::Lazy { label, mark, .. } => {
                 // A button has no place for a picture; it shows in More.
                 let icon = match mark {
@@ -343,6 +365,7 @@ fn keys_of(specs: &[Spec]) -> Vec<String> {
                 format!("{} {}", act.command.id(), label.as_ref().map_or_default(said))
             }
             Spec::Command { act, .. } => act.command.id().to_owned(),
+            Spec::Standard { standard, .. } => Commands::id(standard).to_owned(),
             Spec::Submenu { label, .. } | Spec::Lazy { label, .. } => match label.parts() {
                 Parts::Message { id, .. } => id.to_owned(),
                 Parts::Words(words) => words.to_owned(),
@@ -407,6 +430,7 @@ impl<C> IntoElement<C> for CommandBar<C> {
             known: Rc::new(known),
             in_app_order: Rc::new(in_app_order),
             defaults: Rc::new(defaults),
+            inline: self.inline,
             name: self.name,
             overflow,
         };
@@ -463,6 +487,8 @@ struct BarKind {
     /// back.
     defaults: Rc<Vec<String>>,
     name: Option<Rc<str>>,
+    /// Whether it is as wide as its entries and has no ground.
+    inline: bool,
     overflow: Rc<Overflow>,
 }
 
@@ -691,7 +717,7 @@ impl AnyWidget for BarWidget {
             across += self.put(cx, at, across, height) + GAP;
         }
         let bar = Size::new(
-            if wide.is_finite() { wide } else { across - GAP + PADDING },
+            if wide.is_finite() && !self.kind.inline { wide } else { across - GAP + PADDING },
             height + 2.0 * DOWN,
         );
         self.size = room.fit(bar);
@@ -699,18 +725,9 @@ impl AnyWidget for BarWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let bounds = cx.bounds();
-        if cx.high_contrast() {
-            painter.fill(&bounds, cx.color(Token::Area));
-        } else {
-            let (top, bottom) = (cx.color_named("command-bar.1"), cx.color_named("command-bar.2"));
-            painter.fill(&bounds, two_stops(&bounds, top, bottom));
+        if !self.kind.inline {
+            paint_ground(cx, painter);
         }
-        let line = Rect::new(
-            Point::new(bounds.left(), bounds.bottom() - 1.0),
-            Size::new(bounds.width(), 1.0),
-        );
-        painter.fill(&line, cx.color_named("command-bar.border"));
         for at in &self.fitted.placed {
             cx.paint_child(*at, painter);
         }
@@ -740,7 +757,7 @@ impl AnyWidget for BarWidget {
                 grab: true,
                 pointer: true,
             },
-            Mode::Dialog => SurfaceKind::Dialog { modal: true },
+            Mode::Dialog => SurfaceKind::Dialog { modal: true, step: 0 },
         };
         Some(Surface { content: self.content(version)?, version, kind })
     }
@@ -827,10 +844,24 @@ impl BarWidget {
     }
 }
 
+/// Paints what the entries lie on.
+fn paint_ground(cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+    let bounds = cx.bounds();
+    if cx.high_contrast() {
+        painter.fill(&bounds, cx.color(Token::Area));
+    } else {
+        let (top, bottom) = (cx.color_named("command-bar.1"), cx.color_named("command-bar.2"));
+        painter.fill(&bounds, two_stops(&bounds, top, bottom));
+    }
+    let line =
+        Rect::new(Point::new(bounds.left(), bounds.bottom() - 1.0), Size::new(bounds.width(), 1.0));
+    painter.fill(&line, cx.color_named("command-bar.border"));
+}
+
 /// One command of the bar, drawn flat.
 #[derive(Clone)]
 struct ItemKind {
-    act: crate::element::Act,
+    act: Act,
     /// The label the entry has in place of its command's.
     label: Option<Text>,
     check: Check,
@@ -843,8 +874,13 @@ impl ElementKind for ItemKind {
         if self.bare { "command_bar_icon" } else { "command_bar_item" }
     }
 
-    fn command(&self) -> Option<&crate::element::Act> {
-        Some(&self.act)
+    fn command(&self) -> Option<&Act> {
+        self.standard().is_none().then_some(&self.act)
+    }
+
+    fn standard(&self) -> Option<Standard> {
+        let command: &dyn Any = self.act.command.as_any();
+        command.downcast_ref().copied()
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -977,7 +1013,10 @@ impl AnyWidget for ItemWidget {
             cx.repaint();
         }
         if touched.activated && self.shown.available {
-            cx.send(self.kind.act.clone());
+            match self.kind.standard() {
+                Some(standard) => cx.standard(standard),
+                None => cx.send(self.kind.act.clone()),
+            }
         }
         Handled::Yes
     }

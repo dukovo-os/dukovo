@@ -46,7 +46,8 @@ impl Shell {
     /// The windows that a switch goes through, in the order they opened: those
     /// of the desktops that show, or of every desktop, on the screen the
     /// person is on, or on every one, with the minimized ones or without, as
-    /// they have it. A window that is on all desktops is on each.
+    /// they have it. A window that is on all desktops is on each, and of the
+    /// tabs of a frame the one that shows stands for all.
     fn switchable(&self) -> impl Iterator<Item = Now<'_>> {
         let on = self.present_screen().map(Output::name);
         let (of, desks) = (self.switcher, self.windows.desks());
@@ -56,6 +57,7 @@ impl Shell {
             (of.desktops == Reach::All || framed.everywhere() || shown())
                 && (of.screens == Reach::All || on.as_deref() == Some(framed.screen()))
                 && (of.minimized || !framed.minimized())
+                && !framed.behind()
         })
     }
 

@@ -33,6 +33,10 @@ impl Answers {
 }
 
 impl Machine for Answers {
+    fn terminal(&self, _: &[String]) -> Result<i32> {
+        unreachable!("nothing here runs in a terminal")
+    }
+
     fn name(&self) -> &str {
         "the test machine"
     }

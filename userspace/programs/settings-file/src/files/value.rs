@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Favorite, Files, KEYS, Look, NewIn, OpenAt, When};
+use super::{Favorite, Files, KEYS, Kept, Look, NewIn, OpenAt, Plugged, When};
 use crate::laid::word;
 
 impl OpenAt {
@@ -32,11 +32,10 @@ impl Files {
     /// the file's.
     #[must_use]
     pub fn value(&self, key: &str) -> Option<Value> {
-        let sidebar = &self.sidebar;
+        let (sidebar, search) = (&self.sidebar, &self.search);
         Some(match key {
             "open_at" => json!(self.open_at.word()),
             "new_in" => word(&NewIn::WORDS, &self.new_in),
-            "one_press" => json!(self.one_press),
             "tab_row" => json!(self.tab_row),
             "view.default" => word(&Look::WORDS, &self.view.default),
             "view.same" => json!(self.view.same),
@@ -45,6 +44,7 @@ impl Files {
             "endings" => json!(self.endings),
             "check_boxes" => word(&When::CHECK_BOXES, &self.check_boxes),
             "folder_sizes" => word(&When::FOLDER_SIZES, &self.folder_sizes),
+            "pictures" => word(&When::PICTURES, &self.pictures),
             "units" => json!(if self.in_1024s { 1_024 } else { 1_000 }),
             "ask_trash" => json!(self.ask_trash),
             "sidebar.join" => json!(sidebar.join),
@@ -52,6 +52,17 @@ impl Files {
             "sidebar.order" => json!(sidebar.order),
             "sidebar.hidden" => json!(sidebar.hidden),
             "trash.days" => self.trash.days.map_or(json!("never"), |days| json!(days)),
+            "search.files" => json!(search.files),
+            "search.inside" => json!(search.inside),
+            "search.battery" => json!(search.battery),
+            "search.add" => json!(search.add),
+            "search.skip" => json!(search.skip),
+            "search.built" => json!(search.built),
+            "search.remember" => json!(search.remember),
+            "search.kept" => search.kept.iter().map(Kept::entry).collect(),
+            "drives.stick" => word(&Plugged::DRIVE, &self.drives.stick),
+            "drives.phone" => word(&Plugged::PHONE, &self.drives.phone),
+            "drives.disc" => word(&Plugged::DRIVE, &self.drives.disc),
             "drives.everyone" => json!(self.drives.everyone),
             _ => return None,
         })
@@ -65,14 +76,19 @@ mod tests {
 
     /// A file that has every key, each other than as built.
     const EVERY: &str = r#"{
-        "open_at": "/home/dana/work", "new_in": "window", "one_press": true, "tab_row": true,
+        "open_at": "/home/dana/work", "new_in": "window", "tab_row": true,
         "view": {"default": "tiles", "same": true},
         "folders_first": false, "hidden": true, "endings": false,
-        "check_boxes": "always", "folder_sizes": "never", "units": 1024, "ask_trash": true,
+        "check_boxes": "always", "folder_sizes": "never", "pictures": "never",
+        "units": 1024, "ask_trash": true,
         "sidebar": {"join": false, "order": ["/home/dana/music"], "hidden": ["/home/dana/videos"],
             "favorites": ["/volumes/a", {"path": "/shared/b", "name": "Ours"}]},
         "trash": {"days": "never"},
-        "drives": {"everyone": ["1A2B-3C4D"]}
+        "search": {"files": false, "inside": false, "battery": false, "add": ["/shared/b"],
+            "skip": ["/home/dana/old"], "built": true, "remember": true,
+            "kept": [{"name": "Tax", "looks_for": "tax", "in": "/shared/b", "hidden": true}]},
+        "drives": {"stick": "nothing", "phone": "photos", "disc": "open",
+            "everyone": ["1A2B-3C4D"]}
     }"#;
 
     #[test]

@@ -177,7 +177,7 @@ fn nothing_is_made_for_what_is_between_the_places_that_changed() {
     }
     let blurs_and_runs = |damage: &[PixelRect], shown: Bounds| {
         let areas = Areas::of(&parts_of(damage, WIDTH, HEIGHT), shown, |area| area);
-        let needed = needed(scene.items(), &areas);
+        let needed = needed((scene.items(), (0, 0), false), &areas);
         (needed.blurs.len(), needed.runs.len())
     };
     let all = Bounds { x0: 0, y0: 0, x1: WIDTH.into(), y1: HEIGHT.into() };

@@ -14,7 +14,8 @@
 //! when the pointer has been on another item for as long. An item that runs closes the whole chain through the
 //! menus' [`Link`]; the element that opened them stops answering a
 //! surface, and the window gives the focus back. A submenu is the item's
-//! own surface, placed against the item. When a menu draws or answers
+//! own surface, placed against the item. A menu higher than its room
+//! scrolls (`rolls.rs`). When a menu draws or answers
 //! wrongly, check the item's `spec` against `make.rs` first.
 
 use std::any::Any;
@@ -31,8 +32,10 @@ use dukui_render::stroke::{Cap, Join, StrokeStyle};
 use dukui_text::{Laid, TextStyle, Weight};
 use dukui_tokens::Token;
 
+use super::opener::asks_for_menu;
 use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
-use super::spec::{Ask, Check, Link, Mark, Spec};
+use super::rolls::{STRIP, strips};
+use super::spec::{Ask, Beside, Check, Link, Mark, Spec};
 use crate::CommandState;
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
@@ -40,6 +43,7 @@ use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, underline};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
+use crate::i18n::pieces::starts_with;
 use crate::keymap::{self, Shortcut};
 use crate::render::Painter;
 use crate::widget::{
@@ -150,6 +154,7 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
                 })
                 .key((name, words, *occurrence))
         })
+        .chain(strips(link))
         .collect();
     let kind = MenuKind { link: Rc::clone(link), top, slots };
     Element::new(Kind::Widget(Rc::new(kind)), items, false).node
@@ -194,7 +199,7 @@ fn row_of(slots: &[Slot], at: usize) -> Range<usize> {
 /// The name of a menu's kind, by which the host knows its surface.
 pub(crate) const MENU: &str = "menu";
 
-/// A menu: its items are its children.
+/// A menu: its items are its children, and after them the two strips.
 #[derive(Clone)]
 pub(crate) struct MenuKind {
     link: Rc<Link>,
@@ -208,7 +213,7 @@ impl ElementKind for MenuKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(MenuWidget { kind: self.clone(), lines: Vec::new() })
+        Box::new(MenuWidget { kind: self.clone(), lines: Vec::new(), height: 0.0 })
     }
 }
 
@@ -216,9 +221,32 @@ struct MenuWidget {
     kind: MenuKind,
     /// How far down the lines under the rows of icons are.
     lines: Vec<f64>,
+    /// How high it is.
+    height: f64,
 }
 
 impl MenuWidget {
+    /// How high the menu is with all of its `rows`, whose items have the
+    /// `sizes`.
+    fn all(&self, sizes: &[Size], rows: &[Range<usize>]) -> f64 {
+        let ends = rows.iter().enumerate().filter(|(index, row)| index + 1 == row.end);
+        let high = |(index, _): (usize, &Range<usize>)| {
+            sizes[index].height + if self.kind.slots[index].tile { LINE } else { 0.0 }
+        };
+        ends.map(high).sum::<f64>() + 2.0 * PAD
+    }
+
+    /// Draws the lines under the rows of icons, and the items.
+    fn paint_items(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        for line in &self.lines {
+            let from = Point::new(bounds.left() + PAD, bounds.top() + line.floor());
+            let line = Rect::new(from, Size::new(bounds.width() - 2.0 * PAD, 1.0));
+            painter.fill(&line, cx.color(Token::AreaBorder));
+        }
+        cx.paint_children(painter);
+    }
+
     /// Moves the focus from the item `lit` to the next one that can be
     /// chosen, down or up, round the ends. With none lit, down is to the
     /// first and up to the last. A row of icons is one step, which begins at
@@ -283,7 +311,8 @@ impl AnyWidget for MenuWidget {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let across = (room.max.width - 2.0 * PAD).max(0.0);
         let loose = Constraints { min: Size::default(), max: Size::new(across, f64::INFINITY) };
-        let sizes: Vec<Size> = (0..cx.len()).map(|index| cx.measure(index, loose)).collect();
+        let sizes: Vec<Size> =
+            (0..self.kind.slots.len()).map(|index| cx.measure(index, loose)).collect();
         let rows: Vec<Range<usize>> = {
             let slots = &self.kind.slots;
             (0..slots.len()).map(|at| row_of(slots, at)).filter(|row| !row.is_empty()).collect()
@@ -293,7 +322,10 @@ impl AnyWidget for MenuWidget {
             .map(|row| sizes[row.clone()].iter().map(|size| size.width).sum())
             .fold(160.0, f64::max)
             .min(across);
-        let mut top = PAD;
+        let all = self.all(&sizes, &rows);
+        let height = all.min(room.max.height);
+        let rolls = self.kind.link.rolls();
+        let mut top = PAD - rolls.fit(all, height);
         self.lines.clear();
         for (index, (size, row)) in sizes.iter().zip(&rows).enumerate() {
             // The icons of a row share its width.
@@ -310,18 +342,29 @@ impl AnyWidget for MenuWidget {
                 top += LINE;
             }
         }
-        room.fit(Size::new(width + 2.0 * PAD, top + PAD))
+        let size = room.fit(Size::new(width + 2.0 * PAD, height));
+        for (strip, below) in (self.kind.slots.len()..).zip([false, true]) {
+            if rolls.has_more(below) {
+                // Inside the menu's edge.
+                let strip_size = Size::new((size.width - 2.0).max(0.0), STRIP);
+                cx.measure(strip, Constraints { min: strip_size, max: strip_size });
+                let top = if below { size.height - STRIP - 1.0 } else { 1.0 };
+                cx.place(strip, Point::new(1.0, top), strip_size);
+            }
+        }
+        self.height = size.height;
+        size
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let radius = cx.token_size("corner.menu");
         painter.fill(&RoundedRect::new(bounds, radius), cx.color(Token::Pane));
-        cx.paint_children(painter);
-        for line in &self.lines {
-            let from = Point::new(bounds.left() + PAD, bounds.top() + line.floor());
-            let line = Rect::new(from, Size::new(bounds.width() - 2.0 * PAD, 1.0));
-            painter.fill(&line, cx.color(Token::AreaBorder));
+        let rolls = self.kind.link.rolls();
+        if rolls.has_more(false) || rolls.has_more(true) {
+            painter.clip(&bounds.inset(1.0), |painter| self.paint_items(cx, painter));
+        } else {
+            self.paint_items(cx, painter);
         }
         let edge = RoundedRect::new(bounds.inset(0.5), radius);
         painter.stroke(&edge, cx.color(Token::AreaBorder), &StrokeStyle::new(1.0));
@@ -331,8 +374,16 @@ impl AnyWidget for MenuWidget {
         Focus::Group
     }
 
+    fn reveal(&mut self, area: Rect) -> bool {
+        self.kind.link.rolls().reveal(area.top(), area.bottom(), self.height)
+    }
+
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         match event {
+            Event::Scroll(scroll) if self.kind.link.rolls().by(scroll.delta().y) => {
+                cx.relayout();
+                Handled::Yes
+            }
             Event::Key(key) if key.phase() != KeyPhase::Up => {
                 let held = key.modifiers();
                 let rtl = cx.direction() == Direction::RightToLeft;
@@ -443,9 +494,9 @@ impl ItemKind {
         let prefix: String = if repeated { first.to_string() } else { wanted.to_string() };
         let count = slots.len();
         let from = if repeated { self.index + 1 } else { self.index };
-        (0..count).map(|by| (from + by) % count).find(|at| {
-            slots[*at].selectable && slots[*at].label.to_lowercase().starts_with(&prefix)
-        })
+        (0..count)
+            .map(|by| (from + by) % count)
+            .find(|at| slots[*at].selectable && starts_with(&slots[*at].label, &prefix))
     }
 }
 
@@ -482,6 +533,7 @@ impl ElementKind for ItemKind {
             touch: Touch::default(),
             text: None,
             keys: None,
+            cap: None,
             hint: None,
             translations: Rc::clone(&cx.env.translations),
             sub: None,
@@ -502,6 +554,8 @@ struct ItemWidget {
     /// The keys that the view gave the item, or the first shortcut of its
     /// command.
     keys: Option<Vec<Shortcut>>,
+    /// A game's key as the person's keyboard prints it.
+    cap: Option<String>,
     hint: Option<Arc<Laid>>,
     translations: Rc<Translations>,
     /// The submenu while it is open.
@@ -529,9 +583,14 @@ impl ItemWidget {
             _ => Shown { available: true, reason: None },
         };
         self.keys = match &self.kind.spec {
-            Spec::Command { keys: Some(keys), .. } => keymap::read(keys),
+            Spec::Command { beside: Some(Beside::Keys(keys)), .. } => keymap::read(keys),
+            Spec::Command { beside: Some(Beside::Key(_) | Beside::Words(_)), .. } => None,
             Spec::Command { act, .. } => env.keymap.first(&*act.command),
             Spec::Standard { standard, .. } => env.keymap.first(standard),
+            _ => None,
+        };
+        self.cap = match &self.kind.spec {
+            Spec::Command { beside: Some(Beside::Key(code)), .. } => Some(env.text(&code.label())),
             _ => None,
         };
         self.translations = Rc::clone(&env.translations);
@@ -555,11 +614,17 @@ impl ItemWidget {
         match &self.kind.spec {
             Spec::Submenu { items, .. } => Some(Entries::Items(Rc::clone(items))),
             Spec::Lazy { source, .. } => Some(Entries::Source(Rc::clone(source))),
+            Spec::Command { own, .. } if !own.is_empty() => Some(Entries::Items(Rc::clone(own))),
             _ => None,
         }
     }
 
-    /// Whether its submenu shows.
+    /// Whether it sends a command and has a menu of its own.
+    fn has_own_menu(&self) -> bool {
+        matches!(&self.kind.spec, Spec::Command { own, .. } if !own.is_empty())
+    }
+
+    /// Whether its submenu, or the menu of its own, shows.
     fn is_open(&self) -> bool {
         self.sub.as_ref().is_some_and(|panel| !panel.closed())
     }
@@ -641,8 +706,12 @@ impl AnyWidget for ItemWidget {
         let weight = if heading { Weight::Semibold } else { Weight::Regular };
         let label = cx.line(&self.kind.label, &TextStyle::body().weight(weight), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
-        self.hint = self.keys.as_deref().map(|keys| {
-            let hint = cx.line(&keymap::spelled(keys), &TextStyle::caption(), Some(MOST));
+        let beside = match &self.kind.spec {
+            Spec::Command { beside: Some(Beside::Words(words)), .. } => Some(cx.env().text(words)),
+            _ => self.keys.as_deref().map(keymap::spelled).or_else(|| self.cap.clone()),
+        };
+        self.hint = beside.map(|beside| {
+            let hint = cx.line(&beside, &TextStyle::caption(), Some(MOST));
             width += GAP + hint.size().width;
             hint
         });
@@ -840,6 +909,13 @@ impl AnyWidget for ItemWidget {
             cx.relayout();
             return Handled::Yes;
         }
+        if self.has_own_menu() && asks_for_menu(event) {
+            if !self.is_open() {
+                self.open_submenu();
+                cx.relayout();
+            }
+            return Handled::Yes;
+        }
         if let Event::Text(typed) = event {
             let wanted = self.kind.link.type_ahead(typed, cx.now(), PAUSE).to_lowercase();
             return match self.kind.next_match(&wanted) {
@@ -937,6 +1013,11 @@ impl AnyWidget for ItemWidget {
         node.set_name(crate::Text::from(self.kind.label.clone()));
         if let Some(keys) = &self.keys {
             node.set_shortcut(keymap::spoken(keys));
+        } else if let Some(cap) = &self.cap {
+            node.set_shortcut(cap.clone());
+        }
+        if let Spec::Command { beside: Some(Beside::Words(words)), .. } = &self.kind.spec {
+            node.set_description(words.clone());
         }
         if matches!(
             self.kind.spec,
@@ -947,6 +1028,9 @@ impl AnyWidget for ItemWidget {
         if self.submenu() {
             node.set_state(if self.is_open() { State::Expanded } else { State::Collapsed });
             node.add_action(Action::Expand);
+        }
+        if self.has_own_menu() {
+            node.add_action(Action::ShowMenu);
         }
         match (&self.shown.reason, self.shown.available) {
             (_, true) => node.add_action(Action::Default),

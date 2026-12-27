@@ -17,6 +17,8 @@ use std::process::{Child, Command, Stdio};
 use dukui::prelude::Secret;
 use dukui::{Text, t};
 use file_kit::drives::{Room, Source};
+use file_kit::household;
+use file_kit::network::Network;
 use settings_file::desktop::AreaIcon;
 use settings_file::region::formats_of_session;
 
@@ -89,13 +91,24 @@ pub struct Computer {
     pub authd: PathBuf,
     /// The socket of the person's docd(8), which has the Trash.
     pub docd: PathBuf,
+    /// The socket of the person's findd(8), which keeps the index of files.
+    pub findd: PathBuf,
+    /// The snap.toml(5) of the system.
+    pub snap: PathBuf,
+    /// share(1).
+    pub share: PathBuf,
+    /// The accounts, and what is shared with whom.
+    pub household: household::Files,
+    /// The places on other computers.
+    pub network: Network,
 }
 
 impl Computer {
-    /// Those of the system.
+    /// Those of the system, and of the person whose home folder is `home`.
     #[must_use]
-    pub fn of_the_system() -> Computer {
+    pub fn of_the_system(home: &Path) -> Computer {
         let person = sysapi::process::uid();
+        let own = sysapi::system::host_name().unwrap_or_default();
         Computer {
             bundle: "/system/commands/bundle".into(),
             elevate: "/system/commands/elevate".into(),
@@ -121,6 +134,11 @@ impl Computer {
             drives: Source::of_the_system(person),
             authd: accounts::SOCKET.into(),
             docd: file_work::allow::socket(person).into(),
+            findd: finding::client::socket(person),
+            snap: file_versions::SETTINGS.into(),
+            share: "/system/commands/share".into(),
+            household: household::Files::of(person),
+            network: Network::of(person, &home.to_string_lossy(), &own),
         }
     }
 
@@ -169,6 +187,16 @@ impl Computer {
             },
             authd: at("authd"),
             docd: at("docd"),
+            findd: at("findd"),
+            snap: at("snap.toml"),
+            share: at("share"),
+            household: household::Files {
+                passwd: at("passwd"),
+                group: at("group"),
+                shared: at("shared.json"),
+                served: at("shares.toml"),
+            },
+            network: Network::in_folder(&folder.join("machine")),
         }
     }
 }

@@ -6,7 +6,8 @@
 //! the program is told the bar's tone too (ADR 0876), and from
 //! version 3 it says what the window server is to keep of its window
 //! (ADR 1055). From version 4 it says how far below the bar the frame
-//! goes on under its header (ADR 1238).
+//! goes on under its header (ADR 1238), and from version 5 that its title
+//! opens something (ADR 1250).
 
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
@@ -16,7 +17,7 @@ use crate::XDG_TOPLEVEL;
 /// title bar objects.
 pub static MANAGER: Interface = Interface {
     name: "dukovo_title_bar_manager_v1",
-    version: 4,
+    version: 5,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -43,7 +44,7 @@ pub static MANAGER: Interface = Interface {
 /// window's program.
 pub static TITLE_BAR: Interface = Interface {
     name: "dukovo_title_bar_v1",
-    version: 4,
+    version: 5,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -135,6 +136,20 @@ pub static TITLE_BAR: Interface = Interface {
             child_interface: None,
             arg_interfaces: &[],
         },
+        MessageDesc {
+            name: "title_pressed",
+            signature: &[
+                ArgumentType::Uint,
+                ArgumentType::Int,
+                ArgumentType::Int,
+                ArgumentType::Int,
+                ArgumentType::Int,
+            ],
+            since: bar::OPENS_SINCE,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
     ],
     c_ptr: None,
 };
@@ -184,12 +199,19 @@ pub mod bar {
     pub const EDITED: u32 = 2;
     /// The flag `glass`.
     pub const GLASS: u32 = 4;
+    /// The flag `opens`.
+    pub const OPENS: u32 = 8;
+    /// The version the flag `opens` and the event `title_pressed` came
+    /// with.
+    pub const OPENS_SINCE: u32 = 5;
     /// The smallest and the largest aspect ratio a window keeps.
     pub const ASPECTS: core::ops::RangeInclusive<f64> = 0.05..=20.0;
     /// The event `bar`: mode, height, left, right.
     pub const BAR: u16 = 0;
     /// The event `tone`: scheme, ground, words.
     pub const TONE: u16 = 1;
+    /// The event `title_pressed`: serial, x, y, width, height.
+    pub const TITLE_PRESSED: u16 = 3;
     /// The version the event `tone` came with.
     pub const TONE_SINCE: u32 = 2;
 }
@@ -285,6 +307,7 @@ mod tests {
             ("flags.private", bar::PRIVATE),
             ("flags.edited", bar::EDITED),
             ("flags.glass", bar::GLASS),
+            ("flags.opens", bar::OPENS),
             ("kind.normal", Kind::Normal as u32),
             ("kind.utility", Kind::Utility as u32),
             ("kind.document", Kind::Document as u32),
@@ -314,6 +337,8 @@ mod tests {
         assert_eq!(TITLE_BAR.events[usize::from(bar::BAR)].name, "bar");
         assert_eq!(TITLE_BAR.events[usize::from(bar::TONE)].name, "tone");
         assert_eq!(TITLE_BAR.events[usize::from(bar::TONE)].since, bar::TONE_SINCE);
+        let pressed = &TITLE_BAR.events[usize::from(bar::TITLE_PRESSED)];
+        assert_eq!((pressed.name, pressed.since), ("title_pressed", bar::OPENS_SINCE));
     }
 
     #[test]
