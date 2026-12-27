@@ -25,6 +25,10 @@
 //! refuses every selection while middle-click paste is off
 //! ([`Headless::set_middle_click_paste`]).
 //!
+//! A window that holds the pointer has it at the next turn, unless
+//! [`Headless::refuse_pointer_holds`] says otherwise, and loses it with the
+//! keyboard, as on windowd (`pointer_lock`).
+//!
 //! A screen reader listens to a window once a test says so
 //! ([`Headless::listen`]): the window's tree is then written as the
 //! Wayland platform writes it, read back as the reader reads it, and kept
@@ -40,7 +44,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::mem;
-use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -53,15 +56,18 @@ use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
-    Area, BarRoom, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameState,
-    Hints, Interest, Limits, OverFrame, Placement, Platform, PlatformError, Rect, Role, Shortcut,
-    Size, Spots, TextInputEvent, TextInputState, Wait, Why, WindowAnswer, WindowId, WindowOptions,
-    WindowState,
+    Area, BarRoom, Claim, Clipboard, CursorShape, DragOut, DropEffect, Event, Frame, FrameAct,
+    FrameState, Hints, Interest, Limits, OverFrame, Placement, Platform, PlatformError, Rect, Role,
+    Shortcut, Size, Spots, Stale, TextInputEvent, TextInputState, Wait, Why, WindowAnswer,
+    WindowId, WindowOptions, WindowState,
 };
 
 mod drag;
 mod panels;
+mod pointer_lock;
 mod popups;
+
+pub use drag::Brought;
 
 /// A frame the platform was handed, as the screen would have it.
 #[derive(Clone, Debug, PartialEq)]
@@ -147,10 +153,14 @@ impl Glass {
     /// Drops the buffers the screen does not hold.
     fn drop_free(&mut self) {
         for slot in self.ledger.free() {
-            self.buffers[slot] = Vec::new();
-            self.ledger.dropped(slot);
+            self.drop_slot(slot);
         }
         self.spare = None;
+    }
+
+    fn drop_slot(&mut self, slot: usize) {
+        self.buffers[slot] = Vec::new();
+        self.ledger.dropped(slot);
     }
 
     /// Takes out the memory of the buffer of `slot`, of `shape`, with
@@ -205,7 +215,7 @@ struct Out {
     window: WindowId,
     slot: usize,
     shape: Shape,
-    behind: Range<u32>,
+    behind: Stale,
     pixels: Vec<u8>,
     last: Option<(usize, Vec<u8>)>,
 }
@@ -260,6 +270,8 @@ pub struct Headless {
     text_inputs: BTreeMap<WindowId, TextInputState>,
     /// The windows that hold the desktop's keys.
     every_key: BTreeSet<WindowId>,
+    /// The window that holds the pointer, and whether one may.
+    pointer_lock: pointer_lock::PointerLock,
     /// Where the app last said each window's focus and text cursor are,
     /// for the windows that said.
     spots: BTreeMap<WindowId, Spots>,
@@ -286,7 +298,7 @@ pub struct Headless {
     /// What the apps asked for the frames of their windows.
     frame_acts: Vec<(WindowId, FrameAct)>,
 
-    /// The app's drag, while one runs.
+    /// The drag that is under way, the app's or another program's.
     drag: Option<drag::Drag>,
     /// The window with the keyboard, which the app last brought forward or
     /// a popup grabbed.
@@ -347,6 +359,7 @@ impl Headless {
             primary: Arc::new(Memory::serving_later()),
             text_inputs: BTreeMap::new(),
             every_key: BTreeSet::new(),
+            pointer_lock: pointer_lock::PointerLock::default(),
             spots: BTreeMap::new(),
             spots_told: 0,
             shortcuts: BTreeMap::new(),
@@ -388,7 +401,14 @@ impl Headless {
     /// Has the app be told `event`, after what it was told already.
     pub fn push(&mut self, event: Event) {
         self.note_act(&event);
+        let unfocused = match event {
+            Event::Focus { window, focused: false } => Some(window),
+            _ => None,
+        };
         self.events.push_back(event);
+        if let Some(window) = unfocused {
+            self.end_pointer_hold(window);
+        }
     }
 
     /// Whether the window server said something the app has not read yet,
@@ -926,6 +946,7 @@ impl Platform for Headless {
         self.windows.remove(&window);
         self.text_inputs.remove(&window);
         self.every_key.remove(&window);
+        self.pointer_lock.forget(window);
         self.spots.remove(&window);
         self.claims.remove(&window);
         locked(&self.screen).windows.remove(&window);
@@ -1125,6 +1146,16 @@ impl Platform for Headless {
         Ok(())
     }
 
+    fn holds_pointers(&self) -> bool {
+        true
+    }
+
+    fn hold_pointer(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        self.window_mut(window)?;
+        self.set_pointer_hold(window, holds);
+        Ok(())
+    }
+
     fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
         self.window_mut(window)?;
         self.spots.insert(window, *spots);
@@ -1158,8 +1189,8 @@ impl Platform for Headless {
         Ok(Box::new(HeadlessPresenter { screen: Arc::clone(&self.screen), out: None }))
     }
 
-    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
-        self.start_dragging(window)
+    fn start_drag(&mut self, window: WindowId, out: DragOut) -> Result<(), PlatformError> {
+        self.start_dragging(window, out)
     }
 
     fn activate(&mut self, window: WindowId, claim: Claim) -> Result<(), PlatformError> {
@@ -1176,6 +1207,14 @@ impl Platform for Headless {
             self.push(Event::Focus { window: before, focused: false });
         }
         self.push(Event::Focus { window, focused: true });
+        Ok(())
+    }
+
+    fn export(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        if !matches!(self.window_mut(window)?.role, Role::Toplevel | Role::Dialog { .. }) {
+            return Err(PlatformError::Lacks("this of what is no window of its own"));
+        }
+        self.push(Event::Exported { window, handle: format!("{window:?}") });
         Ok(())
     }
 
@@ -1391,6 +1430,17 @@ impl Presenter for HeadlessPresenter {
         self.put_back();
         let _ = self.with(window, |glass, _| {
             glass.drop_free();
+            Ok(())
+        });
+    }
+
+    fn free_third(&mut self, window: WindowId) {
+        self.put_back();
+        let _ = self.with(window, |glass, _| {
+            if let Some(slot) = glass.ledger.third() {
+                glass.spare = glass.spare.filter(|spare| *spare != slot);
+                glass.drop_slot(slot);
+            }
             Ok(())
         });
     }
@@ -1672,7 +1722,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.events();
         let clipboard = platform.clipboard();
-        let content = Content { mime: "text/plain".into(), bytes: (*b"a").into() };
+        let content = Content { mime: "text/plain".into(), bytes: b"a".to_vec().into() };
         clipboard.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(platform.events(), [Event::Clipboard(vec!["text/plain".to_owned()])]);
         assert_eq!(platform.events(), []);
@@ -1776,7 +1826,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.events();
         let primary = platform.primary_selection().expect("a window server that offers one");
-        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
+        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec().into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(primary.kinds(), ["text/plain"]);
         assert!(platform.memory_primary_selection().contents().is_some());
@@ -1791,7 +1841,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.set_middle_click_paste(false);
         let primary = platform.primary_selection().expect("windowd always offers one");
-        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
+        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec().into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(primary.kinds(), Vec::<String>::new());
         assert_eq!(platform.memory_primary_selection().contents(), None);
@@ -1804,7 +1854,7 @@ mod tests {
         use crate::{Content, Offer};
         let mut platform = Headless::default();
         let primary = platform.primary_selection().expect("windowd always offers one");
-        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
+        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec().into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         let mut asked = primary.receive("text/plain").unwrap();
         platform.events();
@@ -1831,7 +1881,8 @@ mod tests {
     /// Draws `color` into every row of `canvas` the frame draws, and
     /// catches up the rest.
     fn draw(canvas: &mut Canvas<'_>, color: u32, rows: std::ops::Range<u32>) {
-        assert!(canvas.catch_up(rows.clone()));
+        let drawn = Rect { x: 0, y: rows.start, width: canvas.width, height: rows.len() as u32 };
+        assert!(canvas.catch_up(&[drawn]));
         let width = canvas.width as usize * PIXEL;
         for row in rows {
             let at = row as usize * canvas.stride;
@@ -1855,7 +1906,7 @@ mod tests {
         let whole = frame(1, &[0; 4], &[]);
         assert!(matches!(platform.present(window, &whole), Err(PlatformError::PresenterTaken)));
         let mut canvas = presenter.canvas(window, 2, 2).unwrap().unwrap();
-        assert_eq!((canvas.behind.clone(), canvas.last), (0..2, None));
+        assert_eq!((canvas.behind.rows(), canvas.last), (0..2, None));
         draw(&mut canvas, 5, 0..2);
         presenter.commit(window, &commit(1, &[])).unwrap();
         platform.tick(Duration::from_millis(16));
@@ -1865,7 +1916,7 @@ mod tests {
         let row = [Rect { x: 0, y: 1, width: 2, height: 1 }];
         for (number, color) in [(2, 6), (3, 7)] {
             let mut canvas = presenter.canvas(window, 2, 2).unwrap().unwrap();
-            assert_eq!(canvas.behind, 0..2);
+            assert_eq!(canvas.behind.rows(), 0..2);
             draw(&mut canvas, color, 1..2);
             presenter.commit(window, &commit(number, &row)).unwrap();
         }
@@ -1885,7 +1936,7 @@ mod tests {
         // The buffer the second frame was in is behind by the row the
         // third changed; the first frame's, let go, by that row too.
         let canvas = presenter.canvas(window, 2, 2).unwrap().unwrap();
-        assert_eq!(canvas.behind, 1..2);
+        assert_eq!(canvas.behind.rows(), 0..2);
     }
 
     #[test]
@@ -1901,12 +1952,12 @@ mod tests {
         presenter.trim(window);
         assert_eq!(presenter.held(window).buffers, 1);
         let mut spare = presenter.spare(window).unwrap().unwrap();
-        assert_eq!(spare.behind, 0..2);
-        assert!(spare.catch_up(0..0));
+        assert_eq!(spare.behind.rows(), 0..2);
+        assert!(spare.catch_up(&[]));
         assert_eq!(spare.pixels[..8], [4_u32, 4].map(u32::to_ne_bytes).concat());
         presenter.caught_up(window).unwrap();
         assert!(presenter.spare(window).unwrap().is_none(), "the spare is free and whole");
-        assert_eq!(presenter.canvas(window, 2, 2).unwrap().unwrap().behind, 0..0);
+        assert!(presenter.canvas(window, 2, 2).unwrap().unwrap().behind.is_empty());
         presenter.free_spare(window);
         assert_eq!(presenter.held(window), Held { buffers: 1, bytes: 4096, free: 0, picture: 0 });
         presenter.configured(window, 7).unwrap();

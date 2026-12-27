@@ -1,0 +1,138 @@
+format = 1
+prefix = "preferences"
+owner = "model"
+
+[commands.kind]
+flags = ["not-scriptable"]
+description = "Shows a solitaire's choices."
+args = [{ name = "value", type = "kind" }]
+value = "value"
+
+[commands.draw]
+flags = ["not-scriptable"]
+description = "Sets how many cards Klondike turns."
+args = [{ name = "value", type = "draw" }]
+value = "value"
+
+[commands.deals]
+flags = ["not-scriptable"]
+description = "Sets which deals Klondike deals."
+args = [{ name = "value", type = "deals" }]
+value = "value"
+
+[commands.score]
+flags = ["not-scriptable"]
+description = "Sets whether Klondike counts points."
+args = [{ name = "value", type = "score" }]
+value = "value"
+
+[commands.suits]
+flags = ["not-scriptable"]
+description = "Sets Spider's suits."
+args = [{ name = "value", type = "spider-suits" }]
+value = "value"
+
+[commands.deal]
+flags = ["not-scriptable"]
+description = "Sets the number of FreeCell's next deal."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+range = "1..=999_999"
+
+[commands.any-deal]
+flags = ["not-scriptable"]
+description = "Draws the number of FreeCell's next deal."
+
+[commands.cells]
+flags = ["not-scriptable"]
+description = "Sets FreeCell's cells."
+args = [{ name = "value", type = "cells" }]
+value = "value"
+
+[commands.around]
+flags = ["not-scriptable"]
+description = "Sets whether a king and an ace are one apart in TriPeaks."
+args = [{ name = "value", type = "around" }]
+value = "value"
+
+[commands.passes]
+flags = ["not-scriptable"]
+description = "Sets how often Pyramid's stock is gone through."
+args = [{ name = "value", type = "passes" }]
+value = "value"
+
+[commands.back]
+flags = ["not-scriptable"]
+description = "Sets the picture on the backs."
+args = [{ name = "value", type = "back" }]
+value = "value"
+
+[commands.cloth]
+flags = ["not-scriptable"]
+description = "Sets the cloth of the solitaire the home page shows."
+args = [{ name = "value", type = "cloth" }]
+value = "value"
+
+[commands.set-choices]
+description = "Sets the choices that the home page shows, for the next game. What is left out stays as it is."
+args = [{ name = "game", type = "option", of = "kind", description = "The solitaire." }, { name = "draw", type = "option", of = "draw", description = "How many cards Klondike turns." }, { name = "deals", type = "option", of = "deals", description = "Which deals Klondike deals." }, { name = "score", type = "option", of = "score", description = "Whether Klondike counts points." }, { name = "suits", type = "option", of = "spider-suits", description = "Spider's suits." }, { name = "deal", type = "option", of = "u32", description = "The number of FreeCell's next deal, from 1 to 999,999." }, { name = "cells", type = "option", of = "cells", description = "FreeCell's cells." }, { name = "around", type = "option", of = "around", description = "Whether a king and an ace are one apart in TriPeaks." }, { name = "passes", type = "option", of = "passes", description = "How often Pyramid's stock is gone through." }]
+
+[commands.four-colors]
+flags = ["not-scriptable"]
+description = "Gives each suit a color of its own, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.one-click]
+flags = ["not-scriptable"]
+description = "Has one click send a card to its best place, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.tells-lost]
+flags = ["not-scriptable"]
+description = "Has a game that can't be won any more be said at once, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.finishes]
+flags = ["not-scriptable"]
+description = "Has a game finish by itself once every card is open, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.effects]
+flags = ["not-scriptable"]
+description = "Sets how much moves."
+args = [{ name = "value", type = "effects" }]
+value = "value"
+
+[types.around]
+variants = ["joins-up", "ends"]
+
+[types.back]
+variants = ["tide", "ember", "slate", "fern"]
+
+[types.cells]
+variants = ["four", "three", "two"]
+
+[types.cloth]
+variants = ["tide", "pine", "plum", "walnut"]
+
+[types.deals]
+variants = ["winnable", "any"]
+
+[types.draw]
+variants = ["one", "three"]
+
+[types.effects]
+variants = ["as-computer", "full", "calm"]
+
+[types.passes]
+variants = ["one", "three", "unlimited"]
+
+[types.score]
+variants = ["standard", "none"]
+
+[types.spider-suits]
+variants = ["one", "two", "four"]

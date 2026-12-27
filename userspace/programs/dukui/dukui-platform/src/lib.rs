@@ -46,6 +46,7 @@ macro_rules! measure {
 
 mod access;
 pub mod clipboard;
+pub mod drag;
 pub mod event_loop;
 pub mod files;
 pub mod global_shortcuts;
@@ -55,8 +56,10 @@ mod ledger;
 #[cfg(feature = "measure")]
 pub mod measure;
 pub mod placement;
+mod pointer_lock;
 pub mod present;
 pub mod shell;
+mod stale;
 pub mod text_input;
 #[cfg(any(target_os = "radix", feature = "wayland"))]
 pub mod wayland;
@@ -68,13 +71,18 @@ use std::time::{Duration, Instant};
 
 pub use access::{AsRead, PIECE_MOST, WHOLE_MOST, as_read};
 pub use clipboard::{Clipboard, Content, Offer};
+pub use drag::{
+    DragEnd, DragEvent, DragOut, DragPicture, DropEffect, Dropped, Incoming, PicturePlace,
+};
 pub use event_loop::{Descriptor, EventLoop, Source, Timer, Wait, Waker, Woke};
 pub use global_shortcuts::{Shortcut, Why};
 pub use headless::Headless;
-pub use keys::{Key, KeyEvent, Modifiers, Named};
+pub use keys::{Key, KeyEvent, KeyPrints, Modifiers, Named};
 pub use placement::{Area, Edge, Placement};
+pub use pointer_lock::{PointerHold, PointerMotion};
 pub use present::{Canvas, Commit, Held, Presenter};
 use shell::{Panel, PanelManner, PanelPlace, ShellEvent, ShellRequest};
+pub use stale::Stale;
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
 };
@@ -84,7 +92,7 @@ pub use window_protocols::look::{Measurement, Temperature};
 
 /// A window of the app's, by the number its platform gave it, which is
 /// not given again while the platform lasts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowId(pub u32);
 
@@ -188,6 +196,9 @@ pub struct Hints {
     pub private: bool,
     /// The window has changes not saved.
     pub edited: bool,
+    /// The title opens something of the app's, which is told of a press on
+    /// it ([`Event::TitlePressed`]) by a window server that knows this.
+    pub opens: bool,
     /// The frame's glass continues behind the app's command bar.
     pub glass: bool,
     /// What the window is for.
@@ -237,6 +248,11 @@ pub struct WindowOptions {
     /// window of a program it knows nothing more of: windowd gives it the
     /// keyboard.
     pub claim: Option<Claim>,
+    /// The name of another program's window that this toplevel is a modal
+    /// dialog of, which that program was given ([`Event::Exported`]) and
+    /// passed on. The window shows by itself where the window server knows
+    /// no such name, or does not take one from this program.
+    pub over: Option<String>,
 }
 
 /// What takes the answer to [`Platform::find_window`]: whether there is a
@@ -563,7 +579,7 @@ pub struct FrameTiming {
 }
 
 /// Says which of the desktop's schemes shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Scheme {
     /// Light things on dark grounds.
@@ -664,6 +680,10 @@ pub enum Event {
     /// The person's look, when the app starts and whenever it changes:
     /// the whole of it each time.
     Look(Look),
+    /// What the person's keyboard layout prints on each key, when the
+    /// app starts and whenever the layout changes: the whole of it each
+    /// time.
+    KeyPrints(KeyPrints),
     /// The window server has the window be `size` (none to leave it to
     /// the app) and `state`, at `scale` pixels to a point: the next
     /// frame is drawn so.
@@ -696,6 +716,14 @@ pub enum Event {
     },
     /// The person asked to close the window.
     Close(WindowId),
+    /// The person pressed the window's title, which opens something as the
+    /// window's [`Hints`] say. A popup may take the keyboard for it.
+    TitlePressed {
+        /// The window.
+        window: WindowId,
+        /// Where the title is, from the window's corner: over its first row.
+        at: Area,
+    },
     /// The window server placed the popup at `rect`, in its parent's
     /// points: where it is, which its placement may not have said once
     /// the screen's edge flipped or slid it. It comes before the
@@ -717,6 +745,14 @@ pub enum Event {
     /// which screens there are is told to the desktop alone
     /// ([`ShellEvent::Screens`]).
     ScreensChanged,
+    /// The name of a window for other programs, which
+    /// [`Platform::export`] asked for.
+    Exported {
+        /// The window.
+        window: WindowId,
+        /// Its name.
+        handle: String,
+    },
     /// What the desktop alone is told.
     Shell(ShellEvent),
     /// A key, for the window with the keyboard.
@@ -730,6 +766,16 @@ pub enum Event {
     },
     /// A pointer's event.
     Pointer(PointerEvent),
+    /// What became of the pointer's hold that the app asked for
+    /// ([`Platform::hold_pointer`]).
+    PointerHold {
+        /// The window that asked.
+        window: WindowId,
+        /// What became of it.
+        hold: PointerHold,
+    },
+    /// How far the mouse went while a window holds the pointer.
+    Motion(PointerMotion),
     /// What is on the clipboard changed, or was first told: its kinds, as
     /// MIME types, and none when it is empty. The bytes are asked for
     /// only when the app pastes ([`Clipboard::receive`]).
@@ -801,21 +847,16 @@ pub enum Event {
         request: accesskit::ActionRequest,
     },
 
-    /// A drag the app started ([`Platform::start_drag`]) is over one of
-    /// its windows.
+    /// A drag is over one of the app's windows: one that the app started
+    /// ([`Platform::start_drag`]), or another program.
     Drag {
         /// The window.
         window: WindowId,
         /// What the drag did there.
         event: DragEvent,
     },
-    /// The window server ended the app's drag: dropped on one of its
-    /// windows, after the [`DragEvent::Drop`] there, or with nothing
-    /// dropped (let go elsewhere, Escape, or its window gone).
-    DragEnded {
-        /// Whether it was dropped on a window of the app's.
-        dropped: bool,
-    },
+    /// The window server ended the drag that the app started.
+    DragEnded(DragEnd),
     /// The person's session is signing out (`dukovo_session_v1`): the app
     /// saves and closes what it can, says [`Platform::unsaved`] for each
     /// window that holds the sign-out, then [`Platform::signed_out`].
@@ -849,48 +890,6 @@ pub enum Event {
     Sleep,
     /// The machine woke, or did not sleep after all.
     Wake,
-}
-
-/// What a drop of the app's drag does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DropEffect {
-    /// It copies what is dragged.
-    Copy,
-    /// It moves what is dragged.
-    Move,
-    /// It makes a link to what is dragged. Wayland has no word for a
-    /// link, so there the pointer shows a copy.
-    Link,
-}
-
-/// What a drag the app started does over one of its windows, at places
-/// in the window's points. Only the app's own windows hear of its drags.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DragEvent {
-    /// The drag came onto the window at (`x`, `y`).
-    Enter {
-        /// Across.
-        x: f64,
-        /// Down.
-        y: f64,
-    },
-    /// The drag moved to (`x`, `y`).
-    Motion {
-        /// Across.
-        x: f64,
-        /// Down.
-        y: f64,
-    },
-    /// The drag left the window.
-    Leave,
-    /// The drag was let go over the window at (`x`, `y`): the app
-    /// resolves the drop itself, and [`Event::DragEnded`] follows.
-    Drop {
-        /// Across.
-        x: f64,
-        /// Down.
-        y: f64,
-    },
 }
 
 /// Why the platform could not do what was asked.
@@ -1230,6 +1229,28 @@ pub trait Platform {
         Ok(())
     }
 
+    /// Whether the window server can hold the pointer in a window.
+    fn holds_pointers(&self) -> bool {
+        false
+    }
+
+    /// Holds the pointer where it is in `window`, if it `holds` it, or lets
+    /// it go. What comes of holding it is told as [`Event::PointerHold`],
+    /// and while it is held a mouse's motion comes as [`Event::Motion`]. One
+    /// window of an app holds it at a time: the last that asked. Where the
+    /// window server can't ([`Platform::holds_pointers`]), it does nothing.
+    ///
+    /// The person always has the pointer back when they go to another
+    /// window, open the menu or lock the screen, whatever the app asked.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    fn hold_pointer(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        let _ = (window, holds);
+        Ok(())
+    }
+
     /// Tells the window server where the control with the keyboard and
     /// the text cursor of `window` are, for a magnifier that follows them.
     /// The platform sends them only while the window server asks for
@@ -1380,6 +1401,18 @@ pub trait Platform {
         Err(PlatformError::Lacks("a full-screen window"))
     }
 
+    /// Asks for the name of `window` for other programs, by which one can
+    /// put a dialog of its own over it: [`Event::Exported`] brings it. It
+    /// stays the same for as long as the window is open.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open or is no window of its own, or the
+    /// window server gives windows no names.
+    fn export(&mut self, _window: WindowId) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a window's name for other programs"))
+    }
+
     /// Brings `window` forward on behalf of whom `claim` says, which
     /// decides whether it is given the keyboard.
     ///
@@ -1453,26 +1486,27 @@ pub trait Platform {
 
     /// Starts a drag from `window` with the press of a pointer's button
     /// that holds the pointer, so that the drag goes over the app's
-    /// other windows too: it is told as [`Event::Drag`] over each of the
-    /// app's windows, `window` included, and ends with
-    /// [`Event::DragEnded`]. Meanwhile the pointer is over none of them.
-    /// What is dragged stays in the app, which says what a drop would do
+    /// other windows too, and over those of other programs, which can read
+    /// what is in `out` once it is dropped there. It is told as
+    /// [`Event::Drag`] over each of the app's windows, `window` included,
+    /// and ends with [`Event::DragEnded`]. Meanwhile the pointer is over
+    /// none of them. Over its own windows the app says what a drop would do
     /// ([`Platform::set_drop`]) and resolves the drop itself.
     ///
     /// # Errors
     ///
     /// When the window is not open, a drag of the app's runs already, or
     /// the window server has no drags.
-    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
-        let _ = window;
+    fn start_drag(&mut self, window: WindowId, out: DragOut) -> Result<(), PlatformError> {
+        let _ = (window, out);
         Err(PlatformError::Lacks("drags"))
     }
 
-    /// Says what a drop of the app's drag would do where it is now: the
-    /// window server shows it with the pointer, and drops the drag there
-    /// only if it does something. Until the app says, a drop on a window
-    /// the drag comes to does nothing. A platform with no drags does
-    /// nothing.
+    /// Says what a drop of the drag over one of the app's windows would do
+    /// where it is now: the window server shows it with the pointer, and
+    /// drops the drag there only if it does something. Until the app says,
+    /// a drop on a window the drag comes to does nothing. A platform with
+    /// no drags does nothing.
     fn set_drop(&mut self, effect: Option<DropEffect>) {
         let _ = effect;
     }

@@ -27,12 +27,13 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1;
 use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_surface, xdg_toplevel};
-use window_protocols::client::{self, FrameClock, ShellSurface, Taskbar, TitleBar};
+use window_protocols::client::{self, FrameClock, ShellSurface, Taskbar, TitleBar, TitlePressed};
 use window_protocols::shell::{Progress, WHOLE};
 use window_protocols::title_bar::{self, bar};
 
 use super::Told;
 use super::access::{Access, not_sent};
+use super::foreign::{Exported, Over};
 use super::present::{Acks, Configures, Surfaces, Turn, WaylandPresenter};
 use crate::ledger::damaged_rows;
 use crate::present::{Commit, PIXEL, Presenter};
@@ -94,6 +95,10 @@ pub(super) struct Window {
     above: bool,
     /// Its accessible object, where windowd asks what windows hold.
     pub(super) access: Option<Access>,
+    /// Its name for other programs, once it was asked for.
+    pub(super) exported: Option<Exported>,
+    /// The window of another program that it is a dialog of.
+    over: Option<Over>,
     /// Which configures are acknowledged, which the presenter shares.
     acks: Arc<Mutex<Acks>>,
     /// Whose turn it is to commit the surface, the presenter's or this
@@ -144,6 +149,8 @@ impl Drop for Window {
         if let Some(object) = self.title_bar.take() {
             let _ = object.give_back();
         }
+        drop(self.exported.take());
+        drop(self.over.take());
         if let Some(fraction) = self.fraction.take() {
             fraction.destroy();
         }
@@ -278,6 +285,12 @@ impl Told {
             // The window server gives it as the panel first shows.
             let _ = self.give_keyboard(panel, claim);
         }
+        let over = match (&shell, &options.over) {
+            (Shell::Toplevel(toplevel, None), Some(name)) => {
+                self.lay_over(name, (&surface, toplevel), handle)
+            }
+            _ => None,
+        };
         // A commit with no buffer asks for the first configure.
         surface.commit();
         let acks = Arc::default();
@@ -305,6 +318,8 @@ impl Told {
             above_said: None,
             above: false,
             access,
+            exported: None,
+            over,
             acks,
             turn,
             wish: (None, WindowState::default()),
@@ -676,6 +691,21 @@ impl Told {
         }
     }
 
+    /// Takes the presses on the titles of windows, each of which counts as
+    /// one in its window for a popup that takes the keyboard.
+    pub(super) fn hear_title_presses(&mut self) {
+        for (id, window) in &self.windows {
+            let pressed = window.title_bar.as_ref().and_then(TitleBar::take_pressed);
+            let Some(TitlePressed { serial, at: (x, y, width, height) }) = pressed else {
+                continue;
+            };
+            self.pressed = Some(serial);
+            let side = |length: i32| u32::try_from(length).unwrap_or_default();
+            let at = Area { x, y, width: side(width), height: side(height) };
+            self.events.push_back(Event::TitlePressed { window: *id, at });
+        }
+    }
+
     /// Has the pointer show `shape` while it is over the window `id`.
     pub(super) fn reshape(
         &mut self,
@@ -725,7 +755,7 @@ impl Told {
         // The frame is whole, so the rows the buffer is behind by are
         // written from it too.
         let changed = damaged_rows(frame.damage, height);
-        for rows in [canvas.behind.clone(), changed] {
+        for rows in [canvas.behind.rows(), changed] {
             copy_rows(canvas.pixels, canvas.stride, frame, rows);
         }
         presenter.commit(id, &commit)?;
@@ -775,8 +805,12 @@ fn set_sizes(toplevel: &xdg_toplevel::XdgToplevel, limits: Limits) {
 
 /// Says `hints` through `object`.
 fn say_hints(object: &TitleBar, hints: Hints) -> Result<(), window_protocols::client::NotSent> {
-    let flags =
-        [(hints.private, bar::PRIVATE), (hints.edited, bar::EDITED), (hints.glass, bar::GLASS)];
+    let flags = [
+        (hints.private, bar::PRIVATE),
+        (hints.edited, bar::EDITED),
+        (hints.glass, bar::GLASS),
+        (hints.opens && object.version() >= bar::OPENS_SINCE, bar::OPENS),
+    ];
     let flags = flags.iter().filter(|(on, _)| *on).fold(0, |all, (_, flag)| all | flag);
     let kind = match hints.kind {
         HintKind::Normal => title_bar::Kind::Normal,

@@ -33,6 +33,7 @@ use super::accounts::{Accounts, Came, Desktop, Event, Place, Reader};
 use super::senders::{self, App, Limiter, Sender, Taken, Waiting};
 use super::{Clock, STOP};
 use crate::bundles::protocol::{self, Answer};
+use crate::started_by::{self, Is};
 use crate::timerd::next::load_zone;
 use crate::wake::Wake;
 use crate::{proc, sys};
@@ -76,6 +77,9 @@ const NAMES_MAX: usize = 64 * 1024;
 
 /// How often the time zone is read again, at most.
 const ZONE_TIME: Duration = Duration::from_secs(60);
+
+/// windowd(1), which tells of the pictures of the screen that it saved.
+const WINDOWD: &str = "/system/commands/windowd";
 
 /// A socket notifyd answers on.
 pub struct Door {
@@ -386,7 +390,11 @@ impl Notifyd {
             let name = proc::process(process).map_or_else(|_| "unknown".into(), |p| p.name);
             let name = clean(&name, NAME_MAX, false);
             let user = state.map(|state| state.user);
-            let sender = Sender { process, name, user, sandboxed, app: None };
+            // Asked only of who has the name, since any program may have it.
+            let desktop = !sandboxed
+                && name == "windowd"
+                && user.is_some_and(|user| is_windowd(&stream, user));
+            let sender = Sender { process, name, user, desktop, sandboxed, app: None };
             self.admit(stream, sender, clock);
         }
     }
@@ -1079,6 +1087,14 @@ impl Notifyd {
             self.read(i, clock);
         }
     }
+}
+
+/// Whether the process at the other end of `stream` is the window server of
+/// the account `user`'s desktop. Its keeper is the same program, and authd
+/// started that.
+fn is_windowd(stream: &UnixStream, user: u32) -> bool {
+    let is = started_by::who(stream, user, WINDOWD, &[WINDOWD]);
+    is.is_ok_and(|is| is == Is::Theirs)
 }
 
 /// Asks bundled which app of the account `user`'s the process at the other

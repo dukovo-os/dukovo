@@ -70,11 +70,14 @@ use crate::dialog::{open_of, shows_dialog};
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::holders::Holders;
 use crate::ids::InstanceId;
+#[cfg(feature = "testing")]
+use crate::layout::Vector;
 use crate::layout::{Point, Rect, Size, Space};
 use crate::log;
 use crate::motion::Transition;
 use crate::popover::is_panel;
 use crate::render::{Frame, Note, Painter};
+use crate::style::Scheme;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx,
     PopupEvent, Surface, SurfaceKind, UpdateCx,
@@ -157,6 +160,9 @@ pub(super) struct Layer {
     restore: Option<Option<NodeRef>>,
     /// Whether a screen reader listens to a dialog's window.
     reader: bool,
+    /// The scheme of the region its widget is in, which a popup is drawn in.
+    /// A dialog has a window of its own, in the person's.
+    scheme: Scheme,
 }
 
 impl Layer {
@@ -204,7 +210,7 @@ impl Layer {
     /// Whether it is a dialog that keeps the person from the window
     /// while it is open.
     fn modal(&self) -> bool {
-        matches!(self.kind, SurfaceKind::Dialog { modal: true })
+        matches!(self.kind, SurfaceKind::Dialog { modal: true, .. })
     }
 
     /// Whether it is a popover that leaves the keyboard where it is, whose
@@ -266,8 +272,8 @@ impl Layer {
 
     /// Its layer's element, at the window's `text_size` points to a
     /// logical pixel, laid out in a room no larger than `screen`, and a
-    /// dialog in one no larger than `beside`, the room its window has beside
-    /// the taskbar, if it is known.
+    /// dialog or a menu in one no larger than `beside`, the room its window
+    /// has beside the taskbar, if it is known.
     fn node(&self, text_size: f64, screen: Option<Points>, beside: Option<Points>) -> Rc<Node> {
         let place = match self.kind {
             SurfaceKind::Popup { .. } => self.place,
@@ -280,11 +286,12 @@ impl Layer {
             size: self.size.map(|size| Size::new(logical(size.width), logical(size.height))),
             measured: Rc::clone(&self.measured),
             dialog,
-            screen: beside.filter(|_| dialog).or(screen),
+            screen: beside.filter(|_| dialog || self.is_menu()).or(screen),
             holders: self.holders.clone(),
         };
         let children = vec![Element::<()>::from_rc(Rc::clone(&self.content))];
         let layer = Element::<()>::new(Kind::Widget(Rc::new(kind)), children, false).key(self.id);
+        let layer = if dialog { layer } else { layer.scheme(self.scheme) };
         // A menu or a popover fades in over `Motion::Medium` as it opens,
         // over `Motion::Short` while the person reduces motion, and closes
         // at once (section 19.1).
@@ -318,7 +325,7 @@ pub(super) struct Surfaces {
     /// to be ended for (`behind_dialog`).
     modal_opened: bool,
     /// The room the window had beside the taskbar as the stack last showed,
-    /// which its dialogs were laid out in.
+    /// which its dialogs and its menus were laid out in.
     beside: Option<Points>,
     /// The window's frame timing, which its popups are drawn by.
     timing: Option<FrameTiming>,
@@ -486,6 +493,12 @@ impl Surfaces {
         Some(FIRST + index)
     }
 
+    /// The number of the modal dialog that keeps the keys from what is under
+    /// it, unique in the window.
+    pub(super) fn modal_dialog(&self) -> Option<u64> {
+        self.modal().and_then(|index| self.get(index)).map(|layer| layer.id)
+    }
+
     /// Whether the root's child `root` holds a dialog.
     pub(super) fn is_dialog(&self, root: usize) -> bool {
         let layer = root.checked_sub(FIRST).and_then(|index| self.get(index));
@@ -575,6 +588,8 @@ impl WindowHost {
         // A dialog's new content keeps the focus on the control it was on
         // when that control is still there, as a keyed row that moved is.
         let mut refocus = false;
+        // One that is at another step takes the focus as if it opened.
+        let mut stepped = None;
         let mut old = std::mem::take(&mut self.surfaces.layers);
         let mut kept: Vec<Option<Layer>> = old.iter().map(|_| None).collect();
         let was_open: Vec<bool> = old.iter().map(Option::is_some).collect();
@@ -585,6 +600,12 @@ impl WindowHost {
             let within = match shown.owner.first() {
                 Some(root) => Some(*root),
                 None => self.surfaces.overlay.as_ref().and_then(|overlay| overlay.within),
+            };
+            // What a panel of the desktop opens lies over the screen, and not
+            // over the ground that the panel's own scheme is for.
+            let scheme = match self.mods.place {
+                Some(_) => self.tree.env().scheme,
+                None => self.tree.scheme_at(&shown.owner),
             };
             let parent = within
                 .and_then(|root| root.checked_sub(FIRST))
@@ -625,6 +646,7 @@ impl WindowHost {
                         drawn: None,
                         restore: None,
                         reader: false,
+                        scheme,
                     })
                 }
             };
@@ -635,7 +657,11 @@ impl WindowHost {
                 // Content laid out again for a new size is measured again
                 // before the surface opens or moves; the size it had
                 // holds for content that did not change it.
-                refocus |= matches!(shown.surface.kind, SurfaceKind::Dialog { .. });
+                let is_dialog = matches!(shown.surface.kind, SurfaceKind::Dialog { .. });
+                refocus |= is_dialog;
+                if is_dialog && shown_layer.kind != shown.surface.kind {
+                    stepped = Some(shown_layer.id);
+                }
                 // A dialog's new content is stacked with the view that
                 // describes it, before its widget is asked.
                 changed |= shown_layer.kind != shown.surface.kind
@@ -644,6 +670,8 @@ impl WindowHost {
                 shown_layer.kind = shown.surface.kind;
                 shown_layer.content = Rc::clone(&shown.surface.content);
             }
+            changed |= shown_layer.scheme != scheme;
+            shown_layer.scheme = scheme;
             shown_layer.owner = shown.owner;
             shown_layer.anchor = shown.anchor;
             shown_layer.parent = parent;
@@ -668,8 +696,16 @@ impl WindowHost {
         if changed {
             self.restack(app);
         }
-        if refocus {
-            self.tree.refocus();
+        let modal = self.surfaces.modal();
+        let id = modal.and_then(|index| self.surfaces.get(index)).map(|layer| layer.id);
+        match modal {
+            Some(index) if stepped.is_some() && stepped == id => {
+                self.tree.focus_dialog(&[FIRST + index]);
+            }
+            _ if refocus => {
+                self.tree.refocus();
+            }
+            _ => {}
         }
         changed
     }
@@ -746,7 +782,7 @@ impl WindowHost {
                     }
                     WindowOptions { size, role, ..WindowOptions::default() }
                 }
-                SurfaceKind::Dialog { modal } => {
+                SurfaceKind::Dialog { modal, .. } => {
                     if let Some(window) = layer.window {
                         // A dialog whose content grew or shrank, as a task
                         // dialog's details do, asks for the size it needs.
@@ -853,8 +889,10 @@ impl WindowHost {
             return;
         }
         self.tree.each_list(|_, list| list.forget_slow_click());
-        self.pointer.held_for_no_menu();
+        self.pointer.held_for_nothing();
+        self.tree.set_long_press(None);
         self.end_drag_behind(app);
+        self.cancel_pan(app);
         if self.overlay_layer().is_some_and(|layer| self.surfaces.blocked(&[layer])) {
             self.close_overlay_surface(app);
         }
@@ -967,12 +1005,18 @@ impl WindowHost {
 
     /// Whether the screen reader's `request`, made of `window`, is refused:
     /// it acts on a widget a modal dialog keeps the person from, as the
-    /// pointer's press there is.
+    /// pointer's press there is, or on one that is only to be looked at.
     fn act_refused(&self, window: WindowId, request: &accesskit::ActionRequest) -> bool {
-        if !self.shows_window(window) || self.surfaces.modal().is_none() {
+        if !self.shows_window(window) {
             return false;
         }
-        self.tree.path_of(request.target_node).is_none_or(|path| self.surfaces.blocked(&path))
+        match self.tree.path_of(request.target_node) {
+            Some(path) => {
+                let blocked = self.surfaces.modal().is_some() && self.surfaces.blocked(&path);
+                blocked || self.tree.is_in_still(&path)
+            }
+            None => self.surfaces.modal().is_some(),
+        }
     }
 
     /// After the platform's events were handled: the keyboard that left
@@ -1008,7 +1052,11 @@ impl WindowHost {
                 // window to a popup that grabs, which keeps the focused
                 // widget for it: only once none has it did it leave.
                 if focused {
+                    if !self.surfaces.has_keyboard() && !self.surfaces.keyboard_leaving {
+                        self.keyboard.came((app.clock)());
+                    }
                     self.surfaces.keyboard = Some(window);
+                    self.guard.keyboard_came(super::guard::now(app));
                     self.tree.keyboard_away(false);
                     self.tell_focus_within(app);
                 } else if self.surfaces.keyboard.is_none_or(|had| had == window) {
@@ -1462,12 +1510,21 @@ impl WindowHost {
     }
 
     /// The pointer's hits at `at` in the window's logical pixels: in the
-    /// surface it is over, or in the window without its surfaces.
+    /// surface it is over, or in the window without its surfaces. While a
+    /// game's view holds the pointer, it is over that view wherever it was.
     pub(super) fn hit_at(&self, at: Point) -> Vec<Vec<usize>> {
+        if let Some(view) = self.pointer_lock.holder() {
+            return self.tree.chain_of_serial(view);
+        }
         match self.pointer_layer {
             Some(layer) => self.tree.hit_layer(layer, at),
             None => self.tree.hit(at),
         }
+    }
+
+    /// The pointer's hits at `at` for a turn of the wheel there.
+    pub(super) fn hit_to_scroll(&self, at: Point) -> Vec<Vec<usize>> {
+        self.tree.hit_to_scroll(self.pointer_layer, at)
     }
 
     /// The path of the deepest element at `at` of the platform's window
@@ -1595,7 +1652,8 @@ impl WindowHost {
     pub(super) fn describe_dialogs<P: Platform>(&mut self, app: &mut Common<P>) {
         for index in 0..self.surfaces.layers.len() {
             let Some(layer) = self.surfaces.get(index) else { continue };
-            let (Some(window), SurfaceKind::Dialog { modal }) = (layer.window, layer.kind) else {
+            let (Some(window), SurfaceKind::Dialog { modal, .. }) = (layer.window, layer.kind)
+            else {
                 continue;
             };
             if !layer.reader {
@@ -1736,16 +1794,14 @@ impl WindowHost {
         layer.serial += 1;
         frame.serial = layer.serial;
         layer.due = false;
-        #[cfg(test)]
-        if let Some(handed) = &mut self.handed {
-            handed.push((window, frame.clone()));
-        }
+        #[cfg(feature = "testing")]
+        self.handing(window, &frame);
         app.render.put(window, frame);
         true
     }
 
     /// The scenes of the open surfaces, each with where it is in the
-    /// window in logical pixels, for `TestApp`'s pictures.
+    /// window in logical pixels, a dialog at the window's own corner.
     #[cfg(feature = "testing")]
     pub(crate) fn surface_scenes(&self) -> Vec<(dukui_render::scene::Scene, Rect)> {
         self.surfaces
@@ -1756,6 +1812,48 @@ impl WindowHost {
                 Some((self.tree.paint_surface(&[FIRST + index, 0])?, place))
             })
             .collect()
+    }
+
+    /// The scenes of the open surfaces where the screen has them, for
+    /// `TestApp`'s pictures: as [`WindowHost::surface_scenes`], each moved by
+    /// what [`WindowHost::hangs`] says.
+    #[cfg(feature = "testing")]
+    pub(crate) fn hung_scenes(&self) -> Vec<(dukui_render::scene::Scene, Rect)> {
+        let open = self.surfaces.open().map(|(index, _)| index);
+        open.filter_map(|index| {
+            let root = [FIRST + index, 0];
+            let place = self.tree.place_of(&root)?;
+            self.surfaces.get(index)?.window?;
+            let place = Rect::new(place.origin + self.hangs(&root), place.size);
+            Some((self.tree.paint_surface(&root)?, place))
+        })
+        .collect()
+    }
+
+    /// How far from the window's corner windowd puts the dialog that the
+    /// element at `path` is in, or that opened the popup it is in: one that
+    /// is modal hangs from the middle of its window's upper edge, and
+    /// another is over its window's middle. Nothing for the window itself.
+    #[cfg(feature = "testing")]
+    pub(crate) fn hangs(&self, path: &[usize]) -> Vector {
+        let index = path.first().and_then(|first| first.checked_sub(FIRST));
+        let Some((index, layer)) = index.and_then(|index| Some((index, self.surfaces.get(index)?)))
+        else {
+            return Vector::default();
+        };
+        let around = layer.parent.map(|parent| [FIRST + parent, 0]);
+        let from = around.map_or_default(|around| self.hangs(&around));
+        let SurfaceKind::Dialog { modal, .. } = layer.kind else { return from };
+        let text_size = self.tree.env().text_size;
+        let window = Size::new(f64::from(self.size.width), f64::from(self.size.height));
+        let size = |path: &[usize]| self.tree.place_of(path).map(|place| place.size);
+        let over = around.and_then(|around| size(&around));
+        let over = over.unwrap_or(Size::new(window.width / text_size, window.height / text_size));
+        let Some(own) = size(&[FIRST + index, 0]) else { return from };
+        // windowd halves whole points.
+        let half = |points: f64| (points * text_size / 2.0).trunc() / text_size;
+        let down = if modal { 0.0 } else { half(over.height - own.height) };
+        from + Vector::new(half(over.width - own.width), down)
     }
 
     /// The size the surface `window` was last configured to, in points,
@@ -1879,8 +1977,8 @@ struct LayerKind {
     measured: Rc<Cell<Option<Size>>>,
     /// Whether it is a dialog's, which is measured within its window.
     dialog: bool,
-    /// The screen's size in points, or what a dialog has of it beside the
-    /// taskbar, which no surface is larger than,
+    /// The screen's size in points, or what a dialog or a menu has of it
+    /// beside the taskbar, which no surface is larger than,
     /// where the platform knows it.
     screen: Option<Points>,
     /// Whose view the widget that shows the surface is in.

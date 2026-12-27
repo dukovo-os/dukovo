@@ -10,87 +10,7 @@ file-kit-kind-folder = Folder
 file-kit-kind-link-to-folder = Link to a folder
 file-kit-kind-link = Link
 file-kit-kind-broken-link = Link that leads nowhere
-file-kit-kind-text = Text document
-file-kit-kind-markdown = Markdown document
-file-kit-kind-rich-text = Rich text document
-file-kit-kind-log = Log
-file-kit-kind-settings = Settings file
-file-kit-kind-toml = TOML file
-file-kit-kind-yaml = YAML file
-file-kit-kind-json = JSON file
-file-kit-kind-xml = XML file
-file-kit-kind-html = Web page
-file-kit-kind-css = Style sheet
-file-kit-kind-script = Shell script
-file-kit-kind-python = Python script
-file-kit-kind-java-script = JavaScript file
-file-kit-kind-type-script = TypeScript file
-file-kit-kind-c = C source
-file-kit-kind-header = C header
-file-kit-kind-cpp = C++ source
-file-kit-kind-rust = Rust source
-file-kit-kind-go = Go source
-file-kit-kind-java = Java source
-file-kit-kind-kotlin = Kotlin source
-file-kit-kind-swift = Swift source
-file-kit-kind-lua = Lua script
-file-kit-kind-php = PHP script
-file-kit-kind-ruby = Ruby script
-file-kit-kind-sql = SQL file
-file-kit-kind-patch = Patch
-file-kit-kind-pdf = PDF document
-file-kit-kind-document = Document
-file-kit-kind-spreadsheet = Spreadsheet
-file-kit-kind-presentation = Presentation
-file-kit-kind-book = Book
-file-kit-kind-mail = Email message
-file-kit-kind-calendar = Calendar
-file-kit-kind-contact = Contact
-file-kit-kind-jpeg = JPEG picture
-file-kit-kind-png = PNG picture
-file-kit-kind-gif = GIF picture
-file-kit-kind-webp = WebP picture
-file-kit-kind-avif = AVIF picture
-file-kit-kind-heic = HEIC picture
-file-kit-kind-jpeg-xl = JPEG XL picture
-file-kit-kind-tiff = TIFF picture
-file-kit-kind-bitmap = Bitmap picture
-file-kit-kind-icon = Icon
-file-kit-kind-svg = SVG drawing
-file-kit-kind-raw-picture = Raw picture
-file-kit-kind-layered = Picture with layers
-file-kit-kind-mp3 = MP3 song
-file-kit-kind-flac = FLAC song
-file-kit-kind-ogg = Ogg song
-file-kit-kind-aac = AAC song
-file-kit-kind-wave = WAV sound
-file-kit-kind-midi = MIDI song
-file-kit-kind-playlist = Playlist
-file-kit-kind-mp4 = MP4 video
-file-kit-kind-matroska = Matroska video
-file-kit-kind-webm = WebM video
-file-kit-kind-quick-time = QuickTime video
-file-kit-kind-video = Video
-file-kit-kind-zip = ZIP archive
-file-kit-kind-tar = TAR archive
-file-kit-kind-seven-zip = 7-Zip archive
-file-kit-kind-rar = RAR archive
-file-kit-kind-compressed = Compressed file
-file-kit-kind-disk-image = Disk image
-file-kit-kind-virtual-disk = Virtual disk
 file-kit-kind-program = Program
-file-kit-kind-bundle = Dukovo app
-file-kit-kind-library = Shared library
-file-kit-kind-wasm = WebAssembly module
-file-kit-kind-windows-program = Windows program
-file-kit-kind-linux-program = Linux program
-file-kit-kind-linux-package = Linux package
-file-kit-kind-java-program = Java program
-file-kit-kind-font = Font
-file-kit-kind-database = Database
-file-kit-kind-certificate = Certificate
-file-kit-kind-key = Key or signature
-file-kit-kind-torrent = Torrent
 # A file whose ending is not one of the above: "RAW2 file".
 file-kit-kind-ending = { $ending } file
 file-kit-kind-file = File
@@ -123,14 +43,32 @@ file-kit-line-forward = Forward
 file-kit-line-up = The folder above
 file-kit-line-home = Home
 file-kit-line-edit-path = Edit the path
+file-kit-line-search = Search
 file-kit-line-open = Open
+file-kit-line-open-with = Open with
+file-kit-line-open-with-other = Choose another app...
+file-kit-line-install = Install...
 file-kit-line-open-in-tab = Open in a new tab
 file-kit-line-open-in-window = Open in a new window
 # These two come after “Open”.
 file-kit-line-in-tab = In a new tab
 file-kit-line-in-window = In a new window
 file-kit-line-open-beside = Open on the other side
+file-kit-line-preview = Preview
+file-kit-line-wallpaper = Set as wallpaper
+file-kit-line-extract-here = Extract here
+file-kit-line-extract-to = Extract to…
+file-kit-line-compress = Compress…
+file-kit-line-share-it = Share…
+file-kit-line-share-with-people = With people of this computer…
+file-kit-line-share-on-network = With computers on the network…
+file-kit-line-earlier-versions = Previous versions
 file-kit-line-open-its-folder = Open its folder
+file-kit-line-take-off-list = Take out of this list
+file-kit-line-clear-list = Clear this list
+# The same on the desktop, whose files Atlas has too.
+file-kit-line-show = Show in Atlas
+file-kit-line-show-in-its-folder = Show in its folder
 file-kit-line-open-in-terminal = Open in Terminal
 file-kit-line-run = Run…
 file-kit-line-look-inside = Look inside
@@ -146,6 +84,7 @@ file-kit-line-paste-link = Paste as a link
 file-kit-line-copy-to-one = Copy to
 file-kit-line-move-to-one = Move to
 file-kit-line-copy-to = Choose a folder…
+file-kit-line-copy-to-asks = Copy to…
 file-kit-line-move-to = Choose a folder…
 file-kit-line-copy-beside = Copy to the other side
 file-kit-line-move-beside = Move to the other side
@@ -159,6 +98,11 @@ file-kit-line-trash = Move to the Trash
 file-kit-line-delete-for-good = Delete for good…
 file-kit-line-put-back = Put back
 file-kit-line-put-back-to = Put back to…
+# Files as they were, back to where they were.
+file-kit-line-put-this-back = { $count ->
+    [1] Put this one back
+   *[other] Put these back
+}
 file-kit-line-empty-trash = Empty the Trash…
 file-kit-line-select-all = Select all
 file-kit-line-select-others = Choose the others
@@ -173,6 +117,8 @@ file-kit-line-fit-columns = Fit all
 file-kit-line-columns-back = Put the columns back
 file-kit-line-sidebar = Sidebar
 file-kit-line-details = Details
+file-kit-line-preview-pane = Preview pane
+file-kit-line-recent-row = Recent files over your home folder
 file-kit-line-two-sides = Two folders side by side
 file-kit-line-other-side = The other side
 file-kit-line-full-screen = Full screen
@@ -186,6 +132,13 @@ file-kit-line-eject = Eject
 file-kit-line-unlock = Unlock…
 file-kit-line-rename-drive = Rename the drive…
 file-kit-line-what-uses-space = See what uses space
+file-kit-line-bring-in = Bring in photos…
+file-kit-line-connect = Connect…
+file-kit-line-keep-place = Keep in the sidebar
+file-kit-line-forget = Forget
+file-kit-line-copy-address = Copy address
+file-kit-line-delete = Delete…
+file-kit-line-largest-files = Largest files
 file-kit-line-properties = Properties
 file-kit-line-folder-properties = Properties of this folder
 file-kit-line-edit-menu = Edit this menu…
@@ -239,24 +192,50 @@ file-kit-groups-name = By name
 file-kit-groups-kind = By kind
 file-kit-groups-day = By day
 file-kit-groups-size = By size
+file-kit-groups-found = By where it was found
 
 ## Why a line cannot be used now.
+file-kit-cannot-preview-pane = The last column shows the preview
 file-kit-cannot-undo = There is nothing to undo
 file-kit-cannot-redo = There is nothing to do again
 file-kit-cannot-reopen = No tab was closed
 file-kit-cannot-alone = There is no other tab
 file-kit-cannot-choose = There is nothing here to choose
 file-kit-cannot-empty = The Trash is empty
-file-kit-cannot-paste = No files were cut or copied
+file-kit-cannot-clear = Nothing is in this list
+file-kit-cannot-paste = Nothing was cut or copied
+file-kit-cannot-paste-link = No files were cut or copied
 file-kit-cannot-with-nothing = Nothing is chosen
+file-kit-cannot-with-several = Choose one file alone
+file-kit-cannot-share = Choose one folder to share
+file-kit-cannot-share-elsewhere = This is on another computer, or on a phone
+file-kit-cannot-in-several-folders = These are in several folders. Choose those of one
 file-kit-cannot-looking = You are only looking here, as administrator
 file-kit-cannot-here = Nothing can be put here
 file-kit-cannot-in-the-trash = This is in the Trash. Put it back first
+file-kit-cannot-in-the-past = This is how it was. Nothing here can be changed
+file-kit-cannot-managers = Whoever manages your account turned this off
+file-kit-cannot-not-connected = Not connected now
+file-kit-cannot-phone-works = Files are being copied from the phone or to it now
 
 ## What new files are called.
 file-kit-name-new-folder = New folder
 file-kit-name-new-file = { $kind }{ $ending }
 file-kit-name-link = Link to { $name }
+file-kit-name-pasted-text = Pasted text.txt
+file-kit-name-pasted-picture = Pasted picture.png
+
+# What is wrong with a name
+file-kit-wrong-empty = A file needs a name
+file-kit-wrong-dots = “.” and “..” are the names of folders already
+file-kit-wrong-long = This is { $has } bytes long, and a name can have { $most }
+file-kit-wrong-control = There is a character in it that cannot be seen
+file-kit-wrong-character = A name cannot hold “{ $character }”
+file-kit-wrong-character-drive = This drive cannot write “{ $character }” in a name
+file-kit-wrong-end = On this drive a name cannot end with a period or a space
+file-kit-wrong-device = Windows keeps “{ $name }” for itself, so this drive cannot use it
+file-kit-wrong-there = There is already a file with that name
+file-kit-wrong-folder-there = There is already a folder with that name
 
 ## Sizes, whose number is written before the unit.
 file-kit-size-kb = { $value } KB
@@ -298,9 +277,15 @@ file-kit-place-system = System
 file-kit-place-users = Users
 file-kit-place-snapshots = Snapshots
 file-kit-place-volumes = Drives
+file-kit-place-phones = Phones and cameras
 file-kit-place-processes = Processes
 file-kit-place-devices = Devices
 file-kit-place-computer = Computer
+file-kit-place-photos = Bring in photos
+file-kit-place-recent = Recent
+file-kit-place-shared-with-me = Shared with me
+file-kit-place-everyone = For everyone
+file-kit-place-network = Network
 file-kit-place-trash = Trash
 file-kit-place-applications-line = Apps for everyone
 file-kit-place-shared-line = Files that people and services share
@@ -308,6 +293,8 @@ file-kit-place-system-line = Dukovo itself
 file-kit-place-users-line = Each person's own files
 file-kit-place-snapshots-line = The disk as it was earlier
 file-kit-place-volumes-line = The drives that are plugged in
+file-kit-place-phones-line = The phones and cameras that are plugged in
+file-kit-place-network-line = The folders of other computers
 file-kit-place-processes-line = What is running, shown as files
 file-kit-place-devices-line = The parts of this computer, shown as files
 
@@ -381,6 +368,9 @@ file-kit-column-ending = Ending
 file-kit-column-deleted = Deleted
 file-kit-column-from = From
 file-kit-column-goes = Goes on
+file-kit-column-best = Best match
+file-kit-column-folder = Folder
+file-kit-column-opened = Opened
 
 ## The headings of groups.
 file-kit-group-all = All
@@ -396,6 +386,13 @@ file-kit-group-size-large = 100 MB to 1 GB
 file-kit-group-size-huge = More than 1 GB
 file-kit-group-folders = Folders
 file-kit-group-unknown = Not known
+# What a search found: in the folder itself, below it, by name, by what is
+# inside the files, and names with one other letter.
+file-kit-group-here = Here
+file-kit-group-below = Below
+file-kit-group-names = Names
+file-kit-group-inside = Inside files
+file-kit-group-near = Names that come near
 
 ## What runs, as the window of running work says it
 
@@ -452,6 +449,15 @@ file-kit-doing-rights = { $count ->
     [1] Changing who may use { $name }
    *[other] Changing who may use { $count } items
 }
+file-kit-doing-share = Sharing { $name }
+file-kit-doing-pack = { $count ->
+    [1] Compressing { $name } into { $to }
+   *[other] Compressing { $count } items into { $to }
+}
+file-kit-doing-unpack = { $count ->
+    [1] Extracting { $name } to { $to }
+   *[other] Extracting { $count } archives to { $to }
+}
 file-kit-doing-empty = Emptying the Trash
 file-kit-doing-undo = Undoing
 file-kit-doing-look = Looking into { $name }
@@ -496,9 +502,21 @@ file-kit-act-rights = { $count ->
     [1] changing who may use { $name }
    *[other] changing who may use { $count } items
 }
+file-kit-act-share = sharing { $name }
+file-kit-act-pack = { $count ->
+    [1] compressing { $name }
+   *[other] compressing { $count } items
+}
+file-kit-act-unpack = { $count ->
+    [1] extracting { $name }
+   *[other] extracting { $count } archives
+}
 file-kit-act-last = the last change
 file-kit-undo = Undo { $what }
 file-kit-redo = Redo { $what }
+
+# Any of the lines above, of what was done for an AI client, by its name.
+file-kit-for-client = { $what } ({ $client })
 
 ## What was done, in the bar at the bottom and in notices
 
@@ -542,6 +560,15 @@ file-kit-done-rights = { $count ->
     [1] Who may use { $name } was changed
    *[other] Who may use { $count } items was changed
 }
+file-kit-done-share = Who { $name } is shared with was changed
+file-kit-done-pack = { $count ->
+    [1] { $name } compressed into { $to }
+   *[other] { $count } items compressed into { $to }
+}
+file-kit-done-unpack = { $count ->
+    [1] { $name } extracted to { $to }
+   *[other] { $count } archives extracted to { $to }
+}
 file-kit-done-empty = The Trash is empty
 file-kit-done-undo = Undone
 
@@ -569,6 +596,8 @@ file-kit-state-clashes = { $count ->
     [1] A name is in use there already
    *[other] { $count } names are in use there already
 }
+file-kit-state-locked = Needs a password
+file-kit-state-locked-wrong = That password is not right. Try another one
 file-kit-state-asking = Waits for an administrator
 file-kit-held-full = { $drive } is full. Make room on it, then try again
 file-kit-held-drive-gone = { $drive } was taken out. Plug it in again to go on
@@ -576,6 +605,7 @@ file-kit-held-server-again = { $drive } does not answer. It is tried again by it
 file-kit-held-server-gone = { $drive } does not answer
 file-kit-held-denied = You may not do this without an administrator
 file-kit-held-read-only = { $drive } can only be read
+file-kit-held-swells = There is far more in this archive than one of its size should have. Go on only if you know where it is from
 file-kit-held-other = It cannot go on: { $why }
 
 ## How work ended. $left is a sentence of its own
@@ -595,6 +625,14 @@ file-kit-ended-some-moved = { $done ->
 file-kit-ended-some-deleted = { $done ->
     [0] Nothing was deleted. { $left }
    *[other] { $done } of { $of } deleted. { $left }
+}
+file-kit-ended-some-packed = { $done ->
+    [0] Nothing was compressed. { $left }
+   *[other] { $done } of { $of } compressed. { $left }
+}
+file-kit-ended-some-unpacked = { $done ->
+    [0] Nothing was extracted. { $left }
+   *[other] { $done } of { $of } extracted. { $left }
 }
 file-kit-ended-some-done = { $done ->
     [0] Nothing was done. { $left }
@@ -656,6 +694,14 @@ file-kit-why-too-deep = Its path is too long
 file-kit-why-differs = What was written is not what was read. The drive may be failing
 file-kit-why-drive-gone = The drive was taken out
 file-kit-why-server-gone = The other computer does not answer
+# What a new archive is called when several things go into it, before its
+# ending: “Taxes 2026 and more.zip”.
+file-kit-archive-and-more = { $name } and more
+file-kit-archive-damaged = It is damaged
+file-kit-archive-locked = It needs another password
+file-kit-archive-method = It was packed in a way that cannot be read
+file-kit-archive-outside = It would have gone outside the folder
+file-kit-archive-swells = There is far more in it than an archive of its size should have
 file-kit-why-other = { $words }
 
 ## Why something cannot be moved, renamed or deleted by hand
@@ -676,6 +722,8 @@ file-kit-refused-unclear = The file service did not understand this. Restart the
 file-kit-refused-no-job = This work is over
 file-kit-refused-too-much = That is too much at once
 file-kit-refused-no-service = The file service does not answer
+file-kit-refused-no-app = This app is not here any more, or opens no files
+file-kit-refused-chooser-open = This window asks for a file already
 
 ## What stands in the way before work starts
 
@@ -697,11 +745,167 @@ file-kit-delete-question-more = { $more ->
    *[other] { $name } and { $more } more. This cannot be undone.
 }
 
+## Phones and cameras
+
+file-kit-phone-kind = Phone
+file-kit-phone-kind-camera = Camera
+file-kit-phone-kind-player = Music player
+file-kit-phone-connected = { $name } is connected
+file-kit-phone-new = { $count ->
+    [1] 1 new photo.
+   *[other] { $count } new photos.
+}
+file-kit-phone-all-here = All photos of { $name } are here already
+file-kit-phone-all-here-camera = All photos of the { $name } are here already
+file-kit-phone-came-before = { $count } came in before.
+file-kit-phone-no-photos = No photos on this phone
+file-kit-phone-no-photos-camera = No photos on this camera
+file-kit-phone-no-photos-player = No photos on this player
+file-kit-phone-no-files = It shows no files. There may be no card in it.
+file-kit-phone-unlock = Unlock { $name }
+file-kit-phone-choose = Then choose File transfer on the phone.
+file-kit-phone-unlock-iphone = Unlock the iPhone and tap Allow or Trust
+file-kit-phone-allow-iphone = Its photos show up here after that.
+file-kit-phone-bring-in = Bring in photos
+file-kit-phone-open = Open
+file-kit-phone-disconnect = Disconnect
+
 ## What a drop does, beside the pointer
 
 file-kit-drop-into-itself = A folder cannot go into itself
+file-kit-drop-is-there = It is in this folder already
 file-kit-drop-trash = Move to the Trash
 file-kit-drop-move = Move to { $to }
 file-kit-drop-copy = Copy to { $to }
 file-kit-drop-link = Link in { $to }
 file-kit-drop-ask = Drop to choose what to do in { $to }
+
+# What a window says at the end of work
+file-kit-work-lost = The connection to the file service broke. The work may still be going on: “Show running work” in Organize says how far it is.
+file-kit-ending-changed = The ending changed from { $from } to { $to }
+file-kit-ending-gone = The ending { $ending } is gone
+file-kit-path-copied = { $count ->
+    [one] The path is copied
+   *[other] { $count } paths are copied
+}
+file-kit-nothing-to-paste = There is nothing to paste
+file-kit-paste-not-kept = This could not be pasted: { $why }
+
+## Search. What can be typed as well, such as kind:picture, is not
+## translated.
+
+# The name of a window or a tab: what is looked for, and in which folder.
+file-kit-search-title = { $typed }, in { $place }
+file-kit-search-title-everywhere = { $typed }, everywhere
+file-kit-search-in = Search in { $place }
+file-kit-search-in-everything = Search everywhere
+file-kit-search-this-folder = This folder
+file-kit-search-home = Home
+file-kit-search-everywhere = Everywhere
+file-kit-search-kinds-typed = Kinds as typed
+# The last days with today, 7, 30 or 365 of them.
+file-kit-search-last-days = Last { $days } days
+file-kit-search-this-year = This year
+file-kit-search-last-year = Last year
+# Two days, months, years or sizes.
+file-kit-search-from-to = { $first } to { $last }
+file-kit-search-since = Since { $day }
+file-kit-search-until = Until { $day }
+file-kit-search-after = After { $day }
+file-kit-search-before = Before { $day }
+file-kit-search-over = Over { $size }
+file-kit-search-up-to = Up to { $size }
+file-kit-search-begins = Looking…
+# A folder or a drive that is in no index, and how many files were looked at.
+file-kit-search-looking = Looking through { $place }, { $seen } so far
+file-kit-search-nothing = Nothing found
+file-kit-search-found = { $found } found in { $took } ms.
+file-kit-search-found-seconds = { $found } found in { NUMBER($took, maximumFractionDigits: 1) } s.
+file-kit-search-first = The first { $listed } of { $found }. More words find fewer.
+file-kit-search-stopped = Stopped. { $found } found so far.
+file-kit-search-half = The names of your files are still being collected, so this may not be all.
+file-kit-search-unread = { $count ->
+    [one] { $count } file is not read yet and was looked at by name alone.
+   *[other] { $count } files are not read yet and were looked at by name alone.
+}
+
+## Files and folders as they were.
+
+# A folder and when: Documents, December 20.
+file-kit-earlier-title = { $name }, { $when }
+file-kit-earlier-address = { $name } as it was on { $date }, { $time }
+file-kit-earlier-address-today = { $name } as it was today, { $time }
+file-kit-earlier-address-yesterday = { $name } as it was yesterday, { $time }
+# The first of a file's versions, which is there now, and when it changed.
+file-kit-earlier-now = Now, { $date }
+file-kit-earlier-now-today = Now, today { $time }
+file-kit-earlier-now-yesterday = Now, yesterday { $time }
+file-kit-earlier-hourly = A copy is made every hour. These are the ones that differ.
+file-kit-earlier-daily = A copy is made every day. These are the ones that differ.
+file-kit-earlier-no-more = These copies differ. No new ones are made here.
+file-kit-earlier-none-hourly = No earlier versions yet. Copies are made every hour.
+file-kit-earlier-none-daily = No earlier versions yet. Copies are made every day.
+file-kit-earlier-none-off = No earlier versions. No copies are made of what is here.
+file-kit-earlier-none-cannot = No earlier versions. This drive cannot keep copies.
+
+## Files of one kind, as a search is for them.
+file-kit-class-folders = Folders
+file-kit-class-text = Text
+file-kit-class-documents = Documents
+file-kit-class-pictures = Pictures
+file-kit-class-music = Music
+file-kit-class-videos = Videos
+file-kit-class-archives = Archives
+file-kit-class-programs = Apps
+file-kit-class-other = Other files
+file-kit-wallpaper-fixed = The wallpaper is set for everyone on this computer
+file-kit-wallpaper-unwritten = The wallpaper stays as it is: { $why }
+
+## How far the index is
+
+file-kit-index-battery = It goes on when the computer is plugged in.
+file-kit-index-saving = It goes on when the computer saves no power.
+file-kit-index-full = The drive is full. It goes on when there is room.
+file-kit-index-large = What search knows has the size it may have. No more files are read.
+file-kit-index-drive = What search knows could not be written. It is tried again.
+
+## The places on other computers, what they are reached by, and why one is
+## not.
+file-kit-network-share = { $share } on { $computer }
+file-kit-network-nfs = { $computer }, by NFS
+file-kit-network-offers-smb = Shared folders
+file-kit-network-offers-nfs = NFS
+file-kit-network-offers-sftp = SSH
+file-kit-network-smb-folder = The shared folder { $folder } on { $computer }, by Windows file sharing
+file-kit-network-smb = The computer { $computer }, by Windows file sharing
+file-kit-network-nfs-folder = The folder { $folder } on { $computer }, by NFS
+file-kit-network-nfs-computer = The computer { $computer }, by NFS
+file-kit-network-sftp-folder = The folder { $folder } on { $computer }, by SSH
+file-kit-network-sftp-computer = Your files on { $computer }, by SSH
+file-kit-network-computer = The computer { $computer }
+file-kit-network-example = Such as nas, \\nas\media or sftp://dana@nas
+file-kit-network-unknown = Atlas knows no address that begins with { $scheme }://
+file-kit-network-password = Leave the password out. It is asked for when it is needed.
+file-kit-network-unclear = This is not an address yet
+file-kit-network-waiting = Connects when you open it
+file-kit-network-asks-who = Asks who you are
+file-kit-network-unreachable = Not reachable now
+file-kit-network-encrypted = { $protocol }, encrypted
+file-kit-network-room = { $room }, { $protocol }
+file-kit-network-failed = { $name } could not be connected to
+file-kit-network-no-computer = There is no computer called { $computer } on the network
+file-kit-network-no-computer-how = See whether it is on, and on the same network as this one.
+file-kit-network-no-answer = { $computer } does not answer
+file-kit-network-no-answer-how = It may be asleep, off, or on another network.
+file-kit-network-not-offered = { $computer } does not share files this way
+file-kit-network-no-folder = { $computer } has no such folder
+file-kit-network-refused = { $computer } does not let you in there
+file-kit-network-refused-how = Ask whoever looks after it.
+file-kit-network-administrators = { $computer } lets only administrators in by NFS
+file-kit-network-administrators-how = An administrator connects this computer to it with the command nfs mount.
+file-kit-network-too-old = { $computer } speaks only an old version of file sharing
+file-kit-network-too-old-how = Others on the network could read and change everything on the way, so Dukovo does not use it.
+file-kit-network-other-key = { $computer } shows another key than before
+file-kit-network-other-key-how = It may be another computer that pretends to be it. If it was set up anew, take line { $line } out of the file { $file } and connect again.
+file-kit-network-no-place = This place is not there any more
+file-kit-network-off = An administrator turned off connecting to other computers for you

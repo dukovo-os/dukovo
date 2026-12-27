@@ -31,7 +31,8 @@ It answers on _/system/live/bundled/socket_, which anyone may connect to,
 one request per connection, and knows who asks by the user the kernel
 gives for the connection, never by what the request says. Each request
 is a line of tab-separated words; *bundle*(1) speaks it, and for the
-requests under LAUNCHERS, the desktop's programs.
+requests under LAUNCHERS and WHAT OPENS FILES AND LINKS, the desktop's
+programs.
 
 # PLACES
 
@@ -98,7 +99,9 @@ Container services run _/applications/io.podman.podman/bin/podman_ (ADR
 
 # INSTALLING
 
-The archive comes with the request, as a descriptor. bundled makes a
+The archive comes with the request, as a descriptor. bundled takes a copy
+of its own first, so that nothing written to the file meanwhile is
+installed unseen; on the same drive the copy costs no room. It makes a
 folder of its own, _.installing-RANDOM_, mode 0700, in the place's
 folder, and unpacks the archive into it with the confined unpacker of
 *bundle*(1), which holds only the archive and that folder. Then it checks
@@ -342,25 +345,44 @@ which app a process is (*run-of*, which *notifyd*(8) asks too, and whose
 answer ends in the word *critical* for an app that may send critical
 notifications), for a connection to an app that runs
 (*reach*), and what a run that reaches an app's data asks (*asked* and
-*allow*, APPS' DATA). Asked *apps*, bundled answers with a line for each bundle the
+*allow*, APPS' DATA). Asked *apps*, bundled answers with a line for each program
+of the system that AI clients use, then one for each bundle the
 account can run, the person's own of an ID before everyone's, then the
 line *end*. Those whose manifest has no _actions_ (*manifest.json*(5)) are
 listed too, since a client can be a program in one:
 
 ```
-app\tID\tVERSION\tKEY\tdukovo|other\tFOLDER
+app\tID\tVERSION\tKEY\tsealed|dukovo|other\tFOLDER
 ```
 
 The fields are tab-separated. _KEY_ is the key that signed the version
 installed, and _FOLDER_ its folder. *dukovo* says that the ID is bound to
 the catalog _dukovo_, and that the catalog of that name still starts from
-the root the system came with; the manifest has no say in it. A stopped
-version is not listed.
+the root the system came with; the manifest has no say in it. *sealed* says
+that it is a program of the system: it has no _KEY_, and _FOLDER_ is in the
+image. A bundle of such a program's ID is not listed. A stopped version is
+not listed.
 
 When a bundle of the account's, or of everyone's, is installed, updated,
 rolled back, stopped or removed, or a catalog is added, the connection gets a
 line *changed*, between two answers and never inside one, and the service
 asks *apps* again. A connection that does not read is closed.
+
+A program of the system runs in no sandbox, and any program of the person's
+can put a socket where it listens. So *reach* sends it nothing (ADR 1266):
+bundled connects to the socket and hangs up, and the program, which knows
+root by that, connects to bundled and says *takes-calls* _ID_. That
+connection is the one that *reach* hands over, after a line *ok*, if
+
+- the process runs the file that the launcher of _ID_ names (_app_ in
+  *launchers*(5)), as the person, and has run no other program;
+- *authd*(8) started it, or Atlas or Settings did, which authd started
+  itself or which such a one did.
+
+bundled waits for it for 5 seconds. For a process that runs the right file and
+that something else started, *reach* answers *refused* and why, and nothing is
+gained by starting the program again. Any other is turned away, and the wait
+goes on.
 
 # LAUNCHERS
 
@@ -403,6 +425,55 @@ read-only descriptor to _FILE_ in the sealed bundle of the asker's or
 everyone's launcher _ID_, which only recvmsg(2) receives. _FILE_ is the
 icon the list gives that launcher, and no other file, and it is reached
 without following a link.
+
+# WHAT OPENS FILES AND LINKS
+
+*openers* _AT_ _KIND_ _NAME_ answers with the asker's apps that open _KIND_, a
+media type or the scheme of a link (ADR 0760): the programs of the system's
+that say so (*launchers*(5)), and the bundles the asker can run
+(*manifest.json*(5), OPENING FILES AND LINKS). _AT_ is *desktop*, or *console*
+for the programs of a terminal alone. By _NAME_, the file's name, a kind
+that an app brings is found by its ending; it may be empty.
+*openers* _AT_ answers with each kind that some app opens:
+
+```
+kind\tKIND\tWORDS
+opener\tLAUNCHER\tKEY|-\tedit|view\tterminal|window\tSTEP|-\tNAME[\tRELATED...]
+as\tKIND
+end
+```
+
+In place of its *opener* lines a kind can have *as* and the kind before it that
+the same apps open, for the same reasons.
+
+The first *opener* of a kind opens it by itself if it has a _STEP_, the one
+that chose it:
+
+- *person*, the person's choice, which *everyone* and the rest come after;
+- *everyone*, an administrator's choice for everyone;
+- *system*, a program of the system's that opens it;
+- *first*, of the apps that open it, the one installed first. No app that is
+  installed later takes a kind over.
+
+An app that opens the kind itself comes before one that opens what it is a
+kind of, in each step. On the desktop, a program that runs in a terminal
+opens a file by itself only if it was chosen. A choice counts while the app
+is there, signed by the same key, and still says that it opens the kind.
+
+*choose* *me*|*everyone* _LAUNCHER_ _KIND_... keeps a choice for up to 24
+kinds, all of them or none, and *unchoose* *me*|*everyone* _KIND_... takes it
+back. An administrator chooses for everyone.
+No program chooses for a person: bundled takes the word of *atlas*(1) and of
+Settings, where the person chose, if *authd*(8) started them, by the program
+that the kernel says is at the other end. For anyone else, *open*(1) among
+them, it asks the person on the console's bottom line or the secure screen,
+as it asks about a permission. Each choice is a security event of the audit
+log.
+
+*wish* _PROCESS_, on a connection that *authd*(8) opened for an account, says
+that the app with that first process would open its kinds by itself. It is
+answered at once. The person is asked once for each app, and never again
+after a no.
 
 # GRANTS
 
@@ -832,6 +903,10 @@ _/system/state/bundled/bound_
 	Each ID's key, for everyone and for each person, since its first
 	install there.
 
+_/system/state/bundled/first_
+	Since when each bundle is there, in its first version: what opens a
+	kind that nobody chose an app for goes by it.
+
 _/system/state/bundled/names_
 	Each ID's folder name: a line of ID, name and since when, separated by
 	tabs. It is kept after a purge, as _bound_ is.
@@ -923,6 +998,16 @@ _/system/state/grants/UID_
 	cannot read is set aside as _UID.bad_, and its person is asked
 	again.
 
+_/system/state/defaults/UID_
+	What each person chose to open files and links with, by their user
+	number, mode 0600: a line for each kind with the launcher, the key
+	of its bundle or *-*, and since when, and one for each app that
+	asked, with *-* for the kind. One bundled cannot read is set aside as
+	_UID.bad_.
+
+_/system/settings/defaults_
+	What an administrator chose for everyone, in the same form.
+
 _/system/state/bundled/services/NAME_
 	Each service file bundled wrote: the bundle's ID and the account.
 
@@ -937,6 +1022,10 @@ _/shared/services/ID/.snapshots/ACCOUNT/VERSION_
 
 _/system/live/services/ACCOUNT_
 	The sockets of an account's services.
+
+_/system/resources/actions/apps/ID/manifest.json_
+	What a program of the system offers AI clients (APPS THAT OFFER
+	ACTIONS): a manifest as a bundle has one, made with the image.
 
 _/system/live/bundled/socket_
 	Where it answers.
@@ -973,4 +1062,4 @@ _/system/resources/bundled/app-data_, _/system/resources/bundled/folder-names_
 
 # SEE ALSO
 
-*bundle*(1), *launchers*(5), *manifest.json*(5), *authd*(8), *consoled*(8), *service*(8), *elevate*(8), *log*(1)
+*bundle*(1), *open*(1), *launchers*(5), *manifest.json*(5), *types*(5), *authd*(8), *consoled*(8), *docd*(8), *service*(8), *elevate*(8), *log*(1)

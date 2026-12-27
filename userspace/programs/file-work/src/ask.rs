@@ -15,9 +15,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::allow::Refused;
-use crate::lines;
+use crate::archive::Password;
 use crate::plan::{Act, Item, Moment};
 use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
+use crate::{apps, inside, lines, split};
 
 /// The version of these words.
 pub const VERSION: u32 = 1;
@@ -39,14 +40,14 @@ pub struct Hello {
     pub version: u32,
 }
 
-/// A line to docd.
+/// A line to docd, which asks for `A`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Asked {
+pub struct Asked<A = Ask> {
     /// The number the answers carry. One that is open is no new request:
     /// only [`Ask::Items`] and [`Ask::Close`] name it again.
     pub id: u32,
     /// What is asked.
-    pub ask: Ask,
+    pub ask: A,
 }
 
 /// What can be asked.
@@ -65,7 +66,9 @@ pub enum Ask {
     Say(Say),
     /// Every job there is, and each change to one from then on: first an
     /// [`Answer::Jobs`] in groups, then an [`Answer::Row`] or
-    /// [`Answer::NoRow`] at a time, about ten a second for one job.
+    /// [`Answer::NoRow`] at a time, about ten a second for one job. The
+    /// newest one that is off the list already is told of as well, right
+    /// after the groups.
     Jobs,
     /// The names that were taken in a job, answered with
     /// [`Answer::Clashes`] groups.
@@ -121,6 +124,15 @@ pub enum Ask {
     },
     /// The request with this number is over: a job goes on without it.
     Close,
+    /// What a confined app may ask too, about files in its hands, answered
+    /// with [`Answer::App`]. docd takes nothing but this and
+    /// [`Ask::Close`] from one.
+    App(apps::Ask),
+    /// What the person's other programs ask about apps and the files they
+    /// hold, answered likewise.
+    Manage(apps::Manage),
+    /// What is inside a file, answered with [`Answer::Inside`].
+    Inside(inside::Ask),
 }
 
 /// Work on files.
@@ -136,6 +148,14 @@ pub struct Work {
     /// Whether each copy is read back from the drive and compared.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check: bool,
+    /// The [`ledger`](crate::ledger) that the items' entries are added to,
+    /// for a copy or a move, by its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger: Option<String>,
+    /// The AI client whose call it is done for, by the name that the person
+    /// knows it by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 impl Work {
@@ -145,7 +165,8 @@ impl Work {
     pub fn in_lines(self) -> (Work, VecDeque<Items>) {
         let size = |item: &Item| {
             // What is around the paths: their names, and the numbers of `seen`.
-            300 + item.path.len() + item.to.as_ref().map_or(0, String::len)
+            let more = [&item.to, &item.entry].into_iter().flatten().map(String::len);
+            300 + item.path.len() + more.sum::<usize>()
         };
         let groups = lines::grouped(self.items.items, size);
         let last = groups.len().saturating_sub(1);
@@ -203,15 +224,17 @@ pub enum Saying {
     /// Its row is no longer needed: it ended and the person saw how, or it
     /// was cut off and they leave it so, and what is half copied goes.
     Seen,
+    /// The password it waits for.
+    Password(Password),
 }
 
-/// A line from docd.
+/// A line from docd, with the answer `A`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Answered {
+pub struct Answered<A = Answer> {
     /// The number of the request.
     pub id: u32,
     /// The answer.
-    pub answer: Answer,
+    pub answer: A,
 }
 
 /// What docd answers.
@@ -244,6 +267,22 @@ pub enum Answer {
     Folder(Group<Entry>),
     /// Why a folder cannot be looked into, though the person may.
     NoFolder(Why),
+    /// What there is to say about files in the hands of apps.
+    App(apps::Answer),
+    /// What is inside a file.
+    Inside(inside::Answer),
+}
+
+impl Answer {
+    /// How many descriptors are beside it.
+    #[must_use]
+    pub fn beside(&self) -> usize {
+        match self {
+            Answer::Inside(answer) => answer.beside(),
+            Answer::App(answer) => answer.beside(),
+            _ => 0,
+        }
+    }
 }
 
 /// What undo and redo would do now.
@@ -295,11 +334,26 @@ pub struct End {
     /// now, for the window to choose them: not what is in them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<String>,
+    /// Where the items of an AI client's work ([`Work::client`]) are now that
+    /// it moved, in place of [`End::made`]: the steps of a work have another
+    /// order than its items, so the client could not tell which is which.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub went: Vec<Went>,
 }
 
 impl End {
-    /// How many rows [`End::left`] and [`End::made`] have at most.
+    /// How many rows [`End::left`], [`End::made`] and [`End::went`] have at
+    /// most.
     pub const SHOWN: usize = 1_000;
+}
+
+/// An item that has another path now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Went {
+    /// The path it had.
+    pub from: String,
+    /// The one it has: in the Trash, if it was put there.
+    pub to: String,
 }
 
 /// What a work is about, in short: the program that shows it has the words.
@@ -320,6 +374,32 @@ pub struct Doing {
     /// The folder they go to, or what the one item becomes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// The AI client whose call it is done for ([`Work::client`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+}
+
+impl Doing {
+    /// What doing `act` with `items` is about, before it has a number.
+    #[must_use]
+    pub fn of(act: &Act, items: &[Item]) -> Doing {
+        let first = items.first();
+        let above = |path: &str| split(path).map(|(above, _)| above.to_owned());
+        let to = first.and_then(|item| item.to.as_deref());
+        // What these make is not what they are about.
+        let keeps = matches!(act, Act::Rename | Act::Pack(_) | Act::Unpack(_));
+        let named = to.filter(|_| !keeps).or(first.map(|item| item.path.as_str()));
+        let whole = matches!(act, Act::Rename | Act::Pack(_));
+        Doing {
+            id: 0,
+            act: act.clone(),
+            count: items.len() as u64,
+            first: named.and_then(split).map_or_default(|(_, name)| name.to_owned()),
+            from: first.and_then(|item| above(&item.path)),
+            to: to.and_then(|to| if whole { Some(to.to_owned()) } else { above(to) }),
+            client: None,
+        }
+    }
 }
 
 /// A job as the list of running work shows it.
@@ -383,6 +463,13 @@ pub enum State {
     /// A crash or a power cut ended it, in this session or the last one:
     /// [`Saying::Go`] goes on with it, and [`Saying::Seen`] leaves it.
     CutOff,
+    /// It waits for the password of an archive.
+    Locked {
+        /// The archive.
+        path: String,
+        /// Whether the last one was wrong.
+        wrong: bool,
+    },
 }
 
 /// Something in the Trash.
@@ -417,7 +504,7 @@ mod tests {
     fn the_words_are_these() {
         let line = |ask: Ask| serde_json::to_string(&Asked { id: 7, ask }).unwrap();
         let items = Items { items: vec![Item::going("/a", "/b")], more: false };
-        let work = Work { act: Act::Copy, items, check: false };
+        let work = Work { act: Act::Copy, items, check: false, ledger: None, client: None };
         let said = r#"{"id":7,"ask":{"do":{"do":"copy","items":[{"path":"/a","to":"/b"}]}}}"#;
         assert_eq!(line(Ask::Do(work.clone())), said);
         let asked: Asked = serde_json::from_str(said).unwrap();

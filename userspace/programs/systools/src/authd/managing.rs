@@ -30,9 +30,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use accounts::managed::{AiActions, Installs, MANAGERS_MAX, Place, Preset, RulesChange};
+use accounts::managed::{AiActions, Allows, Installs, MANAGERS_MAX, Place, Preset, RulesChange};
 use accounts::request::{self, Answer, InstallCheck};
 use accounts::{FIRST_SERVICE, LAST_SERVICE, User};
+use file_work::shared::Off;
 use jiff::tz::TimeZone;
 use notifications::Send;
 use serde::{Deserialize, Serialize};
@@ -127,6 +128,11 @@ pub(crate) struct RulesShown {
     /// Whether an AI client may act for its person: `allowed`, `ask` or
     /// `never`.
     pub ai_actions: String,
+    /// Whether the person connects to other computers: `allowed` or
+    /// `never`.
+    pub connecting: String,
+    /// Whether the person shares folders: `allowed` or `never`.
+    pub sharing: String,
     /// Where it signs in.
     pub places: Vec<String>,
     /// Its sign-in windows, as `mon-fri 07:00-20:00`; none for any time.
@@ -402,11 +408,11 @@ fn shown_rules(files: &Files, user: &User, rules: &Rules, frozen: bool) -> Rules
         format: 1,
         account: user.name.clone(),
         managers: names(files, &rules.managers),
-        preset: Preset::of(rules.installs, rules.places, &rules.hours, rules.ai_actions)
-            .map_or("custom", Preset::word)
-            .into(),
+        preset: Preset::of(&as_change(rules)).map_or("custom", Preset::word).into(),
         installs: rules.installs.word().into(),
         ai_actions: rules.ai_actions.word().into(),
+        connecting: rules.connecting.word().into(),
+        sharing: rules.sharing.word().into(),
         places: rules.places.list().map(|place| place.word().to_string()).collect(),
         hours: rules.hours.iter().map(ToString::to_string).collect(),
         more_until_ms: rules.more_until.filter(|&until| until > now).map(ms),
@@ -414,6 +420,39 @@ fn shown_rules(files: &Files, user: &User, rules: &Rules, frozen: bool) -> Rules
         next_start_ms: next_start.map(ms),
         frozen,
         approved: rules.approved.iter().map(|(id, _)| id.clone()).collect(),
+    }
+}
+
+/// `rules` as the change that would set each of them.
+fn as_change(rules: &Rules) -> RulesChange {
+    RulesChange {
+        installs: Some(rules.installs),
+        places: Some(rules.places),
+        hours: Some(rules.hours.clone()),
+        more: None,
+        ai_actions: Some(rules.ai_actions),
+        connecting: Some(rules.connecting),
+        sharing: Some(rules.sharing),
+    }
+}
+
+/// What the managers of `rules` keep its person from, of what their
+/// programs are told: nothing for an account that is not managed.
+pub(super) fn off(rules: Option<&Rules>) -> Vec<Off> {
+    let Some(rules) = rules else { return Vec::new() };
+    let kept = [(rules.connecting, Off::Connecting), (rules.sharing, Off::Sharing)];
+    kept.into_iter().filter(|(allows, _)| *allows == Allows::Never).map(|(_, off)| off).collect()
+}
+
+/// [`off`] for the account `number`. A file of managed accounts that cannot
+/// be read keeps nobody from anything, as for a sign-in.
+pub(super) fn off_for(number: u32) -> Vec<Off> {
+    match Managed::read() {
+        Ok(managed) => off(managed.rules(number).as_ref()),
+        Err(why) => {
+            eprintln!("authd: {why}; no rule of a managed account is applied");
+            Vec::new()
+        }
     }
 }
 
@@ -819,6 +858,7 @@ impl Authd {
         if let Err(why) = managed.write() {
             return refused(why);
         }
+        self.write_shared_for(&user);
         let by = util::user_name(peer.user);
         let said = said.join(", ");
         audit!(
@@ -1139,6 +1179,8 @@ mod tests {
             managers: vec![1000],
             installs: Installs::Ask,
             ai_actions: AiActions::Allowed,
+            connecting: Allows::Allowed,
+            sharing: Allows::Allowed,
             places: accounts::managed::Places::DEFAULT,
             hours: hours.iter().map(|text| Window::parse(text).unwrap()).collect(),
             more_until,

@@ -25,8 +25,8 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::look::{
-    Face, Shown, Touch, button_face, control_height, face_ink, from_start, paint_on_face, same_act,
-    two_stops,
+    Emphasis, Face, Shown, Touch, button_face, control_height, face_ink, from_start, paint_on_face,
+    same_act, two_stops,
 };
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
@@ -44,6 +44,8 @@ enum Look {
     Check,
     Switch,
     Button,
+    /// A button that is pressed while its popover is up.
+    Opener,
 }
 
 /// The side of a check box, in logical pixels.
@@ -115,6 +117,12 @@ impl<C, G: Commands> Toggle<C, G> {
         self
     }
 
+    /// Shows a button that opens a popover, pressed while the value is on.
+    pub(crate) fn opener(mut self) -> Toggle<C, G> {
+        self.look = Look::Opener;
+        self
+    }
+
     /// Shows `element` in a toggle button in place of the label, which
     /// stays the button's name.
     #[must_use]
@@ -157,6 +165,10 @@ impl ElementKind for ToggleKind {
     /// A key of the command's shortcut flips the toggle, as a click does.
     fn command(&self) -> Option<&Act> {
         Some(&self.change)
+    }
+
+    fn shows_label(&self) -> bool {
+        true
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -273,7 +285,7 @@ impl AnyWidget for ToggleWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         match self.kind.look {
-            Look::Button => self.lay_out_button(cx, room),
+            Look::Button | Look::Opener => self.lay_out_button(cx, room),
             Look::Check | Look::Switch => self.lay_out_row(cx, room),
         }
     }
@@ -286,7 +298,7 @@ impl AnyWidget for ToggleWidget {
             (false, _, _) => 0.6,
         };
         painter.opacity(dim, |painter| match self.kind.look {
-            Look::Button => self.paint_button(cx, painter, bounds),
+            Look::Button | Look::Opener => self.paint_button(cx, painter, bounds),
             Look::Check => self.paint_row(cx, painter, bounds, paint_check),
             Look::Switch => self.paint_row(cx, painter, bounds, paint_switch),
         });
@@ -297,11 +309,18 @@ impl AnyWidget for ToggleWidget {
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
-        let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
-        if touched.changed {
-            cx.repaint();
-        }
-        if touched.activated && self.shown.available {
+        let flips = match event {
+            Event::Action(Action::Expand) if self.kind.look == Look::Opener => !self.kind.value,
+            Event::Action(Action::Collapse) if self.kind.look == Look::Opener => self.kind.value,
+            _ => {
+                let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
+                if touched.changed {
+                    cx.repaint();
+                }
+                touched.activated
+            }
+        };
+        if flips && self.shown.available {
             cx.send_edit(self.kind.change.clone());
         }
         Handled::Yes
@@ -312,6 +331,7 @@ impl AnyWidget for ToggleWidget {
             Look::Check => Role::CheckBox,
             Look::Switch => Role::Switch,
             Look::Button => Role::ToggleButton,
+            Look::Opener => Role::PopupButton,
         });
         node.name_by_command(&*self.kind.shown.command);
         if let Some(keys) = &self.shortcut {
@@ -320,8 +340,17 @@ impl AnyWidget for ToggleWidget {
         if let Some(tooltip) = &self.tooltip {
             node.add_to_description([crate::text::Text::data(tooltip)]);
         }
-        if self.kind.value {
-            node.set_state(State::Checked);
+        match (self.kind.look, self.kind.value) {
+            (Look::Opener, true) => {
+                node.set_state(State::Expanded);
+                node.add_action(Action::Collapse);
+            }
+            (Look::Opener, false) => {
+                node.set_state(State::Collapsed);
+                node.add_action(Action::Expand);
+            }
+            (_, true) => node.set_state(State::Checked),
+            (_, false) => {}
         }
         if self.has_content {
             node.read_content_as_value();
@@ -348,7 +377,7 @@ impl ToggleWidget {
         } else {
             Face::Rest
         };
-        button_face(cx, painter, bounds, face, false);
+        button_face(cx, painter, bounds, face, Emphasis::Plain);
         if self.has_content {
             paint_on_face(cx, painter, face);
             return;

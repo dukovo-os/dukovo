@@ -133,10 +133,13 @@ where
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
+            // It may be of a window that the picture leaves out.
+            dragged: None,
             level: self.level.as_ref().map(OnScreen::over),
             numbers: &self.shell.numbers,
             mark: None,
             locator: None,
+            drag_edge: None,
             plates: Some(&plates),
             picturing: None,
         };

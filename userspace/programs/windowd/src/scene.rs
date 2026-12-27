@@ -5,11 +5,12 @@
 //!
 //! From the front: the box around what the screen reader reads, the card
 //! that asks the person, which nothing covers (ADR 1048), the mark of the
-//! AI clients that act (ADR 1049), the banners, the boxes windowd shows over
-//! the windows, then each window in the windows' order, and of each window
-//! its popups, the strips of its frame and its own surface. Under a window
-//! that is dragged to an edge of the desktop lies the preview of what it
-//! will fill there (ADR 0727). The desktop's own panels lie among the
+//! AI clients that act (ADR 1049), the banners, the picture of what the
+//! person drags (ADR 1227), the boxes windowd shows over the windows, then
+//! each window in the windows' order, and of each window its popups, the
+//! strips of its frame and its own surface. Under a window that is dragged
+//! to an edge of the desktop lies the preview of what it will fill there
+//! (ADR 0727). The desktop's own panels lie among the
 //! windows as their layers say, and behind them all lies the picture
 //! desktopd gave ([`Scene::pieces_under`], ADR 1202).
 //!
@@ -73,7 +74,8 @@ render_elements! {
     Own=Laid,
     /// The picture behind the windows.
     Paper=wallpaper::Laid,
-    /// A surface of a popup or of a panel of the desktop's own, whole.
+    /// A surface of a popup, of a panel of the desktop's own or of what is
+    /// dragged, whole.
     Popup=WaylandSurfaceRenderElement<PixmanRenderer>,
     /// A surface of a window, where the window's frame lets it show.
     Window=Cut,
@@ -442,6 +444,16 @@ pub struct Over<'a> {
     pub picture: &'a Picture,
 }
 
+/// The picture of what the person drags from one window to another
+/// ([`crate::clipboard::drag`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Dragged<'a> {
+    /// The surface a program drew it on.
+    pub surface: &'a WlSurface,
+    /// Where its top left corner is on the desktop.
+    pub at: Point<i32, Logical>,
+}
+
 /// What the screens show beside the windows.
 #[derive(Debug, Clone, Copy)]
 pub struct Scene<'a> {
@@ -466,6 +478,8 @@ pub struct Scene<'a> {
     /// The banners, which are over everything but the level and the
     /// reading mark.
     pub banners: &'a Banners,
+    /// What the person drags, under the pointer and over every window.
+    pub dragged: Option<Dragged<'a>>,
     /// The card that asks the person ([`crate::cards`]), over everything
     /// but the reading mark.
     pub card: Option<Over<'a>>,
@@ -486,6 +500,9 @@ pub struct Scene<'a> {
     pub mark: Option<Mark<'a>>,
     /// The pointer locator's rings, while they show, in front of all.
     pub locator: Option<Over<'a>>,
+    /// The ring of a drag held at a screen's edge ([`crate::drag_edge`]),
+    /// over what is dragged.
+    pub drag_edge: Option<Over<'a>>,
     /// In a picture of the screen, what stands in the place of the windows
     /// that it leaves out. `None` for a frame, which shows them.
     pub plates: Option<&'a [Plate]>,
@@ -599,6 +616,15 @@ impl Scene<'_> {
         let own = own.chain(self.acting.iter().map(Status::over)).chain(self.level);
         for over in own.chain(self.numbers.overs()).chain(self.banners.overs()) {
             pieces.push(onto.own(renderer, over)?);
+        }
+        if let Some(ring) = self.drag_edge {
+            pieces.push(onto.own(renderer, ring)?);
+        }
+        if let Some(Dragged { surface, at }) = self.dragged {
+            let (at, kind) = (onto.place(at), Kind::Unspecified);
+            let drawn =
+                render_elements_from_surface_tree(renderer, surface, at, onto.zoom, 1.0, kind);
+            pieces.extend(drawn.into_iter().map(Piece::Popup));
         }
         let output = self.windows.output_of(screen);
         pieces.extend(output.into_iter().flat_map(|output| self.offered_on(output, onto)));
@@ -714,6 +740,8 @@ impl Scene<'_> {
             || self.preview.is_some()
             || self.picturing.is_some()
             || !self.banners.is_empty()
+            || self.dragged.is_some()
+            || self.drag_edge.is_some()
             || !self.windows.at_rest()
             || self.windows.output_of(screen).is_some_and(|output| self.panels.covers(output))
         {

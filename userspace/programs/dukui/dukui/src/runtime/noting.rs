@@ -7,16 +7,20 @@
 
 use std::time::{Duration, Instant};
 
+use toml::Table;
+
 use super::{EditBy, Queued, Runtime, called};
 use crate::command::AnyCommand;
-use crate::deferred::{Idiom, SizeClass};
-use crate::ids::{Address, InstanceId};
+use crate::ids::{Address, InstanceId, ModelId};
 use crate::inspector::record::{Via, written};
 use crate::key::ModelKey;
 use crate::recording::batch::{Asked, By, How, Input, Opened, Told};
 use crate::recording::kept::Own;
 use crate::recording::past::{Past, Step, Whose};
 use crate::recording::{Left, Recording, is_own_window};
+use crate::stored::StoredFile;
+use crate::stored::disk::Disk;
+use crate::system::WindowTraits;
 use crate::task::tasks::Came;
 use crate::{Component, Origin};
 
@@ -72,12 +76,22 @@ impl Runtime {
         self.past.get().is_some_and(|past| past.player.is_some())
     }
 
-    /// The app began with the stored file `name`.
-    pub(super) fn note_stored(&mut self, name: &str) {
+    /// The app began with the file of the stored model `M`.
+    pub(super) fn note_stored<M: StoredFile>(&mut self) {
         let Some(past) = self.past.get_mut().filter(|past| past.is_written()) else { return };
         // One that is not text is damaged, and set aside as it is read.
-        if let Some(text) = self.store.disk(name).text() {
-            past.began_with(name, text);
+        if let Some(text) = Disk::of::<M>(self.store.folder()).text() {
+            past.began_with(M::NAME, text);
+        }
+    }
+
+    /// The stored model `id` holds what `table` says, since another program
+    /// wrote its file.
+    pub(super) fn note_stored_elsewhere(&mut self, id: ModelId, table: &Table) {
+        if let Some(past) = self.written()
+            && let Some(model) = past.names.name(Address::Model(id))
+        {
+            past.note(Input::Stored { model, holds: table.to_string() });
         }
     }
 
@@ -228,8 +242,9 @@ impl Runtime {
         self.note_of_window(root, |window| Input::Hide { window, hidden });
     }
 
-    pub(super) fn note_class(&mut self, root: InstanceId, size: SizeClass, idiom: Idiom) {
-        self.note_of_window(root, |window| Input::Class { window, size, idiom });
+    pub(super) fn note_traits(&mut self, root: InstanceId, traits: WindowTraits) {
+        let WindowTraits { class: size, idiom, full_screen } = traits;
+        self.note_of_window(root, |window| Input::Class { window, size, idiom, full_screen });
     }
 
     pub(super) fn note_used(&mut self, root: InstanceId) {

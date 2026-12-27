@@ -11,7 +11,8 @@
 //! network lists it. It finds `.local` names for resolved(8), and the
 //! services the network's machines offer, and with WS-Discovery's Probe
 //! (on 239.255.255.250, port 3702) the Windows machines, printers and
-//! scanners that answer it, for discover(1).
+//! scanners that answer it, for discover(1). For this machine's file
+//! sharing it offers what its servers ask it to.
 //!
 //! Its socket, `/system/live/discoverd/socket`, which a bundle reaches
 //! only with the network.local permission (ADR 0337), takes one request
@@ -24,58 +25,67 @@
 //!   say they offer: `service`, its name, type, host, port, addresses
 //!   and TXT record, by tabs; and one for each WS-Discovery answer:
 //!   `device`, its endpoint, types, addresses, and where it describes
-//!   itself.
+//!   itself, and its name if it is a computer that gave one;
+//! - `watch [TYPE...]`: the same lines as they are found or change, and
+//!   `gone` lines for what leaves, until the client ends the connection;
+//! - `offer TYPE PORT`, from root: offers that service while the
+//!   connection is open.
 //!
-//! Each connection has a thread of its own, CLIENTS_MAX at once; the
-//! daemon's own thread answers the network.
+//! Each connection has a thread of its own, CLIENTS_MAX at once for each
+//! user; the daemon's own thread answers the network. `discover -r` shows what it
+//! finds, the network-discovery boot test covers it, and its log is
+//! `service discoverd log`.
 
-use std::collections::{BTreeSet, HashSet};
-use std::fmt::Write as _;
+mod browse;
+mod devices;
+mod offer;
+
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::IpAddr;
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use mdns_sd::{HostnameResolutionEvent, IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{HostnameResolutionEvent, IfKind, ServiceDaemon};
+use sysapi::deadline::Deadline;
 use sysapi::poll::{self, PollFd};
-use sysapi::random;
+use sysapi::{net, signal};
 
 use crate::args::Args;
 use crate::util::{self, Fail, fail};
+use browse::{Hub, Subscription, There};
+use devices::{Names, Prober};
+use offer::Offered;
 
 /// discoverd's folder, which a bundle with network.local sees.
 pub const FOLDER: &str = "/system/live/discoverd";
 
 /// Where it answers.
-pub const SOCKET: &str = "/system/live/discoverd/socket";
+pub const SOCKET: &str = sysapi::discovery::SOCKET;
 
 /// The service every machine running discoverd offers, as Avahi's
 /// `publish-workstation` does: it says the machine is there.
 const WORKSTATION: &str = "_workstation._tcp.local.";
 
-/// DNS-SD's question for the types of service a network has (RFC 6763,
-/// section 9).
-const TYPES: &str = "_services._dns-sd._udp.local.";
-
 /// The longest a browse may take, and a resolve.
 const BROWSE_MAX: Duration = Duration::from_secs(30);
 const RESOLVE_MAX: Duration = Duration::from_secs(5);
 
-/// The most connections it answers at once.
+/// The most connections of one user it answers at once, so that nobody
+/// keeps the others, or the servers that have it offer them, from it.
 const CLIENTS_MAX: usize = 32;
+
+/// How long a client may leave what it is told unread before it is ended.
+const WRITE_WAIT: Duration = Duration::from_secs(5);
 
 /// The longest request line.
 const LINE_MAX: usize = 1024;
-
-/// WS-Discovery's group and port, for IPv4.
-const WSD_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
-const WSD_PORT: u16 = 3702;
 
 /// Runs discoverd.
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
@@ -88,31 +98,80 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     daemon
         .disable_interface(vec![IfKind::LoopbackV4, IfKind::LoopbackV6])
         .map_err(|e| fail(format!("mDNS: {e}")))?;
+    // A client that ends while it is written to must not end discoverd.
+    signal::ignore(libc::SIGPIPE).map_err(|e| util::failed(&"its signals", e))?;
     let name = label(&util::hostname());
-    let host = format!("{name}.local.");
-    let info = ServiceInfo::new(WORKSTATION, &name, &host, (), 9, None)
-        .map_err(|e| fail(format!("{name}: {e}")))?
-        .enable_addr_auto();
-    daemon.register(info).map_err(|e| fail(format!("offering {name}: {e}")))?;
+    // Never withdrawn: it is offered for as long as discoverd runs.
+    let _withdraw = offer::announce(&daemon, &name, WORKSTATION.trim_end_matches(".local."), 9)
+        .map_err(fail)?;
     let listener = listen().map_err(|e| util::failed(&SOCKET, e))?;
-    let clients = Arc::new(AtomicUsize::new(0));
-    let me = Arc::new(host);
+    let clients = Arc::new(Clients::default());
+    let discoverd = Arc::new(Discoverd {
+        hub: Hub::new(daemon.clone()),
+        daemon,
+        names: Arc::default(),
+        offered: Offered::default(),
+        name,
+    });
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        if clients.fetch_add(1, Ordering::AcqRel) >= CLIENTS_MAX {
-            clients.fetch_sub(1, Ordering::AcqRel);
-            continue;
-        }
-        let (daemon, count, me) = (daemon.clone(), Arc::clone(&clients), Arc::clone(&me));
-        let spawned = thread::Builder::new().name("client".into()).spawn(move || {
-            let _ = serve(&daemon, &me, &stream);
-            count.fetch_sub(1, Ordering::AcqRel);
+        let Ok(user) = net::peer_user(&stream) else { continue };
+        let Some(client) = Clients::admit(&clients, user) else { continue };
+        let discoverd = Arc::clone(&discoverd);
+        // Without a thread the connection ends.
+        let _ = thread::Builder::new().name("client".into()).spawn(move || {
+            // A client that ended or does not read is no failure of
+            // discoverd's.
+            let _ = discoverd.serve(&stream, client.0);
         });
-        if spawned.is_err() {
-            clients.fetch_sub(1, Ordering::AcqRel);
-        }
     }
     Ok(0)
+}
+
+/// How many connections each user has.
+#[derive(Default)]
+struct Clients(Mutex<HashMap<u32, usize>>);
+
+/// One of a user's connections, which ends when it is dropped.
+struct Client(u32, Arc<Clients>);
+
+impl Clients {
+    fn lock(&self) -> MutexGuard<'_, HashMap<u32, usize>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One more connection of `user`, unless they have CLIENTS_MAX.
+    fn admit(this: &Arc<Clients>, user: u32) -> Option<Client> {
+        let mut clients = this.lock();
+        let count = clients.entry(user).or_default();
+        if *count >= CLIENTS_MAX {
+            return None;
+        }
+        *count += 1;
+        Some(Client(user, Arc::clone(this)))
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let mut clients = self.1.lock();
+        if let Entry::Occupied(mut count) = clients.entry(self.0) {
+            *count.get_mut() -= 1;
+            if *count.get() == 0 {
+                count.remove();
+            }
+        }
+    }
+}
+
+/// What the clients' threads share.
+struct Discoverd {
+    daemon: ServiceDaemon,
+    hub: Hub,
+    names: Arc<Names>,
+    offered: Offered,
+    /// This machine's name, as a DNS label.
+    name: String,
 }
 
 /// The socket, made anew, which anyone may connect to.
@@ -203,31 +262,71 @@ fn lines(
     Ok(())
 }
 
-/// Answers the request on `stream`.
-fn serve(daemon: &ServiceDaemon, me: &str, stream: &UnixStream) -> io::Result<()> {
-    let mut line = String::new();
-    lines(stream, REQUEST_WAIT, Some(LINE_MAX), |first| {
-        line = first.to_string();
-        false
-    })?;
-    let mut words = line.split_whitespace();
-    let mut out = io::BufWriter::new(stream);
-    match words.next() {
-        Some("resolve") => {
-            let Some(name) = words.next() else { return writeln!(out, "error: resolve NAME") };
-            for address in resolve_here(daemon, me, name, RESOLVE_MAX) {
-                writeln!(out, "{address}")?;
+impl Discoverd {
+    /// Answers `user`'s request on `stream`.
+    fn serve(&self, stream: &UnixStream, user: u32) -> io::Result<()> {
+        let mut line = String::new();
+        lines(stream, REQUEST_WAIT, Some(LINE_MAX), |first| {
+            line = first.to_string();
+            false
+        })?;
+        let mut words = line.split_whitespace();
+        let request = words.next();
+        if request == Some("offer") {
+            let words: Vec<&str> = words.collect();
+            return offer::hold(&self.offered, user, &words, stream, |kind, port| {
+                offer::announce(&self.daemon, &self.name, kind, port)
+            });
+        }
+        let mut out = io::BufWriter::new(Deadline::each(stream, WRITE_WAIT)?);
+        match request {
+            Some("resolve") => {
+                let Some(name) = words.next() else {
+                    writeln!(out, "error: resolve NAME")?;
+                    return out.flush();
+                };
+                let me = format!("{}.local.", self.name);
+                for address in resolve_here(&self.daemon, &me, name, RESOLVE_MAX) {
+                    writeln!(out, "{address}")?;
+                }
             }
+            Some("browse") => {
+                let seconds = words.next().and_then(|w| w.parse::<f64>().ok()).unwrap_or(3.0);
+                let wait =
+                    Duration::try_from_secs_f64(seconds).unwrap_or(BROWSE_MAX).min(BROWSE_MAX);
+                let types: Vec<String> = words.map(service_type).collect();
+                browse::browse(Instant::now() + wait, self.looking(&types), &mut out)?;
+            }
+            Some("watch") => {
+                let types: Vec<String> = words.map(service_type).collect();
+                // The client says nothing more: what can be read from it
+                // is its end.
+                let stays = || Ok(!poll::wait_readable(stream, browse::TICK)?);
+                browse::watch(self.looking(&types), stays, &mut out)?;
+            }
+            _ => writeln!(
+                out,
+                "error: resolve NAME, browse SECONDS [TYPE...], watch [TYPE...] or \
+                 offer TYPE PORT"
+            )?,
         }
-        Some("browse") => {
-            let seconds = words.next().and_then(|w| w.parse::<f64>().ok()).unwrap_or(3.0);
-            let wait = Duration::try_from_secs_f64(seconds).unwrap_or(BROWSE_MAX).min(BROWSE_MAX);
-            let types: Vec<String> = words.map(service_type).collect();
-            browse(daemon, wait, &types, &mut out)?;
-        }
-        _ => writeln!(out, "error: resolve NAME, or browse SECONDS [TYPE...]")?,
+        out.flush()
     }
-    out.flush()
+
+    /// What is there each time it is called: the services of `types`, or
+    /// of every type, and the devices that answer WS-Discovery.
+    fn looking(&self, types: &[String]) -> impl FnMut() -> There {
+        let mut services = Subscription::new(&self.hub, types);
+        // Without a socket to probe with, there are services alone.
+        let mut prober = Prober::new().ok();
+        move || {
+            let mut there = services.there();
+            if let Some(prober) = &mut prober {
+                there.extend(prober.there(&self.names));
+            }
+            there
+        }
+    }
 }
 
 /// `name` as a DNS-SD type with its domain: `_http._tcp` is
@@ -282,286 +381,6 @@ fn link_local(address: &IpAddr) -> bool {
 /// `wait` in milliseconds, as mdns-sd takes it.
 fn millis(wait: Duration) -> u64 {
     u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)
-}
-
-/// Browses for `wait`, writing to `out` each service of `types` found, or
-/// of every type the network says it has if none are named, and each
-/// device that answers WS-Discovery's probe.
-fn browse(
-    daemon: &ServiceDaemon,
-    wait: Duration,
-    types: &[String],
-    out: &mut impl Write,
-) -> io::Result<()> {
-    let until = Instant::now() + wait;
-    let probing = thread::Builder::new().name("wsd".into()).spawn(move || probe(until)).ok();
-    let mut browsing: Vec<(String, mdns_sd::Receiver<ServiceEvent>)> = Vec::new();
-    let mut asked: HashSet<String> = HashSet::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let every = types.is_empty();
-    let mut wanted: Vec<String> = types.to_vec();
-    if every {
-        wanted.push(TYPES.into());
-        wanted.push(WORKSTATION.into());
-    }
-    let result = (|| -> io::Result<()> {
-        loop {
-            for ty in wanted.drain(..) {
-                if asked.insert(ty.clone())
-                    && let Ok(events) = daemon.browse(&ty)
-                {
-                    browsing.push((ty, events));
-                }
-            }
-            let mut any = false;
-            for (ty, events) in &browsing {
-                while let Ok(event) = events.try_recv() {
-                    any = true;
-                    match event {
-                        // The types question answers with types' names.
-                        ServiceEvent::ServiceFound(_, name) if ty == TYPES => {
-                            wanted.push(service_type(&name));
-                        }
-                        ServiceEvent::ServiceResolved(service)
-                            if seen.insert(service.fullname.clone()) =>
-                        {
-                            write_service(out, &service)?;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if Instant::now() >= until {
-                return Ok(());
-            }
-            if !any {
-                thread::sleep(Duration::from_millis(50));
-            }
-        }
-    })();
-    for (ty, _) in &browsing {
-        let _ = daemon.stop_browse(ty);
-    }
-    result?;
-    if let Some(Ok(devices)) = probing.map(thread::JoinHandle::join) {
-        for device in devices {
-            writeln!(
-                out,
-                "device\t{}\t{}\t{}\t{}",
-                device.endpoint, device.types, device.from, device.xaddrs
-            )?;
-        }
-    }
-    Ok(())
-}
-
-/// Writes a line for `service`.
-fn write_service(out: &mut impl Write, service: &mdns_sd::ResolvedService) -> io::Result<()> {
-    // As `resolve` gives them: IPv4 first, without link-local IPv6 ones.
-    let mut addresses: Vec<(bool, IpAddr)> = service
-        .addresses
-        .iter()
-        .map(|a| (a.is_ipv6(), a.to_ip_addr()))
-        .filter(|(_, a)| !link_local(a))
-        .collect();
-    addresses.sort();
-    let addresses: Vec<String> = addresses.iter().map(|(_, a)| a.to_string()).collect();
-    let txt: Vec<String> = service
-        .txt_properties
-        .iter()
-        .map(|p| format!("{}={}", p.key(), p.val_str()))
-        .map(|p| p.replace(['\t', '\n'], " "))
-        .collect();
-    let instance = service
-        .fullname
-        .strip_suffix(&format!(".{}", service.ty_domain))
-        .unwrap_or(&service.fullname);
-    writeln!(
-        out,
-        "service\t{}\t{}\t{}\t{}\t{}\t{}",
-        instance.replace(['\t', '\n'], " "),
-        service.ty_domain.trim_end_matches(".local."),
-        service.host.trim_end_matches('.'),
-        service.port,
-        addresses.join(","),
-        txt.join(";")
-    )
-}
-
-/// A device that answered WS-Discovery's probe.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Device {
-    /// Its endpoint's address, a URN that stays the same.
-    endpoint: String,
-    /// The types it says it is, as `wsdp:Device pub:Computer`.
-    types: String,
-    /// Where it describes itself, its XAddrs.
-    xaddrs: String,
-    /// The address its answer came from.
-    from: String,
-}
-
-/// Sends WS-Discovery's Probe to its IPv4 group out of each card, twice
-/// as the protocol asks for UDP, and gathers the devices that answer
-/// until `until`.
-fn probe(until: Instant) -> Vec<Device> {
-    let mut devices: Vec<Device> = Vec::new();
-    let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return devices };
-    let _ = socket.set_multicast_ttl_v4(1);
-    let id = message_id();
-    let message = probe_message(&id);
-    // Out of each card, as Avahi sends: a group has no route of its own.
-    let cards: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|interface| !interface.is_loopback())
-        .filter_map(|interface| match interface.ip() {
-            IpAddr::V4(address) => Some(address),
-            IpAddr::V6(_) => None,
-        })
-        .collect();
-    let sending = socket2::SockRef::from(&socket);
-    for card in cards {
-        if sending.set_multicast_if_v4(&card).is_err() {
-            continue;
-        }
-        for _ in 0..2 {
-            let _ = socket.send_to(message.as_bytes(), (WSD_GROUP, WSD_PORT));
-        }
-    }
-    let mut buffer = vec![0; 65_535];
-    while let Some(left) = until.checked_duration_since(Instant::now()) {
-        if left.is_zero() || socket.set_read_timeout(Some(left)).is_err() {
-            break;
-        }
-        let Ok((len, from)) = socket.recv_from(&mut buffer) else { continue };
-        let text = String::from_utf8_lossy(&buffer[..len]);
-        for mut device in probe_matches(&text, &id) {
-            device.from = address_of(from);
-            if !devices.iter().any(|d| d.endpoint == device.endpoint) {
-                devices.push(device);
-            }
-        }
-    }
-    devices
-}
-
-/// The address of `from`, without its port.
-fn address_of(from: SocketAddr) -> String {
-    from.ip().to_string()
-}
-
-/// A message identifier: a random UUID's URN.
-fn message_id() -> String {
-    let mut bytes = [0u8; 16];
-    if random::fill(&mut bytes).is_err() {
-        // Unique enough to tell this probe's answers from another's.
-        let seed = u128::from(util::now_ns()) ^ (u128::from(std::process::id()) << 64);
-        bytes = seed.to_le_bytes();
-    }
-    // Version 4, variant 1 (RFC 9562).
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex = bytes.iter().fold(String::new(), |mut hex, b| {
-        let _ = write!(hex, "{b:02x}");
-        hex
-    });
-    format!(
-        "urn:uuid:{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
-}
-
-/// WS-Discovery's Probe (version 2005/04, which Windows answers), for
-/// any type, numbered `id`.
-fn probe_message(id: &str) -> String {
-    format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
-         <soap:Envelope xmlns:soap=\"http://www.w3.org/2003/05/soap-envelope\" \
-         xmlns:wsa=\"http://schemas.xmlsoap.org/ws/2004/08/addressing\" \
-         xmlns:wsd=\"http://schemas.xmlsoap.org/ws/2005/04/discovery\">\
-         <soap:Header>\
-         <wsa:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>\
-         <wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>\
-         <wsa:MessageID>{id}</wsa:MessageID>\
-         </soap:Header>\
-         <soap:Body><wsd:Probe/></soap:Body>\
-         </soap:Envelope>"
-    )
-}
-
-/// The devices of a ProbeMatches message, `text`, that answers the probe
-/// numbered `id`: none for another message.
-fn probe_matches(text: &str, id: &str) -> Vec<Device> {
-    if !text.contains("ProbeMatches") || element(text, "RelatesTo").map(str::trim) != Some(id) {
-        return Vec::new();
-    }
-    let mut devices = Vec::new();
-    let mut rest = text;
-    while let Some(at) = find_open(rest, "ProbeMatch") {
-        rest = &rest[at..];
-        let end = find_close(rest, "ProbeMatch").unwrap_or(rest.len());
-        let one = &rest[..end];
-        let field =
-            |name| element(one, name).map(|v| v.split_whitespace().collect::<Vec<_>>().join(" "));
-        let device = Device {
-            endpoint: field("Address").unwrap_or_default(),
-            types: field("Types").unwrap_or_default(),
-            xaddrs: field("XAddrs").unwrap_or_default(),
-            from: String::new(),
-        };
-        if !device.endpoint.is_empty() {
-            devices.push(device);
-        }
-        rest = &rest[end..];
-    }
-    devices
-}
-
-/// Where the first element of local name `name` (any prefix) opens in
-/// `text`.
-fn find_open(text: &str, name: &str) -> Option<usize> {
-    let mut from = 0;
-    while let Some(at) = text[from..].find('<').map(|a| a + from) {
-        let tag = &text[at + 1..];
-        let local = tag.split([' ', '>', '/']).next().unwrap_or_default();
-        let local = local.rsplit(':').next().unwrap_or_default();
-        if local == name && !tag.starts_with('/') {
-            return Some(at);
-        }
-        from = at + 1;
-    }
-    None
-}
-
-/// Where the first element of local name `name` in `text` closes: past
-/// its closing tag.
-fn find_close(text: &str, name: &str) -> Option<usize> {
-    let mut from = 0;
-    while let Some(at) = text[from..].find("</").map(|a| a + from) {
-        let tag = &text[at + 2..];
-        let end = tag.find('>')?;
-        if tag[..end].trim_end().rsplit(':').next() == Some(name) {
-            return Some(at + 2 + end + 1);
-        }
-        from = at + 2;
-    }
-    None
-}
-
-/// The text of the first element of local name `name` in `text`.
-fn element<'t>(text: &'t str, name: &str) -> Option<&'t str> {
-    let at = find_open(text, name)?;
-    let start = at + text[at..].find('>')? + 1;
-    if text[..start].ends_with("/>") {
-        return Some("");
-    }
-    let end = start + text[start..].find("</")?;
-    Some(&text[start..end])
 }
 
 /// The addresses discoverd finds for `name`, a `.local` name, within
@@ -646,30 +465,16 @@ mod tests {
     }
 
     #[test]
-    fn probe_matches_are_read_for_their_probe_alone() {
-        let id = message_id();
-        assert!(id.starts_with("urn:uuid:") && id.len() == 45, "{id}");
-        assert!(probe_message(&id).contains(&id));
-        let answer = format!(
-            "<s:Envelope xmlns:s=\"x\"><s:Header><a:RelatesTo>{id}</a:RelatesTo></s:Header>\
-             <s:Body><d:ProbeMatches><d:ProbeMatch><a:EndpointReference>\
-             <a:Address>urn:uuid:1234</a:Address></a:EndpointReference>\
-             <d:Types>wsdp:Device\n pub:Computer</d:Types>\
-             <d:XAddrs>http://10.0.0.5:5357/x</d:XAddrs></d:ProbeMatch>\
-             <d:ProbeMatch><a:EndpointReference><a:Address>urn:uuid:5678</a:Address>\
-             </a:EndpointReference><d:Types/></d:ProbeMatch>\
-             </d:ProbeMatches></s:Body></s:Envelope>"
-        );
-        let devices = probe_matches(&answer, &id);
-        assert_eq!(devices.len(), 2);
-        assert_eq!(devices[0].endpoint, "urn:uuid:1234");
-        assert_eq!(devices[0].types, "wsdp:Device pub:Computer");
-        assert_eq!(devices[0].xaddrs, "http://10.0.0.5:5357/x");
-        assert_eq!(
-            (devices[1].endpoint.as_str(), devices[1].types.as_str()),
-            ("urn:uuid:5678", "")
-        );
-        assert!(probe_matches(&answer, "urn:uuid:other").is_empty());
+    fn a_user_with_many_connections_takes_none_from_another() {
+        let clients = Arc::new(Clients::default());
+        let mut held: Vec<Client> =
+            (0..CLIENTS_MAX).map(|_| Clients::admit(&clients, 1000).unwrap()).collect();
+        assert!(Clients::admit(&clients, 1000).is_none());
+        assert!(Clients::admit(&clients, 0).is_some());
+        held.pop();
+        assert!(Clients::admit(&clients, 1000).is_some());
+        drop(held);
+        assert!(clients.lock().is_empty());
     }
 
     #[test]

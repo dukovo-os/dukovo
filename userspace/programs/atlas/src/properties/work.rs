@@ -7,12 +7,14 @@
 //! the window shows what is so.
 
 use dukui::prelude::*;
-use file_kit::work::{Failure, Step, Told, words};
-use file_work::ask::{End, Saying};
+use file_kit::earlier;
+use file_kit::work::{Failure, Step, Told, UNDO_FOR, words};
+use file_work::ask::{Doing, End, Saying};
 use file_work::plan::{Act, Item};
 use file_work::said::Why;
 
 use super::{Properties, PropertiesCommand, Subject};
+use crate::work_window::clashes;
 
 /// What follows work that was done.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +23,18 @@ pub(super) enum After {
     Reread,
     /// The file has this path now.
     Renamed(String),
+    /// These versions from before go back into the folders that were made.
+    Return(Vec<Item>),
+    /// That this was done is said, with a way to undo it.
+    Said(Doing),
+}
+
+impl After {
+    /// Whether what is there under the names that the work needs makes room
+    /// with no question, as versions from before are put back.
+    fn makes_room(&self) -> bool {
+        matches!(self, After::Said(doing) if doing.act == Act::PutBack)
+    }
 }
 
 /// Work that docd has been asked for and has not ended.
@@ -92,17 +106,28 @@ impl Properties {
                 }
                 return;
             }
-            // Nothing here takes a name that is there: the field says so
-            // before it is asked for.
-            Step::GoesOn | Step::Names { .. } => return,
+            Step::Names { job, count } => {
+                if self.work.pending[at].after.makes_room() {
+                    let room = earlier::make_room(self.docd.clone(), job);
+                    cx.spawn(room, move |is_answered| PropertiesCommand::AskNames {
+                        job,
+                        count,
+                        is_answered,
+                    });
+                } else {
+                    self.ask_names(job, count, cx);
+                }
+                return;
+            }
+            Step::GoesOn | Step::Locked { .. } => return,
             Step::Ended(_) | Step::Refused(_) | Step::Lost => {}
         }
         let pending = self.work.pending.remove(at);
         match step {
             Step::Ended(end) => self.ended(pending, &end, cx),
             Step::Refused(failure) => self.refused(&failure),
-            Step::Lost => self.trouble = Some(t!("atlas-work-lost")),
-            Step::Job(_) | Step::GoesOn | Step::Names { .. } => {}
+            Step::Lost => self.trouble = Some(words::lost()),
+            Step::Job(_) | Step::GoesOn | Step::Names { .. } | Step::Locked { .. } => {}
         }
         self.read_again(cx);
     }
@@ -119,13 +144,37 @@ impl Properties {
             self.trouble = Some(t!("atlas-properties-not-done", why = words::why(&left.why)));
             return;
         }
-        if let After::Renamed(path) = pending.after
-            && let Subject::Files(paths) = &mut self.subject
-        {
-            *paths = vec![path];
-            self.typed = None;
-            self.follow();
+        match pending.after {
+            After::Reread => {}
+            After::Renamed(path) => {
+                if let Subject::Files(paths) = &mut self.subject {
+                    *paths = vec![path];
+                    self.typed = None;
+                    self.follow();
+                }
+            }
+            After::Return(copies) => self.copy_back(copies, cx),
+            After::Said(doing) => {
+                let said = words::ended_here(&doing, end, self.common.get().places());
+                let Some(said) = said else { return };
+                let note = cx.show_note(said).stays(UNDO_FOR);
+                if let Some(act) = end.act {
+                    note.command(PropertiesCommand::TakeBack(act));
+                }
+            }
         }
+    }
+
+    /// Asks what becomes of `count` names that the work `job` of docd's
+    /// needs and that are taken.
+    pub(super) fn ask_names(&self, job: u64, count: u64, cx: &mut Cx<Properties>) {
+        cx.open_window(clashes::window(self.common.clone(), self.docd.clone(), job, count));
+    }
+
+    /// Undoes the act with the number `act`.
+    pub(super) fn take_back(&mut self, act: u64, cx: &mut Cx<Properties>) {
+        let told = self.docd.undo(act);
+        self.follow_work(told, After::Reread, false, cx);
     }
 
     /// Says why docd did not do something, unless the person closed the

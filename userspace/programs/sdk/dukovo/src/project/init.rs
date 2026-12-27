@@ -214,6 +214,11 @@ fn write_bundle(
     let kind = given.value(KIND.name).map(Kind::named).transpose()?;
     plan.kind =
         kind.unwrap_or_else(|| if depends_on_dukui(cargo) { Kind::App } else { Kind::Command });
+    if plan.kind == Kind::Game {
+        return Err(
+            Error::new("`init` writes no game").hint("`dukovo new NAME --kind game` writes one.")
+        );
+    }
     if !plan.kind.has_program() {
         return Err(Error::new("a project of files has no program, and this one has")
             .hint("`dukovo new NAME --kind files` writes one."));
@@ -419,7 +424,8 @@ mod tests {
 
     /// A Cargo package in a new folder of `name`'s, with `files`.
     fn package(name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let folder = scratch(name);
+        // The tests of `new` run beside these, with folders of their own.
+        let folder = scratch(&format!("init-{name}"));
         for (path, text) in files {
             super::super::write_file(&folder, path, text).unwrap();
         }
@@ -468,7 +474,7 @@ mod tests {
     #[test]
     fn the_workflow_is_for_an_app_at_the_top_of_its_repository() {
         let files = [("notes/Cargo.toml", LOAN), ("notes/src/main.rs", MAIN)];
-        let top = package("github-below", &files);
+        let top = package("init-github-below", &files);
         let folder = top.join("notes");
         let planned = |text: &str| plan(&folder, &line(text), &own());
         let begins = |at: &Path| git(at).args(["init", "--quiet"]).status().unwrap().success();

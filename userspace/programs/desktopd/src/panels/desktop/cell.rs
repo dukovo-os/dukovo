@@ -16,6 +16,7 @@ use dukui::{Element, IntoElement, Text};
 
 use super::DesktopCommand;
 use super::surface::{key_of, sends, typed};
+use crate::desktop_icons::Id;
 use crate::desktop_icons::grid::{ABOVE, LINE};
 use crate::panels::views::parts::ember;
 
@@ -26,14 +27,17 @@ const CORNER: f64 = 4.0;
 const UNDER: f64 = 5.0;
 const BESIDE: f64 = 2.0;
 
+/// How much of an icon that is faint shows.
+const FAINT: f32 = 0.5;
+
 /// How far the shade behind a name reaches past its letters.
 const SHADE: f64 = 4.0;
 
 /// What a cell shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Cell {
-    /// Its launcher's ID.
-    pub launcher: String,
+    /// What it is.
+    pub id: Id,
     /// What the screen reader calls it.
     pub name: Text,
     /// How large its picture is.
@@ -44,6 +48,8 @@ pub(super) struct Cell {
     pub resting: bool,
     /// Whether what is behind its name is too bright for white letters.
     pub shaded: bool,
+    /// Whether it is drawn fainter, as a file that was cut or is hidden.
+    pub faint: bool,
     /// Its place among the icons, from 1, and how many there are.
     pub position: (usize, usize),
 }
@@ -161,8 +167,11 @@ impl Widget<DesktopCommand> for Shown {
             self.plate_paint(cx, painter, plate);
             self.behind_name(cx, painter, here(self.name));
         }
-        cx.paint_child(0, painter);
-        cx.paint_child(1, painter);
+        let shows = if self.cell.faint { FAINT } else { 1.0 };
+        painter.opacity(shows, |painter| {
+            cx.paint_child(0, painter);
+            cx.paint_child(1, painter);
+        });
         if cx.ringed() && cx.scheme() == Scheme::HighContrast {
             // The ember there is the edge of an icon that is chosen.
             cx.focus_ring(painter, &RoundedRect::new(plate, CORNER));
@@ -192,11 +201,11 @@ impl Widget<DesktopCommand> for Shown {
             }
             Event::Text(text) => typed(cx, text),
             Event::Focus(true) => {
-                cx.send(DesktopCommand::Focused(self.cell.launcher.clone()));
+                cx.send(DesktopCommand::Focused(self.cell.id.clone()));
                 Handled::No
             }
             Event::Action(Action::Default) => {
-                cx.send(DesktopCommand::Open(self.cell.launcher.clone()));
+                cx.send(DesktopCommand::Open(self.cell.id.clone()));
                 Handled::Yes
             }
             Event::Pointer(pointer) => {
@@ -206,7 +215,7 @@ impl Widget<DesktopCommand> for Shown {
                         cx.repaint();
                     }
                     PointerPhase::Down if pointer.button() == Some(PointerButton::Secondary) => {
-                        cx.send(DesktopCommand::MenuAt(Some(self.cell.launcher.clone())));
+                        cx.send(DesktopCommand::MenuAt(Some(self.cell.id.clone())));
                     }
                     _ => {}
                 }

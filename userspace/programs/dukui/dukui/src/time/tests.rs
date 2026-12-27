@@ -439,7 +439,7 @@ fn a_zone_that_moves_the_clock_across_a_day_changes_the_day() {
 fn the_settings_are_iso_8601_until_the_platform_reports_others() {
     let given = std::thread::spawn(settings::time_settings).join().expect("it runs");
     assert_eq!(given.hour_cycle(), HourCycle::H23);
-    assert_eq!(given.first_day(), Weekday::Monday);
+    assert_eq!(given.first_day(), Weekday::Sunday);
     assert_eq!(given.measurement(), super::Measurement::Metric);
     assert_eq!(given.temperature(), super::Temperature::Celsius);
 }
@@ -461,7 +461,6 @@ fn the_formats_tag_says_the_clock_the_week_and_the_order_of_a_date() {
     // What is not said, and what is not known, is as ISO 8601 has it.
     let plain = (all, Weekday::Monday, None);
     for formats in [
-        "",
         "de-DE",
         "u-hc-h12",
         "de-u-hc",
@@ -474,6 +473,12 @@ fn the_formats_tag_says_the_clock_the_week_and_the_order_of_a_date() {
     ] {
         assert_eq!(of(formats), plain, "{formats}");
     }
+    // A week that is not said is that of the United States in its English,
+    // which is also what an app writes in for a person nothing is known of.
+    for formats in ["", "en-US", "en-US-u-hc-h23", "EN-us"] {
+        assert_eq!(of(formats), (all, Weekday::Sunday, None), "{formats}");
+    }
+    assert_eq!(of("en-US-u-fw-mon").1, Weekday::Monday);
 }
 
 #[test]

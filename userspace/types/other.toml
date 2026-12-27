@@ -1,0 +1,1308 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What is none of the other classes (types(5)).
+
+icon = "application-octet-stream"
+
+# ---- Links ----
+
+[[kind]]
+type = "application/x-mswinurl"
+words = "Web link"
+also = ["application/internet-shortcut"]
+icon = "text-html"
+endings = ["url"]
+text = ["[internetshortcut]"]
+acts = "link"
+
+[[kind]]
+type = "text/uri-list"
+words = "List of addresses"
+icon = "text-html"
+parent = "text/plain"
+endings = ["uris", "urls"]
+
+[[kind]]
+type = "application/x-webloc"
+words = "Mac web link"
+icon = "text-html"
+endings = ["webloc"]
+
+# ---- Fonts ----
+
+[[kind]]
+type = "font/ttf"
+words = "TrueType font"
+also = ["application/x-font-ttf"]
+icon = "font-x-generic"
+endings = ["ttf"]
+bytes = ["00 01 00 00 00"]
+
+[[kind]]
+type = "font/otf"
+words = "OpenType font"
+also = ["application/x-font-otf", "application/vnd.ms-opentype"]
+icon = "font-x-generic"
+endings = ["otf"]
+bytes = ["'OTTO' 00"]
+
+[[kind]]
+type = "font/collection"
+words = "Font collection"
+icon = "font-x-generic"
+endings = ["ttc", "otc"]
+bytes = ["'ttcf' 00"]
+
+[[kind]]
+type = "font/woff"
+words = "Web font (WOFF)"
+also = ["application/font-woff"]
+icon = "font-x-generic"
+endings = ["woff"]
+bytes = ["'wOFF'"]
+
+[[kind]]
+type = "font/woff2"
+words = "Web font (WOFF2)"
+icon = "font-x-generic"
+endings = ["woff2"]
+bytes = ["'wOF2'"]
+
+[[kind]]
+type = "application/vnd.ms-fontobject"
+words = "Embedded OpenType font"
+icon = "font-x-generic"
+endings = ["eot"]
+
+[[kind]]
+type = "application/x-font-type1"
+words = "PostScript Type 1 font"
+icon = "font-x-generic"
+endings = ["pfa", "pfb"]
+bytes = ["'%!PS-AdobeFont'", "'%!FontType1'", "80 01 .. .. .. .. '%!'"]
+
+[[kind]]
+type = "application/x-font-afm"
+words = "Font metrics (AFM)"
+icon = "font-x-generic"
+parent = "text/plain"
+endings = ["afm"]
+bytes = ["'StartFontMetrics'"]
+
+[[kind]]
+type = "application/x-font-bdf"
+words = "Bitmap font (BDF)"
+icon = "font-x-generic"
+parent = "text/plain"
+endings = ["bdf"]
+bytes = ["'STARTFONT '"]
+
+[[kind]]
+type = "application/x-font-pcf"
+words = "Bitmap font (PCF)"
+icon = "font-x-generic"
+endings = ["pcf", "pcf.gz"]
+bytes = ["01 'fcp'"]
+
+[[kind]]
+type = "application/x-font-snf"
+words = "Server Normal Format font"
+icon = "font-x-generic"
+endings = ["snf"]
+
+[[kind]]
+type = "application/x-font-linux-psf"
+words = "Console font"
+icon = "font-x-generic"
+endings = ["psf", "psfu", "psf.gz", "psfu.gz"]
+bytes = ["72 b5 4a 86", "36 04"]
+
+[[kind]]
+type = "application/x-font-dfont"
+words = "Mac font"
+icon = "font-x-generic"
+endings = ["dfont"]
+
+[[kind]]
+type = "application/vnd.font-fontforge-sfd"
+words = "FontForge font source"
+icon = "font-x-generic"
+parent = "text/plain"
+endings = ["sfd"]
+bytes = ["'SplineFontDB:'"]
+
+[[kind]]
+type = "application/x-font-windows"
+words = "Windows bitmap font"
+icon = "font-x-generic"
+endings = ["fon"]
+
+# ---- Databases ----
+
+[[kind]]
+type = "application/vnd.sqlite3"
+words = "SQLite database"
+also = ["application/x-sqlite3"]
+icon = "application-x-sqlite3"
+endings = ["sqlite", "sqlite3", "db", "db3"]
+bytes = ["'SQLite format 3' 00"]
+
+[[kind]]
+type = "application/x-msaccess"
+words = "Access database"
+also = ["application/vnd.ms-access"]
+icon = "application-x-sqlite3"
+endings = ["mdb", "mde"]
+bytes = ["00 01 00 00 'Standard Jet DB'"]
+
+[[kind]]
+type = "application/x-accdb"
+words = "Access 2007 database"
+also = ["application/msaccess"]
+icon = "application-x-sqlite3"
+endings = ["accdb", "accde"]
+bytes = ["00 01 00 00 'Standard ACE DB'"]
+
+[[kind]]
+type = "application/vnd.dbf"
+words = "Database table (dBASE)"
+also = ["application/x-dbf", "application/dbase"]
+icon = "application-x-sqlite3"
+endings = ["dbf"]
+
+[[kind]]
+type = "application/x-firebird"
+words = "Firebird database"
+icon = "application-x-sqlite3"
+endings = ["fdb", "gdb"]
+
+[[kind]]
+type = "application/x-duckdb"
+words = "DuckDB database"
+icon = "application-x-sqlite3"
+endings = ["duckdb"]
+bytes = ["@8 'DUCK'"]
+
+[[kind]]
+type = "application/x-berkeley-db"
+words = "Berkeley DB database"
+icon = "application-x-sqlite3"
+endings = ["bdb"]
+bytes = ["@12 62 31 05 00"]
+
+[[kind]]
+type = "application/x-gdbm"
+words = "GDBM database"
+icon = "application-x-sqlite3"
+endings = ["gdbm"]
+bytes = ["ce 9a 57 13", "cf 9a 57 13"]
+
+[[kind]]
+type = "application/x-redis-dump"
+words = "Redis database snapshot"
+icon = "application-x-sqlite3"
+endings = ["rdb"]
+bytes = ["'REDIS00'"]
+
+[[kind]]
+type = "application/x-keepass2"
+words = "KeePass password database"
+icon = "application-x-sqlite3"
+endings = ["kdbx"]
+bytes = ["03 d9 a2 9a 67 fb 4b b5"]
+
+[[kind]]
+type = "application/x-keepass"
+words = "KeePass 1 password database"
+icon = "application-x-sqlite3"
+endings = ["kdb"]
+bytes = ["03 d9 a2 9a 65 fb 4b b5"]
+
+[[kind]]
+type = "application/vnd.apache.parquet"
+words = "Parquet data table"
+icon = "application-x-sqlite3"
+endings = ["parquet"]
+bytes = ["'PAR1'"]
+
+[[kind]]
+type = "application/vnd.apache.arrow.file"
+words = "Arrow data table"
+icon = "application-x-sqlite3"
+endings = ["arrow", "feather"]
+bytes = ["'ARROW1' 00 00"]
+
+[[kind]]
+type = "application/x-orc"
+words = "ORC data table"
+icon = "application-x-sqlite3"
+endings = ["orc"]
+bytes = ["'ORC'"]
+
+[[kind]]
+type = "application/avro"
+words = "Avro data file"
+also = ["application/vnd.apache.avro"]
+icon = "application-x-sqlite3"
+endings = ["avro"]
+bytes = ["'Obj' 01"]
+
+# ---- Certificates ----
+
+[[kind]]
+type = "application/x-pem-file"
+words = "PEM certificate"
+also = ["application/pem-certificate-chain"]
+icon = "application-certificate"
+parent = "text/plain"
+endings = ["pem"]
+text = ["-----BEGIN CERTIFICATE-----", "-----BEGIN TRUSTED CERTIFICATE-----"]
+
+[[kind]]
+type = "application/x-x509-ca-cert"
+words = "Security certificate"
+icon = "application-certificate"
+endings = ["crt", "cer"]
+
+[[kind]]
+type = "application/pkix-cert"
+words = "DER certificate"
+icon = "application-certificate"
+endings = ["der"]
+
+[[kind]]
+type = "application/x-pkcs7-certificates"
+words = "Certificate bundle (PKCS #7)"
+icon = "application-certificate"
+endings = ["p7b"]
+
+[[kind]]
+type = "application/pkcs7-mime"
+words = "Signed or encrypted message (PKCS #7)"
+icon = "application-certificate"
+endings = ["p7m", "p7c"]
+
+[[kind]]
+type = "application/pkix-crl"
+words = "Certificate revocation list"
+icon = "application-certificate"
+endings = ["crl"]
+text = ["-----BEGIN X509 CRL-----"]
+
+[[kind]]
+type = "application/pkcs10"
+words = "Certificate signing request"
+icon = "application-certificate"
+parent = "text/plain"
+endings = ["csr", "p10"]
+text = ["-----BEGIN CERTIFICATE REQUEST-----", "-----BEGIN NEW CERTIFICATE REQUEST-----"]
+
+# ---- Keys and signatures ----
+
+[[kind]]
+type = "application/x-pem-key"
+words = "Private key"
+icon = "application-pgp-keys"
+parent = "text/plain"
+endings = ["key"]
+text = [
+    "-----BEGIN PRIVATE KEY-----",
+    "-----BEGIN RSA PRIVATE KEY-----",
+    "-----BEGIN EC PRIVATE KEY-----",
+    "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+]
+
+[[kind]]
+type = "application/x-ssh-public-key"
+words = "Public key"
+icon = "application-pgp-keys"
+parent = "text/plain"
+endings = ["pub"]
+text = [
+    "ssh-rsa AAAA",
+    "ssh-ed25519 AAAA",
+    "ssh-dss AAAA",
+    "ecdsa-sha2-nistp",
+    "sk-ssh-ed25519",
+    "---- BEGIN SSH2 PUBLIC KEY ----",
+    "-----BEGIN PUBLIC KEY-----",
+    "-----BEGIN RSA PUBLIC KEY-----",
+]
+
+[[kind]]
+type = "application/x-ssh-private-key"
+words = "OpenSSH private key"
+icon = "application-pgp-keys"
+names = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]
+text = ["-----BEGIN OPENSSH PRIVATE KEY-----"]
+
+[[kind]]
+type = "application/x-putty-private-key"
+words = "PuTTY private key"
+icon = "application-pgp-keys"
+parent = "text/plain"
+endings = ["ppk"]
+text = ["PuTTY-User-Key-File-"]
+
+[[kind]]
+type = "application/pkcs8"
+words = "PKCS #8 private key"
+icon = "application-pgp-keys"
+endings = ["p8", "pk8"]
+
+[[kind]]
+type = "application/pkcs12"
+words = "Certificate and key (PKCS #12)"
+also = ["application/x-pkcs12"]
+icon = "application-pgp-keys"
+endings = ["p12", "pfx"]
+
+[[kind]]
+type = "application/pgp-keys"
+words = "PGP key or signature"
+icon = "application-pgp-keys"
+parent = "text/plain"
+endings = ["asc"]
+text = ["-----BEGIN PGP PUBLIC KEY BLOCK-----", "-----BEGIN PGP PRIVATE KEY BLOCK-----"]
+
+[[kind]]
+type = "application/pgp-encrypted"
+words = "PGP encrypted file"
+also = ["application/x-gpg-encrypted"]
+icon = "application-pgp-keys"
+endings = ["gpg", "pgp"]
+text = ["-----BEGIN PGP MESSAGE-----"]
+
+[[kind]]
+type = "application/pgp-signature"
+words = "PGP signature"
+icon = "application-pgp-keys"
+endings = ["sig"]
+text = ["-----BEGIN PGP SIGNATURE-----"]
+
+[[kind]]
+type = "application/pkcs7-signature"
+words = "PKCS #7 signature"
+icon = "application-pgp-keys"
+endings = ["p7s"]
+
+[[kind]]
+type = "application/x-gpg-keybox"
+words = "GnuPG keybox"
+icon = "application-pgp-keys"
+endings = ["kbx"]
+bytes = ["@8 'KBXf'"]
+
+[[kind]]
+type = "application/vnd.age"
+words = "Encrypted file (age)"
+icon = "application-pgp-keys"
+endings = ["age"]
+bytes = ["'age-encryption.org/v1' 0a"]
+text = ["-----BEGIN AGE ENCRYPTED FILE-----"]
+
+[[kind]]
+type = "application/x-minisign-signature"
+words = "Minisign signature"
+icon = "application-pgp-keys"
+parent = "text/plain"
+endings = ["minisig"]
+
+[[kind]]
+type = "application/x-java-keystore"
+words = "Java key store"
+icon = "application-pgp-keys"
+endings = ["jks", "keystore"]
+bytes = ["fe ed fe ed"]
+
+[[kind]]
+type = "application/x-luks"
+words = "Encrypted volume (LUKS)"
+icon = "application-pgp-keys"
+endings = ["luks"]
+bytes = ["'LUKS' ba be"]
+
+# ---- Torrents ----
+
+[[kind]]
+type = "application/x-bittorrent"
+words = "Torrent"
+icon = "application-x-bittorrent"
+endings = ["torrent"]
+bytes = ["'d8:announce'", "'d13:announce-list'", "'d7:comment'", "'d10:created by'", "'d4:infod'"]
+
+# ---- 3D models ----
+
+[[kind]]
+type = "model/stl"
+words = "STL 3D model"
+also = ["application/sla", "application/vnd.ms-pki.stl"]
+endings = ["stl"]
+
+[[kind]]
+type = "model/obj"
+words = "OBJ 3D model"
+parent = "text/plain"
+endings = ["obj"]
+
+[[kind]]
+type = "model/mtl"
+words = "OBJ material file"
+parent = "text/plain"
+endings = ["mtl"]
+
+[[kind]]
+type = "model/gltf+json"
+words = "3D model (glTF)"
+parent = "text/plain"
+endings = ["gltf"]
+
+[[kind]]
+type = "model/gltf-binary"
+words = "3D model (binary glTF)"
+endings = ["glb"]
+bytes = ["'glTF' 02 00 00 00"]
+
+[[kind]]
+type = "model/ply"
+words = "PLY 3D model"
+endings = ["ply"]
+bytes = ["'ply' 0a 'format '", "'ply' 0d 0a 'format '"]
+
+[[kind]]
+type = "model/3mf"
+words = "3D printing model (3MF)"
+endings = ["3mf"]
+
+[[kind]]
+type = "application/x-amf"
+words = "3D printing model (AMF)"
+endings = ["amf"]
+text = ["<amf"]
+
+[[kind]]
+type = "application/x-blender"
+words = "Blender scene"
+endings = ["blend"]
+bytes = ["'BLENDER'"]
+
+[[kind]]
+type = "model/x-fbx"
+words = "FBX 3D model"
+endings = ["fbx"]
+bytes = ["'Kaydara FBX Binary  ' 00"]
+
+[[kind]]
+type = "model/vnd.collada+xml"
+words = "COLLADA 3D model"
+parent = "text/xml"
+endings = ["dae"]
+text = ["<COLLADA"]
+
+[[kind]]
+type = "image/x-3ds"
+words = "3D Studio model"
+endings = ["3ds"]
+
+[[kind]]
+type = "model/vrml"
+words = "VRML 3D model"
+parent = "text/plain"
+endings = ["wrl", "vrml"]
+bytes = ["'#VRML V'"]
+
+[[kind]]
+type = "model/x3d+xml"
+words = "X3D 3D model"
+parent = "text/xml"
+endings = ["x3d"]
+text = ["<x3d", "<!doctype X3D"]
+
+[[kind]]
+type = "model/vnd.usda"
+words = "USD scene (text)"
+parent = "text/plain"
+endings = ["usda", "usd"]
+bytes = ["'#usda '"]
+
+[[kind]]
+type = "model/x-usdc"
+words = "USD scene (binary)"
+endings = ["usdc"]
+bytes = ["'PXR-USDC'"]
+
+[[kind]]
+type = "model/vnd.usdz+zip"
+words = "USDZ 3D model"
+endings = ["usdz"]
+
+[[kind]]
+type = "application/x-maya-scene"
+words = "Maya scene"
+endings = ["mb"]
+
+[[kind]]
+type = "application/x-3dsmax"
+words = "3ds Max scene"
+endings = ["max"]
+
+[[kind]]
+type = "application/x-cinema4d"
+words = "Cinema 4D scene"
+endings = ["c4d"]
+bytes = ["'XC4DC4D6'"]
+
+# ---- Drawings for building and making ----
+
+[[kind]]
+type = "image/vnd.dwg"
+words = "AutoCAD drawing"
+also = ["application/acad", "application/x-dwg"]
+endings = ["dwg"]
+bytes = ["'AC10'"]
+
+[[kind]]
+type = "image/vnd.dxf"
+words = "CAD exchange drawing (DXF)"
+also = ["application/dxf"]
+endings = ["dxf"]
+
+[[kind]]
+type = "model/step"
+words = "STEP CAD model"
+parent = "text/plain"
+endings = ["step", "stp", "p21"]
+bytes = ["'ISO-10303-21;'"]
+
+[[kind]]
+type = "model/iges"
+words = "IGES CAD model"
+parent = "text/plain"
+endings = ["iges", "igs"]
+
+[[kind]]
+type = "application/x-brep"
+words = "OpenCascade CAD model"
+parent = "text/plain"
+endings = ["brep", "brp"]
+
+[[kind]]
+type = "application/x-freecad"
+words = "FreeCAD model"
+endings = ["fcstd"]
+
+[[kind]]
+type = "application/x-sketchup"
+words = "SketchUp model"
+endings = ["skp"]
+bytes = ["ff fe ff 0e 'S' 00 'k' 00"]
+
+[[kind]]
+type = "application/x-solidworks-part"
+words = "SolidWorks part"
+endings = ["sldprt"]
+
+[[kind]]
+type = "application/x-solidworks-assembly"
+words = "SolidWorks assembly"
+endings = ["sldasm"]
+
+[[kind]]
+type = "application/x-inventor-part"
+words = "Inventor part"
+endings = ["ipt"]
+
+[[kind]]
+type = "application/x-fusion360"
+words = "Fusion design"
+endings = ["f3d", "f3z"]
+
+[[kind]]
+type = "application/x-kicad-pcb"
+words = "KiCad circuit board"
+parent = "text/plain"
+endings = ["kicad_pcb"]
+text = ["(kicad_pcb"]
+
+[[kind]]
+type = "application/x-kicad-schematic"
+words = "KiCad schematic"
+parent = "text/plain"
+endings = ["kicad_sch"]
+text = ["(kicad_sch"]
+
+[[kind]]
+type = "application/vnd.gerber"
+words = "Circuit board layer (Gerber)"
+parent = "text/plain"
+endings = ["gbr", "gtl", "gbl"]
+
+# ---- Maps and positions ----
+
+[[kind]]
+type = "application/gpx+xml"
+words = "GPS track (GPX)"
+parent = "text/xml"
+endings = ["gpx"]
+text = ["<gpx"]
+
+[[kind]]
+type = "application/vnd.google-earth.kml+xml"
+words = "Google Earth map (KML)"
+parent = "text/xml"
+endings = ["kml"]
+text = ["<kml"]
+
+[[kind]]
+type = "application/geo+json"
+words = "GeoJSON map data"
+parent = "text/plain"
+endings = ["geojson"]
+
+[[kind]]
+type = "application/vnd.google-earth.kmz"
+words = "Zipped Google Earth map (KMZ)"
+endings = ["kmz"]
+
+[[kind]]
+type = "application/geopackage+sqlite3"
+words = "GeoPackage map data"
+endings = ["gpkg"]
+bytes = ["'SQLite format 3' 00 @68 'GPKG'"]
+
+[[kind]]
+type = "application/x-mbtiles"
+words = "Map tiles (MBTiles)"
+endings = ["mbtiles"]
+bytes = ["'SQLite format 3' 00 @68 'MPBX'"]
+
+[[kind]]
+type = "application/x-esri-shape"
+words = "Shapefile map data"
+endings = ["shp"]
+bytes = ["00 00 27 0a"]
+
+[[kind]]
+type = "application/x-esri-shape-index"
+words = "Shapefile index"
+endings = ["shx"]
+
+[[kind]]
+type = "application/vnd.openstreetmap.data+xml"
+words = "OpenStreetMap data"
+parent = "text/xml"
+endings = ["osm"]
+text = ["<osm"]
+
+[[kind]]
+type = "application/x-osm-pbf"
+words = "Packed OpenStreetMap data"
+endings = ["osm.pbf"]
+
+[[kind]]
+type = "application/x-fit"
+words = "Fitness activity (FIT)"
+bytes = ["@8 '.FIT'"]
+
+[[kind]]
+type = "application/vnd.garmin.tcx+xml"
+words = "Training log (TCX)"
+parent = "text/xml"
+endings = ["tcx"]
+text = ["<TrainingCenterDatabase"]
+
+[[kind]]
+type = "application/x-nmea"
+words = "GPS log (NMEA)"
+parent = "text/plain"
+endings = ["nmea"]
+text = ["$GPGGA,", "$GPRMC,"]
+
+[[kind]]
+type = "application/x-igc"
+words = "Glider flight log (IGC)"
+parent = "text/plain"
+endings = ["igc"]
+
+# ---- Science and data ----
+
+[[kind]]
+type = "application/x-hdf5"
+words = "HDF5 data file"
+also = ["application/x-hdf"]
+endings = ["h5", "hdf5", "he5"]
+bytes = ["89 'HDF' 0d 0a 1a 0a"]
+
+[[kind]]
+type = "application/x-netcdf"
+words = "NetCDF data file"
+endings = ["nc", "cdf"]
+bytes = ["'CDF' 01", "'CDF' 02", "'CDF' 05"]
+
+[[kind]]
+type = "application/x-matlab-data"
+words = "MATLAB data file"
+endings = ["mat"]
+bytes = ["'MATLAB 5.0 MAT-file'"]
+
+[[kind]]
+type = "application/x-npy"
+words = "NumPy array"
+endings = ["npy"]
+bytes = ["93 'NUMPY'"]
+
+[[kind]]
+type = "application/x-npz"
+words = "NumPy array archive"
+endings = ["npz"]
+
+[[kind]]
+type = "application/x-python-pickle"
+words = "Python pickled data"
+endings = ["pkl", "pickle"]
+bytes = ["80 04 95", "80 05 95"]
+
+[[kind]]
+type = "application/x-root"
+words = "ROOT data file"
+endings = ["root"]
+bytes = ["'root' 00"]
+
+[[kind]]
+type = "chemical/x-pdb"
+words = "Protein structure (PDB)"
+parent = "text/plain"
+endings = ["ent"]
+text = ["HEADER    "]
+
+[[kind]]
+type = "chemical/x-cif"
+words = "Crystal structure (CIF)"
+parent = "text/plain"
+endings = ["cif", "mmcif"]
+
+[[kind]]
+type = "chemical/x-mdl-molfile"
+words = "Molecule file"
+parent = "text/plain"
+endings = ["mol"]
+
+[[kind]]
+type = "chemical/x-mdl-sdfile"
+words = "Molecule collection (SDF)"
+parent = "text/plain"
+endings = ["sdf"]
+
+[[kind]]
+type = "chemical/x-xyz"
+words = "Atom positions (XYZ)"
+parent = "text/plain"
+endings = ["xyz"]
+
+[[kind]]
+type = "application/x-fasta"
+words = "DNA or protein sequences (FASTA)"
+parent = "text/plain"
+endings = ["fasta", "fna", "faa"]
+
+[[kind]]
+type = "application/x-fastq"
+words = "Sequencing reads (FASTQ)"
+parent = "text/plain"
+endings = ["fastq", "fq"]
+
+[[kind]]
+type = "application/x-bam-index"
+words = "Sequence alignment index"
+endings = ["bai"]
+bytes = ["'BAI' 01"]
+
+[[kind]]
+type = "application/x-cram"
+words = "Compressed sequence alignments (CRAM)"
+endings = ["cram"]
+bytes = ["'CRAM' 03"]
+
+# ---- Game cartridges and discs for emulators ----
+
+[[kind]]
+type = "application/x-nes-rom"
+words = "NES game"
+icon = "input-gaming"
+endings = ["nes"]
+bytes = ["'NES' 1a"]
+
+[[kind]]
+type = "application/x-snes-rom"
+words = "Super Nintendo game"
+icon = "input-gaming"
+endings = ["sfc", "smc"]
+
+[[kind]]
+type = "application/x-n64-rom"
+words = "Nintendo 64 game"
+icon = "input-gaming"
+endings = ["z64", "n64", "v64"]
+bytes = ["80 37 12 40", "37 80 40 12", "40 12 37 80"]
+
+[[kind]]
+type = "application/x-gameboy-rom"
+words = "Game Boy game"
+icon = "input-gaming"
+endings = ["gb"]
+bytes = ["@260 ce ed 66 66"]
+
+[[kind]]
+type = "application/x-gameboy-color-rom"
+words = "Game Boy Color game"
+icon = "input-gaming"
+endings = ["gbc", "cgb"]
+bytes = ["@260 ce ed 66 66 @323 80", "@260 ce ed 66 66 @323 c0"]
+
+[[kind]]
+type = "application/x-gba-rom"
+words = "Game Boy Advance game"
+icon = "input-gaming"
+endings = ["gba"]
+bytes = ["@4 24 ff ae 51"]
+
+[[kind]]
+type = "application/x-nintendo-ds-rom"
+words = "Nintendo DS game"
+icon = "input-gaming"
+endings = ["nds"]
+bytes = ["@192 24 ff ae 51"]
+
+[[kind]]
+type = "application/x-nintendo-3ds-rom"
+words = "Nintendo 3DS game"
+icon = "input-gaming"
+endings = ["cci", "3dsx", "cia"]
+bytes = ["@256 'NCSD'", "'3DSX'"]
+
+[[kind]]
+type = "application/x-nintendo-switch-nsp"
+words = "Nintendo Switch download"
+icon = "input-gaming"
+endings = ["nsp"]
+bytes = ["'PFS0'"]
+
+[[kind]]
+type = "application/x-nintendo-switch-xci"
+words = "Nintendo Switch game card"
+icon = "input-gaming"
+endings = ["xci"]
+bytes = ["@256 'HEAD'"]
+
+[[kind]]
+type = "application/x-gamecube-rom"
+words = "GameCube disc"
+icon = "input-gaming"
+endings = ["gcm", "gcz"]
+bytes = ["@28 c2 33 9f 3d"]
+
+[[kind]]
+type = "application/x-wii-rom"
+words = "Wii disc"
+icon = "input-gaming"
+endings = ["wbfs", "rvz", "wia"]
+bytes = ["@24 5d 1c 9e a3", "'WBFS'", "'RVZ' 01", "'WIA' 01"]
+
+[[kind]]
+type = "application/x-genesis-rom"
+words = "Sega Genesis game"
+icon = "input-gaming"
+endings = ["gen", "smd"]
+bytes = ["@256 'SEGA MEGA DRIVE'", "@256 'SEGA GENESIS'"]
+
+[[kind]]
+type = "application/x-sms-rom"
+words = "Sega Master System game"
+icon = "input-gaming"
+endings = ["sms"]
+
+[[kind]]
+type = "application/x-gamegear-rom"
+words = "Sega Game Gear game"
+icon = "input-gaming"
+endings = ["gg"]
+
+[[kind]]
+type = "application/x-pc-engine-rom"
+words = "PC Engine game"
+icon = "input-gaming"
+endings = ["pce"]
+
+[[kind]]
+type = "application/x-atari-2600-rom"
+words = "Atari 2600 game"
+icon = "input-gaming"
+endings = ["a26"]
+
+[[kind]]
+type = "application/x-atari-7800-rom"
+words = "Atari 7800 game"
+icon = "input-gaming"
+endings = ["a78"]
+bytes = ["01 'ATARI7800'"]
+
+[[kind]]
+type = "application/x-atari-lynx-rom"
+words = "Atari Lynx game"
+icon = "input-gaming"
+endings = ["lnx"]
+bytes = ["'LYNX' 00"]
+
+[[kind]]
+type = "application/x-neo-geo-pocket-rom"
+words = "Neo Geo Pocket game"
+icon = "input-gaming"
+endings = ["ngp", "ngc"]
+
+[[kind]]
+type = "application/x-wonderswan-rom"
+words = "WonderSwan game"
+icon = "input-gaming"
+endings = ["ws", "wsc"]
+
+[[kind]]
+type = "application/x-psp-eboot"
+words = "PlayStation Portable game"
+icon = "input-gaming"
+endings = ["pbp"]
+bytes = ["00 'PBP'"]
+
+[[kind]]
+type = "application/x-playstation-exe"
+words = "PlayStation program"
+icon = "input-gaming"
+endings = ["psexe"]
+bytes = ["'PS-X EXE'"]
+
+# ---- Game data and saved games ----
+
+[[kind]]
+type = "application/x-doom-wad"
+words = "Doom game data"
+icon = "input-gaming"
+endings = ["wad"]
+bytes = ["'IWAD'", "'PWAD'"]
+
+[[kind]]
+type = "application/x-quake-pak"
+words = "Quake game data"
+icon = "input-gaming"
+endings = ["pak"]
+bytes = ["'PACK'"]
+
+[[kind]]
+type = "application/x-valve-vpk"
+words = "Valve game data"
+icon = "input-gaming"
+endings = ["vpk"]
+bytes = ["34 12 aa 55"]
+
+[[kind]]
+type = "model/vnd.valve.source.compiled-map"
+words = "Game level (BSP)"
+icon = "input-gaming"
+endings = ["bsp"]
+bytes = ["'VBSP'", "'IBSP'"]
+
+[[kind]]
+type = "application/x-unity-asset"
+words = "Unity game data"
+icon = "input-gaming"
+endings = ["unity3d", "assetbundle"]
+bytes = ["'UnityFS' 00"]
+
+[[kind]]
+type = "application/x-unreal-package"
+words = "Unreal game data"
+icon = "input-gaming"
+endings = ["uasset", "upk"]
+bytes = ["c1 83 2a 9e"]
+
+[[kind]]
+type = "application/x-godot-pack"
+words = "Godot game data"
+icon = "input-gaming"
+endings = ["pck"]
+bytes = ["'GDPC'"]
+
+[[kind]]
+type = "application/x-bethesda-plugin"
+words = "Elder Scrolls game plugin"
+icon = "input-gaming"
+endings = ["esp", "esm"]
+bytes = ["'TES4'"]
+
+[[kind]]
+type = "application/x-game-save"
+words = "Saved game"
+icon = "input-gaming"
+endings = ["srm", "dsv"]
+
+[[kind]]
+type = "application/x-save-state"
+words = "Emulator save state"
+icon = "input-gaming"
+endings = ["savestate"]
+
+[[kind]]
+type = "application/x-ps1-memory-card"
+words = "PlayStation memory card"
+icon = "input-gaming"
+endings = ["mcr", "mcd"]
+
+# ---- Machine learning models ----
+
+[[kind]]
+type = "application/x-gguf"
+words = "GGUF language model"
+endings = ["gguf"]
+bytes = ["'GGUF'"]
+
+[[kind]]
+type = "application/x-ggml"
+words = "GGML language model"
+endings = ["ggml"]
+bytes = ["'lmgg'"]
+
+[[kind]]
+type = "application/x-safetensors"
+words = "Safetensors model weights"
+endings = ["safetensors"]
+
+[[kind]]
+type = "application/x-onnx"
+words = "ONNX model"
+endings = ["onnx"]
+
+[[kind]]
+type = "application/x-pytorch"
+words = "PyTorch model"
+endings = ["pt", "pth"]
+
+[[kind]]
+type = "application/x-checkpoint"
+words = "Model checkpoint"
+endings = ["ckpt"]
+
+[[kind]]
+type = "application/x-tflite"
+words = "TensorFlow Lite model"
+endings = ["tflite"]
+bytes = ["@4 'TFL3'"]
+
+[[kind]]
+type = "application/x-keras"
+words = "Keras model"
+endings = ["keras"]
+
+[[kind]]
+type = "application/x-mlmodel"
+words = "Core ML model"
+endings = ["mlmodel"]
+
+# ---- Compiled translations ----
+
+[[kind]]
+type = "application/x-gettext-translation"
+words = "Compiled translation (gettext)"
+endings = ["mo", "gmo"]
+bytes = ["de 12 04 95", "95 04 12 de"]
+
+[[kind]]
+type = "application/x-qt-translation"
+words = "Compiled translation (Qt)"
+endings = ["qm"]
+bytes = ["3c b8 64 18 ca ef 9c 95"]
+
+# ---- Memory dumps, traces and logs of the system ----
+
+[[kind]]
+type = "application/x-core"
+words = "Core dump"
+endings = ["core"]
+bytes = [
+    "7f 'ELF' 01 01 @16 04 00",
+    "7f 'ELF' 02 01 @16 04 00",
+    "7f 'ELF' 01 02 @16 00 04",
+    "7f 'ELF' 02 02 @16 00 04",
+]
+
+[[kind]]
+type = "application/x-ms-minidump"
+words = "Windows crash dump"
+endings = ["dmp", "mdmp"]
+bytes = ["'MDMP' 93 a7", "'PAGEDU64'", "'PAGEDUMP'"]
+
+[[kind]]
+type = "application/x-java-hprof"
+words = "Java memory dump"
+endings = ["hprof"]
+bytes = ["'JAVA PROFILE 1.0'"]
+
+[[kind]]
+type = "application/vnd.tcpdump.pcap"
+words = "Network capture"
+endings = ["pcap", "cap"]
+bytes = ["d4 c3 b2 a1", "a1 b2 c3 d4", "4d 3c b2 a1"]
+
+[[kind]]
+type = "application/x-pcapng"
+words = "Network capture (pcapng)"
+endings = ["pcapng"]
+bytes = ["0a 0d 0d 0a"]
+
+[[kind]]
+type = "application/x-ms-evtx"
+words = "Windows event log"
+endings = ["evtx"]
+bytes = ["'ElfFile' 00"]
+
+[[kind]]
+type = "application/x-systemd-journal"
+words = "System journal"
+endings = ["journal"]
+bytes = ["'LPKSHHRH'"]
+
+[[kind]]
+type = "application/x-perf-data"
+words = "Performance recording (perf)"
+endings = ["perf.data"]
+bytes = ["'PERFILE2'"]
+
+# ---- System files ----
+
+[[kind]]
+type = "application/x-plist"
+words = "Property list"
+also = ["application/x-apple-plist"]
+icon = "text-xml"
+parent = "text/xml"
+endings = ["plist"]
+text = ["<plist", "<!doctype plist"]
+
+[[kind]]
+type = "application/x-ms-registry-hive"
+words = "Windows registry hive"
+endings = ["hiv"]
+bytes = ["'regf'"]
+
+[[kind]]
+type = "application/x-bplist"
+words = "Binary property list"
+bytes = ["'bplist00'"]
+
+[[kind]]
+type = "application/x-ds-store"
+words = "Mac folder settings"
+names = [".ds_store"]
+bytes = ["00 00 00 01 'Bud1'"]
+
+[[kind]]
+type = "application/x-thumbs-db"
+words = "Windows thumbnail cache"
+names = ["thumbs.db"]
+
+[[kind]]
+type = "application/vnd.iccprofile"
+words = "Color profile"
+endings = ["icc", "icm"]
+bytes = ["@36 'acsp'"]
+
+[[kind]]
+type = "application/x-terminfo"
+words = "Terminal description"
+endings = ["terminfo"]
+bytes = ["1a 01", "1e 02"]
+
+[[kind]]
+type = "application/x-ld-cache"
+words = "Shared library cache"
+names = ["ld.so.cache"]
+bytes = ["'glibc-ld.so.cache'"]
+
+[[kind]]
+type = "application/x-gschemas-compiled"
+words = "Compiled settings schemas"
+names = ["gschemas.compiled"]
+bytes = ["'GVariant'"]
+
+[[kind]]
+type = "application/x-xbel"
+words = "Bookmarks file (XBEL)"
+parent = "text/xml"
+endings = ["xbel"]
+text = ["<xbel", "<!doctype xbel"]
+
+[[kind]]
+type = "application/vnd.cups-ppd"
+words = "Printer description"
+parent = "text/plain"
+endings = ["ppd"]
+bytes = ["'*PPD-Adobe:'"]
+
+[[kind]]
+type = "application/x-device-tree"
+words = "Device tree blob"
+endings = ["dtb", "dtbo"]
+bytes = ["d0 0d fe ed"]
+
+[[kind]]
+type = "application/x-uf2"
+words = "Microcontroller firmware (UF2)"
+endings = ["uf2"]
+bytes = ["'UF2' 0a"]
+
+[[kind]]
+type = "text/x-intel-hex"
+words = "Intel HEX firmware"
+parent = "text/plain"
+endings = ["hex", "ihex"]
+
+[[kind]]
+type = "text/x-srecord"
+words = "Motorola S-record firmware"
+parent = "text/plain"
+endings = ["srec", "s19", "mot"]
+
+[[kind]]
+type = "application/x-dfu"
+words = "USB firmware update"
+endings = ["dfu"]
+
+# ---- What compilers and debuggers leave ----
+
+[[kind]]
+type = "application/x-git-pack"
+words = "Git pack file"
+endings = ["pack"]
+bytes = ["'PACK' 00 00 00 02"]
+
+[[kind]]
+type = "application/x-llvm-bitcode"
+words = "LLVM bitcode"
+endings = ["bc"]
+bytes = ["'BC' c0 de"]
+
+[[kind]]
+type = "application/x-ms-pdb"
+words = "Windows debug symbols"
+endings = ["pdb"]
+bytes = ["'Microsoft C/C++ MSF 7.00'"]
+
+[[kind]]
+type = "application/x-c-pch"
+words = "Precompiled C header"
+endings = ["pch", "gch"]
+bytes = ["'gpch'", "'CPCH'"]
+
+[[kind]]
+type = "application/x-rust-metadata"
+words = "Rust compiler metadata"
+endings = ["rmeta"]
+bytes = ["'rust' 00 00 00"]

@@ -199,7 +199,7 @@ where
 {
     /// Tells the app of a bug when `option`, one that folds sections, comes
     /// with no `.sections` before it, which leaves it nothing to fold.
-    fn needs_sections(&self, option: &str) {
+    pub(super) fn needs_sections(&self, option: &str) {
         if self.source.sections.is_none() {
             crate::log::bug(format_args!(
                 "a list in the view of {} has `.{option}` but no `.sections` before it",

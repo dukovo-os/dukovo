@@ -11,7 +11,10 @@
 //! answering, and the work goes on when the window that asked for it is
 //! closed.
 
+mod apps;
 mod asked;
+mod inside;
+mod moves;
 mod reports;
 #[cfg(test)]
 mod tests;
@@ -25,10 +28,16 @@ use file_work::ask::{AT_ONCE, Answer, Asked, Doing, Hello, Refusal};
 use file_work::plan::{Act, Item, Moment, Person, Plan, Seen, Step, Word};
 use file_work::said::Report;
 
+use self::apps::Apps;
 use crate::desk::{Conn, Desk, Open};
+use crate::documents::Common;
 use crate::history::{Done, History};
 use crate::jobs::{For, Job, Jobs, Order, Stage, doing};
 use crate::records::{Loaded, Note, Record, Way};
+use crate::sharing::Touched;
+use crate::tasks::{Came, Task};
+use crate::versions::Follow;
+use crate::who::Who;
 
 /// How long a job runs before what it does is written down, so that it can
 /// go on after a crash.
@@ -57,12 +66,12 @@ pub struct Now {
 /// What the service hears.
 #[derive(Debug)]
 pub enum Heard {
-    /// The process `program` connected.
+    /// Somebody connected.
     Connected {
         /// The number the connection has from now on.
         conn: Conn,
-        /// The process.
-        program: u32,
+        /// Who it is.
+        who: Who,
     },
     /// Its first line.
     Greeted {
@@ -118,7 +127,17 @@ pub enum Heard {
         /// The path without a link on the way.
         folder: String,
     },
-    /// [`Does::List`] was answered.
+    /// What came of a [`Does::Task`] that the service goes on with.
+    Came {
+        /// The connection.
+        conn: Conn,
+        /// Its request.
+        id: u32,
+        /// What.
+        came: Came,
+    },
+    /// [`Does::List`], [`Does::Task`], [`Does::Documents`] or
+    /// [`Does::Inside`] was answered.
     Listed {
         /// The connection.
         conn: Conn,
@@ -137,6 +156,8 @@ pub enum Heard {
     },
     /// What has been in the Trash for too long.
     Old(Vec<Item>),
+    /// The files that were used last are others.
+    Used,
     /// The person's last session ended.
     End,
     /// Time passed.
@@ -176,6 +197,46 @@ pub enum Does {
     },
     /// Answers a request with what is in the Trash.
     List {
+        /// The connection.
+        conn: Conn,
+        /// Its request.
+        id: u32,
+    },
+    /// Does something about files in the hands of apps, and answers the
+    /// request it is for.
+    Task {
+        /// The connection.
+        conn: Conn,
+        /// Its request.
+        id: u32,
+        /// What.
+        task: Task,
+    },
+    /// Serves what a new app has in its hands, on the connection that came
+    /// with the request.
+    Documents {
+        /// The connection that asked.
+        conn: Conn,
+        /// Its request.
+        id: u32,
+        /// The first process of the app.
+        process: u64,
+        /// How many docds served it before.
+        before: u32,
+    },
+    /// Removes the copies at these paths.
+    DropCopies(Vec<String>),
+    /// Finds out what is inside a file, and answers with it.
+    Inside {
+        /// The connection that asked.
+        conn: Conn,
+        /// Its request.
+        id: u32,
+        /// What is asked.
+        ask: file_work::inside::Ask,
+    },
+    /// Takes that nobody waits for that any more.
+    Unwanted {
         /// The connection.
         conn: Conn,
         /// Its request.
@@ -238,8 +299,13 @@ pub enum Does {
     /// Looks at the files at these paths, and gives those that are the same
     /// file as they are now.
     Renew(Vec<(String, Seen)>),
+    /// Has the versions of files follow what a job does with these.
+    Follow(Follow),
     /// Says what a sign-out would cut off.
     Running(Option<Running>),
+    /// Says which folders the person shares, after a job that can have
+    /// changed that.
+    Shared(Touched),
     /// Ends docd.
     End,
 }
@@ -256,6 +322,10 @@ pub struct Service {
     /// The number that was given last.
     last: u64,
     history: History,
+    /// What is in the hands of apps, and on its way there.
+    apps: Apps,
+    /// The highest number that a job had which is off the list now.
+    gone: Option<u64>,
     /// Whether what undo and redo would do is another now.
     back_changed: bool,
     /// The jobs whose rows are others now.
@@ -274,10 +344,16 @@ pub struct Service {
 }
 
 impl Service {
-    /// The service of `person`, with the jobs that were cut off before.
-    /// `marks` is a number by chance.
+    /// The service of `person`, with the jobs that were cut off before, and
+    /// what apps have in `common`. `marks` is a number by chance.
     #[must_use]
-    pub fn new(person: Person, records: Vec<(u64, Record)>, marks: u32, now: Now) -> Service {
+    pub fn new(
+        person: Person,
+        records: Vec<(u64, Record)>,
+        common: Common,
+        marks: u32,
+        now: Now,
+    ) -> Service {
         let mut service = Service {
             person,
             marks,
@@ -286,6 +362,8 @@ impl Service {
             jobs: Jobs::default(),
             last: 0,
             history: History::default(),
+            apps: Apps::new(common),
+            gone: None,
             back_changed: false,
             changed: BTreeSet::new(),
             renews: None,
@@ -328,8 +406,8 @@ impl Service {
     pub fn hears(&mut self, heard: Heard, now: Now) -> Vec<Does> {
         self.now = now;
         match heard {
-            Heard::Connected { conn, program } => {
-                self.desks.insert(conn, Desk::new(program));
+            Heard::Connected { conn, who } => {
+                self.desks.insert(conn, Desk::new(who));
             }
             Heard::Greeted { conn, hello } => self.greeted(conn, hello),
             Heard::Said { conn, asked } => self.said(conn, asked),
@@ -339,7 +417,8 @@ impl Service {
             Heard::Over { job } => self.over(job),
             Heard::Allowed { job, allowed } => self.allowed(job, allowed),
             Heard::Real { conn, id, folder } => self.look(conn, id, folder),
-            Heard::Listed { conn, id } => self.close(conn, id),
+            Heard::Came { conn, id, came } => self.came(conn, id, came),
+            Heard::Listed { conn, id } => drop(self.close(conn, id)),
             Heard::Renewed(files) => {
                 self.history.renew(&files);
                 self.renews = None;
@@ -351,6 +430,7 @@ impl Service {
                     self.add(order, For::Age, None);
                 }
             }
+            Heard::Used => self.tell_recents(),
             Heard::End => self.end(),
             Heard::Ticked => {}
         }
@@ -370,6 +450,7 @@ impl Service {
             .chain(self.ending.filter(|_| !self.ended))
             .chain(self.jobs.next_turn())
             .chain(self.jobs.next_shown())
+            .chain(self.apps.next_tick())
             .min()
     }
 
@@ -387,6 +468,7 @@ impl Service {
                 self.start(number);
             }
         }
+        self.settle_apps();
         self.jobs.take_turns(tick);
         for (job, word) in self.jobs.told() {
             self.changed.insert(job);
@@ -418,6 +500,7 @@ impl Service {
         let Some(job) = self.jobs.get_mut(number) else { return };
         let Some(order) = job.order.clone() else { return };
         self.changed.insert(number);
+        self.does.extend(job.goes(&order).map(Does::Follow));
         if job.administrator {
             job.stage = Stage::Asking;
             let program = job.program;
@@ -477,7 +560,9 @@ impl Service {
         let longest = jobs.iter().copied().max_by_key(left)?;
         let progress = longest.progress.clone().unwrap_or_default();
         let (done, of) = match longest.doing.act {
-            Act::Copy | Act::Move if progress.bytes_of > 0 => (progress.bytes, progress.bytes_of),
+            Act::Copy | Act::Move | Act::Pack(_) | Act::Unpack(_) if progress.bytes_of > 0 => {
+                (progress.bytes, progress.bytes_of)
+            }
             _ => (progress.done, progress.of),
         };
         let percent = (u128::from(done) * 100).checked_div(u128::from(of));
@@ -501,7 +586,9 @@ impl Service {
     // Answers.
 
     fn answer(&mut self, conn: Conn, id: u32, answer: Answer) {
-        if self.desks.contains_key(&conn) {
+        if self.desks.contains_key(&conn)
+            && let Some(answer) = self.in_its_words((conn, id), answer)
+        {
             self.does.push(Does::Answer { conn, id, answer });
         }
     }
@@ -515,11 +602,9 @@ impl Service {
         }
     }
 
-    /// Takes that a request is over.
-    fn close(&mut self, conn: Conn, id: u32) {
-        if let Some(desk) = self.desks.get_mut(&conn) {
-            desk.close(id);
-        }
+    /// Takes that a request is over, and gives what it was.
+    fn close(&mut self, conn: Conn, id: u32) -> Option<Open> {
+        self.desks.get_mut(&conn).and_then(|desk| desk.close(id))
     }
 
     /// Answers a request for the last time.
@@ -545,7 +630,7 @@ impl Service {
         };
         let mut job = Job::new(doing, is_for, order, (self.now.wall, self.now.tick));
         let desk = asker.and_then(|(conn, _)| self.desks.get(&conn));
-        job.program = desk.map_or(0, |desk| desk.program);
+        job.program = desk.map_or(0, Desk::program);
         job.asker = asker;
         self.jobs.add(job);
         number
@@ -569,7 +654,9 @@ impl Service {
     fn take_off(&mut self, number: u64) -> Option<Job> {
         let job = self.jobs.remove(number)?;
         self.changed.remove(&number);
+        self.is_no_move(number);
         if job.shown {
+            self.gone = self.gone.max(Some(number));
             self.tell(&Open::Jobs, &Answer::NoRow(number));
         }
         Some(job)
@@ -586,6 +673,7 @@ impl Service {
             return None;
         }
         let mut job = self.take_off(number)?;
+        self.does.extend(job.went().map(Does::Follow));
         self.does.extend(job.noted.map(|_| Does::Forget { job: number }));
         let steps = job.order.take().map(|order| Arc::unwrap_or_clone(order).steps);
         let is_for = std::mem::replace(&mut job.is_for, For::New);
@@ -599,12 +687,12 @@ impl Service {
     }
 
     fn items(&self, act: Act, items: Vec<Item>) -> Order {
-        Order { plan: Plan::new(act, self.person.clone()), items, steps: Vec::new() }
+        Order { plan: Plan::new(act, self.person.clone()), items, steps: Vec::new(), client: None }
     }
 
     fn steps(&self, steps: Vec<Step>, going_on: bool) -> Order {
         let plan = Plan { going_on, ..Plan::new(Act::Undo, self.person.clone()) };
-        Order { plan, items: Vec::new(), steps }
+        Order { plan, items: Vec::new(), steps, client: None }
     }
 
     /// Has every job end, since the person signed out. What is written down

@@ -486,6 +486,15 @@ its caches and asks the app's components and models to trim theirs. An app
 reads how far the network reaches and whether it is metered, and needs no
 permission for it. A reconnecting stream waits while there is no network.
 
+## GAMES
+
+A game opens over the whole screen unless its app says otherwise, and after
+that as the person last left it. _F11_ changes between the whole screen and a
+window. A game that is steered with the mouse may hold the pointer, though not
+before the person has pressed a key or a button in its window. _Super_ gives
+the pointer back, and so does going to any other window. The game holds it
+again only after another press.
+
 ## THE INSPECTOR
 
 *Ctrl+Shift+I* in a debug build, or in an app run with *DUKUI_INSPECT=1*,
@@ -495,5 +504,6 @@ opens a window that shows what the app is made of and what it does; see
 # SEE ALSO
 
 *dukui*(1), *dukui-gallery*(1), *dukui-commands*(5),
-*dukui-inspector*(7), *dukui-reserved*(7),
+*dukui-documents*(7), *dukui-inspector*(7), *dukui-print*(7),
+*dukui-reserved*(7),
 *dukovo-global-shortcuts*(7), *dukovo-accessibility*(7), *windowd*(1)

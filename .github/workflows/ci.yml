@@ -1356,7 +1356,7 @@ jobs:
             # speaks, to the developer site it holds, or to `ob sdk`. What
             # else the packages hold, such as the C library, changes often
             # and seldom breaks them: the nightly run tries it.
-            echo "sdk=$(needs '^(userspace/programs/(sdk|bundle-feed|dkv|manifest|mcp|tuf|dukui|patches)/|userspace/targets/|ports/rust-|docs/developer/|tools/xtask/src/(sdk|developer)|rust-toolchain\.toml)')"
+            echo "sdk=$(needs '^(userspace/programs/(sdk|games|bundle-feed|dkv|manifest|mcp|tuf|dukui|patches)/|userspace/targets/|ports/rust-|docs/developer/|tools/xtask/src/(sdk|developer)|rust-toolchain\.toml)')"
             # A pull request of documentation alone builds the developer site
             # when it changes a chapter of the handbook that is a page there.
             # Every other one builds it in the unit job.
@@ -1371,7 +1371,7 @@ jobs:
             # and Rust's standard library, the patched crates, the programs'
             # lock file, the toolchain and the measuring itself. A test of
             # xtask's holds this to the crates' dependencies.
-            echo "dukui-speed=$(needs '^(userspace/programs/(dukui|windowd|desktopd|accounts|acl|aids|app-icon|atlas|audio|consent|desktop-keys|display|docd|file-job|file-kit|file-work|font-index|input|keymap|launchers|manifest|notifications|nukesh|reading|screen-colors|screen-loan|settings-file|supplies|sysapi|touchpad|uninstall|window-frame|window-pointers|window-protocols|patches)/|userspace/programs/Cargo\.(toml|lock)$|kernel/|abi/|tools/ridlc/|ports/(mlibc|rust-std|rust-crates)/|rust-toolchain\.toml|tools/xtask/src/(dukui_speed/|patched\.rs))')"
+            echo "dukui-speed=$(needs '^(userspace/programs/(dukui|windowd|desktopd|accounts|acl|aids|app-icon|atlas|audio|consent|desktop-keys|display|docd|file-inside|file-job|file-kit|file-types|file-versions|file-work|file-worker|findd|finding|folder-server|font-index|input|keymap|launchers|manifest|notifications|nukesh|reading|screen-colors|screen-loan|settings-file|supplies|sysapi|touchpad|uninstall|window-frame|window-pointers|window-protocols|patches)/|userspace/programs/Cargo\.(toml|lock)$|userspace/types/|kernel/|abi/|tools/ridlc/|ports/(mlibc|rust-std|rust-crates)/|rust-toolchain\.toml|tools/xtask/src/(dukui_speed/|patched\.rs))')"
           } | tee -a "$GITHUB_OUTPUT"
 
       # ob chooses a pull request's boot tests (ADR 0421), so this job
@@ -1819,7 +1819,7 @@ jobs:
           - name: Windows
             os: windows-2025
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -1876,10 +1876,14 @@ jobs:
             --no-fail-fast -p app-watch -p dukui-host --features dukui-host/window \
             --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
 
-      # The Action is used further down, as an app's own workflow does it.
+      # The Action is used further down, as an app's own workflow does it,
+      # and the games are taken without the file that gives them the tree's
+      # DukUI.
       - name: Remove the source tree
         run: |
           mv tree/userspace/programs/sdk/setup-dukovo setup-dukovo
+          mkdir "$RUNNER_TEMP/games"
+          mv tree/userspace/programs/games/* "$RUNNER_TEMP/games/"
           rm -rf tree
 
       - name: Set up the SDK
@@ -1920,7 +1924,8 @@ jobs:
           cd "$RUNNER_TEMP/apps"
           dukovo new fresh-app
           dukovo new fresh-command --kind command
-          for sample in clock hello-http notes pictures preferences tasks wordcount; do
+          dukovo new fresh-game --kind game
+          for sample in clock comet hello-http markdown notes pictures preferences tasks wordcount; do
             dukovo new "$sample" --from "$sample"
           done
           for app in *; do
@@ -1934,6 +1939,22 @@ jobs:
               # are left out: the macro of #[dukui::test(machine)] names each
               # on_a_dukovo.
               dukovo test -- --skip on_a_dukovo
+            )
+            echo "::endgroup::"
+          done
+
+      # The catalog's games are projects of this repository that name nothing
+      # of it (ADR 1320): out of it, each is built as anyone's app is.
+      - name: The games
+        if: matrix.name == 'Linux'
+        run: |
+          for game in "$RUNNER_TEMP"/games/*; do
+            echo "::group::$(basename "$game")"
+            (
+              cd "$game"
+              dukovo check
+              dukovo pack
+              dukovo test
             )
             echo "::endgroup::"
           done

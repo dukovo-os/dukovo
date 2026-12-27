@@ -1,0 +1,13 @@
+format = 1
+prefix = "statistics"
+uses = ["book"]
+
+[commands.show]
+flags = ["view"]
+description = "Shows the page of a solitaire."
+args = [{ name = "value", type = "kind" }]
+value = "value"
+
+[commands.copy-as-text]
+flags = ["not-scriptable"]
+description = "Copies the page's numbers to the clipboard."

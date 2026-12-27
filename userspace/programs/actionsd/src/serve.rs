@@ -18,6 +18,7 @@ mod arguments;
 mod lists;
 mod own;
 mod prompt;
+mod quoted;
 mod resource;
 mod result;
 mod target;

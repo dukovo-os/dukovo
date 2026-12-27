@@ -51,6 +51,18 @@ export const AI_ACTIONS = Object.freeze([
   { value: 'never', label: 'Never', words: 'No AI client uses the person\'s apps.' },
 ]);
 
+/** Whether the person connects to other computers: the values of the rule, with their words. */
+export const CONNECTING = Object.freeze([
+  { value: 'allowed', label: 'Allowed', words: 'The person opens the shared folders of other computers in Files.' },
+  { value: 'never', label: 'Never', words: 'Files gives the person no way to other computers, from their next sign-in.' },
+]);
+
+/** Whether the person shares folders with other people here: the values of the rule, with their words. */
+export const SHARING = Object.freeze([
+  { value: 'allowed', label: 'Allowed', words: 'The person shares folders with other people of this computer.' },
+  { value: 'never', label: 'Never', words: 'Files offers no sharing and lists nothing new. A terminal can still change who opens a folder.' },
+]);
+
 /** The places a person signs in from: the values of the rule, with their words. */
 export const PLACES = Object.freeze([
   { value: 'screen', label: 'This machine', words: 'The machine\'s own screen, consoles and serial lines.' },
@@ -101,6 +113,12 @@ export const installsWords = (value) => label(INSTALLS, value);
 
 /** What the AI actions rule `value` says. */
 export const aiActionsWords = (value) => label(AI_ACTIONS, value);
+
+/** What the connecting rule `value` says. */
+export const connectingWords = (value) => label(CONNECTING, value);
+
+/** What the sharing rule `value` says. */
+export const sharingWords = (value) => label(SHARING, value);
 
 /** Where the places `list` let a person sign in, in a line. */
 export function placesWords(list) {

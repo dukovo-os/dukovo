@@ -50,7 +50,7 @@ use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 use accounts::managed::Place as Where;
-use accounts::request::Answer;
+use accounts::request::{Answer, StartedFor};
 use accounts::screens::{Ended, KeptScreen, LoginReport, ScreenEvent, ScreenRefusal, Tile};
 use accounts::signins::{self, Event, Seat};
 use accounts::{FIRST_SERVICE, LAST_SERVICE, SESSION, User, shown};
@@ -884,7 +884,7 @@ impl Authd {
         } else {
             self.open_keyring_at_sign_in(files, user, password);
         }
-        self.open_file_service(user);
+        self.open_for_session(user);
         runs::tell_home(user.uid);
         let groups = guest::other_groups(files, user);
         let keeper = Keeper {
@@ -1129,7 +1129,8 @@ impl Authd {
     ) -> Result<u64, String> {
         let shows = if log { signin::ACTIONS_LOG } else { &[] };
         let command = [&[signin::TERMINAL], shows].concat();
-        let process = self.start_in_screen(files, number, user, &command, None)?;
+        let command = (&*command, StartedFor::Person);
+        let process = self.start_in_screen(files, number, user, command, None)?;
         audit!("{} started a terminal in screen session {number}: process {process}", user.name);
         Ok(process)
     }
@@ -1147,7 +1148,7 @@ impl Authd {
         files: &Files,
         number: u64,
         (name, task, folder): (&str, Option<&str>, Option<&str>),
-        administrator: bool,
+        whom: StartedFor,
         peer: Peer,
     ) -> Answer {
         let user = match self.running_screen(files, number, peer) {
@@ -1158,15 +1159,19 @@ impl Authd {
             return failed("a program starts in an absolute path of at most 1024 bytes");
         }
         let command = launchers::system_launcher(Path::new(launchers::DIR), name)
-            .and_then(|launcher| command_of(&launcher, task, administrator));
+            .and_then(|l| command_of(&l, task, whom == StartedFor::Administrator));
         let command = match command {
             Ok(command) => command,
             Err(why) => return failed(&why),
         };
         let command: Vec<&str> = command.iter().map(String::as_str).collect();
-        match self.start_in_screen(files, number, &user, &command, folder) {
+        match self.start_in_screen(files, number, &user, (&command, whom), folder) {
             Ok(process) => {
-                let whose = if administrator { " as the administrator" } else { "" };
+                let whose = match whom {
+                    StartedFor::Person => "",
+                    StartedFor::Administrator => " as the administrator",
+                    StartedFor::Client => " for an AI client",
+                };
                 audit!(
                     "{} started the system's {name}{whose} in screen session {number}: process \
                      {process}",
@@ -1179,8 +1184,8 @@ impl Authd {
         }
     }
 
-    /// Starts `command`, a path of the system's and its arguments, in
-    /// `user`'s screen session `number`: its process number. It starts in
+    /// Starts `command`, a path of the system's and its arguments, for `whom`
+    /// in `user`'s screen session `number`: its process number. It starts in
     /// `folder`, if one is named that they may enter, and else in their home
     /// folder.
     pub(super) fn start_in_screen(
@@ -1188,7 +1193,7 @@ impl Authd {
         files: &Files,
         number: u64,
         user: &User,
-        command: &[&str],
+        (command, whom): (&[&str], StartedFor),
         folder: Option<&str>,
     ) -> Result<u64, String> {
         let names = self.names.ok_or("authd holds no names capability to start programs with")?;
@@ -1197,7 +1202,7 @@ impl Authd {
         let groups = guest::other_groups(files, user);
         let domain = self.people.of(user);
         let folder = folder.unwrap_or(&user.home);
-        let runs = signin::InScreen { number, null: null.as_fd(), domain, command, folder };
+        let runs = signin::InScreen { number, null: null.as_fd(), domain, command, whom, folder };
         let process = signin::start_in_screen(names, user, &groups, &runs)?;
         if command.first() == Some(&signin::TERMINAL)
             && let Some(screen) = self.screens.by_number(number)
@@ -1503,7 +1508,7 @@ impl Authd {
             }
             let started = processes.iter().find(|p| p.number == number).map_or(0, |p| p.started_ns);
             audit!("took back screen session {number} of {}", user.name);
-            self.open_file_service(user);
+            self.open_for_session(user);
             self.screens.open.push(Screen {
                 number,
                 uid: user.uid,

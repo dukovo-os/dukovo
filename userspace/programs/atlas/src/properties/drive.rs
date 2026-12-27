@@ -11,7 +11,7 @@ use dukui::prelude::*;
 use file_kit::drives::{Drive, refused};
 use file_kit::names;
 use file_work::drives::{Ask, NAME_MAX, Refused};
-use file_work::{join, trash};
+use file_work::{join, places, trash};
 
 use super::front::Front;
 use super::general::ICON;
@@ -96,17 +96,21 @@ impl Properties {
         self.read.as_ref().map_or(Some(0), |read| read.trash)
     }
 
-    /// The folder of the person's Trash on the drive `device`.
-    pub(super) fn trash_folder(&self, device: &str) -> Option<String> {
+    /// The folders with what the person threw away on the drive `device`.
+    pub(super) fn trash_folders(&self, device: &str) -> Vec<String> {
         let common = self.common.get();
-        let path = common.drive(device)?.path()?;
-        // The disk the home is on has its Trash there.
-        let folder = if path == "/" {
-            join(common.places().home(), trash::IN_HOME)
-        } else {
-            join(path, &trash::on_drive(self.me))
+        let Some(path) = common.drive(device).and_then(|drive| drive.path()) else {
+            return Vec::new();
         };
-        Some(join(&folder, trash::FILES))
+        let own = |top: &str| join(top, &trash::on_drive(self.me));
+        // The system's drive is attached in parts, of which the one with the
+        // homes and the one with the shared files have a Trash each.
+        let trashes = if path == "/" {
+            vec![join(common.places().home(), trash::IN_HOME), own(places::SHARED)]
+        } else {
+            vec![own(path)]
+        };
+        trashes.iter().map(|folder| join(folder, trash::FILES)).collect()
     }
 
     /// The name by which authd knows the drive, and its folder.

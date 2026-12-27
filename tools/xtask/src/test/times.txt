@@ -58,9 +58,17 @@ aer 112
 aml-off 30
 ansible 121
 app-data 559
+atlas-apps 720
+atlas-client 300
+atlas-desktop 300
 atlas-drives 260
 atlas-files 694
+atlas-find 150
+atlas-inside 240
+atlas-network 420
+atlas-phone 300
 atlas-settings 572
+atlas-sharing 420
 atlas-small 351
 atlas-troubles 362
 atlas-unlock 220
@@ -139,9 +147,7 @@ crash-log-uefi 37
 crontab 480
 desktop-apps 76
 desktop-files 178
-desktop-games 106
 desktop-glance 360
-desktop-more-games 100
 desktop-notify 300
 desktop-picture 300
 desktop-quick 300
@@ -150,6 +156,7 @@ desktop-restart 55
 desktop-usb 330
 desktop-session 109
 desktop-start 300
+desktop-tour-games 900
 desktop-terminal 75
 # An estimate, not measured: two boots, the second with two sign-ins.
 desktop-yours 170
@@ -169,8 +176,11 @@ disk-readers 139
 disk-writers 62
 dukovo-check 240
 dukui-actions 700
+dukui-documents 240
 dukui-frames 82
 dukui-gallery 110
+# An estimate, not measured.
+dukui-game-canvas 60
 dukui-input 55
 dukui-reconnect 52
 dukui-text 46
@@ -191,6 +201,10 @@ fpu 31
 framework-ec 29
 fuse 28
 fuzz 27
+# Estimates, not measured.
+games-ai 200
+games-play 280
+games-text 100
 git-https 25
 git-keyring 148
 go-commands 240
@@ -283,6 +297,7 @@ ntfs-write 57
 offered-sockets 67
 ollama 72
 oom 38
+open-files 90
 open-webui 680
 optical 136
 optical-ide 105

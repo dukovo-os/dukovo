@@ -76,14 +76,21 @@ pub struct Dialog<C> {
     footer: Option<Text>,
     cancel: Option<Act>,
     cancel_words: Option<Text>,
+    cancel_by_default: bool,
     width: f64,
+    step: u64,
 }
 
 /// Makes a dialog that holds any `content`, usually a part kept in an `Option`
 /// while the dialog is open. It takes the same `.button(..)`, `.primary()`
-/// and `.on_cancel(..)` as a task dialog, laid out by the same rule.
+/// and `.on_cancel(..)` as a task dialog, laid out by the same rule. The
+/// content is as wide as the dialog, unless it says how wide it is.
 pub fn dialog<C>(content: impl IntoElement<C>) -> Dialog<C> {
-    Dialog { body: Some(content.into_element()), ..Dialog::empty() }
+    let mut content = content.into_element();
+    if content.node.modifiers.width == Length::Shrink {
+        content = content.width(Length::Fill);
+    }
+    Dialog { body: Some(content), ..Dialog::empty() }
 }
 
 /// Makes a task dialog, which asks a question: `main_instruction`, then
@@ -108,7 +115,9 @@ impl<C> Dialog<C> {
             footer: None,
             cancel: None,
             cancel_words: None,
+            cancel_by_default: false,
             width: WIDTH,
+            step: 0,
         }
     }
 
@@ -189,6 +198,15 @@ impl<C> Dialog<C> {
         self
     }
 
+    /// Makes that button the default one, which Enter presses, in place of
+    /// the first: for a dialog that a person reads before they do anything,
+    /// such as what a program from elsewhere is.
+    #[must_use]
+    pub fn cancel_by_default(mut self) -> Dialog<C> {
+        self.cancel_by_default = true;
+        self
+    }
+
     /// What the button says that DukUI adds for [`Dialog::on_cancel`], in
     /// place of Cancel: Close, where there is nothing to call off, or what
     /// stays as it is, such as "Keep it".
@@ -251,6 +269,16 @@ impl<C> Dialog<C> {
         self
     }
 
+    /// What the dialog is at, for one that asks or says several things, one
+    /// after the other. With another step the focus goes where it goes in a
+    /// dialog that opens. Without one it goes to what took the place of what
+    /// had it, and Enter could press a button that the person never saw.
+    #[must_use]
+    pub fn step(mut self, step: u64) -> Dialog<C> {
+        self.step = step;
+        self
+    }
+
     /// Text behind a "Show details" line.
     #[must_use]
     pub fn details(mut self, words: impl Into<Text>) -> Dialog<C> {
@@ -268,13 +296,20 @@ impl<C> Dialog<C> {
     /// What the dialog shows and what its dismissal does.
     pub(crate) fn into_open(self) -> Open {
         let dismissal = self.cancel.clone().map(Press::Act);
-        let is_a_button =
-            |cancel: &Act| self.buttons.iter().any(|choice| choice.command.same(&*cancel.command));
-        let own_cancel = self.cancel.filter(|cancel| !is_a_button(cancel));
-        let order = order(
+        let cancel_at = self.cancel.as_ref().and_then(|cancel| {
+            self.buttons.iter().position(|choice| choice.command.same(&*cancel.command))
+        });
+        let own_cancel = self.cancel.filter(|_| cancel_at.is_none());
+        let mut order = order(
             self.buttons.iter().map(|choice| (choice.destructive, choice.primary)),
             own_cancel.is_some(),
         );
+        if self.cancel_by_default && dismissal.is_some() {
+            order = Order {
+                listed: (0..self.buttons.len()).collect(),
+                default: cancel_at.map_or(Default::Cancel, Default::Button),
+            };
+        }
         let mut buttons: Vec<Element<C>> = Vec::new();
         for index in &order.listed {
             let choice = &self.buttons[*index];
@@ -322,9 +357,34 @@ impl<C> Dialog<C> {
             foot.push(text(footer).caption().into_element());
         }
         let default = in_row.map(|at| vec![1, 0, at]);
-        let kind = frame::FrameKind { name, task, enter, width: Some(self.width), default };
-        Open { content: over(kind, shown, foot).node, dismissal }
+        let kind = frame::FrameKind {
+            name,
+            task,
+            enter,
+            width: Some(self.width),
+            default,
+            to_edges: false,
+        };
+        Open { content: over(kind, shown, foot).node, dismissal, step: self.step }
     }
+}
+
+/// Makes the view of a window that is a dialog of another program's
+/// ([`Window::over`](crate::Window::over)): `content` on the ground of a
+/// dialog, with its edge and its grip. The screen reader calls it `name`.
+///
+/// Unlike a [`dialog`], it has the buttons that are in `content` and no
+/// others, and as much room as its window.
+pub fn sheet<C>(name: impl Into<Text>, content: impl IntoElement<C>) -> Element<C> {
+    let kind = frame::FrameKind {
+        name: Some(name.into()),
+        task: false,
+        enter: None,
+        width: None,
+        default: None,
+        to_edges: false,
+    };
+    frame::framed(kind, content.into_element())
 }
 
 /// Which button is the default.
@@ -402,8 +462,10 @@ pub(crate) fn confirm_open(question: Text, command: &dyn AnyCommand) -> Open {
         enter: Some(Press::Confirm(false)),
         width: Some(WIDTH),
         default: Some(vec![1, 0, 1]),
+        to_edges: false,
     };
-    Open { content: over(kind, shown, foot).node, dismissal: Some(Press::Confirm(false)) }
+    let dismissal = Some(Press::Confirm(false));
+    Open { content: over(kind, shown, foot).node, dismissal, step: 0 }
 }
 
 /// The element that shows `dialog` over `inner` while it is `Some`.

@@ -28,6 +28,9 @@ use super::timeline::Record;
 use super::window::Window;
 use super::{Arrived, Report};
 
+mod loops;
+mod whole;
+
 const MS: u64 = 1_000_000;
 /// A refresh of a 60 Hz screen.
 pub(crate) const REFRESH: u64 = 16_666_667;
@@ -102,16 +105,31 @@ impl Rig {
     /// thread would; then the screen refreshes at `now` and the window
     /// hears of it.
     pub(crate) fn step(&mut self, now: u64) {
+        self.draw(now);
+        self.refresh(now);
+    }
+
+    /// Does what falls due up to `now`.
+    fn draw(&mut self, now: u64) {
         let mut at = self.last;
         for _ in 0..64 {
-            let Some(due) = self.window.due(at).filter(|due| *due <= now) else { break };
-            at = due.max(at);
             let reports = Mutex::new(Vec::new());
             let tell = |report| reports.lock().unwrap_or_else(PoisonError::into_inner).push(report);
+            self.window.let_loops_go(false, &tell);
+            self.window.heed(at);
+            let Some(due) = self.window.due(at).filter(|due| *due <= now) else {
+                self.reports.extend(reports.into_inner().unwrap());
+                break;
+            };
+            at = due.max(at);
             self.window.work(at, &mut *self.presenter, &self.renderer, &tell).unwrap();
             self.reports.extend(reports.into_inner().unwrap());
         }
         self.last = now;
+    }
+
+    /// The screen refreshes at `now`, and the window hears of it.
+    fn refresh(&mut self, now: u64) {
         self.screen.tick(Duration::from_nanos(now));
         for event in self.presenter.events() {
             match event {
@@ -175,6 +193,17 @@ fn a_frame_is_drawn_in_the_buffer_s_byte_order_and_answers_its_configure() {
 }
 
 #[test]
+fn a_frame_of_the_inspectors_marks_that_joins_one_of_the_apps_is_the_apps() {
+    let marks = Frame { marks: true, ..Frame::new((8, 8), 1.0, (2, 3)) };
+    let mut waits = based((8, 8));
+    waits.join(marks.clone());
+    assert!(!waits.marks);
+    let mut waits = marks.clone();
+    waits.join(marks);
+    assert!(waits.marks);
+}
+
+#[test]
 fn a_motion_is_drawn_by_the_render_thread_alone_at_each_refresh_until_it_settles() {
     let mut rig = Rig::new();
     let mut frame = based((320, 200));
@@ -189,6 +218,7 @@ fn a_motion_is_drawn_by_the_render_thread_alone_at_each_refresh_until_it_settles
         motion: Motion::Medium,
         target: 200.0,
         velocity: None,
+        delay: 0,
     });
     rig.window.frame(frame);
     let mut now = 0;
@@ -225,6 +255,7 @@ fn motions_show_at_most_the_rate_they_are_given_but_a_scroll_keeps_the_display_s
             motion: Motion::Medium,
             target: 200.0,
             velocity: None,
+            delay: 0,
         });
         rig.window.frame(frame);
         for step in 0..30 {
@@ -352,6 +383,29 @@ fn at_a_hint_the_spare_holds_the_shown_frame_and_goes_if_the_show_does_not_come(
 }
 
 #[test]
+fn a_third_buffer_goes_five_seconds_after_the_last_frame_that_needed_it() {
+    let mut rig = Rig::new();
+    rig.window.frame(based((320, 200)));
+    rig.step(0);
+    // Two frames in one refresh, while the screen shows the first.
+    for _ in 0..2 {
+        rig.window.frame(based((320, 200)));
+        rig.window.work(MS, &mut *rig.presenter, &rig.renderer, &|_| {}).unwrap();
+    }
+    assert_eq!(rig.buffers(), 3);
+    // One that finds a buffer free does not need it.
+    rig.step(1_000 * MS);
+    rig.window.frame(based((320, 200)));
+    rig.step(5_000 * MS);
+    assert_eq!(rig.buffers(), 3);
+    rig.step(5_001 * MS);
+    assert_eq!((rig.buffers(), rig.window.due(5_001 * MS)), (2, None), "it rests");
+    rig.window.frame(based((320, 200)));
+    rig.step(5_100 * MS);
+    assert_eq!((rig.buffers(), rig.records().last().unwrap().made), (2, 0));
+}
+
+#[test]
 fn a_resize_makes_no_buffer_after_its_first_configure_and_no_layer_until_it_ends() {
     let mut rig = Rig::new();
     rig.window.timed(FrameTiming { screen: Some((1920, 1080)), ..FrameTiming::default() });
@@ -440,6 +494,7 @@ fn a_spring_and_a_coast_keep_every_frame_while_the_ui_thread_is_held_300_ms() {
             motion: spring,
             target: 50.0,
             velocity: None,
+            delay: 0,
         },
         Change::Animate {
             layer: LIST,
@@ -447,6 +502,7 @@ fn a_spring_and_a_coast_keep_every_frame_while_the_ui_thread_is_held_300_ms() {
             motion: coast,
             target: 0.0,
             velocity: Some(9_000.0),
+            delay: 0,
         },
     ]);
     thread.put(id, frame);
@@ -537,6 +593,7 @@ fn the_render_thread_s_own_frames_keep_the_ui_thread_s_scale() {
         motion: Motion::Short,
         target: 100.0,
         velocity: None,
+        delay: 0,
     });
     rig.window.frame(frame);
     let mut scales = Vec::new();
@@ -593,6 +650,7 @@ fn a_motion_that_changes_no_pixel_commits_nothing() {
         motion: Motion::Medium,
         target: 200.0,
         velocity: None,
+        delay: 0,
     });
     rig.window.frame(frame);
     for step in 0..20 {
@@ -694,6 +752,10 @@ impl Presenter for Faulty {
 
     fn caught_up(&mut self, window: WindowId) -> Result<(), PlatformError> {
         self.presenter.caught_up(window)
+    }
+
+    fn free_third(&mut self, window: WindowId) {
+        self.presenter.free_third(window);
     }
 
     fn free_spare(&mut self, window: WindowId) {
@@ -857,6 +919,7 @@ fn a_stopped_coast_reports_where_the_screen_shows_it_and_the_frame_that_stopped_
         motion: Motion::Coast(Coast::new(0.325)),
         target: 975.0,
         velocity: Some(3_000.0),
+        delay: 0,
     });
     rig.window.frame(frame);
     for step in 0..4 {
@@ -871,6 +934,7 @@ fn a_stopped_coast_reports_where_the_screen_shows_it_and_the_frame_that_stopped_
         motion: Motion::Coast(Coast::new(1.0)),
         target: 0.0,
         velocity: Some(0.0),
+        delay: 0,
     });
     rig.window.frame(stop);
     rig.step(4 * REFRESH);
@@ -920,6 +984,7 @@ impl Ui {
         }
         self.tree.layout(crate::layout::Size::new(100.0, 100.0));
         let scene = Arc::new(self.tree.paint());
+        self.tree.take_damage();
         let mut frame = Frame::new((100, 100), 1.0, (now, now));
         frame.base = Some((scene, None));
         let (scrolls, elements) = (self.tree.take_scroll_layers(), self.tree.take_element_layers());
@@ -952,6 +1017,66 @@ fn moved_card(x: f64) -> crate::Element<()> {
     use crate::element::IntoElement;
     let card = crate::widget::probe::probe::<()>(20.0, 10.0).offset_x(x);
     crate::col![card.animate(crate::motion::Motion::Medium)]
+}
+
+/// A frame in which nothing but the hand moved, `by` from where it took what
+/// it holds: it has no scene.
+fn hand_frame(ui: &mut Ui, by: f64, now: u64) -> Frame {
+    ui.tree.hold(crate::layout::Vector::new(by, 0.0));
+    let moves = ui.tree.take_hand_moves().expect("nothing but the hand moved");
+    let mut frame = Frame::new((100, 100), 1.0, (now, now));
+    frame.changes = ui.layering.hold(&moves);
+    frame.serial = ui.layering.frame();
+    frame
+}
+
+/// A card at the top left under a neighbor that is drawn over it, in the
+/// hand or not, and clipped to its place.
+fn held_card(lifted: bool) -> crate::Element<()> {
+    use crate::element::IntoElement;
+    use crate::style::Outline;
+    let card = crate::widget::probe::probe::<()>(20.0, 10.0).lifted(lifted);
+    let below = crate::widget::probe::probe::<()>(100.0, 40.0);
+    crate::col![crate::row![card].clip(Outline::Rect), below]
+}
+
+#[test]
+fn a_held_element_follows_the_hand_with_no_scene_and_flies_home_from_there_at_its_speed() {
+    let mut rig = Rig::sized(100, 100);
+    let mut ui = Ui::new();
+    rig.window.frame(ui.frame(Some(&held_card(false)), 0));
+    rig.step(0);
+    let color = rig.shown_at(10, 5);
+    let left = |rig: &Rig| (0..100).find(|x| rig.shown_at(*x, 5) == color);
+    ui.tree.hold(crate::layout::Vector::new(0.0, 0.0));
+    rig.window.frame(ui.frame(Some(&held_card(true)), REFRESH));
+    rig.step(REFRESH);
+    assert_eq!(left(&rig), Some(0));
+    for (nth, by) in [(2, 13.0), (3, 40.0)] {
+        let frame = hand_frame(&mut ui, by, nth * REFRESH);
+        assert_eq!((frame.base.is_none(), frame.changes.len()), (true, 1), "its X alone");
+        rig.window.frame(frame);
+        rig.step(nth * REFRESH);
+        assert_eq!(left(&rig), Some(by as u32), "past the clip around it");
+    }
+    ui.tree.let_go(crate::layout::Vector::new(900.0, 0.0));
+    let mut now = 4 * REFRESH;
+    rig.window.frame(ui.frame(Some(&held_card(false)), now));
+    let mut lefts = Vec::new();
+    loop {
+        rig.step(now);
+        lefts.push(left(&rig).expect("the card shows"));
+        ui.tree.set_motion_time(now);
+        if ui.hear(&std::mem::take(&mut rig.reports)) {
+            break;
+        }
+        now += REFRESH;
+        assert!(now < 100 * REFRESH, "it never arrives: {lefts:?}");
+    }
+    assert!(lefts[1] > 40, "it goes on as the hand moved: {lefts:?}");
+    assert_eq!(lefts.last(), Some(&0), "{lefts:?}");
+    let back = ui.frame(None, now + REFRESH);
+    assert!(back.changes.iter().any(|change| matches!(change, Change::Remove(_))), "flat again");
 }
 
 /// Where the card's left edge shows on the rig's screen.

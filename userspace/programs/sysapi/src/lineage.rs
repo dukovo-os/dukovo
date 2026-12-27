@@ -104,7 +104,7 @@ pub fn keep(listener: &UnixListener) -> io::Result<()> {
 /// what else it refuses with, as [`io_error`] gives it.
 pub fn of(stream: impl AsFd) -> io::Result<Lineage> {
     let mut buffer = [0u8; LineageEntry::SIZE * LINEAGE_MAX as usize];
-    let read = file::socket_lineage(&SYS, slot_of(stream), 0, &mut buffer).map_err(io_error)?;
+    let read = file::socket_lineage(&SYS, slot_of(&stream), 0, &mut buffer).map_err(io_error)?;
     let written = (read.written as usize).min(LINEAGE_MAX as usize);
     let entries = buffer.as_chunks::<{ LineageEntry::SIZE }>().0;
     Ok(Lineage { processes: entries[..written].iter().map(process).collect(), cut: read.cut })
@@ -118,7 +118,7 @@ pub fn of(stream: impl AsFd) -> io::Result<Lineage> {
 ///
 /// `ErrorKind::InvalidInput` for what is no connected local socket.
 pub fn peer(stream: impl AsFd) -> io::Result<u64> {
-    let peer = file::socket_peer(&SYS, slot_of(stream)).map_err(io_error)?;
+    let peer = file::socket_peer(&SYS, slot_of(&stream)).map_err(io_error)?;
     Ok(peer.process)
 }
 

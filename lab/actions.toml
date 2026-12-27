@@ -2423,6 +2423,18 @@ compares = false
 tests = { checks = "admind::actions::snapshots::tests", route = "admin-backups", same_as_command = "admin-backups", browser = "web-console/snapshots", ansible = "web-console/ansible" }
 
 [[action]]
+id = "snapshots.set"
+title = "Change how many snapshots are kept"
+area = "snapshots"
+changes = true
+method = "POST"
+path = "/api/1/snapshots/settings"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::snapshots::tests", route = "admin-backups", same_as_command = "admin-backups", browser = "web-console/snapshots", ansible = "web-console/ansible" }
+
+[[action]]
 id = "snapshots.restore"
 title = "Restore files from a snapshot"
 area = "snapshots"

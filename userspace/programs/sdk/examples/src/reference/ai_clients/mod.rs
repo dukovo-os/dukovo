@@ -4,4 +4,5 @@
 //! What an AI client can ask of an app besides its commands.
 
 mod queries;
+mod quoted;
 mod sending;

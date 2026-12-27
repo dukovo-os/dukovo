@@ -543,12 +543,12 @@ pub fn ctrl_c() -> Stop {
 }
 
 /// The exit code a server sends.
-fn status(exit_status: u32) -> i32 {
+pub(super) fn status(exit_status: u32) -> i32 {
     i32::try_from(exit_status).unwrap_or(255)
 }
 
 /// The exit code of a command that a signal ended, as a shell says it.
-fn killed(signal: &Sig) -> i32 {
+pub(super) fn killed(signal: &Sig) -> i32 {
     128 + match signal {
         Sig::HUP => 1,
         Sig::INT => 2,

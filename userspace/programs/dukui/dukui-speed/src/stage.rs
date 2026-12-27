@@ -218,6 +218,7 @@ impl Stage {
         // The last row's relay takes its socket away, which has the same path.
         self.wire = None;
         self.called = false;
+        self.person.files = 0;
         self.wire = (way == Way::Wire).then(|| self.new_wire()).transpose()?;
         self.put_pointer_away()
     }
@@ -298,6 +299,12 @@ impl Stage {
     pub fn frames(&self) -> impl Iterator<Item = &Listener> {
         let apps = self.apps.iter().filter_map(|app| app.frames.as_ref());
         apps.chain(self.shell().and_then(|shell| shell.frames.as_ref()))
+    }
+
+    /// Has `count` files on the desktops that start from here on, until the
+    /// row ends.
+    pub fn have_on_desktop(&mut self, count: u32) {
+        self.person.files = count;
     }
 
     /// Starts the desktop, until the row ends: the taskbar, the Super menu
@@ -713,8 +720,8 @@ impl Stage {
         }
     }
 
-    /// Waits for the text field called `name` in `window` to have the
-    /// keyboard.
+    /// Waits for the text field called `name` in `window`, or the one to
+    /// search in, to have the keyboard.
     ///
     /// # Errors
     ///
@@ -723,7 +730,8 @@ impl Stage {
         let missing = format!("the text field {name} did not take the keyboard");
         self.look(window, &missing, |tree| {
             let focused = tree::focused(&tree.json)?;
-            Ok(focused.filter(|(role, of)| role == "field" && of == name).map(drop))
+            let is_field = |role: &str| matches!(role, "field" | "search-field");
+            Ok(focused.filter(|(role, of)| is_field(role) && of == name).map(drop))
         })?;
         let said = self.driver.wait_for_text_input(PATIENCE).map_err(|why| why.to_string())?;
         said.map(drop).ok_or_else(|| format!("windowd was told of no text field {name}"))

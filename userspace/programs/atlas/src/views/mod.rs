@@ -20,13 +20,13 @@ use std::sync::Arc;
 use dukui::Selecting;
 use dukui::prelude::*;
 use file_kit::list::Item;
+use file_kit::menus::Around;
 use file_kit::names::Name;
 use file_kit::order::Group;
-use settings_file::files::{Files, Look, When};
+use settings_file::files::{Look, When};
 
 use crate::commands::{About, AtlasCommand, OnList};
 use crate::listed::{ListId, Listed};
-use crate::menu::context;
 use crate::pane::{Pane, PaneId};
 use crate::parts;
 use crate::window::Atlas;
@@ -41,7 +41,7 @@ pub fn shown(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         Look::Tiles => tiles::tiles(atlas, pane),
         Look::Content => content::content(atlas, pane),
     };
-    let (name, _) = parts::name_of(pane, atlas.common.get().places());
+    let (name, _) = parts::name_of(pane, atlas.common.get().places(), atlas.now);
     named(atlas, pane, pane.own(), files.accessible_name(name))
 }
 
@@ -54,7 +54,7 @@ fn named(
 ) -> Element<AtlasCommand> {
     let (id, used) = (pane.id(), atlas.used());
     let files = files.id(list.id()).context_menu(move |atlas: &Atlas| atlas.files_menu(id));
-    if list.id() == used.list() { files.initial_focus() } else { files }
+    if list.id() == used.list() && atlas.begins_in_files() { files.initial_focus() } else { files }
 }
 
 impl Atlas {
@@ -64,9 +64,18 @@ impl Atlas {
         let Some(pane) = self.pane(id) else { return dukui::menu::Menu::untitled(|_| {}) };
         let chosen = pane.chosen_items();
         let goals = common.drives().goals();
-        let around = self.around(&common, pane, &chosen, &goals);
+        let openers = common.openers().of_all(chosen.iter().map(|item| item.kind));
+        let around = Around { openers: &openers, ..self.around(&common, pane, &chosen, &goals) };
         let menu = if chosen.is_empty() { around.empty_part() } else { around.menu() };
-        context(&common, menu, &About::Chosen)
+        self.context(&common, menu, &About::Chosen)
+    }
+
+    /// The menu of the files that were dropped with the other button.
+    pub(crate) fn asking_menu(&self) -> ContextMenu<AtlasCommand> {
+        let common = self.common.get();
+        let Some(asking) = &self.asking else { return dukui::menu::Menu::untitled(|_| {}) };
+        let menu = asking.menu(&self.around(&common, self.used(), &[], &[]));
+        self.context(&common, menu, &About::Chosen)
     }
 
     /// The row `key` of the list `list`, while it is there.
@@ -90,15 +99,23 @@ impl Atlas {
     fn part_of_whole(&self, list: ListId, item: &Item) -> Option<f64> {
         self.halves().iter().find(|pane| pane.list() == list)?.part_of_whole(item)
     }
+
+    /// Whether `item` of the list `list`, a folder as it was, is in that
+    /// folder no longer.
+    fn is_gone_since(&self, list: ListId, item: &Item) -> bool {
+        let pane = self.halves().iter().find(|pane| pane.list() == list);
+        pane.and_then(Pane::moments).is_some_and(|moments| moments.is_gone(&item.key))
+    }
 }
 
-/// How files are chosen: with a frame, and as `settings` has it. Of two
-/// folders side by side, `two`, the bright edge shows which has the
-/// keyboard.
-fn selecting(settings: &Files, two: bool) -> Selecting {
-    let selecting = Selecting::new().by_frame().by_header().one_press(settings.one_press);
-    let selecting = selecting.marked_by_app(two);
-    match settings.check_boxes {
+/// How files are chosen: with a frame, and as the settings have it. Of two
+/// folders side by side the bright edge shows which has the keyboard.
+fn selecting(atlas: &Atlas) -> Selecting {
+    let common = atlas.common.get();
+    let selecting = Selecting::new().by_frame().by_header().one_press(common.one_press());
+    let selecting = selecting.marked_by_app(atlas.halves().are_two());
+    let selecting = selecting.leaves_escape(atlas.chooser.is_some()).leaves_space(true);
+    match common.files().check_boxes {
         When::Fitting => selecting.check_boxes_for_fingers(),
         When::Always => selecting.check_boxes(true),
         When::Never => selecting,
@@ -115,17 +132,17 @@ fn says(list: ListId, said: OnList) -> AtlasCommand {
 /// each of the three is a type of its own, with the same methods.
 macro_rules! rows {
     ($view:expr, $atlas:expr, $list:expr) => {{
-        let (id, settings) = ($list.id(), $atlas.common.get());
-        let settings = settings.files();
+        let id = $list.id();
         $view
             .selection(&$list.chosen, move |change| says(id, OnList::Select(change)))
-            .selecting(super::selecting(settings, $atlas.halves().are_two()))
+            .selecting(super::selecting($atlas))
             .on_activate(move |key| says(id, OnList::Open(key)))
             .on_middle_press(move |key| Some(says(id, OnList::OpenBehind(key))))
             .row_name(move |atlas: &Atlas, key: &Name| cells::spoken(atlas, id, key))
             .row_state(move |atlas: &Atlas, key: &Name| cells::state(atlas, id, key))
             .edit_row_with(cells::renaming(id))
             .drag(move |atlas: &Atlas, keys: &Keys<Name>| parts::carried(atlas, id, keys))
+            .drag_with_secondary()
             .drag_preview(move |atlas: &Atlas, keys: &Keys<Name>| {
                 parts::drag_preview(atlas, id, keys)
             })

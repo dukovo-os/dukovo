@@ -87,11 +87,9 @@ pub(crate) fn frames(
     let budget = if refresh < FAST { BUDGET_FAST } else { BUDGET };
     // The frames that show only the inspector's marks say nothing of the
     // app's.
-    let marks: Vec<_> = built.iter().filter(|built| built.marks).map(|built| built.build).collect();
-    let of_app = |record: &&Record| record.build.is_none_or(|build| !marks.contains(&build));
-    let mut frames: Vec<Frame> = (records.iter().rev().filter(of_app).take(MOST))
-        .map(|record| Frame::of(*record, built))
-        .collect();
+    let of_app = records.iter().rev().filter(|record| !record.marks);
+    let mut frames: Vec<Frame> =
+        of_app.take(MOST).map(|record| Frame::of(*record, built)).collect();
     frames.reverse();
     let mut outline = Outline::default();
     for frame in frames.iter().rev() {
@@ -172,7 +170,6 @@ mod tests {
             build: (10 * MS, 15 * MS),
             laid_out: 12 * MS,
             views: Duration::from_millis(1),
-            marks: false,
         };
         let records = [
             record(1, Some((10 * MS, 15 * MS)), 16 * MS, 3 * MS),
@@ -189,6 +186,13 @@ mod tests {
         assert!(!shown.outline.line(1).unwrap().wrong);
         assert_eq!(shown.facts.len(), 7);
         assert!(frames(&records[..1], &[built], 8 * MS, None).outline.line(1).unwrap().wrong);
+    }
+
+    #[test]
+    fn a_frame_that_shows_only_the_inspectors_marks_is_none_of_the_apps() {
+        let marks = Record { marks: true, ..record(2, Some((1, 2)), 3, 1) };
+        let shown = frames(&[record(1, Some((0, 1)), 1, 1), marks], &[], 16 * MS, None);
+        assert_eq!(shown.outline.roots, [1]);
     }
 
     #[test]

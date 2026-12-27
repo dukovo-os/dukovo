@@ -41,9 +41,12 @@ after each view, starts what is new and stops what is gone.
 
 `every(interval, make)` fires at once, then each time the clock reaches a
 whole interval, so a clock and a mail check wake the machine once.
-`at(time, make)` fires once. `frames(make)` fires before each frame, for an
-animation the app draws itself, so ask for it only while something moves.
-`changes` follows a model and `watch(file, make)` a file or folder. Two
+`at(time, make)` fires once. So does `after(delay, make)`, so long after the
+state first asked for it: for a sheet that shows only when something takes a
+while. A pause in typing is `after(delay, make).key(typed)`, which begins anew
+with each letter. `frames(make)` fires before each frame, for an animation the
+app draws itself, so ask for it only while something moves. `changes` follows a
+model and `watch(file, make)` a file or folder. Two
 subscriptions that would be the same need different `.key(..)`s.
 
 ## Streams and reconnection

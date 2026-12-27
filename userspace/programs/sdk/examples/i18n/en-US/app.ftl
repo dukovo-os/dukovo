@@ -19,6 +19,8 @@ chore-count = { $count ->
 chore-finished = Finished { $title }
 chore-nothing-typed = Type the task first.
 chore-none = There are no tasks to do.
+chore-many = That is a lot for one day.
+chore-warning = Warning
 chore-hint = What needs doing?
 
 shelf-add = Add book
@@ -49,3 +51,5 @@ feed-follow = Follow feed
 feed-none = No feed is open
 feed-followed = You follow this feed
 feed-followed-by = { $client } follows this feed
+
+quiz-damaged = The results could not be read. They are kept as { $name }.

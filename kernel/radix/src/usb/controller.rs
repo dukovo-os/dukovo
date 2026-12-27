@@ -63,6 +63,7 @@ use super::audio::{self, Sound};
 use super::hid::{self, Hid, HidPlan, MAX_HIDS};
 use super::hub::Hub;
 use super::hub::removable_behind;
+use super::image::{self, Image};
 use super::net::{self, Ethernet};
 use super::serial::{self, MAX_SERIALS, Serial};
 use super::shown::{self, Interface, MAX_INTERFACES, RootHub, Shown, Tty};
@@ -194,6 +195,8 @@ pub(super) struct Attached {
     pub(super) ethernet: Option<Ethernet>,
     /// Its sound output, if it has one that plays (ADR 0323).
     pub(super) audio: Option<Box<Sound, Kmalloc>>,
+    /// Its still-image interface, if it is a phone or a camera (ADR 1232).
+    pub(super) image: Option<Image>,
     /// Whether [`super::unused`] was last asked to suspend it.
     pub(super) suspended: bool,
 }
@@ -347,6 +350,9 @@ pub(super) struct Plan {
     pub(super) net: Option<radix_usb::net::Port>,
     /// Its first sound output (ADR 0323).
     pub(super) audio: Option<radix_usb::audio::Output>,
+    /// A phone's or camera's interface (ADR 1232), and the USB numbers of
+    /// the device's maker and of itself.
+    pub(super) image: Option<(radix_usb::image::Image, (u16, u16))>,
 }
 
 impl Plan {
@@ -424,6 +430,7 @@ pub fn run(index: usize) {
             | controller.serial()
             | controller.net()
             | controller.audio()
+            | controller.images()
             | controller.upses()
             | controller.unused();
         if controller.xhci.failed() {
@@ -438,6 +445,7 @@ pub fn run(index: usize) {
                 serial::gone(&mut device.serials);
                 net::gone(&mut device.ethernet);
                 audio::gone(device.audio.take());
+                image::gone(device.image.take(), false);
             }
             for device in &controller.devices {
                 shown::remove(controller.bus, device.path);
@@ -673,6 +681,7 @@ impl Controller {
         } else if !self.serial_transfer(at, trb, endpoint, code, residual)
             && !self.net_transfer(at, trb, endpoint, code, residual)
             && !self.audio_transfer(at, trb, endpoint, code, residual)
+            && !self.image_transfer(at, trb, endpoint, code, residual)
         {
             self.storage_transfer(at, trb, endpoint, code, residual);
         }
@@ -709,24 +718,28 @@ impl Controller {
             if let Some(link) = gone.storage.take() {
                 link.gone();
             }
-            let sound = gone.audio.take();
+            let (sound, image) = (gone.audio.take(), gone.image.take());
             let slot = gone.device.slot();
-            self.give_back(gone.device, gone.path);
-            // Once the controller is done with its ring.
+            let given_back = self.give_back(gone.device, gone.path);
+            // Once the controller is done with their memory.
             audio::gone(sound);
+            image::gone(image, given_back);
             // A hub's queued ports are not looked at: its slot may be
             // given to another device.
             self.work.retain(|&(hub, _)| hub != slot);
         }
     }
 
-    /// Gives the slot of the device at `path` back. Kept out of its
-    /// callers' frames, which would hold the device.
+    /// Gives the slot of the device at `path` back; says whether the
+    /// controller took it, and so is done with the device's memory. Kept out
+    /// of its callers' frames, which would hold the device.
     #[inline(never)]
-    fn give_back(&mut self, device: Box<Device, Kmalloc>, path: Path) {
-        if let Err(err) = (*device).disable(&mut self.xhci, &mut self.host) {
+    fn give_back(&mut self, device: Box<Device, Kmalloc>, path: Path) -> bool {
+        let result = (*device).disable(&mut self.xhci, &mut self.host);
+        if let Err(err) = &result {
             warn!("USB: {}: its slot could not be given back: {err}", Name(self.bus, path));
         }
+        result.is_ok()
     }
 
     /// Root port `port` may have changed: lets go of a device that left,
@@ -913,19 +926,7 @@ impl Controller {
             }
         };
         let slot = device.slot();
-        let attached = Attached {
-            path,
-            device,
-            name: tried.name.clone(),
-            hub: None,
-            hids: hid::none(),
-            storage: None,
-            serials: serial::none(),
-            ethernet: None,
-            audio: None,
-            suspended: false,
-        };
-        let _ = self.devices.push_within_capacity(attached);
+        self.keep(path, device, &tried.name);
         if let Some(shown) = &mut shown {
             shown.removable = self.removable(path);
             if !shown::add(shown) {
@@ -934,6 +935,27 @@ impl Controller {
         }
         self.start_drivers(slot, path, &plan, shown.as_ref());
         Ok(())
+    }
+
+    /// Puts the configured `device` at `path`, which calls itself `name`, in
+    /// the list, where room was made for it. Kept out of
+    /// [`Controller::set_up`]'s frame, as the drivers' start is.
+    #[inline(never)]
+    fn keep(&mut self, path: Path, device: Box<Device, Kmalloc>, name: &TextBuf<64>) {
+        let attached = Attached {
+            path,
+            device,
+            name: name.clone(),
+            hub: None,
+            hids: hid::none(),
+            storage: None,
+            serials: serial::none(),
+            ethernet: None,
+            audio: None,
+            image: None,
+            suspended: false,
+        };
+        let _ = self.devices.push_within_capacity(attached);
     }
 
     /// Whether the device at `path` can be removed: its root port says, or
@@ -1014,6 +1036,16 @@ impl Controller {
                     "USB: {}: interface {}: its sound output cannot be used: {why}",
                     Name(self.bus, path),
                     output.streaming
+                ),
+            }
+        }
+        if let Some((image, numbers)) = plan.image {
+            match self.start_image(slot, image, numbers) {
+                Ok(()) => shown::set_driver(self.bus, path, image.interface, "usb-image"),
+                Err(why) => warn!(
+                    "USB: {}: interface {}: this phone or camera cannot be used: {why}",
+                    Name(self.bus, path),
+                    image.interface
                 ),
             }
         }
@@ -1172,6 +1204,7 @@ pub(super) fn read_device(
             radix_usb::net::asix::port(&config, model)
         }),
         audio: radix_usb::audio::find(&config),
+        image: None,
     };
     let mut named: [&str; 4] = [""; 4];
     let mut count = 0;
@@ -1228,27 +1261,7 @@ pub(super) fn read_device(
     }
     plan.serial_count =
         radix_usb::serial::ports(&found, &config, &mut plan.serials).min(MAX_SERIALS);
-    let mut kind = TextBuf::<64>::new();
-    if found.class != class::PER_INTERFACE {
-        let _ = kind.write_str(class_name(found.class, found.subclass, found.protocol));
-    } else {
-        for (i, this) in named[..count].iter().enumerate() {
-            let _ = write!(kind, "{}{this}", if i == 0 { "" } else { " and " });
-        }
-        if count == 0 {
-            let _ = kind.write_str("composite");
-        }
-    }
-    let mut from = TextBuf::<72>::new();
-    if !maker.is_empty() {
-        let _ = write!(from, ", {maker}");
-    }
-    info!(
-        "USB: {}: {name} ({:04x}:{:04x}{from}), {kind}, {speed}",
-        Name(bus, path),
-        found.vendor,
-        found.product
-    );
+    say_device((bus, path, speed), &found, (name, &maker), &named[..count]);
     if endpoints > plan.count {
         warn!(
             "USB: {}: only {} of its {endpoints} endpoints are used",
@@ -1277,7 +1290,64 @@ pub(super) fn read_device(
         product,
         serial,
     });
+    let image = image_of(control, buffer, came, language);
+    plan.image = image.map(|image| (image, (found.vendor, found.product)));
     Ok(plan)
+}
+
+/// Logs the device `found` with its name, its maker, and `kinds`, what its
+/// interfaces are. Kept out of [`read_device`]'s frame.
+#[inline(never)]
+fn say_device(
+    (bus, path, speed): (usize, Path, Speed),
+    found: &DeviceDescriptor,
+    (name, maker): (&TextBuf<64>, &TextBuf<64>),
+    kinds: &[&str],
+) {
+    let mut kind = TextBuf::<64>::new();
+    if found.class != class::PER_INTERFACE {
+        let _ = kind.write_str(class_name(found.class, found.subclass, found.protocol));
+    } else {
+        for (i, this) in kinds.iter().enumerate() {
+            let _ = write!(kind, "{}{this}", if i == 0 { "" } else { " and " });
+        }
+        if kinds.is_empty() {
+            let _ = kind.write_str("composite");
+        }
+    }
+    let mut from = TextBuf::<72>::new();
+    if !maker.is_empty() {
+        let _ = write!(from, ", {maker}");
+    }
+    info!(
+        "USB: {}: {name} ({:04x}:{:04x}{from}), {kind}, {speed}",
+        Name(bus, path),
+        found.vendor,
+        found.product
+    );
+}
+
+/// The still-image interface of the configuration that the first `length`
+/// bytes of `buffer` hold, which are written over: one of a vendor's class
+/// that may be a phone's is one if its name, in `language`, says so. Kept out
+/// of [`read_device`]'s frame.
+#[inline(never)]
+fn image_of(
+    control: &mut ControlIn<'_>,
+    buffer: &mut [u8],
+    length: usize,
+    language: u16,
+) -> Option<radix_usb::image::Image> {
+    let images = radix_usb::image::find(&Configuration::parse(&buffer[..length])?);
+    images.into_iter().flatten().find(|image| {
+        let Some(index) = image.named else { return true };
+        let setup = Setup::get_descriptor(descriptor::STRING, index, language, 255);
+        let mut name = TextBuf::<8>::new();
+        if let Ok(came) = control(setup, &mut buffer[..255]) {
+            let _ = radix_usb::string(&buffer[..came], &mut name);
+        }
+        name.as_str() == radix_usb::image::NAME
+    })
 }
 
 /// Reads the configuration of index `index` whole into `buffer`; says how

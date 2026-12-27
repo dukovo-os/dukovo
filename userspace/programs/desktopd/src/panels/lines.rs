@@ -46,9 +46,11 @@ pub(super) fn fill<C: Commands>(
                     Some(Icon::Own(own)) => desk.picture(*own),
                     Some(Icon::Set(_)) | None => None,
                 };
+                let asks = line.action.is_some();
+                let own = if asks { line.submenu.clone() } else { Vec::new() };
                 let made = match (line.ticked, icon) {
                     (Some(ticked), _) => check_item(ticked, |_| command(line.clone())),
-                    (None, _) if line.submenu.is_empty() => item(command(line)),
+                    (None, _) if asks => item(command(line)),
                     (None, icon) => {
                         let under = menu::submenu_of(line.words, |menu| {
                             fill(menu, desk, line.submenu, command);
@@ -62,6 +64,11 @@ pub(super) fn fill<C: Commands>(
                 let made = match image {
                     Some(image) => made.picture(image),
                     None => made,
+                };
+                let made = if own.is_empty() {
+                    made
+                } else {
+                    made.own_menu(|menu| fill(menu, desk, own, command))
                 };
                 match keys {
                     Some(keys) => made.keys(&keys),

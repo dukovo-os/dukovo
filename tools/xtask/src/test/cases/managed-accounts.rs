@@ -81,8 +81,8 @@ fn managed_accounts(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; user rules sam")?;
     vm.expect_screen(&[
         "sam is managed by alice, with the balanced rules.",
-        "Installs:  ask",
-        "Signs in:  at this machine",
+        "Installs:   ask",
+        "Signs in:   at this machine",
         "may sign in at any time",
     ])?;
     answer_prompt(vm, "$", "clear; elevate user set --admin sam; echo \"set $?\"")?;

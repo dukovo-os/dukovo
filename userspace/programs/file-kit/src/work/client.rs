@@ -9,18 +9,35 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::path::PathBuf;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use file_work::apps::{self, Choosing, Manage};
 use file_work::ask::{Answer, Ask, Back, Items, Row, Say, Trashed};
+use file_work::inside::{self, Nothing};
 use file_work::is_in;
 use file_work::said::{Clash, Entry, Group, Left, Why};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
+use super::apps::{Parts, Starts};
+use super::inside::Gathering;
 use super::thread::Thread;
 use super::{Failure, JobsNews, Step, Told};
 use crate::bell::Bell;
+
+/// What a job that is under way waits for from the person.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Awaits {
+    /// Nothing.
+    #[default]
+    Nothing,
+    /// An answer about so many names that are taken.
+    Names(u64),
+    /// The password of an archive.
+    Password,
+}
 
 /// What is given to who asked.
 pub(super) enum Sink {
@@ -32,6 +49,12 @@ pub(super) enum Sink {
     Look(Vec<Entry>, oneshot::Sender<Result<Vec<Entry>, NoLook>>),
     Jobs(Vec<Row>, UnboundedSender<JobsNews>),
     Back(UnboundedSender<Back>),
+    App(Parts, oneshot::Sender<Result<apps::Answer, Failure>>),
+    Choosing(UnboundedSender<Choosing>),
+    Starts(UnboundedSender<Starts>),
+    Recents(UnboundedSender<()>),
+    Inside(Box<Gathering>),
+    Kept(oneshot::Sender<Result<u64, Failure>>),
 }
 
 /// Who is told the steps of some work.
@@ -39,9 +62,9 @@ pub(super) struct Steps {
     to: UnboundedSender<Step>,
     /// The number of its job, once it has one.
     job: Option<u64>,
-    /// How many names the job waited for an answer about when it was last
-    /// told how it goes on, if it was told.
-    names: Option<u64>,
+    /// What the job waited for when it was last told how it goes on, if it was
+    /// told.
+    awaited: Option<Awaits>,
 }
 
 /// Rows that come in groups, and where they go once all are there.
@@ -96,7 +119,7 @@ impl Client {
     /// Asks `ask` for work, and gives its steps.
     pub(super) fn steps(&self, ask: Ask) -> Told<Step> {
         let (sender, answers) = unbounded_channel();
-        self.request(ask, Sink::Steps(Steps { to: sender, job: None, names: None }));
+        self.request(ask, Sink::Steps(Steps { to: sender, job: None, awaited: None }));
         // Work goes on without who asked for it, so nothing is closed.
         Told { answers, dropped: None }
     }
@@ -105,6 +128,11 @@ impl Client {
         let (sender, answer) = oneshot::channel();
         self.request(Ask::Say(say), Sink::Said(sender));
         answer.await.unwrap_or(Err(Failure::NoService))
+    }
+
+    pub(super) fn tell(&self, say: Say) {
+        let (sender, _) = oneshot::channel();
+        self.request(Ask::Say(say), Sink::Said(sender));
     }
 
     pub(super) async fn clashes(&self, job: u64) -> Result<Vec<Clash>, Failure> {
@@ -165,9 +193,34 @@ impl Client {
         Told { answers, dropped: Some(self.dropped(id)) }
     }
 
+    /// Asks something about apps and the files in their hands.
+    pub(super) async fn manage(&self, manage: Manage) -> Result<apps::Answer, Failure> {
+        let (sender, answer) = oneshot::channel();
+        self.request(Ask::Manage(manage), Sink::App(Parts::default(), sender));
+        answer.await.unwrap_or(Err(Failure::NoService))
+    }
+
+    pub(super) fn choosing(&self, chooser: u64) -> Told<Choosing> {
+        let (sender, answers) = unbounded_channel();
+        let id = self.request(Ask::Manage(Manage::Choosing { chooser }), Sink::Choosing(sender));
+        Told { answers, dropped: Some(self.dropped(id)) }
+    }
+
+    pub(super) fn starts(&self) -> Told<Starts> {
+        let (sender, answers) = unbounded_channel();
+        let id = self.request(Ask::Manage(Manage::Desktop), Sink::Starts(sender));
+        Told { answers, dropped: Some(self.dropped(id)) }
+    }
+
+    pub(super) fn recents(&self) -> Told<()> {
+        let (sender, answers) = unbounded_channel();
+        let id = self.request(Ask::Manage(Manage::Recents), Sink::Recents(sender));
+        Told { answers, dropped: Some(self.dropped(id)) }
+    }
+
     /// Hands a request to the thread, which begins with the first one, and
     /// gives its number.
-    fn request(&self, ask: Ask, sink: Sink) -> u32 {
+    pub(super) fn request(&self, ask: Ask, sink: Sink) -> u32 {
         let (ask, items) = in_lines(ask);
         let mut queue = locked(&self.queue);
         let id = queue.next;
@@ -188,6 +241,11 @@ impl Client {
         id
     }
 
+    /// Where docd listens.
+    pub(super) fn socket(&self) -> &Path {
+        &self.socket
+    }
+
     fn start(&self) -> io::Result<Arc<Bell>> {
         let bell = Arc::new(Bell::new()?);
         let thread = Thread::new(self.socket.clone(), Arc::clone(&self.queue), Arc::clone(&bell));
@@ -195,7 +253,8 @@ impl Client {
         Ok(bell)
     }
 
-    fn dropped(&self, id: u32) -> Dropped {
+    /// Takes back the request `id` once it is let go of, if it is not over.
+    pub(super) fn dropped(&self, id: u32) -> Dropped {
         Dropped { id, queue: Arc::clone(&self.queue) }
     }
 }
@@ -263,23 +322,27 @@ impl Sink {
     /// Whether it is followed for as long as somebody listens, over the end
     /// of a connection.
     pub(super) fn is_followed(&self) -> bool {
-        matches!(self, Sink::Jobs(..) | Sink::Back(_))
+        matches!(self, Sink::Jobs(..) | Sink::Back(_) | Sink::Starts(_) | Sink::Recents(_))
     }
 
     /// Tells who asked for work how its job goes on, if it is among those
-    /// `under_way`, which have the number of names each waits for an answer
-    /// about: that it does, once, and each time that it begins to wait.
-    pub(super) fn tell_going(&mut self, under_way: &HashMap<u64, u64>) {
+    /// `under_way`, with what each waits for: that it does, once, and each
+    /// time that it begins to wait.
+    pub(super) fn tell_going(&mut self, under_way: &HashMap<u64, Awaits>) {
         let Sink::Steps(steps) = self else { return };
         let Some(job) = steps.job else { return };
-        let Some(&names) = under_way.get(&job) else { return };
-        let before = steps.names.replace(names);
+        let Some(&awaits) = under_way.get(&job) else { return };
+        let before = steps.awaited.replace(awaits);
         // One who no longer listens has nothing to be told.
         if before.is_none() {
             let _ = steps.to.send(Step::GoesOn);
         }
-        if names > 0 && before.unwrap_or(0) == 0 {
-            let _ = steps.to.send(Step::Names { job, count: names });
+        match (awaits, before.unwrap_or_default()) {
+            (Awaits::Nothing, _)
+            | (Awaits::Names(_), Awaits::Names(_))
+            | (Awaits::Password, Awaits::Password) => {}
+            (Awaits::Names(count), _) => drop(steps.to.send(Step::Names { job, count })),
+            (Awaits::Password, _) => drop(steps.to.send(Step::Locked { job })),
         }
     }
 
@@ -293,7 +356,15 @@ impl Sink {
             Sink::Left((_, to)) => drop(to.send(Err(failure))),
             Sink::Trash((_, to)) => drop(to.send(Err(failure))),
             Sink::Look(_, to) => drop(to.send(Err(NoLook::Refused(failure)))),
-            Sink::Jobs(..) | Sink::Back(_) => {}
+            Sink::App(_, to) => drop(to.send(Err(failure))),
+            Sink::Inside(gathering) => gathering.end(Nothing::Busy),
+            Sink::Kept(to) => drop(to.send(Err(failure))),
+            // What is followed says nothing more.
+            Sink::Jobs(..)
+            | Sink::Back(_)
+            | Sink::Choosing(_)
+            | Sink::Starts(_)
+            | Sink::Recents(_) => {}
         }
     }
 
@@ -305,8 +376,9 @@ impl Sink {
         }
     }
 
-    /// Takes an answer. Gives itself back while more may come.
-    pub(super) fn take(self, answer: Answer) -> Option<Sink> {
+    /// Takes an answer and what came beside it. Gives itself back while more
+    /// may come.
+    pub(super) fn take(self, answer: Answer, beside: Vec<OwnedFd>) -> Option<Sink> {
         match (self, answer) {
             (sink, Answer::Refused(refusal)) => sink.refuse(Failure::Refused(refusal)),
             (Sink::Steps(steps), Answer::Job(job)) => {
@@ -336,6 +408,38 @@ impl Sink {
             (Sink::Back(to), Answer::Back(back)) => {
                 let _ = to.send(*back);
                 return Some(Sink::Back(to));
+            }
+            (Sink::App(mut parts, to), Answer::App(answer)) => match parts.add(answer) {
+                None => return Some(Sink::App(parts, to)),
+                Some(apps::Answer::Refused(why)) => drop(to.send(Err(Failure::App(why)))),
+                Some(answer) => drop(to.send(Ok(answer))),
+            },
+            (Sink::Kept(to), Answer::Inside(inside::Answer::Kept(bytes))) => {
+                let _ = to.send(Ok(bytes));
+            }
+            (Sink::Inside(gathering), Answer::Inside(answer)) => {
+                return gathering.take(answer, beside).map(|more| Sink::Inside(Box::new(more)));
+            }
+            // Anything else than what to choose says that nobody waits.
+            (Sink::Choosing(to), Answer::App(apps::Answer::Choosing(choosing))) => {
+                let _ = to.send(*choosing);
+                return Some(Sink::Choosing(to));
+            }
+            (Sink::Choosing(_), Answer::App(_)) => {}
+            (Sink::Starts(to), Answer::App(answer)) => {
+                let starts = match answer {
+                    apps::Answer::Start(start) => Starts::App(start),
+                    apps::Answer::Chooser(chooser) => Starts::Chooser(chooser),
+                    apps::Answer::Recents => Starts::Recents,
+                    // It is asked for again with the next docd.
+                    _ => return Some(Sink::Starts(to)),
+                };
+                let _ = to.send(starts);
+                return Some(Sink::Starts(to));
+            }
+            (Sink::Recents(to), Answer::App(apps::Answer::Recents)) => {
+                let _ = to.send(());
+                return Some(Sink::Recents(to));
             }
             // An answer to something else, which docd has no reason to give.
             (sink, _) => return Some(sink),

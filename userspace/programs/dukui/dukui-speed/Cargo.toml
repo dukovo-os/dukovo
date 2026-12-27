@@ -6,20 +6,22 @@ name = "dukui-speed"
 description = "Measures what DukUI's apps cost on the machine it runs on: it starts the speed apps under windowd's test input, drives them as a person would, and says what each step took of the processor, of memory and of time"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
 [features]
-# `speed-atlas` and `speed-docd`, which are built apart from the apps too:
+# `speed-atlas` and the services that it works with, which are built apart
+# from the apps too:
 # Atlas is one of the desktop's programs and has those parts of DukUI.
-atlas = ["dep:accounts", "dep:atlas", "dep:docd", "dep:file-kit", "dep:file-work"]
+atlas = ["dep:accounts", "dep:atlas", "dep:docd", "dep:file-inside", "dep:file-kit", "dep:file-work", "dep:findd", "dep:settings-file"]
 # `speed-desktop`, which is built apart from the apps: the system's desktop
 # has DukUI's parts for a desktop, which no app is to carry for it.
 desktop = ["dep:desktopd"]
 # The measuring build: the apps tell each frame on a socket, and the program
 # that reads them is built. Without it the apps are what a person's would be.
-measure = ["atlas", "desktop", "dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:jiff", "dep:launchers", "dep:notifications", "dep:wire-times"]
+measure = ["atlas", "desktop", "dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:finding", "dep:jiff", "dep:launchers", "dep:notifications", "dep:wire-times"]
 
 [[bin]]
 name = "dukui-speed"
@@ -36,6 +38,10 @@ required-features = ["desktop"]
 
 [[bin]]
 name = "speed-docd"
+required-features = ["atlas"]
+
+[[bin]]
+name = "speed-findd"
 required-features = ["atlas"]
 
 [dependencies]
@@ -56,16 +62,24 @@ dukui-actions-protocol = { path = "../dukui-actions-protocol", optional = true }
 dukui-driver = { path = "../dukui-driver", optional = true }
 # The Notes app, which `speed-notes` opens over a million notes.
 dukui-notes = { path = "../dukui-notes" }
+# What reads the insides of files for docd and findd.
+file-inside = { path = "../../file-inside", optional = true }
 # Where Atlas's places and its connection to docd are made.
 file-kit = { path = "../../file-kit", optional = true }
 # The words between docd and authd.
 file-work = { path = "../../file-work", optional = true }
+# The service that finds files, which `speed-findd` runs.
+findd = { path = "../../findd", optional = true }
+# What a row asks it.
+finding = { path = "../../finding", optional = true }
 # The times of the notifications kept.
 jiff = { version = "0.2.43", default-features = false, features = ["std"], optional = true }
 # The list of the apps as bundled(8) tells it to the desktop.
 launchers = { path = "../../launchers", optional = true }
 # The notifications as notifyd(8) tells them to the desktop.
 notifications = { path = "../../notifications", optional = true }
+# Where the person's settings of files are.
+settings-file = { path = "../../settings-file", optional = true }
 # The clock the frames' times are on.
 sysapi = { path = "../../sysapi" }
 # The signal that has the window server read its settings again.

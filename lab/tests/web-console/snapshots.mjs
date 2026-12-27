@@ -10,7 +10,8 @@
 // for a backup that failed, with Back up now and Alert settings (a link to
 // /alerts), What is protected, the snapshots by day and the
 // backup places. Take a snapshot now (`snap create`, `POST
-// /api/1/snapshots/take`), Browse (`snap browse`, `GET /api/1/snapshots/browse`
+// /api/1/snapshots/take`), how long snapshots are kept (`snap set`, `POST
+// /api/1/snapshots/settings`), Browse (`snap browse`, `GET /api/1/snapshots/browse`
 // and, for an administrator outside their home, `GET
 // /api/1/snapshots/browse/all`) and Restore N chosen (`snap restore --beside`,
 // `POST /api/1/snapshots/restore` and `POST /api/1/snapshots/restore/all`) work on
@@ -105,6 +106,7 @@ const ROUTES = {
   browse: "GET /api/1/snapshots/browse",
   browseAll: "GET /api/1/snapshots/browse/all",
   take: "POST /api/1/snapshots/take",
+  set: "POST /api/1/snapshots/settings",
   restore: "POST /api/1/snapshots/restore",
   restoreAll: "POST /api/1/snapshots/restore/all",
   backups: "GET /api/1/backups",
@@ -227,7 +229,7 @@ async function cardsAsAnswered(t, page) {
   ensure((await rows.count()) >= 2, "What is protected has fewer than two rows");
   await t.see(protectedCard(page).getByText("People's files", { exact: true }));
   await t.see(protectedCard(page).getByText("Shared folders and websites", { exact: true }));
-  await t.see(protectedCard(page).getByText(/(Daily|Weekly|Newest) · /).first());
+  await t.see(protectedCard(page).getByText(/(Hourly|Daily|Weekly|Newest) · /).first());
   // Each day's row has a Browse for each place.
   const browse = listCard(page).locator('a[href^="/snapshots/browse?"]');
   ensure((await browse.count()) >= 2, "the snapshots list has no Browse");
@@ -312,6 +314,25 @@ async function takeOne(t, page, names) {
   await t.gone(dialog);
   const users = await readSnapshots(page, "/users");
   ensure((users.snapshots ?? []).some((one) => one.name === names.take && one.named === true), "the named snapshot of /users is not in `snap list /users`");
+}
+
+/** How long snapshots are kept is changed under the list, whose heading then says so, and is put back. */
+async function changeKept(t, page) {
+  for (const [from, to] of [["24", "48"], ["48", "24"]]) {
+    await listCard(page).getByRole("button", { name: "Change how long snapshots are kept", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "How long snapshots are kept", exact: true });
+    await t.see(dialog);
+    const hours = dialog.getByLabel("Hours", { exact: true });
+    ensure((await hours.inputValue()) === from, `Hours says ${await hours.inputValue()}, not ${from}`);
+    // More than the command takes is refused where it is typed.
+    await hours.fill("169");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await t.see(dialog.getByText("Give a whole number from 0 to 168"));
+    await hours.fill(to);
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await t.gone(dialog);
+    await t.see(listCard(page).getByText(`kept hourly for ${to} hours`));
+  }
 }
 
 /** Browse opens a snapshot's folder with how each entry compares with now; a folder is entered by its link and left by the crumbs. */
@@ -534,6 +555,7 @@ async function administrator(t, names) {
   await backUpFails(t, page, names);
 
   await takeOne(t, page, names);
+  await changeKept(t, page);
   await browseOwn(t, page);
   await restoreOfAnother(t, page, names);
 

@@ -10,9 +10,8 @@
 //! timed(8) had set, and only such a clock says that its time is over.
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -24,6 +23,8 @@ use file_work::plan::{Item, Person};
 use file_work::said::Group;
 use file_work::split;
 use serde::{Deserialize, Serialize};
+
+use crate::kept;
 
 /// The seconds of a day.
 const DAY: i64 = 24 * 60 * 60;
@@ -63,12 +64,7 @@ impl Known {
     ///
     /// What writing it fails with. Then the file is as it was.
     pub fn write(&self, path: &Path) -> io::Result<()> {
-        let new = path.with_extension("new");
-        let mut file = OpenOptions::new();
-        let mut file = file.write(true).create(true).truncate(true).mode(0o600).open(&new)?;
-        file.write_all(&serde_json::to_vec(self).map_err(io::Error::from)?)?;
-        file.sync_all()?;
-        fs::rename(&new, path)
+        kept::write(path, self)
     }
 
     /// Takes what is in the Trash today, and gives what has been there for

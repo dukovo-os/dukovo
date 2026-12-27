@@ -66,6 +66,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use file_work::drives::Kind;
 use manifest::unseen::{has_use, shown_as_is};
 use notifications::{Action, Does, Send};
 use notifications::{Client, Request};
@@ -472,15 +473,17 @@ fn size_words(bytes: u64) -> String {
 
 /// The name the notices of volumes go by (drawing 28).
 const APP: &str = "USB";
+/// The same for a disc's.
+const DISC: &str = "Disc";
 
 /// The key of the notice about the volume or device `name`.
 fn key(name: &str) -> String {
     format!("volume/{name}")
 }
 
-/// The notice that the drive called `name` is there, open at `place`, with
-/// `free` bytes of `size`.
-fn ready(name: &str, place: &str, free: u64, size: u64) -> Send {
+/// The notice that the drive of the kind `kind` called `name` is there, open
+/// at `place`, with `free` bytes of `size`.
+fn ready(kind: Kind, name: &str, place: &str, free: u64, size: u64) -> Send {
     let open = Action {
         id: "open".to_string(),
         label: "Open".to_string(),
@@ -491,10 +494,15 @@ fn ready(name: &str, place: &str, free: u64, size: u64) -> Send {
         label: "Eject".to_string(),
         does: Some(Does::Eject(name.to_string())),
     };
+    // A disc is full from the day it was made.
+    let (app, body) = match kind {
+        Kind::Disc => (DISC, size_words(size)),
+        _ => (APP, format!("{} free of {}", size_words(free), size_words(size))),
+    };
     Send {
         title: format!("{name} is ready"),
-        body: format!("{} free of {}", size_words(free), size_words(size)),
-        app: Some(APP.to_string()),
+        body,
+        app: Some(app.to_string()),
         key: Some(key(name)),
         actions: vec![open, eject],
         open: Some("open".to_string()),
@@ -590,7 +598,7 @@ impl Desk {
             if made.iter().any(|at| at == Path::new(place)) {
                 let space = df::statvfs(place.as_ref());
                 let (free, size) = space.map_or((0, 0), |space| (space.available, space.size));
-                tell(ready(drive.called(), place, free, size));
+                tell(ready(drive.kind, drive.called(), place, free, size));
             }
         }
     }
@@ -993,7 +1001,10 @@ mod tests {
 
     #[test]
     fn the_notices_say_the_room_and_offer_only_what_can_be_done() {
-        let notice = ready("HOLIDAY", "/volumes/HOLIDAY", 12_000_000_000, 32_010_000_000);
+        let (at, free, size) = ("/volumes/HOLIDAY", 12_000_000_000, 32_010_000_000);
+        let disc = ready(Kind::Disc, "HOLIDAY", at, 0, size);
+        assert_eq!((disc.app.as_deref(), &*disc.body), (Some("Disc"), "32 GB"));
+        let notice = ready(Kind::Usb, "HOLIDAY", at, free, size);
         assert_eq!(notice.title, "HOLIDAY is ready");
         assert_eq!(notice.body, "12 GB free of 32 GB");
         assert_eq!(notice.key.as_deref(), Some("volume/HOLIDAY"));
@@ -1055,7 +1066,7 @@ mod tests {
         assert_eq!(place_for(Some("a\u{200b}b\u{2028}c\n"), "sdb1", free), "a_b_c");
         assert_eq!(place_for(Some("Ferien-Fotos \u{2600}\u{fe0f}"), "sdb1", free).len(), 19);
         let long = place_for(Some(&"\u{e9}".repeat(200)), "nvme0n1p10", |at| !at.contains('-'));
-        assert_eq!(ready(&long, &format!("/volumes/{long}"), 0, 0).check(), Ok(()));
+        assert_eq!(ready(Kind::Usb, &long, &format!("/volumes/{long}"), 0, 0).check(), Ok(()));
         assert_eq!(too_soon(&gone_mount(&long)).unwrap().check(), Ok(()));
     }
 

@@ -28,7 +28,8 @@
 //! popup's placement and grab), `present` (its
 //! buffers and commits, on the render thread's own event queue once the
 //! render thread takes them), `access` (its tree for the screen reader),
-//! `seat` (the keyboard), `pointer`, `clipboard`, `primary` (the
+//! `seat` (the keyboard), `pointer`, `pointer_lock` (the pointer held for a
+//! game), `clipboard`, `primary` (the
 //! primary selection beside it), `text_input` (the input method) and `desk`
 //! (the desktop's panels, screens and windows, for desktopd alone). When
 //! a window shows nothing or the wrong thing, look at the protocol
@@ -38,9 +39,12 @@ mod access;
 mod activation;
 mod clipboard;
 mod desk;
+mod drag;
 mod every_key;
 mod find_window;
+mod foreign;
 mod pointer;
+mod pointer_lock;
 mod popup;
 mod present;
 mod primary;
@@ -74,9 +78,10 @@ use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buff
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1;
 use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1};
+use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exporter_v2, zxdg_importer_v2};
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
-    AppActions, FindWindow, Global, GlobalShortcuts, Look as LookObject, NotSent,
+    AppActions, Drag as Hands, FindWindow, Global, GlobalShortcuts, Look as LookObject, NotSent,
     Power as PowerObject, PowerTold, Session as SessionObject, SessionTold, ShortcutTold, Taskbar,
 };
 use window_protocols::frame_clock::clock;
@@ -89,7 +94,7 @@ use self::seat::{Device, Keyboard};
 use self::window::Window;
 use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
-    Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameTiming, Hints,
+    Claim, Clipboard, CursorShape, DragOut, DropEffect, Event, Frame, FrameAct, FrameTiming, Hints,
     Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Presenter, Scheme,
     Shortcut, Size, Spots, Subpixel, TextInputState, Wait, Why, WindowAnswer, WindowColor,
     WindowId, WindowOptions,
@@ -149,6 +154,9 @@ struct Told {
     /// Where a dialog is told it is modal, when the window server
     /// offers it.
     dialogs: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
+    /// What gives a window its name for other programs.
+    exporter: Option<zxdg_exporter_v2::ZxdgExporterV2>,
+    importer: Option<zxdg_importer_v2::ZxdgImporterV2>,
     activation: Option<xdg_activation_v1::XdgActivationV1>,
     /// The serial of the last press of a key or a button the app's
     /// windows were sent: what a popup's grab names.
@@ -166,8 +174,10 @@ struct Told {
     cursor_shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
     data: clipboard::Data,
     primary: primary::Data,
+    drags: drag::Drags,
     text_input: text_input::TextInput,
     every_key: every_key::EveryKey,
+    pointer_lock: pointer_lock::PointerLock,
     /// The number and version of the globals of Dukovo's own that a
     /// window asks for its object of.
     frame_clocks: Option<Global>,
@@ -477,9 +487,11 @@ impl Link {
             told.events.extend(object.told().into_iter().map(power_event));
         }
         told.hear_above();
+        told.hear_title_presses();
         told.hear_readers();
         told.hear_desk();
         told.hear_found();
+        told.hear_drag();
         Ok(())
     }
 
@@ -681,6 +693,7 @@ impl Platform for Wayland {
         }
         told.text_input.forget(window);
         told.every_key.forget(window);
+        told.pointer_lock.forget(window);
         told.close_window(window);
         // The window server has read that the window is gone once it answers
         // this, and has said who has the keyboard then.
@@ -795,6 +808,17 @@ impl Platform for Wayland {
         self.ask(|link| link.told.hold_keys(window, holds, &link.queue.handle()))
     }
 
+    fn holds_pointers(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.told.pointer_lock.is_offered())
+    }
+
+    fn hold_pointer(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        self.ask(|link| {
+            let display = link.connection.display();
+            link.told.hold_pointer(window, holds, &display, &link.queue.handle())
+        })
+    }
+
     fn set_limits(&mut self, window: WindowId, limits: Limits) -> Result<(), PlatformError> {
         self.ask(|link| link.told.limit(window, limits))
     }
@@ -850,6 +874,13 @@ impl Platform for Wayland {
         })
     }
 
+    fn export(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.ask(|link| {
+            let handle = link.queue.handle();
+            link.told.export(window, &handle)
+        })
+    }
+
     fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
         self.ask(|link| link.told.set_spots(window, spots))
     }
@@ -898,16 +929,15 @@ impl Platform for Wayland {
         Ok(Box::new(presenter))
     }
 
-    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
+    fn start_drag(&mut self, window: WindowId, out: DragOut) -> Result<(), PlatformError> {
         let Some(link) = &mut self.link else { return Err(PlatformError::NoWindow(window)) };
-        let open = link.told.windows.get(&window).ok_or(PlatformError::NoWindow(window))?;
-        link.told.data.start_drag(&open.surface)?;
+        link.told.start_drag(window, out)?;
         clipboard::flush(&link.connection)
     }
 
     fn set_drop(&mut self, effect: Option<DropEffect>) {
         let Some(link) = &mut self.link else { return };
-        if link.told.data.set_drop(effect) {
+        if link.told.drags.set_drop(effect) {
             // A connection that is gone is told at the next turn of the
             // loop.
             let _ = clipboard::flush(&link.connection);
@@ -916,7 +946,7 @@ impl Platform for Wayland {
 
     fn end_drag(&mut self) {
         let Some(link) = &mut self.link else { return };
-        link.told.data.end_drag();
+        link.told.drags.end();
         // A connection that is gone is told at the next turn of the loop.
         let _ = clipboard::flush(&link.connection);
     }
@@ -989,6 +1019,7 @@ impl Told {
             self.pointer.object = Some(pointer);
         } else if !has && let Some(pointer) = self.pointer.object.take() {
             self.pointer.over = None;
+            self.lose_hold();
             if let Some(times) = self.pointer.times.take() {
                 times.destroy();
             }
@@ -1025,6 +1056,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             "xdg_wm_base" => told.shell = Some(registry.bind(name, version.min(6), handle, ())),
             "xdg_activation_v1" => told.activation = Some(registry.bind(name, 1, handle, ())),
             "xdg_wm_dialog_v1" => told.dialogs = Some(registry.bind(name, 1, handle, ())),
+            "zxdg_exporter_v2" => told.exporter = Some(registry.bind(name, 1, handle, ())),
+            "zxdg_importer_v2" => told.importer = Some(registry.bind(name, 1, handle, ())),
             // Version 8 has `axis_value120`.
             "wl_seat" => told.seat = Some(registry.bind(name, version.min(8), handle, ())),
             "wp_viewporter" => told.viewporter = Some(registry.bind(name, 1, handle, ())),
@@ -1051,6 +1084,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             // Version 2 only moves where the cursor rectangle applies.
             "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
                 told.every_key.manager = Some(registry.bind(name, 1, handle, ()));
+            }
+            "zwp_pointer_constraints_v1" => {
+                told.pointer_lock.constraints = Some(registry.bind(name, 1, handle, ()));
+            }
+            "zwp_relative_pointer_manager_v1" => {
+                told.pointer_lock.motions = Some(registry.bind(name, 1, handle, ()));
             }
             "zwp_text_input_manager_v3" => {
                 told.text_input.manager = Some(registry.bind(name, 1, handle, ()));
@@ -1080,6 +1119,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             "dukovo_power_v1" => {
                 let global = (name, version);
                 told.power = PowerObject::bind(&connection.backend(), &registry.id(), global).ok();
+            }
+            "dukovo_drag_v1" => {
+                let global = (name, version);
+                told.drags.hands = Hands::bind(&connection.backend(), &registry.id(), global).ok();
             }
             "dukovo_app_actions_v1" => {
                 let global = (name, version);

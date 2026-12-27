@@ -13,9 +13,9 @@ use std::time::Instant;
 use dukui_platform::clipboard::Memory;
 use dukui_platform::present::{LARGEST, stride_of};
 use dukui_platform::{
-    Canvas, Claim, Clipboard, Commit, CursorShape, DropEffect, Event, Frame, Held, Hints, Interest,
-    Limits, Look, Offer, Placement, Platform, PlatformError, Presenter, Size, TextInputState, Wait,
-    Waker, WindowId, WindowOptions,
+    Canvas, Claim, Clipboard, Commit, CursorShape, DragOut, DropEffect, Event, Frame, Held, Hints,
+    Interest, Limits, Look, Offer, Placement, Platform, PlatformError, Presenter, Size, Stale,
+    TextInputState, Wait, Waker, WindowId, WindowOptions,
 };
 
 use crate::desk::{Desk, Dress, Input, Shared};
@@ -107,6 +107,10 @@ impl Clipboard for Copies {
             *copied += 1;
             self.shared.with(|server| server.copied(Offer::default()));
         }
+    }
+
+    fn is_own(&self) -> bool {
+        self.memory.is_own()
     }
 
     fn kinds(&self) -> Vec<String> {
@@ -238,7 +242,9 @@ impl Platform for Stage {
         Ok(Box::new(Frames { shared: Arc::clone(&self.shared), drawn: BTreeMap::new() }))
     }
 
-    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
+    /// What the drag offers other programs goes nowhere: this desktop has
+    /// the windows of one app.
+    fn start_drag(&mut self, window: WindowId, _out: DragOut) -> Result<(), PlatformError> {
         self.shared.with(|server| server.start_drag(window))
     }
 
@@ -316,7 +322,7 @@ impl Presenter for Frames {
             height,
             stride,
             pixels: &mut drawn.pixels,
-            behind: if drawn.fresh { 0..height } else { 0..0 },
+            behind: if drawn.fresh { Stale::all(size) } else { Stale::nothing(size) },
             last: None,
             direct: false,
         }))
@@ -354,6 +360,8 @@ impl Presenter for Frames {
     }
 
     fn free_spare(&mut self, _window: WindowId) {}
+
+    fn free_third(&mut self, _window: WindowId) {}
 
     fn trim(&mut self, _window: WindowId) {}
 

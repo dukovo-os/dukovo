@@ -31,6 +31,7 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::rc::Rc;
 
 use dukui_render::geometry::{Rect, Size};
@@ -41,7 +42,7 @@ use super::frame::{NATURAL_WIDTH, PAD_X, PAD_Y, ink, paint_box, text_box};
 use super::input::{Input, Outcome, Rules};
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
-use crate::controls::look::{Shown, control_height, same_act};
+use crate::controls::look::{DIMMED, Shown, control_height, same_act};
 use crate::document::{Edit, EditKind, TextDocument};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, RunMark};
 use crate::keep::Kept;
@@ -49,6 +50,7 @@ use crate::log;
 use crate::render::Painter;
 use crate::runtime::MOST_IN_A_RUN;
 use crate::standard::Standard;
+use crate::style::Token;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Content, Event, EventCx, Focus, Handled, LayoutCx,
     PaintCx, TextInputState, UpdateCx,
@@ -74,9 +76,28 @@ pub struct Editor<C, G> {
     command: G,
     name: Option<Text>,
     read_only: bool,
+    chosen: Option<Range<usize>>,
+    look: Look,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: std::marker::PhantomData<fn() -> C>,
+}
+
+/// How an editor shows its text.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Look {
+    /// In the font whose letters are all as wide.
+    mono: bool,
+    /// With no box around it.
+    flat: bool,
+    /// The parts that have a color of their own, in the order of the text.
+    colors: Rc<[(Range<usize>, Token)]>,
+}
+
+impl Look {
+    fn style(&self) -> TextStyle {
+        if self.mono { TextStyle::mono() } else { TextStyle::body() }
+    }
 }
 
 /// Shows an editor of `document`. Each change sends the command `make` gives for each [`Edit`]. The
@@ -104,6 +125,8 @@ where
         command,
         name: None,
         read_only: false,
+        chosen: None,
+        look: Look::default(),
         made: MadeAt::here(),
         _commands: std::marker::PhantomData,
     }
@@ -123,6 +146,48 @@ impl<C, G: Commands> Editor<C, G> {
     #[must_use]
     pub fn read_only(mut self, read_only: bool) -> Editor<C, G> {
         self.read_only = read_only;
+        self
+    }
+
+    /// Selects these bytes of the document and brings them into sight each
+    /// time they are others than before, as the next place that a search in
+    /// the text found. The person's own selection stands until then.
+    #[must_use]
+    pub fn chosen(mut self, range: Option<Range<usize>>) -> Editor<C, G> {
+        self.chosen = range;
+        self
+    }
+
+    /// Shows the text in the font whose letters are all as wide, as code is
+    /// read.
+    #[must_use]
+    pub fn mono(mut self) -> Editor<C, G> {
+        self.look.mono = true;
+        self
+    }
+
+    /// Shows the text with no box around it, where it is all that a window
+    /// has.
+    #[must_use]
+    pub fn flat(mut self) -> Editor<C, G> {
+        self.look.flat = true;
+        self
+    }
+
+    /// Shows each of `parts`, byte ranges of a document that is only read, in
+    /// the color beside it: what a part of code is, say. The parts are in the
+    /// order of the text and none reaches into the next.
+    #[must_use]
+    pub fn colored(
+        mut self,
+        parts: impl IntoIterator<Item = (Range<usize>, Token)>,
+    ) -> Editor<C, G> {
+        self.look.colors = parts.into_iter().collect();
+        debug_assert!(
+            self.look.colors.windows(2).all(|two| two[0].0.end <= two[1].0.start),
+            "the colored parts of the editor for {:?} are out of order or reach into another",
+            self.command
+        );
         self
     }
 }
@@ -146,6 +211,8 @@ impl<C: Uses<G>, G: Commands + SetsValue<Edit>> IntoElement<C> for Editor<C, G> 
             send: Rc::new(send),
             name: self.name,
             read_only: self.read_only,
+            chosen: self.chosen,
+            look: self.look,
         };
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
@@ -160,6 +227,8 @@ struct EditorKind {
     send: Rc<dyn Fn(Edit) -> Act>,
     name: Option<Text>,
     read_only: bool,
+    chosen: Option<Range<usize>>,
+    look: Look,
 }
 
 impl ElementKind for EditorKind {
@@ -176,7 +245,10 @@ impl ElementKind for EditorKind {
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        let input = Input::new(cx.env.shaper.clone(), TextStyle::body(), cx.env.device_scale());
+        let mut input = Input::new(cx.env.shaper.clone(), self.look.style(), cx.env.device_scale());
+        if let Some(range) = &self.chosen {
+            input.choose(range, &self.document);
+        }
         Box::new(EditorWidget {
             work: self.document.clone(),
             shown_revision: self.document.revision(),
@@ -185,7 +257,7 @@ impl ElementKind for EditorKind {
             own: VecDeque::new(),
             undoable: Vec::new(),
             redoable: Vec::new(),
-            shown: Shown { available: true, reason: None },
+            shown: Shown::of(cx.env, &self.shown),
             focused: false,
             size: Size::default(),
         })
@@ -388,6 +460,21 @@ impl AnyWidget for EditorWidget {
         } else if refused {
             self.refused(document);
         }
+        if before.look.mono != self.kind.look.mono {
+            let style = self.kind.look.style();
+            self.input = Input::new(cx.env.shaper.clone(), style, cx.env.device_scale());
+            self.input.replaced(&self.work);
+            cx.relayout();
+        }
+        if before.look != self.kind.look {
+            cx.repaint();
+        }
+        if before.chosen != self.kind.chosen
+            && let Some(range) = &self.kind.chosen
+        {
+            self.input.choose(range, &self.work);
+            cx.relayout();
+        }
         if moved
             || refused
             || label != kind.name
@@ -402,7 +489,7 @@ impl AnyWidget for EditorWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let line = cx.line("Ag", &TextStyle::body(), None).size().height;
+        let line = cx.line("Ag", &self.kind.look.style(), None).size().height;
         let width = if room.max.width.is_finite() { room.max.width } else { 2.0 * NATURAL_WIDTH };
         let height =
             if room.max.height.is_finite() { room.max.height } else { LINES * line + 2.0 * PAD_Y };
@@ -422,13 +509,16 @@ impl AnyWidget for EditorWidget {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let outer = Rect::new(cx.bounds().origin, self.size);
-        let dim = match (self.shown.available, cx.high_contrast()) {
-            (true, _) | (false, true) => 1.0,
-            (false, false) => 0.55,
-        };
+        let dim = if self.shown.available { 1.0 } else { DIMMED };
         painter.opacity(dim, |painter| {
-            paint_box(cx, painter, outer, self.focused, false);
-            self.input.paint(cx, painter, outer, ink(cx, self.shown.available), self.focused);
+            if !self.kind.look.flat {
+                paint_box(cx, painter, outer, self.focused, false);
+            }
+            let colors = self.kind.look.colors.iter();
+            let colors: Vec<_> =
+                colors.map(|(range, token)| (range.clone(), cx.color(*token))).collect();
+            let ink = ink(cx, self.shown.available);
+            self.input.paint(cx, painter, outer, ink, &colors, self.focused);
         });
     }
 

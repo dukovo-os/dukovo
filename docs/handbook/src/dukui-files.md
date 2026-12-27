@@ -27,6 +27,18 @@ folder.
 A chooser does not open for a command that a client or a web page began: the
 answer is `None` at once.
 
+On Dukovo's desktop the chooser is a small Atlas over the app's window, which
+shows all of the person's files, also for an app in a sandbox. The app gets
+what the person chose there and learns nothing else. It may change the file,
+and finds it again after a restart by its token, until the person takes it back
+in Settings. Without a desktop, and for a program that runs as root, DukUI's own
+dialog opens, and shows what the app can see.
+
+A name that stands in a file may be somebody else's: a million letters, or a
+mark that turns the words around it. `dukui::text::safe_name(name, 40)` gives
+what can be shown of it and kept, at most 40 letters, or `None` if that is
+nothing.
+
 ## Read and write
 
 Calls that read the disk are async, for tasks. Each has a blocking twin,
@@ -67,6 +79,16 @@ file's name alone, which two files may share.
 {{#include ../../../userspace/programs/sdk/examples/src/guides/files.rs:reopen}}
 ```
 
+## Files from other programs
+
+A target that takes `DataKind::Files` gets the files that the person drops on it
+from Atlas, the desktop or another app, and `cx.clipboard()` those that they
+copied. They come to be read, or to be changed too if the person holds Alt as
+they drop.
+
+An app gives files away the same way: `DragData::files` in a drag, and
+`ClipboardData::files` for the clipboard. It can only give what it has itself.
+
 ## Open files and links
 
 A person starts an app with a file by opening the file. `.opens_files` gives
@@ -80,13 +102,48 @@ and `links()`.
 ```
 
 `.opens_links(open)` gives a window to each link that `open` returns one for, as for a page of
-the app that has a window of its own. It is called once for each kind of window. Arguments that
-begin with `-` are the app's own, from `std::env::args_os`; after `--` everything is a file.
+the app that has a window of its own. It is called once for each kind of window.
+`.opens_together(open)` gives one window to all the files and links of one request that `open`
+returns one for, as for pictures that are looked at one after the other. Arguments that begin with
+`-` are the app's own, from `std::env::args_os`; after `--` everything is a file.
+
+Files that start the app come as soon as its window has started, which can be before a model has
+read what it keeps on the disk: `ready()` holds back scripts and AI clients, and not what the
+person opens. Where the files need that model, keep them in the state and take them once a
+subscription to `changes(&self.shelf, ..)` tells that the model has it.
+
+The app says in its `bundle.toml` which files those are. Then it is one of
+the apps under **Open with** in Atlas, and a person can have it open such
+files always:
+
+```toml
+{{#include ../../../userspace/programs/sdk/app-build/src/bundle/opens.toml:opens}}
+```
+
+`role` is `"edit"` for an app that changes the files and `"view"` for one
+that only shows them. A kind of file that only this app has goes into
+`[[types]]`, and links into an item of `opens` with `schemes`; see
+bundle.toml(5). An app can be tried with any file, whatever it says here, and
+it needs no permission for a file that a person opens with it.
 
 An app is one process: a second launch hands its files and links to the one that runs, and ends.
 With neither, it opens a new window, or brings forward the one window of a `.single_window()` app.
 In a test, `app.open_files([&file])` and `app.open_link(address, Origin::Person)` play the person,
 and start the app where nothing did before. `app.launch_again()` is a launch with neither.
+
+## Documents
+
+An app whose windows are files, as a text editor's are, does not do all this
+by hand. It says how its document becomes the bytes of a file and back, and
+DukUI has the rest: a window for each, the File menu, saving by itself,
+drafts, earlier versions and printing.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/documents.rs:app}}
+```
+
+[Documents](dukui-documents.md) makes one step by step, and
+`dukovo new --from markdown` starts from a whole app of this kind.
 
 ## Pictures
 

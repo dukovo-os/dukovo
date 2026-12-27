@@ -63,6 +63,7 @@ impl Runtime {
             let key = id.number();
             let reads: Vec<String> = instance
                 .reads
+                .models
                 .iter()
                 .map(|model| short(self.type_name(Address::Model(*model))))
                 .collect();
@@ -82,7 +83,7 @@ impl Runtime {
     fn models_seen(&self, own: InstanceId, look: &mut Look) {
         let mut readers: HashMap<ModelId, Vec<String>> = HashMap::new();
         for instance in self.instances.values().filter(|instance| instance.window != own) {
-            for model in &instance.reads {
+            for model in &instance.reads.models {
                 readers.entry(*model).or_default().push(short(instance.type_name));
             }
         }

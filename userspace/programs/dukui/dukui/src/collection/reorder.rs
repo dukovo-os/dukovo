@@ -113,14 +113,15 @@ impl ListWidget {
             return self.drop_spot(point, false);
         };
         let from_start = at.x - self.inset;
-        let between = (self.across.step - self.across.width).max(0.0);
-        let nearest = self.across.nearest(from_start + between / 2.0);
+        let across = self.across(row);
+        let between = (across.step - across.width).max(0.0);
+        let nearest = across.nearest(from_start + between / 2.0);
         let cell = nearest.min(grid.held(snapshot, row).checked_sub(1)?);
         let (item, place) = (self.source.item_of(snapshot, row, cell), self.item_place(row, cell)?);
         let spot = |before: bool| if before { Spot::Before(item) } else { self.after_item(item) };
         Some(match grid.shape().flow {
             GridFlow::Across => {
-                let before = from_start < self.across.start(cell) + self.across.width / 2.0;
+                let before = from_start < across.start(cell) + across.width / 2.0;
                 let at_left = before == (self.direction == Direction::LeftToRight);
                 let side = if at_left {
                     place.left() - between / 2.0

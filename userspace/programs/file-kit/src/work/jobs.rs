@@ -16,7 +16,7 @@ pub enum JobsNews {
     All(Vec<Row>),
     /// This one is new, or is so now.
     Row(Box<Row>),
-    /// This one is off the list.
+    /// This one is off the list, which may not have been told of before.
     Off(u64),
     /// docd ended or does not answer: what it did is not known until it is
     /// there again, and a [`JobsNews::All`] comes.
@@ -27,29 +27,45 @@ pub enum JobsNews {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Jobs {
     rows: Vec<Row>,
-    /// The highest number that a job on the list had: docd gives each the
-    /// next one.
+    /// The highest number that a job had which is on the list or was: docd
+    /// gives each the next one.
     newest: u64,
 }
 
 impl Jobs {
-    /// Takes in a change.
-    pub fn hear(&mut self, news: JobsNews) {
+    /// Takes in a change, and tells whether the list is another one now. As
+    /// a program begins to follow the list, it hears of one with nothing on
+    /// it most of the time.
+    pub fn hear(&mut self, news: JobsNews) -> bool {
         match news {
             JobsNews::All(rows) => {
-                self.newest = rows.iter().map(id).max().unwrap_or(0);
-                self.rows = rows;
+                let newest = rows.iter().map(id).max().unwrap_or(0);
+                self.become_these(Jobs { rows, newest })
             }
             JobsNews::Row(row) => {
                 self.newest = self.newest.max(id(&row));
                 match self.rows.iter_mut().find(|old| id(old) == id(&row)) {
+                    Some(old) if *old == *row => return false,
                     Some(old) => *old = *row,
                     None => self.rows.push(*row),
                 }
+                true
             }
-            JobsNews::Off(job) => self.rows.retain(|row| id(row) != job),
-            JobsNews::Away => *self = Jobs::default(),
+            JobsNews::Off(job) => {
+                let is_newest = job > self.newest;
+                self.newest = self.newest.max(job);
+                let before = self.rows.len();
+                self.rows.retain(|row| id(row) != job);
+                is_newest || self.rows.len() < before
+            }
+            JobsNews::Away => self.become_these(Jobs::default()),
         }
+    }
+
+    fn become_these(&mut self, jobs: Jobs) -> bool {
+        let are_others = *self != jobs;
+        *self = jobs;
+        are_others
     }
 
     /// Every job, the oldest first.

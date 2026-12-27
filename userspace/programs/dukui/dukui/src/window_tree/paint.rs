@@ -19,6 +19,9 @@
 //! window's scene, so a node that content painted after it covers where
 //! it moves is not lifted ([`Lifting::covered`]): it is painted flat, in
 //! its place among the window's content.
+//!
+//! A node that is drawn above all else ([`MotionBook::raises`]) is passed by
+//! and noted, and drawn once all others are (`hand.rs`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -26,7 +29,7 @@ use std::sync::Arc;
 
 use dukui_platform::{Scheme, WindowColor};
 use dukui_render::color::Color;
-use dukui_render::geometry::{Line, Path, Point, Rect, Shape, Size, Vector};
+use dukui_render::geometry::{Line, Path, Point, Rect, Size, Vector};
 use dukui_render::painter::Shadow;
 use dukui_render::scene::Scene;
 use dukui_render::stroke::StrokeStyle;
@@ -39,7 +42,7 @@ use super::pass::overflow;
 use crate::controls::look::data_color;
 use crate::reconcile::Retained;
 use crate::render::{ElementLayer, Lift, Painter, ScrollLayer};
-use crate::style::Outline;
+use crate::style::{Corner, Elevation, Outline};
 use crate::widget::PaintCx;
 
 /// The width of the debug build's hatched edge, and the distance between
@@ -63,6 +66,10 @@ pub(crate) struct PaintWalk<'e> {
     /// the window's draw so and nothing above moves, fades, turns or cuts
     /// them.
     pub(crate) elements: Option<&'e Lifting>,
+    /// Where the walk notes the nodes drawn above all else, which it passes
+    /// by. None where something above moves, fades or turns them, or
+    /// scrolls: there they stay among their neighbors.
+    pub(crate) raised: Option<&'e RefCell<HashSet<u64>>>,
     /// The window's layers for a list or a scroll that draws into one, so
     /// that what it draws over its rows goes over that ([`PaintCx::paint_over`]).
     pub(crate) over: Option<&'e Scrolls>,
@@ -79,12 +86,13 @@ pub(crate) struct PaintWalk<'e> {
 
 impl PaintWalk<'_> {
     /// How many layers were made so far, of each kind.
-    pub(super) fn layers_made(&self) -> [usize; 3] {
+    pub(super) fn layers_made(&self) -> [usize; 4] {
         let scrolls = self.layers.or(self.over);
         [
             scrolls.map_or(0, Scrolls::count),
             self.elements.map_or(0, |elements| elements.layers.borrow().len()),
             scrolls.map_or(0, |scrolls| scrolls.over_rows.borrow().len()),
+            self.raised.map_or(0, |raised| raised.borrow().len()),
         ]
     }
 
@@ -265,11 +273,17 @@ pub(crate) fn paint_node(
     if node.state.as_ref().is_some_and(|widget| widget.apart()) {
         return;
     }
+    if let Some(raised) = walk.raised
+        && walk.motion.raises(node)
+    {
+        raised.borrow_mut().insert(node.serial);
+        return;
+    }
     if lift(walk, node, around) {
         return;
     }
     walk.passed(node.place);
-    let transform = motion::transform(node, walk.motion.now);
+    let transform = motion::transform(node, walk.motion);
     // A layer has a place in the window and all of its opacity.
     let changed = transform.is_some()
         || motion::opacity(node, walk.motion.now).is_some()
@@ -278,6 +292,7 @@ pub(crate) fn paint_node(
     let below = PaintWalk {
         layers: walk.layers.filter(|_| !changed),
         elements: walk.elements.filter(|_| !flat),
+        raised: walk.raised.filter(|_| !changed),
         ..*walk
     };
     let paint = |painter: &mut Painter<'_>| match transform {
@@ -286,7 +301,9 @@ pub(crate) fn paint_node(
         }
         None => at_opacity(&below, node, painter, around),
     };
-    let Some(layers) = walk.layers else { return paint(painter) };
+    let Some(layers) = walk.layers else {
+        return super::apart::told(walk.env, node, painter, paint);
+    };
     let place = node.place;
     let place = transform.map_or(place, |moved| super::access::bounds(moved, place));
     layers.over(place, painter, paint);
@@ -300,8 +317,31 @@ fn lift(walk: &PaintWalk<'_>, node: &Retained, around: Inherited<'_>) -> bool {
     let Some(motion) = node.motion.as_deref().filter(|_| walk.motion.lifts_node(node)) else {
         return false;
     };
+    let layer = layer_of(walk, (node, motion), around, layers.count());
+    // Where it is drawn now and where it comes to rest, between which its
+    // layer moves; what it draws past its place is left out, as two rows
+    // that meet would otherwise always cover each other.
+    let place = node.place;
+    let now = motion::transform(node, walk.motion)
+        .map_or(place, |transform| super::access::bounds(transform, place));
+    let rest = node.transform.map_or(place, |transform| super::access::bounds(transform, place));
+    let from = elements.later.borrow().len();
+    elements.layers.borrow_mut().push((layer, now.union(&rest), from));
+    true
+}
+
+/// The layer of `node`, which moves as `motion` has it, over the first
+/// `after` scroll layers: it at rest, as far out as its shadow and its focus
+/// ring reach.
+pub(super) fn layer_of(
+    walk: &PaintWalk<'_>,
+    (node, motion): (&Retained, &motion::NodeMotion),
+    around: Inherited<'_>,
+    after: usize,
+) -> ElementLayer {
     let scale = walk.env.device_scale();
-    let outer = node.place.outset(reach(node, around.inside(walk.env, &node.modifiers).tokens));
+    let tokens = around.inside(walk.env, &node.modifiers).tokens;
+    let outer = node.place.outset(reach(elevation_of(node, walk.motion), tokens));
     // The corner on a whole device pixel, so the layer's pixels land as
     // the window's would.
     let corner = ((outer.left() * scale).floor(), (outer.top() * scale).floor());
@@ -320,7 +360,8 @@ fn lift(walk: &PaintWalk<'_>, node: &Retained, around: Inherited<'_>) -> bool {
         None => {
             let mut scene = Scene::new(scale);
             let mut layer = Painter::new(&mut scene, Rect::new(Point::default(), area));
-            let inside = PaintWalk { layers: None, elements: None, over: None, ..*walk };
+            let inside =
+                PaintWalk { layers: None, elements: None, raised: None, over: None, ..*walk };
             let to_corner =
                 dukui_render::geometry::Transform::translate(Vector::new(-origin.x, -origin.y));
             layer.transform(to_corner, |layer| framed(&inside, node, layer, around));
@@ -331,25 +372,17 @@ fn lift(walk: &PaintWalk<'_>, node: &Retained, around: Inherited<'_>) -> bool {
         .modifiers
         .anchor_point
         .map_or(node.place.center(), |point| node.place.origin + Vector::new(point.x, point.y));
-    // Where it is drawn now and where it comes to rest, between which its
-    // layer moves; what it draws past its place is left out, as two rows
-    // that meet would otherwise always cover each other.
-    let place = node.place;
-    let now = motion::transform(node, walk.motion.now)
-        .map_or(place, |transform| super::access::bounds(transform, place));
-    let rest = node.transform.map_or(place, |transform| super::access::bounds(transform, place));
-    let layer = ElementLayer {
+    ElementLayer {
         serial: node.serial,
-        after: layers.count(),
+        after,
         scene,
         corner,
         size,
         anchor: ((anchor.x - origin.x) * scale, (anchor.y - origin.y) * scale),
-        lifts: motion::layer_values(motion, walk.motion.now, corner, scale),
-    };
-    let from = elements.later.borrow().len();
-    elements.layers.borrow_mut().push((layer, now.union(&rest), from));
-    true
+        lifts: motion::layer_values(motion, walk.motion, corner, scale),
+        held: walk.motion.in_hand(node).is_some(),
+        delay: motion.waits(walk.motion.now),
+    }
 }
 
 /// Set in the serial of a layer that no moving element was lifted into, as
@@ -382,15 +415,23 @@ pub(crate) fn still_layer(
         size: (side(size.width * scale), side(size.height * scale)),
         anchor: (0.0, 0.0),
         lifts: [still(corner.0), still(corner.1), still(1.0), still(1.0), still(0.0)],
+        held: false,
+        delay: 0,
     }
 }
 
-/// How far beyond its place `node` draws, in logical pixels: its focus
-/// ring, and its shadow's blur, spread and offset.
-pub(super) fn reach(node: &Retained, tokens: &Resolved) -> f64 {
+/// How high `node` is over its ground: as its `.shadow(..)` says, or
+/// floating while it is above all else.
+fn elevation_of(node: &Retained, motion: &MotionBook) -> Option<Elevation> {
+    node.modifiers.shadow.or_else(|| motion.raises(node).then_some(Elevation::Floating))
+}
+
+/// How far beyond its place a node draws that is `elevation` high, in
+/// logical pixels: its focus ring, and its shadow's blur, spread and offset.
+pub(super) fn reach(elevation: Option<Elevation>, tokens: &Resolved) -> f64 {
     let ring = RING_GAP + RING;
-    let Some(elevation) = node.modifiers.shadow else { return ring };
-    let Some(Value::Shadow(layers)) = tokens.get(elevation.token()) else { return ring };
+    let Some(token) = elevation.and_then(Elevation::token) else { return ring };
+    let Some(Value::Shadow(layers)) = tokens.get(token) else { return ring };
     layers
         .iter()
         .map(|layer| {
@@ -443,12 +484,15 @@ fn at_opacity(
 fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, around: Inherited<'_>) {
     let modifiers = &node.modifiers;
     let inside = around.inside(walk.env, modifiers);
-    let outline = modifiers.clip.unwrap_or_default().path(node.place, inside.tokens);
-    if let Some(elevation) = modifiers.shadow {
-        draw_shadow(painter, &outline, node.place, inside.tokens.get(elevation.token()));
+    if let Some(token) = elevation_of(node, walk.motion).and_then(Elevation::token) {
+        let shape = |spread: f64| {
+            let outline = modifiers.clip.unwrap_or_default();
+            outline.path(node.place.outset(spread), inside.tokens)
+        };
+        draw_shadow(painter, shape, inside.tokens.get(token));
     }
     if modifiers.glass {
-        draw_glass(walk, painter, node.place, inside.tokens);
+        draw_glass(walk, painter, node.place, inside);
     }
     let content = |painter: &mut Painter<'_>| {
         match node.turn {
@@ -478,12 +522,14 @@ fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, arou
     }
     if walk.ring == Some(node.serial) && !modifiers.own_ring {
         // The ring follows the element's outline, grown by its gap and half
-        // its width, so its inner edge stands RING_GAP off the element.
+        // its width, so its inner edge stands RING_GAP off the element. What
+        // has no outline has the ring of a button.
         let ring = node.place.outset(RING_GAP + RING / 2.0);
         if let Some(elements) = walk.elements {
             edges(elements, node.place.outset(RING_GAP + RING), RING_GAP + RING);
         }
-        let path = modifiers.clip.unwrap_or_default().path(ring, inside.tokens);
+        let outline = modifiers.clip.unwrap_or(Outline::Rounded(Corner::Button));
+        let path = outline.path(ring, inside.tokens);
         painter.stroke(&path, color_named(inside.tokens, "focus"), &StrokeStyle::new(RING));
     }
     if cfg!(debug_assertions)
@@ -515,6 +561,7 @@ fn widget(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, insi
         children: &node.children,
         stash: &node.stash,
         bounds: node.content.snapped(walk.env.device_scale()),
+        edges: node.place,
         inherited: inside,
         ringed: walk.ring == Some(node.serial),
         serial: node.serial,
@@ -533,14 +580,14 @@ const GLASS_LIGHT: f32 = 0.7;
 /// the frame over it is, so that the two are one. It has no tint in high
 /// contrast and when the person reduces transparency. Where the window
 /// server draws the frame under it, the frame is its ground.
-fn draw_glass(walk: &PaintWalk<'_>, painter: &mut Painter<'_>, place: Rect, tokens: &Resolved) {
+fn draw_glass(walk: &PaintWalk<'_>, painter: &mut Painter<'_>, place: Rect, inside: Inherited<'_>) {
     if place.top() < walk.over_frame {
         return;
     }
-    let pane = color_named(tokens, Token::Pane.name()).with_alpha(1.0);
+    let pane = color_named(inside.tokens, Token::Pane.name()).with_alpha(1.0);
     let WindowColor { rgb: [red, green, blue], intensity } = walk.env.window_color;
     let share = f32::from(intensity) / 100.0;
-    let share = match walk.env.scheme {
+    let share = match inside.scheme {
         _ if walk.env.reduce_transparency => 0.0,
         Scheme::Dark => share,
         Scheme::Light => share * GLASS_LIGHT,
@@ -562,12 +609,12 @@ fn draw_marker(painter: &mut Painter<'_>, node: &Retained, color: Color, tokens:
     painter.fill(&bar, data_color(color, ground));
 }
 
-/// Draws each layer of the shadow token's value under `outline`.
-fn draw_shadow(painter: &mut Painter<'_>, outline: &Path, place: Rect, value: Option<&Value>) {
+/// Draws each layer of the shadow token's value under an element whose
+/// outline, grown by a layer's spread, `shape` gives.
+fn draw_shadow(painter: &mut Painter<'_>, shape: impl Fn(f64) -> Path, value: Option<&Value>) {
     let Some(Value::Shadow(layers)) = value else { return };
     for layer in layers {
-        let spread = f64::from(layer.spread);
-        let shape = if spread == 0.0 { outline.clone() } else { place.outset(spread).to_path() };
+        let shape = shape(f64::from(layer.spread));
         let offset = Vector::new(f64::from(layer.across), f64::from(layer.down));
         painter.shadow(&shape, &Shadow::new(offset, f64::from(layer.blur), color(layer.color)));
     }

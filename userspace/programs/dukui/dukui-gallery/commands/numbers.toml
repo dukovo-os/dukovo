@@ -1,0 +1,11 @@
+format = 1
+prefix = "numbers"
+
+[commands.pause]
+description = "Covers the scene."
+
+[commands.go-on]
+description = "Goes on with it."
+
+[commands.locked]
+description = "Shows a button that can't be pressed."

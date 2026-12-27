@@ -12,7 +12,7 @@
 use dukui::Attributes;
 use dukui::prelude::*;
 use file_kit::language::Language;
-use file_kit::list::{Folder, News, Phase, Setup};
+use file_kit::list::{Folder, News, Only, Phase, Setup};
 use file_kit::order::Order;
 use file_kit::places::Places;
 use file_kit::sidebar::{InHome, of_home};
@@ -177,6 +177,7 @@ impl Sidebar {
         let setup = Setup {
             order: Order::default(),
             hidden: false,
+            only: Only::All,
             sizes: false,
             language: Language::of_person(),
             now: dukui::system::now(),

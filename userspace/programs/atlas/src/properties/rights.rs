@@ -11,14 +11,13 @@ use dukui::prelude::*;
 use file_kit::list::What;
 use file_work::plan::{Act, May, Rights, Whom};
 
-use super::access::{self, Bit, Line, Owned};
 use super::facts::Thing;
 use super::front::Front;
 use super::parts::{framed, line, pressed};
 use super::work::After;
 use super::{Properties, PropertiesCommand};
-use crate::look::Inset;
 use crate::look::{Sign, sign, sized};
+use file_kit::access::{self, Bit, Line, Owned};
 
 /// How large the icon of a line of the list is, in points.
 const WHO_ICON: f64 = 22.0;
@@ -71,7 +70,9 @@ pub enum PropertiesLevel {
     Change,
     /// Only read.
     Look,
-    /// Neither.
+    /// Only go through a folder.
+    Pass,
+    /// None of these.
     Nothing,
     /// The files differ.
     Mixed,
@@ -79,30 +80,33 @@ pub enum PropertiesLevel {
 
 impl PropertiesLevel {
     /// The level that `may` is, or Mixed for several.
-    fn of(may: Option<May>) -> PropertiesLevel {
+    pub(crate) fn of(may: Option<May>) -> PropertiesLevel {
         match may {
             Some(May::Change) => PropertiesLevel::Change,
             Some(May::Read) => PropertiesLevel::Look,
+            Some(May::Pass) => PropertiesLevel::Pass,
             Some(May::Nothing) => PropertiesLevel::Nothing,
             None => PropertiesLevel::Mixed,
         }
     }
 
     /// What this level gives. Mixed gives nothing new.
-    fn may(self) -> Option<May> {
+    pub(crate) fn may(self) -> Option<May> {
         match self {
             PropertiesLevel::Change => Some(May::Change),
             PropertiesLevel::Look => Some(May::Read),
+            PropertiesLevel::Pass => Some(May::Pass),
             PropertiesLevel::Nothing => Some(May::Nothing),
             PropertiesLevel::Mixed => None,
         }
     }
 
     /// The level as the list says it.
-    fn words(self) -> Text {
+    pub(crate) fn words(self) -> Text {
         match self {
             PropertiesLevel::Change => t!("properties-level-change"),
             PropertiesLevel::Look => t!("properties-level-look"),
+            PropertiesLevel::Pass => t!("properties-level-pass"),
             PropertiesLevel::Nothing => t!("properties-level-nothing"),
             PropertiesLevel::Mixed => t!("properties-level-mixed"),
         }
@@ -135,9 +139,9 @@ impl Properties {
     /// Whether the drive that the files are on keeps no rights of its own.
     fn keeps_no_rights(&self) -> bool {
         let common = self.common.get();
-        self.paths().first().is_some_and(|path| {
-            crate::names::rules(path, &common) == file_work::names::Names::Windows
-        })
+        self.paths()
+            .first()
+            .is_some_and(|path| common.names_at(path) == file_work::names::Names::Windows)
     }
 
     /// The page Who may use it.
@@ -175,6 +179,7 @@ impl Properties {
             let rest = match may {
                 Some(May::Change) => t!("atlas-properties-says", may = "change", what = what),
                 Some(May::Read) => t!("atlas-properties-says", may = "look", what = what),
+                Some(May::Pass) => t!("atlas-properties-says", may = "pass", what = what),
                 Some(May::Nothing) => t!("atlas-properties-says", may = "nothing", what = what),
                 None => t!("atlas-properties-says", may = "mixed", what = what),
             };
@@ -211,6 +216,7 @@ impl Properties {
         let rest = match others {
             Some(May::Change) => t!("atlas-properties-others-say", may = "change", what = what),
             Some(May::Read) => t!("atlas-properties-others-say", may = "look", what = what),
+            Some(May::Pass) => t!("atlas-properties-others-say", may = "pass", what = what),
             Some(May::Nothing) => {
                 t!("atlas-properties-others-say", may = "nothing", what = what)
             }
@@ -256,7 +262,8 @@ impl Properties {
             let whom = line.whom.into();
             let mut offered =
                 vec![PropertiesLevel::Change, PropertiesLevel::Look, PropertiesLevel::Nothing];
-            offered.extend((level == PropertiesLevel::Mixed).then_some(PropertiesLevel::Mixed));
+            // What nobody would look for is there where it is so.
+            offered.extend(Some(level).filter(|level| !offered.contains(level)));
             choice(level, move |value| PropertiesCommand::Level { whom, value })
                 .of(offered)
                 .label(|level| level.words())
@@ -267,7 +274,7 @@ impl Properties {
         let who = col![text(name), text(below).caption()].spacing(0.0).width(Length::Fill);
         let icon = sized(icon::decorative(icon), WHO_ICON);
         let line = row![icon, who, value.min_width(CHOICE)].spacing(9.0).align(Align::Center);
-        Inset::of(6.0, 9.0).around(line)
+        line.padding(Inset::vertical(6.0).horizontal(9.0))
     }
 
     /// "May be run as a program" for files, "Use for everything inside" for
@@ -470,7 +477,7 @@ mod tests {
 
     #[test]
     fn a_level_is_what_it_gives() {
-        for may in [May::Change, May::Read, May::Nothing] {
+        for may in [May::Change, May::Read, May::Pass, May::Nothing] {
             assert_eq!(PropertiesLevel::of(Some(may)).may(), Some(may));
         }
         assert_eq!(PropertiesLevel::of(None).may(), None);

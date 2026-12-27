@@ -16,6 +16,12 @@
 //! ([`Shell::person_scrolled`](crate::shell::Shell::person_scrolled)):
 //! nothing is lost by a desktop too many, and nothing else is reached by it.
 //!
+//! A drag that the person carries over the desktop began with a press on
+//! another program's window, whose serial the desktop never had. Each step of
+//! it over the desktop's surfaces lets one request that only shows a window
+//! or a desktop to drop on: to raise a window or a group of them, to clear the
+//! desk or to go to another desktop.
+//!
 //! An act of the screen reader's, which it does only for a key of the
 //! person's, reaches the desktop as no input event. Its serial is
 //! [`ACT`], good once for each act.

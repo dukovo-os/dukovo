@@ -7,6 +7,7 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -61,7 +62,14 @@ fn modified(number: u32) -> Duration {
 /// The name of the file that was changed last, of `count`.
 #[must_use]
 pub fn newest(count: u32) -> String {
-    name((1..=count).max_by_key(|number| modified(*number)).unwrap_or(1))
+    newest_of(1..=count)
+}
+
+/// The name of the one with these `numbers` that was changed last.
+#[must_use]
+pub fn newest_of(numbers: RangeInclusive<u32>) -> String {
+    let first = *numbers.start();
+    name(numbers.max_by_key(|number| modified(*number)).unwrap_or(first))
 }
 
 /// Makes `home` one that a person has used, with more in it than a window

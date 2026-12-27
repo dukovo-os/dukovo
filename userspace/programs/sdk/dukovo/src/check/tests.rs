@@ -338,6 +338,26 @@ fn a_damaged_fluent_file_is_said_once_at_its_line() {
 }
 
 #[test]
+fn commands_that_nothing_answers_are_an_error_in_every_kind_but_an_app() {
+    let group = "prefix = \"counter\"\n\n[commands.add]\ndescription = \"Counts.\"\n";
+    let of = |kind: &str, files: &[(&str, &str)]| {
+        let bundle = format!("{BUNDLE}kind = \"{kind}\"\n");
+        let folder = project(&format!("answers-{kind}-{}", files.len()), &bundle, files);
+        let findings = of_project(&folder.0).unwrap().findings;
+        findings.into_iter().find(|finding| finding.rule == "unanswered")
+    };
+    let commands = [("commands/counter.toml", group)];
+    assert_eq!(of("app", &commands), None);
+    for kind in ["command", "service", "files"] {
+        assert_eq!(of(kind, &[]), None, "{kind}");
+        let finding = of(kind, &commands).unwrap();
+        assert_eq!(finding.level, Level::Error);
+        assert!(finding.message.ends_with(&format!("the kind `{kind}`")), "{finding:?}");
+        assert_eq!(finding.place.unwrap().file, "commands/counter.toml");
+    }
+}
+
+#[test]
 fn a_shortcut_used_twice_is_advice_and_a_prefix_used_twice_an_error() {
     let group = |prefix: &str, command: &str| {
         format!(
@@ -429,7 +449,9 @@ fn sarif_names_each_rule_file_and_line() {
 #[test]
 fn a_command_of_the_code_that_the_folder_lacks_is_advice_and_a_private_one_there_is_not() {
     let commands = "prefix = \"counter\"\n[commands.reset]\nprivate = true\n";
-    let folder = project("recorded", BUNDLE, &[("commands/counter.toml", commands)]);
+    let old = "prefix = \"old\"\n[commands.go]\n";
+    let files = [("commands/counter.toml", commands), ("commands/old.toml", old)];
+    let folder = project("recorded", BUNDLE, &files);
     let project = Project::read(&folder.0).unwrap();
     let mut facts = Facts::default();
     facts.commands.insert(("counter".into(), "counter.reset".into()));
@@ -437,6 +459,19 @@ fn a_command_of_the_code_that_the_folder_lacks_is_advice_and_a_private_one_there
     facts.commands.insert(("library".into(), "chat.send".into()));
     let mut found = Vec::new();
     recorded(&project, &facts, &mut found).unwrap();
-    assert_eq!(rules(&found), [("commands", Level::Advice)]);
+    assert_eq!(rules(&found), [("commands-folder", Level::Advice)]);
     assert!(found[0].message.contains("`counter.add`"), "{:?}", found[0]);
+
+    // DukUI's program says all it declares, and what is there beside that is
+    // of commands that were taken away.
+    facts.dukui = Some("1.0.0".into());
+    let part = ("counter".to_string(), "commands counter".to_string());
+    facts.offers.insert(part, "0f".into());
+    let mut found = Vec::new();
+    recorded(&project, &facts, &mut found).unwrap();
+    assert_eq!(
+        rules(&found),
+        [("commands-folder", Level::Advice), ("commands-folder", Level::Error)]
+    );
+    assert_eq!(found[1].place.as_ref().unwrap().file, "commands/old.toml");
 }

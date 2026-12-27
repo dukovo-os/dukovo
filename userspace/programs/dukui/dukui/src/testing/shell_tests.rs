@@ -86,6 +86,7 @@ impl Model for Desk {
 enum BarCommand {
     Show(u64),
     Taller,
+    Turn,
     Told(ShellEvent),
     Raise,
     Quiet,
@@ -96,6 +97,7 @@ impl Commands for BarCommand {
         match self {
             BarCommand::Show(_) => "bar.show",
             BarCommand::Taller => "bar.taller",
+            BarCommand::Turn => "bar.turn",
             BarCommand::Told(_) => "bar.told",
             BarCommand::Raise => "bar.raise",
             BarCommand::Quiet => "bar.quiet",
@@ -121,6 +123,8 @@ struct Bar {
     desk: Shared<Desk>,
     screen: ScreenId,
     height: u32,
+    /// Whether it lies along the left of its screen.
+    turned: bool,
 }
 
 impl Component for Bar {
@@ -137,13 +141,21 @@ impl Component for Bar {
                 .context_menu(context_menu![item(BarCommand::Quiet)])
                 .id("bar"),
         ]
-        .panel_place(along_the_bottom(points as u32))
+        .panel_place(match (self.turned, along_the_bottom(points as u32)) {
+            (true, bar) => PanelPlace {
+                size: (bar.size.1, 0),
+                edges: edge::TOP | edge::BOTTOM | edge::LEFT,
+                ..bar
+            },
+            (false, bar) => bar,
+        })
     }
 
     fn run(&mut self, command: BarCommand, cx: &mut Cx<Bar>) {
         match command {
             BarCommand::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
             BarCommand::Taller => self.height = 60,
+            BarCommand::Turn => self.turned = true,
             BarCommand::Told(ShellEvent::Key(key)) if key.kind == ShellKeyKind::OrbMenu => {
                 cx.take_keyboard();
                 cx.show_menu("bar");
@@ -246,7 +258,7 @@ fn menu_on(screen: ScreenId) -> Window<Menu> {
 
 fn desktop() -> TestApp {
     let app = App::new("org.dukovo.desktop").model(Desk::default()).shell(|screen| {
-        let bar = Bar { desk: Shared::of_app(), screen: screen.id, height: 40 };
+        let bar = Bar { desk: Shared::of_app(), screen: screen.id, height: 40, turned: false };
         Window::new(bar).panel(bar_on(screen.id))
     });
     TestApp::new(app)
@@ -387,6 +399,15 @@ fn a_panel_lies_where_its_view_says() {
     // Its lengths are the screen's, so the view counts the text size in.
     app.set_text_size(150);
     assert_eq!(app.panel_area(), at(0.0, 710.0, 1280.0, 90.0));
+}
+
+#[test]
+fn a_panel_that_goes_to_another_edge_is_drawn_first_as_large_as_it_is_there() {
+    let mut app = desktop().frames();
+    app.settle();
+    let turn = app.frame_times(|app| app.run(BarCommand::Turn));
+    assert_eq!(app.panel_area(), at(0.0, 0.0, 40.0, 800.0));
+    assert_eq!(turn.count(), 1, "a frame of the new view is as large as the panel was before");
 }
 
 #[test]

@@ -22,6 +22,7 @@ mod terminal;
 #[cfg(test)]
 pub mod testing;
 
+use std::io::IsTerminal;
 use std::path::Path;
 use std::time::Duration;
 
@@ -115,6 +116,15 @@ pub trait Machine: Send + Sync {
 
     /// Whether the last [`Self::run`] was told to end.
     fn interrupted(&self) -> bool;
+
+    /// Runs `words` there with this program's own standard input, output and
+    /// error, and gives its exit code. Where those are a terminal, it has one
+    /// too, and Ctrl+C is the program's.
+    ///
+    /// # Errors
+    ///
+    /// If it cannot be started, or the machine is gone.
+    fn terminal(&self, words: &[String]) -> Result<i32>;
 
     /// The file `path` there, of at most `most` bytes.
     ///
@@ -487,6 +497,11 @@ impl Machine for Reached {
 
     fn interrupted(&self) -> bool {
         self.client.stopped()
+    }
+
+    fn terminal(&self, words: &[String]) -> Result<i32> {
+        let pty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+        terminal::run(&self.client, words, pty)
     }
 
     fn read(&self, path: &str, most: u64) -> Result<Vec<u8>> {

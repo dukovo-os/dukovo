@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The board's colors in a dark window and in a light one. `draw/look.rs`
+# reads them. The numbers and the ground under them are in
+# `src/pictures/render.rs`, whose tests hold them to 7:1. High contrast uses
+# the computer's own colors and none of these.
+
+[dark]
+# What lies round the board, and in the joints of its tiles.
+ground = "#0A1822"
+joint = "#0A141D"
+# What a picture behind words and beside the board is dimmed into.
+behind = "#0A1C26"
+beside = "#0A1420"
+# The glaze of closed tiles, from one corner of the board to the other, and
+# what makes one tile a little lighter or darker than the next.
+glaze = ["#2C8FAE", "#5CC4D2"]
+lighter = "#FFFFFF"
+darker = "#0A2A3A"
+# The edge of a closed tile is mixed from its glaze and this.
+edge = "#04141C"
+# The lines between open tiles.
+line = "#96C8DC29"
+# A tile that "Why?" shows to be safe, and its edge.
+safe = "#50DC8C8C"
+safe_edge = "#D6FFE2"
+# A mine's tile after a loss, that of the mine that was pressed and its glow.
+mine = "#183947"
+blown = "#D8442C"
+glow = "#FF6A3C"
+
+[light]
+ground = "#D5E1E8"
+joint = "#B9C8D2"
+behind = "#E9F1F5"
+beside = "#DCE7ED"
+glaze = ["#5FB4CC", "#9ADCE4"]
+lighter = "#FFFFFF"
+darker = "#0A2A3A"
+edge = "#04141C"
+line = "#28465A47"
+safe = "#28B464A0"
+safe_edge = "#0B5A2C"
+mine = "#33485A"
+blown = "#D8442C"
+glow = "#FF6A3C"

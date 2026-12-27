@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { addArgs } from '../pages/snapshots/form-model.js';
+import { addArgs, countArgs } from '../pages/snapshots/form-model.js';
 import { listedActions } from './registry.mjs';
 
 const LISTED = new Map(listedActions().map((action) => [action.id, action]));
@@ -34,6 +34,9 @@ const CALLS = Object.freeze({
   'backups.remove': { method: 'POST', path: '/api/1/backups/{name}/remove', args: () => ({ name: 'nas' }) },
   'backups.ssh-key': { method: 'GET', path: '/api/1/backups/ssh-key', args: () => ({}) },
   'snapshots.take': { method: 'POST', path: '/api/1/snapshots/take', args: () => ({ place: '/users', name: 'before-the-move' }) },
+  'snapshots.set': {
+    method: 'POST', path: '/api/1/snapshots/settings', args: () => countArgs({ hourly: '48', daily: '7', weekly: '8' }, { hourly: 24, daily: 7, weekly: 4 }).args,
+  },
   'snapshots.restore': {
     method: 'POST', path: '/api/1/snapshots/restore', args: () => ({ snapshot: '2026-11-13-0302', label: 'Nov 13 3:02 AM', paths: '/users/owner/a.txt\n/users/owner/b' }),
   },
@@ -89,10 +92,10 @@ test('the check of arguments finds an unknown one, a missing one and one out of 
   assert.equal(misfit(schema, { name: 'N1' }), 'name does not match ^[a-z]+$');
 });
 
-test('the page runs the twelve actions of the design that it names, and no more', () => {
+test('the page runs the thirteen actions of the design that it names, and no more', () => {
   assert.deepEqual(Object.keys(CALLS).sort(), [
     'backups.add', 'backups.key', 'backups.remove', 'backups.restore', 'backups.run', 'backups.show', 'backups.ssh-key', 'backups.verify',
-    'snapshots.browse-all', 'snapshots.restore', 'snapshots.restore-all', 'snapshots.take',
+    'snapshots.browse-all', 'snapshots.restore', 'snapshots.restore-all', 'snapshots.set', 'snapshots.take',
   ]);
   for (const call of Object.values(CALLS)) assert.equal(typeof call.args(), 'object');
 });

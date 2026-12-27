@@ -10,12 +10,15 @@ use dukui::prelude::*;
 use dukui::{TextStyle, Weight};
 use file_kit::list::{Count, Item};
 use file_kit::names;
+use file_kit::network::words as network;
 use file_kit::order::Column;
+use file_kit::phones;
+use file_kit::places::Where;
 
 use super::name_of;
 use crate::commands::AtlasCommand;
 use crate::listed::ListId;
-use crate::look::{Ground, Inset, ground, pairs, sized};
+use crate::look::{Ground, ground, pairs, sized};
 use crate::pane::Pane;
 use crate::places;
 use crate::views::cells;
@@ -35,7 +38,7 @@ pub fn foot(atlas: &Atlas) -> Element<AtlasCommand> {
         [item] => of_item(atlas, pane.list(), item),
         several => of_several(atlas, pane, several.len()),
     };
-    let inside = Inset::of(6.0, 14.0).around(content);
+    let inside = content.padding(Inset::vertical(6.0).horizontal(14.0));
     ground(Ground::Foot, inside).width(Length::Fill).accessible_name(t!("atlas-details"))
 }
 
@@ -93,7 +96,11 @@ fn of_item(atlas: &Atlas, list: ListId, item: &Item) -> Element<AtlasCommand> {
         };
         Some((label, value))
     };
-    let may = words::may(item).map(|may| (t!("atlas-you"), may));
+    // Of what is as it was, nothing is said that may be meant for now.
+    let is_past = atlas
+        .listed(list)
+        .is_some_and(|list| matches!(list.place(), file_kit::places::Where::Earlier(_)));
+    let may = words::may(item).filter(|_| !is_past).map(|may| (t!("atlas-you"), may));
     let on_drive = item.facts.as_ref().filter(|_| item.trashed.is_none()).and_then(|facts| {
         let size = names::size(facts.on_drive, common.units());
         (facts.on_drive > 0).then(|| (t!("atlas-properties-on-drive"), size))
@@ -129,15 +136,34 @@ fn of_several(atlas: &Atlas, pane: &Pane, count: usize) -> Element<AtlasCommand>
 
 fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let common = atlas.common.get();
-    let (name, icon) = name_of(pane, common.places());
+    let (name, icon) = name_of(pane, common.places(), atlas.now);
     if let Some(drive) = common.drive_chosen(pane) {
         let below = drive.note().unwrap_or_else(|| drive.kind());
         let facts = Facts { first: places::facts(drive, &common), ..Facts::default() };
         return put(drive.icon(), drive.words(), below, facts);
     }
+    if let (Where::Computer, Some(phone)) = (pane.place(), common.phone_at(pane)) {
+        let icon = common.places().icon(&phone.path);
+        let free = common.room_on(&phone.path).map(|room| places::free(room, &common));
+        let (name, kind) = (common.places().words(&phone.path), phones::words::kind(phone));
+        let facts = Facts { first: free.into_iter().collect(), ..Facts::default() };
+        return put(icon, name, kind, facts);
+    }
+    if let Some(place) = common.place_chosen(pane) {
+        let free = common.room_on(&place.path).map(|room| places::free(room, &common));
+        let address = (t!("atlas-network-address"), Text::data(&place.address.to_string()));
+        let facts =
+            Facts { first: free.into_iter().chain([address]).collect(), ..Facts::default() };
+        let stands = network::stands(place).unwrap_or_else(words::none);
+        let (name, icon) = (common.places().words(&place.path), common.places().icon(&place.path));
+        return put(icon, name, stands, facts);
+    }
+    if let Some(computer) = common.computer_chosen(pane) {
+        let name = Text::data(&names::shown(&computer.name));
+        return put(network::icon(computer), name, network::offers(computer), Facts::default());
+    }
     let Some(rows) = pane.rows() else {
-        let count = common.drives().all().len();
-        return put(icon, name, t!("atlas-drives-line", count = count), Facts::default());
+        return put(icon, name, places::line_of(pane.place(), &common), Facts::default());
     };
     if !rows.phase().has_rows() {
         return put(icon, name, words::none(), Facts::default());

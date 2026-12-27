@@ -132,7 +132,7 @@ impl Runtime {
                         source.subscribers.push((owner, identity));
                     }
                 }
-                What::Every(_) | What::At(_) => {
+                What::Every(_) | What::At(_) | What::After(_) => {
                     self.timers.start(owner, identity, options, self.now);
                 }
                 What::System | What::Shell => self.listeners.subscribed.push((owner, identity)),
@@ -226,7 +226,7 @@ impl Runtime {
         reads: &Reads,
     ) {
         match subscription.identity.what {
-            What::Every(_) | What::At(_) => {
+            What::Every(_) | What::At(_) | What::After(_) => {
                 self.timers.keep(owner, &subscription.identity, subscription.options, self.now);
             }
             What::Frames => {
@@ -249,7 +249,7 @@ impl Runtime {
                     source.subscribers.retain(others);
                 }
             }
-            What::Every(_) | What::At(_) => self.timers.stop(owner, identity),
+            What::Every(_) | What::At(_) | What::After(_) => self.timers.stop(owner, identity),
             What::System | What::Shell => self.listeners.subscribed.retain(others),
             What::Frames => self.leave_frames(owner, identity),
             What::Stream | What::Service(_) | What::Watch(_) => self.stop_flow(owner, identity),

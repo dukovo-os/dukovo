@@ -69,6 +69,12 @@ show* says.
 	three; what installs an app makes the others. *group* does not
 	change them.
 
+	One of them, *everyone*, has every person's account in it, but not
+	the guest's (ADR 1234). The group file names no members for it:
+	*authd*(8) puts each session of a person in it, and *group show
+	everyone* lists them all. The folder _/shared/everyone_ is this
+	group's, for what everyone here may change.
+
 # COMMANDS
 
 *group list* lists the custom groups, with their numbers and members, in

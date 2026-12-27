@@ -90,14 +90,15 @@ impl ListWidget {
         let under = self.under(pointer.position());
         self.note_frame(cx, pointer, under);
         let Some((entry, cell)) = under else { return self.pressed_empty(cx, pointer) };
-        self.cursor = Some(entry);
         cx.repaint();
         match entry {
             Entry::Header(section) => {
+                self.go_to_entry(entry);
                 self.pressed_header(cx, pointer, section);
                 Handled::Yes
             }
             Entry::Item(row) => {
+                self.cursor = Some(entry);
                 self.cell = cell;
                 self.pressed_item(cx, pointer, row)
             }
@@ -115,9 +116,11 @@ impl ListWidget {
         if self.press_arrow(cx, pointer, index) == Handled::Yes {
             return Handled::Yes;
         }
-        if self.on_check(pointer.position(), row) {
+        if self.checks_alone() || self.on_check(pointer.position(), row) {
             self.frame = None;
-            self.select(cx, Gesture::Toggle(index));
+            let extends = self.checks_alone() && pointer.modifiers().shift;
+            let gesture = if extends { Gesture::Extend(index) } else { Gesture::Toggle(index) };
+            self.select(cx, gesture);
             return Handled::Yes;
         }
         let Some(snapshot) = &self.snapshot else { return Handled::No };
@@ -247,6 +250,13 @@ impl ListWidget {
             return;
         }
         let Some(items) = self.items_of_section(section) else { return };
+        if self.checks_alone() {
+            let snapshot = self.snapshot.as_ref();
+            if let Some(act) = snapshot.and_then(|held| self.check_section(held, &items)) {
+                cx.send(act);
+            }
+            return;
+        }
         let held = pointer.modifiers();
         let beside = if held.control || held.shift { self.source.selection() } else { None };
         let choice = Choice {
@@ -290,6 +300,11 @@ impl ListWidget {
     fn select_pointed_for_menu(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) {
         let Some((Entry::Item(row), cell)) = self.under(pointer.position()) else { return };
         self.cell = cell;
+        self.select_for_menu(cx, row);
+    }
+
+    /// The same for the row `row`, on which the reader asks for the menu.
+    pub(super) fn select_for_menu(&mut self, cx: &mut EventCx<'_>, row: usize) {
         let Some(snapshot) = &self.snapshot else { return };
         let index = self.item_at(row);
         self.cursor = Some(Entry::Item(row));

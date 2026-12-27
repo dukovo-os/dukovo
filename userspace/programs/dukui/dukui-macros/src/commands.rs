@@ -23,8 +23,8 @@ use syn::spanned::Spanned;
 use syn::{Expr, Fields, Ident, LitStr, Path, Token, Type};
 
 use crate::common::{
-    Context, SENDING, USES, doc_text, is_kebab, kebab, parse_uses, refuse_unknown_icon, reserved,
-    site,
+    Context, Derived, SENDING, USES, doc_text, is_kebab, kebab, parse_uses, refuse_unknown_icon,
+    reserved, site,
 };
 use crate::facts;
 use crate::fluent::{Message, Messages};
@@ -36,18 +36,20 @@ use crate::value;
 
 pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
     let context = Context::of_crate();
-    let code = expand(input, context)?;
-    let package = std::env::var("CARGO_PKG_NAME").unwrap_or_default();
-    let records = Group::read(input, context)?.records(&package);
+    let code = expand(input, context)?.told();
+    let records =
+        Group::read(input, context)?.records(&facts::package(), context.messages.as_ref().ok());
     let facts = facts::section(&format!("commands_{}", input.ident), &records);
     Ok(quote!(#code #facts))
 }
 
-fn expand(input: &syn::DeriveInput, context: &Context) -> syn::Result<TokenStream> {
+fn expand(input: &syn::DeriveInput, context: &Context) -> syn::Result<Derived> {
     let group = Group::read(input, context)?;
     group.check()?;
-    let tracking = group.check_messages(context)?;
-    Ok(group.write(&tracking, context.messages.as_ref().ok()))
+    let faults = group.check_messages(context);
+    let messages = context.messages.as_ref().ok();
+    let tracking = messages.map_or_else(TokenStream::new, Messages::tracking);
+    Ok(Derived { code: group.write(&tracking, messages), faults })
 }
 
 /// Who runs a group's commands, as `#[commands(..)]` names it.
@@ -835,35 +837,33 @@ impl Group {
     /// variables that are the command's arguments, and an internal
     /// command's message holding `.undo` alone.
     ///
-    /// It gives the tokens that build the crate again when the English
-    /// file changes.
-    fn check_messages(&self, context: &Context) -> syn::Result<TokenStream> {
+    /// It gives all that is wrong, one error for a command at most.
+    fn check_messages(&self, context: &Context) -> Vec<syn::Error> {
         let needed = self
             .commands
             .iter()
             .any(|command| !command.attrs.has("internal") && command.attrs.standard.is_none());
         let messages = match &context.messages {
             Ok(messages) => messages,
-            Err(missing) if needed => return Err(error(self.name.span(), missing)),
-            Err(_) => return Ok(TokenStream::new()),
+            Err(missing) if needed => return vec![error(self.name.span(), missing)],
+            Err(_) => return Vec::new(),
         };
-        for command in &self.commands {
-            let id = self.message_id(command);
-            let internal = command.attrs.has("internal");
-            let message = if internal || command.attrs.standard.is_some() {
-                messages.get(&id)
-            } else {
-                Some(messages.require(&id, &sentence(&command.variant), command.variant.span())?)
-            };
-            let Some(message) = message else {
-                if command.attrs.has("confirm") {
-                    return Err(missing_confirm(messages, &id, command.variant.span()));
-                }
-                continue;
-            };
-            self.check_message(command, &id, message, messages)?;
+        let faults = self.commands.iter().map(|command| self.check_words(command, messages));
+        faults.filter_map(Result::err).collect()
+    }
+
+    fn check_words(&self, command: &Command, messages: &Messages) -> syn::Result<()> {
+        let (id, span) = (self.message_id(command), command.variant.span());
+        let message = if command.attrs.has("internal") || command.attrs.standard.is_some() {
+            messages.get(&id)
+        } else {
+            Some(messages.require(&id, &sentence(&command.variant), span)?)
+        };
+        match message {
+            Some(message) => self.check_message(command, &id, message, messages),
+            None if command.attrs.has("confirm") => Err(missing_confirm(messages, &id, span)),
+            None => Ok(()),
         }
-        Ok(messages.tracking())
     }
 
     /// The Fluent ID of the command's message: it follows the variant's
@@ -963,15 +963,15 @@ fn match_self(arms: &[TokenStream]) -> TokenStream {
 
 impl Group {
     /// The lines of the program's facts that say what commands the group
-    /// has. An internal one is for the app alone.
-    fn records(&self, package: &str) -> Vec<String> {
-        self.commands
-            .iter()
-            .filter(|command| !command.attrs.has("internal"))
-            .filter_map(|command| {
-                facts::command(package, &format!("{}.{}", self.prefix, command.name))
-            })
-            .collect()
+    /// has, and how it declares them. An internal one is for the app alone.
+    fn records(&self, package: &str, messages: Option<&Messages>) -> Vec<String> {
+        let what = format!("commands {}", self.prefix);
+        let offers = facts::offers(package, &what, &self.write_folder_test(messages));
+        let commands = self.commands.iter().filter(|command| !command.attrs.has("internal"));
+        let commands = commands.filter_map(|command| {
+            facts::command(package, &format!("{}.{}", self.prefix, command.name))
+        });
+        offers.into_iter().chain(commands).collect()
     }
 
     fn write(&self, tracking: &TokenStream, messages: Option<&Messages>) -> TokenStream {
@@ -1131,10 +1131,12 @@ impl Group {
                 let args = command.fields.iter().map(|field| {
                     let (binding, arg) = (field.binding(), &field.arg);
                     quote! {
+                        // Each reference asks for one kind of argument.
+                        #[allow(clippy::needless_borrow)]
                         {
-                            use ::dukui::__private::{Readable as _, Unreadable as _};
+                            use ::dukui::__private::{Named as _, Readable as _, Unreadable as _};
                             if let ::core::option::Option::Some(value) =
-                                (&::dukui::__private::Probe(#binding)).probe()
+                                (&&&::dukui::__private::Probe(#binding)).probe()
                             {
                                 text = text.arg(#arg, value);
                             }
@@ -1577,7 +1579,8 @@ impl Group {
         }
     }
 
-    /// `Uses` for each group a component's views may show. On a model's
+    /// `Uses` for each group a component's views may show, a model's or
+    /// that of a component that holds this one. On a model's
     /// group, `uses` names the first window's group, which only the
     /// commands folder records.
     fn write_uses(&self) -> TokenStream {
@@ -1589,7 +1592,8 @@ impl Group {
             quote_spanned! {site(&used)=>
                 impl ::dukui::Uses<#used> for #name {
                     fn route() -> ::dukui::__private::Route {
-                        ::dukui::__private::Route::model::<#used>()
+                        use ::dukui::__private::{OfHolder as _, OfModel as _};
+                        (&&::dukui::__private::Used::<#used>::NAMED).route()
                     }
                 }
             }
@@ -1705,6 +1709,10 @@ impl Group {
                         types,
                         undeclared,
                     },
+                    #folder::is_of_a_test(
+                        ::core::module_path!(),
+                        ::core::option_env!("CARGO_TARGET_TMPDIR"),
+                    ),
                 );
             }
         }

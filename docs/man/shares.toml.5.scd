@@ -54,6 +54,10 @@ nfs = ["192.168.1.0/24", "fd00::/64"]
 	Whether nothing may be changed through the share, whatever the
 	files' modes allow; *false* unless set.
 
+*smb* = *true* | *false*
+	Whether *smbd*(8) serves the share; *true* unless set. *false* is for
+	a folder that only _nfs_ shares.
+
 *nfs* = [_"network"_, ...]
 	The networks whose machines *nfsd*(8) serves the share to over
 	NFS: an address and its prefix, as _"192.168.1.0/24"_, or one

@@ -24,7 +24,7 @@
 
 use std::fmt::Write as _;
 
-use accounts::managed::{AiActions, Installs, Places, RulesChange, Window, windows_text};
+use accounts::managed::{AiActions, Allows, Installs, Places, RulesChange, Window, windows_text};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -51,6 +51,10 @@ pub(super) enum Fact {
     Installs(Installs),
     /// Whether an AI client may act for its person.
     AiActions(AiActions),
+    /// Whether the person connects to other computers.
+    Connecting(Allows),
+    /// Whether the person shares folders.
+    Sharing(Allows),
     /// Where it signs in.
     Places(Places),
     /// One of its sign-in windows.
@@ -71,6 +75,8 @@ impl Fact {
             "manager" => Fact::Manager(value.parse().ok()?),
             "installs" => Fact::Installs(Installs::parse(value)?),
             "ai-actions" => Fact::AiActions(AiActions::parse(value)?),
+            "connecting" => Fact::Connecting(Allows::parse(value)?),
+            "sharing" => Fact::Sharing(Allows::parse(value)?),
             "places" => Fact::Places(Places::parse(value).ok()?),
             "hours" => Fact::Hours(Window::parse(value).ok()?),
             "more-until" => Fact::MoreUntil(value.parse().ok()?),
@@ -87,6 +93,8 @@ impl Fact {
             Fact::Manager(_) => "manager",
             Fact::Installs(_) => "installs",
             Fact::AiActions(_) => "ai-actions",
+            Fact::Connecting(_) => "connecting",
+            Fact::Sharing(_) => "sharing",
             Fact::Places(_) => "places",
             Fact::Hours(_) => "hours",
             Fact::MoreUntil(_) => "more-until",
@@ -100,6 +108,7 @@ impl Fact {
             Fact::Manager(number) => number.to_string(),
             Fact::Installs(installs) => installs.word().into(),
             Fact::AiActions(ai_actions) => ai_actions.word().into(),
+            Fact::Connecting(allows) | Fact::Sharing(allows) => allows.word().into(),
             Fact::Places(places) => places.to_string(),
             Fact::Hours(window) => window.to_string(),
             Fact::MoreUntil(until) => until.to_string(),
@@ -141,6 +150,10 @@ pub(super) struct Rules {
     pub installs: Installs,
     /// Whether an AI client may act for its person.
     pub ai_actions: AiActions,
+    /// Whether the person connects to other computers.
+    pub connecting: Allows,
+    /// Whether the person shares folders.
+    pub sharing: Allows,
     /// Where it signs in.
     pub places: Places,
     /// When it signs in: any time when there are none.
@@ -247,6 +260,8 @@ impl Managed {
             managers: Vec::new(),
             installs: Installs::Ask,
             ai_actions: AiActions::Ask,
+            connecting: Allows::Allowed,
+            sharing: Allows::Allowed,
             places: Places::DEFAULT,
             hours: Vec::new(),
             more_until: None,
@@ -258,6 +273,8 @@ impl Managed {
                 Fact::Manager(manager) => rules.managers.push(*manager),
                 Fact::Installs(installs) => rules.installs = *installs,
                 Fact::AiActions(ai_actions) => rules.ai_actions = *ai_actions,
+                Fact::Connecting(allows) => rules.connecting = *allows,
+                Fact::Sharing(allows) => rules.sharing = *allows,
                 Fact::Places(places) => rules.places = *places,
                 Fact::Hours(window) => rules.hours.push(*window),
                 Fact::MoreUntil(until) => rules.more_until = Some(*until),
@@ -346,6 +363,21 @@ impl Managed {
             let (was, is) = (before.ai_actions.word(), ai_actions.word());
             changed.push(format!("ai-actions {was} -> {is}"));
         }
+        if let Some(connecting) = change.connecting
+            && connecting != before.connecting
+        {
+            self.drop_facts(number, |fact| matches!(fact, Fact::Connecting(_)));
+            self.add(number, Fact::Connecting(connecting));
+            let (was, is) = (before.connecting.word(), connecting.word());
+            changed.push(format!("connecting {was} -> {is}"));
+        }
+        if let Some(sharing) = change.sharing
+            && sharing != before.sharing
+        {
+            self.drop_facts(number, |fact| matches!(fact, Fact::Sharing(_)));
+            self.add(number, Fact::Sharing(sharing));
+            changed.push(format!("sharing {} -> {}", before.sharing.word(), sharing.word()));
+        }
         if let Some(places) = change.places
             && places != before.places
         {
@@ -422,10 +454,12 @@ impl Managed {
 }
 
 /// The keys this reads: a line of one of them that cannot be read is said.
-const KNOWN: [&str; 8] = [
+const KNOWN: [&str; 10] = [
     "manager",
     "installs",
     "ai-actions",
+    "connecting",
+    "sharing",
     "places",
     "hours",
     "more-until",
@@ -559,6 +593,8 @@ mod tests {
             hours: Some(Vec::new()),
             more: None,
             ai_actions: None,
+            connecting: None,
+            sharing: None,
         };
         let said = managed.change(1002, &change);
         assert_eq!(
@@ -637,6 +673,24 @@ mod tests {
         managed.change(1002, &RulesChange { ai_actions: allowed, ..RulesChange::default() });
         assert!(managed.text().contains("1002 ai-actions later-word\n"));
         assert_eq!(managed.rules(1002).unwrap().ai_actions, AiActions::Allowed);
+    }
+
+    #[test]
+    fn connecting_and_sharing_are_allowed_without_a_line() {
+        let mut managed = Managed::parse("1002 manager 1000\n");
+        let rules = managed.rules(1002).unwrap();
+        assert_eq!((rules.connecting, rules.sharing), (Allows::Allowed, Allows::Allowed));
+        let change = RulesChange {
+            connecting: Some(Allows::Never),
+            sharing: Some(Allows::Never),
+            ..RulesChange::default()
+        };
+        let said = managed.change(1002, &change);
+        assert_eq!(said, ["connecting allowed -> never", "sharing allowed -> never"]);
+        assert!(managed.text().ends_with("1002 connecting never\n1002 sharing never\n"));
+        let rules = Managed::parse(&managed.text()).rules(1002).unwrap();
+        assert_eq!((rules.connecting, rules.sharing), (Allows::Never, Allows::Never));
+        assert!(managed.change(1002, &change).is_empty());
     }
 
     #[test]

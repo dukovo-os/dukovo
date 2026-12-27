@@ -62,6 +62,37 @@ for an app built in the tree.
 	the desktop; _command_ is a program of the terminal; _service_ runs
 	in the background; _files_ has no program, only files for others.
 
+*app* = _table_
+	What a *kind* = _"app"_ says of how it is found and used:
+
+	*keywords* = [_"word"_, ...]
+		Words that people find the app by besides its name, when they
+		type in the Super menu: at most 16 of at most 32
+		characters.
+
+	*terminal* = _true_ | _false_
+		Whether the app works in a terminal too, as a game that plays
+		in text where there is no desktop does; _false_ unless given.
+		The app's name is a command either way, the last part of its
+		ID, and its arguments and the terminal's standard input, output
+		and error are the program's. With _true_, *display* is
+		optional unless *permissions* says _need = "required"_, and
+		where it is, the install sheet says that the app works in a
+		terminal too.
+		A program that may run with no desktop asks
+		*dukui::can_show_windows* before it launches its window, and
+		answers _--help_ without one: *dukovo check* tries that
+		(*dukovo-check*(7)), and *dukovo run --text* runs it at your
+		own terminal (*dukovo*(1)). A Dukovo whose *bundle* does not
+		know the key refuses the bundle, as it refuses any manifest
+		with a field it does not know.
+
+```
+[app]
+keywords = ["snake", "maze"]
+terminal = true
+```
+
 *short_name* = _"name"_
 	What the names of the app's actions start with for AI clients, as in
 	*manifest.json*(5).
@@ -126,10 +157,32 @@ for an app built in the tree.
 	not one of them. A bundle of the kind *files* needs one with a file in
 	it, or skills.
 
+*opens* = _list_
+	The kinds of files and links the app opens, as *manifest.json*(5)
+	writes *entries.opens*. See FILES THE APP OPENS.
+
+*types* = _list_
+	The kinds of files the app brings that the system does not know, as
+	*manifest.json*(5) writes *entries.types*.
+
 *actions* = _table_
 	What the app offers AI clients that no command says: its
 	*description* for the card that grants it, its *kinds* and the
 	programs of it that are AI clients, *client*.
+
+*opens* = _list_
+	The files and links the app opens, as *manifest.json*(5) writes
+	*entries.opens*, so that people find it under *Open with*:
+
+	```
+	[[opens]]
+	types = ["text/markdown", "text/plain"]
+	role = "edit"
+	```
+
+*types* = _list_
+	The kinds of files that the app brings, as *manifest.json*(5) writes
+	*entries.types*.
 
 *provides* = _list_
 	The interfaces the app offers other bundles, as *manifest.json*(5)
@@ -169,6 +222,27 @@ network.listen = { why = "Shares a page.", ports = [8080] }
 
 An app of windows is given *display* without asking for it. Adding a
 permission in a new version asks the person again at the update.
+
+# FILES THE APP OPENS
+
+An app that says what it opens is there under *Open with*, and a person can
+have it open such files always. It asks for no permission by that: it is
+handed the files that a person opens with it, and no others.
+
+```
+[[opens]]
+types = ["text/markdown", "text/plain"]
+role = "edit"
+
+[[opens]]
+types = ["application/vnd.example.notebook"]
+role = "edit"
+
+[[types]]
+type = "application/vnd.example.notebook"
+words = "Notebook"
+endings = ["notebook"]
+```
 
 # PUBLISHING
 

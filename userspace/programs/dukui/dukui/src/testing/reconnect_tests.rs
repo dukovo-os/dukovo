@@ -5,7 +5,7 @@
 //! one, what every window comes back with on the next, and how an app that
 //! finds none ends.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dukui_platform::{Event, PlatformError, Role as Shell, WindowId};
 
@@ -151,22 +151,6 @@ fn pages() -> App {
 }
 
 impl TestApp {
-    /// The window server ends, and the app's wait finds it gone.
-    fn end_server(&mut self) {
-        self.settle();
-        let host = &mut self.engine_mut().host;
-        host.platform_mut().end_server();
-        host.wait(Instant::now()).expect("the app goes on without a window server");
-        self.settle();
-    }
-
-    /// The window server is there again, and the app finds it at its next
-    /// try, a second later.
-    fn start_server(&mut self) {
-        self.engine_mut().host.platform_mut().start_server();
-        self.elapse(Duration::from_secs(1));
-    }
-
     /// Lets `time` pass, and what a new window server says in it reach
     /// the app.
     fn elapse(&mut self, time: Duration) {
@@ -211,8 +195,8 @@ fn every_window_opens_again_with_all_it_held() {
     let before = app.platform_window();
     let line = first_line(&mut app);
 
-    app.end_server();
-    app.start_server();
+    app.end_window_server();
+    app.start_window_server();
     assert_eq!(app.windows(), 2);
     app.window(0);
     assert_ne!(app.platform_window(), before, "a window of another connection");
@@ -233,7 +217,7 @@ fn every_window_opens_again_with_all_it_held() {
 #[test]
 fn the_app_goes_on_with_no_window_server_and_tries_ever_less_often() {
     let mut app = TestApp::new(pages());
-    app.end_server();
+    app.end_window_server();
     // Commands run, and windows open, whether or not anyone sees them.
     app.send_as(Cmd::Count, crate::Origin::App);
     app.send_as(Cmd::Other, crate::Origin::App);
@@ -259,16 +243,16 @@ fn the_app_goes_on_with_no_window_server_and_tries_ever_less_often() {
 #[test]
 fn a_popup_and_what_is_held_end_with_the_connection_and_a_dialog_stays() {
     let mut app = TestApp::new(pages());
-    app.click(Role::ToggleButton, "menu");
+    app.click(Role::PopupButton, "menu");
     assert_eq!(app.surfaces().len(), 1, "the popover is open");
-    app.end_server();
-    app.start_server();
+    app.end_window_server();
+    app.start_window_server();
     assert_eq!(app.surfaces().len(), 0, "it closed, as one the person left does");
 
     app.click(Role::Button, "ask");
     let dialog = app.surfaces()[0].0;
-    app.end_server();
-    app.start_server();
+    app.end_window_server();
+    app.start_window_server();
     let surfaces = app.surfaces();
     assert_eq!(surfaces.len(), 1, "{surfaces:?}");
     assert_ne!(surfaces[0].0, dialog);
@@ -286,8 +270,8 @@ fn the_shortcuts_and_the_clipboard_are_those_of_the_new_window_server() {
     app.click(Role::TextField, "name");
     app.type_text("Plan");
     app.press("Ctrl+A Ctrl+C");
-    app.end_server();
-    app.start_server();
+    app.end_window_server();
+    app.start_window_server();
     app.press_global("Ctrl+Alt+M");
     app.find(Role::Label, "Counted 1");
     assert_eq!(app.clipboard(), None, "the copy went with the window server");
@@ -318,8 +302,8 @@ fn a_window_has_a_lasting_name_no_other_has_and_a_private_one_none() {
     let short = app.name().expect("a name");
     assert!(short.len() <= dukui_platform::NAME_MOST && !short.contains("xxx"), "{short}");
 
-    app.end_server();
-    app.start_server();
+    app.end_window_server();
+    app.start_window_server();
     assert_eq!(app.name(), Some(short));
     app.window(2);
     assert_eq!(app.name(), None);
@@ -329,7 +313,7 @@ fn a_window_has_a_lasting_name_no_other_has_and_a_private_one_none() {
 fn an_app_with_no_window_server_for_a_minute_saves_its_windows_and_ends() {
     let mut app = TestApp::new(pages());
     app.click(Role::Button, "count");
-    app.end_server();
+    app.end_window_server();
     app.elapse(Duration::from_secs(58));
     assert!(app.is_running());
     let engine = app.engine_mut();
@@ -376,15 +360,15 @@ fn a_new_window_server_is_told_the_taskbar_button_s_count_and_progress() {
     app.send_as(Cmd::Count, crate::Origin::App);
     app.settle();
 
-    app.end_server();
-    app.start_server();
+    app.end_window_server();
+    app.start_window_server();
     let window = app.platform_window();
     let platform = app.engine().host.platform();
     assert_eq!((platform.badge(), platform.on_taskbar(window).0), (1, Some(0.25)));
 
     // Counted while there is no window server to tell.
-    app.end_server();
+    app.end_window_server();
     app.send_as(Cmd::Count, crate::Origin::App);
-    app.start_server();
+    app.start_window_server();
     assert_eq!(app.engine().host.platform().badge(), 2);
 }

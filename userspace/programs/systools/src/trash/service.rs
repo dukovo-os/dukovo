@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! docd(8), as trash(1) asks it: one thing at a time, and it waits for the
-//! end. What only a person in front of a window could answer ends the work,
+//! docd(8), as trash(1) and open(1) ask it: one thing at a time, and it
+//! waits for the end. What only a person in front of a window could answer ends the work,
 //! or leaves out what it is about, and is said.
 
 use std::collections::BTreeSet;
@@ -10,6 +10,7 @@ use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 
 use file_work::allow::{self, Refused};
+use file_work::apps;
 use file_work::ask::{
     Answer, Answered, Ask, Asked, End, Hello, Refusal, Row, Say, Saying, State, Trashed, VERSION,
 };
@@ -23,7 +24,7 @@ use crate::util::{self, Fail, fail};
 type Number = u32;
 
 /// A connection to the person's docd.
-pub(super) struct Service {
+pub(crate) struct Service {
     from: BufReader<UnixStream>,
     to: UnixStream,
     next: Number,
@@ -31,10 +32,11 @@ pub(super) struct Service {
 
 impl Service {
     /// The docd of who runs this. authd starts it, if it does not run.
-    pub(super) fn connect() -> Result<Service, Fail> {
+    pub(crate) fn connect() -> Result<Service, Fail> {
         let uid = util::own_user();
         if uid == 0 {
-            return Err(fail("root has no Trash: run it as who the files belong to".into()));
+            let why = "root has no file service: run it as who the files belong to";
+            return Err(fail(why.into()));
         }
         let to = UnixStream::connect(allow::socket(uid)).map_err(|err| no_answer(&err))?;
         Service::over(to)
@@ -59,6 +61,40 @@ impl Service {
                     there.extend(group.rows);
                     if !group.more {
                         return Ok(there);
+                    }
+                }
+                Answered { id, answer: Answer::Refused(why) } if id == asked => {
+                    return Err(refused(&why));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// What docd answers to `ask`, about files and the apps that open them.
+    pub(crate) fn manage(&mut self, ask: apps::Manage) -> Result<apps::Answer, Fail> {
+        let asked = self.ask(Ask::Manage(ask))?;
+        loop {
+            match self.answer()? {
+                Answered { id, answer: Answer::App(answer) } if id == asked => return Ok(answer),
+                Answered { id, answer: Answer::Refused(why) } if id == asked => {
+                    return Err(refused(&why));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// What the apps have in their hands.
+    pub(crate) fn held(&mut self) -> Result<Vec<apps::Held>, Fail> {
+        let asked = self.ask(Ask::Manage(apps::Manage::Held { app: None }))?;
+        let mut held = Vec::new();
+        loop {
+            match self.answer()? {
+                Answered { id, answer: Answer::App(apps::Answer::Held(group)) } if id == asked => {
+                    held.extend(group.rows);
+                    if !group.more {
+                        return Ok(held);
                     }
                 }
                 Answered { id, answer: Answer::Refused(why) } if id == asked => {
@@ -136,7 +172,12 @@ impl Service {
             State::CutOff => {
                 return Err(fail("the work was cut off: Atlas can go on with it".into()));
             }
-            State::Waiting | State::Running | State::Stopping | State::Ended(_) => {}
+            // It works on no archive.
+            State::Waiting
+            | State::Running
+            | State::Stopping
+            | State::Locked { .. }
+            | State::Ended(_) => {}
         }
         Ok(())
     }
@@ -226,7 +267,7 @@ fn refused(why: &Refusal) -> Fail {
 }
 
 /// Why something was left out.
-pub(super) fn why(why: &Why) -> &str {
+pub(crate) fn why(why: &Why) -> &str {
     match why {
         Why::Denied => "permission denied",
         Why::Missing => "it is not there any more",
@@ -248,6 +289,7 @@ pub(super) fn why(why: &Why) -> &str {
         Why::DriveGone => "the drive was taken out",
         Why::ServerGone => "the other computer does not answer",
         Why::Kept(_) => "the system looks after this",
+        Why::Archive(_) => "it is an archive that cannot be unpacked",
         Why::Other(words) => words,
     }
 }

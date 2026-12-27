@@ -10,7 +10,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Instant;
-use std::{io, iter, thread};
+use std::{io, iter, mem, thread};
 
 use desktop_keys::Table;
 use dukui::prelude::*;
@@ -18,7 +18,10 @@ use dukui::shell::{
     self, EVERY_DESKTOP, How, Picture, ScreenId, ShellDesktops, ShellEvent, ShellKey, ShellKeyKind,
     ShellList, ShellLook, ShellRequest, ShellSession, state,
 };
-use dukui::{Attributes, ModelCommands, Sender};
+use dukui::{Attributes, Declare, ModelCommands, Sender};
+use file_kit::list::Item;
+use file_kit::work::{Docd, Jobs};
+use file_work::apps::With;
 use launchers::{Launcher, System};
 use settings_file::Change;
 use settings_file::desktop::{BarScreens, BarWindows, Desktop, Edge};
@@ -32,10 +35,14 @@ use window_protocols::shell::Progress;
 
 use crate::apps::{self, Apps, Follow};
 use crate::copies::Copies;
+use crate::desktop_files::{DesktopFiles, DesktopFilesCommand};
+use crate::desktop_icons::Id;
 use crate::desktop_icons::edit::Change as IconChange;
 use crate::desktop_icons::light::Light;
 use crate::desktops::Names;
-use crate::files::{self, ATLAS, Folders};
+use crate::files::by_itself::ByItself;
+use crate::files::recent::FileAct;
+use crate::files::{self, ATLAS, Folders, Lists, Opens};
 use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
@@ -51,6 +58,7 @@ use crate::session::{self, Ask};
 use crate::settings_pages::{self, Page};
 use crate::startup::{APPS_MOST, EVERY, RETURNS_WITHIN, Startup};
 use crate::steady::Steady;
+use crate::super_menu::UsedFile;
 use crate::taskbar::ink::Ink;
 use crate::taskbar::measure::{Free, Measures};
 use crate::taskbar::{self, Button, Deed, History, Press};
@@ -65,6 +73,7 @@ mod copies;
 mod desktop_icons;
 mod own;
 mod papers;
+mod phones;
 mod previews;
 mod slides;
 mod startup;
@@ -74,6 +83,8 @@ mod work;
 pub use copies::CopiesCommand;
 pub use desktop_icons::{DesktopCommand, DesktopItem};
 pub use own::{Gone, OwnCommand};
+use phones::AllPhones;
+pub use phones::PhonesCommand;
 pub use previews::PreviewCommand;
 pub use slides::SlidesCommand;
 pub use startup::StartupCommand;
@@ -182,6 +193,8 @@ pub enum DeskCommand {
     Folders(Folders),
     /// Something of the work on files, or of the room for it.
     Work(WorkCommand),
+    /// Something of the phones and cameras that are plugged in.
+    Phones(PhonesCommand),
     /// A test has the files looked at as when their change was quiet.
     #[cfg(test)]
     SettingsOnceQuiet,
@@ -240,6 +253,9 @@ pub enum DeskCommand {
     /// Do what a line of a menu asks. What opens a panel is the panels' own
     /// to do.
     Do(Action),
+    /// Have Atlas open this for something that was plugged in, behind what
+    /// the person works in.
+    OpenByItself(Opens),
     /// Draw this app's icon large.
     Enlarge(String),
     /// The pins of a list are to be these.
@@ -329,6 +345,7 @@ impl Commands for DeskCommand {
             DeskCommand::Settings => "desk.settings",
             DeskCommand::Folders(_) => "desk.folders",
             DeskCommand::Work(_) => "desk.work",
+            DeskCommand::Phones(_) => "desk.phones",
             #[cfg(test)]
             DeskCommand::SettingsOnceQuiet => "desk.settings-once-quiet",
             DeskCommand::Wallpaper(_) => "desk.wallpaper",
@@ -344,6 +361,7 @@ impl Commands for DeskCommand {
             DeskCommand::Open { .. } => "desk.open",
             DeskCommand::Show(_) => "desk.show",
             DeskCommand::Do(_) => "desk.do",
+            DeskCommand::OpenByItself(_) => "desk.open-by-itself",
             DeskCommand::Enlarge(_) => "desk.enlarge",
             DeskCommand::Pins(..) => "desk.pins",
             DeskCommand::Places(..) => "desk.places",
@@ -424,8 +442,9 @@ pub struct Desk {
     settings_looked: Option<mpsc::Sender<Waited>>,
     preferences: Preferences,
     /// Those of Atlas's list on the taskbar.
-    folders: Folders,
+    lists: Lists,
     work: Work,
+    phones: AllPhones,
     /// bundled's list, once it came, and the launchers of the person's own
     /// with what was wrong in their files.
     bundles: Option<Vec<Launcher>>,
@@ -459,7 +478,10 @@ pub struct Desk {
     screens: Vec<shell::Screen>,
     session: ShellSession,
     list: Arc<ShellList>,
+    by_itself: ByItself,
     history: History,
+    /// Raised with whatever may change what shows under the windows.
+    ground: u64,
     now: Instant,
     machine: Machine,
     /// The apps asked for, by the request's number.
@@ -544,7 +566,11 @@ impl Desk {
     #[must_use]
     pub fn new(person: Person, places: Places, follows: Follows) -> Desk {
         let personal = places.home.join(settings_file::desktop::PERSONAL);
-        let work = Work::new(person.uid);
+        let work = Work::new(match &places.docd {
+            Some(socket) => Docd::new(socket),
+            None => Docd::of(person.uid),
+        });
+        let phones = AllPhones::new(person.uid);
         let own = places.home.join(windows::PERSONAL);
         let [favorites, recent] = files::kept_in(&places.home);
         let beside = [Path::new(AUDIO), &places.windows, &own, &favorites, &recent];
@@ -582,8 +608,9 @@ impl Desk {
             follow: None,
             settings_looked: None,
             preferences,
-            folders: Folders::default(),
+            lists: Lists::default(),
             work,
+            phones,
             bundles: None,
             system,
             own: Vec::new(),
@@ -606,7 +633,9 @@ impl Desk {
             screens: Vec::new(),
             session: ShellSession::default(),
             list: Arc::default(),
+            by_itself: ByItself::default(),
             history: History::default(),
+            ground: 0,
             now,
             machine: Machine::default(),
             launches: HashMap::new(),
@@ -678,6 +707,18 @@ impl Desk {
     #[must_use]
     pub fn page(&self, id: &str) -> Option<&Page> {
         self.pages.iter().find(|page| page.id == id)
+    }
+
+    /// The connection to docd(8).
+    #[must_use]
+    pub fn docd(&self) -> &Docd {
+        self.work.docd()
+    }
+
+    /// The work that docd does.
+    #[must_use]
+    pub fn jobs(&self) -> &Jobs {
+        self.work.jobs()
     }
 
     /// What it follows.
@@ -822,10 +863,18 @@ impl Desk {
         self.update_waits
     }
 
-    /// Reads whether a system update waits.
-    fn look_for_update(&mut self) {
-        let waits = || session::update_waits(&self.places.updates);
-        self.update_waits = self.person.administrator && waits();
+    /// Reads whether a system update waits. Whether that is news.
+    fn look_for_update(&mut self) -> bool {
+        let waits = self.person.administrator && session::update_waits(&self.places.updates);
+        mem::replace(&mut self.update_waits, waits) != waits
+    }
+
+    /// A number that is another one when what shows under the windows may
+    /// be: the wallpaper, and the icons with their pictures and places. A
+    /// panel that shows only that need not follow each window and each key.
+    #[must_use]
+    pub fn ground(&self) -> u64 {
+        self.ground
     }
 
     /// The clock that spans are measured on.
@@ -860,10 +909,10 @@ impl Desk {
         named.or_else(largest).map(|screen| screen.id)
     }
 
-    /// The folders of Atlas's list on the taskbar.
+    /// What the menus of the taskbar's buttons have of files.
     #[must_use]
-    pub fn folders(&self) -> &Folders {
-        &self.folders
+    pub fn lists(&self) -> &Lists {
+        &self.lists
     }
 
     /// What the menus go by.
@@ -1011,9 +1060,12 @@ impl Desk {
     /// What the Super menu shows at `now`.
     #[must_use]
     pub fn super_menu(&self, now: DateTime) -> crate::super_menu::Model {
-        crate::super_menu::model(&crate::super_menu::Inputs {
+        let used = self.lists.recent.last().iter();
+        let used = used.map(|(item, at)| UsedFile { path: item.key.to_string(), at: *at });
+        crate::super_menu::model(crate::super_menu::Inputs {
             apps: &self.apps,
             usage: &self.usage,
+            files: used.collect(),
             settings: &self.settings().super_menu,
             person: &self.person.shown,
             folders: &self.home_folders(),
@@ -1021,6 +1073,13 @@ impl Desk {
             administrator: self.person.administrator,
             now: seconds(now),
         })
+    }
+
+    /// The file at `path` that was used last.
+    #[must_use]
+    pub fn recent_file(&self, path: &str) -> Option<&Arc<Item>> {
+        let mut last = self.lists.recent.last().iter().map(|(item, _)| item);
+        last.find(|item| *item.key == *path)
     }
 
     /// What `query` finds at `now`, in numbers with the point or comma
@@ -1072,6 +1131,7 @@ impl Desk {
                 }
             }
             ShellEvent::Windows(list) => {
+                let list = self.by_itself.calls(list, self.now);
                 self.history.windows(&list.windows, self.now);
                 let showing = |list: &ShellList| {
                     list.desktops.iter().map(|d| (d.screen, d.shown)).collect::<Vec<_>>()
@@ -1081,6 +1141,7 @@ impl Desk {
                 let went = self.papers_go(&before.desktops, cx);
                 // A desktop that comes to show may have a picture of its own.
                 if turned || went {
+                    self.ground += 1;
                     self.hang(cx);
                 }
                 self.note_open();
@@ -1202,10 +1263,30 @@ impl Desk {
         typed: &str,
         cx: &mut ModelCx<Desk>,
     ) {
-        self.launched = self.launched.wrapping_add(1);
-        self.launches.insert(self.launched, app.to_owned());
         self.history.starting(app, &self.list.windows, self.now);
         self.usage.opened(app, &self.index.typed(typed), seconds(cx.now()));
+        self.launch(app, task, folder, how, cx);
+    }
+
+    /// Has Atlas open what `opens` says, which no press or key asked for.
+    fn open_by_itself(&mut self, opens: Opens, cx: &mut ModelCx<Desk>) {
+        let (task, folder) = opens.start();
+        self.by_itself.starts(&self.list, self.now);
+        self.history.starting(ATLAS, &self.list.windows, self.now);
+        self.launch(ATLAS, task, folder, How::Quiet, cx);
+    }
+
+    /// Asks for `app` to be started, and tells the person if it is not.
+    fn launch(
+        &mut self,
+        app: &str,
+        task: Option<String>,
+        folder: Option<PathBuf>,
+        how: How,
+        cx: &mut ModelCx<Desk>,
+    ) {
+        self.launched = self.launched.wrapping_add(1);
+        self.launches.insert(self.launched, app.to_owned());
         match self.request(app, task, folder, how) {
             Ok(request) => cx.ask_shell(request),
             Err(why) => {
@@ -1238,6 +1319,7 @@ impl Desk {
             }
             Action::ClearRecent => {
                 self.usage.clear_recent();
+                self.work_command(WorkCommand::Forget(None), cx);
                 Ok(())
             }
             Action::Show(part, shown) => self.preferences.show(part, shown),
@@ -1251,6 +1333,14 @@ impl Desk {
             Action::Files(opens) => {
                 let (task, folder) = opens.start();
                 self.start_app(ATLAS, task, folder, How::Person, "", cx);
+                Ok(())
+            }
+            Action::File(FileAct::Open(path, app)) => {
+                self.work_command(WorkCommand::Open(vec![path], Some(With::of(&app))), cx);
+                Ok(())
+            }
+            Action::File(FileAct::Forget(path)) => {
+                self.work_command(WorkCommand::Forget(Some(path)), cx);
                 Ok(())
             }
             Action::Terminal(folder) => {
@@ -1282,6 +1372,7 @@ impl Desk {
             }
             // The panels open what shows these, and copy.
             Action::Details(_)
+            | Action::Found(..)
             | Action::Uninstall(_)
             | Action::AllApps
             | Action::Search
@@ -1355,8 +1446,8 @@ impl Desk {
             }
         }
         let icons = self.icon_settings().items.iter().map(|item| &item.launcher);
-        let off: Vec<String> =
-            icons.filter(|id| gone.contains(id) || removed(id)).cloned().collect();
+        let off = icons.filter(|id| gone.contains(id) || removed(id)).cloned();
+        let off: Vec<Id> = off.map(Id::App).collect();
         if !off.is_empty()
             && let Err(why) = self.preferences.change_icons(IconChange::Remove(off, Vec::new()))
         {
@@ -1687,17 +1778,49 @@ impl Desk {
     }
 }
 
+/// Whether `command` may change what shows under the windows
+/// ([`Desk::ground`]). Those that cannot are the ones that come with each
+/// window, each key, each panel and each minute.
+fn may_change_the_ground(command: &DeskCommand) -> bool {
+    !matches!(
+        command,
+        DeskCommand::Told(ShellEvent::Windows(_) | ShellEvent::Key(_) | ShellEvent::Caret(_))
+            | DeskCommand::View(_)
+            | DeskCommand::Preview(_)
+            | DeskCommand::Opened(_)
+            | DeskCommand::Closed(_)
+            | DeskCommand::Look
+            | DeskCommand::Machine(_)
+            | DeskCommand::Keep
+            | DeskCommand::Kept(Ok(()))
+    )
+}
+
 impl Model for Desk {
     type Command = DeskCommand;
+
+    fn declare(d: &mut Declare<Desk>) {
+        d.reports_touched();
+    }
 
     fn start(&self, cx: &mut ModelCx<Desk>) {
         cx.run_next(DeskCommand::Begin);
     }
 
     fn run(&mut self, command: DeskCommand, cx: &mut ModelCx<Desk>) {
+        // Most minutes the battery, the network and the volume are as they
+        // were, and no panel is described again for that.
+        if matches!(&command, DeskCommand::Machine(machine) if *machine == self.machine) {
+            return;
+        }
         self.now = self.clock.steady.now();
+        if may_change_the_ground(&command) {
+            self.ground += 1;
+        }
         self.clock.wall = cx.now();
-        self.follow_copies(cx.now());
+        if self.follow_copies(cx.now()) || !matches!(command, DeskCommand::Look) {
+            cx.touched_all();
+        }
         match command {
             DeskCommand::Begin => {
                 if let Err(why) = self.begin(cx) {
@@ -1707,15 +1830,15 @@ impl Model for Desk {
                 }
             }
             DeskCommand::Told(event) => self.told(event, cx),
-            DeskCommand::Apps(Ok(list)) => {
+            DeskCommand::Apps(list) => {
                 self.apps_listed = true;
-                self.listed(list, cx);
+                match list {
+                    Ok(list) => self.listed(list, cx),
+                    Err(why) => log::say(&why),
+                }
+                cx.send(&Shared::<DesktopFiles>::of_app(), DesktopFilesCommand::AppsChanged);
             }
             DeskCommand::ListLate => self.list_late = true,
-            DeskCommand::Apps(Err(why)) => {
-                self.apps_listed = true;
-                log::say(&why);
-            }
             DeskCommand::Pages(Ok(pages)) => {
                 self.pages = pages;
                 self.index_pages();
@@ -1737,14 +1860,17 @@ impl Model for Desk {
                 let later = monotonic_ns().saturating_add(60_000_000_000);
                 self.look_at_settings(later, cx);
             }
-            DeskCommand::Folders(folders) => self.folders = folders,
+            DeskCommand::Folders(folders) => self.lists.folders = folders,
             DeskCommand::Work(command) => self.work_command(command, cx),
+            DeskCommand::Phones(command) => self.phones_command(command, cx),
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
             DeskCommand::Slides(command) => self.slides_command(command, cx),
             DeskCommand::Look => {
-                self.look_for_update();
+                if self.look_for_update() {
+                    cx.touched_all();
+                }
                 if let Follows::Nothing(machine) = &self.follows {
-                    self.machine = Machine::clone(machine);
+                    cx.run_next(DeskCommand::Machine(Machine::clone(machine)));
                 } else {
                     cx.spawn_blocking(Machine::read, DeskCommand::Machine).latest("machine");
                 }
@@ -1771,6 +1897,7 @@ impl Model for Desk {
             }
             DeskCommand::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
             DeskCommand::Do(action) => self.act(action, cx),
+            DeskCommand::OpenByItself(opens) => self.open_by_itself(opens, cx),
             DeskCommand::Enlarge(id) => {
                 if let Some(work) = self.icons.enlarge(&id, &self.places.bundled) {
                     cx.spawn_blocking(|| work.draw(), DeskCommand::Icons);
@@ -1861,11 +1988,15 @@ impl Model for Desk {
         let times = [self.previews.due(), self.strip.due()];
         let previews =
             times.into_iter().flatten().min().map(|due| self.clock.time_of(due, self.now));
-        let [work, waits, room] = self.work_subscriptions();
+        let [work, starts, waits, room] = self.work_subscriptions();
+        let [phones, told] = self.phones_subscriptions();
         subscriptions![
             work,
+            starts,
             waits,
             room,
+            phones,
+            told,
             previews.map(|due| at(due, |_| DeskCommand::Preview(PreviewCommand::Due))),
             shell::events(DeskCommand::Told),
             system::events(|_| DeskCommand::Look),
@@ -1961,6 +2092,9 @@ mod tests {
             bundled: nowhere.clone(),
             sessiond: nowhere.clone(),
             notifyd: None,
+            docd: Some(nowhere.clone()),
+            findd: None,
+            drives: nowhere.clone(),
             programs: Vec::new(),
             commands: nowhere,
             runtime: None,
@@ -1992,6 +2126,14 @@ mod tests {
         list.windows.push(over);
         desk.list = Arc::new(list);
         assert!(!desk.shows_busy(), "its taskbar is under a window");
+    }
+
+    #[test]
+    fn a_minute_leaves_what_is_under_the_windows_as_it_is() {
+        for command in [DeskCommand::Look, DeskCommand::Machine(Machine::default())] {
+            assert!(!may_change_the_ground(&command), "{command:?}");
+        }
+        assert!(may_change_the_ground(&DeskCommand::Settings));
     }
 
     #[test]

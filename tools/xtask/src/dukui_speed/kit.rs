@@ -24,18 +24,19 @@ const MEASURED_TARGET: &str = "programs-measured";
 const PACKAGE: &str = "dukui-speed";
 
 /// The programs of the system that some rows have, in both sorts: Atlas with
-/// the docd it works with, and the desktop. They have the parts of DukUI that
+/// the docd and the findd it works with, and the desktop. They have the parts of DukUI that
 /// only a desktop uses, so they are built after the apps, which are not to
 /// carry them.
-const OF_THE_DESKTOP: [&str; 3] = ["speed-atlas", "speed-desktop", "speed-docd"];
+const OF_THE_DESKTOP: [&str; 4] = ["speed-atlas", "speed-desktop", "speed-docd", "speed-findd"];
 const THEIR_FEATURES: &str = "dukui-speed/atlas,dukui-speed/desktop";
 
 /// The apps, in both sorts.
-const APPS: [&str; 9] = [
+const APPS: [&str; 10] = [
     "speed-canvas",
     "speed-clock",
     "speed-counter",
     "speed-editor",
+    "speed-game",
     "speed-motion",
     "speed-notes",
     "speed-pictures",

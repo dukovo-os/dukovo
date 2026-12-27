@@ -48,7 +48,9 @@ fn replaces(event: &Event, told: &Event) -> bool {
         | (Event::Timing { window, .. }, Event::Timing { window: of, .. })
         | (Event::Placed { window, .. }, Event::Placed { window: of, .. })
         | (Event::TreeWanted { window, .. }, Event::TreeWanted { window: of, .. }) => window == of,
-        (Event::Look(_), Event::Look(_)) | (Event::Clipboard(_), Event::Clipboard(_)) => true,
+        (Event::Look(_), Event::Look(_))
+        | (Event::KeyPrints(_), Event::KeyPrints(_))
+        | (Event::Clipboard(_), Event::Clipboard(_)) => true,
         _ => false,
     }
 }

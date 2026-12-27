@@ -35,9 +35,9 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle feed* _folder_ [_file_*.dkv*...] [*--key* _secret-key-file_] [*--days* _n_]
 
-*bundle install* _file_*.dkv* [*--unsigned*] [*--for-everyone*] [*--yes*]
+*bundle install* _file_*.dkv* [*--unsigned* | *--sha256* _hex_] [*--for-everyone*] [*--yes*]
 
-*bundle install* _address_ [*--for-everyone*] [*--yes*]
+*bundle install* _address_ [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
 
 *bundle install* _id_ [*--from* _catalog_] [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
 
@@ -148,7 +148,9 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	runs from its developer's folder (DEVELOPING).
 	What the bundle offers AI clients, its *actions*, is held to the
 	rules of *manifest.json*(5), with a line for each of the first 20
-	problems. It prints _file_*: ok:* _id_ _version_ when all is well,
+	problems. What its apps open is compared with the system's list of
+	kinds of files (*types*(5)): it brings none that the list has, and
+	opens none that runs. It prints _file_*: ok:* _id_ _version_ when all is well,
 	and exits with 1 when anything is wrong.
 
 *schema*
@@ -269,7 +271,7 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	holds one line, at most 200 bytes, that computers show with the
 	update as why it was built again.
 
-*install* _file_*.dkv* [*--unsigned*] [*--for-everyone*] [*--yes*]
+*install* _file_*.dkv* [*--unsigned* | *--sha256* _hex_] [*--for-everyone*] [*--yes*]
 	Installs the bundle for you, in your _applications_ folder, or with
 	*--for-everyone*, which only an administrator may, through
 	*elevate*(8), in _/applications_. *bundled*(8) unpacks and checks it,
@@ -291,9 +293,13 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	at their first call. A bundle whose manifest needs a newer release
 	than this computer runs (*requires_os*, *manifest.json*(5)) is
 	refused, saying which. A file with no signature is refused, unless
-	*--unsigned* says to install it anyway (UNSIGNED BUNDLES).
+	*--unsigned* says to install it anyway (UNSIGNED BUNDLES). With
+	*--sha256*, only a file whose SHA-256 is _hex_, 64 hexadecimal
+	digits, installs: whoever showed a sheet of the file and then asks an
+	administrator installs what was shown, and not what took its place
+	since.
 
-*install* _address_ [*--for-everyone*] [*--yes*]
+*install* _address_ [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
 	Fetches a bundle's file from its publisher's own page, such as
 	_https://alex.example.org/notes/notes.dkv_, and installs it as a
 	file. Only an address that begins with _https://_ is taken: the key is
@@ -563,7 +569,7 @@ out; with *network.listen*, to listen on those ports, out of those you
 may (from 1024 for anyone but an administrator); and without either, no
 network at all, so it cannot make a socket. Its environment is clean:
 *HOME*, *USER*, *LOGNAME*, *PATH*=_/system/commands_, *TERM*, and your
-*LANG*, *LC\_\** and *TZ*, and for a program with a desktop
+*LANG*, *LC\_\**, *TZ* and *NO_COLOR*, and for a program with a desktop
 *WAYLAND_DISPLAY* and *XDG_RUNTIME_DIR* (PERMISSIONS). Its descriptors
 0 to 2 are yours; bundle waits for it and exits with its status.
 

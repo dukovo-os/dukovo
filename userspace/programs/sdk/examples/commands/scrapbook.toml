@@ -1,0 +1,9 @@
+format = 1
+prefix = "scrapbook"
+
+[commands.date-first]
+description = "Dates the first page."
+
+[internal.put]
+args = [{ name = "value", type = "string" }]
+value = "value"

@@ -19,7 +19,9 @@ use super::past::Asked;
 use super::told::{HEARS, Told};
 use super::{APP_NAME, App, Folders, checked_bundle, logged, name_in, opening_title};
 use crate::about::Facts;
+use crate::context;
 use crate::error::{Error, Result};
+use crate::file::service::Service;
 use crate::host::first::FirstFrame;
 use crate::host::{AppHost, OwnWindows};
 use crate::i18n::{Catalog, Translations};
@@ -29,6 +31,7 @@ use crate::launch::{self, Request};
 use crate::log;
 use crate::notification::Outbox;
 use crate::rng::Rng;
+use crate::stored::store::OWN;
 use crate::window_tree::env::Shared;
 use crate::{DateTime, Text};
 
@@ -67,7 +70,7 @@ pub(super) fn run(mut app: App) -> Result {
     if Asked::is_past() {
         return run_past(app, windows, catalog, bundle);
     }
-    let serving = match joined(&id, &request) {
+    let serving = match joined(&id, &request, in_bundle) {
         Ok(Some(Joined::HandedOver)) => return Ok(()),
         Ok(Some(Joined::App(serving))) => Some(serving),
         Ok(None) => None,
@@ -80,9 +83,10 @@ pub(super) fn run(mut app: App) -> Result {
     let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
     let mut host = app.host(platform, folders, catalog, bundle.clone())?;
     if past.records() {
+        crate::game::replay::write_in(data.join(OWN));
         host.shows_beside(Copies::of_this_program(&data, host.waker(), None));
     }
-    past.opens(&mut host, windows, request).map_err(|error| desktop_error(&id, &error))?;
+    past.opens(&mut host, windows, request.told()).map_err(|error| desktop_error(&id, &error))?;
     host.send_notifications(Outbox::to_notifyd());
     host.serve(serving);
     if std::env::var_os(TELL).is_some_and(|tell| tell == "1") {
@@ -159,7 +163,12 @@ impl App {
     ) -> Result<AppHost<Wayland>> {
         let id = self.id.clone();
         let image_cache = self.image_cache;
-        let runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
+        let mut runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
+        let service = Service::of_the_person();
+        if let Some(desk) = context::desk() {
+            desk.keep_with(service.as_ref());
+        }
+        runtime.hand_over_by(service);
         let options = WindowOptions {
             title: opening_title(&id, &catalog),
             app_id: id.clone(),
@@ -202,6 +211,7 @@ fn run_developed(
     host.run_with(|host| {
         match Told::take() {
             Some(Told::End) => {
+                host.games_leave();
                 past.leave(host);
                 return false;
             }
@@ -235,9 +245,12 @@ fn start_again(in_bundle: bool) {
 /// Finds out whether this process is the app `id`, or hands `request` to
 /// the one that is. None where nothing can tell, as outside a session: the
 /// app then runs beside any other of its ID.
-fn joined(id: &str, request: &Request) -> std::io::Result<Option<Joined>> {
+fn joined(id: &str, request: &Request, in_bundle: bool) -> std::io::Result<Option<Joined>> {
+    let service = single::Service::of(in_bundle);
     match single::folder() {
-        Ok(Some(folder)) => single::join(&folder, id, request, single::PATIENCE).map(Some),
+        Ok(Some(folder)) => {
+            single::join(&folder, id, request, &service, single::PATIENCE).map(Some)
+        }
         Ok(None) => Ok(None),
         Err(error) => {
             log::info(format_args!("the app cannot tell whether it runs already: {error}"));

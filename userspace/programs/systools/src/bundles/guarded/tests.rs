@@ -97,6 +97,16 @@ fn plain(name: &str) -> Users {
 }
 
 #[test]
+fn every_place_that_docd_keeps_as_it_is_is_kept_here_too() {
+    let of = |settings: bool| {
+        let places = PLACES.iter().filter(|(_, kind)| (*kind == Kind::Settings) == settings);
+        places.map(|(place, _)| *place).collect::<Vec<_>>()
+    };
+    assert_eq!(of(true), launchers::trusted::SETTINGS);
+    assert_eq!(of(false), launchers::trusted::FOLDERS);
+}
+
+#[test]
 fn each_place_is_read_alone_and_each_folder_on_the_way_is_a_name_of_the_views() {
     let users = plain("plain");
     users.file(".config/notes.toml");

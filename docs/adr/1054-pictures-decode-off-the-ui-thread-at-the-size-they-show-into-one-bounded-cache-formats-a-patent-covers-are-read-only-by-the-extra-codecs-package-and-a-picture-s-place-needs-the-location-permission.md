@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1054. Pictures decode off the UI thread at the size they show into one bounded cache, formats a patent covers are read only by the extra codecs package, and a picture's place needs the Location permission
 
-- Status: Accepted; built in part: pictures from the bundle and held by the app, the decoders for PNG, JPEG, GIF, WebP and SVG, decoding at the size shown, the cache, animated pictures and encoding (Phase 23a, 4b-3). Pictures from files wait for the windows pull request (5a), the trim of the cache when memory is low for the subscriptions pull request (5b), metadata and the other formats for Phase 26, and pictures from the web for Phase 27
+- Status: Accepted; built in part: pictures from the bundle and held by the app, the decoders for PNG, JPEG, GIF, WebP, SVG, TIFF, BMP, ICO and QOI, decoding at the size shown, the cache, animated pictures and encoding (Phase 23a, 4b-3). Pictures from files wait for the windows pull request (5a), the trim of the cache when memory is low for the subscriptions pull request (5b), metadata and the formats that need the extra codecs or the media service for Phase 26, and pictures from the web for Phase 27
 - Date: 2026-12-21
 
 ## Context
@@ -49,9 +49,31 @@ lived for years, so each one is written in safe Rust or sandboxed.
   features, which hold its only `unsafe`) reads JPEG, `gif` reads GIF,
   `image-webp` reads lossy and lossless WebP with its animation, and
   `resvg` draws SVG with no scripts, no animation and no reference to
-  another file, font or address. A photo's orientation comes from a small
-  reader of DukUI's own that reads the orientation tag of the first Exif
-  directory and nothing else. A picture keeps its color profile, an ICC
+  another file, font or address. `tiff` reads the first page of a TIFF, a
+  strip or a tile at a time, each made RGBA at once. JPEG inside TIFF is
+  read by `zune-jpeg` as it is, not through `tiff`'s feature, which would
+  turn its SIMD on, and CCITT group 3 by `fax`; the old JPEG compression
+  is not read. `tiff`'s only `unsafe` is four casts that give whole numbers
+  as bytes, and `half`, which it takes for 16-bit floating point numbers,
+  has `unsafe` for the processor's conversions. A TIFF may be given as a
+  file instead of its bytes (`decode_tiff_within`, `probe_tiff`), with the
+  most bytes to take for its pixels and for the strip or tile being read,
+  so that a file larger than memory can be shown; file-worker(8) reads it
+  so. BMP, ICO and CUR, and QOI have
+  readers of DukUI's own. An ICO gives the smallest of its pictures that
+  covers the box, else its largest, and a header gives the largest's size.
+  A photo's orientation comes from a small reader of DukUI's own that
+  reads the orientation tag of the first Exif directory and nothing else,
+  and a TIFF's from that tag of its page. A decoder is safe Rust or
+  sandboxed: `jxl`, which reads JPEG XL, has `unsafe` code in how it holds
+  pixels, so no app reads such a file within itself. Only file-worker(8)
+  does, inside its walls, and only where its memory holds what a pixel was
+  measured to take (6 bytes, 9 with alpha, 24 of an animation, whose
+  frames it shows). A lossless picture of more than 32 million pixels is
+  refused too, as reading it takes longer than the program has. The other
+  pictures are refused the same way, by what a pixel of their kind takes:
+  a progressive JPEG 10 bytes and a WebP 5 or 8, so that the largest of
+  those are said to be too large rather than end the program. A picture keeps its color profile, an ICC
   profile or CICP code points, and is converted when it is drawn. A
   profile the converter cannot read is drawn as sRGB. `zune-jpeg` has no
   scaled decoding, so a JPEG is decoded whole and scaled down on the CPU
@@ -67,10 +89,14 @@ lived for years, so each one is written in safe Rust or sandboxed.
   decoded) with each side at most 65,535, and an animation's canvas at
   most 16 megapixels, since each frame decoded ahead is a picture of that
   size; a larger animation shows its first frame as a still picture, and
-  a GIF of one frame has a still picture's limit. Each WebP frame's own
+  a GIF of one frame has a still picture's limit. A TIFF page is held as
+  its RGBA and one strip or tile beside it, so its depth does not limit its
+  pixels; a page that is one strip or tile is decoded into the place of its
+  pixels. Each WebP frame's own
   header must give the size of its place on the canvas, before the
   decoder makes a buffer of that size. An ICC profile of more than 4 MiB
-  is dropped and the picture drawn as sRGB: a WebP's is not read, and a
+  is dropped and the picture drawn as sRGB: a WebP's, a TIFF's and a BMP's
+  is not read, and a
   PNG's is inflated within a budget of 9 MiB. A WebP's Exif is read
   only up to 64 KiB, and neither is read past the end of the file. An SVG
   has no pixels of its own, so past the pixel cap it is drawn smaller
@@ -173,5 +199,5 @@ lived for years, so each one is written in safe Rust or sandboxed.
   fetch, so apps cannot show either yet.
 - A decoder with a memory-safety bug is the app's bug, not the system's,
   for the formats read in the app, and is fixed by updating the crate.
-- The decoders add `png`, `zune-jpeg`, `gif`, `image-webp` and `resvg`
-  to every DukUI app, all under MIT or Apache-2.0 licenses.
+- The decoders add `png`, `zune-jpeg`, `gif`, `image-webp`, `resvg`
+  and `tiff` to every DukUI app, all under MIT or Apache-2.0 licenses.

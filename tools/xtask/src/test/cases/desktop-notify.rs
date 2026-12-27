@@ -21,7 +21,7 @@
 use resvg::tiny_skia::{Color, Pixmap};
 
 use super::super::*;
-use super::desktop_games::{pixels_in, shown};
+use super::games_play::{pixels_in, shown};
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::desktop_terminal::window_shows;
 use super::desktop_windows::{CARD_AND_TABLET, SCREEN, click, point};

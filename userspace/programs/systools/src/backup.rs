@@ -300,7 +300,7 @@ impl Destination {
     /// apps installed for everyone (ADR 0464).
     fn places(&self) -> Result<Vec<String>, Fail> {
         if self.places.is_empty() {
-            let mut places = snap::Settings::read()?.places;
+            let mut places = snap::settings()?.places;
             if !places.iter().any(|p| p == APPLICATIONS) {
                 places.push(APPLICATIONS.into());
             }
@@ -2326,7 +2326,7 @@ fn restore(ask: &Restore, out: &mut dyn Write) -> Result<(), Fail> {
 /// The place here whose backups go in the folder `folder`, among snap's
 /// and the apps'.
 fn local_place(folder: &str) -> Option<Backed> {
-    let mut paths = snap::Settings::read().ok()?.places;
+    let mut paths = file_versions::Settings::read().ok()?.places;
     paths.push(APPLICATIONS.into());
     paths.into_iter().find_map(|p| Backed::new(&p).ok().filter(|b| b.folder == folder))
 }

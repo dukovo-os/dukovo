@@ -29,6 +29,11 @@ use notifications::{
 use serde_json::{Value, json};
 use settings_file::before::Kept;
 
+mod defaults;
+mod documents;
+mod drives;
+mod search;
+mod shared;
 mod storage;
 
 use crate::app;
@@ -331,7 +336,7 @@ fn the_pages_as_the_drawings_have_them() {
     stage.app.check_accessibility();
     stage.app.resize(640, 480);
     stage.app.snapshot("super-menu-narrow");
-    stage.app.click(Role::ToggleButton, "Pages");
+    stage.app.click(Role::PopupButton, "Pages");
     stage.app.settle();
     stage.app.snapshot("tree-narrow");
     stage.go("Taskbar");
@@ -2931,7 +2936,7 @@ fn a_box_puts_an_icon_last_or_takes_it_off_and_the_others_keep_place_and_name() 
     stage.app.settle();
     assert_eq!(stage.folder.has(items), Some(json!([shell, help])));
     // What the person made stays when the page is put back.
-    stage.app.click(Role::CheckBox, "Open with one press");
+    stage.app.click(Role::CheckBox, "Open with one press, here and in Atlas");
     stage.app.settle();
     stage.app.click(Role::Link, "Put this page back as it was built");
     stage.app.settle();
@@ -3223,7 +3228,7 @@ fn a_new_window_of_atlas_shows_a_folder_that_was_chosen() {
     stage.app.click(Role::RadioButton, "One press");
     stage.app.click(Role::RadioButton, "1,024s (MiB)");
     stage.app.settle();
-    assert_eq!(stage.folder.has(Key::Files("one_press")), Some(json!(true)));
+    assert_eq!(stage.folder.has(Key::Desktop("icons.one_press")), Some(json!(true)));
     assert_eq!(stage.folder.has(Key::Files("units")), Some(json!(1024)));
 }
 

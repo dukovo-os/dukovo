@@ -12,7 +12,8 @@ use std::rc::Rc;
 use dukui_render::geometry::{Rect, Size};
 
 use crate::access::{self, Role};
-use crate::controls::{password_field, slider, text, toggle};
+use crate::controls::golden::sheets;
+use crate::controls::{form_row, labeled, password_field, slider, text, toggle};
 use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::render::Painter;
 use crate::testing::TestApp;
@@ -246,6 +247,18 @@ fn a_field_nobody_names_fails_the_accessibility_check() {
 }
 
 #[test]
+fn words_that_are_no_control_stand_in_the_forms_columns() {
+    let mut app = showing(|| {
+        let first = labeled(Text::verbatim("First press"), text(Text::verbatim("Opens")));
+        form![choice("Name"), first]
+    });
+    let column = edges(&mut app, Role::ComboBox, "Name")[0];
+    assert_eq!(edges(&mut app, Role::Label, "First press")[0], 0);
+    assert_eq!(edges(&mut app, Role::Label, "Opens")[0], column);
+    app.check_accessibility();
+}
+
+#[test]
 fn a_section_shares_the_forms_column_of_labels() {
     let mut app = showing(account);
     let above = edges(&mut app, Role::ComboBox, "Time zone")[0];
@@ -472,4 +485,40 @@ fn a_control_with_a_context_menu_keeps_its_label_in_a_form() {
         form![choice("Name").context_menu(menu)]
     });
     app.expect(Role::Label, "Name");
+}
+
+fn with_a_button() -> Element<Prefs> {
+    let save = crate::button(Prefs::Admin(true)).accessible_name(Text::verbatim("Administrator"));
+    form![choice("Time zone"), form_row(choice("Name"), save)]
+}
+
+#[test]
+fn a_control_with_another_beside_it_keeps_its_label_and_the_columns() {
+    let mut app = showing(with_a_button);
+    let above = edges(&mut app, Role::ComboBox, "Time zone");
+    let first = edges(&mut app, Role::ComboBox, "Name");
+    assert_eq!(first[0], above[0], "in the column of the controls");
+    let label = edges(&mut app, Role::Label, "Name");
+    assert_eq!(label[0], 0, "with its label in the column of the labels");
+    let button = edges(&mut app, Role::Button, "Administrator");
+    assert!(button[0] > first[2] && button[1] < first[3], "beside it: {button:?} {first:?}");
+    let named = app.find(Role::Label, "Name").id();
+    let id = app.find(Role::ComboBox, "Name").id();
+    let node = app.tree().node(id).expect("the control is in the tree");
+    assert_eq!(node.relations.labeled_by, [named]);
+    app.check_accessibility();
+}
+
+#[test]
+fn a_form_with_each_kind_of_row_in_its_variants() {
+    let said = Text::verbatim;
+    let view: Element<Prefs> = form![
+        password_field(&Secret::default(), Prefs::Code).accessible_name(said("Key")),
+        form_row(slider(0.4, Prefs::Volume).range(0.0..=1.0), crate::button(Prefs::Admin(true))),
+        labeled(said("Folder"), text(said("Documents"))),
+        section![said("Sharing"), toggle(true, Prefs::Admin)],
+    ]
+    .padding(10.0)
+    .into_element();
+    sheets("form", Size::new(480.0, 190.0), &view);
 }

@@ -73,6 +73,14 @@ impl Request {
         Request { opened, token, by: Origin::Person, quiet }
     }
 
+    /// This request, for the process that opens its files: with where each
+    /// is for the person, and whether the app may change it
+    /// ([`FileRef::told`]).
+    pub(crate) fn told(mut self) -> Request {
+        self.opened.files = FileRef::told(std::mem::take(&mut self.opened.files));
+        self
+    }
+
     /// On whose behalf the app's window comes forward for it, if anyone
     /// said.
     pub(crate) fn claim(&self) -> Option<Claim> {
@@ -96,7 +104,7 @@ pub(crate) fn own_arguments() -> Vec<OsString> {
 /// is a link; and the rest are files that are not there, which the app
 /// finds as it reads them, or makes. An argument that begins with `-` is
 /// the app's own to read, up to a `--`.
-fn opened(arguments: impl Iterator<Item = OsString>) -> Opened {
+pub(crate) fn opened(arguments: impl Iterator<Item = OsString>) -> Opened {
     let mut opened = Opened::default();
     let mut only_names = false;
     for argument in arguments {

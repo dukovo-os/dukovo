@@ -11,6 +11,7 @@ use std::time::Duration;
 use super::TestApp;
 use crate::access::Role;
 use crate::element::IntoElement;
+use crate::layout::Length;
 use crate::{
     Attributes, Commands, Component, Cx, Element, Part, SetsValue, Text, button, col, dialog, list,
     part, text, text_field,
@@ -285,4 +286,26 @@ fn a_part_ends_with_the_dialog_it_was_in() {
         take_trace(),
         ["holder.open", "form started", "holder.close", "holder.open", "form started"]
     );
+}
+
+/// A dialog 300 points wide of a short text over what fills the width.
+struct Wide;
+
+impl Component for Wide {
+    type Command = SheetCommand;
+
+    fn view(&self) -> Element<SheetCommand> {
+        let content =
+            col![text(Text::verbatim("A")), button(SheetCommand::Pick).width(Length::Fill)];
+        text(Text::verbatim("Wide")).dialog(Some(dialog(content).width(300.0)))
+    }
+
+    fn run(&mut self, _: SheetCommand, _cx: &mut Cx<Wide>) {}
+}
+
+#[test]
+fn the_content_of_a_dialog_is_as_wide_as_the_dialog() {
+    let mut app = TestApp::showing(Wide);
+    let button = app.find(Role::Button, "Pick").place().unwrap();
+    assert_eq!(button[2], 300, "{button:?}");
 }

@@ -23,8 +23,11 @@
 //! `Around::refusal`.
 
 mod around;
+mod chooser;
+mod desktop;
 pub mod edited;
 pub mod made;
+pub mod shown;
 pub mod templates;
 #[cfg(test)]
 mod tests;
@@ -33,9 +36,10 @@ use dukui::{Standard, Text, t};
 use settings_file::files::Look;
 
 pub use around::{Around, Goal};
-pub use templates::{Template, folder as templates_folder, own_templates};
+pub use templates::{Template, made_folder as made_templates_folder, own_templates};
 
 use crate::order::{Column, Groups};
+use crate::phones::words::Action;
 
 /// Writes [`Does`] with the ID, the picture and the keys of what has no
 /// more to say than that.
@@ -63,9 +67,26 @@ macro_rules! does {
             ShowColumn(Column),
             /// Goes to the folder with this path.
             Go(String),
+            /// Opens what is chosen with this app, by its launcher.
+            OpenWith(String),
         }
 
         impl Does {
+            /// The keys that a menu shows for it: the first of its own, and
+            /// in the menu of a drop those that do the same while they are
+            /// held in a drag with the first button, which is the shorter
+            /// way.
+            #[must_use]
+            pub fn key_shown(&self) -> Option<&'static str> {
+                match self {
+                    Does::DropCopy => Some("Ctrl"),
+                    Does::DropMove => Some("Shift"),
+                    Does::DropLink => Some("Ctrl+Shift"),
+                    Does::NeverMind => Some("Escape"),
+                    does => does.keys().first().copied(),
+                }
+            }
+
             /// The line's name in the settings, which never changes. Lines
             /// that differ only in a folder, a column or a view have one.
             #[must_use]
@@ -80,6 +101,7 @@ macro_rules! does {
                     Does::Group(_) => "group",
                     Does::ShowColumn(_) => "column",
                     Does::Go(_) => "go",
+                    Does::OpenWith(_) => "open-with",
                 }
             }
 
@@ -98,6 +120,7 @@ macro_rules! does {
                     Does::Group(_) => "files.group",
                     Does::ShowColumn(_) => "files.column",
                     Does::Go(_) => "files.go",
+                    Does::OpenWith(_) => "files.open-with",
                 }
             }
 
@@ -112,7 +135,8 @@ macro_rules! does {
                     | Does::Sort(_)
                     | Does::Down(_)
                     | Does::Group(_)
-                    | Does::ShowColumn(_) => None,
+                    | Does::ShowColumn(_)
+                    | Does::OpenWith(_) => None,
                 }
             }
 
@@ -169,9 +193,31 @@ does! {
     Home, "home", Some("go-home"), ["Alt+Home"];
     /// Turns the address into a field with the path.
     EditPath, "edit-path", None, ["Ctrl+L", "F4"];
+    /// Goes to the field for what to look for.
+    Search, "search", Some("edit-find"), ["Ctrl+F", "F3"];
 
     /// Opens what is chosen.
     Open, "open", Some("document-open"), ["Enter"];
+    /// Shows what is in the files that are chosen, one after the other.
+    Preview, "preview", None, ["Space"];
+    /// Asks for the app that is to open what is chosen.
+    OpenWithOther, "open-with-other", None, [];
+    /// Shows what would be installed, and installs it.
+    Install, "install", Some("package-x-bundle"), [];
+    /// Unpacks the archive into the folder it is in.
+    ExtractHere, "extract-here", Some("package-x-generic"), [];
+    /// Unpacks the archive into a folder that a window asks for.
+    ExtractTo, "extract-to", None, [];
+    /// Packs what is chosen into an archive, after a window asked how.
+    Compress, "compress", Some("package-x-generic"), [];
+    /// Shares the folder with people here or on the network.
+    Share, "share", Some("share"), [];
+    /// Shares it with people of this computer.
+    ShareWithPeople, "share-with-people", Some("system-users"), [];
+    /// Shares it with computers on the network.
+    ShareOnNetwork, "share-on-network", Some("network-workgroup"), [];
+    /// Shows the file or the folder as it was before.
+    EarlierVersions, "previous-versions", Some("clock"), [];
     /// Opens the folder in a new tab.
     OpenInTab, "open-in-tab", None, ["Ctrl+Enter"];
     /// Opens the folder in a new window.
@@ -180,8 +226,14 @@ does! {
     OpenBeside, "open-beside", None, [];
     /// Opens the folder that the file is in, with the file chosen.
     OpenItsFolder, "open-its-folder", Some("folder-open"), [];
+    /// Takes what is chosen off the list of recent files.
+    TakeOffList, "take-off-list", None, [];
+    /// Forgets which files were opened lately.
+    ClearList, "clear-list", None, [];
     /// Opens a terminal in the folder.
     OpenInTerminal, "open-in-terminal", Some("utilities-terminal"), [];
+    /// Has the desktop show the picture behind the windows.
+    Wallpaper, "wallpaper", Some("image-x-generic"), [];
     /// Runs the program or script.
     Run, "run", Some("utilities-terminal"), [];
     /// Opens the folder of an app and does not start it.
@@ -271,6 +323,10 @@ does! {
     Sidebar, "sidebar", None, ["F9"];
     /// Shows or hides the pane with what is known of a file.
     Details, "details", None, ["Ctrl+Shift+D"];
+    /// Shows or hides the pane with what is in a file.
+    PreviewPane, "preview-pane", None, ["F7"];
+    /// Shows or hides the row of recent files above the home folder.
+    RecentRow, "recent-row", None, [];
     /// Shows two folders side by side, or one again.
     TwoSides, "two-sides", None, ["Ctrl+\\"];
     /// Goes to the other side.
@@ -299,6 +355,22 @@ does! {
     RenameDrive, "rename-drive", Some("edit-rename"), [];
     /// Opens the drive with its largest folders first.
     WhatUsesSpace, "what-uses-space", None, [];
+    /// Shows the photos of the phone by day, to bring some in.
+    BringIn, "bring-in", Some("camera-photo"), [];
+    /// Lets go of the phone, so that it can be unplugged, or of the place on
+    /// another computer.
+    Disconnect, "disconnect", Some("media-eject"), [];
+
+    /// Asks for the address of a folder on another computer.
+    Connect, "connect", Some("network-workgroup"), ["Ctrl+Shift+K"];
+    /// Has the place on another computer there again after the next sign-in.
+    KeepPlace, "keep-place", Some("starred"), [];
+    /// Leaves the place on another computer, and forgets its password.
+    Forget, "forget", Some("list-remove"), [];
+    /// Copies the address that other computers know it by.
+    CopyAddress, "copy-address", Some("edit-copy"), [];
+    /// Looks for the largest files in the folder and below.
+    LargestFiles, "largest-files", None, [];
 
     /// Shows what is known of it.
     Properties, "properties", Some("document-properties"), ["Alt+Enter"];
@@ -402,6 +474,7 @@ pub fn groups_words(groups: Groups) -> Text {
         Groups::Kind => t!("file-kit-groups-kind"),
         Groups::Day => t!("file-kit-groups-day"),
         Groups::Size => t!("file-kit-groups-size"),
+        Groups::Found => t!("file-kit-groups-found"),
     }
 }
 
@@ -424,12 +497,26 @@ fn plain_words(does: &Does) -> Text {
         Does::Up => t!("file-kit-line-up"),
         Does::Home => t!("file-kit-line-home"),
         Does::EditPath => t!("file-kit-line-edit-path"),
+        Does::Search => t!("file-kit-line-search"),
         Does::Open => t!("file-kit-line-open"),
+        Does::Preview => t!("file-kit-line-preview"),
+        Does::OpenWithOther => t!("file-kit-line-open-with-other"),
+        Does::Install => t!("file-kit-line-install"),
+        Does::ExtractHere => t!("file-kit-line-extract-here"),
+        Does::ExtractTo => t!("file-kit-line-extract-to"),
+        Does::Compress => t!("file-kit-line-compress"),
+        Does::Share => t!("file-kit-line-share-it"),
+        Does::ShareWithPeople => t!("file-kit-line-share-with-people"),
+        Does::ShareOnNetwork => t!("file-kit-line-share-on-network"),
+        Does::EarlierVersions => t!("file-kit-line-earlier-versions"),
         Does::OpenInTab => t!("file-kit-line-open-in-tab"),
         Does::OpenInWindow => t!("file-kit-line-open-in-window"),
         Does::OpenBeside => t!("file-kit-line-open-beside"),
         Does::OpenItsFolder => t!("file-kit-line-open-its-folder"),
+        Does::TakeOffList => t!("file-kit-line-take-off-list"),
+        Does::ClearList => t!("file-kit-line-clear-list"),
         Does::OpenInTerminal => t!("file-kit-line-open-in-terminal"),
+        Does::Wallpaper => t!("file-kit-line-wallpaper"),
         Does::Run => t!("file-kit-line-run"),
         Does::LookInside => t!("file-kit-line-look-inside"),
         Does::Uninstall => t!("file-kit-line-uninstall"),
@@ -468,6 +555,8 @@ fn plain_words(does: &Does) -> Text {
         Does::ColumnsBack => t!("file-kit-line-columns-back"),
         Does::Sidebar => t!("file-kit-line-sidebar"),
         Does::Details => t!("file-kit-line-details"),
+        Does::PreviewPane => t!("file-kit-line-preview-pane"),
+        Does::RecentRow => t!("file-kit-line-recent-row"),
         Does::TwoSides => t!("file-kit-line-two-sides"),
         Does::OtherSide => t!("file-kit-line-other-side"),
         Does::FullScreen => t!("file-kit-line-full-screen"),
@@ -481,6 +570,13 @@ fn plain_words(does: &Does) -> Text {
         Does::Unlock => t!("file-kit-line-unlock"),
         Does::RenameDrive => t!("file-kit-line-rename-drive"),
         Does::WhatUsesSpace => t!("file-kit-line-what-uses-space"),
+        Does::BringIn => t!("file-kit-line-bring-in"),
+        Does::Disconnect => Action::Disconnect.words(),
+        Does::Connect => t!("file-kit-line-connect"),
+        Does::KeepPlace => t!("file-kit-line-keep-place"),
+        Does::Forget => t!("file-kit-line-forget"),
+        Does::CopyAddress => t!("file-kit-line-copy-address"),
+        Does::LargestFiles => t!("file-kit-line-largest-files"),
         Does::Properties => t!("file-kit-line-properties"),
         Does::FolderProperties => t!("file-kit-line-folder-properties"),
         Does::EditMenu => t!("file-kit-line-edit-menu"),
@@ -507,7 +603,8 @@ fn plain_words(does: &Does) -> Text {
         | Does::Down(_)
         | Does::Group(_)
         | Does::ShowColumn(_)
-        | Does::Go(_) => Text::from(String::new()),
+        | Does::Go(_)
+        | Does::OpenWith(_) => Text::from(String::new()),
     }
 }
 
@@ -587,6 +684,20 @@ fn lines_of(parts: &[Part]) -> Box<dyn Iterator<Item = &Line> + '_> {
         Part::Rule => Box::new(std::iter::empty()),
         Part::More { parts, .. } => lines_of(parts),
     }))
+}
+
+/// Keeps the lines of `parts` that `stays` says. A menu goes with its last
+/// line.
+fn keep(parts: &mut Vec<Part>, stays: fn(&Does) -> bool) {
+    parts.retain_mut(|part| match part {
+        Part::Line(line) => stays(&line.does),
+        Part::Rule => true,
+        Part::More { parts, .. } => {
+            keep(parts, stays);
+            !parts.is_empty()
+        }
+    });
+    tidy(parts);
 }
 
 /// Takes out rules that stand at an end or beside another.

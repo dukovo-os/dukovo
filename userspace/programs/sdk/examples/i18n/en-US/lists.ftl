@@ -16,6 +16,8 @@ document-copy-list = Copy list
 drive-load = Load
 song-play = Play
 by-size = Size
+song-stop = Stop
+song-coming = Downloading
 
 card-reader-title = Photos on the card
 card-reader-copy = Copy photo

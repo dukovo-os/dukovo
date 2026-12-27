@@ -38,7 +38,8 @@ round trip to each, and stumbles whenever it is busy.
   stand for it, and a picture of a desktop has a plain plate in its place.
 - **A slow machine moves plates.** After three late frames in a row, windows
   that move are rectangles in the color of their frames with their titles,
-  for the next 10 minutes. At rest they show whole.
+  for 10 seconds, and four times as long, up to 10 minutes, each time the
+  pictures come late again. At rest they show whole.
 - **A picture costs a bounded amount.** It is drawn again only when its
   window changed, at most 10 times a second for one that changes all the
   time. There are at most 256 pictures of 128 MiB together, and a frame

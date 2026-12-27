@@ -20,7 +20,7 @@ fn at(column: f64, row: f64) -> At {
 }
 
 fn icon(launcher: &str, column: f64, row: f64) -> Placed {
-    Placed { launcher: launcher.into(), at: at(column, row), drifts: false }
+    Placed { id: launcher.into(), at: at(column, row), drifts: false }
 }
 
 #[test]
@@ -71,9 +71,11 @@ fn arranged_by_itself_they_are_in_order_with_no_gaps() {
 fn a_drop_on_the_grid_takes_the_nearest_free_cell() {
     let placed = [icon("a", 0.0, 0.0), icon("b", 0.0, 1.0)];
     // Onto the other one, from where it comes: the next free cell.
-    let change = dropped(&grid(), ON_GRID, &placed, &["a".into()], ("a", Vector::new(3.0, 80.0)));
+    let change =
+        dropped(&grid(), ON_GRID, &placed, &["a".into()], (&"a".into(), Vector::new(3.0, 80.0)));
     assert_eq!(change, Some(Change::Place(vec![("a".into(), at(0.0, 0.0))])));
-    let change = dropped(&grid(), ON_GRID, &placed, &["a".into()], ("a", Vector::new(200.0, 90.0)));
+    let change =
+        dropped(&grid(), ON_GRID, &placed, &["a".into()], (&"a".into(), Vector::new(200.0, 90.0)));
     assert_eq!(change, Some(Change::Place(vec![("a".into(), at(2.0, 1.0))])));
 }
 
@@ -81,9 +83,11 @@ fn a_drop_on_the_grid_takes_the_nearest_free_cell() {
 fn a_drop_off_the_grid_leaves_an_icon_where_it_was_dropped() {
     let rules = Rules { grid: false, arrange: false };
     let placed = [icon("a", 0.0, 0.0)];
-    let change = dropped(&grid(), rules, &placed, &["a".into()], ("a", Vector::new(45.0, 21.0)));
+    let change =
+        dropped(&grid(), rules, &placed, &["a".into()], (&"a".into(), Vector::new(45.0, 21.0)));
     assert_eq!(change, Some(Change::Place(vec![("a".into(), at(0.5, 0.25))])));
-    let change = dropped(&grid(), rules, &placed, &["a".into()], ("a", Vector::new(-500.0, 0.0)));
+    let change =
+        dropped(&grid(), rules, &placed, &["a".into()], (&"a".into(), Vector::new(-500.0, 0.0)));
     assert_eq!(change, Some(Change::Place(vec![("a".into(), at(0.0, 0.0))])), "it stays on");
 }
 
@@ -92,7 +96,8 @@ fn a_drop_keeps_the_others_where_they_show() {
     let mut drifting = icon("b", 0.0, 1.0);
     drifting.drifts = true;
     let placed = [icon("a", 0.0, 0.0), drifting];
-    let change = dropped(&grid(), ON_GRID, &placed, &["a".into()], ("a", Vector::new(180.0, 0.0)));
+    let change =
+        dropped(&grid(), ON_GRID, &placed, &["a".into()], (&"a".into(), Vector::new(180.0, 0.0)));
     let places = vec![("a".into(), at(2.0, 0.0)), ("b".into(), at(0.0, 1.0))];
     assert_eq!(change, Some(Change::Place(places)));
 }
@@ -101,10 +106,12 @@ fn a_drop_keeps_the_others_where_they_show() {
 fn a_drop_into_an_arranged_list_inserts() {
     let rules = Rules { grid: true, arrange: true };
     let placed = [icon("a", 0.0, 0.0), icon("b", 0.0, 1.0), icon("c", 0.0, 2.0)];
-    let change = dropped(&grid(), rules, &placed, &["c".into()], ("c", Vector::new(0.0, -168.0)));
+    let change =
+        dropped(&grid(), rules, &placed, &["c".into()], (&"c".into(), Vector::new(0.0, -168.0)));
     let insert = Change::Insert { launchers: vec!["c".into()], before: Some("a".into()) };
     assert_eq!(change, Some(insert));
-    let change = dropped(&grid(), rules, &placed, &["a".into()], ("a", Vector::new(0.0, 400.0)));
+    let change =
+        dropped(&grid(), rules, &placed, &["a".into()], (&"a".into(), Vector::new(0.0, 400.0)));
     assert_eq!(change, Some(Change::Insert { launchers: vec!["a".into()], before: None }));
 }
 
@@ -144,10 +151,10 @@ fn off_the_grid_an_icon_laid_partly_over_another_keeps_both_where_they_are() {
     assert_eq!(grid().place(&own, ON_GRID), [at(2.0, 2.0), at(0.0, 0.0)]);
 }
 
-fn went(rules: Rules, placed: &[Placed], moved: &[&str], way: Arrow) -> Option<Vec<(String, At)>> {
-    let moved: Vec<String> = moved.iter().map(|&id| id.to_owned()).collect();
+fn went(rules: Rules, placed: &[Placed], moved: &[&str], way: Arrow) -> Option<Vec<(Id, At)>> {
+    let moved: Vec<Id> = moved.iter().map(|&id| id.into()).collect();
     let after = stepped(&grid(), rules, placed, &moved, way)?;
-    Some(after.into_iter().map(|icon| (icon.launcher, icon.at)).collect())
+    Some(after.into_iter().map(|icon| (icon.id, icon.at)).collect())
 }
 
 #[test]
@@ -167,7 +174,7 @@ fn a_key_takes_icons_to_the_next_place_with_room_for_them_all() {
 fn a_key_moves_icons_that_arrange_themselves_in_their_order() {
     let placed = [icon("a", 0.0, 0.0), icon("b", 0.0, 1.0), icon("c", 0.0, 2.0)];
     let after = stepped(&grid(), ARRANGED, &placed, &["a".into()], Arrow::Down).unwrap();
-    let order: Vec<_> = after.iter().map(|icon| (icon.launcher.as_str(), icon.at)).collect();
+    let order: Vec<_> = after.iter().map(|icon| (icon.id.app().unwrap(), icon.at)).collect();
     assert_eq!(order, [("b", at(0.0, 0.0)), ("a", at(0.0, 1.0)), ("c", at(0.0, 2.0))]);
     let insert = Change::Insert { launchers: vec!["a".into()], before: Some("c".into()) };
     assert_eq!(step_change(ARRANGED, &after, &["a".into()]), insert);

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::file::tests::Folder;
 use crate::stored::encode::Tree;
-use crate::stored::store::{FileId, Notice, Store};
+use crate::stored::store::{Encode, FileId, Notice, Store};
 use crate::task::{Event, Inbox};
 use crate::{FileErrorKind, Stored};
 
@@ -44,10 +44,15 @@ impl Bench {
         let size = Rc::new(Cell::new(0));
         let shown = Rc::clone(&size);
         let disk = store.disk("prefs");
-        let file = store.keep(disk, TypeId::of::<()>(), move || {
-            let copy = Prefs { size: shown.get() };
-            Box::new(move || Tree::of(&copy))
-        });
+        let file = store.keep(
+            disk,
+            TypeId::of::<()>(),
+            move || {
+                let copy = Prefs { size: shown.get() };
+                Box::new(move || Tree::of(&copy))
+            },
+            |disk| disk.look(|value: &Prefs| Tree::of(value).unwrap()),
+        );
         Bench { store, inbox, size, file, path: folder.join("prefs.toml") }
     }
 
@@ -207,7 +212,8 @@ fn a_value_with_no_form_fails_as_a_write_does() {
     let inbox = Arc::<Inbox>::default();
     let mut store = Store::new(folder.0.clone(), Arc::clone(&inbox));
     let disk = store.disk("prefs");
-    let file = store.keep(disk, TypeId::of::<()>(), || Box::new(|| Tree::of(&Some(None::<u8>))));
+    let none = || -> Encode { Box::new(|| Tree::of(&Some(None::<u8>))) };
+    let file = store.keep(disk, TypeId::of::<()>(), none, |_| None);
     store.changed(file);
     store.quit();
     store.turn(0);

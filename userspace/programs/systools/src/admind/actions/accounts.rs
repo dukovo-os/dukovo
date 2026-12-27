@@ -1627,6 +1627,12 @@ pub struct RulesChange {
     /// Whether an AI client may act for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_actions: Option<String>,
+    /// Whether they connect to other computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connecting: Option<String>,
+    /// Whether they share folders with other people here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<String>,
     /// Where they sign in, with commas between the places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub places: Option<String>,
@@ -1654,6 +1660,18 @@ impl Args for RulesChange {
             "ai_actions",
             "Whether an AI client may act for the person: allowed, ask a manager first, or never.",
             &["allowed", "ask", "never"],
+        )
+        .optional(),
+        Field::one_of(
+            "connecting",
+            "Whether the person may connect to other computers: allowed or never.",
+            &["allowed", "never"],
+        )
+        .optional(),
+        Field::one_of(
+            "sharing",
+            "Whether the person may share folders with other people here: allowed or never.",
+            &["allowed", "never"],
         )
         .optional(),
         PLACES.optional(),
@@ -1695,6 +1713,19 @@ impl Args for RulesChange {
                 why: "AI clients are allowed, ask or never. Nothing was changed.".into(),
             });
         }
+        for (field, rule, what) in [
+            ("connecting", &self.connecting, "Connecting is"),
+            ("sharing", &self.sharing, "Sharing is"),
+        ] {
+            if let Some(rule) = rule
+                && managed::Allows::parse(rule).is_none()
+            {
+                return Err(Bad {
+                    field,
+                    why: format!("{what} allowed or never. Nothing was changed."),
+                });
+            }
+        }
         if let Some(more) = self.more
             && !(0..=i64::from(MORE_MAX)).contains(&more)
         {
@@ -1706,14 +1737,16 @@ impl Args for RulesChange {
         if self.preset.is_none()
             && self.installs.is_none()
             && self.ai_actions.is_none()
+            && self.connecting.is_none()
+            && self.sharing.is_none()
             && self.places.is_none()
             && self.hours.is_none()
             && self.more.is_none()
         {
             return Err(Bad {
                 field: "installs",
-                why: "Say what to change: preset, installs, AI clients, places, hours or more. \
-                      Nothing was changed."
+                why: "Say what to change: preset, installs, AI clients, connecting, sharing, \
+                      places, hours or more. Nothing was changed."
                     .into(),
             });
         }
@@ -1722,8 +1755,8 @@ impl Args for RulesChange {
 }
 
 /// `user rules [--preset PRESET] [--installs RULE] [--ai-actions RULE]
-/// [--places PLACES] [--hours WINDOW]... [--no-hours] [--more MINUTES] NAME`: changes a
-/// managed account's rules.
+/// [--connecting RULE] [--sharing RULE] [--places PLACES] [--hours WINDOW]...
+/// [--no-hours] [--more MINUTES] NAME`: changes a managed account's rules.
 ///
 /// It has no probe, for the reason [`Manage`] gives: it always did
 /// something.
@@ -1750,6 +1783,12 @@ impl Action for RulesSet {
         }
         if let Some(rule) = &args.ai_actions {
             argv.extend(["--ai-actions".to_string(), rule.clone()]);
+        }
+        if let Some(rule) = &args.connecting {
+            argv.extend(["--connecting".to_string(), rule.clone()]);
+        }
+        if let Some(rule) = &args.sharing {
+            argv.extend(["--sharing".to_string(), rule.clone()]);
         }
         if let Some(places) = &args.places {
             argv.extend(["--places".to_string(), places.clone()]);
@@ -1782,6 +1821,8 @@ impl Action for RulesSet {
                 preset: None,
                 installs: Some("never".into()),
                 ai_actions: Some("never".into()),
+                connecting: Some("never".into()),
+                sharing: Some("never".into()),
                 places: Some("screen,ssh".into()),
                 hours: Some("mon-fri 07:00-20:00;sat,sun 08:00-12:00".into()),
                 more: None,
@@ -1790,6 +1831,8 @@ impl Action for RulesSet {
                 json!({ "name": "lab-made" }),
                 with(json!({ "installs": "sometimes" })),
                 with(json!({ "ai_actions": "sometimes" })),
+                with(json!({ "connecting": "ask" })),
+                with(json!({ "sharing": "sometimes" })),
                 with(json!({ "places": "kitchen" })),
                 with(json!({ "places": "" })),
                 with(json!({ "hours": "mon-fri 20:00-07:00" })),
@@ -2903,6 +2946,7 @@ mod tests {
         let whole = set
             .prepare(json!({
                 "name": "sam", "preset": "light", "installs": "never", "ai_actions": "ask",
+                "connecting": "never", "sharing": "allowed",
                 "places": "screen,ssh,shares",
                 "hours": "mon-fri 07:00-20:00; sat,sun 08:00-12:00", "more": 30
             }))
@@ -2918,6 +2962,10 @@ mod tests {
                 "never",
                 "--ai-actions",
                 "ask",
+                "--connecting",
+                "never",
+                "--sharing",
+                "allowed",
                 "--places",
                 "screen,ssh,shares",
                 "--hours",
@@ -2939,8 +2987,8 @@ mod tests {
             (
                 Kind::BadValue,
                 Some("installs"),
-                "Say what to change: preset, installs, AI clients, places, hours or more. Nothing \
-                 was changed."
+                "Say what to change: preset, installs, AI clients, connecting, sharing, places, \
+                 hours or more. Nothing was changed."
                     .to_string()
             )
         );

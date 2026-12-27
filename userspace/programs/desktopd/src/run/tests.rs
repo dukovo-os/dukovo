@@ -25,6 +25,8 @@ fn system(id: &str, name: &str, program: &str, arguments: &[&str], terminal: boo
         arguments: arguments.iter().map(|&word| word.into()).collect(),
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
+        app: None,
     }
 }
 

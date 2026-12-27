@@ -134,8 +134,9 @@ fn strip_holds(screen: Rectangle<i32, Logical>, edge: Edge, at: Point<f64, Logic
 impl Panel {
     /// How far it has slid off its edge.
     pub(super) fn slid(&self) -> Point<i32, Logical> {
-        let size = self.place.size;
-        match self.now.lies_along() {
+        let (lies, place) = self.drawn_for();
+        let size = place.size;
+        match lies.lies_along() {
             Some(Edge::Top) => (0, -self.hiding.offset(size.h)).into(),
             Some(Edge::Bottom) => (0, self.hiding.offset(size.h)).into(),
             Some(Edge::Left) => (-self.hiding.offset(size.w), 0).into(),

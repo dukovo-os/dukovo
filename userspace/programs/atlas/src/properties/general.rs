@@ -7,19 +7,20 @@
 use std::path::Path;
 
 use dukui::clipboard::{ClipboardData, PasteError};
-use dukui::format::{self, DateStyle};
 use dukui::icon;
 use dukui::layout::Anchor;
 use dukui::prelude::*;
-use dukui::time::Date;
 use file_kit::kinds::{self, Kind};
 use file_kit::list::What;
 use file_kit::names;
+use file_kit::naming;
+use file_kit::paste::path_of;
 use file_kit::places::{Place, Where};
+use file_types::marks;
 use file_work::plan::{Act, Item};
 use file_work::{join, split};
 
-use super::facts::{self, Origin, Target, Thing};
+use super::facts::{Target, Thing};
 use super::front::Front;
 use super::parts::{Row, fact, facts, link, pressed};
 use super::work::After;
@@ -28,6 +29,7 @@ use crate::look::{Sign, app_icon, sign, sized};
 use crate::pane::Left;
 use crate::questions::Question;
 use crate::window::Atlas;
+use crate::words;
 
 /// How large the icon beside the name is, in points.
 pub(super) const ICON: f64 = 48.0;
@@ -75,13 +77,13 @@ impl Properties {
     pub(super) fn wrong_name(&self, thing: &Thing) -> Option<Text> {
         let typed = self.typed.as_deref().filter(|typed| *typed != thing.name)?;
         let folder = thing.folder().unwrap_or("/");
-        let rules = crate::names::rules(folder, &self.common.get());
-        if let Some(why) = crate::names::wrong(typed, rules) {
+        let rules = self.common.get().names_at(folder);
+        if let Some(why) = naming::wrong(typed, rules) {
             return Some(why);
         }
         let beside = &self.read.as_ref()?.beside;
         let (_, is_folder) = beside.iter().find(|(name, _)| name == typed)?;
-        Some(if *is_folder { t!("atlas-name-folder-there") } else { t!("atlas-name-there") })
+        Some(naming::is_there(*is_folder))
     }
 
     /// Gives the file the name that was typed, if it can have it. A name
@@ -288,13 +290,7 @@ impl Properties {
     fn came_from(&self, thing: &Thing) -> Vec<Row> {
         let Some(origin) = &thing.origin else { return Vec::new() };
         let date = thing.made.unwrap_or(thing.changed);
-        let day = plain_day(date.date(), self.now.date());
-        let from = match origin {
-            Origin::Host(host) => {
-                t!("atlas-properties-from-host", host = host.clone(), day = day)
-            }
-            Origin::Network => t!("atlas-properties-from-network", day = day),
-        };
+        let from = words::came_from(origin, date, self.now, &self.common.get());
         let forget = link(t!("atlas-properties-forget-this"), PropertiesCommand::Forget);
         let value = row![text(from).width(Length::Fill), forget]
             .spacing(Space::Related)
@@ -306,7 +302,7 @@ impl Properties {
     pub(super) fn forget(&mut self, cx: &mut Cx<Properties>) {
         let Some(path) = self.one().map(|thing| thing.path.clone()) else { return };
         let work = move || {
-            for mark in [facts::ORIGIN, facts::ZONE] {
+            for mark in [marks::URL, marks::ZONE] {
                 match sysapi::fs::remove_xattr(Path::new(&path), mark) {
                     Ok(()) => {}
                     // It had only one of the two.
@@ -325,9 +321,8 @@ impl Properties {
         let Some(thing) = self.one() else { return };
         let Some(target) = &thing.target else { return };
         let title = t!("atlas-choose-target", name = names::shown(&thing.name).into_owned());
-        let then = |to: Option<FileRef>| {
-            PropertiesCommand::PointedTo(to.as_ref().and_then(crate::paths::of))
-        };
+        let then =
+            |to: Option<FileRef>| PropertiesCommand::PointedTo(to.as_ref().and_then(path_of));
         let folder = match target.there {
             Some(what) => what == What::Folder,
             None => {
@@ -363,16 +358,6 @@ impl Properties {
 pub(super) fn show_folder(folder: String, name: Option<String>, cx: &mut Cx<Properties>) {
     let coming = name.map_or_else(Left::default, |name| Left::on(name.into()));
     cx.open_window(Atlas::at(Where::Folder(folder), coming).window());
-}
-
-/// A day by its date, also when it is today or yesterday: within a sentence
-/// those words would not read right.
-pub(super) fn plain_day(day: Date, today: Date) -> Text {
-    if day.year() == today.year() {
-        format::long_month_day(day)
-    } else {
-        format::date(day, DateStyle::Long)
-    }
 }
 
 /// The icon of `thing`. A link has the icon of what it leads to, as far as

@@ -4,6 +4,7 @@
 //! What is copied, how it is told and read back, and what the clipboard
 //! says of itself.
 
+use std::io::Write;
 use std::time::Duration;
 
 use super::*;
@@ -19,7 +20,7 @@ fn text_is_offered_in_each_of_its_types_and_reads_back() {
     let data = ClipboardData::text("héllo");
     let offer = data.offer();
     assert_eq!(offer.kinds(), DataKind::Text.mimes());
-    assert_eq!(offer.bytes("text/plain").as_deref(), Some("héllo".as_bytes()));
+    assert_eq!(&*offer.bytes("text/plain").unwrap().get(), "héllo".as_bytes());
     assert_eq!(ClipboardData::from_offer(&offer).as_text(), Some("héllo"));
     assert!(!offer.sensitive);
 }
@@ -37,8 +38,8 @@ fn files_are_a_uri_list_that_reads_back_to_the_same_paths() {
     let paths = ["/home/a/My Photos/été.png", "/tmp/100%/x#y"];
     let data = ClipboardData::files(paths.map(FileRef::at));
     let offer = data.offer();
-    let list = offer.bytes("text/uri-list").unwrap();
-    let list = std::str::from_utf8(&list).unwrap();
+    let bytes = offer.bytes("text/uri-list").unwrap().get();
+    let list = std::str::from_utf8(&bytes).unwrap();
     assert_eq!(
         list,
         "file:///home/a/My%20Photos/%C3%A9t%C3%A9.png\r\nfile:///tmp/100%25/x%23y\r\n"
@@ -220,4 +221,17 @@ fn a_chain_a_client_set_going_never_copies_even_as_the_person_types() {
     assert_eq!(copied(&client), 0);
     let apart = client.opened("tick", &Attributes::new(), DateTime::UNIX_EPOCH);
     assert_eq!(copied(&apart), 0);
+}
+
+#[test]
+fn a_paste_waits_only_so_long_for_a_program_that_writes_nothing_more() {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"half").unwrap();
+    let read = exchange::read_within(reader, Duration::from_millis(20));
+    assert_eq!(read.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"all of it").unwrap();
+    drop(writer);
+    let read = exchange::read_within(reader, Duration::from_millis(20));
+    assert_eq!(read.unwrap(), b"all of it");
 }

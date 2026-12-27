@@ -28,6 +28,10 @@ pub struct Selecting {
     pub(super) one_press: bool,
     /// Whether the app shows itself that the collection has the keyboard.
     pub(super) marked: bool,
+    /// Whether Escape is the window's also while something is selected.
+    pub(super) leaves_escape: bool,
+    /// Whether Space is the window's, and only Ctrl+Space toggles a row.
+    pub(super) leaves_space: bool,
 }
 
 /// When items have check boxes.
@@ -38,6 +42,8 @@ pub(super) enum CheckBoxes {
     /// Once a finger has touched the collection.
     ForFingers,
     Shown,
+    /// On every item, and a press on one is a press on its check box.
+    Alone,
 }
 
 impl Selecting {
@@ -64,6 +70,28 @@ impl Selecting {
     pub fn by_frame(mut self) -> Selecting {
         self.frame = true;
         self
+    }
+
+    /// Leaves Escape to the window also while something is selected, for a
+    /// dialog that Escape closes.
+    #[must_use]
+    pub fn leaves_escape(mut self, leaves: bool) -> Selecting {
+        self.leaves_escape = leaves;
+        self
+    }
+
+    /// Leaves Space to the window, as where it shows a preview of what is
+    /// chosen. Ctrl+Space still toggles the keyboard's row, and a space
+    /// within a word that finds a row is a part of the word.
+    #[must_use]
+    pub fn leaves_space(mut self, leaves: bool) -> Selecting {
+        self.leaves_space = leaves;
+        self
+    }
+
+    /// Whether the ground of an item says that it is selected.
+    pub(super) fn grounds(self) -> bool {
+        self.check_boxes != CheckBoxes::Alone
     }
 
     /// Whether frames choose items, which the rows' names are then found for.
@@ -105,6 +133,24 @@ impl Selecting {
     #[must_use]
     pub fn check_boxes_for_fingers(mut self) -> Selecting {
         self.check_boxes = CheckBoxes::ForFingers;
+        self
+    }
+
+    /// Has a check box on every item, and what is selected changes by them
+    /// alone, in a collection that selects many: for things that are all
+    /// taken but a few, as photos to copy are, where a press that selected
+    /// one in place of the rest would undo the person's work.
+    ///
+    /// A press anywhere on an item, or Space, puts it in the selection or
+    /// takes it out. With Shift, a press does to all items from the last one
+    /// on what was done to that one. A press on a section's header does it to
+    /// the section where [`Selecting::by_header`] is on: it takes the
+    /// section's items out when all are in. The arrows move the keyboard and
+    /// select nothing, and a frame ([`Selecting::by_frame`]) adds. The check
+    /// box says that an item is selected; its ground does not.
+    #[must_use]
+    pub fn by_check_boxes(mut self) -> Selecting {
+        self.check_boxes = CheckBoxes::Alone;
         self
     }
 

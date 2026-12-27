@@ -11,19 +11,19 @@
 //! Version 2 adds `runtime`, which says that the bundle holds Linux
 //! programs (ADR 0625), `actions`, `short_name` and
 //! `arguments_reach_data`, what an app offers AI clients and what reaches
-//! its data (ADR 1044, [`actions`]), and `entries.launchers`, how its apps
-//! show on the desktop (ADR 1203, [`launchers`]); a version 1 manifest
-//! reads as a version 2 one without them. Each is a preview until 1.0.0, when it
-//! freezes, and then only grows: a later version adds fields and never
-//! changes what one means.
+//! its data (ADR 1044, [`actions`]), and `entries`, how its apps show on the
+//! desktop (ADR 1203, [`launchers`]) and what they open (ADR 0760,
+//! [`opens`]); a version 1 manifest reads as a version 2 one without them.
+//! Each is a preview until 1.0.0, when it freezes, and then only grows: a
+//! later version adds fields and never changes what one means.
 //!
 //! The reading is strict. An unknown field is an error, but for `x-`
 //! fields, which are a vendor's own and which Dukovo ignores, and
 //! `$schema`, which editors read. The names of what later versions bring
-//! (`display`, `plugins`, `entries.opens` and `entries.types`) are reserved,
-//! and so are the permissions later releases define. A manifest for a
-//! later version is refused with a message to update Dukovo. Each error
-//! says its line and what is wrong, in plain words.
+//! (`display` and `plugins`) are reserved, and so are the permissions later
+//! releases define. A manifest for a later version is refused with a
+//! message to update Dukovo. Each error says its line and what is wrong, in
+//! plain words.
 //!
 //! The same types make the JSON Schema (`bundle schema`), so the two
 //! cannot drift apart.
@@ -98,6 +98,7 @@ pub const KEYS: &[&str] = &[
     "runtime",
     "programs",
     "commands",
+    "terminal",
     "services",
     "permissions",
     "data",
@@ -186,6 +187,10 @@ pub struct Manifest {
     pub programs: Map<Name, Program>,
     /// The commands it adds to the terminal.
     pub commands: Vec<Command>,
+    /// Whether an app with windows works in a terminal too: its command is
+    /// then a way to use it where there is no desktop, and `display` can
+    /// be optional for it.
+    pub terminal: bool,
     /// The services it runs.
     pub services: Vec<Service>,
     /// The permissions it asks for, by name.
@@ -333,7 +338,7 @@ impl Manifest {
                 ),
             );
         }
-        for field in ["short_name", "actions", "arguments_reach_data", "entries"] {
+        for field in ["short_name", "actions", "arguments_reach_data", "entries", "terminal"] {
             if self.manifest_version < ACTIONS_VERSION && locate(text, &[Key(field)]).is_some() {
                 fail(
                     &[Key(field)],
@@ -348,6 +353,7 @@ impl Manifest {
             actions.problems(self, &mut fail);
         }
         self.launcher_problems(&mut fail);
+        self.opens_problems(&mut fail);
         if self.runtime == Runtime::Linux && !self.services.is_empty() {
             fail(
                 &[Key("services")],
@@ -493,6 +499,15 @@ impl Manifest {
                     ),
                 );
             }
+        }
+        // A terminal finds the app by a command that runs in its sandbox.
+        if self.terminal && !self.commands.iter().any(|c| c.runs_with == RunsWith::Sandbox) {
+            fail(
+                &[Key("terminal")],
+                "terminal needs a command that runs in the sandbox, by which a terminal \
+                 finds the app"
+                    .into(),
+            );
         }
         // The sockets Spark makes and holds for the services, by their names.
         let made: Vec<&str> = self
@@ -766,6 +781,7 @@ impl<'de> Deserialize<'de> for Top {
                 let mut architectures = None;
                 let mut programs = None;
                 let mut commands = None;
+                let mut terminal = false;
                 let mut services = None;
                 let mut permissions = None;
                 let mut data = None;
@@ -808,6 +824,7 @@ impl<'de> Deserialize<'de> for Top {
                         "runtime" => runtime = Some(map.next_value()?),
                         "programs" => programs = Some(map.next_value()?),
                         "commands" => commands = Some(map.next_value()?),
+                        "terminal" => terminal = map.next_value()?,
                         "services" => services = Some(map.next_value()?),
                         "permissions" => permissions = Some(map.next_value::<RawPermissions>()?),
                         "data" => data = Some(map.next_value()?),
@@ -877,6 +894,7 @@ impl<'de> Deserialize<'de> for Top {
                         runtime: runtime.unwrap_or(Runtime::Native),
                         programs,
                         commands: commands.unwrap_or_default(),
+                        terminal,
                         services: services.unwrap_or_default(),
                         permissions: Permissions(asked),
                         data: data.unwrap_or_default(),
@@ -1724,6 +1742,7 @@ macro_rules! words {
 // After the two macros above, which it defines its fields' types with.
 pub mod actions;
 pub mod launchers;
+pub mod opens;
 pub mod skill;
 pub mod tested;
 
@@ -2838,6 +2857,7 @@ struct Shape {
     runtime: Option<Runtime>,
     programs: Map<Name, Program>,
     commands: Option<Vec<Command>>,
+    terminal: Option<bool>,
     services: Option<Vec<Service>>,
     permissions: Option<PermissionsSchema>,
     data: Option<Data>,

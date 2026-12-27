@@ -65,8 +65,8 @@ pub struct Row {
     words: Vec<Text>,
     dimmed: Option<Why>,
     there: Option<fn(&Store) -> bool>,
-    /// Why one box of several is dimmed, and whose key that box has.
-    dimmed_one: Option<(Key, Why)>,
+    /// Why some of several boxes are dimmed, and the keys of these.
+    dimmed_some: Option<(&'static [Key], Why)>,
     /// Whether the reason for dimming is left to the row above to say.
     unsaid: bool,
     /// Whether a note or a link stands in the column of the controls.
@@ -95,6 +95,8 @@ enum Kind {
         look: Choose,
         /// What a value is called that is none of these.
         by_hand: Option<fn(&str) -> Text>,
+        /// The one that counts while the key has no value.
+        unset: Option<fn() -> &'static str>,
     },
     /// Pictures to choose one of.
     Faces {
@@ -169,7 +171,7 @@ fn row(kind: Kind) -> Row {
         words: Vec::new(),
         dimmed: None,
         there: None,
-        dimmed_one: None,
+        dimmed_some: None,
         unsaid: false,
         beside: false,
         spoken: None,
@@ -213,7 +215,7 @@ pub fn ticks(flags: impl IntoIterator<Item = (Key, Text)>) -> Row {
 #[must_use]
 pub fn choice(key: Key, label: Text, of: impl IntoIterator<Item = (&'static str, Text)>) -> Row {
     let of = of.into_iter().collect();
-    row(Kind::Choice { key, of, look: Choose::Box, by_hand: None }).label(label)
+    row(Kind::Choice { key, of, look: Choose::Box, by_hand: None, unset: None }).label(label)
 }
 
 /// A slider with a field for its number. It takes what windowd.json(5) says
@@ -223,7 +225,7 @@ pub fn choice(key: Key, label: Text, of: impl IntoIterator<Item = (&'static str,
 pub fn slider(key: Key, label: Text) -> Row {
     let takes = match key {
         Key::Windows(name) => windows::takes(name),
-        Key::Desktop(_) | Key::Files(_) => None,
+        Key::Desktop(_) | Key::Files(_) | Key::Documents(_) => None,
     };
     let takes = match takes {
         Some(Takes::Whole { range: (least, most), step, .. }) => {
@@ -337,7 +339,8 @@ impl Row {
         Row { unsaid: true, ..self.dimmed(why) }
     }
 
-    /// A note or a link that stands in the column of the controls.
+    /// A note, a link or an element of the page's own that stands in the
+    /// column of the controls.
     #[must_use]
     pub fn beside(self) -> Row {
         Row { beside: true, ..self }
@@ -350,11 +353,11 @@ impl Row {
         Row { spoken: Some(name), ..self }
     }
 
-    /// With the box of `key`, one of [`word_ticks`], dimmed while `why`
-    /// gives a reason, which the row then says.
+    /// With the boxes of `keys`, some of [`ticks`] or [`word_ticks`], dimmed
+    /// while `why` gives a reason, which the row then says.
     #[must_use]
-    pub fn dimmed_one(self, key: Key, why: fn(&Store) -> Option<Text>) -> Row {
-        Row { dimmed_one: Some((key, why)), ..self }
+    pub fn dimmed_some(self, keys: &'static [Key], why: fn(&Store) -> Option<Text>) -> Row {
+        Row { dimmed_some: Some((keys, why)), ..self }
     }
 
     /// A choice as radio buttons side by side, for a few short answers.
@@ -382,6 +385,16 @@ impl Row {
     pub fn by_hand(mut self, words: fn(&str) -> Text) -> Row {
         if let Kind::Choice { by_hand, .. } = &mut self.kind {
             *by_hand = Some(words);
+        }
+        self
+    }
+
+    /// A choice whose key neither file need have: `counts` says which of the
+    /// words it is then, such as the country's.
+    #[must_use]
+    pub fn unset(mut self, counts: fn() -> &'static str) -> Row {
+        if let Kind::Choice { unset, .. } = &mut self.kind {
+            *unset = Some(counts);
         }
         self
     }
@@ -610,38 +623,39 @@ impl Row {
                     own
                 };
                 return match &self.label {
-                    None => own,
+                    None => self.placed(own),
                     Some(label) => labeled_at_the_top(label, own),
                 };
             }
             Kind::Flags { flags, switch } => {
-                shown_flags(flags, *switch, store, why.as_ref(), self.spoken.as_ref())
+                let why = |key| self.why_not(key, store);
+                shown_flags(flags, *switch, store, why, self.spoken.as_ref())
             }
-            Kind::Choice { key, of, look, by_hand } => {
-                let now = word_of(&store.value(*key));
+            Kind::Choice { key, of, look, by_hand, unset } => {
+                let now = match (store.value(*key), unset) {
+                    (Value::Null, Some(counts)) => counts().to_owned(),
+                    (value, _) => word_of(&value),
+                };
                 let mut of: Vec<(&str, Text)> = of.clone();
                 if let Some(words) = by_hand
                     && !of.iter().any(|(word, _)| *word == now)
                 {
                     of.push((&now, words(&now)));
                 }
-                self.shown_choice(*key, &of, *look, store, why.as_ref())
+                self.shown_choice(*key, &now, &of, *look, why.as_ref())
             }
             Kind::Faces { key, of, built } => {
                 self.shown_faces(*key, of, *built, store, why.as_ref())
             }
-            Kind::Words(flags) => {
-                let one = self.dimmed_one.and_then(|(key, why)| Some((key, why(store)?)));
-                shown_words(flags, store, why.as_ref(), one.as_ref())
-            }
+            Kind::Words(flags) => shown_words(flags, store, |key| self.why_not(key, store)),
             Kind::Slider(slide) => slide.shown(store, why.as_ref()),
         };
         // A key that is fixed says so under its control, not only in the
         // tip of what is dimmed.
         let fixed = self.keys().iter().any(|key| store.is_fixed(*key));
-        let one = self.dimmed_one.and_then(|(_, why)| why(store));
+        let some = self.dimmed_some.and_then(|(_, why)| why(store));
         let why = why.filter(|_| !self.unsaid);
-        let said = if fixed { Some(t!("fixed")) } else { why.or(one) };
+        let said = if fixed { Some(t!("fixed")) } else { why.or(some) };
         let row = labeled(self.label.as_ref(), control);
         match said {
             // On a line of its own, so that the label stays in line with
@@ -653,6 +667,13 @@ impl Row {
         }
     }
 
+    /// Why the box of `key` is dimmed, if it is.
+    fn why_not(&self, key: Key, store: &Store) -> Option<Text> {
+        let some = self.dimmed_some.filter(|(keys, _)| keys.contains(&key));
+        let all = self.dimmed.and_then(|why| why(store));
+        all.or_else(|| some.and_then(|(_, why)| why(store)))
+    }
+
     /// `element` where the row puts its note or link.
     fn placed(&self, element: Element<WindowCommand>) -> Element<WindowCommand> {
         if self.beside { labeled(None, element) } else { element }
@@ -661,19 +682,18 @@ impl Row {
     fn shown_choice(
         &self,
         key: Key,
+        now: &str,
         of: &[(&str, Text)],
         look: Choose,
-        store: &Store,
         why: Option<&Text>,
     ) -> Element<WindowCommand> {
         let label = self.label.clone().unwrap_or_else(|| Text::verbatim(""));
-        let value = word_of(&store.value(key));
         let words = |word: &String| {
             let its = of.iter().find(|(its, _)| its == word);
             its.map_or_else(|| Text::data(word), |(_, words)| words.clone())
         };
         let make = set(key, label, why, false);
-        let choice = dukui::choice(value, move |value: String| make(key.value_of(&value)))
+        let choice = dukui::choice(now.to_owned(), move |value: String| make(key.value_of(&value)))
             .of(of.iter().map(|(word, _)| (*word).to_owned()))
             .label(words);
         let choice = match look {
@@ -704,6 +724,7 @@ impl Row {
         dukui::choice(value, move |value: String| make(value.into()))
             .of(of.iter().map(|(word, ..)| (*word).to_owned()))
             .label(words)
+            .describe(|_| Text::verbatim(""))
             .drawn(|word| match its(word) {
                 Some((_, name, sample)) => sample.drawn(name.clone(), *word == chosen),
                 None => Element::empty(),
@@ -761,11 +782,11 @@ fn shown_flags(
     flags: &[(Key, Text)],
     switch: bool,
     store: &Store,
-    why: Option<&Text>,
+    why: impl Fn(Key) -> Option<Text>,
     spoken: Option<&Text>,
 ) -> Element<WindowCommand> {
     let flags = flags.iter().map(|(key, words)| {
-        let make = set(*key, words.clone(), why, false);
+        let make = set(*key, words.clone(), why(*key).as_ref(), false);
         let flag = toggle(store.is_on(*key), move |on| make(on.into()));
         let flag = if switch { flag.switch().id(key.name()) } else { flag.id(key.name()) };
         spoken_as(flag.key(key.name()).min_height(TARGET), spoken)
@@ -784,15 +805,13 @@ fn spoken_as(element: Element<WindowCommand>, name: Option<&Text>) -> Element<Wi
 fn shown_words(
     flags: &[(Key, Text, &'static str, &'static str)],
     store: &Store,
-    why: Option<&Text>,
-    one: Option<&(Key, Text)>,
+    why: impl Fn(Key) -> Option<Text>,
 ) -> Element<WindowCommand> {
     let flags = flags.iter().map(|(key, words, on, off)| {
-        let one = one.filter(|(its, _)| its == key).map(|(_, why)| why);
         let changes = Changes {
             key: *key,
             label: words.clone(),
-            dimmed: why.or(one).cloned(),
+            dimmed: why(*key),
             value: Value::Null,
             percent: false,
             mirror: None,

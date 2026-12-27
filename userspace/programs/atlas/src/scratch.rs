@@ -2,22 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What tests share: a folder that goes with the test, which can be a
-//! person's home, and a docd that a test plays on a thread.
+//! person's home.
 
-use std::io::{BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
-use std::{fs, thread};
+use std::time::{Duration, SystemTime};
 
 use dukui::Text;
 use dukui::i18n::{Catalog, Translations};
+use file_kit::household;
+use file_kit::network::Network;
 use file_kit::places::Places;
-use file_work::ask::{Answer, Answered, Ask, Asked, End, Hello};
-use file_work::lines;
-use file_work::said::{Checked, Ended, How};
 
 use crate::common::Common;
 
@@ -25,7 +21,11 @@ use crate::common::Common;
 static MADE: AtomicU32 = AtomicU32::new(0);
 
 /// A folder that is there while this is.
-pub(crate) struct Scratch(PathBuf);
+pub(crate) struct Scratch {
+    folder: PathBuf,
+    /// What goes with it: itself, or the folder that it is in.
+    whole: PathBuf,
+}
 
 impl Scratch {
     pub(crate) fn new() -> Scratch {
@@ -35,108 +35,81 @@ impl Scratch {
         // be a link.
         let folder = std::env::temp_dir().canonicalize().unwrap().join(name);
         fs::create_dir(&folder).unwrap();
-        Scratch(folder)
+        Scratch { whole: folder.clone(), folder }
+    }
+
+    /// One called alex, for a picture that shows its name.
+    pub(crate) fn of_alex() -> Scratch {
+        let mut scratch = Scratch::new();
+        scratch.folder.push("alex");
+        fs::create_dir(&scratch.folder).unwrap();
+        scratch
     }
 
     /// Its path, with `rest` behind it.
     pub(crate) fn path(&self, rest: &str) -> String {
-        let path = if rest.is_empty() { self.0.clone() } else { self.0.join(rest) };
+        let path = if rest.is_empty() { self.folder.clone() } else { self.folder.join(rest) };
         path.into_os_string().into_string().unwrap()
     }
 
     /// Writes `text` to the file `name`, and makes the folders above it.
     pub(crate) fn write(&self, name: &str, text: &str) {
-        let path = self.0.join(name);
+        let path = self.folder.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
 
-    /// Makes the folder `name`, and those above it.
-    pub(crate) fn folder(&self, name: &str) {
-        fs::create_dir_all(self.0.join(name)).unwrap();
+    /// Has the file `name` be changed last on a day long ago, which reads the
+    /// same whenever a test runs.
+    pub(crate) fn long_ago(&self, name: &str) {
+        let day = SystemTime::UNIX_EPOCH + Duration::from_hours(437_676);
+        fs::File::options().write(true).open(self.path(name)).unwrap().set_modified(day).unwrap();
     }
 
-    /// What the windows of somebody share whose home this is.
+    /// Makes the folder `name`, and those above it.
+    pub(crate) fn folder(&self, name: &str) {
+        fs::create_dir_all(self.folder.join(name)).unwrap();
+    }
+
+    /// What the windows of somebody share whose home this is, and who has
+    /// this computer for themselves, whoever else has the one of the test.
     pub(crate) fn common(&self) -> Common {
-        Common::new(Places::new(self.path("")), NOBODY)
+        let common = Common::new(Places::new(self.path("")), NOBODY);
+        common.with_network(self.network()).with_household(self.household())
+    }
+
+    /// The other computers that this person knows, whose remote-files a test
+    /// plays in the folder `.others`.
+    pub(crate) fn network(&self) -> Network {
+        Network::in_folder(&self.folder.join(".others"))
+    }
+
+    /// The files that say who else is here and what is shared, which are in
+    /// the same folder.
+    pub(crate) fn household(&self) -> household::Files {
+        let at = |name: &str| self.folder.join(".others").join(name);
+        household::Files {
+            passwd: at("passwd"),
+            group: at("group"),
+            shared: at("shared.json"),
+            served: at("shares.toml"),
+        }
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.folder
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.whole);
     }
 }
-
-/// A docd that answers each request as `script` says, and hands on what was
-/// asked.
-pub(crate) struct Played {
-    pub(crate) socket: String,
-    asked: Receiver<Ask>,
-}
-
-impl Played {
-    pub(crate) fn new(
-        scratch: &Scratch,
-        mut script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static,
-    ) -> Played {
-        let socket = scratch.path("docd");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (sender, asked) = channel();
-        thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else { return };
-            let mut to: UnixStream = stream.try_clone().unwrap();
-            let mut from = BufReader::new(stream);
-            let hello: Hello = lines::read(&mut from).unwrap().unwrap();
-            lines::write(&mut to, &hello).unwrap();
-            while let Ok(Some(Asked { id, ask })) = lines::read::<Asked>(&mut from) {
-                let answers = script(&ask);
-                if sender.send(ask).is_err() {
-                    return;
-                }
-                for answer in answers {
-                    lines::write(&mut to, &Answered { id, answer }).unwrap();
-                }
-                to.flush().unwrap();
-            }
-        });
-        Played { socket, asked }
-    }
-
-    /// What was asked next.
-    pub(crate) fn asked(&self) -> Ask {
-        self.asked.recv_timeout(PATIENCE).expect("nothing was asked of docd")
-    }
-
-    /// What was asked next, if something was yet.
-    pub(crate) fn asked_yet(&self) -> Option<Ask> {
-        self.asked.try_recv().ok()
-    }
-
-    /// Whether nothing was asked.
-    pub(crate) fn was_left_alone(&self) -> bool {
-        self.asked_yet().is_none()
-    }
-}
-
-/// docd's word that work on one file is done: it can be undone as `act`,
-/// and made `made`.
-pub(crate) fn done(act: Option<u64>, made: Vec<String>) -> Answer {
-    let ended = Ended {
-        how: How::Done,
-        done: 1,
-        of: 1,
-        bytes: 0,
-        stayed: 0,
-        left: 0,
-        not_kept: Vec::new(),
-        checked: Checked::No,
-    };
-    Answer::Ended(Box::new(End { act, ended, left: Vec::new(), made }))
-}
-
-/// How long a test waits for what is to come, however busy the machine is.
-pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
 
 /// A person that no computer has, so that no docd answers a test.
 const NOBODY: u32 = 4_000_000_000;

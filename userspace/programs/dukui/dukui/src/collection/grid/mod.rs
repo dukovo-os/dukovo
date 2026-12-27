@@ -11,7 +11,9 @@
 //! the items' (`rows.rs`). The list widget keeps the cell the keyboard is
 //! on (`keys.rs`), and a row lays its cells in equal columns (`cells.rs`),
 //! or stands as a column beside the next one where the items run down the
-//! view and the grid scrolls sideways (`sideways.rs`).
+//! view and the grid scrolls sideways (`sideways.rs`). The rows of a
+//! section may have columns of their own: whoever asks for a row's cells
+//! asks for them by the row ([`Grid::across`]).
 //! When an item is selected and not the one under the pointer, read
 //! `source.rs`: a row never shows a selection, each cell does.
 
@@ -19,6 +21,8 @@ mod cells;
 mod columns;
 mod keys;
 mod rows;
+#[cfg(all(test, feature = "testing"))]
+mod section_columns_tests;
 mod sideways;
 #[cfg(all(test, feature = "testing"))]
 mod sideways_tests;
@@ -33,6 +37,7 @@ use std::rc::Rc;
 use dukui_tokens::Resolved;
 
 use crate::element::{Element, IntoElement};
+use crate::key::ElementKey;
 use crate::layout::Gap;
 use crate::{Component, Text};
 
@@ -53,9 +58,15 @@ const DEFAULT_COLUMNS: GridColumns = GridColumns::Count(4);
 pub struct GridList<T: Component, I, K = I, S = ()> {
     list: List<T, I, K, S>,
     shape: Shape,
+    by_section: BySection,
 }
 
-/// How a grid list's cells are laid out.
+/// The columns that the rows of a section have, by the section's key, or
+/// none where they have the grid's. None at all for a grid whose sections
+/// are all alike.
+type BySection = Option<Rc<dyn Fn(&ElementKey) -> Option<GridColumns>>>;
+
+/// How the cells of a grid list, or of a row of it, are laid out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shape {
     pub(super) columns: GridColumns,
@@ -79,12 +90,22 @@ impl Shape {
 
 /// What a grid adds to a list whose rows hold several items.
 pub(crate) trait Grid {
-    /// How the cells are laid out.
+    /// How the cells are laid out, but for the columns of a section that
+    /// has its own.
     fn shape(&self) -> Shape;
 
-    /// The items of `snapshot` in rows of `cells` cells; none when they
-    /// are so already.
-    fn split(&self, snapshot: &Snapshot, cells: usize) -> Option<Snapshot>;
+    /// The cells of the row `row` of `snapshot`, where `whole` are those of
+    /// the grid's.
+    fn across(&self, snapshot: &Snapshot, row: usize, whole: &Across) -> Across;
+
+    /// Whether what the cells of the row `row` show is laid out over the
+    /// whole cell.
+    fn cells_fill(&self, snapshot: &Snapshot, row: usize) -> bool;
+
+    /// The items of `snapshot` in rows of as many cells as there are in the
+    /// room that `whole`, the grid's, stands in; none when they are so
+    /// already.
+    fn split(&self, snapshot: &Snapshot, whole: &Across) -> Option<Snapshot>;
 
     /// Whether the rows of `snapshot` are columns side by side, each filled
     /// down as far as the view is tall.
@@ -117,7 +138,7 @@ where
     E: IntoElement<T::Command>,
 {
     let shape = Shape { columns: DEFAULT_COLUMNS, flow: GridFlow::default(), gap: Gap::Px(0.0) };
-    GridList { list: list(items, cell), shape }
+    GridList { list: list(items, cell), shape, by_section: None }
 }
 
 impl<T, I, K, S> GridList<T, I, K, S>
@@ -132,6 +153,19 @@ where
     #[must_use]
     pub fn columns(mut self, columns: impl Into<GridColumns>) -> GridList<T, I, K, S> {
         self.shape.columns = columns.into();
+        self
+    }
+
+    /// Gives the rows of some sections columns of their own, as large cards
+    /// above small ones: `columns` says them for a section's key. It comes
+    /// after `.sections`, and takes the place of `.columns` in them.
+    #[must_use]
+    pub fn section_columns<C: Into<GridColumns>>(
+        mut self,
+        columns: impl Fn(&S) -> C + 'static,
+    ) -> GridList<T, I, K, S> {
+        self.list.needs_sections("section_columns");
+        self.by_section = Some(Rc::new(move |key| key.downcast().map(|key| columns(key).into())));
         self
     }
 
@@ -178,7 +212,7 @@ where
     }
 }
 
-list_options!(GridList { shape });
+list_options!(GridList { shape, by_section });
 
 impl<T, I, K, S> IntoElement<T::Command> for GridList<T, I, K, S>
 where
@@ -189,7 +223,8 @@ where
 {
     fn into_element(self) -> Element<T::Command> {
         let parts = self.list.into_parts();
-        let source: Rc<dyn ListSource> = Rc::new(Cells::new(parts.source, self.shape));
+        let source: Rc<dyn ListSource> =
+            Rc::new(Cells::new(parts.source, self.shape, self.by_section));
         Parts { source, ..parts }.element()
     }
 }

@@ -39,6 +39,13 @@ pub const HOME_FOLDERS: [&str; 8] = [
     "applications",
 ];
 
+/// The part of the system's drive with the files that are no single
+/// person's, attached apart. Only root makes something at its top.
+pub const SHARED: &str = "/shared";
+/// The folder in which every person of this computer may put, change and take
+/// files, which authd(8) makes (ADR 1234).
+pub const EVERYONE: &str = "/shared/everyone";
+
 /// The part of `/system` that an administrator changes, one job at a time.
 const SETTINGS: &str = "/system/settings";
 /// What is the kernel's and the system's, with all in it.
@@ -71,7 +78,7 @@ pub fn keeper(path: &str, home: &str) -> Option<Keeper> {
     }
     // The folders at the top, and what stands in those that are looked
     // after.
-    if folder == "/" || LOOKED_AFTER.contains(&folder) {
+    if folder == "/" || LOOKED_AFTER.contains(&folder) || path == EVERYONE {
         return Some(Keeper::System);
     }
     // A home may be anywhere: what it is in stays with it.
@@ -97,7 +104,8 @@ pub fn names_apart<'a>(folder: &str, home: &'a str) -> Vec<&'a str> {
     // The home of the person who asks, or what it is in.
     let below = home.strip_prefix(folder).map(|rest| rest.trim_start_matches('/'));
     let next = below.filter(|_| is_in(home, folder)).and_then(|rest| rest.split('/').next());
-    next.into_iter().collect()
+    let everyones = crate::split(EVERYONE).filter(|&(above, _)| above == folder);
+    next.into_iter().chain(everyones.map(|(_, name)| name)).collect()
 }
 
 /// Whose `folder` is, for one who would put something in it, or change all
@@ -155,7 +163,10 @@ fn keeper_in(path: &str, home: &str) -> Option<Keeper> {
 #[must_use]
 pub fn in_the_way(act: &Act, item: &Item, home: &str) -> Option<Keeper> {
     let away = match act {
+        Act::Pack(pack) if pack.throw => keeper(&item.path, home),
         Act::Copy
+        | Act::Pack(_)
+        | Act::Unpack(_)
         | Act::Link
         | Act::MakeFolder
         | Act::MakeFile
@@ -163,10 +174,11 @@ pub fn in_the_way(act: &Act, item: &Item, home: &str) -> Option<Keeper> {
         | Act::Undo
         | Act::Look => None,
         Act::Rename => keeper(&item.path, home).filter(|&keeper| keeper != Keeper::HomeFolder),
-        Act::Rights(rights) if rights.inside => {
-            keeper_in(&item.path, home).or_else(|| closed(&item.path, home))
+        Act::Rights(_) | Act::Share(_) | Act::Point(_) => {
+            let is_whole = act.rights(&item.path).is_some_and(|rights| rights.inside);
+            let inside = is_whole.then(|| closed(&item.path, home)).flatten();
+            keeper_in(&item.path, home).or(inside)
         }
-        Act::Rights(_) | Act::Point(_) => keeper_in(&item.path, home),
         Act::Move | Act::Trash | Act::PutBack | Act::Delete => keeper(&item.path, home),
     };
     away.or_else(|| {
@@ -208,6 +220,8 @@ mod tests {
             ("/volumes/SANDISK/a", None),
             ("/shared", Some(Keeper::System)),
             ("/shared/plans", None),
+            ("/shared/everyone", Some(Keeper::System)),
+            ("/shared/everyone/plans", None),
             ("/tmp", Some(Keeper::System)),
             ("/tmp/a", None),
             ("/systems", Some(Keeper::System)),
@@ -248,6 +262,7 @@ mod tests {
             ("/system/settings", None),
             ("/system/settings/smbd", None),
             ("/shared", None),
+            ("/shared/everyone", None),
             ("/users/dana", None),
             ("/volumes/SANDISK", None),
         ] {
@@ -307,14 +322,17 @@ mod tests {
         }
         assert_eq!(names_apart("/users/sam", HOME), HOME_FOLDERS);
         assert_eq!(names_apart("/volumes/BIG", homes[1]), ["homes"]);
-        assert_eq!(names_apart("/shared", HOME), [""; 0]);
+        assert_eq!(names_apart("/shared", HOME), ["everyone"]);
     }
 
     #[test]
     fn rights_reach_into_no_such_place() {
         let refused = |path: &str, inside: bool| {
-            let act = Act::Rights(Rights { inside, ..Rights::default() });
-            in_the_way(&act, &Item::new(path), HOME)
+            let rights = Rights { inside, ..Rights::default() };
+            let share = Act::Share([(path.to_owned(), rights.clone())].into());
+            let keeper = in_the_way(&Act::Rights(rights), &Item::new(path), HOME);
+            assert_eq!(in_the_way(&share, &Item::new(path), HOME), keeper, "{path}");
+            keeper
         };
         for (path, whose) in [
             ("/users", Keeper::System),

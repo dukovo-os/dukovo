@@ -7,7 +7,13 @@
 //! the dialog the host shows (`chooser_node`). Its answer goes to the
 //! component that asked: in the chain that asked, or in a new one of the
 //! person's when their own chain did.
+//!
+//! Where docd(8) is there, the desktop's own chooser opens in its place, in
+//! a window of another program over the app's (`desktop.rs`).
 
+mod desktop;
+
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -19,7 +25,6 @@ use crate::chain::{Chain, DialogKind};
 use crate::chooser::{Chooser, Cmd, Setup};
 use crate::command::{AnyCommand, Commands, Route};
 use crate::cx::dialog_kind;
-use crate::deferred::{Idiom, SizeClass};
 use crate::dialog::{Open, Press, hosting};
 use crate::element::{Act, Element, Kind, Node};
 use crate::file::{FileKind, FileRef};
@@ -27,9 +32,11 @@ use crate::ids::{Address, InstanceId};
 use crate::keep::Here;
 use crate::log;
 use crate::part::{AnyPart, PartNode, Reach};
+use crate::system::WindowTraits;
 use crate::text::Text;
 
 pub(crate) use crate::chooser::Mode;
+pub(crate) use desktop::Chosen;
 
 /// Builds the asking component's command from the files chosen.
 type Reply = Box<dyn FnOnce(Vec<FileRef>) -> Box<dyn AnyCommand>>;
@@ -92,6 +99,10 @@ struct Shown {
 pub(super) struct Choosers {
     /// By the root of the window each is over.
     open: HashMap<InstanceId, Shown>,
+    /// The desktop's, by the same.
+    away: HashMap<InstanceId, desktop::Away>,
+    /// How many of the desktop's were asked for.
+    asked: u64,
     /// The folder the person last chose from.
     last_folder: Option<PathBuf>,
     /// The person's home, when a test or a preview gives one.
@@ -143,6 +154,11 @@ impl Choosers {
             std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
         })
     }
+
+    /// Whether `window` has a chooser.
+    fn is_open(&self, window: InstanceId) -> bool {
+        self.open.contains_key(&window) || self.away.contains_key(&window)
+    }
 }
 
 impl Runtime {
@@ -153,7 +169,7 @@ impl Runtime {
     pub(super) fn open_chooser(&mut self, window: InstanceId, mut ask: Ask) {
         let Some(by) = ask.by.take() else { return };
         let outside = self.is_from_outside(&by.chain);
-        if outside || self.choosers.open.contains_key(&window) {
+        if outside || self.choosers.is_open(window) {
             if outside {
                 by.chain.note_canceled(ask.dialog_kind());
             }
@@ -169,6 +185,16 @@ impl Runtime {
             self.send_in(by.asker, command, by.chain);
             return;
         }
+        if self.is_app_s_window(window) && self.clipboard.service().is_some() {
+            self.choosers.send_away(window, ask, by);
+        } else {
+            self.open_own_chooser(window, ask, by);
+        }
+    }
+
+    /// Opens DukUI's own chooser for what `ask` asks for over the window
+    /// `window`, which `by` waits for.
+    fn open_own_chooser(&mut self, window: InstanceId, ask: Ask, by: By) {
         let of_app = self.is_app_s_window(window);
         let folders = if of_app { self.choosers.of_app() } else { self.choosers.of_developer() };
         let setup = Setup {
@@ -185,12 +211,13 @@ impl Runtime {
             component: Box::new(Chooser::new(setup)),
             hidden: false,
             viewed: false,
-            class: (SizeClass::Regular, Idiom::Desk),
+            traits: WindowTraits::PLAIN,
             here: Here::default(),
             peek: false,
         };
         self.roots.insert(id, root);
-        let instance = Instance::new(None, window, 0, std::any::type_name::<Chooser>());
+        let name = std::any::type_name::<Chooser>();
+        let instance = Instance::new(None, window, 0, name, TypeId::of::<Cmd>());
         self.instances.insert(id, instance);
         let shown = Shown { instance: id, mode: ask.mode, by, node: None };
         self.choosers.open.insert(window, shown);
@@ -231,9 +258,15 @@ impl Runtime {
         self.recorder.as_ref().is_none_or(|record| record.takes(Some(window)))
     }
 
-    /// Ends the chooser over `window`, if there is one, and gives back who
-    /// waits for it.
-    pub(super) fn end_chooser(&mut self, window: InstanceId) -> Option<By> {
+    /// Ends the chooser over `window`, whether it is DukUI's own or the
+    /// desktop's, and gives back who waits for it, if there is one.
+    pub(super) fn take_chooser(&mut self, window: InstanceId) -> Option<By> {
+        self.end_chooser(window).or_else(|| self.choosers.end_away(window))
+    }
+
+    /// Ends DukUI's own chooser over `window`, if there is one, and gives
+    /// back who waits for it.
+    fn end_chooser(&mut self, window: InstanceId) -> Option<By> {
         let shown = self.choosers.open.remove(&window)?;
         drop(self.roots.remove(&shown.instance));
         self.end_instance(shown.instance);
@@ -245,6 +278,7 @@ impl Runtime {
     /// goes to the chooser, and in it, so that a key reaches the chooser's
     /// commands as it does those of any part placed in a dialog.
     pub(crate) fn chooser_node(&mut self, window: InstanceId) -> Option<Rc<Node>> {
+        const PART: &str = "Chooser";
         let id = self.choosers.open.get(&window)?.instance;
         let view = Rc::clone(self.instances.get(&id)?.view.as_ref()?);
         if let Some((from, node)) = &self.choosers.open.get(&window)?.node
@@ -252,10 +286,12 @@ impl Runtime {
         {
             return Some(Rc::clone(node));
         }
-        let content = part_node(id, Element::from_rc(self.with_parts(&view))).node;
+        let content =
+            part_node(id, PART, TypeId::of::<Cmd>(), Element::from_rc(self.with_parts(&view, id)))
+                .node;
         let dismissal = Act::new(Rc::new(Cmd::Cancel), Route::Own);
-        let open = Open { content, dismissal: Some(Press::Act(dismissal)) };
-        let node = part_node(id, hosting::<()>(None, Some(open))).node;
+        let open = Open { content, dismissal: Some(Press::Act(dismissal)), step: 0 };
+        let node = part_node(id, PART, TypeId::of::<Cmd>(), hosting::<()>(None, Some(open))).node;
         self.choosers.open.get_mut(&window)?.node = Some((view, Rc::clone(&node)));
         Some(node)
     }
@@ -267,7 +303,8 @@ impl Runtime {
 
     /// The mode of the chooser open over `window`.
     pub(crate) fn chooser_mode(&self, window: InstanceId) -> Option<Mode> {
-        Some(self.choosers.open.get(&window)?.mode)
+        let own = self.choosers.open.get(&window).map(|shown| shown.mode);
+        own.or_else(|| Some(self.choosers.away.get(&window)?.mode()))
     }
 
     /// Takes `home` for the person's home, so a test lists no other folder.
@@ -294,6 +331,10 @@ impl Runtime {
     /// when none is open.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn answer_chooser(&mut self, window: InstanceId, files: Vec<FileRef>) -> bool {
+        if self.choosers.away.contains_key(&window) {
+            self.answer_away(window, files);
+            return true;
+        }
         let Some(instance) = self.choosers.open.get(&window).map(|shown| shown.instance) else {
             return false;
         };
@@ -302,11 +343,16 @@ impl Runtime {
     }
 }
 
-/// `child` as the view of the part `id`, which commands from inside it go
-/// to.
-fn part_node(id: InstanceId, child: Element<()>) -> Element<()> {
-    // The chooser is reached by its own ID, never through a holder.
+/// `child` as the view of the part `id` of DukUI's own, called `type_name`,
+/// which commands from inside it go to.
+pub(super) fn part_node(
+    id: InstanceId,
+    type_name: &'static str,
+    group: TypeId,
+    child: Element<()>,
+) -> Element<()> {
+    // The part is reached by its own ID, never through a holder.
     let reach: Reach = Rc::new(|_: &mut dyn std::any::Any| None::<&mut dyn AnyPart>);
-    let part = PartNode { id, type_name: "Chooser", reach, on_command: None };
+    let part = PartNode { id, type_name, group, reach, on_command: None };
     Element::new(Kind::Part(part), vec![child], false)
 }

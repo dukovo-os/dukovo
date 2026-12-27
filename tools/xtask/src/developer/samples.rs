@@ -14,8 +14,12 @@ use crate::{Ctx, Error, Result};
 
 /// The files of a sample that its page shows, in this order, with the
 /// language each is written in.
-const SHOWN: [(&str, &str); 3] =
-    [("src/main.rs", "rust"), ("i18n/en-US/main.ftl", "ftl"), ("bundle.toml", "toml")];
+const SHOWN: [(&str, &str); 4] = [
+    ("src/main.rs", "rust"),
+    ("src/page.rs", "rust"),
+    ("i18n/en-US/main.ftl", "ftl"),
+    ("bundle.toml", "toml"),
+];
 
 /// The page before the samples, which gives them in the order they are to
 /// be read: `docs/developer/samples.md`.

@@ -27,7 +27,7 @@
     "group": "System",
     "id": "storage",
     "title": "Storage",
-    "words": "disk drive space room free full capacity usb stick eject recycle bin clean up See what uses space What Atlas keeps Empty the Trash Trash Delete for good after ⁨7⁩ days ⁨30⁩ days ⁨90⁩ days Never recycle bin empty by itself automatically days"
+    "words": "disk drive space room free full capacity usb stick eject recycle bin clean up See what uses space What Atlas keeps Empty the Trash thumbnails cache small pictures index what search knows clear free space Trash Delete for good after ⁨7⁩ days ⁨30⁩ days ⁨90⁩ days Never recycle bin empty by itself automatically days Copies of earlier versions previous versions file history backup snapshots restore"
   },
   {
     "group": "System",
@@ -51,7 +51,7 @@
     "group": "Personalize",
     "id": "desktop",
     "title": "Desktop",
-    "words": "icons shortcuts virtual desktops workspaces corner show desktop Icons Show icons on the desktop Show settings help terminal icon Size Order Order Line up on a grid Arrange by itself Open with one press On The main screen Every screen Desktops Switch all screens together Keep my desktops when I sign out Top left corner Does nothing Shows every window side by side Shows every desktop Shows the desktop Showing the desktop The end of the taskbar shows the desktop Look through the windows by resting there"
+    "words": "icons shortcuts virtual desktops workspaces corner show desktop Icons Show icons on the desktop Show What is in the Desktop folder Drives plugged in files shortcuts usb stick drive this pc my computer home recycle bin trash settings help terminal icon Size Order Order Line up on a grid Arrange by itself Open with one press, here and in Atlas On The main screen Every screen Desktops Switch all screens together Keep my desktops when I sign out Top left corner Does nothing Shows every window side by side Shows every desktop Shows the desktop Showing the desktop The end of the taskbar shows the desktop Look through the windows by resting there"
   },
   {
     "group": "Personalize",
@@ -90,10 +90,34 @@
     "words": "keys hotkeys keyboard bindings chords change Shortcuts Switch windows Switch windows, the other way Switch the windows of this app Switch the windows of this app, the other way See every window See the windows of this app See the desktop through the windows, while held Close the window The window's menu Snap the window into a layout Window to the left half Window to the right half Window up, then maximized Window down, then minimized Window to the screen before Window to the screen after Show the desktop, and the windows again Every desktop with its windows New desktop Close this desktop The desktop before The desktop after Window to the desktop before Window to the desktop after Super menu Search in the Super menu The Super button's menu Run a command Your files Settings Clipboard history An app of the taskbar, by its place A new window of that app To the taskbar's buttons To the notification area The notifications Close the notifications that show To the question that waits, and back Terminal Lock the screen Sleep End the desktop at once The computer's own menu and passwords The consoles Picture of what you mark Picture of the window Picture of the screen Magnify the screen, and more Magnify it less Turn the magnifier off The screens as they were before a change Magnify in a lens, or the whole screen The color filter Everything larger Everything smaller Move the pointer with the number pad Screen reader on or off Touchpad on or off Brighter screen Darker screen The next brightness The least brightness Louder Quieter Sound off or on"
   },
   {
+    "group": "Devices",
+    "id": "drives",
+    "title": "Drives and phones",
+    "words": "usb stick disk card reader camera phone photos disc dvd cd autoplay automount removable media eject everyone When I plug something in Sticks and drives Show the notice Open it in Atlas Do nothing Phones and cameras Show the notice Open it in Atlas Bring in its photos Do nothing Discs Show the notice Open it in Atlas Do nothing Nothing on a drive or phone ever runs by itself. This cannot be turned off. Drives for everyone here"
+  },
+  {
+    "group": "Network",
+    "id": "shared-folders",
+    "title": "Shared folders",
+    "words": "network share smb samba nfs sftp ssh windows mac connect server nas map drive people family Shared from this computer Places on other computers Set your sharing password..."
+  },
+  {
     "group": "Apps",
     "id": "atlas",
     "title": "Atlas",
-    "words": "file manager file explorer finder files folders nautilus dolphin Opening A new window shows start home this pc Folders from other programs In a new tab In a new window open links in a tab or a window Open things with Two presses One press single click double click Show the row of tabs with one tab too Ask before moving to the Trash recycle bin delete confirm tab bar Folders Start in Extra large icons Large icons Medium icons Small icons List Details Tiles Content Columns default view icons list details tiles columns Use one view for every folder Folders first Show endings of names Show hidden files file name extensions file types dot files Sizes of folders On this computer's drives Always Never Boxes to tick on items With a touch screen Always Never item check boxes select Sizes count in 1,000s (MB) 1,024s (MiB) kilobytes megabytes gigabytes binary decimal Forget every folder's own view reset folders templates new file Sidebar and menus Sidebar and menus favorites quick access navigation pane right click context menu"
+    "words": "file manager file explorer finder files folders nautilus dolphin Opening A new window shows start home this pc Folders from other programs In a new tab In a new window open links in a tab or a window Open things with Two presses One press single click double click Show the row of tabs with one tab too Ask before moving to the Trash recycle bin delete confirm tab bar Folders Start in Extra large icons Large icons Medium icons Small icons List Details Tiles Content Columns default view icons list details tiles columns Use one view for every folder Folders first Show endings of names Show hidden files file name extensions file types dot files Sizes of folders On this computer's drives Always Never Show small pictures On this computer's drives Always Never thumbnails preview photos icons network Boxes to tick on items With a touch screen Always Never item check boxes select Sizes count in 1,000s (MB) 1,024s (MiB) kilobytes megabytes gigabytes binary decimal Forget every folder's own view reset folders templates new file Sidebar and menus Sidebar and menus favorites quick access navigation pane right click context menu"
+  },
+  {
+    "group": "Apps",
+    "id": "default-apps",
+    "title": "Default apps",
+    "words": "open with file associations file types always browser viewer editor By kind of file By app Web pages Mail Pictures Music Videos Text Archives"
+  },
+  {
+    "group": "Apps",
+    "id": "documents",
+    "title": "Documents",
+    "words": "save autosave versions history backup draft paper letter a4 print Saving Documents save By themselves When I press Save Also when I go to another window Earlier versions Keep them Fewer as they get older No new ones Room, at the most Now Never saved Paper Size Letter A4 Paper size"
   },
   {
     "group": "Apps",
@@ -106,6 +130,12 @@
     "id": "added-by-you",
     "title": "Added by you",
     "words": "own programs scripts commands launchers custom own programs scripts commands launchers custom"
+  },
+  {
+    "group": "Settings",
+    "id": "search",
+    "title": "Search",
+    "words": "find files index folders content inside spotlight locate windows search Files Find files as well as apps super menu index Look at what is inside files Remember my searches Work on battery too history privacy recent searches battery power Where it looks What it leaves out Build it again exclude include add folder rebuild"
   },
   {
     "group": "Settings",

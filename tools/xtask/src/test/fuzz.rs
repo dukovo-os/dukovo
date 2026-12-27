@@ -9,10 +9,12 @@
 //! variables (ADR 0966), DukUI's formatting of translated messages
 //! with arguments, the MCP server's reading of a client's messages (ADR
 //! 0692), actionsd's reading of apps' frames and clients' arguments and
-//! the window server's of a card (ADRs 1048 and 1098), the reading and the
-//! changing of the settings files of the desktop and of the file manager
-//! (ADR 1207), and what the programs that work on files read of each other
-//! (ADR 1224), which are in `userspace/programs/fuzz`.
+//! the window server's of a card (ADRs 1048 and 1098), the reading and
+//! the changing of the desktop's settings file (ADR 1207), what opens a
+//! file (ADR 1228), and the file manager's settings file, what its programs
+//! read of each other (ADR 1224) and the readers of the insides of files
+//! (ADR 1229), and Rubble Rebound's walls, which are in
+//! `userspace/programs/fuzz`.
 //!
 //! Each target runs for `--seconds` (60 without it) on the corpus kept in
 //! `.cache/fuzz/<target>/`, which starts from the seeds in git under
@@ -34,7 +36,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 33] = [
+pub const TARGETS: [&str; 39] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -63,11 +65,17 @@ pub const TARGETS: [&str; 33] = [
     "actions-arguments",
     "consent-card",
     "desktop-json",
+    "file-opens",
     "file-work",
+    "file-worker",
     "files-json",
     "launchers",
     "notification-lines",
     "own-launcher",
+    "phone-device",
+    "rubble-wall",
+    "sftp-replies",
+    "ws-discovery",
 ];
 
 /// The fuzz crate, relative to the root of the tree.

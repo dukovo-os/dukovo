@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! How the person's settings file is laid over the system's, key by key,
-//! for each file that is a table of keys: [`crate::desktop`] and
-//! [`crate::files`].
+//! for each file that is a table of keys: [`crate::desktop`],
+//! [`crate::files`] and [`crate::documents`].
 //!
 //! A mistake in one key costs that key alone, which stays as it was before
 //! the file. A key that is not in the table is said and stays in the file,

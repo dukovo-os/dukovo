@@ -12,7 +12,7 @@
 //! platform's `sin` and `cos` when an app turns its `std` feature on
 //! (section 36.3), and the pixels would then differ by processor.
 
-use core::ops::{Add, Mul, Neg, Sub};
+use core::ops::{Add, AddAssign, Mul, Neg, Sub};
 
 mod arc;
 mod shape;
@@ -90,6 +90,12 @@ impl Add<Vector> for Point {
     }
 }
 
+impl AddAssign<Vector> for Point {
+    fn add_assign(&mut self, by: Vector) {
+        *self = *self + by;
+    }
+}
+
 impl Sub<Vector> for Point {
     type Output = Point;
 
@@ -119,6 +125,12 @@ impl Add for Vector {
 
     fn add(self, other: Vector) -> Vector {
         Vector::new(self.x + other.x, self.y + other.y)
+    }
+}
+
+impl AddAssign for Vector {
+    fn add_assign(&mut self, other: Vector) {
+        *self = *self + other;
     }
 }
 
@@ -275,6 +287,16 @@ mod tests {
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
         Rect::new(Point::new(x, y), Size::new(width, height))
+    }
+
+    #[test]
+    fn a_ball_flies_by_its_speed_and_falls_by_its_weight() {
+        let (mut ball, mut speed) = (Point::new(10.0, 20.0), Vector::new(3.0, -4.0));
+        for _ in 0..2 {
+            speed += Vector::new(0.0, 1.0);
+            ball += speed;
+        }
+        assert_eq!((ball, speed), (Point::new(16.0, 15.0), Vector::new(3.0, -2.0)));
     }
 
     #[test]

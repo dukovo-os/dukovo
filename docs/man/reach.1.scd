@@ -67,7 +67,8 @@ reaches what you do, once you allowed that. Every program of an app
 counts with each permission it could be given now, including one it is
 not running with, so reach may say an app reaches more than it does,
 and never less. An app that is not sealed does not run, and is left
-out.
+out. A file that you handed to an app, by choosing it there, opening it with it
+or dropping it on it, is one it reaches too, and its line says so (*docd*(8)).
 
 What an app keeps for a person, in _/users/.app-data/NUMBER_, is in a
 folder that no account passes, so *Accounts* shows no one but

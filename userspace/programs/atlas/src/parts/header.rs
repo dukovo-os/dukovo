@@ -11,12 +11,11 @@ use dukui::style::Token;
 use file_kit::menus::Does;
 use file_kit::places::Where;
 
-use super::{address, name_of};
+use super::{address, name_of, search};
 use crate::commands::{About, AtlasCommand, OnTab, Said};
 use crate::halves::Halves;
 use crate::history::Along;
-use crate::look::{Face, Inset, Sign, press, sign, sized};
-use crate::menu::context;
+use crate::look::{Face, Sign, press, sign, sized};
 use crate::pane::Pane;
 use crate::tabs::Tab;
 use crate::window::Atlas;
@@ -48,7 +47,7 @@ pub fn tabs(atlas: &Atlas) -> Element<AtlasCommand> {
     row.push(
         press(Face::Sign, words, more)
             .by_pointer()
-            .holds(Inset::of(6.0, 6.0).around(sign(Sign::Plus, SIGN, Token::Text)))
+            .holds(row![sign(Sign::Plus, SIGN, Token::Text)].padding(6.0))
             .key("more"),
     );
     row![dukui::layout::row(row).spacing(2.0).align(Align::End), spacer()]
@@ -57,7 +56,7 @@ pub fn tabs(atlas: &Atlas) -> Element<AtlasCommand> {
 fn tab(atlas: &Atlas, tab: &Tab<Halves>) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let pane = tab.holds.used();
-    let (name, icon) = name_of(pane, common.places());
+    let (name, icon) = name_of(pane, common.places(), atlas.now);
     let icon = if matches!(pane.place(), Where::Administrator(_)) { "shield" } else { icon };
     let shown = tab.id == atlas.tabs.shown().id;
     let id = tab.id;
@@ -66,16 +65,14 @@ fn tab(atlas: &Atlas, tab: &Tab<Halves>) -> Element<AtlasCommand> {
     let close = (!tab.pinned).then(|| {
         let words = t!("atlas-close-tab", name = name.clone());
         let close = AtlasCommand::Tab(id, OnTab::Close);
-        press(Face::Sign, words, close).by_pointer().holds(Inset::of(3.0, 3.0).around(sign(
-            Sign::Cross,
-            SIGN,
-            Token::Muted,
-        )))
+        press(Face::Sign, words, close)
+            .by_pointer()
+            .holds(row![sign(Sign::Cross, SIGN, Token::Muted)].padding(3.0))
     });
     let content = row![sized(icon::decorative(icon), TAB_ICON), words, close]
         .spacing(Space::Label)
         .align(Align::Center);
-    let content = Inset::of(0.0, TAB.1).around(content);
+    let content = content.padding(Inset::default().horizontal(TAB.1));
     let turn = |by: isize| AtlasCommand::Tab(atlas.tabs.beside(id, by), OnTab::Show);
     press(Face::Tab { shown }, name.clone(), AtlasCommand::Tab(id, OnTab::Show))
         .middle(AtlasCommand::Tab(id, OnTab::Close))
@@ -94,7 +91,7 @@ fn menu_of_tab(atlas: &Atlas, tab: &Tab<Halves>) -> ContextMenu<AtlasCommand> {
     let common = atlas.common.get();
     let around = atlas.around(&common, tab.holds.used(), &[], &[]);
     let around = file_kit::menus::Around { pinned: tab.pinned, ..around };
-    context(&common, around.tab(), &About::Tab(tab.id))
+    atlas.context(&common, around.tab(), &About::Tab(tab.id))
 }
 
 /// Back, Forward and the address. With two folders side by side each has
@@ -103,15 +100,19 @@ pub fn header(atlas: &Atlas) -> Element<AtlasCommand> {
     let pane = atlas.used();
     let rest =
         if atlas.halves().are_two() { both_names(atlas) } else { address::address(atlas, pane) };
-    let row = row![ball(atlas, pane, Along::Back), ball(atlas, pane, Along::Forward), rest]
-        .spacing(Space::Related)
-        .align(Align::Center);
-    Inset { top: 0.0, end: 2.0, bottom: 5.0, start: 2.0 }.around(row).extend_glass()
+    let row = row![
+        ball(atlas, pane, Along::Back),
+        ball(atlas, pane, Along::Forward),
+        rest,
+        search::field(atlas, pane),
+    ];
+    let row = row.spacing(Space::Related).align(Align::Center);
+    row.padding(Inset::default().horizontal(2.0).bottom(5.0)).extend_glass()
 }
 
 fn both_names(atlas: &Atlas) -> Element<AtlasCommand> {
     let common = atlas.common.get();
-    let mut names = atlas.halves().iter().map(|pane| name_of(pane, common.places()).0);
+    let mut names = atlas.halves().iter().map(|pane| name_of(pane, common.places(), atlas.now).0);
     let (left, right) = (names.next(), names.next());
     let none = words::none;
     let both = t!(
@@ -123,7 +124,7 @@ fn both_names(atlas: &Atlas) -> Element<AtlasCommand> {
 }
 
 /// Back or Forward. Its menu lists the places it goes to.
-fn ball(atlas: &Atlas, pane: &Pane, along: Along) -> Element<AtlasCommand> {
+pub(crate) fn ball(atlas: &Atlas, pane: &Pane, along: Along) -> Element<AtlasCommand> {
     let (does, icon) = match along {
         Along::Back => (Does::Back, "arrow-previous"),
         Along::Forward => (Does::Forward, "arrow-next"),
@@ -143,7 +144,7 @@ fn places_along(atlas: &Atlas, pane: &Pane, along: Along) -> ContextMenu<AtlasCo
     let common = atlas.common.get();
     menu::Menu::untitled(|entries| {
         for (steps, place) in pane.history().list(along).take(PLACES).enumerate() {
-            let (words, icon) = super::name_at(place, common.places());
+            let (words, icon) = super::name_at(place, common.places(), atlas.now);
             let go = AtlasCommand::Pane(pane.id(), Said::Walk(along, steps + 1));
             entries.push(item(AtlasCommand::choice(words, icon, go)));
         }

@@ -6,6 +6,7 @@ name = "dukui"
 description = "DukUI, Dukovo's UI kit: the crate an app depends on, with its components, models and commands, and the runtime and thread pools that run them"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
@@ -40,8 +41,8 @@ testing = [
     "unstable-dynamic",
     "dukui-render/testing",
     "dukui-text/testing",
+    "dukui-pdf/testing",
     "dep:screen-colors",
-    "dep:window-protocols",
 ]
 # An app shown on a developer's computer (ADR 1246): one of its previews, or
 # the app itself, alive in the window of `dukovo preview`, and in every theme,
@@ -59,6 +60,9 @@ window = ["preview", "dukui-host/window"]
 [dependencies]
 # What notifyd(8) takes of an app.
 notifications = { path = "../../notifications" }
+# What docd(8) is asked about files in the hands of apps (ADRs 1221 and
+# 1225 to 1227).
+file-work = { path = "../../file-work" }
 # Numbers, dates, lists, sorting and case folding in the person's language
 # (section 14.3 of the design), with ICU4X's data compiled in.
 fixed_decimal = { version = "0.7.3", default-features = false, features = ["ryu"] }
@@ -70,6 +74,8 @@ icu_list = { version = "2.4.0", default-features = false, features = ["alloc", "
 icu_locale_core = { version = "2.4.0", default-features = false, features = ["alloc"] }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# How ICU4X writes out a pattern of our own: the one-letter weekdays.
+writeable = { version = "0.6.4", default-features = false, features = ["alloc"] }
 # The tree the screen reader reads, which the platform writes as version 2
 # of the reader's format (section 17.6 of the design).
 accesskit = "0.25.2"
@@ -104,6 +110,8 @@ dukui-tokens = { path = "../dukui-tokens" }
 # Text: the fonts, the layout cache and the glyph runs a text's node and
 # its painting read.
 dukui-text = { path = "../dukui-text" }
+# PDFs: the pages of a print job, written with their text and tags.
+dukui-pdf = { path = "../dukui-pdf" }
 # The window server: the render thread's presenter, its buffers and frame timing.
 dukui-platform = { path = "../dukui-platform" }
 # The dead keys' accents and what each makes of the letter after it,
@@ -129,8 +137,9 @@ sha2 = { version = "0.10.9", default-features = false }
 # Dates, times, zones, decimals and documents written as their text in
 # commands, files and queries.
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
-# A client's arguments and the answers it is given.
-serde_json = "1.0.140"
+# A client's arguments and the answers it is given, and a game that was
+# written down, whose every number has to come back as it was.
+serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 # BCP 47 language identifiers, as the translations name languages.
 unic-langid = "0.9"
 # The tree the screen reader keeps of a window, which the inspector shows
@@ -140,7 +149,9 @@ reading = { path = "../../reading" }
 # The window server inside a previewed app's own process, and what the app
 # and the window that shows it tell each other.
 dukui-host = { path = "../dukui-host", optional = true }
-window-protocols = { path = "../../window-protocols", optional = true }
+# The kinds of data that go between programs by a drag or the clipboard,
+# and the words of a preview's process and its window.
+window-protocols = { path = "../../window-protocols" }
 # The window server's color filter matrices, which the golden images take.
 screen-colors = { path = "../../screen-colors", optional = true }
 
@@ -157,9 +168,6 @@ dukui-platform = { path = "../dukui-platform", features = ["wayland"] }
 dukui-render = { path = "../dukui-render", features = ["testing"] }
 # The fonts every machine has the same, for the tests of text's runs.
 dukui-text = { path = "../dukui-text", features = ["testing"] }
-# What a reader asks, for the tests that a window's nodes reach it as
-# section 17.8 names them.
-window-protocols = { path = "../../window-protocols" }
 # The animations the tests of playing them write.
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 
@@ -190,7 +198,23 @@ name = "clock"
 test = true
 
 [[example]]
+name = "games"
+test = true
+
+[[example]]
 name = "groceries"
+test = true
+
+[[example]]
+name = "orchard"
+test = true
+
+[[example]]
+name = "tally"
+test = true
+
+[[example]]
+name = "walks"
 test = true
 
 [lints]

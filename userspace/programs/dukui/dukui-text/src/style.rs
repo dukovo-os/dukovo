@@ -16,6 +16,11 @@ pub const UI_FAMILY: &str = "Noto Sans";
 /// The family of the monospaced role.
 pub const MONO_FAMILY: &str = "JetBrains Mono";
 
+/// The font of names and titles that belong to the brand or to a scene, such
+/// as a window's title and a game's: `TextStyle::display().font(BRAND_FAMILY)`.
+/// Where the system has none, the interface's font stands in.
+pub const BRAND_FAMILY: &str = "Sora";
+
 /// The largest text size, in logical pixels. No screen shows a glyph
 /// larger, and a size from an app's data cannot ask the shaper and the
 /// glyph cache for more.

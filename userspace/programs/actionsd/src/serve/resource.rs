@@ -9,7 +9,7 @@ use manifest::bundle::actions::{Action, ActionKind, ActionOwner};
 use mcp::connection::Key;
 use mcp::prompt::{COMPLETION_MAX, Completion, Reference, Role};
 use mcp::protocol::Reply;
-use mcp::resource::{Body, Contents, Resource};
+use mcp::resource::{Contents, Resource};
 use mcp::server::Failure;
 use serde_json::Value;
 
@@ -19,9 +19,6 @@ use super::{Desk, Pending, Showed, View, arguments};
 use crate::catalog::address::{Address, SCHEME};
 use crate::catalog::{App, skill, tool};
 use crate::state::{Came, Order, Wants};
-
-/// The media type of every query's answer.
-pub(super) const JSON: &str = "application/json";
 
 /// The argument that names a document, and the type of its ID.
 const DOCUMENT: &str = "document";
@@ -100,7 +97,7 @@ pub(super) fn documents(
                 name: format!("{prefix}_{}", query.name),
                 title: Some(clean(&document.name)),
                 description: query.description.as_ref().map(|d| d.0.clone()),
-                mime_type: Some(JSON.into()),
+                mime_type: Some(tool::media_type(query).into()),
                 size: None,
                 icons: Vec::new(),
                 audience: vec![Role::User, Role::Assistant],
@@ -284,6 +281,5 @@ fn contents(view: &View<'_>, uri: &str, value: Value) -> Result<Contents, Failur
     if result.is_error {
         return Err(Failure::Internal(result::text(&result)));
     }
-    let text = result.structured.map_or_else(String::new, |value| value.to_string());
-    Ok(Contents { uri: uri.into(), mime_type: Some(JSON.into()), body: Body::Text(text) })
+    Ok(result::contents(uri.into(), action, &result))
 }

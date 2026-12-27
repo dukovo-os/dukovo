@@ -34,9 +34,11 @@ use dukui_platform::Platform;
 
 use super::keys::node_at;
 use super::{Common, WindowHost};
-use crate::controls::menu::ItemKind;
-use crate::element::{Act, Kind, Node};
+use crate::controls::BarItem;
+use crate::controls::menu::{ItemKind, Placed};
+use crate::element::{Element, Kind, Node};
 use crate::keymap;
+use crate::layout::{Arrangement, arrange};
 use crate::popover::{Ground, bubble, with_gap};
 use crate::widget::{Edge, Surface, SurfaceKind};
 #[cfg(feature = "preview")]
@@ -64,7 +66,9 @@ const GAP: f64 = 2.0;
 /// What an element shows on its tip.
 #[derive(Clone)]
 enum Tip {
-    Words(String),
+    /// What the element does, and what a control says when it can't run,
+    /// each on lines of its own.
+    Words(Vec<String>),
     Card(Rc<Node>),
 }
 
@@ -113,6 +117,15 @@ pub(super) struct Tips {
     version: u64,
 }
 
+/// The content of a tooltip of `lines`.
+fn words(lines: &[String]) -> Rc<Node> {
+    let line = |words: &String| -> Element<()> { text(Text::data(words)).into_element() };
+    match lines {
+        [only] => line(only).node,
+        lines => arrange(Arrangement::Col, lines.iter().map(line)).spacing(0.0).node,
+    }
+}
+
 fn nanos(time: Duration) -> u64 {
     u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
 }
@@ -127,7 +140,8 @@ impl WindowHost {
     /// The tip the element at `path` has: the one it was given, or the
     /// tooltip of the command it is placed with.
     fn tip_of(&self, path: &[usize]) -> Option<Tip> {
-        self.tip_given(path).or_else(|| self.command_tip(self.tipped_command(path)?))
+        self.tip_given(path)
+            .or_else(|| self.command_tip(&self.tipped_command(path)?, self.shows_label(path)))
     }
 
     /// The tip the element at `path` was given: its hover card, or its
@@ -139,23 +153,36 @@ impl WindowHost {
         }
         let env = self.tree.env();
         if let Some(words) = &node.modifiers.tooltip {
-            return Some(Tip::Words(env.text(words)));
+            return Some(Tip::Words(vec![env.text(words)]));
         }
         let Kind::Widget(kind) = &node.kind else { return None };
-        kind.tooltip().map(|words| Tip::Words(env.text(&words)))
+        kind.tooltip().map(|words| Tip::Words(vec![env.text(&words)]))
     }
 
     /// The command that the element at `path` is placed with, when it is a
-    /// button or an icon alone in a menu, whose tip says what the command
-    /// does.
-    fn tipped_command(&self, path: &[usize]) -> Option<&Act> {
+    /// button, an entry of a command bar or an icon alone in a menu, whose
+    /// tip says what the command does.
+    fn tipped_command(&self, path: &[usize]) -> Option<Placed<'_>> {
         let Kind::Widget(kind) = &node_at(self.view.as_ref()?, path)?.kind else { return None };
-        let tile: &dyn Any = &**kind;
-        if let Some(item) = tile.downcast_ref::<ItemKind>() {
+        let entry: &dyn Any = &**kind;
+        if let Some(item) = entry.downcast_ref::<ItemKind>() {
             return item.tile();
         }
-        let tipped = ["button", "toggle", "split_button", "command_bar_icon"];
-        kind.command().filter(|_| tipped.contains(&kind.name()))
+        if let Some(item) = entry.downcast_ref::<BarItem>() {
+            return Some(item.placed());
+        }
+        let tipped = ["button", "toggle", "split_button"].contains(&kind.name());
+        let act = kind.command().filter(|_| tipped)?;
+        Some(Placed { act, label: None, keys: None })
+    }
+
+    /// Whether the element at `path` shows its command's label itself.
+    fn shows_label(&self, path: &[usize]) -> bool {
+        let node = self.view.as_ref().and_then(|view| node_at(view, path));
+        node.is_some_and(|node| match &node.kind {
+            Kind::Widget(kind) => kind.shows_label() && node.children.is_empty(),
+            _ => false,
+        })
     }
 
     /// Whether the app says all of `words` in the tip of the element at
@@ -170,7 +197,7 @@ impl WindowHost {
             return false;
         };
         match self.tip_given(at) {
-            Some(Tip::Words(tip)) => tip.contains(words),
+            Some(Tip::Words(tip)) => tip.iter().any(|line| line.contains(words)),
             Some(Tip::Card(card)) => {
                 let mut texts = Vec::new();
                 card_words(&card, &mut texts);
@@ -178,24 +205,38 @@ impl WindowHost {
             }
             None => self
                 .tipped_command(at)
-                .and_then(|act| env.command_attribute(&*act.command, "tooltip"))
+                .and_then(|placed| env.command_attribute(&*placed.act.command, "tooltip"))
                 .is_some_and(|tip| tip.contains(words)),
         }
     }
 
-    /// What a control placed with `act` says: its command's tooltip, or its
-    /// label, and its first shortcut.
-    fn command_tip(&self, act: &Act) -> Option<Tip> {
-        let command = &*act.command;
-        if command.attributes().internal || command.message().is_none() {
-            return None;
-        }
+    /// What a control that `placed` a command says: the command's tooltip,
+    /// or its label, with its first shortcut, and why it can't run while it
+    /// can't. Where the control `shows` the label, the tip leaves out what
+    /// says no more than that.
+    fn command_tip(&self, placed: &Placed<'_>, shows: bool) -> Option<Tip> {
+        let command = &*placed.act.command;
         let env = self.tree.env();
-        let words = env.command_attribute(command, "tooltip").unwrap_or_else(|| env.label(command));
-        Some(Tip::Words(match env.keymap.first(command) {
-            Some(keys) => format!("{words} ({})", keymap::spelled(&keys)),
-            None => words,
-        }))
+        let mut lines = Vec::new();
+        if !command.attributes().internal && command.message().is_some() {
+            let more = env.command_attribute(command, "tooltip");
+            let keys = match placed.keys {
+                Some(keys) => keys.spelled(env),
+                None => env.keymap.first(command).map(|keys| keymap::spelled(&keys)),
+            };
+            if !shows || more.is_some() || keys.is_some() {
+                let label = || placed.label.map_or_else(|| env.label(command), |it| env.text(it));
+                let words = more.unwrap_or_else(label);
+                lines.push(match keys {
+                    Some(keys) => format!("{words} ({keys})"),
+                    None => words,
+                });
+            }
+        }
+        let state = env.command_state(command);
+        let refusal = state.reason().filter(|_| !state.is_available());
+        lines.extend(refusal.map(|reason| env.text(reason)));
+        (!lines.is_empty()).then_some(Tip::Words(lines))
     }
 
     /// The element a tip is wanted for now, and its tip: under the
@@ -409,13 +450,7 @@ impl WindowHost {
         }
         if let Some(shown) = &self.tips.shown {
             let (content, grab) = match &shown.tip {
-                Tip::Words(words) => (
-                    bubble(
-                        Ground::Tip,
-                        IntoElement::<()>::into_element(text(Text::data(words))).node,
-                    ),
-                    Grab::No,
-                ),
+                Tip::Words(lines) => (bubble(Ground::Tip, words(lines)), Grab::No),
                 Tip::Card(card) => (bubble(Ground::Card, Rc::clone(card)), Grab::Pointer),
             };
             found.extend(self.declared(&shown.element, content, grab, shown.version));

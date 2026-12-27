@@ -12,19 +12,90 @@
 use std::any::Any;
 use std::fmt;
 use std::rc::Rc;
+use std::time::Duration;
 
 use dukui_platform::shell::{PanelManner, PanelPlace};
 
 use crate::Text;
 use crate::element::{Act, Node};
-use crate::layout::{Align, Gap, Length, Point, Transform, Vector};
+use crate::gesture::{LongPressed, Panning};
+use crate::key::{ElementKey, ModelKey};
+use crate::layout::{Align, Gap, Inset, Length, Point, Transform, Vector};
 use crate::motion::{Motion, Transition};
 use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
+use crate::widget::KeyCode;
+
+/// The command `.on_press_outside(..)` names.
+#[derive(Clone)]
+pub(crate) struct PressOutside(pub(crate) Act);
+
+impl PartialEq for PressOutside {
+    fn eq(&self, other: &PressOutside) -> bool {
+        self.0.command.same(&*other.0.command)
+    }
+}
+
+impl fmt::Debug for PressOutside {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PressOutside").field(&self.0.command.id()).finish()
+    }
+}
+
+/// The command `.on_escape(..)` names.
+#[derive(Clone)]
+pub(crate) struct OnEscape(pub(crate) Act);
+
+impl PartialEq for OnEscape {
+    fn eq(&self, other: &OnEscape) -> bool {
+        self.0.command.same(&*other.0.command)
+    }
+}
+
+impl fmt::Debug for OnEscape {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("OnEscape").field(&self.0.command.id()).finish()
+    }
+}
+
+/// The keys and the command `.on_key_of(..)` names.
+#[derive(Clone)]
+pub(crate) struct OnKey {
+    pub(crate) keys: [Option<KeyCode>; 2],
+    pub(crate) act: Act,
+}
+
+impl PartialEq for OnKey {
+    fn eq(&self, other: &OnKey) -> bool {
+        self.keys == other.keys && self.act.command.same(&*other.act.command)
+    }
+}
+
+impl fmt::Debug for OnKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("OnKey").field(&self.keys).field(&self.act.command.id()).finish()
+    }
+}
+
+/// What `.on_settled(..)` sends.
+#[derive(Clone)]
+pub(crate) struct OnSettled(pub(crate) Act);
+
+impl PartialEq for OnSettled {
+    fn eq(&self, other: &OnSettled) -> bool {
+        self.0.command.same(&*other.0.command)
+    }
+}
+
+impl fmt::Debug for OnSettled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("OnSettled").field(&self.0.command.id()).finish()
+    }
+}
 
 /// The modifiers of one element. The default changes nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Modifiers {
-    pub(crate) padding: Option<Gap>,
+    pub(crate) padding: Option<Inset>,
     /// The gap between a container's children.
     pub(crate) spacing: Option<Gap>,
     /// The gap between a wrap's lines, or a grid's rows.
@@ -38,6 +109,9 @@ pub(crate) struct Modifiers {
     /// Width over height.
     pub(crate) aspect_ratio: Option<f64>,
     pub(crate) shrink_priority: i32,
+    /// Its items go into more rows when it has less room, which a line asks
+    /// of it before it asks the others of its priority.
+    pub(crate) reflows: bool,
     /// Where a container places its children across it.
     pub(crate) align: Option<Align>,
     /// Where the element sits in the room its parent gives it.
@@ -68,6 +142,11 @@ pub(crate) struct Modifiers {
     pub(crate) heading_level: Option<u8>,
     pub(crate) marker: Option<DataColor>,
     pub(crate) tint: Option<DataColor>,
+    /// Whether a page shows the element whole or not at all.
+    pub(crate) keep_together: bool,
+    /// Whether what is in the element is there to be looked at alone: it can
+    /// be scrolled, and no press, key or focus and no command reaches it.
+    pub(crate) still: bool,
     /// Whether a form sets the element in by the indent, as a dependent
     /// option.
     pub(crate) indent: bool,
@@ -84,11 +163,31 @@ pub(crate) struct Modifiers {
     /// window color unless the person reduces transparency
     /// (`.extend_glass()`).
     pub(crate) glass: bool,
+    /// What a press beside it sends, where nothing takes the press.
+    pub(crate) press_outside: Option<PressOutside>,
+    pub(crate) on_escape: Option<OnEscape>,
+    /// One for each action of a game that the element hears the keys of.
+    pub(crate) on_keys: Vec<OnKey>,
     /// How changes to its place, size, opacity, offset, scale and rotation
     /// move (`.animate(..)`).
     pub(crate) motion: Option<Motion>,
     /// How it arrives and leaves (`.transition(..)`).
     pub(crate) transition: Option<Transition>,
+    /// What names it in the whole window, so that it glides from one
+    /// container to another (`.transition_id(..)`).
+    pub(crate) transition_id: Option<ElementKey>,
+    /// How far apart the motions in it start (`.stagger(..)`).
+    pub(crate) stagger: Option<Duration>,
+    /// What it sends once its motion is over (`.on_settled(..)`).
+    pub(crate) on_settled: Option<OnSettled>,
+    /// The pan it answers (`.gesture(pan())`).
+    pub(crate) pan: Option<Rc<Panning>>,
+    /// The long press it answers (`.gesture(long_press(..))`).
+    pub(crate) long_press: Option<LongPressed>,
+    /// Whether it is above all else and goes with a pan (`.lifted(..)`).
+    pub(crate) lifted: bool,
+    /// What names it as a place that a pan ends over (`.landing(..)`).
+    pub(crate) landing: Option<ModelKey>,
     /// What `.drag`, `.drop` and their kin set (section 16.4).
     pub(crate) drag: Option<Rc<crate::drag::Dragging>>,
     // What the element says about its window (section 7.3). The title and
@@ -98,6 +197,9 @@ pub(crate) struct Modifiers {
     pub(crate) window_title: Option<Option<Text>>,
     /// What `.edited(..)` says.
     pub(crate) edited: Option<bool>,
+    /// Whether the window's title opens something, which the window of a
+    /// document says of its own.
+    pub(crate) title_opens: Option<bool>,
     /// What `.full_screen(..)` says.
     pub(crate) full_screen: Option<FullScreen>,
     /// The content `.title_bar(..)` puts in the title bar.
@@ -124,15 +226,35 @@ impl Modifiers {
             || !self.transform.is_identity()
     }
 
+    /// Whether the window follows what the element shows from view to view,
+    /// as something of it may move.
+    pub(crate) fn is_followed(&self) -> bool {
+        self.motion.is_some()
+            || self.transition.is_some()
+            || self.transition_id.is_some()
+            || self.on_settled.is_some()
+            || self.lifted
+    }
+
     /// Whether the element looks as it does with `other`: they differ, if at
-    /// all, in what they say about the window, which is drawn nowhere in it.
+    /// all, in what they say about the window or in the commands of a press
+    /// outside, an Escape, a gesture and a motion's end, which are drawn nowhere
+    /// in it.
     /// A title that follows what is typed changes with every letter.
     pub(crate) fn looks_as(&self, other: &Modifiers) -> bool {
         let of_the_window = Modifiers {
             window_title: other.window_title.clone(),
             edited: other.edited,
+            title_opens: other.title_opens,
             full_screen: other.full_screen.clone(),
             taskbar_progress: other.taskbar_progress,
+            press_outside: other.press_outside.clone(),
+            on_escape: other.on_escape.clone(),
+            on_keys: other.on_keys.clone(),
+            on_settled: other.on_settled.clone(),
+            pan: other.pan.clone(),
+            long_press: other.long_press.clone(),
+            landing: other.landing.clone(),
             ..self.clone()
         };
         of_the_window == *other

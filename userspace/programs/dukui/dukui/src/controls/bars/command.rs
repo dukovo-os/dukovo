@@ -7,7 +7,8 @@
 //! The entries are the data a menu is made of. Each shows as a flat button
 //! with the command's icon and label, in a row that is one stop of Tab's
 //! with the arrow keys moving inside it (`Toolbar` for the screen reader).
-//! A submenu shows as a flat button that opens it, and the entries of
+//! An entry's tip has its key and, while it can't run, the reason. A
+//! submenu shows as a flat button that opens it, and the entries of
 //! `.end(..)` are at the bar's other end.
 //!
 //! When the row does not fit, entries leave from its end one at a time,
@@ -45,7 +46,9 @@ use crate::command::label_message;
 use crate::controls::look::{
     LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act, two_stops,
 };
-use crate::controls::menu::{Check, Entry, Mark, MenuArg, MenuSource, Spec, bar_menu_button};
+use crate::controls::menu::{
+    Beside, Check, Entry, Mark, MenuArg, MenuSource, Placed, Spec, bar_menu_button,
+};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
 use crate::log;
@@ -223,6 +226,7 @@ pub struct CommandBar<C> {
     given: Vec<Slot>,
     optional: Vec<Slot>,
     end: Vec<Slot>,
+    inline: bool,
     name: Option<Rc<str>>,
     /// Where the app's code made it.
     made: MadeAt,
@@ -239,6 +243,7 @@ pub fn command_bar_of<C>(fill: impl FnOnce(&mut Collector<C>)) -> CommandBar<C> 
         given: entries.slots,
         optional: Vec::new(),
         end: Vec::new(),
+        inline: false,
         name: None,
         made: MadeAt::here(),
         _commands: PhantomData,
@@ -264,6 +269,15 @@ impl<C> CommandBar<C> {
     pub fn end(mut self, entries: impl IntoBarEntries<C>) -> CommandBar<C> {
         let at_end = |slot: Slot| Slot { shows: Shows { end: true, ..slot.shows }, ..slot };
         self.end.extend(entries.into_bar_entries().0.into_iter().map(at_end));
+        self
+    }
+
+    /// Has the bar as wide as its entries, on the ground it lies on: for a
+    /// few commands beside other controls. Entries still leave it when there
+    /// is less room than that.
+    #[must_use]
+    pub fn inline(mut self) -> CommandBar<C> {
+        self.inline = true;
         self
     }
 
@@ -299,13 +313,15 @@ impl Known {
     fn element<C>(&self) -> Element<C> {
         let bare = self.shows.bare;
         match &self.spec {
-            Spec::Command { act, label, check, .. } => {
-                let (act, label, check) = (act.clone(), label.clone(), check.clone());
-                Element::new(
-                    Kind::Widget(Rc::new(ItemKind { act, label, check, bare })),
-                    Vec::new(),
-                    false,
-                )
+            Spec::Command { act, label, check, beside, .. } => {
+                let kind = ItemKind {
+                    act: act.clone(),
+                    label: label.clone(),
+                    keys: beside.clone(),
+                    check: check.clone(),
+                    bare,
+                };
+                Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
             }
             Spec::Submenu { label, mark, .. } | Spec::Lazy { label, mark, .. } => {
                 // A button has no place for a picture; it shows in More.
@@ -407,6 +423,7 @@ impl<C> IntoElement<C> for CommandBar<C> {
             known: Rc::new(known),
             in_app_order: Rc::new(in_app_order),
             defaults: Rc::new(defaults),
+            inline: self.inline,
             name: self.name,
             overflow,
         };
@@ -463,6 +480,8 @@ struct BarKind {
     /// back.
     defaults: Rc<Vec<String>>,
     name: Option<Rc<str>>,
+    /// Whether it is as wide as its entries and has no ground.
+    inline: bool,
     overflow: Rc<Overflow>,
 }
 
@@ -691,7 +710,7 @@ impl AnyWidget for BarWidget {
             across += self.put(cx, at, across, height) + GAP;
         }
         let bar = Size::new(
-            if wide.is_finite() { wide } else { across - GAP + PADDING },
+            if wide.is_finite() && !self.kind.inline { wide } else { across - GAP + PADDING },
             height + 2.0 * DOWN,
         );
         self.size = room.fit(bar);
@@ -699,18 +718,9 @@ impl AnyWidget for BarWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let bounds = cx.bounds();
-        if cx.high_contrast() {
-            painter.fill(&bounds, cx.color(Token::Area));
-        } else {
-            let (top, bottom) = (cx.color_named("command-bar.1"), cx.color_named("command-bar.2"));
-            painter.fill(&bounds, two_stops(&bounds, top, bottom));
+        if !self.kind.inline {
+            paint_ground(cx, painter);
         }
-        let line = Rect::new(
-            Point::new(bounds.left(), bounds.bottom() - 1.0),
-            Size::new(bounds.width(), 1.0),
-        );
-        painter.fill(&line, cx.color_named("command-bar.border"));
         for at in &self.fitted.placed {
             cx.paint_child(*at, painter);
         }
@@ -740,7 +750,7 @@ impl AnyWidget for BarWidget {
                 grab: true,
                 pointer: true,
             },
-            Mode::Dialog => SurfaceKind::Dialog { modal: true },
+            Mode::Dialog => SurfaceKind::Dialog { modal: true, step: 0 },
         };
         Some(Surface { content: self.content(version)?, version, kind })
     }
@@ -827,15 +837,39 @@ impl BarWidget {
     }
 }
 
-/// One command of the bar, drawn flat.
+/// Paints what the entries lie on.
+fn paint_ground(cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+    let bounds = cx.bounds();
+    if cx.high_contrast() {
+        painter.fill(&bounds, cx.color(Token::Area));
+    } else {
+        let (top, bottom) = (cx.color_named("command-bar.1"), cx.color_named("command-bar.2"));
+        painter.fill(&bounds, two_stops(&bounds, top, bottom));
+    }
+    let line =
+        Rect::new(Point::new(bounds.left(), bounds.bottom() - 1.0), Size::new(bounds.width(), 1.0));
+    painter.fill(&line, cx.color_named("command-bar.border"));
+}
+
+/// One command of the bar, drawn flat. Its keys, and why it can't run, are
+/// in its tip (`host::tips`) and on its node.
 #[derive(Clone)]
-struct ItemKind {
+pub(crate) struct ItemKind {
     act: crate::element::Act,
     /// The label the entry has in place of its command's.
     label: Option<Text>,
+    /// The keys it has in place of its command's.
+    keys: Option<Beside>,
     check: Check,
     /// Its icon stands for its label.
     bare: bool,
+}
+
+impl ItemKind {
+    /// What its tip is about.
+    pub(crate) fn placed(&self) -> Placed<'_> {
+        Placed { act: &self.act, label: self.label.as_ref(), keys: self.keys.as_ref() }
+    }
 }
 
 impl ElementKind for ItemKind {
@@ -845,6 +879,10 @@ impl ElementKind for ItemKind {
 
     fn command(&self) -> Option<&crate::element::Act> {
         Some(&self.act)
+    }
+
+    fn shows_label(&self) -> bool {
+        !self.bare
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -889,7 +927,10 @@ impl ItemWidget {
             Some(label) => env.text(label),
             None => env.label(command),
         };
-        self.shortcut = env.spoken_shortcut(command);
+        self.shortcut = match &self.kind.keys {
+            Some(keys) => keys.spoken(env),
+            None => env.spoken_shortcut(command),
+        };
         self.tooltip = env.command_attribute(command, "tooltip");
         self.shown = Shown::of(env, &self.kind.act);
         self.icon = command.attributes().icon.filter(|name| env.icons.get(name).is_some());
@@ -908,6 +949,7 @@ impl AnyWidget for ItemWidget {
             (self.words.clone(), self.shown.available, self.shown.reason.clone(), self.checked());
         let acted = !same_act(&kind.act, &self.kind.act);
         let (icon, bare) = (self.icon, self.kind.bare);
+        let shortcut = self.shortcut.clone();
         self.kind = kind.clone();
         self.read(cx.env);
         if words != self.words || icon != self.icon || bare != self.kind.bare {
@@ -916,7 +958,7 @@ impl AnyWidget for ItemWidget {
         } else if available != self.shown.available || checked != self.checked() {
             cx.repaint();
             cx.accessibility_changed();
-        } else if acted || reason != self.shown.reason {
+        } else if acted || reason != self.shown.reason || shortcut != self.shortcut {
             cx.accessibility_changed();
         }
     }

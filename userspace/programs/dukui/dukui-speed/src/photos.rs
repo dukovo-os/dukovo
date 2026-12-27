@@ -61,6 +61,22 @@ pub fn make(folder: &Path, format: Format, count: usize, size: (u16, u16)) -> Re
     Ok(())
 }
 
+/// Puts a file of its own that is new in the place of each photo in `folder`,
+/// so that whoever keeps something of files by what tells them apart has
+/// nothing of any.
+///
+/// # Errors
+///
+/// When a file cannot be read or written.
+pub fn renew(folder: &Path) -> std::io::Result<()> {
+    let photos: Vec<_> = fs::read_dir(folder)?.collect::<Result<_, _>>()?;
+    photos.iter().map(fs::DirEntry::path).try_for_each(|photo| {
+        let new = photo.with_extension("new");
+        fs::copy(&photo, &new)?;
+        fs::rename(&new, &photo)
+    })
+}
+
 /// The bytes of the photo `variant` as a file of the kind `extension` names.
 fn file(extension: &str, variant: usize, size: (u16, u16)) -> Result<Vec<u8>, String> {
     let (width, height) = size;
@@ -88,6 +104,9 @@ fn pixel(variant: usize, x: u16, y: u16) -> [u8; 3] {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::os::unix::fs::MetadataExt;
+
     use dukui::image::Image;
 
     use super::*;
@@ -107,5 +126,33 @@ mod tests {
             }
             fs::remove_dir_all(&folder).unwrap();
         }
+    }
+
+    #[test]
+    fn photos_are_new_files_when_they_are_renewed() {
+        let folder = std::env::temp_dir().join(format!("speed-renewed-{}", std::process::id()));
+        make(&folder, Format::Jpeg, 8, (70, 50)).unwrap();
+        let files = || {
+            let mut files: Vec<_> = fs::read_dir(&folder)
+                .unwrap()
+                .map(|file| file.unwrap())
+                .map(|file| (file.file_name(), file.metadata().unwrap()))
+                .collect();
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            files
+        };
+        let before = files();
+        renew(&folder).unwrap();
+        let after = files();
+        assert!(before.iter().map(|file| &file.0).eq(after.iter().map(|file| &file.0)));
+        assert!(before.iter().zip(&after).all(|(old, new)| old.1.len() == new.1.len()));
+        let numbers: BTreeSet<_> = after.iter().map(|file| file.1.ino()).collect();
+        assert_eq!(numbers.len(), 8, "each is a file of its own");
+        // A filesystem may give a new file the number of one that is gone.
+        let known: Vec<_> =
+            before.iter().map(|file| (file.1.ino(), file.1.modified().unwrap())).collect();
+        let is_new = |file: &fs::Metadata| !known.contains(&(file.ino(), file.modified().unwrap()));
+        assert!(after.iter().all(|file| is_new(&file.1)), "all are new");
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

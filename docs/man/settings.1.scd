@@ -160,12 +160,16 @@ with no row.
 	Each drive with the room it has, amber when it is nearly full, and a
 	sign that ejects one you can take out. "See what uses space" opens the
 	drive in Atlas with what takes the most room first. Under them is what
-	the Trash holds, on the drives that are plugged in too. Its size is
-	counted while the page is open, and the page says so until that is
-	done. *Empty* deletes all of it for good, after a question; how far it
-	is shows until it has ended, and it can be stopped. Last is after how
-	many days something in the Trash is deleted for good by itself
-	(*files.json*(5), *trash.days*).
+	Atlas keeps. First what the Trash holds, on the drives that are plugged
+	in too. Its size is counted while the page is open, and the page says
+	so until that is done. *Empty* deletes all of it for good, after a
+	question; how far it is shows until it has ended, and it can be
+	stopped. Then the small pictures of files, which are made again when
+	they are needed, and what search knows, which is built again when it
+	is cleared. After them comes after how many days something in the Trash
+	is deleted for good by itself (*files.json*(5), *trash.days*). Last is
+	how often copies of earlier versions are made and how long they are
+	kept, which an administrator can change (*snap*(1)).
 
 *developers*
 	Your developer key, which signs the apps you make, with a copy of it
@@ -200,9 +204,11 @@ with no row.
 	dimmed.
 
 *desktop*
-	The icons on the desktop: whether they show, which of Settings, Help
-	and Terminal are among them, their size, order and screens, lined up,
-	arranged or opened with one press; whether the screens switch desktops
+	The icons on the desktop: whether they show; whether what is in your
+	Desktop folder, the drives that are plugged in, Computer, Home, the
+	Trash, Settings, Help and Terminal are among them; their size, order
+	and screens; whether they are lined up or arranged, and whether one
+	press opens them, and files in Atlas; whether the screens switch desktops
 	together and keep them for the next sign-in; what the top left corner
 	does (the top right in a language written from the right); and the end
 	of the taskbar that shows the desktop. Choosing an order puts the icons
@@ -244,20 +250,66 @@ with no row.
 	so (*windowd.json*(5), *keys*). "Find a shortcut" takes what a key
 	does, or the keys themselves.
 
+*drives*
+	What the desktop does when you plug in a stick or a drive, a phone or a
+	camera, or put in a disc: it shows a notification, opens it in Atlas,
+	brings in the photos of a phone, or does nothing (*files.json*(5),
+	_drives_). Nothing on a drive or a phone ever runs by itself. Under it
+	are the drives that everyone on this computer may use. "Add a drive..."
+	offers those that are plugged in, and "Take back" makes one its owner's
+	alone again. An administrator is asked for both.
+
+*shared-folders*
+	The folders of this computer that others can come to, on the network
+	or with an account here, and who can do what with each. "Change" opens
+	Atlas's window for sharing, and "End" ends all of it: people here lose
+	their rights to the folder, which "Undo" gives back, and an
+	administrator is asked for a folder that is shared on the network
+	(*share*(1)). "Set your sharing password..." asks for the password that
+	other computers sign in with, beside your name. Under them are the
+	places on other computers that you keep, with how you sign in to each.
+	"Forget" forgets the place and its password; nothing on the other
+	computer changes.
+
 *atlas*
 	Atlas, the file manager (*files.json*(5)): what a new window shows,
 	where folders open that other programs show, how things are opened,
 	the row of tabs, and whether it asks before it moves something to the
 	Trash; then how folders are shown, with the sizes of folders, boxes to
-	tick, and whether a kilobyte is 1,000 or 1,024 bytes. "Forget every
-	folder's own view" has each folder start in the view it had at first.
-	"Open the templates folder" opens the folder of what *New* offers in
-	Atlas, and makes it if it is not there. At the foot are two lists. The
-	first is the sidebar's: drag its rows into your order, and take the
-	tick from a folder that is not to be there. The second has the lines
-	of the menu that you choose above it, with a box at each that can be
-	taken out. Lines that you took out of the desktop's own menus stay out
-	when the page is put back.
+	tick, whether files show small pictures of what is in them, and whether
+	a kilobyte is 1,000 or 1,024 bytes. "Forget every folder's own view"
+	has each folder start in the view it had at first. "Open the templates
+	folder" opens the folder of what *New* offers in Atlas, and makes it if
+	it is not there. At the foot are two lists. The first is the sidebar's:
+	drag its rows into your order, and take the tick from a folder that is
+	not to be there. The second has the lines of the menu that you choose
+	above it, with a box at each that can be taken out. Lines that you took
+	out of the desktop's own menus stay out when the page is put back.
+
+*default-apps*
+	Which app opens what by itself. The boxes at the top are for all that
+	you do with web pages, mail, pictures, music, videos, text or
+	archives, and name the one that has the most of them; mail, music and
+	videos show once an app is for them. Until
+	you choose, _Preview_ opens pictures, texts and archives: a window of
+	*atlas*(1). Under
+	*By kind of file* a field finds one kind by its ending, by its words
+	or by the name of an app that opens it, with a box of its own. "Use
+	the system's" takes your choice back. *By app* lists what each app
+	opens by itself, but for the system's choices, where "Change..." finds those kinds, and the files
+	that the app was handed and can use, where "Take back..." takes them
+	from it after a question. What you choose is kept by *bundled*(8). An
+	administrator chooses for everyone with *open*(1).
+
+*documents*
+	What the apps do with documents (*documents.json*(5)): whether these
+	save by themselves or when you press Save, and then also as you go to
+	another window. Under *Earlier versions*, whether new ones are kept, how
+	much of a drive those of one app may take, and what they take now, with
+	a bar and "Clear" for each app. *Never saved* lists what you wrote and
+	gave no name: "Open" starts the app, which shows it again, and "Delete"
+	deletes it after a question. *Paper* is the size that apps print on,
+	your country's until you choose.
 
 *startup-apps*
 	What starts when you sign in: each app with a switch, how long it
@@ -279,6 +331,18 @@ with no row.
 	name of its file without _.json_, its row is open. With *new*, an empty
 	row is open and the keyboard is in its first field, unless a program's
 	file is named so, whose row is open instead.
+
+*search*
+	Whether the Super menu finds files as well as apps, whether search
+	looks at what is inside files and works on battery, and whether your
+	searches are kept, which they are not as built. *Ready* says how many
+	files are known by name and how many of them were read, and what the
+	rest waits for. The lists have the folders that search looks in beside
+	your home, and those it leaves out: a press on "Remove" takes a folder
+	out of a list, and "Add a folder..." and "Leave out a folder..." ask for
+	one. What programs build in _~/development_ is left out until you add
+	it. "Build it again" throws away what search knows and starts anew. All
+	of it stays on the computer (*findd*(8), *files.json*(5)).
 
 *date-and-time*
 	The time zone, and whether the clock is set over the network, which

@@ -33,6 +33,7 @@ pub const KEYS: &[&str] = &[
     "icon",
     "sdk",
     "kind",
+    "app",
     "short_name",
     "summary",
     "description",
@@ -49,6 +50,8 @@ pub const KEYS: &[&str] = &[
     "commands",
     "service",
     "files",
+    "opens",
+    "types",
     "actions",
     "provides",
     "uses",
@@ -71,6 +74,9 @@ pub const GITHUB: &str = "github";
 
 /// The keys of `[files]`.
 pub const FILES_KEYS: &[&str] = &["folders"];
+
+/// The keys of `[app]`.
+pub const APP_KEYS: &[&str] = &["keywords", "terminal"];
 
 /// The keys of a command in `[commands]`.
 pub const COMMAND_KEYS: &[&str] = &["runs_with"];
@@ -189,6 +195,12 @@ pub struct Bundle {
     pub sdk: String,
     /// What the app is.
     pub kind: Kind,
+    /// Whether an app with windows works in a terminal too, `terminal` of
+    /// `[app]`: it then needs no desktop, and `display` is optional for it.
+    pub terminal: bool,
+    /// The words that people find an app with windows by besides its name,
+    /// `keywords` of `[app]`.
+    pub keywords: Vec<String>,
     /// What the names of the app's tools start with, when its ID does not
     /// say.
     pub short_name: Option<String>,
@@ -222,6 +234,11 @@ pub struct Bundle {
     pub service: Option<serde_json::Map<String, Json>>,
     /// The folders of the project to carry along.
     pub folders: Vec<String>,
+    /// The files and links it opens, as `manifest.json` has them in
+    /// `entries`.
+    pub opens: Option<Json>,
+    /// The kinds of files it brings, as `manifest.json` has them there.
+    pub types: Option<Json>,
     /// What the app is to AI clients.
     pub actions: Declared,
     /// The interfaces and sockets it offers, as `manifest.json` has them.
@@ -535,6 +552,7 @@ impl Reader<'_> {
                 self.wrong("actions", format!("`actions`: {}", why.message()))
             })?,
         };
+        let (terminal, keywords) = self.app(table, kind)?;
         let commands = self.commands(table, kind)?;
         let service = self.service(table, kind)?;
         let json = |key: &str| table.get(key).map(|value| self.json(key, value)).transpose();
@@ -544,6 +562,8 @@ impl Reader<'_> {
             icon,
             sdk,
             kind,
+            terminal,
+            keywords,
             short_name: self.text(table, "short_name")?,
             summary: self.text(table, "summary")?,
             description: self.text(table, "description")?,
@@ -560,6 +580,8 @@ impl Reader<'_> {
             commands,
             service,
             folders: self.folders(table)?,
+            opens: json("opens")?,
+            types: json("types")?,
             actions,
             provides: json("provides")?,
             uses: json("uses")?,
@@ -776,6 +798,32 @@ impl Reader<'_> {
         Ok(Some(Publish { to, address: text("address")?, key: text("key")?, page }))
     }
 
+    /// What `[app]` says: whether the app works in a terminal too, and the
+    /// words it is found by.
+    fn app(&self, table: &toml::Table, kind: Kind) -> Result<(bool, Vec<String>), Problem> {
+        let Some(app) = self.table(table, "app")? else { return Ok((false, Vec::new())) };
+        if kind != Kind::App {
+            return Err(self.wrong("app", "[app] is for kind = \"app\", a program with windows"));
+        }
+        self.only("app", app, APP_KEYS)?;
+        let terminal = match app.get("terminal") {
+            None => false,
+            Some(toml::Value::Boolean(terminal)) => *terminal,
+            Some(_) => return Err(self.wrong("app.terminal", "`app.terminal` is true or false")),
+        };
+        let keywords = match app.get("keywords") {
+            None => Some(Vec::new()),
+            Some(toml::Value::Array(words)) => {
+                words.iter().map(|word| word.as_str().map(str::to_string)).collect()
+            }
+            Some(_) => None,
+        };
+        let keywords = keywords.ok_or_else(|| {
+            self.wrong("app.keywords", "`app.keywords` is a list of words, each in double quotes")
+        })?;
+        Ok((terminal, keywords))
+    }
+
     fn commands(
         &self,
         table: &toml::Table,
@@ -906,8 +954,15 @@ mod tests {
         for key in KEYS {
             assert!(page.contains(&format!("\n*{key}* = ")), "{key}");
         }
-        let lists =
-            [PERMISSION_KEYS, DATA_KEYS, PUBLISH_KEYS, FILES_KEYS, COMMAND_KEYS, SERVICE_KEYS];
+        let lists = [
+            APP_KEYS,
+            PERMISSION_KEYS,
+            DATA_KEYS,
+            PUBLISH_KEYS,
+            FILES_KEYS,
+            COMMAND_KEYS,
+            SERVICE_KEYS,
+        ];
         for word in lists.into_iter().flatten().chain(&Kind::WORDS) {
             let bold = page.contains(&format!("*{word}*"));
             assert!(bold || page.contains(&format!("_\"{word}\"_")), "{word}");
@@ -979,6 +1034,26 @@ mod tests {
     }
 
     #[test]
+    fn an_app_says_that_it_works_in_a_terminal_and_what_it_is_found_by() {
+        assert!(!with("").unwrap().terminal);
+        assert!(!with("[app]\n").unwrap().terminal);
+        assert!(with("[app]\nterminal = true\n").unwrap().terminal);
+        let found = with("[app]\nkeywords = [\"snake\", \"maze\"]\n").unwrap();
+        assert_eq!((found.keywords, found.terminal), (vec!["snake".into(), "maze".into()], false));
+        for (more, line, said) in [
+            ("[app]\nterminal = \"yes\"\n", 6, "true or false"),
+            ("[app]\nterminals = true\n", 6, "not a key of [app]"),
+            ("[app]\nkeywords = \"snake\"\n", 6, "a list of words"),
+            ("[app]\nkeywords = [\"snake\", 2]\n", 6, "a list of words"),
+            ("kind = \"command\"\n[app]\nterminal = true\n", 6, "kind = \"app\""),
+        ] {
+            let problem = wrong(more);
+            assert_eq!(problem.at.line, line, "{more}");
+            assert!(problem.message.contains(said), "{}", problem.message);
+        }
+    }
+
+    #[test]
     fn where_it_is_published_is_said_once_and_whole() {
         let publish = "[publish]\nto = \"github\"\naddress = \"https://alex.example.org/notes/\"\n\
                        key = \"RWS4\"\n";
@@ -1001,6 +1076,24 @@ mod tests {
         assert!(with(&publish.replace("github", "../site/notes")).is_ok());
         let of_the_guide = with(include_str!("bundle/published.toml")).unwrap().publish.unwrap();
         assert_eq!(of_the_guide.address, "https://alex.github.io/notes/");
+    }
+
+    /// What the guides show is a bundle.toml that is read.
+    #[test]
+    fn the_guides_show_what_a_bundle_toml_takes() {
+        let app = Bundle::parse(include_str!("bundle/guide_app.toml")).unwrap();
+        assert_eq!(app.kind, Kind::App);
+        let command = Bundle::parse(include_str!("bundle/guide_command.toml")).unwrap();
+        assert_eq!(command.commands["wordcount"], "your-access");
+        let service = Bundle::parse(include_str!("bundle/guide_service.toml")).unwrap();
+        assert_eq!(service.kind, Kind::Service);
+    }
+
+    #[test]
+    fn the_handbooks_app_opens_what_it_says() {
+        let opens = with(include_str!("bundle/opens.toml")).unwrap().opens.unwrap();
+        let types = serde_json::json!(["text/markdown", "text/plain"]);
+        assert_eq!(opens, serde_json::json!([{"types": types, "role": "edit"}]));
     }
 
     #[test]

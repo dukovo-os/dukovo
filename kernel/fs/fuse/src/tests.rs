@@ -312,7 +312,8 @@ impl Mem {
             }
             op::STATFS => {
                 let mut w = Writer::with_capacity(80).unwrap();
-                w.u64(100)
+                // What is below its root is on another drive.
+                w.u64(if id == abi::ROOT { 100 } else { 200 })
                     .unwrap()
                     .u64(60)
                     .unwrap()
@@ -427,6 +428,8 @@ fn files_are_made_written_read_listed_and_removed() {
     assert_eq!(file.stat().size, 5);
     let info = fs.info();
     assert_eq!((info.block_size, info.blocks, info.free), (4096, 100, 50));
+    assert_eq!(fs.info_at(&*file).blocks, 200);
+    assert_eq!(fs.info_at(&*root).blocks, 100);
     root.remove("moved").unwrap();
     dir.remove("to-note").unwrap();
     // A directory goes with RMDIR, after UNLINK says it is one.

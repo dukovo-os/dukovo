@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use dukui::clipboard::{ClipboardData, DataKind};
 use dukui::image::Image;
-use dukui::shell::{Content, Offer, copied};
+use dukui::shell::{Bytes, Content, Offer, copied};
 use dukui_render::image::probe;
 use sysapi::poll::{PollFd, poll};
 
@@ -128,7 +128,9 @@ impl Contents {
                 continue;
             };
             let as_each = kind.mimes().iter().map(|mime| (*mime).to_owned());
-            offer.contents.extend(as_each.map(|mime| Content { mime, bytes: Arc::clone(bytes) }));
+            offer.contents.extend(
+                as_each.map(|mime| Content { mime, bytes: Bytes::Held(Arc::clone(bytes)) }),
+            );
         }
         offer
     }

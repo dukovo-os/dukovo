@@ -34,6 +34,11 @@ pub struct Notification {
     /// did not name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle: Option<String>,
+    /// The desktop of the account sent it, as *windowd*(1) does for a picture
+    /// of the screen that was saved: it is the account's own, and shows as the
+    /// system's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub desktop: bool,
     /// The name the program said it goes by.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
@@ -110,7 +115,7 @@ impl Notification {
     pub fn group(&self) -> Group {
         match &self.bundle {
             Some(bundle) => Group::App(bundle.clone()),
-            None if self.user == Some(ROOT) => Group::System,
+            None if self.desktop || self.user == Some(ROOT) => Group::System,
             None => Group::Program(self.name.clone()),
         }
     }
@@ -151,7 +156,7 @@ impl Notification {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum Group {
-    /// The system's own programs: `system`.
+    /// The system's own programs, and the desktop: `system`.
     System,
     /// The app of a bundle: its ID.
     App(String),

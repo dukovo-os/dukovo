@@ -18,6 +18,7 @@
 use std::time::Duration;
 
 use crate::Text;
+use crate::i18n::pieces::starts_with;
 
 /// How long after a letter the next one still adds to the word, as the
 /// platforms' lists take it.
@@ -185,13 +186,6 @@ impl Find {
     }
 }
 
-/// Whether `name` starts with `word`, which is in lower case, as a person
-/// reads it: case does not count.
-fn starts_with(name: &str, word: &str) -> bool {
-    let mut name = name.chars().flat_map(char::to_lowercase);
-    word.chars().all(|letter| name.next() == Some(letter))
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -206,6 +200,17 @@ mod tests {
 
     fn quick() -> Duration {
         Duration::ZERO
+    }
+
+    #[test]
+    fn a_name_that_begins_with_a_value_is_found_as_it_reads() {
+        let names = ["nas", "\u{2068}Dana\u{2069} on \u{2068}nas\u{2069}"];
+        let mut find = Find::default();
+        find.typed("dana on n", 0, 0);
+        let name = |index: usize| names.get(index).map(|name| (*name).to_owned());
+        assert_eq!(find.search(names.len(), name, quick), Found::At(1));
+        find.typed("dana on n", TYPED_TOGETHER.as_nanos() as u64 * 2, 0);
+        assert_eq!(find.search_among(&[(4, names[1].to_owned())]), Found::At(4));
     }
 
     #[test]

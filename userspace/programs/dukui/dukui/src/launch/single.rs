@@ -15,7 +15,10 @@
 //!
 //! The service that AI clients use the app through, actionsd(8), comes to
 //! the same socket: bundled(8) brings its connection as root, and that is
-//! how the app tells it from a launch. `actions/link.rs` speaks with it.
+//! how the app tells it from a launch. `actions/link.rs` speaks with it. A
+//! program of the system has its socket where the person's other programs
+//! can put one, so there root only [knocks](Service::Fetched), and the app
+//! makes the connection itself, so that bundled sees who it is.
 //!
 //! A launch tries both in turn until one answers. It gets the lock, and is
 //! the app; or it connects, sends its request and waits for the word that
@@ -71,6 +74,9 @@ const REQUEST_MOST: u64 = 4 << 20;
 /// it, within the 107 bytes a socket's path may have.
 const ID_MOST: usize = 64;
 
+/// Where bundled(8) listens.
+const BUNDLED: &str = "/system/live/bundled/socket";
+
 /// What a request begins and ends with. An app that was updated while it
 /// ran may be sent another version's, which it leaves unanswered.
 const BEGINS: &[u8] = b"dukui launch 1";
@@ -78,6 +84,51 @@ const ENDS: &[u8] = b"end";
 
 /// The word that the app took a request.
 const TAKEN: u8 = b'1';
+
+/// How long bundled may take to say that it hands on the connection that
+/// the app made for the service.
+const FETCHED_WITHIN: Duration = Duration::from_secs(5);
+
+/// The longest line in which it does.
+const LINE_MOST: usize = 1024;
+
+/// How the service's connection comes to the app.
+#[derive(Clone, Debug)]
+pub(crate) enum Service {
+    /// bundled brings it, as to an app in a bundle: nothing but the app
+    /// reaches the socket in its sandbox.
+    Brought,
+    /// The app makes it, to bundled's socket at this path, each time root
+    /// connects: as a program of the system does.
+    Fetched(PathBuf),
+}
+
+impl Service {
+    /// How it comes to an app that is `in_bundle` or not.
+    pub(crate) fn of(in_bundle: bool) -> Service {
+        if in_bundle { Service::Brought } else { Service::Fetched(BUNDLED.into()) }
+    }
+
+    /// The service's connection to the app `id`, for which root made
+    /// `connection`.
+    pub(super) fn comes(&self, connection: UnixStream, id: &str) -> io::Result<UnixStream> {
+        let Service::Fetched(bundled) = self else { return Ok(connection) };
+        let stream = UnixStream::connect(bundled)?;
+        let mut to_bundled = Deadline::new(&stream, FETCHED_WITHIN)?;
+        to_bundled.write_all(format!("takes-calls\t{id}\n").as_bytes())?;
+        // A byte at a time: after the line comes what the service says.
+        let (mut line, mut byte) = (Vec::new(), [0]);
+        while byte != *b"\n" && line.len() < LINE_MOST {
+            to_bundled.read_exact(&mut byte)?;
+            line.push(byte[0]);
+        }
+        if line.starts_with(b"ok ") && line.ends_with(b"\n") {
+            return Ok(stream);
+        }
+        let why = String::from_utf8_lossy(&line).trim_end().escape_debug().to_string();
+        Err(io::Error::new(ErrorKind::PermissionDenied, why))
+    }
+}
 
 /// Whether this process is the app.
 #[derive(Debug)]
@@ -220,7 +271,7 @@ pub(super) fn file_name(id: &str) -> String {
 
 /// Makes this process the app `id`, or has the one that is take `request`,
 /// whichever comes first within `patience`. The app's files are in
-/// `folder`.
+/// `folder`, and AI clients' calls come as `service` says.
 ///
 /// # Errors
 ///
@@ -230,6 +281,7 @@ pub(crate) fn join(
     folder: &Path,
     id: &str,
     request: &Request,
+    service: &Service,
     patience: Duration,
 ) -> io::Result<Joined> {
     let until = Instant::now() + patience;
@@ -244,7 +296,7 @@ pub(crate) fn join(
     let mut last = String::from("it takes no request");
     loop {
         match lock(&held, Lock::Exclusive, false) {
-            Ok(()) => return serve(socket, held).map(Joined::App),
+            Ok(()) => return serve(socket, held, (id, service)).map(Joined::App),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {}
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
@@ -342,9 +394,9 @@ fn read(bytes: &[u8], descriptors: Vec<OwnedFd>) -> Option<Request> {
     Some(request)
 }
 
-/// Listens at `socket` for the launches after this one, with the app's
-/// lock `held`.
-fn serve(socket: PathBuf, held: File) -> io::Result<Serving> {
+/// Listens at `socket` for the launches after this one and for the service
+/// of the app `id`, with the app's lock `held`.
+fn serve(socket: PathBuf, held: File, (id, service): (&str, &Service)) -> io::Result<Serving> {
     // What an app that ended without tidying up left there.
     match fs::remove_file(&socket) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
@@ -353,10 +405,11 @@ fn serve(socket: PathBuf, held: File) -> io::Result<Serving> {
     let listener = UnixListener::bind(&socket)?;
     let inbox = Arc::new(Inbox::default());
     let to = Arc::clone(&inbox);
+    let (id, service) = (id.to_owned(), service.clone());
     // The thread ends with the process: it owns nothing that must close.
     thread::Builder::new().name("launches".into()).spawn(move || {
         for launch in listener.incoming() {
-            match launch.and_then(received) {
+            match launch.and_then(|stream| received(stream, &id, &service)) {
                 Ok(heard) => {
                     let mut came = to.locked();
                     match heard {
@@ -368,7 +421,7 @@ fn serve(socket: PathBuf, held: File) -> io::Result<Serving> {
                     }
                 }
                 Err(error) => {
-                    log::info(format_args!("a launch of the app was not heard: {error}"));
+                    log::info(format_args!("who came to the app was not heard: {error}"));
                     // Out of descriptors, the next would fail at once too.
                     thread::sleep(BETWEEN);
                 }
@@ -388,13 +441,14 @@ pub(super) fn who(from: u32, own: u32) -> Option<Whose> {
     (from == 0).then_some(Whose::Service)
 }
 
-/// Finds out whose `stream` is, and reads the request of a launch.
-fn received(stream: UnixStream) -> io::Result<Heard> {
+/// Finds out whose `stream` is to the app `id`, and reads the request of a
+/// launch, or has the service's connection come as `service` says.
+fn received(stream: UnixStream, id: &str, service: &Service) -> io::Result<Heard> {
     match who(peer_user(&stream)?, sysapi::process::euid()) {
         #[cfg(feature = "measure")]
         Some(Whose::Launch) if crate::measure::called_by_own() => Ok(Heard::Service(stream)),
         Some(Whose::Launch) => request_of(stream).map(Heard::Launch),
-        Some(Whose::Service) => Ok(Heard::Service(stream)),
+        Some(Whose::Service) => service.comes(stream, id).map(Heard::Service),
         None => Err(io::Error::new(ErrorKind::InvalidData, "another user's program sent it")),
     }
 }
@@ -407,7 +461,7 @@ fn request_of(launch: UnixStream) -> io::Result<HandedOver> {
     bytes.truncate(came);
     from_launch.take(REQUEST_MOST).read_to_end(&mut bytes)?;
     match read(&bytes, descriptors) {
-        Some(request) => Ok(HandedOver { request, launch }),
+        Some(request) => Ok(HandedOver { request: request.told(), launch }),
         None => {
             let why = "it is not one this version knows";
             Err(io::Error::new(ErrorKind::InvalidData, why))

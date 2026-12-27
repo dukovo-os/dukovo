@@ -43,6 +43,43 @@ pub fn comment(docs: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// The first sentence of a page's Markdown, for a list of pages: its code
+/// stays code, and its links are plain words. One too long for a list ends
+/// at its first colon or semicolon.
+pub fn first_sentence(text: &str) -> String {
+    const LONGEST: usize = 150;
+    let paragraph = text.trim_start().split("\n\n").next().unwrap_or_default();
+    let line = without_links(&paragraph.split_whitespace().collect::<Vec<_>>().join(" "));
+    let end_at = |text: &str, marks: &[char]| {
+        let mut ends = text.match_indices(marks).map(|(at, _)| at);
+        ends.find(|at| text[at + 1..].starts_with(' ') && !in_code(&text[..*at]))
+    };
+    let sentence =
+        &line[..end_at(&line, &['.']).unwrap_or(line.trim_end_matches(['.', ':']).len())];
+    let is_long = sentence.chars().count() > LONGEST;
+    let end = is_long.then(|| end_at(sentence, &[':', ';'])).flatten();
+    format!("{}.", &sentence[..end.unwrap_or(sentence.len())])
+}
+
+/// Whether a line of Markdown that begins with `start` is inside code there.
+fn in_code(start: &str) -> bool {
+    start.matches('`').count() % 2 == 1
+}
+
+/// Markdown with the words of each link in place of the link.
+fn without_links(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("](") {
+        let (before, after) = rest.split_at(at);
+        let Some((begin, end)) = before.rfind('[').zip(after.find(')')) else { break };
+        out.push_str(&before[..begin]);
+        out.push_str(&before[begin + 1..]);
+        rest = &after[end + 1..];
+    }
+    out + rest
+}
+
 /// A member's comment for a list: its headings become the first words of
 /// what follows them.
 pub fn short_comment(docs: &str) -> String {
@@ -202,6 +239,13 @@ pub fn source(file: &str, span: &Span) -> String {
     crate::site::include::dedent(&lines.join("\n"))
 }
 
+/// Whether `source` is a macro's call in place of an item, as `list! {`.
+pub fn is_call_of_a_macro(source: &str) -> bool {
+    let first = source.split_whitespace().next().unwrap_or_default();
+    let name = first.trim_end_matches(['{', '(', '[']);
+    name.strip_suffix('!').is_some_and(|name| name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+}
+
 /// A declaration without its body, comments and attributes.
 pub fn declaration(source: &str) -> String {
     let kept: Vec<&str> = source
@@ -329,6 +373,13 @@ mod tests {
     }
 
     #[test]
+    fn a_macros_call_is_told_from_an_item() {
+        assert!(is_call_of_a_macro("currencies! {\n    AED => Some(2),\n}"));
+        assert!(!is_call_of_a_macro("pub const AED: Currency = currency!(2);"));
+        assert!(!is_call_of_a_macro("#[doc = \"!\"]\nfn a() {}"));
+    }
+
+    #[test]
     fn a_declaration_ends_before_its_body() {
         assert_eq!(
             declaration(
@@ -339,6 +390,19 @@ mod tests {
         assert_eq!(declaration("pub const A: usize = 4;"), "pub const A: usize = 4");
         let span = Span { filename: String::new(), begin: (2, 5), end: (3, 6) };
         assert_eq!(source("x\n    fn a() {\n    }  \n", &span), "fn a() {\n}");
+    }
+
+    #[test]
+    fn a_list_has_the_first_sentence_with_its_code() {
+        assert_eq!(
+            first_sentence(
+                "Shows [`Text`](page:a) as `a. b` does,\nor not: always. More.\n\nNext."
+            ),
+            "Shows `Text` as `a. b` does, or not: always."
+        );
+        assert_eq!(first_sentence("One word"), "One word.");
+        let long = format!("It ends here: {}.", "and goes on ".repeat(20));
+        assert_eq!(first_sentence(&long), "It ends here.");
     }
 
     #[test]

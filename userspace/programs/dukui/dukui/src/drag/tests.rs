@@ -14,6 +14,7 @@ fn landed() -> Landed {
         place: PlaceAny::default(),
         operation: DropOperation::Copy,
         point: Point::new(1.0, 2.0),
+        in_window: Point::new(11.0, 12.0),
     }
 }
 

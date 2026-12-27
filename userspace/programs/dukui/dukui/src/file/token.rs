@@ -60,6 +60,18 @@ impl FileToken {
         digest(self.path.as_os_str().as_encoded_bytes())
     }
 
+    /// The file's name as it was kept.
+    pub(crate) fn name(&self) -> String {
+        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
+        name.to_string_lossy().into_owned()
+    }
+
+    /// The file at the path it was kept with, wherever it is now. Reads
+    /// nothing.
+    pub(crate) fn as_kept(&self) -> FileRef {
+        FileRef::at(self.path.clone())
+    }
+
     /// The file again: the one at the path, or, where the path holds
     /// nothing, the same file under another name in the same folder.
     ///
@@ -101,7 +113,9 @@ impl FileToken {
                 (path, metadata)
             }
         };
-        Ok(FileRef::seen(At::Path(path), Seen::of(&metadata), true))
+        let file = FileRef::seen(At::Path(path), Seen::of(&metadata), true);
+        // One file comes back for one.
+        Ok(FileRef::told(vec![file.clone()]).pop().unwrap_or(file))
     }
 }
 

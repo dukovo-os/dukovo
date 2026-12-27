@@ -306,6 +306,23 @@ fn escape_lets_go_of_a_frame_and_then_of_what_is_chosen() {
 }
 
 #[test]
+fn space_is_the_windows_where_the_collection_leaves_it() {
+    for shape in [Shape::List, Shape::Table, Shape::Grid] {
+        let mut app = files(8, shape, framed().leaves_space(true));
+        app.click(role_in(shape), "File 2");
+        app.press("Space");
+        assert_eq!(seen().chosen, [2], "{shape:?}");
+        app.press("Ctrl+Space");
+        assert!(seen().chosen.is_empty(), "{shape:?}");
+        drop(app);
+        let mut app = files(8, shape, framed());
+        app.click(role_in(shape), "File 2");
+        app.press("Space");
+        assert!(seen().chosen.is_empty(), "{shape:?}");
+    }
+}
+
+#[test]
 fn a_frame_past_the_edge_scrolls_and_chooses_what_comes() {
     let mut app = files(1_000, Shape::List, framed());
     let [_, two, ..] = place(&mut app, Shape::List, 2);
@@ -420,6 +437,70 @@ fn a_cell_that_its_item_fills_makes_room_for_its_check_box() {
     app.tap_at((left + 14.0, f64::midpoint(top, bottom)));
     assert_eq!(seen().chosen, [1, 2]);
     app.snapshot("check-boxes-in-filled-cells");
+}
+
+/// Presses the file `id` with `held`, away from its check box.
+fn press_with(app: &mut TestApp, shape: Shape, id: u32, held: Modifiers) {
+    let [_, top, right, bottom] = place(app, shape, id);
+    let at = (right - 6.0, f64::midpoint(top, bottom));
+    for pressed in [true, false] {
+        app.pointer(PointerKind::Button { button: Button::Primary, pressed }, at, held);
+    }
+    app.settle();
+}
+
+#[test]
+fn check_boxes_alone_are_pressed_anywhere_on_an_item() {
+    for shape in [Shape::List, Shape::Table, Shape::Grid] {
+        let mut app = files_in(6, shape, framed().by_header().by_check_boxes(), true);
+        let mut press = |id, held| {
+            press_with(&mut app, shape, id, held);
+            seen().chosen
+        };
+        assert_eq!(press(1, Modifiers::NONE), [1], "{shape:?}");
+        assert_eq!(press(3, Modifiers::NONE), [1, 3], "{shape:?}: the first stays");
+        assert_eq!(press(5, Modifiers::SHIFT), [1, 3, 4, 5], "{shape:?}: as the last one");
+        assert_eq!(press(4, Modifiers::CTRL), [1, 3, 5], "{shape:?}");
+        assert_eq!(press(6, Modifiers::SHIFT), [1, 3], "{shape:?}: out as the last one");
+        // Two quick presses are two, and open nothing.
+        press(2, Modifiers::NONE);
+        assert_eq!(press(2, Modifiers::NONE), [1, 3], "{shape:?}");
+        assert_eq!(seen().opened, [0; 0]);
+        // The header takes all in, and then all out.
+        app.click(Role::Heading, "Group 0");
+        assert_eq!(seen().chosen, [1, 2, 3], "{shape:?}");
+        app.click(Role::Heading, "Group 0");
+        assert_eq!(seen().chosen, [3], "{shape:?}");
+        // Neither a press on nothing nor one for a menu changes it.
+        app.press_at((200.0, 290.0));
+        app.release_at((200.0, 290.0));
+        let [left, top, ..] = place(&mut app, shape, 6);
+        let at = (left + 4.0, top + 4.0);
+        app.pointer(
+            PointerKind::Button { button: Button::Secondary, pressed: true },
+            at,
+            Modifiers::NONE,
+        );
+        app.settle();
+        assert_eq!(seen().chosen, [3], "{shape:?}");
+    }
+}
+
+#[test]
+fn check_boxes_alone_take_the_keys_and_a_frame() {
+    let mut app = files(6, Shape::Grid, framed().by_check_boxes());
+    press_with(&mut app, Shape::Grid, 2, Modifiers::NONE);
+    app.press("Right");
+    assert_eq!(seen().chosen, [2], "an arrow selects nothing");
+    app.press("Space");
+    assert_eq!(seen().chosen, [2, 3]);
+    app.press("Escape");
+    assert_eq!(seen().chosen, [2, 3]);
+    let [_, _, _, bottom] = place(&mut app, Shape::Grid, 6);
+    let [left, top, ..] = place(&mut app, Shape::Grid, 6);
+    draw(&mut app, (390.0, bottom + 20.0), (left + 5.0, top + 5.0), Modifiers::NONE);
+    assert_eq!(seen().chosen, [2, 3, 6], "a frame adds");
+    app.snapshot("check-boxes-alone");
 }
 
 #[test]

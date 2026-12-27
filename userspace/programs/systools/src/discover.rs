@@ -110,10 +110,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             .iter()
             .map(|d| {
                 let field = |i: usize| d.get(i).cloned().unwrap_or_default();
-                vec![field(2), field(1), field(0), field(3)]
+                vec![field(2), field(4), field(1), field(0), field(3)]
             })
             .collect();
-        table(&mut out, &["DEVICE", "TYPES", "ENDPOINT", "DESCRIBED AT"], &rows)?;
+        table(&mut out, &["DEVICE", "NAME", "TYPES", "ENDPOINT", "DESCRIBED AT"], &rows)?;
     }
     Ok(0)
 }
