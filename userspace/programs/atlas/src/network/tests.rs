@@ -324,7 +324,6 @@ fn rooms_are_asked_for_once_and_forgotten_with_the_connection() {
     let room = Room { free: 1, total: 2 };
     others.told(path.clone(), Some(room));
     assert!(others.stand(two().into()).is_empty());
-    assert!(others.connected().eq([&*path]), "each time that somebody looks at the page");
     assert_eq!(others.room(&path), Some(room));
     others.stand([place("smb://nas/media", State::Unreachable)].into());
     assert_eq!(others.room(&path), None);
@@ -332,4 +331,15 @@ fn rooms_are_asked_for_once_and_forgotten_with_the_connection() {
     others.kept(&[place("smb://nas/media", State::Waiting)]);
     assert_eq!(others.place(&path).unwrap().state, State::Unreachable);
     assert_eq!(others.place_of("/network/nas/media/films").unwrap().path, path);
+}
+
+#[test]
+fn a_look_at_the_page_asks_who_was_asked_before() {
+    let mut others = Others::new(Network::of(1, "/", "desk"));
+    let waits = place("smb://nas/music", State::Waiting);
+    let asks_who = place("smb://nas/films", State::AsksWho);
+    let [is_there, is_gone] = two();
+    others.stand([waits, asks_who, is_there, is_gone].into());
+    // Nobody looked into the first, and the second would only ask again.
+    assert_eq!(others.asked(), ["/network/nas/media", "/network/nas/backups"]);
 }

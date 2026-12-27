@@ -104,14 +104,18 @@ impl Others {
     pub fn stand(&mut self, places: Arc<[Place]>) -> Vec<String> {
         self.places = places;
         self.forget_rooms();
-        let connected = self.connected();
-        connected.filter(|path| !self.rooms.contains_key(*path)).map(str::to_owned).collect()
+        let connected = self.places.iter().filter(|place| place.state == State::Connected);
+        let unasked = connected.filter(|place| !self.rooms.contains_key(&place.path));
+        unasked.map(|place| place.path.clone()).collect()
     }
 
-    /// The folders of the places that are connected to.
-    pub fn connected(&self) -> impl Iterator<Item = &str> {
-        let connected = self.places.iter().filter(|place| place.state == State::Connected);
-        connected.map(|place| &*place.path)
+    /// The folders of the places whose computers were asked something since
+    /// the person signed in, whether they answered or not. Only asking again
+    /// tells that one went off without a word, or that it is back.
+    pub fn asked(&self) -> Vec<String> {
+        let was_asked =
+            |place: &&Place| matches!(place.state, State::Connected | State::Unreachable);
+        self.places.iter().filter(was_asked).map(|place| place.path.clone()).collect()
     }
 
     /// Takes in which computers share files.
