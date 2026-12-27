@@ -179,9 +179,12 @@ static void every_thread(void) {
 enum { SPARE = RADIX_STARTUP_SLOT_FD_BASE + 100 };
 
 // Puts a second capability to this process in `SPARE`, which a child gets a
-// copy of, as it does not of the first.
+// copy of, as it does not of the first. The process has as many slots as its
+// descriptors needed until now, so it asks for that one.
 static void name_itself(void) {
 	struct radix_capability_info_results info;
+	struct radix_process_grow_results grown;
+	CHECK(radix_process_grow(SELF, SPARE + 1, &grown) == 0);
 	CHECK(radix_capability_info(SELF, &info) == 0);
 	CHECK(radix_capability_derive(SELF, SPARE, info.rights, 0) == 0);
 }
