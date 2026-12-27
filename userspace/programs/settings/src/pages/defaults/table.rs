@@ -162,7 +162,7 @@ impl Kind {
         Kind {
             name: kind.kind,
             words,
-            icon: if is_link { "emblem-symbolic-link" } else { "application-octet-stream" },
+            icon: if is_link { "insert-link" } else { "application-octet-stream" },
             endings: Vec::new(),
             class: None,
             apps: kind.apps,
