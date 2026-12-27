@@ -16,7 +16,7 @@ use dukui_platform::files::{Written, write_whole_unless};
 use serde::{Deserialize, Serialize};
 
 use super::follow::Located;
-use super::{FileError, FileErrorKind, FileRef, Seen, only_a_file, system};
+use super::{FileError, FileErrorKind, FileRef, Seen, only_a_file, service, system};
 
 /// Tells one state of a file from every other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,8 +166,14 @@ impl FileRef {
     }
 
     /// Whether the file, which is no longer in its folder, is in the Trash,
-    /// where that can be told: of one that is still open here.
+    /// where that can be told: of one that is still open here, or that docd
+    /// serves. It may wait for docd.
     pub(crate) fn is_in_trash(&self) -> bool {
+        if let Some(service) = self.served_by() {
+            let what = "whether a file is in the Trash is not known";
+            let is_there = service.is_in_trash(&self.path());
+            return service::or_said(what, is_there).unwrap_or_default();
+        }
         let Some(handle) = self.handle() else { return false };
         let path = system::path_of(&handle);
         path.is_ok_and(|path| file_work::trash::is_in_one(&path.to_string_lossy()))

@@ -7,12 +7,12 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
 
-use crate::file::Identity;
+use crate::file::{FileRef, Identity};
 
 pub(super) struct Notices(Infallible);
 
 impl Notices {
-    pub(super) fn new() -> Option<Notices> {
+    pub(super) fn of(_: &FileRef) -> Option<Notices> {
         None
     }
 

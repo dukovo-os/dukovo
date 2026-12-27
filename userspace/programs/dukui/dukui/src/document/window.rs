@@ -39,8 +39,8 @@ use crate::subscription::{Delivery, Subscription, What, changes};
 use crate::window::UniqueKey;
 use crate::{
     Component, Cx, DateTime, Element, FileChange, FileError, FileErrorKind, FileKind, FileRef,
-    FileRequest, FileToken, FolderRequest, Reason, Shared, Stored, Subscriptions, Text, context,
-    log, subscriptions, watch,
+    FileRequest, FileToken, FolderRequest, Reason, SaveAs, Shared, Stored, Subscriptions, Text,
+    context, log, subscriptions, watch,
 };
 
 /// How many names are tried for a file beside another.
@@ -350,8 +350,20 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
 
     /// Asks the person where to save the document.
     fn ask_where(&self, cx: &mut Cx<Self>) {
-        let request = FileRequest::save(self.name_to_offer(cx, T::writes().first().copied()));
-        cx.save_file(request.kinds(T::writes()), Cmd::SaveTo);
+        self.ask_where_as(self.name_to_offer(cx, T::writes().first().copied()), cx);
+    }
+
+    /// Asks the person where to save the document, and offers `name`.
+    fn ask_where_as(&self, name: String, cx: &mut Cx<Self>) {
+        cx.save_file(self.beside(FileRequest::save(name).kinds(T::writes())), Cmd::SaveTo);
+    }
+
+    /// `request`, to begin where the document's file is.
+    fn beside(&self, request: FileRequest<SaveAs>) -> FileRequest<SaveAs> {
+        match &self.file {
+            Some(file) => request.beside(file),
+            None => request,
+        }
     }
 
     /// The name to offer for a file of `kind`.
@@ -674,6 +686,9 @@ pub(super) fn as_name(words: &str) -> String {
 /// folder for a package: none where it may make none, and asks the person
 /// instead.
 fn free_name_beside(file: &FileRef, is_package: bool) -> Option<FileRef> {
+    if !file.has_neighbors() {
+        return None;
+    }
     let path = file.path();
     let mut name = file.name();
     for _ in 0..MOST_NAMES {
@@ -784,7 +799,8 @@ impl<T: Document, C: Component> Component for DocumentWindow<T, C> {
                 let (stem, _) = file_work::names::stem_and_ending(&name);
                 let ending = kinds.first().and_then(|kind| kind.extensions().into_iter().next());
                 let request = FileRequest::save(format!("{stem}.{}", ending.unwrap_or_default()));
-                cx.save_file(request.title(message("export-title")).kinds(kinds), Cmd::ExportTo);
+                let request = request.title(message("export-title")).kinds(kinds);
+                cx.save_file(self.beside(request), Cmd::ExportTo);
             }
             Cmd::ExportTo(file) => {
                 if let Some(file) = file {
@@ -827,7 +843,11 @@ impl<T: Document, C: Component> Component for DocumentWindow<T, C> {
                 let flattens = self.saves(|saves| saves.saving.flattens_file()).unwrap_or(false);
                 self.save_as(file, flattens, cx);
             }
-            Cmd::KeepAs(None) => self.ask_where(cx),
+            Cmd::KeepAs(None) => {
+                // The name it has is the other one's.
+                let name = self.name_to_offer(cx, T::writes().first().copied());
+                self.ask_where_as(file_work::names::next(&name, false), cx);
+            }
             Cmd::UseTheirs => self.act(Act::UseTheirs, cx),
             Cmd::KeepMine | Cmd::SaveAgain => self.act(Act::KeepMine, cx),
             Cmd::Flatten(_) => match &self.note {

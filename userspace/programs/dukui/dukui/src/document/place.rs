@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Where a file is, in the words of the list of recent documents and the
-//! start page: "Documents", or "Code ▸ site" for a folder in a folder.
+//! start page: "Documents", or "Code › site" for a folder in a folder.
 
 use std::path::{Component, Path};
 
@@ -70,12 +70,12 @@ mod tests {
     fn a_folder_is_named_from_the_persons_home_and_the_nearest_are() {
         let of = |path: &str| words(Path::new(path)).in_english().replace(MARKS, "");
         assert_eq!(of("/users/dana/documents"), "Documents");
-        assert_eq!(of("/users/dana/code/site"), "code \u{25b8} site");
-        assert_eq!(of("/users/dana/code/site/docs"), "site \u{25b8} docs");
-        assert_eq!(of("/users/dana/documents/taxes"), "Documents \u{25b8} taxes");
+        assert_eq!(of("/users/dana/code/site"), "code \u{203a} site");
+        assert_eq!(of("/users/dana/code/site/docs"), "site \u{203a} docs");
+        assert_eq!(of("/users/dana/documents/taxes"), "Documents \u{203a} taxes");
         assert_eq!(of("/volumes/SANDISK"), "SANDISK");
         assert_eq!(of("/users/dana"), "dana");
-        assert_eq!(of("/system/settings"), "system \u{25b8} settings");
+        assert_eq!(of("/system/settings"), "system \u{203a} settings");
         assert_eq!(of("/"), "Main disk");
     }
 }

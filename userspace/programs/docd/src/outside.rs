@@ -60,6 +60,7 @@ use crate::sharing::{self, Touched};
 use crate::tasks::Request;
 use crate::trash::Trash;
 use crate::versions::{self, Versions};
+use crate::watches::{Followed, Watches};
 use crate::who::{App, Who};
 
 /// Where docd keeps what it writes down, in the person's home.
@@ -251,6 +252,8 @@ pub struct Outside {
     serves: Vec<UnixStream>,
     processes: Arc<Processes>,
     insides: Looks,
+    /// The files that apps follow.
+    watches: Watches,
     /// Where the words of the jobs go that run.
     words: BTreeMap<u64, Sender<Word>>,
     /// The prompts that are open, by their jobs: their numbers, and the
@@ -322,6 +325,10 @@ impl Outside {
             move || sharing::say(&authd, me, &touched)
         })?;
         let (common, keeper) = common(&person, &state, desktop, &to)?;
+        let watches = Watches::new(common.hands.clone(), {
+            let to = to.clone();
+            move |(conn, id)| send(&to, Heard::Listed { conn, id })
+        })?;
         let marks = u32::from_ne_bytes(sysapi::random::bytes()?);
         let now = now();
         Ok(Outside {
@@ -343,6 +350,7 @@ impl Outside {
             serves: Vec::new(),
             processes: Arc::new(Processes::new(start)),
             insides,
+            watches,
             words: BTreeMap::new(),
             prompts: BTreeMap::new(),
             writes,
@@ -421,6 +429,7 @@ impl Outside {
                 {
                     program.end();
                     self.insides.left(conn);
+                    self.watches.left(conn);
                 }
                 if let Heard::Over { job } = heard {
                     self.words.remove(&job);
@@ -635,7 +644,21 @@ impl Outside {
                     }
                 });
             }
-            Does::Unwanted { conn, id } => self.insides.drop((conn, id)),
+            Does::Watch { conn, id, file, place } => {
+                let Some(program) = self.programs.get(&conn) else { return };
+                let Some(app) = program.who.app().map(|app| app.key.clone()) else { return };
+                let followed = Followed { app, file, place, outbox: program.outbox.clone() };
+                let follow = self.watches.follow((conn, id), followed);
+                self.aside(move |to| {
+                    if !follow() {
+                        send(to, Heard::Listed { conn, id });
+                    }
+                });
+            }
+            Does::Unwanted { conn, id } => {
+                self.insides.drop((conn, id));
+                self.watches.drop((conn, id));
+            }
             Does::Start { job, order } => {
                 let (words, hears) = self.words_to(job);
                 self.processes.run(order, words, hears);

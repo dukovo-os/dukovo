@@ -150,6 +150,24 @@ pub enum Ask {
         /// The file, as the asker had it.
         file: String,
     },
+    /// Whether there is a file in the Trash that [`Ask::PutBack`] would take
+    /// out: answered with [`Answer::Ok`], or refused as that would be.
+    InTrash {
+        /// The file, as the asker had it.
+        file: String,
+    },
+    /// Follows a file or folder in a confined app's hands. The app's own
+    /// watch of a path below [`DOCUMENTS`] hears nothing of what other
+    /// programs do to the file itself. [`Answer::Ok`] says that it is
+    /// followed now, and from then on, until the request is closed, that it
+    /// may hold something else, have another name or be gone: the app looks.
+    /// A refusal ends the request, also later, when the folder that the file
+    /// is in went or the file was taken back: the app looks then, and may ask
+    /// again.
+    Watch {
+        /// The file.
+        file: String,
+    },
     /// All that an app has that was never saved, each time that is
     /// something else, for the person to find it in Settings. Answered with
     /// [`Answer::Dropped`]: what the person deleted there, which the app
@@ -332,6 +350,15 @@ pub enum Line<T> {
     App(T),
 }
 
+/// [`ask::Ask::Close`](crate::ask::Ask::Close), which goes with the words in
+/// a [`Line`] and belongs to none of the two modules' questions alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Closes {
+    /// Nobody waits for the request any more.
+    Close,
+}
+
 /// What [`Ask::Choose`], [`Ask::Offer`], [`Ask::Take`] and [`Ask::Again`]
 /// are answered with: that part of [`Answer`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,7 +374,9 @@ pub enum Reply {
 
 /// What the questions about an app's documents are answered with, from
 /// [`Ask::Keep`] to [`Ask::Settings`]: that part of [`Answer`]. Only
-/// [`Ask::Move`] is answered with a [`Reply`], since it hands a file over.
+/// [`Ask::Move`] is answered with a [`Reply`], since it hands a file over,
+/// and [`Ask::InTrash`] and [`Ask::Watch`], which apps without documents ask
+/// too, with a [`Yes`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DocumentReply {
@@ -365,6 +394,17 @@ pub enum DocumentReply {
     Settings(Settings),
 }
 
+/// What [`Ask::InTrash`] and [`Ask::Watch`] are answered with: that part of
+/// [`Answer`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Yes {
+    /// As [`Answer::Refused`].
+    Refused(Refused),
+    /// As [`Answer::Ok`].
+    Ok,
+}
+
 /// A part of [`Answer`] that an app reads.
 pub trait Beside {
     /// How many descriptors come with the line.
@@ -377,6 +417,12 @@ impl Beside for Reply {
             Reply::Handed(files) => files.descriptors(),
             Reply::Refused(_) | Reply::Ticket(_) => 0,
         }
+    }
+}
+
+impl Beside for Yes {
+    fn beside(&self) -> usize {
+        0
     }
 }
 
@@ -406,7 +452,8 @@ pub struct Choose {
     /// The window that asks, by the name that the window server gave it for
     /// other programs (`xdg_foreign`).
     pub window: String,
-    /// The folder to begin in. A confined app names one that it was handed.
+    /// The folder to begin in. A confined app names one that it was handed, or
+    /// a file that it was handed by itself, for the folder that this is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }
@@ -615,7 +662,8 @@ pub struct Handed {
     /// Whether it is a folder, with all that is in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub folder: bool,
-    /// Whether the program may change it.
+    /// Whether the program may change it: false too for a file that the
+    /// person protected, or that is on a drive which can only be read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub change: bool,
     /// Whether it is a copy that was made for this program, to be moved to
@@ -776,8 +824,8 @@ pub struct Choosing {
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, Ask, Beside, Choose, DocumentReply, Handed, How, Kind, Line, Manage, Offer,
-        Offered, Paper, Refused, Reply, Saves, Settings,
+        Answer, Ask, Beside, Choose, Closes, DocumentReply, Handed, How, Kind, Line, Manage, Offer,
+        Offered, Paper, Refused, Reply, Saves, Settings, Yes,
     };
     use crate::ask;
     use crate::plan::Moment;
@@ -844,6 +892,8 @@ mod tests {
         let asked = ask::Asked { id: 0, ask: Line::App(ask.clone()) };
         let whole = ask::Asked { id: 0, ask: ask::Ask::App(ask) };
         assert_eq!(serde_json::to_string(&asked).unwrap(), serde_json::to_string(&whole).unwrap());
+        let closes = serde_json::to_string(&ask::Asked { id: 7, ask: Closes::Close }).unwrap();
+        assert_eq!(closes, line(ask::Ask::Close));
 
         let read = |answer| {
             let line = ask::Answered { id: 0, answer: ask::Answer::App(answer) };
@@ -906,6 +956,24 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_follows_a_file_reads_yes_or_why_not() {
+        for (answer, reply) in [
+            (Answer::Ok, Some(Yes::Ok)),
+            (Answer::Refused(Refused::NotYours), Some(Yes::Refused(Refused::NotYours))),
+            (Answer::Recents, None),
+        ] {
+            let line = ask::Answered { id: 3, answer: ask::Answer::App(answer) };
+            let line = serde_json::to_string(&line).unwrap();
+            let read = serde_json::from_str::<ask::Answered<Line<Yes>>>(&line).ok();
+            let yes = read.map(|answered| {
+                let Line::App(yes) = answered.answer;
+                yes
+            });
+            assert_eq!(yes, reply);
+        }
+    }
+
+    #[test]
     fn versions_and_drafts_are_asked_for_in_these_words() {
         let file = || "/documents/3/a.txt".to_owned();
         let draft = Draft {
@@ -929,6 +997,8 @@ mod tests {
                 r#"{"move":{"file":"/documents/3/a.txt","name":"b.txt"}}"#,
             ),
             (Ask::PutBack { file: file() }, r#"{"put-back":{"file":"/documents/3/a.txt"}}"#),
+            (Ask::InTrash { file: file() }, r#"{"in-trash":{"file":"/documents/3/a.txt"}}"#),
+            (Ask::Watch { file: file() }, r#"{"watch":{"file":"/documents/3/a.txt"}}"#),
             (
                 Ask::Drafts { drafts: vec![draft.clone()], app: None },
                 r#"{"drafts":{"drafts":[{"id":"u3","title":"Untitled 3","changed":[5,0]}]}}"#,

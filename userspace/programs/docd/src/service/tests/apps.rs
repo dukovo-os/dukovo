@@ -308,6 +308,30 @@ fn what_was_made_for_an_app_that_left_goes_too() {
 }
 
 #[test]
+fn a_chooser_begins_in_the_folder_of_a_file_that_the_app_has() {
+    let mut world = world();
+    world.has_desktop();
+    let copy = Entry { copy: true, ..entry(("copies/c.txt", false, true)) };
+    let hands = &world.service.apps.common.hands;
+    assert_eq!(hands.hand(&app("org.draw", 71).key, None, vec![copy]), Some(vec![3]));
+    let folders = [
+        ("/documents/1/work", Some(home("work"))),
+        ("/documents/2/a.txt", Some(HOME.to_owned())),
+        // The person has no use for the folder of a copy.
+        ("/documents/3/c.txt", None),
+    ];
+    for ((at, folder), chooser) in folders.into_iter().zip(1..) {
+        let id = u32::try_from(chooser).unwrap();
+        let window = choose(at);
+        let asked = Choose { folder: Some(at.into()), ..window.clone() };
+        world.asks_app(DRAW, id, apps::Ask::Choose(asked));
+        world.manages(ONE, id, Manage::Choosing { chooser });
+        let choosing = Choosing { choose: window, app: Some("org.draw".into()), folder };
+        assert_eq!(world.told_app(ONE, id), [apps::Answer::Choosing(Box::new(choosing))]);
+    }
+}
+
+#[test]
 fn a_chooser_is_started_by_the_desktop_and_answers_who_asked() {
     let mut world = world();
     world.asks_app(DRAW, 1, apps::Ask::Choose(choose("w")));
@@ -534,6 +558,30 @@ fn an_app_uses_again_what_it_has() {
     world.asks_app(ONE, 1, apps::Ask::Again { files: files(&["/etc/x"]) });
     let file = File { place: "/etc/x".into(), change: true, copy: false };
     assert_eq!(world.tasks(), [(ONE, 1, Task::Give(vec![file]))]);
+}
+
+#[test]
+fn an_app_follows_what_is_in_its_hands_until_it_closes_the_request() {
+    let mut world = world();
+    let watch = |file: &str| apps::Ask::Watch { file: file.into() };
+    for (id, file, name) in
+        [(1, "/documents/2/a.txt", "a.txt"), (2, "/documents/1/work/x", "work/x")]
+    {
+        world.asks_app(DRAW, id, watch(file));
+        let does = Does::Watch { conn: DRAW, id, file: file.into(), place: home(name) };
+        assert_eq!(std::mem::take(&mut world.does), [does]);
+    }
+    world.hears(Heard::Said { conn: DRAW, asked: Asked { id: 1, ask: Ask::Close } });
+    assert_eq!(std::mem::take(&mut world.does), [Does::Unwanted { conn: DRAW, id: 1 }]);
+    // The other is over by itself, so that nothing is left to be closed.
+    world.hears(Heard::Listed { conn: DRAW, id: 2 });
+    world.hears(Heard::Said { conn: DRAW, asked: Asked { id: 2, ask: Ask::Close } });
+    world.asks_app(DRAW, 3, watch("/documents/3/b.txt"));
+    assert_eq!(world.told_app(DRAW, 3), refused(Not::NotYours));
+    // A program outside a sandbox watches its files itself.
+    world.asks_app(ONE, 1, watch("/etc/x"));
+    assert_eq!(world.told_app(ONE, 1), refused(Not::NotAllowed));
+    assert_eq!(world.does, []);
 }
 
 #[test]

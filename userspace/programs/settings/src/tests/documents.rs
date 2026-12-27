@@ -3,6 +3,9 @@
 
 //! The page Documents, with apps of the test's and a docd that it plays.
 
+use std::os::fd::AsFd as _;
+use std::os::unix::net::UnixListener;
+
 use file_work::plan::Moment;
 use file_work::versions::{AppUse, Draft, Drafted, VersionsUse};
 
@@ -20,11 +23,37 @@ const TODAY: i64 = 1_797_076_800;
 fn apps() -> String {
     let line = |(id, name): (&str, &str)| {
         format!(
-            "launcher\t{id}/main\tme\tlisted\twindow\tcurrent\t1.0\tExample\t\t{name}\tWrites\n"
+            "launcher\t{id}/main\tme\tlisted\twindow\tcurrent\t1.0\tExample\t{name}.svg\t{name}\tWrites\n"
         )
     };
     let apps = [(MARKDOWN, "Markdown"), (PAINT, "Paint"), (EDITOR, "Text editor")];
     apps.map(line).concat() + "end\n"
+}
+
+/// An icon as a bundle has one.
+const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+<rect x="1" y="1" width="14" height="14" rx="3" fill="#f5a623"/>
+<path d="M4 8h8M8 4v8" stroke="#202020" stroke-width="2"/></svg>"##;
+
+/// bundled, which has the apps of the drawing, each with [`ICON`].
+fn bundled(folder: &Folder) {
+    let at = folder.files().bundled;
+    let file = at.with_file_name("icon.svg");
+    fs::write(&file, ICON).unwrap();
+    let socket = UnixListener::bind(at).unwrap();
+    std::thread::spawn(move || {
+        for stream in socket.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut asked = [0; 256];
+            let Ok(read) = stream.read(&mut asked) else { continue };
+            let _ = if asked[..read].starts_with(b"launcher-icon\t") {
+                let icon = fs::File::open(&file).unwrap();
+                sysapi::net::send_with_fds(&stream, b"ok \n", &[icon.as_fd()])
+            } else {
+                stream.write_all(apps().as_bytes())
+            };
+        }
+    });
 }
 
 fn drafted(app: &str, title: &str, detail: &str, days_ago: i64) -> Drafted {
@@ -39,7 +68,7 @@ fn drafted(app: &str, title: &str, detail: &str, days_ago: i64) -> Drafted {
 
 fn on_page(personal: &str) -> (Stage, Docd) {
     let folder = Folder::with("", "");
-    bundled(&folder, apps());
+    bundled(&folder);
     let file = folder.files().documents.1;
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, personal).unwrap();

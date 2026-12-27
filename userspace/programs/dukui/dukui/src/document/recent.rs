@@ -38,7 +38,7 @@ impl RecentDocument {
     }
 
     /// The folder the file is in, in words for the person: "Documents", or
-    /// "Code ▸ site". Reads nothing.
+    /// "Code › site". Reads nothing.
     #[must_use]
     pub fn folder(&self) -> Text {
         place::words(&self.folder)

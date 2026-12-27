@@ -704,12 +704,16 @@ fn what_went_to_the_trash_last_is_put_back() {
         let Some(Came::Moves(moves)) = came else { panic!("{came:?}") };
         moves
     };
+    let is_there = || world.does(&draw, Task::InTrash(place.clone()), Vec::new()).1;
     throws("other.txt", &world.path("film/other.txt"), 24);
     assert_eq!(back(), Err(Refused::Failed(Why::Missing)));
+    assert_eq!(is_there(), [Answer::Refused(Refused::Failed(Why::Missing))]);
     throws("a.txt", &place, 12);
     throws("a.2.txt", &place, 23);
     throws("a.3.txt", &place, 14);
     let from = format!("{bin}/files/a.2.txt");
+    // To ask is to move nothing.
+    assert_eq!(is_there(), [Answer::Ok]);
     assert_eq!(back(), Ok(Moves { from, to: place.clone(), back: true }));
     world.write("film/a.txt", "new");
     assert_eq!(back(), Err(Refused::Failed(Why::Taken)));
@@ -723,8 +727,12 @@ fn a_program_hears_whose_the_file_is_that_it_may_not_change() {
         let (rows, _) = world.rows(&app("org.view"), Task::Give(vec![file]));
         (rows[0].owner.clone(), rows[0].change)
     };
-    assert_eq!(of(world.write("mine", "x")), (None, true));
-    let theirs = of("/etc/passwd".into());
+    let mine = world.write("mine", "x");
+    assert_eq!(of(mine.clone()), (None, true));
+    // Root may write what is protected.
     let is_root = sysapi::process::uid() == 0;
+    fs::set_permissions(&mine, fs::Permissions::from_mode(0o444)).unwrap();
+    assert_eq!(of(mine), (None, is_root));
+    let theirs = of("/etc/passwd".into());
     assert_eq!(theirs, if is_root { (None, true) } else { (Some("root".into()), false) });
 }

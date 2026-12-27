@@ -13,11 +13,13 @@ use super::tests_letter::{Cmd, Letter, all, app, button, press, says, titles, wr
 use super::window::as_name;
 use crate::access::Role;
 use crate::controls::command_bar_of;
+use crate::file::service::stand_in::StandIn;
 use crate::menu::{self, item};
+use crate::opened::Opened;
 use crate::testing::{DialogKind, Ending, TestApp, TestFile};
 use crate::{
-    App, Component, Cx, Doc, DocState, Element, IntoElement, SetsValue, StartPage, Text, col,
-    menu_bar, text_field,
+    App, Component, Cx, Doc, DocState, Element, FileRef, IntoElement, Origin, SetsValue, StartPage,
+    Text, col, menu_bar, text_field,
 };
 
 /// Past the pause after which a change is written.
@@ -227,6 +229,32 @@ fn two_changes_of_one_file_are_the_persons_to_choose_from() {
     assert_eq!(titles(&mut app)[0], "Trip (2).letter");
     let beside = trip.path().with_file_name("Trip (2).letter");
     assert_eq!(std::fs::read(beside).unwrap(), b"Dear lake!");
+}
+
+#[test]
+fn a_second_file_beside_one_that_was_handed_over_by_itself_is_asked_for() {
+    let docd = StandIn::new(true);
+    let theirs = docd.file("Trip.letter", b"Dear lake");
+    let ticket = docd.service.ticket(&[FileRef::at(&theirs)], true).unwrap();
+    let files = docd.service.take(ticket, true).unwrap();
+    let served = files[0].path();
+    let mut app = TestApp::new(app());
+    app.open(Opened { files, ..Opened::default() }, Origin::Person);
+    app.settle();
+    write(&mut app, "!");
+    std::fs::write(&theirs, "Dear river").unwrap();
+    app.advance(PAUSE);
+    assert_eq!(app.window(0).doc_state(), DocState::Conflict);
+    button(&mut app, "Keep both");
+    assert!(!served.with_file_name("Trip (2).letter").exists(), "it would go with the app");
+    assert_eq!(app.open_dialog(), Some(DialogKind::FileChooser));
+    assert!(format!("{:?}", app.reader()).contains("Trip (2).letter"), "the name to offer");
+    let mine = docd.file("Mine.letter", b"");
+    app.answer_file_chooser([&mine]);
+    app.settle();
+    assert_eq!(std::fs::read(&mine).unwrap(), b"Dear lake!");
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"Dear river");
+    assert_eq!(titles(&mut app), ["Mine.letter"]);
 }
 
 #[test]

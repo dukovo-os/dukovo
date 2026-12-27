@@ -51,7 +51,9 @@ and that a confined app cannot read of another.
 - **A file is written beside the old one and takes its place**, after what
   it held was compared with what the app read last. If another program
   changed it, nothing is written, and the person has three answers, none of
-  which loses either: theirs, the other's, both. A file that is gone, or
+  which loses either: theirs, the other's, both. Both is a second file beside
+  the first, or where the person says, for an app in a sandbox that has the
+  file and not its folder (ADR 1225). A file that is gone, or
   has another name, is not made again unasked. A package is compared member
   by member, since a change within one shows nowhere else.
 - **Nothing is lost without the person knowing.** What they leave out of a

@@ -50,6 +50,8 @@ pub enum Open {
     Choosing(u64),
     /// What is in a file is read.
     Inside,
+    /// It follows a file in its hands.
+    Watches,
 }
 
 /// One connection.

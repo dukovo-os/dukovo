@@ -54,6 +54,10 @@ it back in *settings*(1), on the page *Default apps*. That works at once,
 but for what the app has open to read. At most 1,000 files and folders are kept
 for each app, and the one that was used longest ago goes first.
 
+An app that shows a file can ask docd to follow it, and hears when it may have
+changed, whichever program did it, and when it was taken back. The kernel tells
+an app only of what is done under _/documents_.
+
 An app may give a file that it may change another name, move it into another
 folder that it has, move it to the Trash and take it out again. No file is ever
 replaced by that, and an app cannot change what a file is: a name keeps its

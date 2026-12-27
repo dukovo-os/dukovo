@@ -13,6 +13,8 @@
 
 mod shown;
 
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
 
 use dukui::Attributes;
@@ -28,7 +30,7 @@ use settings_file::documents::PERCENT as ROOMS;
 use super::{Group, Page};
 use crate::key::Key::{self, Documents};
 use crate::rows::{Row, choice, heading, own, slider, ticks};
-use crate::store::Store;
+use crate::store::{Store, icon};
 
 const HOW: Key = Documents("saving.how");
 const WHEN_LEAVING: Key = Documents("saving.when_leaving");
@@ -109,15 +111,28 @@ enum Question {
     Delete(Drafted),
 }
 
+/// The icons that were fetched, by what docd calls their apps.
+#[derive(Clone, Debug)]
+struct Icons(Arc<[(String, Image)]>);
+
+impl PartialEq for Icons {
+    fn eq(&self, other: &Icons) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// What is done with the parts that docd keeps.
 #[derive(Clone, Debug, PartialEq)]
 enum KeptCommand {
     /// The time to ask again.
     Tick,
+    /// The apps may be others now.
+    Look,
     /// The room that versions take, or why docd does not say.
     Room(Result<VersionsUse, Failure>),
     /// What was never saved.
     Drafts(Result<Vec<Drafted>, Failure>),
+    Icons(Icons),
     /// This is to be done: asks.
     Ask(Question),
     /// The person said so.
@@ -138,8 +153,10 @@ impl Commands for KeptCommand {
     fn id(&self) -> &'static str {
         match self {
             KeptCommand::Tick => "documents.tick",
+            KeptCommand::Look => "documents.look",
             KeptCommand::Room(_) => "documents.room",
             KeptCommand::Drafts(_) => "documents.drafts",
+            KeptCommand::Icons(_) => "documents.icons",
             KeptCommand::Ask(Question::Clear(_)) => "documents.clear",
             KeptCommand::Ask(Question::Delete(_)) => "documents.delete",
             KeptCommand::Do(Question::Clear(_)) => "documents.clear-so",
@@ -155,8 +172,10 @@ impl Commands for KeptCommand {
     fn attributes(&self) -> Attributes {
         match self {
             KeptCommand::Tick
+            | KeptCommand::Look
             | KeptCommand::Room(_)
             | KeptCommand::Drafts(_)
+            | KeptCommand::Icons(_)
             | KeptCommand::Done(_)
             | KeptCommand::Opened(_) => Attributes::new().internal(),
             _ => Attributes::new(),
@@ -185,6 +204,9 @@ struct Kept {
     /// None of either before docd said it once.
     room: Option<VersionsUse>,
     drafts: Option<Vec<Drafted>>,
+    /// The icon of each app that either names, once it was asked for: none
+    /// while it is on its way, and for an app that has none.
+    icons: HashMap<String, Option<Image>>,
     question: Option<Question>,
     /// What went wrong last, until the person has read it.
     trouble: Option<Text>,
@@ -195,7 +217,16 @@ struct Kept {
 impl Kept {
     fn new(store: Shared<Store>) -> Kept {
         let docd = Docd::new(&store.get().computer().docd);
-        Kept { store, docd, room: None, drafts: None, question: None, trouble: None, silent: false }
+        Kept {
+            store,
+            docd,
+            room: None,
+            drafts: None,
+            icons: HashMap::new(),
+            question: None,
+            trouble: None,
+            silent: false,
+        }
     }
 
     fn ask(&self, cx: &mut Cx<Kept>) {
@@ -205,6 +236,30 @@ impl Kept {
         let docd = self.docd.clone();
         let drafts = async move { docd.drafts().await };
         cx.spawn(drafts, KeptCommand::Drafts).replacing("documents.drafts");
+    }
+
+    /// Fetches the icons of the apps that the lists name since.
+    fn fetch_icons(&mut self, cx: &mut Cx<Kept>) {
+        let of_versions = self.room.iter().flat_map(|room| &room.apps).map(|its| &its.app);
+        let of_drafts = self.drafts.iter().flatten().map(|drafted| &drafted.app);
+        let named: BTreeSet<&String> = of_versions.chain(of_drafts).collect();
+        let store = self.store.get();
+        // An app that is not known yet is looked for as the store's list of
+        // them changes.
+        let new = named.into_iter().filter(|app| !self.icons.contains_key(*app));
+        let new: Vec<_> = new.filter_map(|app| Some((app.clone(), store.app_of(app)?))).collect();
+        if new.is_empty() {
+            return;
+        }
+        self.icons.extend(new.iter().map(|(app, _)| (app.clone(), None)));
+        let bundled = store.bundled().to_owned();
+        let fetch = move || {
+            let fetched = new
+                .into_iter()
+                .filter_map(|(app, its)| Some((app, icon(&bundled, &its.id, &its.icon)?)));
+            Icons(fetched.collect())
+        };
+        cx.spawn_blocking(fetch, KeptCommand::Icons);
     }
 
     fn refused(&self, why: &Failure) -> Text {
@@ -241,7 +296,7 @@ impl Component for Kept {
     }
 
     fn subscriptions(&self) -> Subscriptions<KeptCommand> {
-        subscriptions![every(OFTEN, |_| KeptCommand::Tick)]
+        subscriptions![every(OFTEN, |_| KeptCommand::Tick), changes(&self.store, KeptCommand::Look),]
     }
 
     fn command_state(&self, command: &KeptCommand) -> CommandState {
@@ -256,9 +311,15 @@ impl Component for Kept {
     fn run(&mut self, command: KeptCommand, cx: &mut Cx<Kept>) {
         match command {
             KeptCommand::Tick => self.ask(cx),
+            KeptCommand::Look => self.fetch_icons(cx),
+            KeptCommand::Icons(fetched) => {
+                let fetched = fetched.0.iter().cloned();
+                self.icons.extend(fetched.map(|(app, icon)| (app, Some(icon))));
+            }
             KeptCommand::Room(said) => {
                 if let Some(room) = self.heard(said) {
                     self.room = Some(room);
+                    self.fetch_icons(cx);
                 }
             }
             KeptCommand::Drafts(said) => {
@@ -274,6 +335,7 @@ impl Component for Kept {
                         |question| matches!(question, Question::Delete(its) if !is_there(its)),
                     );
                     self.drafts = Some(drafts);
+                    self.fetch_icons(cx);
                 }
             }
             KeptCommand::Ask(question) => self.question = Some(question),

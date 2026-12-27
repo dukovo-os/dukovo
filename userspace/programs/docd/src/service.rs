@@ -137,7 +137,7 @@ pub enum Heard {
         came: Came,
     },
     /// [`Does::List`], [`Does::Task`], [`Does::Documents`] or
-    /// [`Does::Inside`] was answered.
+    /// [`Does::Inside`] was answered, or [`Does::Watch`] is over.
     Listed {
         /// The connection.
         conn: Conn,
@@ -235,7 +235,19 @@ pub enum Does {
         /// What is asked.
         ask: file_work::inside::Ask,
     },
-    /// Takes that nobody waits for that any more.
+    /// Tells an app each time that a file which it follows may be another.
+    Watch {
+        /// The connection that asked.
+        conn: Conn,
+        /// Its request.
+        id: u32,
+        /// Where the app finds the file.
+        file: String,
+        /// Where it really is.
+        place: String,
+    },
+    /// Takes that nobody waits for [`Does::Inside`] or [`Does::Watch`] any
+    /// more.
     Unwanted {
         /// The connection.
         conn: Conn,

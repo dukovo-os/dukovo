@@ -13,8 +13,8 @@
 //! - the version from before is there under Revert to, comes back, and Undo
 //!   takes that back;
 //! - another program changes the file while something is typed: Keep both
-//!   leaves the file as the other program wrote it, and the document goes on
-//!   in one beside it;
+//!   leaves the file as the other program wrote it, asks where to save the
+//!   document, which it offers to do beside that, and goes on in there;
 //! - the file is thrown away with trash(1): the window says so, and Put it
 //!   back brings it back;
 //! - Print makes a PDF;
@@ -77,6 +77,7 @@ says 'another program'
 typed ', mine'
 echo '# River' >lake.md
 retried click button Keep both
+retried click button Save
 until_true 'grep -q mine "lake (2).md"'
 until_true '[ "$(cat lake.md)" = "# River" ]'
 

@@ -41,6 +41,14 @@ written can be written until the program ends.
   nothing of the folder. Where the new file could not have the owner and group
   of the old one, that one is written in place, and docd keeps what it held
   until all of the new is on the disk.
+- **Beside a file that was handed over by itself, nothing lasts.** What an app
+  makes there is docd's to remove, unless it takes the file's place.
+- **docd says when to look at a file again.** The kernel's notices come for what
+  is done through the mount that a program watches. What other programs do to
+  the file on its drive is done elsewhere, so an app asks docd to follow the
+  file, and docd follows it and its folder there. It says only that there may be
+  something new: what that is the app sees at `/documents`, by the same rules as
+  ever. It tells of no other file in the folder, and ends with "Take back".
 - **The place counts, not the file.** What is put at the same place is the same
   document. A file that the person moved elsewhere is no longer in the app's
   hands.
@@ -70,6 +78,8 @@ written can be written until the program ends.
   bind mount, and most saves are renames.
 - **Descriptors that can be written.** Fast, and out of the person's hands from
   then on.
+- **Notices from docd's own mount.** FUSE can tell the kernel that what it keeps
+  of a file is out of date, which makes no notice for a program that watches.
 - **Words of docd's own to save with.** DukUI's apps could use them, others
   could not, and one way that suits both is less to get wrong.
 

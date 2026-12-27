@@ -48,9 +48,24 @@ impl Asking {
         Ok(Closer(self.link.try_clone()?))
     }
 
+    /// The connection, to ask more questions on it, each with another number
+    /// than 0.
+    pub(super) fn link(&self) -> io::Result<UnixStream> {
+        self.link.try_clone()
+    }
+
     /// What docd answers next, with the files whose descriptors came beside
     /// it.
     pub(super) fn answer<R>(&mut self) -> Result<(R, Vec<File>), NotDone>
+    where
+        R: Beside + DeserializeOwned,
+    {
+        self.answered().map(|(_, answer, beside)| (answer, beside))
+    }
+
+    /// The same, where there are several questions, with the number of the
+    /// one that it answers.
+    pub(super) fn answered<R>(&mut self) -> Result<(u32, R, Vec<File>), NotDone>
     where
         R: Beside + DeserializeOwned,
     {
@@ -68,7 +83,7 @@ impl Asking {
                     serde_json::from_slice(line).map_err(io::Error::from)?;
                 let Line::App(answer) = answered.answer;
                 let beside = self.reader.beside(answer.beside())?;
-                return Ok((answer, beside.into_iter().map(File::from).collect()));
+                return Ok((answered.id, answer, beside.into_iter().map(File::from).collect()));
             }
             if !self.reader.receive(&self.link)? {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());

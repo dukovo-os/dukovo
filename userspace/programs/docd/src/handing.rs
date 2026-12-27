@@ -91,9 +91,10 @@ impl Given {
         }
     }
 
-    /// Whose the file is, if it is somebody else's and the person may not
-    /// change it.
-    fn owner(&self) -> Option<String> {
+    /// The number of whose file it is, if it is there and the person may not
+    /// change it: one that they protected, one on a drive that can only be
+    /// read, or somebody else's.
+    fn protected(&self) -> Option<u32> {
         if self.entry.copy {
             return None;
         }
@@ -101,15 +102,8 @@ impl Given {
         let (folder, name) = split(&place)?;
         let facts = reach(&System, folder).and_then(|folder| System.facts(&folder, name));
         let facts = facts.ok()??;
-        let owner = facts.owner.0;
-        if facts.kind != Kind::File
-            || owner == sysapi::process::uid()
-            || may_access(Path::new(&place), libc::W_OK)
-        {
-            return None;
-        }
-        let user = sysapi::users::user_by_id(owner).ok().flatten();
-        Some(user.map_or_else(|| owner.to_string(), |user| user.name))
+        let is_so = facts.kind == Kind::File && !may_access(Path::new(&place), libc::W_OK);
+        is_so.then_some(facts.owner.0)
     }
 
     fn row(&self) -> Handed {
@@ -134,6 +128,12 @@ impl Given {
         let file = reach(&System, folder).and_then(|folder| open_file(&folder, name, false));
         file.ok().map(OwnedFd::from)
     }
+}
+
+/// The name of the account with this number.
+fn called(account: u32) -> String {
+    let user = sysapi::users::user_by_id(account).ok().flatten();
+    user.map_or_else(|| account.to_string(), |user| user.name)
 }
 
 fn beneath(path: String, beneath: &str) -> String {
@@ -246,8 +246,10 @@ impl Handing {
             let mut beside = Vec::new();
             let rows = group.into_iter().map(|given| {
                 let mut row = given.row();
-                row.owner = given.owner();
-                row.change &= row.owner.is_none();
+                if let Some(owner) = given.protected() {
+                    row.change = false;
+                    row.owner = (owner != sysapi::process::uid()).then(|| called(owner));
+                }
                 let (Some(app), Some(number)) = (app, given.number) else { return row };
                 if given.opens
                     && let Some(descriptor) = given.read()

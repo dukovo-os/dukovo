@@ -236,7 +236,7 @@ impl<T: Document, C: Component> Component for TitleSheet<T, C> {
             .on_cancel(TitleCmd::Cancel)
             .into_element()
             .initial_focus();
-        let here = self.file.path();
+        let here = self.file.place();
         let here = place::words(here.parent().unwrap_or(Path::new("/")));
         let folder = choice(false, TitleCmd::Elsewhere)
             .of([false, true])

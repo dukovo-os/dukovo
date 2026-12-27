@@ -128,6 +128,8 @@ pub enum Task {
     Move(Moves),
     /// Where in the Trash the file is that was at this path, likewise.
     PutBack(String),
+    /// Whether there is one there.
+    InTrash(String),
     /// Has the versions follow what was moved, and hands over the file at its
     /// new place, if there is something to hand over.
     Moved(Vec<Moved>, Option<Given>),
@@ -299,6 +301,11 @@ impl Handing {
                 let moves =
                     Moves { from: theirs(moves.from, app), to: theirs(moves.to, app), ..moves };
                 return Some(Came::Moves(self.may_move(moves)));
+            }
+            Task::InTrash(file) => {
+                let there = self.in_trash(&theirs(file, app));
+                request.answer(there.map_or_else(Answer::Refused, |_| Answer::Ok));
+                return None;
             }
             Task::PutBack(file) => {
                 return Some(Came::Moves(self.thrown_away(theirs(file, app))));
@@ -573,10 +580,16 @@ impl Handing {
         Ok(moves)
     }
 
-    /// Finds the file in the Trash that was at `place`: the one that went
-    /// there last, if there are several.
+    /// Has the file put back that was at `place`.
     fn thrown_away(&self, place: String) -> Result<Moves, Refused> {
-        let is_there = split(&place).is_some_and(|(folder, name)| {
+        let moves = Moves { from: self.in_trash(&place)?, to: place, back: true };
+        if self.common.hands.begin_move(&moves.from) { Ok(moves) } else { Err(Refused::Busy) }
+    }
+
+    /// Where the file is in the Trash that was at `place`: the one that went
+    /// there last, if there are several.
+    fn in_trash(&self, place: &str) -> Result<String, Refused> {
+        let is_there = split(place).is_some_and(|(folder, name)| {
             let folder = reach(&System, folder);
             folder.and_then(|folder| System.facts(&folder, name)).is_ok_and(|there| there.is_some())
         });
@@ -587,14 +600,12 @@ impl Handing {
         let mut last: Option<((Option<String>, Moment), String)> = None;
         bins::trashed(&System, &bins::all(&System, &person), |trashed, seen| {
             let when = (trashed.when, seen.changed);
-            let is_it = trashed.from.as_ref() == Some(&place) && !trashed.folder;
+            let is_it = trashed.from.as_deref() == Some(place) && !trashed.folder;
             if is_it && last.as_ref().is_none_or(|(last, _)| when > *last) {
                 last = Some((when, trashed.at));
             }
         });
-        let (_, from) = last.ok_or(Refused::Failed(Why::Missing))?;
-        let moves = Moves { from, to: place, back: true };
-        if self.common.hands.begin_move(&moves.from) { Ok(moves) } else { Err(Refused::Busy) }
+        last.map(|(_, at)| at).ok_or(Refused::Failed(Why::Missing))
     }
 
     fn tell_recent(&self, since: Option<Moment>, request: &Request) {

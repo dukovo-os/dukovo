@@ -171,7 +171,7 @@ dukui-format-size-byte = { $value ->
     [one] { NUMBER($value) } byte
    *[other] { NUMBER($value) } bytes
 }
-dukui-format-size-kilobyte = { NUMBER($value, maximumFractionDigits: 1) } kB
+dukui-format-size-kilobyte = { NUMBER($value, maximumFractionDigits: 1) } KB
 dukui-format-size-megabyte = { NUMBER($value, maximumFractionDigits: 1) } MB
 dukui-format-size-gigabyte = { NUMBER($value, maximumFractionDigits: 1) } GB
 dukui-format-size-terabyte = { NUMBER($value, maximumFractionDigits: 1) } TB
@@ -1246,7 +1246,7 @@ dukui-versions-nothing-chosen = There is no version to take.
 
 # Where a document is, in the list of those opened last.
 
-dukui-place-in = { $outer } ▸ { $inner }
+dukui-place-in = { $outer } › { $inner }
 dukui-place-main-disk = Main disk
 dukui-place-applications = Applications
 dukui-place-desktop = Desktop

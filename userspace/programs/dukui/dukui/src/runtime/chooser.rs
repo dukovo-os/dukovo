@@ -46,6 +46,8 @@ pub(crate) struct Ask {
     title: Option<Text>,
     kinds: Vec<FileKind>,
     name: String,
+    /// The file whose folder it begins in.
+    beside: Option<FileRef>,
     by: Option<By>,
 }
 
@@ -58,7 +60,14 @@ pub(super) struct By {
 
 impl Ask {
     pub(crate) fn new(mode: Mode, title: Option<Text>, kinds: Vec<FileKind>, name: String) -> Ask {
-        Ask { mode, title, kinds, name, by: None }
+        Ask { mode, title, kinds, name, beside: None, by: None }
+    }
+
+    /// The ask for a chooser that begins in the folder of `file`, if there is
+    /// one.
+    pub(crate) fn beside(mut self, file: Option<FileRef>) -> Ask {
+        self.beside = file;
+        self
     }
 
     /// The ask as `asker` made it in `chain`.
@@ -196,12 +205,14 @@ impl Runtime {
     fn open_own_chooser(&mut self, window: InstanceId, ask: Ask, by: By) {
         let of_app = self.is_app_s_window(window);
         let folders = if of_app { self.choosers.of_app() } else { self.choosers.of_developer() };
+        let beside = ask.beside.and_then(|file| file.path().parent().map(PathBuf::from));
+        let beside = beside.filter(|folder| folder.starts_with(&folders.within));
         let setup = Setup {
             mode: ask.mode,
             title: ask.title,
             kinds: ask.kinds,
             name: ask.name,
-            folder: folders.first,
+            folder: beside.unwrap_or(folders.first),
             within: folders.within,
             home: folders.home,
         };

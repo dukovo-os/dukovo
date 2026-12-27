@@ -5,8 +5,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use dukui::Mark;
 use dukui::prelude::*;
+use dukui::{Mark, TextStyle, Weight};
 
 /// What a page is made of, from the top.
 #[derive(Debug, PartialEq)]
@@ -34,16 +34,29 @@ impl Block {
         ))
     }
 
-    /// The block as it shows.
-    pub fn shown<C: 'static>(&self) -> Element<C> {
+    /// The block as it shows, a heading in the color `headings`.
+    pub fn shown<C: 'static>(&self, headings: Token) -> Element<C> {
         match self {
-            Block::Heading(level, words) => marked(words).heading_level(*level).into_element(),
+            Block::Heading(level, words) => heading(*level, words, headings),
             Block::Item(words) => {
                 row![text(Text::data("\u{2022}")), marked(words)].spacing(Space::Related)
             }
             Block::Paragraph(words) => marked(words).into_element(),
         }
     }
+}
+
+/// A heading of `level`, the larger the nearer it is to the top one.
+fn heading<C: 'static>(level: u8, words: &str, color: Token) -> Element<C> {
+    let size = match level {
+        1 => 20.0,
+        2 => 16.0,
+        _ => 14.0,
+    };
+    let style = TextStyle::body().size(size).weight(Weight::Semibold);
+    let words = marked(words).style(style).color(color);
+    // The size says the level to the eye, and this to the screen reader.
+    words.into_element().heading_level(level)
 }
 
 /// The blocks of the page that `lines` describe, each read once it is asked

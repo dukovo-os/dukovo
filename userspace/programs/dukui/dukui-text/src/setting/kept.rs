@@ -25,6 +25,8 @@ pub(super) struct Shaping<'a> {
     pub(super) families: &'a [Arc<str>],
     pub(super) style: &'a TextStyle,
     pub(super) options: &'a Options,
+    /// Which way the text reads.
+    pub(super) direction: Direction,
     /// The ranges of `text` with a weight of their own.
     pub(super) weights: &'a [(Range<usize>, Weight)],
     pub(super) scale: f64,
@@ -50,7 +52,7 @@ impl Shaped {
             text: shaping.text.to_owned(),
             families: shaping.families.to_vec(),
             style: shaping.style.clone(),
-            direction: shaping.options.direction,
+            direction: shaping.direction,
             language: shaping.options.language.clone(),
             weights: shaping.weights.to_vec(),
             scale: shaping.scale,
@@ -62,7 +64,7 @@ impl Shaped {
         self.text == shaping.text
             && self.families == shaping.families
             && self.style == *shaping.style
-            && self.direction == shaping.options.direction
+            && self.direction == shaping.direction
             && self.language == shaping.options.language
             && self.weights == shaping.weights
             && self.scale.to_bits() == shaping.scale.to_bits()

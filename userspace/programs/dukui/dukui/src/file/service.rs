@@ -19,6 +19,8 @@
 
 // The connection to docd, which only Dukovo has. The tests on Linux have a
 // stand-in for it.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub(crate) mod follows;
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "service/elsewhere.rs")]
 mod link;
 #[cfg(test)]
@@ -35,7 +37,7 @@ use std::sync::{Arc, OnceLock};
 
 use file_work::allow::{self, APPS_AT};
 use file_work::apps::{
-    self, Choose, DOCUMENTS, DocumentReply, Handed, Offer, Offered, Refused, Reply, Settings,
+    self, Choose, DOCUMENTS, DocumentReply, Handed, Offer, Offered, Refused, Reply, Settings, Yes,
 };
 use file_work::said::Why;
 use file_work::versions::{Draft, Kept, NoVersions, Version};
@@ -92,13 +94,16 @@ impl fmt::Display for NotDone {
 }
 
 /// Where docd is found, and where an app finds what it was handed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct Service {
     socket: PathBuf,
     documents: PathBuf,
     /// Whether the app is in a sandbox, whose files docd cannot reach by
     /// the paths the app has.
     confined: bool,
+    /// The files that the app follows.
+    #[cfg(any(target_os = "linux", target_os = "radix"))]
+    follows: follows::Follows,
 }
 
 /// What an answer brings: files, each with a descriptor if one came.
@@ -114,16 +119,20 @@ impl Service {
             let inside = Path::new("/").join(APPS_AT).join("files");
             let confined = inside.exists();
             let socket = if confined { inside } else { allow::socket(uid).into() };
-            let service = Service { socket, documents: DOCUMENTS.into(), confined };
-            (uid != 0 && service.socket.exists()).then(|| Arc::new(service))
+            (uid != 0 && socket.exists()).then(|| Service::at(socket, DOCUMENTS.into(), confined))
         });
         found.clone()
     }
 
     /// The docd at `socket`, which hands files over in `documents`.
-    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn at(socket: PathBuf, documents: PathBuf, confined: bool) -> Arc<Service> {
-        Arc::new(Service { socket, documents, confined })
+        Arc::new(Service {
+            socket,
+            documents,
+            confined,
+            #[cfg(any(target_os = "linux", target_os = "radix"))]
+            follows: follows::Follows::default(),
+        })
     }
 
     /// Asks docd for what `ask` says, with descriptors of the files
@@ -295,6 +304,15 @@ impl Service {
         }
     }
 
+    /// Whether the file that was at `path` is in the Trash.
+    pub(crate) fn is_in_trash(&self, path: &Path) -> Result<bool, NotDone> {
+        match self.begin(apps::Ask::InTrash { file: text(path)? }, &[])?.answer()?.0 {
+            Yes::Ok => Ok(true),
+            Yes::Refused(Refused::Failed(Why::Missing | Why::Taken)) => Ok(false),
+            Yes::Refused(why) => Err(NotDone::Refused(why)),
+        }
+    }
+
     /// Tells docd all that the app `app` has that was never saved, and gives
     /// the IDs of those the person deleted in Settings.
     pub(crate) fn drafts(&self, drafts: Vec<Draft>, app: &str) -> Result<Vec<String>, NotDone> {
@@ -322,6 +340,13 @@ impl Service {
     /// give a descriptor of the file itself.
     pub(super) fn serves(&self, path: &Path) -> bool {
         self.confined && path.starts_with(&self.documents)
+    }
+
+    /// Whether `path` is where docd serves a file, or a folder, that it
+    /// handed over by itself: its folder there is the app's alone.
+    pub(super) fn hands_alone(&self, path: &Path) -> bool {
+        let under = path.strip_prefix(&self.documents);
+        self.confined && under.is_ok_and(|under| under.components().count() == 2)
     }
 }
 

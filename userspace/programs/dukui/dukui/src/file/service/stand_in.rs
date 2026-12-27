@@ -3,11 +3,13 @@
 
 //! A stand-in for docd(8), for tests: it speaks docd's words on a socket in
 //! a folder of the test's, hands files over by links in a folder of its own,
-//! and notes what it was asked.
+//! and notes what it was asked. It says that a file may be another when the
+//! test does.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::net::Shutdown;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -18,7 +20,7 @@ use std::thread;
 
 use file_work::apps::Answer;
 use file_work::ask::{self, Answered, Asked, Hello, VERSION};
-use file_work::said::Group;
+use file_work::said::{Group, Why};
 use file_work::wire::{Reader, send};
 
 use super::link::line;
@@ -52,7 +54,20 @@ struct Known {
     chosen: Option<Choice>,
     /// How many choosers closed before the person was done.
     closed: usize,
+    /// The files that apps follow.
+    followed: Vec<Followed>,
+    /// Where the files were that are in the Trash.
+    thrown: Vec<PathBuf>,
     ended: bool,
+}
+
+/// A file that an app follows: where the app finds it, the number of the
+/// request, and the connection with a number of its own.
+struct Followed {
+    served: PathBuf,
+    id: u32,
+    link: UnixStream,
+    conn: usize,
 }
 
 impl StandIn {
@@ -106,6 +121,37 @@ impl StandIn {
     pub(crate) fn choose(&self, files: Choice) {
         self.shared.known().chosen = Some(files);
         self.shared.chosen.notify_all();
+    }
+
+    /// Whether the app follows the file that it finds at `served`.
+    pub(crate) fn is_followed(&self, served: &Path) -> bool {
+        self.shared.known().followed.iter().any(|one| one.served == served)
+    }
+
+    /// The file that the app finds at `served` may be another, or is followed
+    /// no more, for this reason.
+    pub(crate) fn tells(&self, served: &Path, over: Option<&Refused>) {
+        let mut known = self.shared.known();
+        for one in known.followed.iter().filter(|one| one.served == served) {
+            let answer = over.cloned().map_or(Answer::Ok, Answer::Refused);
+            says(&one.link, one.id, answer).expect("the app hears it");
+        }
+        known.followed.retain(|one| over.is_none() || one.served != served);
+    }
+
+    /// Another program moves the file that the app finds at `served` to the
+    /// Trash.
+    pub(crate) fn throws(&self, served: &Path) {
+        fs::remove_file(served).expect("a file that is there");
+        self.shared.known().thrown.push(served.to_owned());
+    }
+
+    /// Ends all connections on which files are followed, as a docd that
+    /// ends does.
+    pub(crate) fn lets_go(&self) {
+        for one in self.shared.known().followed.drain(..) {
+            let _ = one.link.shutdown(Shutdown::Both);
+        }
     }
 
     /// How many choosers closed before the person was done with them.
@@ -166,6 +212,9 @@ impl Shared {
             _ => Vec::new(),
         };
         self.known().asked.push(asks.clone());
+        if let apps::Ask::Watch { file } = asks {
+            return self.follows(&mut reader, link, (asked.id, file));
+        }
         let (answer, files) = match asks {
             apps::Ask::Offer(offer) => (self.offered(offer.files, beside, offer.change)?, vec![]),
             apps::Ask::Take { ticket, change } => {
@@ -186,12 +235,53 @@ impl Shared {
                 Ok(files) => self.handed(&files, true)?,
                 Err(why) => (Answer::Refused(why), vec![]),
             },
+            apps::Ask::InTrash { file } => {
+                let is_there = self.known().thrown.contains(&PathBuf::from(file));
+                let none = Answer::Refused(Refused::Failed(Why::Missing));
+                (if is_there { Answer::Ok } else { none }, vec![])
+            }
             other => panic!("asked {other:?}"),
         };
         let mut lines = line(&Hello { version: VERSION })?;
         lines.extend(line(&Answered { id: asked.id, answer: ask::Answer::App(answer) })?);
         let beside: Vec<BorrowedFd<'_>> = files.iter().map(AsFd::as_fd).collect();
         send(link, &lines, &beside)
+    }
+
+    /// Takes that the program at `link` follows `first`, with the number of
+    /// its request, and what more it asks there.
+    fn follows(
+        &self,
+        reader: &mut Reader,
+        link: &UnixStream,
+        first: (u32, String),
+    ) -> io::Result<()> {
+        send(link, &line(&Hello { version: VERSION })?, &[])?;
+        let conn = {
+            let mut known = self.known();
+            known.given += 1;
+            known.given
+        };
+        let mut asks = Some(first);
+        loop {
+            if let Some((id, file)) = asks.take() {
+                let (served, link) = (file.into(), link.try_clone()?);
+                says(&link, id, Answer::Ok)?;
+                self.known().followed.push(Followed { served, id, link, conn });
+            }
+            let Ok(asked) = next::<Asked>(reader, link) else {
+                self.known().followed.retain(|one| one.conn != conn);
+                return Ok(());
+            };
+            match asked.ask {
+                ask::Ask::App(apps::Ask::Watch { file }) => asks = Some((asked.id, file)),
+                ask::Ask::Close => {
+                    let is_it = |one: &Followed| one.conn == conn && one.id == asked.id;
+                    self.known().followed.retain(|one| !is_it(one));
+                }
+                other => panic!("asked {other:?}"),
+            }
+        }
     }
 
     /// A ticket for `files`, those that a program made read from `beside`.
@@ -269,6 +359,11 @@ impl Shared {
 
 /// What the person does with a chooser: they choose files, or docd refuses.
 type Choice = Result<Vec<PathBuf>, Refused>;
+
+/// Says `answer` to the request `id` of the program at `link`.
+fn says(link: &UnixStream, id: u32, answer: Answer) -> io::Result<()> {
+    send(link, &line(&Answered { id, answer: ask::Answer::App(answer) })?, &[])
+}
 
 /// The next thing the program at `link` says.
 fn next<T: serde::de::DeserializeOwned>(reader: &mut Reader, link: &UnixStream) -> io::Result<T> {

@@ -28,7 +28,7 @@ use file_work::ask::{Answer, End, Refusal};
 use file_work::plan::{Act, Item, Seen};
 use file_work::said::{Group, Why};
 use file_work::versions::{Draft, Drafted};
-use file_work::{is_in, is_plain};
+use file_work::{is_in, is_plain, split};
 use manifest::unseen::seen;
 
 use super::moves::Moving;
@@ -166,6 +166,22 @@ impl Apps {
         Ok(File { place, change: true, copy: false })
     }
 
+    /// The folder that a chooser begins in for the one that a program names,
+    /// or for the file. None for a copy, which is in no folder of the
+    /// person's.
+    fn begins_in(&self, who: &Who, path: &str) -> Result<Option<String>, Not> {
+        if who.app().is_none() {
+            return Ok(Some(self.file(who, path)?.place));
+        }
+        let found = self.found(who, path)?;
+        let place = found.place();
+        Ok(match found.entry {
+            Entry { copy: true, .. } => None,
+            Entry { folder: true, .. } => Some(place),
+            _ => split(&place).map(|(folder, _)| folder.to_owned()),
+        })
+    }
+
     /// The place of a document that a program names, to know of its earlier
     /// versions. An app that may only read it does not learn what was in it
     /// before.
@@ -238,6 +254,8 @@ impl Service {
             | Ask::Version { .. }
             | Ask::Move { .. }
             | Ask::PutBack { .. }
+            | Ask::InTrash { .. }
+            | Ask::Watch { .. }
             | Ask::Settings
             // No draft is something to say as well.
             | Ask::Drafts { .. } => 1,
@@ -309,6 +327,19 @@ impl Service {
             }
             Ask::Move { file, name, folder } => self.moves(asker, who, &file, name, folder),
             Ask::PutBack { file } => self.puts_back(asker, who, &file),
+            Ask::InTrash { file } => {
+                let file = self.apps.document(who, &file)?;
+                self.task(asker, Task::InTrash(file))
+            }
+            Ask::Watch { file } => {
+                // A program outside a sandbox hears of its files itself.
+                who.app().ok_or(Refused::NotAllowed)?;
+                let place = self.apps.found(who, &file)?.place();
+                let (conn, id) = asker;
+                self.open(conn, id, Open::Watches)?;
+                self.does.push(Does::Watch { conn, id, file, place });
+                Ok(())
+            }
             Ask::Drafts { drafts, app } => {
                 let key = whose(who, app)?;
                 let drafts = drafts.into_iter().map(shown).collect::<Option<Vec<Draft>>>();
@@ -626,9 +657,11 @@ impl Service {
             return Err(Refused::TooMany.into());
         }
         let mut choose = sound(choose).ok_or(Refusal::Words)?;
-        if let Some(folder) = choose.folder.take() {
-            choose.folder = Some(self.apps.file(who, &folder)?.place);
-        } else if let Some(app) = who.app() {
+        choose.folder = match choose.folder.take() {
+            Some(folder) => self.apps.begins_in(who, &folder)?,
+            None => None,
+        };
+        if let Some(app) = who.app().filter(|_| choose.folder.is_none()) {
             choose.folder = self.apps.common.hands.chose_in(&app.key);
         }
         // An app can ask by more connections than one.

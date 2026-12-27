@@ -28,9 +28,10 @@ use parley::{
 
 use self::kept::{Kept, Shaping};
 use crate::cache::Key;
+use crate::direction::first_strong;
 use crate::fonts::{Fonts, Stack};
 use crate::laid::{Cell, Laid, Line, Spelling};
-use crate::style::{Direction, TextAlign, Truncate};
+use crate::style::{Direction, Options, TextAlign, Truncate};
 use crate::trim::{self, Atom};
 
 mod kept;
@@ -140,6 +141,7 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
         families: &stack.families,
         style: &key.style,
         options,
+        direction: first_strong(&text).unwrap_or(options.direction),
         weights: &options.weights,
         scale,
         generation: fonts.generation(),
@@ -159,7 +161,7 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
         }
         lines
     });
-    place(fonts, &key.text, &lines, key, scale)
+    place(fonts, &lines, key, shaping.direction)
 }
 
 /// `text` with each line break a space of the same length, so its bytes
@@ -226,7 +228,7 @@ fn to_stops(layout: &mut Layout<()>, text: &str) -> Vec<(usize, f32)> {
 /// The text of `shaping` as Parley shapes it, with each letter at a place in
 /// `gaps` longer by its gap.
 fn shape(cx: &mut Context, shaping: Shaping<'_>, gaps: &[(usize, f32)]) -> Layout<()> {
-    let Shaping { text, families, style, options, weights, scale, .. } = shaping;
+    let Shaping { text, families, style, options, direction, weights, scale, .. } = shaping;
     let names: Vec<FontFamilyName<'_>> =
         families.iter().map(|family| FontFamilyName::Named(Cow::Borrowed(&**family))).collect();
     let digits = if style.tabular() { b"tnum" } else { b"pnum" };
@@ -251,7 +253,7 @@ fn shape(cx: &mut Context, shaping: Shaping<'_>, gaps: &[(usize, f32)]) -> Layou
         // Parley takes it in logical pixels.
         builder.push(StyleProperty::LetterSpacing(gap / scale), at..=at);
     }
-    builder.set_base_direction(match options.direction {
+    builder.set_base_direction(match direction {
         Direction::LeftToRight => BaseDirection::Ltr,
         Direction::RightToLeft => BaseDirection::Rtl,
     });
@@ -396,7 +398,7 @@ fn trim_line(
     for (atom, &at) in order.iter().enumerate() {
         keeps[at] = kept.keeps(atom);
     }
-    let at = ellipsis_place(&keeps, truncate, shaping.options.direction);
+    let at = ellipsis_place(&keeps, truncate, shaping.direction);
     let placed = std::mem::take(&mut line.placed);
     line.placed =
         placed.into_iter().zip(&keeps).filter_map(|(atom, keep)| keep.then_some(atom)).collect();
@@ -467,9 +469,10 @@ fn dots(cx: &mut Context, dots: Shaping<'_>) -> Option<Ellipsis> {
     drawn.then(|| Ellipsis { run: run_face(&run), glyphs, advance: run.advance() })
 }
 
-/// Aligns the lines and gathers their glyph runs and clusters, in logical
-/// pixels.
-fn place(fonts: &Fonts, text: &Arc<str>, lines: &[SetLine], key: &Key, scale: f64) -> Laid {
+/// Aligns the lines of `key`'s text, which reads as `direction` says, and
+/// gathers their glyph runs and clusters, in logical pixels.
+fn place(fonts: &Fonts, lines: &[SetLine], key: &Key, direction: Direction) -> Laid {
+    let scale = key.scale();
     let logical = |length: f32| f64::from(length) / scale;
     let widest = lines.iter().map(|line| line.content).fold(0.0, f32::max);
     let room = key.width().map_or(widest, |width| width as f32 * scale as f32);
@@ -485,14 +488,14 @@ fn place(fonts: &Fonts, text: &Arc<str>, lines: &[SetLine], key: &Key, scale: f6
         let at = faces.iter().position(|known| *known == face)?;
         painted[at].clone()
     };
-    let mut laid = Laid::new(Arc::clone(text));
-    laid.right_to_left = key.options.direction == Direction::RightToLeft;
+    let mut laid = Laid::new(Arc::clone(&key.text));
+    laid.right_to_left = direction == Direction::RightToLeft;
     #[cfg(feature = "testing")]
     {
         laid.letters = (key.style.text_size(), key.style.weight_value());
     }
     for (number, line) in lines.iter().enumerate() {
-        let x = line_start(line, room, key.options.align, key.options.direction);
+        let x = line_start(line, room, &key.options, laid.right_to_left);
         laid.line_starts.push(logical(x));
         let baseline = logical(line.baseline);
         let mut groups = Groups::default();
@@ -521,7 +524,7 @@ fn place(fonts: &Fonts, text: &Arc<str>, lines: &[SetLine], key: &Key, scale: f6
                 }
                 Item::Ellipsis(ellipsis) => (&ellipsis.run, &ellipsis.glyphs[..], ellipsis.advance),
             };
-            let whole = matches!(item, Item::Atom(atom) if close_set(text, line, atom));
+            let whole = matches!(item, Item::Atom(atom) if close_set(&key.text, line, atom));
             groups.add(run, glyphs, pen, whole);
             groups.spell(first..laid.cells.len(), glyphs.len());
             pen += advance;
@@ -575,16 +578,16 @@ fn items(line: &SetLine) -> Vec<Item<'_>> {
     items
 }
 
-/// Where `line`'s left edge goes, in Parley's units, for `align` within
-/// `room`. Spaces that hang past a line's end stay out of its alignment:
-/// right to left, they are on its left.
-fn line_start(line: &SetLine, room: f32, align: TextAlign, direction: Direction) -> f32 {
-    let right_to_left = direction == Direction::RightToLeft;
+/// Where `line`'s left edge goes, in Parley's units, within `room`, whose
+/// start is where what is around the text starts. Spaces that hang past a
+/// line's end stay out of its alignment: in a text that is `right_to_left`,
+/// they are on its left.
+fn line_start(line: &SetLine, room: f32, options: &Options, right_to_left: bool) -> f32 {
     let free = room - line.content;
     let content_left = if free <= 0.0 {
         if right_to_left { free } else { 0.0 }
     } else {
-        match (align, right_to_left) {
+        match (options.align, options.direction == Direction::RightToLeft) {
             (TextAlign::Start, false) | (TextAlign::End, true) => 0.0,
             (TextAlign::Start, true) | (TextAlign::End, false) => free,
             (TextAlign::Center, _) => free / 2.0,

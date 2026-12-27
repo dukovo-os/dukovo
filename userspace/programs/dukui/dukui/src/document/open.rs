@@ -1018,7 +1018,7 @@ impl<T: Document> Model for Open<T> {
                 if let Some(saves) = &mut self.saves {
                     // One in the Trash is the document's no more, which is
                     // written where it was if the person says so.
-                    if file_work::trash::is_in_one(&file.path().to_string_lossy()) {
+                    if file_work::trash::is_in_one(&file.place().to_string_lossy()) {
                         saves.saving.held(Hold::Gone);
                         (saves.trouble, saves.in_trash) = (None, true);
                     } else {

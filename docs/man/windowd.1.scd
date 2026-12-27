@@ -1736,7 +1736,10 @@ the updates as before. A test that binds and asks for a tree at once,
 as each run of *dukui-driver find* does, asks before the program has
 answered: windowd holds such a request until the program's whole tree
 comes, and answers that there is none if the window goes or its program
-stops describing it first. A test that goes takes its requests with it.
+stops describing it first. It holds one as well while a popup of the
+window, such as a menu, has its place and does not show yet: a click on
+an item would go to what is there still. A test that goes takes its
+requests with it.
 
 # THE WINDOW SERVER'S START
 

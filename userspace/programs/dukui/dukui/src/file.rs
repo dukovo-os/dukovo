@@ -455,6 +455,21 @@ impl FileRef {
         }
     }
 
+    /// The docd that serves the file at the path that it has here, so that
+    /// this app alone finds it there.
+    pub(crate) fn served_by(&self) -> Option<Arc<Service>> {
+        let path = self.path();
+        self.service().filter(|service| service.serves(&path))
+    }
+
+    /// Whether what the app makes beside the file is in the person's folder
+    /// too. Beside a file that docd handed over by itself nothing is: it
+    /// would be gone after the app's run.
+    pub(crate) fn has_neighbors(&self) -> bool {
+        let path = self.path();
+        !self.service().is_some_and(|service| service.hands_alone(&path))
+    }
+
     /// The file itself, for a large one that docd serves at `path`, which
     /// `metadata` is of: reading it asks docd for nothing more. None for
     /// what is not the same file's content, as after a save.

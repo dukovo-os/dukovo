@@ -84,9 +84,14 @@ fn row_of(
     rest: Vec<Element<KeptCommand>>,
 ) -> Element<KeptCommand> {
     let store = kept.store.get();
-    let picture = store.app_of(app).map_or_else(|| app.to_owned(), |app| app.id);
-    let picture =
-        decorative(icon(&picture, false)).width(Length::Fixed(ICON)).height(Length::Fixed(ICON));
+    let its = store.app_of(app);
+    let picture = match kept.icons.get(app) {
+        Some(Some(icon)) => dukui::image::decorative(icon.clone()).into_element(),
+        _ => decorative(icon(its.as_ref().map_or(app, |app| &app.id), false)),
+    };
+    let picture = picture.width(Length::Fixed(ICON)).height(Length::Fixed(ICON));
+    let is_developed = its.is_some_and(|app| app.is_developed());
+    let picture = if is_developed { app_icon::developed(picture, ICON) } else { picture };
     let all = [picture, said.width(Length::Fill)].into_iter().chain(rest);
     Ground::Line.under(row(all).spacing(BESIDE).align(Align::Center).padding(AROUND))
 }

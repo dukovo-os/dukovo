@@ -117,7 +117,14 @@ fn told(ask: &Ask, window: String, words: &dyn Fn(&Text) -> String) -> Choose {
     });
     // A kind that no name tells would show no file.
     let kinds = kinds.filter(|kind| !kind.endings.is_empty()).collect();
-    Choose { how, kinds, title: ask.title.as_ref().map(words), window, folder: None }
+    // docd knows the folder of a file that it handed over by itself, and the
+    // app does not.
+    let folder = ask.beside.as_ref().and_then(|file| {
+        let path = file.path();
+        let named = if file.has_neighbors() { path.parent()? } else { &path };
+        named.to_str().map(str::to_owned)
+    });
+    Choose { how, kinds, title: ask.title.as_ref().map(words), window, folder }
 }
 
 /// Has the person choose, by `service`, until they are done or `link` is
@@ -176,7 +183,13 @@ impl Runtime {
         let (link, inbox) = (Arc::clone(&open.0), Arc::clone(self.tasks.inbox()));
         away.stage = Stage::Asked { _open: open };
         let ask = move || {
-            let files = chosen(&service, choose, &link);
+            let files = match chosen(&service, choose.clone(), &link) {
+                // The person took the file back that it was to begin at.
+                Err(NotDone::Refused(Refused::NotYours)) if choose.folder.is_some() => {
+                    chosen(&service, Choose { folder: None, ..choose }, &link)
+                }
+                files => files,
+            };
             inbox.push(Event::Chosen(Chosen { window, number, files }));
         };
         if let Err(error) = thread::Builder::new().name("dukui-chooser".to_owned()).spawn(ask) {

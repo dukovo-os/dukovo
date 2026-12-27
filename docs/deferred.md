@@ -1142,6 +1142,10 @@ machine asks for them.
 | "NAME can be pulled out" taken back when the volume is plugged in again: it stands in the center, under the newer "NAME is ready". *authd* sent it, and only its sender takes a notification back; *volumed*, which sees the volume come, is another | ADR 1209 |
 | A program of a person's own whose process is called as one of the system's apps, such as `terminal`, shows its notifications under that app's name and icon: the kernel says a process's name, which its starter chose, and not the file it runs. It reaches that person alone, whose programs can do more than that already | ADR 1205 |
 | The icon of the app in a window's title bar, which shows a general one: the window server draws the bar, and only the desktop's shell has the icons of the apps | ADR 1200 |
+| A window's frame from the right in a language that runs from the right: its title stays at the left and its buttons at the right, while all that DukUI draws in the window is mirrored (`windowd` and `window-frame`) | The Phase 24 design, drawing 28 |
+| The tree of the pages in Settings, and every `nav_pane` that scrolls, moved until the row shown is in sight: a window opened at a page far down shows the top of the tree, and no row that is marked | The Phase 24 design, drawing 26 |
+| The icons of the apps on the pages Startup apps and Notifications of Settings, which show a general one, as the page Documents fetches them (`store::icon`) | The Phase 24 design, drawing 26 |
+| Sizes in an app's window by the thousand or by 1,024, as the person chose for Atlas (`units` of files.json(5)): `format::bytes` counts by the thousand always | The Phase 24 design, drawing 25 |
 
 ### Not scheduled
 
