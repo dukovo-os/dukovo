@@ -30,6 +30,7 @@ type Inside = (Preview, Vec<Name>);
 /// `name`.
 pub(crate) fn shows(app: &mut TestApp, at: usize, name: &str, text: &str) {
     let begun = Instant::now();
+    app.settle();
     app.window(at);
     while !app.has(Role::TextField, name) || app.find(Role::TextField, name).value() != text {
         assert!(begun.elapsed() < PATIENCE, "the preview of {name} does not show {text:?}");
