@@ -325,6 +325,12 @@ impl Found {
         self.above.iter().filter(closed).partition(|folder| folder.rights.uid == self.me)
     }
 
+    /// Whether each of `folders` is closed to all of `people`.
+    #[must_use]
+    pub fn keeps_all_out(&self, folders: &[&Folder], people: &[(Whom, May)]) -> bool {
+        folders.iter().all(|folder| self.kept_out(&folder.rights, people).count() == people.len())
+    }
+
     /// Whether `whom` needs passage through `folder` for something else that
     /// the person shares in it.
     fn needs(&self, folder: &Folder, whom: Whom) -> bool {

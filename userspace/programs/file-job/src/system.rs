@@ -81,7 +81,7 @@ impl Files for System {
     }
 
     fn drive(&self, path: &str) -> Drive {
-        let mut drive = drive_of(&sysapi::mounts::mounts().unwrap_or_default(), path, &block);
+        let mut drive = drive_of(&file_work::mounts::mounts(), path, &block);
         if drive.removable {
             drive.number = std::fs::read_to_string(file_work::drives::PATH)
                 .ok()
@@ -91,14 +91,14 @@ impl Files for System {
     }
 
     fn disks(&self, folders: &[String]) -> BTreeSet<String> {
-        let mounts = sysapi::mounts::mounts().unwrap_or_default();
+        let mounts = file_work::mounts::mounts();
         let disk =
             |path: &String| Some(disk_of(&mount_of(&mounts, path)?.source, &block).to_owned());
         folders.iter().filter_map(disk).collect()
     }
 
     fn tops(&self) -> Vec<String> {
-        let mounts = sysapi::mounts::mounts().unwrap_or_default();
+        let mounts = file_work::mounts::mounts();
         let here = |mount: &Mount| {
             let is_disk = block(disk_of(&mount.source, &block), "size").is_some();
             let top = mount.path.to_str().filter(|_| is_disk && !mount.read_only)?;

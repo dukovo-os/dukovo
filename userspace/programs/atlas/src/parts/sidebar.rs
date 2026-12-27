@@ -114,6 +114,9 @@ impl Atlas {
                 let shared = shared.then_some(Row::Shared);
                 TreeChildren::Keys(drives.chain(phones).chain(everyone).chain(shared).collect())
             }
+            // "Empty" under it would be said of the network, which has more
+            // on its page than the places that are kept.
+            Row::Network if common.others().places().is_empty() => TreeChildren::None,
             Row::Network => {
                 let places = common.others().places().iter();
                 TreeChildren::Keys(places.map(|its| Row::Place(its.path.as_str().into())).collect())

@@ -438,6 +438,7 @@ pub fn kept(keeper: Keeper) -> Text {
         Keeper::App => t!("file-kit-kept-app"),
         Keeper::Home => t!("file-kit-kept-home"),
         Keeper::HomeFolder => t!("file-kit-kept-home-folder"),
+        Keeper::Device => t!("file-kit-kept-device"),
     }
 }
 
