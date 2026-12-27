@@ -130,14 +130,14 @@ windows_folder = 4_976
 windows_left = 7_456
 
 [rows.memory_counter]
-why = "DukUI has lists with columns, grids, names changed in place, drags of files and a header of an app's own"
+why = "DukUI has lists with columns, grids, names changed in place, drags of files and a header of an app's own; every app opens TIFF, BMP, ICO and QOI pictures and takes a file that is handed to it, and its program is larger by as much"
 [rows.memory_counter.counted]
 private = 6_288
 private_idle = 6_288
 private_menu = 6_392
-program = 6_780
-program_idle = 6_780
-program_menu = 7_512
+program = 6_964
+program_idle = 6_964
+program_menu = 7_680
 windows = 3_920
 windows_idle = 3_920
 windows_menu = 4_008
