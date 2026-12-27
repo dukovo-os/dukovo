@@ -16,7 +16,6 @@ use finding::testing::{self, Says, done, row};
 use futures_core::Stream;
 use tokio::runtime::{Builder, Runtime};
 
-use crate::language::Language;
 use crate::list::item::{FoundIn, Item};
 use crate::list::line::{self, Line};
 use crate::list::news::{Change, News, Told};
@@ -49,7 +48,7 @@ impl Window {
     /// A window that searches in `folder`.
     fn new(folder: &Scratch) -> Window {
         let top = folder.path("");
-        let line = Arc::new(Line::new(Language::new("en-US"), Order::BEST, false));
+        let line = Arc::new(Line::for_test(Order::BEST, false));
         line.look_for(Arc::new(Search::from(top.as_str())));
         let finder = Finder::at(folder.path(".find"), top.clone());
         let news = Box::pin(line::start(&line, Source::Search(finder)));
