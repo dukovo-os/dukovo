@@ -1155,8 +1155,9 @@ passed*; the boot test fails on any failure.
 - CPU time is split between user mode and the kernel by the timer's
   samples, 100 a second, as on Linux, so a program that runs for less
   than a tick may show all its time as one or the other.
-- Rust's standard library cannot catch a stack overflow yet (it needs
-  *pthread_getattr_np*); the program ends with SIGSEGV instead.
+- Rust's standard library cannot catch a stack overflow yet (it does not
+  ask *pthread_getattr_np* where the stack is); the program ends with
+  SIGSEGV instead.
 - Calls mlibc leaves "not implemented" end the program with a message
   in the kernel log. _docs/design/posix.md_ keeps the list.
 
