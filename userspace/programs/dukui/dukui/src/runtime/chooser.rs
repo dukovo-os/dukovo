@@ -205,7 +205,10 @@ impl Runtime {
     fn open_own_chooser(&mut self, window: InstanceId, ask: Ask, by: By) {
         let of_app = self.is_app_s_window(window);
         let folders = if of_app { self.choosers.of_app() } else { self.choosers.of_developer() };
-        let beside = ask.beside.and_then(|file| file.path().parent().map(PathBuf::from));
+        // What is made beside a file that docd handed over by itself would be
+        // gone after the app's run.
+        let beside = ask.beside.filter(FileRef::has_neighbors);
+        let beside = beside.and_then(|file| file.path().parent().map(PathBuf::from));
         let beside = beside.filter(|folder| folder.starts_with(&folders.within));
         let setup = Setup {
             mode: ask.mode,
@@ -215,6 +218,7 @@ impl Runtime {
             folder: beside.unwrap_or(folders.first),
             within: folders.within,
             home: folders.home,
+            service: self.clipboard.service().cloned(),
         };
         let id = InstanceId::new();
         let root = Root {

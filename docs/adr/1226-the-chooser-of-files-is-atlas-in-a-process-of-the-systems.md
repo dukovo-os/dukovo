@@ -34,11 +34,13 @@ much a part of that app as a dialog of its own.
 - **It is started quietly**, as an app at the sign-in is: the person pressed
   something in the app, and nothing that windowd could take for a press on the
   desktop. Whether it has the keyboard is up to the window that it belongs to.
-- **It is a dialog of the app's window.** The app has windowd name its window
-  (`xdg_foreign`) and passes the name on with what it asks. Only the person's own
-  programs can put a window on another's, so no app can stand in front of
-  another. A chooser of an app that the person is not working in waits on that
-  app's window and takes no key.
+- **It is a dialog of the app's window**, or of the modal dialog in it that the
+  person asked from, as Save as PDF is: a dialog larger than the chooser would
+  hide it otherwise. The app has windowd name that window (`xdg_foreign`) and
+  passes the name on with what it asks. Only the person's own programs can put a
+  window on another's, so no app can stand in front of another. A chooser of an
+  app that the person is not working in waits on that app's window and takes no
+  key.
 - **There is one for each window at a time**, whoever asks for it, and at most
   eight for one app. It closes with that window or with the app.
 - **What was meant for the app does nothing in the chooser.** The window comes up
@@ -48,7 +50,8 @@ much a part of that app as a dialog of its own.
   every window to this that opens over another program's.
 - **DukUI's own chooser is the way out**: where no desktop runs, in the
   installer, when docd is not there, and for a program that runs as an
-  administrator, which docd does not serve.
+  administrator, which docd does not serve. It saves nothing beside a file that
+  docd handed over by itself: that would be gone after the app's run.
 - **To save, a name comes first.** The app gets a new file at the place that
   was chosen; the question whether an existing file is replaced is asked in the
   chooser, and the old file stays whole until the app has saved. Enter answers

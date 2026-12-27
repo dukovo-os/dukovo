@@ -344,7 +344,7 @@ impl Service {
 
     /// Whether `path` is where docd serves a file, or a folder, that it
     /// handed over by itself: its folder there is the app's alone.
-    pub(super) fn hands_alone(&self, path: &Path) -> bool {
+    pub(crate) fn hands_alone(&self, path: &Path) -> bool {
         let under = path.strip_prefix(&self.documents);
         self.confined && under.is_ok_and(|under| under.components().count() == 2)
     }

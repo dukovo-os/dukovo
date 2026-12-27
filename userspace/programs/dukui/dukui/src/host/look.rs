@@ -40,6 +40,12 @@ pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
     env
 }
 
+/// Has an app that has no window open yet speak, print and draw pictures as
+/// its first window would.
+pub(super) fn without_windows(look: &Look, shared: &mut Shared) {
+    env(look, 1.0, shared);
+}
+
 /// Puts in place what `look` says of the languages, the formats and the
 /// units, and what the person asks of motion and transparency.
 pub(super) fn hold(look: &Look, shared: &mut Shared) {

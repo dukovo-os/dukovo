@@ -1311,6 +1311,33 @@ fn a_press_on_a_title_that_opens_something_is_told_and_its_popup_takes_the_keybo
     });
 }
 
+/// The hand that pressed it may rest, and nothing else may go on: the time
+/// that passes is all that wakes the desktop then.
+#[test]
+fn a_title_that_was_pressed_is_told_while_nothing_else_wakes_the_desktop() {
+    let (mut world, app, window) = with_window();
+    let (layout, corner) = framed((SIZE.width, SIZE.height));
+    ask(&mut world, &app, move |pump| {
+        let hints = Hints { opens: true, ..Hints::default() };
+        pump.platform.set_hints(window, hints).unwrap();
+        pump.send();
+    });
+    world.settle();
+    world.click(corner.0 + layout.title.x + 4, corner.1 + layout.title.h / 2);
+    world.settle();
+    let (tell, told) = mpsc::channel();
+    let hears = move |pump: &mut Pump| {
+        pump.until(|event| matches!(event, Event::TitlePressed { .. }));
+        tell.send(()).unwrap();
+    };
+    app.jobs.send(Box::new(hears)).unwrap();
+    world.kernel.borrow_mut().now += 600_000_000;
+    let now = world.now();
+    assert!(world.desktop.due(now).is_some_and(|due| due <= now));
+    world.desktop.draw(now).unwrap();
+    told.recv_timeout(PATIENCE).expect("the app was told nothing");
+}
+
 #[test]
 fn a_double_click_and_a_press_that_raises_the_window_open_nothing_of_its_title() {
     let (mut world, app, window) = with_window();

@@ -413,6 +413,9 @@ pub(crate) struct WindowHost {
     /// The focus is placed once the view next lays out: on the first stop
     /// when this is true, as the window first shows.
     focus_due: Option<bool>,
+    /// The window shows nothing that takes the focus, as one does whose file
+    /// is still being read, so the first stop that comes is given it.
+    focus_waits: bool,
     /// The page stacks that showed another page, which move the focus
     /// into it once the view next lays out (`Effect::FocusPage`).
     pages_due: Vec<effects::PageShown>,
@@ -566,6 +569,7 @@ impl WindowHost {
             drag: drag::Drag::default(),
             dock: dock::Dock::default(),
             focus_due: None,
+            focus_waits: false,
             pages_due: Vec::new(),
             planner: Planner::default(),
             rate: None,
@@ -833,6 +837,7 @@ impl WindowHost {
                 self.find_before_press(app, None);
                 self.lay_out(app);
                 app.runtime.arrives_by(Via::Reader);
+                self.reader_opens(app, &request);
                 if !self.list_act(app, &request) {
                     let dispatched = self.tree.perform(&request);
                     self.send(app, &dispatched.sent);
@@ -1159,7 +1164,7 @@ impl WindowHost {
         // place, and whatever stands at its old one is not what the person
         // types into.
         if refilled {
-            self.tree.refocus();
+            self.refocus();
         }
         self.lists_go_on = self.tree.lists_go_on();
         if self.show_named_menus(app) {

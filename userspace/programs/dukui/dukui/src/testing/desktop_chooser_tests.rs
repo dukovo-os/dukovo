@@ -16,7 +16,7 @@ use crate::access::Role;
 use crate::file::service::stand_in::StandIn;
 use crate::{
     App, Attributes, Commands, Component, Cx, Element, FileKind, FileRef, FileRequest,
-    FolderRequest, Text, button, col,
+    FolderRequest, IntoElement, Text, button, col, dialog, text,
 };
 
 thread_local! {
@@ -91,8 +91,13 @@ impl Component for Editor {
 
 /// The editor, whose files `docd` hands over.
 fn editor(docd: &StandIn) -> TestApp {
+    served(docd, App::new("org.example.editor").window(Editor::default))
+}
+
+/// `app` as it runs, whose files `docd` hands over.
+fn served(docd: &StandIn, app: App) -> TestApp {
     ANSWERS.take();
-    let mut app = TestApp::new(App::new("org.example.editor").window(Editor::default));
+    let mut app = TestApp::new(app);
     app.start();
     app.engine_mut().host.runtime_mut().hand_over_by(Some(docd.service.clone()));
     app
@@ -157,6 +162,35 @@ fn the_desktops_chooser_opens_over_the_window_and_its_answer_is_the_apps() {
     assert_eq!(asked(&mut app, &docd, "editor.folder").how, How::Folder);
 }
 
+/// A window with a dialog in which the person is asked for a file, as Save
+/// as PDF is.
+struct Asking;
+
+impl Component for Asking {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let sheet = dialog(text(Text::verbatim("Which?"))).button(Cmd::Open);
+        col![button(Cmd::Save)].dialog(Some(sheet))
+    }
+
+    fn run(&mut self, command: Cmd, cx: &mut Cx<Asking>) {
+        if matches!(command, Cmd::Open) {
+            cx.choose_file(FileRequest::open(), Cmd::Answered);
+        }
+    }
+}
+
+/// As a dialog of the window it could lie behind the one that asks, which may
+/// be the larger.
+#[test]
+fn the_desktops_chooser_opens_over_the_dialog_that_asks_for_it() {
+    let docd = StandIn::new(true);
+    let mut app = served(&docd, App::new("org.example.editor").window(|| Asking));
+    let sheet = app.surfaces()[0].0;
+    assert_eq!(asked(&mut app, &docd, "editor.open").window, format!("{sheet:?}"));
+}
+
 #[test]
 fn where_no_desktop_opens_one_dukuis_own_chooser_does() {
     let docd = StandIn::new(false);
@@ -195,6 +229,36 @@ fn a_chooser_begins_in_the_folder_of_the_file_that_it_is_beside() {
     assert_eq!((last.how, last.folder), (How::Save("note.md".to_owned()), None));
     docd.choose(Ok(Vec::new()));
     assert_eq!(answer(&mut app), None);
+}
+
+/// DukUI's own chooser in a sandbox, where a second file beside one that was
+/// handed over by itself is docd's to remove after the run.
+#[test]
+fn dukuis_own_chooser_saves_nothing_where_it_would_be_lost() {
+    let docd = StandIn::new(true);
+    let mut app = editor(&docd);
+    asked(&mut app, &docd, "editor.open");
+    docd.choose(Ok(vec![docd.file("notes.md", b"notes")]));
+    answer(&mut app).expect("the file");
+    let file = asked(&mut app, &docd, "editor.save").folder.expect("where to begin");
+    let folder = PathBuf::from(file).parent().unwrap().to_path_buf();
+    docd.choose(Err(Refused::NoDesktop));
+    until(&mut app, own_shows);
+    let began = format!("{:?}", app.reader());
+    assert!(!began.contains("notes.md"), "it begins where files last: {began}");
+
+    // The person goes there all the same.
+    app.press("Ctrl+L");
+    app.settle();
+    app.press("Ctrl+A");
+    app.type_text(folder.to_str().unwrap());
+    app.press("Enter");
+    app.settle();
+    app.click(Role::Button, "Save");
+    let lost = "What is saved here is gone once the app closes. Choose another folder.";
+    until(&mut app, |app| app.announcements().iter().any(|said| said.text == lost));
+    assert_eq!(app.open_dialog(), Some(DialogKind::FileChooser));
+    assert!(!folder.join("note.md").exists());
 }
 
 #[test]

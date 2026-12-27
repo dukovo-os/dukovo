@@ -725,6 +725,7 @@ dukui-chooser-empty = This folder is empty.
 dukui-chooser-no-type = No files of this type here.
 dukui-chooser-choose-first = Choose a file first.
 dukui-chooser-bad-name = A name cannot be empty, “.” or “..”, or hold “/”.
+dukui-chooser-lost = What is saved here is gone once the app closes. Choose another folder.
 dukui-chooser-exists = “{ $name }” is already here. Replace it?
 dukui-chooser-cut = Only the first { $count } entries of this folder are listed.
 dukui-chooser-all-kinds = All supported files

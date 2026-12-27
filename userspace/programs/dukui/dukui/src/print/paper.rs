@@ -215,7 +215,7 @@ impl Paper {
         let width = width.filter(|width| width.is_finite() && *width >= 0.0);
         // Always at a page's own scale, so a preview breaks its lines where
         // the page does.
-        let laid = self.kit().shaper.layout(text, style, options, width, dukui_pdf::SCALE);
+        let laid = self.kit().shaper().layout(text, style, options, width, dukui_pdf::SCALE);
         PageText { laid }
     }
 

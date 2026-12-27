@@ -58,6 +58,22 @@ fn a_chooser_is_a_dialog_of_the_app_s_window_and_has_its_keys() {
     assert_eq!(world.colour(left + 4, top + 150), pattern::colour(7, 4, 150));
 }
 
+/// The app's own dialog is larger than the chooser, and both are fastened to
+/// its window.
+#[test]
+fn a_chooser_is_in_front_of_the_dialog_that_the_person_asked_for_it_in() {
+    let mut world = World::one_screen();
+    let draw = world.window_of(app("org.example.draw"), 7);
+    let name = world.ask(&draw, |client| client.export().unwrap());
+    world.ask(&draw, |client| client.dialog((300, 180), 31, None, true)).unwrap();
+    world.settle();
+    let chooser = chooser(&mut world, name);
+    assert!(has_keys(&mut world, &chooser));
+    let (left, top) = middle(SIZE);
+    let x = left + (SIZE.0 - CHOOSER.0) / 2;
+    assert_eq!(world.colour(x + 30, top + 40), pattern::colour(30, 30, 40));
+}
+
 #[test]
 fn a_chooser_waits_at_its_window_while_the_person_works_in_another() {
     let mut world = World::one_screen();
