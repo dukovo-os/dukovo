@@ -6,9 +6,6 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "radix")]
-use dukui_shared as _;
-
 fn main() -> dukui::Result {
     let waits = std::env::args_os().take_while(|word| word != "--").any(|word| word == "--wait");
     text_editor::launch(waits)

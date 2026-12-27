@@ -9,9 +9,6 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "radix")]
-use dukui_shared as _;
-
 pub mod canvas;
 pub mod clock;
 pub mod counter;

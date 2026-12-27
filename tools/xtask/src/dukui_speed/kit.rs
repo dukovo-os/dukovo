@@ -73,8 +73,6 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
     let mut apart = vec!["-p", PACKAGE];
     apart.extend(OF_THE_DESKTOP.iter().flat_map(|program| ["--bin", program]));
     build(ctx, SHIPPED_TARGET, &apart, THEIR_FEATURES)?;
-    // Each of the two builds after the first makes a library of its own.
-    let library = "libdukui_shared.so";
     let measured = build(ctx, MEASURED_TARGET, &["-p", PACKAGE], "dukui-speed/measure")?;
     if dir.exists() {
         std::fs::remove_dir_all(dir).context(|| format!("removing {}", dir.display()))?;
@@ -89,9 +87,6 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
         copy(&shipped.join(app), &dir.join(SHIPPED).join(app))?;
         copy(&measured.join(app), &dir.join(MEASURED).join(app))?;
     }
-    copy(&shipped.join(library), &dir.join(SHIPPED).join(library))?;
-    copy(&measured.join(library), &dir.join(MEASURED).join(library))?;
-    copy(&measured.join(library), &dir.join(library))?;
     let services = ctx.root.join(SERVICES_FROM);
     for service in SERVICES {
         copy(&services.join(service), &dir.join(SERVICES_FOLDER).join(service))?;

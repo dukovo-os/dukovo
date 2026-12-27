@@ -195,12 +195,6 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/tests/report/crash-test", "report-test"),
 ];
 
-/// The libraries of Rust that the image's programs share (ADR 1360), each
-/// with its file in Cargo's folder: a build of a program that uses one makes
-/// it too.
-const STD_LIBRARIES: &[(&str, &str)] =
-    &[("system/libraries/libdukui_shared.so", "libdukui_shared.so")];
-
 /// Symbolic links to those programs in the boot archive: each link's path,
 /// and its target. Nukesh is the POSIX shell when it is started as `sh`,
 /// a restricted shell as `rnukesh`, and runs bash's scripts as `bash`
@@ -1643,12 +1637,6 @@ fn build_std(
                 .context(|| format!("removing {}", installed.display()))?;
         }
         process::copy(&built.join(package), &installed)?;
-        files.push((path.to_string(), installed));
-    }
-    // No program runs without the libraries it shares.
-    for (path, file) in STD_LIBRARIES {
-        let installed = ctx.out.join("sysroot").join(path);
-        process::copy(&built.join(file), &installed)?;
         files.push((path.to_string(), installed));
     }
     for (path, target) in STD_LINKS {
