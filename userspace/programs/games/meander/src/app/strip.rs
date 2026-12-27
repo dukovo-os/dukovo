@@ -61,7 +61,7 @@ fn of(window: &Meander, played: &Played, width: f64) -> Element<AppCommand> {
     ]
     .spacing(8.0)
     .align(Align::Center)
-    .padding(Inset::of(0.0, 0.0).start(12.0).end(10.0).bottom(2.0))
+    .padding(Inset::default().start(12.0).end(10.0).bottom(2.0))
 }
 
 /// The words of the middle of the strip, `titled` or in passing.

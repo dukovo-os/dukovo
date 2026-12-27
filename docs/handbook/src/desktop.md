@@ -668,22 +668,26 @@ the terminal answers a program.
 
 The catalog has five games for the desktop, each a bundle of its own
 ([Bundles and permissions](bundles.md)). Each asks to show windows and
-for nothing else: it has no network and no files but its own folder.
+for nothing else: it has no network and no files but those in its own
+folder and those you hand it.
 
 ```
 $ bundle install meander
 $ desktop meander
 ```
 
-Each follows the desktop's look, light, dark or high contrast. A game
-pauses by itself when its window loses the keyboard, is minimized, or the
-window server is started again, and goes on from its card. Each keeps its
-best scores and the choices of its menu in its own folder, which none of
-your other programs reaches ([What an app
-keeps](bundles.md#what-an-app-keeps)). Each tells
-the screen reader ([The screen reader and
-braille](#the-screen-reader-and-braille)) what happens, and reads its
-menu as groups of choices.
+The first time a game opens it shows the game itself and says what to
+press; from then on it opens on its home page, with everything there is to
+choose. Suit Yourself, with five games in it, always does.
+
+Each follows the desktop's look, light, dark or high contrast. When a
+game's window loses the keyboard or the computer sleeps, Meander, Rubble
+Rebound and Zenith Zappers pause, and go on from their card; in Mine
+Mosaic and Suit Yourself only the clock stands, and everything stays in
+sight. Each keeps its results, its preferences and the game under way in
+its own folder, which none of your other programs reaches ([What an app
+keeps](bundles.md#what-an-app-keeps)). Each tells the screen reader ([The
+screen reader and braille](#the-screen-reader-and-braille)) what happens.
 
 <!-- guide: org.dukovo.meander -->
 
@@ -707,21 +711,55 @@ and F1 shows how to play. The keys can be changed, and help with playing,
 such as a slower game, can be turned on; such a game is listed apart from the
 best ones. A game you leave comes back as it was.
 
+`meander --text` plays in a terminal, also on a console or over SSH, and
+`meander` does the same by itself where no window can open. It has the same
+choices, results and game under way; a game is in one place at a time.
+`meander --plain` plays in lines, for a screen reader.
+
 <!-- guide: org.dukovo.rubble -->
 
 ### Rubble Rebound
 
-*Rubble Rebound* is a brick-breaker: a paddle, a ball and twenty levels
-of bricks, played with the mouse, the arrow keys or A and D, with Space
-to launch the ball. rubble(6) has every key, the rules and the files.
+*Rubble Rebound* is a brick-breaker in which the walls stand on something. A
+brick holds while others join it to the top, a side or iron; break what holds,
+and the whole piece comes down. Powers drop out of bricks: a wider paddle, a
+slower ball, three balls, a ball that sticks, or another life.
+
+- **The journey** is 24 levels in four places, Quarry, Old Town, Glassworks and
+  Summit. Any level you have reached can be started by itself.
+- **Your walls** are ones you build, open or are given. The builder says what
+  is wrong while you draw, and tries the wall at once.
+- A wall is a small text file ending in `.rubble`. Save one as a file and hand
+  it on; open one, or drop it on the window, to have it among yours.
+
+Move the paddle with the mouse, a finger, the arrow keys or A and D, and send
+the ball with a press or Space. P pauses and F1 shows how to play. The keys can
+be changed, and help with playing, such as a slower ball or a solid ground, can
+be turned on; such a game is listed apart from the best ones. A game you leave
+comes back as it was. rubble(6) has every key and the files.
 
 <!-- guide: org.dukovo.zappers -->
 
 ### Zenith Zappers
 
-*Zenith Zappers* is a shooter: a ship at the bottom, twenty stages of
-drones that dive at it and four bosses, played with the mouse, the arrow
-keys or A and D, with Space to fire. zappers(6) has every key, the rules
+*Zenith Zappers* is a shooter under the night sky: drones hang in the shape of
+a constellation and dive at your ship, which moves freely in the lower part of
+the field. Shooting diving drones fills the **Zap**, a bolt that leaps from
+drone to drone.
+
+- **Twenty stages**, each cleared one joining the stars of its figure in your
+  sky, in gold when no ship was lost. Any stage you have reached can be played
+  by itself.
+- **Four bosses** stand on every fifth stage, and a new game starts after the
+  last one you beat.
+- After the twentieth stage comes **Endless**, harder each round.
+
+Steer with the mouse or with the arrow keys or W A S D. Hold Space or the left
+button to fire; X or the right button sends the Zap. On a touch screen the ship
+goes with one finger, and a second sends the Zap. P pauses and F1 shows how to
+play. The keys can be changed, and help with playing, such as a slower game or
+a ship that fires by itself, can be turned on; such a game is listed apart from
+the best ones. A game you leave comes back as it was. zappers(6) has every key
 and the files.
 
 <!-- guide: org.dukovo.mosaic -->
@@ -740,8 +778,8 @@ pictures.
 - **Today's board** is the same for everybody, and a missed day can be made up
   for a week. Your pictures can be saved.
 
-A press opens a tile and a right press flags it; F swaps the two, for one
-button or a finger. The whole game plays by keys and with a screen reader,
+A press opens a tile and a right press flags it; flag mode swaps the two, for
+one button or a finger. The whole game plays by keys and with a screen reader,
 and F1 shows how. A board you leave comes back as it was.
 
 <!-- guide: org.dukovo.suits -->

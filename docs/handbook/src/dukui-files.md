@@ -107,6 +107,11 @@ the app that has a window of its own. It is called once for each kind of window.
 returns one for, as for pictures that are looked at one after the other. Arguments that begin with
 `-` are the app's own, from `std::env::args_os`; after `--` everything is a file.
 
+Files that start the app come as soon as its window has started, which can be before a model has
+read what it keeps on the disk: `ready()` holds back scripts and AI clients, and not what the
+person opens. Where the files need that model, keep them in the state and take them once a
+subscription to `changes(&self.shelf, ..)` tells that the model has it.
+
 The app says in its `bundle.toml` which files those are. Then it is one of
 the apps under **Open with** in Atlas, and a person can have it open such
 files always:

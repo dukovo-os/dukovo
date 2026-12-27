@@ -50,8 +50,7 @@ pub(super) fn current(results: &Results, under_way: Option<u8>) -> u8 {
 /// The page of `window`.
 pub(super) fn page(_: &Zappers) -> Element<AppCommand> {
     let page = responsive(|window: &Zappers, room: Room| {
-        let words = system::accessibility().text_size().max(1.0);
-        if room.width() >= BESIDE.width * words && room.height() >= BESIDE.height * words {
+        if room.width() >= BESIDE.width && room.height() >= BESIDE.height {
             stack![scenes::sky(true), beside(window, room)]
         } else {
             // What scrolls would come to lie on the planet.
@@ -74,12 +73,12 @@ fn beside(window: &Zappers, room: Room) -> Element<AppCommand> {
     .spacing(0.0)
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding(Inset::of(0.0, 0.0).top(ABOVE).bottom(BELOW).start(GAP));
+    .padding(Inset::default().top(ABOVE).bottom(BELOW).start(GAP));
     let plates = col(plates(window)
         .into_iter()
         .enumerate()
         .map(|(at, plate)| card(plate).over_scene().width(Length::Fixed(PLATES)).key(at)));
-    let plates = plates.spacing(14.0).padding(Inset::of(0.0, 0.0).top(PLATES_TOP).end(AROUND));
+    let plates = plates.spacing(14.0).padding(Inset::default().top(PLATES_TOP).end(AROUND));
     row![sky, plates].spacing(GAP).align(Align::Start).height(Length::Fill)
 }
 
@@ -99,7 +98,7 @@ fn under(window: &Zappers, room: Room) -> Element<AppCommand> {
     ]
     .spacing(12.0)
     .width(Length::Fixed(width));
-    scroll(content).around(Inset::of(16.0, 14.0)).id("home").into_element()
+    scroll(content).around(Inset::vertical(16.0).horizontal(14.0)).id("home").into_element()
 }
 
 fn title(is_narrow: bool) -> Element<AppCommand> {
@@ -107,7 +106,7 @@ fn title(is_narrow: bool) -> Element<AppCommand> {
     let motto = text(t!("motto")).style(TextStyle::body().size(13.5));
     col![if is_narrow { name.title() } else { name.large_title() }, motto]
         .spacing(0.0)
-        .padding(Inset::of(0.0, 0.0).start(GAP - 2.0))
+        .padding(Inset::default().start(GAP - 2.0))
 }
 
 /// The buttons that start: the prominent one goes on with the game under
@@ -146,7 +145,7 @@ fn buttons(window: &Zappers) -> Element<AppCommand> {
     });
     col![about, waits, wrap(made).spacing(10.0)]
         .spacing(8.0)
-        .padding(Inset::of(0.0, 0.0).start(GAP - 2.0))
+        .padding(Inset::default().start(GAP - 2.0))
 }
 
 /// What each plate holds: the speed and the best at it, the sky in numbers,
@@ -163,7 +162,7 @@ fn plates(window: &Zappers) -> Vec<Element<AppCommand>> {
             heading(t!("speed"), None),
             choice(speed, PreferencesCommand::Speed).segmented(),
             heading(t!("best-at", speed = dukui::Choices::label(&speed)), None)
-                .padding(Inset::of(0.0, 0.0).top(6.0)),
+                .padding(Inset::default().top(6.0)),
             best(results, speed),
         ]
         .spacing(7.0),

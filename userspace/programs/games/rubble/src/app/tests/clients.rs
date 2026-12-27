@@ -140,7 +140,7 @@ fn a_client_changes_no_wall_that_the_person_is_building() {
 fn a_client_hears_that_the_games_are_in_another_window() {
     let app = TestApp::new(rubble());
     let folder = app.data_folder();
-    let other = dukui::stored::Turn::take(&folder, "window").expect("nobody plays yet");
+    let other = dukui::stored::Turn::take(&folder, "other").expect("nobody plays yet");
     let mut app = at_evening(app);
     let text = "rubble 1\nname: Arch\nplace: Summit\n\ncccccccccccccccc\n";
     let calls = [

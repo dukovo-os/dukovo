@@ -51,3 +51,5 @@ feed-follow = Follow feed
 feed-none = No feed is open
 feed-followed = You follow this feed
 feed-followed-by = { $client } follows this feed
+
+quiz-damaged = The results could not be read. They are kept as { $name }.

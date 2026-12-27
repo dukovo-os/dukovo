@@ -21,6 +21,13 @@ dukovo test
 | `src/solver` | The search that knows whether a game can still be won, for hints, deals and the way back |
 | `src/draw` | The deck: its faces, backs and cloths, from the colors in `look.toml` and the shapes in `deck.txt` |
 | `src/app` | The table, the pages, plates, windows and commands |
-| `src/kept` | The file of the games under way and of the results |
 | `src/say.rs` | The words for a card, a pile and a move |
+| `src/kept` | The files: results and the games under way |
 | `i18n` | The words |
+
+The pictures in `tests/golden` are drawn anew with `DUKUI_BLESS=1 cargo test`; look at
+each beside the one before. Some tests are run by hand, in a release build:
+
+```
+cargo test --release -- --ignored --nocapture measure  # how long the search takes
+```

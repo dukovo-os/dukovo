@@ -23,7 +23,8 @@
 //! `.drawn(..)` is a radio group of items that the app draws, such as
 //! pictures or colors to pick one of: each item's content is the app's,
 //! which also marks the chosen one, and its `.label(..)` is the name the
-//! screen reader says.
+//! screen reader says. A second press on one, or Enter, sends the command
+//! that `.on_activate(..)` gives.
 //!
 //! A radio group and a segmented strip are each one stop of Tab's: the
 //! arrows move within, and in a radio group they choose the item they
@@ -158,6 +159,7 @@ pub struct Choice<'a, C, G, V, S = Variants> {
     made: MadeAt,
     draw: Option<Draw<'a, C, V>>,
     describe: Option<Describe<'a, V>>,
+    activate: Option<Activation<'a, V>>,
     _commands: PhantomData<fn() -> C>,
 }
 
@@ -166,6 +168,9 @@ type Draw<'a, C, V> = Box<dyn Fn(&V) -> Element<C> + 'a>;
 
 /// Says what the drawn item of a value shows.
 type Describe<'a, V> = Box<dyn Fn(&V) -> Text + 'a>;
+
+/// Makes the command that a second press on the item of a value sends.
+type Activation<'a, V> = Box<dyn Fn(V) -> Act + 'a>;
 
 /// Shows one choice out of the variants of the enum `V`, or out of the values `.of(..)` gives. It
 /// shows `value`, and a change sends the command `make` gives for it.
@@ -195,6 +200,7 @@ where
         made: MadeAt::here(),
         draw: None,
         describe: None,
+        activate: None,
         _commands: PhantomData,
     }
 }
@@ -224,6 +230,7 @@ impl<'a, C, G, V> Choice<'a, C, G, V, Given<V>> {
             made: self.made,
             draw: self.draw,
             describe: self.describe,
+            activate: self.activate,
             _commands: PhantomData,
         }
     }
@@ -240,6 +247,7 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
             made: self.made,
             draw: self.draw,
             describe: self.describe,
+            activate: self.activate,
             _commands: PhantomData,
         }
     }
@@ -247,9 +255,10 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
     /// Shows the choices as items side by side, wrapped into rows, each with
     /// the element `draw` gives for its value as all it shows: a picture, or
     /// a color. The items are one radio group, so `draw` marks the chosen
-    /// one, and the screen reader says each by its words and reads nothing
-    /// of the element. Those in a row are equally high, and `.spacing(..)`
-    /// says how far apart they are.
+    /// one: a picture with `.border(Border::Chosen)`, a row of words with
+    /// `.ground(Ground::Chosen)`. The screen reader says each by its words
+    /// and reads nothing of the element. Those in a row are equally high,
+    /// and `.spacing(..)` says how far apart they are.
     #[must_use]
     pub fn drawn(mut self, draw: impl Fn(&V) -> Element<C> + 'a) -> Choice<'a, C, G, V, S> {
         self.draw = Some(Box::new(draw));
@@ -269,6 +278,22 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
         self
     }
 
+    /// The command that Enter, a double-click and a double tap send for an
+    /// item drawn by `.drawn(..)`, as `.on_activate` of a list does for a
+    /// row: `.on_activate(AppCommand::PlayLevel)` plays the level whose card
+    /// the person pressed twice. The first press chooses the item, and so do
+    /// the arrows and Space. The screen reader's press on the item that is
+    /// chosen sends it too.
+    #[must_use]
+    pub fn on_activate<A: Commands>(mut self, make: impl Fn(V) -> A + 'a) -> Choice<'a, C, G, V, S>
+    where
+        C: Uses<A>,
+    {
+        let route = C::route();
+        self.activate = Some(Box::new(move |value| Act::new(Rc::new(make(value)), route)));
+        self
+    }
+
     /// Shows radio buttons, one under the other.
     #[must_use]
     pub fn radio(mut self) -> Choice<'a, C, G, V, S> {
@@ -285,7 +310,10 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
     }
 
     /// Shows the choices as buttons side by side in one strip, the chosen
-    /// one pressed.
+    /// one pressed, or a combo box where its room is too narrow for the
+    /// strip. A part is as wide as its words with 12 pixels at each side,
+    /// and 75 pixels at least (`control-size.button-width`), so a strip of
+    /// four needs about 300 pixels.
     #[must_use]
     pub fn segmented(mut self) -> Choice<'a, C, G, V, S> {
         self.look = Some(Look::Segmented);
@@ -319,6 +347,11 @@ where
             Some(describe) => entries.iter().map(|(value, _)| Some(describe(value))).collect(),
             None => Vec::new(),
         };
+        let mut activations = match &self.activate {
+            Some(make) => entries.iter().map(|(value, _)| Some(make(value.clone()))).collect(),
+            None => Vec::new(),
+        }
+        .into_iter();
         let picks: Vec<Pick> = entries
             .into_iter()
             .map(|(value, label)| {
@@ -333,9 +366,12 @@ where
             })
             .collect();
         let shown = Act::new(Rc::new(self.command), route);
-        if self.describe.is_some() && self.look != Some(Look::Drawn) {
+        let of_drawn =
+            [("describe", self.describe.is_some()), ("on_activate", self.activate.is_some())];
+        let misplaced = of_drawn.iter().find(|(_, is_given)| *is_given);
+        if let Some((method, _)) = misplaced.filter(|_| self.look != Some(Look::Drawn)) {
             log::bug(format_args!(
-                "`.describe` is for a choice whose items `.drawn` shows, and {} shows words",
+                "`.{method}` is for a choice whose items `.drawn` shows, and {} shows words",
                 shown.command.id()
             ));
         }
@@ -374,6 +410,7 @@ where
                             on: chosen == Some(index),
                             place: Place::of(index, count),
                             description: descriptions.next().flatten(),
+                            activation: activations.next().flatten(),
                         };
                         let content = contents.next().into_iter().collect();
                         Element::new(Kind::Widget(Rc::new(item)), content, false)
@@ -485,6 +522,7 @@ where
                     on,
                     place: Place::of(index, count),
                     description: None,
+                    activation: None,
                 };
                 Element::new(Kind::Widget(Rc::new(item)), Vec::new(), false)
             })

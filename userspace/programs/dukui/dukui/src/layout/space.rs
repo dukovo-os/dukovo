@@ -87,7 +87,7 @@ impl From<f64> for Gap {
 ///
 /// ```
 /// # use dukui::prelude::*;
-/// let row = Inset::of(4.0, Space::Related);
+/// let row = Inset::vertical(4.0).horizontal(Space::Related);
 /// let under_a_heading = row.top(12.0);
 /// let indented = Inset::default().start(Space::Indent);
 /// ```
@@ -105,15 +105,21 @@ impl Inset {
     /// `scroll(content).around(Inset::page())`.
     #[must_use]
     pub fn page() -> Inset {
-        Inset::of(18.0, 24.0)
+        Inset::vertical(18.0).horizontal(24.0)
     }
 
-    /// `across` above and below, and `along` where a line of text begins and
-    /// where it ends.
+    /// `room` above and below, and none beside: `.horizontal(..)` adds that.
     #[must_use]
-    pub fn of(across: impl Into<Gap>, along: impl Into<Gap>) -> Inset {
-        let (across, along) = (across.into(), along.into());
-        Inset { top: across, end: along, bottom: across, start: along }
+    pub fn vertical(room: impl Into<Gap>) -> Inset {
+        let room = room.into();
+        Inset { top: room, bottom: room, ..Inset::default() }
+    }
+
+    /// The same with `room` where a line of text begins and where it ends.
+    #[must_use]
+    pub fn horizontal(self, room: impl Into<Gap>) -> Inset {
+        let room = room.into();
+        Inset { start: room, end: room, ..self }
     }
 
     /// The same with `room` above.
@@ -161,8 +167,8 @@ impl Default for Inset {
 
 impl<G: Into<Gap>> From<G> for Inset {
     fn from(all_round: G) -> Inset {
-        let all_round = all_round.into();
-        Inset::of(all_round, all_round)
+        let room = all_round.into();
+        Inset { top: room, end: room, bottom: room, start: room }
     }
 }
 

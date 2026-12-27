@@ -92,8 +92,15 @@ impl Held {
 fn give_back() {
     // A terminal that has gone takes nothing back, and nothing is left to
     // tell it.
-    let _ = execute!(io::stdout(), SetAttribute(Attribute::Reset), Show, LeaveAlternateScreen);
+    let _ = leave(&mut io::stdout());
     let _ = disable_raw_mode();
+}
+
+/// Leaves the game's screen, empty: a console has no other one to go back to,
+/// and would keep the last page.
+pub(super) fn leave(out: &mut impl Write) -> io::Result<()> {
+    queue!(out, SetAttribute(Attribute::Reset), Clear(ClearType::All), MoveTo(0, 0))?;
+    execute!(out, Show, LeaveAlternateScreen)
 }
 
 impl Drop for Held {

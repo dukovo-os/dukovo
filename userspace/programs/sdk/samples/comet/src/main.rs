@@ -266,7 +266,7 @@ fn strip() -> Element<PlayCommand> {
         ]
         .spacing(18.0)
         .align(Align::Center)
-        .padding(Inset::of(0.0, 12.0))
+        .padding(Inset::vertical(0.0).horizontal(12.0))
     })
     .height(Length::Fixed(42.0))
     .extend_glass()
@@ -288,7 +288,7 @@ fn over_the_sky(words: Element<PlayCommand>) -> Element<PlayCommand> {
     let card = card(words.spacing(10.0).padding(12.0)).over_scene();
     let card = col![card.width(Length::Fixed(300.0))].align(Align::Center);
     // The scroll view ends where the padding does, and so does the shadow.
-    scroll(card.padding(Inset::of(34.0, 20.0))).center()
+    scroll(card.padding(Inset::vertical(34.0).horizontal(20.0))).center()
 }
 
 fn title(words: Text) -> Element<PlayCommand> {

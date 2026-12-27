@@ -31,7 +31,8 @@
 //! and its access keys do not show. The palette and the shortcuts window
 //! still open, and list what the keys reach there. Nor does a key that was
 //! down as a dialog opened or closed do more by repeating: holding the
-//! shortcut that asks a question does not answer it.
+//! shortcut that asks a question does not answer it, and holding the key by
+//! which a game's loop pauses does not go on from the pause.
 //!
 //! A widget that waits for the keys something is to have
 //! (`AnyWidget::holds_keys`) is before all of this: while it has the focus
@@ -91,9 +92,8 @@ pub(super) struct Keys {
     /// while they were held: their release goes to no widget, as the one
     /// with the focus now was not sent their press.
     pub(super) canceled: Vec<KeyCode>,
-    /// The key that went down last, the one that repeats, with the modal
-    /// dialog that had the keys then.
-    begun: Option<(KeyCode, Option<u64>)>,
+    /// The key that went down last, the one that repeats, and what had it.
+    begun: Option<(KeyCode, Front)>,
     /// When the last key went, which a key canceled when the window lost
     /// the keyboard, or the widget the focus, is stamped with.
     pub(super) last: Duration,
@@ -112,6 +112,15 @@ pub(super) struct Keys {
     /// The window or surface whose focused widget has the desktop's keys
     /// too, as the platform was last told.
     pub(super) held_in: Option<WindowId>,
+}
+
+/// What has the keys before the rest of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Front {
+    /// The modal dialog that is open, by its number.
+    dialog: Option<u64>,
+    /// Whether a game's view takes the key before the window does.
+    game: bool,
 }
 
 /// What a key reaches.
@@ -175,13 +184,16 @@ impl Keys {
     /// Whether the press of `key` was used before, so that this event of it
     /// goes nowhere. A key a sequence took is its own until it comes up, the
     /// palette it may have opened notwithstanding, and one that was down as
-    /// a modal dialog opened or closed does not repeat in what came: `dialog`
-    /// is the one that has the keys now.
-    fn is_spent(&mut self, key: &PlatformKey, code: KeyCode, dialog: Option<u64>) -> bool {
+    /// a modal dialog opened or closed, or as a game's view lost the keyboard
+    /// that had taken it, does not repeat in what came: `front` has the keys
+    /// now.
+    fn is_spent(&mut self, key: &PlatformKey, code: KeyCode, front: Front) -> bool {
         if key.pressed && !key.repeat {
-            self.begun = Some((code, dialog));
+            self.begun = Some((code, front));
         } else if key.pressed
-            && self.begun.is_some_and(|begun| begun.0 == code && begun.1 != dialog)
+            && let Some((begun, had)) = self.begun
+            && begun == code
+            && (had.dialog != front.dialog || (had.game && !front.game))
         {
             return true;
         }
@@ -257,7 +269,7 @@ impl WindowHost {
         if self.menu_bar_key(app, key, code) {
             return;
         }
-        if self.keys.is_spent(key, code, self.surfaces.modal_dialog()) {
+        if self.keys.is_spent(key, code, self.front(false)) {
             return;
         }
         if self.palette_key(app, key) || self.emoji_key(app, key) {
@@ -310,7 +322,7 @@ impl WindowHost {
             // Arrows a list or a group took move the keyboard's place, which
             // the ring then shows, however the focus came there (16.1).
             if begins && moves_the_place(&key.key) {
-                self.tree.show_ring(true);
+                self.tree.note_led();
             }
             return;
         }
@@ -373,7 +385,7 @@ impl WindowHost {
     /// waits no longer by then.
     fn held_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey, code: KeyCode) {
         self.keys.alt_alone = false;
-        if self.keys.is_spent(key, code, self.surfaces.modal_dialog()) {
+        if self.keys.is_spent(key, code, self.front(false)) {
             return;
         }
         if key.pressed && !key.repeat && !is_modifier(&key.key) {
@@ -388,12 +400,17 @@ impl WindowHost {
     /// before the window does and hears of its release too.
     fn captured_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey, code: KeyCode) {
         self.keys.alt_alone = false;
-        if self.keys.is_spent(key, code, self.surfaces.modal_dialog()) {
+        if self.keys.is_spent(key, code, self.front(true)) {
             return;
         }
         let event = Event::from_platform_key(key, self.keys.down.clone());
         let dispatched = self.tree.deliver_focused(&event);
         self.send(app, &dispatched.sent);
+    }
+
+    /// What has the keys now, a `game`'s view or not.
+    fn front(&self, game: bool) -> Front {
+        Front { dialog: self.surfaces.modal_dialog(), game }
     }
 
     /// Tells the platform whether the widget with the focus holds every key,
@@ -642,7 +659,8 @@ impl WindowHost {
 
     /// Sends the command of the part of the window that hears the key at
     /// `code` for an action of a game. Returns whether there is one, which
-    /// has the key until it comes up, so holding it sends one command.
+    /// has the key until it comes up, so holding it sends one command, and
+    /// none when it went down before the part was there to hear it.
     fn part_key<P: Platform>(
         &mut self,
         app: &mut Common<P>,
@@ -655,7 +673,9 @@ impl WindowHost {
         }
         let Some(part) = self.tree.key_command(code) else { return false };
         self.take_sent_key(app, code);
-        self.send(app, &[part]);
+        if !key.repeat {
+            self.send(app, &[part]);
+        }
         true
     }
 

@@ -726,7 +726,7 @@ impl WindowHost {
         (view, path): (&Rc<Node>, &[usize]),
         act: &Act,
     ) -> bool {
-        if !act.edit && self.guard.came_too_soon((app.clock)()) {
+        if !act.edit && self.guard.came_too_soon(guard::now(app)) {
             guard::say_too_soon(&*act.command);
             return true;
         }
@@ -734,7 +734,7 @@ impl WindowHost {
         // chose from with the press that began it.
         let shows = self.view.as_ref().is_some_and(|shown| Rc::ptr_eq(shown, view));
         let is_held_back =
-            shows && self.guard.holds_back(&self.tree, view, path, act, (app.clock)());
+            shows && self.guard.holds_back(&self.tree, view, path, act, guard::now(app));
         if is_held_back {
             guard::say_held_back(&*act.command);
         }

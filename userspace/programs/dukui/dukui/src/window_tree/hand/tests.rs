@@ -259,7 +259,7 @@ fn held_cards_in_their_variants() {
     ]
     .spacing(12.0)
     .align(Align::Start)
-    .padding(Inset::of(10.0, 45.0));
+    .padding(Inset::vertical(10.0).horizontal(45.0));
     sheets_after("held-cards", Size::new(202.0, 150.0), &view, &|window| {
         window.hold(Vector::new(36.0, 16.0));
     });

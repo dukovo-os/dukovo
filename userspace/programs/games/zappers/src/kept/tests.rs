@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use dukui::stored::{Found, read, write};
+use dukui::stored::{Found, Turn, read, write};
 use dukui::time::Date;
 
 use super::*;
@@ -255,13 +255,12 @@ fn a_file_of_a_game_that_cannot_go_on_is_damaged() {
 #[test]
 fn the_games_are_in_one_window_and_another_one_may_ask() {
     let folder = Scratch::new();
-    let first = open(&folder.0, false).folder;
-    assert!(first.has_turn());
+    let first = Turn::take(&folder.0, "other").unwrap();
     let second = open(&folder.0, false).folder;
     assert!(!second.is_here() && !second.is_asked_for());
     assert!(open(&folder.0, true).folder.is_asked_for());
     drop(first);
-    assert!(open(&folder.0, true).folder.is_here());
+    assert!(open(&folder.0, true).folder.has_turn());
 }
 
 #[test]

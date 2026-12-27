@@ -78,8 +78,10 @@ pub enum FieldsCommand {
     #[command(internal)]
     LockedNotes(Edit),
     /// Sets a game's key.
+    #[command(internal)]
     Key(Option<KeyCode>),
     /// Shows an unavailable key.
+    #[command(internal)]
     LockedKey(Option<KeyCode>),
 }
 
@@ -173,8 +175,9 @@ impl Component for Fields {
                 t!("caption-key"),
                 key_field(self.key, FieldsCommand::Key)
                     .first(Some(KeyCode::Space))
-                    .used_by(|key| (key == KeyCode::KeyP).then(|| t!("fields-other-key"))),
-                key_field(self.key, FieldsCommand::LockedKey),
+                    .used_by(|key| (key == KeyCode::KeyP).then(|| t!("fields-other-key")))
+                    .accessible_name(t!("fields-fire")),
+                key_field(self.key, FieldsCommand::LockedKey).accessible_name(t!("fields-fire")),
             ),
             shown(
                 t!("caption-read-only"),

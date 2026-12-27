@@ -1,6 +1,0 @@
-format = 1
-prefix = "placard"
-
-[internal.drew]
-args = [{ name = "value", type = "native" }]
-value = "value"

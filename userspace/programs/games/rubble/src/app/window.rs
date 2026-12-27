@@ -13,7 +13,7 @@ use dukui::prelude::*;
 use dukui::{FileError, Opened, Origin, Selection, SelectionChange, SystemEvent, part};
 
 use super::book::{Book, BookCommand, Kept};
-use super::builder::{Builder, BuilderCommand};
+use super::builder::Builder;
 use super::guide::Guide;
 use super::play::Played;
 use super::settings::Section;
@@ -248,7 +248,7 @@ pub(crate) enum AppCommand {
     #[command(not_scriptable, shortcut = "Delete")]
     TakeOut,
     /// Tries the wall in the builder at once.
-    #[command(internal)]
+    #[command(not_scriptable, shortcut = "F5")]
     TryIt,
     /// Goes back to the wall that was tried.
     #[command(not_scriptable)]
@@ -366,9 +366,7 @@ impl Component for Rubble {
         let page = match (elsewhere, self.page, &self.builder) {
             (Some(asked), ..) => cover::elsewhere(asked),
             (None, Page::Builder, Some(builder)) => {
-                part(builder, |window: &mut Rubble| window.builder.as_mut())
-                    .on_command(BuilderCommand::asks)
-                    .into_element()
+                part(builder, |window: &mut Rubble| window.builder.as_mut()).into_element()
             }
             (None, Page::Home | Page::Builder, _) => home::page(self),
             (None, Page::Field, _) => cover::field(self),
@@ -420,6 +418,13 @@ impl Component for Rubble {
                 (*level <= self.book.get().results.reached, t!("level-not-reached"))
             }
             AppCommand::NewWall => (!self.shelf.get().is_full(), self.is_full()),
+            AppCommand::TryIt => {
+                let builder = self.builder.as_ref().filter(|_| self.page == Page::Builder);
+                match builder {
+                    Some(builder) => (builder.is_playable(), t!("wall-is-faulty")),
+                    None => (false, t!("no-wall-chosen")),
+                }
+            }
             AppCommand::CopyWall if self.shelf.get().is_full() => (false, self.is_full()),
             AppCommand::CopyWall | AppCommand::SaveWall => {
                 (self.wall_at_hand().is_some(), t!("no-wall-chosen"))

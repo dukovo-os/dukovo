@@ -6,6 +6,7 @@ name = "dukui-test"
 description = "A DukUI window for the tests of test images: it shows one color, a moving layer drawn by the render thread, two whole apps that take keys and a paste, a whole app of text fields that takes keys, an input method and a middle click, one that tells what it hears of the clock, the network and a file, a game that counts what its mouse reports, an app of notes that AI clients call, or one that opens, saves and is handed files; it says what it hears of the window server on its standard output, and takes lines on a socket that change the color or close it"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true

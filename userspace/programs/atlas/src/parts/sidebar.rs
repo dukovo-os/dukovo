@@ -57,7 +57,7 @@ pub fn sidebar(atlas: &Atlas) -> Pane<AtlasCommand> {
                 .map(|_| AtlasCommand::Sidebar(OnSidebar::Press(row.clone())))
         });
     let tree = tree.into_element().accessible_name(t!("atlas-sidebar"));
-    pane(tree.padding(Inset::of(8.0, 4.0)).width(Length::Fixed(WIDTH)))
+    pane(tree.padding(Inset::vertical(8.0).horizontal(4.0)).width(Length::Fixed(WIDTH)))
         .min_width(LEAST)
         .title(t!("atlas-sidebar"))
 }
@@ -197,7 +197,7 @@ impl Atlas {
         };
         // A group stands a little apart from the one above it.
         let above = if is_heading && *row != Row::Favorites { 6.0 } else { 2.0 };
-        whole.padding(Inset::of(above, 0.0).bottom(2.0)).context_menu(self.side_menu(row))
+        whole.padding(Inset::vertical(above).bottom(2.0)).context_menu(self.side_menu(row))
     }
 
     /// What stands at the end of `row`.

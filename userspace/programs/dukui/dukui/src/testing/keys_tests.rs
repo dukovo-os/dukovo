@@ -375,6 +375,8 @@ enum Deed {
 /// its own.
 struct Paused {
     keys: GameKeys<Deed>,
+    /// Whether the page hears them only once its shortcut ran.
+    late: bool,
     /// What came, in order, but for what was typed.
     came: String,
     words: String,
@@ -420,12 +422,13 @@ impl Component for Paused {
     type Command = PausedCommand;
 
     fn view(&self) -> Element<PausedCommand> {
+        let hears = text(Text::verbatim("Paused"))
+            .on_key_of(&self.keys, Deed::Pause, PausedCommand::GoOn)
+            .on_key_of(&self.keys, Deed::Look, PausedCommand::Look);
         col![
             button(PausedCommand::Knit),
             crate::text_field(&self.words, PausedCommand::Type),
-            text(Text::verbatim("Paused"))
-                .on_key_of(&self.keys, Deed::Pause, PausedCommand::GoOn)
-                .on_key_of(&self.keys, Deed::Look, PausedCommand::Look),
+            (!self.late || !self.came.is_empty()).then_some(hears),
             text(Text::data(&format!("Came:{}", self.came))),
         ]
     }
@@ -443,7 +446,7 @@ impl Component for Paused {
 
 fn paused() -> TestApp {
     let keys = GameKeys::new([(Deed::Pause, [KeyCode::KeyK]), (Deed::Look, [KeyCode::KeyL])]);
-    TestApp::showing(Paused { keys, came: String::new(), words: String::new() })
+    TestApp::showing(Paused { keys, late: false, came: String::new(), words: String::new() })
 }
 
 #[test]
@@ -463,6 +466,17 @@ fn a_key_a_person_chose_for_a_game_sends_one_command_however_long_it_is_held() {
     app.expect(Role::Label, "Came: go-on");
     app.press("K");
     app.expect(Role::Label, "Came: go-on go-on");
+}
+
+#[test]
+fn a_key_held_as_a_part_comes_that_hears_it_does_nothing_there_until_it_is_pressed_anew() {
+    let keys = GameKeys::new([(Deed::Pause, [KeyCode::KeyK]), (Deed::Look, [KeyCode::KeyL])]);
+    let (came, words) = (String::new(), String::new());
+    let mut app = TestApp::showing(Paused { keys, late: true, came, words });
+    app.hold("K", 5);
+    app.expect(Role::Label, "Came: knit");
+    app.press("K");
+    app.expect(Role::Label, "Came: knit go-on");
 }
 
 #[test]

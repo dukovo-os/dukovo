@@ -132,14 +132,16 @@ impl Sprite {
 
     /// Those of its own device pixels that show something of it when they are
     /// halved `halvings` times and sampled, half of such a pixel around them
-    /// among them; they may reach past its box.
+    /// among them: so far they may reach past its box, whose edge fades.
     pub(crate) fn touched(&self, halvings: usize) -> Bounds {
         // Half a pixel at either side is what a sample blends with, and the
         // halved pixels lie at whole steps from the corner.
         let (step, beside) = (1 << halvings, (1 << halvings) / 2 + 1);
         let up = |at: i32| at.saturating_add(step - 1).div_euclid(step) * step;
         let down = |at: i32| at.div_euclid(step) * step;
-        let Bounds { x0, y0, x1, y1 } = self.drawing.touched;
+        let (width, height) = self.pixels();
+        let own = Bounds { x0: 0, y0: 0, x1: width.into(), y1: height.into() };
+        let Bounds { x0, y0, x1, y1 } = self.drawing.touched.intersect(own);
         Bounds { x0: down(x0), y0: down(y0), x1: up(x1), y1: up(y1) }.grown(beside)
     }
 

@@ -17,18 +17,19 @@ use std::sync::Arc;
 use dukui::layout::Room;
 use dukui::menu;
 use dukui::prelude::*;
-use dukui::style::Border;
+use dukui::style::{Border, Ground};
 use dukui::{Choices, Numerals, Weight};
 
 use super::shelf::{Shelf, ShelfCommand};
 use super::window::AppCommand;
 use super::{scenes, words};
-use crate::kept::shelf::MOST;
 use crate::walls::{COLUMNS, Cell, Cells, Draft, Fault, Material, NAME_LETTERS, Place, ROWS};
 use crate::walls::{Wall, faults, held};
 
 /// How wide the pane at the start is.
 const PANE: f64 = 206.0;
+/// The line beside it.
+const LINE: f64 = 1.0;
 /// The narrowest page with the pane beside the field.
 const BESIDE: f64 = 640.0;
 /// The height a line under the field needs.
@@ -89,7 +90,7 @@ impl Builder {
     }
 
     /// Whether the wall can be played.
-    fn is_playable(&self) -> bool {
+    pub(super) fn is_playable(&self) -> bool {
         self.faults.is_empty()
     }
 
@@ -129,7 +130,7 @@ impl Builder {
 
 /// What can be done in the builder.
 #[derive(Commands)]
-#[commands(prefix = "builder")]
+#[commands(prefix = "builder", uses(AppCommand))]
 pub(crate) enum BuilderCommand {
     /// A press on a cell, with the button that takes away or not.
     #[command(internal)]
@@ -198,35 +199,6 @@ pub(crate) enum BuilderCommand {
     /// Has the keys go to the field.
     #[command(internal)]
     TakeFocus,
-    /// Tries the wall at once.
-    #[command(not_scriptable, shortcut = "F5")]
-    TryIt,
-    /// Begins another wall.
-    #[command(not_scriptable)]
-    NewWall,
-    /// Goes on with a copy of the wall.
-    #[command(not_scriptable)]
-    CopyWall,
-    /// Saves the wall as a file.
-    #[command(not_scriptable, shortcut = "Ctrl+S")]
-    SaveWall,
-    /// Goes back to the home page. The wall is kept.
-    #[command(not_scriptable)]
-    GoHome,
-}
-
-impl BuilderCommand {
-    /// What the window does for a command that is more than building.
-    pub(super) fn asks(&self) -> Option<AppCommand> {
-        match self {
-            BuilderCommand::TryIt => Some(AppCommand::TryIt),
-            BuilderCommand::NewWall => Some(AppCommand::NewWall),
-            BuilderCommand::CopyWall => Some(AppCommand::CopyWall),
-            BuilderCommand::SaveWall => Some(AppCommand::SaveWall),
-            BuilderCommand::GoHome => Some(AppCommand::GoHome),
-            _ => None,
-        }
-    }
 }
 
 impl Component for Builder {
@@ -235,14 +207,16 @@ impl Component for Builder {
     fn view(&self) -> Element<BuilderCommand> {
         let page = responsive(|builder: &Builder, room: Room| {
             if room.width() >= BESIDE {
-                let pane = scroll(builder.pane()).around(Inset::of(14.0, 14.0));
+                let pane = scroll(builder.pane()).around(14.0);
                 let pane = pane.width(Length::Fixed(PANE)).height(Length::Fill);
-                let field = builder.field(room.width() - PANE, room.height());
-                row![pane, divider(), field].spacing(0.0)
+                let pane = pane.ground(Ground::Pane);
+                let field = builder.field(room.width() - PANE - LINE, room.height());
+                row![pane, divider().vertical(), field].spacing(0.0)
             } else {
                 let field = builder.field(room.width(), room.height() * 0.62);
-                let pane = scroll(builder.pane()).around(Inset::of(8.0, 14.0));
-                col![field, pane.height(Length::Fill)].spacing(0.0)
+                let pane = scroll(builder.pane()).around(Inset::vertical(8.0).horizontal(14.0));
+                let pane = pane.height(Length::Fill).ground(Ground::Pane);
+                col![field, divider(), pane].spacing(0.0)
             }
         });
         let name = Text::data(self.draft.wall().name());
@@ -257,10 +231,6 @@ impl Component for Builder {
         let (can, reason) = match command {
             BuilderCommand::Undo => (self.draft.can_undo(), t!("nothing-to-undo")),
             BuilderCommand::Redo => (self.draft.can_redo(), t!("nothing-to-redo")),
-            BuilderCommand::TryIt => (self.is_playable(), t!("wall-is-faulty")),
-            BuilderCommand::NewWall | BuilderCommand::CopyWall => {
-                (!self.shelf.get().is_full(), t!("shelf-full", most = MOST))
-            }
             BuilderCommand::ShowFaults => (!self.faults.is_empty(), t!("nothing-wrong")),
             BuilderCommand::TakeName => {
                 let name = self.naming.as_deref().unwrap_or_default();
@@ -348,11 +318,12 @@ impl Builder {
     }
 
     /// The bar of commands over the page, and what tries the wall at its
-    /// end, which says its key and why it can't.
+    /// end: a button of its own, whose key shows beside its words, where an
+    /// entry of the bar has it under the pointer only.
     fn bar(&self) -> Element<BuilderCommand> {
         let key = TextStyle::body().size(11.0);
-        let words = row![text(t!("builder-try-it")), text(t!("key-f5")).style(key)];
-        let try_it = button(BuilderCommand::TryIt).content(words.spacing(8.0).align(Align::Center));
+        let words = row![text(t!("rubble-try-it")), text(t!("key-f5")).style(key)];
+        let try_it = button(AppCommand::TryIt).content(words.spacing(8.0).align(Align::Center));
         let bar = command_bar![
             menu::submenu(t!("wall"), Builder::wall_menu),
             menu::item(BuilderCommand::Undo),
@@ -363,18 +334,18 @@ impl Builder {
         ]
         .inline();
         let bar = row![bar.into_element().width(Length::Fill), try_it].align(Align::Center);
-        col![bar.padding(Inset::of(4.0, 10.0).start(4.0)), divider()].spacing(0.0)
+        col![bar.padding(Inset::vertical(4.0).horizontal(10.0).start(4.0)), divider()].spacing(0.0)
     }
 
     fn wall_menu(&self) -> Menu<BuilderCommand> {
         menu![
             t!("wall"),
-            menu::item(BuilderCommand::NewWall),
+            menu::item(AppCommand::NewWall),
             menu::item(BuilderCommand::Rename),
-            menu::item(BuilderCommand::CopyWall),
-            menu::item(BuilderCommand::SaveWall),
+            menu::item(AppCommand::CopyWall),
+            menu::item(AppCommand::SaveWall),
             menu::separator(),
-            menu::item(BuilderCommand::GoHome),
+            menu::item(AppCommand::GoHome),
         ]
     }
 
@@ -408,7 +379,7 @@ impl Builder {
         let room = Size::new((width - 28.0).max(1.0), (height - UNDER).max(1.0));
         let board = board::board(self, room);
         let col = col![board, self.verdict()].spacing(10.0);
-        col.width(Length::Fixed(width)).padding(Inset::of(12.0, 14.0))
+        col.width(Length::Fixed(width)).padding(Inset::vertical(12.0).horizontal(14.0))
     }
 
     /// What is wrong with the wall, or that it stands.
@@ -458,8 +429,8 @@ fn material_row(material: Material, is_chosen: bool) -> Element<BuilderCommand> 
     .spacing(9.0)
     .align(Align::Center)
     .width(Length::Fixed(PANE - 28.0))
-    .padding(Inset::of(4.0, 7.0));
-    if is_chosen { row.border(Border::Chosen) } else { row }
+    .padding(Inset::vertical(4.0).horizontal(7.0));
+    if is_chosen { row.ground(Ground::Chosen) } else { row }
 }
 
 fn place_card(place: Place, is_chosen: bool) -> Element<BuilderCommand> {

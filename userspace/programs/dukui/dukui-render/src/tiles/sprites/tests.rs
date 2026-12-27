@@ -9,6 +9,7 @@ use crate::geometry::{Circle, Point, Rect, RoundedRect, Size, Transform, Vector}
 use crate::painter::Painter;
 use crate::scene::{BlendMode, Item, Scene};
 use crate::sprite::{Pose, Sprite};
+use crate::tiles::tests::by_chance::Dice;
 use crate::tiles::{CallingThread, Content, Piece, PixelRect, Pixels, Renderer};
 
 /// More than a tile each way, so that sprites lie across its side.
@@ -317,6 +318,114 @@ fn steps_within_are_those_whose_places_are() {
             let expected: Vec<usize> =
                 (0..16).filter(|n| (0..12).contains(&(at + step * *n as i64))).collect();
             assert!(within.clone().eq(expected.iter().copied()), "{at} by {step}: {within:?}");
+        }
+    }
+}
+
+/// `posed` over the pixels of `area`, one at a time and one channel after
+/// another: what [`lay`] gives, as its module describes it.
+fn laid_slowly(posed: &Posed, area: Bounds, pixels: &mut [[u8; 4]], level: Level) {
+    let (whole, halvings) = (posed.whole(), posed.halvings());
+    let texels = posed.sprite.texels(halvings, level).unwrap();
+    let walk = Walk::over(posed.to_scene, whole, halvings).unwrap();
+    let texel = |column: i64, row: i64, channel: usize| {
+        let [column, row] = [column, row].map(|at| usize::try_from(at).unwrap_or(usize::MAX));
+        let within = column < texels.width && row < texels.height;
+        u32::from(if within { texels.row(row)[column][channel] } else { 0 })
+    };
+    let across = usize::try_from(area.x1 - area.x0).unwrap();
+    for (y, row) in (area.y0..).zip(pixels.chunks_exact_mut(across)) {
+        for (x, to) in (area.x0..).zip(row) {
+            let (u, v) = walk.line(x - whole.x0, y - whole.y0).at;
+            let part = |place: i64| (place.rem_euclid(ONE) * 256 / ONE) as u32;
+            let (column, line) = (u.div_euclid(ONE), v.div_euclid(ONE));
+            let between = |one, other, part| (one * (256 - part) + other * part) / 256;
+            let sample: [u32; 4] = std::array::from_fn(|channel| {
+                let of_row = |row| {
+                    let pair = [column, column + 1].map(|column| texel(column, row, channel));
+                    between(pair[0], pair[1], part(u))
+                };
+                let sample = between(of_row(line), of_row(line + 1), part(v));
+                sample * u32::from(posed.factors[channel]) / 256
+            });
+            for (channel, to) in to.iter_mut().enumerate() {
+                let hides = if posed.light { sample[channel] } else { sample[3] };
+                let left = (u32::from(*to) * (255 - hides)).div_ceil(256);
+                *to = u8::try_from(left + sample[channel]).unwrap();
+            }
+        }
+    }
+}
+
+/// Sprites by chance in poses by chance, over pixels by chance: whole ones,
+/// halved ones, turned about a quarter and by any angle, mirrored, cut to any
+/// rectangle, and none of them a pixel off.
+#[test]
+fn a_sprite_laid_quickly_is_the_one_laid_a_pixel_at_a_time() {
+    let mut dice = Dice(0x5a11);
+    let sprites: Vec<Sprite> = [1.0, 1.25, 2.0]
+        .into_iter()
+        .flat_map(|scale| {
+            let full = Sprite::draw(Size::new(41.0, 33.0), scale, |painter| {
+                painter.fill(&painter.visible(), RED);
+                painter.fill(&Circle::new(Point::new(20.0, 16.0), 11.0), Color::hex("#2050c0"));
+            });
+            let square = Rect::new(Point::new(12.0, 4.0), Size::new(9.0, 17.0));
+            let speck = |painter: &mut Painter<'_>| painter.fill(&square, RED);
+            [Sprite::draw(Size::new(41.0, 33.0), scale, drawing), full]
+                .into_iter()
+                .chain([Sprite::draw(Size::new(55.0, 47.0), scale, speck)])
+        })
+        .collect();
+    let half = std::f64::consts::FRAC_PI_2;
+    for round in 0..240 {
+        let scale = dice.one_of(&[1.0, 1.25, 2.0]);
+        let step = dice.one_of(&[1.0, 0.5, 0.0]);
+        let mut place = || {
+            let at = dice.between(-5.0, 90.0);
+            if step > 0.0 { (at / step).round() * step / scale } else { at }
+        };
+        let at = Point::new(place(), place());
+        let pose = if dice.below(3) == 0 { Pose::from_corner(at) } else { Pose::at(at) };
+        let any = dice.between(0.0, 6.3);
+        let any_size = dice.between(0.02, 3.0);
+        let pose = pose
+            .turned(dice.one_of(&[0.0, 0.0, 0.0, half, 2.0 * half, any]))
+            .sized(dice.one_of(&[1.0, 1.0, 0.5, 0.25, any_size, any_size / 5.0]))
+            .faded(dice.one_of(&[1.0, 1.0, 0.4]));
+        let pose = if dice.below(3) == 0 { pose.tinted(Color::hex("#80ffc0")) } else { pose };
+        let pose = if dice.below(3) == 0 { pose.as_light() } else { pose };
+        let flat = Transform::new(dice.one_of(&[1.0, -1.0]), 0.0, 0.0, 1.0, 0.0, 0.0);
+        let flat = flat.then(&Transform::translate(Vector::new(40.0, 0.0)));
+        let sprite = &sprites[dice.below(sprites.len() as u64) as usize];
+        let mut scene = Scene::new(scale);
+        Painter::new(&mut scene, all()).transform(flat, |painter| painter.sprite(sprite, pose));
+        let Some(Item::Sprite(posed, bounds)) = scene.items().first() else { continue };
+        let mut edge = |most: u64| dice.below(most) as i32;
+        let area = Bounds { x0: -edge(9), y0: -edge(9), x1: 40 + edge(280), y1: 30 + edge(60) };
+        let clip = Bounds { x0: edge(40), y0: edge(30), x1: 40 + edge(280), y1: 30 + edge(60) };
+        let clip = if round % 2 == 0 { area } else { clip };
+        let across = usize::try_from(area.x1 - area.x0).unwrap();
+        // Colors of ground, some of them clear, none with more than its alpha.
+        let ground: Vec<[u8; 4]> = (0..across * usize::try_from(area.y1 - area.y0).unwrap())
+            .map(|_| {
+                let alpha = dice.one_of(&[255, 255, 0, 90]);
+                let color = [0; 3].map(|_| dice.below(alpha + 1) as u8);
+                [color[0], color[1], color[2], alpha as u8]
+            })
+            .collect();
+        for level in [Level::fallback(), Level::new()] {
+            let renderer = Renderer::with_level(level);
+            posed.sprite.make(posed.halvings(), &renderer, &CallingThread);
+            let (mut quick, mut slow) = (ground.clone(), ground.clone());
+            lay((posed, *bounds), clip, (area, &mut quick), level);
+            laid_slowly(posed, area, &mut slow, level);
+            for (at, (quick, slow)) in quick.iter().zip(&slow).enumerate() {
+                let (x, y) = (area.x0 + (at % across) as i32, area.y0 + (at / across) as i32);
+                let in_clip = clip.meets(Bounds { x0: x, y0: y, x1: x + 1, y1: y + 1 });
+                let expected = if in_clip { slow } else { &ground[at] };
+                assert_eq!(quick, expected, "({x}, {y}) in round {round}: {pose:?} at {scale}");
+            }
         }
     }
 }

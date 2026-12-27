@@ -31,6 +31,10 @@ kept game go on as it would have, and a fault happen a second time. Take no
 time from a clock here, and no chance but from a [`Random`](#chance) that the
 world holds.
 
+What the person chooses before a game, such as its size or how hard it is, belongs
+to the rules too, though a command carries it. Derive `CommandArg` for it there,
+as [Components and commands](dukui-components.md#commands) says.
+
 ## The loop
 
 The loop has the world and what it is drawn with. The component gives it an
@@ -85,10 +89,12 @@ far the picture is between the last two steps.
 - **A menu of what was pressed.** Where a canvas draws several things, such as
   cards or the places of a map, let the menu's method take the press:
   `fn card_menu(&self, press: Option<Point>)` gets the place in the element, and
-  `None` when a key or the reader asks, for what the keyboard is on. Give its
-  commands what was pressed, `menu::item(SendOn(card))`. In the drawing,
-  `cx.menu_press()` is the same place while the menu is open, to ring the card
-  that the menu is about.
+  `None` when a key asks, for what the keyboard is on. Give its commands what
+  was pressed, `menu::item(SendOn(card))`. In the drawing, `cx.menu_press()` is
+  the same place while the menu is open, to ring the card that the menu is
+  about. A screen reader offers the menu on each part that `.accessible(..)`
+  names, and the method gets the middle of that part. The part that is
+  `State::Focused` is where the Menu key and Shift+F10 open it.
 - **Pause at `FocusLost`.** The person does something else.
 
 A gamepad is not read yet.
@@ -109,7 +115,10 @@ screen fast:
 - **`Sprite::draw(size, scale, draw)`** draws a thing once, and
   `painter.sprite(&sprite, pose)` puts it in its place, moved, turned, sized,
   tinted or faded. Make sprites again when the size of a unit or the scale is
-  another, as they are pictures in device pixels.
+  another, as they are pictures in device pixels. Where a sprite moves, the
+  rectangle around all that it draws is drawn again, light that is too faint to
+  see included, so give a glow only the reach that shows. Clear room in its box
+  costs nothing there, and sprites of one kind can have one size and one middle.
 - **`painter.part(id, draw)`** is a thing among many. Only the parts of the
   screen in which a part or a sprite is another than in the last frame are drawn
   again, so a score that stays costs nothing.
@@ -261,8 +270,10 @@ Of a game's view it is the last frame.
 **The loop** runs in a `TestFrame`, a frame at a time, with the events you give
 it. `game.content()` is the loop itself, `frame.sends()` has the commands it
 sent, and `frame.snapshot(name)` compares what it drew with a picture in
-`tests/golden/`. `InputEvent::pointer_down(at).by_finger(1)` is a touch of a
-finger instead of a press of the mouse:
+`tests/golden/`. `game.set_scale(1.25)` has the frames drawn as on a display of
+that scale, where a line between two pixels blurs, and
+`InputEvent::pointer_down(at).by_finger(1)` is a touch of a finger instead of a
+press of the mouse:
 
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui/examples/orchard.rs:test-frame}}
@@ -363,6 +374,13 @@ first at what is drawn again:
 
 - Something drawn anew in each frame that could be a sprite or the backdrop.
 - Large areas with a blur, a shadow or a gradient that changes.
+- Many calls of `painter.blend(mode, ..)`, `painter.layer(..)` or
+  `painter.opacity(..)`. Each draws onto pixels of its own, which are as wide as
+  the whole area that is drawn again, however small the thing in them is, and then
+  lays them onto the rest. Draw all that blends in one way inside one call: a sky
+  with a `BlendMode::Screen` for every cloud takes several times as long as one with
+  a single call for all of them. A sprite that fades by its pose's opacity needs no
+  such pixels.
 - A `FixedStep` with more steps than the fastest thing needs.
 
 Measure a release build. A debug build is many times slower. The rows `game` and

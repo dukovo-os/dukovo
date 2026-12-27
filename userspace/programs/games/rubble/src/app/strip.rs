@@ -20,7 +20,6 @@ use super::scenes;
 use super::window::{AppCommand, Page, Rubble};
 use super::words;
 use crate::draw;
-use crate::preferences::Mode;
 use crate::rules::seen::Lasts;
 
 /// How high the strip is.
@@ -63,13 +62,13 @@ fn of(played: &Played, width: f64) -> Element<AppCommand> {
     ]
     .spacing(8.0)
     .align(Align::Center)
-    .padding(Inset::of(0.0, 0.0).start(12.0).end(10.0).bottom(2.0))
+    .padding(Inset::default().start(12.0).end(10.0).bottom(2.0))
 }
 
 /// The powers over the field, where the strip has no room for them.
 pub(super) fn powers_over(played: &Played, width: f64) -> Option<Element<AppCommand>> {
     let shows = width < WITH_POWERS && !played.seen.powers.is_empty() && !played.is_covered();
-    shows.then(|| powers(played).padding(Inset::of(8.0, 8.0)))
+    shows.then(|| powers(played).padding(8.0))
 }
 
 /// A picture for each power that lasts, and a bar in its color.
@@ -127,8 +126,7 @@ impl Rubble {
         let home = if is_trial { AppCommand::BackToBuilding } else { AppCommand::GoHome };
         menu![
             t!("game-menu"),
-            (self.page != Page::Home && !is_trial)
-                .then(|| menu::item(AppCommand::NewGame(Some(Mode::Journey)))),
+            (self.page != Page::Home && !is_trial).then(|| menu::item(AppCommand::NewGame(None))),
             menu::item(AppCommand::StartAgain),
             menu::separator(),
             menu::item(AppCommand::Pause),

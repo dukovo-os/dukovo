@@ -25,8 +25,10 @@ use crate::element::Act;
 use crate::i18n::Translations;
 use crate::ids::InstanceId;
 use crate::image::Image;
+use crate::keymap::{self, Shortcut};
 use crate::standard::Standard;
 use crate::widget::KeyCode;
+use crate::window_tree::env::Env;
 use crate::{CommandState, Text};
 
 /// What an item shows before its label.
@@ -88,6 +90,35 @@ pub(crate) enum Beside {
     Key(KeyCode),
     /// Words that tell it from others, such as the folder of a file.
     Words(Text),
+}
+
+impl Beside {
+    /// The keys as a tooltip shows them, if it is keys.
+    pub(crate) fn spelled(&self, env: &Env) -> Option<String> {
+        self.words(env, keymap::spelled)
+    }
+
+    /// The keys as the screen reader says them, if it is keys.
+    pub(crate) fn spoken(&self, env: &Env) -> Option<String> {
+        self.words(env, keymap::spoken)
+    }
+
+    fn words(&self, env: &Env, written: fn(&[Shortcut]) -> String) -> Option<String> {
+        match self {
+            Beside::Keys(keys) => keymap::read(keys).map(|keys| written(&keys)),
+            Beside::Key(code) => Some(env.text(&code.label())),
+            Beside::Words(_) => None,
+        }
+    }
+}
+
+/// A command as the entry of a menu or a bar places it, for the tip of the
+/// entry: with the label and the keys the entry has in place of the
+/// command's.
+pub(crate) struct Placed<'a> {
+    pub(crate) act: &'a Act,
+    pub(crate) label: Option<&'a Text>,
+    pub(crate) keys: Option<&'a Beside>,
 }
 
 /// One entry of a menu.

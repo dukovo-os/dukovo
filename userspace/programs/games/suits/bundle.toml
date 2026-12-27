@@ -6,3 +6,10 @@ id = "org.dukovo.suits"
 name = "Suit Yourself"
 icon = "icon.svg"
 sdk = "1.0"
+summary = "Klondike, Spider, FreeCell, TriPeaks and Pyramid with one good deck"
+description = "Five games of solitaire, each with a game of its own under way. Klondike deals games that can be won, there is a deal of the day, and the way back goes to any moment of the game. When it can't be won any more, it says so and offers the last moment to win from. There are four cloths, four card backs, and two or four colors of suits. It plays with a mouse, a finger or keys alone, and a screen reader names every card you can see. It keeps its results and games in its own folder and needs no network."
+homepage = "https://dukovo.org"
+source = "https://github.com/dukovo-os/dukovo"
+
+[app]
+keywords = ["solitaire", "cards", "klondike", "spider", "freecell", "game"]

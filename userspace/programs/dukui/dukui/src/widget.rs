@@ -372,6 +372,14 @@ pub(crate) trait AnyWidget: Any {
         Vec::new()
     }
 
+    /// Where the part `key` that it wrote into its node
+    /// (`access::Node::add_part`) is, from its content's corner, for the
+    /// menu that the reader asks for there; with `None`, the part that the
+    /// keyboard is on, at which a menu asked by key opens.
+    fn part_place(&self, _key: Option<u64>) -> Option<Rect> {
+        None
+    }
+
     /// The path, from its children down, of a widget inside it whose place
     /// it needs to handle `event`, which [`EventCx::sought`] then gives: a
     /// list's row's name, past which a press may draw a frame.

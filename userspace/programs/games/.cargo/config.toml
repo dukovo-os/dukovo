@@ -8,6 +8,7 @@
 # the tree gets DukUI from the SDK.
 [patch.crates-io]
 dukui = { path = "../dukui/dukui" }
+krilla = { path = "../patched/krilla-0.8.2" }
 resvg = { path = "../patched/resvg-0.50.0" }
 simplecss = { path = "../patched/simplecss-0.2.2" }
 tiny-skia = { path = "../patched/tiny-skia-0.12.0" }

@@ -127,7 +127,7 @@ time-taken = { $minutes ->
 }
 long-time = { $hours ->
     [0] { $minutes } min
-   *[other] { $hours } h { $minutes } min
+   *[other] { $hours }:{ $minutes } h
 }
 rounds-won = { $rounds ->
     [one] 1 round
@@ -402,6 +402,8 @@ book-start-over = Start over…
     .title = Empty all statistics of Meander
     .confirm = Start the statistics over? The best scores, the counts and the mazes you reached go.
     .card = Meander empties its statistics: the best scores, the counts and the mazes reached.
+book-holds-mazes = Mazes cleared
+book-holds-games = Games played
 book-query-statistics = The best score of each way to play
 meander-query-status = How the game under way stands
 
@@ -440,7 +442,7 @@ say-tries = { $left ->
 }
 
 term-paused = Paused
-term-paused-keys = Space goes on · Esc home
+term-paused-keys = Space or a turn goes on · Esc home
 term-over = Game over
 term-best-garden = A best garden
 term-cleared = The maze is cleared

@@ -236,12 +236,14 @@ fn forget(folder: &Path, kept: &dyn Fn(&Path) -> bool) -> Result<()> {
 }
 
 /// An app's `Cargo.toml` as a member of the workspace: a package of the
-/// name its folder has, whose tests can be asked for pictures.
+/// name its folder has, whose tests can be asked for pictures. How it is
+/// built is the workspace's to say.
 fn member(text: &str, name: &str) -> Result<String> {
     let wrong = |what: &str| Error::new(format!("the Cargo.toml of {name} {what}"));
     let mut manifest: toml::Table =
         text.parse().map_err(|error| wrong(&format!("cannot be read: {error}")))?;
     manifest.remove("workspace").ok_or_else(|| wrong("is no workspace of its own"))?;
+    manifest.remove("profile");
     let package = manifest.get_mut("package").and_then(toml::Value::as_table_mut);
     package.ok_or_else(|| wrong("has no package"))?.insert("name".into(), name.into());
     let testing = manifest
@@ -265,7 +267,21 @@ fn root(ctx: &Ctx, apps: &[App]) -> Result<String> {
         let folder = patched::dir(ctx, &patched::PROGRAMS, &krate);
         out.push_str(&format!("{} = {{ path = {folder:?} }}\n", krate.name));
     }
+    let sample = ctx.root.join(SAMPLES).join("counter/Cargo.toml");
+    let text =
+        std::fs::read_to_string(&sample).context(|| format!("reading {}", sample.display()))?;
+    out.push_str(
+        &profile(&text)
+            .map_err(|error| Error::new(format!("{} cannot be read: {error}", sample.display())))?,
+    );
     Ok(out)
+}
+
+/// The part of an app's `Cargo.toml` that says how its builds are made.
+fn profile(text: &str) -> std::result::Result<String, toml::de::Error> {
+    let manifest: toml::Table = text.parse()?;
+    let profile = manifest.into_iter().filter(|(name, _)| name == "profile");
+    Ok(format!("\n{}", profile.collect::<toml::Table>()))
 }
 
 #[cfg(test)]
@@ -275,10 +291,14 @@ mod tests {
     #[test]
     fn an_app_joins_the_workspace_under_its_folders_name() {
         let text = "[package]\nname = \"notes\"\nversion = \"0.1.0\"\n\n[dependencies]\ndukui = \"1\"\n\n\
-                    [dev-dependencies]\ndukui = { version = \"1\", features = [\"testing\"] }\n\n[workspace]\n";
+                    [dev-dependencies]\ndukui = { version = \"1\", features = [\"testing\"] }\n\n\
+                    [profile.dev.package]\ndukui-render.opt-level = 2\n\n[workspace]\n";
         let member: toml::Table = member(text, "notes-step-1").unwrap().parse().unwrap();
         assert_eq!(member["package"]["name"].as_str(), Some("notes-step-1"));
-        assert!(!member.contains_key("workspace"));
+        assert!(!member.contains_key("workspace") && !member.contains_key("profile"));
+        let root: toml::Table = profile(text).unwrap().parse().unwrap();
+        let drawing = &root["profile"]["dev"]["package"]["dukui-render"];
+        assert_eq!(drawing["opt-level"].as_integer(), Some(2));
         let features = member["dev-dependencies"]["dukui"]["features"].as_array().unwrap();
         assert_eq!(features.len(), 2);
         assert!(super::member("[package]\nname = \"a\"\n", "a").is_err());

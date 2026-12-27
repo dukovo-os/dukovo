@@ -3,15 +3,16 @@
 
 //! `cx.scroll_to` on a scroll and on a list in an app's window: it moves
 //! them to an edge after the views the command rebuilds, as
-//! `cx.scroll_into_sight` moves the scroll around what it names, the wheel
-//! moves a scroll by lines, and the pointer drags its bars.
+//! `cx.scroll_into_sight` moves the scroll around what it names to where an
+//! offset has that, the wheel moves a scroll by lines, and the pointer drags
+//! its bars.
 
 use dukui_platform::PointerKind;
 
 use crate::access::{Action, Role};
 use crate::collection::list;
 use crate::element::{Element, IntoElement};
-use crate::layout::{Arrangement, Edge, Inset, Length, arrange, scroll};
+use crate::layout::{Arrangement, Edge, Inset, Length, Vector, arrange, scroll};
 use crate::testing::{Direction, Modifiers, TestApp};
 use crate::{Attributes, Commands, Component, Cx, Keys, Text, button, text};
 
@@ -120,7 +121,7 @@ impl Component for Roomy {
 
     fn view(&self) -> Element<Pane> {
         let line = |at| text(Text::data(&format!("Line {at}"))).width(Length::Fill);
-        let room = Inset::of(10.0, 20.0).bottom(30.0);
+        let room = Inset::vertical(10.0).horizontal(20.0).bottom(30.0);
         scroll(crate::col((1..=self.0).map(line)).spacing(0.0)).around(room).id("roomy")
     }
 
@@ -269,6 +270,46 @@ fn cx_scroll_into_sight_moves_both_ways_and_through_the_scrolls_around_it() {
         assert!(in_sight(&mut app, cell), "cell {cell}");
         app.run(Pane::Sight(0));
         assert!(in_sight(&mut app, 0), "back from cell {cell}");
+    }
+}
+
+/// A mark that an offset has far down and along an area that scrolls: of its
+/// own, or of what it is in.
+struct Marked {
+    around: bool,
+    at: Vector,
+}
+
+impl Component for Marked {
+    type Command = Pane;
+
+    fn view(&self) -> Element<Pane> {
+        let mark = text(Text::verbatim("Mark")).id(0_usize);
+        let mark =
+            if self.around { crate::col![mark].offset(self.at) } else { mark.offset(self.at) };
+        let area = crate::col![mark].width(Length::Fixed(900.0)).height(Length::Fixed(900.0));
+        scroll(area).both().into_element()
+    }
+
+    fn run(&mut self, command: Pane, cx: &mut Cx<Marked>) {
+        if let Pane::Sight(line) = command {
+            self.at = Vector::new(line as f64, line as f64);
+            cx.scroll_into_sight(0_usize);
+        }
+    }
+}
+
+#[test]
+fn cx_scroll_into_sight_goes_to_where_an_offset_has_the_element() {
+    for around in [false, true] {
+        let mut app = TestApp::showing(Marked { around, at: Vector::default() });
+        app.resize(300, 200);
+        for place in [700, 350, 0] {
+            app.run(Pane::Sight(place));
+            let [x, y, width, height] = app.find(Role::Label, "Mark").place().expect("it shows");
+            let whole = x >= 0 && y >= 0 && x + width <= 300 && y + height <= 200;
+            assert!(whole, "{place}, around: {around}: {x}, {y}");
+        }
     }
 }
 

@@ -138,7 +138,7 @@ pub(crate) struct Runtime {
     ui: Vec<(InstanceId, UiCall)>,
     /// The `cx.focus` calls that named an element, by the root of the
     /// window they are for, which its host takes after the views show.
-    focus_asks: Vec<(InstanceId, InstanceId, ElementKey)>,
+    focus_asks: Vec<FocusAsk>,
     /// The `cx.reveal` calls that named a list, by the root of the window
     /// they are for, with the list's name and the row's key, which its
     /// host takes after the views show.
@@ -257,6 +257,9 @@ pub(crate) struct Runtime {
     /// Every address opened outside the app, for a test.
     #[cfg(feature = "testing")]
     opened_links: Vec<OpenedLink>,
+    /// What each `cx.focus` that found nothing named, for a test.
+    #[cfg(feature = "testing")]
+    lost_focus: Vec<String>,
 }
 
 /// A window's root component.
@@ -275,6 +278,16 @@ struct Root {
     peek: bool,
 }
 
+/// A name that `cx.focus` gave, for the window's host to find.
+struct FocusAsk {
+    window: InstanceId,
+    instance: InstanceId,
+    name: ElementKey,
+    /// The view the component showed then, for a test.
+    #[cfg(feature = "testing")]
+    view: Option<Rc<Node>>,
+}
+
 /// A component's life: a window's root or a part.
 struct Instance {
     parent: Option<InstanceId>,
@@ -284,6 +297,8 @@ struct Instance {
     reach: Option<Reach>,
     on_command: Option<OnCommand>,
     type_name: &'static str,
+    /// The type of its group of commands.
+    group: TypeId,
     needs_view: bool,
     /// What the last view read of models. Parts are not noted for a view.
     reads: Reads,
@@ -319,6 +334,7 @@ impl Instance {
         window: InstanceId,
         depth: usize,
         type_name: &'static str,
+        group: TypeId,
     ) -> Instance {
         Instance {
             parent,
@@ -327,6 +343,7 @@ impl Instance {
             reach: None,
             on_command: None,
             type_name,
+            group,
             needs_view: true,
             reads: Reads::default(),
             retained: None,
@@ -780,6 +797,8 @@ impl Runtime {
             chains: Vec::new(),
             #[cfg(feature = "testing")]
             opened_links: Vec::new(),
+            #[cfg(feature = "testing")]
+            lost_focus: Vec::new(),
         }
     }
 
@@ -971,7 +990,8 @@ impl Runtime {
         };
         self.roots.insert(id, root);
         self.note_window::<C>(id);
-        let instance = Instance::new(None, id, 0, std::any::type_name::<C>());
+        let instance =
+            Instance::new(None, id, 0, std::any::type_name::<C>(), TypeId::of::<C::Command>());
         // Those a window comes back with keep the numbers they had.
         let marks: Vec<Mark> = self.making.iter().map(|mark| mark.clone().numbered()).collect();
         if !marks.is_empty() {
@@ -1346,11 +1366,37 @@ impl Runtime {
     /// The elements `cx.focus` named in the window whose root is `root`,
     /// the last last: each by the component whose view names it.
     pub(crate) fn take_focus_asks(&mut self, root: InstanceId) -> Vec<(InstanceId, ElementKey)> {
-        let (asked, kept) = std::mem::take(&mut self.focus_asks)
-            .into_iter()
-            .partition(|(window, ..)| *window == root);
+        let (asked, kept) =
+            std::mem::take(&mut self.focus_asks).into_iter().partition(|ask| ask.window == root);
         self.focus_asks = kept;
-        asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
+        asked.into_iter().map(|ask| (ask.instance, ask.name)).collect()
+    }
+
+    /// The same, which stay asked for, without those whose component was
+    /// viewed again since: what they named may have gone with a command
+    /// that came before the frame.
+    #[cfg(feature = "testing")]
+    pub(crate) fn focus_asks(&self, root: InstanceId) -> Vec<(InstanceId, ElementKey)> {
+        let stands = |ask: &&FocusAsk| {
+            let view = self.instances.get(&ask.instance).and_then(|found| found.view.as_ref());
+            ask.window == root && ask.view.as_ref().map(Rc::as_ptr) == view.map(Rc::as_ptr)
+        };
+        let asks = self.focus_asks.iter().filter(stands);
+        asks.map(|ask| (ask.instance, ask.name.clone())).collect()
+    }
+
+    /// Notes that nothing shown has the `name` that `cx.focus` of the
+    /// component `instance` gave.
+    #[cfg(feature = "testing")]
+    pub(crate) fn note_lost_focus(&mut self, instance: InstanceId, name: &ElementKey) {
+        let of = self.type_name(Address::Instance(instance));
+        self.lost_focus.push(format!("cx.focus({name:?}) in {of}"));
+    }
+
+    /// What was noted so since this was last asked.
+    #[cfg(feature = "testing")]
+    pub(crate) fn take_lost_focus(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.lost_focus)
     }
 
     /// What the models and the windows' components asked of the app's
@@ -1481,11 +1527,12 @@ impl Runtime {
         self.type_name(Address::Instance(instance))
     }
 
-    /// Whether a `cx.reveal`, a `cx.scroll_to`, a `cx.show_menu` or a
-    /// `cx.picture_of` waits for the next layout of the window whose root is
-    /// `root`.
-    pub(crate) fn scrolls_asked(&self, root: InstanceId) -> bool {
-        self.reveal_asks.iter().any(|(window, ..)| *window == root)
+    /// Whether a `cx.focus`, a `cx.reveal`, a `cx.scroll_to`, a
+    /// `cx.show_menu` or a `cx.picture_of` waits for the next layout of the
+    /// window whose root is `root`.
+    pub(crate) fn names_asked(&self, root: InstanceId) -> bool {
+        self.focus_asks.iter().any(|ask| ask.window == root)
+            || self.reveal_asks.iter().any(|(window, ..)| *window == root)
             || self.scroll_asks.iter().any(|(window, ..)| *window == root)
             || self.menu_asks.iter().any(|(window, ..)| *window == root)
             || self.picture_asks.iter().any(|(window, ..)| *window == root)
@@ -3570,10 +3617,10 @@ impl Runtime {
                 continue;
             }
             shown.push((part.id, place));
-            let PartNode { id: part_id, type_name: part_type, reach, on_command } = part;
+            let PartNode { id: part_id, type_name: part_type, group, reach, on_command } = part;
             let found = self.instances.entry(part_id).or_insert_with(|| {
                 new_parts.push(part_id);
-                Instance::new(Some(id), window, depth + 1, part_type)
+                Instance::new(Some(id), window, depth + 1, part_type, group)
             });
             found.parent = Some(id);
             found.window = window;
@@ -3609,7 +3656,8 @@ impl Runtime {
     /// Where a command a view holds goes: a component's own command to the
     /// component; a model's to the app's one model of its type, or else
     /// to the one the nearest `.model(&handle)` names; one of the window's
-    /// root component to that.
+    /// root component to that; a holder's to the nearest component around
+    /// it that has such commands.
     fn route(
         &self,
         act: &Act,
@@ -3636,6 +3684,30 @@ impl Runtime {
             Route::Window { group } => {
                 let root = self.instances.get(&id)?.window;
                 self.runs(root, group).then_some(Address::Instance(root))
+            }
+            Route::Holder { group, name } => {
+                let holder = |at: InstanceId| self.instances.get(&at)?.parent;
+                let mut holders = std::iter::successors(holder(id), |at| holder(*at)).peekable();
+                if holders.peek().is_none() {
+                    log::debug(format_args!(
+                        "{} in the view of {type_name} goes to a component that holds it, and \
+                         nothing does: it is shown by itself, and what offers the command does \
+                         nothing",
+                        act.command.id()
+                    ));
+                    return None;
+                }
+                let found = holders.find(|at| {
+                    self.instances.get(at).is_some_and(|instance| instance.group == group)
+                });
+                if found.is_none() {
+                    log::bug(format_args!(
+                        "{} in the view of {type_name} goes to a component with the commands \
+                         {name}, but none of those that hold it has them; it is not offered",
+                        act.command.id()
+                    ));
+                }
+                found.map(Address::Instance)
             }
         }
     }
@@ -3758,7 +3830,13 @@ impl Runtime {
             let Some(name) = call.name() else { continue };
             if found.names.contains(name) || found.defers {
                 match call {
-                    UiCall::Focus(name) => self.focus_asks.push((found.window, instance, name)),
+                    UiCall::Focus(name) => self.focus_asks.push(FocusAsk {
+                        window: found.window,
+                        instance,
+                        name,
+                        #[cfg(feature = "testing")]
+                        view: found.view.clone(),
+                    }),
                     UiCall::Reveal { list, key, to_top } => {
                         self.reveal_asks.push((found.window, instance, list, (key, to_top)));
                     }
@@ -3810,6 +3888,10 @@ impl Runtime {
                 }
             };
             log::debug(format_args!("cx.{what} in {} names nothing in its view", found.type_name));
+            #[cfg(feature = "testing")]
+            if let UiCall::Focus(name) = &call {
+                self.note_lost_focus(instance, name);
+            }
         }
     }
 }

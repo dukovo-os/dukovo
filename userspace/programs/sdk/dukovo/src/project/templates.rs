@@ -437,8 +437,10 @@ pub fn bundle(kind: Kind, words: &Words) -> String {
             "\n# What the app asks of the person, each with the reason they read.\n\
              [permissions]\n\
              # \"network.outbound\" = \"Syncs your notes with your own server.\"\n\n\
-             # An app that also works in a terminal, where there is no desktop (bundle.toml(5)).\n\
+             # The words people find the app by besides its name, and whether it also works in a\n\
+             # terminal, where there is no desktop (bundle.toml(5)).\n\
              # [app]\n\
+             # keywords = [\"sums\", \"add up\"]\n\
              # terminal = true",
         ),
         Kind::Command => (
@@ -554,6 +556,25 @@ mod tests {
         for text in built_in() {
             assert!(!text.contains('\r'), "{text:.80}");
         }
+    }
+
+    #[test]
+    fn the_crates_a_new_app_optimizes_are_those_that_dukui_draws_with() {
+        let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/Cargo.lock");
+        let lock = std::fs::read_to_string(lock).unwrap();
+        let (_, profile) = APP_CARGO.split_once("[profile.dev.package]\n").unwrap();
+        let named: Vec<&str> =
+            profile.lines().map_while(|line| line.strip_suffix(".opt-level = 2")).collect();
+        assert!(named.contains(&"dukui-render"), "{named:?}");
+        for name in named {
+            assert!(
+                lock.contains(&format!("name = \"{name}\"\n")),
+                "{name} is no crate of DukUI's"
+            );
+        }
+        let counter = SAMPLES.iter().find(|sample| sample.name == "counter").unwrap();
+        let (_, cargo) = counter.files.iter().find(|(path, _)| *path == "Cargo.toml").unwrap();
+        assert!(cargo.contains(profile.split("\n\n").next().unwrap()), "{cargo}");
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! has a room, and again after a layout whose room another build needs.
 //! `adaptive` builds again only when the room's class or the idiom is
 //! another; `responsive` builds again whenever the room's size is another.
+//! Both build again when the window's scale is another, which a room says too.
 //! The methods are component methods, as a submenu's is, so the host can
 //! call them with the component whose view holds the element.
 //!
@@ -32,13 +33,14 @@ mod tests;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Room {
     size: Size,
+    scale: f64,
 }
 
 impl Room {
-    /// The room of `size` logical pixels.
+    /// The room of `size` logical pixels, each of them one device pixel.
     #[must_use]
     pub fn new(size: Size) -> Room {
-        Room { size }
+        Room { size, scale: 1.0 }
     }
 
     /// The room's size in logical pixels.
@@ -57,6 +59,26 @@ impl Room {
     #[must_use]
     pub fn height(&self) -> f64 {
         self.size.height
+    }
+
+    /// How many device pixels a logical pixel is, as
+    /// [`CanvasCx::scale`](crate::CanvasCx::scale) has it: the display's
+    /// scale times the text size. A layout whose parts must begin on whole
+    /// device pixels, as the tiles of a board, rounds by it, and what is laid
+    /// out lies where a canvas draws it:
+    ///
+    /// ```
+    /// use dukui::layout::Room;
+    ///
+    /// /// The side of a tile where `columns` of them fill the room.
+    /// fn side(room: Room, columns: u32) -> f64 {
+    ///     (room.width() / f64::from(columns) * room.scale()).floor() / room.scale()
+    /// }
+    /// # assert_eq!(side(Room::new(dukui::layout::Size::new(100.0, 80.0)), 3), 33.0);
+    /// ```
+    #[must_use]
+    pub fn scale(&self) -> f64 {
+        self.scale
     }
 
     /// The class of the room, which is a container's own and not its
@@ -176,9 +198,9 @@ struct Responsive<C, T> {
 }
 
 /// Shows the layout `method` makes for the room the element has, and makes it again whenever the
-/// room's size changes: the general form of [`adaptive`], for a layout that depends on the height,
-/// or on a width between classes. On the first build, before the element has a room, the window's
-/// size is the room.
+/// room's size or its scale changes: the general form of [`adaptive`], for a layout that depends on
+/// the height, or on a width between classes. On the first build, before the element has a room, the
+/// window's size is the room.
 ///
 /// It fills the room it is given, whatever its layout takes of it, in an
 /// overlay too: a plate that lies over a part of a page and lets the rest be
@@ -225,8 +247,8 @@ where
 
     fn build(&self, owner: &dyn Any, ask: &Ask) -> Option<Rc<Node>> {
         let owner = owner.downcast_ref::<T>()?;
-        let size = ask.room.unwrap_or(ask.window);
-        Some((self.method)(owner, Room::new(size)).node)
+        let room = Room { size: ask.room.unwrap_or(ask.window), scale: ask.scale };
+        Some((self.method)(owner, room).node)
     }
 
     fn rebuild(&self, used: &Ask, now: Size) -> bool {

@@ -550,7 +550,13 @@ impl Inner {
 impl Others for Inner {
     fn store_of(&self, path: &str) -> io::Result<Arc<Store>> {
         let (folder, _) = split(path).ok_or(io::ErrorKind::InvalidInput)?;
-        self.finds.of(folder, true).map(|place| self.store(place))
+        let found = self.finds.of(folder, true).or_else(|why| match bin_of(path) {
+            // What is in the Trash may be deleted for good before its move
+            // there is followed. The Trash itself stays, on the same drive.
+            Some(bin) if why.kind() == io::ErrorKind::NotFound => self.finds.of(bin, true),
+            _ => Err(why),
+        });
+        found.map(|place| self.store(place))
     }
 
     fn is_on(&self, folder: &str, place: &Place) -> io::Result<bool> {
@@ -564,8 +570,12 @@ const FOLDERS_MAX: usize = 1_000;
 
 /// Whether `path` is in a Trash, by the names of the folders on the way.
 fn is_in_trash(path: &str) -> bool {
-    path.match_indices(&format!("/{}/", trash::FILES)).any(|(at, _)| {
-        let bin = &path[..at];
+    bin_of(path).is_some()
+}
+
+/// The Trash that `path` is in, by the names of the folders on the way.
+fn bin_of(path: &str) -> Option<&str> {
+    path.match_indices(&format!("/{}/", trash::FILES)).map(|(at, _)| &path[..at]).find(|bin| {
         let name = bin.rsplit('/').next().unwrap_or_default();
         let number = name.strip_prefix(".Trash-").and_then(|uid| uid.parse::<u32>().ok());
         number.is_some() || bin.ends_with(&format!("/{}", trash::IN_HOME))

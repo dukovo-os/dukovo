@@ -6,6 +6,7 @@ name = "dukui-render"
 description = "DukUI's pixels: the scene and its display lists, colors and their spaces, strokes, effects, pictures with their profiles, the glyph cache and the renderer that draws them in tiles on the CPU"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true

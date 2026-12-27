@@ -497,6 +497,21 @@ fn a_games_window_opens_full_screen() {
     assert!(!app.window(1).is_full_screen());
 }
 
+/// windowd has no size for such a window to go back to.
+#[test]
+fn a_window_that_opened_full_screen_leaves_it_at_the_size_it_would_have_opened_at() {
+    let mut app = shelf();
+    app.click(Role::Button, "Open Game");
+    let full = app.window(1).size();
+    app.press("F11");
+    let own = app.window(1).size();
+    assert_ne!(own, full);
+    app.press("F11");
+    assert_eq!(app.window(1).size(), full);
+    app.press("F11");
+    assert_eq!(app.window(1).size(), own);
+}
+
 #[test]
 fn the_badge_and_the_attention_are_kept_for_the_taskbar_until_the_person_comes() {
     let mut app = shelf();

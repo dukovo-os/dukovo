@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use dukui::prelude::*;
 use dukui::stored::{Folder, SetAside, Turn};
-use dukui::{FileError, StoredFile};
+use dukui::{ActsOn, FileError, StoredFile};
 
 use super::words;
 use crate::kept::{self, List, Opened, Place, Recorded, Results, UnderWay};
@@ -49,6 +49,9 @@ pub(crate) struct Book {
     folder: Folder,
     /// Whether the files were read.
     is_read: bool,
+    /// Whether the files were there as at a first start: no game was ever
+    /// played, and there was nothing to tell.
+    is_new: bool,
     pub(crate) results: Results,
     /// The game for one that a window can go on with.
     alone: Option<Arc<Game>>,
@@ -85,6 +88,7 @@ impl Book {
             path: None,
             folder: Folder::default(),
             is_read: true,
+            is_new: false,
             results,
             alone: None,
             two: None,
@@ -143,6 +147,12 @@ impl Book {
     /// asked for it.
     pub(crate) fn is_asked(&self) -> bool {
         self.asked.is_some()
+    }
+
+    /// Whether this is the first start of all. The game itself shows then,
+    /// and not the home page.
+    pub(crate) fn is_new(&self) -> bool {
+        self.is_new
     }
 
     /// What the person is to be told next.
@@ -228,6 +238,10 @@ impl Book {
     }
 
     fn opened(&mut self, opened: Opened, cx: &mut ModelCx<Book>) {
+        if self.folder.has_turn() {
+            // This one waited behind the one that has the files now.
+            return;
+        }
         let from_there = std::mem::replace(&mut self.is_read, true);
         self.folder = opened.folder;
         self.notices.extend(self.folder.set_aside().iter().cloned().map(Notice::Aside));
@@ -245,6 +259,10 @@ impl Book {
         self.alone = opened.under_way.map(Arc::new);
         let moved = |game: &Arc<Game>| game.seen().played_ms > 0;
         self.was_closed = self.alone.as_ref().is_some_and(moved);
+        self.is_new = !from_there
+            && self.notices.is_empty()
+            && self.results.last.is_empty()
+            && self.alone.is_none();
     }
 
     fn not_kept(&mut self, why: FileError) {
@@ -355,6 +373,13 @@ impl Model for Book {
                 CommandState::unavailable(t!("elsewhere-window"))
             }
             _ => CommandState::available(),
+        }
+    }
+
+    fn acts_on(&self, command: &BookCommand, on: &mut ActsOn) {
+        if matches!(command, BookCommand::StartOver) {
+            on.text(t!("book-holds-mazes"), format::number(self.results.cleared.len()));
+            on.text(t!("book-holds-games"), format::number(self.results.unaided.games));
         }
     }
 

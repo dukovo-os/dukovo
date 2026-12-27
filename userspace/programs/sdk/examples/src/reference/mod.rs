@@ -24,6 +24,7 @@ mod commands;
 mod drawing;
 mod files;
 mod formats;
+mod games;
 mod input;
 mod layout;
 mod lists;

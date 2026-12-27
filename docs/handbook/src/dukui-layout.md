@@ -22,8 +22,8 @@ things that belong together, `Space::Margin` for a window's edge. `Length::Fill`
 room that is left, `.min_width(..)` stops a column from getting narrower, and `spacer()` pushes
 what follows to the end.
 
-Room that is not the same on each side is an `Inset`: `Inset::of(4.0, 8.0)` has 4 above and below
-and 8 at both ends of the line, and `.start(20.0)` sets one side of it. `.height_of(other)` has an
+Room that is not the same on each side is an `Inset`: `Inset::vertical(4.0).horizontal(8.0)` has 4
+above and below and 8 at both ends of the line, and `.start(20.0)` sets one side of it. `.height_of(other)` has an
 element as high as another one would be, with letters of any size. `row_ends(start, end)` puts two
 parts at the ends of a line, and the second beneath the first where the line is too short for
 both, as with large text.
@@ -78,6 +78,15 @@ back in a `scroll`.
 With `scroll` around `responsive`, the scroll bar takes from the room: two columns
 that fit without a bar become one that is too tall, which brings the bar, and the
 page goes from one to the other.
+
+`Room::scale()` is how many device pixels a logical pixel is, the display's scale
+times the text size, as `cx.scale()` has it on a canvas. A board whose tiles begin on
+whole device pixels is laid out by it, and the presses, the canvas and the screen
+reader's nodes then take one and the same place for a tile:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/layout.rs:tiles}}
+```
 
 ## A window of pages
 

@@ -123,17 +123,22 @@ impl Numbers {
 }
 
 /// The nodes `node` gives its parent: its own, or its children's in its
-/// place, but for what a cover lies over, which waits. `to_window` takes logical pixels in `node`'s parent's space to
-/// the window's points; a node described for the first time takes a
-/// number of `numbers`.
+/// place, but for what a cover lies over, which waits. `to_window` takes
+/// logical pixels in `node`'s parent's space to the window's points; a node
+/// described for the first time takes a number of `numbers`. `menu` is
+/// whether a context menu is around it.
 pub(crate) fn describe(
     node: &mut Retained,
     to_window: geometry::Transform,
     path: &mut Vec<usize>,
     keymap: &Keymap,
     numbers: &mut Numbers,
+    menu: bool,
     out: &mut Vec<AccessNode>,
 ) {
+    let mut written = said_by_itself(node, keymap, menu);
+    // Whether it opens a context menu itself, around what it holds.
+    let opens = written.actions().contains(&Action::ShowMenu);
     let own = node.transform.map_or(to_window, |transform| transform.then(&to_window));
     let inner = node.turn.map_or(own, |turn| turn.then(&own));
     let mut children = Vec::new();
@@ -141,7 +146,7 @@ pub(crate) fn describe(
     for (index, child) in node.children.iter_mut().enumerate().skip(covered) {
         if child.laid.placed {
             path.push(index);
-            describe(child, inner, path, keymap, numbers, &mut children);
+            describe(child, inner, path, keymap, numbers, menu || opens, &mut children);
             path.pop();
         }
     }
@@ -155,10 +160,9 @@ pub(crate) fn describe(
             children = grouped(children, &groups, path);
         }
     }
-    let mut written = Node::default();
-    if let Some(widget) = &node.state {
-        let cx = AccessCx { bounds: node.content, keymap: keymap.clone() };
-        widget.accessibility(&cx, &mut written);
+    if menu && written.is_row() {
+        // The menu around a list is about the row it is asked on.
+        written.add_action(Action::ShowMenu);
     }
     for run in written.text_runs_mut() {
         run.rect = bounds(inner, run.rect);
@@ -203,12 +207,15 @@ pub(crate) fn describe(
             }
         }
         offer_parts(&children, &mut written);
+        if menu_within(node, keymap).is_some() {
+            written.add_action(Action::ShowMenu);
+        }
         children.clear();
     }
     if node.modifiers.tooltip.is_some() || node.modifiers.hover_card.is_some() {
         let mut words: Vec<Text> = node.modifiers.tooltip.iter().cloned().collect();
         if let Some(card) = &node.modifiers.hover_card {
-            card_words(&card.content, &mut words);
+            content_words(&card.content, &mut words);
         }
         if written.role().is_some() {
             // One that has the whole of words that are trimmed says to who
@@ -233,6 +240,12 @@ pub(crate) fn describe(
         children.clear();
     }
     if written.role().is_none() {
+        if opens {
+            // The menu is of what it is around: the reader finds it there.
+            for child in &mut children {
+                Rc::make_mut(&mut child.node).add_action(Action::ShowMenu);
+            }
+        }
         out.append(&mut children);
         return;
     }
@@ -248,6 +261,39 @@ pub(crate) fn describe(
     });
 }
 
+/// What the widget of `node` says of itself, with a context menu around it
+/// where `menu` says so.
+fn said_by_itself(node: &Retained, keymap: &Keymap, menu: bool) -> Node {
+    let mut said = Node::default();
+    if let Some(widget) = &node.state {
+        let cx = AccessCx { bounds: node.content, keymap: keymap.clone(), menu };
+        widget.accessibility(&cx, &mut said);
+    }
+    said
+}
+
+/// The path, from `node` on, of the context menu that is around all that
+/// `node` holds: none where it holds several things side by side, or a
+/// control, whose menu is its own. What is read as one has that menu, since
+/// the reader finds nothing inside it.
+pub(crate) fn menu_within(node: &Retained, keymap: &Keymap) -> Option<Vec<usize>> {
+    let mut path = Vec::new();
+    let mut within = node;
+    loop {
+        let mut placed = within.children.iter().enumerate().filter(|(_, child)| child.laid.placed);
+        let (index, only) = placed.next().filter(|_| placed.next().is_none())?;
+        let said = said_by_itself(only, keymap, false);
+        if said.role().is_some() {
+            return None;
+        }
+        path.push(index);
+        if said.actions().contains(&Action::ShowMenu) {
+            return Some(path);
+        }
+        within = only;
+    }
+}
+
 /// Has nothing offered of `node` and what is in it but to be read.
 fn only_read(node: &mut AccessNode) {
     Rc::make_mut(&mut node.node).offer_nothing();
@@ -256,16 +302,17 @@ fn only_read(node: &mut AccessNode) {
     node.children.iter_mut().for_each(only_read);
 }
 
-/// The words a hover card's content shows, in reading order, which the
-/// reader gives as its element's description.
-pub(crate) fn card_words(node: &crate::element::Node, out: &mut Vec<Text>) {
+/// The words that the content at `node` shows, in reading order: a hover
+/// card's, which the reader gives as its element's description, or a
+/// button's.
+pub(crate) fn content_words(node: &crate::element::Node, out: &mut Vec<Text>) {
     if let crate::element::Kind::Widget(kind) = &node.kind
         && let Some(words) = kind.words()
     {
         out.push(words.clone());
     }
     for child in &node.children {
-        card_words(child, out);
+        content_words(child, out);
     }
 }
 
@@ -438,9 +485,9 @@ fn badge_words(nodes: &[AccessNode]) -> Option<&Text> {
 /// describes it (section 13.1). Its name is the list's `.row_name` where
 /// it gave one, or else the row's first text. Its description is the rest
 /// of what it shows, in reading order: its other texts, its icons'
-/// descriptions and its busy rings' names, leaving out a text the same as its name; or `given`, the
-/// row's own `.description`, where it has one. The badge's words end it.
-/// The controls in the row are in neither.
+/// descriptions and its busy rings' names, leaving out a text the same as its
+/// name; or `given`, the row's own `.description`, where it has one. The
+/// badge's words end it. The controls in the row are in neither.
 fn name_row(row: &mut Node, parts: &[AccessNode], given: Option<&Text>) {
     let mut shown = Vec::new();
     shown_words(parts, &mut shown);
@@ -469,10 +516,11 @@ fn name_row(row: &mut Node, parts: &[AccessNode], given: Option<&Text>) {
 /// The words `nodes` and the nodes below them show, in reading order,
 /// each with whether it is a text's, or else an icon's description. A
 /// control's words are its own and not the row's: the reader reaches the
-/// control by itself.
+/// control by itself. A context menu around a text makes no control of it.
 fn shown_words(nodes: &[AccessNode], out: &mut Vec<(Text, bool)>) {
     for node in nodes {
-        if node.sends.is_some() || !node.offers.is_empty() || !node.node.actions().is_empty() {
+        let does = node.node.actions().iter().any(|action| *action != Action::ShowMenu);
+        if does || node.sends.is_some() || !node.offers.is_empty() {
             continue;
         }
         match node.node.role() {

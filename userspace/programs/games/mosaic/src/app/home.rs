@@ -33,6 +33,9 @@ const LISTS: f64 = 326.0;
 const GAP: f64 = 20.0;
 /// The narrowest page on which the lists stand beside the choices.
 const BESIDE: f64 = 700.0;
+/// The lowest page that has its buttons in sight under the choices. On a
+/// smaller one they come first.
+const STILL: f64 = 460.0;
 /// The best times that show, and the pictures: two rows of four.
 const SHOWN: usize = 3;
 const PICTURES: usize = 8;
@@ -45,10 +48,11 @@ pub(super) fn page(window: &Mosaic) -> Element<AppCommand> {
     let page = responsive(|window: &Mosaic, room: Room| {
         let round = round(room);
         let width = (room.width() - 2.0 * round).min(WIDEST);
+        let is_small = width < BESIDE || room.height() < STILL;
         let content = if width >= BESIDE {
             let start = width - LISTS - GAP;
             row![
-                col![sizes(window, start), start_of(window, start)]
+                col![sizes(window, start), start_of(window, start, !is_small)]
                     .spacing(33.0)
                     .width(Length::Fixed(start)),
                 lists(window, LISTS),
@@ -56,10 +60,16 @@ pub(super) fn page(window: &Mosaic) -> Element<AppCommand> {
             .spacing(GAP)
             .align(Align::Start)
         } else {
-            col![sizes(window, width), start_of(window, width), lists(window, width)].spacing(GAP)
+            let start = start_of(window, width, false);
+            col![sizes(window, width), start, lists(window, width)].spacing(GAP)
         };
-        let content = col![title(), content].spacing(0.0).width(Length::Fixed(width));
-        scroll(content).around(Inset::of(22.0, round)).align(Align::Center).id("home")
+        let first =
+            is_small.then(|| starts(window, Some(width)).padding(Inset::default().bottom(GAP)));
+        let content = col![title(), first, content].spacing(0.0).width(Length::Fixed(width));
+        scroll(content)
+            .around(Inset::vertical(22.0).horizontal(round))
+            .align(Align::Center)
+            .id("home")
     });
     stack![scenes::behind(latest), page].into_element()
 }
@@ -120,12 +130,22 @@ fn size_card(size: BoardSize, wide: f64) -> Element<AppCommand> {
         .height(Length::Fill)
 }
 
-/// The choices and the buttons.
-fn start_of(window: &Mosaic, width: f64) -> Element<AppCommand> {
-    let beside = width >= BESIDE - LISTS - GAP;
-    col![plate(choices(window), width), buttons(window), going_on(window, beside, width),]
+/// The choices, `with_buttons` under them.
+fn start_of(window: &Mosaic, width: f64, with_buttons: bool) -> Element<AppCommand> {
+    col![plate(choices(window), width), with_buttons.then(|| starts(window, None))]
         .spacing(11.0)
         .width(Length::Fixed(width))
+}
+
+/// The buttons, and under them how the board under way came to wait here: on
+/// a plate of this width where the page is small.
+fn starts(window: &Mosaic, plate_width: Option<f64>) -> Element<AppCommand> {
+    let words = going_on(window);
+    let words = match plate_width {
+        Some(width) => words.map(|words| plate(words, width)),
+        None => words,
+    };
+    col![buttons(window), words].spacing(11.0)
 }
 
 /// Today's board, the pictures and the best times.
@@ -224,14 +244,12 @@ fn buttons(window: &Mosaic) -> Element<AppCommand> {
 }
 
 /// How the board under way came to wait here.
-fn going_on(window: &Mosaic, beside: bool, width: f64) -> Option<Element<AppCommand>> {
+fn going_on(window: &Mosaic) -> Option<Element<AppCommand>> {
     let book = window.book.get();
     if book.under_way().is_none() || !book.was_closed {
         return None;
     }
-    let words = text(t!("was-closed")).style(small()).into_element();
-    // In a narrow page it needs a ground.
-    Some(if beside { words } else { plate(words, width) })
+    Some(text(t!("was-closed")).style(small()).into_element())
 }
 
 /// Today's board: the days of this week that were cleared.

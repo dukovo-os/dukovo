@@ -6,6 +6,7 @@
 //! view stands in the dialog the host shows, and its answer goes to the
 //! component that asked. The chooser it saves with opens over it.
 
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
@@ -104,7 +105,8 @@ impl Runtime {
             peek: false,
         };
         self.roots.insert(id, root);
-        let instance = Instance::new(None, window, 0, std::any::type_name::<Sheet>());
+        let instance =
+            Instance::new(None, window, 0, std::any::type_name::<Sheet>(), TypeId::of::<Cmd>());
         self.instances.insert(id, instance);
         self.prints.0.insert(window, Shown { instance: id, by, node: None });
         self.start_instance(id);
@@ -157,10 +159,12 @@ impl Runtime {
         {
             return Some(Rc::clone(node));
         }
-        let content = part_node(id, PART, Element::from_rc(self.with_parts(&view, id))).node;
+        let content =
+            part_node(id, PART, TypeId::of::<Cmd>(), Element::from_rc(self.with_parts(&view, id)))
+                .node;
         let dismissal = Act::new(Rc::new(Cmd::Cancel), Route::Own);
         let open = Open { content, dismissal: Some(Press::Act(dismissal)), step: 0 };
-        let node = part_node(id, PART, hosting::<()>(None, Some(open))).node;
+        let node = part_node(id, PART, TypeId::of::<Cmd>(), hosting::<()>(None, Some(open))).node;
         self.prints.0.get_mut(&window)?.node = Some((view, Rc::clone(&node)));
         Some(node)
     }

@@ -110,6 +110,11 @@ flags = ["not-scriptable"]
 description = "Takes the chosen wall out. Undo brings it back."
 shortcut = ["Delete"]
 
+[commands.try-it]
+flags = ["not-scriptable"]
+description = "Tries the wall in the builder at once."
+shortcut = ["F5"]
+
 [commands.back-to-building]
 flags = ["not-scriptable"]
 description = "Goes back to the wall that was tried."
@@ -169,8 +174,6 @@ value = "value"
 [internal.was-saved]
 args = [{ name = "value", type = "native" }]
 value = "value"
-
-[internal.try-it]
 
 [internal.chosen]
 args = [{ name = "value", type = "native" }]

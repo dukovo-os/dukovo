@@ -9,6 +9,14 @@ dukui = "1.0.0-alpha.1"
 [dev-dependencies]
 dukui = { version = "1.0.0-alpha.1", features = ["testing"] }
 
+# DukUI draws in software: the crates that do it are optimized in every build,
+# so that pages draw at full speed and pictures are tested in seconds.
+[profile.dev.package]
+dukui-render.opt-level = 2
+fearless_simd.opt-level = 2
+vello_common.opt-level = 2
+vello_cpu.opt-level = 2
+
 # The app is a workspace of its own, so that it builds inside a folder
 # whose Cargo.toml is a workspace that does not list it.
 [workspace]

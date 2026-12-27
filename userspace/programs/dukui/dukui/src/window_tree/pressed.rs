@@ -74,7 +74,7 @@ mod tests {
     use crate::controls::golden::sheets_after;
     use crate::controls::{card, text};
     use crate::element::{Element, IntoElement};
-    use crate::layout::{Align, Inset, Length};
+    use crate::layout::{Align, Length};
     use crate::window_tree::env::Env;
     use crate::{Text, col};
 
@@ -82,7 +82,7 @@ mod tests {
     fn tile() -> Element<()> {
         let tile =
             card(text(Text::verbatim("8"))).width(Length::Fixed(44.0)).height(Length::Fixed(44.0));
-        col![tile].align(Align::Start).padding(Inset::of(38.0, 38.0))
+        col![tile].align(Align::Start).padding(38.0)
     }
 
     const MIDDLE: Point = Point::new(60.0, 60.0);

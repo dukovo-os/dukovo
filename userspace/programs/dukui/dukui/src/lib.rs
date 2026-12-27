@@ -172,8 +172,9 @@ macro_rules! __preview_test {
 pub mod __private {
     pub use crate::actions::Answer;
     pub use crate::command::{
-        BridgeArg, CommandField, Keyed, KeyedMake, Number, Route, clone_field, debug_field,
-        eq_field, fill_value, float_range, in_range, no_args, no_value_field,
+        BridgeArg, CommandField, Keyed, KeyedMake, Number, OfHolder, OfModel, Route, Used,
+        clone_field, debug_field, eq_field, fill_value, float_range, in_range, no_args,
+        no_value_field,
     };
     pub use crate::controls::{command_bar_of, form, section, status_bar_of};
     pub use crate::encoding::{In, Out, Value, read_newtype};
@@ -222,8 +223,8 @@ pub use controls::{
     text_editor, text_field, toggle, token_field,
 };
 pub use controls::{
-    CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, NavPane,
-    Page, Tab, breadcrumb, disclosure, divider, info_bar, nav_group, nav_item, nav_pane,
+    CommandBar, Crumb, Divider, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem,
+    NavPane, Page, Tab, breadcrumb, disclosure, divider, info_bar, nav_group, nav_item, nav_pane,
     nav_pane_within, nav_section, pages, tab, tabs,
 };
 pub use controls::{
