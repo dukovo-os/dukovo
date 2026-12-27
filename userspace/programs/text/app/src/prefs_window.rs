@@ -28,7 +28,7 @@ impl PrefsWindow {
     /// The window with its size.
     #[must_use]
     pub fn window() -> Window<PrefsWindow> {
-        Window::new(PrefsWindow { prefs: Shared::of_app() }).size(560.0, 640.0)
+        Window::new(PrefsWindow { prefs: Shared::of_app() }).size(560.0, 560.0)
     }
 }
 
@@ -42,23 +42,26 @@ impl Component for PrefsWindow {
             Letters::Window => TextStyle::body(),
         };
         let sample = |style: TextStyle| {
-            text(t!("prefs-sample")).style(style.size(prefs.size.into())).single_line()
+            text(t!("prefs-sample"))
+                .style(style.size(prefs.size.into()).taller_lines(prefs.lines.times()))
         };
         let sample = col![
             sample(TextStyle::mono()),
             (prefs.prose == Letters::Window).then(|| sample(style)),
         ];
-        form![
+        // Large letters with much space between the lines need more room.
+        let form = form![
             section![
                 t!("prefs-text"),
                 stepper(prefs.size, PrefsCommand::Size),
-                choice(prefs.prose, PrefsCommand::Prose),
+                choice(prefs.prose, PrefsCommand::Prose).combo(),
+                choice(prefs.lines, PrefsCommand::Lines).combo(),
                 labeled(t!("prefs-sample-name"), sample.spacing(Space::Tight)),
                 labeled(t!("prefs-colors"), text(t!("prefs-colors-from"))),
             ],
             section![
                 t!("prefs-files"),
-                choice(prefs.opens_in, PrefsCommand::OpensIn).radio(),
+                choice(prefs.opens_in, PrefsCommand::OpensIn).radio_row(),
                 toggle(prefs.brings_back, PrefsCommand::BringsBack),
                 toggle(prefs.trims, PrefsCommand::Trims),
                 toggle(prefs.ends_with_break, PrefsCommand::EndsWithBreak),
@@ -70,11 +73,13 @@ impl Component for PrefsWindow {
                 toggle(prefs.explains, PrefsCommand::Explains),
                 toggle(prefs.pairs, PrefsCommand::Pairs),
             ],
-            row![text(t!("prefs-at-once")).color(Token::Muted), link(PrefsWindowCommand::PutBack),]
-                .spacing(Space::Related),
         ]
-        .padding(Space::Margin)
-        .window_title(t!("prefs-title"))
+        .padding(Space::Margin);
+        let foot =
+            row![text(t!("prefs-at-once")).color(Token::Muted), link(PrefsWindowCommand::PutBack)];
+        col![scroll(form).height(Length::Fill), foot.spacing(Space::Related).padding(Space::Margin)]
+            .spacing(0.0)
+            .window_title(t!("prefs-title"))
     }
 
     fn run(&mut self, command: PrefsWindowCommand, cx: &mut Cx<PrefsWindow>) {
@@ -83,6 +88,7 @@ impl Component for PrefsWindow {
         let Prefs {
             size,
             prose,
+            lines,
             opens_in,
             brings_back,
             trims,
@@ -94,6 +100,7 @@ impl Component for PrefsWindow {
         for command in [
             PrefsCommand::Size(size),
             PrefsCommand::Prose(prose),
+            PrefsCommand::Lines(lines),
             PrefsCommand::OpensIn(opens_in),
             PrefsCommand::BringsBack(brings_back),
             PrefsCommand::Trims(trims),

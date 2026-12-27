@@ -25,7 +25,7 @@ gallery's page "Editor of code" has all of it:
 | `.wrap(true)` | Lines wrapped with their indentation; without it they scroll across |
 | `.indent(..)`, `.indents_after(..)`, `.pairs(..)`, `.comments(..)`, `.lists(true)` | What Tab, Enter, brackets and Toggle Comment do |
 | `.show_spaces(true)` | A dot in each space and an arrow through each tab |
-| `.letter_size(px)`, `.proportional(true)` | Letters of the person's size, and the font of the interface for text that is no code |
+| `.letter_size(px)`, `.taller_lines(times)`, `.proportional(true)` | Letters and space between lines as the person reads best, and the font of the interface for text that is no code |
 | `.on_select(make)` | What tells the app where the cursor is and what is selected, for a foot that says so |
 | `.on_scroll(make)`, `.follow_end(follow, make)` | What tells the app where the text is, and keeps a log's end in view |
 

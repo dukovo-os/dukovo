@@ -85,6 +85,7 @@ fn a_text_without_a_file_asks_where_it_goes() {
     let place = folder.path().join("Groceries.md");
     save(&mut app);
     app.answer_file_chooser([&place]);
+    is_saved(&mut app);
     assert_eq!(fs::read(&place).unwrap(), b"Milk");
     assert_eq!(app.window(0).title(), "Groceries.md");
     app.expect(Role::PopupButton, "Markdown");
@@ -96,6 +97,7 @@ fn save_as_leaves_the_first_file_alone() {
     type_at_end(&mut app, "!");
     app.press("Ctrl+Shift+S");
     app.answer_file_chooser([folder.path().join("two.txt")]);
+    is_saved(&mut app);
     assert_eq!(file.bytes(), b"one");
     assert_eq!(fs::read(folder.path().join("two.txt")).unwrap(), b"one!");
 }

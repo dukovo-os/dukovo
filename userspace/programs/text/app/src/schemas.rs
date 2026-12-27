@@ -99,7 +99,7 @@ fn is_on_web(name: &str) -> bool {
 }
 
 /// The schema that `text` names with `$schema`, as JSON, TOML and YAML
-/// write it. A schema names the language it is written in there, which is
+/// write it, or a TOML file in a comment that starts with `#:schema`. A schema names the language it is written in there, which is
 /// none for the file.
 #[must_use]
 pub fn named(text: &str) -> Option<String> {
@@ -107,7 +107,12 @@ pub fn named(text: &str) -> Option<String> {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    let (_, rest) = text[..end].split_once("$schema")?;
+    let text = &text[..end];
+    let comment = text.lines().find_map(|line| line.strip_prefix("#:schema "));
+    if let Some(name) = comment.map(str::trim) {
+        return (!name.is_empty() && !name.contains(char::is_control)).then(|| name.to_owned());
+    }
+    let (_, rest) = text.split_once("$schema")?;
     let quoted = rest.strip_prefix(['"', '\'']);
     let rest = quoted.unwrap_or(rest).trim_start();
     let rest = rest.strip_prefix([':', '='])?.trim_start();
@@ -137,6 +142,8 @@ mod tests {
             Some("https://example.org/a")
         );
         assert_eq!(says("{\"$schema\": \"https://json-schema.org/draft/2020-12/schema\"}"), None);
+        assert_eq!(says("# A shop\n#:schema ./a.json\nb = 1\n").as_deref(), Some("./a.json"));
+        assert_eq!(says("#:schema \nb = 1\n"), None);
         assert_eq!(says("{\"$schema\": 5"), None);
         assert_eq!(says("Read about $schema here"), None);
         assert_eq!(says("$schema: https://example.org/\u{1b}[2J"), None);

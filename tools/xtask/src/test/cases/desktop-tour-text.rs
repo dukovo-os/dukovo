@@ -25,7 +25,7 @@ retried() { n=0; until $D/dukui-driver "$@" >$F 2>&1; do n=$((n + 1)); [ $n -gt 
 keys() { $D/dukui-driver keys "$@" >$F 2>&1 || cat $F >$L; sleep 0.5; }
 at() { $D/dukui-driver pointer $1 $2 >$F 2>&1; sleep 0.3; }
 types() { retried type "$@"; }
-opens() { open --with text "$@" >$L 2>&1 || { says "open did not"; text-editor "$@" >$L 2>&1 & }; retried wait $A 60; sleep 2.5; }
+opens() { pgrep -x text-editor >/dev/null || { keys super; sleep 2; types 'Text editor'; sleep 2; keys enter; retried wait $A 60; sleep 2; }; text-editor "$@" >$L 2>&1 & retried wait $A 60; sleep 3; }
 gone() { pkill -x text-editor; n=0; while pgrep -x text-editor >/dev/null; do n=$((n + 1)); [ $n -gt 40 ] && break; sleep 0.5; done; rm -rf $HOME/.local/share/org.dukovo.text; sleep 1; }
 look() { echo "{$BASE${1:+,$1}}" >$HOME/.config/windowd.next; mv $HOME/.config/windowd.next $HOME/.config/windowd.json; sleep 4; }
 service() { printf '#:schema service.json\nservice_version = 3\nname = "web"\ndiscription = "The shop"\ncommand = ["/applications/shop/bin/serve", "--port", "8080"]\naccount = "shop"\n\n[ready]\nwhen = "port"\nmost = 30\n\n[stop]\nwait = "30"\n\n[health]\nevery = "20s"\n' >$X/web.toml; }

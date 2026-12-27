@@ -26,6 +26,30 @@ pub enum Letters {
     Window,
 }
 
+/// How much space there is between lines.
+#[derive(CommandArg, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lines {
+    /// Less, for more lines in the window.
+    Close,
+    /// As the font has it.
+    #[default]
+    Normal,
+    /// More, for lines that are easier to follow.
+    Wide,
+}
+
+impl Lines {
+    /// How many times as high as the font's own the lines are.
+    #[must_use]
+    pub fn times(self) -> f32 {
+        match self {
+            Lines::Close => 0.85,
+            Lines::Normal => 1.0,
+            Lines::Wide => 1.3,
+        }
+    }
+}
+
 /// What the person chose.
 #[derive(Stored, Settings, Clone, Debug, PartialEq)]
 #[stored(name = "prefs")]
@@ -38,6 +62,9 @@ pub struct Prefs {
     /// Which letters text and Markdown have.
     #[setting(not_scriptable)]
     pub prose: Letters,
+    /// How much space there is between lines.
+    #[setting(not_scriptable)]
+    pub lines: Lines,
     /// Whether a file opens in a tab or in a window of its own.
     #[setting(not_scriptable)]
     pub opens_in: OpensIn,
@@ -66,6 +93,7 @@ impl Default for Prefs {
         Prefs {
             size: 13,
             prose: Letters::Code,
+            lines: Lines::Normal,
             opens_in: OpensIn::Tab,
             brings_back: true,
             trims: false,

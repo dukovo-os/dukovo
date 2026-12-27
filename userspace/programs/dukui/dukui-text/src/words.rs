@@ -19,13 +19,19 @@ const SMALL_LETTERS: f64 = 0.5;
 pub(crate) fn of(laid: &Laid, origin: Point, to_scene: &dyn Fn(Rect) -> Rect) -> Words {
     let (size, weight) = laid.letters;
     let height = f64::from(size) * SMALL_LETTERS;
-    let lines = laid.lines.iter().enumerate().filter_map(|(number, line)| {
-        let written = |cell: &&Cell| {
-            cell.line == number && !laid.text()[cell.range.clone()].trim().is_empty()
-        };
-        let cells = || laid.cells.iter().filter(written);
-        let left = cells().map(|cell| cell.x).reduce(f64::min)?;
-        let right = cells().map(|cell| cell.x + cell.width).reduce(f64::max)?;
+    // From where to where the letters of each line go, found in one pass: a
+    // test may lay out a text of megabytes.
+    let mut reach = vec![None; laid.lines.len()];
+    for Cell { line, range, x, width, .. } in &laid.cells {
+        if laid.text()[range.clone()].trim().is_empty() {
+            continue;
+        }
+        let Some(reach) = reach.get_mut(*line) else { continue };
+        let (left, right) = reach.unwrap_or((f64::MAX, f64::MIN));
+        *reach = Some((left.min(*x), right.max(x + width)));
+    }
+    let lines = laid.lines.iter().zip(reach).filter_map(|(line, reach)| {
+        let (left, right) = reach?;
         let corner = Point::new(origin.x + left, origin.y + line.baseline - height);
         Some(to_scene(Rect::new(corner, Size::new(right - left, height))))
     });

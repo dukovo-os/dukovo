@@ -22,6 +22,12 @@ text-menu-read-again = It looks wrong? Read again as
 text-menu-indent-all = Change it in the whole file
 text-menu-make-same = Make all the same
 text-menu-checked-with = Checked with
+# At the end of a menu's line, in gray: what tells this choice from the others.
+text-hint-found = found by itself
+text-hint-usual = usual
+text-hint-guess = best guess
+text-hint-lf = Dukovo, Linux, Mac
+text-hint-crlf = Windows
 text-menu-ends-otherwise =
     { $other ->
         [one] { $other } of { $all } lines ends otherwise
@@ -249,7 +255,9 @@ prefs-title = Text editor preferences
 prefs-text = Text
 prefs-files = Files
 prefs-help = Help while writing
-prefs-sample = greeting = "Hello, 0O 1lI"  # so it looks
+prefs-sample =
+    greeting = "Hello, 0O 1lI"  # so it looks
+    port = 8080
 prefs-sample-name = How it looks
 prefs-colors = Colors
 prefs-prose = Text and Markdown
@@ -260,10 +268,14 @@ prefs-window-put-back = Put all back as built
 prefs-as-built = Everything is as built.
 letters-code = The same letters
 letters-window = Letters of the windows
+lines-close = Less
+lines-normal = Normal
+lines-wide = More
 opens-in-tab = Tabs
 opens-in-window = A window each
 text-prefs-size = Size of the letters
 text-prefs-prose = Text and Markdown in
+text-prefs-lines = Space between lines
 text-prefs-opens-in = Open files in
 text-prefs-brings-back = Bring back what was open
 text-prefs-trims = Take out spaces at the ends of lines

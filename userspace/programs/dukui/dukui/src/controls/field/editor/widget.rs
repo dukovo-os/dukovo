@@ -349,7 +349,7 @@ impl AnyWidget for EditorWidget {
         } else if refused {
             self.refused(document);
         }
-        if (before.look.mono, before.look.size) != (self.kind.look.mono, self.kind.look.size) {
+        if before.look.letters() != self.kind.look.letters() {
             self.input = input_of(&self.kind, cx.env);
             self.input.replaced(&self.work);
             cx.relayout();

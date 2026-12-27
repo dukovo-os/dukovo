@@ -282,6 +282,7 @@ impl Editor {
             .flat()
             .read_only(!self.is_editable())
             .letter_size(self.letter_size())
+            .taller_lines(prefs.lines.times())
             .proportional(self.kind.is_prose() && prefs.prose == Letters::Window)
             .line_numbers(has_numbers)
             .wrap(kept.wrap(self.kind))

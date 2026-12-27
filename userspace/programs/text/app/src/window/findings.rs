@@ -29,16 +29,19 @@ impl Editor {
         };
         let header = row![
             text(title)
-                .style(TextStyle::body().weight(Weight::Semibold))
                 .heading_level(2)
+                .style(TextStyle::body().weight(Weight::Semibold))
+                .color(Token::Text)
                 .single_line()
                 .shrink_priority(2),
             text(t!("text-findings-as", kind = self.kind_words()))
                 .color(Token::Muted)
                 .single_line(),
             spacer(),
-            keys_label("F8").shrink_priority(1),
-            text(t!("text-findings-next")).color(Token::Muted).single_line().shrink_priority(1),
+            (count > 0).then(|| keys_label("F8").shrink_priority(1)),
+            (count > 0).then(|| {
+                text(t!("text-findings-next")).color(Token::Muted).single_line().shrink_priority(1)
+            }),
             button(EditorCommand::HideList)
                 .flat()
                 .content(text(t!("text-cross")))

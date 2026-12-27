@@ -106,6 +106,15 @@ impl<C, G: Commands> CodeEditor<C, G> {
         self
     }
 
+    /// Shows the text with its lines `times` as high as the font has them,
+    /// from 0.8 to 2, for the space between lines that the person reads best
+    /// with.
+    #[must_use]
+    pub fn taller_lines(mut self, times: f32) -> CodeEditor<C, G> {
+        self.editor.look.lines = Some(times);
+        self
+    }
+
     /// Shows the text in the font of the windows when `proportional`, for
     /// what is read as a letter is and not as code.
     #[must_use]

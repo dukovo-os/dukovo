@@ -154,7 +154,7 @@ fn the_preferences() {
     let mut app = editor();
     app.run_standard(dukui::Standard::Preferences);
     app.window(1);
-    app.resize(560, 640);
+    app.resize(560, 560);
     app.settle();
     app.snapshot_in("preferences", Variants::SCHEMES);
 }

@@ -4,6 +4,7 @@
 //! Which window shows a file, what the tab says, and what closing asks.
 
 use super::*;
+use crate::prefs::Lines;
 
 #[test]
 fn an_empty_tab_gives_its_place_to_the_file_that_is_opened() {
@@ -156,7 +157,8 @@ fn a_reader_can_read_the_window() {
 
 #[test]
 fn the_choices_in_preferences_are_put_back_as_they_were_built() {
-    let mut app = editor_with(Prefs { size: 20, pairs: false, ..Prefs::default() });
+    let mut app =
+        editor_with(Prefs { size: 20, lines: Lines::Wide, pairs: false, ..Prefs::default() });
     app.run_standard(dukui::Standard::Preferences);
     app.window(1);
     app.click(Role::Link, "Put all back as built");

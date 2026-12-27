@@ -15,6 +15,12 @@ description = "Which letters text and Markdown have."
 args = [{ name = "value", type = "letters" }]
 value = "value"
 
+[commands.lines]
+flags = ["not-scriptable"]
+description = "How much space there is between lines."
+args = [{ name = "value", type = "lines" }]
+value = "value"
+
 [commands.opens-in]
 flags = ["not-scriptable"]
 description = "Whether a file opens in a tab or in a window of its own."
@@ -59,6 +65,9 @@ value = "value"
 
 [types.letters]
 variants = ["code", "window"]
+
+[types.lines]
+variants = ["close", "normal", "wide"]
 
 [types.opens-in]
 variants = ["tab", "window"]
