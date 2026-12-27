@@ -20,7 +20,8 @@ use crate::layout::{Arrangement, Length, arrange};
 /// `view` with `message`, of the view of `holder`, under its bars, or above it
 /// all when it has none. The tree has the same shape whether the message is
 /// empty or not, so that what the person types in stays as it is when one
-/// comes.
+/// comes. A document that opens has the focus in what the app shows, and in the
+/// bar and the message only if nothing there takes it.
 pub(super) fn under_bar(view: Rc<Node>, message: Rc<Node>, holder: InstanceId) -> Rc<Node> {
     let is_empty = matches!(message.kind, Kind::Empty) && message.children.is_empty();
     // An empty element takes no room in a column, and no gap beside it.
@@ -33,16 +34,17 @@ pub(super) fn under_bar(view: Rc<Node>, message: Rc<Node>, holder: InstanceId) -
         let both = [Element::<()>::from_rc(above), Element::from_rc(below)];
         arrange(Arrangement::Col, both).spacing(0.0)
     };
+    let focused_last = |element: Element<()>| element.modified(|m| m.focused_last = true).node;
     // The two are one child of the app's column, whose gaps are the app's.
     let into = |children: &mut Vec<Rc<Node>>, bars: usize| {
         let last = &mut children[bars - 1];
-        *last = under(Rc::clone(last), Rc::clone(&message)).width(Length::Fill).node;
+        *last = focused_last(under(Rc::clone(last), Rc::clone(&message)).width(Length::Fill));
     };
     changed(&view, &into).unwrap_or_else(|| {
         let below = Element::<()>::new(Kind::Empty, vec![Element::from_rc(view)], false)
             .width(Length::Fill)
             .height(Length::Fill);
-        under(Rc::clone(&message), below.node).node
+        under(focused_last(Element::from_rc(Rc::clone(&message))), below.node).node
     })
 }
 

@@ -590,7 +590,8 @@ fn the_file_menu_has_what_documents_are_done_with() {
     );
 }
 
-/// A letter with two fields, either of which the focus can be in.
+/// A letter with a bar of commands and two fields, any of which the focus can
+/// be in.
 struct Signed(Doc<Letter>);
 
 impl Component for Signed {
@@ -598,9 +599,10 @@ impl Component for Signed {
 
     fn view(&self) -> Element<Cmd> {
         let words = &self.0.get().0;
+        let bar = command_bar_of(|bar| bar.push(item(Cmd::Say("!".to_owned()))));
         let body = text_field(words, Cmd::Say).accessible_name(Text::data("Body")).id("body");
         let name = text_field(words, Cmd::Say).accessible_name(Text::data("Name")).id("name");
-        col![body, name].into_element()
+        col![bar, body, name].into_element()
     }
 
     fn run(&mut self, _command: Cmd, _cx: &mut Cx<Signed>) {}
