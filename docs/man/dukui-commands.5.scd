@@ -477,7 +477,7 @@ the build, a *warning* or a *note* does not.
 
 *shortcut-unread*, *shortcut-shared*
 	Error: a shortcut does not read. Warning: commands of two groups have
-	the same one.
+	the same one. Escape may be the way out of each.
 
 *short-name*
 	Error: the last part of the app's ID is not lowercase letters and

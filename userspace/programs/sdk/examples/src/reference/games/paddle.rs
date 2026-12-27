@@ -27,11 +27,11 @@ impl CanvasContent for Paddle {
     type Input = ();
     type Command = CourtCommand;
 
-    fn new(_: &()) -> Paddle {
+    fn new((): &()) -> Paddle {
         Paddle(160.0)
     }
 
-    fn update(&mut self, _: &()) -> Redraw {
+    fn update(&mut self, (): &()) -> Redraw {
         Redraw::No
     }
 

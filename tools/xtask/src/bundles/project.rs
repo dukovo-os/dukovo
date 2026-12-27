@@ -163,6 +163,8 @@ pub(super) fn make(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     const GAMES: [&str; 5] = ["meander", "mosaic", "rubble", "suits", "zappers"];
@@ -242,6 +244,66 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A lock that DukUI has outgrown is refused by the port's build, an hour
+    /// into CI: here it is told by what each crate's `Cargo.toml` names.
+    #[test]
+    fn each_games_lock_has_what_the_trees_crates_need() {
+        let folder_of = |name: &str| {
+            let mut folders = CRATES.iter().map(|place| root().join(place).join(name));
+            folders.find(|folder| folder.join("Cargo.toml").exists())
+        };
+        let mut looked_at = 0;
+        for game in GAMES {
+            let lock = root().join("userspace/programs/games").join(game).join("Cargo.lock");
+            let lock: toml::Table = std::fs::read_to_string(lock).unwrap().parse().unwrap();
+            for krate in lock["package"].as_array().unwrap() {
+                let name = krate["name"].as_str().unwrap();
+                // The game itself is in no such folder, and what comes from
+                // crates.io has a source.
+                let ours = krate.get("source").is_none().then(|| folder_of(name)).flatten();
+                let Some(folder) = ours else { continue };
+                let manifest = std::fs::read_to_string(folder.join("Cargo.toml")).unwrap();
+                let (always, all) = needs_of(&manifest.parse().unwrap());
+                let held = krate.get("dependencies").and_then(toml::Value::as_array);
+                let held: BTreeSet<&str> = held
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|need| need.as_str()?.split(' ').next())
+                    .collect();
+                let missing = always.iter().find(|need| !held.contains(need.as_str()));
+                let left_over = held.iter().find(|need| !all.contains(**need));
+                assert!(
+                    missing.is_none() && left_over.is_none(),
+                    "{game}'s Cargo.lock is behind {name} (it lacks {missing:?}, and has \
+                     {left_over:?} left over): `cargo metadata` in its folder brings it along"
+                );
+                looked_at += 1;
+            }
+        }
+        assert!(looked_at > GAMES.len(), "no lock has a crate of the tree");
+    }
+
+    /// The crates that a `Cargo.toml` needs in every build, and all it names.
+    fn needs_of(manifest: &toml::Table) -> (BTreeSet<String>, BTreeSet<String>) {
+        let targets = manifest.get("target").and_then(toml::Value::as_table);
+        let tables = targets.into_iter().flat_map(|targets| targets.values());
+        let tables = tables.filter_map(toml::Value::as_table).chain([manifest]);
+        let (mut always, mut all) = (BTreeSet::new(), BTreeSet::new());
+        for table in tables {
+            for needs in ["dependencies", "build-dependencies"] {
+                let needs = table.get(needs).and_then(toml::Value::as_table);
+                for (name, need) in needs.into_iter().flatten() {
+                    let name = need.get("package").and_then(toml::Value::as_str).unwrap_or(name);
+                    if need.get("optional").and_then(toml::Value::as_bool) != Some(true) {
+                        always.insert(name.to_owned());
+                    }
+                    all.insert(name.to_owned());
+                }
+            }
+        }
+        (always, all)
     }
 
     /// In the tree the games are built with the crates that `ob` patches, as
