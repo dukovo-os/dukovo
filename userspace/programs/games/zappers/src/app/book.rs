@@ -211,6 +211,10 @@ impl Book {
     }
 
     fn opened(&mut self, opened: Opened, cx: &mut ModelCx<Book>) {
+        if self.folder.has_turn() {
+            // This one waited behind the one that has the files now.
+            return;
+        }
         let from_there = std::mem::replace(&mut self.is_read, true);
         self.folder = opened.folder;
         self.notices.extend(self.folder.set_aside().iter().cloned().map(Notice::Aside));

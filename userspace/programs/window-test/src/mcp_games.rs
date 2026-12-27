@@ -30,9 +30,11 @@ const FLAGGED: char = 'F';
 /// How long the search for a game that can be won may take.
 const DEALT_WITHIN: Duration = Duration::from_secs(60);
 
-/// The value that an action answered with.
+/// The value that an action answered with: an object is the answer itself,
+/// and anything else is its `value`.
 fn value(result: &Value) -> Outcome<Value> {
-    Ok(done(result)?["value"].clone())
+    let answer = done(result)?;
+    Ok(answer.get("value").unwrap_or(answer).clone())
 }
 
 /// The tile in `row` and `column`, counted from 0, as a call names it.
@@ -140,6 +142,14 @@ mod tests {
         let mut rows = vec![first.to_owned()];
         rows.resize(SMALL, "#".repeat(SMALL));
         json!({"rows": rows, "mines_left": 10, "status": "playing"})
+    }
+
+    #[test]
+    fn a_board_is_an_answer_and_a_list_is_its_value() {
+        let answer = |answer: Value| value(&json!({"structuredContent": answer}));
+        assert_eq!(answer(board("0011F####")), Ok(board("0011F####")));
+        assert_eq!(answer(json!({"value": [1, 2]})), Ok(json!([1, 2])));
+        assert!(value(&json!({"isError": true, "content": []})).is_err());
     }
 
     #[test]

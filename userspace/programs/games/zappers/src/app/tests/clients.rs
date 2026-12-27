@@ -92,7 +92,7 @@ fn a_number_out_of_its_range_is_refused_and_changes_nothing() {
 #[test]
 fn a_client_hears_that_the_game_is_in_another_window() {
     let app = TestApp::new(zappers());
-    let turn = dukui::stored::Turn::take(&app.data_folder(), "window");
+    let turn = dukui::stored::Turn::take(&app.data_folder(), "other");
     let _other = turn.expect("nobody plays yet");
     let mut app = at_evening(app);
     let starts = [
@@ -142,7 +142,7 @@ fn the_question_for_a_client_says_which_game_starts() {
 #[test]
 fn the_statistics_are_not_emptied_while_another_window_has_them() {
     let app = TestApp::new(zappers());
-    let turn = dukui::stored::Turn::take(&app.data_folder(), "window");
+    let turn = dukui::stored::Turn::take(&app.data_folder(), "other");
     let _other = turn.expect("nobody plays yet");
     let mut app = at_evening(app);
     let refused = call(&mut app, "book.start-over", json!({})).expect_err("they are elsewhere");

@@ -414,6 +414,15 @@ fn without_color_every_thing_still_has_a_shape_of_its_own() {
 }
 
 #[test]
+fn a_console_with_no_second_screen_is_left_empty() {
+    let mut out = Vec::new();
+    terminal::leave(&mut out).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    let (before, after) = out.split_once("\x1b[?1049l").unwrap();
+    assert!(before.contains("\x1b[2J\x1b[1;1H") && after.is_empty(), "{out:?}");
+}
+
+#[test]
 fn only_what_changed_is_written() {
     let mut fixture = Fixture::new();
     let before = fixture.app.draw();

@@ -153,7 +153,11 @@ pub const CASE: Case = Case {
     ],
     script: tour,
     disks: &[
-        Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 1024, ROOT, root_checked) },
+        Disk {
+            label: image::ROOT_LABEL,
+            kib: 512 * 1024,
+            ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
+        },
         Disk { fat: GAMES_TOUR_FILES, ..dukui_files_disk(256 * 1024, LABEL) },
     ],
     second: None,
@@ -161,6 +165,13 @@ pub const CASE: Case = Case {
 
 fn tour(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
+    // An image's root has little room beside five games, and the notice of a
+    // full disk would lie over their windows.
+    unlock(vm)?;
+    answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
+    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 1 GiB."])?;
+    answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
+    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
     installs(vm, GAMES.map(|(id, _)| id))?;
     answer_prompt(vm, "$", &format!("clear; sh {VOLUME}/tour-games.sh; echo \"files $?\""))?;
     vm.expect_screen(&["files 0"])?;

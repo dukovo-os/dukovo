@@ -1049,7 +1049,8 @@ impl Platform for Headless {
     fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
         let screen = self.screen().unwrap_or_default();
         // It still has to hear of its first size.
-        let opens = |event: &Event| matches!(event, Event::Configure { window: of, .. } if *of == window);
+        let opens =
+            |event: &Event| matches!(event, Event::Configure { window: of, .. } if *of == window);
         let is_opening = self.events.iter().any(opens);
         let screenless = self.toplevel_mut(window)?;
         match (full, screenless.before_full) {
