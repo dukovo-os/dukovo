@@ -23,6 +23,7 @@ pub mod drives;
 pub mod inside;
 pub mod ledger;
 pub mod lines;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod mounts;
 pub mod names;
 pub mod network;
