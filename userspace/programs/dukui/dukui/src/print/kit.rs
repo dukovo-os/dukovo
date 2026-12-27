@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use dukui_render::icon::IconSet;
-#[cfg(not(any(test, feature = "testing")))]
+#[cfg(not(any(test, all(feature = "testing", not(target_os = "radix")))))]
 use dukui_render::icon::SYSTEM_ICONS;
 use dukui_text::{Direction, Fonts, Shaper};
 use dukui_tokens::Resolved;
