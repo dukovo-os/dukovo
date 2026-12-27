@@ -19,7 +19,8 @@
 //!
 //! Then the client is hostile. It starts an Atlas of its own, for which the
 //! call is refused, and listens where Atlas would, where it hears nothing of
-//! a call and is not taken for Atlas.
+//! a call and is not taken for Atlas. authd starts Atlas then, and nobody
+//! else can answer that call.
 //!
 //! Not checked here: what the cards say, as the screens are pixels; the
 //! tests of Atlas hold their words.
@@ -145,6 +146,8 @@ fn uses_atlas(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     heard(vm, "mcp: saw the person undo the copy")?;
 
     heard(vm, "mcp: was told no of an Atlas of its own")?;
+    // The only one that may answer in place of the one that poses.
+    heard(vm, "authd: alice started the system's atlas for an AI client in screen session ")?;
     heard(vm, "mcp: was not taken for Atlas")?;
     powers_off(vm)
 }
