@@ -61,9 +61,10 @@
 //!    `--network` before those, the program gets Spark's network
 //!    capability too, in `SLOT_NETWORK`; with `--firewall`, a POSIX one
 //!    gets the firewall capability in `SLOT_FIREWALL`, for firewall(8), as
-//!    the `network-pair` boot test needs; and with `--names`, a POSIX one
-//!    gets the names capability as its descriptor 3, as the `principals`
-//!    boot test needs.
+//!    the `network-pair` boot test needs; with `--names`, a POSIX one gets
+//!    the names capability as its descriptor 3, as the `principals` boot
+//!    test needs; and with `--jit`, a POSIX one gets the jit capability in
+//!    `SLOT_JIT`, as the `posix` boot test needs for its `confine`.
 //!
 //! Then it supervises: it starts services again when they end, answers
 //! the control socket and shuts the machine down when asked. Spark must
@@ -94,7 +95,7 @@ use libradix::abi::errors::File as FileError;
 use libradix::abi::errors::Kernel as KernelError;
 use libradix::abi::notification::WaitFlags;
 use libradix::abi::startup::{
-    SLOT_FD_BASE, SLOT_FIREWALL, SLOT_FIRST_EXTRA, SLOT_LOG, SLOT_NETWORK, SLOT_PROCESS,
+    SLOT_FD_BASE, SLOT_FIREWALL, SLOT_FIRST_EXTRA, SLOT_JIT, SLOT_LOG, SLOT_NETWORK, SLOT_PROCESS,
     SLOT_RANDOM, SLOT_ROOT, Startup,
 };
 use libradix::abi::{file, memory, process, syscalls, terminal};
@@ -134,6 +135,10 @@ const NAMES: u32 = SLOT_FIRST_EXTRA + 5;
 /// Where the kernel gave Spark the firewall capability (ADR 0334), after
 /// the names, the clock and the root device capability.
 const FIREWALL: u32 = SLOT_FIRST_EXTRA + 8;
+
+/// The slot of the jit capability (radix-jit(2)), which a POSIX program
+/// gets after `--jit`.
+const JIT: u32 = SLOT_FIRST_EXTRA + 10;
 
 /// The directories of the root, every one a mount point or a place for
 /// one (the plan's spec 7.1), named so that they need no explaining
@@ -338,7 +343,8 @@ fn run() -> Option<Supervisor> {
             break;
         }
     }
-    let (mut posix, mut network, mut names, mut firewall) = (false, None, None, None);
+    let (mut posix, mut network) = (false, None);
+    let (mut names, mut firewall, mut jit) = (None, None, None);
     loop {
         if words.next_if_eq(&"--posix").is_some() {
             posix = true;
@@ -346,6 +352,8 @@ fn run() -> Option<Supervisor> {
             network = Some(NETWORK);
         } else if words.next_if_eq(&"--firewall").is_some() {
             firewall = Some(FIREWALL);
+        } else if words.next_if_eq(&"--jit").is_some() {
+            jit = Some(JIT);
         } else if words.next_if_eq(&"--names").is_some() {
             names = Some(NAMES);
         } else {
@@ -364,7 +372,7 @@ fn run() -> Option<Supervisor> {
         count += 1;
     }
     if posix {
-        match run_posix(&root, path, &rest[..count], Given { network, names, firewall }) {
+        match run_posix(&root, path, &rest[..count], Given { network, names, firewall, jit }) {
             Ok(program) => supervisor.watch_program(program),
             Err(what) => println!("spark: could not start {path}: {what}"),
         }
@@ -444,13 +452,15 @@ struct Given {
     names: Option<u32>,
     /// The firewall capability, for SLOT_FIREWALL.
     firewall: Option<u32>,
+    /// The jit capability, for SLOT_JIT.
+    jit: Option<u32>,
 }
 
 /// Starts the POSIX program at `path` with `args` (radix-posix(7)) as
 /// Spark's child, on a new pseudo-terminal whose output goes to the
 /// kernel log, with the capabilities `given` names.
 fn run_posix(root: &Dir, path: &str, args: &[&str], given: Given) -> Result<Program, String> {
-    let Given { network, names, firewall } = given;
+    let Given { network, names, firewall, jit } = given;
     let (master, terminal) =
         open_pty(root).map_err(|what| format!("cannot make a pseudo-terminal: {what}"))?;
     let program = root
@@ -470,6 +480,7 @@ fn run_posix(root: &Dir, path: &str, args: &[&str], given: Given) -> Result<Prog
         .zip([SLOT_ROOT, SLOT_RANDOM, SLOT_LOG])
         .chain(network.map(|slot| (slot, SLOT_NETWORK)))
         .chain(firewall.map(|slot| (slot, SLOT_FIREWALL)))
+        .chain(jit.map(|slot| (slot, SLOT_JIT)))
         .chain((0..3).map(|fd| (terminal.slot(), SLOT_FD_BASE + fd)))
         .chain(names.map(|slot| (slot, SLOT_FD_BASE + 3)));
     let shared = shares.try_for_each(|(from, to)| {

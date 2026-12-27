@@ -9,7 +9,7 @@ spark - the first program, which starts every other
 
 # SYNOPSIS
 
-Kernel command line: [*init=*_path_] [_flags_ ...] [*--* [*--no-volumes*] [*--compress* _disk_ ...] [*--watchdog* _seconds_] [*--test-hang*] [*--services* | *--service-dir* _directory_] [*--posix*] [*--network*] [*--firewall*] [*--names*] [_program_ [_argument_ ...]]]
+Kernel command line: [*init=*_path_] [_flags_ ...] [*--* [*--no-volumes*] [*--compress* _disk_ ...] [*--watchdog* _seconds_] [*--test-hang*] [*--services* | *--service-dir* _directory_] [*--posix*] [*--network*] [*--firewall*] [*--names*] [*--jit*] [_program_ [_argument_ ...]]]
 
 # DESCRIPTION
 
@@ -978,7 +978,9 @@ service whose file says *memory.jit = true* gets a copy in _SLOT_JIT_
 not give the service memory.jit itself. Only *authd*(8)'s file asks: it
 puts the capability in each sign-in session, where *bundle*(1)'s *run*
 gives memory.jit to the apps whose bundle was granted it, and *linux*(1)'s
-*run --allow-jit* to the Linux program it starts.
+*run --allow-jit* to the Linux program it starts. With *--jit* before a
+POSIX program, Spark gives the program it starts a copy, as the *posix*
+boot test needs to check *confine* (*radix-process*(2)).
 
 # DEVICES
 

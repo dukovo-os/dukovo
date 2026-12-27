@@ -836,6 +836,7 @@ impl SpaceObject {
             return Err(Kernel::InvalidArgument.status(1));
         }
         let mut regions = self.regions.lock();
+        self.check_new_code(anon.access)?;
         // Read with the regions locked, so that a seal that forbids writing
         // either is seen here, or finds this mapping when it looks for
         // writable ones (`has_writable_mapping`). As on Linux, a
@@ -898,6 +899,7 @@ impl SpaceObject {
         let end =
             radix_ipc::range::user_pages(start, pages).ok_or(Kernel::InvalidArgument.status(0))?;
         let mut regions = self.regions.lock();
+        self.check_new_code(access)?;
         // All of it anonymous, with no gap.
         let mut covered = start;
         let mut read_only = false;
@@ -1010,7 +1012,9 @@ impl SpaceObject {
     /// as they are, their frames, swap slots and access, by moving their
     /// entries: nothing is copied, and they stay charged to the space.
     /// `pages` 0 maps a shared mapping's pages a second time, from
-    /// `start` on.
+    /// `start` on. Where no new code may be made
+    /// ([`deny_new_code`](Self::deny_new_code)), what is executable is
+    /// neither grown nor mapped twice (not_permitted).
     pub fn remap(&self, start: u64, pages: u64, new_pages: u64, how: Remap) -> Result<u64> {
         let invalid = |at| Err(Kernel::InvalidArgument.status(at));
         if new_pages == 0 {
@@ -1043,6 +1047,9 @@ impl SpaceObject {
         let Backing::Anon(anon) = &region.backing else {
             return Err(error(Kernel::WrongKind));
         };
+        if pages == 0 || new_pages > pages {
+            self.check_new_code(anon.access)?;
+        }
         let private = anon.shared.is_none() && anon.segment.is_none();
         // A private mapping has no pages to map twice, and the old place
         // of a shared one would not be empty.
@@ -1783,6 +1790,7 @@ impl SpaceObject {
             // The child maps what this space does, shared memory included.
             child.may_share.store(self.may_share.load(Ordering::Relaxed), Ordering::Release);
             child.vdso.store(self.vdso.load(Ordering::Relaxed), Ordering::Relaxed);
+            child.no_new_code.store(self.denies_new_code(), Ordering::Release);
             // The child's program knows the same old vDSO table this one's
             // does, and a checkpoint of it names that table's entries.
             child.vdso_moved.store(self.vdso_moved.load(Ordering::Relaxed), Ordering::Relaxed);

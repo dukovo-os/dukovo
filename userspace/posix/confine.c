@@ -5,7 +5,9 @@
 // every method it is refused, in the first thread and in another; what a C
 // library and its program still need, which works; numbers of other
 // processes, which it cannot tell from nobody's; memory that it cannot make
-// executable; what the two flags keep; that nothing loosens it; and that
+// executable, whether asked to its face, in a race, through a second way to
+// write what runs or by growing what runs; what the two flags keep; a
+// terminal, by which it signals nobody; that nothing loosens it; and that
 // others reach it as before.
 
 #ifndef _GNU_SOURCE
@@ -15,11 +17,16 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <termios.h>
+#include <radix/address_space.h>
+#include <radix/capability.h>
 #include <radix/errors.h>
 #include <radix/jit.h>
 #include <radix/process.h>
@@ -27,6 +34,10 @@
 #include <radix/syscalls.h>
 
 #include "check.h"
+
+#ifndef F_SEAL_FUTURE_WRITE
+#define F_SEAL_FUTURE_WRITE 0x10
+#endif
 
 #define PAGE 4096
 #define SELF RADIX_STARTUP_SLOT_PROCESS
@@ -139,6 +150,57 @@ static void refusals(void) {
 	CHECK_CHILD(child);
 }
 
+static _Atomic int confined;
+
+static void *waits_then_tries(void *argument) {
+	while(!atomic_load(&confined))
+		sched_yield();
+	return every_other_method(argument);
+}
+
+// A thread that ran before is as confined as the one that called.
+static void every_thread(void) {
+	pid_t child = check_fork();
+	if(!child) {
+		pthread_t thread;
+		CHECK(pthread_create(&thread, NULL, waits_then_tries, NULL) == 0);
+		confine(0);
+		atomic_store(&confined, 1);
+		CHECK(pthread_join(thread, NULL) == 0);
+		check_exit_child();
+	}
+	CHECK_CHILD(child);
+}
+
+// A slot that is empty in this process and its children: a descriptor's,
+// past those that the test has open at once.
+enum { SPARE = RADIX_STARTUP_SLOT_FD_BASE + 100 };
+
+// Puts a second capability to this process in `SPARE`, which a child gets a
+// copy of, as it does not of the first.
+static void name_itself(void) {
+	struct radix_capability_info_results info;
+	CHECK(radix_capability_info(SELF, &info) == 0);
+	CHECK(radix_capability_derive(SELF, SPARE, info.rights, 0) == 0);
+}
+
+// Holds a capability to another process, its parent's, and gets no further.
+static void another_process(void) {
+	name_itself();
+	pid_t child = check_fork();
+	if(!child) {
+		struct radix_process_info_results info;
+		CHECK(radix_process_info(SPARE, &info) == 0);
+		confine(0);
+		CHECK(is(radix_process_info(SPARE, &info), RADIX_KERNEL_NOT_PERMITTED));
+		CHECK(is(radix_process_exit(SPARE, 1), RADIX_KERNEL_NOT_PERMITTED));
+		CHECK(radix_process_info(SELF, &info) == 0);
+		check_exit_child();
+	}
+	CHECK_CHILD(child);
+	CHECK(radix_capability_delete(SPARE) == 0);
+}
+
 static volatile sig_atomic_t caught;
 
 static void on_signal(int signal) {
@@ -212,7 +274,7 @@ static void numbers(void) {
 					RADIX_KERNEL_NO_SUCH_PROCESS));
 			CHECK(is(radix_process_signal_thread(SELF, (uint64_t)other, SIGKILL),
 					RADIX_KERNEL_NO_SUCH_PROCESS));
-			// A file signals its owner.
+			// Whose a file's signals are.
 			CHECK_ERROR(fcntl(ends[0], F_SETOWN, other), ESRCH);
 			CHECK_ERROR(fcntl(ends[0], F_SETOWN, -other), ESRCH);
 		}
@@ -268,12 +330,269 @@ static void code(void) {
 	CHECK(munmap(before, PAGE) == 0);
 }
 
+// The C library has no mremap(2) of its own: the call it would make, whose
+// status is 0 with the mapping in `*moved`.
+static uint64_t remap(void *from, size_t size, size_t new_size, uint32_t flags, void *to,
+		void **moved) {
+	struct radix_address_space_remap_results results = {0};
+	uint64_t status = radix_address_space_remap(RADIX_STARTUP_SLOT_SPACE, (uint64_t)from, size,
+			new_size, flags, (uint64_t)to, &results);
+	*moved = (void *)results.address;
+	return status;
+}
+
+// Whether `remap` is refused as something that makes code.
+static bool is_refused(void *from, size_t size, size_t new_size, uint32_t flags) {
+	void *moved;
+	return is(remap(from, size, new_size, flags, NULL, &moved), RADIX_KERNEL_NOT_PERMITTED);
+}
+
+static bool is_busy(void) {
+	return is(radix_process_confine(SELF, 0), RADIX_KERNEL_BUSY);
+}
+
+// While what runs can still be written another way, it is not confined.
+static void another_way_to_write(void) {
+	pid_t child = check_fork();
+	if(!child) {
+		int file = memfd_create("alias", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+		CHECK(file >= 0 && write(file, CODE, sizeof(CODE)) == sizeof(CODE));
+		void *shared = mmap(NULL, PAGE, PROT_READ | PROT_EXEC, MAP_SHARED, file, 0);
+		CHECK(shared != MAP_FAILED);
+		CHECK(is_busy());
+		// Nothing changed.
+		pid_t other = check_fork();
+		if(!other)
+			check_exit_child();
+		CHECK_CHILD(other);
+		// Once nobody can write it, it may run. A seal that lets who maps
+		// it go on writing is not enough.
+		CHECK(munmap(shared, PAGE) == 0);
+		CHECK(fcntl(file, F_ADD_SEALS, F_SEAL_FUTURE_WRITE) == 0);
+		shared = mmap(NULL, PAGE, PROT_READ | PROT_EXEC, MAP_SHARED, file, 0);
+		CHECK(shared != MAP_FAILED);
+		CHECK(is_busy());
+		CHECK(munmap(shared, PAGE) == 0);
+		CHECK(fcntl(file, F_ADD_SEALS, F_SEAL_WRITE) == 0);
+		shared = mmap(NULL, PAGE, PROT_READ | PROT_EXEC, MAP_SHARED, file, 0);
+		CHECK(shared != MAP_FAILED);
+		confine(0);
+		CHECK(((int (*)(void))shared)() == 42);
+		CHECK_ERROR(write(file, CODE, 1), EPERM);
+		CHECK(is_refused(shared, 0, PAGE, RADIX_REMAP_FLAGS_MAY_MOVE));
+		check_exit_child();
+	}
+	CHECK_CHILD(child);
+}
+
+// What runs may move, and shrink, and neither grow nor be mapped twice.
+static void growth(void) {
+	int file = memfd_create("growth", MFD_CLOEXEC);
+	CHECK(file >= 0 && ftruncate(file, 4 * PAGE) == 0);
+	for(int private = 0; private < 2; private++) {
+		pid_t child = check_fork();
+		if(!child) {
+			int how = private ? MAP_PRIVATE : MAP_SHARED;
+			char *page = mmap(NULL, 2 * PAGE, PROT_READ | PROT_EXEC, how, file, 0);
+			CHECK(page != MAP_FAILED);
+			if(private) {
+				confine(0);
+				char *place = mmap(NULL, PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+				CHECK(place != MAP_FAILED);
+				void *moved;
+				CHECK(is_refused(page, 2 * PAGE, 3 * PAGE, RADIX_REMAP_FLAGS_MAY_MOVE));
+				CHECK(is_refused(page, 2 * PAGE, 3 * PAGE, 0));
+				CHECK(remap(page, 2 * PAGE, PAGE, 0, NULL, &moved) == 0 && moved == page);
+				CHECK(remap(page, PAGE, PAGE,
+						RADIX_REMAP_FLAGS_MAY_MOVE | RADIX_REMAP_FLAGS_FIXED, place, &moved) == 0);
+				CHECK(moved == place);
+				// What does not run grows as before.
+				char *data = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+						MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+				CHECK(data != MAP_FAILED);
+				CHECK(remap(data, PAGE, 2 * PAGE, RADIX_REMAP_FLAGS_MAY_MOVE, NULL, &moved) == 0);
+			} else {
+				CHECK(is_busy());
+			}
+			check_exit_child();
+		}
+		CHECK_CHILD(child);
+	}
+	CHECK(close(file) == 0);
+}
+
+// Lets the caller have memory that is writable and executable: a child of
+// its, which holds a capability to it, gives it memory.jit. Whether the
+// test holds what that takes, as the boot test's `--jit` has it.
+static bool take_jit(void) {
+	struct radix_capability_info_results info;
+	bool holds = !radix_capability_info(RADIX_STARTUP_SLOT_JIT, &info);
+	CHECK(holds && "the jit capability is held");
+	if(!holds)
+		return false;
+	name_itself();
+	pid_t child = check_fork();
+	if(!child) {
+		CHECK(radix_jit_allow(RADIX_STARTUP_SLOT_JIT, SPARE) == 0);
+		check_exit_child();
+	}
+	CHECK_CHILD(child);
+	CHECK(radix_capability_delete(SPARE) == 0);
+	return true;
+}
+
+#define BOTH (PROT_READ | PROT_WRITE | PROT_EXEC)
+
+static void *map_both(size_t size) {
+	return mmap(NULL, size, BOTH, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+}
+
+static void writable_code(void) {
+	pid_t child = check_fork();
+	if(!child) {
+		if(!take_jit())
+			check_exit_child();
+		// A page of three, which is a mapping of its own from then on.
+		char *pages = mmap(NULL, 3 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+				-1, 0);
+		CHECK(pages != MAP_FAILED && mprotect(pages + PAGE, PAGE, BOTH) == 0);
+		CHECK(is_busy());
+		char status[4096];
+		char path[64];
+		snprintf(path, sizeof(path), "/processes/%d/status", (int)getpid());
+		int file = open(path, O_RDONLY);
+		ssize_t length = read(file, status, sizeof(status) - 1);
+		CHECK(length > 0);
+		status[length > 0 ? length : 0] = '\0';
+		CHECK(strstr(status, "\nconfined: no\n"));
+		CHECK(close(file) == 0);
+		// To keep the making of code is to keep this too.
+		pid_t keeps = check_fork();
+		if(!keeps) {
+			confine(RADIX_CONFINE_FLAGS_KEEP_CODE);
+			void *more = map_both(PAGE);
+			CHECK(more != MAP_FAILED);
+			CHECK(is_busy());
+			check_exit_child();
+		}
+		CHECK_CHILD(keeps);
+		CHECK(mprotect(pages + PAGE, PAGE, PROT_READ | PROT_EXEC) == 0);
+		confine(0);
+		CHECK_ERROR(map_both(PAGE), EPERM);
+		CHECK_ERROR(mprotect(pages + PAGE, PAGE, BOTH), EPERM);
+		CHECK_ERROR(mprotect(pages, PAGE, BOTH), EPERM);
+		check_exit_child();
+	}
+	CHECK_CHILD(child);
+}
+
+static _Atomic int racing;
+
+static void *makes_writable_code(void *argument) {
+	(void)argument;
+	atomic_store(&racing, 1);
+	for(;;) {
+		void *page = map_both(PAGE);
+		if(page == MAP_FAILED)
+			break;
+		if(munmap(page, PAGE))
+			break;
+	}
+	return NULL;
+}
+
+// A thread that makes such pages all the while leaves none behind.
+static void race(void) {
+	for(int turn = 0; turn < 40; turn++) {
+		pid_t child = check_fork();
+		if(!child) {
+			if(!take_jit())
+				check_exit_child();
+			pthread_t thread;
+			CHECK(pthread_create(&thread, NULL, makes_writable_code, NULL) == 0);
+			while(!atomic_load(&racing))
+				sched_yield();
+			int tries = 0;
+			while(is_busy() && ++tries < 1000000)
+				;
+			CHECK(tries < 1000000);
+			// The thread's next page is refused, which ends it.
+			CHECK(pthread_join(thread, NULL) == 0);
+			// It holds the root still, and opens files by it.
+			char path[64];
+			snprintf(path, sizeof(path), "/processes/%d/maps", (int)getpid());
+			FILE *maps = fopen(path, "r");
+			CHECK(maps);
+			char line[512];
+			while(maps && fgets(line, sizeof(line), maps))
+				CHECK(!strstr(line, " rwx"));
+			check_exit_child();
+		}
+		CHECK_CHILD(child);
+	}
+}
+
+// Its controlling terminal shows what it writes; it neither changes it nor
+// signals its group by it.
+static void terminal(void) {
+	pid_t child = check_fork();
+	if(!child) {
+		CHECK(setsid() > 0);
+		int master = posix_openpt(O_RDWR | O_NOCTTY);
+		CHECK(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0);
+		int side = open(ptsname(master), O_RDWR);
+		CHECK(side >= 0 && tcgetpgrp(side) == getpgid(0));
+		struct winsize size = {.ws_row = 5, .ws_col = 6};
+		struct termios settings;
+		pid_t background = check_fork();
+		if(!background) {
+			// A background group of two, whose other member would stop too.
+			CHECK(setpgid(0, 0) == 0);
+			pid_t beside = check_fork();
+			if(!beside) {
+				for(;;)
+					pause();
+			}
+			pid_t reads = check_fork();
+			if(!reads) {
+				confine(0);
+				char got;
+				CHECK_ERROR(read(side, &got, 1), EIO);
+				check_exit_child();
+			}
+			CHECK_CHILD(reads);
+			int how;
+			CHECK(waitpid(beside, &how, WNOHANG | WUNTRACED) == 0);
+			CHECK(kill(beside, SIGKILL) == 0);
+			check_wait(beside);
+			check_exit_child();
+		}
+		CHECK_CHILD(background);
+		confine(0);
+		CHECK(isatty(side) && tcgetattr(side, &settings) == 0);
+		CHECK(write(side, "shown", 5) == 5);
+		char got[8];
+		CHECK(read(master, got, sizeof(got)) == 5);
+		CHECK_ERROR(ioctl(side, TIOCSWINSZ, &size), EPERM);
+		CHECK_ERROR(ioctl(master, TIOCSWINSZ, &size), EPERM);
+		CHECK_ERROR(tcsetattr(side, TCSANOW, &settings), EPERM);
+		CHECK_ERROR(tcsetpgrp(side, somebody), EPERM);
+		CHECK_ERROR(tcsetpgrp(side, NOBODY), EPERM);
+		CHECK_ERROR(tcgetpgrp(side), EPERM);
+		CHECK_ERROR(ioctl(side, TIOCNOTTY), EPERM);
+		check_exit_child();
+	}
+	CHECK_CHILD(child);
+}
+
 static void sockets(void) {
 	pid_t child = check_fork();
 	if(!child) {
 		confine(RADIX_CONFINE_FLAGS_KEEP_SOCKETS);
 		int stream = socket(AF_UNIX, SOCK_STREAM, 0);
 		CHECK(stream >= 0 && close(stream) == 0);
+		int datagrams = socket(AF_UNIX, SOCK_DGRAM, 0);
+		CHECK(datagrams >= 0 && close(datagrams) == 0);
 		CHECK_ERROR(fork(), EPERM);
 		// Less can be kept later, and never more.
 		confine(RADIX_CONFINE_FLAGS_KEEP_CODE);
@@ -323,9 +642,16 @@ int main(void) {
 	check_start("confine");
 	somebody = getpid();
 	RUN(refusals);
+	RUN(every_thread);
+	RUN(another_process);
 	RUN(what_is_left);
 	RUN(numbers);
 	RUN(code);
+	RUN(another_way_to_write);
+	RUN(growth);
+	RUN(writable_code);
+	RUN(race);
+	RUN(terminal);
 	RUN(sockets);
 	RUN(from_outside);
 	return check_end();

@@ -74,6 +74,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering
 use radix_abi::address_space::{ANONYMOUS_TOP, PAGE_SIZE};
 use radix_abi::capability::Rights as AbiRights;
 use radix_abi::errors::Kernel;
+use radix_abi::file::Seals;
 use radix_cap::CapError;
 use radix_hal::{MAX_CPUS, MapPageError, PageEdit, Smp, UserAccess, UserMode};
 use radix_ipc::range::user_pages;
@@ -300,6 +301,10 @@ pub struct SpaceObject {
     /// that the first write after a mark is cleared faults and marks it.
     /// Changed with the regions locked.
     tracking: AtomicBool,
+    /// Whether nothing in it may become executable any more
+    /// ([`SpaceObject::deny_new_code`]). Set and read with the regions
+    /// locked, and never cleared.
+    no_new_code: AtomicBool,
 }
 
 /// A region as `/processes/<n>/maps` shows it ([`SpaceObject::each_mapping`]).
@@ -473,6 +478,9 @@ pub struct FrameObject {
     /// they go back to the frame allocator with the last reference to it
     /// ([`FrameObject::owned`]).
     owned: bool,
+    /// Whether the kernel filled it and no capability names it
+    /// ([`FrameObject::kept`]), so that no program writes it.
+    kept: bool,
     /// Set when its last capability is gone; nothing maps it after.
     closed: AtomicBool,
     /// How many of its pages, from the first, are zero: all of them before
@@ -509,6 +517,7 @@ impl SpaceObject {
             stack: AtomicU64::new(0),
             unmoved: AtomicU64::new(0),
             tracking: AtomicBool::new(false),
+            no_new_code: AtomicBool::new(false),
         };
         let space = Arc::try_new_in(space, kmalloc()).ok()?;
         let mut spaces = SPACES.lock();
@@ -706,6 +715,56 @@ impl SpaceObject {
         self.stack.store(address, Ordering::Relaxed);
     }
 
+    /// Has nothing in it become executable from here on, however it is
+    /// asked, for a process that confined itself without `keep_code`
+    /// (ADR 1400). The regions stay locked from the look at them to the
+    /// change, so a mapping made meanwhile is seen or is refused.
+    ///
+    /// # Errors
+    ///
+    /// busy, and nothing changes, while what is executable could still be
+    /// written: a page that is writable too; shared memory that is not
+    /// sealed against writes, which another mapping, a descriptor or
+    /// another process may write; or a frame that is not the kernel's own.
+    pub fn deny_new_code(&self) -> Result<()> {
+        let regions = self.regions.lock();
+        let written = regions.iter().any(|region| {
+            let (access, sealed) = match &region.backing {
+                Backing::Anon(anon) => {
+                    let sealed = match &anon.shared {
+                        Some(pages) => pages.seals().contains(Seals::WRITE),
+                        None => anon.segment.is_none(),
+                    };
+                    (anon.access, sealed)
+                }
+                backing => {
+                    let kernels = matches!(backing, Backing::Frame(frame) if frame.kept);
+                    (Arch::query_page(&self.arch, region.start).map(|(_, access)| access), kernels)
+                }
+            };
+            access.is_some_and(|access| access.executes() && (access.writes() || !sealed))
+        });
+        if written {
+            return Err(error(Kernel::Busy));
+        }
+        self.no_new_code.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Whether [`deny_new_code`](Self::deny_new_code) was called.
+    pub fn denies_new_code(&self) -> bool {
+        self.no_new_code.load(Ordering::Acquire)
+    }
+
+    /// Fails with not_permitted if `access` would make memory of it
+    /// executable and it takes no new code. With the regions locked.
+    fn check_new_code(&self, access: Option<UserAccess>) -> Result<()> {
+        if self.denies_new_code() && access.is_some_and(UserAccess::executes) {
+            return Err(error(Kernel::NotPermitted));
+        }
+        Ok(())
+    }
+
     /// Calls `each` with each of its regions, lowest first, as
     /// `/processes/<n>/maps` shows them (Linux's `/proc/<n>/maps`). The
     /// regions stay locked meanwhile: `each` only writes text.
@@ -773,6 +832,7 @@ impl SpaceObject {
         access: UserAccess,
     ) -> Result<()> {
         let end = user_pages(start, pages).ok_or(error(Kernel::InvalidArgument))?;
+        self.check_new_code(Some(access))?;
         if overlaps(regions, start, end) {
             return Err(error(Kernel::AlreadyMapped));
         }
@@ -1076,12 +1136,19 @@ impl FrameObject {
     /// A frame for the `pages` pages from `phys`, which are not zeroed yet:
     /// [`FrameObject::zero`] does that, and nothing maps the frame before.
     pub fn new(phys: u64, pages: u64) -> Option<FrameRef> {
+        FrameObject::made(phys, pages, false, false)
+    }
+
+    /// The frame that [`new`](Self::new), [`kept`](Self::kept) and
+    /// [`owned`](Self::owned) give: a kept one is not zeroed.
+    fn made(phys: u64, pages: u64, kept: bool, owned: bool) -> Option<FrameRef> {
         let frame = FrameObject {
             phys,
             pages,
-            owned: false,
+            owned,
+            kept,
             closed: AtomicBool::new(false),
-            zeroed: AtomicU64::new(0),
+            zeroed: AtomicU64::new(if kept { pages } else { 0 }),
             zeroing: Mutex::new(()),
             spaces: Mutex::new(Vec::new_in(kmalloc())),
         };
@@ -1093,9 +1160,7 @@ impl FrameObject {
     /// every program maps. It is never zeroed, and never closed, as no
     /// capability names it.
     pub fn kept(phys: u64, pages: u64) -> Option<FrameRef> {
-        let frame = FrameObject::new(phys, pages)?;
-        frame.zeroed.store(pages, Ordering::Release);
-        Some(frame)
+        FrameObject::made(phys, pages, true, false)
     }
 
     /// A frame for the page at `phys`, which the kernel allocated from the
@@ -1106,16 +1171,7 @@ impl FrameObject {
     /// let go of its region. `None` if there is no memory for the object,
     /// and then the page has gone back already.
     pub fn owned(phys: u64) -> Option<FrameRef> {
-        let frame = FrameObject {
-            phys,
-            pages: 1,
-            owned: true,
-            closed: AtomicBool::new(false),
-            zeroed: AtomicU64::new(1),
-            zeroing: Mutex::new(()),
-            spaces: Mutex::new(Vec::new_in(kmalloc())),
-        };
-        Arc::try_new_in(frame, kmalloc()).ok()
+        FrameObject::made(phys, 1, true, true)
     }
 
     /// Whether its page is the kernel's own ([`FrameObject::owned`]).

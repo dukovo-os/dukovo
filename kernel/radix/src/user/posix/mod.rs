@@ -643,6 +643,7 @@ fn sees(me: &ProcessObject, pid: u64) -> Result<()> {
 ///
 /// no_such_process if no process has the number.
 pub(crate) fn find_any_process(me: &ProcessRef, pid: u64) -> Result<ProcessRef> {
+    sees(me, pid)?;
     find_process(me, pid).or_else(|err| crate::user::objects::process_by_number(pid).ok_or(err))
 }
 

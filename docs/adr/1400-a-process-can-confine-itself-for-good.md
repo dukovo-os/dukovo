@@ -37,11 +37,23 @@ run later, which every dynamic linker does.
   side or the other. The list is plain data in `radix_posix::confine`.
 - **The numbers of other processes tell it nothing.** Where an allowed method
   takes a number, any but its own and its threads' fails as for a process that
-  is not there. That includes the owner of a file, whom the kernel signals.
-- **A capability to another process is of no use to it**, should it be sent
-  one.
-- **It makes no code**, unless it says `keep_code`: no memory of any kind
-  becomes executable any more. What is executable stays so.
+  is not there. That includes the owner of a file. Methods of other
+  interfaces that report who did something, as the holder of a file's lock or
+  the sender of a datagram, still do.
+- **The methods of radix-process(2) on another process are refused**, should
+  it be sent a capability to one. A few methods of other interfaces take a
+  process as an argument (radix-jit(2)'s `allow`, radix-resource-domain(2)'s
+  `set_server`); each needs a second capability that no program holds by
+  chance.
+- **It makes no code**, unless it says `keep_code`. The address space itself
+  refuses, under the lock that every mapping takes, so that no thread's call
+  slips between the look at what is there and the change. `confine` fails while
+  something executable can still be written: a page that is writable too, shared
+  memory that is not sealed, a frame. What is executable stays so, and neither
+  grows nor is mapped twice.
+- **A terminal is for reading and writing.** Its other requests signal the
+  processes of a session, move them or tell their numbers. They are refused,
+  and job control stops nobody for it.
 - **It makes no sockets**, unless it says `keep_sockets`, for a process that
   speaks to the network.
 - **It never gets looser.** There is no method that takes it away, a second
@@ -70,5 +82,12 @@ run later, which every dynamic linker does.
 - One load and a comparison are added to the methods of radix-process(2) other
   than `poll`, whose way in is its own and which stays allowed.
 - A program that confines itself must have done all that needs the refused
-  methods, and has no children afterwards.
+  methods, and has no children afterwards. It does so with one thread, or none
+  that forks: a child whose fork another thread was in is confined too if the
+  fork sees it, and else is not.
+- Pages of a private mapping are read from their file when they are first
+  touched. A program that holds a file it runs with the write right could write
+  code there, so it must not.
+- Spark's command line has `--jit` beside `--firewall`, for the boot test of the
+  busy answer.
 - The interface is version 22.

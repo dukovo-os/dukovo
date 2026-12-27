@@ -744,6 +744,17 @@ impl Tty {
             Ok(0)
         };
         let process = &user.process;
+        // A terminal that a confined process holds is there to be read and
+        // written: the other requests signal processes, tell their numbers
+        // or change what they see (ADR 1400).
+        if process.confinement().confined()
+            && !matches!(
+                request,
+                abi::GET_ATTRIBUTES | abi::GET_WINDOW_SIZE | abi::READABLE | abi::DRAIN
+            )
+        {
+            return Err(Kernel::NotPermitted.status(0));
+        }
         match request {
             // A whole `struct termios`, or Linux's kernel one (its start).
             abi::GET_ATTRIBUTES => {

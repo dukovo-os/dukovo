@@ -1420,17 +1420,31 @@ interface process = 0x000a version 22 {
     /// processes: a number that is not its own or one of its threads'
     /// fails with no_such_process, whether or not a process has it, and so
     /// does making another the owner of a file (radix-file(2)'s `owner`).
+    /// A terminal it holds, it reads, writes and drains, and asks for its
+    /// settings and size: every other request of radix-terminal(2) fails
+    /// with not_permitted, and a read or write that job control would stop
+    /// its process group for fails with io.
     ///
-    /// Without `keep_code` it makes no memory executable any more, not even
-    /// what it could without memory.jit (radix-jit(2)): not_permitted. What
-    /// is executable stays so. While any page is writable and executable,
-    /// `confine` without `keep_code` fails with busy, and nothing changes.
+    /// Without `keep_code` nothing in its address space becomes executable
+    /// any more, not even what it could have made so without memory.jit
+    /// (radix-jit(2)), whoever asks: not_permitted. What is executable stays
+    /// so, may move or shrink, and neither grows nor is mapped twice. While
+    /// something executable could still be written, `confine` without
+    /// `keep_code` fails with busy, and nothing changes: a page that is
+    /// writable too, a frame, and shared memory whose file is not sealed
+    /// with `write` (radix-file(2)). A private mapping of a file reads a
+    /// page of it as the page is first touched, so a process must not hold
+    /// a file it runs with the write right.
     ///
     /// What it holds stays its own, and it can be sent more, by those who
-    /// mean it to have it; others reach it as before. Nothing takes the
-    /// confinement away, and a second call can only add to it: what either
-    /// refuses is refused. It holds for all threads once the call returns;
-    /// a call that another thread was in by then may still finish. It is in
+    /// mean it to have it; others reach it as before. What other
+    /// capabilities allow, they still do, a network capability its sockets
+    /// (radix-network(2)) and a domain capability its processes: it lets go
+    /// of those first. Nothing takes the confinement away, and a second
+    /// call can only add to it: what either refuses is refused. It holds
+    /// for all threads once the call returns; a call that another thread
+    /// was in by then may still finish, so it is best made while there is
+    /// one thread, or none that forks. It is in
     /// `/processes/<n>/status`, and a restored process has it again. Needs
     /// the control right on the caller's own process. (Since version 22,
     /// ADR 1400.)

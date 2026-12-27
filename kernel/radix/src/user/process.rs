@@ -73,7 +73,7 @@ use radix_abi::process::{
 use radix_cap::{Derivation, ObjectKind, Rights, SLOT_BYTES, SlotRef, SpaceId};
 use radix_checkpoint::process::ProcessRecord;
 use radix_checkpoint::{Writer, tags};
-use radix_hal::{UserAccess, UserMode};
+use radix_hal::UserMode;
 use radix_klog::info;
 use radix_mm::{Flags, HEAP, Kmalloc, PAGE_SIZE};
 use radix_posix::clocks::ClockOffsets;
@@ -1275,7 +1275,7 @@ impl ProcessObject {
     }
 
     /// Adds `more` to how it is confined.
-    fn tighten(&self, more: Confinement) {
+    pub fn tighten(&self, more: Confinement) {
         let mut was = self.confinement.load(Ordering::Acquire);
         loop {
             let old = Confinement::from_bits(was).unwrap_or(Confinement::new(false, false));
@@ -1301,13 +1301,7 @@ impl ProcessObject {
     /// another thread makes meanwhile is that thread's call finishing.
     pub fn confine(&self, keep_code: bool, keep_sockets: bool) -> Result<()> {
         if !keep_code && let Some(space) = self.space() {
-            let mut both = false;
-            space.each_mapping(&mut |mapping| {
-                both |= mapping.access == Some(UserAccess::ReadWriteExecute);
-            });
-            if both {
-                return Err(error(Kernel::Busy));
-            }
+            space.deny_new_code()?;
         }
         self.tighten(Confinement::new(keep_code, keep_sockets));
         Ok(())
@@ -1532,6 +1526,11 @@ impl ProcessObject {
             return Err(error(Kernel::Gone));
         }
         let space = process.space().ok_or(error(Kernel::Gone))?;
+        // A process restored as confined, and a child of one that confined
+        // itself while it forked, whose memory was mapped before.
+        if !process.confinement().makes_code() && !space.denies_new_code() {
+            space.deny_new_code()?;
+        }
         let signals = ThreadSignals::new(mask).ok_or(error(Kernel::NoMemory))?;
         let scheduling = posix::priority::inherited();
         let policy = scheduling.policy();

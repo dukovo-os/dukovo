@@ -148,6 +148,9 @@ pub fn fork_returning(
         let signals = user.signals.lock();
         (signals.mask, signals.stack)
     };
+    // As confined as its parent, which another thread may have confined
+    // since this call began (ADR 1400).
+    child.tighten(parent.confinement());
     let started = ProcessObject::start(
         &child,
         Start::Registers(regs),

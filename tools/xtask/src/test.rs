@@ -3902,7 +3902,7 @@ pub const CASES: &[Case] = &[
         about: "C programs on mlibc, a Rust std one and the ported utilities: fork, exec, signals, pipes, terminals, files, threads",
         firmware: Firmware::Uefi,
         media: Media::Usb,
-        cmdline: "lockdep -- --posix --network /system/tests/posix/run",
+        cmdline: "lockdep -- --posix --network --jit /system/tests/posix/run",
         cpus: 4,
         memory: "1G",
         reboot: false,

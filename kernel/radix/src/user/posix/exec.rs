@@ -891,6 +891,11 @@ fn replace_own(
     if me.should_stop() {
         return Err(super::signal::interrupted(super::signal::Restart::Never));
     }
+    // Another thread may have confined the process since this call began
+    // (ADR 1400); there is none now.
+    if process.confinement().confined() {
+        return Err(error(Kernel::NotPermitted));
+    }
     start.runs.note(process);
     // Its parent may no longer move it to another group (EACCES) once a
     // descriptor that closes on exec has closed, which a parent can wait
