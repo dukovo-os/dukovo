@@ -155,6 +155,7 @@ desktop-picture 300
 desktop-quick 300
 desktop-reader 69
 desktop-restart 55
+desktop-tour-text 900
 desktop-usb 330
 desktop-session 109
 desktop-start 300

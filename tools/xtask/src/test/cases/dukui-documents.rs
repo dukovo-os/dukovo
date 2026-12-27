@@ -163,7 +163,9 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     let built = crate::app::bundle(ctx, &app).map_err(|err| err.to_string())?;
     let bundle = folder.join(BUNDLE);
     std::fs::copy(&built, &bundle).map_err(|err| format!("copying {}: {err}", built.display()))?;
-    make_disk_of(ctx, disk, path, &PACKAGES, SCRIPT, &[bundle])
+    let mut extra = vec![bundle];
+    extra.extend(super::desktop_tour_text::files(ctx, &folder)?);
+    make_disk_of(ctx, disk, path, &PACKAGES, SCRIPT, &extra)
 }
 
 fn dukui_documents(vm: &mut Vm, case: &Case) -> Result<(), String> {
