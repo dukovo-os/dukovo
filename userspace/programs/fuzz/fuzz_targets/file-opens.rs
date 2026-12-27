@@ -91,8 +91,8 @@ fuzz_target!(|data: &[u8]| {
     // A type of the system's is no app's to bring, which bundled sees to.
     for own in brought.iter().filter(|own| system().by_type(&own.name.0).is_none()) {
         let types = system().opened_as_brought(&own.name.0, parent);
-        assert_eq!(types.first(), Some(&own.name.0));
-        assert_eq!(types.last().map(String::as_str), Some(ANYTHING));
+        assert_eq!(types.first().map(|name| &**name), Some(&*own.name.0));
+        assert_eq!(types.last().map(|name| &**name), Some(ANYTHING));
     }
     for opens in manifest.opens() {
         assert!(opens.launcher.is_some());
