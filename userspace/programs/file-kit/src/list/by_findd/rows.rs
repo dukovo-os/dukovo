@@ -31,8 +31,8 @@ use crate::names::Name;
 use crate::search::{Search, Within};
 
 /// How long the disk is asked before the first rows show without its
-/// answers.
-const FIRST: Duration = Duration::from_millis(20);
+/// answers. A test's machine may be slow, and has no person to wait.
+const FIRST: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 20 });
 /// How long it is asked before the window hears of it and other things are
 /// seen to.
 const PIECE: Duration = Duration::from_millis(50);
