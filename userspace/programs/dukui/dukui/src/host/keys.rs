@@ -29,12 +29,19 @@
 //! takes no input (section 20.3), so neither its shortcuts, its access
 //! keys nor DukUI's own commands that act on it (Undo, Redo, Quit) run,
 //! and its access keys do not show. The palette and the shortcuts window
-//! still open, and list what the keys reach there.
+//! still open, and list what the keys reach there. Nor does a key that was
+//! down as a dialog opened or closed do more by repeating: holding the
+//! shortcut that asks a question does not answer it, and holding the key by
+//! which a game's loop pauses does not go on from the pause.
 //!
 //! A widget that waits for the keys something is to have
 //! (`AnyWidget::holds_keys`) is before all of this: while it has the focus
 //! each key goes to it alone, whatever it does elsewhere, and the window
 //! server gives the window its own keys too.
+//!
+//! A game's view with the focus (`AnyWidget::captures`) comes before all of
+//! this too, but the window server keeps its keys, and F11 stays the
+//! window's.
 //!
 //! Escape first ends what the pointer drags, and does nothing else then.
 //! Else it hides the tooltip that shows, and is taken by that unless a
@@ -49,7 +56,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, WindowId};
+use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, TabAct, WindowId};
 
 use super::input::Lent;
 use super::windows::AppAsk;
@@ -85,6 +92,8 @@ pub(super) struct Keys {
     /// while they were held: their release goes to no widget, as the one
     /// with the focus now was not sent their press.
     pub(super) canceled: Vec<KeyCode>,
+    /// The key that went down last, the one that repeats, and what had it.
+    begun: Option<(KeyCode, Front)>,
     /// When the last key went, which a key canceled when the window lost
     /// the keyboard, or the widget the focus, is stamped with.
     pub(super) last: Duration,
@@ -103,6 +112,15 @@ pub(super) struct Keys {
     /// The window or surface whose focused widget has the desktop's keys
     /// too, as the platform was last told.
     pub(super) held_in: Option<WindowId>,
+}
+
+/// What has the keys before the rest of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Front {
+    /// The modal dialog that is open, by its number.
+    dialog: Option<u64>,
+    /// Whether a game's view takes the key before the window does.
+    game: bool,
 }
 
 /// What a key reaches.
@@ -133,10 +151,15 @@ pub(super) enum Own {
     FullScreen,
     /// Offered once a newer version is installed.
     Restart,
+    NewTab,
+    ShowNextTab,
+    ShowPreviousTab,
+    MoveTab,
+    MergeWindows,
 }
 
 impl Own {
-    const ALL: [(Own, &'static str); 11] = [
+    const ALL: [(Own, &'static str); 16] = [
         (Own::Undo, "edit.undo"),
         (Own::Redo, "edit.redo"),
         (Own::Palette, keymap::PALETTE),
@@ -148,6 +171,11 @@ impl Own {
         (Own::Close, "app.close"),
         (Own::FullScreen, "view.full-screen"),
         (Own::Restart, "app.restart"),
+        (Own::NewTab, "window.new-tab"),
+        (Own::ShowNextTab, "window.show-next-tab"),
+        (Own::ShowPreviousTab, "window.show-previous-tab"),
+        (Own::MoveTab, "window.move-tab-to-new-window"),
+        (Own::MergeWindows, "window.merge-all-windows"),
     ];
 
     /// The ID of the command in the keymap.
@@ -165,8 +193,20 @@ pub(super) struct Reachable {
 impl Keys {
     /// Whether the press of `key` was used before, so that this event of it
     /// goes nowhere. A key a sequence took is its own until it comes up, the
-    /// palette it may have opened notwithstanding.
-    fn is_spent(&mut self, key: &PlatformKey, code: KeyCode) -> bool {
+    /// palette it may have opened notwithstanding, and one that was down as
+    /// a modal dialog opened or closed, or as a game's view lost the keyboard
+    /// that had taken it, does not repeat in what came: `front` has the keys
+    /// now.
+    fn is_spent(&mut self, key: &PlatformKey, code: KeyCode, front: Front) -> bool {
+        if key.pressed && !key.repeat {
+            self.begun = Some((code, front));
+        } else if key.pressed
+            && let Some((begun, had)) = self.begun
+            && begun == code
+            && (had.dialog != front.dialog || (had.game && !front.game))
+        {
+            return true;
+        }
         if let Some(at) = self.taken.iter().position(|taken| *taken == code) {
             if !key.pressed {
                 self.taken.swap_remove(at);
@@ -192,7 +232,7 @@ impl WindowHost {
         let escape = key.pressed && key.key == Key::Named(Named::Escape);
         if escape {
             let event = Event::from_platform_key(key, self.keys.down.clone());
-            if self.drag_escape(app) || self.held_escape(app, &event) {
+            if self.drag_escape(app) || self.cancel_pan(app) || self.held_escape(app, &event) {
                 return;
             }
         }
@@ -204,6 +244,9 @@ impl WindowHost {
         self.keys.last = key.time;
         self.keys.used |= key.pressed;
         let code = KeyCode::from_evdev(key.code);
+        // The release of a key that was canceled when the window lost the
+        // keyboard, let go after it has it again.
+        let stray = !key.pressed && !self.keys.down.contains(code);
         if key.pressed {
             self.keys.down.press(code);
         } else {
@@ -211,6 +254,12 @@ impl WindowHost {
         }
         if self.tree.focus_holds_keys() {
             self.held_key(app, key, code);
+            return;
+        }
+        if self.tree.focus_captures(code) {
+            if !stray {
+                self.captured_key(app, key, code);
+            }
             return;
         }
         let alt =
@@ -230,7 +279,7 @@ impl WindowHost {
         if self.menu_bar_key(app, key, code) {
             return;
         }
-        if self.keys.is_spent(key, code) {
+        if self.keys.is_spent(key, code, self.front(false)) {
             return;
         }
         if self.palette_key(app, key) || self.emoji_key(app, key) {
@@ -252,6 +301,7 @@ impl WindowHost {
         let begins = key.pressed && !is_modifier(&key.key);
         if begins {
             self.tip_typed(app);
+            self.let_lists_go(self.tree.focus().map(<[usize]>::to_vec).as_deref());
         }
         let plain = !(key.modifiers.control || key.modifiers.alt || key.modifiers.logo);
         if key.pressed
@@ -294,6 +344,12 @@ impl WindowHost {
             self.escape_surface(app);
             return;
         }
+        // An Escape for a part of the window, before the window's own.
+        if escape && let Some(part) = self.tree.escape_command() {
+            self.take_sent_key(app, code);
+            self.send(app, &[part]);
+            return;
+        }
         // An Escape nothing else took leaves full screen (section 7.3).
         if escape && self.full_screen {
             self.take_sent_key(app, code);
@@ -325,6 +381,7 @@ impl WindowHost {
         let types_first =
             !(held.control || held.alt || held.logo) && self.tree.focused_text_input().is_some();
         let taken = (types_first && self.typed(app, key))
+            || self.part_key(app, key, code)
             || self.shortcut(app, key)
             || (!types_first && self.typed(app, key))
             || self.access_key(app, key)
@@ -339,7 +396,7 @@ impl WindowHost {
     /// waits no longer by then.
     fn held_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey, code: KeyCode) {
         self.keys.alt_alone = false;
-        if self.keys.is_spent(key, code) {
+        if self.keys.is_spent(key, code, self.front(false)) {
             return;
         }
         if key.pressed && !key.repeat && !is_modifier(&key.key) {
@@ -348,6 +405,23 @@ impl WindowHost {
         let event = Event::from_platform_key(key, self.keys.down.clone());
         let dispatched = self.tree.deliver_focused(&event);
         self.send(app, &dispatched.sent);
+    }
+
+    /// Sends `key` to the focused widget alone, a game's view, which takes it
+    /// before the window does and hears of its release too.
+    fn captured_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey, code: KeyCode) {
+        self.keys.alt_alone = false;
+        if self.keys.is_spent(key, code, self.front(true)) {
+            return;
+        }
+        let event = Event::from_platform_key(key, self.keys.down.clone());
+        let dispatched = self.tree.deliver_focused(&event);
+        self.send(app, &dispatched.sent);
+    }
+
+    /// What has the keys now, a `game`'s view or not.
+    fn front(&self, game: bool) -> Front {
+        Front { dialog: self.surfaces.modal_dialog(), game }
     }
 
     /// Tells the platform whether the widget with the focus holds every key,
@@ -430,13 +504,14 @@ impl WindowHost {
     /// presses. Two buttons of one command share the command's key.
     pub(super) fn assign_access_keys(&mut self, view: &Node) {
         let mut buttons = access_keys::buttons(view);
-        // A key never presses a button the person cannot see, nor one in
-        // a window a modal dialog or a menu keeps the keys from.
+        // A key never presses a button the person cannot see, nor one that
+        // a modal dialog, a menu or a cover keeps the keys from.
         let tree = &self.tree;
         let scope = self.surfaces.key_scope();
         buttons.retain(|(path, _)| {
             scope.is_none_or(|scope| path.first() == Some(&scope))
                 && (0..=path.len()).all(|depth| shown(tree, &path[..depth]))
+                && !tree.is_covered(path)
         });
         let mut seen = Vec::new();
         buttons.retain(|(_, act)| {
@@ -521,8 +596,11 @@ impl WindowHost {
     /// and so does a dead key's accent waiting for its letter; the access
     /// keys Alt showed go, and Alt let go elsewhere opens no menu.
     pub(super) fn keyboard_left<P: Platform>(&mut self, app: &mut Common<P>) {
+        self.keyboard.left();
+        self.cancel_pan(app);
         self.keys.pending = None;
         self.keys.alt_alone = false;
+        self.pointer_lock.person_left();
         if matches!(self.pointer.lent, Lent::Used(_)) {
             self.pointer.lent = Lent::No;
         }
@@ -588,6 +666,28 @@ impl WindowHost {
             self.send(app, &sent);
         }
         self.keys.taken.push(code);
+    }
+
+    /// Sends the command of the part of the window that hears the key at
+    /// `code` for an action of a game. Returns whether there is one, which
+    /// has the key until it comes up, so holding it sends one command, and
+    /// none when it went down before the part was there to hear it.
+    fn part_key<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        key: &PlatformKey,
+        code: KeyCode,
+    ) -> bool {
+        let held = key.modifiers;
+        if held.control || held.alt || held.logo {
+            return false;
+        }
+        let Some(part) = self.tree.key_command(code) else { return false };
+        self.take_sent_key(app, code);
+        if !key.repeat {
+            self.send(app, &[part]);
+        }
+        true
     }
 
     /// Runs the nearest command whose shortcut `key` is, or keeps `key` as
@@ -785,6 +885,10 @@ impl WindowHost {
                 Own::NewWindow => scope.is_none() && app.new_window,
                 Own::Preferences => scope.is_none() && app.preferences,
                 Own::Restart => scope.is_none() && app.notices.installed(),
+                Own::NewTab => scope.is_none() && self.tabs.makes(),
+                Own::ShowNextTab | Own::ShowPreviousTab | Own::MoveTab | Own::MergeWindows => {
+                    scope.is_none() && self.tabs.may_share(app.new_window)
+                }
                 Own::Undo | Own::Redo | Own::Quit | Own::About | Own::Close | Own::FullScreen => {
                     scope.is_none()
                 }
@@ -830,6 +934,7 @@ impl WindowHost {
                     self.send_to(app, to, command);
                 }
             }
+            Reached::Own(own) if self.refused(&self.tabs.state_of(own)) => {}
             Reached::Own(Own::Undo) => self.replay(app, false),
             Reached::Own(Own::Redo) => self.replay(app, true),
             Reached::Own(Own::Palette) => self.open_palette(app),
@@ -841,6 +946,11 @@ impl WindowHost {
             Reached::Own(Own::Close) => self.ask_close(app),
             Reached::Own(Own::FullScreen) => self.toggle_full_screen(app),
             Reached::Own(Own::Restart) => app.asks.push(AppAsk::Restart),
+            Reached::Own(Own::NewTab) => app.asks.push(AppAsk::NewTab(self.public)),
+            Reached::Own(Own::ShowNextTab) => self.act_on_tabs(app, TabAct::ShowNext),
+            Reached::Own(Own::ShowPreviousTab) => self.act_on_tabs(app, TabAct::ShowPrevious),
+            Reached::Own(Own::MoveTab) => self.act_on_tabs(app, TabAct::MoveOut),
+            Reached::Own(Own::MergeWindows) => self.act_on_tabs(app, TabAct::MergeAll),
         }
     }
 
@@ -889,6 +999,15 @@ impl WindowHost {
             .into_iter()
             .map(|step| env.text(&Text::message(id).arg("step", step_name(env, step))))
             .collect()
+    }
+
+    /// Whether Undo can run, or Redo when `redo`: while there is a step.
+    pub(crate) fn undo_state<P: Platform>(&self, app: &Common<P>, redo: bool) -> CommandState {
+        if app.runtime.steps(Some(self.root), redo).is_empty() {
+            CommandState::unavailable(crate::text::nothing_to_undo(redo))
+        } else {
+            CommandState::available()
+        }
     }
 
     /// What the Undo item reads, or the Redo item when `redo`: the next
@@ -944,6 +1063,9 @@ impl WindowHost {
     pub(super) fn focus_step(&self, key: &PlatformKey) -> Option<Step> {
         let shift = key.modifiers.shift;
         match &key.key {
+            Key::Named(Named::F(6)) if self.tree.focus_keeps_tab() => {
+                Some(if shift { Step::Previous } else { Step::Next })
+            }
             Key::Named(Named::Tab) => Some(if shift { Step::Previous } else { Step::Next }),
             Key::Named(_) if shift => None,
             Key::Named(Named::Right) => self.tree.arrow_step(true, true),
@@ -1008,6 +1130,13 @@ fn keyed_state<P: Platform>(
 pub(super) fn step_name(env: &crate::window_tree::env::Env, step: StepName<'_>) -> String {
     let StepName { lead, edit, by } = step;
     let name = match edit {
+        // What an editor of code does to whole lines is a command's, whose
+        // name says it.
+        Some(EditKind::Format(standard))
+            if lead.attributes().internal && names_its_edit(standard) =>
+        {
+            env.label(&standard)
+        }
         Some(kind) if lead.attributes().internal => {
             env.text(&Text::message(format!("dukui-undo-edit-{}", edit_key(kind))))
         }
@@ -1019,6 +1148,20 @@ pub(super) fn step_name(env: &crate::window_tree::env::Env, step: StepName<'_>) 
         }
         None => name,
     }
+}
+
+/// Whether the edit `standard` makes is named after it.
+fn names_its_edit(standard: Standard) -> bool {
+    matches!(
+        standard,
+        Standard::Duplicate
+            | Standard::Indent
+            | Standard::Outdent
+            | Standard::MoveLineUp
+            | Standard::MoveLineDown
+            | Standard::DeleteLine
+            | Standard::ToggleComment
+    )
 }
 
 /// The name a step of `kind` has among the `dukui-undo-edit-*` messages:
@@ -1137,6 +1280,9 @@ fn shown_rest(
     }
     if !focus.starts_with(path) {
         held_by(node, path, into);
+    }
+    if node.modifiers.still {
+        return;
     }
     for (index, child) in node.children.iter().enumerate() {
         path.push(index);

@@ -15,12 +15,15 @@
 //! window's buffer, is sealed against every other writer before its
 //! descriptor goes, and mapped as a [`SealedMapping`]; [`rows`] writes
 //! into one without reading each cache line first (ADR 1079).
+//!
+//! And what a program freed: [`give_back_freed`] leaves none of it with the
+//! C library (ADR 1342).
 
 pub mod rows;
 
 use std::cell::Cell;
 use std::fs::File;
-use std::io;
+use std::io::{self, Seek, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::ptr::NonNull;
 #[cfg(not(target_os = "radix"))]
@@ -363,6 +366,26 @@ impl MemoryFile {
         Ok(OwnedFd::from(self.file))
     }
 
+    /// A memory file that holds `parts`, one after another, to hand to
+    /// another program that reads it from its start. Nobody can change its
+    /// bytes or its length, so the one that has it takes no more memory at
+    /// this program's cost.
+    ///
+    /// # Errors
+    ///
+    /// As [`MemoryFile::new`]; what write(2) fails with, ENOSPC when the
+    /// system has no room; what fcntl(2)'s F_ADD_SEALS fails with.
+    pub fn sealed_with<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> io::Result<OwnedFd> {
+        let mut file = MemoryFile::new()?.file;
+        for part in parts {
+            file.write_all(part)?;
+        }
+        file.rewind()?;
+        let seals = libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+        seal(&file, seals | libc::F_SEAL_SEAL)?;
+        Ok(OwnedFd::from(file))
+    }
+
     /// Maps its first `len` bytes, as [`MemoryFile::map`] does, and
     /// gives its descriptor as well, as [`MemoryFile::into_fd`] does:
     /// for a program that changes what a library drew in the pages
@@ -402,14 +425,17 @@ impl MemoryFile {
     pub fn seal_and_give(mut self, len: usize) -> io::Result<(SealedMapping, OwnedFd)> {
         let mapping = self.map(len)?;
         let seals = SEAL_FUTURE_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
-        // SAFETY: F_ADD_SEALS reads its third argument as an int and
-        // touches no memory of the process; the descriptor is the file's
-        // own, open while `self` is.
-        if unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_ADD_SEALS, seals) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
+        seal(&self.file, seals)?;
         Ok((SealedMapping(mapping), OwnedFd::from(self.file)))
     }
+}
+
+/// Adds `seals` to `file`, which nobody can take off again.
+fn seal(file: &File, seals: libc::c_int) -> io::Result<()> {
+    // SAFETY: F_ADD_SEALS reads its third argument as an int and touches no
+    // memory of the process; the descriptor is open while it is borrowed.
+    crate::checked(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) })?;
+    Ok(())
 }
 
 /// The seal that refuses every way to write a file's pages made after
@@ -592,6 +618,20 @@ impl SealedMapping {
     }
 }
 
+// SAFETY: this is the C library's function as malloc.h declares it, in glibc
+// and in mlibc alike. It may be called on any thread at any time.
+unsafe extern "C" {
+    safe fn malloc_trim(pad: usize) -> libc::c_int;
+}
+
+/// Gives the system the memory that the C library keeps of what was freed,
+/// for the next that is asked for. For a program that did much and comes to
+/// rest, as a service does between two requests: what it takes next costs a
+/// page fault for each page again.
+pub fn give_back_freed() {
+    let _ = malloc_trim(0);
+}
+
 /// Copies `from` into `to` with `rep movsb`, as the kernel's memory
 /// benchmark copies, so that the two measure the same instruction.
 ///
@@ -637,6 +677,26 @@ mod tests {
         mapping.protect(Access::ReadWrite).unwrap();
         assert_eq!(mapping.bytes_mut().unwrap()[4097], 7);
         assert!(Mapping::anonymous(0).is_err());
+    }
+
+    /// The memory of this process's own, in KiB, that holds what was written.
+    fn written() -> u64 {
+        let all = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+        let line = all.lines().find_map(|line| line.strip_prefix("Anonymous:")).unwrap();
+        line.trim().trim_end_matches(" kB").parse().unwrap()
+    }
+
+    #[test]
+    fn memory_that_was_freed_goes_back_once_that_is_asked_for() {
+        // Blocks of 32 KiB are cut from the heap: each is held there by the
+        // small one after it.
+        let blocks: Vec<_> = (0..2_000).map(|_| (vec![1_u8; 32 << 10], Box::new(1_u8))).collect();
+        let all = written();
+        let held: Vec<_> = blocks.into_iter().map(|(_, small)| small).collect();
+        give_back_freed();
+        let left = written();
+        assert!(left + (40 << 10) < all, "{left} KiB of {all} KiB are left");
+        drop(held);
     }
 
     #[test]
@@ -750,6 +810,21 @@ mod tests {
         }
         let (reads, _writes) = io::pipe().unwrap();
         assert!(!is_sealed(reads.as_fd()), "a pipe takes no seals");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_sealed_with_its_text_is_read_and_never_changed() {
+        use std::io::Read;
+        let mut file = File::from(MemoryFile::sealed_with([&b"ab"[..], b"", b"c"]).unwrap());
+        let refused = |result: io::Result<()>| result.unwrap_err().raw_os_error();
+        assert_eq!(refused(file.set_len(1 << 30)), Some(libc::EPERM));
+        assert_eq!(refused(file.set_len(0)), Some(libc::EPERM));
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "abc");
+        assert_eq!(refused(file.write_all(b"d")), Some(libc::EPERM));
+        assert!(is_sealed(file.as_fd()));
     }
 
     #[cfg(target_os = "linux")]

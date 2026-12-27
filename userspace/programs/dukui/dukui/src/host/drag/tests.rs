@@ -236,14 +236,22 @@ fn the_modifiers_propose_copy_move_and_link_within_what_both_sides_allow() {
         shift,
         ..dukui_platform::Modifiers::default()
     };
-    assert_eq!(propose(held(false, false), &all, &all), Some(DropOperation::Move));
-    assert_eq!(propose(held(true, false), &all, &all), Some(DropOperation::Copy));
-    assert_eq!(propose(held(false, true), &all, &all), Some(DropOperation::Move));
-    assert_eq!(propose(held(true, true), &all, &all), Some(DropOperation::Link));
+    assert_eq!(propose(held(false, false), (&all, false), &all), Some(DropOperation::Move));
+    assert_eq!(propose(held(true, false), (&all, false), &all), Some(DropOperation::Copy));
+    assert_eq!(propose(held(false, true), (&all, false), &all), Some(DropOperation::Move));
+    assert_eq!(propose(held(true, true), (&all, false), &all), Some(DropOperation::Link));
     let copies = [DropOperation::Copy];
-    assert_eq!(propose(held(false, false), &all, &copies), Some(DropOperation::Copy));
-    assert_eq!(propose(held(false, true), &copies, &all), None, "a move the source refuses");
-    assert_eq!(propose(held(true, true), &all, &[DropOperation::Move]), None);
+    assert_eq!(propose(held(false, false), (&all, false), &copies), Some(DropOperation::Copy));
+    assert_eq!(
+        propose(held(false, true), (&copies, false), &all),
+        None,
+        "a move the source refuses"
+    );
+    assert_eq!(propose(held(true, true), (&all, false), &[DropOperation::Move]), None);
+    let brought = |held, source: &[DropOperation]| propose(held, (source, true), &all);
+    assert_eq!(brought(held(false, false), &all), Some(DropOperation::Copy), "another program's");
+    assert_eq!(brought(held(false, true), &all), Some(DropOperation::Move));
+    assert_eq!(brought(held(false, false), &[DropOperation::Move]), Some(DropOperation::Move));
 }
 
 #[test]

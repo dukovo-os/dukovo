@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dukui_platform::{Event as PlatformEvent, KeyEvent, Named, Role as Shell, WindowId};
-use dukui_render::geometry::Size;
+use dukui_render::geometry::{Rect, Size, Vector};
 use dukui_render::golden;
 use dukui_render::tiles::{CallingThread, Renderer};
 
@@ -276,6 +276,23 @@ fn a_popup_opens_in_a_modal_dialog_placed_against_it_and_takes_a_press() {
 }
 
 #[test]
+fn a_picture_has_a_dialog_and_its_popup_in_the_middle_of_the_window_s_upper_edge() {
+    let mut app = behind(true);
+    app.resize(600, 400);
+    app.click(Role::Button, "Inner");
+    app.show();
+    let shown = app.engine().host.shown();
+    let places = |scenes: Vec<(_, Rect)>| scenes.into_iter().map(|(_, place)| place);
+    let from_corner: Vec<Rect> = places(shown.surface_scenes()).collect();
+    let hung: Vec<Rect> = places(shown.hung_scenes()).collect();
+    let across = ((600.0 - from_corner[0].width()) / 2.0).trunc();
+    assert!(across > 0.0 && hung.len() == 2, "{hung:?}");
+    for (hung, from_corner) in hung.iter().zip(from_corner) {
+        assert_eq!(hung.origin, from_corner.origin + Vector::new(across, 0.0));
+    }
+}
+
+#[test]
 fn a_shortcut_of_the_window_behind_a_modal_dialog_does_not_run() {
     let mut app = behind(true);
     app.press("Ctrl+S");
@@ -283,6 +300,52 @@ fn a_shortcut_of_the_window_behind_a_modal_dialog_does_not_run() {
     app.click(Role::Button, "Done");
     app.press("Ctrl+S");
     assert_eq!(ran(), ["modal.done", "modal.save"], "it runs once the dialog closed");
+}
+
+/// A window that asks before it saves, with the same command as the yes.
+struct Sure {
+    asking: bool,
+}
+
+impl Component for Sure {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let asked = self
+            .asking
+            .then(|| dialog(text(Text::verbatim("Sure?"))).button(Cmd::Save).on_cancel(Cmd::Keep));
+        col![button(Cmd::Save)].dialog(asked)
+    }
+
+    fn run(&mut self, command: Cmd, _cx: &mut Cx<Sure>) {
+        record(&command);
+        self.asking = command == Cmd::Save && !self.asking;
+    }
+}
+
+#[test]
+fn a_key_held_as_a_dialog_opens_does_not_answer_it() {
+    reset();
+    let mut app = TestApp::showing(Sure { asking: false });
+    for keys in ["Ctrl+S", "Enter", "Space"] {
+        app.press("Tab");
+        app.hold(keys, 3);
+        assert_eq!(ran(), ["modal.save"], "{keys} was held, and only asked");
+        app.press("Ctrl+S");
+        assert_eq!(ran(), ["modal.save", "modal.save"], "pressed anew it is the answer");
+        reset();
+    }
+}
+
+#[test]
+fn a_key_held_as_a_dialog_closes_does_nothing_in_the_window_behind_it() {
+    reset();
+    let mut app = TestApp::showing(Sure { asking: true });
+    app.show();
+    app.hold("Ctrl+S", 3);
+    assert_eq!(ran(), ["modal.save"]);
+    app.hold("Ctrl+S", 0);
+    assert_eq!(ran(), ["modal.save", "modal.save"]);
 }
 
 #[test]
@@ -695,7 +758,9 @@ impl Component for Two {
     type Command = Cmd;
 
     fn view(&self) -> Element<Cmd> {
-        let one = button(Cmd::Keep).context_menu(crate::context_menu![menu::item(Cmd::Pick)]);
+        let one = button(Cmd::Keep)
+            .tooltip(Text::verbatim("Keeps the notes"))
+            .context_menu(crate::context_menu![menu::item(Cmd::Pick)]);
         // The menu does not reach the other.
         crate::row![one, button(Cmd::Save)].spacing(400.0).into_element()
     }

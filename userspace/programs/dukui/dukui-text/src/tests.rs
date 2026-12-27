@@ -9,12 +9,14 @@ use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::painter::Painter;
+use dukui_render::paper::Part;
 use dukui_render::scene::Scene;
 use dukui_render::tiles::TileWorkers;
 
 use crate::cache::Key;
 use crate::{
-    Direction, Fonts, Laid, Numerals, Options, Request, Shaper, TextAlign, TextStyle, Truncate,
+    BRAND_FAMILY, Direction, Fonts, Laid, MONO_FAMILY, Numerals, Options, Parts, Request, Shaper,
+    TextAlign, TextStyle, Truncate, UI_FAMILY,
 };
 
 /// Lengths agree to a thousandth of a logical pixel: Parley's positions
@@ -27,6 +29,9 @@ const BASMALA: &str = "بِسْمِ \u{627}\u{644}\u{644}\u{651}\u{670}\u{647} �
 
 /// The bytes of the name of God in [`BASMALA`].
 const LIGATURE: Range<usize> = 13..25;
+
+/// A page larger than any text here.
+const EVERYWHERE: Rect = Rect::new(Point::new(0.0, 0.0), Size::new(1000.0, 1000.0));
 
 /// `count` threads taking pieces in turn: the calling one and the rest
 /// made for the call.
@@ -192,6 +197,32 @@ fn a_line_break_starts_a_line() {
 }
 
 #[test]
+fn a_tab_reaches_the_next_stop() {
+    let style = TextStyle::mono();
+    let letter = lay("0", &style, &Options::default(), None).size().width;
+    // Seven letters and a tab end at a stop, and eight go on to the next.
+    let text = "\t1\n1234567\t2\n12345678\t3\nab\tc\t4";
+    for scale in [1.0, 1.25] {
+        let laid = shaper().layout(text, &style, &Options::default(), None, scale);
+        for (digit, letters) in [("\t1", 8.0), ("\t2", 8.0), ("\t3", 16.0), ("\t4", 16.0)] {
+            let at = text.find(digit).unwrap() + 1;
+            assert_close(left(&laid, at..at + 1), letters * letter);
+        }
+    }
+}
+
+#[test]
+fn a_tab_counts_for_what_fits_in_a_line() {
+    let style = TextStyle::mono();
+    let options = Options::default();
+    let letter = lay("0", &style, &options, None).size().width;
+    let laid = lay("one\ttwo", &style, &options, Some(letter * 10.0));
+    assert_eq!(laid.lines().len(), 2, "eleven letters wide");
+    let laid = lay("one\ttwo", &style, &options, Some(letter * 11.5));
+    assert_eq!(laid.lines().len(), 1);
+}
+
+#[test]
 fn no_text_is_one_empty_line() {
     let laid = lay("", &TextStyle::body(), &Options::default(), None);
     assert_close(laid.size().width, 0.0);
@@ -222,14 +253,23 @@ fn trimming_the_end_keeps_the_start_and_an_ellipsis() {
     let laid = lay(text, &TextStyle::body(), &one_line(Truncate::End), Some(80.0));
     assert!(laid.truncated());
     assert_eq!(kept(text, &laid), "Quarterly r");
-    // Noto Sans here has no ellipsis, so three full stops stand for it.
-    assert_eq!(laid.glyphs, 11 + 3);
-    assert_close(laid.size().width, 77.428);
-    // JetBrains Mono has one, and a space before it goes.
+    assert_eq!(laid.glyphs, 11 + 1);
+    assert_close(laid.size().width, 77.259);
+    // A space before the ellipsis goes.
     let laid = lay(text, &TextStyle::mono(), &one_line(Truncate::End), Some(80.0));
     assert_eq!(kept(text, &laid), "Quarterly");
     assert_eq!(laid.glyphs, 9 + 1);
     assert_close(laid.size().width, 72.0);
+}
+
+#[test]
+fn three_full_stops_stand_for_the_ellipsis_a_font_does_not_have() {
+    // Noto Sans Arabic here has the digits and the full stop alone.
+    let text = "0123456789 0123456789";
+    let style = TextStyle::body().font("Noto Sans Arabic");
+    let laid = lay(text, &style, &one_line(Truncate::End), Some(80.0));
+    assert!(laid.truncated());
+    assert_eq!(laid.glyphs, kept(text, &laid).len() + 3);
 }
 
 #[test]
@@ -239,7 +279,7 @@ fn trimming_the_start_keeps_the_end() {
     assert!(laid.truncated());
     assert_eq!(kept(text, &laid), "otes.txt");
     // The ellipsis comes first.
-    assert_close(left(&laid, 13..14), 3.0 * 3.484);
+    assert_close(left(&laid, 13..14), 10.283);
 }
 
 #[test]
@@ -249,7 +289,7 @@ fn trimming_the_middle_keeps_both_ends() {
     assert!(laid.truncated());
     assert_eq!(kept(text, &laid), "Quarteft 3.pdf");
     let gap = left(&laid, 20..21) - (left(&laid, 5..6) + 7.332);
-    assert_close(gap, 3.0 * 3.484);
+    assert_close(gap, 10.283);
 }
 
 #[test]
@@ -503,6 +543,28 @@ fn the_same_request_gives_the_kept_layout() {
 }
 
 #[test]
+fn the_test_fonts_have_the_letters_and_marks_of_english_text() {
+    let shaper = shaper();
+    let style = TextStyle::body();
+    let picture =
+        |text: &str| picture(&shaper.layout(text, &style, &Options::default(), None, 1.0));
+    let missing = picture("\u{0E01}");
+    for mark in "‘’“”‹›–—…·•×÷±−°©®™¼½¾⅒£€¢éèêëïöüäçñ".chars()
+    {
+        assert_ne!(picture(&mark.to_string()), missing, "{mark}");
+    }
+}
+
+#[test]
+fn a_brand_title_stands_in_the_interfaces_font_where_the_system_has_no_other() {
+    let shaper = shaper();
+    let options = Options::default();
+    let plain = shaper.layout("Meander", &TextStyle::display(), &options, None, 1.0);
+    let brand = TextStyle::display().font(BRAND_FAMILY);
+    assert_eq!(picture(&shaper.layout("Meander", &brand, &options, None, 1.0)), picture(&plain));
+}
+
+#[test]
 fn a_trim_keeps_only_the_layouts_something_shows() {
     let shaper = Shaper::new(Fonts::for_tests());
     let lay = |text: &str| shaper.layout(text, &TextStyle::body(), &Options::default(), None, 1.0);
@@ -730,4 +792,105 @@ fn fonts_shapers_and_layouts_are_shared_between_threads() {
     shared::<Laid>();
     cloned::<Fonts>();
     cloned::<Shaper>();
+}
+
+/// What a page keeps of `laid`: each run's glyphs as the letters they stand
+/// for.
+fn spelled(laid: &Laid) -> Vec<Vec<String>> {
+    let mut scene = Scene::for_paper(4.0);
+    let mut painter = Painter::new(&mut scene, EVERYWHERE);
+    laid.paint(&mut painter, Point::new(0.0, 0.0), Color::rgb8(0, 0, 0), Antialias::Gray);
+    let run = |part: Part<'_>| {
+        let Part::Glyphs(glyphs) = part else { panic!("{part:?}") };
+        let (text, of) = glyphs.letters().expect("a page's glyphs have letters");
+        assert_eq!(of.len(), glyphs.glyphs().len());
+        of.iter().map(|range| text[range.clone()].to_owned()).collect()
+    };
+    scene.parts().map(run).collect()
+}
+
+#[test]
+fn a_few_lines_of_a_text_are_drawn_where_they_are_in_the_whole() {
+    let laid = lay("A long line about a lake", &TextStyle::body(), &Options::default(), Some(60.0));
+    let last = laid.lines().len() - 1;
+    assert!(last >= 2, "{:?}", laid.lines());
+    let places = |lines: Range<usize>| {
+        let mut scene = Scene::for_paper(4.0);
+        let mut painter = Painter::new(&mut scene, EVERYWHERE);
+        let (at, black) = (Point::new(5.0, 5.0), Color::rgb8(0, 0, 0));
+        laid.paint_lines(&mut painter, lines, at, black, Antialias::Gray);
+        let mut places = Vec::new();
+        for part in scene.parts() {
+            let Part::Glyphs(glyphs) = part else { panic!("{part:?}") };
+            places.extend(glyphs.glyphs().iter().map(|glyph| (glyph.id, glyph.x, glyph.y)));
+        }
+        places
+    };
+    let pieces = [places(0..1), places(1..last), places(last..last + 1)];
+    assert!(pieces.iter().all(|piece| !piece.is_empty()));
+    assert_eq!(pieces.concat(), places(0..last + 1));
+}
+
+#[test]
+fn a_shaper_apart_has_the_fonts_and_a_cache_of_its_own() {
+    let shaper = Shaper::new(Fonts::for_tests());
+    let apart = shaper.apart();
+    let lay = |shaper: &Shaper| {
+        shaper.layout("Lake", &TextStyle::body(), &Options::default(), None, 1.0).size()
+    };
+    let size = lay(&apart);
+    assert_eq!(shaper.cached_bytes(), (0, 0));
+    assert_eq!(lay(&shaper), size);
+}
+
+#[test]
+fn a_page_keeps_the_letters_each_glyph_stands_for() {
+    let laid = lay("Duke, 7\u{301}", &TextStyle::body(), &Options::default(), None);
+    let all = spelled(&laid).concat().concat();
+    // The accent is a glyph of its own, which stands for the whole letter.
+    assert!(all.starts_with("Duke, 7\u{301}"), "{all:?}");
+
+    let laid = lay(BASMALA, &TextStyle::body(), &Options::default(), None);
+    let name = &BASMALA[LIGATURE];
+    assert!(spelled(&laid).concat().iter().any(|letters| letters == name));
+
+    let trimmed = one_line(Truncate::End);
+    let laid = lay("A long line about a lake", &TextStyle::body(), &trimmed, Some(60.0));
+    let all = spelled(&laid).concat();
+    assert_eq!(all.last().map(String::as_str), Some("\u{2026}"), "{all:?}");
+    let shown = all.concat();
+    let shown = shown.trim_end_matches('\u{2026}');
+    assert!("A long line about a lake".starts_with(shown), "{all:?}");
+}
+
+#[test]
+fn code_in_a_sentence_is_in_the_fixed_width_family_with_room_beside_it() {
+    let text = "Type ls now";
+    let plain = lay(text, &TextStyle::body(), &Options::default(), None);
+    assert_eq!(plain.families.iter().map(|name| &**name).collect::<Vec<_>>(), [UI_FAMILY]);
+    // The room is behind the blank before the code and behind its last letter.
+    let parts = Parts {
+        mono: std::iter::once(5..7).collect(),
+        room: vec![(4, 5), (6, 5)],
+        ..Parts::default()
+    };
+    let laid = lay(text, &TextStyle::body(), &Options { parts, ..Options::default() }, None);
+    let families: Vec<&str> = laid.families.iter().map(|name| &**name).collect();
+    assert_eq!(families, [UI_FAMILY, MONO_FAMILY, UI_FAMILY]);
+    let start = |laid: &Laid, range| laid.range_rects(range)[0].left();
+    assert!((start(&laid, 5..6) - start(&plain, 5..6) - 5.0).abs() < 0.1);
+    let code = laid.range_rects(5..7)[0];
+    assert!((code.right() - start(&laid, 7..8)).abs() < 0.1, "the room is the last letter's");
+}
+
+#[test]
+fn slanted_letters_lean_where_the_family_has_no_italics() {
+    let text = "l and l";
+    let parts = Parts { slanted: std::iter::once(6..7).collect(), ..Parts::default() };
+    let laid = lay(text, &TextStyle::body(), &Options { parts, ..Options::default() }, None);
+    let plain = lay(text, &TextStyle::body(), &Options::default(), None);
+    let ends = |laid: &Laid| laid.range_rects(0..text.len())[0].right();
+    assert!((ends(&laid) - ends(&plain)).abs() < 0.1, "the letters are as wide");
+    assert_eq!(laid.runs().len(), 2);
+    assert_ne!(picture(&laid), picture(&plain));
 }

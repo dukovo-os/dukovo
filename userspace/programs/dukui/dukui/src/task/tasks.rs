@@ -28,7 +28,8 @@ use crate::key::ElementKey;
 use crate::pool::{self, BlockingKind, JobId};
 use crate::power::Background;
 use crate::recording::batch::Brought;
-use crate::stored::store::FileId;
+use crate::runtime::Chosen;
+use crate::stored::store::{FileId, Written};
 use crate::subscription::stream::{Flowed, unboxed};
 use crate::{DateTime, FileError, Origin, Text, log};
 
@@ -67,7 +68,9 @@ pub(crate) struct Outcome {
     /// What the subscriptions' streams told, oldest first.
     pub(crate) flowed: Vec<(TaskId, Flowed)>,
     /// The writes of stored files that ended.
-    pub(crate) stored: Vec<(FileId, Result<(), FileError>)>,
+    pub(crate) stored: Vec<(FileId, Result<Written, FileError>)>,
+    /// What the person chose in the desktop's choosers.
+    pub(crate) chosen: Vec<Chosen>,
     /// The tasks of clients' calls that the app stopped, each by the chain
     /// of its call, with why, when the app said.
     pub(crate) stopped: Vec<(Arc<Chain>, Option<Text>)>,
@@ -835,6 +838,7 @@ impl Tasks {
                     out.asks.push(Ask { chain, work, identifier, answer });
                 }
                 Event::Stored { file, written } => out.stored.push((file, written)),
+                Event::Chosen(chosen) => out.chosen.push(chosen),
             }
         }
     }

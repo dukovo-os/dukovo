@@ -18,10 +18,14 @@
 //!
 //! Before it packs one, ob checks that ld.so will find every library its
 //! programs and libraries need ([`libraries`], ADR 0900), and holds what
-//! an app offers AI clients to its rules ([`actions`], ADR 1044).
+//! an app offers AI clients to its rules ([`actions`], ADR 1044). The
+//! bundle of an app that is a project of its own is made from the project
+//! ([`project`], ADR 1320).
 
 pub(crate) mod actions;
 mod libraries;
+pub(crate) mod project;
+pub(crate) mod system;
 
 use std::fmt::Write as _;
 use std::io::Read as _;
@@ -157,7 +161,14 @@ fn pack(ctx: &Ctx, ports: &Ports, port: &Port, key: &SecretKey, version: &str) -
         std::fs::remove_dir_all(&folder).context(|| format!("removing {}", folder.display()))?;
     }
     process::create_dir(folder.parent().expect("the folder has a parent"))?;
-    crate::ports::copy_tree(ctx, &built, &folder)?;
+    // What an app that is a project of its own says of itself.
+    let own = match &spec.app {
+        Some(app) => Some(project::make(ctx, port, app, (&built, &folder), version)?),
+        None => {
+            crate::ports::copy_tree(ctx, &built, &folder)?;
+            None
+        }
+    };
     // A bundle's programs run as Linux programs unless they say they are
     // Dukovo's (ADR 0610), and a Linux bundle's must be Linux's (ADR 0625).
     // A Linux bundle's libraries are found by Linux's ld.so, in its view's
@@ -171,7 +182,10 @@ fn pack(ctx: &Ctx, ports: &Ports, port: &Port, key: &SecretKey, version: &str) -
         crate::personality::check_folder(&what, &folder)?;
         check_libraries(ports, port, &folder)?;
     }
-    let manifest = with_actions(spec, &folder, manifest(port, version))?;
+    let manifest = match own {
+        Some(manifest) => manifest,
+        None => with_actions(spec, &folder, manifest(port, version))?,
+    };
     // The reader bundle(1) installs with must take it.
     dkv::signed::parse_manifest(manifest.as_bytes())
         .map_err(|why| Error::new(format!("port {}: its bundle's {why}", recipe.name)))?;
@@ -1006,50 +1020,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// A game's recipe, whose command runs in the bundle's sandbox with
-    /// the one permission it asks for: the manifest says so, and reads.
+    /// A bundle whose command runs in its sandbox with the one permission it
+    /// asks for: the manifest says so, and reads.
     #[test]
     fn a_sandboxed_bundles_command_runs_in_its_sandbox() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ports/meander");
-        let text = std::fs::read_to_string(dir.join("recipe.toml")).unwrap();
-        let recipe: Recipe = toml::from_str(&text).unwrap();
-        let port = Port {
-            recipe,
-            dir,
-            source: None,
-            extras: Vec::new(),
-            crates: Vec::new(),
-            modules: Vec::new(),
-        };
+        let mut port = port();
+        let spec = port.recipe.bundle.as_mut().unwrap();
+        spec.runs_with = crate::ports::RunsWith::Sandbox;
+        let display = "[display]\nneed = \"required\"\nwhy = \"Opens its own window.\"\n";
+        spec.permissions = display.parse().unwrap();
         let text = manifest(&port, &port.recipe.version);
         let manifest = dkv::signed::parse_manifest(text.as_bytes()).unwrap();
         let command = &manifest.commands[0];
         assert_eq!(command.runs_with, ::manifest::bundle::RunsWith::Sandbox, "{text}");
         assert!(manifest.permissions.get("display").is_some());
-    }
-
-    /// Each game's manifest reads, with a launcher found by words of its
-    /// own, whose icon is the one the port has beside its recipe.
-    #[test]
-    fn each_game_has_a_launcher_with_an_icon_and_keywords() {
-        for game in ["mosaic", "meander", "rubble", "suits", "zappers"] {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ports").join(game);
-            let text = std::fs::read_to_string(dir.join("recipe.toml")).unwrap();
-            let port = Port {
-                recipe: toml::from_str(&text).unwrap(),
-                dir: dir.clone(),
-                source: None,
-                extras: Vec::new(),
-                crates: Vec::new(),
-                modules: Vec::new(),
-            };
-            let text = manifest(&port, &port.recipe.version);
-            let manifest = dkv::signed::parse_manifest(text.as_bytes()).unwrap();
-            let [launcher] = manifest.launchers().try_into().unwrap();
-            assert!(!launcher.keywords.is_empty(), "{game}");
-            assert_eq!(launcher.icon.unwrap().0, format!("icons/{game}.svg"));
-            assert!(dir.join(format!("{game}.svg")).is_file(), "{game}");
-        }
     }
 
     /// A bundle's own paragraph reaches the manifest as its description,

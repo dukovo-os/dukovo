@@ -111,6 +111,35 @@ pub fn receive_with_fds(
     fds: &mut Vec<OwnedFd>,
     keep: usize,
 ) -> io::Result<usize> {
+    receive_with_fds_as(socket.as_fd(), buffer, fds, keep, 0)
+}
+
+/// Reads what waits on `socket`, as [`receive_with_fds`] does, without
+/// waiting, whether or not the socket blocks: for a process that has more
+/// to do and cannot ask poll(2), as one within its
+/// [walls](crate::walls).
+///
+/// # Errors
+///
+/// `ErrorKind::WouldBlock` when nothing waits, and what
+/// [`receive_with_fds`] fails with.
+pub fn receive_with_fds_now(
+    socket: impl AsFd,
+    buffer: &mut [u8],
+    fds: &mut Vec<OwnedFd>,
+    keep: usize,
+) -> io::Result<usize> {
+    receive_with_fds_as(socket.as_fd(), buffer, fds, keep, libc::MSG_DONTWAIT)
+}
+
+/// [`receive_with_fds`] with more of recvmsg(2)'s flags.
+fn receive_with_fds_as(
+    socket: BorrowedFd<'_>,
+    buffer: &mut [u8],
+    fds: &mut Vec<OwnedFd>,
+    keep: usize,
+    flags: c_int,
+) -> io::Result<usize> {
     let mut iov = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: buffer.len() };
     let mut control: Control = [0; 16];
     // SAFETY: all zeros is a valid msghdr: numbers and null pointers.
@@ -122,7 +151,7 @@ pub fn receive_with_fds(
     // SAFETY: the message points at the buffer and the control space, each
     // valid for the length it gives.
     let received = checked_size(unsafe {
-        libc::recvmsg(socket.as_fd().as_raw_fd(), &raw mut message, libc::MSG_CMSG_CLOEXEC)
+        libc::recvmsg(socket.as_raw_fd(), &raw mut message, libc::MSG_CMSG_CLOEXEC | flags)
     })?;
     // SAFETY: the control messages are those recvmsg wrote into `control`,
     // walked with the C library's macros, which stay inside the length it
@@ -495,7 +524,7 @@ pub fn connect_beneath(folder: impl AsFd, path: &Path) -> io::Result<UnixStream>
     use crate::kernel::{SYS, io_error, slot_of};
     let stream = unconnected()?;
     let path = path.as_os_str().as_bytes();
-    radix_abi::directory::connect_socket(&SYS, slot_of(folder), path, slot_of(&stream))
+    radix_abi::directory::connect_socket(&SYS, slot_of(&folder), path, slot_of(&stream))
         .map_err(io_error)?;
     Ok(stream)
 }
@@ -519,7 +548,8 @@ mod tests {
 
     use super::{
         FDS_MAX, ReceiveFlags, connect_beneath, connect_now, name_of, peer_user, receive_message,
-        receive_now, receive_with_fds, send_with_fds, set_int_option, set_keepalive,
+        receive_now, receive_with_fds, receive_with_fds_now, send_with_fds, set_int_option,
+        set_keepalive,
     };
     use crate::fd;
 
@@ -551,6 +581,17 @@ mod tests {
         let mut byte = [0; 1];
         assert_eq!(fd::read(&from, &mut byte).unwrap(), 1);
         assert_eq!(&byte, b"!");
+    }
+
+    #[test]
+    fn a_look_at_an_empty_socket_does_not_wait() {
+        let (here, there) = UnixStream::pair().unwrap();
+        let mut fds = Vec::new();
+        let error = receive_with_fds_now(&there, &mut [0; 4], &mut fds, 1).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        send_with_fds(&here, b"x", &[here.as_fd()]).unwrap();
+        assert_eq!(receive_with_fds_now(&there, &mut [0; 4], &mut fds, 1).unwrap(), 1);
+        assert_eq!(fds.len(), 1);
     }
 
     #[test]

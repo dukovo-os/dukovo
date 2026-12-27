@@ -111,7 +111,7 @@ fn answer(stage: &mut Stage, how: Pasted) {
 }
 
 fn text_of(offer: &Offer) -> String {
-    String::from_utf8(offer.bytes("text/plain;charset=utf-8").unwrap().to_vec()).unwrap()
+    String::from_utf8(offer.bytes("text/plain;charset=utf-8").unwrap().get().to_vec()).unwrap()
 }
 
 #[test]

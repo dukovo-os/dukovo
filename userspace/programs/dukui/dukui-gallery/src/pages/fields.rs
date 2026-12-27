@@ -3,6 +3,8 @@
 
 //! The Fields page.
 
+use std::ops::RangeInclusive;
+
 use dukui::prelude::*;
 use dukui::{Edit, TextDocument};
 
@@ -15,11 +17,17 @@ pub struct Fields {
     count: u32,
     copies: u32,
     letter: String,
+    code: String,
+    address: String,
+    keys: Option<Shortcut>,
     date: Option<Date>,
+    time: Time,
+    stay: (Date, Date),
     tags: Vec<String>,
     fruit: String,
     notes: TextDocument,
     terms: TextDocument,
+    key: Option<KeyCode>,
 }
 
 impl Default for Fields {
@@ -31,13 +39,24 @@ impl Default for Fields {
             count: 3,
             copies: 1,
             letter: "Dear reader".to_owned(),
+            code: "K7QM4X".to_owned(),
+            address: "192.168.1.24/24".to_owned(),
+            keys: "Super+`".parse().ok(),
             date: None,
+            time: Time::new(21, 41),
+            stay: (some_day(8), some_day(15)),
             tags: vec!["red".to_owned(), "green".to_owned()],
             fruit: "Apple".to_owned(),
             notes: TextDocument::from("Buy flour and eggs."),
             terms: TextDocument::from("Shared notes can be read by everyone in the folder."),
+            key: Some(KeyCode::Space),
         }
     }
+}
+
+/// A day of the month the page shows.
+fn some_day(day: u8) -> Date {
+    Date::new(2026, 1, day).expect("a day of the calendar")
 }
 
 #[derive(Commands)]
@@ -55,8 +74,18 @@ pub enum FieldsCommand {
     Copies(u32),
     /// Sets the letter.
     Letter(String),
+    /// Sets the invitation code.
+    Code(String),
+    /// Sets the address of the network.
+    Address(String),
+    /// Sets the keys that open the drop-down terminal.
+    Keys(Option<Shortcut>),
     /// Picks a day.
     Day(Date),
+    /// Sets the time.
+    At(Time),
+    /// Sets the first and the last day of a stay.
+    Stay(RangeInclusive<Date>),
     /// Sets the tags.
     Tags(Vec<String>),
     /// Sets the fruit.
@@ -68,21 +97,33 @@ pub enum FieldsCommand {
     Locked(String),
     /// Shows an unavailable number.
     LockedNumber(u32),
+    /// Shows unavailable keys.
+    LockedKeys(Option<Shortcut>),
     /// Shows an unavailable calendar.
     LockedDay(Date),
+    /// Shows an unavailable time.
+    LockedAt(Time),
+    /// Shows an unavailable stay.
+    LockedStay(RangeInclusive<Date>),
     /// Shows unavailable tags.
     LockedTags(Vec<String>),
     /// Shows an unavailable editor.
     #[command(internal)]
     LockedNotes(Edit),
+    /// Sets a game's key.
+    #[command(internal)]
+    Key(Option<KeyCode>),
+    /// Shows an unavailable key.
+    #[command(internal)]
+    LockedKey(Option<KeyCode>),
 }
 
 impl Component for Fields {
     type Command = FieldsCommand;
 
     fn view(&self) -> Element<FieldsCommand> {
-        let day =
-            self.date.unwrap_or_else(|| Date::new(2026, 1, 15).expect("a day of the calendar"));
+        let day = self.date.unwrap_or_else(|| some_day(15));
+        let stay = self.stay.0..=self.stay.1;
         let token = |_: &Fields, tag: &String| TokenLook::new(tag.clone());
         let fruits = |_: &Fields, _: &str| ["Apple", "Pear"].map(Suggestion::new).into();
         let editor = |document, command: fn(Edit) -> FieldsCommand| {
@@ -124,8 +165,8 @@ impl Component for Fields {
             ),
             beside(
                 t!("caption-number"),
-                number_field(self.count, FieldsCommand::Count),
-                number_field(self.count, FieldsCommand::LockedNumber),
+                number_field(self.count, FieldsCommand::Count).unit(t!("fields-unit")),
+                number_field(self.count, FieldsCommand::LockedNumber).unit(t!("fields-unit")),
             ),
             beside(
                 t!("caption-stepper"),
@@ -138,9 +179,53 @@ impl Component for Fields {
                 text_area(&self.letter, FieldsCommand::Locked),
             ),
             beside(
+                t!("caption-code"),
+                text_field(&self.code, FieldsCommand::Code).pattern(InputPattern::code(&[4, 4])),
+                text_field(&self.code, FieldsCommand::Locked).pattern(InputPattern::code(&[4, 4])),
+            ),
+            beside(
+                t!("caption-address"),
+                text_field(&self.address, FieldsCommand::Address)
+                    .pattern(InputPattern::IpAddressPrefix),
+                text_field(&self.address, FieldsCommand::Locked)
+                    .pattern(InputPattern::IpAddressPrefix),
+            ),
+            beside(
+                t!("caption-keys"),
+                shortcut_field(self.keys, FieldsCommand::Keys).taken_by(|keys| {
+                    (keys.to_string() == "Super+E").then(|| Taken {
+                        name: t!("fields-files"),
+                        take: Some(FieldsCommand::Keys(Some(*keys))),
+                    })
+                }),
+                shortcut_field(self.keys, FieldsCommand::LockedKeys),
+            ),
+            beside(
                 t!("caption-date"),
                 calendar(day, FieldsCommand::Day),
                 calendar(day, FieldsCommand::LockedDay),
+            ),
+            shown(
+                t!("caption-days"),
+                calendar(day, FieldsCommand::Day)
+                    .marked([-6, -5, -3, -2].map(|back| day.plus_days(back)))
+                    .tiles(),
+            ),
+            beside(
+                t!("caption-day"),
+                date_field(day, FieldsCommand::Day),
+                date_field(day, FieldsCommand::LockedDay),
+            ),
+            beside(
+                t!("caption-time"),
+                time_field(self.time, FieldsCommand::At),
+                time_field(self.time, FieldsCommand::LockedAt),
+            ),
+            beside(
+                t!("caption-day-range"),
+                date_range_field(stay.clone(), FieldsCommand::Stay)
+                    .shortcuts([RangeShortcut::LastDays(7), RangeShortcut::ThisMonth]),
+                date_range_field(stay, FieldsCommand::LockedStay),
             ),
             beside(
                 t!("caption-token"),
@@ -156,6 +241,14 @@ impl Component for Fields {
                 t!("caption-editor"),
                 editor(&self.notes, FieldsCommand::Notes),
                 editor(&self.notes, FieldsCommand::LockedNotes),
+            ),
+            beside(
+                t!("caption-key"),
+                key_field(self.key, FieldsCommand::Key)
+                    .first(Some(KeyCode::Space))
+                    .used_by(|key| (key == KeyCode::KeyP).then(|| t!("fields-other-key")))
+                    .accessible_name(t!("fields-fire")),
+                key_field(self.key, FieldsCommand::LockedKey).accessible_name(t!("fields-fire")),
             ),
             shown(
                 t!("caption-read-only"),
@@ -175,16 +268,26 @@ impl Component for Fields {
             FieldsCommand::Count(count) => self.count = count,
             FieldsCommand::Copies(copies) => self.copies = copies,
             FieldsCommand::Letter(letter) => self.letter = letter,
+            FieldsCommand::Code(code) => self.code = code,
+            FieldsCommand::Address(address) => self.address = address,
+            FieldsCommand::Keys(keys) => self.keys = keys,
             FieldsCommand::Day(day) => self.date = Some(day),
+            FieldsCommand::At(time) => self.time = time,
+            FieldsCommand::Stay(stay) => self.stay = (*stay.start(), *stay.end()),
             FieldsCommand::Tags(tags) => self.tags = tags,
             FieldsCommand::Fruit(fruit) => self.fruit = fruit,
             // An edit of a text the person no longer sees changes nothing.
             FieldsCommand::Notes(edit) => _ = self.notes.apply(edit),
+            FieldsCommand::Key(key) => self.key = key,
             FieldsCommand::Locked(_)
             | FieldsCommand::LockedNumber(_)
+            | FieldsCommand::LockedKeys(_)
             | FieldsCommand::LockedDay(_)
+            | FieldsCommand::LockedAt(_)
+            | FieldsCommand::LockedStay(_)
             | FieldsCommand::LockedTags(_)
-            | FieldsCommand::LockedNotes(_) => {}
+            | FieldsCommand::LockedNotes(_)
+            | FieldsCommand::LockedKey(_) => {}
         }
     }
 
@@ -192,9 +295,13 @@ impl Component for Fields {
         match command {
             FieldsCommand::Locked(_)
             | FieldsCommand::LockedNumber(_)
+            | FieldsCommand::LockedKeys(_)
             | FieldsCommand::LockedDay(_)
+            | FieldsCommand::LockedAt(_)
+            | FieldsCommand::LockedStay(_)
             | FieldsCommand::LockedTags(_)
-            | FieldsCommand::LockedNotes(_) => CommandState::unavailable(t!("unavailable-reason")),
+            | FieldsCommand::LockedNotes(_)
+            | FieldsCommand::LockedKey(_) => CommandState::unavailable(t!("unavailable-reason")),
             _ => CommandState::available(),
         }
     }

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use super::listing::{self, Entry, MOST_ENTRIES, Target};
 use crate::collate::SortKey;
 use crate::command::{Attributes, Commands, Keyed, KeyedMake, SetsValue};
+use crate::controls::look::Emphasis;
 use crate::dialog::{FrameKind, Press, framed, own_button};
 use crate::element::{Act, Element, IntoElement};
 use crate::file::{FileKind, FileRef, is_name};
@@ -204,6 +205,14 @@ const KIND_NAMES: [(FileKind, &str); 13] = [
     (FileKind::Folder, "folder"),
 ];
 
+/// What a chooser calls `kind`.
+pub(crate) fn kind_name(kind: FileKind) -> Text {
+    match KIND_NAMES.iter().find(|(known, _)| *known == kind) {
+        Some((_, name)) => message(&format!("kind-{name}")),
+        None => Text::data(kind.id()),
+    }
+}
+
 /// The field under the list, but for a save's name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asking {
@@ -340,8 +349,8 @@ impl Chooser {
         }
         let chosen = self.filter.checked_sub(1);
         match chosen.and_then(|at| self.setup.kinds.get(at as usize)) {
-            Some(kind) => entry.kind.is(*kind),
-            None => self.setup.kinds.iter().any(|kind| entry.kind.is(*kind)),
+            Some(kind) => kind.takes(&entry.name, entry.kind),
+            None => self.setup.kinds.iter().any(|kind| kind.takes(&entry.name, entry.kind)),
         }
     }
 
@@ -560,11 +569,7 @@ impl Chooser {
             return message("all-files");
         }
         let kind = at.checked_sub(1).and_then(|at| self.setup.kinds.get(at as usize));
-        let Some(kind) = kind else { return message("all-kinds") };
-        match KIND_NAMES.iter().find(|(known, _)| known == kind) {
-            Some((_, name)) => message(&format!("kind-{name}")),
-            None => Text::data(kind.id()),
-        }
+        kind.map_or_else(|| message("all-kinds"), |kind| kind_name(*kind))
     }
 
     /// The entry of `row`. A list may still ask about a row of the folder
@@ -761,14 +766,14 @@ impl Chooser {
 
     /// The buttons, the default one first, and what Enter does.
     fn buttons(&self) -> (Vec<Element<Cmd>>, Cmd) {
-        let cancel = |primary| {
+        let cancel = |emphasis| {
             let press = Press::Act(own(Cmd::Cancel));
-            own_button(Text::message("dukui-dialog-cancel"), press, primary).key("cancel")
+            own_button(Text::message("dukui-dialog-cancel"), press, emphasis).key("cancel")
         };
         if self.replacing.is_some() {
             // Replacing loses a file, so Enter never does it.
             let replace = button(Cmd::Replace).into_element().key("replace");
-            return (vec![cancel(true), replace], Cmd::Cancel);
+            return (vec![cancel(Emphasis::Primary), replace], Cmd::Cancel);
         }
         let name = match (self.asking, self.setup.mode) {
             (Asking::FolderName, _) => "create",
@@ -777,8 +782,9 @@ impl Chooser {
             (Asking::Nothing, Mode::Save) => "save",
             (Asking::Nothing, Mode::Folder) => "choose",
         };
-        let accept = own_button(message(name), Press::Act(own(Cmd::Accept)), true).key(name);
-        (vec![accept, cancel(false)], Cmd::Accept)
+        let press = Press::Act(own(Cmd::Accept));
+        let accept = own_button(message(name), press, Emphasis::Primary).key(name);
+        (vec![accept, cancel(Emphasis::Plain)], Cmd::Accept)
     }
 }
 
@@ -816,6 +822,7 @@ impl Component for Chooser {
             enter: Some(Press::Act(own(enter))),
             width: None,
             default: Some(vec![0, row, 0]),
+            to_edges: false,
         };
         framed(kind, content)
     }

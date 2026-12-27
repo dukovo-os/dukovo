@@ -1,0 +1,231 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What the system's own programs offer AI clients (actionsd(8), ADR 1266).
+//!
+//! A program of the system is no bundle and has no manifest of its own. One
+//! whose launcher names it as an app has its commands folder beside its
+//! source as an app has, and an [`ACTIONS`] with what no command says. The
+//! image gets a `manifest.json` of it, made of these and of the launcher and
+//! held to the rules of any bundle's, which bundled and actionsd read.
+
+use std::fs;
+use std::path::PathBuf;
+
+use dkv::actions::Declared;
+use launchers::System;
+use serde_json::json;
+
+use super::actions;
+use crate::userspace::LAUNCHERS;
+use crate::{Context, Ctx, Error, Result, process};
+
+/// Where the manifests are in the image, each in a folder of its app's ID.
+const DIR: &str = "system/resources/actions/apps";
+
+/// Where the sources of the programs are, each in a folder of its name.
+const PROGRAMS: &str = "userspace/programs";
+
+/// The programs whose sources are in a folder of another name.
+const NAMED_ELSE: [(&str, &str); 1] = [("text-editor", "text/app")];
+
+/// The file of a program's folder that has the `[actions]` table of an app.
+const ACTIONS: &str = "actions.toml";
+
+/// Installs the manifest of each program of the system that AI clients may
+/// use, and adds it to `files`.
+///
+/// # Errors
+///
+/// If a program breaks a rule for what it offers, or offers nothing, or a
+/// file cannot be read or written.
+pub(crate) fn install(ctx: &Ctx, files: &mut Vec<(String, PathBuf)>) -> Result<()> {
+    let (launchers, passed) = launchers::system(&ctx.root.join(LAUNCHERS));
+    if let Some(why) = passed.first() {
+        return Err(Error::new(format!("a launcher of the system does not read: {why}")));
+    }
+    for launcher in &launchers {
+        let Some(id) = &launcher.app else { continue };
+        let text = manifest(ctx, launcher, id)?;
+        let path = format!("{DIR}/{id}/{}", dkv::MANIFEST);
+        let installed = ctx.out.join("sysroot").join(&path);
+        process::create_dir(installed.parent().unwrap_or(&installed))?;
+        fs::write(&installed, text).context(|| format!("writing {}", installed.display()))?;
+        files.push((path, installed));
+    }
+    Ok(())
+}
+
+/// The manifest of the program of `launcher`, which is the app `id`.
+fn manifest(ctx: &Ctx, launcher: &System, id: &str) -> Result<String> {
+    let program = launcher.program.rsplit('/').next().unwrap_or_default();
+    let named = NAMED_ELSE.iter().find(|(name, _)| *name == program);
+    let folder = ctx.root.join(PROGRAMS).join(named.map_or(program, |(_, folder)| folder));
+    let declared = folder.join(ACTIONS);
+    let text = fs::read_to_string(&declared)
+        .context(|| format!("{id} is offered to AI clients: reading {}", declared.display()))?;
+    let declared: Declared =
+        toml::from_str(&text).map_err(|e| Error::new(format!("{}: {e}", declared.display())))?;
+    let plain = json!({
+        "manifest_version": 2,
+        "id": id,
+        "name": launcher.launcher.name,
+        "summary": launcher.launcher.summary,
+        "version": crate::VERSION,
+        "publisher": { "name": "Dukovo" },
+        "license": "Apache-2.0 OR MIT",
+        "requires_os": "1.0",
+        "architectures": ["x86_64"],
+        "programs": { program: { "path": { "x86_64": launcher.program.trim_start_matches('/') } } },
+    });
+    let text = actions::add(&folder, &format!("{plain:#}"), &declared, &[])?;
+    let read = dkv::signed::parse_manifest(text.as_bytes())
+        .map_err(|why| Error::new(format!("{id}: {why}")))?;
+    if read.actions.is_none_or(|actions| actions.list.is_empty()) {
+        return Err(Error::new(format!(
+            "{id} offers AI clients nothing, and its launcher says that they may use it"
+        )));
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// A tree with the launcher of a program that is the app
+    /// `org.example.notes`, and what it says beside its source.
+    fn tree(name: &str, files: &[(&str, &str)]) -> Ctx {
+        let root = std::env::temp_dir().join(format!("ob-system-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let launcher = "id = \"notes\"\nname = \"Notes\"\nsummary = \"Short texts\"\n\
+                        program = \"/system/commands/notes\"\napp = \"org.example.notes\"\n";
+        let all = [&[("launchers/notes.toml", launcher)], files].concat();
+        for (name, text) in all {
+            let path = root.join("userspace").join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        Ctx {
+            out: root.join("out"),
+            target: root.join("target"),
+            root,
+            config: crate::config::Config::default(),
+            verbose: false,
+        }
+    }
+
+    const NOTE: &str = "prefix = \"note\"\nowner = \"model\"\n\n[commands.new]\ndescription = \
+                        \"Makes a note.\"\n";
+
+    #[test]
+    fn a_program_that_ai_clients_use_has_a_manifest_of_what_it_offers() {
+        let ctx = tree(
+            "offers",
+            &[
+                ("programs/notes/commands/note.toml", NOTE),
+                ("programs/notes/actions.toml", "kinds = [\"notes\"]\n"),
+            ],
+        );
+        let mut files = Vec::new();
+        install(&ctx, &mut files).unwrap();
+        let [(name, file)] = files.as_slice() else { panic!("{files:?}") };
+        assert_eq!(name, "system/resources/actions/apps/org.example.notes/manifest.json");
+        let read = dkv::signed::parse_manifest(&fs::read(file).unwrap()).unwrap();
+        assert_eq!((&*read.name.0, &*read.version.0), ("Notes", crate::VERSION));
+        assert_eq!(read.actions.unwrap().list[0].id, *"note.new");
+        fs::remove_dir_all(&ctx.root).unwrap();
+    }
+
+    /// What this tree's own program with the launcher `name` offers clients,
+    /// each action with what it can do.
+    fn offered(name: &str) -> Vec<String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ctx = Ctx {
+            out: root.join("out"),
+            target: root.join("target"),
+            root,
+            config: crate::config::Config::default(),
+            verbose: false,
+        };
+        let (launchers, _) = launchers::system(&ctx.root.join(LAUNCHERS));
+        let launcher = launchers.iter().find(|launcher| launcher.launcher.id == name).unwrap();
+        let text = manifest(&ctx, launcher, launcher.app.as_ref().unwrap()).unwrap();
+        let read = dkv::signed::parse_manifest(text.as_bytes()).unwrap();
+        let actions = read.actions.unwrap();
+        assert!(!actions.sends_out, "nothing of it leaves the computer");
+        let offered = actions.list.iter().filter(|action| action.scriptable);
+        offered.map(|action| format!("{} {:?}", action.id, action.risk)).collect()
+    }
+
+    /// What a client can do as the person must be a choice that somebody
+    /// made: a new command of any window of Atlas is offered to clients by
+    /// itself, unless it says that it is not.
+    #[test]
+    fn atlas_offers_these_actions_and_no_others() {
+        let all = [
+            "files.at Sensitive",
+            "files.compress Change",
+            "files.copy Change",
+            "files.details Sensitive",
+            "files.drives Sensitive",
+            "files.list Sensitive",
+            "files.move Change",
+            "files.new-folder Change",
+            "files.open Change",
+            "files.places Read",
+            "files.put-back Change",
+            "files.rename Change",
+            "files.search Sensitive",
+            "files.show View",
+            "files.trash Change",
+            "files.trashed Sensitive",
+        ];
+        let mut offered = offered("atlas");
+        offered.sort_unstable();
+        assert_eq!(offered, all);
+    }
+
+    #[test]
+    fn the_text_editor_offers_these_actions_and_no_others() {
+        let all = [
+            "text.create Change",
+            "text.documents Sensitive",
+            "text.find-words Sensitive",
+            "text.go-to-line View",
+            "text.insert Change",
+            "text.kinds Read",
+            "text.mistakes Sensitive",
+            "text.read Sensitive",
+            "text.replace Change",
+            "text.save-file Change",
+            "text.tidy-up Change",
+        ];
+        let mut offered = offered("text");
+        offered.sort_unstable();
+        assert_eq!(offered, all);
+    }
+
+    #[test]
+    fn one_that_says_nothing_or_offers_nothing_stops_the_build() {
+        let refused = |name, files: &[_], why: &str| {
+            let ctx = tree(name, files);
+            let said = install(&ctx, &mut Vec::new()).unwrap_err().to_string();
+            assert!(said.contains(why), "{said}");
+            fs::remove_dir_all(&ctx.root).unwrap();
+        };
+        refused("silent", &[("programs/notes/commands/note.toml", NOTE)], "actions.toml");
+        let nothing = ("programs/notes/actions.toml", "kinds = [\"notes\"]\n");
+        refused("nothing", &[nothing], "offers AI clients nothing");
+        let unknown = ("programs/notes/actions.toml", "kind = \"notes\"\n");
+        refused("unknown", &[unknown], "unknown field");
+    }
+
+    #[test]
+    fn the_launchers_of_the_tree_read() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(launchers::system(&root.join(LAUNCHERS)).1.is_empty());
+    }
+}

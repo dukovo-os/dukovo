@@ -24,6 +24,19 @@ description = "Counts one press of the main button."
 icon = "edit-delete"
 description = "Shows an unavailable button."
 
+[commands.delete]
+flags = ["destructive"]
+description = "Counts one press of the button that destroys."
+
+[commands.erase]
+description = "Counts one hold of the button that erases."
+
+[commands.install]
+description = "Starts an install, shown as under way."
+
+[commands.stop]
+description = "Counts one stopping of the install."
+
 [commands.bold]
 description = "Turns the toggle button on or off."
 args = [{ name = "value", type = "bool" }]

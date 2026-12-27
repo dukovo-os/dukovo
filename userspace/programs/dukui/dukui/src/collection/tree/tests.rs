@@ -948,3 +948,10 @@ fn a_tree_with_a_version_asks_no_children_again_until_it_moves() {
     app.press("Left");
     app.expect_none(Role::TreeItem, "Reports");
 }
+
+#[test]
+#[should_panic(expected = "no Role::TreeItem")]
+fn a_search_for_a_row_that_no_item_has_still_fails() {
+    let mut app = kept_by_the_widget();
+    app.expect(Role::TreeItem, "Letters");
+}

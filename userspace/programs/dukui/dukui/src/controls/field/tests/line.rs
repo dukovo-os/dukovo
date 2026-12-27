@@ -243,10 +243,26 @@ fn a_double_click_selects_a_word() {
 
 #[test]
 fn a_field_made_selected_opens_with_all_of_its_value_selected() {
-    let account = Account { name: "Ada".into(), name_selected: true, ..Account::default() };
+    let account = Account { name: "Ada".into(), name_selected: Some(usize::MAX), ..<_>::default() };
     let mut app = showing(account);
     app.type_text("Grace");
     assert_eq!(name_is(&mut app), "Grace");
+}
+
+#[test]
+fn a_field_opens_with_a_part_of_its_value_selected() {
+    let account = Account { name: "é.txt".into(), name_selected: Some(2), ..<_>::default() };
+    let mut app = showing(account);
+    app.type_text("notes");
+    assert_eq!(name_is(&mut app), "notes.txt");
+}
+
+#[test]
+fn a_field_goes_on_after_what_was_begun_elsewhere() {
+    let account = Account { name: "/é".into(), name_goes_on: true, ..<_>::default() };
+    let mut app = showing(account);
+    app.type_text("tc");
+    assert_eq!(name_is(&mut app), "/étc");
 }
 
 #[test]

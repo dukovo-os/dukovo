@@ -53,7 +53,7 @@
 //! console: its tests, windowd's and desktopd's have both.
 
 use super::super::*;
-use super::desktop_games::{MACHINE, said, shown};
+use super::games_play::{MACHINE, said, shown};
 use super::desktop_start::{alice_has_a_desktop, has_a_desktop};
 use super::desktop_windows::{point, press_right};
 use super::dukui_window::{LABEL, VOLUME, make_disk_with};

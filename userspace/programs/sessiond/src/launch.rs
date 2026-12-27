@@ -9,7 +9,7 @@
 //! system's file, what the launcher starts: the window server and sessiond
 //! name it, and no more.
 
-use accounts::request::{Launched, Opens, Request};
+use accounts::request::{Launched, Opens, Request, StartedFor};
 use display::screen_link::Launches;
 use launchers::run::Command;
 
@@ -30,14 +30,13 @@ pub fn request(
     how: Launches,
 ) -> Result<Request, &'static str> {
     let Some((id, launcher)) = launcher.split_once('/') else {
-        let administrator = how == Launches::Administrator;
-        return Ok(Request::ScreenProgram {
-            number,
-            name: launcher.to_owned(),
-            task,
-            folder,
-            administrator,
-        });
+        let whom = match how {
+            Launches::Administrator => StartedFor::Administrator,
+            Launches::Windowless => StartedFor::Client,
+            Launches::InFront | Launches::Behind | Launches::InTerminal => StartedFor::Person,
+        };
+        let name = launcher.to_owned();
+        return Ok(Request::ScreenProgram { number, name, task, folder, whom });
     };
     if folder.is_some() {
         return Err("An app does not start in a folder.");
@@ -46,6 +45,7 @@ pub fn request(
         Launches::InFront => Opens::InFront,
         Launches::Behind => Opens::Behind,
         Launches::InTerminal => Opens::InTerminal,
+        Launches::Windowless => Opens::Nothing,
         Launches::Administrator => return Err("An app does not run as the administrator."),
     };
     let launched = Some(Launched { launcher: launcher.to_owned(), task });
@@ -82,14 +82,18 @@ mod tests {
         let app =
             Request::ScreenApp { number: 40, id, opens: Opens::Behind, launched: Some(launched) };
         assert_eq!(asked, Ok(app));
-        for (how, administrator) in [(Launches::InFront, false), (Launches::Administrator, true)] {
+        for (how, whom) in [
+            (Launches::InFront, StartedFor::Person),
+            (Launches::Administrator, StartedFor::Administrator),
+            (Launches::Windowless, StartedFor::Client),
+        ] {
             let (name, folder) = ("logs".to_owned(), Some("/volumes/stick".to_owned()));
             let program = Request::ScreenProgram {
                 number: 40,
                 name,
                 task: None,
                 folder: folder.clone(),
-                administrator,
+                whom,
             };
             assert_eq!(request(40, "logs", None, folder, how), Ok(program));
         }

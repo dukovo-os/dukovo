@@ -15,6 +15,7 @@
 mod arranging;
 mod browser;
 mod busy;
+mod by_position;
 mod checks;
 mod choice;
 mod described;
@@ -30,7 +31,9 @@ mod kept;
 mod list;
 mod marks;
 mod moves;
+mod news;
 mod options;
+mod paged;
 mod paint;
 mod press;
 mod rename;
@@ -44,6 +47,7 @@ mod sizing;
 mod source;
 mod space;
 mod state;
+mod steady;
 mod table;
 mod tree;
 mod visible;
@@ -62,6 +66,10 @@ mod described_tests;
 #[cfg(all(test, feature = "testing"))]
 mod drag_tests;
 #[cfg(all(test, feature = "testing"))]
+mod news_tests;
+#[cfg(all(test, feature = "testing"))]
+mod paged_tests;
+#[cfg(all(test, feature = "testing"))]
 mod rename_shapes_tests;
 #[cfg(all(test, feature = "testing"))]
 mod rename_tests;
@@ -74,18 +82,23 @@ mod sizing_tests;
 #[cfg(all(test, feature = "testing"))]
 mod sorted_tests;
 #[cfg(all(test, feature = "testing"))]
+mod steady_tests;
+#[cfg(all(test, feature = "testing"))]
 mod tests;
 #[cfg(all(test, feature = "testing"))]
 mod views_tests;
 
 pub use browser::{BrowserColumn, ColumnBrowser, browser_column, column_browser};
+pub use by_position::{PagedList, PagedTable, paged_list, paged_table};
 pub(crate) use entries::Entry;
 pub(crate) use find::Found;
 pub use grid::{GridColumns, GridFlow, GridList, grid_list};
+pub(crate) use heights::Heights;
 pub(crate) use list::{Filled, ListKind};
 pub use list::{List, list};
 pub use marks::{MarkKind, ScrollMark};
 pub use moves::{Move, Place};
+pub use paged::{Need, Paged, Ranges};
 pub(crate) use rename::{first_texts, with_field};
 pub(crate) use row::RowKind;
 pub use row_edit::{RowEdit, row_edit};
@@ -94,9 +107,12 @@ pub use selection::{Selection, SelectionChange};
 pub use source::{Activate, IntoItems, IntoSections, Items, ItemsMethod, SectionsMethod};
 pub(crate) use source::{ListSource, Snapshot};
 pub use state::RowState;
+pub(crate) use state::{Apart, RowLook};
+pub(crate) use steady::{Picture, Pictures};
 pub(crate) use table::list_of as table_list;
 pub use table::{
-    ColumnLayout, MOST_SORTS, Sort, Sorts, Table, TableColumn, table, table_column, table_copy,
+    ColumnLayout, MOST_SORTS, Sort, Sorts, Table, TableColumn, TreeTable, table, table_column,
+    table_copy,
 };
 pub use tree::{ChildrenMethod, IntoTreeChildren, Tree, TreeAnswer, TreeChildren, tree};
 pub use visible::Visible;

@@ -147,6 +147,32 @@ export function snapshotNameProblem(name) {
   return '';
 }
 
+/** The counts of snap.toml(5) that say how many snapshots are kept, each with the most it takes. */
+export const COUNTS = Object.freeze([
+  { name: 'hourly', label: 'Hours', most: 168, hint: '0 to 168. With 0 there is one a day.' },
+  { name: 'daily', label: 'Days', most: 366, hint: '0 to 366.' },
+  { name: 'weekly', label: 'Weeks', most: 260, hint: '0 to 260.' },
+]);
+
+/**
+ * What the fields `values`, texts by the counts' names, change of
+ * `settings`: `{args}` of `snapshots.set` with the counts that differ,
+ * `{problems}`, words by name for each that is no such number, or `{}`
+ * when nothing differs.
+ */
+export function countArgs(values, settings) {
+  const problems = {};
+  const args = {};
+  for (const { name, most } of COUNTS) {
+    const text = String(values[name] ?? '').trim();
+    const count = /^\d{1,4}$/.test(text) ? Number(text) : NaN;
+    if (!(count <= most)) problems[name] = `Give a whole number from 0 to ${most}`;
+    else if (count !== settings[name]) args[name] = count;
+  }
+  if (Object.keys(problems).length > 0) return { problems };
+  return Object.keys(args).length > 0 ? { args } : {};
+}
+
 /** The sentences that tell which snapshots of Take a snapshot now were made, from the results `[{place, ok}]`. */
 export function takenWords(results) {
   const made = results.filter((one) => one.ok).map((one) => one.place);

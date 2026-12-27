@@ -1,0 +1,22 @@
+format = 1
+prefix = "flow"
+
+[commands.go-to]
+description = "Shows the pages of a path."
+args = [{ name = "value", type = "list", of = "u32" }]
+value = "value"
+
+[commands.name]
+description = "Sets the name."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.next]
+description = "Goes to the next step."
+
+[commands.create]
+description = "Makes what the flow is for."
+
+[commands.discard]
+flags = ["confirm"]
+description = "Leaves the flow and what was entered."

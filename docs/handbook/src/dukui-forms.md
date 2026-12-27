@@ -22,23 +22,71 @@ component or model.
 | --- | --- |
 | `toggle(bool, ..)` | On or off |
 | `choice(value, ..)` | One of a few variants of an enum |
-| `stepper(n, ..)`, `number_field(n, ..)` | A number |
-| `slider(value, ..)` | A number on a range |
+| `stepper(n, ..)`, `number_field(n, ..)` | A number; `.unit("pages")` on the field says what it counts, at the end of its box |
+| `slider(value, ..)` | A number on a range, with `.value_shown()` after the track as well; `.track_drawn(&key, draw)` draws a track of your own under its thumb, and `.field()` a number field beside it |
+| `range_slider(range, ..)` | A least and a most, with two thumbs that `.gap(..)` keeps apart |
+| `rating(stars, ..)`, `rating_shown(stars)` | Stars out of five that the person sets, or that others gave |
+| `date_field(date, ..)`, `time_field(time, ..)` | A day or a time of day, typed as the person writes one |
+| `date_range_field(days, ..)` | A first and a last day |
+| `shortcut_field(shortcut, ..)` | The keys of something, set by pressing them |
+| `calendar(date, ..)` | A day; `.marked(days)` marks some, `.tiles()` fills a page with them |
 | `text_field`, `text_area` | Text |
 | `password_field` | A password |
 
 `form!` stacks controls with their labels in a column before them, and puts the labels above
-when the window is narrow. `section!` adds a heading over some rows.
+when the window is narrow. `section!` adds a heading over some rows. `labeled(label, element)`
+puts words that are no control in a row of the same columns. `form_row(control, beside)` is a row
+with two controls, such as a field and the button that fills it: the first keeps its label and its
+place in the columns.
 
 ## The values and their commands
 
 Each control's label comes from its command's message, so a screen reader knows which label
 names it. A `range` on a number bounds what the control accepts.
 A choice takes an enum that derives `CommandArg`, and each variant's label is a message of its
-own.
+own. `.of(values)` lists some of them. `.drawn(..)` shows each as a picture the app draws, of which
+a screen reader reads nothing: `.describe(..)` says what the picture shows beyond the value's name,
+such as the words on it, or an empty text where the name tells all. A second press on a drawn one,
+and Enter, send what `.on_activate(PlayCommand::Level)` gives, as in a list; the first press
+chooses it. A choice that is `.segmented()` shows its answers side by side where there is room for
+them, and is a combo box where there is not, in every language and at every size of text. An answer
+takes its words with 12 pixels at each side, and 75 pixels at least: a choice of four needs about
+300 pixels, more where an answer is a long word.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/forms.rs:state}}
+```
+
+## Dates, times and ranges
+
+The fields of dates and times hold a whole value at all times: the person changes the day, the
+month or the year by itself, and your command gets the new date. `.range(..)` bounds the days, and
+`.shortcuts(..)` offers ranges such as the last 7 days beside the calendar.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:date_range_field}}
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:time_field}}
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:range_slider}}
+```
+
+## Phone numbers, cards and codes
+
+`.pattern(..)` on a text field puts the spaces into a phone number, a card number, an IBAN, a
+postal code, an IP address or a code of your own as the person types, and leaves out what cannot
+be in it. Your command gets the value without the spaces. `check` says what is wrong with a
+value, for `.error(..)`.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:InputPattern}}
+```
+
+## Keyboard shortcuts
+
+A `shortcut_field` waits for the next keys once it is pressed. `.taken_by(..)` says who has the
+keys already, and the command that takes them from there.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:shortcut_field}}
 ```
 
 ## Passwords
@@ -73,6 +121,49 @@ The button stays dimmed until the name is good:
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/forms.rs:test}}
+```
+
+## A flow of steps
+
+A setup, an import or an account to add is a short row of pages that ends in
+one action. `pages(..).steps(..)` shows the steps above the pages, and
+`Page::step_buttons` ends each page with Back and a main button, which is
+Next or, on the last page, what the flow does. Enter presses it. While a page
+is not complete, `command_state` says why, and the button is dim. Give
+`.leave_asks(..)` a command only while leaving would lose something: closing
+the window and quitting then ask first. Mark that command `#[command(confirm)]`
+and a Cancel button that holds it asks the same.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/work.rs:steps}}
+```
+
+## Work that goes on
+
+A copy, a download or a backup shows with `job_view`, and several with
+`job_list`: an icon, a sentence whose names are bold, a bar, the amount, the
+speed and the time left, and the buttons of its state. What a `Job` is not
+given does not show. A `Pace` is fed with what is done and when, smooths the
+speed and keeps the time left from jumping; let it `rest` while the work is
+paused. The screen reader hears the start, each quarter, the end, and at once
+a failure.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/work.rs:job_view}}
+```
+
+## A ruler of time
+
+`time_ruler(range, at, make)` goes along a span of time, such as a recording
+or the last hour of a chart: ticks on the clock of the person's zone, one
+place chosen, and time running to the right in every language. `.trim(..)`
+adds two ends that never cross, `.moments(..)` marks named times, `.gaps(..)`
+marks spans with nothing there, and `.behind(..)` draws behind the ticks. The
+arrows go by one step, with Shift by ten, Page Up and Page Down to the next
+named moment.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/work.rs:time_ruler}}
 ```
 
 ## Undo and settings

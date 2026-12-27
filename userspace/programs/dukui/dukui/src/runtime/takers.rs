@@ -158,7 +158,7 @@ impl Runtime {
             Address::Model(model) => self
                 .instances
                 .values()
-                .any(|instance| instance.window == root && instance.reads.contains(&model)),
+                .any(|instance| instance.window == root && instance.reads.models.contains(&model)),
         }
     }
 }

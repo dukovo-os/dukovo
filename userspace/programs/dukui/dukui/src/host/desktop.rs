@@ -18,7 +18,7 @@ use dukui_platform::{Area, Edge, Placement, Platform, Size};
 
 use super::input::Lent;
 use super::opening::MadeWindow;
-use super::windows::or_logged;
+use super::windows::{Opening, or_logged};
 use super::{AppHost, Common, WindowHost};
 use crate::access::Politeness;
 use crate::log;
@@ -39,6 +39,11 @@ pub(super) struct Desktop {
 /// How far a popup of a bar is from the bar and from the ends of its
 /// screen, in points.
 const BESIDE_BAR: i32 = 2;
+
+/// The longest a panel that goes to another edge waits to hear its size
+/// there before it is drawn, in nanoseconds: the window server says none
+/// where the panel is as large as before.
+const TURN_MOST: u64 = 100_000_000;
 
 /// A panel, as a window of the app's.
 #[derive(Clone, Copy, Debug)]
@@ -175,7 +180,7 @@ impl<P: Platform> AppHost<P> {
         let made: Vec<MadeWindow> =
             new.flat_map(|screen| desktop.panels.iter().map(|make| make(screen))).collect();
         for panel in made {
-            or_logged(self.open_made(panel, None, None));
+            or_logged(self.open_made(panel, Opening::default(), None).map(drop));
         }
     }
 
@@ -278,8 +283,15 @@ impl WindowHost {
         if placed.told == place {
             return;
         }
+        let turns = placed.told.edges != place.edges && placed.told.size != place.size;
         match app.platform.place_panel(self.id, place) {
-            Ok(()) => placed.told = place,
+            Ok(()) => {
+                placed.told = place;
+                if turns {
+                    self.turns_until = Some((app.clock)().saturating_add(TURN_MOST));
+                    self.due = None;
+                }
+            }
             Err(error) => {
                 log::info(format_args!("{} could not be placed: {error}", placed.panel.name));
             }

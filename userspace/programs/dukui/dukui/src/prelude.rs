@@ -15,45 +15,63 @@
 
 pub use std::time::Duration;
 
+pub use crate::access::Politeness;
+pub use crate::chart;
+pub use crate::chart::{
+    Axis, Legend, Rows, Ticks, area_mark, band_x, band_y, bar_mark, line_mark, point_mark,
+    rect_mark, rule_x, rule_y, sector_mark,
+};
 pub use crate::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
 pub use crate::feedback::Sound;
 pub use crate::format::{DateStyle, NameStyle, PersonName, Width};
 pub use crate::image::{Image, ImageFailure, ImageSource};
 pub use crate::layout::{
-    Align, Anchor, Children, Circle, Constraints, Gap, Grid, Layout, Length, Line, Path, Point,
-    Rect, RoundedRect, Scroll, ScrollPosition, Shape, Size, Snap, Space, Split, Transform, Vector,
-    grid, grid_auto, layout, scroll, spacer,
+    Align, Anchor, Children, Circle, Constraints, Gap, Grid, Inset, Layout, Length, Line, Path,
+    Point, Rect, RoundedRect, Scroll, ScrollPosition, Shape, Size, Snap, Space, Split, Transform,
+    Vector, grid, grid_auto, layout, row_ends, scroll, spacer,
 };
 pub use crate::menu::{
     ContextMenu, Menu, MenuBar, check_item, heading, item, menu_button, radio_item, radio_items,
     separator, split_button, submenu,
 };
 pub use crate::motion::{Motion, Transition};
+pub use crate::print::{Paper, PrintJob, PrintOutcome};
 pub use crate::render::Painter;
 pub use crate::style::{Color, Gradient, Outline, Scheme, Token};
 pub use crate::subscription::stream;
 pub use crate::system::Feature;
 pub use crate::time::{Date, Time};
-pub use crate::widget::{Edge, PointerEvent, PointerPhase};
+pub use crate::widget::{Edge, KeyCode, KeySet, PointerEvent, PointerPhase};
 pub use crate::{
-    Adaptive, App, Backoff, Carried, Changed, CommandArg, CommandState, Commands, Component,
-    Connectivity, Content, Crumb, Currency, Cx, DateTime, Decimal, Declare, Dialog, Element,
-    FileChange, FileError, FileKind, FileRef, FileRequest, FileToken, Files, Fit, FolderRequest,
-    GridColumns, GridFlow, Idiom, InfoKind, IntoElement, IntoWindow, KeepVisible, Keys, Later,
-    Model, ModelCx, Move, Names, Notification, NumberFormat, Opened, Origin, Page, Pane, Part,
-    PermissionKind, PermissionRequest, PermissionState, Place, Presence, Priority, Progress,
-    Prompt, QueryValue, Reason, Report, Restore, Room, RowState, ScrollMark, Secret, Selecting,
-    Selection, SelectionChange, SetsValue, Settings, SettingsPage, Shared, SizeClass, Sort, Sorted,
-    Sorts, Standard, Stored, Subscriptions, Suggestion, SystemEvent, Tabbing, TaskEnd, Text,
-    TextStyle, TokenLook, TreeChildren, TrimLevel, Url, Uses, Window, WindowId, WindowKind,
-    adaptive, app, at, avatar, avatar_stack, breadcrumb, browser_column, button, button_row,
-    calendar, canvas, card, changed_keys, changes, choice, choices, col, collate, column_browser,
-    combo_field, command_bar, context_menu, dialog, disclosure, double_tap_at, every, form, format,
-    frames, grid_list, icon, image, info_bar, keys_label, link, list, menu, menu_bar, meter,
-    nav_group, nav_item, nav_pane, nav_pane_within, nav_section, next_keys, number_field, pages,
-    pane, part, password_field, pen_gesture, popover_button, progress, prompts, queries, render,
-    responsive, row, row_edit, search_field, section, service, slider, split, stack, status_bar,
+    Adaptive, App, Autosave, Backoff, BadgeTone, Carried, Changed, CommandArg, CommandState,
+    Commands, Component, Connectivity, Content, Crumb, Currency, Cx, DateField, DateRangeField,
+    DateTime, Decimal, Declare, Dialog, Doc, DocState, Document, DocumentError, Element, FieldFit,
+    FileChange, FileCheck, FileError, FileKind, FileMistake, FileRef, FileRequest, FileSaving,
+    FileToken, Files, FirstClick, Fit, FolderRequest, GameKeys, GridColumns, GridFlow, Idiom,
+    InfoKind, InputPattern, IntoElement, IntoWindow, Job, JobState, KeepVisible, Keys, Later,
+    Loaded, Model, ModelCx, Move, Names, NeverSaved, NotChecked, NotSaved, Notification,
+    NumberFormat, Opened, Origin, Pace, Page, Pane, Panned, Part, PermissionKind,
+    PermissionRequest, PermissionState, Place, Presence, Priority, Progress, Prompt, QueryValue,
+    Quoted, Random, RangeShortcut, Reason, Report, Restore, Room, RowState, SavedAsAdministrator,
+    ScrollMark, Secret, Selecting, Selection, SelectionChange, SetsValue, Settings, SettingsPage,
+    Shared, Shortcut, SizeClass, Sort, Sorted, Sorts, Standard, StartPage, Stored, Subscriptions,
+    Suggestion, SystemEvent, Tabbing, Taken, TaskEnd, Text, TextStyle, TimeField, TimeRuler,
+    TokenLook, TreeChildren, TrimLevel, Url, Uses, Window, WindowId, WindowKind, adaptive, after,
+    app, at, avatar, avatar_stack, badge, breadcrumb, browser_column, button, button_row, calendar,
+    can_show_windows, canvas, card, changed_keys, changes, choice, choices, col, collate,
+    column_browser, combo_field, command_bar, context_menu, cover, date_field, date_range_field,
+    dialog, disclosure, divider, doc_changes, double_tap_at, every, facts, figure, form, form_row,
+    format, frames, game_canvas, grid_list, icon, image, info_bar, job_list, job_view, key_field,
+    keys_label, labeled, link, list, long_press, long_press_at, menu, menu_bar, meter, nav_group,
+    nav_item, nav_pane, nav_pane_within, nav_section, next_keys, number_field, outcomes, pages,
+    pan, pane, part, password_field, pdf, pen_gesture, plate, popover_button, print, progress,
+    prompts, queries, range_slider, rating, rating_shown, render, responsive, rich_text, row,
+    row_edit, search_field, section, service, shortcut_field, slider, split, stack, status_bar,
     status_page, stepper, submenu, subscription, subscriptions, swatch, system, t, tab, table,
-    table_column, tabs, task_dialog, text, text_area, text_editor, text_field, toggle, token_field,
-    tree, watch, wrap,
+    table_column, tabs, task_dialog, teaching_tip, text, text_area, text_editor, text_field,
+    text_table, time_field, time_ruler, toggle, token_field, tree, watch, week, wrap,
+};
+pub use crate::{
+    Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks, Indent,
+    Severity, code_editor,
 };

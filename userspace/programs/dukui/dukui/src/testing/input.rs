@@ -188,7 +188,10 @@ impl TestApp {
         self.press_button(at, Button::Primary, modifiers);
     }
 
-    /// Clicks the element of `role` named `name` twice.
+    /// Clicks the element of `role` named `name` twice, the second time as
+    /// soon as the first: a double click however slow the machine is. Two
+    /// clicks with [`TestApp::advance`] between them are two single ones once
+    /// it is longer than a double click may take.
     ///
     /// # Panics
     ///
@@ -368,9 +371,12 @@ impl TestApp {
 
     /// Sets the layout of the keyboard the test types on, over the US
     /// layout's, so a test reaches `Ctrl+Z` by the key a Russian or a
-    /// French person presses (ADR 1033).
+    /// French person presses (ADR 1033), and a view's
+    /// [`KeyCode::label`](crate::widget::KeyCode::label) is that layout's.
     pub fn set_layout(&mut self, layout: KeyboardLayout) {
         self.layout = layout;
+        self.give_prints();
+        self.settle_if_started();
     }
 
     /// Sends the key of `chord` down and up, with the modifiers held.
@@ -381,15 +387,21 @@ impl TestApp {
     /// Sends the key of `chord` down, `repeats` times again as it repeats
     /// while held, and up, with the modifiers held.
     fn send_held(&mut self, chord: Chord, repeats: usize) {
+        let presses = std::iter::once((true, false))
+            .chain(std::iter::repeat_n((true, true), repeats))
+            .chain([(false, false)]);
+        self.send_presses(chord, presses);
+    }
+
+    /// Sends the key of `chord` as each of `presses` says: down or up, and
+    /// whether it is a repeat.
+    fn send_presses(&mut self, chord: Chord, presses: impl IntoIterator<Item = (bool, bool)>) {
         self.start();
         let time = self.input_time();
         let layout = self.layout;
         let engine = self.engine_mut();
         let window = engine.window();
         let Pressed { key, text, code, latin } = pressed(chord.key, chord.text, layout);
-        let presses = std::iter::once((true, false))
-            .chain(std::iter::repeat_n((true, true), repeats))
-            .chain([(false, false)]);
         for (pressed, repeat) in presses {
             let key = KeyEvent {
                 window,
@@ -404,6 +416,30 @@ impl TestApp {
             };
             engine.host.platform_mut().push(Event::Key(key));
         }
+    }
+
+    /// Presses the chord `keys` and keeps it down, as a person holds a
+    /// button that must be held: the test moves the clock on and then lets
+    /// it go with [`TestApp::key_up`].
+    ///
+    /// # Panics
+    ///
+    /// When `keys` names no one chord.
+    pub fn key_down(&mut self, keys: &str) {
+        let Some(chord) = chord(keys) else { panic!("{keys:?} names no chord") };
+        self.send_presses(chord, [(true, false)]);
+        self.show();
+    }
+
+    /// Lets go of the chord `keys` that [`TestApp::key_down`] holds.
+    ///
+    /// # Panics
+    ///
+    /// When `keys` names no one chord.
+    pub fn key_up(&mut self, keys: &str) {
+        let Some(chord) = chord(keys) else { panic!("{keys:?} names no chord") };
+        self.send_presses(chord, [(false, false)]);
+        self.show();
     }
 
     /// Holds the chord `keys` down long enough for it to repeat `repeats`
@@ -429,6 +465,18 @@ impl TestApp {
         self.tap_at(at);
     }
 
+    /// Has a finger tap the element of `role` named `name` twice, the second
+    /// time as soon as the first, as [`TestApp::double_click`] clicks it.
+    ///
+    /// # Panics
+    ///
+    /// When no one element of `role` is named `name`.
+    pub fn double_tap(&mut self, role: Role, name: &str) {
+        let at = self.middle_of(role, name);
+        self.tap_at(at);
+        self.tap_at(at);
+    }
+
     /// Has a finger tap the window at `at`, in points. A tap beside a small
     /// control is the nearest control's. A tap where a popup that takes the
     /// pointer is lands on the popup.
@@ -441,7 +489,8 @@ impl TestApp {
     }
 
     /// Has a finger hold the element of `role` named `name`, at its
-    /// middle, for long enough to open its context menu, and lift.
+    /// middle, for as long as a [`long_press`](crate::long_press) of it takes
+    /// or its context menu to open, and lift.
     ///
     /// # Panics
     ///
@@ -471,6 +520,10 @@ impl TestApp {
         (x, y): (f64, f64),
         down: bool,
     ) {
+        if down {
+            self.press_brings_the_window();
+            self.turn();
+        }
         let time = self.input_time();
         self.engine_mut().host.touch(window, (x - left, y - top), down, time);
     }
@@ -588,16 +641,23 @@ impl TestApp {
         modifiers: Modifiers,
     ) {
         if self.engine().host.platform().dragging().is_some() {
-            return self.carry_drag(kind, (x, y));
+            return self.carry_drag(kind, (x, y), modifiers);
+        }
+        if let PointerKind::Button { pressed, .. } = kind {
+            self.button_down = pressed;
+            if pressed {
+                self.press_brings_the_window();
+            }
         }
         let engine = self.engine_mut();
         let (window, (left, top)) =
             engine.host.shown().surface_at((x, y)).unwrap_or((engine.window(), (0.0, 0.0)));
+        let held = modifiers;
         let modifiers = modifiers.platform();
         let event = PointerEvent { window, kind, x: x - left, y: y - top, modifiers, time };
         engine.host.platform_mut().push(Event::Pointer(event));
-        // With one window open, no drag leaves it.
-        if engine.host.windows().len() < 2 {
+        // A drag begins as the pointer moves with a button down.
+        if kind != PointerKind::Move || !self.button_down {
             return;
         }
         self.turn();
@@ -605,7 +665,17 @@ impl TestApp {
         if platform.dragging().is_some() {
             let left = PointerEvent { kind: PointerKind::Leave, ..event };
             platform.push(Event::Pointer(left));
-            self.carry_drag(PointerKind::Move, (x, y));
+            self.carry_drag(PointerKind::Move, (x, y), held);
+        }
+    }
+
+    /// Gives the window the keyboard that another program's has, as windowd
+    /// does before it tells the window of a press.
+    fn press_brings_the_window(&mut self) {
+        let engine = self.engine_mut();
+        let window = engine.window();
+        if engine.host.shown().is_without_keyboard() {
+            engine.host.platform_mut().push(Event::Focus { window, focused: true });
         }
     }
 
@@ -632,9 +702,13 @@ impl TestApp {
         self.settle();
     }
 
-    /// When input comes, on the frames' clock, as the platform stamps it.
-    pub(super) fn input_time(&mut self) -> Duration {
-        Duration::from_nanos(self.engine_mut().now())
+    /// When input comes, on the frames' clock, as the platform stamps it: by
+    /// the test's clock, so that two presses are a double press or not at
+    /// every run alike. Where the frames wait for a screen
+    /// ([`TestApp::frames`]), it comes as they do, by the machine's.
+    pub(super) fn input_time(&self) -> Duration {
+        let engine = self.engine();
+        Duration::from_nanos(if self.real_frames { engine.now() } else { engine.input_time() })
     }
 }
 

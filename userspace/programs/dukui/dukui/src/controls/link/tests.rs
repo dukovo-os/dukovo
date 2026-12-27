@@ -6,11 +6,13 @@
 
 use std::cell::RefCell;
 
+use super::super::text;
 use super::link;
 use crate::access::{Action, Role};
 use crate::element::{Element, IntoElement};
+use crate::layout::Align;
 use crate::testing::TestApp;
-use crate::{Attributes, CommandState, Commands, Component, Cx, Text, col};
+use crate::{Attributes, CommandState, Commands, Component, Cx, Text, TextStyle, col, row};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Cmd {
@@ -88,6 +90,30 @@ fn a_link_has_the_words_it_shows_for_its_name() {
     app.expect(Role::Link, "notes.rs:7");
     app.expect(Role::Link, "notes.rs:30");
     app.expect_none(Role::Link, "Go to the line");
+}
+
+/// The words of a link in a line with others stand on their line.
+#[test]
+fn a_link_stands_on_the_line_of_the_words_beside_it() {
+    let mut app = TestApp::showing(Heading);
+    let [title, link] = [(Role::Label, "Title"), (Role::Link, "More about notes")]
+        .map(|(role, name)| app.find(role, name).place().expect("it shows"));
+    assert!(link[1] > title[1], "the smaller words begin lower: {title:?}, {link:?}");
+    assert!(link[1] + link[3] < title[1] + title[3], "and end higher");
+}
+
+/// A line of a large word and a link.
+struct Heading;
+
+impl Component for Heading {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let title = text(Text::verbatim("Title")).style(TextStyle::display());
+        row![title, link(Cmd::Help)].align(Align::Baseline)
+    }
+
+    fn run(&mut self, _command: Cmd, _cx: &mut Cx<Heading>) {}
 }
 
 #[test]

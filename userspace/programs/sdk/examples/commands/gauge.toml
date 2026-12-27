@@ -1,0 +1,10 @@
+format = 1
+prefix = "gauge"
+
+[internal.choose]
+args = [{ name = "value", type = "option", of = "date" }]
+value = "value"
+
+[internal.show]
+args = [{ name = "value", type = "tuple", of = ["date", "date"] }]
+value = "value"

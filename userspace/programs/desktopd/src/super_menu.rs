@@ -9,6 +9,7 @@
 //! [`Menu::rows`] of each and marks [`Menu::chosen`]; a press calls
 //! [`Menu::press`].
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -33,8 +34,13 @@ pub const LIST_COLUMNS: usize = 2;
 /// The rows of "Pinned" that show without scrolling.
 pub const PINNED_ROWS: usize = 3;
 
-/// The most apps in "Recent": two rows.
+/// The most apps and files in "Recent": two rows.
 const RECENT_MOST: usize = 2 * LIST_COLUMNS;
+
+/// How many files show beside other results, and where nothing else was
+/// found.
+const FILES_BESIDE: usize = 3;
+const FILES_ALONE: usize = 5;
 
 /// The most rows of search results, several screens of them.
 const RESULTS_MOST: usize = 64;
@@ -219,6 +225,24 @@ pub struct Tile {
     pub last: Option<u64>,
 }
 
+/// Something in "Recent".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Used {
+    /// An app that was open.
+    App(Tile),
+    /// A file that was opened or saved.
+    File(UsedFile),
+}
+
+/// A file that was used last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsedFile {
+    /// Its path.
+    pub path: String,
+    /// When that was, in seconds since 1970.
+    pub at: u64,
+}
+
 /// The apps of one letter in "All apps".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
@@ -237,8 +261,8 @@ pub struct Model {
     pub places: Vec<Place>,
     /// "Pinned", unless the person hides it.
     pub pinned: Option<Vec<Tile>>,
-    /// "Recent", unless the person hides it.
-    pub recent: Option<Vec<Tile>>,
+    /// "Recent", unless the person hides it, the last used first.
+    pub recent: Option<Vec<Used>>,
     /// "All apps"; the letters to jump by are its sections'.
     pub all: Vec<Section>,
     /// Whether there is a button that goes to "All apps".
@@ -257,18 +281,30 @@ impl Model {
     #[must_use]
     pub fn tile(&self, id: &str) -> Option<&Tile> {
         let listed = self.all.iter().flat_map(|section| &section.apps);
-        let pinned = self.pinned.iter().chain(&self.recent).flatten();
+        let recent = self.recent.iter().flatten().filter_map(|used| match used {
+            Used::App(tile) => Some(tile),
+            Used::File(_) => None,
+        });
+        let pinned = self.pinned.iter().flatten().chain(recent);
         pinned.chain(listed).find(|tile| tile.app == id)
+    }
+
+    /// Whether "Recent" has files, of which Atlas has more.
+    #[must_use]
+    pub fn has_recent_files(&self) -> bool {
+        self.recent.iter().flatten().any(|used| matches!(used, Used::File(_)))
     }
 }
 
 /// What [`model`] is made of.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Inputs<'a> {
     /// Every app.
     pub apps: &'a Apps,
     /// The person's starts.
     pub usage: &'a Usage,
+    /// The files that they used, the last first.
+    pub files: Vec<UsedFile>,
     /// `super_menu` of desktop.json.
     pub settings: &'a Settings,
     /// The person.
@@ -285,8 +321,9 @@ pub struct Inputs<'a> {
 
 /// What the menu shows.
 #[must_use]
-pub fn model(inputs: &Inputs<'_>) -> Model {
-    let Inputs { apps, usage, settings, person, folders, language, administrator, now } = *inputs;
+pub fn model(inputs: Inputs<'_>) -> Model {
+    let Inputs { apps, usage, files, settings, person, folders, language, administrator, now } =
+        inputs;
     let tile = |id: &str| {
         apps.get(id).map(|app| Tile {
             app: id.to_owned(),
@@ -296,8 +333,17 @@ pub fn model(inputs: &Inputs<'_>) -> Model {
         })
     };
     let pinned = settings.pinned.iter().filter_map(|id| tile(id)).collect();
-    let recent = usage.recent(usize::MAX).into_iter();
-    let recent = recent.filter_map(tile).take(RECENT_MOST).collect();
+    let started = usage.recent(usize::MAX).into_iter().filter_map(tile).take(RECENT_MOST);
+    let files = files.into_iter().take(RECENT_MOST).map(Used::File);
+    let mut recent: Vec<Used> = started.map(Used::App).chain(files).collect();
+    // The apps keep the order that they were started in within a second.
+    recent.sort_by_key(|used| {
+        Reverse(match used {
+            Used::App(tile) => tile.last.unwrap_or(0),
+            Used::File(file) => file.at,
+        })
+    });
+    recent.truncate(RECENT_MOST);
     let mut all: Vec<Section> = Vec::new();
     for tile in apps.listed().filter_map(|app| tile(&app.launcher.id)) {
         let letter = language.heading(&tile.name);
@@ -341,6 +387,8 @@ pub enum Heading {
     Apps,
     /// Open windows.
     Windows,
+    /// Files and folders.
+    Files,
     /// Pages of Settings.
     Settings,
     /// What the session does.
@@ -355,6 +403,7 @@ impl Heading {
             Heading::Best => t!("best-match"),
             Heading::Apps => t!("apps"),
             Heading::Windows => t!("open-windows"),
+            Heading::Files => t!("files"),
             Heading::Settings => t!("settings"),
             Heading::Actions => t!("actions"),
         }
@@ -367,6 +416,7 @@ impl Heading {
             Heading::Best => t!("best-match-heading"),
             Heading::Apps => t!("apps-heading"),
             Heading::Windows => t!("open-windows-heading"),
+            Heading::Files => t!("files-heading"),
             Heading::Settings => t!("settings-heading"),
             Heading::Actions => t!("actions-heading"),
         }
@@ -391,6 +441,8 @@ pub enum Group {
     Apps,
     /// Open windows.
     Windows,
+    /// Files and folders.
+    Files,
     /// Pages of Settings.
     Settings,
     /// What the session does.
@@ -398,7 +450,8 @@ pub enum Group {
 }
 
 impl Group {
-    const ALL: [Group; 4] = [Group::Apps, Group::Windows, Group::Settings, Group::Actions];
+    const ALL: [Group; 5] =
+        [Group::Apps, Group::Windows, Group::Files, Group::Settings, Group::Actions];
 
     /// The group `hit` is in; a sum is in none.
     fn of(hit: &Hit) -> Option<Group> {
@@ -406,6 +459,7 @@ impl Group {
             Target::App(_) | Target::Task { .. } => Some(Group::Apps),
             Target::Window(_) => Some(Group::Windows),
             Target::Action(_) => Some(Group::Actions),
+            Target::File(_) | Target::AllFiles(_) => Some(Group::Files),
             Target::Setting(_) => Some(Group::Settings),
             Target::Sum(_) | Target::Run(_) => None,
         }
@@ -417,6 +471,7 @@ impl Group {
         match self {
             Group::Apps => t!("apps"),
             Group::Windows => t!("windows"),
+            Group::Files => t!("files"),
             Group::Settings => t!("settings"),
             Group::Actions => t!("actions"),
         }
@@ -426,19 +481,29 @@ impl Group {
 /// The rows of `results`: the sum, the best match, and each group, or only
 /// what is in the group `only`.
 fn result_rows(results: &Results, only: Option<Group>) -> Vec<Row> {
-    let groups = [
-        (None, results.sum.as_slice()),
-        (Some(Heading::Best), results.best.as_slice()),
-        (Some(Heading::Apps), results.apps.as_slice()),
-        (Some(Heading::Windows), results.windows.as_slice()),
-        (Some(Heading::Settings), results.settings.as_slice()),
-        (Some(Heading::Actions), results.actions.as_slice()),
+    let Results { sum, best, apps, windows, files, all_files, settings, actions } = results;
+    let mut others = best.iter().chain(sum).chain(apps).chain(windows).chain(settings);
+    let is_other = |hit: &Hit| Group::of(hit) != Some(Group::Files);
+    let most = match only {
+        Some(Group::Files) => usize::MAX,
+        _ if others.any(is_other) || !actions.is_empty() => FILES_BESIDE,
+        _ => FILES_ALONE,
+    };
+    let files: Vec<&Hit> = files.iter().take(most).chain(all_files).collect();
+    let groups: [(Option<Heading>, Vec<&Hit>); 7] = [
+        (None, sum.iter().collect()),
+        (Some(Heading::Best), best.iter().collect()),
+        (Some(Heading::Apps), apps.iter().collect()),
+        (Some(Heading::Windows), windows.iter().collect()),
+        (Some(Heading::Files), files),
+        (Some(Heading::Settings), settings.iter().collect()),
+        (Some(Heading::Actions), actions.iter().collect()),
     ];
     let shown = |hit: &&Hit| only.is_none() || Group::of(hit) == only;
     groups
         .into_iter()
         .flat_map(|(heading, hits)| {
-            hits.iter().filter(shown).enumerate().map(move |(at, hit)| Row {
+            hits.into_iter().filter(shown).enumerate().map(move |(at, hit)| Row {
                 hit: hit.clone(),
                 heading: heading.filter(|_| at == 0),
                 best: heading == Some(Heading::Best),
@@ -489,6 +554,10 @@ pub enum Item {
     App(String),
     /// An app in "Recent", likewise.
     Recent(String),
+    /// A file in "Recent", by its path.
+    RecentFile(String),
+    /// The button to more files that were used lately.
+    MoreRecent,
     /// A row of the search's results, by its number.
     Result(usize),
     /// What can be done with the app that shows large, by its number.
@@ -560,6 +629,10 @@ pub enum Outcome {
     },
     /// Have Atlas open this.
     Files(Opens),
+    /// Open the file or folder at this path.
+    File(String),
+    /// Have Atlas show every file that this finds.
+    AllFiles(String),
     /// Show a window.
     Show(u64),
     /// Do what is number so many of what [`Menu::set_actions`] counted.
@@ -655,8 +728,8 @@ impl Menu {
     /// The groups that have results, if there is more than one.
     #[must_use]
     pub fn groups(&self) -> Vec<Group> {
-        let Results { best, apps, windows, actions, settings, .. } = &self.found;
-        let listed = apps.iter().chain(windows).chain(settings).chain(actions);
+        let Results { best, apps, windows, actions, files, settings, .. } = &self.found;
+        let listed = apps.iter().chain(windows).chain(files).chain(settings).chain(actions);
         let hits: Vec<&Hit> = best.iter().chain(listed).collect();
         let has = |group: &Group| hits.iter().any(|hit| Group::of(hit) == Some(*group));
         let groups: Vec<Group> = Group::ALL.into_iter().filter(has).collect();
@@ -725,9 +798,14 @@ impl Menu {
             View::Home => {
                 let button = self.model.all_button.then(|| vec![Item::AllApps]);
                 let pinned = self.model.pinned.iter().flat_map(|t| apps(t, columns, Item::App));
-                let recent =
-                    self.model.recent.iter().flat_map(|t| apps(t, list_columns, Item::Recent));
-                button.into_iter().chain(pinned).chain(recent).collect()
+                let recent = self.model.recent.iter().flatten().map(|used| match used {
+                    Used::App(tile) => Item::Recent(tile.app.clone()),
+                    Used::File(file) => Item::RecentFile(file.path.clone()),
+                });
+                let recent: Vec<Item> = recent.collect();
+                let recent = recent.chunks(list_columns.max(1)).map(<[Item]>::to_vec);
+                let more = self.model.has_recent_files().then(|| vec![Item::MoreRecent]);
+                button.into_iter().chain(pinned).chain(more).chain(recent).collect()
             }
             View::All => [vec![Item::Back]].into_iter().chain(all()).collect(),
             View::Search => (0..self.results.len()).map(|at| vec![Item::Result(at)]).collect(),
@@ -795,6 +873,12 @@ impl Menu {
         self.results.push(Row { hit, heading: None, best: false });
     }
 
+    /// Whether the search found anything, a command that is only offered
+    /// aside.
+    pub fn finds_anything(&self) -> bool {
+        self.results.iter().any(|row| !matches!(row.hit.target, Target::Run(_)))
+    }
+
     /// Forgets what was typed and found.
     fn forget(&mut self) {
         self.query.clear();
@@ -855,6 +939,18 @@ impl Menu {
         }
     }
 
+    /// Takes the results with the files that were found for what is typed.
+    /// The first row stays the chosen one until the person chooses another:
+    /// they come with the letter that was typed.
+    pub fn files_came(&mut self, results: &Results) {
+        let is_first = self.area == Area::Field && self.at == 0;
+        self.refresh(self.model.clone(), self.size, results);
+        if is_first && self.view == View::Search {
+            self.at = 0;
+            self.result = 0;
+        }
+    }
+
     /// Takes what is made anew: what the menu shows, its size, and what
     /// was found for what is typed. What was chosen stays chosen, if it is
     /// still there.
@@ -910,6 +1006,8 @@ impl Menu {
             Item::Result(at) => {
                 return self.results.get(*at).map_or(Outcome::Moved, |row| hit(&row.hit, key));
             }
+            Item::RecentFile(path) => return Outcome::File(path.clone()),
+            Item::MoreRecent => return Outcome::Files(Opens::Recent),
             Item::Name => return Outcome::AccountMenu,
             Item::Act(at) => return Outcome::Act(*at),
             Item::Group(group) => self.show_only(*group),
@@ -1078,6 +1176,8 @@ fn hit(hit: &Hit, key: Key) -> Outcome {
         Target::Window(window) => Outcome::Show(*window),
         Target::Sum(value) => Outcome::Copy(value.clone()),
         Target::Setting(page) => Outcome::Settings(page.clone()),
+        Target::File(path) => Outcome::File(path.clone()),
+        Target::AllFiles(typed) => Outcome::AllFiles(typed.clone()),
         Target::Action(Action::Run) => Outcome::Run,
         Target::Action(Action::DoNotDisturb) => Outcome::DoNotDisturb,
         Target::Run(line) => Outcome::RunLine(line.clone()),

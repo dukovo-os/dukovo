@@ -3,10 +3,16 @@
 
 //! The Buttons page.
 
+use std::time::Duration;
+
 use dukui::menu;
 use dukui::prelude::*;
+use dukui::style::ControlSize;
 
 use super::{beside, shown, unavailable};
+
+/// How long the button that erases is held.
+const HOLD: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct Buttons {
@@ -33,6 +39,15 @@ pub enum ButtonsCommand {
     /// Shows an unavailable button.
     #[command(icon = "edit-delete")]
     Locked,
+    /// Counts one press of the button that destroys.
+    #[command(destructive)]
+    Delete,
+    /// Counts one hold of the button that erases.
+    Erase,
+    /// Starts an install, shown as under way.
+    Install,
+    /// Counts one stopping of the install.
+    Stop,
     /// Turns the toggle button on or off.
     Bold(bool),
     /// Shows an unavailable toggle button.
@@ -68,6 +83,22 @@ impl Component for Buttons {
                 ],
             ),
             text(t!("buttons-count", count = self.pressed)),
+            shown(
+                t!("caption-held"),
+                wrap![
+                    button(ButtonsCommand::Delete),
+                    button(ButtonsCommand::Erase).destructive().hold(HOLD),
+                ]
+            ),
+            shown(
+                t!("caption-working"),
+                wrap![
+                    button(ButtonsCommand::Install)
+                        .progress(Some(0.4))
+                        .on_stop(ButtonsCommand::Stop),
+                    button(ButtonsCommand::Install).progress(None).on_stop(ButtonsCommand::Stop),
+                ]
+            ),
             beside(
                 t!("caption-on"),
                 toggle(self.bold, ButtonsCommand::Bold).as_button(),
@@ -109,6 +140,18 @@ impl Component for Buttons {
                 ]]
                 .accessible_name(t!("caption-row")),
             ),
+            shown(
+                t!("caption-over-scene"),
+                card(
+                    button_row![
+                        button(ButtonsCommand::Press),
+                        button(ButtonsCommand::Save).prominent(),
+                    ]
+                    .accessible_name(t!("caption-over-scene"))
+                    .control_size(ControlSize::Scene)
+                )
+                .over_scene(),
+            ),
         ]
     }
 
@@ -118,6 +161,10 @@ impl Component for Buttons {
             | ButtonsCommand::Home
             | ButtonsCommand::Inbox
             | ButtonsCommand::Send
+            | ButtonsCommand::Delete
+            | ButtonsCommand::Erase
+            | ButtonsCommand::Install
+            | ButtonsCommand::Stop
             | ButtonsCommand::Save => self.pressed += 1,
             ButtonsCommand::Bold(bold) => self.bold = bold,
             ButtonsCommand::Locked | ButtonsCommand::LockedBold(_) => {}

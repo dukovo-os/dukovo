@@ -7,6 +7,7 @@
 use std::any::Any;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use crate::access::Role;
 use crate::controls::menu::MenuArg;
@@ -15,6 +16,7 @@ use crate::element::{Act, Node};
 use crate::key::ElementKey;
 use crate::text::Text;
 
+use super::super::by_position::Needs;
 use super::super::choice::Choice;
 use super::super::drag::Spot;
 use super::super::entries::Entry;
@@ -24,10 +26,14 @@ use super::super::row_edit::Renames;
 use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
 use super::super::state::RowLook;
+use super::super::steady::Pictures;
+use super::super::tree::{Branches, Expansion, Place};
+use super::shared::Shared;
 
 /// A list's source whose rows are the rows of a table.
 pub(super) struct Rows {
     pub(super) list: Rc<dyn ListSource>,
+    pub(super) shared: Rc<Shared>,
 }
 
 impl ListSource for Rows {
@@ -35,8 +41,21 @@ impl ListSource for Rows {
         self.list.owner_type()
     }
 
-    fn read(&self, owner: &dyn Any, last: Option<&Snapshot>) -> Option<Snapshot> {
-        self.list.read(owner, last)
+    fn read(
+        &self,
+        owner: &dyn Any,
+        last: Option<&Snapshot>,
+        hold: Option<&Pictures>,
+    ) -> Option<Snapshot> {
+        self.list.read(owner, last, hold)
+    }
+
+    fn steady(&self) -> bool {
+        self.list.steady()
+    }
+
+    fn ended(&self, snapshot: &Snapshot, index: usize) -> bool {
+        self.list.ended(snapshot, index)
     }
 
     fn describe(&self, owner: &dyn Any, snapshot: &Snapshot, entry: Entry) -> Option<Rc<Node>> {
@@ -201,6 +220,29 @@ impl ListSource for Rows {
         self.list.visible(snapshot, shown, ahead)
     }
 
+    fn tree(&self) -> Option<&dyn Branches> {
+        self.list.tree().map(|_| self as &dyn Branches)
+    }
+
+    fn even(&self) -> bool {
+        self.list.even()
+    }
+
+    fn stands_in(&self, snapshot: &Snapshot, index: usize) -> bool {
+        self.list.stands_in(snapshot, index)
+    }
+
+    fn needs(
+        &self,
+        snapshot: &Snapshot,
+        shown: Range<usize>,
+        ahead: Range<usize>,
+        needs: &mut Needs,
+        now: Duration,
+    ) -> Vec<Act> {
+        self.list.needs(snapshot, shown, ahead, needs, now)
+    }
+
     fn near_end(&self) -> Option<Act> {
         self.list.near_end()
     }
@@ -235,5 +277,50 @@ impl ListSource for Rows {
 
     fn list_role(&self) -> Option<Role> {
         None
+    }
+}
+
+/// The rows of a table of a tree, which are the list's but for the arrow: it
+/// is in the cell that names the row, wherever that is.
+impl Branches for Rows {
+    fn place(&self, snapshot: &Snapshot, index: usize) -> Option<Place> {
+        self.list.tree()?.place(snapshot, index)
+    }
+
+    fn expand(&self, snapshot: &Snapshot, index: usize, open: bool) -> Expansion {
+        self.list.tree().map_or_else(Default::default, |tree| tree.expand(snapshot, index, open))
+    }
+
+    fn expand_all(&self, snapshot: &Snapshot, index: usize) -> Expansion {
+        self.list.tree().map_or_else(Default::default, |tree| tree.expand_all(snapshot, index))
+    }
+
+    fn subtree(&self, snapshot: &Snapshot, index: usize) -> Range<usize> {
+        self.list.tree().map_or(index..index + 1, |tree| tree.subtree(snapshot, index))
+    }
+
+    fn collapse(&self, snapshot: &Snapshot, indices: &[usize]) -> Expansion {
+        self.list.tree().map_or_else(Default::default, |tree| tree.collapse(snapshot, indices))
+    }
+
+    fn parent(&self, snapshot: &Snapshot, index: usize) -> Option<usize> {
+        self.list.tree()?.parent(snapshot, index)
+    }
+
+    fn first_child(&self, snapshot: &Snapshot, index: usize) -> Option<usize> {
+        self.list.tree()?.first_child(snapshot, index)
+    }
+
+    fn folder_ended_by(&self, snapshot: &Snapshot, index: usize) -> Option<usize> {
+        self.list.tree()?.folder_ended_by(snapshot, index)
+    }
+
+    fn on_arrow(&self, snapshot: &Snapshot, index: usize, from_start: f64) -> bool {
+        let from_name = from_start - self.shared.names_from.get();
+        self.list.tree().is_some_and(|tree| tree.on_arrow(snapshot, index, from_name))
+    }
+
+    fn sends(&self, snapshot: &Snapshot) -> Vec<Act> {
+        self.list.tree().map_or_else(Default::default, |tree| tree.sends(snapshot))
     }
 }

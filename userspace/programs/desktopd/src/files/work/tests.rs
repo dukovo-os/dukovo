@@ -48,6 +48,7 @@ fn copy(id: u64, to: &str, state: State) -> Row {
         first: "/users/dana/pictures/a.jpg".into(),
         from: Some("/users/dana/pictures".into()),
         to: Some(to.into()),
+        client: None,
     };
     let progress = Some(Done { done: 120, of: 214, ..Done::default() });
     let (began, left) = (Moment::default(), 0);
@@ -65,7 +66,8 @@ fn ended(how: How, left: u64) -> State {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    State::Ended(Box::new(End { act: None, ended, left: Vec::new(), made: Vec::new() }))
+    let (left, made, went) = (Vec::new(), Vec::new(), Vec::new());
+    State::Ended(Box::new(End { act: None, ended, left, made, went }))
 }
 
 fn held() -> State {

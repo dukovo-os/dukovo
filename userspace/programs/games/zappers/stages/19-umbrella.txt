@@ -1,0 +1,25 @@
+name: Umbrella
+moves: sways 24
+dives: line 5
+
+star A 45 205 Prism
+star B 100 110 Seed
+star C 240 55 Prism
+star D 380 110 Seed
+star E 435 205 Prism
+star F 240 205 Prism
+star G 240 305 Seed
+star H 205 338 Kite
+star I 165 308 Prism
+line A B Kite Seed
+line B C Dart Seed Dart
+line C D Dart Seed Dart
+line D E Seed Kite
+line A F Kite Dart Kite
+line F E Kite Dart Kite
+line F G Kite
+line G H
+line H I
+wave crosses left A A-B B B-C C C-D D D-E E
+wave crosses right I H G G-F F
+later falls both A-F F-E

@@ -35,6 +35,8 @@ pub(crate) struct Open {
     /// What Escape and the close button do; none when the app gave no
     /// `on_cancel`.
     pub(crate) dismissal: Option<Press>,
+    /// What it is at, as [`Dialog::step`](super::Dialog::step) says.
+    pub(crate) step: u64,
 }
 
 /// The element that shows a dialog while `open` is `Some`, over `inner`.
@@ -119,7 +121,7 @@ impl AnyWidget for Host {
         Some(Surface {
             content: Rc::clone(&open.content),
             version: self.version,
-            kind: SurfaceKind::Dialog { modal: true },
+            kind: SurfaceKind::Dialog { modal: true, step: open.step },
         })
     }
 

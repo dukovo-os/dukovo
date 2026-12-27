@@ -32,12 +32,23 @@ like join a standard command, with its keys and menu place. `destructive`, `conf
 `long` say that a command destroys something, asks first, or takes a while. A `confirm`
 message needs a `.confirm` attribute, which is the question.
 
+The button of a `destructive` command is red, and so is the answer that sends it in a dialog.
+`.hold(..)` has the person keep a button pressed for a moment, and asks a question of who cannot
+hold it, as with a screen reader. `.progress(..)` shows on the button how far its work is, and
+`.on_stop(..)` lets the person stop it. `.teaching_tip(..)` points at a button that the person
+has not found yet.
+
 ## Menus and the command bar
 
 `menu_bar!` holds menus, with the File, Edit and Help menus ready made. `command_bar!` is a
 row of commands and of `submenu(..)`s, with those of `.end(..)` at its other end. Those that do
 not fit go into a More menu, the ones at the end first, unless they are `.keep_visible()`. A
-press in the bar leaves the keyboard where the person works. `.context_menu(..)` gives the menu
+press in the bar leaves the keyboard where the person works. Under the pointer an entry says its
+key, its command's `.tooltip` if there is one and, while it can't run, why; the screen reader
+says the same. Of the standard commands the bar takes
+`item(Standard::Undo)` and `item(Standard::Redo)`, which are dim while there is no step. For
+another, such as Find, give the bar a command of your own that calls `cx.focus` for the control
+and then `cx.run_standard(Standard::Find)`. `.context_menu(..)` gives the menu
 of a right click, the Menu key or a long press, and may begin with a row of icons for the
 commands used most. An item takes its label, icon and shortcut from its command.
 

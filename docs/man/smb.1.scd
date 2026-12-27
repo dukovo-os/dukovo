@@ -50,7 +50,9 @@ The modes shown are what the kernel checks. A *chmod*(1) that takes the
 write bits away marks the file read-only on the server, and one that
 gives them back unmarks it, and a file made without them, as
 *install -m 444* makes one, is made read-only; owners do not change
-(EPERM). Symbolic and hard links, device nodes and FIFOs are not made
+(EPERM). A link of the server's, a symbolic link or a junction, is shown
+as a symbolic link and is not walked into: removing it leaves what it
+leads to. Symbolic and hard links, device nodes and FIFOs are not made
 on a share (EPERM).
 
 What is asked of the kernel is answered for a second: another client's

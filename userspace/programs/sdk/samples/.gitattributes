@@ -4,3 +4,5 @@
 # `dukovo new --from` writes these files as they are built into the command,
 # so a checkout on Windows must not turn their line ends.
 * text eol=lf
+# A picture is bytes, which have no lines.
+*.png binary

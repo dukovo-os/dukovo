@@ -12,6 +12,7 @@
 //! is listed first: what belongs to the system, what is closed to them, and
 //! what gets another name.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::mem::discriminant;
 use std::rc::Rc;
@@ -25,6 +26,9 @@ use manifest::unseen::shown_as_is;
 
 /// The part of the system that an administrator changes by hand.
 const SETTINGS: &str = "/system/settings";
+
+/// The warning about a change to the system.
+pub(super) const FOR_EVERYONE: &str = "This changes how Dukovo works for everyone here.";
 
 /// The most characters of a name, and of a path, in the words.
 pub(in super::super) const NAME_MAX: usize = 40;
@@ -187,8 +191,10 @@ fn heading(act: &Act, things: &[&Thing], names: &Names) -> String {
         Act::MakeFile => format!("Make {} files{}?", things.len(), going("in")),
         Act::Rights(_) => format!("Change who may use {what}?"),
         Act::Look => format!("Look into {what} as administrator?"),
-        // No thing has one of these: they are the plan's own.
-        Act::Empty | Act::Undo => format!("Undo what was done with {what}?"),
+        // No thing has one of these: they are the plan's own, or refused.
+        Act::Empty | Act::Undo | Act::Pack(_) | Act::Unpack(_) | Act::Share(_) => {
+            format!("Undo what was done with {what}?")
+        }
     }
 }
 
@@ -228,7 +234,7 @@ fn files(things: &[&Thing], mixed: bool) -> Vec<String> {
 
 /// `name` in a line of the list, in quotation marks if it holds what could be
 /// taken for a word of the line's own.
-fn listed_name(name: &str) -> String {
+pub(super) fn listed_name(name: &str) -> String {
     if [",", " as ", " to "].iter().any(|word| name.contains(word)) || name.trim() != name {
         return quoted(name);
     }
@@ -278,7 +284,10 @@ fn places(act: Option<&Act>, things: &[&Thing], plan: &Plan, names: &Names) -> V
         _ => None,
     });
     let rights = match (only(rights.clone().map(Some)), rights.count()) {
-        (Some(all), _) => rights_words(all, names),
+        (Some(all), _) => {
+            let folders = things.iter().all(|thing| thing.kind == Some(Kind::Folder));
+            rights_words(all, folders, names)
+        }
         (None, 0) => None,
         (None, _) => Some("Each gets the rights back that it had.".to_owned()),
     };
@@ -291,7 +300,7 @@ fn warnings(things: &[&Thing], plan: &Plan) -> Vec<String> {
     let count = |is: fn(&Thing) -> bool| things.iter().filter(|thing| is(thing)).count();
     let one = things.len() == 1;
     if count(Thing::changes_the_system) > 0 {
-        lines.push("This changes how Dukovo works for everyone here.".to_owned());
+        lines.push(FOR_EVERYONE.to_owned());
     }
     match count(Thing::is_opened_to_all) {
         0 => {}
@@ -343,8 +352,9 @@ fn warnings(things: &[&Thing], plan: &Plan) -> Vec<String> {
     lines
 }
 
-/// What `rights` give, the most to the most people first.
-fn rights_words(rights: &Rights, names: &Names) -> Option<String> {
+/// What `rights` give, the most to the most people first. `folders` says
+/// that they are for nothing but folders, which nobody can run.
+fn rights_words(rights: &Rights, folders: bool, names: &Names) -> Option<String> {
     let named = |who: &HashMap<u32, String>, number: u32| {
         who.get(&number).map_or_else(|| format!("number {number}"), |name| clean(name, NAME_MAX))
     };
@@ -353,8 +363,9 @@ fn rights_words(rights: &Rights, names: &Names) -> Option<String> {
         for (whom, shift) in [(Whom::Others, 0), (Whom::Group, 3), (Whom::Owner, 6)] {
             let given = match mode >> shift & 0o7 {
                 bits if bits & 0o2 != 0 => May::Change,
+                bits if bits & 0o4 != 0 => May::Read,
                 0 => May::Nothing,
-                _ => May::Read,
+                _ => May::Pass,
             };
             if !may.iter().any(|(of, _)| *of == whom) {
                 may.push((whom, given));
@@ -369,12 +380,7 @@ fn rights_words(rights: &Rights, names: &Names) -> Option<String> {
             Whom::Group => 3,
             Whom::Owner => 4,
         };
-        let may = match may {
-            May::Change => 0,
-            May::Read => 1,
-            May::Nothing => 2,
-        };
-        (may, whom)
+        (Reverse(*may), whom)
     });
     let who = |whom: Whom| match whom {
         Whom::Owner => "Its owner".to_owned(),
@@ -390,6 +396,8 @@ fn rights_words(rights: &Rights, names: &Names) -> Option<String> {
         let may = match may {
             May::Change => "may change it",
             May::Read => "may open it",
+            May::Pass if folders => "may go through it, and not see what is there",
+            May::Pass => "may run it",
             May::Nothing => "may not open it",
         };
         format!("{} {may}", who(whom))
@@ -448,7 +456,7 @@ fn several<'a>(folders: impl Iterator<Item = &'a str>, names: &Names) -> Option<
 }
 
 /// The folder at `path` in a sentence.
-fn folder_words(path: &str, names: &Names) -> String {
+pub(super) fn folder_words(path: &str, names: &Names) -> String {
     if is_in(path, SETTINGS) {
         return "the system's settings".into();
     }
@@ -469,7 +477,7 @@ fn folder_words(path: &str, names: &Names) -> String {
 
 /// The folder at `path` by where it is. In the person's own home, the
 /// folders each home has are called what the file manager calls them.
-fn path_words(path: &str, names: &Names) -> String {
+pub(super) fn path_words(path: &str, names: &Names) -> String {
     if path == names.home {
         return "your home".into();
     }

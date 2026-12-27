@@ -7,14 +7,23 @@
 //! language).
 
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroU8;
 use std::ops::Range;
 use std::sync::Arc;
+
+use icu_properties::CodePointMapData;
+use icu_properties::props::BidiClass;
 
 /// The family of every role but the monospaced one (section 14.7).
 pub const UI_FAMILY: &str = "Noto Sans";
 
 /// The family of the monospaced role.
 pub const MONO_FAMILY: &str = "JetBrains Mono";
+
+/// The font of names and titles that belong to the brand or to a scene, such
+/// as a window's title and a game's: `TextStyle::display().font(BRAND_FAMILY)`.
+/// Where the system has none, the interface's font stands in.
+pub const BRAND_FAMILY: &str = "Sora";
 
 /// The largest text size, in logical pixels. No screen shows a glyph
 /// larger, and a size from an app's data cannot ask the shaper and the
@@ -100,6 +109,21 @@ pub enum Direction {
     RightToLeft,
 }
 
+impl Direction {
+    /// The direction of the first strong letter of `text`, as Unicode's
+    /// bidirectional algorithm finds a paragraph's (rules P2 and P3). None
+    /// for a text without one, such as a number.
+    #[must_use]
+    pub fn of(text: &str) -> Option<Direction> {
+        let classes = CodePointMapData::<BidiClass>::new();
+        text.chars().find_map(|c| match classes.get(c) {
+            BidiClass::LeftToRight => Some(Direction::LeftToRight),
+            BidiClass::RightToLeft | BidiClass::ArabicLetter => Some(Direction::RightToLeft),
+            _ => None,
+        })
+    }
+}
+
 /// How a piece of text is set, beyond its style.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Options {
@@ -121,6 +145,30 @@ pub struct Options {
     /// The ranges of the text, in bytes, that have a weight other than its
     /// style's. One that does not begin and end on a character is ignored.
     pub weights: Vec<(Range<usize>, Weight)>,
+    /// What else some of the text differs from its style in.
+    pub parts: Parts,
+    /// How many columns, each as wide as a digit, there are from one tab
+    /// stop to the next, for text set as code: a tab ends at the next stop,
+    /// and the lines a wrapped line goes on in keep its indentation. `None`
+    /// sets the text as prose, where a tab is a space.
+    pub tab_stops: Option<NonZeroU8>,
+}
+
+/// The parts of a text that are set in another way than its style says,
+/// beside their weight. A range that does not begin and end on a character
+/// is ignored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Parts {
+    /// The ranges, in bytes, that are slanted: in the italics of their
+    /// family, or its upright letters leaning where it has none.
+    pub slanted: Vec<Range<usize>>,
+    /// The ranges, in bytes, that are set in the fixed-width family, as code
+    /// in a sentence is. They are as much smaller as the mono role is than
+    /// the body.
+    pub mono: Vec<Range<usize>>,
+    /// The room, in logical pixels, that is left behind the character at a
+    /// byte, for what is drawn around words, such as the cap of a key.
+    pub room: Vec<(usize, u8)>,
 }
 
 impl Weight {
@@ -221,6 +269,14 @@ impl TextStyle {
     #[must_use]
     pub fn font(mut self, family: &str) -> Self {
         self.family = family.into();
+        self
+    }
+
+    /// Sets the text on lines `px` logical pixels tall, as a page to read
+    /// is set wider than a control's label.
+    #[must_use]
+    pub fn on_lines(mut self, px: f32) -> Self {
+        self.line_height = if px.is_nan() { self.line_height } else { px.clamp(0.0, LARGEST_SIZE) };
         self
     }
 

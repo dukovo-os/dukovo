@@ -16,7 +16,17 @@ document-copy-list = Copy list
 drive-load = Load
 song-play = Play
 by-size = Size
+song-stop = Stop
+song-coming = Downloading
 
 card-reader-title = Photos on the card
 card-reader-copy = Copy photo
 card-reader-copying = Copying
+
+minute-record = Record of the station
+minute-line = Line
+minute-degrees = Degrees
+minute-words = Line { $line }: { $degrees } degrees
+
+bird-birds = Birds
+bird-listen = Listen

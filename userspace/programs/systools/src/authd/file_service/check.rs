@@ -10,8 +10,9 @@
 //! into folders that are closed to the person, and docd(8) and every
 //! program that asks it would learn from a refusal what is in them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead};
+use std::iter::successors;
 use std::rc::Rc;
 
 use acl::{Acl, Tag};
@@ -106,8 +107,15 @@ pub(super) fn is_fit(asked: &Asked, person: &Person) -> Result<(), Refused> {
     if plan.clearing {
         return Err(unclear("it only clears what another job left"));
     }
+    if plan.ledger.is_some() {
+        return Err(unclear("only what a person does themselves goes into a ledger"));
+    }
     match plan.act {
         Act::Empty => return Err(unclear("the Trash is emptied as its person")),
+        // Nothing as root reads what somebody sent.
+        Act::Pack(_) | Act::Unpack(_) => {
+            return Err(unclear("archives are the person's own work"));
+        }
         Act::Undo if !items.is_empty() => return Err(unclear("an undo has no items")),
         Act::Undo if steps.is_empty() => return Err(unclear("it undoes nothing")),
         Act::Undo => {}
@@ -118,6 +126,17 @@ pub(super) fn is_fit(asked: &Asked, person: &Person) -> Result<(), Refused> {
     }
     match &plan.act {
         Act::Rights(rights) => are_rights(rights)?,
+        // It is what somebody else owns in a shared folder that an
+        // administrator is asked about, and all of that gets the same.
+        Act::Share(_) => {
+            let rights = |item: &Item| plan.act.rights(&item.path);
+            let first = items.first().and_then(rights);
+            let first = first.ok_or_else(|| unclear("it shares a folder with nobody"))?;
+            if items.iter().any(|item| rights(item) != Some(first)) {
+                return Err(unclear("it gives each item other rights"));
+            }
+            are_rights(first)?;
+        }
         Act::Point(to) => leads(to)?,
         _ => {}
     }
@@ -134,25 +153,34 @@ pub(super) fn is_fit(asked: &Asked, person: &Person) -> Result<(), Refused> {
     Ok(())
 }
 
+/// Whether `path` is one that the kernel could have.
+fn is_whole(path: &str) -> Result<(), Refused> {
+    let fits = path.len() <= PATH_MAX && path.split('/').all(|name| name.len() <= NAME_MAX);
+    if fits && is_plain(path) {
+        return Ok(());
+    }
+    let shown: String = path.chars().take(NAME_MAX).collect();
+    Err(unclear(format!("{shown:?} is no whole path")))
+}
+
 /// Whether `item` has what `act` needs, and nothing more.
 fn is_item(act: &Act, item: &Item) -> Result<(), Refused> {
-    let whole = |path: &str| {
-        let fits = path.len() <= PATH_MAX && path.split('/').all(|name| name.len() <= NAME_MAX);
-        if fits && is_plain(path) {
-            return Ok(());
-        }
-        let shown: String = path.chars().take(NAME_MAX).collect();
-        Err(unclear(format!("{shown:?} is no whole path")))
-    };
     let made = matches!(act, Act::MakeFolder | Act::MakeFile);
     if !(made && item.path.is_empty()) {
-        whole(&item.path)?;
+        is_whole(&item.path)?;
     }
     let goes = match act {
-        Act::Copy | Act::Move | Act::Rename | Act::Link | Act::PutBack => true,
+        Act::Copy
+        | Act::Move
+        | Act::Rename
+        | Act::Link
+        | Act::PutBack
+        | Act::Pack(_)
+        | Act::Unpack(_) => true,
         Act::Trash
         | Act::Delete
         | Act::Rights(_)
+        | Act::Share(_)
         | Act::Point(_)
         | Act::Look
         | Act::Empty
@@ -172,7 +200,7 @@ fn is_item(act: &Act, item: &Item) -> Result<(), Refused> {
         Some(_) if !goes => Err(unclear("it says where an item goes that stays")),
         None => Ok(()),
         Some(to) => {
-            whole(to)?;
+            is_whole(to)?;
             let (folder, _) = split(to).ok_or_else(|| unclear("an item goes to no name"))?;
             let stays = split(&item.path).is_some_and(|(from, _)| from == folder);
             if *act == Act::Rename && !stays {
@@ -237,6 +265,49 @@ fn is_free(act: &Act, item: &Item, person: &Person) -> Result<(), Refused> {
     Ok(())
 }
 
+/// Why nobody writes a text into the file at `path`, if so, an administrator
+/// neither.
+///
+/// # Errors
+///
+/// As [`is_fit`]'s.
+pub(super) fn is_writable(path: &str, person: &Person) -> Result<(), Refused> {
+    is_whole(path)?;
+    if split(path).is_none() {
+        return Err(unclear("it is about the top folder"));
+    }
+    let mut homes = std::iter::once(&person.home).chain(&person.homes);
+    match homes.find_map(|home| places::unwritable(path, home)) {
+        Some(keeper) => Err(Refused::Kept { path: path.to_owned(), keeper }),
+        None => Ok(()),
+    }
+}
+
+/// A file that is held open, with the folder it is in.
+pub(super) struct Opened<F: Files> {
+    pub folder: F::Folder,
+    pub file: F::File,
+    pub facts: Facts,
+}
+
+/// Opens the regular file at `path` as root, but only if `person` can read it
+/// too; none otherwise.
+pub(super) fn opened<F: Files>(files: &F, path: &str, person: &Person) -> Option<Opened<F>> {
+    let (above, name) = split(path)?;
+    let look = Look { files, person, from: None, into: None };
+    let Place { folder, open: true, .. } = look.place(above).ok()? else { return None };
+    let facts = files.facts(&folder, name).ok()??;
+    if facts.kind != Kind::File || !look.is_open(&folder, name, &facts, 0o4) {
+        return None;
+    }
+    let file = files.open(&folder, name).ok()?;
+    // Another one may have taken the name since.
+    let is_it = files.facts_of(Held::File(&file)).is_ok_and(|held| {
+        (held.seen, held.mode, held.owner) == (facts.seen, facts.mode, facts.owner)
+    });
+    is_it.then_some(Opened { folder, file, facts })
+}
+
 /// What undoes `step`, as an act of its own with one item.
 fn undoing(step: &Step) -> (Act, Item) {
     match step {
@@ -261,7 +332,8 @@ fn rights_of(step: &Step) -> Rights {
     let given = |bits: u8| match bits {
         0 => May::Nothing,
         bits if bits & 0o2 != 0 => May::Change,
-        _ => May::Read,
+        bits if bits & 0o4 != 0 => May::Read,
+        _ => May::Pass,
     };
     let mut may: Vec<(Whom, May)> = Vec::new();
     for list in [access, inherited].into_iter().flatten().filter_map(|list| Acl::from_value(list)) {
@@ -274,8 +346,7 @@ fn rights_of(step: &Step) -> Rights {
                 Tag::UserObj | Tag::GroupObj | Tag::Mask => continue,
             };
             match may.iter_mut().find(|(of, _)| *of == whom) {
-                Some((_, had)) if *had == May::Change || given(bits) == May::Nothing => {}
-                Some((_, had)) => *had = given(bits),
+                Some((_, had)) => *had = (*had).max(given(bits)),
                 None => may.push((whom, given(bits))),
             }
         }
@@ -295,7 +366,10 @@ pub(super) fn fill<F: Files>(
 ) -> Vec<Thing> {
     asked.plan.person = plan::Person { uid: person.uid, home: person.home.clone() };
     asked.plan.as_of = Some(as_of);
-    let act = Rc::new(asked.plan.act.clone());
+    let act = asked.plan.act.clone();
+    // The prompt says what of a share an administrator is asked about.
+    let first = asked.items.first().and_then(|item| act.rights(&item.path));
+    let act = Rc::new(first.map_or(act.clone(), |rights| Act::Rights(rights.clone())));
     let mut look = Look { files, person, from: None, into: None };
     let mut things = Vec::with_capacity(asked.items.len() + asked.steps.len());
     for item in &mut asked.items {
@@ -323,11 +397,20 @@ pub(super) fn fill<F: Files>(
             thing.taken &= !thing.to.as_ref().is_some_and(|to| old.contains(to));
         }
     }
-    for step in &mut asked.steps {
+    let moved = moved_after(&asked.steps);
+    for (step, moved) in asked.steps.iter_mut().zip(moved) {
         let (act, item) = undoing(step);
-        let there = look.item(&item.path);
-        if let Some(seen) = step.seen_mut()
-            && !there.as_ref().is_some_and(|(facts, _)| facts.seen.same_file(seen))
+        let mut there = look.item(&item.path);
+        let is_it = |(facts, _): &(Facts, bool), seen: &Seen| facts.seen.same_file(seen);
+        if there.is_none()
+            && let Some(moved) = moved
+        {
+            // It is back at its path by the time that its turn comes, and
+            // perhaps with another number. The job looks whether it is the
+            // one that it took back there itself.
+            there = look.item(&moved);
+        } else if let Some(seen) = step.seen_mut()
+            && !there.as_ref().is_some_and(|there| is_it(there, seen))
         {
             *seen = NEVER;
         }
@@ -339,6 +422,27 @@ pub(super) fn fill<F: Files>(
         things.push(thing(&Rc::new(act), &item, there, taken));
     }
     things
+}
+
+/// For each of the `steps` that says which rights a file had, the path that
+/// a later one took it to. A move to a shared folder has both.
+fn moved_after(steps: &[Step]) -> Vec<Option<String>> {
+    let mut later: HashMap<&str, &str> = HashMap::new();
+    let mut moved = vec![None; steps.len()];
+    for (step, moved) in steps.iter().zip(&mut moved).rev() {
+        match step {
+            Step::Moved { from, to, .. } | Step::Found { from, to, .. } => {
+                later.insert(from, to);
+            }
+            Step::Rights { path, .. } => {
+                let mut above = successors(Some(&**path), |path| split(path).map(|(at, _)| at));
+                *moved =
+                    above.find_map(|at| Some(format!("{}{}", later.get(at)?, &path[at.len()..])));
+            }
+            _ => {}
+        }
+    }
+    moved
 }
 
 fn thing(act: &Rc<Act>, item: &Item, there: Option<(Facts, bool)>, taken: bool) -> Thing {

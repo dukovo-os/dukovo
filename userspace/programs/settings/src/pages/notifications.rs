@@ -29,8 +29,9 @@ use supplies::mode::Now;
 use super::display::half_hours;
 use super::power::{heading, labeled};
 use super::startup::icon;
-use super::{Elsewhere, Group, Page};
+use super::{Elsewhere, Group, Page, PutBack, Undoes};
 use crate::change::Edit;
+use crate::key::Files;
 use crate::key::Key::{self, Desktop};
 use crate::rows::{Row, TARGET, own};
 use crate::store::{App, Store, StoreCommand};
@@ -56,7 +57,7 @@ pub(super) const PAGE: Page = Page {
     title: || t!("notifications"),
     words: || t!("notifications-words"),
     rows,
-    elsewhere: Some(Elsewhere { too: || t!("apps-too"), put_back, undo }),
+    elsewhere: Some(Elsewhere { asks: true, put_back }),
     ..Page::PLAIN
 };
 
@@ -131,23 +132,22 @@ fn as_built(settings: &Settings, apps: bool) -> Vec<(Change, Change)> {
 
 /// Puts back what of the page is notifyd's, and gives what undoes that.
 /// What was done before a refusal can be undone like the rest.
-fn put_back(socket: &Path, apps: bool) -> (Vec<Change>, Option<Text>) {
-    let settings = match hear(socket) {
+fn put_back(files: &Files, apps: bool) -> PutBack {
+    let socket = files.computer.notifyd.clone();
+    let settings = match hear(&socket) {
         Ok(settings) => settings,
-        Err(why) => return (Vec::new(), Some(why)),
+        Err(why) => return (None, Some(why)),
     };
-    let mut undoes = Vec::new();
+    let (mut undoes, mut refused) = (Vec::new(), None);
     for (change, undo) in as_built(&settings, apps) {
-        if let Err(why) = make(socket, vec![change]) {
-            return (undoes, Some(why));
+        if let Err(why) = make(&socket, vec![change]) {
+            refused = Some(why);
+            break;
         }
         undoes.push(undo);
     }
-    (undoes, None)
-}
-
-fn undo(socket: &Path, changes: Vec<Change>) -> Result<(), Text> {
-    make(socket, changes)
+    let undoes = (!undoes.is_empty()).then(|| Undoes::by(move || make(&socket, undoes.clone())));
+    (undoes, refused)
 }
 
 /// What the page asked and heard.

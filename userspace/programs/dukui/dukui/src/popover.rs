@@ -27,11 +27,19 @@ use crate::controls::look::two_stops;
 use crate::controls::{Toggle, toggle};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::Painter;
+use crate::text::Text;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Handled, LayoutCx, PaintCx,
     PopupEvent, UpdateCx,
 };
 use crate::{Commands, Uses};
+
+mod tip;
+
+#[cfg(test)]
+mod tip_tests;
+
+pub use tip::{TeachingTip, teaching_tip};
 
 /// The widest a bubble is, in logical pixels.
 const WIDEST: f64 = 360.0;
@@ -43,6 +51,10 @@ const PANEL_ROOM: (f64, f64) = (12.0, 12.0);
 /// How far the arrow reaches out of a bubble, and how wide its base is.
 const ARROW: f64 = 6.0;
 const ARROW_BASE: f64 = 12.0;
+
+/// How much of the accent tints a teaching tip's ground, which keeps its
+/// words and links at 4.5:1.
+pub(crate) const TINT: f32 = 0.16;
 
 /// The corner radius of a bubble.
 const RADIUS: f64 = 5.0;
@@ -62,6 +74,12 @@ pub(crate) struct Popover {
     pub(crate) grab: bool,
     /// The color of its edge.
     pub(crate) edge: Token,
+    /// The part of the element it is against, from the element's corner, for
+    /// the sheet of a window's title.
+    pub(crate) at: Option<Rect>,
+    /// The title and words of a teaching tip, which the screen reader
+    /// hears as it appears.
+    pub(crate) hint: Option<(Text, Text)>,
 }
 
 impl Popover {
@@ -69,7 +87,8 @@ impl Popover {
     /// the keyboard and whose dismissal sends `dismiss`.
     pub(crate) fn new(content: Rc<Node>, dismiss: Act) -> Popover {
         let (placement, edge) = (Edge::Bottom, Token::Control);
-        Popover { content, dismiss, placement, arrow: true, grab: true, edge }
+        let (at, hint) = (None, None);
+        Popover { content, dismiss, placement, arrow: true, grab: true, edge, at, hint }
     }
 
     /// The popover of `content` while `open` is true, whose dismissal
@@ -92,6 +111,8 @@ impl PartialEq for Popover {
             && self.arrow == other.arrow
             && self.grab == other.grab
             && self.edge == other.edge
+            && self.at == other.at
+            && self.hint == other.hint
     }
 }
 
@@ -103,6 +124,7 @@ impl fmt::Debug for Popover {
             .field("arrow", &self.arrow)
             .field("grab", &self.grab)
             .field("edge", &self.edge)
+            .field("at", &self.at)
             .finish_non_exhaustive()
     }
 }
@@ -133,14 +155,14 @@ impl fmt::Debug for HoverCard {
     }
 }
 
-/// A toggle button with a popover, as `popover_button(open, make, content)`
+/// A button with a popover, as `popover_button(open, make, content)`
 /// makes it.
 pub struct PopoverButton<C, G> {
     toggle: Toggle<C, G>,
     popover: Option<Popover>,
 }
 
-/// Shows a toggle button with a popover that is up while `open` is true. A press flips it, and the
+/// Shows a button with a popover that is up while `open` is true. A press flips it, and the
 /// dismissal of the popover sends `make(false)`.
 ///
 /// A component passes its method as `|| self.content()`.
@@ -154,7 +176,7 @@ where
     C: Uses<G>,
     G: Commands + SetsValue<bool>,
 {
-    let toggle = toggle(open, &make).as_button();
+    let toggle = toggle(open, &make).opener();
     PopoverButton { toggle, popover: Popover::shown(open, make, content) }
 }
 
@@ -181,8 +203,12 @@ pub(crate) enum Ground {
     /// A hover card's: the tip tokens, with room for controls.
     Card,
     /// A popover's: the menu's ground, with an arrow on the side that
-    /// faces the element when it has one, and its edge in `edge`.
-    Panel { toward: Option<Edge>, edge: Token },
+    /// faces the element when it has one, and its edge in `edge`. A
+    /// teaching tip's is tinted.
+    Panel { toward: Option<Edge>, edge: Token, hint: bool },
+    /// That of the sheet of a window's title: the popover's, as wide as its
+    /// content, which keeps its own room to the edge.
+    Sheet,
 }
 
 /// `content` in a bubble on `ground`.
@@ -196,7 +222,7 @@ pub(crate) fn is_panel(content: &Node) -> bool {
     let Kind::Widget(kind) = &content.kind else { return false };
     let kind: &dyn Any = kind.as_ref();
     kind.downcast_ref::<Bubble>()
-        .is_some_and(|bubble| matches!(bubble.ground, Ground::Panel { .. }))
+        .is_some_and(|bubble| matches!(bubble.ground, Ground::Panel { .. } | Ground::Sheet))
 }
 
 /// `anchor` grown by `gap` on the sides a popup that prefers `edge` is
@@ -277,6 +303,7 @@ impl BubbleWidget {
     fn room(&self) -> (f64, f64) {
         match self.bubble.ground {
             Ground::Tip => TIP_ROOM,
+            Ground::Sheet => (0.0, 0.0),
             _ => PANEL_ROOM,
         }
     }
@@ -299,7 +326,10 @@ impl AnyWidget for BubbleWidget {
         if cx.len() == 0 {
             return room.fit(Size::new(extra_x, extra_y));
         }
-        let widest = room.max.width.min(WIDEST);
+        let widest = match self.bubble.ground {
+            Ground::Sheet => room.max.width,
+            _ => room.max.width.min(WIDEST),
+        };
         let inner = Size::new((widest - extra_x).max(0.0), (room.max.height - extra_y).max(0.0));
         let child = cx.measure(0, Constraints::loose(inner));
         cx.place(0, Point::new(across + left, down + top), child);
@@ -329,8 +359,14 @@ impl AnyWidget for BubbleWidget {
                 painter.fill(&shape, fill);
                 painter.stroke(&edge, cx.color(Token::Control), &line);
             }
-            Ground::Panel { edge: color, .. } => {
-                let (ground, color) = (cx.color(Token::Pane), cx.color(color));
+            Ground::Panel { .. } | Ground::Sheet => {
+                let (color, hint) = match self.bubble.ground {
+                    Ground::Panel { edge, hint, .. } => (edge, hint),
+                    _ => (Token::Control, false),
+                };
+                let (pane, color) = (cx.color(Token::Pane), cx.color(color));
+                let ground =
+                    if hint { Color::mix(pane, cx.color(Token::Accent), TINT) } else { pane };
                 painter.fill(&shape, ground);
                 painter.stroke(&edge, color, &line);
                 if let Some(side) = self.arrow() {
@@ -341,6 +377,10 @@ impl AnyWidget for BubbleWidget {
             }
         }
         cx.paint_children(painter);
+    }
+
+    fn region(&self) -> bool {
+        matches!(self.bubble.ground, Ground::Panel { hint: true, .. })
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
@@ -367,7 +407,7 @@ impl AnyWidget for BubbleWidget {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(match self.bubble.ground {
-            Ground::Panel { .. } => Role::Dialog,
+            Ground::Panel { .. } | Ground::Sheet => Role::Dialog,
             Ground::Tip | Ground::Card => Role::Tooltip,
         });
     }

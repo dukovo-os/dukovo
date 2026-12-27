@@ -24,6 +24,7 @@ use accounts::managed::Preset;
 use accounts::policy::{self, Common, Policy};
 use accounts::request::{Answer, Kind, Request};
 use accounts::{User, wipe};
+use file_work::places::SHARED;
 
 use crate::account_errors;
 use crate::args::{Arg, Args};
@@ -237,8 +238,10 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
                 user rules [--json] [name]\n       \
                 user rules [--preset strict | balanced | light] [--installs allowed | ask | never]\n                \
                            [--ai-actions allowed | ask | never] [--places screen,ssh,shares]\n                \
+                           [--connecting allowed | never] [--sharing allowed | never]\n                \
                            [--hours WINDOW]... [--no-hours] [--more MINUTES] name\n       \
                 user rules name ai-actions allowed | ask | never\n       \
+                user rules name connecting | sharing allowed | never\n       \
                 user picture name file\n       \
                 user picture name --remove\n       \
                 user ask time MINUTES\n       \
@@ -532,8 +535,17 @@ fn app_data(users: &str, uid: u32) -> Option<String> {
     there.then_some(at)
 }
 
-/// Packs `user`'s home, and what their apps kept, into a new file in
-/// [`accounts::REMOVED`], with tar(1) and zstd; the file's path.
+/// The Trash of the account `uid` among the shared files (ADR 1234), in
+/// `shared`, if it is there.
+fn shared_trash(shared: &str, uid: u32) -> Option<String> {
+    let name = file_work::trash::on_drive(uid);
+    let there = std::fs::symlink_metadata(format!("{shared}/{name}")).is_ok_and(|st| st.is_dir());
+    there.then_some(name)
+}
+
+/// Packs `user`'s home, what their apps kept and their Trash among the
+/// shared files into a new file in [`accounts::REMOVED`], with tar(1) and
+/// zstd; the file's path.
 fn archive_home(user: &User) -> Result<String, Fail> {
     let removed = std::path::Path::new(accounts::REMOVED);
     std::fs::DirBuilder::new()
@@ -549,9 +561,11 @@ fn archive_home(user: &User) -> Result<String, Fail> {
         })
         .find(|path| !std::path::Path::new(path).exists())
         .unwrap_or_default();
+    let trash = shared_trash(SHARED, user.uid);
     let status = std::process::Command::new("/system/commands/tar")
         .args(["--zstd", "-cf", &path, "-C", accounts::USERS, &user.name])
         .args(app_data(accounts::USERS, user.uid))
+        .args(trash.iter().flat_map(|trash| ["-C", SHARED, trash]))
         .status()
         .map_err(|e| util::failed(&"/system/commands/tar", e))?;
     if !status.success() {
@@ -563,9 +577,12 @@ fn archive_home(user: &User) -> Result<String, Fail> {
     Ok(path)
 }
 
-/// Deletes `user`'s home, its own in /users, and what their apps kept.
+/// Deletes `user`'s home, its own in /users, what their apps kept and their
+/// Trash among the shared files.
 fn delete_home(user: &User) -> Result<(), Fail> {
-    for folder in [user.home.clone(), format!("{}/{}", accounts::APP_DATA, user.uid)] {
+    let app_data = format!("{}/{}", accounts::APP_DATA, user.uid);
+    let trash = format!("{SHARED}/{}", file_work::trash::on_drive(user.uid));
+    for folder in [user.home.clone(), app_data, trash] {
         match std::fs::remove_dir_all(&folder) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => {
                 return Err(util::failed(&folder, err));
@@ -912,5 +929,17 @@ mod tests {
         assert_eq!(of(1000).as_deref(), Some(".app-data/1000"));
         assert_eq!((of(1001), of(1002)), (None, None));
         std::fs::remove_dir_all(&users).unwrap();
+    }
+
+    #[test]
+    fn an_accounts_trash_among_the_shared_files_is_found_by_its_number_and_is_a_folder() {
+        let shared = std::env::temp_dir().join(format!("account-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&shared);
+        std::fs::create_dir_all(shared.join(".Trash-1000/files")).unwrap();
+        std::fs::write(shared.join(".Trash-1001"), "").unwrap();
+        let of = |uid| shared_trash(shared.to_str().unwrap(), uid);
+        assert_eq!(of(1000).as_deref(), Some(".Trash-1000"));
+        assert_eq!((of(1001), of(1002)), (None, None));
+        std::fs::remove_dir_all(&shared).unwrap();
     }
 }

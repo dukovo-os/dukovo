@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use serde::ser::{Serialize, SerializeStruct, SerializeTuple, Serializer};
 
 use crate::layout::Transform;
 use crate::time::{Date, HourCycle, Time, TimeZone, Weekday};
+use crate::widget::KeyCode;
 use crate::{DateTime, Decimal, Keys, RelativePath, Url};
 
 /// A type the commands folder can name, as it is written where it leaves
@@ -181,6 +183,7 @@ by_text! {
     TimeZone: TimeZone::from_str, "the IANA name of a time zone, such as \"America/Denver\"";
     Weekday: Weekday::from_str, "the English name of a day of the week";
     HourCycle: HourCycle::from_str, "an hour cycle, \"H12\" or \"H23\"";
+    KeyCode: KeyCode::from_str, "the web's name of a key, such as \"KeyW\"";
     // CSS Color 4, so that the color space travels with it.
     Color: Color::parse, "the text of a color, such as \"#1e90ff\"";
 }
@@ -500,6 +503,30 @@ impl<K: Value + Clone + Eq> Value for Keys<K> {
 
     fn read<'de, D: Deserializer<'de>>(from: D) -> Result<Keys<K>, D::Error> {
         Vec::read(from).map(Keys::from)
+    }
+}
+
+/// A range is its two ends, as a tuple of them is. One that ends before it
+/// starts holds nothing, so a client that gives one is refused rather than
+/// shown an empty chart or list.
+impl<T: Value + PartialOrd> Value for RangeInclusive<T> {
+    fn write<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let mut ends = to.serialize_tuple(2)?;
+        ends.serialize_element(&Out(self.start()))?;
+        ends.serialize_element(&Out(self.end()))?;
+        ends.end()
+    }
+
+    fn read<'de, D: Deserializer<'de>>(from: D) -> Result<RangeInclusive<T>, D::Error> {
+        let (start, end) = <(T, T)>::read(from)?;
+        if start > end {
+            return Err(de::Error::custom("a range that ends before it starts"));
+        }
+        Ok(start..=end)
+    }
+
+    fn holds_nan(&self) -> bool {
+        self.start().holds_nan() || self.end().holds_nan()
     }
 }
 

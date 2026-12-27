@@ -83,7 +83,7 @@ fn the_last_copy_is_offered_when_its_program_ends_with_the_history_off() {
     copies_text(&mut copies, 7, "kept", 0);
     assert!(!copies.on() && copies.entries().is_empty(), "it is off until it is turned on");
     let offered = ended(&mut copies, 7, after(1)).unwrap().offer(false);
-    assert_eq!(&*offered.bytes("text/plain;charset=utf-8").unwrap(), b"kept");
+    assert_eq!(&*offered.bytes("text/plain;charset=utf-8").unwrap().get(), b"kept");
     assert!(ended(&mut copies, 7, after(1)).is_none(), "it is offered once");
 }
 
@@ -184,7 +184,7 @@ fn a_copy_is_dropped_after_its_hours_and_a_pinned_one_stays() {
     copies_text(&mut copies, 2, "old", 1);
     copies_text(&mut copies, 3, "new", 2);
     assert_eq!(copies.due(HOURS, after(2)), Some(after(1).wall.plus(HOURS)));
-    copies.follow(true, HOURS, later(Duration::from_mins(1) + HOURS));
+    assert!(copies.follow(true, HOURS, later(Duration::from_mins(1) + HOURS)), "one is over");
     assert_eq!(texts(&copies), ["new", "pinned"]);
 }
 
@@ -195,12 +195,12 @@ fn a_clock_that_is_set_back_keeps_no_copy_longer_than_its_hours() {
     let day = Duration::from_hours(24);
     let set_back = |ran| Now { wall: noon().plus(ran).minus(day), ..later(ran) };
     let hour = Duration::from_hours(1);
-    copies.follow(true, HOURS, set_back(hour));
+    assert!(!copies.follow(true, HOURS, set_back(hour)), "nothing changed");
     assert_eq!(texts(&copies), ["password"]);
     // The timer is set by the clock as it is now.
     let due = copies.due(HOURS, set_back(hour));
     assert_eq!(due, Some(set_back(HOURS).wall));
-    copies.follow(true, HOURS, set_back(HOURS));
+    assert!(copies.follow(true, HOURS, set_back(HOURS)));
     assert!(copies.entries().is_empty());
 }
 
@@ -221,8 +221,8 @@ fn turning_the_history_off_empties_it_and_keeps_the_last_copy() {
     copies.pin(pinned);
     copies.told(&copy(CopyState::Hidden, 0), after(0));
     copies_text(&mut copies, 2, "last", 0);
-    copies.follow(false, HOURS, after(0));
-    copies.follow(true, HOURS, after(0));
+    assert!(copies.follow(false, HOURS, after(0)));
+    assert!(copies.follow(true, HOURS, after(0)));
     assert!(copies.entries().is_empty() && !copies.left_out());
     assert!(ended(&mut copies, 2, after(1)).is_some());
 }
@@ -233,7 +233,7 @@ fn a_secret_is_only_known_to_have_been_left_out() {
     copies.told(&copy(CopyState::Hidden, 0), after(0));
     assert!(copies.left_out() && copies.entries().is_empty());
     assert_eq!(copies.due(HOURS, after(2)), Some(after(0).wall.plus(HOURS)));
-    copies.follow(true, HOURS, later(HOURS));
+    assert!(copies.follow(true, HOURS, later(HOURS)));
     assert!(!copies.left_out(), "that is over too");
 }
 

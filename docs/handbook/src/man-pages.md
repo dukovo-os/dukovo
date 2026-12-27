@@ -31,7 +31,7 @@ for section 2, which `ridlc` generates from the interface definitions in
 | `radix-containers(7)` | Containers: number spaces, user maps, owner records, host names and the mapped gate, and the order a runtime makes a container's first process in |
 | `spark(8)` | Spark, the first program, which starts and supervises every other |
 | `sysupdate(8)`, `updates.toml(5)`, `health.toml(5)` | Updates of the system: channels, checking and downloading from the update server, update files, the two slots, staging an update, trying and proving it, the health check and what it asks, falling back, rolling back, and the boot menu |
-| `snap(1)`, `snap.toml(5)` | Snapshots: the daily ones of `/users`, `/shared` and `/system/settings` in `/snapshots`, how many are kept, and restoring a file from one |
+| `snap(1)`, `snap.toml(5)` | Snapshots: the hourly and daily ones of `/users`, `/shared` and `/system/settings` in `/snapshots`, how many are kept, and restoring a file from one |
 | `service(8)`, `shutdown(8)`, `reboot(8)` | Starting, stopping and looking at services; stopping, restarting or powering off the machine |
 | `systemctl(1)`, `hostnamectl(1)`, `sendmail(8)` | Linux's front ends for services, the machine's name and mail from scripts: what each takes and what to run for the rest |
 | `tune(8)` | Performance profiles: the kernel's settings for speed, power and waiting, chosen together, what each sets while the machine runs on its battery, and which fits the machine |
@@ -59,6 +59,7 @@ for section 2, which `ridlc` generates from the interface definitions in
 | `metricsd(8)`, `metrics(1)`, `metrics.toml(5)` | The machine's history and its early warnings: what is kept and for how long, showing it now and over any time range, the warnings and when each is raised and cleared, and the Prometheus endpoint |
 | `cert(8)`, `certd(8)`, `dukovo-certificates(7)` | Certificates: the machine's own certificate and how to trust it by its fingerprint, adding one from an authority with its chain checked, renewing and removing them, the services that are given them and read them again, and what the commands say when something is wrong |
 | `notifyd(8)`, `notify-send(1)`, `notifications(1)` | Notifications: sending them, how they are kept and shown, listing them, and choosing which show |
+| `coded(8)`, `code-parser(8)` | The colors, folds and brackets of code in apps: how an app gets a process that reads its text, what that process may do, and what ends it |
 | `alertd(8)`, `alerts(8)`, `alerts.toml(5)` | Alerts: what raises one and what is told, the notice at sign-in, email and webhooks with their retries, the command that lists, tests, raises and clears them, and the file that names where alerts go |
 | `report(1)`, `reportd(8)`, `report.toml(5)`, `radix-crashes(4)` | Problem reports: the questions and the preview, saving a report to a file or handing it to a phone, the service that keeps the crashes and sends the reports, the file that names the server and the security team's keys, and the kernel's records of crashes; hardware profiles go through the same service and file ([Sharing a hardware profile](hardware-check.md#sharing-a-hardware-profile)) |
 | `dukovo-privacy(7)` | The privacy promise: what Dukovo keeps on the machine and what it sends on its own |

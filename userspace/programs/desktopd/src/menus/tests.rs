@@ -2,14 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use std::collections::BTreeMap;
+use std::fs;
 
+use file_kit::menus::Around;
+use file_kit::places::{Places, Where};
+use file_kit::views;
+use file_work::apps::Recent;
+use file_work::plan::Moment;
 use launchers::{Launcher, System, Task};
 use notifications::ROOT;
 use settings_file::desktop::Whose;
+use settings_file::files::Files;
 use window_protocols::shell::ScreenId;
 
 use super::desktop::{ground, icon};
 use super::*;
+use crate::files::recent::RecentFiles;
+use crate::scratch;
 use crate::taskbar::{History, Inputs, buttons};
 use crate::text::Language;
 use crate::text::english;
@@ -29,6 +38,8 @@ fn apps() -> Apps {
         arguments: vec![],
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
+        app: None,
     };
     let tasks = (0..9).map(|n| Task { id: format!("t{n}"), name: format!("Task {n}") }).collect();
     let own = Launcher { tasks, ..launcher("a/x", "Alpha") };
@@ -392,7 +403,7 @@ fn menu_of(apps: &Apps, launcher: Option<&str>, count: u64) -> Vec<Entry> {
         administrator: true,
     };
     let list = buttons(&inputs, &[(ScreenId(1), 0)]);
-    button(&list[0], apps, &Desktop::default(), &Folders::default(), rules())
+    button(&list[0], apps, &Desktop::default(), &Lists::default(), rules())
 }
 
 #[test]
@@ -596,8 +607,8 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
         bar(&desktop, rules),
         clock(&desktop, rules, true),
         strip(&desktop, rules),
-        ground(&apps, &desktop, rules),
-        icon(&["a/x".to_owned()], &apps, &desktop, rules),
+        ground(&apps, &desktop, rules, None),
+        icon(&["a/x".into()], &apps, &desktop, rules),
         desktops(ScreenId(1), vec![Text::data("d")], 0, 16),
         bell(false, rules),
         quiet(false),
@@ -644,6 +655,8 @@ fn systems(ids: &[&str]) -> Apps {
         arguments: vec![],
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
+        app: None,
     };
     let systems: Vec<System> = ids.iter().map(|id| system(id)).collect();
     Apps::join(&[], &systems, &[], &Language::new("en"))
@@ -702,12 +715,17 @@ fn a_folders_menu_opens_it_in_atlas_or_the_terminal() {
 #[test]
 fn edit_this_menu_is_last_in_the_menus_that_can_be_edited_and_lists_every_line() {
     let (apps, desktop) = (apps(), Desktop::default());
+    let places = Places::new("/home/ada");
+    let at = Where::Folder("/home/ada/Desktop".into());
+    let view = views::first(&at, &Files::default(), &places);
+    let folder = Around::new(&places, &at, &view);
     for (name, menu) in [
         (MenuName::SuperButton, orb(&apps, &desktop, rules())),
         (MenuName::App, app("a/x", &apps, &desktop, rules())),
         (MenuName::App, app("own/mine", &apps, &desktop, rules())),
         (MenuName::Taskbar, bar(&desktop, rules())),
-        (MenuName::Desktop, ground(&apps, &desktop, rules())),
+        (MenuName::Desktop, ground(&apps, &desktop, rules(), None)),
+        (MenuName::Desktop, ground(&apps, &desktop, rules(), Some(&folder))),
     ] {
         let Some(Entry::Line(last)) = menu.last() else { panic!("{name:?} has no last line") };
         let Some(Action::Edit(of, lines)) = &last.action else { panic!("{name:?}: {last:?}") };
@@ -848,6 +866,8 @@ fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
         arguments: vec![],
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
+        app: None,
     };
     let apps = Apps::join(&[], &[system], &[], &Language::new("en"));
     let desktop = Desktop::default();
@@ -864,13 +884,13 @@ fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
         administrator: true,
     };
     let pinned = buttons(&inputs, &[(ScreenId(1), 0)]);
-    let menu = button(&pinned[0], &apps, &desktop, &Folders::default(), rules());
+    let menu = button(&pinned[0], &apps, &desktop, &Lists::default(), rules());
     assert!(!ids(&menu).contains(&"run-as-administrator"));
     let asks = found(&menu, "task:administrator");
     assert_eq!(asks.icon, Some(Icon::Set("shield")));
     assert!(matches!(&asks.action, Some(Action::Start { how: How::Administrator, .. })));
     let standard = Rules { administrator: false, ..rules() };
-    let menu = button(&pinned[0], &apps, &desktop, &Folders::default(), standard);
+    let menu = button(&pinned[0], &apps, &desktop, &Lists::default(), standard);
     assert!(menu.iter().all(|e| !matches!(e, Entry::Line(l) if l.id == "task:administrator")));
 }
 
@@ -890,6 +910,8 @@ fn atlas_has_its_own_list_and_never_runs_as_the_administrator() {
         program: "/system/commands/atlas".into(),
         arguments: vec![],
         pages: vec![],
+        links: None,
+        app: None,
         task_arguments: BTreeMap::new(),
     };
     let apps = Apps::join(&[], &[atlas], &[], &Language::new("en"));
@@ -908,7 +930,7 @@ fn atlas_has_its_own_list_and_never_runs_as_the_administrator() {
         administrator: true,
     };
     let pinned = buttons(&inputs, &[(ScreenId(1), 0)]);
-    let list = |desktop| button(&pinned[0], &apps, desktop, &Folders::default(), rules());
+    let list = |desktop| button(&pinned[0], &apps, desktop, &Lists::default(), rules());
     let menu = list(&desktop);
     assert_eq!(tasks_of(&menu), ["work", "empty-trash"]);
     assert_eq!(ids(&menu), ["-", "open", "pin-taskbar", "details", "-", "edit-menu"]);
@@ -918,6 +940,56 @@ fn atlas_has_its_own_list_and_never_runs_as_the_administrator() {
     let menu = list(&without);
     assert!(!menu.iter().any(|entry| matches!(entry, Entry::Heading(_))));
     assert_eq!(ids(&menu), ["open", "pin-taskbar", "details", "-", "edit-menu"]);
+}
+
+#[test]
+fn an_app_s_files_and_tasks_are_taken_out_of_its_menu_each_with_their_heading() {
+    let home = scratch::folder("menu-recent");
+    let path = home.join("plan.txt").to_str().unwrap().to_owned();
+    fs::write(&path, "").unwrap();
+    let app = Some("a/x".into());
+    let recent = vec![Recent { path: path.clone(), at: Moment::default(), times: 1, app }];
+    let lists = Lists { recent: RecentFiles::read(recent, &home), ..Lists::default() };
+    let apps = apps();
+    let pins = vec!["a/x".to_owned()];
+    let history = History::default();
+    let inputs = Inputs {
+        pins: &pins,
+        apps: &apps,
+        windows: &[],
+        history: &history,
+        work: None,
+        administrator: false,
+    };
+    let pinned = buttons(&inputs, &[(ScreenId(1), 0)]);
+    let headings = |hidden: &[&str]| {
+        let mut desktop = Desktop::default();
+        let hidden = hidden.iter().map(|&word| word.to_owned()).collect();
+        desktop.hidden_lines.insert("app".into(), hidden);
+        let menu = button(&pinned[0], &apps, &desktop, &lists, rules());
+        let headings = menu.iter().filter_map(|entry| match entry {
+            Entry::Heading(words) => Some(english(words)),
+            _ => None,
+        });
+        (headings.collect::<Vec<_>>(), menu)
+    };
+    let (both, menu) = headings(&[]);
+    assert_eq!(both, ["Recent", "Tasks"]);
+    let line = found(&menu, &format!("recent:{path}"));
+    let open = Action::File(FileAct::Open(path.clone(), "a/x".into()));
+    assert_eq!((english(&line.words), &line.action), ("plan.txt".into(), &Some(open)));
+    let forget = found(&line.submenu, "forget-file");
+    assert_eq!(forget.action, Some(Action::File(FileAct::Forget(path))));
+    let Some(Entry::Line(edit)) = menu.last() else { panic!("{menu:?}") };
+    let Some(Action::Edit(_, lines)) = &edit.action else { panic!("{edit:?}") };
+    assert!(
+        lines
+            .iter()
+            .any(|its| (&*its.word, english(&its.words)) == ("recent", "Recent files".into()))
+    );
+    assert_eq!(headings(&["recent"]).0, ["Tasks"]);
+    assert_eq!(headings(&["tasks"]).0, ["Recent"]);
+    assert!(headings(&["recent", "tasks"]).0.is_empty());
 }
 
 #[test]

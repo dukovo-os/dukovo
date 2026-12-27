@@ -8,6 +8,7 @@ use dukui::prelude::*;
 use dukui::testing::TestApp;
 use dukui::{Edit, TextDocument};
 
+use crate::reference::roles;
 use crate::shown;
 
 #[derive(Default)]
@@ -244,4 +245,29 @@ fn a_guest_is_added_by_name_and_enter() {
     app.type_text("Alan");
     app.press("Enter");
     app.expect(Role::ListItem, "Alan");
+}
+
+#[test]
+fn the_fields_of_a_sign_in_are_read_as_what_they_take() {
+    let mut app = TestApp::new(text_field_picture());
+    let elements = [
+        ("text_field", Role::TextField, "Address"),
+        ("password_field", Role::PasswordField, "Password"),
+        ("search_field", Role::SearchField, "Search"),
+        ("text_area", Role::TextField, "Signature"),
+    ];
+    roles::hold(&mut app, &elements);
+}
+
+#[test]
+fn the_fields_of_a_booking_are_read_as_what_they_take() {
+    let mut app = TestApp::new(combo_field_picture());
+    let elements = [
+        ("combo_field", Role::ComboBox, "City"),
+        ("stepper", Role::SpinButton, "Nights"),
+        ("number_field", Role::SpinButton, "Budget"),
+        ("token_field", Role::TextField, "Guests"),
+        ("text_editor", Role::TextField, "Notes"),
+    ];
+    roles::hold(&mut app, &elements);
 }

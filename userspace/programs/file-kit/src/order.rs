@@ -20,7 +20,7 @@ use file_work::plan::Moment;
 
 use crate::Language;
 use crate::kinds::Kind;
-use crate::list::{Facts, Item};
+use crate::list::{Facts, FoundIn, Item};
 use crate::names::{self, Name};
 
 /// A column of the view "Details", and what a list can be sorted by.
@@ -48,6 +48,12 @@ pub enum Column {
     From,
     /// When it goes for good, in the Trash.
     Goes,
+    /// How well it fits what is looked for, in a search.
+    Best,
+    /// The folder it is in, in a search and among the recent files.
+    Folder,
+    /// When it was opened or saved last, among the recent files.
+    Opened,
 }
 
 impl Column {
@@ -66,13 +72,19 @@ impl Column {
             Column::Deleted => t!("file-kit-column-deleted"),
             Column::From => t!("file-kit-column-from"),
             Column::Goes => t!("file-kit-column-goes"),
+            Column::Best => t!("file-kit-column-best"),
+            Column::Folder => t!("file-kit-column-folder"),
+            Column::Opened => t!("file-kit-column-opened"),
         }
     }
 
     /// Whether what one looks for in it is at its end: the newest and the
     /// largest.
     fn is_from_the_end(self) -> bool {
-        matches!(self, Column::Changed | Column::Made | Column::Size | Column::Deleted)
+        matches!(
+            self,
+            Column::Changed | Column::Made | Column::Size | Column::Deleted | Column::Opened
+        )
     }
 
     /// Whether it says something that takes a call for each file.
@@ -99,6 +111,8 @@ pub enum Groups {
     Day,
     /// The size.
     Size,
+    /// Why a search found it: by its name or by what is inside.
+    Found,
 }
 
 /// How a list is sorted and grouped.
@@ -122,6 +136,14 @@ impl Default for Order {
 }
 
 impl Order {
+    /// What was opened last first, as the recent files are listed.
+    pub const LAST_OPENED: Order =
+        Order { by: Column::Opened, down: true, groups: Groups::Day, folders_first: false };
+
+    /// What fits best first, as a search lists what it finds.
+    pub const BEST: Order =
+        Order { by: Column::Best, down: false, groups: Groups::Found, folders_first: false };
+
     /// The same by `column`, the way around that one mostly wants: names
     /// from A, dates from the newest, sizes from the largest.
     #[must_use]
@@ -177,14 +199,23 @@ pub enum Band {
 }
 
 impl Band {
+    const ALL: [Band; 6] =
+        [Band::Empty, Band::Tiny, Band::Small, Band::Medium, Band::Large, Band::Huge];
+
     fn of(bytes: u64) -> Band {
-        match bytes {
-            0 => Band::Empty,
-            1..=100_000 => Band::Tiny,
-            100_001..=1_000_000 => Band::Small,
-            1_000_001..=100_000_000 => Band::Medium,
-            100_000_001..=1_000_000_000 => Band::Large,
-            _ => Band::Huge,
+        let holds = |band: &Band| bytes <= band.sizes().1;
+        Band::ALL.into_iter().find(holds).unwrap_or(Band::Huge)
+    }
+
+    /// The least and the most bytes that a file of the group has.
+    pub(crate) fn sizes(self) -> (u64, u64) {
+        match self {
+            Band::Empty => (0, 0),
+            Band::Tiny => (1, 100_000),
+            Band::Small => (100_001, 1_000_000),
+            Band::Medium => (1_000_001, 100_000_000),
+            Band::Large => (100_000_001, 1_000_000_000),
+            Band::Huge => (1_000_000_001, u64::MAX),
         }
     }
 }
@@ -215,6 +246,8 @@ pub enum Group {
     Size(Band),
     /// Folders, among sizes.
     Folders,
+    /// What a search found in this way.
+    Found(FoundIn),
     /// What the list is grouped by is not known of them.
     Unknown,
 }
@@ -242,6 +275,11 @@ impl Group {
             Group::Size(Band::Large) => t!("file-kit-group-size-large"),
             Group::Size(Band::Huge) => t!("file-kit-group-size-huge"),
             Group::Folders => t!("file-kit-group-folders"),
+            Group::Found(FoundIn::Here) => t!("file-kit-group-here"),
+            Group::Found(FoundIn::Below) => t!("file-kit-group-below"),
+            Group::Found(FoundIn::Names) => t!("file-kit-group-names"),
+            Group::Found(FoundIn::Inside) => t!("file-kit-group-inside"),
+            Group::Found(FoundIn::Near) => t!("file-kit-group-near"),
             Group::Unknown => t!("file-kit-group-unknown"),
         }
     }
@@ -270,6 +308,8 @@ enum Value {
     Time(Moment),
     Kind(Kind),
     Words(Arc<str>),
+    /// How well it fits, the best first.
+    Fits(finding::order::Rank),
     /// Nothing is known.
     Missing,
 }
@@ -278,38 +318,61 @@ enum Value {
 /// last part of it is the row's key.
 #[derive(Clone, Debug)]
 pub(crate) struct Rank {
-    pub(crate) group: Group,
-    group_at: GroupAt,
+    /// None in a list by name without groups. The list keeps a rank for each
+    /// row, and that is how a folder of 100,000 files mostly is.
+    by: Option<Box<By>>,
     /// Whether the groups run the other way.
     groups_down: bool,
     /// Whether it stands behind the folders.
     behind: bool,
-    value: Value,
     down: bool,
     name: Arc<[u8]>,
     key: Name,
 }
 
+/// What a row is sorted by before its name.
+#[derive(Clone, Debug)]
+struct By {
+    group: Group,
+    group_at: GroupAt,
+    value: Value,
+}
+
+/// In a list by name without groups.
+static BY_NAME: By = By { group: Group::All, group_at: GroupAt::First, value: Value::Name };
+
 impl Rank {
+    fn by(&self) -> &By {
+        self.by.as_deref().unwrap_or(&BY_NAME)
+    }
+
+    /// The group the row stands in.
+    pub(crate) fn group(&self) -> Group {
+        self.by().group
+    }
+
     fn cmp_groups(&self, other: &Rank) -> Ordering {
-        let order = self.group_at.cmp(&other.group_at);
-        let ends = |rank: &Rank| matches!(rank.group_at, GroupAt::First | GroupAt::Last);
-        if self.groups_down && !ends(self) && !ends(other) { order.reverse() } else { order }
+        let (at, other_at) = (&self.by().group_at, &other.by().group_at);
+        let is_end = |at: &GroupAt| matches!(at, GroupAt::First | GroupAt::Last);
+        let order = at.cmp(other_at);
+        if self.groups_down && !is_end(at) && !is_end(other_at) { order.reverse() } else { order }
     }
 
     /// By the column. A row of which nothing is known stands last, whichever
     /// way the list runs.
     fn cmp_values(&self, other: &Rank) -> Ordering {
-        let known = |rank: &Rank| rank.value != Value::Missing;
-        if !known(self) || !known(other) {
-            return self.value.cmp(&other.value);
+        let (value, other) = (&self.by().value, &other.by().value);
+        let is_known = |value: &Value| *value != Value::Missing;
+        if self.down && is_known(value) && is_known(other) {
+            other.cmp(value)
+        } else {
+            value.cmp(other)
         }
-        if self.down { other.value.cmp(&self.value) } else { self.value.cmp(&other.value) }
     }
 
     /// By name, from A but in a list by name that runs the other way.
     fn cmp_names(&self, other: &Rank) -> Ordering {
-        if self.down && self.value == Value::Name {
+        if self.down && self.by().value == Value::Name {
             other.name.cmp(&self.name)
         } else {
             self.name.cmp(&other.name)
@@ -363,13 +426,16 @@ impl Ranking {
 
     /// What `item` is sorted by.
     pub(crate) fn rank(&self, item: &Item) -> Rank {
-        let (group, group_at) = self.group(item);
+        let Order { by, groups, .. } = self.order;
+        let is_plain = by == Column::Name && groups == Groups::No;
+        let by = (!is_plain).then(|| {
+            let (group, group_at) = self.group(item);
+            Box::new(By { group, group_at, value: value(item, by) })
+        });
         Rank {
-            group,
-            group_at,
+            by,
             groups_down: self.groups_down(),
             behind: self.order.folders_first && !item.is_folder(),
-            value: value(item, self.order.by),
             down: self.order.down,
             name: Arc::clone(&item.sort_key),
             key: Arc::clone(&item.key),
@@ -387,6 +453,7 @@ impl Ranking {
             Groups::Kind => by == Column::Kind && down,
             Groups::Day => !is_time(by) || down,
             Groups::Size => by != Column::Size || down,
+            Groups::Found => false,
         }
     }
 
@@ -408,6 +475,7 @@ impl Ranking {
                 let by = match self.order.by {
                     by if is_time(by) => by,
                     _ if item.trashed.is_some() => Column::Deleted,
+                    _ if item.opened.is_some() => Column::Opened,
                     _ => Column::Changed,
                 };
                 let Some(moment) = time(item, by) else { return unknown };
@@ -419,6 +487,10 @@ impl Ranking {
                 let Some(size) = item.size() else { return unknown };
                 let band = Band::of(size);
                 (Group::Size(band), GroupAt::Number(band as i64))
+            }
+            Groups::Found => {
+                let Some(found) = &item.found else { return unknown };
+                (Group::Found(found.at), GroupAt::Number(found.at as i64))
             }
         }
     }
@@ -443,7 +515,10 @@ impl Ranking {
 
 /// Whether `column` holds a time.
 fn is_time(column: Column) -> bool {
-    matches!(column, Column::Changed | Column::Made | Column::Deleted | Column::Goes)
+    matches!(
+        column,
+        Column::Changed | Column::Made | Column::Deleted | Column::Goes | Column::Opened
+    )
 }
 
 /// The time that `item` has in `column`.
@@ -455,6 +530,7 @@ fn time(item: &Item, column: Column) -> Option<Moment> {
         Column::Made => facts.and_then(|facts| facts.made),
         Column::Deleted => trashed.and_then(|trashed| trashed.deleted),
         Column::Goes => trashed.and_then(|trashed| trashed.goes),
+        Column::Opened => item.opened.as_deref().copied(),
         _ => None,
     }
 }
@@ -476,6 +552,11 @@ fn value(item: &Item, column: Column) -> Value {
             let from = item.trashed.as_ref().and_then(|trashed| trashed.from.as_deref());
             from.map(|from| Value::Words(from.into()))
         }
+        Column::Folder => {
+            let folder = item.is_gathered().then(|| file_work::split(&item.key)).flatten();
+            folder.map(|(folder, _)| Value::Words(folder.into()))
+        }
+        Column::Best => item.found.as_ref().map(|found| Value::Fits(found.rank)),
         column => time(item, column).map(Value::Time),
     };
     known.unwrap_or(Value::Missing)
@@ -504,10 +585,17 @@ mod tests {
         item(name, What::File).with_facts(facts(size, names::moment(at(day)).0))
     }
 
+    /// The list keeps a rank beside each name in a table, which a folder of
+    /// 100,000 files makes 131,072 places long.
+    #[test]
+    fn a_rank_takes_six_words() {
+        assert!(size_of::<Rank>() <= 6 * size_of::<usize>());
+    }
+
     #[test]
     fn a_column_begins_with_what_one_looks_for_in_it() {
         let by = |column| Order::default().sorted_by(column).down;
-        let down = [Column::Changed, Column::Made, Column::Size, Column::Deleted];
+        let down = [Column::Changed, Column::Made, Column::Size, Column::Deleted, Column::Opened];
         assert!(down.into_iter().all(by));
         assert!(![Column::Name, Column::Kind, Column::Owner, Column::Goes].into_iter().any(by));
         let order = Order::default().sorted_by(Column::Size);
@@ -556,7 +644,7 @@ mod tests {
             let order = Order { groups, ..Order::default().sorted_by(by) };
             Ranking::new(order, Language::new("en-US"), at("2026-12-23"))
         };
-        let heading = |ranking: &Ranking, item: &Item| said(&ranking.rank(item).group.words());
+        let heading = |ranking: &Ranking, item: &Item| said(&ranking.rank(item).group().words());
         let by_day = ranking(Groups::Day, Column::Changed);
         for (day, words) in [
             ("2026-12-25", "Later than today"),
@@ -598,5 +686,22 @@ mod tests {
         assert_eq!(sorted(by_name, &items), ["new", "old", "older", "unknown"]);
         let by_size = by(Column::Name, Groups::Size, false);
         assert_eq!(sorted(by_size, &items), ["old", "new", "older", "unknown"]);
+    }
+
+    #[test]
+    fn recent_files_run_by_the_day_they_were_opened_on() {
+        let used = |name: &str, changed: &str, opened: &str| Item {
+            opened: Some(Box::new(names::moment(at(opened)))),
+            ..file(name, 1, changed)
+        };
+        let items = [
+            used("new", "2026-12-23", "2026-12-01"),
+            used("old", "2019-01-01", "2026-12-22"),
+            used("read", "2020-01-01", "2026-12-23"),
+        ];
+        let order = Order::LAST_OPENED;
+        assert_eq!(sorted(order, &items), ["read", "old", "new"]);
+        let by_name = Order { groups: Groups::Day, ..order.sorted_by(Column::Name) };
+        assert_eq!(sorted(by_name, &items), ["read", "old", "new"], "the days are those too");
     }
 }

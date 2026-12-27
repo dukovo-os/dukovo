@@ -13,6 +13,7 @@ pub struct Bars {
     popover: bool,
     asking: bool,
     deleted: u32,
+    hint: bool,
 }
 
 #[derive(Commands)]
@@ -47,6 +48,12 @@ pub enum BarsCommand {
     /// Brings the discarded note back.
     #[command(internal)]
     Restore,
+    /// Shows the teaching tip.
+    Hint,
+    /// Answers the teaching tip.
+    Good,
+    /// Asks for no more teaching tips.
+    NoMore,
 }
 
 impl Component for Bars {
@@ -59,12 +66,15 @@ impl Component for Bars {
                 .on_cancel(BarsCommand::Cancel)
         });
         col![
-            menu_bar![menu![
-                t!("bars-file"),
-                menu::item(BarsCommand::Add),
-                menu::item(BarsCommand::Ask),
-                menu::item(BarsCommand::Locked)
-            ]],
+            menu_bar![
+                menu![
+                    t!("bars-file"),
+                    menu::item(BarsCommand::Add),
+                    menu::item(BarsCommand::Ask),
+                    menu::item(BarsCommand::Locked)
+                ],
+                menu::window![],
+            ],
             text(t!("caption-menu-bar")).caption(),
             shown(
                 t!("caption-command"),
@@ -93,6 +103,15 @@ impl Component for Bars {
             beside(t!("caption-dialog"), button(BarsCommand::Ask), button(BarsCommand::Locked)),
             beside(t!("caption-toast"), button(BarsCommand::Copy), button(BarsCommand::Locked)),
             beside(t!("caption-undo"), button(BarsCommand::Discard), button(BarsCommand::Locked)),
+            shown(
+                t!("caption-teaching"),
+                button(BarsCommand::Hint).teaching_tip(
+                    self.hint,
+                    teaching_tip(t!("bars-hint-title"), t!("bars-hint-words"))
+                        .dismiss(BarsCommand::Good)
+                        .no_more(BarsCommand::NoMore),
+                )
+            ),
         ]
         .dialog(dialog)
     }
@@ -100,6 +119,8 @@ impl Component for Bars {
     fn run(&mut self, command: BarsCommand, cx: &mut Cx<Bars>) {
         match command {
             BarsCommand::Popover(open) => self.popover = open,
+            BarsCommand::Hint => self.hint = true,
+            BarsCommand::Good | BarsCommand::NoMore => self.hint = false,
             BarsCommand::Ask => self.asking = true,
             BarsCommand::Cancel => self.asking = false,
             BarsCommand::Delete => {

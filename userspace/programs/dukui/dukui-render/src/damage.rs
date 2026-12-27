@@ -12,6 +12,10 @@
 
 use crate::tiles::PixelRect;
 
+mod spots;
+
+pub use spots::{SPOT, Spots, told};
+
 /// The most rectangles a damage keeps apart.
 pub const MOST: usize = 8;
 

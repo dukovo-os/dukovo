@@ -40,6 +40,7 @@ mod value;
 use std::any::Any;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub use constraints::{Constraints, Length};
@@ -50,6 +51,7 @@ pub use cx::{AccessCx, BuildCx, EventCx, LayoutCx, PaintCx, TextLayout, UpdateCx
 #[cfg(not(feature = "unstable-widget-api"))]
 pub(crate) use cx::{AccessCx, BuildCx, EventCx, LayoutCx, PaintCx, TextLayout, UpdateCx};
 pub(crate) use cx::{Dirty, DraftEnd, Effect};
+pub(crate) use event::key::label::{hold as hold_key_prints, prints as key_prints};
 // Without the feature the crate's own golden images of the rating example
 // still name the trait, as `dukui::widget`'s.
 #[cfg(not(feature = "unstable-widget-api"))]
@@ -70,7 +72,7 @@ pub(crate) use event::{pointer, wheel};
 pub use text_input::{Capitalize, Content, SubmitLabel};
 pub(crate) use text_input::{TextInputState, caret_points};
 #[cfg(not(feature = "unstable-widget-api"))]
-pub(crate) use value::value_command;
+pub(crate) use value::{Probe, value_command};
 #[cfg(feature = "unstable-widget-api")]
 pub use value::{Probe, value_command};
 
@@ -82,8 +84,9 @@ pub use crate::window_tree::env::Direction;
 use crate::CommandState;
 use crate::access;
 use crate::controls::menu;
-use crate::controls::{Offered, SuggestionsAsk, TokenLook};
+use crate::controls::{AboutAsk, Offered, SuggestionsAsk, TokenLook};
 use crate::element::{Act, ElementKind, Node};
+use crate::game::link::Link;
 use crate::keep::Kept;
 use crate::key::ElementKey;
 use crate::layout::{Rect, Size};
@@ -174,7 +177,20 @@ pub(crate) enum SurfaceKind {
     Dialog {
         /// Whether the window takes no input while it is open.
         modal: bool,
+        /// What it is at. With another step it takes the focus as one that
+        /// opens does.
+        step: u64,
     },
+}
+
+/// A place in a widget that is to show, for what is around the widget to
+/// scroll to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InSight {
+    /// Where it is in the widget.
+    pub(crate) area: Rect,
+    /// Whether what follows it is to show too, with it at the top.
+    pub(crate) to_top: bool,
 }
 
 /// The widget half of a control or a layout, as the window tree keeps it:
@@ -260,9 +276,25 @@ pub(crate) trait AnyWidget: Any {
         false
     }
 
+    /// Whether it lies over what stands before it in its parent, which waits
+    /// while it shows: no key and no Escape goes to anything in that, the
+    /// screen reader doesn't read it, and the focus goes into the cover as it
+    /// comes.
+    fn covers(&self) -> bool {
+        false
+    }
+
+    /// The command that closing the window sends in its place, which asks
+    /// first: that of a flow with something to lose. A widget that answers
+    /// wants the window.
+    #[doc(hidden)]
+    fn close_guard(&self) -> Option<crate::element::Act> {
+        None
+    }
+
     /// Whether the window is to ask it after each layout: whether its kind
-    /// has a `surface`, a `menu_ask`, a `suggestions_ask` or a `due` of its
-    /// own. The window finds those that do once a view.
+    /// has a `surface`, a `menu_ask`, a `suggestions_ask`, an `about_ask` or
+    /// a `due` of its own. The window finds those that do once a view.
     fn wants_window(&self) -> bool {
         false
     }
@@ -308,6 +340,36 @@ pub(crate) trait AnyWidget: Any {
         false
     }
 
+    /// Whether it is a game's view, which hears of the keyboard as the
+    /// window has it: none while a dialog, a menu or another app does.
+    fn plays(&self) -> bool {
+        false
+    }
+
+    /// Whether Tab is its own key, as an editor of code's, which F6 leads out
+    /// of as Tab leads out of others.
+    fn keeps_tab(&self) -> bool {
+        false
+    }
+
+    /// Whether it wants the pointer held still while it has the focus, as a
+    /// game's view may.
+    fn locks_pointer(&self) -> bool {
+        false
+    }
+
+    /// Whether it takes the key at `code` while it has the focus before any
+    /// shortcut, menu or surface of the window's does, as a game's view
+    /// does. What the window server has for itself stays its own.
+    fn captures(&self, _code: KeyCode) -> bool {
+        false
+    }
+
+    /// What a game's view and its loop share.
+    fn game(&self) -> Option<&Arc<Link>> {
+        None
+    }
+
     /// Whether it hears the pointer over it and the keyboard in it also
     /// where a widget within it takes the event
     /// (`dukui::widget::Widget::overhears`).
@@ -332,6 +394,14 @@ pub(crate) trait AnyWidget: Any {
     /// goes to. A grid's part is a cell of a row.
     fn focused_path(&self) -> Vec<usize> {
         Vec::new()
+    }
+
+    /// Where the part `key` that it wrote into its node
+    /// (`access::Node::add_part`) is, from its content's corner, for the
+    /// menu that the reader asks for there; with `None`, the part that the
+    /// keyboard is on, at which a menu asked by key opens.
+    fn part_place(&self, _key: Option<u64>) -> Option<Rect> {
+        None
     }
 
     /// The path, from its children down, of a widget inside it whose place
@@ -504,6 +574,50 @@ pub(crate) trait AnyWidget: Any {
         Vec::new()
     }
 
+    /// What it asks the window about a place in its text, which the
+    /// component's method answers. The host asks after each layout and
+    /// answers with [`AnyWidget::about_give`].
+    fn about_ask(&self) -> Option<AboutAsk> {
+        None
+    }
+
+    /// The commands it has to send that come of no event of the person's:
+    /// where it is scrolled to. The host asks each widget that wants the
+    /// window (`wants_window`) as a turn ends, at `now` on the window's
+    /// clock.
+    fn take_sends(&mut self, _now: Duration) -> Vec<Act> {
+        Vec::new()
+    }
+
+    /// The place in it that is to show, for what it stands in to scroll to:
+    /// what a control that does not scroll itself found or went to. The host
+    /// asks each widget that wants the window (`wants_window`) once it is
+    /// laid out.
+    fn take_in_sight(&mut self) -> Option<InSight> {
+        None
+    }
+
+    /// What it has to say to the reader that comes of no event of the
+    /// person's: what a search found. The host asks as it does for
+    /// [`AnyWidget::take_sends`].
+    fn take_said(&mut self) -> Vec<crate::Text> {
+        Vec::new()
+    }
+
+    /// The window's answer to [`AnyWidget::about_ask`]: what the app says of
+    /// the place, if anything. Returns what the screen reader is to say.
+    fn about_give(&mut self, _about: Option<Rc<Node>>) -> Vec<crate::text::Text> {
+        Vec::new()
+    }
+
+    /// The hover card of the part of it that the person rests on, and the
+    /// part's place in it: the same `Rc` for as long as it is the same card.
+    /// `on_card` asks for the one the pointer has gone on to from its part,
+    /// which stays until what it is about changes.
+    fn part_card(&self, _on_card: bool) -> Option<(Rc<Node>, Rect)> {
+        None
+    }
+
     /// When, on the window's clock, it next needs the window to call
     /// [`AnyWidget::tick`]: a surface that goes away on its own.
     fn due(&self) -> Option<Duration> {
@@ -515,5 +629,19 @@ pub(crate) trait AnyWidget: Any {
     /// shows or says.
     fn tick(&mut self, _now: Duration) -> bool {
         false
+    }
+
+    /// Ends what it shows on the way to what the view says, as
+    /// `TestApp::settle` ends the motions of elements. Returns whether there
+    /// was any.
+    #[cfg(feature = "testing")]
+    fn settle(&mut self) -> bool {
+        false
+    }
+
+    /// The command that reaching [`AnyWidget::due`] had it send, once: a
+    /// button's that was held long enough.
+    fn fired(&mut self) -> Option<Act> {
+        None
     }
 }

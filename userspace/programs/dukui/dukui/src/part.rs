@@ -11,7 +11,7 @@
 //! no reading of them: only the app's own is noted, in what runs for a
 //! chain ([`context::start_reads`]).
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::Hash;
@@ -108,6 +108,8 @@ pub(crate) type OnCommand = Rc<dyn Fn(&dyn AnyCommand) -> Option<Box<dyn AnyComm
 pub(crate) struct PartNode {
     pub(crate) id: InstanceId,
     pub(crate) type_name: &'static str,
+    /// The type of its group of commands.
+    pub(crate) group: TypeId,
     pub(crate) reach: Reach,
     pub(crate) on_command: Option<OnCommand>,
 }
@@ -138,6 +140,7 @@ where
         node: PartNode {
             id: part.id,
             type_name: std::any::type_name::<P>(),
+            group: TypeId::of::<P::Command>(),
             reach,
             on_command: None,
         },
@@ -156,7 +159,10 @@ pub struct PartElement<H, P> {
 
 impl<H: Component, P: Component> PartElement<H, P> {
     /// Hears each of the part's commands after the part has run it, and
-    /// may answer with a command for the holder.
+    /// may answer with a command for the holder. A button of the part that
+    /// is there for a command of the holder needs none of this: with
+    /// `#[commands(uses(HolderCommand))]` on the part's commands it holds
+    /// the holder's own.
     #[must_use]
     pub fn on_command(
         mut self,
@@ -167,6 +173,21 @@ impl<H: Component, P: Component> PartElement<H, P> {
             hear(command).map(|answer| Box::new(answer) as Box<dyn AnyCommand>)
         }));
         self
+    }
+}
+
+impl<H: Component, P: Component> PartElement<H, P> {
+    /// The part as a picture of itself, for a component that shows another
+    /// state of the app's own: without the bars at the top of its view, and with
+    /// nothing in it that the person can change.
+    pub(crate) fn still(self) -> Element<H::Command> {
+        self.into_element().modified(|modifiers| modifiers.still = true)
+    }
+
+    /// The part with `message` under the command bar of its view
+    /// (`runtime/under_bar.rs`).
+    pub(crate) fn under_bar(self, message: Element<H::Command>) -> Element<H::Command> {
+        Element::new(Kind::Part(self.node), vec![message], false).made(self.made)
     }
 }
 
@@ -307,6 +328,9 @@ macro_rules! part {
         })
     };
 }
+
+#[cfg(test)]
+mod holder_tests;
 
 #[cfg(test)]
 mod tests {

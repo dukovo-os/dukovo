@@ -83,6 +83,10 @@ impl AnyWidget for RowWidget {
             // A column that left the table keeps its cell, which does not
             // show, so it is back as soon as there is room for it.
             let Some(width) = width else { continue };
+            if Some(&self.columns[cell]) == self.columns.iter().min() {
+                // The cell's padding comes before what it holds.
+                self.shared.names_from.set(left + cx.space(Space::Related));
+            }
             cells.push((cell, left, cx.measure(cell, Constraints::width(width))));
             left += width;
         }

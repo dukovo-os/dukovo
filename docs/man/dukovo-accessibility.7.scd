@@ -420,6 +420,10 @@ that would take it over is dropped. A node keeps 1024 *lines*.
 :  A picture a program draws itself, or the graphics card draws, with
    its description.
 :  canvas, graphics view
+|  *separator*
+:  The line between two panes, which moves to give one of them more
+   room.
+:  separator
 
 A role the reader does not know is one of a later version: the node is
 read by its name.

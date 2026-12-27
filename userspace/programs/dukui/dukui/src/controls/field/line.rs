@@ -24,6 +24,7 @@
 use std::any::Any;
 use std::borrow::Cow;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -35,14 +36,15 @@ use dukui_text::edit::{Changes, Selection, graphemes};
 use dukui_text::{Laid, TextAlign, TextStyle};
 use dukui_tokens::Token;
 
-use super::super::look::{Shown, control_height, from_start, paint_cross, same_act};
+use super::super::look::{DIMMED, Shown, control_height, from_start, paint_cross, same_act};
 use super::draft::DraftSteps;
 use super::frame::{
     AREA_LINES, DRAFT_PAD, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, free_before, ink,
     paint_box, text_box,
 };
-use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules, on_one_line};
+use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Plain, Rules, on_one_line};
 use super::number::Numbers;
+use super::pattern::{CODE_GAP, InputPattern, Shape, Shaped};
 use super::suggestions::{
     Keyed, Offered, Suggesting, Suggestion, SuggestionSource, SuggestionsAsk, source,
 };
@@ -277,12 +279,14 @@ pub struct Field<C, G, V> {
     max_length: Option<usize>,
     submit: Option<Act>,
     cancel: Option<Act>,
-    selected: bool,
+    selected: Range<usize>,
     focus: Option<(Act, Act)>,
     error: Option<Text>,
     suggestions: Option<Rc<dyn SuggestionSource>>,
     /// Whether Tab writes a suggestion into the field.
     tab_completes: bool,
+    /// The form of the text, which shapes what is typed.
+    pattern: Option<InputPattern>,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
@@ -399,11 +403,12 @@ where
         max_length: None,
         submit: None,
         cancel: None,
-        selected: false,
+        selected: 0..0,
         focus: None,
         error: None,
         suggestions: None,
         tab_completes: false,
+        pattern: None,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -413,8 +418,23 @@ impl<C, G: Commands, V: Value> Field<C, G, V> {
     /// Has all of the value selected when the field opens, so that typing
     /// replaces it, as for a name that is being changed.
     #[must_use]
-    pub fn selected(mut self) -> Field<C, G, V> {
-        self.selected = true;
+    pub fn selected(self) -> Field<C, G, V> {
+        self.selected_to(usize::MAX)
+    }
+
+    /// Has the first `bytes` of the value selected when the field opens, as
+    /// the name of a file without its ending.
+    #[must_use]
+    pub fn selected_to(mut self, bytes: usize) -> Field<C, G, V> {
+        self.selected = 0..bytes;
+        self
+    }
+
+    /// Has the caret after the value when the field opens, for one that goes
+    /// on with what the person began elsewhere.
+    #[must_use]
+    pub fn caret_at_end(mut self) -> Field<C, G, V> {
+        self.selected = usize::MAX..usize::MAX;
         self
     }
 
@@ -494,6 +514,19 @@ impl<C, G: Commands, V: Value> Field<C, G, V> {
 }
 
 impl<C, G: Commands> Field<C, G, String> {
+    /// Shapes what the person types into the form of `pattern`, such as a
+    /// card number in groups of four. The separators show as the person
+    /// types and pastes, the cursor and Backspace step over them, what
+    /// cannot fit is stopped, and the command gets the text without them.
+    /// A code shows a box for each group. Whether a whole value is right is
+    /// the app's to say, with [`InputPattern::check`].
+    #[must_use]
+    pub fn pattern(mut self, pattern: InputPattern) -> Field<C, G, String> {
+        self.mono |= matches!(pattern, InputPattern::Code(_));
+        self.pattern = Some(pattern);
+        self
+    }
+
     /// Lists the suggestions `method` makes for the text as the person
     /// types it in a search field or a plain one, under the field. Down and
     /// Up move through them and Enter picks; Escape closes the list, and
@@ -613,6 +646,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             unit: None,
             suggestions: self.suggestions,
             tab_completes: self.tab_completes,
+            pattern: self.pattern,
         };
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
@@ -647,8 +681,9 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) max_length: Option<usize>,
     pub(super) submit: Option<Act>,
     pub(super) cancel: Option<Act>,
-    /// Whether all of the value is selected when it opens.
-    pub(super) selected: bool,
+    /// The bytes of the value that are selected when it opens, with the
+    /// caret after them.
+    pub(super) selected: Range<usize>,
     /// The commands for the focus gained and lost.
     pub(super) focus: Option<(Act, Act)>,
     pub(super) error: Option<Text>,
@@ -662,6 +697,8 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) suggestions: Option<Rc<dyn SuggestionSource>>,
     /// Whether Tab writes a suggestion into the field.
     pub(super) tab_completes: bool,
+    /// The form of the text.
+    pub(super) pattern: Option<InputPattern>,
 }
 
 impl<V: Value> LineKind<V> {
@@ -719,6 +756,8 @@ pub(super) struct LineWidget<V: Value> {
     size: Size,
     placeholder: Option<Arc<Laid>>,
     unit: Option<Arc<Laid>>,
+    /// The room of a space between the text and the unit after it.
+    unit_gap: f64,
     notes: Notes,
     /// The button of the field that is held down.
     held: Option<Part>,
@@ -734,6 +773,11 @@ pub(super) struct LineWidget<V: Value> {
     suggesting: Option<Suggesting>,
     /// Whether the field reads right to left, which its list opens from.
     rtl: bool,
+    /// The pattern as the person's region has it, and the characters of the
+    /// text that count, which the command's value is made of.
+    shaping: Option<(Shape, Vec<char>)>,
+    /// How wide one character of a code's face is, for its boxes.
+    advance: f64,
 }
 
 /// A button inside a field.
@@ -770,6 +814,7 @@ impl<V: Value> LineWidget<V> {
             size: Size::default(),
             placeholder: None,
             unit: None,
+            unit_gap: 0.0,
             notes: Notes::default(),
             held: None,
             language: env.language(),
@@ -778,12 +823,22 @@ impl<V: Value> LineWidget<V> {
             draft: DraftSteps::default(),
             suggesting: None,
             rtl: false,
+            shaping: None,
+            advance: 0.0,
         };
+        widget.shape_for(env);
+        if widget.shaping.is_some() {
+            let value = widget.value.clone();
+            widget.show(&value);
+        }
         widget.suggesting = widget.kind.suggestions.clone().map(Suggesting::new);
         widget.read(env);
-        if widget.kind.selected {
-            let all = vec![Selection::new(0, widget.text.len())];
-            widget.input.editing.select(all, &widget.text);
+        let boundary = |at| widget.text.floor_char_boundary(at);
+        let selected = &widget.kind.selected;
+        let (from, to) = (boundary(selected.start), boundary(selected.end));
+        if to > 0 {
+            let first = vec![Selection::new(from, to)];
+            widget.input.editing.select(first, &widget.text);
         }
         widget.select_draft();
         widget
@@ -811,11 +866,31 @@ impl<V: Value> LineWidget<V> {
         }
     }
 
+    /// Reads the pattern for the region of the person's formats.
+    fn shape_for(&mut self, env: &Env) {
+        let language = env.translations.formatting_language();
+        let region = language.region.as_ref().map(|region| region.as_str().to_owned());
+        self.shaping = self
+            .kind
+            .pattern
+            .as_ref()
+            .map(|pattern| (pattern.shape(region.as_deref()), Vec::new()));
+    }
+
+    /// Where the characters that count stand in the text of a shaped field.
+    fn shaped(&self) -> Option<Shaped> {
+        self.shaping.as_ref().map(|(shape, characters)| shape.shaped(characters))
+    }
+
     /// Shows `value` as the text, each cursor keeping its line and column.
     fn show(&mut self, value: &V) {
-        let shown = match &self.kind.numbers {
-            Some(numbers) => numbers.show(&value.mirror(), &self.words),
-            None => value.mirror(),
+        let shown = match (&self.kind.numbers, &mut self.shaping) {
+            (Some(numbers), _) => numbers.show(&value.mirror(), &self.words),
+            (None, Some((shape, characters))) => {
+                *characters = shape.kept(&value.mirror());
+                shape.shaped(characters).text
+            }
+            (None, None) => value.mirror(),
         };
         let old = std::mem::replace(&mut self.text, shown);
         self.input.editing.reset(&old, &self.text);
@@ -826,6 +901,12 @@ impl<V: Value> LineWidget<V> {
     /// too, and sends the value as an edit of the field. `typed` is the
     /// text the person gave that the changes insert.
     fn commit(&mut self, cx: &mut EventCx<'_>, changes: &Changes, typed: &str) {
+        if self.shaping.is_some()
+            && let Edits::Sent(send) = &self.kind.edits
+        {
+            self.commit_shaped(cx, changes, &*Rc::clone(send));
+            return;
+        }
         changes.apply(&mut self.text);
         let send = match &self.kind.edits {
             Edits::Sent(send) => Rc::clone(send),
@@ -852,6 +933,61 @@ impl<V: Value> LineWidget<V> {
         {
             suggesting.want(&self.text);
         }
+    }
+
+    /// Takes the input's `changes` to the characters of a shaped field,
+    /// shows them in their form and sends them if they are others.
+    fn commit_shaped(&mut self, cx: &mut EventCx<'_>, changes: &Changes, send: &dyn Fn(V) -> Act) {
+        let Some(mut shaped) = self.shaped() else { return };
+        let mut cursor = self.input.editing.selections()[0].head;
+        let Some((shape, characters)) = &mut self.shaping else { return };
+        // The changes count their bytes in the text before any of them, so
+        // the last is made first.
+        let mut after = None;
+        for change in changes.changes.iter().rev() {
+            let count = shape.edit(characters, &shaped, change.range.clone(), &change.text, cursor);
+            shaped = shape.shaped(characters);
+            cursor = shaped.place(count);
+            after = Some(count);
+        }
+        let value = V::of_plain(shape.value(characters));
+        self.text.clone_from(&shaped.text);
+        if let Some(count) = after {
+            let at = Selection::caret(shaped.place(count));
+            self.input.editing.select(vec![at], &self.text);
+        }
+        self.input.reshaped(&self.text);
+        if value != self.value {
+            cx.send_text_edit(send(value.clone()), RunMark::of_whole(changes));
+            self.value = value;
+        }
+        cx.relayout();
+        cx.accessibility_changed();
+    }
+
+    /// Moves the cursor over the separators after it moved from `before`.
+    fn step_over(&mut self, cx: &mut EventCx<'_>, before: &[Selection]) {
+        let Some(shaped) = self.shaped() else { return };
+        let now = self.input.editing.selections();
+        if now == before {
+            return;
+        }
+        let was = before.first().map_or(0, |selection| selection.head);
+        let moved: Vec<Selection> = now
+            .iter()
+            .map(|selection| {
+                let head = shaped.step(was, selection.head);
+                if selection.is_empty() {
+                    Selection::caret(head)
+                } else {
+                    Selection::new(shaped.place(shaped.before(selection.anchor)), head)
+                }
+            })
+            .collect();
+        self.input.editing.select(moved, &self.text);
+        self.input.reshaped(&self.text);
+        cx.repaint();
+        cx.accessibility_changed();
     }
 
     /// Reads the text a number field holds: a number in range is sent
@@ -966,7 +1102,7 @@ impl<V: Value> LineWidget<V> {
             Look::Combo => (PAD_X, ARROW_BUTTON),
             Look::Line | Look::Area | Look::Number => (PAD_X, PAD_X),
         };
-        (start, end + self.unit.as_ref().map_or(0.0, |unit| unit.size().width))
+        (start, end + self.unit.as_ref().map_or(0.0, |unit| self.unit_gap + unit.size().width))
     }
 
     /// The box of the text in the field, in the direction the region reads.
@@ -1002,6 +1138,42 @@ impl<V: Value> LineWidget<V> {
             Direction::RightToLeft => 0.0,
         };
         Some(Rect::new(Point::new(left, top), Size::new(width, height)))
+    }
+
+    /// The sizes of a code's groups, for a field of one.
+    fn code_groups(&self) -> Option<Rc<[usize]>> {
+        match &self.kind.pattern {
+            Some(InputPattern::Code(groups)) => Some(groups.sizes()).filter(|g| !g.is_empty()),
+            _ => None,
+        }
+    }
+
+    /// Draws a box for each group of a code, under where its characters
+    /// stand, the one with the cursor in focus.
+    fn paint_boxes(
+        &self,
+        cx: &PaintCx<'_>,
+        painter: &mut Painter<'_>,
+        bounds: Rect,
+        groups: &[usize],
+        invalid: bool,
+    ) {
+        let cursor = self.input.editing.selections()[0].head;
+        let count = self.shaped().map_or(0, |shaped| shaped.before(cursor));
+        let (mut left, mut first) = (0.0, 0);
+        for (index, &size) in groups.iter().enumerate() {
+            let width = size as f64 * self.advance + 2.0 * PAD_X;
+            let cell = Rect::new(
+                Point::new(bounds.left() + left, bounds.top()),
+                Size::new(width, bounds.height()),
+            );
+            // After the last character of a group the cursor is still in its
+            // box.
+            let here = (count > first || index == 0) && count <= first + size;
+            paint_box(cx, painter, cell, self.focused && here, invalid);
+            left += (size + CODE_GAP.len()) as f64 * self.advance;
+            first += size;
+        }
     }
 
     /// What a key tells of the keyboard's locks: the Caps Lock note shows
@@ -1097,6 +1269,11 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         let value_changed = kind.value != self.value;
         self.kind = kind.clone();
         self.read(cx.env);
+        // The pattern, or the person's region, may be another.
+        let reshaped = kind.pattern != before.pattern || self.language != cx.env.language();
+        if reshaped {
+            self.shape_for(cx.env);
+        }
         if self.follow_suggestions() {
             cx.repaint();
         }
@@ -1107,7 +1284,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             && self.refusal.is_none()
             && self.language != cx.env.language();
         self.language = cx.env.language();
-        if value_changed || rewritten {
+        if value_changed || rewritten || (reshaped && self.shaping.is_some()) {
             // A value the field did not make, as an undo's: each cursor
             // keeps its line and column.
             self.value = kind.value.clone();
@@ -1122,6 +1299,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         }
         let relayout = value_changed
             || rewritten
+            || reshaped
             || kind.look != before.look
             || kind.error != before.error
             || kind.placeholder != before.placeholder
@@ -1149,9 +1327,22 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             let across = if room.max.width.is_finite() { room.max.width } else { width };
             size = Size::new(across, line + 2.0 * DRAFT_PAD);
         }
+        if let Some(groups) = self.code_groups() {
+            let style = self.kind.style();
+            self.advance = cx.line("0000000000", &style, None).size().width / 10.0;
+            let characters = groups.iter().sum::<usize>() + CODE_GAP.len() * (groups.len() - 1);
+            size.width = (characters as f64 * self.advance + 2.0 * PAD_X).ceil();
+        }
         let width = size.width;
+        self.unit_gap = 0.0;
         self.unit = self.kind.unit.as_ref().map(|unit| {
             let unit = cx.env().text(unit);
+            if spaced(&unit) {
+                // A space alone measures nothing, so it is taken from between
+                // two letters.
+                let wide = |words| cx.line(words, &TextStyle::body(), None).size().width;
+                self.unit_gap = wide("n n") - wide("nn");
+            }
             cx.line(&unit, &TextStyle::body(), None)
         });
         let notes = self.note_texts(cx.env());
@@ -1174,7 +1365,14 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         }
         self.size = size;
         let view = self.text_view(size, direction, line);
-        self.input.lay_out(cx, &self.text, view, area, self.kind.align);
+        // Numbers in groups and addresses read from the left in every
+        // language, and a code stands from the left, as its boxes do.
+        self.input.left_to_right = self.shaping.is_some();
+        let align = match direction {
+            Direction::RightToLeft if self.code_groups().is_some() => TextAlign::End,
+            _ => self.kind.align,
+        };
+        self.input.lay_out(cx, &self.text, view, area, align);
         self.placeholder = self.kind.placeholder.as_ref().map(|words| {
             let words = cx.env().text(words);
             cx.line(&words, &TextStyle::body(), Some(view.width()))
@@ -1190,14 +1388,15 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         let bounds = cx.bounds();
         let direction = cx.direction();
         let outer = Rect::new(bounds.origin, self.size);
-        let dim = match (self.shown.available, cx.high_contrast()) {
-            (true, _) | (false, true) => 1.0,
-            (false, false) => 0.55,
-        };
+        let dim = if self.shown.available { 1.0 } else { DIMMED };
         painter.opacity(dim, |painter| {
             // A number field's own refusal is drawn as an error is.
             let invalid = self.kind.error.is_some() || self.refusal.is_some();
-            paint_box(cx, painter, outer, self.focused, invalid);
+            if let Some(groups) = self.code_groups() {
+                self.paint_boxes(cx, painter, outer, &groups, invalid);
+            } else {
+                paint_box(cx, painter, outer, self.focused, invalid);
+            }
             match self.kind.look {
                 Look::Search => self.paint_search(cx, painter, outer, direction),
                 Look::Stepper => self.paint_stepper(cx, painter, outer),
@@ -1218,14 +1417,15 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                     painter,
                     outer,
                     ink(cx, self.shown.available),
+                    &Plain,
                     self.focused,
                 ),
             }
             if let Some(unit) = &self.unit {
                 let view = self.input.view();
                 let left = match direction {
-                    Direction::LeftToRight => view.right(),
-                    Direction::RightToLeft => view.left() - unit.size().width,
+                    Direction::LeftToRight => view.right() + self.unit_gap,
+                    Direction::RightToLeft => view.left() - self.unit_gap - unit.size().width,
                 };
                 let at = Point::new(outer.left() + left, outer.top() + view.top());
                 unit.paint(painter, at, ink(cx, self.shown.available), Antialias::Gray);
@@ -1281,9 +1481,15 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         let editable = V::editable(event);
         let before =
             self.drafts().then(|| (self.text.clone(), self.input.editing.selections().to_vec()));
+        let cursors = self.shaping.is_some().then(|| self.input.editing.selections().to_vec());
         match self.input.event(cx, &editable, &self.text, rules) {
             Outcome::Ignored => Handled::No,
-            Outcome::Handled => Handled::Yes,
+            Outcome::Handled => {
+                if let Some(cursors) = cursors {
+                    self.step_over(cx, &cursors);
+                }
+                Handled::Yes
+            }
             Outcome::Changed(changes) => {
                 self.commit(cx, &changes, typed);
                 if let Some(before) = before {
@@ -1701,4 +1907,12 @@ impl<V: Value> LineWidget<V> {
             painter.stroke(&chevron, ink, &style);
         }
     }
+}
+
+/// Whether a space stands between a number and `unit`: a word or a symbol
+/// such as "tiles" or "km" is set off, a sign such as "%" or "°" stands
+/// against its number.
+fn spaced(unit: &str) -> bool {
+    unit != "°"
+        && !unit.starts_with(|c: char| c.is_whitespace() || matches!(c, '%' | '‰' | '′' | '″'))
 }

@@ -137,6 +137,20 @@ test('whether AI clients act for the person is shown with the other rules, and a
   assert.equal(app.dialog(), null);
 });
 
+test('connecting and sharing are shown with the other rules, and a manager chooses them', async (context) => {
+  for (const key of ['connecting', 'sharing']) {
+    const app = await openKid(context);
+    await press(app, `rules-${key}`);
+    const radios = app.dialog().querySelectorAll('input');
+    assert.deepEqual(radios.map((one) => one.checked), [true, false]);
+    radios[1].checked = true;
+    radios[1].fire('change');
+    await app.submit();
+    assert.deepEqual(app.ran('accounts.rules-set'), [{ name: 'kid', [key]: 'never' }]);
+    assert.equal(app.dialog(), null);
+  }
+});
+
 test('the places are chosen from three, and one at least is', async (context) => {
   const app = await openKid(context);
   await press(app, 'rules-places');

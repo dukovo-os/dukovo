@@ -166,8 +166,9 @@ export function bannersOf(backups, { time, now, current = null, disks = false })
 /** How many snapshots a place of `snap list` has: a count, or the length of a list. */
 const countOf = (value) => (Array.isArray(value) ? value.length : Number.isFinite(value) ? value : null);
 
-/** The rule's word for a snapshot's row: "Daily", "Weekly", or "Newest" when the machine keeps neither. */
+/** The rule's word for a snapshot's row: "Hourly", "Daily", "Weekly", or "Newest" when the machine keeps none of these. */
 function ruleWord(settings) {
+  if (settings?.hourly > 0) return 'Hourly';
   if (settings?.daily > 0) return 'Daily';
   if (settings?.weekly > 0) return 'Weekly';
   return 'Newest';

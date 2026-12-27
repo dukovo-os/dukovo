@@ -1,0 +1,5 @@
+format = 1
+prefix = "jobs"
+
+[commands.open]
+description = "Shows the backup that was made."

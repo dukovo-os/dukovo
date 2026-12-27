@@ -1,18 +1,21 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Storage: each drive with its room, what the Trash takes and when it is
-//! emptied by itself.
+//! Storage: each drive with its room, what Atlas keeps on them, when the
+//! Trash is emptied by itself, and how long earlier versions are kept.
 //!
 //! The drives are volumed(8)'s and an eject is authd(8)'s, both through
-//! `file_kit::drives`; the Trash is docd(8)'s, through `file_kit::list` and
-//! `file_kit::work`. The page asks and shows, and none of it is a setting but
+//! `file_kit::drives`; the Trash and the small pictures are docd(8)'s,
+//! through `file_kit::list` and `file_kit::work`, and the index of the files
+//! is findd(8)'s. The page asks and shows, and none of it is a setting but
 //! the days of files.json(5). A drive that is missing here is missing in
 //! Atlas too, and `log volumed` says why; a Trash that cannot be read says so
 //! in its row.
 //!
-//! [`shown`] draws the cards and the row, and [`kept`] sums the Trash up.
+//! [`shown`] draws the cards and the rows, [`kept`] sums the Trash up, and
+//! [`copies`] is the line on earlier versions, which snap(1) keeps.
 
+mod copies;
 mod kept;
 mod shown;
 
@@ -22,7 +25,8 @@ use std::path::Path;
 use dukui::Attributes;
 use dukui::prelude::*;
 use file_kit::drives::{self, Drive, Drives};
-use file_kit::list::{self, Folder, Setup};
+use file_kit::index::{self, Status};
+use file_kit::list::{self, Folder, Only, Setup};
 use file_kit::order::Order;
 use file_kit::places::{self, Places};
 use file_kit::work::{Docd, Failure, Jobs, JobsNews, Step, words};
@@ -32,9 +36,10 @@ use file_work::drives::{Ask, Refused};
 use file_work::plan::Act;
 use file_work::said::{Ended, How};
 
+use super::search::again;
 use super::{Group, Page};
 use crate::key::Key::Files;
-use crate::rows::{Row, choice, heading, own};
+use crate::rows::{Row, choice, heading, link, own};
 use crate::start::{self, Shows};
 use crate::store::Store;
 use kept::Kept;
@@ -58,7 +63,8 @@ fn rows() -> Vec<Row> {
         own("storage", [], Storage::new)
             .words(t!("uses-space"))
             .words(t!("storage-keeps"))
-            .words(t!("trash-empty-now")),
+            .words(t!("trash-empty-now"))
+            .words(t!("keeps-words")),
         heading(places::trash()),
         choice(
             Files("trash.days"),
@@ -67,6 +73,9 @@ fn rows() -> Vec<Row> {
         )
         .by_hand(by_hand)
         .words(t!("trash-days-words")),
+        heading(t!("earlier")),
+        own("copies", [], |store| copies::Copies::new(&store)).words(t!("earlier-words")),
+        link(None, t!("storage-versions"), "documents"),
     ]
 }
 
@@ -106,6 +115,17 @@ enum StorageCommand {
     Stop(u64),
     /// docd took that, or why not.
     Stopped(Result<(), Failure>),
+    /// The small pictures that are kept take so many bytes, or why docd does
+    /// not say it.
+    Pictures(Result<u64, Failure>),
+    /// They are all to go.
+    ClearPictures,
+    /// How the index of the files is, or none when nobody says it.
+    Index(Option<Status>),
+    /// It is to be built again.
+    ClearIndex,
+    /// It will be, or why not.
+    IndexNoted(Result<(), String>),
     /// The person left a question without an answer.
     Leave,
     /// The person read what went wrong.
@@ -131,6 +151,11 @@ impl Commands for StorageCommand {
             StorageCommand::Emptied(..) => "storage.emptied",
             StorageCommand::Stop(_) => "storage.stop",
             StorageCommand::Stopped(_) => "storage.stopped",
+            StorageCommand::Pictures(_) => "storage.pictures",
+            StorageCommand::ClearPictures => "storage.clear-pictures",
+            StorageCommand::Index(_) => "storage.index",
+            StorageCommand::ClearIndex => "storage.clear-index",
+            StorageCommand::IndexNoted(_) => "storage.index-noted",
             StorageCommand::Leave => "storage.leave",
             StorageCommand::Dismiss => "storage.dismiss",
         }
@@ -145,7 +170,10 @@ impl Commands for StorageCommand {
             | StorageCommand::Opened(_)
             | StorageCommand::Ejected(..)
             | StorageCommand::Emptied(..)
-            | StorageCommand::Stopped(_) => Attributes::new().internal(),
+            | StorageCommand::Stopped(_)
+            | StorageCommand::Pictures(_)
+            | StorageCommand::Index(_)
+            | StorageCommand::IndexNoted(_) => Attributes::new().internal(),
             StorageCommand::EmptySo | StorageCommand::EmptyAndEject(_) => {
                 Attributes::new().destructive()
             }
@@ -165,6 +193,7 @@ impl Commands for StorageCommand {
             StorageCommand::Empty => Some(t!("trash-empty")),
             StorageCommand::EmptySo => Some(t!("trash-empty-now")),
             StorageCommand::Stop(_) => Some(t!("trash-stop")),
+            StorageCommand::ClearPictures | StorageCommand::ClearIndex => Some(t!("keeps-clear")),
             StorageCommand::Dismiss => Some(t!("dismiss")),
             _ => None,
         }
@@ -195,6 +224,10 @@ struct Storage {
     /// The names of the drives that are being ejected.
     leaving: HashSet<String>,
     question: Option<Question>,
+    /// How many bytes the small pictures take, once docd said it.
+    pictures: Option<u64>,
+    /// What findd said last of its index.
+    index: Option<Status>,
     /// What went wrong last, until the person has read it.
     trouble: Option<Text>,
 }
@@ -223,6 +256,7 @@ impl Storage {
         let setup = Setup {
             order: Order::default(),
             hidden: true,
+            only: Only::All,
             sizes: true,
             language: Language::of_person(),
             now: dukui::system::now(),
@@ -237,6 +271,8 @@ impl Storage {
             emptying: 0,
             leaving: HashSet::new(),
             question: None,
+            pictures: None,
+            index: None,
             trouble: None,
         }
     }
@@ -279,7 +315,7 @@ impl Storage {
     fn emptied(&mut self, ejects: Option<String>, step: Step, cx: &mut Cx<Storage>) {
         match step {
             // It is under way.
-            Step::Job(_) | Step::GoesOn | Step::Names { .. } => return,
+            Step::Job(_) | Step::GoesOn | Step::Names { .. } | Step::Locked { .. } => return,
             Step::Ended(end) if is_whole(&end.ended) => {
                 if let Some(drive) = ejects {
                     self.eject(drive, cx);
@@ -288,7 +324,15 @@ impl Storage {
             Step::Ended(end) => {
                 let count = end.ended.of;
                 let first = String::new();
-                let doing = Doing { id: 0, act: Act::Empty, count, first, from: None, to: None };
+                let doing = Doing {
+                    id: 0,
+                    act: Act::Empty,
+                    count,
+                    first,
+                    from: None,
+                    to: None,
+                    client: None,
+                };
                 self.trouble = Some(words::ended(&doing, &end, &self.places()));
             }
             Step::Refused(failure) if failure.is_canceled() => {}
@@ -310,6 +354,14 @@ impl Storage {
         }
     }
 
+    /// Asks how much the small pictures take, once they are taken away if
+    /// `clear` says so.
+    fn ask_pictures(&self, clear: bool, cx: &mut Cx<Storage>) {
+        let docd = self.docd.clone();
+        let ask = async move { docd.kept_pictures(clear).await };
+        cx.spawn(ask, StorageCommand::Pictures);
+    }
+
     /// Opens what uses the space of the drive at `path`.
     fn uses_space(&self, path: String, cx: &mut Cx<Storage>) {
         let launchers = self.store.get().launchers().to_owned();
@@ -327,11 +379,13 @@ impl Component for Storage {
 
     fn subscriptions(&self) -> Subscriptions<StorageCommand> {
         let jobs = self.docd.clone();
+        let findd = self.store.get().computer().findd.clone();
         subscriptions![
             self.drives.news(StorageCommand::Drives),
             system::events(StorageCommand::System),
             self.trash.news(StorageCommand::Trash),
             subscription::stream("storage.jobs", move || jobs.jobs()).map(StorageCommand::Jobs),
+            index::news(&findd, StorageCommand::Index),
         ]
     }
 
@@ -342,6 +396,12 @@ impl Component for Storage {
             }
             StorageCommand::Empty if self.kept.count == 0 => {
                 CommandState::unavailable(t!("trash-nothing"))
+            }
+            StorageCommand::ClearPictures if self.pictures.is_none_or(|bytes| bytes == 0) => {
+                CommandState::unavailable(t!("keeps-nothing"))
+            }
+            StorageCommand::ClearIndex if self.index.as_ref().is_none_or(|it| it.bytes == 0) => {
+                CommandState::unavailable(t!("keeps-nothing"))
             }
             _ => CommandState::available(),
         }
@@ -356,6 +416,7 @@ impl Component for Storage {
             // Another program may have filled a drive or emptied it.
             StorageCommand::System(SystemEvent::Returned | SystemEvent::Wake) => {
                 self.drives.ask_room();
+                self.ask_pictures(false, cx);
             }
             StorageCommand::System(_) => {}
             StorageCommand::Trash(news) => {
@@ -365,6 +426,11 @@ impl Component for Storage {
                 self.check_question();
             }
             StorageCommand::Jobs(news) => {
+                // docd says all of them each time the page opens, and when
+                // it begins anew.
+                if matches!(news, JobsNews::All(_)) {
+                    self.ask_pictures(false, cx);
+                }
                 self.jobs.hear(news);
                 self.drives.ask_room();
             }
@@ -413,6 +479,22 @@ impl Component for Storage {
             StorageCommand::Stopped(Ok(())) => {}
             StorageCommand::Stopped(Err(why)) => {
                 self.trouble = Some(words::refused(&why, &self.places()));
+            }
+            StorageCommand::Pictures(Ok(bytes)) => {
+                self.pictures = Some(bytes);
+                self.drives.ask_room();
+            }
+            // The row of the Trash says why docd says nothing.
+            StorageCommand::Pictures(Err(_)) => self.pictures = None,
+            StorageCommand::ClearPictures => self.ask_pictures(true, cx),
+            StorageCommand::Index(status) => self.index = status,
+            StorageCommand::ClearIndex => {
+                let findd = self.store.get().computer().findd.clone();
+                cx.spawn_blocking(move || again(&findd), StorageCommand::IndexNoted);
+            }
+            StorageCommand::IndexNoted(Ok(())) => {}
+            StorageCommand::IndexNoted(Err(why)) => {
+                self.trouble = Some(t!("index-not-done", why = why));
             }
             StorageCommand::Leave => self.question = None,
             StorageCommand::Dismiss => self.trouble = None,

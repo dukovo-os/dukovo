@@ -84,13 +84,13 @@ impl ElementKind for KeysLabel {
 
 struct Caps {
     kind: KeysLabel,
-    caps: Vec<Arc<Laid>>,
+    row: CapRow,
     spoken: String,
 }
 
 impl Caps {
     fn new(kind: KeysLabel) -> Caps {
-        Caps { kind, caps: Vec::new(), spoken: String::new() }
+        Caps { kind, row: CapRow::default(), spoken: String::new() }
     }
 
     fn texts(&self) -> (Vec<String>, String) {
@@ -118,17 +118,8 @@ impl AnyWidget for Caps {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let (caps, spoken) = self.texts();
         self.spoken = spoken;
-        self.caps = caps.iter().map(|cap| cx.line(cap, &TextStyle::caption(), None)).collect();
-        let height =
-            self.caps.iter().map(|laid| laid.size().height).fold(0.0, f64::max) + CAP_HEIGHT_EXTRA;
-        let mut across = 0.0;
-        for (index, laid) in self.caps.iter().enumerate() {
-            if index > 0 {
-                across += GAP;
-            }
-            across += cap_width(laid, height);
-        }
-        room.fit(Size::new(across, height))
+        self.row = CapRow::lay_out(cx, &caps);
+        room.fit(self.row.size())
     }
 
     fn baseline(&self) -> Option<f64> {
@@ -136,45 +127,7 @@ impl AnyWidget for Caps {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let bounds = cx.bounds();
-        let height = bounds.height();
-        let radius = cx.token_size("corner.field").min(4.0);
-        let mut start = 0.0;
-        for laid in &self.caps {
-            let width = cap_width(laid, height);
-            let left = from_start(bounds, cx.direction(), start, width);
-            let cap = Rect::new(Point::new(left, bounds.top()), Size::new(width, height));
-            let outline = RoundedRect::new(cap, radius);
-            if cx.high_contrast() {
-                painter.fill(&outline, cx.color(Token::Background));
-                painter.stroke(
-                    &RoundedRect::new(cap.inset(0.5), radius),
-                    cx.color(Token::Text),
-                    &StrokeStyle::new(1.0),
-                );
-            } else {
-                painter.fill(&outline, cx.color(Token::Pane));
-                painter.clip(&outline, |painter| {
-                    let lip = Rect::new(
-                        Point::new(cap.left(), cap.bottom() - LIP),
-                        Size::new(cap.width(), LIP),
-                    );
-                    painter.fill(&lip, cx.color(Token::Border));
-                });
-                painter.stroke(
-                    &RoundedRect::new(cap.inset(0.5), radius),
-                    cx.color(Token::Border),
-                    &StrokeStyle::new(1.0),
-                );
-            }
-            let size = laid.size();
-            let origin = Point::new(
-                cap.left() + ((width - size.width) / 2.0).round(),
-                cap.top() + ((height - LIP - size.height) / 2.0).round(),
-            );
-            laid.paint(painter, origin, cx.color(Token::Text), Antialias::Gray);
-            start += width + GAP;
-        }
+        self.row.paint(cx, painter, cx.bounds());
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
@@ -185,6 +138,70 @@ impl AnyWidget for Caps {
         node.set_role(Role::Label);
         node.set_name(Text::data(&self.spoken));
     }
+}
+
+/// Key caps laid out in a row, for the label and for the field that shows
+/// keys a person chose.
+#[derive(Default)]
+pub(crate) struct CapRow {
+    caps: Vec<Arc<Laid>>,
+    height: f64,
+}
+
+impl CapRow {
+    /// One cap for each of `words`.
+    pub(crate) fn lay_out(cx: &LayoutCx<'_>, words: &[String]) -> CapRow {
+        let caps: Vec<Arc<Laid>> =
+            words.iter().map(|cap| cx.line(cap, &TextStyle::caption(), None)).collect();
+        let height =
+            caps.iter().map(|laid| laid.size().height).fold(0.0, f64::max) + CAP_HEIGHT_EXTRA;
+        CapRow { caps, height }
+    }
+
+    /// The room the row takes.
+    pub(crate) fn size(&self) -> Size {
+        let widths = self.caps.iter().map(|laid| cap_width(laid, self.height));
+        let gaps = GAP * self.caps.len().saturating_sub(1) as f64;
+        Size::new(widths.sum::<f64>() + gaps, self.height)
+    }
+
+    /// Draws the caps from the start side of `bounds`, as tall as it is.
+    pub(crate) fn paint(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+        let height = bounds.height();
+        let radius = cx.token_size("corner.field").min(4.0);
+        let mut start = 0.0;
+        for laid in &self.caps {
+            let width = cap_width(laid, height);
+            let left = from_start(bounds, cx.direction(), start, width);
+            let cap = Rect::new(Point::new(left, bounds.top()), Size::new(width, height));
+            paint_cap(cx, painter, cap, radius);
+            let size = laid.size();
+            let origin = Point::new(
+                cap.left() + ((width - size.width) / 2.0).round(),
+                cap.top() + ((height - LIP - size.height) / 2.0).round(),
+            );
+            laid.paint(painter, origin, cx.color(Token::Text), Antialias::Gray);
+            start += width + GAP;
+        }
+    }
+}
+
+/// The raised box of one cap.
+fn paint_cap(cx: &PaintCx<'_>, painter: &mut Painter<'_>, cap: Rect, radius: f64) {
+    let outline = RoundedRect::new(cap, radius);
+    let edge = RoundedRect::new(cap.inset(0.5), radius);
+    if cx.high_contrast() {
+        painter.fill(&outline, cx.color(Token::Background));
+        painter.stroke(&edge, cx.color(Token::Text), &StrokeStyle::new(1.0));
+        return;
+    }
+    painter.fill(&outline, cx.color(Token::Pane));
+    painter.clip(&outline, |painter| {
+        let lip =
+            Rect::new(Point::new(cap.left(), cap.bottom() - LIP), Size::new(cap.width(), LIP));
+        painter.fill(&lip, cx.color(Token::Border));
+    });
+    painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(1.0));
 }
 
 /// How wide the cap of `laid` is in a row of caps `height` tall: at least

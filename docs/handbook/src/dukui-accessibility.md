@@ -22,12 +22,25 @@ label. `.description(..)` adds what a name leaves out, such as a row's
 preview. `icon(name, description)` takes the words a screen reader reads; a
 decorative picture is left unread.
 
+[Keys and roles](../../developer/guides/element-keys.md) says what a screen
+reader calls each element, and what the element does with the keys.
+
 A name holds the label that shows, so that a person who speaks to the
 computer can say what they see. When something changes without moving the
 focus, `cx.announce(text)` tells a screen reader:
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:announce}}
+```
+
+Words that show and change need no call. `.live(Politeness::Polite)` on the
+element has the screen reader say them as they change, after what it is
+saying; `Assertive` says them at once, also as they first show, and is for
+errors. Polite words of one element are heard once a second at the most, the
+newest ones.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:live}}
 ```
 
 ## Keyboard and touch
@@ -40,6 +53,10 @@ can be moved without a pointer.
 A finger needs at least 24 by 24 logical pixels for every control. DukUI's
 own targets are 40 by 40 where there is room, so a widget of your own is the
 thing to measure.
+
+A `.context_menu(..)` needs nothing more from you: the Menu key and Shift+F10
+open it for what has the focus, and a screen reader offers it on the element, on
+each row of a list and on each part of a canvas.
 
 ## Contrast, text size and motion
 
@@ -80,4 +97,4 @@ it at large text and in high contrast.
   a named element, or name them differently. Rows of a list, tree or table
   and cells of a grid are told apart by their places.
 - A screen reader says nothing after a change: nothing moved the focus.
-  Call `cx.announce`.
+  Make the words that changed `.live(..)`, or call `cx.announce`.

@@ -18,22 +18,34 @@ project turns on for its tests.
 
 `TestApp::showing(component)` shows one component, and `TestApp::new(app)`
 starts a whole `App` with its models and windows. `find` and `expect` take a
-role and a name. A name that is not found fails with a list of what is there.
+role and a name. A name that is not found fails with a list of what is there. A search for a row of a long
+list scrolls to it first, by its `.row_name` or by reading through the list; `expect_none` does
+not scroll.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/testing.rs:test}}
 ```
 
 `click`, `double_click`, `right_click`, `press` and `type_text` act as the
-person does. `within` looks inside one element, and `run(command)` sends a
-command without a control.
+person does. `within` looks inside one element, `find_nth` gives one of several
+with the same name, and `run(command)` sends a command without a control.
+`tap`, `double_tap` and `long_press` do it with a finger.
+`has` says whether an element is there, for a test that waits for something
+from outside.
 
 ## Time and waiting
 
 Acting does not wait for tasks or streams: `settle()` does. The clock is the
 test's own, so `set_now(..)` sets it and `advance(duration)` moves it, firing
-the timers on the way. A test of a model alone needs no window:
-`testing::run` returns what the command asked for.
+the timers on the way. What the person does comes at that clock's time too, so
+`double_click` is a double click however slow the machine is, and two `click`s
+with `advance(Duration::from_secs(1))` between them are two. A test of a model
+alone needs no window: `testing::run` returns what the command asked for.
+
+What a stored model holds is written half a second after its last change, in a
+test as on a computer. `app.stored::<M>()` waits for it and reads the file. A test
+that reads the folder itself lets the time go by first, with
+`advance(Duration::from_millis(500))` and `settle()`.
 
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui-notes/src/tests.rs:test}}
@@ -46,9 +58,33 @@ and what a person sets with `set_text_size`, `set_scheme`, `set_languages`
 and `resize`. `test_folder()` gives a folder that is removed when the test
 ends, for [files](dukui-files.md).
 
+The person of a test reads English and has the formats of the United States, whose
+week begins on Sunday, with a clock of 24 hours. `set_languages(&["de"], "de-DE")`
+makes them another person.
+
+`end_window_server()` ends the window server, as when it crashes, and
+`start_window_server()` has another one there: the app's windows open again with
+all they held. A game pauses meanwhile, as it does when its window loses the
+keyboard, and a test that ends the server while one goes on says so.
+
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/testing.rs:machine}}
 ```
+
+What a client changes under the person's hand takes no press and no key for a
+moment, so that nobody does what they did not mean. In a test a press right
+after `mcp_call` may therefore do nothing. The failing test's output says so,
+and `advance(Duration::from_millis(500))` before the press gives the person
+the time to see the change.
+
+## Where the keyboard goes
+
+A test fails by itself when `cx.focus(name)` finds nothing of that name, since
+the keyboard then stays where it was and only a person without a mouse would
+notice. The name is one that `.id(..)` gives in the view of the component that
+calls it, and it must show by then: a plate that comes after an animation has
+its button focused when the animation ends. A part names its own elements, so
+its holder sends it a command.
 
 ## What a command uses
 
@@ -91,6 +127,11 @@ window.
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui/examples/clock.rs:random}}
 ```
+
+A client knows the commands of the files in `commands/`. A component that a
+test makes for itself has none there, as it is no part of the app. Where a
+client is to use such a component too, make an empty file with the name of its
+commands' prefix, and `DUKUI_BLESS=1 cargo test` fills it.
 
 A failure prints its seed and a test with `.replay([..])` to paste into your
 tests. `Explore` also takes `.fresh(app)`, to shrink a failure, `.skip(id)`

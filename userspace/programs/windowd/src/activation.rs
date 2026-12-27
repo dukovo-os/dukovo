@@ -54,7 +54,7 @@ use smithay::wayland::xdg_activation::{
 };
 use sysapi::time::monotonic_ns;
 
-use crate::clients::{Kind, Peer};
+use crate::clients::{Kind, Peer, Who};
 use crate::shell::Shell;
 use crate::shell_protocol::started::First;
 
@@ -119,18 +119,24 @@ impl Shell {
     pub fn comes_with_sign_in(&self, window: &Window) -> bool {
         let program = window.wl_surface().and_then(|surface| surface.client());
         let Some(program) = program.filter(|_| self.places.desks_stayed()) else { return false };
-        let peer = Peer::of(&program);
-        let quiet = match &peer.who.kind {
-            Kind::App(app) => app.quiet,
-            _ => self.desktopd.owners.started.is_quiet(peer.who.process),
-        };
+        let used = Peer::of(&program).was_used();
         let named = window.user_data().get::<Named>().map(|named| named.0.borrow());
         let answers = |data: &XdgActivationTokenData| {
             data.user_data.get::<Made>().is_some_and(|made| made.answers)
         };
         let asked =
             named.is_some_and(|named| named.as_ref().is_some_and(|(data, _)| answers(data)));
-        quiet && !peer.was_used() && !asked
+        self.is_of_quiet(window) && !used && !asked
+    }
+
+    /// Whether the program of `window` was started without the person asking
+    /// for it, as at a sign-in or for an AI client's call.
+    pub fn is_of_quiet(&self, window: &Window) -> bool {
+        let program = window.wl_surface().and_then(|surface| surface.client());
+        program.is_some_and(|program| match &Peer::of(&program).who {
+            Who { kind: Kind::App(app), .. } => app.quiet,
+            Who { process, .. } => self.desktopd.owners.started.is_quiet(*process),
+        })
     }
 
     /// Where the first window of `program` opens at `now_ns`, which was

@@ -28,6 +28,7 @@ use window_protocols::accessibility::Action as Asked;
 use super::TestApp;
 use crate::access::{Action, Role};
 use crate::element::Node as ViewNode;
+use crate::host::WindowHost;
 pub(super) use crate::inspector::read::{ROLES, as_read, described, reader_role};
 use crate::key::ElementKey;
 use crate::reconcile::Retained;
@@ -81,6 +82,10 @@ struct Scope<'n> {
     /// How a failure names the scope.
     named: &'n str,
 }
+
+/// The most places of one list a search scrolls to, so that a name no row
+/// has ends in a failure and not in a walk of millions of rows.
+const SEEK_STEPS_MOST: usize = 300;
 
 /// The nodes under `scope` that `search` finds, in the reader's order.
 fn search_in(tree: &Tree, scope: Scope<'_>, search: Search<'_>) -> Vec<u32> {
@@ -164,9 +169,19 @@ impl TestApp {
         tree.root().map(|root| root.id).expect("the screen reader has the window's tree")
     }
 
+    /// All that the screen reader has of the window, a line for each element.
+    #[cfg(test)]
+    pub(crate) fn all_said(&mut self) -> String {
+        let window = self.window_node();
+        outline(self.tree(), window)
+    }
+
     /// The one element `search` finds in `scope`.
     fn one(&mut self, scope: Scope<'_>, search: Search<'_>) -> Found<'_> {
         self.show();
+        if search_in(self.tree(), scope, search).is_empty() {
+            self.seek(scope, search);
+        }
         let tree = self.tree();
         match search_in(tree, scope, search).as_slice() {
             [id] => {
@@ -180,6 +195,49 @@ impl TestApp {
                 scope.named,
                 outline(tree, scope.node)
             ),
+        }
+    }
+
+    /// Scrolls the window's lists until `search`, for a part of a row,
+    /// finds something in `scope`: to the item of that `.row_name`, and
+    /// else through each list from its start.
+    fn seek(&mut self, scope: Scope<'_>, search: Search<'_>) {
+        if !matches!(
+            search.role,
+            Role::ListItem
+                | Role::Row
+                | Role::RowHeader
+                | Role::Cell
+                | Role::TreeItem
+                | Role::GridCell
+        ) || self.reader_window() != self.engine().window()
+        {
+            return;
+        }
+        if matches!(search.name, Match::Whole(_)) {
+            let named = |words: &str| search.name.takes(words);
+            let host = &mut self.engine_mut().host;
+            if host.seeking(|window, app| window.seek_named_row(app, named)) == Some(true) {
+                self.show();
+                if !search_in(self.tree(), scope, search).is_empty() {
+                    return;
+                }
+            }
+        }
+        let host = &mut self.engine_mut().host;
+        let lists = host.seeking(WindowHost::list_count).unwrap_or_default();
+        for list in 0..lists {
+            let mut from = 0;
+            for _ in 0..SEEK_STEPS_MOST {
+                let host = &mut self.engine_mut().host;
+                let next = host.seeking(|window, app| window.seek_item(app, list, from)).flatten();
+                let Some(next) = next else { break };
+                from = next;
+                self.show();
+                if !search_in(self.tree(), scope, search).is_empty() {
+                    return;
+                }
+            }
         }
     }
 
@@ -201,11 +259,12 @@ impl TestApp {
     ///
     /// It searches the screen reader's tree, which holds the rows a list
     /// described: those in view and a screen above and below it, and the
-    /// keyboard's. A row of a long list outside them is not found, though
-    /// the list holds it; bring it near first, by scrolling, by a key or
-    /// by a command that calls `cx.reveal`. The search does not read the
-    /// lists' `.row_name` to find an item that was not described, or
-    /// scroll to it.
+    /// keyboard's. A search for a row or a cell that finds none there
+    /// scrolls to it: to the item whose `.row_name` is `name`, and else
+    /// through each list from its start, for as far as a few thousand
+    /// rows, which is how a row of a list read by position is found. The
+    /// lists stay where the search left them. [`TestApp::expect_none`] does
+    /// not scroll: it says what the window has.
     ///
     /// # Panics
     ///
@@ -226,6 +285,32 @@ impl TestApp {
         let node = self.window_node();
         let scope = Scope { node, itself: true, named: "in the window" };
         self.one(scope, Search { role, name: Match::Containing(text) })
+    }
+
+    /// The element of `role` whose whole name is `name`, where the window has
+    /// several: the one at `at` in the reading order, counted from 0. The
+    /// second of two rows' buttons is `find_nth(Role::Button, "Remove", 1)`.
+    /// Where the elements are what a test is about, give each a name or an ID
+    /// of its own.
+    ///
+    /// # Panics
+    ///
+    /// When the window has not so many.
+    pub fn find_nth(&mut self, role: Role, name: &str, at: usize) -> Found<'_> {
+        self.show();
+        let node = self.window_node();
+        let scope = Scope { node, itself: true, named: "in the window" };
+        let search = Search { role, name: Match::Whole(name) };
+        let tree = self.tree();
+        let found = search_in(tree, scope, search);
+        let Some(&id) = found.get(at) else {
+            panic!(
+                "{} of {search} in the window, and number {at}, from 0, is wanted; it holds:{}",
+                found.len(),
+                outline(tree, node)
+            );
+        };
+        Found { app: self, id, what: format!("{search}, number {at}") }
     }
 
     /// Passes when the window has exactly one element of `role` named
@@ -312,6 +397,14 @@ impl TestApp {
     /// `what`, and runs what follows.
     pub(super) fn ask(&mut self, id: u32, what: &str, action: Action) {
         let node = self.tree().node(id).unwrap_or_else(|| panic!("{what} is gone from the window"));
+        // The number that the node has a named action of DukUI's own by.
+        let named = |label: &'static str| {
+            let env = self.engine().host.shown().tree().env();
+            let label = as_read(&env.text(&crate::Text::message(label)));
+            let offered = node.commands.iter().find(|command| as_read(&command.name) == label);
+            let Some(command) = offered else { panic!("{what} does not offer {label}") };
+            command.id.clone()
+        };
         let (asked, offered, argument) = match action {
             Action::Default => (Asked::Press, Some(Offered::Press), String::new()),
             Action::Increment => (Asked::Increment, Some(Offered::Increment), String::new()),
@@ -331,8 +424,9 @@ impl TestApp {
             Action::Expand => (Asked::Expand, Some(Offered::Expand), String::new()),
             Action::Collapse => (Asked::Collapse, Some(Offered::Collapse), String::new()),
             // Named actions, as a command is: the node's own name for them.
-            Action::Play => (Asked::Run, None, crate::access::PLAY_ID.to_owned()),
-            Action::Pause => (Asked::Run, None, crate::access::PAUSE_ID.to_owned()),
+            Action::Play => (Asked::Run, None, named("dukui-image-play")),
+            Action::Pause => (Asked::Run, None, named("dukui-image-pause")),
+            Action::ShowTable => (Asked::Run, None, named("dukui-chart-show-table")),
         };
         // The screen reader offers the focus and showing for every node,
         // and the rest only where the node says it takes them.
@@ -712,7 +806,7 @@ impl<'a> Found<'a> {
             id: u32,
         ) -> Option<&crate::access::Node> {
             nodes.iter().find_map(|node| {
-                if node.id == id { Some(&node.node) } else { find(&node.children, id) }
+                if node.id == id { Some(&*node.node) } else { find(&node.children, id) }
             })
         }
         let id = self.id;
@@ -739,6 +833,9 @@ mod tests {
 
     use super::*;
     use crate::inspector::read::role_name;
+    use crate::{
+        Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col, text,
+    };
 
     /// A reader's tree of `nodes`, the first its root and its focus.
     fn tree_of(nodes: Vec<Node>) -> Tree {
@@ -779,6 +876,53 @@ mod tests {
         assert_eq!(reader_role(Role::ListItem), Reader::Item);
         assert_eq!(role_name(Reader::Item), "Role::ListItem");
         assert_eq!(role_name(Reader::Terminal), "a node read as Terminal");
+    }
+
+    /// What was pressed, by its row.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Remove(usize);
+
+    impl Commands for Remove {
+        fn id(&self) -> &'static str {
+            "found.remove"
+        }
+
+        fn attributes(&self) -> Attributes {
+            Attributes::new()
+        }
+
+        fn message(&self) -> Option<Text> {
+            Some(Text::verbatim("Remove"))
+        }
+    }
+
+    /// Three rows, each with a button that has the same name.
+    struct Rows(Option<usize>);
+
+    impl Component for Rows {
+        type Command = Remove;
+
+        fn view(&self) -> Element<Remove> {
+            let removed = self.0.map(|row| text(Text::from(format!("Row {row} went"))));
+            col![removed, col((0..3).map(|row| button(Remove(row)).key(row)))].into_element()
+        }
+
+        fn run(&mut self, Remove(row): Remove, _cx: &mut Cx<Rows>) {
+            self.0 = Some(row);
+        }
+    }
+
+    #[test]
+    fn one_of_several_with_a_name_is_found_by_its_place() {
+        let mut app = TestApp::showing(Rows(None));
+        app.find_nth(Role::Button, "Remove", 1).perform(Action::Default);
+        app.expect(Role::Label, "Row 1 went");
+    }
+
+    #[test]
+    #[should_panic(expected = "3 of")]
+    fn one_past_the_last_with_a_name_is_not_found() {
+        TestApp::showing(Rows(None)).find_nth(Role::Button, "Remove", 3);
     }
 
     #[test]

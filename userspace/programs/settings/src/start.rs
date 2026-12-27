@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! How a page starts another program: any command, and Atlas, the file
-//! manager, at a folder. Atlas is started by its launcher (launchers(5)), as
+//! manager, at a folder or with a link that says what to do. Atlas is started by its launcher (launchers(5)), as
 //! the desktop starts it, so what a task opens is said in one place.
 //!
 //! All of it waits, so none is for the thread that draws.
@@ -55,6 +55,25 @@ fn atlas_command(launchers: &Path, shows: Shows, folder: &Path) -> Result<Comman
     Ok(command)
 }
 
+/// The command that has Atlas do what `link` says, as the desktop hands it
+/// such a link.
+fn link_command(launchers: &Path, link: &str) -> Result<Command, String> {
+    let words = launchers::system_launcher(launchers, ATLAS)?.command(None).unwrap_or_default();
+    let mut command = Command::new(words.first().ok_or("Atlas's launcher has no command")?);
+    command.arg(link);
+    Ok(command)
+}
+
+/// Has Atlas, whose launcher is in the folder `launchers`, do what `link`
+/// says: `atlas://connect`, or one of [`file_kit::asked::link`].
+///
+/// # Errors
+///
+/// Why it did not start.
+pub fn atlas_at(launchers: &Path, link: &str) -> Result<(), String> {
+    begin(link_command(launchers, link)?)
+}
+
 /// Opens `folder` in Atlas, whose launcher is in the folder `launchers`.
 ///
 /// # Errors
@@ -80,5 +99,8 @@ mod tests {
         assert_eq!(words(Shows::Files), ["."]);
         assert_eq!(words(Shows::BySize), ["atlas://by-size", "."]);
         assert!(atlas(Path::new("/nowhere"), Shows::Files, Path::new("/")).is_err());
+        let command = link_command(&launchers, "atlas://connect").unwrap();
+        assert_eq!(command.get_program(), "/system/commands/atlas");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["atlas://connect"]);
     }
 }

@@ -9,7 +9,7 @@
 # A page's file is docs/developer/<at>.md unless `from` names another, such
 # as a chapter of the handbook.
 
-icons = ["preview", "computer", "shield", "system-software-update"]
+icons = ["preview", "computer", "gear", "accessibility", "shield", "system-software-update"]
 
 [[alone]]
 title = "News"
@@ -20,24 +20,34 @@ at = "news"
 [[tree.group]]
 title = "Begin"
 kind = "Guide"
-tab = "Learn"
+tab = "Start"
+
+[[tree.group.page]]
+title = "What to build"
+at = "start/what-to-build"
 
 [[tree.group.page]]
 title = "Your first app"
 at = "start/your-first-app"
 from = "docs/handbook/src/first-dukui-app.md"
-tab = "Start"
 
 [[tree.group.page]]
 title = "The SDK"
 at = "start/the-sdk"
 from = "docs/handbook/src/sdk.md"
-tab = "Start"
+
+[[tree.group.page]]
+title = "Your editor"
+at = "start/your-editor"
 
 [[tree.group.page]]
 title = "Without Rust yet"
 at = "start/without-rust"
-tab = "Start"
+
+[[tree.group]]
+title = "Learn"
+kind = "Guide"
+tab = "Learn"
 
 [[tree.group.page]]
 title = "The Notes app, in nine steps"
@@ -79,115 +89,13 @@ at = "learn/notes/8-tests"
 title = "9. Finishing"
 at = "learn/notes/9-finish"
 
-[[tree.group]]
-title = "Guides"
-kind = "Guide"
-tab = "Guides"
+[[tree.group.page]]
+title = "A command for the terminal"
+at = "learn/command"
 
 [[tree.group.page]]
-title = "Commands and menus"
-at = "guides/commands"
-from = "docs/handbook/src/dukui-commands.md"
-
-[[tree.group.page]]
-title = "Components and models"
-at = "guides/models"
-from = "docs/handbook/src/dukui-components.md"
-
-[[tree.group.page]]
-title = "Lists, tables and trees"
-at = "guides/lists"
-from = "docs/handbook/src/dukui-lists.md"
-
-[[tree.group.page]]
-title = "Forms"
-at = "guides/forms"
-from = "docs/handbook/src/dukui-forms.md"
-
-[[tree.group.page]]
-title = "Layout"
-at = "guides/layout"
-from = "docs/handbook/src/dukui-layout.md"
-
-[[tree.group.page]]
-title = "Words and languages"
-at = "guides/words"
-from = "docs/handbook/src/dukui-words.md"
-
-[[tree.group.page]]
-title = "Keys"
-at = "guides/keys"
-from = "docs/handbook/src/dukui-keys.md"
-
-[[tree.group.page]]
-title = "Windows and dialogs"
-at = "guides/windows"
-from = "docs/handbook/src/dukui-windows.md"
-
-[[tree.group.page]]
-title = "Accessibility"
-at = "guides/accessibility"
-from = "docs/handbook/src/dukui-accessibility.md"
-
-[[tree.group.page]]
-title = "Tasks and subscriptions"
-at = "guides/tasks"
-from = "docs/handbook/src/dukui-subscriptions.md"
-
-[[tree.group.page]]
-title = "Files"
-at = "guides/files"
-from = "docs/handbook/src/dukui-files.md"
-
-[[tree.group.page]]
-title = "Permissions"
-at = "guides/permissions"
-from = "docs/handbook/src/dukui-permissions.md"
-
-[[tree.group.page]]
-title = "Settings"
-at = "guides/settings"
-from = "docs/handbook/src/dukui-settings.md"
-
-[[tree.group.page]]
-title = "Notifications"
-at = "guides/notifications"
-from = "docs/handbook/src/dukui-notifications.md"
-
-[[tree.group.page]]
-title = "Testing"
-at = "guides/testing"
-from = "docs/handbook/src/dukui-testing.md"
-
-[[tree.group.page]]
-title = "Previews"
-at = "guides/previews"
-from = "docs/handbook/src/dukui-previews.md"
-
-[[tree.group.page]]
-title = "The inspector"
-at = "guides/inspector"
-from = "docs/handbook/src/dukui-inspector.md"
-
-[[tree.group.page]]
-title = "Finding what is slow"
-at = "guides/slow"
-from = "docs/handbook/src/dukui-trace.md"
-
-[[tree.group.page]]
-title = "For AI clients"
-at = "guides/ai-clients"
-from = "docs/handbook/src/dukui-ai-clients.md"
-
-[[tree.group]]
-title = "Hand it out"
-kind = "Guide"
-tab = "Guides"
-
-[[tree.group.page]]
-title = "Publishing"
-at = "guides/publishing"
-from = "docs/handbook/src/publishing-an-app.md"
+title = "A service"
+at = "learn/service"
 
 [[tree.group]]
 title = "Coming from"
@@ -217,6 +125,315 @@ at = "coming-from/react"
 [[tree.group.page]]
 title = "Electron"
 at = "coming-from/electron"
+
+[[tree]]
+
+[tree.index]
+title = "Guides"
+at = "guides/index"
+words = """
+Each guide is about one thing, from the shortest code that works to what people run into, and all of its
+code is built and tested. Begin with [How an app works](page:guides/how-an-app-works), then read what your
+app needs. For a quick answer, go to [How do I...?](page:answers/how-do-i).
+"""
+
+[[tree.group]]
+title = "How it works"
+kind = "Guide"
+tab = "Guides"
+
+[[tree.group.page]]
+title = "How an app works"
+at = "guides/how-an-app-works"
+words = "What happens between a press and the next picture, and where each part of your code belongs."
+
+[[tree.group.page]]
+title = "Components and models"
+at = "guides/models"
+from = "docs/handbook/src/dukui-components.md"
+words = "State that one window has, and state that all of them share."
+
+[[tree.group.page]]
+title = "Commands and menus"
+at = "guides/commands"
+from = "docs/handbook/src/dukui-commands.md"
+words = "What a person can do, written once for buttons, menus, keys, undo and the command palette."
+
+[[tree.group.page]]
+title = "Tasks and subscriptions"
+at = "guides/tasks"
+from = "docs/handbook/src/dukui-subscriptions.md"
+words = "Work that takes a while, timers, streams, and what an app does while nobody looks."
+
+[[tree.group.page]]
+title = "Crates and C code"
+at = "guides/crates"
+words = "What of crates.io works in an app, and how to bring a library in C."
+
+[[tree.group]]
+title = "What people see"
+kind = "Guide"
+tab = "Guides"
+
+[[tree.group.page]]
+title = "Layout"
+at = "guides/layout"
+from = "docs/handbook/src/dukui-layout.md"
+words = "Columns, rows, grids and panes, and windows of every width."
+
+[[tree.group.page]]
+title = "What every element takes"
+at = "guides/elements"
+words = "Size, room, look, words, menus and events: the methods that each element has."
+
+[[tree.group.page]]
+title = "Lists, tables and trees"
+at = "guides/lists"
+from = "docs/handbook/src/dukui-lists.md"
+words = "Many items: selecting, sorting, renaming and dragging them."
+
+[[tree.group.page]]
+title = "Charts"
+at = "guides/charts"
+from = "docs/handbook/src/dukui-charts.md"
+words = "Lines, bars, points, squares and rings, read with the pointer, by keys and by ear."
+
+[[tree.group.page]]
+title = "Forms"
+at = "guides/forms"
+from = "docs/handbook/src/dukui-forms.md"
+words = "Fields and choices in line, checked as the person fills them in."
+
+[[tree.group.page]]
+title = "Ways through an app"
+at = "guides/navigation"
+words = "Tabs, a side pane and pages with a way back."
+
+[[tree.group.page]]
+title = "Windows and dialogs"
+at = "guides/windows"
+from = "docs/handbook/src/dukui-windows.md"
+words = "More windows, questions, and what happens when one closes."
+
+[[tree.group.page]]
+title = "Words and languages"
+at = "guides/words"
+from = "docs/handbook/src/dukui-words.md"
+words = "Messages for each language, plurals, and text from right to left."
+
+[[tree.group.page]]
+title = "Numbers, dates and names"
+at = "guides/formats"
+words = "Each written as the person who reads them writes them."
+
+[[tree.group.page]]
+title = "Pictures and icons"
+at = "guides/pictures"
+words = "Files, the web and the system's icons, at any sharpness."
+
+[[tree.group.page]]
+title = "Drawing by hand"
+at = "guides/drawing"
+words = "A canvas for charts, maps and whatever no widget draws."
+
+[[tree.group.page]]
+title = "Colors and themes"
+at = "guides/colors"
+words = "Dark, light and high contrast, without a color of your own that is hard to read."
+
+[[tree.group.page]]
+title = "Motion and sound"
+at = "guides/motion"
+words = "What moves, what is heard, and what stays still for those who ask for it."
+
+[[tree.group.page]]
+title = "Games"
+at = "guides/games"
+words = "A loop of your own, its rules apart from it, keeping a game and tests by seed."
+
+[[tree.group]]
+title = "What people do"
+kind = "Guide"
+tab = "Guides"
+
+[[tree.group.page]]
+title = "Keys"
+at = "guides/keys"
+from = "docs/handbook/src/dukui-keys.md"
+words = "Focus, shortcuts and typing on every layout."
+
+[[tree.group.page]]
+title = "Keys and roles"
+at = "guides/element-keys"
+words = "What each element does with the keys, and what a screen reader calls it."
+
+[[tree.group.page]]
+title = "Copying and dragging"
+at = "guides/clipboard"
+words = "Between two places in your app, and between your app and others."
+
+[[tree.group.page]]
+title = "Accessibility"
+at = "guides/accessibility"
+from = "docs/handbook/src/dukui-accessibility.md"
+words = "What a screen reader says, and how to hear it for yourself."
+
+[[tree.group]]
+title = "Files and data"
+kind = "Guide"
+tab = "Guides"
+
+[[tree.group.page]]
+title = "Files"
+at = "guides/files"
+from = "docs/handbook/src/dukui-files.md"
+words = "The files a person hands your app: reading, writing, watching and finding them again."
+
+[[tree.group.page]]
+title = "Documents"
+at = "guides/documents"
+from = "docs/handbook/src/dukui-documents.md"
+words = "Windows that are files, which save themselves and keep earlier versions."
+
+[[tree.group.page]]
+title = "Printing and PDF"
+at = "guides/printing"
+from = "docs/handbook/src/dukui-printing.md"
+words = "Pages made of text, tables, pictures or your own drawing."
+
+[[tree.group.page]]
+title = "Settings"
+at = "guides/settings"
+from = "docs/handbook/src/dukui-settings.md"
+words = "What a person chooses once, kept and shown in every window."
+
+[[tree.group.page]]
+title = "Keeping data"
+at = "guides/data"
+words = "The app's own files, a change of their form, secrets, and what may be thrown away."
+
+[[tree.group]]
+title = "The system"
+kind = "Guide"
+tab = "Guides"
+
+[[tree.group.page]]
+title = "Permissions"
+at = "guides/permissions"
+from = "docs/handbook/src/dukui-permissions.md"
+words = "Asking for the camera or the location, and what to do after a no."
+
+[[tree.group.page]]
+title = "Notifications"
+at = "guides/notifications"
+from = "docs/handbook/src/dukui-notifications.md"
+words = "News outside of your window, with buttons, at the right time."
+
+[[tree.group.page]]
+title = "The network"
+at = "guides/network"
+words = "Requests, downloads, being offline, and networks that cost money."
+
+[[tree.group.page]]
+title = "For AI clients"
+at = "guides/ai-clients"
+from = "docs/handbook/src/dukui-ai-clients.md"
+words = "What a client may ask and do in your app for a person, and what it may not."
+
+[[tree.group.page]]
+title = "How an app is kept safe"
+at = "guides/safety"
+words = "The sandbox, what your app can and cannot reach, and why people can trust it."
+
+[[tree.group]]
+title = "Making sure"
+kind = "Guide"
+tab = "Guides"
+
+[[tree.group.page]]
+title = "Testing"
+at = "guides/testing"
+from = "docs/handbook/src/dukui-testing.md"
+words = "Tests that use your app as a person does, without a screen."
+
+[[tree.group.page]]
+title = "Previews"
+at = "guides/previews"
+from = "docs/handbook/src/dukui-previews.md"
+words = "Every state, theme, language and size beside each other as you write."
+
+[[tree.group.page]]
+title = "The inspector"
+at = "guides/inspector"
+from = "docs/handbook/src/dukui-inspector.md"
+words = "Look into a running app: its parts, its state and how it came there."
+
+[[tree.group.page]]
+title = "Finding a fault"
+at = "guides/faults"
+words = "Logs, a panic, and getting from a report to a test."
+
+[[tree.group.page]]
+title = "Finding what is slow"
+at = "guides/slow"
+from = "docs/handbook/src/dukui-trace.md"
+words = "What held up a frame, and at which line."
+
+[[tree.group.page]]
+title = "Tests on GitHub"
+at = "guides/github"
+words = "Test, pack and publish with each push and each tag."
+
+[[tree.group]]
+title = "Give it to people"
+kind = "Guide"
+tab = "Guides"
+
+[[tree.group.page]]
+title = "Before you publish"
+at = "guides/before-you-publish"
+words = "A list to go through, from the first start to the last window."
+
+[[tree.group.page]]
+title = "Publishing"
+at = "guides/publishing"
+from = "docs/handbook/src/publishing-an-app.md"
+words = "A signed page of your own, which people install from."
+
+[[tree.group.page]]
+title = "A new version"
+at = "guides/new-versions"
+words = "Numbers, notes, and people's data on the way from one version to the next."
+
+[[tree.group]]
+title = "Answers"
+kind = "Answer"
+tab = "Guides"
+
+[[tree.group.page]]
+title = "How do I...?"
+at = "answers/how-do-i"
+words = "Short answers with code for what people look for most."
+
+[[tree.group.page]]
+title = "What a message means"
+at = "answers/messages"
+words = "The errors you are likely to meet, why they come, and what to do."
+
+[[tree.group.page]]
+title = "All of it on one page"
+at = "answers/one-page"
+words = "The parts of an app and their names, to keep beside your editor."
+
+[[tree.group.page]]
+title = "The words of the kit"
+at = "answers/words"
+words = "What we mean by command, model, bundle and the rest."
+
+[[tree.group.page]]
+title = "Questions people ask"
+at = "answers/questions"
+words = "Languages, cost, licenses, what is ready and what is not."
 
 [[tree]]
 

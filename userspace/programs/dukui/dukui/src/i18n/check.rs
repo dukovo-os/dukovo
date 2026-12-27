@@ -33,10 +33,12 @@ const SAMPLES: [f64; 9] = [0.0, 1.0, 2.0, 3.0, 5.0, 11.0, 21.0, 100.0, 1.5];
 ///
 /// # Errors
 ///
-/// The problems found, when a translation has a message or an attribute
+/// The problems found, when a mark (`<b>`, `<i>`) is not closed in the words
+/// that open it, or a translation has a message or an attribute
 /// the English `i18n/en-US` no longer has, uses other arguments than the
-/// English does, has a plural select whose keys are no plural category,
-/// or cannot be formatted with a number.
+/// English does, marks no words where the English marks some, has a plural
+/// select whose keys are no plural category, or cannot be formatted with a
+/// number.
 pub fn check() -> Result<(), Vec<String>> {
     let root = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from).ok_or_else(|| {
         vec!["CARGO_MANIFEST_DIR is not set: run the check from a test".to_owned()]
@@ -55,6 +57,7 @@ pub fn check_folder(root: &Path) -> Result<(), Vec<String>> {
     let english = read_language(&folder.join("en-US"))?;
     let english_terms = terms(english.files.iter().map(String::as_str));
     let mut problems = Vec::new();
+    check_marks(&english, &mut problems);
     let mut languages: Vec<PathBuf> =
         std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
     languages.sort();
@@ -68,6 +71,7 @@ pub fn check_folder(root: &Path) -> Result<(), Vec<String>> {
         };
         match read_language(&path) {
             Ok(translation) => {
+                check_marks(&translation, &mut problems);
                 let files = translation.files.iter().map(String::as_str);
                 let bundle = bundle(
                     language.clone(),
@@ -102,6 +106,10 @@ struct Part {
     /// The variables `NUMBER` is given, which take a number.
     numbers: BTreeSet<String>,
     selects: Vec<Select>,
+    /// A mark in its words that is not closed or not open.
+    unpaired: Option<&'static str>,
+    /// Whether any of its words are marked.
+    marked: bool,
     /// The messages it places, each by its ID and the part named (the
     /// value under the empty name).
     placed: BTreeSet<(String, String)>,
@@ -153,6 +161,7 @@ impl Part {
             whole.variables.extend(placed.variables.iter().cloned());
             whole.numbers.extend(placed.numbers.iter().cloned());
             whole.selects.extend(placed.selects.iter().cloned());
+            whole.marked |= placed.marked;
             next.extend(&placed.placed);
         }
         whole
@@ -222,7 +231,11 @@ fn entry_of(file: &str, message: &ast::Message<&str>) -> Entry {
 }
 
 fn part_of(pattern: &ast::Pattern<&str>) -> Part {
-    let mut part = Part::default();
+    let mut part = Part {
+        unpaired: super::marked::unpaired(pattern),
+        marked: super::marked::is_marked(pattern),
+        ..Part::default()
+    };
     walk_pattern(pattern, &mut part);
     part
 }
@@ -311,6 +324,21 @@ fn variable_of(inline: &ast::InlineExpression<&str>) -> Option<String> {
     }
 }
 
+/// The marks of `language` that are not closed, or that close nothing.
+fn check_marks(language: &Language, problems: &mut Vec<String>) {
+    for (id, entry) in &language.messages {
+        for (attribute, part) in &entry.parts {
+            let Some(mark) = part.unpaired else { continue };
+            let dot = if attribute.is_empty() { "" } else { "." };
+            problems.push(format!(
+                "{}: `{id}{dot}{attribute}` has a `{mark}` without its other half: words that \
+                 are marked end where they begin, in the same variant of a select",
+                entry.file
+            ));
+        }
+    }
+}
+
 /// Compares each message of `translation`, formatted from `bundle`, with
 /// its English.
 fn compare(
@@ -342,6 +370,14 @@ fn compare(
                     "{at}: {shown} uses {} where the English uses {}",
                     list(&whole.variables),
                     list(&whole_first.variables)
+                ));
+            }
+            // Another language may stress its words where English makes them
+            // strong, or fewer of them.
+            if whole_first.marked && !whole.marked {
+                problems.push(format!(
+                    "{at}: {shown} marks none of its words with `<b>` or `<i>`, and the \
+                     English does"
                 ));
             }
             for select in &part.selects {

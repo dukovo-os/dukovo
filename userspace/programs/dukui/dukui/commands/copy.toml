@@ -1,0 +1,23 @@
+format = 1
+prefix = "copy"
+
+[commands.pause]
+description = "Pauses the copy."
+
+[commands.go-on]
+description = "Has the copy go on."
+
+[commands.stop]
+description = "Stops the copy."
+
+[commands.show]
+description = "Shows what was copied."
+
+[commands.step]
+description = "Moves the copy on by a quarter."
+
+[commands.back]
+description = "Moves the copy back by a quarter."
+
+[commands.fail]
+description = "Ends the copy without its being done."

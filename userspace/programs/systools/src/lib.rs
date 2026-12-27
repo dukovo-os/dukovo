@@ -234,6 +234,7 @@ mod nic;
 mod notifyd;
 mod ntfs;
 mod nvme;
+mod open;
 mod optics;
 mod pidstat;
 mod ping;
@@ -263,6 +264,7 @@ mod rgrub;
 mod rtrace;
 mod script;
 mod scrub;
+mod search;
 mod secureboot;
 mod selftest;
 mod sendmail;
@@ -286,6 +288,7 @@ mod ss;
 mod ssh_askpass;
 mod ssh_server;
 mod sshkeys;
+mod started_by;
 mod startup;
 mod storage;
 mod subvolume;
@@ -464,6 +467,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("notifyd", notifyd::main),
     ("ntfsresize", ntfs::resize_ntfs),
     ("nvme", nvme::main),
+    ("open", open::main),
     ("passwd", account::passwd),
     ("pgrep", signals::pgrep),
     ("pidstat", pidstat::main),
@@ -491,6 +495,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("rtrace", rtrace::main),
     ("script", script::main),
     ("scrub", scrub::main),
+    ("search", search::main),
     ("secureboot", secureboot::main),
     ("sendmail", sendmail::main),
     ("sensors", sensors::main),
@@ -568,6 +573,7 @@ const USAGE_TWO: &[&str] = &[
     "pgrep",
     "ping",
     "pkill",
+    "search",
     "session",
     "setfacl",
     "update",

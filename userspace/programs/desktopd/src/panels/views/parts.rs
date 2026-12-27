@@ -18,6 +18,8 @@ use dukui::widget::{
 };
 use dukui::{Commands, Element, IntoElement, Text};
 
+use crate::panels::FILES;
+
 /// How far a touchpad moves for one step, in logical pixels.
 const NOTCH: f64 = 40.0;
 
@@ -206,9 +208,15 @@ impl<C> Clone for Spot<C> {
     }
 }
 
-/// `spot` with `content` on it.
+/// `spot` with `content` on it. Something held over it presses it, so that
+/// its window comes to the front for a drop.
 pub(in super::super) fn spot<C: Commands>(spot: Spot<C>, content: Element<C>) -> Element<C> {
-    Spotted::element_with(spot, [content]).read_as_one()
+    let (press, window, closes) = (spot.acts.press, spot.window, spot.face == Face::Dot);
+    let element = Spotted::element_with(spot, [content]).read_as_one();
+    if closes {
+        return element;
+    }
+    element.spring_loaded(move || press(window)).springs_for(&FILES)
 }
 
 /// The widget half.

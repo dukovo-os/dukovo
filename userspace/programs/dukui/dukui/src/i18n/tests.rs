@@ -359,6 +359,31 @@ fn a_select_on_number_is_a_plural_whatever_its_keys() {
 }
 
 #[test]
+fn a_mark_that_is_not_closed_in_its_own_words_fails() {
+    let english = "erase = This erases <b>all</b> of it.\n";
+    assert_eq!(check_problems(english, "erase = Das <i>löscht</i> alles.\n"), Vec::<String>::new());
+    for wrong in ["Das löscht <b>alles.", "Das löscht alles</b>.", "<b>Das <i>löscht</b> alles</i>"]
+    {
+        let found = check_problems(english, &format!("erase = {wrong}\n"));
+        assert!(found.iter().any(|line| line.contains("other half")), "{wrong}: {found:?}");
+    }
+    let across = "erase = <b>Das löscht { $n ->\n    [one] eine</b>\n   *[other] alle\n}\n";
+    assert!(!check_problems("erase = It erases { $n }\n", across).is_empty());
+}
+
+#[test]
+fn a_translation_without_the_marks_of_the_english_fails() {
+    let english = "erase = This erases <b>all</b> of it.\n    .title = Erase\n";
+    let found = check_problems(english, "erase = Das löscht alles.\n    .title = Löschen\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("`erase` marks none"), "{found:?}");
+    // One that says the words through another message has its marks.
+    let placed = "erase = Das löscht { all }.\nall = <b>alles</b>\n";
+    let english = "erase = This erases { all }.\nall = <b>all of it</b>\n";
+    assert_eq!(check_problems(english, placed), Vec::<String>::new());
+}
+
+#[test]
 fn a_file_that_is_not_fluent_fails() {
     let found = problems("note-hello = { \n");
     assert!(found.iter().any(|line| line.contains("is not valid Fluent")), "{found:?}");

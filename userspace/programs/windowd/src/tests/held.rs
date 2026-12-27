@@ -104,6 +104,44 @@ fn a_locked_pointer_stays_where_it_is_and_the_mouse_is_heard_alone() {
 }
 
 #[test]
+fn a_pointer_that_a_tablet_puts_at_places_is_locked_once_a_mouse_moves_it() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    shows_under_the_pointer(&mut world, &program);
+    world.point(500, 380);
+    world.told(&program);
+    world.ask(&program, |client| client.lock(false)).unwrap();
+    // No lock: the program goes on hearing where the pointer is.
+    world.point(510, 382);
+    let told = world.told(&program);
+    assert!(matches!(told[..], [Heard::Motion(..)]), "{told:?}");
+    moves(&mut world, 2, 1);
+    world.heard(&program, |heard| *heard == Heard::Locked(true));
+    // A tablet doesn't take the lock from a mouse.
+    world.point(10, 10);
+    assert_eq!(world.told(&program), []);
+}
+
+#[test]
+fn a_pointer_that_a_tablet_put_at_places_is_locked_once_a_finger_moves_it_too() {
+    let by: [fn(&mut World, u64); 2] = [
+        |world, now| world.desktop.pad_moved(now, 2.0, 1.0, (2.0, 1.0)),
+        |world, now| world.desktop.stick_moved(now, 2, 1),
+    ];
+    for moves in by {
+        let mut world = World::one_screen();
+        let program = world.program();
+        shows_under_the_pointer(&mut world, &program);
+        world.point(500, 380);
+        world.ask(&program, |client| client.lock(false)).unwrap();
+        let now = world.now();
+        moves(&mut world, now);
+        world.settle();
+        assert!(world.told(&program).contains(&Heard::Locked(true)));
+    }
+}
+
+#[test]
 fn a_lock_that_ends_leaves_the_pointer_where_its_program_says() {
     let mut world = World::one_screen();
     let program = world.program();
@@ -172,6 +210,8 @@ fn locked_then_left(world: &mut World, lasting: bool) -> (Program, Program) {
     world.show(&first, SIZE, 7);
     let (left, top) = middle(SIZE);
     world.point(left as i32 + 5, top as i32 + 5);
+    // A lock is for a mouse, which the person takes there.
+    moves(world, 0, 0);
     holds(world, &first, move |client| client.lock(lasting), Heard::Locked(true));
     world.show(&second, SIZE, 8);
     world.heard(&first, |heard| *heard == Heard::Locked(false));

@@ -27,6 +27,8 @@ service - start, stop and look at the services, and check their files
 
 *service check* [*--brief*] [_name_ | _file_]...
 
+*service check --input* _name_
+
 *service new* _name_
 
 *service edit* _name_
@@ -393,6 +395,16 @@ sshd is running, and starts at each boot.
 	applying it does*. A file given by a path outside the services'
 	folder, such as _./web.toml_, is checked as the file of the service
 	its name gives, which says what putting it in place would do.
+
+*check --input* _name_
+	Check the text on the standard input as the file of the service
+	_name_, before it is that file (ADR 1351). It prints each mistake on
+	the standard output, a line each as *--brief* does, with _name_*.toml*
+	for the path, and *checked* on a line of its own once it has read all
+	of the text; without that line the text was not checked. It opens no
+	file, that of the service and its override neither, reads 20 MB at
+	most and gives no exit status for a mistake. *docd*(8) runs it for
+	apps that change such a file.
 
 *new* _name_
 	Write a new file for the service _name_ with every setting

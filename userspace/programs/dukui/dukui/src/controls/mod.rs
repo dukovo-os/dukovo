@@ -4,11 +4,12 @@
 //! The widgets of the catalog that every app starts with (section 12 of
 //! the design): `text`, `image`, `button`, `toggle`, `choice`, `choices`,
 //! `slider`, `progress`, `swatch`, `meter`, `avatar`, `avatar_stack`, `card`,
-//! `status_page`, `keys_label` and `calendar`, and the text controls `text_field`,
-//! `search_field`, `password_field`, `text_area`, `text_editor`,
-//! `number_field` and `stepper` (sections 10.2 and 14.6), drawn from the
-//! tokens of the approved canvas, and the `form!` and `section!` layouts that put a value
-//! control's label before it (section 10.3).
+//! `status_page`, `key_field`, `keys_label` and `calendar`, and the text
+//! controls `text_field`, `search_field`, `password_field`, `text_area`,
+//! `text_editor`, `number_field` and `stepper` (sections 10.2 and 14.6),
+//! drawn from the tokens of the approved canvas, and the `form!` and
+//! `section!` layouts that put a value control's label before it (section
+//! 10.3).
 //!
 //! Each is a builder that becomes an element (`IntoElement`), whose kind
 //! builds the widget the window tree keeps (`crate::widget::AnyWidget`). A
@@ -26,13 +27,22 @@ pub(crate) mod badge;
 mod bars;
 mod breadcrumb;
 mod button;
-mod calendar;
+pub(crate) mod calendar;
 pub(crate) mod canvas;
 mod card;
+mod catch;
 mod choice;
+pub(crate) use choice::combo::paint_arrow;
+mod dates;
 mod disclosure;
+mod divider;
+mod facts;
 mod field;
+mod figure;
 mod form;
+mod game_canvas;
+mod job;
+mod key_field;
 mod keys_label;
 mod link;
 pub(crate) mod look;
@@ -40,20 +50,32 @@ pub mod menu;
 mod meter;
 mod nav;
 mod next_keys;
+mod outcomes;
 pub(crate) mod pages;
 mod picture;
 pub(crate) mod placeholder;
+mod plate;
 pub mod progress;
+mod rating;
+mod rich;
+pub(crate) mod shortcut_field;
 mod slider;
 mod swatch;
 mod tabs;
 mod text;
+mod text_table;
+mod time_ruler;
+mod tip;
 mod toggle;
 
+#[cfg(test)]
+mod board_tests;
 #[cfg(test)]
 mod display_golden;
 #[cfg(test)]
 pub(crate) mod display_tests;
+#[cfg(all(test, feature = "testing"))]
+mod figures_tests;
 #[cfg(test)]
 pub(crate) mod golden;
 #[cfg(test)]
@@ -62,44 +84,69 @@ mod picture_golden;
 mod picture_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod unavailable_tests;
 
 pub use avatar::{Avatar, AvatarStack, Presence, avatar, avatar_stack};
-pub(crate) use bars::{Bars, own_info_bar};
+pub use badge::{Badge, BadgeTone, badge};
+pub(crate) use bars::{BarItem, Bars, own_info_bar, strip};
 pub use bars::{
     CommandBar, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, command_bar_of, info_bar,
     status_bar_of,
 };
 pub use breadcrumb::{Crumb, breadcrumb};
 pub use button::{Button, button};
-pub use calendar::{Calendar, calendar};
+pub use calendar::{Calendar, Week, calendar, week};
 pub use canvas::{
-    Canvas, CanvasCx, CanvasNode, CursorShape, Gesture, canvas, double_tap_at, pen_gesture,
+    Canvas, CanvasCx, CanvasGesture, CanvasNode, CursorShape, canvas, double_tap_at, pen_gesture,
 };
 pub use card::{Card, StatusPage, card, status_page};
 pub(crate) use choice::list::RowKind as ChoiceRow;
 pub use choice::{Choice, Several, choice, choices};
+pub use dates::{
+    DateField, DateRangeField, RangeShortcut, TimeField, date_field, date_range_field, time_field,
+};
 pub use disclosure::disclosure;
+pub use divider::divider;
+pub use facts::{Facts, facts};
+pub(crate) use field::{AboutAsk, Offered, SuggestionsAsk};
+pub use field::{
+    CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks,
+    Indent, Severity, code_editor,
+};
 pub(crate) use field::{Draft, draft_field};
 pub use field::{
-    Editor, Field, NumberField, Suggestion, TokenField, TokenLook, combo_field, number_field,
-    password_field, search_field, stepper, text_area, text_editor, text_field, token_field,
+    Editor, Field, Groups, InputPattern, NumberField, Suggestion, Template, TokenField, TokenLook,
+    combo_field, number_field, password_field, search_field, stepper, text_area, text_editor,
+    text_field, token_field,
 };
-pub(crate) use field::{Offered, SuggestionsAsk};
-pub use form::{form, section};
+pub use figure::{Figure, figure};
+pub use form::{form, form_row, labeled, section};
+pub use game_canvas::{GameCanvas, game_canvas};
+pub use job::{Job, JobState, Pace, job_list, job_view};
+pub use key_field::{KeyField, key_field};
 pub use keys_label::{KeysLabel, keys_label};
 pub use link::{Link, link};
 pub use meter::{Meter, meter};
-pub use nav::{NavItem, nav_group, nav_item, nav_pane, nav_pane_within, nav_section};
+pub use nav::{NavItem, NavPane, nav_group, nav_item, nav_pane, nav_pane_within, nav_section};
 pub use next_keys::{NextKeys, next_keys};
-pub use pages::{Page, pages};
+pub use outcomes::outcomes;
+pub use pages::{Page, Pages, pages};
 pub use picture::{Fit, Picture, image};
 pub(crate) use picture::{note_row, retry_button};
+pub use plate::{Cover, Plate, cover, plate};
 pub use progress::{Bar, progress};
-pub use slider::{Slider, SliderValue, slider};
+pub use rating::{Rating, RatingShown, rating, rating_shown};
+pub(crate) use rich::RichWidget;
+pub use rich::{Measure, Pictures, RemotePictures, RichTextView, rich_text};
+pub use shortcut_field::{NotAShortcut, Shortcut, ShortcutField, Taken, shortcut_field};
+pub use slider::{RangeSlider, Slider, SliderValue, range_slider, slider};
 pub use swatch::{Swatch, swatch};
 pub(crate) use tabs::tabs_among;
 pub use tabs::{Tab, tab, tabs};
 pub use text::{Mark, Words, text};
 pub(crate) use text::{WordsKind, extent};
+pub use text_table::{TextTable, text_table};
+pub use time_ruler::{TimeRuler, time_ruler};
 pub(crate) use toggle::{BOX as CHECK_BOX, paint_check_box};
 pub use toggle::{Toggle, toggle};

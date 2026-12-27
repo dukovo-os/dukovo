@@ -44,6 +44,10 @@ const SWEEP: Duration = Duration::from_millis(1400);
 /// How long a turn of the ring takes.
 const TURN: Duration = Duration::from_millis(900);
 
+/// How many steps a turn has that [`Turning`] draws, and how long each shows.
+const STEPS: u32 = 12;
+const STEP: Duration = Duration::from_millis(75);
+
 /// What a bar shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shows {
@@ -261,6 +265,33 @@ fn paint_shine(cx: &PaintCx<'_>, painter: &mut Painter<'_>, sweep: Rect) {
         [(0.0, clear), (0.35, soft), (0.5, edge), (0.65, soft), (1.0, clear)],
     );
     painter.fill(&sweep, gradient);
+}
+
+/// A ring that a widget turns by its own `due` and `tick`: a twelfth of a
+/// turn at a time, which reads as turning and draws only so often.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Turning {
+    /// How many twelfths of a turn it is on.
+    steps: u32,
+    /// When it goes on.
+    next: Duration,
+}
+
+impl Turning {
+    /// The part of a whole turn it is on, for [`paint_ring`].
+    pub(crate) fn turned(self) -> f64 {
+        f64::from(self.steps) / f64::from(STEPS)
+    }
+
+    pub(crate) fn due(self) -> Duration {
+        self.next
+    }
+
+    /// Turns it on by a step, once it is due.
+    pub(crate) fn tick(&mut self, now: Duration) {
+        self.steps = (self.steps + 1) % STEPS;
+        self.next = now.saturating_add(STEP);
+    }
 }
 
 /// The ring: a faint circle and a quarter of it in the accent, `turned`

@@ -19,6 +19,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use dukui_actions_protocol::Piece;
 use fluent_bundle::{FluentArgs, FluentValue};
@@ -47,20 +48,20 @@ fn is_mark(c: char) -> bool {
 }
 
 thread_local! {
-    static CURRENT: RefCell<Option<(Rc<Translations>, Rc<Catalog>)>> = const { RefCell::new(None) };
+    static CURRENT: RefCell<Option<(Rc<Translations>, Arc<Catalog>)>> = const { RefCell::new(None) };
 }
 
 /// Takes the translations the windows of this thread's app read, and the
 /// app's messages they were made from.
-pub(crate) fn set_current(translations: Rc<Translations>, catalog: Rc<Catalog>) {
+pub(crate) fn set_current(translations: Rc<Translations>, catalog: Arc<Catalog>) {
     CURRENT.set(Some((translations, catalog)));
 }
 
 /// What [`set_current`] took last, or English with no message of an app's.
-pub(crate) fn current() -> (Rc<Translations>, Rc<Catalog>) {
+pub(crate) fn current() -> (Rc<Translations>, Arc<Catalog>) {
     CURRENT
         .with_borrow(Clone::clone)
-        .unwrap_or_else(|| (Rc::new(Translations::english()), Rc::new(Catalog::new())))
+        .unwrap_or_else(|| (Rc::new(Translations::english()), Arc::new(Catalog::new())))
 }
 
 /// The raw value of a variable, which a select chooses on.
@@ -107,7 +108,19 @@ impl Pieced {
 /// `text` without the marks Fluent puts around each value, which would not
 /// pair up across the pieces it is cut into.
 pub(crate) fn without_isolates(text: &str) -> String {
-    text.chars().filter(|c| !matches!(c, '\u{2068}' | '\u{2069}')).collect()
+    text.chars().filter(|c| !is_isolate(*c)).collect()
+}
+
+fn is_isolate(c: char) -> bool {
+    matches!(c, '\u{2068}' | '\u{2069}')
+}
+
+/// Whether `name` starts with `word`, which is in lower case, as a person
+/// reads it: case does not count, and neither do the marks around a value.
+pub(crate) fn starts_with(name: &str, word: &str) -> bool {
+    let read = name.chars().filter(|c| !is_isolate(*c));
+    let mut name = read.flat_map(char::to_lowercase);
+    word.chars().all(|letter| name.next() == Some(letter))
 }
 
 impl Translations {
@@ -170,7 +183,7 @@ impl Translations {
 fn cut(words: &str, vars: &[Var]) -> Pieced {
     let mut pieced = Pieced::default();
     let push = |pieced: &mut Pieced, text: &str| {
-        let text = without_isolates(text);
+        let text = super::marked::plain(without_isolates(text));
         if !text.is_empty() {
             pieced.pieces.push(Piece::Words(text));
         }

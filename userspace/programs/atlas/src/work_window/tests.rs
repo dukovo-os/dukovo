@@ -14,6 +14,7 @@ use dukui::prelude::*;
 use dukui::testing::TestApp;
 use file_kit::places::Places;
 use file_kit::work::{Docd, JobsNews};
+use file_work::archive::{Password, Unpack};
 use file_work::ask::{Answer, Answered, Ask, Asked, Doing, End, Hello, Row, Say, Saying, State};
 use file_work::lines;
 use file_work::plan::{Act, Moment};
@@ -186,6 +187,7 @@ fn row(id: u64, state: State) -> Row {
             first: "a.jpg".into(),
             from: Some("/users/dana/pictures".into()),
             to: Some("/media/SANDISK".into()),
+            client: None,
         },
         back: false,
         administrator: false,
@@ -220,7 +222,7 @@ fn end_of(left: u64) -> End {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    End { act: None, ended, left: Vec::new(), made: Vec::new() }
+    End { act: None, ended, left: Vec::new(), made: Vec::new(), went: Vec::new() }
 }
 
 fn ended(left: u64) -> State {
@@ -327,6 +329,16 @@ fn a_window_whose_work_ended_before_it_saw_it_run_closes_itself() {
 }
 
 #[test]
+fn a_window_that_another_program_opened_too_late_closes_itself() {
+    // The desktop opened it for a job that ended while Atlas started.
+    let mut stage = Stage::opened_for(Some(3), Played::default());
+    stage.jobs(Vec::new());
+    assert_eq!(stage.app.windows(), 1);
+    stage.hear(JobsNews::Off(3));
+    assert_eq!(stage.app.windows(), 0);
+}
+
+#[test]
 fn a_window_waits_for_the_work_that_opened_it() {
     let mut stage = Stage::opened_for(Some(3), Played::default());
     stage.hear(JobsNews::Row(Box::new(row(2, ended(0)))));
@@ -382,7 +394,8 @@ fn the_speed_is_measured_as_the_seconds_go_by() {
 
 #[test]
 fn what_was_left_out_shows_why_and_can_be_tried_again() {
-    let left = Left { path: "/users/dana/pictures/b.jpg".into(), to: None, why: Why::Denied };
+    let left =
+        Left { path: "/users/dana/pictures/b.jpg".into(), to: None, entry: None, why: Why::Denied };
     let played = Played { left: vec![left], ..Played::default() };
     let mut done = row(3, ended(1));
     done.left = 1;
@@ -469,6 +482,72 @@ fn replace_older_ones_and_a_choice_of_ones_own_go_into_the_answer() {
         leave_same: false,
     };
     stage.says(&[(4, Saying::Answer(choices))]);
+}
+
+/// A job that unpacks an archive, which has done so many `bytes`.
+fn unpacks(state: State, bytes: u64) -> Row {
+    let mut job = row(4, state);
+    job.doing.act = Act::Unpack(Unpack::default());
+    job.doing.first = "fonts.zip".into();
+    (job.doing.count, job.progress) = (1, Some(progress(0, bytes)));
+    job
+}
+
+fn locked(wrong: bool) -> Row {
+    unpacks(State::Locked { path: "/users/dana/fonts.zip".into(), wrong }, 0)
+}
+
+#[test]
+fn a_password_is_asked_for_until_the_archive_opens() {
+    let mut stage = Stage::new(vec![locked(false)]);
+    stage.click("Answer…");
+    stage.until(|stage| stage.app.windows() == 2);
+    let app = stage.other();
+    app.expect(Role::Heading, "fonts.zip is locked");
+    app.check_accessibility();
+    app.resize(400, 190);
+    app.settle();
+    app.snapshot("locked");
+    assert!(!app.find(Role::Button, "Go on").is_enabled());
+    app.type_text("rosebud");
+    app.settle();
+    app.press("Enter");
+    let said = |word: &str| (4, Saying::Password(Password(word.into())));
+    stage.says(&[said("rosebud")]);
+    // It is tried, and is not the right one: the window says so.
+    stage.jobs(vec![unpacks(State::Running, 0)]);
+    assert_eq!(stage.app.windows(), 2);
+    stage.jobs(vec![locked(true)]);
+    let app = stage.other();
+    app.snapshot("locked-wrong");
+    app.type_text("sled");
+    app.settle();
+    app.press("Enter");
+    stage.says(&[said("rosebud"), said("sled")]);
+    stage.jobs(vec![unpacks(State::Running, 0)]);
+    assert_eq!(stage.app.windows(), 2);
+    stage.jobs(vec![unpacks(State::Running, 100)]);
+    assert_eq!(stage.app.windows(), 1);
+}
+
+#[test]
+fn a_password_can_wait_or_the_work_stops() {
+    let mut stage = Stage::new(vec![locked(false)]);
+    for (key, windows) in [("Escape", 1), ("", 2)] {
+        stage.app.window(0);
+        stage.click("Answer…");
+        stage.until(|stage| stage.app.windows() == 2);
+        stage.other();
+        if key.is_empty() {
+            stage.click("Stop");
+        } else {
+            stage.press(key);
+        }
+        assert_eq!(stage.app.windows(), windows);
+    }
+    stage.says(&[(4, Saying::Stop)]);
+    stage.jobs(Vec::new());
+    assert_eq!(stage.app.windows(), 1);
 }
 
 #[test]

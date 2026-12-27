@@ -39,6 +39,15 @@ description = "Shows a note at the window's foot."
 [commands.discard]
 description = "Deletes a note and offers to undo it."
 
+[commands.hint]
+description = "Shows the teaching tip."
+
+[commands.good]
+description = "Answers the teaching tip."
+
+[commands.no-more]
+description = "Asks for no more teaching tips."
+
 [internal.cancel]
 
 [internal.restore]

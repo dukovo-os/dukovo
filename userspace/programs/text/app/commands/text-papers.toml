@@ -1,0 +1,14 @@
+format = 1
+prefix = "text-papers"
+owner = "model"
+uses = ["text-kept", "text"]
+
+[internal.shows]
+args = [{ name = "0", type = "paper-id" }, { name = "1", type = "native" }]
+
+[internal.closed]
+args = [{ name = "value", type = "paper-id" }]
+value = "value"
+
+[internal.order]
+args = [{ name = "0", type = "paper-id" }, { name = "1", type = "native" }]

@@ -12,7 +12,6 @@ use file_kit::order::Group;
 use super::{cells, files, grouped, says};
 use crate::commands::{AtlasCommand, OnList};
 use crate::listed::ListId;
-use crate::look::Inset;
 use crate::pane::Pane;
 use crate::parts;
 use crate::window::Atlas;
@@ -47,10 +46,12 @@ fn cell(atlas: &Atlas, id: ListId, key: &Name, size: f64) -> Element<AtlasComman
     let picture = cells::icon_of(atlas, id, item, size);
     if size <= f64::from(BESIDE) {
         let line = row![picture, name.single_line()].spacing(6.0).align(Align::Center);
-        return Inset::of(3.0, 6.0).around(line).tooltip(cells::tip(atlas, id, item));
+        return line
+            .padding(Inset::vertical(3.0).horizontal(6.0))
+            .tooltip(cells::tip(atlas, id, item));
     }
     let name = name.style(TextStyle::caption()).max_lines(2).text_align(TextAlign::Center);
     let cell = col![picture, name].spacing(4.0).align(Align::Center);
-    let cell = Inset { top: 6.0, end: 2.0, bottom: 5.0, start: 2.0 }.around(cell);
+    let cell = cell.padding(Inset::vertical(6.0).horizontal(2.0).bottom(5.0));
     cell.tooltip(cells::tip(atlas, id, item))
 }

@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Backup destination",
+  "description": "One destination of backup(8), in /system/settings/backup/NAME.toml: backup.toml(5).",
+  "type": "object",
+  "properties": {
+    "to": {
+      "title": "Destination",
+      "description": "Where the backups go: a folder from /, ssh://user@host[:port]/path, or s3://host[:port]/bucket[/prefix] (s3+http:// on the local network).",
+      "type": "string",
+      "pattern": "^(/|ssh://|s3://|s3\\+http://)"
+    },
+    "format": {
+      "title": "Format",
+      "description": "btrfs: encrypted send streams in chains, the default. restic: a restic repository, the only one S3 keeps.",
+      "type": "string",
+      "enum": ["btrfs", "restic"]
+    },
+    "every": {
+      "title": "How often",
+      "description": "How often the service backs up to it: day (default), week, or hand, only when backup run is asked.",
+      "type": "string",
+      "enum": ["day", "week", "hand"]
+    },
+    "verify": {
+      "title": "Verify",
+      "description": "How often a backup is checked by restoring it: week, month (default) or never.",
+      "type": "string",
+      "enum": ["week", "month", "never"]
+    },
+    "chain": {
+      "title": "Chain length",
+      "description": "For btrfs: the most backups in a chain, from its whole backup. 30 by default.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "chains": {
+      "title": "Chains kept",
+      "description": "For btrfs: how many whole chains are kept. 2 by default.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "daily": {
+      "title": "Daily kept",
+      "description": "For restic: days for which one a day is kept (7). At most 1000.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "weekly": {
+      "title": "Weekly kept",
+      "description": "For restic: weeks for which one a week is kept (4). At most 1000.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "monthly": {
+      "title": "Monthly kept",
+      "description": "For restic: months for which one a month is kept (12). At most 1000.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "append_only": {
+      "title": "Append only",
+      "description": "For restic: true never removes anything from the repository. false by default.",
+      "type": "boolean"
+    },
+    "places": {
+      "title": "Places",
+      "description": "The places backed up, each the top folder of a Btrfs subvolume; snap.toml's places when left out.",
+      "type": "array",
+      "items": {"type": "string", "pattern": "^/"}
+    },
+    "recipients": {
+      "title": "Recipients",
+      "description": "For btrfs: age public keys (age1...) every backup is encrypted to besides the destination's own key.",
+      "type": "array",
+      "items": {"type": "string", "pattern": "^age1[02-9ac-hj-np-z]{58}$"}
+    }
+  },
+  "additionalProperties": false,
+  "required": ["to"],
+  "allOf": [
+    {
+      "if": {"required": ["to"], "properties": {"to": {"pattern": "^s3(\\+http)?://"}}},
+      "then": {"properties": {"format": {"const": "restic"}}}
+    },
+    {
+      "if": {
+        "anyOf": [
+          {"required": ["format"], "properties": {"format": {"const": "restic"}}},
+          {
+            "not": {"required": ["format"]},
+            "required": ["to"],
+            "properties": {"to": {"pattern": "^s3(\\+http)?://"}}
+          }
+        ]
+      },
+      "then": {
+        "not": {
+          "anyOf": [{"required": ["chain"]}, {"required": ["chains"]}, {"required": ["recipients"]}]
+        }
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {"required": ["daily"]},
+            {"required": ["weekly"]},
+            {"required": ["monthly"]},
+            {"required": ["append_only"]}
+          ]
+        }
+      }
+    }
+  ]
+}

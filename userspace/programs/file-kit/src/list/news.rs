@@ -9,6 +9,7 @@ use std::sync::Arc;
 use super::{Inside, Item, May, Phase};
 use crate::drives::Room;
 use crate::names::Name;
+use crate::search::Progress;
 
 /// One row that changed.
 #[derive(Clone, Debug)]
@@ -42,6 +43,8 @@ pub(super) enum Told {
     /// How many facts are there, of how many, while the order waits for
     /// them.
     Facts(usize, usize),
+    /// How far a search is.
+    Search(Progress),
 }
 
 /// Something that was found about a folder, for [`Folder::hear`]. It costs

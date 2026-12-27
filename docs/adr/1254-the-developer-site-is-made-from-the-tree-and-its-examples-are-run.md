@@ -34,8 +34,10 @@ read the pages as text.
   in `docs/developer/reference.toml`: a name that no group takes is an error.
 - **Code on a page is part of a file that is built and tested.** The package
   `dukui-examples` has a piece for every public name of the SDK, in an app
-  that somebody could have, and the pages take the piece by its name. Code
-  that is typed into a page fails the check.
+  that somebody could have, and the pages take the piece by its name, or a
+  function, a type or a message. A `bundle.toml` on a page is one that the
+  SDK's reader of it is tested with, and a line that names `dukovo` is
+  looked up in the program. Code that is typed into a page fails the check.
 - **A picture on a page is one that the code beside it drew**, dark and
   light, as its preview. A design page has a right and a wrong one, and both
   are apps.

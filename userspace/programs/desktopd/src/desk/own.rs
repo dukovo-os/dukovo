@@ -12,6 +12,7 @@ use launchers::run::Command;
 use settings_file::desktop::Item;
 
 use super::*;
+use crate::desktop_icons::Id;
 use crate::files::Opens;
 use crate::run::{Asked, Known, Programs, Runs, Wanted};
 
@@ -307,7 +308,7 @@ impl Desk {
                     self.changed(done, cx);
                 }
                 if gone.icon.is_some() {
-                    let off = IconChange::Remove(vec![gone.own.id()], Vec::new());
+                    let off = IconChange::Remove(vec![Id::App(gone.own.id())], Vec::new());
                     let done = self.preferences.change_icons(off);
                     self.changed(done, cx);
                 }
@@ -327,7 +328,8 @@ impl Desk {
                 if let Some((at, item)) = gone.icon {
                     // Its file may have got another name.
                     let back = Item { launcher: id.clone(), ..item };
-                    let done = self.preferences.change_icons(IconChange::PutBack(vec![(at, back)]));
+                    let back = IconChange::PutBack(vec![(at, back)], Vec::new());
+                    let done = self.preferences.change_icons(back);
                     self.changed(done, cx);
                 }
                 for (pins, place) in LISTS.into_iter().zip(gone.places) {

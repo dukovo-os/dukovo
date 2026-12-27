@@ -19,6 +19,10 @@
 //! with the same rows only moves them. It is no later than the render thread
 //! asks for rows ([`MISSING`]), which would ask in vain at each frame.
 //!
+//! A scroll takes the next step when a whole one is due, and not with each
+//! row: a frame with other rows is laid out and drawn as a whole, and one
+//! with the same rows only moves them.
+//!
 //! A scroll that shows blanks for a frame has outrun the steps. Rows that
 //! are described anew at each frame, while nothing moves, are ones whose
 //! place among those wanted changes from fill to fill: see

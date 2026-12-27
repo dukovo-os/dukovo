@@ -26,9 +26,34 @@ description = "Sets the letter."
 args = [{ name = "value", type = "string" }]
 value = "value"
 
+[commands.code]
+description = "Sets the invitation code."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.address]
+description = "Sets the address of the network."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.keys]
+description = "Sets the keys that open the drop-down terminal."
+args = [{ name = "value", type = "option", of = "string" }]
+value = "value"
+
 [commands.day]
 description = "Picks a day."
 args = [{ name = "value", type = "date" }]
+value = "value"
+
+[commands.at]
+description = "Sets the time."
+args = [{ name = "value", type = "time" }]
+value = "value"
+
+[commands.stay]
+description = "Sets the first and the last day of a stay."
+args = [{ name = "value", type = "tuple", of = ["date", "date"] }]
 value = "value"
 
 [commands.tags]
@@ -51,9 +76,24 @@ description = "Shows an unavailable number."
 args = [{ name = "value", type = "u32" }]
 value = "value"
 
+[commands.locked-keys]
+description = "Shows unavailable keys."
+args = [{ name = "value", type = "option", of = "string" }]
+value = "value"
+
 [commands.locked-day]
 description = "Shows an unavailable calendar."
 args = [{ name = "value", type = "date" }]
+value = "value"
+
+[commands.locked-at]
+description = "Shows an unavailable time."
+args = [{ name = "value", type = "time" }]
+value = "value"
+
+[commands.locked-stay]
+description = "Shows an unavailable stay."
+args = [{ name = "value", type = "tuple", of = ["date", "date"] }]
 value = "value"
 
 [commands.locked-tags]
@@ -71,4 +111,12 @@ value = "value"
 
 [internal.locked-notes]
 args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.key]
+args = [{ name = "value", type = "option", of = "key-code" }]
+value = "value"
+
+[internal.locked-key]
+args = [{ name = "value", type = "option", of = "key-code" }]
 value = "value"

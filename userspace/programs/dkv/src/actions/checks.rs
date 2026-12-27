@@ -41,7 +41,14 @@ const FLAGS: [&str; 12] = [
 
 /// Every entry of a group with its ID, internal commands included.
 pub(super) fn entries(group: &Group) -> impl Iterator<Item = (String, &Entry)> {
-    [&group.commands, &group.internal, &group.queries, &group.prompts]
+    let internal = group.internal.iter();
+    let internal = internal.map(|(name, entry)| (format!("{}.{name}", group.prefix), entry));
+    offered(group).chain(internal)
+}
+
+/// Every entry of a group that is not internal, with its ID.
+fn offered(group: &Group) -> impl Iterator<Item = (String, &Entry)> {
+    [&group.commands, &group.queries, &group.prompts]
         .into_iter()
         .flatten()
         .map(|(name, entry)| (format!("{}.{name}", group.prefix), entry))
@@ -60,6 +67,12 @@ pub(super) fn marks(
         for group in &folder.groups {
             for (id, entry) in entries(group) {
                 words(&id, entry, findings);
+            }
+            for (name, entry) in &group.internal {
+                arguments(&format!("{}.{name}", group.prefix), entry, true, findings);
+            }
+            for (id, entry) in offered(group) {
+                arguments(&id, entry, false, findings);
             }
             events(group, schemas, findings);
         }
@@ -100,7 +113,7 @@ fn prefixes(folders: &[Folder], released: &BTreeSet<&str>, findings: &mut Findin
     }
 }
 
-/// Checks an entry's flags, `uses`, `standard`, `local` and argument names.
+/// Checks an entry's flags, `uses`, `standard` and `local`.
 fn words(id: &str, entry: &Entry, findings: &mut Findings) {
     for flag in entry.flags.iter().filter(|flag| !FLAGS.contains(&flag.as_str())) {
         findings.push(Finding::refuses(
@@ -147,7 +160,15 @@ fn words(id: &str, entry: &Entry, findings: &mut Findings) {
             ),
         ));
     }
-    for arg in entry.args.iter().filter(|arg| !is_kebab(&arg.name)) {
+}
+
+/// Checks the names of an entry's arguments. An `internal` command may have
+/// fields with no name, whose places are their names there: nobody writes
+/// them.
+fn arguments(id: &str, entry: &Entry, internal: bool, findings: &mut Findings) {
+    let is_place = |name: &str| internal && name.bytes().all(|b| b.is_ascii_digit());
+    let wrong = |name: &str| !is_kebab(name) && !is_place(name);
+    for arg in entry.args.iter().filter(|arg| wrong(&arg.name)) {
         findings.push(Finding::refuses(
             "argument-name",
             format!(
@@ -182,8 +203,10 @@ fn events(group: &Group, schemas: Schemas<'_>, findings: &mut Findings) {
 }
 
 /// Warns about keys that commands of two groups share: in a window that
-/// has both, one of them runs for the other's keys.
+/// has both, one of them runs for the other's keys. Escape is each window's
+/// and each pane's own way out, and the innermost that has one takes it.
 fn shortcuts(folders: &[Folder], findings: &mut Findings) {
+    let way_out = shortcut::parse_sequence("Escape").ok();
     let mut taken: Vec<(Vec<Shortcut>, &str, String)> = Vec::new();
     for group in folders.iter().flat_map(|folder| &folder.groups) {
         let prefix = group.prefix.as_str();
@@ -201,6 +224,9 @@ fn shortcuts(folders: &[Folder], findings: &mut Findings) {
                     ));
                     continue;
                 };
+                if way_out.as_ref() == Some(&chords) {
+                    continue;
+                }
                 match taken.iter().find(|(held, _, _)| *held == chords) {
                     Some((_, other, by)) if *other != prefix => findings.push(Finding::warns(
                         "shortcut-shared",

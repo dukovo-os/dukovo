@@ -31,12 +31,13 @@ use dukui::{Commands, Subscription, Text, t};
 use file_work::drives::{Drive as Said, Kind, List, State, Whose};
 
 pub use asking::{ask, ask_at, refused};
-pub(crate) use mounts::{Mounts, is_attached_at};
+pub use mounts::Mounts;
+pub(crate) use mounts::is_attached_at;
 
 use crate::following::{Caller, Following};
 use crate::menus::Goal;
 use crate::names::{self, Units};
-use crate::places::{Place, USERS};
+use crate::places::{NETWORK, PHONES, Place, USERS};
 
 /// How much room a drive has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,6 +63,13 @@ impl Room {
             return 0.0;
         }
         self.total.saturating_sub(self.free) as f32 / self.total as f32
+    }
+
+    /// What it is in words: "71 GB free of 119 GB".
+    #[must_use]
+    pub fn words(self, units: Units) -> Text {
+        let size = |bytes| names::size(bytes, units);
+        t!("file-kit-drive-room", free = size(self.free), total = size(self.total))
     }
 
     /// The room on the drive that has the folder `path`; none if that does
@@ -198,9 +206,7 @@ impl Drive {
             (State::ReadOnly | State::Asleep, _) => {
                 t!("file-kit-drive-read-only", size = size(self.said.size))
             }
-            (State::Open, Some(room)) => {
-                t!("file-kit-drive-room", free = size(room.free), total = size(room.total))
-            }
+            (State::Open, Some(room)) => room.words(units),
             (State::Open, None) => size(self.said.size),
         }
     }
@@ -323,9 +329,13 @@ impl Drives {
         self.all.iter().find(|drive| drive.said.name.as_deref() == Some(name))
     }
 
-    /// The one that `path` is on.
+    /// The one that `path` is on. None for what is on another computer or on
+    /// a phone, though both are beneath the folder of the main disk.
     #[must_use]
     pub fn of(&self, path: &str) -> Option<&Drive> {
+        if [NETWORK, PHONES].iter().any(|top| file_work::is_in(path, top)) {
+            return None;
+        }
         let on = self.all.iter().filter_map(|drive| Some((drive.said.place.as_deref()?, drive)));
         let on = on.filter(|(place, _)| file_work::is_in(path, place));
         on.max_by_key(|(place, _)| place.len()).map(|(_, drive)| drive)
@@ -477,6 +487,9 @@ mod tests {
         let on = |path| drives.of(path).unwrap().path().unwrap().to_owned();
         assert_eq!(on("/volumes/A/b/c"), "/volumes/A");
         assert_eq!(on("/volumes/AB"), "/");
+        assert!(drives.of("/network/nas/media").is_none());
+        assert!(drives.of("/phones/Pixel 9/DCIM").is_none());
+        assert_eq!(on("/networks"), "/");
     }
 
     #[test]

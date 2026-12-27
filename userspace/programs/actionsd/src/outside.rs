@@ -31,7 +31,7 @@ use crate::catalog::{Catalog, ReadFile, Source};
 use crate::desktop::{Desktop, NOT_SHOWN};
 use crate::links::Gone;
 use crate::links::app::App;
-use crate::links::bundled::{self, Ask, Bundled, FromBundled, Listed};
+use crate::links::bundled::{self, Ask, Bundled, FromBundled, Listed, Unreached};
 use crate::links::client::{Client, Said};
 use crate::naming::Run;
 use crate::now::Now;
@@ -323,7 +323,8 @@ impl Outside {
             }
             Does::Reach { app } => {
                 if !self.ask(Ask::Reach(app.clone()))? {
-                    let link = Err("too many apps are being reached".into());
+                    let why = "too many apps are being reached".to_owned();
+                    let link = Err(Unreached::Gone(why));
                     self.heard.push_back(Heard::Reached { app, link, process: None });
                 }
             }

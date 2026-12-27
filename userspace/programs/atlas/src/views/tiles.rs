@@ -10,7 +10,6 @@ use file_kit::order::{Column, Group};
 use super::{cells, files, grouped, says};
 use crate::commands::{AtlasCommand, OnList};
 use crate::listed::ListId;
-use crate::look::Inset;
 use crate::pane::Pane;
 use crate::parts;
 use crate::window::Atlas;
@@ -41,6 +40,7 @@ fn cell(atlas: &Atlas, id: ListId, key: &Name, size: f64) -> Element<AtlasComman
         its_size.map(|words| text(words).caption().single_line()),
     ];
     let tile = row![cells::icon_of(atlas, id, item, size), lines.spacing(0.0)];
-    let tile = Inset::of(4.0, 8.0).around(tile.spacing(10.0).align(Align::Center));
+    let tile =
+        tile.spacing(10.0).align(Align::Center).padding(Inset::vertical(4.0).horizontal(8.0));
     tile.tooltip(cells::tip(atlas, id, item))
 }

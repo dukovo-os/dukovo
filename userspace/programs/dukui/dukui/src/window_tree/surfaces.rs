@@ -20,11 +20,18 @@ use dukui_render::geometry::{Point, Rect, Transform, Vector};
 use dukui_render::scene::Scene;
 
 use super::env::{Direction, Inherited};
+use super::paint::PaintWalk;
 use super::{WindowTree, focus, hit, motion, paint, window_place};
+use crate::access;
+use crate::cx::picture::Recorded;
 use crate::element::Act;
+use crate::keymap::Keymap;
 use crate::popover::{Ground, Popover, bubble, facing, with_gap};
+use crate::reconcile::Retained;
 use crate::render::Painter;
-use crate::widget::{Edge, Focus, Surface, SurfaceKind};
+use crate::style::Scheme;
+use crate::text::Text;
+use crate::widget::{AccessCx, Edge, Focus, Surface, SurfaceKind};
 
 /// A surface a widget of the window shows.
 pub(crate) struct Declared {
@@ -49,11 +56,15 @@ impl WindowTree {
         let Some(root) = self.root.as_ref() else { return Vec::new() };
         let mut found = Vec::new();
         let mut popovers = Vec::new();
+        // A window shows one teaching tip, the first in the view.
+        let mut hinted = false;
         self.each_wanting(&mut |node, path| {
             if let Some(surface) = node.state.as_ref().and_then(|widget| widget.surface()) {
                 found.push((path.to_vec(), node.serial, surface));
             }
-            if let Some(popover) = &node.modifiers.popover {
+            if let Some(popover) = &node.modifiers.popover
+                && !(popover.hint.is_some() && std::mem::replace(&mut hinted, true))
+            {
                 let gap = if popover.grab { POPOVER_GAP } else { NOTE_GAP };
                 popovers.push((path.to_vec(), popover.placement, gap));
                 let surface = popover_surface(popover, node.laid.direction);
@@ -80,6 +91,26 @@ impl WindowTree {
                 Some(Declared { owner, serial, anchor, surface })
             })
             .collect()
+    }
+
+    /// What the screen reader is told as the teaching tip of the element
+    /// at `path` appears, if it has one.
+    pub(crate) fn hint_announcement(&self, path: &[usize]) -> Option<Text> {
+        let node = focus::node_at(self.root.as_ref()?, path)?;
+        let (title, words) = node.modifiers.popover.as_ref()?.hint.as_ref()?;
+        let mut written = access::Node::default();
+        if let Some(widget) = &node.state {
+            let cx = AccessCx { bounds: node.content, keymap: Keymap::default(), menu: false };
+            widget.accessibility(&cx, &mut written);
+        }
+        if let Some(name) = &node.modifiers.accessible_name {
+            written.set_name(name.clone());
+        }
+        let said = match written.words(&self.env) {
+            Some(name) => Text::message("dukui-tip-said").arg("name", name),
+            None => Text::message("dukui-tip-said-unnamed"),
+        };
+        Some(said.arg("title", title.clone()).arg("words", words.clone()))
     }
 
     /// The command that dismisses the popover of the element at `path`.
@@ -144,10 +175,37 @@ impl WindowTree {
         self.beside = beside;
     }
 
+    /// The paths of the widgets under `point` that a turn of the wheel there
+    /// is for, of the surface `layer` or of the window without its surfaces:
+    /// what is only to be looked at scrolls too.
+    pub(crate) fn hit_to_scroll(&self, layer: Option<usize>, point: Point) -> Vec<Vec<usize>> {
+        self.hit_within(point, layer)
+    }
+
+    /// `chain`, the deepest first, without what is in an element that is only
+    /// to be looked at.
+    pub(super) fn out_of_still(&self, mut chain: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
+        let is_still = |path: &Vec<usize>| self.node(path).is_some_and(|n| n.modifiers.still);
+        if let Some(outermost) = chain.iter().rposition(is_still) {
+            chain.drain(..outermost);
+        }
+        chain
+    }
+
+    /// Whether the element at `path` is in one that is only to be looked at.
+    pub(crate) fn is_in_still(&self, path: &[usize]) -> bool {
+        (0..path.len()).any(|depth| self.node(&path[..depth]).is_some_and(|n| n.modifiers.still))
+    }
+
     /// The paths of the widgets under `point` of the window, as
     /// [`WindowTree::hit`] finds them, in the root's child `within` alone
     /// when it names one, else in the window without its surfaces.
     pub(super) fn hit_within(&self, point: Point, within: Option<usize>) -> Vec<Vec<usize>> {
+        if within.is_none()
+            && let Some(raised) = self.hit_raised(point)
+        {
+            return raised;
+        }
         let mut found = Vec::new();
         let Some(root) = &self.root else { return found };
         let Some(first) = within.or(self.surfaces_from) else {
@@ -179,7 +237,7 @@ impl WindowTree {
     /// The paths of the widgets under `point` of the surface drawn from
     /// the root's child `layer`, in the window's logical pixels.
     pub(crate) fn hit_layer(&self, layer: usize, point: Point) -> Vec<Vec<usize>> {
-        self.hit_within(point, Some(layer))
+        self.out_of_still(self.hit_within(point, Some(layer)))
     }
 
     /// Where the widget at `path` is in the window, in logical pixels.
@@ -191,37 +249,97 @@ impl WindowTree {
     /// own whose corner is the widget's: a surface's content, all of it.
     pub(crate) fn paint_surface(&self, path: &[usize]) -> Option<Scene> {
         let root = self.root.as_ref()?;
-        let node = focus::node_at(root, path)?;
         let place = window_place(root, path)?;
-        let mut scene = Scene::new(self.env.device_scale());
-        let mut painter = Painter::new(&mut scene, Rect::new(Point::default(), place.size));
         let ring = self
             .focus()
             .filter(|focused| self.ring_shown() && focused.starts_with(path))
             .and_then(|focused| focus::node_at(root, focused))
             .map(|node| node.serial);
-        // The surface draws every row of its lists itself: its scene has
-        // no layers for the render thread to compose.
-        let walk = paint::PaintWalk {
+        // A surface's layer fades the whole surface as it opens.
+        let layer = path.first().and_then(|first| root.children.get(*first));
+        let around = self.region_around(path)?;
+        let faded = layer.and_then(|layer| motion::opacity(layer, self.motion.now));
+        self.paint_alone(path, place, |walk, node, painter| {
+            let walk = PaintWalk { ring, ..*walk };
+            match faded {
+                Some(opacity) => painter.opacity(opacity as f32, |painter| {
+                    paint::paint_node(&walk, node, painter, around);
+                }),
+                None => paint::paint_node(&walk, node, painter, around),
+            }
+        })
+    }
+
+    /// Records what the widget at `path` and what it holds draw, for a
+    /// picture of it: in its region's scheme and with no focus ring. None
+    /// when it does not show or takes no room.
+    pub(crate) fn record(&self, path: &[usize]) -> Option<Recorded> {
+        let root = self.root.as_ref()?;
+        // One that does not show has no place in the window.
+        window_place(root, path)?;
+        let node = focus::node_at(root, path)?;
+        let around = self.region_around(path)?;
+        let scene = self.paint_alone(path, node.place, |walk, node, painter| {
+            paint::paint_node(walk, node, painter, around);
+        })?;
+        let scale = self.env.device_scale();
+        let size =
+            (paint::side(node.place.width() * scale), paint::side(node.place.height() * scale));
+        (size.0 > 0 && size.1 > 0).then_some(Recorded { scene, size })
+    }
+
+    /// What the widget at `path` inherits from the regions around it.
+    fn region_around(&self, path: &[usize]) -> Option<Inherited<'_>> {
+        match path.split_last() {
+            Some((_, above)) => self.region_in(above),
+            None => Some(Inherited::root(&self.env)),
+        }
+    }
+
+    /// What the content of the widget at `path` inherits, from the widget's
+    /// own region too.
+    pub(super) fn region_in(&self, path: &[usize]) -> Option<Inherited<'_>> {
+        let mut node = self.root.as_ref()?;
+        let mut inside = Inherited::root(&self.env).inside(&self.env, &node.modifiers);
+        for &index in path {
+            node = node.children.get(index)?;
+            inside = inside.inside(&self.env, &node.modifiers);
+        }
+        Some(inside)
+    }
+
+    /// The scheme that the widget at `path` is drawn in, which a popup it
+    /// shows is drawn in too.
+    pub(crate) fn scheme_at(&self, path: &[usize]) -> Scheme {
+        self.region_in(path).map_or(self.env.scheme, |inside| inside.scheme)
+    }
+
+    /// Has `draw` paint the widget at `path`, which is at `place`, into a
+    /// scene of its own whose corner is the widget's.
+    fn paint_alone(
+        &self,
+        path: &[usize],
+        place: Rect,
+        draw: impl FnOnce(&PaintWalk<'_>, &Retained, &mut Painter<'_>),
+    ) -> Option<Scene> {
+        let node = focus::node_at(self.root.as_ref()?, path)?;
+        let mut scene = Scene::new(self.env.device_scale());
+        let mut painter = Painter::new(&mut scene, Rect::new(Point::default(), place.size));
+        // It draws every row of its lists itself: its scene has no layers for
+        // the render thread to compose.
+        let walk = PaintWalk {
             env: &self.env,
-            ring,
+            ring: None,
             layers: None,
             elements: None,
+            raised: None,
             over: None,
             motion: &self.motion,
             over_frame: 0.0,
             stamps: None,
         };
         let to_corner = Transform::translate(Vector::new(-place.origin.x, -place.origin.y));
-        // A surface's layer fades the whole surface as it opens.
-        let layer = path.first().and_then(|first| root.children.get(*first));
-        let faded = layer.and_then(|layer| motion::opacity(layer, self.motion.now));
-        painter.transform(to_corner, |painter| match faded {
-            Some(opacity) => painter.opacity(opacity as f32, |painter| {
-                paint::paint_node(&walk, node, painter, Inherited::root(&self.env));
-            }),
-            None => paint::paint_node(&walk, node, painter, Inherited::root(&self.env)),
-        });
+        painter.transform(to_corner, |painter| draw(&walk, node, painter));
         Some(scene)
     }
 }
@@ -241,8 +359,13 @@ const NOTE_INSET: f64 = 6.0;
 pub(crate) fn popover_surface(popover: &Popover, direction: Direction) -> Surface {
     let edge = popover.placement;
     let toward = popover.arrow.then(|| facing(edge));
-    let ground = Ground::Panel { toward, edge: popover.edge };
+    let ground = match popover.at {
+        Some(_) => Ground::Sheet,
+        None => Ground::Panel { toward, edge: popover.edge, hint: popover.hint.is_some() },
+    };
     let (anchor_edge, gravity, offset) = match (popover.grab, edge, direction) {
+        // The title stands at the window's left in every language.
+        _ if popover.at.is_some() => (Edge::BottomLeft, Edge::BottomRight, (0.0, 0.0)),
         (false, Edge::Bottom, Direction::LeftToRight) => {
             (Edge::BottomLeft, Edge::BottomRight, (NOTE_INSET, 0.0))
         }
@@ -260,7 +383,7 @@ pub(crate) fn popover_surface(popover: &Popover, direction: Direction) -> Surfac
         content: bubble(ground, Rc::clone(&popover.content)),
         version: version.finish(),
         kind: SurfaceKind::Popup {
-            anchor: None,
+            anchor: popover.at,
             anchor_edge,
             gravity,
             offset,

@@ -11,7 +11,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use manifest::bundle::actions::{DESCRIPTION_MAX, VALUE, ValueSchema, check_description, pattern};
+use manifest::bundle::actions::{
+    DESCRIPTION_MAX, QUOTED, VALUE, ValueSchema, check_description, pattern,
+};
 use serde_json::{Map, Value, json};
 
 use super::folder::{Argument, Entry, Shape, Type, Variant};
@@ -19,6 +21,10 @@ use super::folder::{Argument, Entry, Shape, Type, Variant};
 /// The types only the person can give, by dropping a file or typing into a
 /// control: no script and no client carries one.
 pub(super) const PERSONS: [&str; 4] = ["secret", "file-ref", "edit", "rich-edit"];
+
+/// The type of a text that somebody else wrote, such as a file's name. Only
+/// an answer holds one.
+const QUOTED_TEXT: &str = "quoted";
 
 /// The built-in type that names an open document, which is an ID as the
 /// app's own are.
@@ -38,6 +44,13 @@ impl Schemas<'_> {
     /// The schema of `entry`'s arguments: an object with a property for
     /// each, which it requires unless it is an `option`.
     pub fn arguments(self, entry: &Entry) -> Result<ValueSchema, String> {
+        if let Some(argument) = entry.args.iter().find(|arg| self.holds(&arg.ty, &[QUOTED_TEXT])) {
+            return Err(format!(
+                "`{}` of the type `{QUOTED_TEXT}`, which only an answer has: an argument is what \
+                 the client itself writes, so it is a `string`",
+                argument.name
+            ));
+        }
         let mut used = Used::new();
         let mut root = self.object(&entry.args, &mut used)?;
         if let Some((name, (low, high))) = entry.value.as_ref().zip(range(entry))
@@ -213,11 +226,16 @@ impl Schemas<'_> {
     /// Whether a value of `ty` is one only the person can give, or holds
     /// one.
     pub fn is_the_persons(self, ty: &Type) -> bool {
+        self.holds(ty, &PERSONS)
+    }
+
+    /// Whether `ty` is one of the types `sought`, or holds one.
+    fn holds(self, ty: &Type, sought: &[&str]) -> bool {
         let mut met = BTreeSet::new();
         let mut next = vec![ty];
         while let Some(ty) = next.pop() {
             match ty {
-                Type::Named(name) if PERSONS.contains(&name.as_str()) => return true,
+                Type::Named(name) if sought.contains(&name.as_str()) => return true,
                 Type::Named(name) => {
                     if let Some(shape) = self.types.get(name)
                         && met.insert(name)
@@ -281,6 +299,7 @@ fn builtin(name: &str) -> Option<Value> {
         "bool" => json!({"type": "boolean"}),
         "f32" | "f64" => json!({"type": "number"}),
         "string" | "color" | "time-zone" | "relative-path" => json!({"type": "string"}),
+        QUOTED_TEXT => json!({"type": "string", QUOTED: true}),
         "char" => json!({"type": "string", "minLength": 1, "maxLength": 1}),
         "decimal" => text(pattern::DECIMAL),
         "duration" => text(pattern::DURATION),
@@ -291,6 +310,15 @@ fn builtin(name: &str) -> Option<Value> {
             "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
         ]}),
         "hour-cycle" => json!({"type": "string", "enum": ["H12", "H23"]}),
+        // Markdown, which is what clients write, or the blocks it stands for.
+        "rich-text" => json!({"anyOf": [
+            {"type": "string"},
+            {"type": "array", "items": {
+                "type": "object",
+                "properties": {"kind": {"type": "string"}},
+                "required": ["kind"],
+            }},
+        ]}),
         "point" | "vector" => floats(&["x", "y"]),
         "transform" => {
             let mut transform = floats(&["offset", "scale", "rotation"]);

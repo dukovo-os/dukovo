@@ -14,6 +14,7 @@ use file_work::said::{Answer as Choices, Choice, Ended, How, Left, Limits, Repor
 
 use super::{Does, Heard, ONE, TWO, World, ended, made};
 use crate::desk::Conn;
+use crate::who::Who;
 
 /// Numbers by chance, the same for the same seed.
 struct Chance(u64);
@@ -147,7 +148,7 @@ impl Play {
                 }
                 self.world.hears(Heard::Left { conn });
                 self.owed.retain(|(whose, _)| *whose != conn);
-                self.world.hears(Heard::Connected { conn, program: 1 });
+                self.world.hears(Heard::Connected { conn, who: Who::Person(1) });
                 return self
                     .world
                     .hears(Heard::Greeted { conn, hello: Hello { version: VERSION } });
@@ -184,7 +185,7 @@ impl Play {
             let how = if played.stops { How::Stopped } else { How::Done };
             let left = self.chance.of(4) / 3;
             if left > 0 {
-                let left = Left { path: path(), to: None, why: Why::Denied };
+                let left = Left { path: path(), to: None, why: Why::Denied, entry: None };
                 self.world.says(job, Report::Left(vec![left]));
             }
             if played.is_undo && (left > 0 || played.stops) {
@@ -290,7 +291,7 @@ impl Play {
 
 fn work(act: Act) -> Ask {
     let items = file_work::ask::Items { items: vec![Item::new("/a")], more: false };
-    Ask::Do(file_work::ask::Work { act, items, check: false })
+    Ask::Do(file_work::ask::Work { act, items, check: false, ledger: None, client: None })
 }
 
 #[test]

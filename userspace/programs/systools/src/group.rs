@@ -237,8 +237,8 @@ fn run(command: Command) -> Result<i32, Fail> {
             done(answer, |_| println!("Renamed the group {name} to {new}."))
         }
         Command::Members { name, change: None } => {
-            let (_, groups) = read_files()?;
-            println!("{}", members_told(&name, &find(&groups, &name)?.members));
+            let (users, groups) = read_files()?;
+            println!("{}", members_told(&name, &members(find(&groups, &name)?, &users)));
             Ok(0)
         }
         Command::Members { name, change: Some(change) } => {
@@ -355,6 +355,14 @@ fn list_json(users: &Table<User>, groups: &Table<Group>) -> Result<String, Fail>
     serde_json::to_string(&List { groups }).map(|json| json + "\n").map_err(|e| fail(e.to_string()))
 }
 
+/// The names of those who are in `group`, whom it lists or, for the group of
+/// everyone, not.
+fn members(group: &Group, users: &Table<User>) -> Vec<String> {
+    let unlisted = users.entries().filter(|user| accounts::is_member(user, group));
+    let unlisted = unlisted.map(|user| &user.name).filter(|name| !group.members.contains(name));
+    group.members.iter().chain(unlisted).cloned().collect()
+}
+
 /// `group show`: any group, whole.
 fn show_text(group: &Group, users: &Table<User>) -> String {
     let kind = match group::kind(group, users) {
@@ -369,17 +377,18 @@ fn show_text(group: &Group, users: &Table<User>) -> String {
         "Name:     {}\nNumber:   {}\nKind:     {kind}\nMembers:  {}\n",
         group.name,
         group.gid,
-        listed(&group.members)
+        listed(&members(group, users))
     )
 }
 
 /// `group show --json`.
 fn show_json(group: &Group, users: &Table<User>) -> Result<String, Fail> {
+    let members = members(group, users);
     let shown = Shown {
         name: &group.name,
         number: group.gid,
         kind: group::kind(group, users).word(),
-        members: &group.members,
+        members: &members,
     };
     serde_json::to_string(&shown).map(|json| json + "\n").map_err(|e| fail(e.to_string()))
 }

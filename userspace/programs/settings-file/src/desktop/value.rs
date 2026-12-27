@@ -111,6 +111,11 @@ impl Desktop {
             "icons.sort" => word(&Sort::WORDS, &self.icons.sort),
             "icons.one_press" => json!(self.icons.one_press),
             "icons.screens" => word(&IconScreens::WORDS, &self.icons.screens),
+            "icons.files" => json!(self.icons.files),
+            "icons.home" => json!(self.icons.home),
+            "icons.computer" => json!(self.icons.computer),
+            "icons.trash" => json!(self.icons.trash),
+            "icons.drives" => json!(self.icons.drives),
             "desktops" => names(&self.desktops),
             "menus.hidden" => json!(self.hidden_lines),
             "clipboard.history" => json!(self.clipboard.history),
@@ -155,7 +160,8 @@ mod tests {
         "clock": {"week_numbers": true},
         "icons": {"show": false, "items": [{"launcher": "help", "name": "Aid", "at": [1, 2.5]}],
             "size": 96, "grid": false, "arrange": true, "sort": "kind", "one_press": true,
-            "screens": "all"},
+            "screens": "all", "files": false, "home": true, "computer": true, "trash": false,
+            "drives": true},
         "desktops": {"DP-1": [{"name": "Work"}, {}]}
     }"##;
 

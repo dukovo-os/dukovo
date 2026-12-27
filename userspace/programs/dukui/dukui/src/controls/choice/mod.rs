@@ -15,14 +15,16 @@
 //! with the words `.label(..)` makes. Up to five choices it is a radio
 //! group; with more it is a combo box that opens its list in a layer over
 //! the window (`group` and `combo`). `.radio()`, `.segmented()` and
-//! `.combo()` choose the look. `choices` takes a set of an enum, kept as
+//! `.combo()` choose the look; a strip with too little room for its choices
+//! side by side is a combo box (`fitting`). `choices` takes a set of an enum, kept as
 //! a list in the order the enum declares its variants, and shows check
 //! boxes, or toggle buttons in a strip with `.segmented()`.
 //!
 //! `.drawn(..)` is a radio group of items that the app draws, such as
 //! pictures or colors to pick one of: each item's content is the app's,
 //! which also marks the chosen one, and its `.label(..)` is the name the
-//! screen reader says.
+//! screen reader says. A second press on one, or Enter, sends the command
+//! that `.on_activate(..)` gives.
 //!
 //! A radio group and a segmented strip are each one stop of Tab's: the
 //! arrows move within, and in a radio group they choose the item they
@@ -30,6 +32,7 @@
 //! node of the accessibility tree with the tests of this module.
 
 pub(crate) mod combo;
+mod fitting;
 mod group;
 pub(crate) mod list;
 #[cfg(all(test, feature = "testing"))]
@@ -43,7 +46,7 @@ use crate::access::Role;
 use crate::command::{Commands, SetsValue, Uses};
 use crate::element::{Act, Element, IntoElement, Kind, MadeAt};
 use crate::text::Text;
-use crate::{Choices, CommandArg};
+use crate::{Choices, CommandArg, log};
 use combo::ComboKind;
 use group::{GroupKind, ItemKind, Mark, Place, Shape};
 
@@ -62,6 +65,18 @@ impl Pick {
     fn new<G: Commands>(command: G, label: Text, route: crate::command::Route) -> Pick {
         Pick { label, act: Act::new(Rc::new(command), route) }
     }
+}
+
+/// A combo box of `picks`, each what it reads as and what picking it sends,
+/// for the value whose command is `shown`.
+pub(crate) fn combo_box<C>(
+    shown: Act,
+    picks: impl Iterator<Item = (Text, Act)>,
+    chosen: Option<usize>,
+) -> Element<C> {
+    let picks = picks.map(|(label, act)| Pick { label, act }).collect();
+    let kind = ComboKind { shown, picks, chosen };
+    Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
 }
 
 /// Whether two lists of choices read and send the same.
@@ -126,6 +141,13 @@ impl<V: Clone> Source<V> for Labeled<'_, V> {
     }
 }
 
+/// Values of an enum given with `.of(..)` read as the enum names them.
+impl<V: Choices> Source<V> for Given<V> {
+    fn entries(&self) -> Vec<(V, Text)> {
+        self.0.iter().map(|value| (value.clone(), value.label())).collect()
+    }
+}
+
 /// A choice, as `choice(value, make)` makes it.
 pub struct Choice<'a, C, G, V, S = Variants> {
     value: V,
@@ -136,11 +158,19 @@ pub struct Choice<'a, C, G, V, S = Variants> {
     /// Where the app's code made it.
     made: MadeAt,
     draw: Option<Draw<'a, C, V>>,
+    describe: Option<Describe<'a, V>>,
+    activate: Option<Activation<'a, V>>,
     _commands: PhantomData<fn() -> C>,
 }
 
 /// Makes the content of the item of a value.
 type Draw<'a, C, V> = Box<dyn Fn(&V) -> Element<C> + 'a>;
+
+/// Says what the drawn item of a value shows.
+type Describe<'a, V> = Box<dyn Fn(&V) -> Text + 'a>;
+
+/// Makes the command that a second press on the item of a value sends.
+type Activation<'a, V> = Box<dyn Fn(V) -> Act + 'a>;
 
 /// Shows one choice out of the variants of the enum `V`, or out of the values `.of(..)` gives. It
 /// shows `value`, and a change sends the command `make` gives for it.
@@ -169,13 +199,16 @@ where
         look: None,
         made: MadeAt::here(),
         draw: None,
+        describe: None,
+        activate: None,
         _commands: PhantomData,
     }
 }
 
 impl<'a, C, G, V> Choice<'a, C, G, V, Variants> {
     /// Offers `values`, which are known only when the app runs, in place of
-    /// the variants of an enum. They need `.label(..)`.
+    /// the variants of an enum. Values of an enum keep its words; others
+    /// need `.label(..)`, which also gives an enum's other words.
     #[must_use]
     pub fn of(self, values: impl IntoIterator<Item = V>) -> Choice<'a, C, G, V, Given<V>> {
         self.with_source(Given(values.into_iter().collect()))
@@ -196,6 +229,8 @@ impl<'a, C, G, V> Choice<'a, C, G, V, Given<V>> {
             look: self.look,
             made: self.made,
             draw: self.draw,
+            describe: self.describe,
+            activate: self.activate,
             _commands: PhantomData,
         }
     }
@@ -211,6 +246,8 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
             look: self.look,
             made: self.made,
             draw: self.draw,
+            describe: self.describe,
+            activate: self.activate,
             _commands: PhantomData,
         }
     }
@@ -219,11 +256,40 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
     /// the element `draw` gives for its value as all it shows: a picture, or
     /// a color. The items are one radio group, so `draw` marks the chosen
     /// one, and the screen reader says each by its words and reads nothing
-    /// of the element.
+    /// of the element. Those in a row are equally high, and `.spacing(..)`
+    /// says how far apart they are.
     #[must_use]
     pub fn drawn(mut self, draw: impl Fn(&V) -> Element<C> + 'a) -> Choice<'a, C, G, V, S> {
         self.draw = Some(Box::new(draw));
         self.look = Some(Look::Drawn);
+        self
+    }
+
+    /// What the item of a value drawn by `.drawn(..)` shows beyond its
+    /// name, such as the words on it ("Won 23 of 41"), for the screen
+    /// reader, which reads nothing of the drawing. An empty text says that
+    /// the name tells all, as for a swatch of a named color.
+    /// [`check_accessibility`](crate::testing::TestApp::check_accessibility)
+    /// fails for a drawn item that nothing describes.
+    #[must_use]
+    pub fn describe(mut self, describe: impl Fn(&V) -> Text + 'a) -> Choice<'a, C, G, V, S> {
+        self.describe = Some(Box::new(describe));
+        self
+    }
+
+    /// The command that Enter, a double-click and a double tap send for an
+    /// item drawn by `.drawn(..)`, as `.on_activate` of a list does for a
+    /// row: `.on_activate(AppCommand::PlayLevel)` plays the level whose card
+    /// the person pressed twice. The first press chooses the item, and so do
+    /// the arrows and Space. The screen reader's press on the item that is
+    /// chosen sends it too.
+    #[must_use]
+    pub fn on_activate<A: Commands>(mut self, make: impl Fn(V) -> A + 'a) -> Choice<'a, C, G, V, S>
+    where
+        C: Uses<A>,
+    {
+        let route = C::route();
+        self.activate = Some(Box::new(move |value| Act::new(Rc::new(make(value)), route)));
         self
     }
 
@@ -243,7 +309,10 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
     }
 
     /// Shows the choices as buttons side by side in one strip, the chosen
-    /// one pressed.
+    /// one pressed, or a combo box where its room is too narrow for the
+    /// strip. A part is as wide as its words with 12 pixels at each side,
+    /// and 75 pixels at least (`control-size.button-width`), so a strip of
+    /// four needs about 300 pixels.
     #[must_use]
     pub fn segmented(mut self) -> Choice<'a, C, G, V, S> {
         self.look = Some(Look::Segmented);
@@ -273,6 +342,15 @@ where
             Some(draw) => entries.iter().map(|(value, _)| draw(value)).collect(),
             None => Vec::new(),
         };
+        let descriptions: Vec<Option<Text>> = match &self.describe {
+            Some(describe) => entries.iter().map(|(value, _)| Some(describe(value))).collect(),
+            None => Vec::new(),
+        };
+        let mut activations = match &self.activate {
+            Some(make) => entries.iter().map(|(value, _)| Some(make(value.clone()))).collect(),
+            None => Vec::new(),
+        }
+        .into_iter();
         let picks: Vec<Pick> = entries
             .into_iter()
             .map(|(value, label)| {
@@ -287,6 +365,15 @@ where
             })
             .collect();
         let shown = Act::new(Rc::new(self.command), route);
+        let of_drawn =
+            [("describe", self.describe.is_some()), ("on_activate", self.activate.is_some())];
+        let misplaced = of_drawn.iter().find(|(_, is_given)| *is_given);
+        if let Some((method, _)) = misplaced.filter(|_| self.look != Some(Look::Drawn)) {
+            log::bug(format_args!(
+                "`.{method}` is for a choice whose items `.drawn` shows, and {} shows words",
+                shown.command.id()
+            ));
+        }
         let look =
             self.look.unwrap_or(if picks.len() <= RADIO_MOST { Look::Radio } else { Look::Combo });
         match look {
@@ -301,7 +388,13 @@ where
                     Look::RadioRow => (Shape::Row, Mark::Radio),
                     _ => (Shape::Column, Mark::Radio),
                 };
+                let combo = (look == Look::Segmented).then(|| ComboKind {
+                    shown: shown.clone(),
+                    picks: picks.as_slice().into(),
+                    chosen,
+                });
                 let mut contents = contents.into_iter();
+                let mut descriptions = descriptions.into_iter();
                 let count = picks.len();
                 let items = picks
                     .into_iter()
@@ -315,6 +408,8 @@ where
                             gate: shown.clone(),
                             on: chosen == Some(index),
                             place: Place::of(index, count),
+                            description: descriptions.next().flatten(),
+                            activation: activations.next().flatten(),
                         };
                         let content = contents.next().into_iter().collect();
                         Element::new(Kind::Widget(Rc::new(item)), content, false)
@@ -322,7 +417,15 @@ where
                     .collect();
                 let raised = chosen.into_iter().collect();
                 let group = GroupKind::of_choice(shown, shape, raised);
-                Element::new(Kind::Widget(Rc::new(group)), items, false).made(made)
+                let group = Element::new(Kind::Widget(Rc::new(group)), items, false).made(made);
+                let group = match shape {
+                    Shape::Row | Shape::Flow => group.modified(|m| m.reflows = true),
+                    Shape::Column | Shape::Strip => group,
+                };
+                match combo {
+                    Some(combo) => fitting::fitting(group, combo).made(made),
+                    None => group,
+                }
             }
         }
     }
@@ -417,6 +520,8 @@ where
                     gate: shown.clone(),
                     on,
                     place: Place::of(index, count),
+                    description: None,
+                    activation: None,
                 };
                 Element::new(Kind::Widget(Rc::new(item)), Vec::new(), false)
             })

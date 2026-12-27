@@ -147,7 +147,7 @@ pub(crate) enum SystemValue {
     Windows,
     /// Whether a stored model is saved.
     Stored,
-    /// The window's size class or idiom.
+    /// The window's size class or idiom, or whether it is full screen.
     SizeClass,
     /// The room a view builds for changed.
     Room,
@@ -192,9 +192,6 @@ pub(crate) struct Built {
     pub(crate) laid_out: u64,
     /// How long the views took that it shows.
     pub(crate) views: Duration,
-    /// It shows nothing new of the app: it was drawn for the inspector's
-    /// own marks.
-    pub(crate) marks: bool,
 }
 
 /// The components of the app that a batch which ran a command left alone:
@@ -396,21 +393,14 @@ impl Recorder {
     }
 
     /// The window whose root is `window` built the frame it began and
-    /// handed over at `build`, laid out by `laid_out`, which shows nothing
-    /// new but the inspector's `marks` or something of the app's.
-    pub(crate) fn framed(
-        &mut self,
-        window: InstanceId,
-        build: (u64, u64),
-        laid_out: u64,
-        marks: bool,
-    ) {
+    /// handed over at `build`, laid out by `laid_out`.
+    pub(crate) fn framed(&mut self, window: InstanceId, build: (u64, u64), laid_out: u64) {
         if !self.takes(Some(window)) {
             return;
         }
         let at = self.unframed.iter().position(|(of, _)| *of == window);
         let views = at.map_or(Duration::ZERO, |at| self.unframed.swap_remove(at).1);
-        keep(&mut self.frames, Built { window, build, laid_out, views, marks }, FRAMES);
+        keep(&mut self.frames, Built { window, build, laid_out, views }, FRAMES);
         self.news += 1;
     }
 }
@@ -532,9 +522,9 @@ mod tests {
         record.viewed(own, "Inspector", Vec::new(), ms(9));
         record.viewed(other, "Other", Vec::new(), ms(4));
         record.viewed(one, "Part", Vec::new(), ms(1));
-        record.framed(one, (10, 30), 20, false);
-        record.framed(one, (40, 50), 45, false);
-        record.framed(own, (40, 50), 45, false);
+        record.framed(one, (10, 30), 20);
+        record.framed(one, (40, 50), 45);
+        record.framed(own, (40, 50), 45);
         let frames: Vec<_> = record.frames().iter().map(|frame| frame.views).collect();
         assert_eq!(frames, [ms(3), Duration::ZERO]);
         assert_eq!(record.views().len(), 3);

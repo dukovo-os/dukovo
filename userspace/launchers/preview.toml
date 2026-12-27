@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Atlas's preview (launchers(5), atlas(1)): what opens pictures, texts and
+# archives until a person chooses another app for them. Unlisted: there is
+# nothing to see in it without a file. It names the pictures it can draw and
+# the archives it can unpack, and not their groups, so that no file opens in
+# it that it has nothing to show of.
+id = "preview"
+name = "Preview"
+summary = "Look at pictures, texts and what is in archives"
+program = "/system/commands/atlas"
+arguments = ["atlas://preview"]
+icon = "icons/atlas.svg"
+keywords = ["pictures", "photos", "text", "archives", "viewer"]
+listed = false
+
+[[opens]]
+role = "view"
+types = [
+    "text/plain",
+    "text/*",
+    "image/png",
+    "image/apng",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/svg+xml",
+    "image/jxl",
+    "image/tiff",
+    "image/bmp",
+    "image/x-qoi",
+    "image/vnd.microsoft.icon",
+    "image/x-win-bitmap",
+    "application/zip",
+    "application/x-7z-compressed",
+    "application/vnd.rar",
+    "application/vnd.ms-cab-compressed",
+    "application/x-iso9660-image",
+    "application/x-cpio",
+    "application/x-tar",
+    "application/x-compressed-tar",
+    "application/x-bzip2-compressed-tar",
+    "application/x-xz-compressed-tar",
+    "application/x-zstd-compressed-tar",
+    "application/x-lz4-compressed-tar",
+    "application/x-lzma-compressed-tar",
+    "application/gzip",
+    "application/x-bzip2",
+    "application/x-xz",
+    "application/zstd",
+    "application/x-lz4",
+    "application/x-lzma",
+    "application/x-source-rpm",
+    "application/x-rust-crate",
+    "application/x-ruby-gem",
+    "application/x-wheel+zip",
+    "application/x-python-egg",
+    "application/x-nuget-package",
+    "application/x-virtualbox-ova",
+    "application/x-ipk",
+    "application/vnd.comicbook+zip",
+    "application/vnd.comicbook-rar",
+    "application/x-cb7",
+    "application/x-cbt",
+]

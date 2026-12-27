@@ -71,7 +71,7 @@ pub(super) const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-backups",
-    about: "The web console's Snapshots and backups: a snapshot lab-before of /users taken by snapshots.take, then lab-reader's files changed, deleted and added; his snapshots.browse says changed, deleted and same for them and nothing of the added one, browse-all of alice's folder is what the command prints as root, and her private folder and browse-all are refused to him with the system's words and ADM-122, a snapshot there is none of BAK-105; snapshots.restore with a label puts a copy beside each file, equal to the snapshot's by cmp, with the file beside it as it was, a second restore is BAK-106, and restore-all makes the copy for lab-reader's folder his own; backups.add to a folder of the second disk answers with the recovery key, an S3 address is refused with the words for a terminal, and no byte of the key is in admind's log, authd's audit, logd, the journal or the tasks, while backups.key gives the same key; backups.run shows its steps as a task, backups.list is backup list --json, backups.verify and backups.restore of /users finish as tasks and snapshots.list has the restored snapshot, marked restored, and for every place the settings, the update's snapshots and /users in the service's view with the time of its newest; backups.remove takes the place away and backups.show for it is BAK-101; a reader is ADM-122 and a locked administrator ADM-106 for what needs an administrator (ADR 0461, ADR 0463, ADR 0561)",
+    about: "The web console's Snapshots and backups: a snapshot lab-before of /users taken by snapshots.take, then lab-reader's files changed, deleted and added; his snapshots.browse says changed, deleted and same for them and nothing of the added one, browse-all of alice's folder is what the command prints as root, and her private folder and browse-all are refused to him with the system's words and ADM-122, a snapshot there is none of BAK-105; snapshots.set changes the hours in snap.toml and says when it changed nothing; snapshots.restore with a label puts a copy beside each file, equal to the snapshot's by cmp, with the file beside it as it was, a second restore is BAK-106, and restore-all makes the copy for lab-reader's folder his own; backups.add to a folder of the second disk answers with the recovery key, an S3 address is refused with the words for a terminal, and no byte of the key is in admind's log, authd's audit, logd, the journal or the tasks, while backups.key gives the same key; backups.run shows its steps as a task, backups.list is backup list --json, backups.verify and backups.restore of /users finish as tasks and snapshots.list has the restored snapshot, marked restored, and for every place the settings, the update's snapshots and /users in the service's view with the time of its newest; backups.remove takes the place away and backups.show for it is BAK-101; a reader is ADM-122 and a locked administrator ADM-106 for what needs an administrator (ADR 0461, ADR 0463, ADR 0561)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark mounts the disk and starts the services,
@@ -321,8 +321,26 @@ fn a_snapshot_and_what_came_after(vm: &mut Vm, test: &mut Test) -> Result<(), St
     if again.status == 200 {
         return Err("a second snapshot called lab-before was made".into());
     }
+    how_long_they_are_kept(vm, test)?;
     // Three of the reader's files after it: changed, deleted and added.
     test.ends_with(vm, CHANGES, 0)
+}
+
+/// How many hours keep a snapshot, set as alice: snap.toml and the list say
+/// it, the same again changes nothing, and it is put back.
+fn how_long_they_are_kept(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
+    for (hours, changed) in [(48, true), (48, false), (24, true)] {
+        let answer = test.change("/api/1/snapshots/settings", &json!({ "hourly": hours }))?;
+        let kept = test.read(Who::Reader, "/api/1/snapshots")?["settings"]["hourly"].clone();
+        if answer["changed"] != json!(changed) || kept != json!(hours) {
+            return Err(format!("snapshots.set to {hours} is {answer}, and the list says {kept}"));
+        }
+    }
+    let file = test.pane.output(vm, "cat /system/settings/snap.toml")?;
+    if !file.contains("\nhourly = 24") || !file.contains("# The places, each the top") {
+        return Err(format!("snap.toml lost its comments or its hours: {file:?}"));
+    }
+    Ok(())
 }
 
 /// What the reader and alice see of the snapshot.
@@ -625,6 +643,7 @@ fn what_needs_an_administrator(test: &mut Test) -> Result<(), String> {
     let asks = [
         (false, "/api/1/snapshots/browse/all?place=/users&snapshot=lab-before", json!({})),
         (true, "/api/1/snapshots/take", json!({"place": "/users", "name": "lab-refused"})),
+        (true, "/api/1/snapshots/settings", json!({"hourly": 1})),
         (
             true,
             "/api/1/snapshots/restore/all",

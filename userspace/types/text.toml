@@ -1,0 +1,1801 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What a text editor opens (types(5)).
+
+icon = "text-x-generic"
+parent = "text/plain"
+
+# ---- Text for people ----
+
+[[kind]]
+type = "text/plain"
+words = "Text document"
+endings = ["txt", "text"]
+names = ["readme", "license", "copying", "changelog", "authors", "todo"]
+
+# ---- What a program of the system's runs ----
+
+[[kind]]
+type = "text/x-script"
+words = "Script"
+icon = "text-x-script"
+acts = "script"
+
+[[kind]]
+type = "text/x-shellscript"
+words = "Shell script"
+also = ["application/x-sh", "application/x-shellscript", "text/x-sh", "application/x-csh"]
+icon = "text-x-script"
+endings = ["sh", "bash", "zsh", "fish", "ksh", "csh", "command"]
+interpreters = ["sh", "bash", "dash", "ash", "zsh", "fish", "ksh", "mksh", "csh", "tcsh"]
+acts = "script"
+
+[[kind]]
+type = "text/x-nushell"
+words = "Nushell script"
+icon = "text-x-script"
+endings = ["nu"]
+interpreters = ["nu", "nukesh"]
+acts = "script"
+
+[[kind]]
+type = "text/x-python"
+words = "Python script"
+also = ["application/x-python", "text/x-script.python", "text/x-python3"]
+icon = "text-x-python"
+endings = ["py", "pyw", "pyi"]
+names = ["sconstruct", "sconscript"]
+interpreters = ["python", "pypy", "uv"]
+acts = "script"
+
+[[kind]]
+type = "text/x-perl"
+words = "Perl script"
+also = ["application/x-perl"]
+icon = "text-x-script"
+endings = ["pl", "pm"]
+interpreters = ["perl"]
+acts = "script"
+
+[[kind]]
+type = "text/x-ruby"
+words = "Ruby script"
+also = ["application/x-ruby"]
+icon = "text-x-ruby"
+endings = ["rb", "gemspec", "rake"]
+names = ["gemfile", "rakefile"]
+interpreters = ["ruby", "jruby"]
+acts = "script"
+
+[[kind]]
+type = "text/x-lua"
+words = "Lua script"
+also = ["application/x-lua"]
+icon = "text-x-lua"
+endings = ["lua"]
+interpreters = ["lua", "luajit"]
+acts = "script"
+
+[[kind]]
+type = "text/x-php"
+words = "PHP script"
+also = ["application/x-httpd-php", "application/x-php"]
+icon = "text-x-php"
+endings = ["php", "phtml"]
+text = ["<?php"]
+interpreters = ["php"]
+acts = "script"
+
+[[kind]]
+type = "text/x-tcl"
+words = "Tcl script"
+also = ["application/x-tcl", "text/x-script.tcl"]
+icon = "text-x-script"
+endings = ["tcl", "tk"]
+interpreters = ["tclsh", "wish", "expect"]
+acts = "script"
+
+[[kind]]
+type = "text/x-awk"
+words = "Awk script"
+also = ["application/x-awk"]
+icon = "text-x-script"
+endings = ["awk"]
+interpreters = ["awk", "gawk", "mawk", "nawk"]
+acts = "script"
+
+[[kind]]
+type = "text/x-sed"
+words = "Sed script"
+icon = "text-x-script"
+endings = ["sed"]
+interpreters = ["sed"]
+acts = "script"
+
+[[kind]]
+type = "text/javascript"
+words = "JavaScript file"
+also = ["application/javascript", "application/x-javascript", "text/x-javascript"]
+icon = "text-x-javascript"
+endings = ["js", "mjs", "cjs", "jsx"]
+interpreters = ["node", "nodejs", "deno", "bun", "qjs", "gjs"]
+acts = "script"
+
+# ---- Text with marks ----
+
+[[kind]]
+type = "text/markdown"
+words = "Markdown document"
+also = ["text/x-markdown"]
+icon = "text-markdown"
+endings = ["md", "markdown"]
+
+[[kind]]
+type = "text/rtf"
+words = "Rich text document"
+also = ["application/rtf", "text/richtext"]
+icon = "text-rtf"
+endings = ["rtf"]
+bytes = ["'{\\rtf'"]
+
+[[kind]]
+type = "text/prs.fallenstein.rst"
+words = "ReStructuredText document"
+also = ["text/x-rst"]
+endings = ["rst", "rest"]
+
+[[kind]]
+type = "text/asciidoc"
+words = "AsciiDoc document"
+also = ["text/x-asciidoc"]
+endings = ["adoc", "asciidoc"]
+
+[[kind]]
+type = "text/x-org"
+words = "Org mode document"
+endings = ["org"]
+
+[[kind]]
+type = "text/x-textile"
+words = "Textile document"
+endings = ["textile"]
+
+[[kind]]
+type = "text/x-wiki"
+words = "Wiki markup document"
+endings = ["wiki", "mediawiki"]
+
+[[kind]]
+type = "text/mdx"
+words = "MDX document"
+parent = "text/markdown"
+endings = ["mdx"]
+
+[[kind]]
+type = "text/x-fountain"
+words = "Fountain screenplay document"
+endings = ["fountain"]
+
+[[kind]]
+type = "text/gemini"
+words = "Gemtext document"
+endings = ["gmi", "gemini"]
+
+[[kind]]
+type = "text/x-pod"
+words = "Perl documentation file"
+endings = ["pod"]
+
+[[kind]]
+type = "text/x-nfo"
+words = "Release notes file (NFO)"
+endings = ["nfo"]
+
+[[kind]]
+type = "text/x-log"
+words = "Log"
+icon = "text-x-log"
+endings = ["log"]
+
+[[kind]]
+type = "text/x-uuencode"
+words = "Uuencoded file"
+endings = ["uue", "uu"]
+
+# ---- Manuals and typesetting ----
+
+[[kind]]
+type = "text/troff"
+words = "Manual page source"
+also = ["application/x-troff", "application/x-troff-man"]
+endings = ["man", "roff", "troff"]
+
+[[kind]]
+type = "text/prs.texi"
+words = "Texinfo source"
+also = ["text/x-texinfo"]
+endings = ["texi", "texinfo"]
+
+[[kind]]
+type = "text/x-tex"
+words = "TeX source"
+also = ["application/x-tex", "application/x-latex"]
+endings = ["tex", "ltx", "latex"]
+
+[[kind]]
+type = "text/x-tex-package"
+words = "LaTeX package source"
+parent = "text/x-tex"
+endings = ["sty", "dtx", "ins"]
+
+[[kind]]
+type = "text/x-tex-class"
+words = "LaTeX class source"
+parent = "text/x-tex"
+endings = ["cls"]
+
+[[kind]]
+type = "text/x-bibtex"
+words = "BibTeX file"
+also = ["application/x-bibtex"]
+endings = ["bib"]
+
+[[kind]]
+type = "application/x-research-info-systems"
+words = "Citation file (RIS)"
+endings = ["ris"]
+
+[[kind]]
+type = "application/x-lyx"
+words = "LyX document"
+endings = ["lyx"]
+
+[[kind]]
+type = "text/x-typst"
+words = "Typst source"
+endings = ["typ"]
+
+# ---- Web pages and their templates ----
+
+[[kind]]
+type = "text/html"
+words = "Web page"
+icon = "text-html"
+endings = ["html", "htm"]
+text = ["<!doctype html", "<html"]
+
+[[kind]]
+type = "application/xhtml+xml"
+words = "XHTML web page"
+icon = "text-html"
+parent = "text/xml"
+endings = ["xhtml", "xht"]
+
+[[kind]]
+type = "text/css"
+words = "Style sheet"
+icon = "text-css"
+endings = ["css"]
+
+[[kind]]
+type = "text/x-scss"
+words = "SCSS style sheet"
+icon = "text-css"
+endings = ["scss"]
+
+[[kind]]
+type = "text/x-sass"
+words = "Sass style sheet"
+icon = "text-css"
+endings = ["sass"]
+
+[[kind]]
+type = "text/less"
+words = "Less style sheet"
+also = ["text/x-less"]
+icon = "text-css"
+endings = ["less"]
+
+[[kind]]
+type = "text/stylus"
+words = "Stylus style sheet"
+icon = "text-css"
+endings = ["styl", "stylus"]
+
+[[kind]]
+type = "text/x-vue"
+words = "Vue component source"
+icon = "text-html"
+endings = ["vue"]
+
+[[kind]]
+type = "text/x-svelte"
+words = "Svelte component source"
+icon = "text-html"
+endings = ["svelte"]
+
+[[kind]]
+type = "text/x-astro"
+words = "Astro component source"
+icon = "text-html"
+endings = ["astro"]
+
+[[kind]]
+type = "text/x-pug"
+words = "Pug template file"
+also = ["text/jade"]
+endings = ["pug", "jade"]
+
+[[kind]]
+type = "text/x-haml"
+words = "Haml template file"
+endings = ["haml"]
+
+[[kind]]
+type = "text/slim"
+words = "Slim template file"
+endings = ["slim"]
+
+[[kind]]
+type = "application/x-erb"
+words = "ERB template file"
+endings = ["erb", "rhtml"]
+
+[[kind]]
+type = "text/x-ejs"
+words = "EJS template file"
+endings = ["ejs"]
+
+[[kind]]
+type = "text/x-handlebars-template"
+words = "Handlebars template file"
+endings = ["hbs", "handlebars"]
+
+[[kind]]
+type = "text/x-mustache"
+words = "Mustache template file"
+endings = ["mustache"]
+
+[[kind]]
+type = "text/x-jinja"
+words = "Jinja template file"
+endings = ["j2", "jinja", "jinja2"]
+
+[[kind]]
+type = "text/x-twig"
+words = "Twig template file"
+endings = ["twig"]
+
+[[kind]]
+type = "text/x-liquid"
+words = "Liquid template file"
+endings = ["liquid"]
+
+[[kind]]
+type = "text/x-freemarker"
+words = "FreeMarker template file"
+endings = ["ftlh", "ftlx"]
+
+[[kind]]
+type = "application/x-jsp"
+words = "Java server page source"
+endings = ["jsp", "jspx"]
+
+[[kind]]
+type = "text/x-aspx"
+words = "ASP.NET page source"
+endings = ["aspx", "ascx"]
+
+[[kind]]
+type = "text/x-asp"
+words = "ASP page source"
+endings = ["asp"]
+
+[[kind]]
+type = "text/x-cshtml"
+words = "Razor page source"
+endings = ["cshtml", "razor"]
+
+# ---- Data ----
+
+[[kind]]
+type = "application/json"
+words = "JSON file"
+icon = "application-json"
+endings = ["json"]
+
+[[kind]]
+type = "application/jsonl"
+words = "JSON Lines file"
+also = ["application/x-ndjson", "application/x-jsonlines"]
+icon = "application-json"
+endings = ["jsonl", "ndjson"]
+
+[[kind]]
+type = "application/json5"
+words = "JSON5 file"
+icon = "application-json"
+endings = ["json5"]
+
+[[kind]]
+type = "application/x-jsonc"
+words = "JSON with comments file"
+icon = "application-json"
+endings = ["jsonc"]
+
+[[kind]]
+type = "application/ld+json"
+words = "Linked data file (JSON-LD)"
+icon = "application-json"
+parent = "application/json"
+endings = ["jsonld"]
+
+[[kind]]
+type = "application/schema+json"
+words = "JSON schema file"
+icon = "application-json"
+parent = "application/json"
+endings = ["schema.json"]
+
+[[kind]]
+type = "application/x-har+json"
+words = "Web traffic record file (HAR)"
+icon = "application-json"
+parent = "application/json"
+endings = ["har"]
+
+[[kind]]
+type = "application/manifest+json"
+words = "Web app manifest file"
+icon = "application-json"
+parent = "application/json"
+endings = ["webmanifest"]
+
+[[kind]]
+type = "application/x-source-map"
+words = "Source map file"
+icon = "application-json"
+parent = "application/json"
+endings = ["js.map", "css.map"]
+
+[[kind]]
+type = "application/yaml"
+words = "YAML file"
+also = ["text/yaml", "text/x-yaml", "application/x-yaml"]
+icon = "text-x-yaml"
+endings = ["yaml", "yml"]
+
+[[kind]]
+type = "application/toml"
+words = "TOML file"
+also = ["text/x-toml"]
+icon = "text-x-toml"
+endings = ["toml"]
+
+[[kind]]
+type = "application/edn"
+words = "EDN data file"
+endings = ["edn"]
+
+[[kind]]
+type = "text/x-kdl"
+words = "KDL file"
+endings = ["kdl"]
+
+[[kind]]
+type = "text/x-hocon"
+words = "HOCON settings file"
+icon = "text-x-config"
+endings = ["hocon"]
+
+[[kind]]
+type = "text/x-jsonnet"
+words = "Jsonnet file"
+endings = ["jsonnet", "libsonnet"]
+
+[[kind]]
+type = "text/strings"
+words = "Apple strings file"
+endings = ["strings"]
+
+[[kind]]
+type = "application/x-avro-schema+json"
+words = "Avro schema file"
+icon = "application-json"
+parent = "application/json"
+endings = ["avsc"]
+
+# ---- XML and what is written in it ----
+
+[[kind]]
+type = "text/xml"
+words = "XML file"
+also = ["application/xml"]
+icon = "text-xml"
+endings = ["xml"]
+text = ["<?xml"]
+
+[[kind]]
+type = "application/xsd+xml"
+words = "XML schema file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["xsd"]
+text = ["<xs:schema", "<xsd:schema"]
+
+[[kind]]
+type = "application/xslt+xml"
+words = "XSLT style sheet"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["xsl", "xslt"]
+text = ["<xsl:stylesheet", "<xsl:transform"]
+
+[[kind]]
+type = "application/xml-dtd"
+words = "XML document type file (DTD)"
+icon = "text-xml"
+endings = ["dtd"]
+
+[[kind]]
+type = "application/relax-ng-compact-syntax"
+words = "RELAX NG schema file"
+endings = ["rnc"]
+
+[[kind]]
+type = "application/wsdl+xml"
+words = "Web service description file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["wsdl"]
+
+[[kind]]
+type = "application/atom+xml"
+words = "Atom news feed file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["atom"]
+
+[[kind]]
+type = "application/rss+xml"
+words = "RSS news feed file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["rss"]
+text = ["<rss"]
+
+[[kind]]
+type = "text/x-opml"
+words = "Outline file (OPML)"
+also = ["text/x-opml+xml"]
+icon = "text-xml"
+parent = "text/xml"
+endings = ["opml"]
+text = ["<opml"]
+
+[[kind]]
+type = "application/mathml+xml"
+words = "MathML formula file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["mathml", "mml"]
+text = ["<math"]
+
+[[kind]]
+type = "application/x-resx+xml"
+words = "Resource file (.NET)"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["resx"]
+
+[[kind]]
+type = "application/xaml+xml"
+words = "XAML interface file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["xaml"]
+
+[[kind]]
+type = "application/x-designer+xml"
+words = "Qt Designer interface file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["ui"]
+text = ["<ui version="]
+
+[[kind]]
+type = "application/x-qt-resource+xml"
+words = "Qt resource list file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["qrc"]
+text = ["<RCC"]
+
+[[kind]]
+type = "application/xliff+xml"
+words = "XLIFF translation file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["xlf", "xliff"]
+text = ["<xliff"]
+
+# ---- Linked data and queries ----
+
+[[kind]]
+type = "text/turtle"
+words = "Turtle data file"
+endings = ["ttl"]
+
+[[kind]]
+type = "text/n3"
+words = "Notation3 data file"
+endings = ["n3"]
+
+[[kind]]
+type = "application/n-triples"
+words = "N-Triples data file"
+endings = ["nt"]
+
+[[kind]]
+type = "application/rdf+xml"
+words = "RDF data file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["rdf"]
+text = ["<rdf:RDF"]
+
+[[kind]]
+type = "application/sparql-query"
+words = "SPARQL query file"
+endings = ["rq", "sparql"]
+
+[[kind]]
+type = "application/sql"
+words = "SQL file"
+also = ["text/x-sql", "application/x-sql"]
+icon = "text-x-sql"
+endings = ["sql"]
+
+[[kind]]
+type = "application/graphql"
+words = "GraphQL file"
+endings = ["graphql", "gql"]
+
+[[kind]]
+type = "text/x-plsql"
+words = "Oracle PL/SQL source"
+icon = "text-x-sql"
+parent = "application/sql"
+endings = ["pks", "pkb", "plsql"]
+
+# ---- Other data written as text ----
+
+[[kind]]
+type = "text/vnd.familysearch.gedcom"
+words = "Family tree file (GEDCOM)"
+also = ["application/x-gedcom"]
+endings = ["ged"]
+bytes = ["'0 HEAD'"]
+
+[[kind]]
+type = "text/gff3"
+words = "Genome feature file (GFF3)"
+endings = ["gff3", "gff"]
+
+[[kind]]
+type = "application/vnd.chess-pgn"
+words = "Chess game file (PGN)"
+also = ["application/x-chess-pgn"]
+endings = ["pgn"]
+
+[[kind]]
+type = "application/x-go-sgf"
+words = "Go game record file"
+endings = ["sgf"]
+
+[[kind]]
+type = "text/x-gcode"
+words = "G-code machine file"
+also = ["text/x.gcode"]
+endings = ["gcode", "gco"]
+
+# ---- Diagrams written as text ----
+
+[[kind]]
+type = "text/vnd.graphviz"
+words = "Graphviz graph file"
+endings = ["gv"]
+
+[[kind]]
+type = "text/x-mermaid"
+words = "Mermaid diagram file"
+endings = ["mmd", "mermaid"]
+
+[[kind]]
+type = "text/x-plantuml"
+words = "PlantUML diagram file"
+endings = ["puml", "plantuml", "pu"]
+
+[[kind]]
+type = "text/x-openscad"
+words = "OpenSCAD model source"
+endings = ["scad"]
+
+# ---- Translations ----
+
+[[kind]]
+type = "text/x-gettext-translation"
+words = "Translation file (PO)"
+also = ["text/x-po"]
+endings = ["po"]
+
+[[kind]]
+type = "text/x-gettext-translation-template"
+words = "Translation template file (POT)"
+also = ["text/x-pot"]
+endings = ["pot"]
+
+[[kind]]
+type = "text/x-fluent"
+words = "Fluent translation file"
+endings = ["ftl"]
+
+# ---- Settings ----
+
+[[kind]]
+type = "text/x-config"
+words = "Settings file"
+also = ["text/x-ini"]
+icon = "text-x-config"
+endings = ["ini", "conf", "cfg", "config"]
+
+[[kind]]
+type = "text/x-java-properties"
+words = "Java properties file"
+icon = "text-x-config"
+endings = ["properties"]
+
+[[kind]]
+type = "text/x-env"
+words = "Environment variables file"
+icon = "text-x-config"
+endings = ["env"]
+names = [".env", ".env.local", ".env.example"]
+
+[[kind]]
+type = "text/x-editorconfig"
+words = "Editor settings file"
+icon = "text-x-config"
+endings = ["editorconfig"]
+names = [".editorconfig"]
+
+[[kind]]
+type = "text/x-shell-settings"
+words = "Shell settings file"
+icon = "text-x-config"
+parent = "text/x-shellscript"
+names = [".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".kshrc", ".cshrc", ".tcshrc"]
+
+[[kind]]
+type = "text/x-vimrc"
+words = "Vim settings file"
+icon = "text-x-config"
+names = [".vimrc", "_vimrc", ".gvimrc", ".exrc"]
+
+[[kind]]
+type = "text/x-gitconfig"
+words = "Git settings file"
+icon = "text-x-git"
+endings = ["gitconfig"]
+names = [".gitconfig"]
+
+[[kind]]
+type = "text/x-ssh-config"
+words = "SSH settings file"
+icon = "text-x-config"
+names = ["ssh_config", "sshd_config", "known_hosts", "authorized_keys"]
+
+[[kind]]
+type = "text/x-hosts"
+words = "Host names file"
+icon = "text-x-config"
+names = ["hosts", "hosts.allow", "hosts.deny"]
+
+[[kind]]
+type = "text/x-fstab"
+words = "File system table file"
+icon = "text-x-config"
+names = ["fstab", "crypttab", "mtab"]
+
+[[kind]]
+type = "text/x-crontab"
+words = "Schedule table file (crontab)"
+icon = "text-x-config"
+endings = ["cron", "crontab"]
+names = ["crontab", "anacrontab"]
+
+[[kind]]
+type = "text/x-accounts"
+words = "Account list file"
+icon = "text-x-config"
+names = ["passwd", "group", "shadow", "gshadow", "sudoers", "subuid", "subgid"]
+
+[[kind]]
+type = "text/x-nginx-conf"
+words = "Nginx settings file"
+icon = "text-x-config"
+names = ["nginx.conf"]
+
+[[kind]]
+type = "text/x-apache-conf"
+words = "Apache settings file"
+icon = "text-x-config"
+names = [".htaccess", "httpd.conf", "apache2.conf"]
+
+[[kind]]
+type = "text/x-systemd-unit"
+words = "Systemd unit file"
+icon = "text-x-config"
+endings = ["service", "socket", "timer", "mount", "automount", "slice"]
+
+[[kind]]
+type = "text/x-udev-rules"
+words = "Device rules file"
+icon = "text-x-config"
+endings = ["rules"]
+
+[[kind]]
+type = "text/x-npmrc"
+words = "Package manager settings file"
+icon = "text-x-config"
+names = [".npmrc", ".yarnrc", "pip.conf", ".pypirc", ".gemrc"]
+
+[[kind]]
+type = "text/x-netrc"
+words = "Login settings file (netrc)"
+icon = "text-x-config"
+names = [".netrc", "_netrc"]
+
+[[kind]]
+type = "application/x-bat"
+words = "Windows batch file"
+also = ["application/bat", "text/x-msdos-batch"]
+icon = "text-x-script"
+endings = ["bat", "cmd"]
+
+[[kind]]
+type = "text/x-ms-regedit"
+words = "Windows registry file"
+icon = "text-x-config"
+endings = ["reg"]
+
+[[kind]]
+type = "text/x-ms-inf"
+words = "Windows setup information file"
+icon = "text-x-config"
+endings = ["inf"]
+
+[[kind]]
+type = "text/x-ms-rdp"
+words = "Remote Desktop connection file"
+also = ["application/x-rdp"]
+icon = "text-x-config"
+endings = ["rdp"]
+
+[[kind]]
+type = "text/x-openvpn-profile"
+words = "OpenVPN profile file"
+also = ["application/x-openvpn-profile"]
+icon = "text-x-config"
+endings = ["ovpn"]
+
+[[kind]]
+type = "text/x-kconfig"
+words = "Kernel configuration source"
+icon = "text-x-config"
+names = ["kconfig", ".config", "defconfig"]
+
+[[kind]]
+type = "text/x-devicetree-source"
+words = "Device tree source"
+icon = "text-x-config"
+endings = ["dtsi"]
+
+# ---- Version control ----
+
+[[kind]]
+type = "text/x-patch"
+words = "Patch"
+also = ["text/x-diff"]
+icon = "text-x-patch"
+endings = ["patch", "diff"]
+text = ["diff --git"]
+
+[[kind]]
+type = "text/x-gitignore"
+words = "Ignore list file"
+icon = "text-x-git"
+endings = ["gitignore", "dockerignore"]
+names = [".gitignore", ".dockerignore", ".hgignore", ".npmignore", ".ignore"]
+
+[[kind]]
+type = "text/x-gitattributes"
+words = "Git attributes file"
+icon = "text-x-git"
+endings = ["gitattributes"]
+names = [".gitattributes"]
+
+[[kind]]
+type = "text/x-gitmodules"
+words = "Git submodules file"
+icon = "text-x-git"
+endings = ["gitmodules"]
+names = [".gitmodules"]
+
+[[kind]]
+type = "text/x-mailmap"
+words = "Git author map file"
+icon = "text-x-git"
+endings = ["mailmap"]
+names = [".mailmap"]
+
+[[kind]]
+type = "text/x-codeowners"
+words = "Code owners file"
+icon = "text-x-git"
+names = ["codeowners"]
+
+# ---- Building ----
+
+[[kind]]
+type = "text/x-makefile"
+words = "Makefile"
+icon = "text-x-makefile"
+endings = ["mk", "mak"]
+names = ["makefile", "gnumakefile", "bsdmakefile", "makefile.in"]
+
+[[kind]]
+type = "text/x-cmake"
+words = "CMake script"
+icon = "text-x-makefile"
+endings = ["cmake"]
+names = ["cmakelists.txt"]
+
+[[kind]]
+type = "text/x-meson"
+words = "Meson build file"
+icon = "text-x-makefile"
+names = ["meson.build", "meson_options.txt", "meson.options"]
+
+[[kind]]
+type = "text/x-ninja"
+words = "Ninja build file"
+icon = "text-x-makefile"
+endings = ["ninja"]
+
+[[kind]]
+type = "text/x-automake"
+words = "Automake source"
+icon = "text-x-makefile"
+endings = ["am"]
+names = ["makefile.am"]
+
+[[kind]]
+type = "text/x-autoconf"
+words = "Autoconf source"
+icon = "text-x-makefile"
+endings = ["ac"]
+names = ["configure.ac", "configure.in"]
+
+[[kind]]
+type = "text/x-m4"
+words = "M4 macro file"
+icon = "text-x-makefile"
+endings = ["m4"]
+
+[[kind]]
+type = "text/x-qmake"
+words = "Qt project file"
+icon = "text-x-makefile"
+endings = ["pro", "pri"]
+
+[[kind]]
+type = "text/x-pkg-config"
+words = "Library description file (pkg-config)"
+icon = "text-x-makefile"
+endings = ["pc"]
+
+[[kind]]
+type = "text/x-ld-script"
+words = "Linker script"
+icon = "text-x-makefile"
+endings = ["ld", "lds"]
+
+[[kind]]
+type = "text/x-module-definition"
+words = "Windows module definition file"
+icon = "text-x-makefile"
+endings = ["def"]
+
+[[kind]]
+type = "text/x-bazel"
+words = "Bazel build file"
+icon = "text-x-makefile"
+endings = ["bzl", "bazel"]
+names = ["build.bazel", "workspace.bazel", "module.bazel"]
+
+[[kind]]
+type = "text/x-starlark"
+words = "Starlark source"
+icon = "text-x-makefile"
+endings = ["star"]
+
+[[kind]]
+type = "text/x-gradle"
+words = "Gradle build script"
+also = ["text/x-gradle+groovy"]
+icon = "text-x-makefile"
+endings = ["gradle"]
+
+[[kind]]
+type = "text/x-maven+xml"
+words = "Maven project file"
+icon = "text-x-makefile"
+parent = "text/xml"
+endings = ["pom"]
+names = ["pom.xml"]
+
+[[kind]]
+type = "text/x-ant+xml"
+words = "Ant build file"
+icon = "text-x-makefile"
+parent = "text/xml"
+names = ["build.xml"]
+
+[[kind]]
+type = "text/x-justfile"
+words = "Just command file"
+icon = "text-x-makefile"
+endings = ["just"]
+names = ["justfile", ".justfile"]
+
+[[kind]]
+type = "text/x-dockerfile"
+words = "Container build file"
+icon = "text-x-makefile"
+endings = ["dockerfile", "containerfile"]
+names = ["dockerfile", "containerfile"]
+
+[[kind]]
+type = "text/x-compose+yaml"
+words = "Docker Compose file"
+icon = "text-x-makefile"
+parent = "application/yaml"
+names = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"]
+
+[[kind]]
+type = "text/x-vagrantfile"
+words = "Vagrant machine file"
+icon = "text-x-makefile"
+parent = "text/x-ruby"
+names = ["vagrantfile"]
+
+[[kind]]
+type = "text/x-jenkinsfile"
+words = "Jenkins pipeline file"
+icon = "text-x-makefile"
+endings = ["jenkinsfile"]
+names = ["jenkinsfile"]
+
+[[kind]]
+type = "text/x-procfile"
+words = "Procfile"
+icon = "text-x-makefile"
+names = ["procfile"]
+
+[[kind]]
+type = "text/x-rpm-spec"
+words = "RPM package recipe file"
+icon = "text-x-makefile"
+endings = ["spec"]
+
+[[kind]]
+type = "text/x-pkgbuild"
+words = "Arch package build script"
+icon = "text-x-makefile"
+parent = "text/x-shellscript"
+names = ["pkgbuild", "apkbuild"]
+
+[[kind]]
+type = "text/x-ebuild"
+words = "Gentoo package build script"
+icon = "text-x-makefile"
+parent = "text/x-shellscript"
+endings = ["ebuild", "eclass"]
+
+# ---- Projects and their packages ----
+
+[[kind]]
+type = "text/x-ms-solution"
+words = "Visual Studio solution file"
+endings = ["sln", "slnx"]
+
+[[kind]]
+type = "text/x-ms-project+xml"
+words = "Project file (.NET)"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["csproj", "vbproj", "fsproj"]
+
+[[kind]]
+type = "text/x-ms-cpp-project+xml"
+words = "Visual C++ project file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["vcxproj", "vcproj"]
+
+[[kind]]
+type = "text/x-msbuild+xml"
+words = "MSBuild properties file"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["props", "targets"]
+
+[[kind]]
+type = "text/x-pbxproj"
+words = "Xcode project file"
+endings = ["pbxproj"]
+
+[[kind]]
+type = "text/x-xcconfig"
+words = "Xcode build settings file"
+icon = "text-x-config"
+endings = ["xcconfig"]
+
+[[kind]]
+type = "text/x-go-mod"
+words = "Go module file"
+icon = "text-x-go"
+names = ["go.mod", "go.work"]
+
+[[kind]]
+type = "text/x-go-sum"
+words = "Go checksum file"
+icon = "text-x-go"
+names = ["go.sum", "go.work.sum"]
+
+[[kind]]
+type = "text/x-cargo-lock"
+words = "Cargo lock file"
+icon = "text-x-rust"
+parent = "application/toml"
+names = ["cargo.lock"]
+
+[[kind]]
+type = "text/x-python-requirements"
+words = "Python requirements file"
+icon = "text-x-python"
+names = ["requirements.txt", "constraints.txt"]
+
+[[kind]]
+type = "text/x-python-lock"
+words = "Python lock file"
+icon = "text-x-python"
+parent = "application/toml"
+names = ["poetry.lock", "uv.lock", "pdm.lock"]
+
+[[kind]]
+type = "text/x-pipfile"
+words = "Pipfile"
+icon = "text-x-python"
+parent = "application/toml"
+names = ["pipfile"]
+
+[[kind]]
+type = "text/x-npm-lock+json"
+words = "Package lock file (npm)"
+icon = "application-json"
+parent = "application/json"
+names = ["package-lock.json", "npm-shrinkwrap.json", "composer.lock", "pipfile.lock", "flake.lock"]
+
+[[kind]]
+type = "text/x-yarn-lock"
+words = "Yarn lock file"
+names = ["yarn.lock", "pnpm-lock.yaml", "bun.lock"]
+
+[[kind]]
+type = "text/x-gemfile-lock"
+words = "Ruby lock file"
+icon = "text-x-ruby"
+names = ["gemfile.lock"]
+
+# ---- Infrastructure ----
+
+[[kind]]
+type = "text/x-terraform"
+words = "Terraform file"
+endings = ["tf", "tfvars"]
+
+[[kind]]
+type = "text/x-hcl"
+words = "HCL file"
+endings = ["hcl", "nomad"]
+
+[[kind]]
+type = "text/x-nix"
+words = "Nix expression source"
+endings = ["nix"]
+
+[[kind]]
+type = "text/x-puppet"
+words = "Puppet manifest source"
+endings = ["pp"]
+
+[[kind]]
+type = "text/x-bicep"
+words = "Bicep template source"
+endings = ["bicep"]
+
+[[kind]]
+type = "text/x-rego"
+words = "Rego policy source"
+endings = ["rego"]
+
+# ---- C and its family ----
+
+[[kind]]
+type = "text/x-csrc"
+words = "C source"
+also = ["text/x-c"]
+icon = "text-x-csrc"
+endings = ["c"]
+
+[[kind]]
+type = "text/x-chdr"
+words = "C header"
+icon = "text-x-chdr"
+endings = ["h"]
+
+[[kind]]
+type = "text/x-c++src"
+words = "C++ source"
+icon = "text-x-c++src"
+endings = ["cpp", "cc", "cxx", "c++", "cppm", "ixx"]
+
+[[kind]]
+type = "text/x-c++hdr"
+words = "C++ header"
+icon = "text-x-chdr"
+endings = ["hpp", "hh", "hxx", "h++", "ipp", "tpp"]
+
+[[kind]]
+type = "text/x-objcsrc"
+words = "Objective-C source"
+also = ["text/x-objective-c"]
+icon = "text-x-csrc"
+endings = ["m"]
+
+[[kind]]
+type = "text/x-objc++src"
+words = "Objective-C++ source"
+icon = "text-x-c++src"
+endings = ["mm"]
+
+[[kind]]
+type = "text/x-cuda"
+words = "CUDA source"
+parent = "text/x-c++src"
+endings = ["cu", "cuh"]
+
+[[kind]]
+type = "text/x-opencl-src"
+words = "OpenCL source"
+icon = "text-x-csrc"
+endings = ["cl"]
+
+[[kind]]
+type = "text/x-arduino"
+words = "Arduino sketch source"
+icon = "text-x-c++src"
+parent = "text/x-c++src"
+endings = ["ino", "pde"]
+
+# ---- Widely used languages ----
+
+[[kind]]
+type = "text/x-rust"
+words = "Rust source"
+also = ["text/rust"]
+icon = "text-x-rust"
+endings = ["rs"]
+
+[[kind]]
+type = "text/x-go"
+words = "Go source"
+also = ["text/x-golang"]
+icon = "text-x-go"
+endings = ["go"]
+
+[[kind]]
+type = "text/x-java"
+words = "Java source"
+also = ["text/x-java-source"]
+icon = "text-x-java"
+endings = ["java"]
+
+[[kind]]
+type = "text/x-kotlin"
+words = "Kotlin source"
+icon = "text-x-kotlin"
+endings = ["kt", "kts"]
+
+[[kind]]
+type = "text/x-swift"
+words = "Swift source"
+icon = "text-x-swift"
+endings = ["swift"]
+
+[[kind]]
+type = "text/x-typescript"
+words = "TypeScript file"
+also = ["application/typescript", "application/x-typescript"]
+icon = "text-x-typescript"
+endings = ["ts", "mts", "cts", "tsx"]
+
+[[kind]]
+type = "text/x-csharp"
+words = "C# source"
+endings = ["cs", "csx"]
+
+[[kind]]
+type = "text/x-fsharp"
+words = "F# source"
+endings = ["fs", "fsi", "fsx"]
+
+[[kind]]
+type = "text/x-vb"
+words = "Visual Basic source"
+endings = ["vb", "bas", "frm"]
+
+[[kind]]
+type = "application/vnd.dart"
+words = "Dart source"
+also = ["text/x-dart"]
+endings = ["dart"]
+
+[[kind]]
+type = "text/x-scala"
+words = "Scala source"
+endings = ["scala", "sc"]
+
+[[kind]]
+type = "text/x-groovy"
+words = "Groovy source"
+endings = ["groovy", "gvy"]
+
+[[kind]]
+type = "text/x-zig"
+words = "Zig source"
+endings = ["zig", "zon"]
+
+[[kind]]
+type = "text/x-nim"
+words = "Nim source"
+endings = ["nim", "nims", "nimble"]
+
+[[kind]]
+type = "text/x-crystal"
+words = "Crystal source"
+endings = ["cr"]
+
+[[kind]]
+type = "text/x-dsrc"
+words = "D source"
+endings = ["d", "di"]
+
+[[kind]]
+type = "text/x-vala"
+words = "Vala source"
+endings = ["vala", "vapi"]
+
+[[kind]]
+type = "text/x-cython"
+words = "Cython source"
+icon = "text-x-python"
+endings = ["pyx", "pxi"]
+
+[[kind]]
+type = "text/x-rsrc"
+words = "R script"
+also = ["text/x-r"]
+endings = ["r"]
+
+[[kind]]
+type = "text/x-julia"
+words = "Julia source"
+endings = ["jl"]
+
+[[kind]]
+type = "text/x-gdscript"
+words = "Godot script"
+endings = ["gd"]
+
+[[kind]]
+type = "text/x-haxe"
+words = "Haxe source"
+endings = ["hx", "hxml"]
+
+[[kind]]
+type = "text/x-actionscript"
+words = "ActionScript source"
+endings = ["as"]
+
+[[kind]]
+type = "text/coffeescript"
+words = "CoffeeScript source"
+icon = "text-x-javascript"
+endings = ["coffee", "litcoffee"]
+
+[[kind]]
+type = "text/x-gleam"
+words = "Gleam source"
+endings = ["gleam"]
+
+[[kind]]
+type = "text/x-apex"
+words = "Apex source"
+endings = ["apex", "trigger"]
+
+[[kind]]
+type = "text/x-abap"
+words = "ABAP source"
+endings = ["abap"]
+
+# ---- Functional and logic languages ----
+
+[[kind]]
+type = "text/x-haskell"
+words = "Haskell source"
+endings = ["hs", "lhs"]
+
+[[kind]]
+type = "text/x-ocaml"
+words = "OCaml source"
+endings = ["ml", "mli"]
+
+[[kind]]
+type = "text/x-sml"
+words = "Standard ML source"
+endings = ["sml"]
+
+[[kind]]
+type = "text/x-erlang"
+words = "Erlang source"
+endings = ["erl", "hrl"]
+
+[[kind]]
+type = "text/x-elixir"
+words = "Elixir source"
+endings = ["ex", "exs"]
+
+[[kind]]
+type = "text/x-elm"
+words = "Elm source"
+endings = ["elm"]
+
+[[kind]]
+type = "text/x-purescript"
+words = "PureScript source"
+endings = ["purs"]
+
+[[kind]]
+type = "text/x-reasonml"
+words = "Reason source"
+endings = ["re", "rei"]
+
+[[kind]]
+type = "text/x-clojure"
+words = "Clojure source"
+endings = ["clj", "cljs", "cljc"]
+
+[[kind]]
+type = "text/x-common-lisp"
+words = "Common Lisp source"
+endings = ["lisp", "lsp", "asd"]
+
+[[kind]]
+type = "text/x-scheme"
+words = "Scheme source"
+endings = ["scm", "ss", "sld"]
+
+[[kind]]
+type = "text/x-racket"
+words = "Racket source"
+endings = ["rkt"]
+
+[[kind]]
+type = "text/x-emacs-lisp"
+words = "Emacs Lisp source"
+endings = ["el"]
+names = [".emacs"]
+
+[[kind]]
+type = "text/x-prolog"
+words = "Prolog source"
+endings = ["prolog"]
+
+[[kind]]
+type = "text/x-agda"
+words = "Agda source"
+endings = ["agda", "lagda"]
+
+[[kind]]
+type = "text/x-idris"
+words = "Idris source"
+endings = ["idr", "ipkg"]
+
+[[kind]]
+type = "text/x-lean"
+words = "Lean source"
+endings = ["lean"]
+
+[[kind]]
+type = "text/x-tlaplus"
+words = "TLA+ specification source"
+endings = ["tla"]
+
+# ---- Older and rarer languages ----
+
+[[kind]]
+type = "text/x-asm"
+words = "Assembly source"
+endings = ["asm", "s", "nasm"]
+
+[[kind]]
+type = "text/x-llvm"
+words = "LLVM assembly source"
+endings = ["ll"]
+
+[[kind]]
+type = "text/wat"
+words = "WebAssembly text source"
+also = ["text/x-wat"]
+endings = ["wat", "wast"]
+
+[[kind]]
+type = "text/x-fortran"
+words = "Fortran source"
+endings = ["f90", "f95", "f03", "f08", "f", "for", "f77"]
+
+[[kind]]
+type = "text/x-pascal"
+words = "Pascal source"
+endings = ["pas", "lpr", "dpr"]
+
+[[kind]]
+type = "text/x-delphi-form"
+words = "Delphi form file"
+endings = ["dfm", "lfm"]
+
+[[kind]]
+type = "text/x-adasrc"
+words = "Ada source"
+endings = ["adb", "ads", "ada"]
+
+[[kind]]
+type = "text/x-cobol"
+words = "COBOL source"
+endings = ["cob", "cbl", "cpy"]
+
+[[kind]]
+type = "text/x-forth"
+words = "Forth source"
+endings = ["fth", "4th", "forth"]
+
+[[kind]]
+type = "text/x-stsrc"
+words = "Smalltalk source"
+endings = ["st"]
+
+[[kind]]
+type = "text/x-raku"
+words = "Raku source"
+endings = ["raku", "rakumod", "rakutest", "p6"]
+
+# ---- Scripts of other programs and systems ----
+
+[[kind]]
+type = "text/x-powershell"
+words = "PowerShell script"
+also = ["application/x-powershell"]
+icon = "text-x-script"
+endings = ["ps1", "psm1", "psd1"]
+
+[[kind]]
+type = "text/vbscript"
+words = "VBScript script"
+also = ["application/x-vbscript"]
+icon = "text-x-script"
+endings = ["vbs"]
+
+[[kind]]
+type = "text/x-applescript"
+words = "AppleScript script"
+icon = "text-x-script"
+endings = ["applescript"]
+
+[[kind]]
+type = "text/x-autohotkey"
+words = "AutoHotkey script"
+icon = "text-x-script"
+endings = ["ahk"]
+
+[[kind]]
+type = "text/x-autoit"
+words = "AutoIt script"
+icon = "text-x-script"
+endings = ["au3"]
+
+[[kind]]
+type = "text/x-vim"
+words = "Vim script"
+icon = "text-x-script"
+endings = ["vim"]
+
+[[kind]]
+type = "text/x-nsis"
+words = "Installer script (NSIS)"
+icon = "text-x-script"
+endings = ["nsi", "nsh"]
+
+[[kind]]
+type = "text/x-inno-setup"
+words = "Inno Setup script"
+icon = "text-x-script"
+endings = ["iss"]
+
+[[kind]]
+type = "text/x-gnuplot"
+words = "Gnuplot script"
+icon = "text-x-script"
+endings = ["gnuplot", "gpi"]
+
+[[kind]]
+type = "text/x-gherkin"
+words = "Gherkin test file"
+icon = "text-x-script"
+endings = ["feature"]
+
+[[kind]]
+type = "text/x-robot"
+words = "Robot Framework test file"
+icon = "text-x-script"
+endings = ["robot"]
+
+# ---- Statistics and numeric programs ----
+
+[[kind]]
+type = "text/x-sas"
+words = "SAS program source"
+endings = ["sas"]
+
+[[kind]]
+type = "text/x-stata-do"
+words = "Stata script"
+icon = "text-x-script"
+endings = ["do", "ado"]
+
+[[kind]]
+type = "text/x-spss-syntax"
+words = "SPSS syntax file"
+endings = ["sps"]
+
+[[kind]]
+type = "text/x-stan"
+words = "Stan model source"
+endings = ["stan"]
+
+[[kind]]
+type = "text/x-scilab"
+words = "Scilab script"
+endings = ["sce", "sci"]
+
+[[kind]]
+type = "text/x-gams"
+words = "GAMS model source"
+endings = ["gms"]
+
+[[kind]]
+type = "application/vnd.wolfram.mathematica.package"
+words = "Wolfram Language source"
+endings = ["wl", "wls"]
+
+# ---- Shaders and hardware ----
+
+[[kind]]
+type = "text/x-glsl"
+words = "GLSL shader source"
+endings = ["glsl", "vert", "frag", "geom", "tesc", "tese"]
+
+[[kind]]
+type = "text/x-hlsl"
+words = "HLSL shader source"
+endings = ["hlsl", "fx"]
+
+[[kind]]
+type = "text/wgsl"
+words = "WGSL shader source"
+endings = ["wgsl"]
+
+[[kind]]
+type = "text/x-metal"
+words = "Metal shader source"
+endings = ["metal"]
+
+[[kind]]
+type = "text/x-verilog"
+words = "Verilog source"
+endings = ["v", "vh"]
+
+[[kind]]
+type = "text/x-systemverilog"
+words = "SystemVerilog source"
+endings = ["sv", "svh"]
+
+[[kind]]
+type = "text/x-vhdl"
+words = "VHDL source"
+endings = ["vhdl"]
+
+[[kind]]
+type = "text/x-solidity"
+words = "Solidity contract source"
+endings = ["sol"]
+
+[[kind]]
+type = "text/x-vyper"
+words = "Vyper contract source"
+endings = ["vy"]
+
+# ---- Descriptions of interfaces and grammars ----
+
+[[kind]]
+type = "text/x-protobuf"
+words = "Protocol Buffers source"
+endings = ["proto"]
+
+[[kind]]
+type = "text/x-thrift"
+words = "Thrift interface source"
+endings = ["thrift"]
+
+[[kind]]
+type = "text/x-capnp"
+words = "Cap'n Proto schema source"
+endings = ["capnp"]
+
+[[kind]]
+type = "text/x-flatbuffers"
+words = "FlatBuffers schema source"
+endings = ["fbs"]
+
+[[kind]]
+type = "text/x-yacc"
+words = "Yacc grammar source"
+endings = ["y", "yy"]
+
+[[kind]]
+type = "text/x-lex"
+words = "Lex scanner source"
+endings = ["l", "lex"]
+
+[[kind]]
+type = "text/x-antlr"
+words = "ANTLR grammar source"
+endings = ["g4"]
+
+[[kind]]
+type = "text/x-ebnf"
+words = "EBNF grammar file"
+endings = ["ebnf"]

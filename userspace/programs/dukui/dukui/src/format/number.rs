@@ -189,18 +189,26 @@ const SIZE_UNITS: [&str; 6] = ["byte", "kilobyte", "megabyte", "gigabyte", "tera
 /// language's messages.
 #[must_use]
 pub fn bytes(count: u64) -> Text {
-    // A size has at most 20 digits, so six units hold any of them; the
-    // conversion to a float keeps the 15 digits a size is shown with.
-    let mut scaled = count as f64;
+    // The conversion to a float keeps the 15 digits a size is shown with.
+    let (scaled, unit) = scaled(count as f64, SIZE_UNITS.len());
+    Text::message(format!("dukui-format-size-{}", SIZE_UNITS[unit])).arg("value", scaled)
+}
+
+/// `count` of a unit of data as the decimal unit that keeps it above one:
+/// the number of that unit, and how many thousands up it is, of the `units`
+/// there are.
+pub(super) fn scaled(count: f64, units: usize) -> (f64, usize) {
+    // A size has at most 20 digits, so six units hold any of them.
+    let mut scaled = count;
     let mut unit = 0;
-    while scaled >= 1000.0 && unit + 1 < SIZE_UNITS.len() {
+    while scaled.abs() >= 1000.0 && unit + 1 < units {
         scaled /= 1000.0;
         unit += 1;
     }
     // A size shown as 1.0 after rounding up from 999.95 reads as the next unit.
-    if unit + 1 < SIZE_UNITS.len() && (scaled * 10.0).round() >= 10_000.0 {
+    if unit + 1 < units && (scaled.abs() * 10.0).round() >= 10_000.0 {
         scaled /= 1000.0;
         unit += 1;
     }
-    Text::message(format!("dukui-format-size-{}", SIZE_UNITS[unit])).arg("value", scaled)
+    (scaled, unit)
 }

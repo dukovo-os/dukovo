@@ -1,0 +1,13 @@
+format = 1
+prefix = "minute"
+
+[internal.need]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.read]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
+
+[internal.choose]
+args = [{ name = "value", type = "native" }]
+value = "value"

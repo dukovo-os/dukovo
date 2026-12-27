@@ -1,0 +1,95 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# Text to read
+
+`rich_text(&text)` shows a text to be read: headings, lists, quotes, notes,
+code and tables, as one page. Help, the descriptions in a store and the
+answers of an assistant are such texts. The gallery's page "Text to read" has
+all of it:
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui-gallery/src/pages/reading.rs:reading}}
+```
+
+## The text
+
+A `RichText` is a value: it is cheap to clone, equal when it says the same,
+and goes into a command, a stored model or JSON. It comes from Markdown or
+from a builder:
+
+| Call | What it does |
+| --- | --- |
+| `RichText::from_markdown(source)` | Reads CommonMark with tables, tasks, struck words and notes (`> [!NOTE]`) |
+| `RichText::from_markdown_mapped(source)` | Tells also which lines of the source each block came from |
+| `RichText::builder()` | Begins an empty text to add blocks to |
+| `text.to_markdown()`, `text.to_html()`, `text.to_plain()` | Writes it |
+| `text.outline()` | Its headings, each with the name that a link to it has |
+
+Reading never fails. HTML in the source stays text and never runs; only the
+tags `<b>`, `<strong>`, `<i>`, `<em>`, `<s>`, `<del>`, `<u>`, `<ins>`,
+`<code>`, `<kbd>`, `<br>` and `<span class="ok">` with the name of a color,
+all without other attributes, are styles. What was read and is written as
+Markdown again reads as the same text.
+
+A text of 10 MB takes a while to read: read it in a task, never in `run`.
+
+## The page
+
+The page scrolls itself where its room has an end, and lays out only what is
+in view. In a `scroll(..)` it is as tall as all of its text.
+
+| Method | What it adds |
+| --- | --- |
+| `.measure(..)` | How wide the lines are: at most 75 characters, at the start side or in the middle, or as wide as the room |
+| `.on_link(make)` | The command for a link, where the app opens it itself |
+| `.pictures(from)` | Where the pictures are: `Pictures::in_assets("help")` or `Pictures::in_folder(path)` |
+| `.remote_pictures(RemotePictures::Ask)` | A button that loads the pictures of this text that are on the web |
+| `.code_colors(parts)` | The colors of code, as `CodeColors` of `dukui-code` gives them |
+| `.find(&find)` | The places a `Find` found, and the chosen one brought into sight |
+| `.scroll_to(anchor)` | The heading to show at the top, as for a page that opens at one |
+| `.on_place(make)` | The command that tells the app under which heading the person reads |
+
+A list of headings goes to the one that the person picks with
+`cx.reveal("guide", heading.block())`, where `"guide"` is the text's `.id(..)`.
+It works in a `scroll(..)` too, and again for the heading picked last.
+
+A link for which the app has no command scrolls to its heading when it is one
+of the text (`#maps-on-your-computer`). One to a page (`https`, `http`) or to
+mail (`mailto`) opens in the person's own program for it, and a tip and the
+screen reader say its address, without what could make it pass for another.
+Every other link leads nowhere, and its words are words.
+
+A text of someone the person does not know, such as a review, is shown with
+`text.basic()`: its paragraphs, lists, strong words and links are left, and
+nothing in it can pass for a part of the app. Give it a room that has an end,
+or cut it before: in a `scroll(..)` all of a text is laid out.
+
+A picture that is not there, and one of the web, shows its description. No
+address in a text leads out of the folder that the app named. A picture from
+the web tells its server who reads and when, so none is asked for unless the
+app offers it and the person presses the button. DukUI cannot load one from
+the web yet, which the button says.
+
+Each paragraph reads the way of its own first letter, so English in an Arabic
+page has its full stop at the right end, and an Arabic quote in an English
+page has its bar at the right. Code always reads from the left.
+
+Code and tables that are wider than the page scroll sideways by themselves:
+with a touchpad, with the bar under them, and with Left and Right while the
+keyboard is on a link or a button in them.
+
+On paper (`print::View`) a text goes on from page to page between its lines,
+and the PDF has its headings, lists and tables.
+
+The person chooses words across all blocks with the pointer, with Shift and
+the arrows, and with Ctrl+A. Ctrl+C copies them at once as plain text, as
+Markdown and as HTML, so each program takes the one it reads best. Tab goes
+from link to link, and Enter follows the link. Of a table the cells that are
+chosen are copied. When the app shows a changed text, what is chosen and what
+is in view stay where the two agree.
+
+The screen reader is told of headings with their levels, of items with their
+places in their lists, of tables, notes, code and links, for what is in view.

@@ -22,6 +22,7 @@ use std::io;
 use std::os::fd::{IntoRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
+use std::ptr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -593,6 +594,42 @@ pub fn set_limit(resource: libc::c_int, soft: u64, hard: u64) -> io::Result<()> 
     Ok(())
 }
 
+/// The times of setitimer(2), as sys/time.h has them.
+#[repr(C)]
+struct Interval {
+    every: libc::timeval,
+    first: libc::timeval,
+}
+
+/// sys/time.h's timer of the time that the process has a processor, which
+/// sends SIGPROF.
+const ITIMER_PROF: libc::c_int = 2;
+
+// SAFETY: this is the C library's function as sys/time.h declares it, in
+// glibc and in mlibc alike; the libc crate names it only for Linux.
+unsafe extern "C" {
+    fn setitimer(which: libc::c_int, new: *const Interval, old: *mut Interval) -> libc::c_int;
+}
+
+/// Has the system end this process once it has had a processor for `time`
+/// from now on, at least a microsecond: with SIGPROF, unless that is handled.
+/// Radix keeps RLIMIT_CPU for programs to read and holds nobody to it
+/// (radix-posix(7)).
+///
+/// # Errors
+///
+/// EINVAL for a time that the system cannot count.
+pub fn end_after(time: Duration) -> io::Result<()> {
+    // A time of nothing would set no timer.
+    let time = time.max(Duration::from_micros(1));
+    let seconds = time.as_secs().try_into().map_err(|_| io::ErrorKind::InvalidInput)?;
+    let first = libc::timeval { tv_sec: seconds, tv_usec: time.subsec_micros().into() };
+    let new = Interval { every: libc::timeval { tv_sec: 0, tv_usec: 0 }, first };
+    // SAFETY: setitimer reads the times it is given, and none are asked for.
+    checked(unsafe { setitimer(ITIMER_PROF, &raw const new, ptr::null_mut()) })?;
+    Ok(())
+}
+
 /// Whose use of the machine [`usage`] counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UsageOf {
@@ -814,24 +851,46 @@ pub fn fault() -> ! {
 #[cfg(test)]
 mod tests {
     use super::{
-        CPU_SET_BITS, Policy, UsageOf, Who, allowed_cpus, current_umask, euid, fork, kill, limit,
-        priority, set_allowed_cpus, set_env, set_limit, set_policy, set_priority, set_thread_name,
-        thread_count, thread_name, try_wait, uid, usage, wait_with, with_umask,
+        CPU_SET_BITS, Policy, UsageOf, Who, allowed_cpus, current_umask, end_after, euid, fork,
+        kill, limit, priority, set_allowed_cpus, set_env, set_limit, set_policy, set_priority,
+        set_thread_name, thread_count, thread_name, try_wait, uid, usage, wait_with, with_umask,
     };
     use std::ffi::OsStr;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn time_on_a_cpu_counts_in_the_usage() {
         let before = usage(UsageOf::Process).unwrap();
         let spent = |now: super::Usage| (now.user + now.system) - (before.user + before.system);
-        let started = std::time::Instant::now();
-        while spent(usage(UsageOf::Process).unwrap()) < std::time::Duration::from_millis(10) {
+        let started = Instant::now();
+        while spent(usage(UsageOf::Process).unwrap()) < Duration::from_millis(10) {
             assert!(started.elapsed().as_secs() < 30, "no time on a CPU was counted");
             std::hint::black_box((0..1000u64).sum::<u64>());
         }
         assert!(usage(UsageOf::Children).is_ok());
+    }
+
+    /// Set for the process that [`a_process_ends_after_its_time`] starts.
+    const APART: &str = "SYSAPI_TEST_END_AFTER";
+
+    #[test]
+    fn a_process_ends_after_its_time() {
+        if std::env::var_os(APART).is_some() {
+            end_after(Duration::from_millis(20)).unwrap();
+            let started = Instant::now();
+            while started.elapsed().as_secs() < 30 {
+                std::hint::black_box((0..1000u64).sum::<u64>());
+            }
+            return;
+        }
+        let ended = Command::new(std::env::current_exe().unwrap())
+            .args(["process::tests::a_process_ends_after_its_time", "--exact"])
+            .env(APART, "1")
+            .output()
+            .unwrap();
+        assert_eq!(ended.status.signal(), Some(libc::SIGPROF));
     }
 
     /// The calling thread's policy, as sched_getscheduler(2) gives it.

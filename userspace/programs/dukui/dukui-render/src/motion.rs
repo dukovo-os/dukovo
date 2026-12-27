@@ -394,6 +394,7 @@ pub struct Sample {
 pub struct Moving {
     motion: Motion,
     start: Option<u64>,
+    delay: u64,
     from: f64,
     velocity: f64,
     target: f64,
@@ -412,7 +413,7 @@ impl Moving {
             Motion::Coast(coast) => from + coast.distance(velocity),
             _ => target,
         };
-        Moving { motion, start: None, from, velocity, target, settle }
+        Moving { motion, start: None, delay: 0, from, velocity, target, settle }
     }
 
     /// A property at rest at `value`.
@@ -431,6 +432,19 @@ impl Moving {
     #[must_use]
     pub fn with_settle(self, settle: f64) -> Moving {
         Moving { settle, ..self }
+    }
+
+    /// It, starting `delay` nanoseconds after the time [`start_at`](Moving::start_at) is given:
+    /// until then it stays where it starts from.
+    #[must_use]
+    pub fn with_delay(self, delay: u64) -> Moving {
+        Moving { delay, ..self }
+    }
+
+    /// It, before any frame drew it.
+    #[must_use]
+    pub fn not_started(self) -> Moving {
+        Moving { start: None, ..self }
     }
 
     /// The same motion `by` further on, from its start to its target.
@@ -457,10 +471,11 @@ impl Moving {
         self.start
     }
 
-    /// Sets the start time, in nanoseconds, to that of the first frame that draws the motion. A
-    /// motion that has started keeps its start, so a second call does nothing.
+    /// Sets the start time, in nanoseconds, to that of the first frame that draws the motion, or
+    /// to its delay after it. A motion that has started keeps its start, so a second call does
+    /// nothing.
     pub fn start_at(&mut self, time: u64) {
-        self.start.get_or_insert(time);
+        self.start.get_or_insert(time.saturating_add(self.delay));
     }
 
     /// The motion at `time`, in nanoseconds on the same clock as the start.
@@ -951,6 +966,18 @@ mod tests {
         let rest = nearer.sample(300 * FRAME);
         assert!(rest.settled);
         assert_eq!(rest.value, 0.0);
+    }
+
+    #[test]
+    fn a_delayed_motion_stays_where_it_starts_until_its_time_comes() {
+        for motion in [Motion::Medium, Motion::spring(0.3, 0.8)] {
+            let mut moving = Moving::new(motion, 100.0, 0.0, 0.0, 0.5).with_delay(3 * FRAME);
+            moving.start_at(FRAME);
+            let waits = moving.sample(4 * FRAME);
+            assert_eq!((waits.value, waits.settled), (100.0, false));
+            assert!(moving.sample(6 * FRAME).value < 100.0);
+            assert!(moving.sample(100 * FRAME).settled);
+        }
     }
 
     #[test]

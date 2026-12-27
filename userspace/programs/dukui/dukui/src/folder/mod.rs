@@ -28,7 +28,7 @@ use crate::keymap::written as shortcut;
 use crate::encoding::{Out, Value};
 use crate::stored::encode::Tree;
 
-pub use check::{Environment, check_group};
+pub use check::{Environment, check_group, is_of_a_test};
 pub use write::{OtherFile, render};
 
 /// The version of the folder's format, written as `format` at the top

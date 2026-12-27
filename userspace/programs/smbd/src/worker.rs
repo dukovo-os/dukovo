@@ -145,9 +145,15 @@ impl Catalog {
     }
 }
 
-/// The shares in shares.toml; none when it is not there or cannot be
-/// read, which the log says.
+/// The shares in shares.toml that SMB is to serve; none when it is not there
+/// or cannot be read, which the log says.
 pub fn read_shares() -> Shares {
+    let mut all = shares_in_file();
+    all.shares.retain(|share| share.smb);
+    all
+}
+
+fn shares_in_file() -> Shares {
     match fs::read_to_string(shares::PATH) {
         Ok(text) => shares::from_toml(&text).unwrap_or_else(|err| {
             eprintln!("smbd: {}: {err}; no shares until it is mended", shares::PATH);

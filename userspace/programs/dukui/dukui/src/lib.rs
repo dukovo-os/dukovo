@@ -54,6 +54,7 @@ mod bar;
 mod carried;
 mod chain;
 mod changed;
+pub mod chart;
 mod chooser;
 pub mod clipboard;
 pub mod collate;
@@ -73,13 +74,17 @@ mod element;
 mod emoji;
 mod encoding;
 mod error;
+mod feed;
 pub mod feedback;
 mod file;
 mod find_window;
 #[doc(hidden)]
 pub mod folder;
 pub mod format;
+mod game;
+mod game_keys;
 pub mod gates;
+mod gesture;
 mod global_shortcuts;
 pub mod gpu;
 mod holders;
@@ -112,6 +117,7 @@ mod origin;
 pub mod outbound;
 pub mod par;
 mod part;
+pub mod pdf;
 mod permission;
 mod pool;
 mod popover;
@@ -119,11 +125,15 @@ mod power;
 pub mod prelude;
 #[cfg(feature = "preview")]
 mod preview;
+pub mod print;
 mod query;
+mod quoted;
+mod random;
 mod reconcile;
 pub mod recording;
 pub mod render;
 mod restore;
+pub mod rich;
 mod rng;
 mod runtime;
 #[cfg(feature = "testing")]
@@ -131,10 +141,11 @@ mod sdk_files;
 mod secret;
 #[cfg(any(test, feature = "shell"))]
 pub mod shell;
+mod shows;
 mod sign_in;
 mod sorted;
 mod standard;
-mod stored;
+pub mod stored;
 pub mod style;
 pub mod subscription;
 pub mod system;
@@ -164,8 +175,9 @@ macro_rules! __preview_test {
 pub mod __private {
     pub use crate::actions::Answer;
     pub use crate::command::{
-        BridgeArg, CommandField, Keyed, KeyedMake, Number, Route, clone_field, debug_field,
-        eq_field, fill_value, float_range, in_range, no_args, no_value_field,
+        BridgeArg, CommandField, Keyed, KeyedMake, Number, OfHolder, OfModel, Route, Used,
+        clone_field, debug_field, eq_field, fill_value, float_range, in_range, no_args,
+        no_value_field,
     };
     pub use crate::controls::{command_bar_of, form, section, status_bar_of};
     pub use crate::encoding::{In, Out, Value, read_newtype};
@@ -181,9 +193,9 @@ pub mod __private {
         pub use serde;
         pub use toml::Table;
 
-        pub use crate::stored::{Fields, deserialize, migrate, serialize};
+        pub use crate::stored::{Fields, deserialize, migrate, next_in_place, serialize};
     }
-    pub use crate::text::{Chosen, Probe, Readable, TextArg, Unchosen, Unreadable};
+    pub use crate::text::{Chosen, Named, Probe, Readable, TextArg, Unchosen, Unreadable};
 }
 
 pub use actions::ActsOn;
@@ -195,46 +207,74 @@ pub use chooser::{FileRequest, FolderRequest, OpenAnswer, OpenMany, OpenOne, Sav
 pub use collection::{
     Activate, BrowserColumn, ChildrenMethod, ColumnBrowser, ColumnLayout, GridColumns, GridFlow,
     GridList, IntoItems, IntoSections, IntoTreeChildren, Items, ItemsMethod, List, MOST_SORTS,
-    MarkKind, Move, Place, RowEdit, RowState, ScrollMark, SectionsMethod, Selecting, Selection,
-    SelectionChange, Sort, Sorts, Table, TableColumn, Tree, TreeAnswer, TreeChildren, Visible,
-    browser_column, column_browser, grid_list, list, row_edit, table, table_column, table_copy,
-    tree,
+    MarkKind, Move, Need, Paged, PagedList, PagedTable, Place, Ranges, RowEdit, RowState,
+    ScrollMark, SectionsMethod, Selecting, Selection, SelectionChange, Sort, Sorts, Table,
+    TableColumn, Tree, TreeAnswer, TreeChildren, TreeTable, Visible, browser_column,
+    column_browser, grid_list, list, paged_list, paged_table, row_edit, table, table_column,
+    table_copy, tree,
 };
 pub use command::{Attributes, CommandState, Commands, ModelCommands, NewId, SetsValue, Uses};
 pub use component::{Component, Declare};
 pub use controls::menu;
 pub use controls::{
-    Avatar, AvatarStack, Bar, Button, Calendar, Canvas, CanvasCx, CanvasNode, Card, Choice,
-    CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Link, Mark, Meter, NextKeys, NumberField,
-    Picture, Presence, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, Toggle,
-    TokenField, TokenLook, Words, avatar, avatar_stack, button, calendar, canvas, card, choice,
-    choices, combo_field, double_tap_at, image, keys_label, link, meter, next_keys, number_field,
-    password_field, pen_gesture, progress, search_field, slider, status_page, stepper, swatch,
-    text, text_area, text_editor, text_field, toggle, token_field,
+    Avatar, AvatarStack, Badge, BadgeTone, Bar, Button, Calendar, Canvas, CanvasCx, CanvasGesture,
+    CanvasNode, Card, Choice, CursorShape, Editor, Field, Fit, Job, JobState, KeyField, KeysLabel,
+    Link, Mark, Meter, NextKeys, NumberField, Pace, Picture, Presence, RangeSlider, Rating,
+    RatingShown, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, TimeRuler, Toggle,
+    TokenField, TokenLook, Words, avatar, avatar_stack, badge, button, calendar, canvas, card,
+    choice, choices, combo_field, double_tap_at, facts, form_row, image, key_field, keys_label,
+    labeled, link, meter, next_keys, number_field, password_field, pen_gesture, progress,
+    range_slider, rating, rating_shown, search_field, slider, status_page, stepper, swatch, text,
+    text_area, text_editor, text_field, toggle, token_field,
 };
 pub use controls::{
-    CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, Page, Tab,
-    breadcrumb, disclosure, info_bar, nav_group, nav_item, nav_pane, nav_pane_within, nav_section,
-    pages, tab, tabs,
+    CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks,
+    Indent, Severity, code_editor,
 };
+pub use controls::{
+    CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, NavPane,
+    Page, Pages, Tab, breadcrumb, disclosure, divider, info_bar, job_list, job_view, nav_group,
+    nav_item, nav_pane, nav_pane_within, nav_section, pages, tab, tabs, time_ruler,
+};
+pub use controls::{
+    Cover, Facts, Figure, Plate, TextTable, Week, cover, figure, outcomes, plate, text_table, week,
+};
+pub use controls::{
+    DateField, DateRangeField, NotAShortcut, RangeShortcut, Shortcut, ShortcutField, Taken,
+    TimeField, date_field, date_range_field, shortcut_field, time_field,
+};
+pub use controls::{GameCanvas, game_canvas};
+pub use controls::{Groups, InputPattern, Template};
+pub use controls::{Measure, Pictures, RemotePictures, RichTextView, rich_text};
 pub use cx::{Cx, ModelCx, Noting, Recipient, Sending};
 pub use deferred::{Idiom, SizeClass};
-pub use dialog::{Dialog, dialog, task_dialog};
-pub use document::{Edit, EditKind, TextDocument};
+pub use dialog::{Dialog, dialog, sheet, task_dialog};
+pub use document::{
+    Autosave, Doc, DocChange, DocEdit, DocRead, DocState, Document, DocumentError, DocumentReader,
+    DocumentWriter, Edit, EditKind, Loaded, Package, PackageWriter, RecentDocument, StartCommand,
+    StartPage, SystemFile, TextDocument, ToOpen, doc_changes, doc_states, recent_documents,
+};
 pub use dukui_macros::{
     CommandArg, Commands, QueryValue, Reason, Settings, Stored, allow, library, preview, prompts,
     queries, t, test,
 };
-pub use dukui_text::{Numerals, TextAlign, TextStyle, Truncate, Weight};
+pub use dukui_text::{BRAND_FAMILY, Numerals, TextAlign, TextStyle, Truncate, Weight};
 pub use element::{Element, IntoElement, memo};
 pub use error::{Error, Result};
+pub use feed::{Changes, Feed};
 pub use file::{
-    Access, FileChange, FileError, FileErrorKind, FileHandle, FileInfo, FileKind, FileRef,
-    FileToken, Files, READ_MOST, RelativePath,
+    Access, FileChange, FileCheck, FileError, FileErrorKind, FileHandle, FileInfo, FileKind,
+    FileMistake, FileRef, FileSaving, FileToken, Files, NeverSaved, NotChecked, NotSaved,
+    READ_MOST, RelativePath, SavedAsAdministrator,
 };
+pub use game_keys::GameKeys;
+pub use gesture::{Gesture, LongPress, Pan, Panned, long_press, long_press_at, pan};
 pub use icon::icon;
 pub use keys::{Iter as KeysIter, Keys};
-pub use layout::{Adaptive, Pane, Room, Split, adaptive, col, pane, responsive, row, split, wrap};
+pub use layout::{
+    Adaptive, FieldFit, Inset, Pane, Room, Split, adaptive, col, pane, responsive, row, row_ends,
+    split, stack, wrap,
+};
 pub use memory::TrimLevel;
 pub use model::{Model, Read, Shared};
 pub use network::{Connectivity, Network};
@@ -250,12 +290,14 @@ pub use part::{Part, PartCollection, PartElement, PartField, part};
 pub use permission::{
     PermissionKind, PermissionRequest, PermissionState, ReasonedRequest, SettingsPage,
 };
-pub use popover::{PopoverButton, popover_button};
+pub use popover::{PopoverButton, TeachingTip, popover_button, teaching_tip};
 pub use power::{Power, PowerSource, Thermal};
 #[cfg(all(feature = "window", not(target_os = "radix")))]
 #[doc(hidden)]
 pub use preview::native;
 pub use query::{DocumentId, Later, Names, Prompt, Query};
+pub use quoted::Quoted;
+pub use random::Random;
 pub use recording::{Played, Recording};
 pub use restore::Restore;
 pub use secret::Secret;
@@ -263,18 +305,19 @@ pub use secret::Secret;
 /// type derives its traits, with `#[serde(crate = "dukui::serde")]`.
 #[doc(no_inline)]
 pub use serde;
+pub use shows::can_show_windows;
 pub use sign_in::Authentication;
 pub use sorted::{Rebuilding, Sorted};
 pub use standard::{Standard, StandardGroup};
 pub use stored::{Stored, StoredFile, StoredStatus};
 pub use subscription::{
-    Backoff, Connection, Subscription, Subscriptions, at, changed_keys, changes, every, frames,
-    service, watch,
+    Backoff, Connection, Subscription, Subscriptions, after, at, changed_keys, changes, every,
+    frames, service, watch,
 };
 pub use system_event::SystemEvent;
 pub use task::{Priority, Progress, Report, Sender, Spawning, TaskEnd};
 pub use text::{Arg, Reason, Text};
 pub use time::{DateTime, DateTimeError, Frame, FrameTime};
 pub use url::{Url, UrlError};
-pub use widget::{Capitalize, Content, SubmitLabel};
-pub use window::{IntoWindow, Tabbing, Window, WindowId, WindowKey, WindowKind};
+pub use widget::{Capitalize, Content, KeyCode, KeySet, SubmitLabel};
+pub use window::{FirstClick, IntoWindow, Tabbing, Window, WindowId, WindowKey, WindowKind};

@@ -22,6 +22,7 @@ use dukui_platform::Platform;
 
 use super::windows::AppAsk;
 use super::{AppHost, Common, WindowHost};
+use crate::controls::look::Emphasis;
 use crate::controls::own_info_bar;
 use crate::dialog::{Press, own_button};
 use crate::element::{Element, IntoElement, Node};
@@ -41,8 +42,9 @@ const BETWEEN: f64 = 8.0;
 pub(super) enum Told {
     /// Stored files are not being written.
     NotSaved(FileError),
-    /// A damaged file was renamed to this name.
-    SetAside(String),
+    /// A damaged file was renamed to `name`, and the copy of the day before
+    /// has taken its place or the defaults have.
+    SetAside { name: String, yesterday: bool },
     /// The windows of the last run did not open again, since the app quit
     /// while it was opening them.
     NotRestored,
@@ -116,7 +118,9 @@ impl Notices {
                 }
             }
             Notice::Written => self.told.retain(|told| !is_failure(told)),
-            Notice::SetAside(name) => self.told.push(Told::SetAside(name)),
+            Notice::SetAside { name, yesterday } => {
+                self.told.push(Told::SetAside { name, yesterday });
+            }
         }
     }
 
@@ -194,7 +198,7 @@ impl WindowHost {
     fn update_bar(&self) -> Option<Element<()>> {
         let app = self.dock.updated.as_ref()?;
         let button = |label: &'static str, answer| {
-            own_button::<()>(Text::message(label), Press::Notice(answer), false)
+            own_button::<()>(Text::message(label), Press::Notice(answer), Emphasis::Plain)
         };
         Some(own_info_bar(
             InfoKind::Info,
@@ -211,7 +215,7 @@ impl WindowHost {
     fn told_bar(&self) -> Option<Element<()>> {
         let told = self.dock.notice.as_ref()?;
         let button = |label: &'static str, answer| {
-            own_button::<()>(Text::message(label), Press::Notice(answer), false)
+            own_button::<()>(Text::message(label), Press::Notice(answer), Emphasis::Plain)
         };
         let bar = match told {
             Told::NotSaved(error) => own_info_bar(
@@ -219,9 +223,13 @@ impl WindowHost {
                 Text::message("dukui-notice-not-saved").arg("reason", error.reason()),
                 button("dukui-notice-try-again", Answer::TryAgain),
             ),
-            Told::SetAside(name) => own_info_bar(
+            Told::SetAside { name, yesterday } => own_info_bar(
                 InfoKind::Warning,
-                Text::message("dukui-notice-set-aside").arg("file", name.as_str()),
+                Text::message(match yesterday {
+                    true => "dukui-notice-set-aside-yesterday",
+                    false => "dukui-notice-set-aside",
+                })
+                .arg("file", name.as_str()),
                 button("dukui-notice-seen", Answer::Seen),
             ),
             Told::NotRestored => own_info_bar(

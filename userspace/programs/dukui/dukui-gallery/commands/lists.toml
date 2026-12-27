@@ -1,6 +1,11 @@
 format = 1
 prefix = "lists"
 
+[commands.read]
+description = "Has the load of the programs read, and a line come, each second."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
 [internal.listed]
 args = [{ name = "value", type = "native" }]
 value = "value"
@@ -22,5 +27,15 @@ args = [{ name = "value", type = "keys", of = "u32" }]
 value = "value"
 
 [internal.sort]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.reading]
+
+[internal.need]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.marked]
 args = [{ name = "value", type = "native" }]
 value = "value"

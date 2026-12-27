@@ -13,6 +13,7 @@
 //! typed takes the ending of the file. A `Mixed` file is saved with each
 //! break as the text holds it, so a line typed into one keeps `\n`.
 
+use std::cell::Cell;
 use std::error::Error;
 use std::fmt;
 
@@ -122,6 +123,25 @@ impl fmt::Display for Unencodable {
 
 impl Error for Unencodable {}
 
+thread_local! {
+    /// Whether this thread writes a draft.
+    static FOR_DRAFT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Calls `write`, in which [`TextDocument::encode`] never fails.
+pub(super) fn for_draft<R>(write: impl FnOnce() -> R) -> R {
+    /// Ends it when `write` panics as well.
+    struct Ends;
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            FOR_DRAFT.set(false);
+        }
+    }
+    FOR_DRAFT.set(true);
+    let _ends = Ends;
+    write()
+}
+
 impl TextDocument {
     /// Reads a file's bytes as they are found: by their byte order mark if
     /// they have one, as UTF-8 if they are valid UTF-8, and otherwise as
@@ -168,7 +188,8 @@ impl TextDocument {
     ///
     /// If `encoding` is a legacy one and a character of the document has no
     /// spelling in it, which names the first. UTF-8 and UTF-16 spell every
-    /// character.
+    /// character. A draft that DukUI keeps of the document meanwhile holds
+    /// such a text in UTF-8, so nothing is lost.
     pub fn encode(
         &self,
         encoding: Encoding,
@@ -195,7 +216,10 @@ impl TextDocument {
                     Ok(())
                 })?;
             }
-            Encoding::Legacy(legacy) => self.encode_legacy(legacy, line_ending, &mut bytes)?,
+            Encoding::Legacy(legacy) => match self.encode_legacy(legacy, line_ending, &mut bytes) {
+                Err(_) if FOR_DRAFT.get() => return self.encode(Encoding::Utf8Bom, line_ending),
+                encoded => encoded?,
+            },
         }
         Ok(bytes)
     }

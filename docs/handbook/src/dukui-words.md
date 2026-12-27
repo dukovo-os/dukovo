@@ -29,6 +29,20 @@ A plural is a choice on a number. English uses `one` and `other`, and other lang
 forms, which each translation lists for itself. An exact number such as `[0]` wins over a
 form. DukUI isolates each argument, so a name in another script does not reorder the sentence.
 
+## Marks in a sentence
+
+`<b>` makes words of a message strong and `<i>` stresses them, so each translation marks the
+words of its own sentence:
+
+```ftl
+erase = This erases <b>all</b> of { $disk }.
+```
+
+`text(t!("erase", disk = name))` shows the marks, and a screen reader, a title and a button have
+the words alone. An argument never makes a mark: a disk named `<b>` shows as that. Write
+`{ "<b>" }` where a message is to say it. For headings, lists and links there is
+[text to read](dukui-text.md).
+
 ## Another language
 
 A translation is a folder such as `i18n/de` with the same message IDs.
@@ -38,7 +52,8 @@ A translation is a folder such as `i18n/de` with the same message IDs.
 ```
 
 `dukui::i18n::check()` fails on a message that English no longer has, on arguments that
-differ, and on a broken plural.
+differ, on a broken plural, on a mark that is not closed, and on a message without the marks that
+its English has.
 
 ## The person's own words
 
@@ -67,6 +82,13 @@ Switches panel of the [inspector](dukui-inspector.md).
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/words.rs:test}}
 ```
+
+## In a program with no window
+
+A program with no window, such as an app's command in a terminal, reads a text
+with `Translations::of_person().format_plain(&text)`: in the languages of the
+session's variables (`LANG` and its neighbors), from the bundle that the program
+is in.
 
 ## Troubleshooting
 

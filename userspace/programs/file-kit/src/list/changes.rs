@@ -206,8 +206,8 @@ impl Folder {
     }
 
     fn count_in(&mut self, item: &Item) {
-        if item.hidden && !self.hidden {
-            self.hidden_count += 1;
+        if !self.shows.item(item) {
+            self.hidden_count += usize::from(self.shows.only.shows(item));
             return;
         }
         self.count.add(item);
@@ -215,8 +215,8 @@ impl Folder {
     }
 
     fn count_out(&mut self, item: &Item) {
-        if item.hidden && !self.hidden {
-            self.hidden_count -= 1;
+        if !self.shows.item(item) {
+            self.hidden_count -= usize::from(self.shows.only.shows(item));
             return;
         }
         self.count.take(item);
@@ -231,7 +231,7 @@ impl Folder {
 
     /// What `item` is sorted by; none if it is not shown.
     fn ranked(&self, item: &Item) -> Option<super::Rank> {
-        (self.hidden || !item.hidden).then(|| self.ranking.rank(item))
+        self.shows.item(item).then(|| self.ranking.rank(item))
     }
 
     /// Brings the rows `keys` to their places.
@@ -239,9 +239,9 @@ impl Folder {
         if keys.len() > AT_ONCE {
             return self.sort(cx);
         }
-        let (rows, ranking, hidden) = (&self.rows, &self.ranking, self.hidden);
+        let (rows, ranking, shows) = (&self.rows, &self.ranking, &self.shows);
         self.sorted.update(keys, |key| {
-            let item = rows.get(key).filter(|item| hidden || !item.hidden)?;
+            let item = rows.get(key).filter(|item| shows.item(item))?;
             Some(ranking.rank(item))
         });
     }
@@ -249,9 +249,10 @@ impl Folder {
     /// Makes the order of all rows: at once for few, and else on the pool of
     /// threads, with the rows as they stood until it is there.
     pub(super) fn sort<T: Component>(&mut self, cx: &mut Cx<T>) {
-        let (rows, ranking, hidden) = (self.rows.clone(), self.ranking.clone(), self.hidden);
+        let (rows, ranking) = (self.rows.clone(), self.ranking.clone());
+        let shows = self.shows.clone();
         let rank = move |rows: &super::Rows, key: &Name| {
-            let item = rows.get(key).filter(|item| hidden || !item.hidden)?;
+            let item = rows.get(key).filter(|item| shows.item(item))?;
             Some(ranking.rank(item))
         };
         if rows.len() <= AT_ONCE {

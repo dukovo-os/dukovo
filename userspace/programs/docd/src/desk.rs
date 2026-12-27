@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 
 use file_work::ask::{ITEMS_MAX, OPEN_MAX, Refusal, Work};
 use file_work::plan::{Act, Item, can_lead};
-use file_work::{is_plain, split};
+use file_work::{is_plain, ledger, split};
+
+use crate::who::Who;
 
 /// The number of a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -17,6 +19,9 @@ pub struct Conn(pub u64);
 /// How many folders one connection has looked into at once: a drive that
 /// does not answer keeps a thread each.
 const LOOKS_MAX: usize = 8;
+
+/// The most bytes of an AI client's name.
+const CLIENT_MAX: usize = 200;
 
 /// How many lines in a row that make no sense end a connection.
 const MISTAKES_MAX: u8 = 3;
@@ -32,15 +37,26 @@ pub enum Open {
     Jobs,
     /// What undo and redo would do.
     Back,
-    /// A folder is looked into, or the Trash is listed.
+    /// A folder is looked into, the Trash is listed, or something else that
+    /// a thread does.
     Looks,
+    /// The list of recent files is followed.
+    Recents,
+    /// It is the desktop, and waits for what to start.
+    Desktop,
+    /// The person chooses files for it in this chooser.
+    Chooser(u64),
+    /// It is the window of this chooser.
+    Choosing(u64),
+    /// What is in a file is read.
+    Inside,
 }
 
 /// One connection.
 #[derive(Debug)]
 pub struct Desk {
-    /// The number of the process at the other end.
-    pub program: u32,
+    /// Who is at the other end.
+    pub who: Who,
     /// Whether it said which words it speaks.
     pub greeted: bool,
     mistakes: u8,
@@ -48,9 +64,15 @@ pub struct Desk {
 }
 
 impl Desk {
-    /// The desk of the process `program`.
-    pub fn new(program: u32) -> Desk {
-        Desk { program, greeted: false, mistakes: 0, open: BTreeMap::new() }
+    /// The desk of `who`.
+    pub fn new(who: Who) -> Desk {
+        Desk { who, greeted: false, mistakes: 0, open: BTreeMap::new() }
+    }
+
+    /// The process that a prompt opens for: none for an app, which has no
+    /// work that needs one.
+    pub fn program(&self) -> u32 {
+        self.who.program().unwrap_or_default()
     }
 
     /// Takes that a line made sense, or none. Whether the connection stays.
@@ -105,12 +127,36 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
     let is_act = match &work.act {
         Act::Undo | Act::Empty | Act::Look => false,
         Act::Point(to) => can_lead(to),
+        Act::Share(_) => items.iter().all(|item| work.act.rights(&item.path).is_some()),
+        Act::Pack(pack) => {
+            // All of them go into one archive, which takes nobody's name: a
+            // job that goes on after a power cut knows by an item that is
+            // not free that the archive is whole.
+            let to = items.first().map(|item| &item.to);
+            let goes_there = |item: &Item| item.free && Some(&item.to) == to;
+            (!pack.locked || pack.format.locks()) && items.iter().all(goes_there)
+        }
         _ => true,
     };
+    let has_ledger = work.ledger.is_some();
     let sound = is_act
+        && work.client.as_ref().is_none_or(|name| is_client(name))
         && items.iter().all(|item| is_sound(&work.act, item))
+        && items.iter().filter_map(|item| item.entry.as_ref()).all(|entry| {
+            // One that nobody would write down is a mistake.
+            has_ledger && ledger::is_entry(entry)
+        })
+        && work
+            .ledger
+            .as_ref()
+            .is_none_or(|name| matches!(work.act, Act::Copy | Act::Move) && ledger::is_name(name))
         && (!items.is_empty() || work.items.more);
     if sound { Ok(()) } else { Err(Refusal::Words) }
+}
+
+/// Whether an AI client can go by this name, which stands in a line of a menu.
+fn is_client(name: &str) -> bool {
+    !name.is_empty() && name.len() <= CLIENT_MAX && !name.contains(char::is_control)
 }
 
 fn is_sound(act: &Act, item: &Item) -> bool {
@@ -126,9 +172,13 @@ fn is_sound(act: &Act, item: &Item) -> bool {
             let folder = |path| split(path).map(|(folder, _)| folder);
             to.is_some_and(|to| is_file(to) && folder(to) == folder(&item.path))
         }
-        Act::Copy | Act::Move | Act::Link | Act::MakeFolder | Act::MakeFile => {
-            to.is_some_and(is_file)
-        }
+        Act::Copy
+        | Act::Move
+        | Act::Link
+        | Act::MakeFolder
+        | Act::MakeFile
+        | Act::Pack(_)
+        | Act::Unpack(_) => to.is_some_and(is_file),
         Act::PutBack => to.is_none_or(is_file),
         _ => to.is_none(),
     }
@@ -136,18 +186,61 @@ fn is_sound(act: &Act, item: &Item) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use file_work::archive::{Format, Pack, Unpack};
     use file_work::ask::{ITEMS_MAX, Items, OPEN_MAX, Refusal, Work};
+    use file_work::ledger;
     use file_work::plan::{Act, Item, Rights};
 
-    use super::{Desk, Open, check};
+    use super::{CLIENT_MAX, Desk, Open, check};
+    use crate::who::Who;
 
     fn work(act: Act, items: &[Item]) -> Work {
-        Work { act, items: Items { items: items.to_vec(), more: false }, check: false }
+        let items = Items { items: items.to_vec(), more: false };
+        Work { act, items, check: false, ledger: None, client: None }
+    }
+
+    #[test]
+    fn only_a_copy_or_a_move_has_a_ledger_and_lines_for_it() {
+        let item = |entry: &str| Item { entry: Some(entry.into()), ..Item::going("/a/b", "/c/d") };
+        let work = |act: Act, name: Option<&str>, item: Item| {
+            let ledger = name.map(str::to_owned);
+            check(&Work { ledger, ..work(act, &[item]) })
+        };
+        let photos = Some("photos");
+        assert_eq!(work(Act::Copy, photos, item("one")), Ok(()));
+        assert_eq!(work(Act::Move, photos, Item::going("/a/b", "/c/d")), Ok(()));
+        for refused in [
+            work(Act::Link, photos, item("one")),
+            work(Act::Copy, None, item("one")),
+            work(Act::Copy, Some("../photos"), item("one")),
+            work(Act::Copy, Some(".profile"), item("one")),
+            work(Act::Copy, photos, item("one\ntwo")),
+            work(Act::Copy, photos, item(&"a".repeat(ledger::ENTRY_MAX + 1))),
+        ] {
+            assert_eq!(refused, Err(Refusal::Words));
+        }
+    }
+
+    #[test]
+    fn a_client_goes_by_a_name_that_stands_in_a_line() {
+        let work = |name: &str| {
+            let work = work(Act::Copy, &[Item::going("/a/b", "/c/d")]);
+            check(&Work { client: Some(name.into()), ..work })
+        };
+        assert_eq!(work("Helper of Dana"), Ok(()));
+        for refused in ["", "one\ntwo", &"a".repeat(CLIENT_MAX + 1)] {
+            assert_eq!(work(refused), Err(Refusal::Words));
+        }
+    }
+
+    fn pack(format: Format, locked: bool) -> Act {
+        Act::Pack(Pack { format, locked, password: None, throw: false })
     }
 
     #[test]
     fn work_that_makes_no_sense_is_refused() {
         let (path, to) = (Item::new("/a/b"), Item::going("/a/b", "/c/d"));
+        let free = Item { free: true, ..to.clone() };
         for (act, item) in [
             (Act::Copy, &to),
             (Act::Move, &to),
@@ -158,20 +251,29 @@ mod tests {
             (Act::Trash, &path),
             (Act::Delete, &path),
             (Act::Rights(Rights::default()), &path),
+            (Act::Share([("/a/b".into(), Rights::default())].into()), &path),
             (Act::Point("../e".into()), &path),
             (Act::MakeFolder, &Item::going("", "/a/new")),
             (Act::MakeFile, &Item::going("", "/a/new")),
             (Act::MakeFile, &to),
+            (Act::Unpack(Unpack::default()), &to),
+            (pack(Format::Zip, true), &free),
+            (pack(Format::TarZst, false), &free),
         ] {
             assert_eq!(check(&work(act.clone(), std::slice::from_ref(item))), Ok(()), "{act:?}");
         }
         for (act, item) in [
             (Act::Point(String::new()), &path),
+            (Act::Share([("/a".into(), Rights::default())].into()), &path),
             (Act::Point("/e".into()), &to),
             (Act::Undo, &path),
             (Act::Empty, &path),
             (Act::Look, &path),
             (Act::Copy, &path),
+            (Act::Unpack(Unpack::default()), &path),
+            (pack(Format::Zip, false), &path),
+            (pack(Format::Zip, false), &to),
+            (pack(Format::TarZst, true), &free),
             (Act::Rename, &to),
             (Act::Trash, &to),
             (Act::MakeFolder, &to),
@@ -184,13 +286,15 @@ mod tests {
             assert_eq!(check(&work), Err(Refusal::Words), "{act:?} {item:?}");
         }
         assert_eq!(check(&work(Act::Trash, &[])), Err(Refusal::Words));
+        let apart = [free.clone(), Item { free: true, ..Item::going("/a/e", "/c/e") }];
+        assert_eq!(check(&work(pack(Format::Zip, false), &apart)), Err(Refusal::Words));
         let many = vec![path; ITEMS_MAX + 1];
         assert_eq!(check(&work(Act::Trash, &many)), Err(Refusal::TooLong));
     }
 
     #[test]
     fn a_program_has_so_many_requests_and_mistakes() {
-        let mut desk = Desk::new(1);
+        let mut desk = Desk::new(Who::Person(1));
         for id in 0..OPEN_MAX as u32 {
             assert_eq!(desk.open(id, Open::Jobs), Ok(()));
         }

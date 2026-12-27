@@ -59,6 +59,8 @@ mod cost;
 mod keys;
 mod looks;
 mod mcp_client;
+mod mcp_files;
+mod mcp_games;
 mod panes;
 mod screens;
 mod seeing;
@@ -508,7 +510,7 @@ fn main() -> ExitCode {
         ["poses"] => return quietly(actions::poses()),
         ["notes"] => return quietly(actions::app(false)),
         ["notes", "propose"] => return quietly(actions::app(true)),
-        ["relays", file] => return quietly(actions::relays(Path::new(file))),
+        ["relays", name, file] => return quietly(actions::relays(name, Path::new(file))),
         ["mcp", ref script @ ..] => return quietly(mcp_client::run(script)),
         ["steps"] => steps(false),
         ["steps", "pointer-drawn"] => steps(true),

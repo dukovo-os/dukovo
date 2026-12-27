@@ -4,18 +4,23 @@
 //! Who may use a file: the words of its properties as a mode and an access
 //! list (ADR 0213).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use acl::{Acl, Entry, NO_ID, Tag};
-use file_work::plan::{Item, May, Rights, Step, Whom};
+use file_work::plan::{Item, May, Rights, Whom};
 use file_work::said::Why;
 
+use super::handed::rights_step;
 use super::{At, DEPTH_MAX, Done, Job};
 use crate::files::{Facts, Files, Kind, Lists, NewRights};
 use crate::talk::Talk;
 
 /// The bits that have a program run as its owner or group.
 const AS_OWNER: u32 = 0o6000;
+/// What is made in a folder that closes what is in it: as anywhere else, but
+/// for everybody's part.
+const CLOSED: u32 = 0o750;
 
 impl<F: Files, T: Talk> Job<'_, F, T> {
     pub(super) fn rights_item(&mut self, item: &Item, change: &Rights) -> Done<()> {
@@ -47,9 +52,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         if change.inside && facts.kind == Kind::Folder {
             self.change_inside(from, name, facts, change, depth)?;
         }
+        if change.closes && facts.kind == Kind::Folder {
+            self.close_inside(from, name, facts, depth)?;
+        }
         let lists = self.tried(&path, None, |files| files.lists(&from.folder, name))?;
         let Some(lists) = lists else { return Ok(()) };
-        let rights = changed(facts, &lists, change);
+        let owner = facts.owner.0;
+        let change = if depth == 0 { Cow::Borrowed(change) } else { but_for(owner, change) };
+        let rights = changed(facts, &lists, &change);
+        if has(facts, &lists, &rights) {
+            self.count();
+            return Ok(());
+        }
         self.set_rights(from, name, facts, lists, &rights)
     }
 
@@ -87,6 +101,26 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         Ok(())
     }
 
+    /// Takes what everybody may do from all that lies in the folder `name`,
+    /// but not from what is deeper in there, where nobody comes then.
+    fn close_inside(&mut self, from: &At<F>, name: &str, facts: &Facts, depth: usize) -> Done<()> {
+        let path = from.path_of(name);
+        let Some((inner, _)) = self.enter(from, name, Some(facts.id()))? else { return Ok(()) };
+        let inner = Arc::new(inner);
+        let nothing = Rights { may: vec![(Whom::Others, May::Nothing)], ..Rights::default() };
+        let names = self.tried(&path, None, |files| files.names(&inner.folder))?;
+        for name in names.unwrap_or_default() {
+            let path = inner.path_of(&name);
+            let facts = self.tried(&path, None, |files| files.facts(&inner.folder, &name))?;
+            let Some(Some(facts)) = facts else { continue };
+            let is_open = matches!(facts.kind, Kind::File | Kind::Folder) && facts.mode & 7 != 0;
+            if is_open && facts.id().0 == inner.id.0 {
+                self.change_rights(&inner, &name, &facts, &nothing, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Has `name` have `rights`, and notes those it had, with the `lists`.
     pub(super) fn set_rights(
         &mut self,
@@ -105,15 +139,37 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             return Ok(());
         }
         self.touched.insert(id);
-        let (owner, group) = facts.owner;
-        let Lists { access, inherited } = lists;
         if let Ok(Some(now)) = self.files.facts(&from.folder, name) {
-            let (seen, mode) = (now.seen, facts.mode);
-            self.note(Step::Rights { path, seen, owner, group, mode, access, inherited });
+            self.note(rights_step(path, &Facts { seen: now.seen, ..*facts }, lists));
         }
         self.count();
         Ok(())
     }
+}
+
+/// What `change` is for a file inside of the folder that it was made for,
+/// when the file is `owner`'s: they have what a list says of its owner,
+/// whatever it says of them by name. So their own files stay as they are in a
+/// folder that they are let into or taken out of, and nobody is told that
+/// only they may change them (ADR 1264).
+fn but_for(owner: u32, change: &Rights) -> Cow<'_, Rights> {
+    let theirs = |whom: &Whom| *whom == Whom::Person(owner);
+    let named = change.may.iter().any(|(whom, _)| theirs(whom)) || change.out.iter().any(theirs);
+    if !named || change.owner.is_some_and(|next| next != owner) {
+        return Cow::Borrowed(change);
+    }
+    let mut change = change.clone();
+    change.may.retain(|(whom, _)| !theirs(whom));
+    change.out.retain(|whom| !theirs(whom));
+    Cow::Owned(change)
+}
+
+/// Whether a file has `rights` as it is.
+fn has(facts: &Facts, lists: &Lists, rights: &NewRights) -> bool {
+    rights.owner.is_none_or(|owner| owner == facts.owner.0)
+        && rights.group.is_none_or(|group| group == facts.owner.1)
+        && rights.mode == facts.mode & 0o7777
+        && rights.lists == *lists
 }
 
 /// The rights that `change` makes of those a file has.
@@ -136,7 +192,12 @@ fn changed(facts: &Facts, lists: &Lists, change: &Rights) -> NewRights {
     let inherited = if change.inside && folder && names_people(change) {
         let list = inherited.unwrap_or_else(|| access.base());
         let change = Rights { mode: None, ..change.clone() };
-        Some(changed_list(list, &change, true, true).to_value())
+        let owner = change.owner.unwrap_or(facts.owner.0);
+        handed_on(changed_list(list, &change, true, true), owner).map(|list| list.to_value())
+    } else if change.closes && folder {
+        let mut list = inherited.unwrap_or_else(|| Acl::from_mode(CLOSED));
+        list.set(Entry { tag: Tag::Other, id: NO_ID, perm: 0 });
+        Some(list.to_value())
     } else {
         lists.inherited.clone()
     };
@@ -146,6 +207,20 @@ fn changed(facts: &Facts, lists: &Lists, change: &Rights) -> NewRights {
         mode: high | mode_of(&access),
         lists: Lists { access: (!access.is_base()).then(|| access.to_value()), inherited },
     }
+}
+
+/// The list for what is made in a folder of `owner`'s that has `list` for it
+/// now: none once it is for nobody but them. While it is for others the
+/// owner is named in it, so that what those put there is the owner's to use
+/// too.
+fn handed_on(mut list: Acl, owner: u32) -> Option<Acl> {
+    list.remove(Tag::User, owner);
+    if !list.has_named() {
+        return None;
+    }
+    list.set(Entry { tag: Tag::User, id: owner, perm: 7 });
+    list.set(Entry { tag: Tag::Mask, id: NO_ID, perm: list.calc_mask() });
+    Some(list)
 }
 
 /// Whether `change` is about people or groups that only an access list
@@ -175,6 +250,7 @@ fn changed_list(mut list: Acl, change: &Rights, folder: bool, runs: bool) -> Acl
         let (tag, id) = tag_of(whom);
         let perm = match may {
             May::Nothing => 0,
+            May::Pass => u8::from(folder),
             May::Read => 4 | u8::from(folder || runs),
             May::Change => 6 | u8::from(folder || runs),
         };
@@ -197,7 +273,7 @@ fn changed_list(mut list: Acl, change: &Rights, folder: bool, runs: bool) -> Acl
             list.set(Entry { perm, ..group });
             list.remove(Tag::Mask, NO_ID);
         }
-    } else if !change.may.is_empty() || list.mask().is_none() {
+    } else if change.may.iter().any(|(whom, _)| tag_of(*whom).0.masked()) || list.mask().is_none() {
         list.set(entry(Tag::Mask, NO_ID, list.calc_mask()));
     }
     list
@@ -214,7 +290,7 @@ fn tag_of(whom: Whom) -> (Tag, u32) {
 }
 
 /// The nine bits of the mode that goes with `list`.
-fn mode_of(list: &Acl) -> u32 {
+pub(super) fn mode_of(list: &Acl) -> u32 {
     let perm = |tag| list.get(tag, NO_ID).map_or(0, |entry| u32::from(entry.perm));
     let group = list.mask().map_or_else(|| perm(Tag::GroupObj), u32::from);
     perm(Tag::UserObj) << 6 | group << 3 | perm(Tag::Other)
@@ -225,7 +301,7 @@ mod tests {
     use acl::{Acl, NO_ID, Tag};
     use file_work::plan::{May, Moment, Rights, Seen, Whom};
 
-    use super::changed;
+    use super::{but_for, changed, has};
     use crate::files::{Facts, Kind, Lists, NewRights};
 
     fn facts(kind: Kind, mode: u32) -> Facts {
@@ -252,6 +328,49 @@ mod tests {
         let out = Rights { out: vec![Whom::Person(1001)], ..Rights::default() };
         let taken = changed(&facts(Kind::File, 0o660), &given.lists, &out);
         assert_eq!((taken.mode, taken.lists), (0o640, Lists::default()));
+    }
+
+    #[test]
+    fn what_others_put_into_a_folder_of_mine_is_mine_to_use_too() {
+        let share = |may| Rights { may, inside: true, ..Rights::default() };
+        let folder = facts(Kind::Folder, 0o700);
+        let dana = share(vec![(Whom::Person(1001), May::Change)]);
+        let given = changed(&folder, &Lists::default(), &dana);
+        let inherited = Acl::from_value(given.lists.inherited.as_ref().unwrap()).unwrap();
+        for person in [1000, 1001] {
+            assert_eq!(inherited.get(Tag::User, person).map(|entry| entry.perm), Some(7));
+        }
+        assert!(list(&given).get(Tag::User, 1000).is_none(), "the owner has the folder anyway");
+        let out = Rights { out: vec![Whom::Person(1001)], ..share(Vec::new()) };
+        let taken = changed(&facts(Kind::Folder, given.mode), &given.lists, &out);
+        assert_eq!((taken.mode, taken.lists), (0o700, Lists::default()));
+    }
+
+    #[test]
+    fn a_file_stays_as_it_is_for_a_change_about_its_owner_alone() {
+        let (mine, theirs) = (1000, 1001);
+        let share = Rights { may: vec![(Whom::Person(theirs), May::Read)], ..Rights::default() };
+        let given = changed(&facts(Kind::File, 0o600), &Lists::default(), &share);
+        let file = Facts { owner: (theirs, theirs), ..facts(Kind::File, given.mode) };
+        let out = Rights { out: vec![Whom::Person(theirs)], ..Rights::default() };
+        let after = |owner, change| changed(&file, &given.lists, &but_for(owner, change));
+        assert!(has(&file, &given.lists, &after(theirs, &out)));
+        assert!(!has(&file, &given.lists, &after(mine, &out)));
+        // Who gives it away is somebody that the list names from then on.
+        let away = Rights { owner: Some(mine), ..out.clone() };
+        assert_eq!(*but_for(theirs, &away), away);
+        let both = Rights { mode: Some(0o600), ..out };
+        assert_eq!(but_for(theirs, &both).mode, Some(0o600), "what is about all goes on");
+    }
+
+    #[test]
+    fn who_only_goes_through_a_folder_sees_nothing_in_it() {
+        let dana = Rights { may: vec![(Whom::Person(1001), May::Pass)], ..Rights::default() };
+        for (kind, perm) in [(Kind::Folder, 1), (Kind::File, 0)] {
+            let given = changed(&facts(kind, 0o700), &Lists::default(), &dana);
+            let entry = list(&given).get(Tag::User, 1001).map(|entry| entry.perm);
+            assert_eq!(entry, Some(perm));
+        }
     }
 
     #[test]

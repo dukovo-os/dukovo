@@ -9,6 +9,7 @@
 mod handover;
 mod layers;
 pub(crate) mod pacing;
+pub(crate) mod picture;
 mod thread;
 mod timeline;
 mod window;
@@ -20,7 +21,9 @@ use std::ops::Range;
 pub use dukui_render::geometry::Transform;
 pub use dukui_render::painter::{Mask, Paint, Painter, Shadow};
 pub use dukui_render::scene::BlendMode;
+pub use dukui_render::sprite::{Pose, Sprite};
 pub use dukui_render::stroke::{Cap, Join, StrokeStyle};
+pub use picture::{Background, PictureOptions, Static, picture};
 pub use timeline::Record;
 
 pub(crate) use handover::{Frame, Note};
@@ -48,6 +51,9 @@ pub(crate) enum Report {
     /// Scroll layers of the window want the content rows named, which
     /// their scenes lack (section 35.4).
     Wants(WindowId, Vec<(LayerId, Range<u32>)>),
+    /// The loops of these views in the window, each by its widget's serial,
+    /// sent commands in a frame, which their links hold.
+    Sent(WindowId, Vec<u64>),
     /// The window's frame of this number, which asked to be told of, was
     /// committed, with those before it, or had nothing to commit.
     Drawn(WindowId, u64),

@@ -13,11 +13,9 @@ use file_work::plan::May;
 
 use super::facts::Thing;
 use super::parts::{Row, fact, facts};
-use super::{
-    Properties, PropertiesCommand,
-    general::{ICON, plain_day},
-};
+use super::{Properties, PropertiesCommand, general::ICON};
 use crate::look::sized;
+use crate::words::plain_day;
 
 impl Properties {
     /// The General page of several files and folders.
@@ -93,6 +91,7 @@ impl Properties {
         let words = |may: Option<May>| match may {
             Some(May::Change) => t!("atlas-properties-may-all", may = "change"),
             Some(May::Read) => t!("atlas-properties-may-all", may = "look"),
+            Some(May::Pass) => t!("atlas-properties-may-all", may = "pass"),
             Some(May::Nothing) => t!("atlas-properties-may-all", may = "nothing"),
             None => t!("atlas-properties-mixed"),
         };

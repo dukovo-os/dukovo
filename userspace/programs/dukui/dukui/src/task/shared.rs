@@ -36,7 +36,8 @@ use crate::context::Running;
 use crate::ids::Address;
 use crate::inspector::network::Sends;
 use crate::pool::{self, Job, Role};
-use crate::stored::store::FileId;
+use crate::runtime::Chosen;
+use crate::stored::store::{FileId, Written};
 
 /// A task's number in its runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -79,8 +80,10 @@ pub(crate) enum Event {
         identifier: &'static str,
         answer: oneshot::Sender<Option<Refusal>>,
     },
-    /// The write of one of the app's stored files ended.
-    Stored { file: FileId, written: Result<(), FileError> },
+    /// The person is done with the desktop's chooser over a window.
+    Chosen(Chosen),
+    /// The write of one of the app's stored files ended, or a look at it.
+    Stored { file: FileId, written: Result<Written, FileError> },
 }
 
 /// What a sender's sends take from the command it was made in.

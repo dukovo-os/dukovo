@@ -201,6 +201,7 @@ fn state_of(shell: &Shell, framed: &Framed) -> u32 {
         (hints.edited, state::EDITED),
         (framed.everywhere(), state::EVERYWHERE),
         (framed.fixed(), state::FIXED),
+        (framed.behind(), state::BEHIND),
         (taskbar_protocol::of(&framed.window).attention, state::ATTENTION),
     ];
     bits.into_iter().filter(|(on, _)| *on).fold(fills, |bits, (_, bit)| bits | bit)
@@ -528,7 +529,8 @@ impl Shell {
     ) {
         match (opcode, args) {
             (window::ACTIVATE, &[Argument::Uint(serial)]) => {
-                if self.person_has(serial, Use::Request, "raise a window") {
+                if self.person_carried() || self.person_has(serial, Use::Request, "raise a window")
+                {
                     self.go_to(window);
                 }
             }
@@ -611,7 +613,9 @@ impl ObjectData<Shell> for OfAll {
         }
         match (opcode, &args[..]) {
             (windows::CLEAR, &[Argument::Uint(serial)]) => {
-                if shell.person_has(serial, Use::Request, "clear the desk") {
+                if shell.person_carried()
+                    || shell.person_has(serial, Use::Request, "clear the desk")
+                {
                     shell.clear_desk();
                 }
             }
@@ -619,8 +623,8 @@ impl ObjectData<Shell> for OfAll {
                 windows::SHOW_DESKTOP,
                 [Argument::Object(output), Argument::Uint(desk), Argument::Uint(serial)],
             ) => {
-                let scrolled = shell.person_scrolled();
-                if (scrolled || shell.person_has(*serial, Use::Request, "go to a desktop"))
+                let moved = shell.person_scrolled() || shell.person_carried();
+                if (moved || shell.person_has(*serial, Use::Request, "go to a desktop"))
                     && let Some(screen) = screen_of(handle, output)
                 {
                     shell.change_desks(&screen.name(), Desk::Show(*desk as usize), None);

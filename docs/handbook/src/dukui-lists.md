@@ -59,6 +59,86 @@ A model says which keys a command changed with `cx.touched(key)`, after it decla
 `reports_touched`, and the window follows. `cx.removed(key)` says that an item is gone for
 good.
 
+## An order that holds still
+
+Where the app changes the order by itself, such as programs by their load, a row can move away
+as the person goes to press it. `.steady()` on a list, a table or a tree holds the rows in
+their places while the person is at them: the pointer is over the rows, an arrow key moved the
+selection, the menu of a row is open, or a row is dragged. What the rows show goes on changing.
+
+The rows move to their new places when the pointer leaves, when another window has the keyboard
+and the pointer lay still for five seconds, or five seconds after the key or a tap. Until then a new item waits, and the row of an item that is gone stays, dim, and takes no
+press. Your `items` method gives the new order at once and does nothing for this. A press, a
+key or a menu always acts on the row that is shown there.
+
+A sort by a click on a column's title shows at once.
+
+## A list that grows at its end
+
+`.anchor(Edge::Bottom)` keeps a chat or a log at its last row while the person is there. Once
+the person scrolls away the rows stay where they are. `.tells_new(words)` then shows a button
+with your words of how many rows came, and a press on it or the End key goes to them:
+
+```rust
+list(Self::lines, Self::line).tells_new(|lines| t!("log-new-lines", count = lines))
+```
+
+At the end, a screen reader says the same words, at most every ten seconds.
+
+For a list with the newest row first, add `.anchor(Edge::Top)`.
+
+## Rows that are not in memory
+
+A log of ten million lines, or a table in a database, is too large for a list of keys.
+`paged_list` and `paged_table` show the rows of a `Paged`, which knows the rows by their
+positions and keeps only those near the view.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/lists/paged.rs:paged_list}}
+```
+
+Say how many rows there are with `set_positions`, or with `set_positions_so_far` while the end
+is not known. The list then sends a `Need` for the rows in view, and next for a screen on each
+side. Read them in a task and give them to `take`:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/lists/paged.rs:Need}}
+```
+
+- Answers may come late and in any order. An answer that never comes is asked for again after
+  ten seconds.
+- A row that is not here yet shows a placeholder. After `fail`, the list asks once more, and
+  then shows a button to try again.
+- `ask_anew` forgets the rows for another question, such as a search. Answers to the needs of
+  before are then dropped.
+- When old rows fall away at the front, give the positions that are left. Each row keeps its
+  position, so the selection and the scroll stay with it.
+
+The selection is a `Ranges`: all of ten million rows are one range. `.last_first()` shows the
+last position on top. To go to a time, ask where the rows come from for the position of the
+nearest row and call `cx.reveal(name, position)` with it, as a `u64`.
+
+## Rows from a thread
+
+A folder of a hundred thousand files, or the programs that run, come from a thread that keeps
+finding more. A `Feed` holds such rows by their keys and keeps the keys in order:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/lists/feed.rs:Feed}}
+```
+
+The thread puts what it finds into a `Changes` and sends it in a command. `take` costs what
+changed, and not what is there:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/lists/feed.rs:Changes}}
+```
+
+- Send when you have a few hundred changes or a tenth of a second went by, and not one by one.
+- More than a thousand changes are sorted on the CPU pool. Until that is done, the rows that
+  were there keep their places.
+- An order that gives `None` hides a row, so `sort_by` is also how a filter is set.
+
 ## Tables
 
 `table(items, columns)` takes the items and one `table_column(title, cell)` for each column,
@@ -83,6 +163,15 @@ The tree draws the arrows and the indent. Which items are open is your state.
 Children that are still loading are `TreeChildren::Loading`, and `.on_expand(..)` tells you
 which item to load.
 
+A table whose items have items under them is a table of a tree: give it `.children(..)`, after
+its other options, then `.expanded(..)` and `.on_expand(..)` as a tree takes them. The column
+declared first has the arrows, and Left and Right work as in a tree. Sort the items under each
+item in `children`, in the order of the table's `.sort`.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/lists.rs:tree_table}}
+```
+
 A table holds its columns as the person left them once the app keeps a
 `ColumnLayout` and gives it to `.columns(&self.columns, make)`: their
 order, their widths and which show. `.column_menu()` opens the menu that
@@ -102,6 +191,9 @@ options are a list's. How its columns are made says which view it is:
   and scrolls sideways, as small icons in a list are. In a grid with
   sections, each section's columns are as tall as its items need, and the
   grid scrolls down.
+- `.section_columns(|section| ..)` gives a section columns of its own, as
+  large cards for some things above icons for the others. The arrows keep
+  their place across from one section to the next.
 
 The File views page of the gallery has one of each. Its small icons in a
 list, with the options all its views share:
@@ -117,7 +209,9 @@ that a person works with files in:
 
 - `.selecting(Selecting::new().by_frame().by_header())` selects with a
   frame drawn from where no item is, and all of a section by its header.
-  `Selecting` also has check boxes, and opening with one press.
+  `Selecting` also has check boxes, and opening with one press. With
+  `.by_check_boxes()` a press anywhere on an item puts it in or takes it
+  out, for things that are all taken but a few, as photos to copy are.
 - `.edit_row_with(row_edit(name_of, make))` renames in place. `.selects`
   says how much of the name typing replaces, `.check` what is wrong with
   it, and `.tab_goes_on()` has Tab go on to the next name.

@@ -21,9 +21,12 @@
 
 mod check;
 mod locale;
+mod marked;
 mod own;
 pub(crate) mod pieces;
 pub(crate) mod pseudo;
+pub(crate) mod render_thread;
+mod terminal;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -43,6 +46,7 @@ pub(crate) use locale::{carry, languages_carried, locale, set_person};
 use own::Own;
 
 use crate::Text;
+use crate::controls::Mark;
 use crate::text::{Arg, Parts};
 use crate::window_tree::env::Direction;
 
@@ -237,9 +241,19 @@ impl Translations {
         match text.parts() {
             Parts::Words(words) => words.to_owned(),
             Parts::Message { id, english, args } => {
-                self.lookup(id, english, args, None).unwrap_or_else(|| id.to_owned())
+                self.lookup(id, english, args, None).map_or_else(|| id.to_owned(), marked::plain)
             }
         }
+    }
+
+    /// The text as the person reads it, and which of its words the message
+    /// marks (see [`marked`]).
+    pub(crate) fn marked(&self, text: &Text) -> (String, Vec<(Range<usize>, Mark)>) {
+        let words = match text.parts() {
+            Parts::Words(_) => None,
+            Parts::Message { id, english, args } => self.lookup(id, english, args, None),
+        };
+        words.map_or_else(|| (self.format(text), Vec::new()), |words| marked::read(&words))
     }
 
     /// The attribute `name` of the message `text` is, formatted with its
@@ -249,7 +263,9 @@ impl Translations {
     pub fn attribute(&self, text: &Text, name: &str) -> Option<String> {
         match text.parts() {
             Parts::Words(_) => None,
-            Parts::Message { id, english, args } => self.lookup(id, english, args, Some(name)),
+            Parts::Message { id, english, args } => {
+                self.lookup(id, english, args, Some(name)).map(marked::plain)
+            }
         }
     }
 
@@ -310,7 +326,7 @@ impl Translations {
         let mut values = FluentArgs::new();
         for (name, arg) in args {
             let value = match arg {
-                Arg::Text(text) => FluentValue::from(self.format(text)),
+                Arg::Text(text) => FluentValue::from(marked::plain(self.format(text))),
                 Arg::Integer(number) => FluentValue::from(*number),
                 Arg::Number(number) => FluentValue::from(*number),
             };
@@ -349,7 +365,7 @@ impl Translations {
     /// The locale the English messages the program carries are formatted
     /// in: the person's formats or their first language, so a number or a
     /// date in an English fallback still reads as the person writes it.
-    fn formatting_language(&self) -> LanguageIdentifier {
+    pub(crate) fn formatting_language(&self) -> LanguageIdentifier {
         self.formats.clone().or_else(|| self.requested.first().cloned()).unwrap_or_else(english)
     }
 
@@ -428,9 +444,7 @@ fn bundle<'a>(
 /// syntax error gives the messages that parsed; `i18n::check` reports the
 /// error.
 fn add(bundle: &mut Bundle, file: &str) {
-    let resource =
-        FluentResource::try_new(file.to_owned()).unwrap_or_else(|(resource, _)| resource);
-    bundle.add_resource_overriding(resource);
+    bundle.add_resource_overriding(marked::resource(file));
 }
 
 /// The terms of `files` (`-brand-name = Dukovo`) as one Fluent file, for a

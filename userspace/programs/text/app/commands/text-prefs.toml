@@ -1,0 +1,64 @@
+format = 1
+prefix = "text-prefs"
+owner = "model"
+
+[commands.size]
+flags = ["not-scriptable"]
+description = "How high the letters are, in logical pixels, which windows call points."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "8..=32"
+
+[commands.prose]
+flags = ["not-scriptable"]
+description = "Which letters text and Markdown have."
+args = [{ name = "value", type = "letters" }]
+value = "value"
+
+[commands.opens-in]
+flags = ["not-scriptable"]
+description = "Whether a file opens in a tab or in a window of its own."
+args = [{ name = "value", type = "opens-in" }]
+value = "value"
+
+[commands.brings-back]
+flags = ["not-scriptable"]
+description = "Whether what was open comes back when the editor is started again."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.trims]
+flags = ["not-scriptable"]
+description = "Whether a save takes out spaces at the ends of lines."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.ends-with-break]
+flags = ["not-scriptable"]
+description = "Whether a save ends the file with a line break."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.checks]
+flags = ["not-scriptable"]
+description = "Whether settings files are checked while the person writes."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.explains]
+flags = ["not-scriptable"]
+description = "Whether resting on a setting says what it does."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.pairs]
+flags = ["not-scriptable"]
+description = "Whether brackets and quotes close by themselves."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[types.letters]
+variants = ["code", "window"]
+
+[types.opens-in]
+variants = ["tab", "window"]

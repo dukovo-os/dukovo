@@ -147,10 +147,10 @@ fn the_compact_form_has_the_values_of_the_spec() {
 #[test]
 fn a_name_of_a_later_version_is_kept_and_written_again_after_the_rest() {
     let mut file = scheme(None).write();
-    file.push_str("series.1 #112233FF\nglow.radius 9px\n");
+    file.push_str("glow.color #112233FF\nglow.radius 9px\n");
     let read = Resolved::read(file.as_bytes()).unwrap();
     assert_eq!(read.get("glow.radius"), Some(&Value::Size(9)));
-    assert_eq!(read.color_named("series.1"), Some(Color::rgb(0x11, 0x22, 0x33)));
+    assert_eq!(read.color_named("glow.color"), Some(Color::rgb(0x11, 0x22, 0x33)));
     assert_eq!(read.later().len(), 2);
     assert_eq!(read.write(), file);
 }
@@ -345,8 +345,17 @@ const LABEL_NAMES: [&str; 12] = [
     "label.9", "label.10", "label.11", "label.12",
 ];
 
+/// The colors of a chart's series, which are lines and marks on any ground.
+const SERIES_NAMES: [&str; 8] = [
+    "series.1", "series.2", "series.3", "series.4", "series.5", "series.6", "series.7", "series.8",
+];
+
 /// The grounds a page of an app is drawn on.
 const GROUNDS: [&str; 4] = ["background", "page", "pane", "area"];
+
+/// The fill of the chosen part of a segmented choice.
+const CHOSEN: [&str; 4] =
+    ["segment.chosen.1", "segment.chosen.2", "segment.chosen.3", "segment.chosen.4"];
 
 /// Every text and ground pair of the spec. The grounds of a control
 /// are the ones the widgets draw its label on; in high contrast a
@@ -375,7 +384,7 @@ fn pairs(high_contrast: bool) -> Vec<Pair> {
     pairs.push(Pair { text: selected, ground: "selection", least: BODY });
     for ground in GROUNDS {
         pairs.push(Pair { text: "slider.fill.2", ground, least: LARGE });
-        for text in LABEL_NAMES {
+        for text in LABEL_NAMES.into_iter().chain(SERIES_NAMES) {
             pairs.push(Pair { text, ground, least: LARGE });
         }
     }
@@ -406,6 +415,9 @@ fn pairs(high_contrast: bool) -> Vec<Pair> {
     for ground in plain {
         pairs.push(Pair { text: "text", ground, least: BODY });
     }
+    for ground in CHOSEN {
+        pairs.push(Pair { text: "segment.chosen.text", ground, least: BODY });
+    }
     for ground in marked {
         let text = if high_contrast { "on-accent" } else { "text" };
         pairs.push(Pair { text, ground, least: BODY });
@@ -427,6 +439,24 @@ fn every_text_and_ground_pair_meets_wcag_in_every_scheme() {
         }
     }
     assert!(failed.is_empty(), "pairs below WCAG 2.2:\n{}", failed.join("\n"));
+}
+
+/// In the light scheme a dark line around the chosen part tells it, as it does
+/// for a pressed button.
+#[test]
+fn the_chosen_part_of_a_choice_stands_out_from_the_parts_beside_it() {
+    for table in [None, Some("high-contrast")] {
+        let resolved = scheme(table);
+        for chosen in CHOSEN {
+            for beside in ["button.fill.1", "button.fill.2", "button.fill.3", "button.fill.4"] {
+                let ratio = ratio(color(&resolved, chosen), color(&resolved, beside));
+                assert!(ratio >= LARGE, "{table:?}: {chosen} on {beside} is {ratio:.2}:1");
+            }
+        }
+    }
+    let light = scheme(Some("light"));
+    let line = color(&light, "segment.chosen.border");
+    assert!(ratio(line, color(&light, "button.fill.3")) >= LARGE);
 }
 
 #[test]
@@ -473,4 +503,27 @@ fn the_named_colors_are_numbered_1_to_12_and_no_other_number_is_one() {
         assert_eq!(NamedColor::from_number(outside), None, "{outside}");
     }
     assert_eq!(Token::Label(NamedColor::Gray).name(), "label.12");
+}
+
+#[test]
+fn a_series_past_the_eighth_takes_the_colors_from_the_first_again() {
+    let names: Vec<&str> = (1..=8).map(|number| Token::Series(number).name()).collect();
+    assert_eq!(names, SERIES_NAMES);
+    assert_eq!(Token::Series(9).name(), "series.1");
+    assert_eq!(Token::Series(0).name(), "series.1", "there is no series 0");
+    assert_eq!(Token::Series(u8::MAX).name(), "series.7");
+}
+
+#[test]
+fn a_charts_colors_stay_apart_in_the_dark_and_the_light_scheme_and_are_three_in_high_contrast() {
+    for (name, table) in SCHEMES {
+        let resolved = scheme(table);
+        let mut colors: Vec<Color> =
+            (1..=8).map(|number| resolved.color(Token::Series(number))).collect();
+        assert_eq!(colors[0], colors[if table == Some("high-contrast") { 3 } else { 0 }], "{name}");
+        colors.sort_by_key(|color| (color.red, color.green, color.blue));
+        colors.dedup();
+        let apart = if table == Some("high-contrast") { 3 } else { 8 };
+        assert_eq!(colors.len(), apart, "{name}: the shapes and dashes tell the rest apart");
+    }
 }

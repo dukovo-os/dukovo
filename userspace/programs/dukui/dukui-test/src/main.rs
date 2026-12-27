@@ -66,6 +66,11 @@
 //! by the pointer, an item that runs, and a dialog attached to the window
 //! that is answered. It is described in `widgets.rs`, and takes no socket.
 //!
+//! `dukui-test game` runs one whole DukUI app for the `dukui-game-canvas`
+//! test: a game's window, full screen, whose loop holds the pointer, counts
+//! what the mouse reports and goes on where the last start left it. It is
+//! described in `game.rs`, and takes no socket.
+//!
 //! `dukui-test notes` runs one whole DukUI app whose windows come back,
 //! for the `dukui-reconnect` test: a window with a button that counts,
 //! which goes on while the window server ends and another is started.
@@ -80,6 +85,15 @@
 //! `dukui-test sample [LINK]` runs the app of notes for the `dukui-actions`
 //! test, which has actions that AI clients call. The test installs the
 //! program in a bundle. It is described in `sample.rs`, and takes no socket.
+//!
+//! `dukui-test slips [FILE]` runs the app of slips for the `atlas-apps`
+//! test, which opens, saves and is handed files. The test installs the
+//! program in a bundle. It is described in `slips.rs`, and takes no socket.
+//!
+//! `dukui-test mends` runs the app that changes a service's file for the
+//! `text-system-file` test, as an administrator and checked. The test
+//! installs the program in a bundle. It is described in `mends.rs`, and
+//! takes no socket.
 //!
 //! The window server going away ends the program with status 1, but for
 //! the whole apps, which look for the next one for a minute. A window
@@ -109,9 +123,12 @@
 #![forbid(unsafe_code)]
 
 mod frames;
+mod game;
 mod input;
+mod mends;
 mod notes;
 mod sample;
+mod slips;
 mod socket;
 mod text;
 mod time;
@@ -126,7 +143,7 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test notes [LINK]\n       dukui-test sample [LINK]\n       dukui-test time FILE";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test game\n       dukui-test notes [LINK]\n       dukui-test sample [LINK]\n       dukui-test slips [FILE]\n       dukui-test mends\n       dukui-test time FILE";
 
 /// How the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,12 +158,18 @@ enum Mode {
     Text,
     /// The app of the `dukui-widgets` test, run whole.
     Widgets,
+    /// The app of the `dukui-game-canvas` test, run whole.
+    Game,
     /// The app of the `dukui-reconnect` test, run whole.
     Notes,
     /// The app of the `dukui-time` test, run whole.
     Time,
     /// The app of the `dukui-actions` test, run whole.
     Sample,
+    /// The app of the `atlas-apps` test, run whole.
+    Slips,
+    /// The app of the `text-system-file` test, run whole.
+    Mends,
 }
 
 /// What the command line asks for: the mode and the window's name.
@@ -166,11 +189,20 @@ fn command_of(words: &[String]) -> Result<(Mode, String), String> {
     if words == ["widgets"] {
         return Ok((Mode::Widgets, "widgets".to_owned()));
     }
+    if words == ["game"] {
+        return Ok((Mode::Game, "game".to_owned()));
+    }
     if words.first().is_some_and(|word| word == "notes") && words.len() <= 2 {
         return Ok((Mode::Notes, "notes".to_owned()));
     }
     if words.first().is_some_and(|word| word == "sample") && words.len() <= 2 {
         return Ok((Mode::Sample, "sample".to_owned()));
+    }
+    if words.first().is_some_and(|word| word == slips::MODE) && words.len() <= 2 {
+        return Ok((Mode::Slips, slips::MODE.to_owned()));
+    }
+    if words == [mends::MODE] {
+        return Ok((Mode::Mends, mends::MODE.to_owned()));
     }
     if words.first().is_some_and(|word| word == "time") && words.len() == 2 {
         return Ok((Mode::Time, "time".to_owned()));
@@ -222,9 +254,12 @@ fn main() -> ExitCode {
         Mode::Input(which) => input::run(which),
         Mode::Text => text::run(),
         Mode::Widgets => widgets::run(),
+        Mode::Game => game::run(),
         Mode::Notes => notes::run(),
         Mode::Time => time::run(),
         Mode::Sample => sample::run(),
+        Mode::Slips => slips::run(),
+        Mode::Mends => mends::run(),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,
@@ -286,6 +321,26 @@ mod tests {
         for line in ["widgets --name w", "widgets menu", "widgets widgets"] {
             assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
         }
+    }
+
+    #[test]
+    fn the_game_mode_takes_nothing_else() {
+        assert_eq!(command_of(&words("game")), Ok((Mode::Game, "game".to_owned())));
+        assert_eq!(command_of(&words("game --name g")), Err(USAGE.to_owned()));
+    }
+
+    #[test]
+    fn the_slips_mode_takes_one_file_at_most() {
+        for line in ["slips", "slips one.md"] {
+            assert_eq!(command_of(&words(line)), Ok((Mode::Slips, "slips".to_owned())), "{line}");
+        }
+        assert_eq!(command_of(&words("slips one.md two.md")), Err(USAGE.to_owned()));
+    }
+
+    #[test]
+    fn the_mends_mode_takes_nothing_else() {
+        assert_eq!(command_of(&words("mends")), Ok((Mode::Mends, "mends".to_owned())));
+        assert_eq!(command_of(&words("mends web.toml")), Err(USAGE.to_owned()));
     }
 
     #[test]

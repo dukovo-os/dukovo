@@ -63,6 +63,12 @@ Of *sessiond*(8), on _/system/live/sessiond/socket_, one line each:
 refusal. For the quick settings it asks *volume*, *power-mode* and *eject*
 there too (*sessiond*(8), THE SOCKET).
 
+Of *docd*(8), on _/system/live/authd/files/NUMBER/files_: all that is done to
+files, as on the desktop and in the Trash; how far that work is, for Atlas's
+button; and which files each app had last. docd asks it to show Atlas's chooser
+for an app and to start what a file opens with: a window in the person's
+session is the desktop's to open.
+
 Of *bundled*(8), on _/system/live/bundled/socket_: the launchers of the
 person's bundles and of everyone's, followed as they change; their icons;
 what it knows of an app, for *App details* and before an app is removed;
@@ -123,6 +129,10 @@ _/system/resources/settings/search.json_
 _~/.local/share/launchers/_
 	The launchers of the person's own (*launchers*(5)), followed while it
 	runs.
+
+_~/desktop_, or the folder that the person's _user-dirs.dirs_ names
+	The files on the desktop: their names, kinds and rights, and nothing
+	of what is in them. Followed while they show.
 
 The folders of _PATH_
 	The names of the programs in them, at most 8192, each time the Run box
@@ -186,6 +196,9 @@ _~/.local/state/desktopd/run.json_
 
 _~/.local/share/launchers/_
 	A launcher that the person makes in the Run box, or removes.
+
+_~/.local/state/desktopd/icons.json_
+	Where the files, drives and places stand on the desktop.
 
 _~/.local/state/desktopd/session.json_
 	The apps that have windows, at most 32, and whether the session signed

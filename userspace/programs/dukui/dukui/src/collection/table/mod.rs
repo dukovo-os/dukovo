@@ -17,6 +17,7 @@
 //! When a column is missing or narrower than its layout says, read
 //! `fit.rs`.
 
+mod branches;
 mod columns;
 mod copy;
 mod fit;
@@ -46,7 +47,9 @@ use super::list::{List, Parts, list};
 use super::moves::Move;
 use super::options::list_options;
 use super::source::{ItemsMethod, ListSource};
+use super::tree::Around;
 
+pub use branches::TreeTable;
 pub use columns::ColumnLayout;
 pub use copy::table_copy;
 pub use sorts::{MOST_SORTS, Sort, Sorts};
@@ -57,12 +60,16 @@ use columns::Meta;
 use head::HeadKind;
 use header::HeaderKind;
 use rows::{CellKind, RowKind};
-use shared::{Shared, Sorting};
+pub(super) use shared::Shared;
+use shared::Sorting;
 use source::Rows;
 use widget::TableKind;
 
 /// A method that describes one cell of a table's column.
 type CellFn<T, I> = Rc<dyn Fn(&T, &I) -> Element<<T as Component>::Command>>;
+
+/// What describes the cell of each column, in the order they were declared.
+type Cells<T, I> = Rc<[CellFn<T, I>]>;
 
 /// A column being described: its title, how wide it is, which way its cell
 /// aligns, and the function that describes its cell of each row.
@@ -194,6 +201,8 @@ impl<T: Component, I> TableColumn<T, I> {
 pub struct Table<T: Component, I, K = I, S = ()> {
     list: List<T, I, K, S>,
     shared: Rc<Shared>,
+    /// What describes the cell of each column.
+    cells: Cells<T, I>,
 }
 
 /// Shows the items `items` gives as a table, one row for each, laid out in `columns`. `items` is a
@@ -205,6 +214,15 @@ where
     I: Clone + PartialEq + 'static,
     M: for<'a> ItemsMethod<'a, T, I> + 'static,
 {
+    let (shared, cells) = columns_of(columns);
+    Table { list: list(items, row_of(&shared, &cells)), shared, cells }
+}
+
+/// What a table's parts share of its `columns`, and what describes the cell
+/// of each.
+pub(super) fn columns_of<T: Component, I: 'static>(
+    columns: impl IntoIterator<Item = TableColumn<T, I>>,
+) -> (Rc<Shared>, Cells<T, I>) {
     let (meta, cells): (Vec<Meta>, Vec<CellFn<T, I>>) = columns
         .into_iter()
         .enumerate()
@@ -224,20 +242,26 @@ where
             (meta, column.cell)
         })
         .unzip();
-    let shared = Shared::new(meta);
-    let row = {
-        let shared = Rc::clone(&shared);
-        move |component: &T, item: &I| describe_row(&shared, &cells, component, item)
-    };
-    Table { list: list(items, row), shared }
+    (Shared::new(meta), cells.into())
 }
 
-/// The row of `item`: a cell for each column that shows.
+/// What describes the row of an item: a cell for each column that shows.
+pub(super) fn row_of<T: Component, I: 'static>(
+    shared: &Rc<Shared>,
+    cells: &Cells<T, I>,
+) -> impl Fn(&T, &I) -> Element<T::Command> + 'static {
+    let (shared, cells) = (Rc::clone(shared), Rc::clone(cells));
+    move |component: &T, item: &I| describe_row(&shared, &cells, component, item, &|cell| cell)
+}
+
+/// The row of `item`: a cell for each column that shows, with what `around`
+/// adds to the one that names the row.
 fn describe_row<T: Component, I>(
     shared: &Rc<Shared>,
     cells: &[CellFn<T, I>],
     component: &T,
     item: &I,
+    around: Around<'_, T::Command>,
 ) -> Element<T::Command> {
     let shown = shared.arrange();
     // The first column declared names the row, wherever the person moved
@@ -247,8 +271,11 @@ fn describe_row<T: Component, I>(
         .iter()
         .map(|column| {
             let meta = &shared.columns[*column];
+            let names = Some(*column) == names;
             let content = cells[*column](component, item);
-            CellKind::element(content, meta.title.clone(), meta.align, Some(*column) == names)
+            let content = if names { around(content) } else { content };
+            let align = if names && shared.branches.get() { Align::Start } else { meta.align };
+            CellKind::element(content, meta.title.clone(), align, names)
         })
         .collect();
     RowKind::element(shared, shown, cells)
@@ -272,7 +299,7 @@ where
     /// type `value` holds.
     #[must_use]
     pub fn sort<X>(
-        self,
+        mut self,
         value: Sorts<X>,
         make: impl Fn(Sorts<X>) -> T::Command + 'static,
     ) -> Table<T, I, K, S>
@@ -288,8 +315,9 @@ where
                 std::any::type_name::<X>()
             ));
         }
-        let keys =
+        let keys: Vec<(ElementKey, bool)> =
             value.iter().map(|sort| (ElementKey::new(sort.key.clone()), sort.descending)).collect();
+        self.list.source.order = Rc::from(keys.clone());
         let click = move |key: &ElementKey, extend: bool| {
             let next = value.clicked(key.downcast::<X>()?.clone(), extend)?;
             Some(act(make(next)))
@@ -355,6 +383,13 @@ where
         Table { list: self.list.row_name(name), ..self }
     }
 
+    /// Keeps the rows in their places while the person is busy with them, as
+    /// a list's `.steady` does. A click on a header sorts them at once.
+    #[must_use]
+    pub fn steady(self) -> Table<T, I, K, S> {
+        Table { list: self.list.steady(), ..self }
+    }
+
     /// Lets the person move rows with Alt+Up and Alt+Down.
     #[must_use]
     pub fn reorder(self, make: impl Fn(Move<K, S>) -> T::Command + 'static) -> Table<T, I, K, S> {
@@ -368,7 +403,7 @@ where
     }
 }
 
-list_options!(Table { shared });
+list_options!(Table { shared, cells });
 
 /// The act that sends `command` to the component whose view holds the
 /// table.
@@ -387,20 +422,21 @@ where
         if self.shared.menu_lacks_layout() {
             menu::warn_of_no_layout(std::any::type_name::<T>());
         }
-        let made = self.list.made;
-        let parts = self.list.into_parts();
-        self.shared.leave_room(parts.look.inset);
-        let source: Rc<dyn ListSource> = Rc::new(Rows { list: parts.source });
-        let rows = Parts { source, ..parts }.element();
-        let cells = self
-            .shared
-            .arrange()
-            .into_iter()
-            .map(|column| HeaderKind::element(&self.shared, column))
-            .collect();
-        let head = HeadKind::element(&self.shared, cells);
-        let children = vec![head, rows];
-        Element::new(Kind::Widget(Rc::new(TableKind { shared: self.shared })), children, false)
-            .made(made)
+        element_of(self.list.into_parts(), self.shared)
     }
+}
+
+/// A table of the rows of the list `parts` makes, under the headers of the
+/// columns `shared` has.
+pub(super) fn element_of<C>(parts: Parts, shared: Rc<Shared>) -> Element<C> {
+    let made = parts.made;
+    shared.leave_room(parts.look.inset);
+    let source: Rc<dyn ListSource> =
+        Rc::new(Rows { list: parts.source, shared: Rc::clone(&shared) });
+    let rows = Parts { source, ..parts }.element();
+    let headers = shared.arrange().into_iter();
+    let cells = headers.map(|column| HeaderKind::element(&shared, column)).collect();
+    let head = HeadKind::element(&shared, cells);
+    let kind = TableKind { shared };
+    Element::new(Kind::Widget(Rc::new(kind)), vec![head, rows], false).made(made)
 }

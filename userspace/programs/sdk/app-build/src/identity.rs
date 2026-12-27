@@ -104,6 +104,12 @@ impl Maps {
         self.0.iter().rev().map(flag).collect()
     }
 
+    /// Whether `folder` is one of the directories, or in one.
+    #[must_use]
+    pub fn has(&self, folder: &str) -> bool {
+        self.0.iter().any(|(from, _)| Path::new(folder).starts_with(from))
+    }
+
     /// `text` with every directory written as its name, in one pass, so
     /// that a name is never read again as a path.
     pub(crate) fn normalize(&self, text: &str) -> String {

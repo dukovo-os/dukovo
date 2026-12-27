@@ -163,6 +163,7 @@ impl Component for Stock {
             ],
         )
         .key_by(|food: &Food| food.name)
+        .steady()
         .accessible_name(t!("pantry-title"))
     }
 
@@ -221,6 +222,56 @@ impl Component for Shelves {
 }
 // ANCHOR_END: tree
 
+// ANCHOR: tree_table
+struct Cupboard {
+    open: Keys<usize>,
+}
+
+#[derive(Commands)]
+#[commands(prefix = "cupboard")]
+enum CupboardCommand {
+    #[command(internal)]
+    Expand(Keys<usize>),
+}
+
+impl Cupboard {
+    fn roots(&self) -> &[usize] {
+        &[0]
+    }
+
+    fn children(&self, shelf: &usize) -> TreeChildren<usize> {
+        match shelf {
+            0 => TreeChildren::Keys([1, 2].into_iter().collect()),
+            _ => TreeChildren::None,
+        }
+    }
+}
+
+impl Component for Cupboard {
+    type Command = CupboardCommand;
+
+    fn view(&self) -> Element<CupboardCommand> {
+        let name = |_: &Self, shelf: &usize| text(Text::data(SHELVES[*shelf]));
+        let letters = |_: &Self, shelf: &usize| text(format::number(SHELVES[*shelf].len()));
+        table(
+            Self::roots,
+            [
+                table_column(t!("stock-food"), name),
+                table_column(t!("stock-packets"), letters).cell_align(Align::End),
+            ],
+        )
+        .children(Self::children)
+        .expanded(&self.open, CupboardCommand::Expand)
+        .accessible_name(t!("pantry-title"))
+    }
+
+    fn run(&mut self, command: CupboardCommand, _cx: &mut Cx<Cupboard>) {
+        let CupboardCommand::Expand(open) = command;
+        self.open = open;
+    }
+}
+// ANCHOR_END: tree_table
+
 fn stock() -> Stock {
     let foods = vec![Food { name: "Beans", packets: 0 }, Food { name: "Rice", packets: 2 }];
     Stock { foods }
@@ -243,6 +294,15 @@ fn table_picture() -> App {
 #[dukui::preview]
 fn tree_picture() -> App {
     shown(shelves, 240.0, 200.0)
+}
+
+#[test]
+fn a_table_of_a_tree_shows_what_is_under_an_expanded_item() {
+    let mut app = TestApp::showing(Cupboard { open: Keys::new() });
+    app.expect_none(Role::RowHeader, "Cans");
+    app.click(Role::RowHeader, "Cupboard");
+    app.press("Right");
+    app.expect(Role::RowHeader, "Cans");
 }
 
 #[test]

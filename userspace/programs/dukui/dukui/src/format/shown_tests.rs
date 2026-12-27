@@ -9,9 +9,9 @@
 use std::time::Duration;
 
 use super::{
-    DateStyle, NameStyle, PersonName, Width, bytes, date, in_words, list, long_month_day,
-    month_day, month_year, number, percent, person_name, relative, time, time_with_seconds,
-    weekday,
+    DateStyle, NameStyle, PersonName, Width, bytes, date, full_month_day, in_words, list,
+    long_month_day, month, month_day, month_year, number, percent, person_name, relative, time,
+    time_with_seconds, weekday,
 };
 use crate::Text;
 use crate::i18n::{self, Catalog, Translations};
@@ -271,6 +271,27 @@ fn a_weekday_is_written_in_full_or_shortened() {
 }
 
 #[test]
+fn a_weekday_is_one_letter_where_the_language_has_one() {
+    let narrow = |tag| shown(tag, &weekday(Weekday::Wednesday, Width::Narrow));
+    assert_eq!(LANGUAGES.map(narrow), ["W", "M", "M", "ر", "ब\u{941}", "水"]);
+}
+
+#[test]
+fn a_month_and_day_are_written_with_their_weekday() {
+    assert_eq!(
+        in_each(&full_month_day(day())),
+        [
+            "Wednesday, December 9",
+            "Mittwoch, 9. Dezember",
+            "mercredi 9 décembre",
+            "الأربعاء، ٩ ديسمبر",
+            "ब\u{941}धवार, 9 दिस\u{902}बर",
+            "12月9日水曜日"
+        ]
+    );
+}
+
+#[test]
 fn a_month_and_day_are_written_short_in_the_languages_order() {
     let shown = in_each(&month_day(day()));
     assert_eq!([&shown[0], &shown[1], &shown[5]], ["Dec 9", "9. Dez.", "12月9日"]);
@@ -296,6 +317,14 @@ fn a_month_and_year_are_written_as_the_language_writes_them() {
             "दिस\u{902}बर 2026",
             "2026年12月"
         ]
+    );
+}
+
+#[test]
+fn a_month_is_written_alone() {
+    assert_eq!(
+        in_each(&month(day())),
+        ["December", "Dezember", "décembre", "ديسمبر", "दिस\u{902}बर", "12月"]
     );
 }
 

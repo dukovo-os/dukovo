@@ -21,6 +21,8 @@
 //! may read and change, as at Dukovo's own shell. `read-only` keeps
 //! everyone from changing anything there, whatever the files allow.
 //!
+//! `smb = false` keeps it from smbd, for a folder that only `nfs` shares.
+//!
 //! `nfs` lists the networks whose machines may mount it over NFS, as
 //! `computer:/name`, from nfsd(8) (ADR 0343): addresses, or networks as
 //! an address and the length of its prefix. NFS's machines say who calls
@@ -70,6 +72,9 @@ pub struct Share {
     /// Whether nothing in it can be changed through it.
     #[serde(default, rename = "read-only")]
     pub read_only: bool,
+    /// Whether smbd(8) serves it, as it does unless the file says not.
+    #[serde(default = "served")]
+    pub smb: bool,
     /// The networks NFS's clients may mount it from: none keeps it from
     /// NFS (ADR 0343).
     #[serde(default)]
@@ -78,6 +83,11 @@ pub struct Share {
     /// `sys` alone when none are given (ADR 0399).
     #[serde(default, rename = "nfs-sec")]
     pub nfs_sec: Vec<String>,
+}
+
+/// What a share that says nothing of `smb` has.
+fn served() -> bool {
+    true
 }
 
 /// The names `nfs-sec` takes, as Linux's exports(5) names them.
@@ -199,8 +209,8 @@ impl Shares {
     pub fn to_toml(&self) -> String {
         let mut text = String::from(
             "# The folders smbd(8) shares with Windows PCs and other computers on the\n\
-             # network (shares.toml(5), ADR 0228). share(1) changes this file: share add,\n\
-             # share remove, share list.\n\n",
+             # network (shares.toml(5), ADR 0228). share(1) changes this file: share set,\n\
+             # share add, share remove, share list.\n\n",
         );
         text.push_str(&format!("shares_version = {VERSION}\n"));
         for share in &self.shares {
@@ -212,6 +222,9 @@ impl Shares {
             }
             if share.read_only {
                 text.push_str("read-only = true\n");
+            }
+            if !share.smb {
+                text.push_str("smb = false\n");
             }
             if !share.nfs.is_empty() {
                 let networks: Vec<String> = share.nfs.iter().map(|n| quoted(n)).collect();
@@ -321,6 +334,8 @@ fn quoted(text: &str) -> String {
 }
 
 #[cfg(test)]
+mod known;
+#[cfg(test)]
 mod tests {
     use super::*;
     use alloc::vec;
@@ -331,6 +346,7 @@ mod tests {
             folder: "/users/chase/Music".into(),
             comment: "Chase's \"good\" music \\ all of it".into(),
             read_only: true,
+            smb: true,
             nfs: Vec::new(),
             nfs_sec: Vec::new(),
         }
@@ -345,6 +361,7 @@ mod tests {
             folder: "/shared/files".into(),
             comment: String::new(),
             read_only: false,
+            smb: false,
             nfs: vec!["192.168.1.0/24".into(), "fd00::1".into()],
             nfs_sec: vec!["krb5p".into(), "krb5i".into()],
         };
@@ -352,6 +369,8 @@ mod tests {
         let text = shares.to_toml();
         assert_eq!(from_toml(&text), Ok(shares.clone()));
         assert!(text.contains("read-only = true"));
+        assert_eq!(text.matches("smb = ").count(), 1, "only what is not as usual is written");
+        assert!(text.contains("smb = false"));
         assert!(text.contains("nfs = [\"192.168.1.0/24\", \"fd00::1\"]"));
         assert!(text.contains("nfs-sec = [\"krb5p\", \"krb5i\"]"));
         assert_eq!(from_toml(""), Ok(Shares::default()));

@@ -62,6 +62,7 @@ impl WindowHost {
         for (serial, effect) in effects {
             match effect {
                 Effect::Copy(data) => app.runtime.copy_for_control(data),
+                Effect::OpenUrl(url) => app.runtime.open_for_control(url),
                 Effect::Paste => match app.runtime.paste_for_control() {
                     Ok(reading) => self.read_paste(app, serial, reading),
                     Err(error) => log::debug(format_args!("a text control's paste: {error}")),
@@ -79,6 +80,12 @@ impl WindowHost {
                 Effect::NoticeAnswered(answer) => self.answer_notice(app, answer),
                 Effect::Standard(standard) => self.surfaces.chosen = Some(standard),
                 Effect::Details(path) => self.details_chosen = Some(path),
+                Effect::OwnDetails => self.details_chosen = self.tree.path_of_serial(serial),
+                Effect::FocusSelf => {
+                    if let Some(path) = self.tree.path_of_serial(serial) {
+                        self.tree.set_focus(Some(path));
+                    }
+                }
                 Effect::FocusChild(index) => {
                     if let Some(mut path) = self.tree.path_of_serial(serial) {
                         path.push(index);
@@ -153,6 +160,9 @@ impl WindowHost {
         let target = held
             .or_else(|| self.tree.marked_within(&page))
             .or_else(|| self.tree.stop_within(&body))
+            // A flow's page with nothing to fill in takes its main button,
+            // so that Enter goes on and never back.
+            .or_else(|| self.tree.flow_main(&page))
             .or_else(|| self.tree.stop_within(&page));
         if let Some(target) = target {
             self.tree.set_focus(Some(target));
@@ -250,7 +260,7 @@ impl WindowHost {
             .filter(|(_, effect)| !matches!(effect, Effect::PrimarySelection(None)))
             .collect();
         self.carry_out(app, kept);
-        match clipboard::ask(&*port, &[DataKind::Text]) {
+        match clipboard::ask(&*port, &[DataKind::Text], None) {
             Ok(reading) => self.read_paste(app, serial, reading),
             Err(error) => log::debug(format_args!("the primary selection's paste: {error}")),
         }

@@ -443,6 +443,12 @@ fn a_schema_holds_only_what_the_build_writes() {
     schema("enum of an action's schema", &|s| {
         s["properties"]["pinned"] = json!({"type": "string", "enum": ["a\u{202e}"]});
     });
+    schema("an argument has no x-dukovo-quoted", &|s| {
+        s["properties"]["pinned"] = json!({"type": "string", "x-dukovo-quoted": true});
+    });
+    schema("x-dukovo-quoted of an action's schema", &|s| {
+        s["properties"]["pinned"] = json!({"type": "integer", "x-dukovo-quoted": true});
+    });
     schema("a is made of itself", &|s| {
         s["$defs"]["a"] = json!({"anyOf": [{"$ref": "#/$defs/b"}, {"type": "null"}]});
         s["$defs"]["b"] = json!({"$ref": "#/$defs/a"});

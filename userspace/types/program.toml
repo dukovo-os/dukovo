@@ -1,0 +1,277 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Programs and what they are installed from (types(5)). `acts` says what a
+# double press may offer, and no app opens a kind that has one.
+
+icon = "application-x-executable"
+
+[[kind]]
+type = "application/x-executable"
+words = "Program"
+also = ["application/x-elf", "application/x-pie-executable"]
+bytes = ["7f 'ELF'"]
+acts = "program"
+
+[[kind]]
+type = "application/vnd.dukovo.bundle"
+words = "Dukovo app"
+icon = "package-x-bundle"
+endings = ["dkv"]
+acts = "bundle"
+
+[[kind]]
+type = "application/x-sharedlib"
+words = "Shared library"
+icon = "application-x-sharedlib"
+endings = ["so"]
+acts = "library"
+
+[[kind]]
+type = "application/x-archive"
+words = "Static library"
+icon = "application-x-sharedlib"
+endings = ["a"]
+bytes = ["'!<arch>' 0a"]
+acts = "library"
+
+[[kind]]
+type = "application/x-object"
+words = "Object file"
+icon = "application-x-sharedlib"
+endings = ["o"]
+acts = "library"
+
+[[kind]]
+type = "application/wasm"
+words = "WebAssembly module"
+icon = "application-wasm"
+endings = ["wasm"]
+bytes = ["00 'asm'"]
+acts = "library"
+
+[[kind]]
+type = "application/vnd.appimage"
+words = "Linux program"
+also = ["application/x-appimage", "application/x-iso9660-appimage"]
+endings = ["appimage"]
+bytes = ["7f 'ELF' @8 'AI' 01", "7f 'ELF' @8 'AI' 02"]
+acts = "program"
+
+[[kind]]
+type = "application/x-desktop"
+words = "Linux launcher"
+also = ["application/x-gnome-app-info"]
+icon = "application-x-desktop"
+parent = "text/plain"
+endings = ["desktop"]
+text = ["[desktop entry]"]
+acts = "launcher"
+
+[[kind]]
+type = "application/vnd.debian.binary-package"
+words = "Debian package"
+also = ["application/x-deb", "application/x-debian-package"]
+icon = "package-x-generic"
+endings = ["deb", "udeb"]
+bytes = ["'!<arch>' 0a 'debian-binary'"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/x-rpm"
+words = "RPM package"
+also = ["application/x-redhat-package-manager"]
+icon = "package-x-generic"
+endings = ["rpm"]
+bytes = ["ed ab ee db"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/x-alpm-package"
+words = "Arch Linux package"
+icon = "package-x-generic"
+endings = ["pkg.tar.zst", "pkg.tar.xz", "pkg.tar.gz"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/vnd.flatpak"
+words = "Flatpak app"
+icon = "package-x-generic"
+endings = ["flatpak"]
+bytes = ["'flatpak' 00"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/vnd.flatpak.ref"
+words = "Flatpak link"
+icon = "package-x-generic"
+endings = ["flatpakref"]
+text = ["[flatpak ref]"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/vnd.snap"
+words = "Snap app"
+icon = "package-x-generic"
+endings = ["snap"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/vnd.microsoft.portable-executable"
+words = "Windows program"
+also = ["application/x-msdownload", "application/x-dosexec", "application/x-ms-dos-executable"]
+endings = ["exe", "com", "scr", "cpl", "pif"]
+bytes = ["'MZ'"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/x-windows-library"
+words = "Windows library"
+icon = "application-x-sharedlib"
+endings = ["dll", "ocx", "sys", "drv"]
+acts = "library"
+
+[[kind]]
+type = "application/x-msi"
+words = "Windows installer"
+also = ["application/x-ms-installer"]
+icon = "package-x-generic"
+endings = ["msi", "msp"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/msix"
+words = "Windows app package"
+also = ["application/appx", "application/msixbundle", "application/appxbundle"]
+icon = "package-x-generic"
+endings = ["msix", "msixbundle", "appx", "appxbundle"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/x-ms-shortcut"
+words = "Windows shortcut"
+icon = "application-x-desktop"
+endings = ["lnk"]
+bytes = ["4c 00 00 00 01 14 02 00"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/x-mach-binary"
+words = "Mac program"
+bytes = [
+  "cf fa ed fe",
+  "ce fa ed fe",
+  "fe ed fa cf",
+  "fe ed fa ce",
+  "ca fe ba be 00 00 00 01",
+  "ca fe ba be 00 00 00 02",
+  "ca fe ba be 00 00 00 03",
+]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/x-mach-library"
+words = "Mac library"
+icon = "application-x-sharedlib"
+endings = ["dylib"]
+acts = "library"
+
+[[kind]]
+type = "application/x-mac-installer"
+words = "Mac installer"
+icon = "package-x-generic"
+endings = ["pkg", "mpkg"]
+bytes = ["'xar!'"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/java-archive"
+words = "Java program"
+also = ["application/x-java-archive", "application/x-jar"]
+icon = "package-x-generic"
+endings = ["jar"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/x-java-web-archive"
+words = "Java web app"
+icon = "package-x-generic"
+endings = ["war", "ear"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/java-vm"
+words = "Java class"
+also = ["application/x-java", "application/x-java-class", "application/x-java-vm"]
+icon = "application-x-sharedlib"
+endings = ["class"]
+bytes = ["ca fe ba be"]
+acts = "library"
+
+[[kind]]
+type = "application/x-python-code"
+words = "Compiled Python"
+also = ["application/x-bytecode.python"]
+icon = "application-x-sharedlib"
+endings = ["pyc", "pyo"]
+acts = "library"
+
+[[kind]]
+type = "application/x-elisp-code"
+words = "Compiled Emacs Lisp"
+icon = "application-x-sharedlib"
+endings = ["elc"]
+bytes = ["';ELC'"]
+acts = "library"
+
+[[kind]]
+type = "application/vnd.android.package-archive"
+words = "Android app"
+icon = "package-x-generic"
+endings = ["apk", "xapk", "apks", "aab"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/x-dex"
+words = "Android code"
+icon = "application-x-sharedlib"
+endings = ["dex"]
+bytes = ["'dex' 0a '0' .. .. 00"]
+acts = "library"
+
+[[kind]]
+type = "application/x-ios-app"
+words = "App for iPhone"
+icon = "package-x-generic"
+endings = ["ipa"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/x-chrome-extension"
+words = "Chrome extension"
+icon = "package-x-generic"
+endings = ["crx"]
+bytes = ["'Cr24'"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/x-xpinstall"
+words = "Firefox extension"
+icon = "package-x-generic"
+endings = ["xpi"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/vsix"
+words = "Code editor extension"
+icon = "package-x-generic"
+endings = ["vsix"]
+acts = "foreign-program"
+
+[[kind]]
+type = "application/vnd.adobe.flash.movie"
+words = "Flash movie"
+also = ["application/x-shockwave-flash"]
+endings = ["swf"]
+bytes = ["'FWS'", "'CWS'", "'ZWS'"]
+acts = "foreign-program"

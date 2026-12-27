@@ -9,6 +9,7 @@
 //! one.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use dukui_render::color::Color;
@@ -19,6 +20,7 @@ use crate::folder::{FolderType, TypeRef, Types};
 use crate::layout::Transform;
 use crate::task::{Report, TaskEnd};
 use crate::time::{Date, HourCycle, Time, TimeZone, Weekday};
+use crate::widget::KeyCode;
 use crate::{Changed, DateTime, Decimal, Keys, Text, Url};
 
 /// A value a person, a script or a client can give a command: a field of
@@ -105,6 +107,7 @@ builtin! {
     TimeZone => "time-zone",
     Weekday => "weekday",
     HourCycle => "hour-cycle",
+    KeyCode => "key-code",
     Decimal => "decimal",
     Url => "url",
     Color => "color",
@@ -136,6 +139,18 @@ impl<T: FolderType> FolderType for Vec<T> {
 }
 
 impl<T: CommandArg> CommandArg for Vec<T> {}
+
+/// A range is what a control with two ends sends: the days of a date range
+/// field, the low and the high of a range slider, a part of a chart. A
+/// script gives its two ends, the first no later than the last.
+impl<T: FolderType> FolderType for RangeInclusive<T> {
+    fn folder_type(types: &mut Types) -> TypeRef {
+        let end = T::folder_type(types);
+        TypeRef::Tuple(vec![end.clone(), end])
+    }
+}
+
+impl<T: CommandArg + PartialOrd> CommandArg for RangeInclusive<T> {}
 
 macro_rules! tuple {
     ($($part:ident),+) => {
@@ -191,7 +206,11 @@ impl FolderType for TaskEnd {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::RangeInclusive;
+
+    use crate::encoding::{In, Out, Value};
     use crate::folder::{FolderType, Probe, TypeRef, Typed as _, Types, Untyped as _};
+    use crate::time::Date;
     use crate::{Changed, Keys, Text};
 
     #[test]
@@ -214,6 +233,22 @@ mod tests {
             TypeRef::of("changed", TypeRef::Builtin("u64"))
         );
         assert_eq!(types, Types::default(), "built-in types declare nothing");
+    }
+
+    #[test]
+    fn a_range_is_its_two_ends_and_none_that_ends_before_it_starts() {
+        let type_of_days = <RangeInclusive<Date>>::folder_type(&mut Types::default());
+        let day = TypeRef::Builtin("date");
+        assert_eq!(type_of_days, TypeRef::Tuple(vec![day.clone(), day]));
+
+        let text = serde_json::to_string(&Out(&(3_u32..=9))).unwrap();
+        assert_eq!(text, "[3,9]");
+        let read =
+            |text| serde_json::from_str::<In<RangeInclusive<u32>>>(text).map(|In(range)| range);
+        assert_eq!(read("[3,9]").unwrap(), 3..=9);
+        assert_eq!(read("[4,4]").unwrap(), 4..=4);
+        assert!(read("[9,3]").is_err());
+        assert!((0.0..=f64::NAN).holds_nan());
     }
 
     #[test]

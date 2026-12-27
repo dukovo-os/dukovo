@@ -58,6 +58,7 @@ format = [
 code = [
     "GoToLine", "GoToDefinition", "ShowCompletions", "ToggleComment", "Fold", "Unfold", "FoldAll",
     "UnfoldAll", "AddCursorAbove", "AddCursorBelow", "AddNextMatch",
+    "MoveLineUp", "MoveLineDown", "DeleteLine", "NextProblem", "PreviousProblem", "ShowDetails",
 ]
 media = [
     "Play", "Pause", "PlayPause", "Stop", "Next", "Previous", "Seek", "SkipForward", "SkipBack",

@@ -51,7 +51,7 @@ impl Atlas {
         self.open_tab(first, Left::default(), Beside::Shown, cx);
     }
 
-    /// Opens a tab at `place`.
+    /// Opens a tab at `place`. A chooser, which has one alone, goes there.
     pub(crate) fn open_tab(
         &mut self,
         place: Where,
@@ -59,6 +59,10 @@ impl Atlas {
         beside: Beside,
         cx: &mut Cx<Atlas>,
     ) {
+        if self.chooser.is_some() {
+            self.use_goes(place, coming, cx);
+            return;
+        }
         let pane = Pane::at(place, coming, &self.common.get());
         self.open_tab_with(Halves::of(pane), beside, cx);
     }

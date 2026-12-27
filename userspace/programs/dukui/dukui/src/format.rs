@@ -14,6 +14,7 @@
 mod date;
 mod list;
 mod locale;
+mod measure;
 mod name;
 mod number;
 mod relative;
@@ -22,13 +23,15 @@ use std::time::Duration;
 
 use crate::Text;
 
-pub(crate) use date::DATETIME;
+pub(crate) use date::{DATETIME, Wanted, Written, written_with_parts};
 pub use date::{
-    DateStyle, Width, date, long_month_day, month_day, month_year, time, time_with_seconds, weekday,
+    DateStyle, Width, date, full_month_day, long_month_day, month, month_day, month_year, time,
+    time_with_seconds, weekday,
 };
 pub(crate) use list::LIST;
 pub use list::list;
 pub(crate) use locale::{locale_of, written_in};
+pub use measure::{Measure, Unit, measure};
 pub use name::{NameStyle, PersonName, person_name};
 pub(crate) use number::render as render_number;
 pub use number::{bytes, decimal_point, in_words, number, percent};
@@ -37,11 +40,14 @@ pub use relative::relative;
 const SECONDS_IN_MINUTE: u64 = 60;
 const SECONDS_IN_HOUR: u64 = 3600;
 
+// A clock is written from the left in every language. The marks U+2068 and
+// U+2069 around the whole keep its parts in this order where the text around
+// it runs from the right.
 const CLOCK_MINUTES: &str = "dukui-duration-clock-minutes = \
-    { $minutes }:{ NUMBER($seconds, minimumIntegerDigits: 2) }\n";
+    \u{2068}{ $minutes }:{ NUMBER($seconds, minimumIntegerDigits: 2) }\u{2069}\n";
 const CLOCK_HOURS: &str = "dukui-duration-clock-hours = \
-    { NUMBER($hours, useGrouping: \"false\") }:{ NUMBER($minutes, minimumIntegerDigits: 2) }:\
-    { NUMBER($seconds, minimumIntegerDigits: 2) }\n";
+    \u{2068}{ NUMBER($hours, useGrouping: \"false\") }:{ NUMBER($minutes, minimumIntegerDigits: 2) }:\
+    { NUMBER($seconds, minimumIntegerDigits: 2) }\u{2069}\n";
 const HOURS: &str = "dukui-duration-hours = { $count ->\n    [one] { $count } hour\n   \
     *[other] { $count } hours\n}\n";
 const MINUTES: &str = "dukui-duration-minutes = { $count ->\n    [one] { $count } minute\n   \

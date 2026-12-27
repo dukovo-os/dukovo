@@ -170,6 +170,14 @@ impl Acl {
         self.entries.iter().any(|e| e.tag.named())
     }
 
+    /// Whether somebody whom it names may do more with a folder or a file
+    /// than come through it, as far as the mask lets them.
+    #[must_use]
+    pub fn lets_in(&self) -> bool {
+        let mask = self.mask().unwrap_or(7) & 6;
+        self.entries.iter().any(|entry| entry.tag.named() && entry.perm & mask != 0)
+    }
+
     /// Whether it says no more than a mode does.
     pub fn is_base(&self) -> bool {
         self.entries.iter().all(|e| matches!(e.tag, Tag::UserObj | Tag::GroupObj | Tag::Other))
@@ -301,6 +309,19 @@ mod tests {
     }
 
     #[test]
+    fn who_only_comes_through_is_not_let_in() {
+        let list = |perm, mask| {
+            let mut acl = Acl::from_mode(0o750);
+            acl.set(Entry { tag: Tag::User, id: 1001, perm });
+            acl.set(Entry { tag: Tag::Mask, id: NO_ID, perm: mask });
+            acl
+        };
+        assert!(list(5, 7).lets_in() && list(3, 7).lets_in());
+        assert!(!list(1, 7).lets_in() && !list(6, 1).lets_in());
+        assert!(!Acl::from_mode(0o777).lets_in(), "its rights name them");
+    }
+
+    #[test]
     fn values_go_both_ways() {
         let acl = list(&[
             (Tag::UserObj, NO_ID, 6),
@@ -309,6 +330,7 @@ mod tests {
             (Tag::Mask, NO_ID, 4),
             (Tag::Other, NO_ID, 0),
         ]);
+        assert!(acl.lets_in());
         let value = acl.to_value();
         assert_eq!(value.len(), 4 + 5 * 8);
         assert_eq!(&value[..12], &[2, 0, 0, 0, 1, 0, 6, 0, 0xff, 0xff, 0xff, 0xff]);

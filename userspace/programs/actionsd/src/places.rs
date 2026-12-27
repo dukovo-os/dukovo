@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use manifest::bundle::actions::{Action, VALUE};
+use manifest::bundle::actions::{Action, QUOTED, VALUE};
 use serde_json::Value;
 
 /// The most ways a value may be written, by one schema, that are looked
@@ -104,6 +104,60 @@ impl<'a> Places<'a> {
             }
             _ => {}
         }
+    }
+
+    /// Has `take` put something in the place of each text in `answer`, whole
+    /// as `action` declares it, that somebody else wrote. A text that may be
+    /// one is taken for one. Nothing if the schema has too many choices to
+    /// look at.
+    pub fn take_quoted(
+        action: &'a Action,
+        answer: &mut Value,
+        take: &mut dyn FnMut(&str) -> String,
+    ) -> Option<()> {
+        let Some(schema) = &action.output_schema else { return Some(()) };
+        let places = Places { root: schema.json(), ids: &[] };
+        places.take(&[places.root], answer, take)
+    }
+
+    /// Does what [`Places::take_quoted`] says to `value`, which one of
+    /// `schemas` describes.
+    fn take(
+        self,
+        schemas: &[&'a Value],
+        value: &mut Value,
+        take: &mut dyn FnMut(&str) -> String,
+    ) -> Option<()> {
+        let mut parts = Vec::new();
+        for schema in schemas {
+            parts.extend(self.fitting(schema, value)?.into_iter().filter_map(
+                |place| match place {
+                    Place::Of(schema) => Some(schema),
+                    Place::Id(_) => None,
+                },
+            ));
+        }
+        match value {
+            Value::String(text) if parts.iter().any(|part| part.get(QUOTED).is_some()) => {
+                *text = take(text);
+            }
+            Value::Array(items) => {
+                for (at, item) in items.iter_mut().enumerate() {
+                    let schemas: Vec<_> =
+                        parts.iter().filter_map(|part| item_schema(part, at)).collect();
+                    self.take(&schemas, item, take)?;
+                }
+            }
+            Value::Object(members) => {
+                for (name, member) in members {
+                    let schemas: Vec<_> =
+                        parts.iter().filter_map(|part| member_schema(part, name)).collect();
+                    self.take(&schemas, member, take)?;
+                }
+            }
+            _ => {}
+        }
+        Some(())
     }
 
     /// What `value` is, by `schema`, when it can be one thing alone.

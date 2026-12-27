@@ -24,7 +24,7 @@ use dukui_tokens::Token;
 
 use crate::access::{self, Action, Role};
 use crate::controls::look::{Shown, Touch, from_start, tip_ground, underline};
-use crate::controls::progress;
+use crate::controls::progress::{Turning, paint_ring};
 use crate::element::{Act, Element, ElementKind, Kind, Node};
 use crate::layout::{Point, Rect, Size};
 use crate::render::Painter;
@@ -62,16 +62,15 @@ const LEAST_WORDS: f64 = 36.0;
 /// words beside it.
 pub(super) const EDGE: f64 = 4.0;
 
-/// How many steps a turn of the ring has, and how long each shows.
-const STEPS: u32 = 12;
-const STEP: Duration = Duration::from_millis(75);
+/// A word that acts, for the button in a row.
+pub(super) fn word_button<C>(label: Text, act: Act) -> Element<C> {
+    Element::new(Kind::Widget(Rc::new(StopKind { label, act })), Vec::new(), false)
+}
 
 /// The chip that says `busy`.
 pub(super) fn chip(busy: &BusyLook) -> Rc<Node> {
-    let button = busy.button.as_ref().map(|(label, act)| {
-        let kind = StopKind { label: label.clone(), act: act.clone() };
-        Element::<()>::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
-    });
+    let button = busy.button.as_ref();
+    let button = button.map(|(label, act)| word_button::<()>(label.clone(), act.clone()));
     let kind = ChipKind { words: busy.words.clone() };
     let chip = Element::<()>::new(Kind::Widget(Rc::new(kind)), button.into_iter().collect(), false);
     chip.node
@@ -117,8 +116,7 @@ impl ElementKind for ChipKind {
             laid: None,
             stands: Stands::InLine,
             line: 0.0,
-            turned: 0,
-            next: Duration::ZERO,
+            turning: Turning::default(),
         })
     }
 }
@@ -141,9 +139,7 @@ struct Chip {
     stands: Stands,
     /// How tall a line of it is.
     line: f64,
-    /// How many steps the ring has turned.
-    turned: u32,
-    next: Duration,
+    turning: Turning,
 }
 
 /// How wide the ring and a button of width `button` are together.
@@ -230,8 +226,8 @@ impl AnyWidget for Chip {
             from_start(bounds, cx.direction(), ring, RING),
             last + ((self.line - RING) / 2.0).round(),
         );
-        let turned = f64::from(self.turned) / f64::from(STEPS);
-        progress::paint_ring(cx, painter, Rect::new(corner, Size::new(RING, RING)), turned);
+        let ring = Rect::new(corner, Size::new(RING, RING));
+        paint_ring(cx, painter, ring, self.turning.turned());
         if let Some(laid) = &self.laid {
             let words = laid.size();
             let start = match self.stands {
@@ -259,12 +255,11 @@ impl AnyWidget for Chip {
     }
 
     fn due(&self) -> Option<Duration> {
-        Some(self.next)
+        Some(self.turning.due())
     }
 
     fn tick(&mut self, now: Duration) -> bool {
-        self.next = now + STEP;
-        self.turned = (self.turned + 1) % STEPS;
+        self.turning.tick(now);
         true
     }
 }

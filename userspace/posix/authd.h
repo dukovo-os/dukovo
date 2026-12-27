@@ -18,7 +18,7 @@
 
 // Connects to authd and sends it the request of `len` bytes; the
 // connection.
-static int send_request(const char *request, size_t len) {
+static inline int send_request(const char *request, size_t len) {
 	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	struct sockaddr_un address = {.sun_family = AF_UNIX};
 	strcpy(address.sun_path, SOCKET);
@@ -29,7 +29,7 @@ static int send_request(const char *request, size_t len) {
 }
 
 // The answer on the connection `fd`, which it closes.
-static void read_answer(int fd, char *answer, size_t size) {
+static inline void read_answer(int fd, char *answer, size_t size) {
 	size_t len = 0;
 	ssize_t got;
 	while(len < size - 1 && (got = read(fd, answer + len, size - 1 - len)) > 0)
@@ -42,7 +42,7 @@ static void read_answer(int fd, char *answer, size_t size) {
 #define REQUEST(text) text, sizeof(text) - 1
 
 // Waits for authd's socket.
-static void authd_answers(void) {
+static inline void authd_answers(void) {
 	struct stat st;
 	long long deadline = check_now_ns() + 60 * 1000000000LL;
 	while(stat(SOCKET, &st) != 0 && check_now_ns() < deadline)

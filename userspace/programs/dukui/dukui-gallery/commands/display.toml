@@ -4,5 +4,10 @@ prefix = "display"
 [commands.open]
 description = "Counts one opening."
 
+[commands.rate]
+description = "Gives stars."
+args = [{ name = "value", type = "f32" }]
+value = "value"
+
 [commands.locked]
 description = "Shows an unavailable card."

@@ -4,6 +4,8 @@
 //! reach(1)'s rules, on ways and manifests made here: the kernel's
 //! checks, the accounts it names and what an app reaches.
 
+use file_work::plan::Moment;
+
 use super::*;
 use crate::bundles::grants::Said;
 
@@ -294,6 +296,32 @@ fn an_app_reaches_the_folders_she_allowed() {
     // Not allowed at all: nothing.
     let never = [grant("files.folder", Said::Never, &["documents=read-write", "music=read"])];
     assert_eq!(app_reach(&doc, &m, BUNDLE, &never, &ALICE, &alice), None);
+}
+
+#[test]
+fn an_app_reaches_what_she_handed_it() {
+    let alice = who(1000, 1000, &[]);
+    let doc = hers("/users/alice/documents/taxes.pdf");
+    let held = |app: &str, place: &str, folder, change| Held {
+        app: app.into(),
+        path: place.into(),
+        place: place.into(),
+        folder,
+        change,
+        used: Moment(0, 0),
+        open: false,
+    };
+    let reads = held("org.example.notes", "/users/alice/documents/taxes.pdf", false, false);
+    let changes = held("org.example.notes", "/users/alice/documents", true, true);
+    let other = held("org.example.notes", "/users/alice/documents/tax", false, true);
+    let reach = |held: &[Held], id: &str| handed_reach(&doc, held, id, &alice);
+    let (read, both) = (Can { read: true, write: false }, Can { read: true, write: true });
+    let file = Some((read, "you handed it this file".to_owned()));
+    assert_eq!(reach(&[reads.clone(), other.clone()], "org.example.notes"), file);
+    let folder = Some((both, "in a folder you handed it".to_owned()));
+    assert_eq!(reach(&[reads.clone(), changes], "org.example.notes"), folder);
+    assert_eq!(reach(&[reads, other.clone()], "org.example.draw"), None);
+    assert_eq!(reach(&[other], "org.example.notes"), None);
 }
 
 #[test]

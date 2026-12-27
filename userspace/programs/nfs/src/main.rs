@@ -13,49 +13,33 @@
 //! Calls carry AUTH_SYS's credential: the caller's user and groups, by
 //! number, as Linux's client sends them (ADR 0344); or, with `sec=krb5`,
 //! `krb5i` or `krb5p`, RPCSEC_GSS's, under a Kerberos context of each
-//! caller's own (security.rs, ADR 0399). The options are mount.nfs(8)'s
-//! (options.rs).
+//! caller's own (ADR 0399). The options are mount.nfs(8)'s. The client is
+//! the crate's library; this is the command.
 
 #![forbid(unsafe_code)]
 
-mod attrs;
-mod client;
-mod fs;
-mod ids;
-mod options;
-mod rpc;
-mod security;
 mod sys;
-#[cfg(test)]
-mod tests;
 
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::exit;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
 use std::time::Duration;
 
-use fuser::{FileType, Session, SessionACL};
-use nfsd::nfs::{kind, op};
+use folder_server::{Begins, FileType, Files, Tree, Who};
+use nfs::{NfsFs, Options, Target, caller, connect};
 use radix_abi::directory::{self, MountFlags};
 use radix_abi::startup;
 use sysapi::fd::{self, Standard};
 use sysapi::kernel::SYS;
 use sysapi::process::{self, Fork};
-use sysapi::system;
 
-use crate::attrs::Attr;
-use crate::client::{Client, Fail, Ops, Timing};
-use crate::fs::{NfsFs, ROOT};
-use crate::ids::Ids;
-use crate::options::{Options, PORT, Target};
-use crate::rpc::Cred;
+/// How long the end of a mount waits for what is still to be told the
+/// server: a hard mount waits for a server that is away, however long.
+const LEAVING: Duration = Duration::from_secs(u32::MAX as u64);
 
 const USAGE: &str = "usage: nfs mount [-f] [-o OPTIONS] SERVER:/PATH DIR
        nfs ls [-o OPTIONS] SERVER:/PATH";
@@ -183,135 +167,6 @@ fn parse(args: &[String], flags: &str) -> Result<Parsed, Stop> {
     Ok(parsed)
 }
 
-/// The server's address: `addr=`'s, the target's own, or its name's.
-fn address(target: &Target, options: &Options) -> Result<SocketAddr, String> {
-    let port = options.port.or(target.port).unwrap_or(PORT);
-    if let Some(ip) = options.addr {
-        return Ok(SocketAddr::new(ip, port));
-    }
-    if let Ok(ip) = target.host.parse::<IpAddr>() {
-        return Ok(SocketAddr::new(ip, port));
-    }
-    (target.host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|e| format!("{}: {e}", target.host))?
-        .next()
-        .ok_or_else(|| format!("{}: no address", target.host))
-}
-
-/// This machine's name, which calls carry.
-fn hostname() -> String {
-    system::host_name().unwrap_or_else(|_| "dukovo".into())
-}
-
-/// Eight random bytes from the kernel.
-fn random() -> Result<[u8; 8], String> {
-    sysapi::random::bytes().map_err(|err| format!("no random bytes: {err}"))
-}
-
-/// The caller's credential.
-fn caller(ids: &mut Ids) -> Cred {
-    ids.cred(process::uid(), process::gid())
-}
-
-/// How many LOOKUPs one COMPOUND carries, well within the operations a
-/// session takes.
-const LOOKUPS: usize = 8;
-
-/// Walks from the server's root through `names`, as `cred`: the folder's
-/// filehandle and attributes.
-fn walk(client: &mut Client, cred: &Cred, names: &[String]) -> Result<(Vec<u8>, Attr), Fail> {
-    let mut fh: Option<Vec<u8>> = None;
-    let mut chunks: Vec<&[String]> = names.chunks(LOOKUPS).collect();
-    if chunks.is_empty() {
-        chunks.push(&[]);
-    }
-    let last = chunks.len() - 1;
-    for (i, chunk) in chunks.into_iter().enumerate() {
-        let mut ops = Ops::new();
-        match &fh {
-            None => {
-                ops.op(op::PUTROOTFH);
-            }
-            Some(fh) => {
-                ops.putfh(fh);
-            }
-        }
-        for name in chunk {
-            ops.op(op::LOOKUP).opaque(name.as_bytes());
-        }
-        ops.op(op::GETFH);
-        if i == last {
-            attrs::ask(ops.op(op::GETATTR), attrs::SERVER);
-        }
-        let results = client.run(cred, &ops)?;
-        let mut walk = results.walk();
-        walk.next(if fh.is_none() { op::PUTROOTFH } else { op::PUTFH })?;
-        for _ in chunk {
-            walk.next(op::LOOKUP)?;
-        }
-        fh = Some(walk.next(op::GETFH)?.opaque(128)?.to_vec());
-        if i == last {
-            let a = attrs::decode(walk.next(op::GETATTR)?)?;
-            return Ok((fh.unwrap_or_default(), a));
-        }
-    }
-    Err(Fail::Status(nfsd::nfs::err::SERVERFAULT))
-}
-
-/// Connects to the server and finds the folder: the client, and the
-/// folder's filehandle. The calls of a mount wait as `options` say once
-/// it is made; until then they fail after `retrans` tries.
-fn connect(target: &Target, options: &Options, cred: &Cred) -> Result<(Client, Vec<u8>), String> {
-    let kerberos = match options.sec {
-        Some(service) => {
-            let config = kerberos::config::Config::load().map_err(|err| err.to_string())?;
-            let server = security::server_principal(&target.host, &config)?;
-            let tickets = Box::new(security::AuthdTickets::new(config, &hostname()));
-            Some(security::Kerberos::new(service, server, tickets))
-        }
-        None => None,
-    };
-    connect_with(target, options, cred, kerberos)
-}
-
-/// [`connect`], with each caller's Kerberos contexts from `kerberos`.
-fn connect_with(
-    target: &Target,
-    options: &Options,
-    cred: &Cred,
-    kerberos: Option<security::Kerberos>,
-) -> Result<(Client, Vec<u8>), String> {
-    let addr = address(target, options)?;
-    let source = target.source();
-    let timing = Timing { timeout: options.timeout(), retrans: options.retrans, hard: false };
-    let machine = hostname();
-    let verifier = random()?;
-    let mut owner = format!("dukovo-nfs {machine} ").into_bytes();
-    owner.extend_from_slice(&verifier);
-    let mut client = Client::new(addr, timing, options.minor, machine.as_bytes(), &owner, verifier);
-    if let Some(kerberos) = kerberos {
-        client.use_kerberos(kerberos);
-    }
-    let (root, a) = walk(&mut client, cred, &target.names).map_err(|f| format!("{source}: {f}"))?;
-    if a.kind != kind::DIR {
-        return Err(format!("{source}: not a folder"));
-    }
-    if a.lease != 0 {
-        client.lease = Duration::from_secs(u64::from(a.lease));
-    }
-    // The least of what was asked and what the server takes, if it says
-    // (0 where it does not, or nothing was asked).
-    let least = |asked: Option<u32>, server: u64| match asked.map(u64::from) {
-        Some(asked) if server != 0 => asked.min(server),
-        Some(asked) => asked,
-        None => server,
-    };
-    client.limit_io(least(options.rsize, a.max_read), least(options.wsize, a.max_write));
-    client.timing.hard = options.hard;
-    Ok((client, root))
-}
-
 fn mount(args: &[String]) -> Result<(), Stop> {
     let Parsed { options, flags, operands } = parse(args, "f")?;
     let [source, dir] = operands.as_slice() else {
@@ -324,8 +179,8 @@ fn mount(args: &[String]) -> Result<(), Stop> {
     }
     let how = Mount { target, options, dir };
     if flags.contains(&'f') {
-        let session = how.mounted().map_err(failed)?;
-        return serve(session);
+        let (tree, device) = how.mounted().map_err(failed)?;
+        return serve(&tree, device);
     }
     in_background(&how)
 }
@@ -338,11 +193,11 @@ struct Mount {
 }
 
 impl Mount {
-    /// Connects to the server and mounts its folder, for its filesystem
-    /// to be served.
-    fn mounted(&self) -> Result<Session<NfsFs>, String> {
-        let mut ids = Ids::new();
-        let (client, root) = connect(&self.target, &self.options, &caller(&mut ids))?;
+    /// Connects to the server and mounts its folder: its files, and the
+    /// connection of /devices/fuse they are to be served on.
+    fn mounted(&self) -> Result<(Tree, OwnedFd), String> {
+        let (client, root) =
+            connect(&self.target, &self.options, &caller()).map_err(|why| why.to_string())?;
         let device = OpenOptions::new()
             .read(true)
             .write(true)
@@ -360,32 +215,15 @@ impl Mount {
             flags,
         )
         .map_err(|status| format!("cannot mount at {path}: {}", sys::said(status)))?;
-        let client = Arc::new(Mutex::new(client));
-        renewing(Arc::clone(&client));
-        let fs = NfsFs::new(client, &root, self.options.read_only);
-        Ok(Session::from_fd(fs, OwnedFd::from(device), SessionACL::All))
+        let files = NfsFs::new(client, &root, self.options.read_only, folder_server::KEEPS);
+        Ok((Tree::alone(Box::new(files)), OwnedFd::from(device)))
     }
 }
 
-/// Renews the lease while no call does, from a thread of its own.
-fn renewing(client: Arc<Mutex<Client>>) {
-    let _ = thread::Builder::new().name("lease".into()).spawn(move || {
-        loop {
-            let lease = client.lock().unwrap_or_else(PoisonError::into_inner).lease;
-            let period = (lease / 3).max(Duration::from_secs(5));
-            thread::sleep(period);
-            let mut client = client.lock().unwrap_or_else(PoisonError::into_inner);
-            if client.last.elapsed() >= period {
-                let _ = client.renew();
-            }
-        }
-    });
-}
-
 /// Serves the folder until it is unmounted.
-fn serve(mut session: Session<NfsFs>) -> Result<(), Stop> {
-    let served = session.run();
-    drop(session);
+fn serve(tree: &Tree, device: OwnedFd) -> Result<(), Stop> {
+    let served = folder_server::serve(tree, device, Begins::New);
+    tree.end(LEAVING);
     served.map_err(|e| failed(format!("the mount ended: {e}")))
 }
 
@@ -395,7 +233,7 @@ fn serve(mut session: Session<NfsFs>) -> Result<(), Stop> {
 fn in_background(how: &Mount) -> Result<(), Stop> {
     let (from, to) = fd::pipe().map_err(|err| failed(format!("no pipe: {err}")))?;
     let (mut from, to) = (File::from(from), File::from(to));
-    // nfs has one thread here (the lease's is started after), which the
+    // nfs has one thread here (the others are started after), which the
     // fork checks, so the child is a whole copy of it.
     match process::fork() {
         Err(err) => Err(failed(format!("cannot start: {err}"))),
@@ -427,11 +265,11 @@ fn background(how: &Mount, mut report: File) -> i32 {
     // from the terminal.
     let _ = process::new_session();
     match how.mounted() {
-        Ok(session) => {
+        Ok((tree, device)) => {
             quiet();
             let _ = report.write_all(&[0]);
             drop(report);
-            i32::from(serve(session).is_err())
+            i32::from(serve(&tree, device).is_err())
         }
         Err(why) => {
             let _ = report.write_all(why.as_bytes());
@@ -453,20 +291,20 @@ fn list(args: &[String]) -> Result<(), Stop> {
     let Parsed { options, operands, .. } = parse(args, "")?;
     let [folder] = operands.as_slice() else { return Err(usage("ls takes a server's folder")) };
     let target = Target::parse(folder).map_err(usage)?;
-    let mut ids = Ids::new();
-    let cred = caller(&mut ids);
-    let (client, root) = connect(&target, &options, &cred).map_err(failed)?;
-    let mut fs = NfsFs::new(Arc::new(Mutex::new(client)), &root, true);
-    let listed = fs.list(&cred, ROOT).and_then(|handle| fs.names(handle));
-    fs.close_all();
+    let (client, root) =
+        connect(&target, &options, &caller()).map_err(|why| failed(why.to_string()))?;
+    let mut fs = NfsFs::new(client, &root, true, folder_server::KEEPS);
+    let who = Who { uid: process::uid(), gid: process::gid() };
+    let listed = fs.list(who, folder_server::ROOT);
+    fs.end();
     let mut names = listed.map_err(|errno| {
         failed(format!("{}: {}", target.source(), io::Error::from_raw_os_error(errno)))
     })?;
-    names.sort_by(|a, b| a.0.cmp(&b.0));
+    names.sort_by(|a, b| a.name.cmp(&b.name));
     let mut out = io::stdout().lock();
-    for (name, kind) in &names {
-        let slash = if *kind == FileType::Directory { "/" } else { "" };
-        let _ = out.write_all(name.as_bytes());
+    for listed in &names {
+        let slash = if listed.kind == FileType::Directory { "/" } else { "" };
+        let _ = out.write_all(listed.name.as_bytes());
         let _ = writeln!(out, "{slash}");
     }
     Ok(())

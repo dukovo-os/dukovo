@@ -69,7 +69,7 @@ pub(super) struct Measured {
 }
 
 /// What a view of a table shares.
-pub(super) struct Shared {
+pub(in crate::collection) struct Shared {
     pub(super) columns: Vec<Meta>,
     layout: RefCell<ColumnLayout>,
     /// The app keeps the layout, and this makes the command a change of it
@@ -88,6 +88,11 @@ pub(super) struct Shared {
     /// cells out by.
     measured: RefCell<Measured>,
     dragged: Cell<Option<Dragged>>,
+    /// How far from the start of a row the cell that names it begins.
+    pub(super) names_from: Cell<f64>,
+    /// Whether the table is one of a tree, whose naming cell begins at its
+    /// start: the arrow is there.
+    pub(super) branches: Cell<bool>,
 }
 
 impl Shared {
@@ -103,6 +108,8 @@ impl Shared {
             inset: Cell::new(None),
             measured: RefCell::default(),
             dragged: Cell::new(None),
+            names_from: Cell::new(0.0),
+            branches: Cell::new(false),
         })
     }
 

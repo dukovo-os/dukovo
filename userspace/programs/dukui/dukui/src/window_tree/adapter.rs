@@ -12,8 +12,10 @@
 //! bytes, and a text control's selection runs between two places in
 //! those runs. The first update after a reader begins to listen holds
 //! the whole tree; each later one the nodes that differ from those sent,
-//! and there is none when nothing does. A command an element offers is a
-//! custom action, numbered in the window's own list of command IDs.
+//! and there is none when nothing does. A part whose widget gave the same
+//! node as last time is not made again ([`Parts`]), so on a board of a
+//! thousand tiles only the one that changed is. A command an element offers
+//! is a custom action, numbered in the window's own list of command IDs.
 //!
 //! The reader's requests come back by the numbers this gave: the window
 //! tree finds a node's widget by the number it keeps, and
@@ -25,6 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 use accesskit::{
     Action as Asks, CustomAction, HasPopup, Invalid, NodeId, Role as Kit, TextPosition,
@@ -36,6 +39,7 @@ use dukui_text::edit::is_break;
 use super::access::{AccessNode, Numbers};
 use super::env::Env;
 use crate::access::{Action, Politeness, Role, State, TextRun, joined};
+use crate::i18n::Translations;
 use crate::layout::{Point, Rect, Size};
 
 #[cfg(test)]
@@ -63,6 +67,52 @@ struct Run {
     lengths: Vec<u8>,
 }
 
+/// The parts of widgets as they were made last, by their nodes' IDs.
+#[derive(Default)]
+struct Parts {
+    /// What each was made of: its widget's node and its bounds.
+    made: HashMap<NodeId, (Rc<crate::access::Node>, Rect)>,
+    /// Those that the update being made leaves out, as they are as before.
+    left_out: Vec<NodeId>,
+    /// The words the nodes were made with.
+    translations: Option<Rc<Translations>>,
+    /// How many nodes the last update made.
+    #[cfg(test)]
+    count: usize,
+}
+
+impl Parts {
+    /// Readies them for an update in `env`: words in another language are
+    /// made again.
+    fn begin(&mut self, env: &Env) {
+        self.left_out.clear();
+        let same = |had: &Rc<Translations>| Rc::ptr_eq(had, &env.translations);
+        if !self.translations.as_ref().is_some_and(same) {
+            self.made.clear();
+            self.translations = Some(Rc::clone(&env.translations));
+        }
+        #[cfg(test)]
+        {
+            self.count = 0;
+        }
+    }
+
+    /// Whether `node`, numbered `id`, is a part made of the same before. It
+    /// is what the next one is compared with.
+    fn is_made(&mut self, id: NodeId, node: &AccessNode) -> bool {
+        // The runs of a text are gathered at each update.
+        if node.part.is_none() || !node.node.text_runs().is_empty() {
+            return false;
+        }
+        let last = self.made.insert(id, (Rc::clone(&node.node), node.bounds));
+        let same = last.is_some_and(|(had, at)| Rc::ptr_eq(&had, &node.node) && at == node.bounds);
+        if same {
+            self.left_out.push(id);
+        }
+        same
+    }
+}
+
 /// One window's adapter: what its reader was sent, and how to find what
 /// the reader names.
 pub(crate) struct Adapter {
@@ -71,6 +121,7 @@ pub(crate) struct Adapter {
     /// The IDs of the widgets' nodes in the last update.
     widgets: HashSet<NodeId>,
     runs: HashMap<NodeId, Run>,
+    parts: Parts,
     /// The IDs of the commands offered, each custom action's by its place.
     commands: Vec<String>,
     focus: NodeId,
@@ -90,6 +141,7 @@ impl Adapter {
             sent: HashMap::new(),
             widgets: HashSet::new(),
             runs: HashMap::new(),
+            parts: Parts::default(),
             commands: Vec::new(),
             focus: WINDOW,
             root: WINDOW,
@@ -108,6 +160,7 @@ impl Adapter {
     /// tree.
     pub(crate) fn restart(&mut self) {
         self.sent.clear();
+        self.parts.made.clear();
         self.whole = true;
     }
 
@@ -133,10 +186,11 @@ impl Adapter {
         let mut built: Vec<_> = [(WINDOW, window)].into_iter().chain(said).collect();
         self.widgets.clear();
         self.runs.clear();
+        self.parts.begin(env);
         for node in nodes {
             self.build(node, env, &mut built);
         }
-        self.finish(built, WINDOW, focus)
+        self.finish(built, WINDOW, focus.map(|focus| part_worked_on(nodes, focus)))
     }
 
     /// The update of the tree of a dialog of the window, which `nodes`
@@ -157,6 +211,7 @@ impl Adapter {
         let mut built = Vec::new();
         self.widgets.clear();
         self.runs.clear();
+        self.parts.begin(env);
         for node in nodes.iter().chain(popups) {
             self.build(node, env, &mut built);
         }
@@ -191,7 +246,7 @@ impl Adapter {
             }
         }
         built.extend(said);
-        self.finish(built, top, focus)
+        self.finish(built, top, focus.map(|focus| part_worked_on(nodes, focus)))
     }
 
     /// The update of what `built` holds, a tree whose root is `root`:
@@ -200,7 +255,7 @@ impl Adapter {
     /// `focus` or on the root.
     fn finish(
         &mut self,
-        built: Vec<(NodeId, accesskit::Node)>,
+        mut built: Vec<(NodeId, accesskit::Node)>,
         root: NodeId,
         focus: Option<u32>,
     ) -> Option<TreeUpdate> {
@@ -210,6 +265,8 @@ impl Adapter {
         // which only a whole tree names.
         if root != self.root {
             self.root = root;
+            let left_out = std::mem::take(&mut self.parts.left_out);
+            built.extend(left_out.into_iter().filter_map(|id| self.sent.remove_entry(&id)));
             self.restart();
         }
         let whole = std::mem::take(&mut self.whole);
@@ -226,6 +283,7 @@ impl Adapter {
         let kept: HashSet<NodeId> =
             self.widgets.iter().chain(self.runs.keys()).copied().chain([root]).collect();
         self.sent.retain(|id, _| kept.contains(id));
+        self.parts.made.retain(|id, _| kept.contains(id));
         if !whole && changed.is_empty() && focus == self.focus {
             return None;
         }
@@ -236,6 +294,12 @@ impl Adapter {
             tree_id: TreeId::ROOT,
             focus,
         })
+    }
+
+    /// How many of the widgets' nodes the last update made, sent or not.
+    #[cfg(test)]
+    pub(crate) fn made(&self) -> usize {
+        self.parts.count
     }
 
     /// Whether the node `node` was sent in this adapter's tree, so a
@@ -268,10 +332,22 @@ impl Adapter {
     }
 
     /// Makes AccessKit's nodes of `node`, its text's runs and the nodes
-    /// within it, onto `built`.
+    /// within it, onto `built`, but for the parts that are as they were
+    /// sent.
     fn build(&mut self, node: &AccessNode, env: &Env, built: &mut Vec<(NodeId, accesskit::Node)>) {
         let id = NodeId(node.id.into());
         self.widgets.insert(id);
+        if self.parts.is_made(id, node) {
+            // The parts within it are of the same node.
+            for child in &node.children {
+                self.build(child, env, built);
+            }
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.parts.count += 1;
+        }
         let mut kit = self.kit_node(node, env);
         let mut start = 0;
         let mut index = 0;
@@ -487,6 +563,25 @@ fn set_states(kit: &mut accesskit::Node, written: &crate::access::Node) {
     }
 }
 
+/// The node the reader's focus is on while the widget of the node `focus`
+/// has the keyboard: the part of what it draws that says the keyboard works
+/// on it, as the square of a board does, or else the widget's own.
+fn part_worked_on(nodes: &[AccessNode], focus: u32) -> u32 {
+    fn find<'a>(
+        nodes: &'a [AccessNode],
+        is: &impl Fn(&AccessNode) -> bool,
+    ) -> Option<&'a AccessNode> {
+        nodes.iter().find_map(|node| if is(node) { Some(node) } else { find(&node.children, is) })
+    }
+    let widget = find(nodes, &|node| node.id == focus && node.part.is_none());
+    let worked_on = widget.and_then(|widget| {
+        find(&widget.children, &|node| {
+            node.part.is_some() && node.path == widget.path && node.node.has_state(State::Focused)
+        })
+    });
+    worked_on.map_or(focus, |part| part.id)
+}
+
 /// The ID of the root made for a dialog's tree where its content is not
 /// one dialog's node: the number of a group the window's own node would
 /// head, which it never does. Each dialog's tree is its own, so every
@@ -688,6 +783,6 @@ fn kit_action(action: &Action) -> Asks {
         Action::Expand => Asks::Expand,
         Action::Collapse => Asks::Collapse,
         // Offered as named actions, as a command is.
-        Action::Play | Action::Pause => Asks::CustomAction,
+        Action::Play | Action::Pause | Action::ShowTable => Asks::CustomAction,
     }
 }

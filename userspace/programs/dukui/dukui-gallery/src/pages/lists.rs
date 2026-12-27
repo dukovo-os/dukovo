@@ -3,10 +3,13 @@
 
 //! The Lists page.
 
-use dukui::Sorts;
+use std::cmp::Reverse;
+use std::time::Duration;
+
 use dukui::icon;
 use dukui::prelude::*;
 use dukui::serde::{Deserialize, Serialize};
+use dukui::{Need, Paged, Ranges, Sorts, paged_list};
 
 use super::shown;
 
@@ -18,13 +21,25 @@ pub struct Lists {
     open: Keys<u32>,
     files: Keys<u32>,
     sorts: Sorts<Column>,
+    /// Which reading of the programs' load is shown.
+    reading: u32,
+    /// Whether the load is read again and a line comes each second.
+    reads: bool,
+    /// The lines of the record that are here.
+    record: Paged<u64>,
+    marked: Ranges,
 }
+
+/// How many lines the record has.
+const RECORD: u64 = 10_000_000;
 
 impl Default for Lists {
     /// One row of the list is selected, to show how a selection looks.
     fn default() -> Lists {
         let mut listed = Selection::default();
         listed.select(2);
+        let mut record = Paged::new();
+        record.set_positions(0..RECORD);
         Lists {
             listed,
             gridded: Selection::default(),
@@ -33,6 +48,10 @@ impl Default for Lists {
             open: [1].into_iter().collect(),
             files: [3, 0, 2, 1].into_iter().collect(),
             sorts: Sorts::by(Column::Name),
+            reading: 0,
+            reads: false,
+            record,
+            marked: Ranges::new(),
         }
     }
 }
@@ -57,6 +76,17 @@ pub enum ListsCommand {
     /// Sorts the table.
     #[command(internal)]
     Sort(Sorts<Column>),
+    /// Has the load of the programs read, and a line come, each second.
+    Read(bool),
+    /// Reads the load of the programs.
+    #[command(internal)]
+    Reading,
+    /// Reads lines of the record.
+    #[command(internal)]
+    Need(Need),
+    /// Selects in the record.
+    #[command(internal)]
+    Marked(Ranges),
 }
 
 /// A file of the small app: its icon, name, caption, size and date.
@@ -126,6 +156,13 @@ pub enum Column {
     Date,
 }
 
+/// The programs whose load changes with each reading.
+const PROGRAMS: [&str; 6] = ["Desk", "Tracks", "Notes", "Atlas", "Mail", "Clock"];
+
+fn program_name(n: u32) -> Text {
+    Text::data(PROGRAMS[n as usize % PROGRAMS.len()])
+}
+
 fn branch_name(n: u32) -> Text {
     Text::data(match n {
         1 => "Home",
@@ -148,6 +185,23 @@ impl Lists {
 
     fn sorted(&self) -> Keys<u32> {
         self.files.clone()
+    }
+
+    /// How busy a program is, in percent.
+    fn load(&self, program: u32) -> u32 {
+        (self.reading * 37 + 17) * (program + 3) % 100
+    }
+
+    /// The programs, the busiest first.
+    fn programs(&self) -> Keys<u32> {
+        let mut programs: Vec<u32> = (0..6).collect();
+        programs.sort_by_key(|program| Reverse(self.load(*program)));
+        programs.into_iter().collect()
+    }
+
+    /// The numbers of the log's lines, the newest last.
+    fn lines(&self) -> Keys<u32> {
+        (1..=20 + self.reading).collect()
     }
 
     fn roots(&self) -> Keys<u32> {
@@ -212,6 +266,47 @@ impl Component for Lists {
                 .height(Length::Fixed(112.0)),
             ),
             shown(
+                t!("caption-steady"),
+                col![
+                    toggle(self.reads, ListsCommand::Read),
+                    table(
+                        Lists::programs,
+                        [
+                            table_column(t!("lists-program"), |_: &Lists, n: &u32| {
+                                text(program_name(*n))
+                            }),
+                            table_column(t!("lists-load"), |page: &Lists, n: &u32| {
+                                text(t!("lists-percent", load = page.load(*n)))
+                            })
+                            .cell_align(Align::End),
+                        ]
+                    )
+                    .steady()
+                    .row_name(|_: &Lists, n: &u32| program_name(*n))
+                    .accessible_name(t!("lists-programs"))
+                    .height(Length::Fixed(144.0)),
+                ],
+            ),
+            shown(
+                t!("caption-log"),
+                list(Lists::lines, |_: &Lists, n: &u32| {
+                    text(t!("lists-line", program = program_name(*n), line = *n))
+                })
+                .tells_new(|lines| t!("lists-new-lines", count = lines))
+                .accessible_name(t!("lists-log"))
+                .height(Length::Fixed(112.0)),
+            ),
+            shown(
+                t!("caption-record"),
+                paged_list(&self.record, |_: &Lists, line: &u64| {
+                    text(t!("lists-record-line", line = *line + 1))
+                })
+                .on_need(ListsCommand::Need)
+                .selection(&self.marked, ListsCommand::Marked)
+                .accessible_name(t!("lists-record"))
+                .height(Length::Fixed(112.0)),
+            ),
+            shown(
                 t!("caption-tree"),
                 tree(Lists::roots, Lists::children, |_: &Lists, n: &u32| {
                     row![icon::decorative("folder"), text(branch_name(*n))]
@@ -221,6 +316,24 @@ impl Component for Lists {
                 .row_name(|_: &Lists, n: &u32| branch_name(*n))
                 .accessible_name(t!("lists-tree"))
                 .height(Length::Fixed(104.0)),
+            ),
+            shown(
+                t!("caption-tree-table"),
+                table(
+                    Lists::roots,
+                    [
+                        table_column(t!("lists-tree"), |_: &Lists, n: &u32| text(branch_name(*n))),
+                        table_column(t!("lists-size"), |_: &Lists, n: &u32| {
+                            text(t!("lists-kilobytes", size = *n * 4))
+                        })
+                        .cell_align(Align::End),
+                    ]
+                )
+                .row_name(|_: &Lists, n: &u32| branch_name(*n))
+                .children(Lists::children)
+                .expanded(&self.open, ListsCommand::Opened)
+                .accessible_name(t!("lists-tree-table"))
+                .height(Length::Fixed(112.0)),
             ),
             shown(
                 t!("caption-empty"),
@@ -233,6 +346,10 @@ impl Component for Lists {
         ]
     }
 
+    fn subscriptions(&self) -> Subscriptions<ListsCommand> {
+        subscriptions![self.reads.then(|| every(Duration::from_secs(1), |_| ListsCommand::Reading)),]
+    }
+
     fn run(&mut self, command: ListsCommand, _cx: &mut Cx<Lists>) {
         match command {
             ListsCommand::Listed(change) => self.listed.apply(change),
@@ -240,6 +357,12 @@ impl Component for Lists {
             ListsCommand::Rowed(change) => self.rowed.apply(change),
             ListsCommand::Treed(change) => self.treed.apply(change),
             ListsCommand::Opened(open) => self.open = open,
+            ListsCommand::Read(reads) => self.reads = reads,
+            ListsCommand::Reading => self.reading = (self.reading + 1) % 100,
+            ListsCommand::Need(need) => {
+                self.record.take(&need, need.range());
+            }
+            ListsCommand::Marked(marked) => self.marked = marked,
             ListsCommand::Sort(sorts) => {
                 self.sorts = sorts;
                 let mut files: Vec<u32> = self.files.iter().copied().collect();

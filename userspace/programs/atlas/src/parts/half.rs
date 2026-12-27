@@ -11,25 +11,34 @@ use file_kit::list::Count;
 use file_kit::menus::Part;
 use file_kit::names;
 use file_kit::places::Where;
+use file_kit::search::Search;
+use file_work::places::EVERYONE;
 use settings_file::files::Look;
 
-use super::{address, drops, name_of, trouble};
+use super::{address, drops, earlier, name_of, search, trouble};
+use crate::bring_in;
 use crate::commands::{About, AtlasCommand, MenuOf};
-use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, toned};
+use crate::look::{Face, Ground, Sign, ground, press, sign};
 use crate::menu::put;
+use crate::network::page;
 use crate::pane::Pane;
 use crate::places as special;
+use crate::recent_row::recent_row;
 use crate::views;
 use crate::window::Atlas;
 use crate::words;
 
-/// The folder of `pane`, which is one of `two`, or alone.
-pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
-    let address = two.then(|| Inset::of(4.0, 6.0).around(address::address(atlas, pane)));
-    let content = content(atlas, pane).height(Length::Fill);
-    let trash = (*pane.place() == Where::Trash).then(|| special::trash_line(atlas, pane));
-    let half = col![address, head(atlas, pane), trash, waiting(pane), content].spacing(0.0);
-    let half = drops::onto(half.into_element(), pane.place());
+/// The folder of `pane`, which is one of `two`, or alone. Over the home
+/// folder are the `recent` files, where they have room.
+pub fn half(atlas: &Atlas, pane: &Pane, two: bool, recent: bool) -> Element<AtlasCommand> {
+    let address =
+        two.then(|| address::address(atlas, pane).padding(Inset::vertical(4.0).horizontal(6.0)));
+    let content = match (&pane.photos, pane.search()) {
+        (Some(photos), _) => bring_in::page(atlas, pane, photos),
+        (None, Some(search)) => found(atlas, pane, search),
+        (None, None) => files(atlas, pane, recent),
+    };
+    let half = col![address, content.height(Length::Fill)].spacing(0.0);
     if two {
         let used = pane.id() == atlas.used().id();
         ground(Ground::Half { used }, half)
@@ -38,9 +47,41 @@ pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
     }
 }
 
+/// The files of `pane`, under their head and, with `recent`, the row of the
+/// recent ones.
+fn files(atlas: &Atlas, pane: &Pane, recent: bool) -> Element<AtlasCommand> {
+    let head = match pane.was() {
+        Some(was) => earlier::band(atlas, pane, was),
+        None => head(atlas, pane),
+    };
+    let trash = (*pane.place() == Where::Trash).then(|| special::trash_line(atlas, pane));
+    let recent = recent.then(|| recent_row(atlas, pane)).flatten();
+    let files = col![head, trash, recent, folder(atlas, pane)].spacing(0.0);
+    drops::onto(files.into_element(), pane.place())
+}
+
+/// What `pane` found for `search`, between the buttons that say more of the
+/// search and what there is to say of it.
+pub(crate) fn found(atlas: &Atlas, pane: &Pane, search: &Search) -> Element<AtlasCommand> {
+    col![
+        search::chips(atlas, pane, search),
+        folder(atlas, pane),
+        search::foot(atlas, pane, search),
+    ]
+    .spacing(0.0)
+    .into_element()
+}
+
+/// What is in the folder of `pane`, without its name.
+pub(crate) fn folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
+    col![waiting(pane), content(atlas, pane).height(Length::Fill)].spacing(0.0).height(Length::Fill)
+}
+
 fn content(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
-    if *pane.place() == Where::Computer {
-        return special::computer(atlas, pane);
+    match pane.place() {
+        Where::Computer => return special::computer(atlas, pane),
+        Where::Network => return page::page(atlas, pane),
+        _ => {}
     }
     let Some(rows) = pane.rows() else { return Element::empty() };
     // In Columns only the folder's own column has what is the matter.
@@ -57,14 +98,14 @@ fn waiting(pane: &Pane) -> Option<Element<AtlasCommand>> {
 /// The name of the folder, what is in it, and its order.
 fn head(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let common = atlas.common.get();
-    let (name, _) = name_of(pane, common.places());
-    let name = toned(name, TextStyle::category(), Token::Instruction);
+    let (name, _) = name_of(pane, common.places(), atlas.now);
+    let name = text(name).category().color(Token::Instruction);
     let line = text(line(atlas, pane)).caption().single_line().width(Length::Fill);
     let has_rows = pane.rows().is_some_and(|rows| rows.phase().has_rows());
     let sorts = has_rows.then(|| sorts(atlas, pane));
     let below = row![line, sorts].spacing(Space::Related).align(Align::End);
-    let head = col![name.heading_level(1), below].spacing(Space::Tight);
-    ground(Ground::Head, Inset { top: 8.0, end: 14.0, bottom: 6.0, start: 14.0 }.around(head))
+    let head = col![name.into_element().heading_level(1), below].spacing(Space::Tight);
+    ground(Ground::Head, head.padding(Inset::vertical(8.0).horizontal(14.0).bottom(6.0)))
 }
 
 /// "Sort: Name", which opens the orders.
@@ -94,7 +135,7 @@ fn sorts(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
 fn line(atlas: &Atlas, pane: &Pane) -> Text {
     let common = atlas.common.get();
     let Some(rows) = pane.rows() else {
-        return t!("atlas-drives-line", count = common.drives().all().len());
+        return special::line_of(pane.place(), &common);
     };
     if !rows.phase().has_rows() {
         return words::none();
@@ -102,6 +143,12 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
     let count = rows.count();
     let units = common.units();
     let chosen = pane.chosen().len();
+    if *pane.place() == Where::Recent && chosen == 0 {
+        return t!("atlas-line-recent");
+    }
+    if pane.path() == Some(EVERYONE) && chosen == 0 {
+        return t!("atlas-line-everyone", people = common.household().people.persons());
+    }
     if chosen > 0 {
         let of = rows.count_of(pane.chosen().keys().iter());
         let size = of.whole.then(|| names::size(of.bytes, units));

@@ -99,7 +99,7 @@ Two windows would each hold their own notes and write over each other's files.
 
 ## Try it
 
-Run `DUKUI_BLESS=1 dukovo test`, then `dukovo run`. Make a note and
+Run `dukovo test`, then `dukovo run`. Make a note and
 close the app's window, but leave the test machine's window open, since the
 machine starts as new each time. Run `dukovo run` again: the note is there.
 

@@ -26,13 +26,21 @@ impl Component for Text {
     fn view(&self) -> Element<TextCommand> {
         col![
             text(t!("text-display")).display(),
+            text(t!("text-large-title")).large_title(),
+            text(t!("text-title")).title(),
             text(t!("text-heading")).heading(),
+            text(t!("text-subheading")).subheading(),
             text(t!("text-group")).group_header(),
             text(t!("text-body")),
             text(t!("text-caption")).caption(),
             text(t!("text-mono")).mono(),
             shown(t!("text-label"), row![icon("go-home", t!("text-icon")), text(t!("text-body"))]),
             shown(t!("text-keys"), keys_label("Ctrl+Shift+I")),
+            shown(t!("text-more"), text(t!("text-long")).max_lines(2).more().max_width(320.0)),
+            shown(
+                t!("text-measure"),
+                text(format::measure(5.0, format::Unit::Kilometer).width(format::Width::Long))
+            ),
             beside(
                 t!("text-followed", count = self.followed),
                 button(TextCommand::Follow),

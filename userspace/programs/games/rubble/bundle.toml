@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What Dukovo shows and asks about the app (bundle.toml(5)).
+id = "org.dukovo.rubble"
+name = "Rubble Rebound"
+icon = "icon.svg"
+sdk = "1.0"
+summary = "Break the wall that holds, and the rest comes down"
+description = "A brick-breaker in which the walls stand on something: break what holds, and the whole piece comes down. The journey is 24 levels in four places, and the wall builder makes walls of your own, which you can hand on as small files. It plays with a mouse, a finger or keys, at three speeds. The keys can be changed, help with playing can be turned on, and a screen reader hears what happens. A game you leave comes back as it was. It keeps its results and walls in its own folder and needs no network."
+homepage = "https://dukovo.org"
+source = "https://github.com/dukovo-os/dukovo"
+
+[app]
+keywords = ["bricks", "breakout", "paddle", "level builder", "game"]
+
+# A wall is a document of the game's own type, which Atlas opens with it.
+[[types]]
+type = "application/vnd.dukovo.rubble"
+words = "Rubble Rebound wall"
+endings = ["rubble"]
+
+[[opens]]
+types = ["application/vnd.dukovo.rubble"]
+role = "edit"

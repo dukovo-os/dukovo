@@ -26,11 +26,12 @@ const ON_DRIVES: [&str; 11] =
 
 /// What is attached, as it was at one moment.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Mounts(Vec<Mount>);
+pub struct Mounts(Vec<Mount>);
 
 impl Mounts {
     /// What is attached now; nothing where the list does not read.
-    pub(crate) fn now() -> Mounts {
+    #[must_use]
+    pub fn now() -> Mounts {
         Mounts(sysapi::mounts::mounts().unwrap_or_default())
     }
 
@@ -40,7 +41,8 @@ impl Mounts {
     }
 
     /// Whether `path` is on another computer.
-    pub(crate) fn is_far(&self, path: &str) -> bool {
+    #[must_use]
+    pub fn is_far(&self, path: &str) -> bool {
         self.of(path).is_some_and(is_far)
     }
 

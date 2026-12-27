@@ -37,7 +37,7 @@ use icu_properties::props::Script;
 use icu_properties::{CodePointMapData, PropertyNamesShort};
 use parley::FontContext;
 
-use crate::style::{Options, TextStyle, UI_FAMILY};
+use crate::style::{MONO_FAMILY, Options, TextStyle, UI_FAMILY};
 
 /// A font file's bytes, shared by fontique and the glyph cache.
 type Data = Arc<dyn AsRef<[u8]> + Send + Sync>;
@@ -102,6 +102,8 @@ struct State {
     /// The glyph cache's font for each face read, by the blob fontique
     /// holds its file in and its number there.
     painted: HashMap<(u64, u32), Painted>,
+    /// Those whose letters lean, for a family that has no italics.
+    leaning: HashMap<(u64, u32), Painted>,
 }
 
 struct Entry {
@@ -184,10 +186,12 @@ impl Fonts {
         self.shared.problem.as_ref()
     }
 
-    /// Noto Sans with the printable ASCII letters, Noto Sans Arabic with
-    /// the Arabic letters and digits, and JetBrains Mono with ASCII, three
-    /// combining marks and the ellipsis, built into the program, so text
-    /// lays out the same on every machine.
+    /// Noto Sans with what plain English is written in (the printable ASCII
+    /// letters, those of words such as “café”, the marks ‘ ’ “ ” ‹ › – — … · •
+    /// × ÷ ± − ° © ® ™, the fractions ¼ ½ ¾ ⅒, the signs £ € ¢ and the narrow
+    /// spaces), Noto Sans Arabic with the Arabic letters and digits, and
+    /// JetBrains Mono with ASCII, three combining marks and the ellipsis,
+    /// built into the program, so text lays out the same on every machine.
     ///
     /// # Panics
     ///
@@ -231,6 +235,7 @@ impl Fonts {
             files: Vec::new(),
             collection: Collection::new(CollectionOptions { shared: true, system_fonts: false }),
             painted: HashMap::new(),
+            leaning: HashMap::new(),
         };
         let mut files: HashMap<&Path, usize> = HashMap::new();
         for face in index.faces() {
@@ -319,19 +324,42 @@ impl Fonts {
                 }
             }
         }
-        for (_, weight) in &options.weights {
-            for family in &families {
-                state.read_best(|state| state.best(family, weight.value()));
+        let mut mono = None;
+        if !options.parts.mono.is_empty() {
+            let face = state.read_best(|state| state.best(MONO_FAMILY, weight));
+            mono = face.map(|face| Arc::<str>::from(&*state.faces[face].face.family));
+        }
+        let own = std::iter::once(weight);
+        let weights = own.chain(options.weights.iter().map(|(_, weight)| weight.value()));
+        for weight in weights {
+            for family in families.iter().chain(&mono) {
+                state.read_best(|state| state.best(family, weight));
+                if !options.parts.slanted.is_empty() {
+                    state.read_best(|state| state.best_slanted(family, weight));
+                }
             }
         }
-        Stack { families }
+        Stack { families, mono }
     }
 
     /// The renderer's font for the face fontique holds in blob `blob` at
     /// `index`.
-    pub(crate) fn painted(&self, faces: &[(u64, u32)]) -> Vec<Option<Painted>> {
-        let state = self.state();
-        faces.iter().map(|face| state.painted.get(face).cloned()).collect()
+    /// A face that is to lean has a font of its own, made when it is first
+    /// asked for.
+    pub(crate) fn painted(&self, faces: &[((u64, u32), bool)]) -> Vec<Option<Painted>> {
+        let mut state = self.state();
+        let leaning = |state: &mut State, face: &(u64, u32)| {
+            let upright = state.painted.get(face)?;
+            let leaning = Painted { font: upright.font.slanted(), ..upright.clone() };
+            Some(state.leaning.entry(*face).or_insert(leaning).clone())
+        };
+        let painted = |(face, leans): &((u64, u32), bool)| {
+            if !leans {
+                return state.painted.get(face).cloned();
+            }
+            state.leaning.get(face).cloned().or_else(|| leaning(&mut state, face))
+        };
+        faces.iter().map(painted).collect()
     }
 }
 
@@ -339,6 +367,8 @@ impl Fonts {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Stack {
     pub(crate) families: Vec<Arc<str>>,
+    /// The family of what is set as code, for a text that has some.
+    pub(crate) mono: Option<Arc<str>>,
 }
 
 impl State {
@@ -396,13 +426,23 @@ impl State {
 
     /// The face of `family` that text of `weight` is set in.
     fn best(&self, family: &str, weight: u16) -> Option<usize> {
-        let candidates: Vec<usize> = (0..self.faces.len())
-            .filter(|&at| {
-                let entry = &self.faces[at];
-                entry.face.family.eq_ignore_ascii_case(family) && !self.failed(entry)
-            })
-            .collect();
-        matching(&self.faces, candidates, weight)
+        let upright = [Style::Normal, Style::Oblique, Style::Italic];
+        matching(&self.faces, self.of_family(family), weight, upright)
+    }
+
+    /// The face of `family` that slanted text of `weight` is set in.
+    fn best_slanted(&self, family: &str, weight: u16) -> Option<usize> {
+        let slanted = [Style::Italic, Style::Oblique, Style::Normal];
+        matching(&self.faces, self.of_family(family), weight, slanted)
+    }
+
+    /// The faces of `family` that can be read.
+    fn of_family(&self, family: &str) -> Vec<usize> {
+        let of = |&at: &usize| {
+            let entry = &self.faces[at];
+            entry.face.family.eq_ignore_ascii_case(family) && !self.failed(entry)
+        };
+        (0..self.faces.len()).filter(of).collect()
     }
 
     /// The face of the system family that sets `script` in place of the
@@ -438,10 +478,15 @@ impl State {
 }
 
 /// CSS's font matching (CSS Fonts 4, section 5.2) among `candidates` for
-/// normal width and style at `weight`, step for step as fontique's
+/// normal width and the first of `styles` there is at `weight`, step for step as fontique's
 /// `match_font` does it, so both choose the same face. Faces alike in all
 /// three go by the index's order.
-fn matching(faces: &[Entry], mut candidates: Vec<usize>, weight: u16) -> Option<usize> {
+fn matching(
+    faces: &[Entry],
+    mut candidates: Vec<usize>,
+    weight: u16,
+    styles: [Style; 3],
+) -> Option<usize> {
     let face = |at: usize| &faces[at].face;
     // fontique's widths: usWidthClass as a percentage of normal.
     let percent = |at: usize| match face(at).width {
@@ -462,9 +507,8 @@ fn matching(faces: &[Entry], mut candidates: Vec<usize>, weight: u16) -> Option<
         widths().filter(|&width| width < 100).max().or_else(|| widths().min())?
     };
     candidates.retain(|&at| percent(at) == width);
-    let style = [Style::Normal, Style::Oblique, Style::Italic]
-        .into_iter()
-        .find(|&style| candidates.iter().any(|&at| face(at).style == style))?;
+    let style =
+        styles.into_iter().find(|&style| candidates.iter().any(|&at| face(at).style == style))?;
     candidates.retain(|&at| face(at).style == style);
     let weights = || candidates.iter().map(|&at| face(at).weight);
     let chosen = if weights().any(|found| found == weight) {

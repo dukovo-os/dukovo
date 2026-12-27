@@ -37,6 +37,7 @@ title() { case $1 in
   containers) echo Containers ;;
   bars) echo Bars and overlays ;;
   drawing) echo Drawing ;;
+  games) echo Games ;;
   *) return 1 ;;
 esac; }
 echo 'dukui-gallery: start' >$L
@@ -89,7 +90,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
 }
 
 /// The page names the gallery has, in the sidebar's order.
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 13] = [
     "welcome",
     "buttons",
     "text",
@@ -102,6 +103,7 @@ const PAGES: [&str; 12] = [
     "containers",
     "bars",
     "drawing",
+    "games",
 ];
 
 fn dukui_gallery(vm: &mut Vm, case: &Case) -> Result<(), String> {

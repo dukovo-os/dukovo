@@ -34,6 +34,7 @@ use crate::Origin;
 use crate::access::Politeness;
 use crate::bar::{self, BarAsk};
 use crate::command::{AnyCommand, label_message};
+use crate::controls::look::Emphasis;
 use crate::dialog::{self, Open, Press};
 use crate::element::{Element, Node};
 use crate::ids::{Address, StepId};
@@ -49,6 +50,8 @@ pub(super) struct Dock {
     bar: Option<Shown>,
     /// The dialog of the chooser open over the window (`runtime/chooser.rs`).
     chooser: Option<Rc<Node>>,
+    /// The dialog of the sheet of Print open over it (`runtime/print.rs`).
+    print: Option<Rc<Node>>,
     /// The questions asked, the first showing; a command held while one
     /// is open waits its turn.
     confirm: VecDeque<Asked>,
@@ -94,8 +97,9 @@ pub(super) struct Held {
 impl WindowHost {
     /// The dock for the root stack, when there is a bar or a question.
     pub(super) fn dock_node(&self) -> Option<Rc<Node>> {
-        let chooser = self.dock.chooser.clone();
-        if self.dock.bar.is_none() && self.dock.confirm.is_empty() && chooser.is_none() {
+        let (chooser, print) = (self.dock.chooser.clone(), self.dock.print.clone());
+        let quiet = self.dock.bar.is_none() && self.dock.confirm.is_empty();
+        if quiet && chooser.is_none() && print.is_none() {
             return None;
         }
         let bar: Element<()> = match &self.dock.bar {
@@ -111,21 +115,23 @@ impl WindowHost {
         };
         let question =
             dialog::hosting::<()>(None, self.dock.confirm.front().map(|asked| asked.open.clone()));
-        let chooser = chooser.map_or_else(Element::empty, Element::from_rc);
-        Some(bar::dock(bar, question, chooser).node)
+        let dialog = |node: Option<Rc<Node>>| node.map_or_else(Element::empty, Element::from_rc);
+        Some(bar::dock(bar, question, dialog(chooser), dialog(print)).node)
     }
 
-    /// Takes the chooser's dialog as the runtime has it. Returns whether
-    /// it changed, which the view must show.
-    pub(super) fn take_chooser<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
-        let node = app.runtime.chooser_node(self.root);
-        let same = match (&self.dock.chooser, &node) {
+    /// Takes the chooser's dialog and the sheet of Print as the runtime has
+    /// them. Returns whether one changed, which the view must show.
+    pub(super) fn take_dialogs<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
+        let same = |was: &Option<Rc<Node>>, now: &Option<Rc<Node>>| match (was, now) {
             (Some(was), Some(now)) => Rc::ptr_eq(was, now),
             (None, None) => true,
             _ => false,
         };
-        self.dock.chooser = node;
-        !same
+        let chooser = app.runtime.chooser_node(self.root);
+        let print = app.runtime.print_node(self.root, &self.title);
+        let changed = !same(&self.dock.chooser, &chooser) || !same(&self.dock.print, &print);
+        (self.dock.chooser, self.dock.print) = (chooser, print);
+        changed
     }
 
     /// Shows the bar the batch asked for, and takes the bar down when the
@@ -210,7 +216,7 @@ impl WindowHost {
     /// The person pressed the bar's button: Undo runs the step Ctrl+Z
     /// would, and a note's button sends its command.
     pub(super) fn press_bar<P: Platform>(&mut self, app: &mut Common<P>) {
-        if self.guard.holds_back_bar((app.clock)()) {
+        if self.guard.holds_back_bar(guard::now(app)) {
             return guard::say_press_held_back("the bar");
         }
         let Some(shown) = self.dock.bar.take() else { return };
@@ -266,12 +272,16 @@ impl WindowHost {
         to: Address,
         command: Box<dyn AnyCommand>,
     ) {
-        if self.guard.holds_back_command(&*command, (app.clock)()) {
+        let now = guard::now(app);
+        if self.guard.came_too_soon(now) {
+            return guard::say_too_soon(&*command);
+        }
+        if self.guard.holds_back_command(&*command, now) {
             return guard::say_held_back(&*command);
         }
         if command.attributes().confirm {
             let held = Held { to, command: command.clone_command(), drop: None };
-            self.ask_confirm(app, held, &*command);
+            self.ask_confirm(app, held, Emphasis::of(&*command));
             return;
         }
         self.send_to_confirmed(app, to, command);
@@ -296,23 +306,25 @@ impl WindowHost {
         &mut self,
         app: &mut Common<P>,
         held: Held,
-        command: &dyn AnyCommand,
+        emphasis: Emphasis,
     ) {
+        let command = &*held.command;
         let env = self.tree.env();
         let question = match env.command_attribute(command, "confirm") {
             Some(words) => Text::data(&words),
-            None => label_message(command),
+            None => Text::message("dukui-confirm-question").arg("label", label_message(command)),
         };
-        let asked = Asked { open: dialog::confirm_open(question, command), held };
-        self.dock.confirm.push_back(asked);
-        if self.dock.confirm.len() > 1 {
+        let open = dialog::confirm_open(question, command, emphasis);
+        if !self.dock.confirm.is_empty() {
             crate::log::debug(format_args!(
                 "{} asks for a confirmation while another question is open; it waits",
                 command.id()
             ));
-            return;
         }
-        self.show_dock(app);
+        self.dock.confirm.push_back(Asked { open, held });
+        if self.dock.confirm.len() == 1 {
+            self.show_dock(app);
+        }
     }
 
     /// The person answered the question: yes sends the held command as it
@@ -322,7 +334,7 @@ impl WindowHost {
         // seen what it is about.
         if yes
             && let Some(asked) = self.dock.confirm.front()
-            && self.guard.holds_back_command(&*asked.held.command, (app.clock)())
+            && self.guard.holds_back_command(&*asked.held.command, guard::now(app))
         {
             return guard::say_held_back(&*asked.held.command);
         }

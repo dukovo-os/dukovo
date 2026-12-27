@@ -74,7 +74,7 @@ pub(crate) fn copied(bytes: usize) {
     COPIED.fetch_add(bytes as u64, Ordering::Relaxed);
 }
 
-/// A picture was decoded that a widget on screen waited for.
+/// A picture came to a widget on screen that did not show it before.
 pub(crate) fn pictured() {
     PICTURES.fetch_add(1, Ordering::Relaxed);
 }

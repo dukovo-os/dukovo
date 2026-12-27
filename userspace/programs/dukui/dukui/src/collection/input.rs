@@ -11,7 +11,8 @@
 //! extend, Ctrl+arrows move without selecting;
 //! Space toggles the keyboard's row in a list that selects many rows and
 //! selects it alone in one that selects one row, Ctrl+Space toggles it in
-//! either, and a list that selects nothing leaves Space to the window;
+//! either, and a list that selects nothing, or whose [`Selecting`] says so,
+//! leaves Space to the window;
 //! Ctrl+A selects every item and Ctrl+Shift+I the others. Enter activates;
 //! with Ctrl or Shift held it is left to the window, whose commands may open
 //! the item elsewhere. Alt+Up and Alt+Down move the selected rows when
@@ -67,7 +68,9 @@ impl ListWidget {
             | Event::Pasted(_)
             | Event::Standard(_)
             | Event::Popup(_)
+            | Event::MenuAt(_)
             | Event::Pad(_)
+            | Event::PointerLock(_)
             | Event::Focus(_) => Handled::No,
         }
     }
@@ -140,6 +143,9 @@ impl ListWidget {
             },
             // A space within a word being typed goes on with the word.
             Key::Named(Named::Space) if self.find.typing(nanos(key.time())) => self.typed(cx, key),
+            Key::Named(Named::Space) if self.source.selecting().leaves_space && !held.control => {
+                Handled::No
+            }
             Key::Named(Named::Space) => match self.keyboard_entry() {
                 Some(Entry::Item(_)) if self.source.selects() == Selects::Nothing => Handled::No,
                 Some(Entry::Item(row)) => {
@@ -195,7 +201,8 @@ impl ListWidget {
             .snapshot
             .as_ref()
             .is_some_and(|snapshot| !self.source.selected_indices(snapshot).is_empty());
-        if !self.source.selecting().frame || !chosen {
+        let selecting = self.source.selecting();
+        if !selecting.frame || selecting.leaves_escape || !chosen {
             return Handled::No;
         }
         self.select(cx, Gesture::Nothing);
@@ -254,8 +261,10 @@ impl ListWidget {
         {
             return Handled::Yes;
         }
-        let entry = self.step_lands(self.entries.entry(target), step);
-        self.cursor = Some(entry);
+        let entry = self.entries.entry(target);
+        self.note_step(cx.now());
+        self.go_to_entry(entry);
+        let entry = self.step_lands(entry, step);
         self.bring_into_sight(entry);
         if let Entry::Item(row) = entry
             && !held.control
@@ -284,9 +293,17 @@ impl ListWidget {
 
     /// Sends the selection's change `gesture` asks for, if it changes it.
     pub(super) fn select(&mut self, cx: &mut EventCx<'_>, gesture: Gesture) {
-        let Some(snapshot) = &self.snapshot else { return };
-        if let Some(act) = self.source.select(snapshot, gesture) {
+        if let Some(act) = self.selected_by(gesture) {
             cx.send(act);
+        }
+    }
+
+    fn selected_by(&self, gesture: Gesture) -> Option<Act> {
+        let snapshot = self.snapshot.as_ref()?;
+        if self.checks_alone() {
+            self.by_checks(snapshot, gesture)
+        } else {
+            self.source.select(snapshot, gesture)
         }
     }
 
@@ -346,7 +363,7 @@ impl ListWidget {
             },
             _ => return Handled::No,
         };
-        self.cursor = Some(Entry::Header(section));
+        self.go_to_entry(Entry::Header(section));
         if self.entries.folded(section) != fold {
             self.toggle_fold(cx, section);
         }
@@ -437,8 +454,15 @@ impl ListWidget {
         };
         match (action, target) {
             (Action::Focus, Some(entry)) if cx.via_child().is_some() => {
-                self.cursor = Some(entry);
+                match entry {
+                    Entry::Header(_) => self.go_to_entry(entry),
+                    Entry::Item(_) => self.cursor = Some(entry),
+                }
                 cx.relayout();
+                Handled::Yes
+            }
+            (Action::Default, Some(Entry::Item(row))) if self.checks_alone() => {
+                self.select(cx, Gesture::Toggle(self.item_at(row)));
                 Handled::Yes
             }
             (Action::Default, Some(Entry::Item(row))) => self.activate(cx, self.item_at(row)),
@@ -451,6 +475,11 @@ impl ListWidget {
                     return Handled::Yes;
                 }
                 self.toggle_fold(cx, section)
+            }
+            (Action::ShowMenu, Some(Entry::Item(row))) if cx.via_child().is_some() => {
+                self.select_for_menu(cx, row);
+                // The menu around the list opens for it.
+                Handled::No
             }
             _ => Handled::No,
         }
@@ -486,11 +515,11 @@ impl ListWidget {
     }
 
     /// Puts the keyboard on the item `index` the search found, and gives
-    /// the change that selects it alone, as an arrow would.
+    /// the change that an arrow would make: it selects it alone.
     pub(crate) fn found(&mut self, index: usize) -> Option<Act> {
         let entry = self.put_cursor(index)?;
         self.bring_into_sight(entry);
-        self.source.select(self.snapshot.as_ref()?, Gesture::Only(index))
+        self.selected_by(Gesture::Only(index))
     }
 }
 

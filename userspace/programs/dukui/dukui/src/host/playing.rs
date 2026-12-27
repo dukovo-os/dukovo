@@ -29,6 +29,7 @@ use super::windows::Opening;
 use crate::context;
 use crate::ids::InstanceId;
 use crate::inspector::record::SystemValue;
+use crate::opened::Opened as OpenedWith;
 use crate::recording::batch::{Batch, Input, Opened, OwnKind};
 use crate::recording::kept::Own as _;
 use crate::recording::play::{GoesOn, Misfit, Played};
@@ -61,8 +62,8 @@ struct Playing {
 }
 
 /// What an app asks of its windows, each with the root of the window that
-/// asks.
-pub(super) type Asked = VecDeque<(InstanceId, WindowCall)>;
+/// asks, or none where a model does.
+pub(super) type Asked = VecDeque<(Option<InstanceId>, WindowCall)>;
 
 impl Playing {
     /// Closes the windows that closed themselves, up to the next one that
@@ -75,19 +76,29 @@ impl Playing {
                     return;
                 }
                 WindowCall::Close(None) => self.close(host, from),
+                WindowCall::Rekey(key) => {
+                    if let Some(window) = self.windows.iter_mut().find(|had| Some(had.root) == from)
+                    {
+                        context::rekey_window(window.public, key.clone());
+                        window.spec.unique = key;
+                    }
+                }
                 // The recording has what the other window did then.
                 WindowCall::Close(Some(_))
                 | WindowCall::Focus { .. }
                 | WindowCall::TakeKeyboard { .. }
-                | WindowCall::Palette => {}
+                | WindowCall::Undo
+                | WindowCall::Palette
+                | WindowCall::Standard(_) => {}
             }
         }
     }
 
-    fn close<P: Platform>(&mut self, host: &mut AppHost<P>, root: InstanceId) {
-        let Some(at) = self.windows.iter().position(|window| window.root == root) else { return };
+    fn close<P: Platform>(&mut self, host: &mut AppHost<P>, root: Option<InstanceId>) {
+        let its = |window: &Shown| Some(window.root) == root;
+        let Some(at) = self.windows.iter().position(its) else { return };
         let window = self.windows.remove(at);
-        host.app.runtime.close_root(root);
+        host.app.runtime.close_root(window.root);
         context::window_gone(window.public);
     }
 
@@ -95,15 +106,15 @@ impl Playing {
     fn open_asked<P: Platform>(
         &mut self,
         host: &mut AppHost<P>,
-        (from, call): (InstanceId, WindowCall),
+        (from, call): (Option<InstanceId>, WindowCall),
     ) {
         let WindowCall::Open { id, make, spec, origin: _ } = call else { return };
         let root = make(&mut host.app.runtime);
-        let owner = spec.owned.then_some(from);
+        let owner = from.filter(|_| spec.owned);
         self.windows.push(Shown {
             public: id,
             root,
-            spec,
+            spec: *spec,
             opening: Opening { owner, ..Opening::default() },
         });
     }
@@ -129,7 +140,7 @@ impl Playing {
             }
             Input::Close(window) => {
                 let root = host.app.runtime.root_of(*window)?;
-                self.close(host, root);
+                self.close(host, Some(root));
             }
             _ => host.app.runtime.play(input)?,
         }
@@ -296,6 +307,11 @@ impl<P: Platform> AppHost<P> {
                 let by = by.origin().unwrap_or(Origin::App);
                 self.window_of_link(link, &by).ok_or(Misfit::NoWindow)?
             }
+            Opened::Together { opened, by } => {
+                let opened = OpenedWith::back(opened).ok_or(Misfit::NoWindow)?;
+                let by = by.origin().unwrap_or(Origin::App);
+                self.window_of_request(&opened, &by).ok_or(Misfit::NoWindow)?
+            }
             Opened::Again { window, owner } => {
                 let owner = match owner {
                     Some(owner) => Some(self.app.runtime.root_of(*owner)?),
@@ -304,7 +320,7 @@ impl<P: Platform> AppHost<P> {
                 let saved = toml::from_str(window).map_err(|_| Misfit::NoWindow)?;
                 let (made, returning) = self.window_again(saved).ok_or(Misfit::NoWindow)?;
                 let returning = Some(returning);
-                return Ok((made, Opening { owner, returning, claim: None }));
+                return Ok((made, Opening { owner, returning, ..Opening::default() }));
             }
         };
         Ok((made, Opening::default()))

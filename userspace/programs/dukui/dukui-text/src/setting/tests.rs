@@ -6,7 +6,7 @@ use std::ops::Range;
 use parley::PositionedLayoutItem;
 
 use super::{Context, Item, Shaping, break_lines, build, items, line_of};
-use crate::{Direction, Fonts, Options, Shaper, TextStyle, Weight};
+use crate::{Direction, Fonts, Options, Parts, Shaper, TextStyle, Weight};
 
 /// Glyph IDs and the places of their origins.
 type Glyphs = Vec<(u32, f32, f32)>;
@@ -23,11 +23,13 @@ fn both(text: &str, style: &TextStyle, width: Option<f32>) -> (Glyphs, Glyphs) {
         style,
         options: &Options::default(),
         weights: &[],
+        parts: &Parts::default(),
+        mono: None,
         scale: 1.0,
         generation: fonts.generation(),
     };
     let mut layout = build(&mut cx, shaping);
-    break_lines(&mut layout, width, None, false);
+    break_lines(&mut layout, width, 0.0, None, false);
     let mut parley = Vec::new();
     let mut ours = Vec::new();
     for line in layout.lines() {
@@ -65,6 +67,17 @@ fn atoms_place_glyphs_where_parley_does() {
             assert_eq!(theirs.0, mine.0, "{text}: {parley:?} {ours:?}");
             assert!((theirs.1 - mine.1).abs() < 1e-3, "{text}: {theirs:?} {mine:?}");
             assert!((theirs.2 - mine.2).abs() < 1e-3, "{text}: {theirs:?} {mine:?}");
+        }
+    }
+}
+
+#[test]
+fn a_tab_is_not_drawn_as_a_letter_that_no_font_has() {
+    for style in [TextStyle::body(), TextStyle::mono()] {
+        let (parley, ours) = both("a\tb\t\tc", &style, None);
+        assert!(parley.iter().all(|glyph| glyph.0 != 0), "{parley:?}");
+        for (theirs, mine) in parley.iter().zip(&ours) {
+            assert!((theirs.1 - mine.1).abs() < 1e-3, "{theirs:?} {mine:?}");
         }
     }
 }
@@ -127,11 +140,13 @@ fn a_range_with_a_weight_of_its_own_is_set_in_its_face() {
             style: &style,
             options: &options,
             weights: &options.weights,
+            parts: &options.parts,
+            mono: None,
             scale: 1.0,
             generation: fonts.generation(),
         };
         let mut layout = build(&mut Context::new(&fonts), shaping);
-        break_lines(&mut layout, None, None, false);
+        break_lines(&mut layout, None, 0.0, None, false);
         let line = layout.lines().next().expect("a line");
         let mut faces: Vec<(usize, u64)> = Vec::new();
         for run in line.runs() {
@@ -159,4 +174,62 @@ fn a_text_is_shaped_again_for_other_weights() {
     let plain = set(&[]);
     assert_ne!(set(&[(0..8, Weight::Bold)]), plain);
     assert_eq!(set(&[]), plain);
+}
+
+/// `text` set as code with a stop every four columns, in `columns` columns.
+fn code(text: &str, columns: Option<f64>, direction: Direction) -> std::sync::Arc<crate::Laid> {
+    let options =
+        Options { tab_stops: std::num::NonZeroU8::new(4), direction, ..Options::default() };
+    let shaper = Shaper::new(Fonts::for_tests());
+    let digit = shaper.layout("0", &TextStyle::mono(), &Options::default(), None, 1.0);
+    let width = columns.map(|columns| columns * digit.size().width);
+    shaper.layout(text, &TextStyle::mono(), &options, width, 1.0)
+}
+
+/// The column the letter at `offset` of `laid` starts at: its right edge
+/// where it reads right to left.
+fn column(laid: &crate::Laid, offset: usize) -> f64 {
+    let digit = code("0", None, Direction::LeftToRight).size().width;
+    let letter = laid.text()[offset..].chars().next().map_or(0, char::len_utf8);
+    let place = laid.range_rects(offset..offset + letter)[0];
+    let edge = if laid.right_to_left() { place.right() } else { place.left() };
+    (edge / digit * 100.0).round() / 100.0
+}
+
+#[test]
+fn a_tab_ends_at_the_next_stop() {
+    for (text, offset, expected) in [
+        ("\tx", 1, 4.0),
+        ("a\tx", 2, 4.0),
+        ("abcd\tx", 5, 8.0),
+        ("a\t\tbc\tx", 6, 12.0),
+        ("e\u{301}\tx", 4, 4.0),
+    ] {
+        let laid = code(text, None, Direction::LeftToRight);
+        assert_eq!(column(&laid, offset), expected, "{text:?}");
+    }
+}
+
+#[test]
+fn the_lines_a_wrapped_line_goes_on_in_keep_its_indentation() {
+    let laid = code("    one two three", Some(10.0), Direction::LeftToRight);
+    assert_eq!(laid.lines().len(), 3);
+    assert_eq!(column(&laid, 4), 4.0);
+    assert_eq!(column(&laid, 8), 4.0);
+    assert_eq!(column(&laid, 12), 4.0);
+    // A word longer than its line begins beside the indentation.
+    let long = code("    abcdefghijkl", Some(10.0), Direction::LeftToRight);
+    assert_eq!(long.lines()[0].range, 0..10);
+    // An indentation of more than half the room is cut to half of it.
+    let deep = code("\t\tone two", Some(12.0), Direction::LeftToRight);
+    assert_eq!(column(&deep, 6), 6.0);
+}
+
+#[test]
+fn right_to_left_the_indentation_is_from_the_right() {
+    let text = "    \u{5d0}\u{5d1} \u{5d2}\u{5d3} \u{5d4}\u{5d5}";
+    let laid = code(text, Some(9.0), Direction::RightToLeft);
+    assert!(laid.lines().len() > 1);
+    let second = laid.lines()[1].range.start;
+    assert_eq!(column(&laid, second), 5.0);
 }

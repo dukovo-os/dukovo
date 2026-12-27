@@ -32,9 +32,16 @@ pub const FINGERS_SINCE: u32 = 5;
 /// The version that adds how the screens' frames came.
 pub const FRAMES_SINCE: u32 = 6;
 
+/// The version that adds a mouse's own motion.
+pub const MOUSE_SINCE: u32 = 7;
+
 /// The farthest one `fingers` request scrolls along an axis, either
 /// way, in logical pixels: more than any screen is wide.
 pub const FINGERS_MOST: i32 = 10_000;
+
+/// The most counts one `mouse` request moves along an axis, either way:
+/// what a mouse can put in one report.
+pub const COUNTS_MOST: i32 = 32_767;
 
 /// A message of `signature` that makes and ends nothing, since the
 /// version `since`.
@@ -61,7 +68,7 @@ const fn message(name: &'static str, signature: &'static [ArgumentType]) -> Mess
 /// `dukovo_test_input_v1`: the global a test program binds.
 pub static TEST_INPUT: Interface = Interface {
     name: "dukovo_test_input_v1",
-    version: FRAMES_SINCE,
+    version: MOUSE_SINCE,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -88,6 +95,7 @@ pub static TEST_INPUT: Interface = Interface {
         message_since("fingers", FINGERS_SINCE, &[ArgumentType::Fixed, ArgumentType::Fixed]),
         message_since("trees", FINGERS_SINCE, &[ArgumentType::Uint]),
         message_since("frames", FRAMES_SINCE, &[]),
+        message_since("mouse", MOUSE_SINCE, &[ArgumentType::Int, ArgumentType::Int]),
     ],
     events: &[
         message(
@@ -165,6 +173,8 @@ pub mod request {
     pub const TREES: u16 = 12;
     /// The request `frames`.
     pub const FRAMES: u16 = 13;
+    /// The request `mouse`: the counts right, then down.
+    pub const MOUSE: u16 = 14;
     /// The error `untypable`.
     pub const UNTYPABLE: u32 = 0;
     /// The error `bad_axis`.
@@ -255,6 +265,7 @@ mod tests {
             (request::FINGERS, "fingers"),
             (request::TREES, "trees"),
             (request::FRAMES, "frames"),
+            (request::MOUSE, "mouse"),
         ];
         assert_eq!(TEST_INPUT.requests.len(), requests.len());
         for (number, name) in requests {
@@ -283,16 +294,17 @@ mod tests {
     }
 
     #[test]
-    fn the_xml_says_how_far_the_fingers_may_go() {
+    fn the_xml_says_how_far_the_fingers_and_a_mouse_may_go() {
         let words = XML.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(words.contains(&format!("more than {FINGERS_MOST} logical pixels")));
+        assert!(words.contains(&format!("more than {COUNTS_MOST} counts")));
     }
 
     #[test]
     fn each_message_is_of_the_version_that_added_it() {
-        assert_eq!(TEST_INPUT.version, FRAMES_SINCE);
+        assert_eq!(TEST_INPUT.version, MOUSE_SINCE);
         let since = |messages: &[MessageDesc]| messages.iter().map(|m| m.since).collect::<Vec<_>>();
-        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 4, 5, 5, 6]);
+        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 4, 5, 5, 6, 7]);
         assert_eq!(since(TEST_INPUT.events), [1, 1, 1, 1, 2, 2, 3, 6]);
     }
 

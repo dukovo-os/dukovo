@@ -17,14 +17,21 @@ dukui = { path = "../dukui/dukui" }
 # What an error of the system means to a person: the same whether a job or
 # a window met it.
 file-job = { path = "../file-job" }
+file-types = { path = "../file-types" }
+file-versions = { path = "../file-versions" }
 file-work = { path = "../file-work" }
+finding = { path = "../finding" }
 futures-core = "0.3.34"
 icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_collator = { version = "2.4.1", default-features = false, features = ["compiled_data"] }
 icu_locale_core = { version = "2.4.0", default-features = false, features = ["alloc"] }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# Which apps open what.
+launchers = { path = "../launchers" }
 libc = "0.2.191"
+# Which folders are shared on the network.
+manifest = { path = "../manifest" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.140"
 settings-file = { path = "../settings-file" }
@@ -33,6 +40,7 @@ tokio = { version = "1.54.1", default-features = false, features = ["sync", "tim
 
 [dev-dependencies]
 dukui = { path = "../dukui/dukui", features = ["testing"] }
+finding = { path = "../finding", features = ["testing"] }
 
 [lints]
 workspace = true

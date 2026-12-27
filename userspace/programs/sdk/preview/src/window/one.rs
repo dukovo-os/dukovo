@@ -34,8 +34,9 @@ impl<S: Starts + 'static> Window<S> {
         if self.is_without_previews() {
             return self.no_previews(room);
         }
-        col![self.trouble_bar(), self.stage().height(Length::Fill), self.compiler_said(room)]
-            .spacing(0.0)
+        let stage = self.stage().height(Length::Fill);
+        let said = self.compiler_said(room);
+        col![self.trouble_bar(), self.game_bar(), stage, self.game_line(), said].spacing(0.0)
     }
 
     /// The stage with the picture.
@@ -63,11 +64,19 @@ impl<S: Starts + 'static> Window<S> {
         // The wheel moves a picture that is larger than its place, for which
         // there is no other way, until the person is in the app.
         let leaves_wheel = is_larger && !self.is_inside;
-        let picture = live(&scene.picture, size, scene.cursor, name, leaves_wheel, sends)
-            .width(Length::Fixed(size.width))
-            .height(Length::Fixed(size.height))
-            .id("picture")
-            .context_menu(|_: &Self| element_menu());
+        let picture = live(
+            &scene.picture,
+            size,
+            scene.cursor,
+            name,
+            leaves_wheel,
+            self.playing(scene),
+            sends,
+        )
+        .width(Length::Fixed(size.width))
+        .height(Length::Fixed(size.height))
+        .id("picture")
+        .context_menu(|_: &Self| element_menu());
         let picture = if self.session.is_dimmed() { picture.opacity(DIMMED) } else { picture };
         let framed = picture.clip(Outline::Rounded(Corner::Window)).border(Border::Normal);
         let placed = if is_larger { scroll(framed).both().into_element() } else { framed.center() };

@@ -12,6 +12,9 @@ use crate::{Options, Shaper, TextStyle, Weight};
 const NOTO_SANS: &[u8] = include_bytes!("../../../dukui-render/testdata/NotoSans-Ascii.ttf");
 const NOTO_SANS_ARABIC: &[u8] = include_bytes!("../../testdata/NotoSansArabic-Subset.ttf");
 
+/// How upright text looks for its face.
+const UPRIGHT: [Style; 3] = [Style::Normal, Style::Oblique, Style::Italic];
+
 fn face(family: &str, style: Style, weight: u16, width: u16, scripts: &[&[u8; 4]]) -> Face {
     Face {
         family: family.to_owned(),
@@ -34,7 +37,7 @@ fn chosen(weights: &[u16], wanted: u16) -> Option<u16> {
     let faces = entries(
         weights.iter().map(|&weight| face("Family", Style::Normal, weight, 5, &[])).collect(),
     );
-    let at = matching(&faces, (0..faces.len()).collect(), wanted)?;
+    let at = matching(&faces, (0..faces.len()).collect(), wanted, UPRIGHT)?;
     Some(faces[at].face.weight)
 }
 
@@ -95,14 +98,14 @@ fn normal_width_then_style_come_before_any_weight() {
         face("Family", Style::Normal, 400, 2, &[]),
         face("Family", Style::Normal, 400, 7, &[]),
     ]);
-    assert_eq!(matching(&faces, vec![0, 1, 2, 3], 400), Some(2));
+    assert_eq!(matching(&faces, vec![0, 1, 2, 3], 400, UPRIGHT), Some(2));
     // Normal width before normal style; oblique before italic.
-    assert_eq!(matching(&faces, vec![0, 1, 3], 400), Some(3));
+    assert_eq!(matching(&faces, vec![0, 1, 3], 400, UPRIGHT), Some(3));
     // With no normal width, the widest narrower one, then the narrowest
     // wider one.
-    assert_eq!(matching(&faces, vec![1, 4, 5], 400), Some(1));
-    assert_eq!(matching(&faces, vec![5], 400), Some(5));
-    assert_eq!(matching(&faces, vec![], 400), None);
+    assert_eq!(matching(&faces, vec![1, 4, 5], 400, UPRIGHT), Some(1));
+    assert_eq!(matching(&faces, vec![5], 400, UPRIGHT), Some(5));
+    assert_eq!(matching(&faces, vec![], 400, UPRIGHT), None);
 }
 
 #[test]

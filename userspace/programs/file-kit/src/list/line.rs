@@ -31,6 +31,7 @@ use crate::bell::Bell;
 use crate::language::Language;
 use crate::names::Name;
 use crate::order::Order;
+use crate::search::Search;
 
 /// How long a thread may be silent at work before the window says that it
 /// waits.
@@ -78,6 +79,10 @@ pub(super) struct Wanted {
     /// Rows to look at once more: the window knows that something was done
     /// with them.
     pub(super) look_at: Vec<Name>,
+    /// What is looked for, in a search.
+    pub(super) search: Option<Arc<Search>>,
+    /// Whether the search is to go on. What it found stays when it is not.
+    pub(super) looks: bool,
 }
 
 /// Where the thread is reached, and where it tells.
@@ -153,6 +158,16 @@ impl Line {
         self.ask(|wanted| wanted.look_at.extend(names));
     }
 
+    /// Asks for what fits `search`.
+    pub(super) fn look_for(&self, search: Arc<Search>) {
+        self.ask(|wanted| (wanted.search, wanted.looks) = (Some(search), true));
+    }
+
+    /// Asks for no more than was found.
+    pub(super) fn end_search(&self) {
+        self.ask(|wanted| wanted.looks = false);
+    }
+
     /// The window took rows out by itself: what was seen before this moment
     /// says nothing about them. Gives the moment.
     pub(super) fn next_turn(&self) -> u64 {
@@ -182,7 +197,7 @@ impl Line {
     /// Has the folder read again, by a new thread if the last was given up
     /// on.
     pub(super) fn read_again(self: &Arc<Line>) {
-        self.ask(|wanted| wanted.again = true);
+        self.ask(|wanted| (wanted.again, wanted.looks) = (true, true));
         let mut post = locked(&self.post);
         if post.errand.is_none()
             && let Some(listener) = post.listener.clone()

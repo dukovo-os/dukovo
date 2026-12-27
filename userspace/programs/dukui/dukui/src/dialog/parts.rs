@@ -23,7 +23,8 @@ use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{
-    Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act, text_options,
+    Emphasis, Face, Shown, Touch, button_face, control_height, emphasis_ink, face_ink, from_start,
+    same_act, text_options,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::host::NoticeAnswer;
@@ -67,18 +68,18 @@ impl Press {
     }
 }
 
-/// A button of a dialog's own: its label, what it does, and whether it is
-/// the default button.
+/// A button of a dialog's own: its label, what it does, and how it stands
+/// out: the default button, or one that destroys something.
 #[derive(Clone)]
 pub(crate) struct OwnButtonKind {
     pub(crate) label: Text,
     pub(crate) press: Press,
-    pub(crate) primary: bool,
+    pub(crate) emphasis: Emphasis,
 }
 
 /// The element of one of a dialog's own buttons.
-pub(crate) fn own_button<C>(label: Text, press: Press, primary: bool) -> Element<C> {
-    Element::new(Kind::Widget(Rc::new(OwnButtonKind { label, press, primary })), Vec::new(), false)
+pub(crate) fn own_button<C>(label: Text, press: Press, emphasis: Emphasis) -> Element<C> {
+    Element::new(Kind::Widget(Rc::new(OwnButtonKind { label, press, emphasis })), Vec::new(), false)
 }
 
 impl ElementKind for OwnButtonKind {
@@ -108,7 +109,7 @@ impl AnyWidget for OwnButton {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<OwnButtonKind>() else { return };
         let label = cx.env.text(&kind.label);
-        let changed = label != self.label || kind.primary != self.kind.primary;
+        let changed = label != self.label || kind.emphasis != self.kind.emphasis;
         self.kind = kind.clone();
         self.label = label;
         if changed {
@@ -130,13 +131,15 @@ impl AnyWidget for OwnButton {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let face = self.touch.face();
-        button_face(cx, painter, bounds, face, self.kind.primary);
+        let emphasis = self.kind.emphasis;
+        button_face(cx, painter, bounds, face, emphasis);
         let Some(laid) = &self.laid else { return };
         let width = laid.size().width;
         let x =
             from_start(bounds, cx.direction(), ((bounds.width() - width) / 2.0).max(0.0), width);
         let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-        laid.paint(painter, Point::new(x, top), face_ink(cx, face, true), Antialias::Gray);
+        let ink = emphasis_ink(cx, face, emphasis, true);
+        laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
     }
 
     fn focus(&self) -> Focus {
@@ -246,7 +249,7 @@ impl AnyWidget for CommandLink {
         let dim = if self.shown.available { 1.0 } else { 0.6 };
         painter.opacity(dim, |painter| {
             let face = if self.shown.available { self.touch.face() } else { Face::Rest };
-            button_face(cx, painter, bounds, face, false);
+            button_face(cx, painter, bounds, face, Emphasis::Plain);
             let mut top = bounds.top() + LINK_DOWN;
             for (index, laid) in self.lines.iter().enumerate() {
                 let width = laid.size().width;

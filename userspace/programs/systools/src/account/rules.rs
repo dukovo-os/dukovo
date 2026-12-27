@@ -12,7 +12,9 @@
 //! Anyone else, a managed person too, is refused the rules and the asks,
 //! and `user ask time` says the same on every account.
 
-use accounts::managed::{AiActions, Installs, MORE_MAX, Places, Preset, RulesChange, Window};
+use accounts::managed::{
+    AiActions, Allows, Installs, MORE_MAX, Places, Preset, RulesChange, Window,
+};
 use accounts::request::{self, Answer, NEEDS_PASSWORD, Request, WRONG_PASSWORD};
 
 use super::{Input, ask, done, own_name};
@@ -89,6 +91,12 @@ pub(super) fn rules(args: &mut Args) -> Result<i32, Fail> {
             Arg::Long(l) if l == "ai-actions" => {
                 change.ai_actions = Some(ai_actions(&args.text()?)?);
             }
+            Arg::Long(l) if l == "connecting" => {
+                change.connecting = Some(allows("connecting", &args.text()?)?);
+            }
+            Arg::Long(l) if l == "sharing" => {
+                change.sharing = Some(allows("sharing", &args.text()?)?);
+            }
             Arg::Long(l) if l == "places" => {
                 change.places = Some(Places::parse(&args.text()?).map_err(usage)?);
             }
@@ -105,6 +113,12 @@ pub(super) fn rules(args: &mut Args) -> Result<i32, Fail> {
             // After the name, as `user rules sam ai-actions ask`.
             Arg::Operand(operand) if operand == "ai-actions" => {
                 change.ai_actions = Some(ai_actions(&args.text()?)?);
+            }
+            Arg::Operand(operand) if operand == "connecting" => {
+                change.connecting = Some(allows("connecting", &args.text()?)?);
+            }
+            Arg::Operand(operand) if operand == "sharing" => {
+                change.sharing = Some(allows("sharing", &args.text()?)?);
             }
             other => return Err(args.unknown(&other)),
         }
@@ -142,6 +156,11 @@ fn ai_actions(word: &str) -> Result<AiActions, Fail> {
         .ok_or_else(|| usage(format!("ai-actions is allowed, ask or never, not `{word}`")))
 }
 
+/// The value `word` of the rule named `rule`.
+fn allows(rule: &str, word: &str) -> Result<Allows, Fail> {
+    Allows::parse(word).ok_or_else(|| usage(format!("{rule} is allowed or never, not `{word}`")))
+}
+
 /// `change` with what `preset` sets for what it does not set itself.
 fn preset_change(preset: Preset, change: RulesChange) -> RulesChange {
     let base = preset.rules();
@@ -151,6 +170,8 @@ fn preset_change(preset: Preset, change: RulesChange) -> RulesChange {
         hours: change.hours.or(base.hours),
         more: change.more,
         ai_actions: change.ai_actions.or(base.ai_actions),
+        connecting: change.connecting.or(base.connecting),
+        sharing: change.sharing.or(base.sharing),
     }
 }
 
@@ -211,16 +232,18 @@ fn rules_text(rules: &RulesShown, now: i64) -> String {
     let hours =
         if rules.hours.is_empty() { "any time".to_string() } else { rules.hours.join("; ") };
     let mut text = format!(
-        "{} is managed by {}, with the {} rules.\nInstalls:  {}\nAI actions: {}\nSigns in:  {}\nHours:     {hours}\n",
+        "{} is managed by {}, with the {} rules.\nInstalls:   {}\nAI actions: {}\nConnecting: {}\nSharing:    {}\nSigns in:   {}\nHours:      {hours}\n",
         rules.account,
         rules.managers.join(", "),
         rules.preset,
         rules.installs,
         rules.ai_actions,
+        rules.connecting,
+        rules.sharing,
         if places.is_empty() { "nowhere".into() } else { places.join(", ") },
     );
     if let Some(until) = rules.more_until_ms {
-        text.push_str(&format!("More time: until {}\n", when(until, now)));
+        text.push_str(&format!("More time:  until {}\n", when(until, now)));
     }
     let state = match (rules.allowed_until_ms, rules.next_start_ms) {
         (Some(until), _) => format!("may stay until {}", when(until, now)),
@@ -228,13 +251,13 @@ fn rules_text(rules: &RulesShown, now: i64) -> String {
         (None, None) if rules.hours.is_empty() => "may sign in at any time".into(),
         (None, None) => "may not sign in until a manager gives more time".into(),
     };
-    text.push_str(&format!("Now:       {state}"));
+    text.push_str(&format!("Now:        {state}"));
     if rules.frozen {
         text.push_str(", programs paused");
     }
     text.push('\n');
     if !rules.approved.is_empty() {
-        text.push_str(&format!("Approved:  {}\n", rules.approved.join(", ")));
+        text.push_str(&format!("Approved:   {}\n", rules.approved.join(", ")));
     }
     text
 }
@@ -370,6 +393,8 @@ mod tests {
             preset: "balanced".into(),
             installs: "ask".into(),
             ai_actions: "ask".into(),
+            connecting: "allowed".into(),
+            sharing: "never".into(),
             places: vec!["screen".into()],
             hours: vec!["mon-fri 07:00-20:00".into()],
             more_until_ms: None,
@@ -385,8 +410,9 @@ mod tests {
         let text = rules_text(&shown(), 0);
         assert!(text.starts_with("bob is managed by alice, with the balanced rules.\n"), "{text}");
         assert!(text.contains("AI actions: ask\n"), "{text}");
-        assert!(text.contains("Signs in:  at this machine\n"), "{text}");
-        assert!(text.contains("Hours:     mon-fri 07:00-20:00\n"), "{text}");
+        assert!(text.contains("Connecting: allowed\nSharing:    never\n"), "{text}");
+        assert!(text.contains("Signs in:   at this machine\n"), "{text}");
+        assert!(text.contains("Hours:      mon-fri 07:00-20:00\n"), "{text}");
         assert!(text.contains("may not sign in until a manager gives more time"), "{text}");
     }
 
@@ -398,6 +424,10 @@ mod tests {
         assert_eq!(change.places, Preset::Light.rules().places);
         assert_eq!(change.hours, Preset::Light.rules().hours);
         assert_eq!(change.ai_actions, Some(AiActions::Allowed));
+        assert_eq!(
+            (change.connecting, change.sharing),
+            (Some(Allows::Allowed), Some(Allows::Allowed))
+        );
     }
 
     #[test]
