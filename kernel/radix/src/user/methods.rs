@@ -404,14 +404,22 @@ fn read_random(address: u64, len: u64) -> Result<()> {
 /// The access anonymous memory's `rights` ask for (Phase 8): any of read,
 /// write and execute, write implying read as on x86-64, write and execute
 /// together only where `jit` says the caller may have them (memory.jit,
-/// ADR 0624); none keeps the memory out of reach.
-fn anonymous_access(rights: AbiRights, jit: bool) -> Result<Option<radix_hal::UserAccess>> {
+/// ADR 0624); none keeps the memory out of reach. A process that confined
+/// itself without `keep_code` gets nothing executable (ADR 1400).
+fn anonymous_access(
+    user: &UserRef,
+    rights: AbiRights,
+    jit: bool,
+) -> Result<Option<radix_hal::UserAccess>> {
     use radix_hal::UserAccess;
     let known = AbiRights::READ.0 | AbiRights::WRITE.0 | AbiRights::EXECUTE.0;
     if rights.bits() & !known != 0 {
         return Err(Kernel::InvalidArgument.status(2));
     }
     let (write, execute) = (rights.contains(AbiRights::WRITE), rights.contains(AbiRights::EXECUTE));
+    if execute {
+        user.process.check_makes_code()?;
+    }
     Ok(match (rights.contains(AbiRights::READ), write, execute) {
         (_, true, true) if jit => Some(UserAccess::ReadWriteExecute),
         (_, true, true) => return Err(Kernel::InvalidArgument.status(2)),
@@ -487,7 +495,7 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
                 && !a.flags.contains(address_space::MapFlags::SHARED)
                 && may_jit(user, &space);
             note_refused_jit(user, a.rights);
-            let access = anonymous_access(a.rights, jit)?;
+            let access = anonymous_access(user, a.rights, jit)?;
             let placement = placement(a.address, a.flags);
             if !matches!(placement, Placement::Hint(_)) && !aligned(a.address) {
                 return Err(Kernel::InvalidArgument.status(0));
@@ -510,7 +518,8 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
             // The space refuses it for anything but private anonymous
             // memory.
             note_refused_jit(user, a.rights);
-            let access = anonymous_access(a.rights, asks_jit(a.rights) && may_jit(user, &space))?;
+            let access =
+                anonymous_access(user, a.rights, asks_jit(a.rights) && may_jit(user, &space))?;
             space.protect(a.address, pages_of(a.size)?, access)?;
             answer(label, 0, [0; 8])
         }
@@ -533,7 +542,7 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
         address_space::MAP_FILE => {
             let a = address_space::MapFileArgs::decode(args)?;
             // A file's pages are never writable and executable.
-            let access = anonymous_access(a.rights, false)?;
+            let access = anonymous_access(user, a.rights, false)?;
             let shared = a.flags.contains(address_space::MapFlags::SHARED);
             let placement = placement(a.address, a.flags);
             if !a.offset.is_multiple_of(address_space::PAGE_SIZE)
@@ -750,7 +759,7 @@ fn checkpoint_method(
             }
             let (_, from) = objects::space(user.cspace, a.from, Rights::CONTROL)?;
             // Shared memory is never writable and executable.
-            let access = anonymous_access(a.rights, false)?;
+            let access = anonymous_access(user, a.rights, false)?;
             space.map_shared_like(&from, a.from_address, a.at, pages_of(a.size)?, access)?;
             answer(label, 0, [0; 8])
         }

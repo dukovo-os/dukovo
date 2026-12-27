@@ -73,10 +73,11 @@ use radix_abi::process::{
 use radix_cap::{Derivation, ObjectKind, Rights, SLOT_BYTES, SlotRef, SpaceId};
 use radix_checkpoint::process::ProcessRecord;
 use radix_checkpoint::{Writer, tags};
-use radix_hal::UserMode;
+use radix_hal::{UserAccess, UserMode};
 use radix_klog::info;
 use radix_mm::{Flags, HEAP, Kmalloc, PAGE_SIZE};
 use radix_posix::clocks::ClockOffsets;
+use radix_posix::confine::Confinement;
 use radix_sched::Split;
 use radix_sync::{Mutex, SpinLock};
 
@@ -271,6 +272,10 @@ pub struct ProcessObject {
     /// memory.jit and was refused, which `/processes/<n>/status` and
     /// radix-jit(2)'s `state` tell, so that a launcher can say why.
     jit_refused: AtomicBool,
+    /// How it confined itself (`confine`, ADR 1400), as
+    /// [`Confinement::bits`]: it is read at each call, and only ever gets
+    /// stricter.
+    confinement: AtomicU32,
     /// Its Linux side: whether its program is a Linux program, which each
     /// of its system calls looks at as it looks at `traced`, and that
     /// program's break (ADR 0611).
@@ -499,6 +504,7 @@ fn object(
         traced: AtomicBool::new(false),
         jit: AtomicBool::new(false),
         jit_refused: AtomicBool::new(false),
+        confinement: AtomicU32::new(Confinement::NONE.bits()),
         linux: super::linux::LinuxProcess::new(),
         local: AtomicU32::new(0),
         login: AtomicU64::new(0),
@@ -888,6 +894,7 @@ impl ProcessObject {
             traced: _,
             jit,
             jit_refused,
+            confinement,
             linux: _,
             local: _,
             login: _,
@@ -898,6 +905,10 @@ impl ProcessObject {
         }
         let jit = [jit.load(Ordering::Acquire), jit_refused.load(Ordering::Acquire)];
         writer.words(tags::process::JIT, &jit.map(u64::from));
+        let confinement = confinement.load(Ordering::Acquire);
+        if confinement != Confinement::NONE.bits() {
+            writer.u32(tags::process::CONFINEMENT, confinement);
+        }
         let (class, level) = self.io_priority();
         writer.words(tags::process::IO_PRIORITY, &[u64::from(class), u64::from(level)]);
     }
@@ -930,6 +941,8 @@ impl ProcessObject {
             self.refuse_jit();
         }
         self.set_io_priority(class, level);
+        // Last, as what a confined process may do is less.
+        self.tighten(record.confinement);
         Ok(())
     }
 
@@ -1252,6 +1265,58 @@ impl ProcessObject {
         self.login.store(login.pack(), Ordering::Relaxed);
         drop(state);
         true
+    }
+
+    /// How it confined itself (ADR 1400).
+    pub fn confinement(&self) -> Confinement {
+        // Nothing sets bits that say no confinement.
+        Confinement::from_bits(self.confinement.load(Ordering::Acquire))
+            .unwrap_or(Confinement::new(false, false))
+    }
+
+    /// Adds `more` to how it is confined.
+    fn tighten(&self, more: Confinement) {
+        let mut was = self.confinement.load(Ordering::Acquire);
+        loop {
+            let old = Confinement::from_bits(was).unwrap_or(Confinement::new(false, false));
+            match self.confinement.compare_exchange(
+                was,
+                old.and(more).bits(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(now) => was = now,
+            }
+        }
+    }
+
+    /// Confines it for good (`confine`, ADR 1400), but for what the two
+    /// flags keep.
+    ///
+    /// # Errors
+    ///
+    /// busy without `keep_code` while a page of its is writable and
+    /// executable: that would be a way to go on making code. A page that
+    /// another thread makes meanwhile is that thread's call finishing.
+    pub fn confine(&self, keep_code: bool, keep_sockets: bool) -> Result<()> {
+        if !keep_code && let Some(space) = self.space() {
+            let mut both = false;
+            space.each_mapping(&mut |mapping| {
+                both |= mapping.access == Some(UserAccess::ReadWriteExecute);
+            });
+            if both {
+                return Err(error(Kernel::Busy));
+            }
+        }
+        self.tighten(Confinement::new(keep_code, keep_sockets));
+        Ok(())
+    }
+
+    /// Fails with not_permitted if it confined itself without `keep_code`,
+    /// for a call that would make memory of its executable.
+    pub fn check_makes_code(&self) -> Result<()> {
+        if self.confinement().makes_code() { Ok(()) } else { Err(error(Kernel::NotPermitted)) }
     }
 
     /// Whether it has memory.jit (ADR 0624).
@@ -1990,6 +2055,12 @@ pub fn method(
 ) -> Result<Answer> {
     let reads = label == process::INFO || label == process::IDENTITY;
     let target = target(user, found, if reads { Rights::READ } else { Rights::CONTROL })?;
+    let confinement = user.process.confinement();
+    if confinement.confined()
+        && !(confinement.allows(label) && ProcessRef::ptr_eq(target, &user.process))
+    {
+        return Err(error(Kernel::NotPermitted));
+    }
     let at = |slot| SlotRef::new(user.cspace, slot);
     match label {
         process::CREATE => {

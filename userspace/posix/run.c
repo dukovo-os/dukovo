@@ -112,6 +112,8 @@ static const struct test TESTS[] = {
 		{"numbers", NULL, NULL},
 		// User maps and the owner records they show (ADR 0632).
 		{"users", NULL, NULL},
+		// A process that confines itself (ADR 1400).
+		{"confine", NULL, NULL},
 };
 
 enum { COUNT = sizeof(TESTS) / sizeof(TESTS[0]) };

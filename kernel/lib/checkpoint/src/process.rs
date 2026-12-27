@@ -10,6 +10,7 @@ use radix_abi::checkpoint::RecordKind;
 use radix_abi::number_space::NUMBER_LIMIT;
 use radix_abi::process::{ClockKind, Credentials, LimitKind, NAME_MAX, TIMERS_MAX, TimerNotify};
 use radix_abi::signal::SIGNALS;
+use radix_posix::confine::Confinement;
 use radix_posix::signal::{Action, valid};
 use radix_posix::status::Ended;
 
@@ -367,6 +368,8 @@ pub struct ProcessRecord<'a> {
     pub jit: bool,
     /// Whether it was refused memory.jit.
     pub jit_refused: bool,
+    /// How it confined itself.
+    pub confinement: Confinement,
     /// How it ended, for a zombie.
     pub ended: Option<Ending>,
     /// The CPU time of the children it waited for.
@@ -406,6 +409,7 @@ impl<'a> ProcessRecord<'a> {
             tree: Tree::default(),
             jit: false,
             jit_refused: false,
+            confinement: Confinement::NONE,
             ended: None,
             children_times: (0, 0),
             io_priority: (0, 0),
@@ -484,6 +488,9 @@ impl<'a> ProcessRecord<'a> {
                         return Err(invalid);
                     }
                     (record.jit, record.jit_refused) = (jit == 1, refused == 1);
+                }
+                tag::CONFINEMENT => {
+                    record.confinement = Confinement::from_bits(field.u32()?).ok_or(invalid)?;
                 }
                 tag::FILTER => {
                     Filter::read(&field, filters)?;

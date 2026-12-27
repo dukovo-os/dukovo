@@ -59,7 +59,7 @@ use core::sync::atomic::Ordering;
 
 use radix_abi::errors::Kernel;
 use radix_abi::file::OwnerKind;
-use radix_abi::process::{self, ChildWaitFlags, ClockKind};
+use radix_abi::process::{self, ChildWaitFlags, ClockKind, ConfineFlags};
 use radix_abi::signal::{SIGCHLD, SIGCONT, SIGKILL, SIGNALS, SIGSTOP};
 use radix_abi::startup;
 use radix_cap::Rights;
@@ -616,11 +616,21 @@ pub fn orphan_settings(
 ///
 /// no_such_process if no member of the tree is numbered `pid`.
 pub(crate) fn find_process(me: &ProcessRef, pid: u64) -> Result<ProcessRef> {
+    sees(me, pid)?;
     with_tree(|tree| {
         join(tree, me)?;
         let member = tree.get(pid).ok_or(error(Kernel::NoSuchProcess))?;
         Ok(member.handle.clone())
     })
+}
+
+/// Fails with no_such_process if `me` is confined (ADR 1400) and `pid` is
+/// another process's number, or nobody's: it is not told which.
+fn sees(me: &ProcessObject, pid: u64) -> Result<()> {
+    if me.confinement().confined() && pid != 0 && pid != me.number() {
+        return Err(error(Kernel::NoSuchProcess));
+    }
+    Ok(())
 }
 
 /// The process numbered `pid` (a machine number), as [`find_process`]
@@ -1044,6 +1054,7 @@ pub fn method(
         }
         process::IDS => {
             let a = process::IdsArgs::decode(args)?;
+            sees(me, a.pid)?;
             let results = with_tree(|tree| -> Result<process::IdsResults> {
                 join(tree, me)?;
                 let pid = if a.pid == 0 { me.number() } else { a.pid };
@@ -1324,6 +1335,14 @@ pub fn method(
             crate::user::host::make_in(user, &a)?;
             answer(label, 0, [0; 8])
         }
+        process::CONFINE => {
+            let a = process::ConfineArgs::decode(args)?;
+            me.confine(
+                a.flags.contains(ConfineFlags::KEEP_CODE),
+                a.flags.contains(ConfineFlags::KEEP_SOCKETS),
+            )?;
+            answer(label, 0, [0; 8])
+        }
         process::ADOPT_ORPHANS => {
             let a = process::AdoptOrphansArgs::decode(args)?;
             let (was, _) = orphan_settings(me, |reaper, _| *reaper = a.adopt)?;
@@ -1532,11 +1551,23 @@ fn cpu_time(user: &UserRef, id: u64, process: bool) -> Result<u64> {
     if id == 0 || id == me.number() {
         return Ok(cpu_ns(me));
     }
+    sees(me, id)?;
     let target = with_tree(|tree| -> Result<ProcessRef> {
         join(tree, me)?;
         find(tree, id).ok_or(error(Kernel::NoSuchProcess))
     })?;
     Ok(cpu_ns(&target))
+}
+
+/// Whether `owner` is the process `me` or one of its threads, the only
+/// owners a confined process gives a file: the signals that a file sends its
+/// owner would reach anyone else's process as `kill` does.
+fn owns_as(me: &ProcessObject, owner: Owner) -> bool {
+    match owner.kind {
+        OwnerKind::Process => owner.id == me.number(),
+        OwnerKind::Group => false,
+        OwnerKind::Thread => find_thread(me, owner.id).is_some(),
+    }
 }
 
 /// Whether `owner`, a description's owner, is still there: a thread,
@@ -1548,6 +1579,9 @@ pub fn owner_lives(user: &UserRef, owner: Owner) -> Result<bool> {
         return Ok(true);
     }
     let me = &user.process;
+    if me.confinement().confined() && !owns_as(me, owner) {
+        return Ok(false);
+    }
     match owner.kind {
         OwnerKind::Process => with_tree(|tree| {
             join(tree, me)?;

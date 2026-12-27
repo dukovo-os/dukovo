@@ -2227,6 +2227,9 @@ fn ipc_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Res
                 // Write and execute never together.
                 (false, true) => return Err(Kernel::InvalidArgument.status(4)),
             };
+            if access == radix_hal::UserAccess::ReadExecute {
+                user.process.check_makes_code()?;
+            }
             if !a.address.is_multiple_of(PAGE_SIZE) {
                 return Err(Kernel::InvalidArgument.status(3));
             }
