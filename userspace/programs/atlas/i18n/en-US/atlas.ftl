@@ -67,7 +67,7 @@ atlas-number = { $count }
 # Beside the folder that something in the Trash was in.
 atlas-was-in = Was in
 # A folder, by the folders it is in.
-atlas-within = { $above } / { $name }
+atlas-within = { $above } › { $name }
 atlas-you = You
 atlas-you-change = can change it
 atlas-you-read = can only read it
@@ -779,6 +779,7 @@ atlas-install-installs = Installing it…
 atlas-install-under-way = It is being installed.
 atlas-install-done = { $name } was installed
 atlas-install-refused = This app cannot be installed
+atlas-install-refused-changed = What is inside is not what its maker signed. It was damaged on the way, or changed by someone.
 atlas-install-failed = { $name } was not installed
 atlas-install-throw = Move it to the Trash
 atlas-install-not-read = The file could not be read: { $why }.
