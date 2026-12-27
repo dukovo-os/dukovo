@@ -69,10 +69,12 @@ pub enum KeptCommand {
 }
 
 impl Kept {
-    /// Whether the lines of a file of `kind` have numbers.
+    /// Whether the lines of a file of `kind` have numbers. `is_settings` says
+    /// that the file is one of the system's settings, whatever its kind.
     #[must_use]
-    pub fn numbers(&self, kind: Kind) -> bool {
-        self.of(kind).and_then(|shown| shown.numbers).unwrap_or(!kind.is_prose())
+    pub fn numbers(&self, kind: Kind, is_settings: bool) -> bool {
+        let numbers = self.of(kind).and_then(|shown| shown.numbers);
+        numbers.unwrap_or(is_settings || !kind.is_prose())
     }
 
     /// Whether the long lines of a file of `kind` wrap.
@@ -133,10 +135,11 @@ mod tests {
     #[test]
     fn numbers_and_wrapping_are_the_kinds_own_until_the_person_says_otherwise() {
         let mut kept = Kept::default();
-        assert!(kept.numbers(Kind::Toml) && !kept.wrap(Kind::Toml));
-        assert!(!kept.numbers(Kind::Markdown) && kept.wrap(Kind::Markdown));
+        assert!(kept.numbers(Kind::Toml, false) && !kept.wrap(Kind::Toml));
+        assert!(!kept.numbers(Kind::Text, false) && kept.numbers(Kind::Text, true));
+        assert!(!kept.numbers(Kind::Markdown, false) && kept.wrap(Kind::Markdown));
         run(&mut kept, KeptCommand::Numbers(Kind::Markdown, true));
-        assert!(kept.numbers(Kind::Markdown) && !kept.numbers(Kind::Text));
+        assert!(kept.numbers(Kind::Markdown, false) && !kept.numbers(Kind::Text, false));
     }
 
     #[test]

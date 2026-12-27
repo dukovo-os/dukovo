@@ -423,13 +423,23 @@ impl Windows {
         let of = self
             .framed(&front)
             .map(|front| (front.free_corner(), front.free_size(), front.minimized));
+        let on = self.framed(&front).map(|front| front.screen.clone());
+        let on = self.screens().into_iter().find(|(name, _)| Some(name) == on.as_ref());
+        let work = on.map(|screen| self.work_of(&screen));
         self.leave_tabs(window);
         let theme = self.dress.theme;
         let Some(((corner, size, minimized), index)) = of.zip(self.index(window)) else {
             return false;
         };
         let framed = &mut self.framed[index];
-        let at = at.or_else(|| Some(corner? + Point::from((STEP, STEP)))).unwrap_or(framed.at);
+        // A step on, but no further than the taskbar, if the whole fits.
+        let steps = || {
+            let next: Point<i32, Logical> = corner? + Point::from((STEP, STEP));
+            let Some((work, size)) = work.zip(size) else { return Some(next) };
+            let last = work.loc + Point::from((work.size.w - size.w, work.size.h - size.h));
+            Some((next.x.min(last.x).max(work.loc.x), next.y.min(last.y).max(work.loc.y)).into())
+        };
+        let at = at.or_else(steps).unwrap_or(framed.at);
         (framed.zone, framed.full, framed.minimized) = (None, false, minimized);
         (framed.home, framed.came, framed.aside) = (None, None, None);
         (framed.at, framed.catches_up) = (at, None);

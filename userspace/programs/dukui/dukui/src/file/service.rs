@@ -96,14 +96,26 @@ impl fmt::Display for NotDone {
 }
 
 /// Where docd is found, and where an app finds what it was handed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct Service {
     socket: PathBuf,
     documents: PathBuf,
     /// Whether the app is in a sandbox, whose files docd cannot reach by
     /// the paths the app has.
     confined: bool,
+    /// Whether the person may write to a file themselves.
+    theirs: fn(&Path) -> bool,
 }
+
+/// Two are the same where they are found at the same place.
+impl PartialEq for Service {
+    fn eq(&self, other: &Service) -> bool {
+        (&self.socket, &self.documents, self.confined)
+            == (&other.socket, &other.documents, other.confined)
+    }
+}
+
+impl Eq for Service {}
 
 /// What an answer brings: files, each with a descriptor if one came.
 type Files = Vec<(Handed, Option<File>)>;
@@ -118,7 +130,8 @@ impl Service {
             let inside = Path::new("/").join(APPS_AT).join("files");
             let confined = inside.exists();
             let socket = if confined { inside } else { allow::socket(uid).into() };
-            let service = Service { socket, documents: DOCUMENTS.into(), confined };
+            let service =
+                Service { socket, documents: DOCUMENTS.into(), confined, theirs: link::is_theirs };
             (uid != 0 && service.socket.exists()).then(|| Arc::new(service))
         });
         found.clone()
@@ -127,7 +140,7 @@ impl Service {
     /// The docd at `socket`, which hands files over in `documents`.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn at(socket: PathBuf, documents: PathBuf, confined: bool) -> Arc<Service> {
-        Arc::new(Service { socket, documents, confined })
+        Arc::new(Service { socket, documents, confined, theirs: link::is_theirs })
     }
 
     /// Asks docd for what `ask` says, with descriptors of the files
@@ -196,10 +209,10 @@ impl Service {
         file.ok_or(NotDone::Refused(Refused::NotYours))
     }
 
-    /// How the text of the file at `path`, which the app was handed before,
-    /// can be saved.
-    pub(super) fn saving(&self, path: &Path) -> Result<Saving, NotDone> {
-        let files = self.handed(apps::Ask::Again { files: vec![text(path)?] })?;
+    /// How the text of the `file`, as [`Service::saves`] names it, can be
+    /// saved.
+    pub(super) fn saving(&self, file: String) -> Result<Saving, NotDone> {
+        let files = self.handed(apps::Ask::Again { files: vec![file] })?;
         let handed = files.into_iter().next().map(|(handed, _)| handed);
         handed.map(|handed| handed.saves).ok_or(NotDone::Refused(Refused::NotYours))
     }
@@ -349,6 +362,22 @@ impl Service {
     /// give a descriptor of the file itself.
     pub(super) fn serves(&self, path: &Path) -> bool {
         self.confined && path.starts_with(&self.documents)
+    }
+
+    /// The file at `path` in docd's words, if docd has a say in how it is
+    /// saved: one that it serves, or for a program outside a sandbox one that
+    /// the person may not write to.
+    pub(super) fn saves(&self, path: &Path) -> Option<io::Result<String>> {
+        if self.confined {
+            return self.serves(path).then(|| text(path));
+        }
+        // docd goes through no link on the way to a file, and says of one
+        // that is a link where it leads.
+        let real = || {
+            let (folder, name) = path.parent().zip(path.file_name())?;
+            Some(folder.canonicalize().ok()?.join(name))
+        };
+        (!(self.theirs)(path)).then(|| text(&real().unwrap_or_else(|| path.to_owned())))
     }
 }
 

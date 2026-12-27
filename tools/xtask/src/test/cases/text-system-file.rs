@@ -182,7 +182,7 @@ fn is_stopped(vm: &mut Vm) -> Result<(), String> {
 }
 
 /// Has the app ask for an administrator by `key`, and answers with `answer`.
-fn asked(vm: &mut Vm, alice: u64, key: &str, answer: &str) -> Result<(), String> {
+pub(super) fn asked(vm: &mut Vm, alice: u64, key: &str, answer: &str) -> Result<(), String> {
     vm.press(&[key])?;
     vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
     std::thread::sleep(CARD_SHOWS);

@@ -14,7 +14,8 @@ use std::process::ExitCode;
 
 use coded::parser::Parser;
 use coded::serve::{REST, Service};
-use sysapi::fd::handed_down;
+use sysapi::fd::{self, handed_down};
+use sysapi::signal::{self, Caught};
 
 const USAGE: &str = "usage: coded";
 
@@ -24,10 +25,23 @@ const PARSER: &str = "/system/commands/code-parser";
 /// The first descriptor that Spark hands down.
 const SOCKET: i32 = 3;
 
+/// Whether SIGTERM came.
+static END: Caught = Caught::new();
+
 fn serve() -> io::Result<()> {
     let listener = UnixListener::from(handed_down(SOCKET)?);
     let start = Box::new(|socket: OwnedFd| Parser::start(Path::new(PARSER), &socket));
-    Service::new(listener, REST, start)?.serve()
+    Service::new(listener, REST, start)?.until(told_to_end()?).serve()
+}
+
+/// What can be read once Spark tells coded to end. The parsers run in domains
+/// of their own, so that Spark does not see them: coded ends them first.
+fn told_to_end() -> io::Result<OwnedFd> {
+    let (told, tells) = fd::pipe()?;
+    fd::set_nonblocking(&tells, true)?;
+    END.wake_through(tells)?;
+    signal::catch(libc::SIGTERM, &END, libc::SA_RESTART)?;
+    Ok(told)
 }
 
 fn main() -> ExitCode {

@@ -26,6 +26,8 @@ pub struct Saved {
 struct Set<W> {
     number: u32,
     tabs: Vec<W>,
+    /// The tabs that opened beside another, each with that one.
+    beside: Vec<(W, W)>,
     /// The one that shows, by its place.
     front: usize,
     /// The first that the bar shows.
@@ -128,17 +130,35 @@ impl<W: Clone + PartialEq> Sets<W> {
     }
 
     /// Puts `window` into the frame of `of`, which has room for it, at
-    /// `place`, or after `of`. It is in no set before, and shows only once
+    /// `place`, or after `of` and the tabs that opened beside that one before
+    /// it, so that files opened at once keep their order. It is in no set before, and shows only once
     /// the frame is turned to it.
     pub fn put(&mut self, window: W, of: &W, place: Option<usize>) {
+        let place_is_after = place.is_none();
         if self.of(of).is_none() {
             self.last = self.last.saturating_add(1);
             let tabs = vec![of.clone()];
-            self.all.push(Set { number: self.last, tabs, front: 0, first: 0, seek: true });
+            self.all.push(Set {
+                number: self.last,
+                tabs,
+                beside: Vec::new(),
+                front: 0,
+                first: 0,
+                seek: true,
+            });
         }
         let Some(set) = self.of_mut(of) else { return };
-        let after = set.tabs.iter().position(|tab| tab == of).map_or(set.tabs.len(), |at| at + 1);
-        let place = place.unwrap_or(after).min(set.tabs.len());
+        let place = place.unwrap_or_else(|| {
+            let opened = set.tabs.iter().skip_while(|tab| *tab != of).skip(1);
+            let is_beside = |tab: &&W| set.beside.iter().any(|(its, by)| its == *tab && by == of);
+            let after =
+                set.tabs.iter().position(|tab| tab == of).map_or(set.tabs.len(), |at| at + 1);
+            after + opened.take_while(is_beside).count()
+        });
+        if place_is_after {
+            set.beside.push((window.clone(), of.clone()));
+        }
+        let place = place.min(set.tabs.len());
         set.tabs.insert(place, window);
         if place <= set.front {
             set.front += 1;
@@ -158,6 +178,7 @@ impl<W: Clone + PartialEq> Sets<W> {
         let front = set.tabs[set.front].clone();
         let tab = set.tabs.remove(from);
         set.tabs.insert(to, tab);
+        set.beside.retain(|(tab, _)| tab != window);
         set.front = set.tabs.iter().position(|tab| *tab == front).unwrap_or(to);
         true
     }
@@ -171,6 +192,7 @@ impl<W: Clone + PartialEq> Sets<W> {
         let from = set.tabs.iter().position(|tab| tab == window)?;
         let shown = from == set.front;
         set.tabs.remove(from);
+        set.beside.retain(|(tab, of)| tab != window && of != window);
         if from < set.front || set.front == set.tabs.len() {
             set.front -= 1;
         }
@@ -251,13 +273,28 @@ mod tests {
     }
 
     #[test]
-    fn a_new_tab_is_after_the_one_it_is_opened_beside_and_does_not_show() {
+    fn a_new_tab_is_after_those_opened_beside_the_same_one_and_does_not_show() {
         let mut sets = three();
         sets.put(4, &1, None);
-        assert_eq!((sets.tabs(&3), sets.front_of(&3)), (&[1, 4, 2, 3][..], &2));
+        assert_eq!((sets.tabs(&3), sets.front_of(&3)), (&[1, 2, 4, 3][..], &2));
         sets.put(5, &1, Some(0));
         sets.put(6, &1, Some(99));
-        assert_eq!((sets.tabs(&3), sets.front_of(&3)), (&[5, 1, 4, 2, 3, 6][..], &2));
+        assert_eq!((sets.tabs(&3), sets.front_of(&3)), (&[5, 1, 2, 4, 3, 6][..], &2));
+    }
+
+    #[test]
+    fn tabs_opened_beside_the_same_one_keep_their_order() {
+        let mut sets = Sets::default();
+        for tab in 2..=4 {
+            sets.put(tab, &1, None);
+        }
+        assert_eq!(sets.tabs(&1), &[1, 2, 3, 4]);
+        // The person put it elsewhere, so it begins a row of its own.
+        assert!(sets.reorder(&3, 0));
+        sets.put(5, &1, None);
+        assert_eq!(sets.tabs(&1), &[3, 1, 2, 4, 5]);
+        sets.put(6, &2, None);
+        assert_eq!(sets.tabs(&1), &[3, 1, 2, 6, 4, 5]);
     }
 
     #[test]

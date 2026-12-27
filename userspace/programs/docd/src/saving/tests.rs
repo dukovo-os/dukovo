@@ -109,7 +109,7 @@ impl World {
     }
 
     /// Has `app` save `text` over the file `name`, which held `was`.
-    fn save(&self, app: &App, name: &str, was: &str, text: &str) -> Result<u64, NoSave> {
+    fn save(&self, app: &Saver, name: &str, was: &str, text: &str) -> Result<u64, NoSave> {
         self.saves.save(app, &self.path(name), &hash(was.as_bytes()), &sealed(text), &|| true)
     }
 
@@ -128,8 +128,8 @@ fn sealed(text: &str) -> File {
     MemoryFile::sealed_with([text.as_bytes()]).unwrap().into()
 }
 
-fn app(id: &str) -> App {
-    App { key: AppKey { id: id.into(), key: "0a".into() }, run: 71, network: true }
+fn app(id: &str) -> Saver {
+    Saver { key: Some(AppKey { id: id.into(), key: "0a".into() }), run: 71 }
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn an_app_whose_questions_are_closed_again_and_again_asks_no_more() {
     let world = World::new("closed");
     world.write("a.toml", "one\n");
     let (bad, good) = (app("org.bad"), app("org.good"));
-    let refused = |app: &App| {
+    let refused = |app: &Saver| {
         world.plays.send(Plays::No(Refused::Canceled)).unwrap();
         assert_eq!(world.save(app, "a.toml", "one\n", "bad\n"), Err(NoSave::Canceled));
         assert!(world.is_asked());
@@ -226,6 +226,23 @@ fn an_app_whose_questions_are_closed_again_and_again_asks_no_more() {
     (1..CLOSED_MAX).for_each(|_| refused(&good));
     let later = Instant::now() + CLOSED_WITHIN;
     assert!(world.saves.turn(&bad.key, later).is_ok(), "it is over");
+}
+
+#[test]
+fn programs_outside_a_sandbox_count_as_one_and_apps_apart_from_them() {
+    let world = World::new("outside");
+    world.write("a.toml", "one\n");
+    let of = |run: u32| Saver::of(&Who::Person(run)).unwrap();
+    for run in 1..=u32::try_from(CLOSED_MAX).unwrap() {
+        world.plays.send(Plays::No(Refused::Canceled)).unwrap();
+        assert_eq!(world.save(&of(run), "a.toml", "one\n", "two\n"), Err(NoSave::Canceled));
+        assert_eq!(world.questions.recv().unwrap().program, run, "whose screen the prompt is at");
+    }
+    assert_eq!(world.save(&of(99), "a.toml", "one\n", "two\n"), Err(NoSave::Busy));
+    world.plays.send(Plays::Yes).unwrap();
+    let act = world.save(&app("org.edit"), "a.toml", "one\n", "two\n").unwrap();
+    assert_eq!(world.saves.place(&of(1), act), None, "what an app saved is the app's");
+    assert_eq!(Saver::of(&Who::Unknown), None);
 }
 
 #[test]

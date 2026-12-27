@@ -169,7 +169,8 @@ pub enum Ask {
     /// [`Answer::Settings`].
     Settings,
     /// Puts a text into a file that it may change and the person may not, by
-    /// an administrator's yes (ADR 1351). The text comes beside, in a sealed
+    /// an administrator's yes (ADR 1351). A program outside a sandbox names
+    /// the file's real path. The text comes beside, in a sealed
     /// memory file of at most [`TEXT_MAX`](crate::write::TEXT_MAX) bytes.
     /// Answered with [`Answer::Written`] or [`Answer::NotWritten`]. Closing
     /// the connection takes the question from the screen.

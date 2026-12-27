@@ -64,7 +64,7 @@ impl Editor {
         let kept = self.kept.get();
         menu::view![
             separator(),
-            check_item(kept.numbers(self.kind), EditorCommand::Numbers),
+            check_item(self.has_numbers(), EditorCommand::Numbers),
             check_item(kept.wrap(self.kind), EditorCommand::Wrap),
             check_item(self.spaces, EditorCommand::Spaces),
             separator(),

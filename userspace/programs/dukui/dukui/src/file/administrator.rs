@@ -298,13 +298,14 @@ impl FileRef {
         if let Some(saving) = said::saving(&path) {
             return Ok(saving);
         }
-        // A program outside a sandbox writes with the person's own rights,
-        // and docd asks nobody for it.
-        let Some(service) = self.service().filter(|service| service.serves(&path)) else {
+        let service = self.service();
+        let asked = service.as_ref().and_then(|service| Some((service, service.saves(&path)?)));
+        let Some((service, file)) = asked else {
             return Ok(FileSaving::Freely);
         };
         let what = "how a file can be saved is not known";
-        Ok(service::or_said(what, service.saving(&path)).map_or(FileSaving::Freely, <_>::from))
+        let saving = file.map_err(NotDone::from).and_then(|file| service.saving(file));
+        Ok(service::or_said(what, saving).map_or(FileSaving::Freely, <_>::from))
     }
 
     /// The hash of what the app read or wrote last by it, if that was the
@@ -324,9 +325,10 @@ impl FileRef {
         link: &OpenLink,
     ) -> Result<SavedAsAdministrator, NotSaved> {
         let path = self.locate_for_change().map_err(|error| failed(&error))?;
-        let service = self.service().filter(|service| service.serves(&path));
-        let Some(service) = service else {
-            log::info(format_args!("the file service did not hand this file to the app"));
+        let service = self.service();
+        let asked = service.as_ref().and_then(|service| Some((service, service.saves(&path)?)));
+        let Some((service, file)) = asked else {
+            log::info(format_args!("the file service has no say in how this file is saved"));
             return Err(NotSaved::NotAllowed);
         };
         if bytes.len() as u64 > TEXT_MAX {
@@ -336,7 +338,7 @@ impl FileRef {
             log::info(format_args!("the app saves a file that it did not read whole"));
             return Err(NotSaved::Changed);
         };
-        let file = service::text(&path).map_err(|error| failed(&error))?;
+        let file = file.map_err(|error| failed(&error))?;
         let text = sealed(bytes).map_err(|error| failed(&error))?;
         let ask = apps::Ask::Write { file, hash: was };
         let act = written(service.asks(ask, Some(&text), link))?;

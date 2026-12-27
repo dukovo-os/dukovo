@@ -265,17 +265,25 @@ impl Editor {
         }
     }
 
+    /// Whether the lines have numbers. A settings file of the system's has
+    /// them though it is plain text.
+    fn has_numbers(&self) -> bool {
+        let is_settings = self.doc.get().known.is_some();
+        self.kept.get().numbers(self.kind, is_settings)
+    }
+
     fn editor(&self) -> Element<EditorCommand> {
         let prefs = self.prefs.get();
         let kept = self.kept.get();
         let (line, block) = self.kind.comments();
+        let has_numbers = self.has_numbers() && self.part() != Part::End;
         let mut editor = code_editor(&self.doc.get().text, EditorCommand::Edit)
             .accessible_name(t!("text-name", name = self.doc.name()))
             .flat()
             .read_only(!self.is_editable())
             .letter_size(self.letter_size())
             .proportional(self.kind.is_prose() && prefs.prose == Letters::Window)
-            .line_numbers(kept.numbers(self.kind) && self.part() != Part::End)
+            .line_numbers(has_numbers)
             .wrap(kept.wrap(self.kind))
             .show_spaces(self.spaces)
             .indent(self.indent)
@@ -292,7 +300,11 @@ impl Editor {
             editor = editor.indents_after(|line| line.trim_end().ends_with(':'));
         }
         if let Some(colors) = &self.colors {
-            editor = editor.decorations(colors.shown()).folds(colors.folds());
+            editor = editor.decorations(colors.shown());
+            // Text without numbers has no strip beside it for nothing.
+            if has_numbers || colors.has_folds() {
+                editor = editor.folds(colors.folds());
+            }
         }
         if let Some(marks) = self.client_marks() {
             editor = editor.gutter(marks);
@@ -300,10 +312,12 @@ impl Editor {
         if let Some(follow) = &self.follow {
             editor = editor.follow_end(follow.at_end, EditorCommand::AtEnd);
         }
-        if let Some(marks) = self.checks.marks() {
+        let has_marks = has_numbers || self.checks.counts() != (0, 0);
+        if let Some(marks) = self.checks.marks().filter(|_| has_marks) {
             editor = editor.diagnostics(marks);
         }
-        editor.id(TEXT).initial_focus().height(Length::Fill)
+        // At the window's edge the ring would be cut off, and the cursor shows.
+        editor.id(TEXT).own_focus_ring().initial_focus().height(Length::Fill)
     }
 
     fn command_bar(&self) -> Element<EditorCommand> {

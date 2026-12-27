@@ -33,6 +33,6 @@ fn line_numbers_and_wrap_are_kept_for_every_file_of_the_kind() {
     app.run(EditorCommand::Wrap(true));
     open(&mut app, &folder.file("other.toml", "port = 2\n"));
     let kept = app.stored::<Kept>();
-    assert!(!kept.numbers(Kind::Toml) && kept.wrap(Kind::Toml));
-    assert!(kept.numbers(Kind::Json) && !kept.wrap(Kind::Json));
+    assert!(!kept.numbers(Kind::Toml, false) && kept.wrap(Kind::Toml));
+    assert!(kept.numbers(Kind::Json, false) && !kept.wrap(Kind::Json));
 }

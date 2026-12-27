@@ -25,13 +25,14 @@ retried() { n=0; until $D/dukui-driver "$@" >$F 2>&1; do n=$((n + 1)); [ $n -gt 
 keys() { $D/dukui-driver keys "$@" >$F 2>&1 || cat $F >$L; sleep 0.5; }
 at() { $D/dukui-driver pointer $1 $2 >$F 2>&1; sleep 0.3; }
 types() { retried type "$@"; }
-opens() { text-editor "$@" >$L 2>&1 & retried wait $A 60; sleep 2.5; }
+opens() { open --with text "$@" >$L 2>&1 || { says "open did not"; text-editor "$@" >$L 2>&1 & }; retried wait $A 60; sleep 2.5; }
 gone() { pkill -x text-editor; n=0; while pgrep -x text-editor >/dev/null; do n=$((n + 1)); [ $n -gt 40 ] && break; sleep 0.5; done; rm -rf $HOME/.local/share/org.dukovo.text; sleep 1; }
 look() { echo "{$BASE${1:+,$1}}" >$HOME/.config/windowd.next; mv $HOME/.config/windowd.next $HOME/.config/windowd.json; sleep 4; }
 service() { printf '#:schema service.json\nservice_version = 3\nname = "web"\ndiscription = "The shop"\ncommand = ["/applications/shop/bin/serve", "--port", "8080"]\naccount = "shop"\n\n[ready]\nwhen = "port"\nmost = 30\n\n[stop]\nwait = "30"\n\n[health]\nevery = "20s"\n' >$X/web.toml; }
 colors() { printf '{\n  "name": "evening",\n  "colors": {\n    "window": "#1B2D47",\n    "accent": "#6FB6F5",\n    "accent-strong": "#2F6FB5",\n    "text": "#E8F1FC"\n  },\n  "buttons": {\n    "edge": "accent",\n    "radius": 4.0\n  }\n}\n' >$X/colors.json; }
 all() { service; colors; opens "$X/web.toml" "$X/colors.json" "$X/Lake trip.md" $X/Groceries.txt; }
 menu() { retried click popup-button "$1"; }
+does() { keys ctrl+shift+p; types "$1"; sleep 1; keys enter; sleep 1; }
 BASE='"locale":{"languages":["en-US"]},"region":{"formats":"en-US","hours":"12"},"session":{"lock_after":0},"at_sign_in":[]'
 cd $HOME
 mkdir -p $X
@@ -40,11 +41,11 @@ printf '# Lake trip\n\nLeave Friday after four. Bring the **blue** tent, not the
 printf 'Milk\nBread\nThe good butter\n' >$X/Groceries.txt
 
 all
-keys ctrl+1
 shot 01-tabs
-retried click button List of what is wrong
+keys ctrl+tab
+sleep 1
+does 'List of what is wrong'
 shot 01-list
-retried click field Text of web.toml
 keys ctrl+home
 keys down down down down down
 keys ctrl+f1
@@ -54,7 +55,7 @@ types '# '
 at_once 01-not-saved
 keys ctrl+z
 
-keys ctrl+2
+keys ctrl+tab
 sleep 1
 keys ctrl+f
 types accent
@@ -66,7 +67,8 @@ keys ctrl+g
 shot 04-go-to
 keys esc
 
-keys ctrl+1
+keys ctrl+shift+tab
+sleep 1
 for name in File Edit View; do menu $name; shot 05-$name; keys esc; done
 menu Edit
 retried click menu-item Lines
@@ -100,7 +102,7 @@ gone
 n=0; while [ $n -lt 220 ]; do n=$((n + 1)); echo "2026-12-26 09:40:02 INFO  web: GET /basket 200 in $n ms"; done >$X/shop.log
 printf '2026-12-26 09:40:31 WARN  stock: 3 tries to reach db.example\n2026-12-26 09:40:58 ERROR stock: gave up after 5 tries\n' >>$X/shop.log
 opens $X/shop.log
-retried click button Follow
+does Follow
 sleep 1
 shot 06-follow
 at 640 300
@@ -128,25 +130,15 @@ keys ctrl+s
 sleep 4
 shot 02-stopped
 keys esc
-keys ctrl+end
-n=0; while [ $n -lt 4 ]; do n=$((n + 1)); keys backspace; done
-types no
-sleep 2
-keys ctrl+s
-sleep 6
-shot 02-asked
-types 'queen of hearts'
-keys enter
-sleep 5
-shot 02-saved
 gone
 
 for set in 'light|"look":{"theme":"light"}' 'contrast|"look":{"theme":"high-contrast"}' 'largest|"look":{"size":"largest"}'; do
   tag=${set%%|*}
   look "${set#*|}"
   all
-  keys ctrl+1
-  retried click button List of what is wrong
+  keys ctrl+tab
+  sleep 1
+  does 'List of what is wrong'
   shot 09-$tag
   menu Edit
   shot 09-$tag-edit
@@ -161,7 +153,8 @@ done
 BASE='"locale":{"languages":["ar"]},"session":{"lock_after":0},"at_sign_in":[]'
 look
 all
-keys ctrl+1
+keys ctrl+tab
+sleep 1
 shot 10-arabic
 keys ctrl+f
 types port

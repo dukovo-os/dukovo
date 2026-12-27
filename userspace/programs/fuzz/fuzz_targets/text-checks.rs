@@ -14,7 +14,7 @@
 use std::ops::Range;
 
 use libfuzzer_sys::fuzz_target;
-use text_checks::{check, one_line, tidy, Indent, Kind, Severity, LISTED_MAX};
+use text_checks::{Indent, Kind, LISTED_MAX, Severity, check, one_line, tidy};
 
 const KINDS: [Kind; 7] = [
     Kind::Text,
