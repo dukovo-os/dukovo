@@ -60,11 +60,11 @@ ansible 121
 app-data 559
 atlas-apps 720
 atlas-client 300
-atlas-desktop 300
+atlas-desktop 390
 atlas-drives 260
 atlas-files 694
-atlas-find 150
-atlas-inside 240
+atlas-find 160
+atlas-inside 360
 atlas-network 420
 atlas-phone 300
 atlas-settings 572
@@ -292,7 +292,7 @@ ntfs-write 57
 offered-sockets 67
 ollama 72
 oom 38
-open-files 90
+open-files 140
 open-webui 680
 optical 136
 optical-ide 105
