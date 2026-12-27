@@ -94,16 +94,25 @@ fn server_port(server: &str) -> Option<(String, Option<u16>)> {
 /// The options, as `-o` gives them and a credentials file adds to.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
+    /// The account's name.
     pub user: Option<String>,
+    /// Its password.
     pub password: Option<String>,
+    /// Its domain or workgroup.
     pub domain: Option<String>,
     /// A file of `username=`, `password=` and `domain=` lines.
     pub credentials: Option<String>,
+    /// The server's port.
     pub port: Option<u16>,
+    /// The user the files are shown as.
     pub uid: Option<u32>,
+    /// Their group.
     pub gid: Option<u32>,
+    /// The files' permission bits.
     pub file_mode: Option<u16>,
+    /// The folders' permission bits.
     pub dir_mode: Option<u16>,
+    /// Whether nothing is to be written.
     pub read_only: bool,
     /// Signs in as a guest, with no account or password.
     pub guest: bool,

@@ -630,7 +630,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 23 {
+interface directory = 0x000b version 24 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -1381,13 +1381,15 @@ interface directory = 0x000b version 23 {
     /// `/devices/fuse`, with the read and write rights) on a mount of its
     /// own in no tree, and puts a capability to its root in slot `to`,
     /// acting for this capability's name, with the read, write, copy and
-    /// transfer rights and never the control right: a view attaches it,
-    /// or a directory opened in it (ADR 0619). ADR 0226's rules hold for
-    /// it as for a mount: device nodes on it are denied, its set-ID bits
-    /// are never shown, and the owners and modes it gives are checked. The
-    /// kernel queues FUSE's `INIT` and returns; calls wait for the
-    /// program's answer. A connection is served once: a second time fails
-    /// with in_use, and one whose program has gone with not_connected.
+    /// transfer rights, the bypass right if this capability has it, and
+    /// never the control right: a view attaches it, or a directory opened
+    /// in it (ADR 0619), and a view made with the bypass right takes only
+    /// what has it. ADR 0226's rules hold for it as for a mount: device
+    /// nodes on it are denied, its set-ID bits are never shown, and the
+    /// owners and modes it gives are checked. The kernel queues FUSE's
+    /// `INIT` and returns; calls wait for the program's answer. A
+    /// connection is served once: a second time fails with in_use, and one
+    /// whose program has gone with not_connected.
     /// The header of a request made by a call has the machine number of
     /// the thread that made it in its last word (Linux's `total_extlen`
     /// and `padding`, which are 0 with `mount_fuse`), as the server of a
@@ -1399,7 +1401,7 @@ interface directory = 0x000b version 23 {
     /// map's maker's. Needs the write right on this directory, whose name
     /// changes the files, and no other: only the capability reaches what it
     /// makes. (Since Phase 18; the thread and `map` since version 21, the
-    /// right since version 22.)
+    /// write right since version 22, the bypass right since version 24.)
     method serve_fuse = 58 (connection: u32, to: slot, map: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory,
                 in_use, not_connected, denied];

@@ -118,6 +118,8 @@ const SEARCH_COLUMNS: [Column; 5] =
 
 /// The columns that the recent files have at first.
 const RECENT_COLUMNS: [Column; 3] = [Column::Name, Column::Folder, Column::Opened];
+/// Those of the folders that others share.
+const SHARED_COLUMNS: [Column; 3] = [Column::Name, Column::Owner, Column::Changed];
 
 /// The view of the place `at` until the person changes it there.
 #[must_use]
@@ -140,6 +142,7 @@ pub fn first(at: &Where, files: &Files, places: &Places) -> View {
             let columns = RECENT_COLUMNS.to_vec();
             View { columns, ..view(Look::Details, Order::LAST_OPENED) }
         }
+        Where::Shared => View { columns: SHARED_COLUMNS.to_vec(), ..view(Look::Details, order) },
         Where::Folder(path) if !files.view.same => match places.place(path) {
             Some(Place::Pictures | Place::Videos) => view(Look::Large, order),
             Some(Place::Music) => view(Look::Details, order),
@@ -401,8 +404,11 @@ fn name_of(at: &Where) -> Cow<'_, str> {
     Cow::Borrowed(match at {
         Where::Folder(path) | Where::Administrator(path) => path,
         Where::Computer => "computer",
+        Where::Photos(_) => "photos",
         Where::Trash => "trash",
         Where::Recent => "recent",
+        Where::Shared => "shared",
+        Where::Network => "network",
         // Whatever is looked for, it is shown in one way.
         Where::Search(_) => "search",
         // A folder looks the same at every moment.

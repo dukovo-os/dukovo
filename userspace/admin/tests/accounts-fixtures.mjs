@@ -81,6 +81,8 @@ export const rulesShown = (more = {}) => ({
   preset: 'balanced',
   installs: 'ask',
   ai_actions: 'ask',
+  connecting: 'allowed',
+  sharing: 'allowed',
   places: ['screen'],
   hours: [],
   more_until_ms: null,

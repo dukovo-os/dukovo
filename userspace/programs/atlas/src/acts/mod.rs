@@ -10,6 +10,7 @@ mod files;
 mod go;
 mod lists;
 mod open;
+mod photos;
 mod places;
 mod sidebar;
 mod tabs;
@@ -60,14 +61,14 @@ impl Atlas {
             Does::Go(path) => self.go_to(path, cx),
             Does::EditPath => self.edit_path(about, cx),
             Does::Search => cx.focus(SearchField),
-            Does::ReadAgain => self.read_again(),
+            Does::ReadAgain => self.read_again(cx),
 
             Does::Open => self.open(about, cx),
             Does::OpenInTab => self.open_in_tabs(about, cx),
             Does::OpenInWindow => self.open_in_windows(about, cx),
             Does::OpenBeside => self.open_beside(about, cx),
             Does::OpenItsFolder => self.open_its_folder(cx),
-            Does::OpenInTerminal => self.open_in_terminal(cx),
+            Does::OpenInTerminal => self.open_in_terminal(about, cx),
             Does::Run => self.look_at_chosen(cx),
             Does::OpenWith(app) => {
                 self.hand_over(self.chosen_paths(), Some(With::of(&app)), cx);
@@ -77,6 +78,9 @@ impl Atlas {
             Does::ExtractHere => self.unpack(&self.chosen_paths(), None, cx),
             Does::ExtractTo => Atlas::ask_where_to_unpack(self.chosen_paths(), cx),
             Does::Compress => self.compress(cx),
+            does @ (Does::Share | Does::ShareWithPeople | Does::ShareOnNetwork) => {
+                self.share(&does, cx);
+            }
             Does::Preview => self.preview(cx),
             Does::Wallpaper => self.set_wallpaper(cx),
             Does::LookInside => self.look_inside(cx),
@@ -145,12 +149,24 @@ impl Atlas {
 
             Does::AddFavorite => self.add_favorites(about, cx),
             Does::RemoveFavorite => self.remove_favorites(about, cx),
-            Does::RenameHere => self.rename_favorite(about, cx),
+            Does::RenameHere => match self.place_of(about) {
+                Some(path) => self.ask_place_name(path, cx),
+                None => self.rename_favorite(about, cx),
+            },
             Does::HideFromSidebar => self.hide_from_sidebar(about, cx),
             Does::Eject => self.eject(about, cx),
             Does::Unlock => self.unlock(about, cx),
             Does::RenameDrive => self.rename_drive(about, cx),
             Does::WhatUsesSpace => self.what_uses_space(about, cx),
+            Does::BringIn => self.photos_of_phone(about, cx),
+            Does::Disconnect => match self.place_of(about) {
+                Some(path) => self.leave_place(path, cx),
+                None => self.disconnect(about, cx),
+            },
+            Does::Connect => self.connect(),
+            Does::KeepPlace => self.keep_place(about, cx),
+            Does::Forget => self.forget_place(about, cx),
+            Does::CopyAddress => self.copy_address(about, cx),
             Does::LargestFiles => self.largest_files(cx),
 
             Does::EarlierVersions => self.earlier_versions(cx),

@@ -24,7 +24,7 @@ use file_work::{join, split};
 
 use super::copy::{Taken, To};
 use super::{At, DEPTH_MAX, Done, Job, Next};
-use crate::files::{Dress, Facts, Files, Held, Kind};
+use crate::files::{Dress, Facts, Files, Held, Kind, ListsFrom};
 use crate::pack::{Archive, Entry, What, Write};
 use crate::talk::Talk;
 use crate::why::{because, why};
@@ -118,7 +118,7 @@ fn read_whole<F: Files>(
 /// How the archive is to be, with nothing but its mode changed.
 fn dress(mode: u32, now: &Facts) -> Dress {
     let (accessed, modified) = (now.accessed, now.seen.modified);
-    Dress { mode, owner: None, lists: false, accessed, modified }
+    Dress { mode, owner: None, lists: ListsFrom::Folder, accessed, modified }
 }
 
 fn entry(path: String, what: What, facts: &Facts) -> Entry {
@@ -541,7 +541,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     fn save_archive(&mut self, going: &mut Going<F>) -> Done<bool> {
         let into = Arc::clone(&going.into);
         let path = going.path.clone();
-        if self.tried(&path, None, |files| files.write_out(&into.folder))?.is_none() {
+        let saves = self.drive(&into).remote;
+        let saved = self.tried(&path, None, |files| {
+            if saves { files.save(&going.file) } else { files.write_out(&into.folder) }
+        })?;
+        if saved.is_none() {
             return Ok(false);
         }
         going.unsaved = 0;

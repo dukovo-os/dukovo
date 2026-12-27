@@ -5,7 +5,6 @@
 //! on it, its name, how it stands while something is done to it, and the
 //! field for another name.
 
-use dukui::layout::Anchor;
 use dukui::prelude::*;
 use dukui::style::Token;
 use dukui::{RowEdit, RowState, Weight, icon, row_edit};
@@ -28,28 +27,32 @@ use crate::look::{Tone, app_icon, sized, tag};
 use crate::window::Atlas;
 use crate::words;
 
-/// The icon of `item` in the list `list`, `points` large, with its marks at
-/// the foot: the one that matters most at its start, a second one at its
-/// end.
+/// The icon of `item` in the list `list`, `points` large, with its marks.
 pub fn icon_of(atlas: &Atlas, list: ListId, item: &Item, points: f64) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     if let Some(app) = atlas.app(&common, list, item) {
         return app_icon(app.icon.as_ref(), points);
     }
-    // A mark can be read on the smallest icon, and stays a small part of a
-    // large one.
-    let size = (points / 3.0).clamp(9.0, 32.0);
-    let corners = [Anchor::BottomStart, Anchor::BottomEnd];
     let place = place_of(atlas, &common, list, item);
     let pictured = atlas.pictured.get();
     let folder = atlas.listed(list).and_then(|listed| listed.folder_of(item));
     let own = folder.and_then(|folder| pictured.get(&item.path(folder)));
     let icon = icon::decorative(place.map_or_else(|| kinds::icon(item), Place::icon));
     let picture = pictures::icon_of(item, sized(icon, points), own, points);
-    marks::of(item).zip(corners).fold(picture, |picture, (mark, corner)| {
-        // The reader hears the marks among the words of the row.
-        picture.overlay(sized(icon::icon(mark.icon(), mark.words()), size), corner)
-    })
+    // The reader hears the marks among the words of the row.
+    marks::laid_on(picture, points, marks_of(atlas, &common, list, item))
+}
+
+/// The marks of `item` in the list `list`.
+fn marks_of(
+    atlas: &Atlas,
+    common: &Common,
+    list: ListId,
+    item: &Item,
+) -> impl Iterator<Item = Mark> + use<> {
+    let folder = atlas.listed(list).and_then(|listed| listed.folder_of(item));
+    let served = folder.is_some_and(|folder| common.household().serves(|| item.path(folder)));
+    marks::of(item, served)
 }
 
 /// The place that `item` in the list `list` is, if it is one: a folder that
@@ -122,7 +125,11 @@ pub fn tip(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     let when = words::cell(item, Column::Changed, &common, atlas.now);
     let when = when.map(|when| t!("atlas-tip-changed", when = when));
     let gone = atlas.is_gone_since(list, item).then(|| t!("atlas-earlier-gone-since"));
-    let lines = [what].into_iter().chain(when).chain(gone).chain(marks::of(item).map(Mark::words));
+    let lines = [what]
+        .into_iter()
+        .chain(when)
+        .chain(gone)
+        .chain(marks_of(atlas, &common, list, item).map(Mark::words));
     lines.fold(whole_name(atlas, &common, list, item), |above, below| {
         t!("atlas-tip", above = above, below = below)
     })

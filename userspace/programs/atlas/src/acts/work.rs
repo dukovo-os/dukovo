@@ -75,6 +75,7 @@ impl Atlas {
         }
         let Some(asked) = self.working.ended(number) else { return };
         working::unmark(&asked, &mut self.tabs.shown_mut().holds);
+        self.photos_came(&asked.place, cx);
         match step {
             Step::Ended(end) => self.ended(asked, &end, cx),
             // Somebody who closed the prompt needs no word of it.
@@ -237,7 +238,7 @@ impl Atlas {
                 Some(Where::Folder(folder.path(path)))
             }
             (Where::Folder(path), _) => Some(Where::Folder(path.clone())),
-            (Where::Search(_) | Where::Recent, Place::On(key)) => {
+            (Where::Search(_) | Where::Recent | Where::Shared, Place::On(key)) => {
                 let folder = listed.get(key).filter(|item| item.is_folder())?;
                 Some(Where::Folder(folder.key.to_string()))
             }
@@ -246,8 +247,11 @@ impl Atlas {
                 Where::Computer
                 | Where::Administrator(_)
                 | Where::Recent
+                | Where::Shared
+                | Where::Network
                 | Where::Search(_)
-                | Where::Earlier(_),
+                | Where::Earlier(_)
+                | Where::Photos(_),
                 _,
             ) => None,
             (Where::Trash, _) => Some(Where::Trash),
@@ -275,8 +279,11 @@ impl Atlas {
             Where::Administrator(_)
             | Where::Computer
             | Where::Recent
+            | Where::Shared
+            | Where::Network
             | Where::Search(_)
-            | Where::Earlier(_) => {}
+            | Where::Earlier(_)
+            | Where::Photos(_) => {}
         }
     }
 

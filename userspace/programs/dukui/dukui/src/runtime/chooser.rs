@@ -285,7 +285,7 @@ impl Runtime {
         }
         let content = part_node(id, Element::from_rc(self.with_parts(&view))).node;
         let dismissal = Act::new(Rc::new(Cmd::Cancel), Route::Own);
-        let open = Open { content, dismissal: Some(Press::Act(dismissal)) };
+        let open = Open { content, dismissal: Some(Press::Act(dismissal)), step: 0 };
         let node = part_node(id, hosting::<()>(None, Some(open))).node;
         self.choosers.open.get_mut(&window)?.node = Some((view, Rc::clone(&node)));
         Some(node)

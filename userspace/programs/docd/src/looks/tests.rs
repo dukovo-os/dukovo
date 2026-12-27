@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::os::fd::AsFd;
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -15,12 +15,13 @@ use file_inside::words::{Ask as AskWorker, Question, Said};
 use file_inside::{Worker, Workers};
 use file_work::inside::{Answer, Ask, Colored, Holds, Kind, Name, Nothing, Picture, Preview};
 use file_work::lines;
-use file_work::said::Group;
-use file_work::wire::Reader;
+use file_work::phones::{Ask as Small, Say};
+use file_work::said::{Group, Why};
+use file_work::wire::{self, Reader};
 use sysapi::memory::is_sealed;
 
 use super::kept::Kept;
-use super::{Looks, Queue, Told, Wanted};
+use super::{Looks, Queue, SETTINGS, Told, Wanted, beside};
 use crate::desk::Conn;
 
 const ONE: Conn = Conn(1);
@@ -99,7 +100,8 @@ impl Scratch {
             }
         });
         let settings = (folder.join("system.json"), folder.join("own.json"));
-        let looks = Looks::new(workers, Kept::new(folder.join("kept")), settings);
+        let phones = folder.join("phones");
+        let looks = Looks::new(workers, Kept::new(folder.join("kept")), settings, phones);
         Scratch { folder, looks, asked }
     }
 
@@ -221,6 +223,46 @@ fn a_preview_comes_whole_whatever_the_settings_say_of_pictures() {
     assert_eq!(scratch.asked(), [("a".into(), 700)]);
 }
 
+/// Plays phone-files at `socket`, whose photos have small pictures but for
+/// one that is called `none`.
+fn play_phones(socket: &Path) {
+    let listener = UnixListener::bind(socket).unwrap();
+    thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let ask = lines::read(&mut BufReader::new(&stream)).unwrap();
+            let Some(Small::Small(path)) = ask else { panic!("{ask:?}") };
+            if path.ends_with("/none") {
+                lines::write(&mut stream, &Say::Refused(Why::Missing)).unwrap();
+                continue;
+            }
+            let small = beside(b"small").unwrap();
+            let mut line = Vec::new();
+            lines::write(&mut line, &Say::Small(5)).unwrap();
+            wire::send(&stream, &line, &[small.as_fd()]).unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_photo_on_a_phone_shows_the_picture_that_the_phone_has_of_it() {
+    let scratch = Scratch::new("phone");
+    let photo = "/phones/Pixel 9/DCIM/photo.jpg";
+    // Without a phone it is a file like others, and there is none.
+    assert_eq!(scratch.picture(photo, 100), Err(Nothing::Unread));
+    play_phones(&scratch.folder.join("phones"));
+    for _ in 0..2 {
+        assert_eq!(scratch.picture(photo, 100).unwrap().0.width, 100);
+        // The phone has it, so it is not kept here.
+        assert_eq!(scratch.asked(), [("photo.jpg".into(), 100)]);
+    }
+    assert_eq!(scratch.picture("/phones/Pixel 9/DCIM/none", 100), Err(Nothing::Unread));
+    fs::write(scratch.folder.join("own.json"), "{\"pictures\": \"never\"}").unwrap();
+    // The settings are read again after a second.
+    thread::sleep(SETTINGS);
+    assert_eq!(scratch.picture(photo, 100), Err(Nothing::NotHere));
+    assert_eq!(scratch.asked(), []);
+}
+
 #[test]
 fn what_nobody_waits_for_is_not_read() {
     let scratch = Scratch::new("gone");
@@ -235,7 +277,8 @@ fn what_nobody_waits_for_is_not_read() {
         vec![plain(256)]
     });
     let settings = (scratch.folder.join("system.json"), scratch.folder.join("own.json"));
-    let looks = Looks::new(workers, Kept::new(scratch.folder.join("nobody/kept")), settings);
+    let kept = Kept::new(scratch.folder.join("nobody/kept"));
+    let looks = Looks::new(workers, kept, settings, scratch.folder.join("phones"));
     let count = looks.threads_most as u32;
     let told = Arc::new(Mutex::new(Vec::new()));
     let ask = |id, ask| {

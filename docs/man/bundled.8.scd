@@ -345,25 +345,44 @@ which app a process is (*run-of*, which *notifyd*(8) asks too, and whose
 answer ends in the word *critical* for an app that may send critical
 notifications), for a connection to an app that runs
 (*reach*), and what a run that reaches an app's data asks (*asked* and
-*allow*, APPS' DATA). Asked *apps*, bundled answers with a line for each bundle the
+*allow*, APPS' DATA). Asked *apps*, bundled answers with a line for each program
+of the system that AI clients use, then one for each bundle the
 account can run, the person's own of an ID before everyone's, then the
 line *end*. Those whose manifest has no _actions_ (*manifest.json*(5)) are
 listed too, since a client can be a program in one:
 
 ```
-app\tID\tVERSION\tKEY\tdukovo|other\tFOLDER
+app\tID\tVERSION\tKEY\tsealed|dukovo|other\tFOLDER
 ```
 
 The fields are tab-separated. _KEY_ is the key that signed the version
 installed, and _FOLDER_ its folder. *dukovo* says that the ID is bound to
 the catalog _dukovo_, and that the catalog of that name still starts from
-the root the system came with; the manifest has no say in it. A stopped
-version is not listed.
+the root the system came with; the manifest has no say in it. *sealed* says
+that it is a program of the system: it has no _KEY_, and _FOLDER_ is in the
+image. A bundle of such a program's ID is not listed. A stopped version is
+not listed.
 
 When a bundle of the account's, or of everyone's, is installed, updated,
 rolled back, stopped or removed, or a catalog is added, the connection gets a
 line *changed*, between two answers and never inside one, and the service
 asks *apps* again. A connection that does not read is closed.
+
+A program of the system runs in no sandbox, and any program of the person's
+can put a socket where it listens. So *reach* sends it nothing (ADR 1266):
+bundled connects to the socket and hangs up, and the program, which knows
+root by that, connects to bundled and says *takes-calls* _ID_. That
+connection is the one that *reach* hands over, after a line *ok*, if
+
+- the process runs the file that the launcher of _ID_ names (_app_ in
+  *launchers*(5)), as the person, and has run no other program;
+- *authd*(8) started it, or Atlas or Settings did, which authd started
+  itself or which such a one did.
+
+bundled waits for it for 5 seconds. For a process that runs the right file and
+that something else started, *reach* answers *refused* and why, and nothing is
+gained by starting the program again. Any other is turned away, and the wait
+goes on.
 
 # LAUNCHERS
 
@@ -1003,6 +1022,10 @@ _/shared/services/ID/.snapshots/ACCOUNT/VERSION_
 
 _/system/live/services/ACCOUNT_
 	The sockets of an account's services.
+
+_/system/resources/actions/apps/ID/manifest.json_
+	What a program of the system offers AI clients (APPS THAT OFFER
+	ACTIONS): a manifest as a bundle has one, made with the image.
 
 _/system/live/bundled/socket_
 	Where it answers.

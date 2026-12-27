@@ -228,7 +228,7 @@ impl Atlas {
             How::Folder => self.folder_to_give().is_none().then(|| t!("atlas-chooser-no-folder")),
             How::One | How::Many => {
                 let chosen = pane.chosen_items();
-                if chosen.is_empty() || *pane.place() == Where::Computer {
+                if chosen.is_empty() || pane.rows().is_none() {
                     return Some(t!("atlas-chooser-nothing"));
                 }
                 let has_folder = chosen.iter().any(|item| item.is_folder());
@@ -239,7 +239,7 @@ impl Atlas {
                     return Some(t!("atlas-chooser-no-folder"));
                 };
                 let common = self.common.get();
-                if pane.rows().is_some_and(|rows| rows.phase().has_rows() && !rows.may().change) {
+                if pane.rows().is_some_and(|rows| rows.has_rows() && !rows.may().change) {
                     let folder = common.places().words(path);
                     return Some(t!("atlas-chooser-not-here", folder = folder));
                 }
@@ -258,7 +258,7 @@ impl Atlas {
             Where::Folder(shown) => {
                 Some(chosen.map_or_else(|| shown.clone(), |item| item.path(shown)))
             }
-            Where::Search(_) | Where::Recent => chosen.map(|item| item.path("/")),
+            Where::Search(_) | Where::Recent | Where::Shared => chosen.map(|item| item.path("/")),
             _ => None,
         }
     }

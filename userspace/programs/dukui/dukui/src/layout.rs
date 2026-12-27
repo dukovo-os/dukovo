@@ -46,7 +46,7 @@ pub(crate) use like::high_as;
 #[cfg(feature = "preview")]
 pub(crate) use scroll::PageTurn;
 pub(crate) use scroll::{
-    Bar, Coasting, Follow, ScrollOptions, ScrollWidget, TRACK, Told, edge_speed, next_page,
+    Bar, Coasting, Follow, ScrollOptions, ScrollWidget, Stride, TRACK, Told, edge_speed, next_page,
     paint_bar, pixels, record, rows, thumb_layer,
 };
 pub use scroll::{Edge, Scroll, ScrollPosition, Snap, scroll};

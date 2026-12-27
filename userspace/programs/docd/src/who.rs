@@ -101,7 +101,13 @@ mod tests {
 
     /// A request of each kind there is, and whether an app may make it.
     fn asks() -> Vec<(Ask, bool)> {
-        let work = Work { act: Act::Trash, items: Items::default(), check: false };
+        let work = Work {
+            act: Act::Trash,
+            items: Items::default(),
+            check: false,
+            ledger: None,
+            client: None,
+        };
         let folder = || "/users/dana".to_owned();
         vec![
             (Ask::Do(work), false),

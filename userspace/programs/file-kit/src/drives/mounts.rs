@@ -4,8 +4,7 @@
 //! What is attached where: which drive a folder is on, and whether that is
 //! another computer, which is not asked anything without need.
 //!
-//! The list is the kernel's (`/processes/mounts`), read without a word to
-//! any drive.
+//! The list ([`file_work::mounts`]) is read without a word to any drive.
 
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
@@ -26,12 +25,13 @@ const ON_DRIVES: [&str; 11] =
 
 /// What is attached, as it was at one moment.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Mounts(Vec<Mount>);
+pub struct Mounts(Vec<Mount>);
 
 impl Mounts {
-    /// What is attached now; nothing where the list does not read.
-    pub(crate) fn now() -> Mounts {
-        Mounts(sysapi::mounts::mounts().unwrap_or_default())
+    /// What is attached now.
+    #[must_use]
+    pub fn now() -> Mounts {
+        Mounts(file_work::mounts::mounts())
     }
 
     /// Where the drive is attached that `path` is on, as its name says.
@@ -40,7 +40,8 @@ impl Mounts {
     }
 
     /// Whether `path` is on another computer.
-    pub(crate) fn is_far(&self, path: &str) -> bool {
+    #[must_use]
+    pub fn is_far(&self, path: &str) -> bool {
         self.of(path).is_some_and(is_far)
     }
 
@@ -108,6 +109,18 @@ mod tests {
               sshfs /network/nas/beneath fuse.sshfs rw\n\
               sda3 /network/nas/local ext4 rw\n",
         ))
+    }
+
+    #[test]
+    fn what_is_served_to_the_person_alone_is_far() {
+        let mounts = Mounts::now();
+        for path in ["/network/nas/media/Films", "/phones/Pixel 9/DCIM"] {
+            assert!(mounts.is_far(path), "{path}");
+        }
+        assert_eq!(mounts.top("/network/nas/media"), "/network");
+        assert!(["network", "phones"].iter().all(|name| mounts.far_in("/").contains(*name)));
+        let apart = mounts.apart_in("/");
+        assert!(["/network", "/phones"].iter().all(|path| apart.contains(*path)));
     }
 
     #[test]

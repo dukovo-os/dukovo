@@ -59,12 +59,16 @@ aml-off 30
 ansible 121
 app-data 559
 atlas-apps 720
+atlas-client 300
 atlas-desktop 390
 atlas-drives 260
 atlas-files 694
 atlas-find 160
 atlas-inside 360
+atlas-network 700
+atlas-phone 300
 atlas-settings 572
+atlas-sharing 560
 atlas-small 351
 atlas-troubles 362
 atlas-unlock 220

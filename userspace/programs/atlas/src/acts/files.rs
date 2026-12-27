@@ -12,7 +12,7 @@ use file_kit::list::Item;
 use file_kit::menus::made_templates_folder;
 use file_kit::names::{self, Name};
 use file_kit::paste::{self, Came, Paste, on_clipboard, path_of};
-use file_kit::places::{Place, Where};
+use file_kit::places::{Place, Where, has_trash};
 use file_kit::work::{Asked, Then};
 use file_work::join;
 use file_work::plan::{Act, Item as Planned};
@@ -46,6 +46,9 @@ impl Atlas {
     /// The paths of what is chosen.
     pub(crate) fn chosen_paths(&self) -> Vec<String> {
         let pane = self.used();
+        if let Some(place) = self.place_of(&About::Chosen) {
+            return vec![place];
+        }
         let folder = pane.path().unwrap_or("/");
         pane.chosen_items().iter().map(|item| item.path(folder)).collect()
     }
@@ -276,6 +279,8 @@ impl Atlas {
         } else if *self.used().place() == Where::Trash {
             // What is there goes for good.
             self.ask_to_delete(cx);
+        } else if self.used().path().is_some_and(|path| !has_trash(path)) {
+            self.question = self.about_chosen(Reply::Delete);
         } else if self.common.get().files().ask_trash {
             self.ask_to_trash();
         } else {
@@ -327,7 +332,8 @@ impl Atlas {
     fn about_chosen(&self, reply: Reply) -> Option<Question> {
         let chosen = self.used().chosen_items();
         let first = chosen.first()?.name.clone();
-        Some(Question::Chosen { reply, count: chosen.len() as u64, first })
+        let has_trash = self.used().path().is_none_or(has_trash);
+        Some(Question::Chosen { reply, count: chosen.len() as u64, first, has_trash })
     }
 
     /// Does `act` with the rows that are chosen.

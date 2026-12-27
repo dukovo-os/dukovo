@@ -582,7 +582,7 @@ mod tests {
     #[test]
     fn authd_s_answer_says_whether_an_account_is_managed() {
         let rules = r#"{"format":1,"account":"bob","managers":["alice","carol"],"preset":"light",
-            "installs":"allowed","ai_actions":"allowed",
+            "installs":"allowed","ai_actions":"allowed","connecting":"allowed","sharing":"allowed",
             "places":["screen"],"hours":[],"more_until_ms":null,
             "allowed_until_ms":null,"next_start_ms":null,"frozen":false,"approved":[]}"#;
         let done = Some(Answer::Done(rules.into()));

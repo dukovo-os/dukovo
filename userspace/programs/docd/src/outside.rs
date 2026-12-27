@@ -31,6 +31,7 @@ use file_job::system::System;
 use file_work::allow::{self, Refused, Running, Socket, Told};
 use file_work::ask::{Answer, Answered, Ask, Asked, Hello, VERSION};
 use file_work::plan::{Moment, Person, Seen, Word};
+use file_work::served::Folder;
 use file_work::wire::Reader;
 use file_work::{join, split};
 use serde::Deserialize;
@@ -54,6 +55,7 @@ use crate::recent::Recents;
 use crate::records::{Loaded, Note, Record, Records};
 use crate::report::report;
 use crate::service::{Does, Heard, Now, Service};
+use crate::sharing::{self, Touched};
 use crate::tasks::Request;
 use crate::trash::Trash;
 use crate::who::{App, Who};
@@ -137,7 +139,8 @@ impl Given {
         };
         let desktop = (desktop::SYSTEM.into(), home.join(desktop::PERSONAL));
         let pictures = looks::kept::Kept::new(looks::kept::folder(person.uid));
-        let insides = Looks::new(Workers::new(), pictures, trash.settings.clone());
+        let phones = Folder::Phones.socket(person.uid).into();
+        let insides = Looks::new(Workers::new(), pictures, trash.settings.clone(), phones);
         let authd = Authd::at(authd);
         let bundled = Arc::new(Bundled::of(authd.clone()));
         let knows = bundled.clone();
@@ -241,6 +244,8 @@ pub struct Outside {
     writes: Sender<Writes>,
     writer: JoinHandle<()>,
     running: Sender<Option<Running>>,
+    /// Where it goes what can have changed which folders are shared.
+    shared: Sender<Touched>,
     /// When the Trash is looked through next.
     looks: Duration,
 }
@@ -295,6 +300,11 @@ impl Outside {
             let authd = authd.clone();
             move || say_running(&authd, &runs)
         })?;
+        let (shared, touched) = mpsc::channel();
+        thread("shared", {
+            let (authd, me) = (authd.clone(), person.uid);
+            move || sharing::say(&authd, me, &touched)
+        })?;
         let (common, keeper) = common(&person, &state, desktop, &to)?;
         let marks = u32::from_ne_bytes(sysapi::random::bytes()?);
         let now = now();
@@ -322,6 +332,7 @@ impl Outside {
             writes,
             writer,
             running,
+            shared,
             looks: now.tick + FIRST_LOOK,
         })
     }
@@ -634,6 +645,9 @@ impl Outside {
             }),
             Does::Running(running) => {
                 let _ = self.running.send(running);
+            }
+            Does::Shared(touched) => {
+                let _ = self.shared.send(touched);
             }
             // The loop ends with it.
             Does::End => {}

@@ -24,7 +24,12 @@
 //! - [`pictures`]: the small pictures of files that views show.
 //! - [`drag`]: what a drop does; [`paste`]: files that come from a drop or
 //!   the clipboard; [`naming`]: what is wrong with a name that is typed.
+//! - [`access`]: who may use a file; [`household`]: who is here and what
+//!   they share; [`sharing`]: what makes a folder shared with whom somebody
+//!   wants.
 //! - [`archives`]: what can be unpacked, and what a new archive is called.
+//! - [`phones`]: the phones and cameras that are plugged in; [`photos`]:
+//!   what is new on one, and the work that brings it in.
 //! - [`settings`]: files.json(5); [`views`]: how each folder is shown;
 //!   [`sidebar`]: which folders of the home the sidebar has; [`lately`]:
 //!   the folders that were opened last.
@@ -35,6 +40,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod access;
 pub mod archives;
 pub mod asked;
 pub mod asking;
@@ -44,6 +50,7 @@ pub mod drag;
 pub mod drives;
 pub mod earlier;
 mod following;
+pub mod household;
 pub mod index;
 pub mod kinds;
 pub mod language;
@@ -53,15 +60,20 @@ pub mod marks;
 pub mod menus;
 pub mod names;
 pub mod naming;
+pub mod network;
 pub mod opening;
 pub mod order;
 pub mod paste;
+pub mod people;
+pub mod phones;
+pub mod photos;
 pub mod pictures;
 pub mod places;
 #[cfg(test)]
 mod scratch;
 pub mod search;
 pub mod settings;
+pub mod sharing;
 pub mod sidebar;
 pub mod trash;
 pub mod views;

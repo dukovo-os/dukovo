@@ -28,7 +28,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dukui_actions_protocol::{Answer, Ask, End, FromApp, VERSION, Window};
-use dukui_platform::Platform;
+use dukui_platform::{Claim, Platform};
 
 use super::windows::{nanos, or_logged};
 use super::{AppHost, OwnWindows, WindowHost};
@@ -366,9 +366,23 @@ impl<P: Platform> AppHost<P> {
     /// Opens what `request` asks for, the first of an app that was started
     /// for a client: the windows of any start.
     pub(super) fn wake_quiet(&mut self, request: Request) {
+        self.end_quiet(|host, own| or_logged(host.open_first(own, request)));
+    }
+
+    /// Has the windows that the app's last run left open again, as a model of
+    /// an app that was started for a client is about to open one: the app is
+    /// the person's from then on, and has no need of its first window.
+    pub(super) fn wake_quiet_for_window(&mut self) {
+        self.end_quiet(|host, own| {
+            host.take_own(own);
+            host.open_saved(Some(&Claim::Nobody));
+        });
+    }
+
+    fn end_quiet(&mut self, open: impl FnOnce(&mut Self, OwnWindows)) {
         if let Some(Quiet { own, .. }) = self.service.quiet.take() {
             let ended = self.app.runtime.let_saved_marks_go();
-            or_logged(self.open_first(own, request));
+            open(self, own);
             self.app.runtime.end_marks(&ended);
         }
     }

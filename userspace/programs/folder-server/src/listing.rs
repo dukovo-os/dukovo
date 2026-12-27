@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 
 use crate::Listed;
 
-/// How many are kept, for those who read at once.
+/// How many are kept, for those who read at once, and how many names in all
+/// of them beside the newest.
 const KEPT_MAX: usize = 4;
+const NAMES_MAX: usize = 1 << 20;
 
 /// How long one is kept that nobody reads on in.
 const KEPT_FOR: Duration = Duration::from_secs(30);
@@ -43,7 +45,12 @@ impl Listings {
     pub(crate) fn keep(&mut self, node: u64, names: Vec<Listed>, from: u32) -> i64 {
         // Cursors are not negative, and 0 is no listing's.
         self.last = if self.last >= i32::MAX as u32 { 1 } else { self.last + 1 };
-        if self.kept.len() == KEPT_MAX {
+        let count = |kept: &VecDeque<Listing>| -> usize {
+            kept.iter().map(|listing| listing.names.len()).sum()
+        };
+        while self.kept.len() >= KEPT_MAX
+            || !self.kept.is_empty() && count(&self.kept) + names.len() > NAMES_MAX
+        {
             self.kept.pop_front();
         }
         self.kept.push_back(Listing { number: self.last, node, names, read: Instant::now() });

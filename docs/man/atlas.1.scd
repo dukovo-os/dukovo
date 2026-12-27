@@ -36,7 +36,8 @@ _file_
 
 With several of them, the first shows in the new window, and the rest open
 in tabs, or in windows of their own, as _new_in_ of *files.json*(5) says.
-While Atlas runs, they go to it in the same way.
+While Atlas runs, they go to it in the same way, and a folder that its
+window has open already shows in the tab it has.
 
 These have a new window of their own each time:
 
@@ -52,12 +53,18 @@ These have a new window of their own each time:
 	The files used last.
 *atlas://search?*_WORDS_
 	A search for _WORDS_ in every place. A space in them is _%20_.
+*atlas://network*
+	The computers on the network and the places on them.
+*atlas://connect*
+	The same, with the window that connects to another one.
 *atlas://work*
 	The window with the work under way, which comes forward if it is
 	open.
 
-With *atlas://by-size* beside them, folders open with the largest first. With
-*atlas://preview* beside them, files show in one window of the preview.
+With *atlas://by-size* beside them, folders open with the largest first, with
+*atlas://preview* files show in one window of the preview, and with
+*atlas://bring-in* beside the folder of a phone, _/phones/NAME_, the window that
+brings in its photos opens.
 *atlas://choose/*_N_, *atlas://names/*_N_, *atlas://following/*_N_ and
 *atlas://do/*... are for the desktop, which opens the chooser of files and what
 *docd*(8) has to ask the person by them.
@@ -103,6 +110,39 @@ An app that opens or saves a file shows a window of Atlas over its own. The app
 hears only of what you choose there, and keeps it in its hands until you take it
 back in *settings*(1), on the page _Default apps_.
 
+# OTHER COMPUTERS AND PHONES
+
+The folders of other computers are in _/network_ (*remote-files*(8)), and the
+phones and cameras that are plugged in while you are at the screen in _/phones_
+(*phone-files*(8)): paths as any other, for every program of yours. Atlas has
+the windows for them: the one that connects, asks for a name and a password
+and shows the key of a computer that is new, and the one that brings in the
+photos that are not here yet.
+
+_Share_ in the menu of a folder opens the sheet that shares it, with people of
+this computer by its access list (*setfacl*(1)), and with other computers by
+*share*(1), for which an administrator is asked.
+
+# AI CLIENTS
+
+A program that acts for you, which you let use Atlas (*actions*(1)), can look at
+your files and work on them: list folders, search, read the details of a file,
+show a file to you, open one with its app, make folders, rename, copy, move,
+pack into a ZIP, and put files in the Trash and back. A card asks you before
+each look and each change, and names the files and their folders. The window
+with the running work shows what takes longer, where you can stop it, and
+_Ctrl+Z_ in Atlas takes it back.
+
+A client reaches your home, the folder For everyone and drives. It has nothing
+that is hidden and nothing that is on another computer or a phone. It cannot
+read what is in a file through Atlas, empty the Trash, delete for good, change
+who may use a file, share, or eject a drive, and nothing it asks for opens the
+administrator's prompt. Where a name is taken, what it makes gets a number
+behind its name.
+
+Atlas has to be opened from the desktop for this. One that was started in a
+terminal answers no client.
+
 # KEYS
 
 _Ctrl+?_ opens a window with every key that does something in Atlas. The
@@ -139,9 +179,13 @@ _{old}_ for the name it had. The ending of a name stays.
 _~/.local/state/files/_
 	The views of folders and the folders opened lately.
 
+_$XDG_RUNTIME_DIR/atlas/numbers_
+	The numbers by which AI clients name files, until you sign out.
+
 # SEE ALSO
 
-*desktop*(1), *open*(1), *search*(1), *settings*(1), *snap*(1), *files.json*(5),
-*launchers*(5), *docd*(8), *findd*(8)
+*actions*(1), *desktop*(1), *open*(1), *search*(1), *settings*(1), *share*(1),
+*snap*(1), *files.json*(5), *launchers*(5), *actionsd*(8), *docd*(8),
+*findd*(8), *phone-files*(8), *remote-files*(8)
 
 The handbook's chapter "Your files" tells how to use it.

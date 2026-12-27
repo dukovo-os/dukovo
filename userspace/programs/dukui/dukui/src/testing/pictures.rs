@@ -394,9 +394,19 @@ impl Found<'_> {
     /// As [`TestApp::snapshot`], and when the element has no place on
     /// screen.
     pub fn snapshot(&mut self, name: &str) {
+        self.snapshot_in(name, Variants::DEFAULT);
+    }
+
+    /// Compares this element alone with an image for each of `variants`,
+    /// which are named as [`TestApp::snapshot_in`] names them.
+    ///
+    /// # Panics
+    ///
+    /// As [`Found::snapshot`], once for every variant that differs.
+    pub fn snapshot_in(&mut self, name: &str, variants: Variants) {
         let mut golden = golden(kept::Kind::Golden);
         let id = self.id();
-        self.app().take(&mut golden, name, Variants::DEFAULT, Some(id));
+        self.app().take(&mut golden, name, variants, Some(id));
         golden.finish();
     }
 }

@@ -38,6 +38,8 @@ pub struct Order {
     pub items: Vec<Item>,
     /// The steps to undo.
     pub steps: Vec<Step>,
+    /// The AI client that it is done for.
+    pub client: Option<String>,
 }
 
 /// What a job is for.
@@ -130,6 +132,8 @@ pub struct Job {
     pub check: bool,
     /// Whether what it makes takes the next free name.
     pub free: bool,
+    /// The path of its ledger, if it has one.
+    pub ledger: Option<String>,
     /// Who asked for it, and under which number.
     pub asker: Option<(Conn, u32)>,
     /// The process that did.
@@ -175,6 +179,9 @@ pub struct Job {
     pub left: Vec<Left>,
     /// What it did.
     pub steps: Vec<Step>,
+    /// The paths of its items, if it is done for an AI client: that is told
+    /// where each is afterwards.
+    pub items: BTreeSet<String>,
     /// What an undo did not undo.
     pub rest: Vec<Step>,
 }
@@ -184,6 +191,10 @@ impl Job {
     #[must_use]
     pub fn new(doing: Doing, is_for: For, order: Order, now: (Moment, Duration)) -> Job {
         let free = order.items.iter().all(|item| item.free);
+        let items = match order.client {
+            Some(_) => order.items.iter().map(|item| item.path.clone()).collect(),
+            None => BTreeSet::new(),
+        };
         Job {
             rank: i64::try_from(doing.id).unwrap_or(i64::MAX),
             administrator: match &is_for {
@@ -195,6 +206,7 @@ impl Job {
             is_for,
             check: order.plan.check,
             free,
+            ledger: order.plan.ledger.clone(),
             asker: None,
             program: 0,
             instead_of: None,
@@ -216,6 +228,7 @@ impl Job {
             clashes: Vec::new(),
             left: Vec::new(),
             steps: Vec::new(),
+            items,
             rest: Vec::new(),
         }
     }
@@ -343,6 +356,7 @@ pub fn doing(id: u64, order: &Order) -> Doing {
         first: items.first().and_then(path).unwrap_or_default(),
         from: common(&path),
         to: if named { items[0].to.clone() } else { common(&|item| item.to.clone()) },
+        client: order.client.clone(),
     }
 }
 

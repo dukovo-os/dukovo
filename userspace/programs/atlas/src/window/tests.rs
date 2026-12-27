@@ -56,7 +56,7 @@ fn atlas(home: &Scratch, at: &str) -> TestApp {
 }
 
 /// Atlas at `at`, for the person whom `common` is of.
-fn atlas_of(common: Common, at: Where) -> TestApp {
+pub(crate) fn atlas_of(common: Common, at: Where) -> TestApp {
     let app = App::new("org.dukovo.atlas.test")
         .model_with(move || common)
         .model_with(|| Pictured::new(Shared::of_app()))
@@ -81,7 +81,11 @@ fn in_preview(open: &Open) -> Answer {
 }
 
 /// Runs `app` until `is_there`, which takes its own time.
-fn wait_for(app: &mut TestApp, what: &str, mut is_there: impl FnMut(&mut TestApp) -> bool) {
+pub(crate) fn wait_for(
+    app: &mut TestApp,
+    what: &str,
+    mut is_there: impl FnMut(&mut TestApp) -> bool,
+) {
     let begun = Instant::now();
     while !is_there(app) {
         assert!(begun.elapsed() < PATIENCE, "{what}");
@@ -422,14 +426,29 @@ mod two_folders {
     }
 
     #[test]
+    fn the_arrow_behind_a_long_name_stays_whole() {
+        let home = home();
+        let name = "What we wrote to each other in the years before the war";
+        home.folder(name);
+        let mut app = atlas(&home, name);
+        let arrow = format!("Folders in {name}");
+        let whole = app.find(Role::PopupButton, &arrow).place().unwrap();
+        app.press("Ctrl+\\");
+        app.resize(700, 480);
+        app.settle();
+        let beside = app.find_nth(Role::PopupButton, &arrow, 0).place().unwrap();
+        assert_eq!(beside[2], whole[2]);
+    }
+
+    #[test]
     fn a_narrow_list_lets_the_kind_go_first_and_the_name_never() {
         let home = home();
         let mut app = atlas(&home, "documents/letters");
         app.expect(Role::Row, "anna.txt");
         for (width, shown) in [
-            // One of two folders side by side.
-            (480, &["Changed", "Size"][..]),
-            // The largest text on a small screen.
+            // A small screen.
+            (640, &["Changed", "Size"][..]),
+            // The same with the largest text.
             (360, &[]),
             (1280, &["Changed", "Kind", "Size"]),
         ] {

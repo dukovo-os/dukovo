@@ -39,6 +39,7 @@ pub use around::{Around, Goal};
 pub use templates::{Template, made_folder as made_templates_folder, own_templates};
 
 use crate::order::{Column, Groups};
+use crate::phones::words::Action;
 
 /// Writes [`Does`] with the ID, the picture and the keys of what has no
 /// more to say than that.
@@ -209,6 +210,12 @@ does! {
     ExtractTo, "extract-to", None, [];
     /// Packs what is chosen into an archive, after a window asked how.
     Compress, "compress", Some("package-x-generic"), [];
+    /// Shares the folder with people here or on the network.
+    Share, "share", Some("share"), [];
+    /// Shares it with people of this computer.
+    ShareWithPeople, "share-with-people", Some("system-users"), [];
+    /// Shares it with computers on the network.
+    ShareOnNetwork, "share-on-network", Some("network-workgroup"), [];
     /// Shows the file or the folder as it was before.
     EarlierVersions, "previous-versions", Some("clock"), [];
     /// Opens the folder in a new tab.
@@ -348,6 +355,20 @@ does! {
     RenameDrive, "rename-drive", Some("edit-rename"), [];
     /// Opens the drive with its largest folders first.
     WhatUsesSpace, "what-uses-space", None, [];
+    /// Shows the photos of the phone by day, to bring some in.
+    BringIn, "bring-in", Some("camera-photo"), [];
+    /// Lets go of the phone, so that it can be unplugged, or of the place on
+    /// another computer.
+    Disconnect, "disconnect", Some("media-eject"), [];
+
+    /// Asks for the address of a folder on another computer.
+    Connect, "connect", Some("network-workgroup"), ["Ctrl+Shift+K"];
+    /// Has the place on another computer there again after the next sign-in.
+    KeepPlace, "keep-place", Some("starred"), [];
+    /// Leaves the place on another computer, and forgets its password.
+    Forget, "forget", Some("list-remove"), [];
+    /// Copies the address that other computers know it by.
+    CopyAddress, "copy-address", Some("edit-copy"), [];
     /// Looks for the largest files in the folder and below.
     LargestFiles, "largest-files", None, [];
 
@@ -484,6 +505,9 @@ fn plain_words(does: &Does) -> Text {
         Does::ExtractHere => t!("file-kit-line-extract-here"),
         Does::ExtractTo => t!("file-kit-line-extract-to"),
         Does::Compress => t!("file-kit-line-compress"),
+        Does::Share => t!("file-kit-line-share-it"),
+        Does::ShareWithPeople => t!("file-kit-line-share-with-people"),
+        Does::ShareOnNetwork => t!("file-kit-line-share-on-network"),
         Does::EarlierVersions => t!("file-kit-line-earlier-versions"),
         Does::OpenInTab => t!("file-kit-line-open-in-tab"),
         Does::OpenInWindow => t!("file-kit-line-open-in-window"),
@@ -546,6 +570,12 @@ fn plain_words(does: &Does) -> Text {
         Does::Unlock => t!("file-kit-line-unlock"),
         Does::RenameDrive => t!("file-kit-line-rename-drive"),
         Does::WhatUsesSpace => t!("file-kit-line-what-uses-space"),
+        Does::BringIn => t!("file-kit-line-bring-in"),
+        Does::Disconnect => Action::Disconnect.words(),
+        Does::Connect => t!("file-kit-line-connect"),
+        Does::KeepPlace => t!("file-kit-line-keep-place"),
+        Does::Forget => t!("file-kit-line-forget"),
+        Does::CopyAddress => t!("file-kit-line-copy-address"),
         Does::LargestFiles => t!("file-kit-line-largest-files"),
         Does::Properties => t!("file-kit-line-properties"),
         Does::FolderProperties => t!("file-kit-line-folder-properties"),

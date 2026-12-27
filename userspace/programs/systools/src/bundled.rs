@@ -148,6 +148,7 @@ mod asks;
 pub(crate) mod develop;
 mod menus;
 mod openers;
+mod programs;
 mod runs;
 
 use self::app_data::{Store, Tree};
@@ -222,6 +223,8 @@ struct Shared {
     openers: openers::Kept,
     /// The runs that wait for the person's answer before they reach it.
     asks: Asks,
+    /// The programs of the system that AI clients use (ADR 1266).
+    programs: programs::Programs,
 }
 
 /// The one download bundled keeps beyond the install it was fetched for:
@@ -282,6 +285,7 @@ impl Shared {
             in_force: true,
             data: Store::new(true),
             asks: Asks::default(),
+            programs: programs::Programs::default(),
             openers: openers::Kept::default(),
         }
     }
@@ -6222,6 +6226,12 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
         Ok(Request::Home { .. }) => {
             Err("only authd, which runs as root, says that a home is there".into())
         }
+        Ok(Request::TakesCalls { id }) => {
+            match shared.programs.takes_calls(&connection.stream, asker, &id) {
+                Ok(()) => return None,
+                Err(why) => Err(why),
+            }
+        }
         Ok(Request::Account { uid }) if asker == 0 => {
             runs::serve_account(shared, uid, connection.stream, rest);
             return None;
@@ -6517,9 +6527,14 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let _ = fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| util::failed(&socket, e))?;
     // Who started each client, by which a choice of the person's own is
-    // told from a program's.
+    // told from a program's, and a program of the system from one that says
+    // it is.
     if let Err(e) = lineage::keep(&listener) {
-        eprintln!("bundled: every choice of an app is asked about: {}", util::strip_os_error(&e));
+        eprintln!(
+            "bundled: every choice of an app is asked about, and no AI client can use a program \
+             of the system: {}",
+            util::strip_os_error(&e)
+        );
     }
     // Anyone may ask: it tells who asks by the connection.
     fs::set_permissions(socket, fs::Permissions::from_mode(0o666))
@@ -6553,6 +6568,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         in_force,
         data: Store::new(out_of_homes),
         asks: Asks::default(),
+        programs: programs::Programs::default(),
         openers,
     });
     // Beside the answers: a home on a disk of its own may take long, and an

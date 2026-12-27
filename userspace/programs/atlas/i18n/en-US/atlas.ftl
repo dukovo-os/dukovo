@@ -24,7 +24,7 @@ atlas-close-tab = Close { $name }
 # The address.
 atlas-steps-above = The folders above
 atlas-folders-in = Folders in { $name }
-atlas-places = Places
+atlas-places = Go to a place
 atlas-drives = Drives
 atlas-address-nothing = Type where to go, such as ~/documents
 atlas-address-no-folder = Atlas cannot open addresses that begin with “{ $kind }”
@@ -40,16 +40,36 @@ atlas-line = { $count ->
     [one] { $count } item
    *[other] { $count } items
 }
-atlas-line-on = { atlas-line } · on { $drive }
+atlas-line-drive = on { $drive }
+atlas-line-on = { atlas-line } · { $on }
 atlas-line-room = { atlas-line } · { $room }
 atlas-line-size = { atlas-line } · { $size }
-atlas-line-size-on = { atlas-line } · { $size } · on { $drive }
+atlas-line-size-on = { atlas-line } · { $size } · { $on }
 atlas-line-chosen = { atlas-line } · { $chosen } chosen
 atlas-line-chosen-size = { atlas-line } · { $chosen } chosen, { $size }
 atlas-drives-line = { $count ->
     [one] { $count } drive
    *[other] { $count } drives
 }
+# What is plugged in beside them.
+atlas-phones-line = { $kind ->
+    [camera] { $count ->
+        [one] { $count } camera
+       *[other] { $count } cameras
+    }
+    [player] { $count ->
+        [one] { $count } music player
+       *[other] { $count } music players
+    }
+   *[phone] { $count ->
+        [one] { $count } phone
+       *[other] { $count } phones
+    }
+}
+# Those one after the other: "3 drives, 1 phone".
+atlas-computer-line = { $line }, { $more }
+# On the card of a phone.
+atlas-phone-works = Files are being copied now
 atlas-sort = Sort: { $by }
 
 # The details at the bottom.
@@ -156,6 +176,7 @@ atlas-read = Close
 
 # A folder with nothing to show.
 atlas-empty = This folder is empty
+atlas-empty-computer = { $computer } shares no folders
 atlas-new-folder = New folder
 atlas-only-hidden = Only hidden files here
 atlas-only-hidden-count = { $count ->
@@ -207,6 +228,7 @@ atlas-ask-trash = { $count ->
    *[other] Move { $count } items to the Trash?
 }
 atlas-ask-no-undo = This cannot be undone.
+atlas-ask-no-trash = Files from here are deleted for good. There is no Trash for them.
 atlas-ask-empty = Empty the Trash?
 atlas-ask-empty-drive = Empty the Trash on { $drive }?
 # What is in the Trash: "5 items, 1.3 GB, SANDISK’s among them".
@@ -608,6 +630,7 @@ atlas-properties-other-files = { $count ->
 atlas-properties-may-all = { $may ->
     [change] can change all of them
     [look] can look at all of them
+    [pass] can go through all of them, and not see what is there
    *[nothing] cannot open them
 }
 # Who may use it.
@@ -621,6 +644,10 @@ atlas-properties-says = { $may ->
     [look] can look at { $what ->
         [many] them.
        *[file] it.
+    }
+    [pass] can go through { $what ->
+        [many] them, and not see what is there.
+       *[file] it, and not see what is there.
     }
     [nothing] cannot open { $what ->
         [many] them.
@@ -636,6 +663,10 @@ atlas-properties-others-say = { $may ->
     [look] Others can look at { $what ->
         [many] them.
        *[file] it.
+    }
+    [pass] Others can go through { $what ->
+        [many] them, and not see what is there.
+       *[file] it, and not see what is there.
     }
     [nothing] Others cannot open { $what ->
         [many] them.
@@ -688,6 +719,7 @@ atlas-properties-no-versions = The earlier versions cannot be read
 atlas-properties-versions-undo = What is there now goes to the Trash, so this can be undone.
 properties-level-change = Can change
 properties-level-look = Can look
+properties-level-pass = Can go through
 properties-level-nothing = Nothing
 properties-level-mixed = Mixed
 properties-who-owner = The owner
@@ -947,3 +979,323 @@ atlas-earlier-gone-since = It is not in the folder now
 atlas-earlier-cleared = This copy is no longer kept
 atlas-earlier-cleared-why = The oldest copies go when new ones are made.
 atlas-earlier-unread = The earlier versions cannot be read: { $why }
+
+## Bringing in photos
+
+atlas-photos-choose-all = Choose all
+atlas-photos-choose-none = Choose none
+atlas-photos-small = Small photos
+atlas-photos-medium = Medium photos
+atlas-photos-large = Large photos
+atlas-photos-photos = Photos
+
+# What is on the phone, over its photos.
+atlas-photos-looking = { $count ->
+    [0] Looking for photos…
+    [one] Looking for photos… { $count } so far
+   *[other] Looking for photos… { $count } so far
+}
+atlas-photos-new-since = { $count } new since { $day }, { $size } · { $before } came in before
+atlas-photos-new = { $before ->
+    [0] { $count } new, { $size }
+   *[other] { $count } new, { $size } · { $before } came in before
+}
+atlas-photos-nothing-new = Nothing new · { $before } came in before
+atlas-photos-show = Show: { $which }
+atlas-photos-new-ones = New ones
+atlas-photos-all = All photos
+atlas-photos-all-here = All photos are here already
+atlas-photos-came-before = { $count ->
+    [one] { $count } came in before.
+   *[other] { $count } came in before.
+}
+atlas-phone-in-use = Files are being copied from { $name } or to it. Disconnect it when that is done.
+atlas-phone-not-let-go = { $name } was not disconnected. { $why }
+atlas-photos-gone = { $name } is not plugged in
+atlas-photos-gone-why = Plug it in and this goes on by itself.
+atlas-photos-no-card = Its storage does not show. If it has a memory card, put that in.
+atlas-photos-unreadable = The photos could not be read
+atlas-photos-not-all = Not all photos were found. { $why }
+atlas-photos-look-again = Look again
+
+# Over the photos of a day.
+atlas-photos-no-day = Without a date
+atlas-photos-weekday = { $weekday }, { $day }
+atlas-photos-count = { $count ->
+    [one] { $count } photo
+   *[other] { $count } photos
+}
+atlas-photos-count-videos = { $count ->
+    [one] { $count } video
+   *[other] { $count } videos
+}
+atlas-photos-count-both = { $photos ->
+    [one] { $photos } photo
+   *[other] { $photos } photos
+}, { $videos ->
+    [one] { $videos } video
+   *[other] { $videos } videos
+}
+atlas-photos-came-in = Came in before
+atlas-photos-spoken-before = { $name }, came in before
+
+# Where they go, at the foot.
+atlas-photos-to = To
+atlas-photos-within = { $above } › { $below }
+atlas-photos-elsewhere = Another folder…
+atlas-photos-choose-folder = Where photos go
+atlas-photos-by-month = A folder for each month
+atlas-photos-by-day = A folder for each day
+atlas-photos-folders = What the folders are for
+atlas-photos-delete-after = Delete from the phone after each is checked
+atlas-photos-cancel = Cancel
+atlas-photos-bring-in = { $count ->
+    [0] Bring in
+   *[other] Bring in { $count }
+}
+atlas-photos-under-way = Files are being copied from it now
+atlas-photos-none-chosen = No photo is chosen
+atlas-photos-open = Open the folder
+atlas-photos-no-folder = The folder for them could not be made. { $why }
+
+# Other computers: the page Network.
+atlas-network-places = Places you keep
+atlas-network-computers = Computers on this network
+atlas-network-line = { $computers ->
+    [one] { $computers } computer found
+   *[other] { $computers } computers found
+}, { $places ->
+    [one] { $places } place kept
+   *[other] { $places } places kept
+}
+atlas-network-looks = Looking for computers, { $places ->
+    [one] { $places } place kept
+   *[other] { $places } places kept
+}
+atlas-network-nothing = No computers found on this network
+atlas-network-nothing-how = Connect to one by its name.
+atlas-network-stands = { $place }, { $stands }
+atlas-network-connect = Connect to a computer…
+atlas-network-offline = This computer is not on a network
+atlas-network-offline-how = Your places are here again once it is.
+atlas-network-off = You cannot connect to other computers
+atlas-network-off-how = Whoever manages your account turned this off.
+atlas-network-room = { $room }, { $protocol }
+atlas-place-not-kept = { $place } is not kept: { $why }
+atlas-place-not-left = { $place } is still connected: { $why }
+atlas-place-not-forgotten = { $place } is still kept: { $why }
+atlas-name-place = Name for this place
+atlas-name-place-here = Only you see it. The folder on the other computer keeps its name.
+atlas-place-asks = { $computer } asks who you are
+atlas-place-away = { $computer } is not reachable now
+atlas-place-away-why = It may be asleep, off, or on another network. Your place stays where it is.
+atlas-place-gone = You are not connected to { $place }
+
+# The sheet that connects to another computer.
+atlas-connect-title = Connect to another computer
+atlas-connect-address = Address
+atlas-connect-keep = Keep it in the sidebar
+atlas-connect-keep-which = Type which folder of the computer to keep
+atlas-connect-go = Connect
+atlas-connect-waits = Connecting to { $computer }…
+atlas-connect-waits-already = It is being connected to
+atlas-connect-failed = { $computer } could not be connected to
+atlas-connect-again = Try again
+atlas-connect-who = { $computer } asks who you are
+atlas-connect-name = Name
+atlas-connect-no-name = Type your name there
+atlas-connect-password = Password
+atlas-connect-wrong = The name or the password is not right
+atlas-connect-remember = Keep it in my keyring
+atlas-connect-sign-in = Sign in
+atlas-connect-guest = Connect as a guest
+atlas-connect-guest-open = As a guest, others on the network can read and change what you send.
+atlas-connect-sealed = Your SSH key asks for its passphrase
+atlas-connect-sealed-which = The key is { $key }.
+atlas-connect-passphrase = Passphrase
+atlas-connect-wrong-passphrase = This passphrase does not open the key
+atlas-connect-new = You have not met { $computer } before
+atlas-connect-another = { $computer } shows a key you do not know
+atlas-connect-another-why = You know it by a key of another kind, which cannot be checked here. If nobody told you of a new one, somebody else may be answering.
+atlas-connect-compare = This is its { $kind } key. Compare it with the one shown on { $computer } itself.
+atlas-connect-same = It is the same, connect
+atlas-connect-not-same = Do not connect
+
+# The sheet that shares a folder.
+atlas-share-level = { "" }
+atlas-share-title = Share “{ $folder }”
+atlas-share-people = With people of this computer
+atlas-share-person = Can open it from Shared with me
+atlas-share-group = { $count ->
+    [1] 1 person
+   *[other] { $count } people
+}
+atlas-share-take-away = Take away
+atlas-share-add = Add a person or group…
+atlas-share-alone = Nobody else has an account on this computer
+atlas-share-managed = Whoever manages your account turned this off
+atlas-share-not-yours = This folder belongs to { $owner }. Only they can share it with people of this computer.
+atlas-share-closed = { $count ->
+    [1] It is in the folder { $folders }, which is closed to { atlas-share-to-whom }.
+   *[other] It is in the folders { $folders }, which are closed to { atlas-share-to-whom }.
+}
+atlas-share-to-whom = { $whom ->
+    [all] them
+   *[some] some of them
+}
+atlas-share-through = Let them through, with no sight of what else is there
+atlas-share-shut = { $count ->
+    [1] It is in the folder { $folders }, which is closed to { atlas-share-to-whom } and is not yours to open.
+   *[other] It is in the folders { $folders }, which are closed to { atlas-share-to-whom } and are not yours to open.
+}
+atlas-share-network = With computers on this network
+atlas-share-on = On
+atlas-share-name = Its name there
+atlas-share-name-unfit = A name there has 1 to 80 characters, and none of \ / : * ? " < > | [ ] ; = + ,
+atlas-share-name-taken = Another folder has this name there
+atlas-share-who = Who
+atlas-share-accounts = People with an account here
+atlas-share-accounts-may = They sign in with their sharing password, and can do no more there than here.
+atlas-share-password = Set your sharing password…
+atlas-share-can = They can
+network-level-look = Look
+network-level-change = Change
+atlas-share-for = For
+atlas-share-for-none = It is for one of these at least
+atlas-share-smb = Windows and Mac
+atlas-share-nfs = Linux and Unix
+atlas-share-nfs-trusts = Linux and Unix computers say by themselves who is using them. Share like this only with computers that you trust.
+atlas-share-address = Others open it as
+atlas-share-copy-it = Copy { $address }
+atlas-share-copy = Copy
+atlas-share-firewall = The firewall opens for this network only. Another network that you join is let in too if its addresses are the same.
+atlas-share-opens-too = { $folders } { $count ->
+    [one] is shared already, and opens on this network with it.
+   *[other] are shared already, and open on this network with it.
+}
+atlas-share-not-here = Computers on the network that you are on now cannot open it
+atlas-share-here = Open it for them too
+atlas-share-administrator = Sharing on the network asks for an administrator.
+atlas-share-asks = An administrator is asked now
+atlas-share-go = Share
+atlas-share-end = Stop sharing
+atlas-share-is-so = It is shared like this already
+atlas-share-with-nobody = Choose with whom to share it
+atlas-share-no-folder = This folder cannot be looked at
+atlas-share-done = { $folder } is shared on this network
+atlas-share-ended = { $folder } is no longer shared on this network
+atlas-network-address = Address
+atlas-closed-there = The other computer lets you see that this folder is there, and not what is in it.
+
+# What people of this computer share with each other.
+atlas-column-shared-by = Shared by
+atlas-line-everyone = Files here are for { $people ->
+    [one] you alone, as nobody else has an account on this computer
+   *[other] all { $people } people of this computer
+}
+atlas-shared-empty = Nobody shares a folder with you
+atlas-shared-empty-why = A folder that somebody here shares with you is listed here.
+
+# What AI clients can do with files. A card asks the person: "Helper wants
+# Atlas to: Move plan.txt to Letters", or, for a look, "Helper wants to read
+# from Atlas: the names in Documents". A card for several files says how many
+# there are, with their names in a line of its own beneath.
+files-show = Show
+    .card = Show { $file }
+files-open = Open
+    .card = Open { $file }
+files-new-folder = New folder
+    .card = Make the folder { $name } in { $folder }
+files-rename = Rename
+    .card = Rename { $file } to { $name }
+files-copy = Copy
+    .card = { $files-count ->
+        [one] Copy { $files } to { $folder }
+       *[other] Copy { $files-count } items to { $folder }
+    }
+    .arg-files = Items
+files-move = Move
+    .card = { $files-count ->
+        [one] Move { $files } to { $folder }
+       *[other] Move { $files-count } items to { $folder }
+    }
+    .arg-files = Items
+files-trash = Move to the Trash
+    .card = { $files-count ->
+        [one] Put { $files } in the Trash
+       *[other] Put { $files-count } items in the Trash
+    }
+    .arg-files = Items
+files-put-back = Put back
+    .card = { $files-count ->
+        [one] Put { $files } back where it was
+       *[other] Put { $files-count } items back where they were
+    }
+    .arg-files = Items
+files-compress = Compress
+    .card = { $files-count ->
+        [one] Pack { $files } into the ZIP file { $name }
+       *[other] Pack { $files-count } items into the ZIP file { $name }
+    }
+    .arg-files = Items
+files-query-places = Read where your folders are
+    .card = where your folders are
+files-query-drives = Read which drives there are
+    .card = which drives there are
+files-query-at = Look for a file at a path
+    .card = what is at { $path }
+files-query-list = Read the names in a folder
+    .card = { $from ->
+        [none] the names in { $folder }
+       *[other] the names in { $folder }, from number { $from } on
+    }
+files-query-details = Read the details of a file
+    .card = the details of { $file }
+files-query-search = Search for files
+    .card = { $folder ->
+        [none] the files that { $words } finds, and the lines with it
+       *[other] the files in { $folder } that { $words } finds, and the lines with it
+    }
+files-query-trashed = Read what is in the Trash
+    .card = what is in the Trash
+
+# The folders on such a card.
+atlas-client-card-from = From
+atlas-client-card-to = To
+# On the card for work on a folder.
+atlas-client-card-hidden = Hidden files in them
+atlas-client-card-goes-too = Go too
+# In Undo and in the list of work, for one that gave no name.
+atlas-client-nameless = AI client
+
+# What a client hears.
+atlas-client-hidden = This is hidden, and Atlas shows AI clients nothing that is hidden.
+atlas-client-far = This is on another computer or a phone. Atlas lets AI clients use the files of this computer alone.
+atlas-client-outside = This is not among the person's own files, in the folder For everyone or on a drive. Atlas lets AI clients use those alone.
+atlas-client-elsewhere = The folder that it was in is a link to another by now. The person can put it back in Atlas.
+atlas-client-link = This is a link. Its details say where it leads: ask for the file at that path, and use its number.
+atlas-client-home = This is the whole home of the person, with all that is hidden in it. Ask for folders in it.
+atlas-client-in-another = One of these is in another of them. Ask for the folder alone, or for what is in it.
+atlas-client-no-number = No file has this number. The numbers are those that the lists and searches gave. Ask again for the folder that it is in.
+atlas-client-changed = This file is no longer there, or another one has its place. List the folder again.
+atlas-client-in-trash = This is in the Trash. Put it back first.
+atlas-client-not-in-trash = This is not in the Trash.
+atlas-client-there = It is in that folder already.
+atlas-client-dot = A name cannot begin with a dot: the file would be hidden.
+atlas-client-hides = That folder hides this name: the person would not see the file.
+atlas-client-no-files = Say which files.
+atlas-client-too-many = This is more than { $most } files. Ask for fewer at a time.
+atlas-client-busy = Atlas has as much work for AI clients as it does at once. Wait until some of it is done.
+atlas-client-looks = Atlas looks at as many files for AI clients as it does at once. Wait for an answer first.
+atlas-client-windows = There are { $most } windows of Atlas in which AI clients showed the person something. Wait until they close one.
+atlas-client-administrator = This needs an administrator. The person can do it in Atlas.
+atlas-client-fails = It could not be done.
+atlas-client-stopped = The person stopped it.
+atlas-client-acts = This is a program, a script or an app to install, which Atlas starts for the person alone.
+atlas-client-no-folder = This is not a folder.
+atlas-client-no-app = No app opens files of this kind.
+atlas-client-folder = This is a folder. Show it, or list what is in it.
+atlas-client-no-search = The search does not answer. Try again in a moment, or list the folder.
+atlas-client-progress = { $done } of { $of } done
+atlas-client-queued = It waits for other work to be done
+atlas-client-waits = It waits for the person, who sees why in the window with the work

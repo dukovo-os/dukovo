@@ -12,6 +12,7 @@
 //! misbehaves, `tasks::Tasks` holds what the runtime knows of it.
 
 mod held;
+mod making;
 #[cfg(test)]
 mod run_tests;
 mod shared;
@@ -28,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_core::Stream;
 
+pub(crate) use making::Making;
 pub(crate) use shared::{
     CurrentWork, Event, Handing, Inbox, MadeIn, Sent, TaskId, TaskShared, current_inbox,
     current_work,
@@ -409,15 +411,17 @@ impl TaskRecord {
         TaskRecord::new(begin, make_landing::<C, O, V>(land), reports_progress)
     }
 
-    /// A task of DukUI's own, which awaits `work` and hands its output to
-    /// `land`: no command of the app's hears it.
+    /// A task of DukUI's own, which hands what `work` makes to `land`: no
+    /// command of the app's hears it.
     pub(crate) fn own<O: Send + 'static>(
-        work: Pin<Box<dyn Future<Output = O> + Send>>,
+        work: Making<O>,
         land: impl FnOnce(O) + 'static,
     ) -> TaskRecord {
-        let begin: Begin = Box::new(move |_| {
-            Work::Async(Box::pin(async move { Box::new(work.await) as Box<dyn Any + Send> }))
-        });
+        let begin: Begin =
+            Box::new(move |_| match work.then(|output| Box::new(output) as Box<dyn Any + Send>) {
+                Making::Awaits(task) => Work::Async(task),
+                Making::Blocks(work) => Work::Blocking(work),
+            });
         let make = Make::Once(Box::new(move |output: Box<dyn Any + Send>| {
             land(unbox::<O>(output));
             None

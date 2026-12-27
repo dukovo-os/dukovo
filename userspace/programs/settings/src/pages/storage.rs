@@ -323,7 +323,15 @@ impl Storage {
             Step::Ended(end) => {
                 let count = end.ended.of;
                 let first = String::new();
-                let doing = Doing { id: 0, act: Act::Empty, count, first, from: None, to: None };
+                let doing = Doing {
+                    id: 0,
+                    act: Act::Empty,
+                    count,
+                    first,
+                    from: None,
+                    to: None,
+                    client: None,
+                };
                 self.trouble = Some(words::ended(&doing, &end, &self.places()));
             }
             Step::Refused(failure) if failure.is_canceled() => {}

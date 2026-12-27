@@ -99,6 +99,26 @@ fn an_id_longer_than_the_window_server_takes_starts_nothing() {
 }
 
 #[test]
+fn a_program_that_was_not_opened_from_the_desktop_is_not_started_again() {
+    let mut world = World::new("refused");
+    let client = world.person_with(5, &[&board()]);
+    let refused = |world: &mut World| {
+        let call = world.call(client, &board(), "note.list", &json!({}));
+        assert_eq!(world.reaches(), [board().key]);
+        let why = "Close Atlas, and open it from the desktop.".to_owned();
+        let link = Err(Unreached::Refused(why.clone()));
+        world.calls.reached(&mut world.state, &board().key, link, world.now);
+        assert_eq!(world.starts(), []);
+        world.told(call, Told::NotSoOpened(why));
+    };
+    refused(&mut world);
+    // The person may have done it by the next call.
+    refused(&mut world);
+    world.call(client, &board(), "note.list", &json!({}));
+    world.app_is_reached(&board());
+}
+
+#[test]
 fn an_app_reached_after_everybody_gave_up_is_left() {
     let mut world = World::new("reached-late");
     let client = world.person_with(5, &[&board()]);

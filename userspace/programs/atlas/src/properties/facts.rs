@@ -10,8 +10,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::SystemTime;
 
-use acl::Acl;
 use dukui::DateTime;
+use file_kit::access::{self, Owned};
 use file_kit::kinds::{self, Kind};
 use file_kit::list::What;
 use file_kit::names;
@@ -21,7 +21,6 @@ use file_work::{join, places, split};
 use sysapi::dir::Dir;
 use sysapi::fs::Link;
 
-use super::access::Owned;
 use crate::apps::{self, Installed};
 
 /// Where a link leads.
@@ -119,22 +118,8 @@ fn thing(path: &str, home: &str) -> Option<Thing> {
     let what = what(&meta);
     let target = (what == What::Link).then(|| target(path));
     let kind = kind(&name, what, meta.mode(), target.as_ref());
-    let rights = Owned {
-        uid: meta.uid(),
-        gid: meta.gid(),
-        mode: meta.mode() & 0o7777,
-        // A link has no list, and a drive that keeps none has its mode.
-        acl: acl::access_list(Path::new(path), meta.mode(), true)
-            .unwrap_or_else(|_| Acl::from_mode(meta.mode())),
-    };
-    let seen = Seen {
-        dev: meta.dev(),
-        ino: meta.ino(),
-        folder: what == What::Folder,
-        size: if what == What::File { meta.len() } else { 0 },
-        modified: moment(meta.mtime(), meta.mtime_nsec()),
-        changed: moment(meta.ctime(), meta.ctime_nsec()),
-    };
+    let rights = Owned::read(Path::new(path), &meta);
+    let seen = access::seen(&meta);
     let is_app = what == What::Folder && places::is_app(path, home);
     Some(Thing {
         path: path.to_owned(),

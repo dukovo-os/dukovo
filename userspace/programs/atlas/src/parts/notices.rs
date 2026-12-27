@@ -9,15 +9,17 @@ use dukui::prelude::*;
 use crate::commands::{AtlasCommand, Notice, Said};
 use crate::window::Atlas;
 
-/// The lines there are now, the most serious first.
-pub fn notices(atlas: &Atlas) -> Element<AtlasCommand> {
+/// The lines there are now, the most serious first. The one that greets
+/// waits for a window that `is_high` enough for files beside it.
+pub fn notices(atlas: &Atlas, is_high: bool) -> Element<AtlasCommand> {
     let read = AtlasCommand::Read;
     let pane = atlas.used();
     let as_administrator = pane.looking().map(|looking| {
         info_bar(InfoKind::Warning, t!("atlas-administrator", minutes = looking.minutes()))
             .command(AtlasCommand::Pane(pane.id(), Said::StopLooking))
     });
-    let greeting = (!atlas.kept.get().greeted)
+    // It is of files and their names, which the page with photos has not.
+    let greeting = (!atlas.kept.get().greeted && is_high && pane.photos.is_none())
         .then(|| info_bar(InfoKind::Info, t!("atlas-greeting")).command(read(Notice::Greeting)));
     col![troubles(atlas), as_administrator, greeting].spacing(0.0)
 }

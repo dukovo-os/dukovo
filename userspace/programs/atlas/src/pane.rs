@@ -34,6 +34,7 @@ use self::gone::Gone;
 use self::looking::Looking;
 use crate::address::beneath::Beneath;
 use crate::address::field::Field;
+use crate::bring_in::BringIn;
 use crate::choosing::Chooser;
 use crate::common::Common;
 use crate::history::{Along, History};
@@ -147,6 +148,9 @@ pub struct Pane {
     earlier: Known,
     /// What is typed that the rows are to fit, where they are sifted.
     sifted: String,
+    /// The page that brings in photos, while it is at one. It stays while
+    /// the pane rests, with what is chosen on it.
+    pub photos: Option<BringIn>,
 }
 
 impl Pane {
@@ -183,6 +187,7 @@ impl Pane {
             looking: None,
             gone: None,
             sifted: String::new(),
+            photos: None,
         }
     }
 
@@ -304,6 +309,20 @@ impl Pane {
         }
     }
 
+    /// Has the page that brings in photos while it is at one, and lets go of
+    /// it elsewhere. True for one that is new.
+    pub fn lay_photos(&mut self, common: &Common) -> bool {
+        let path = match self.place() {
+            Where::Photos(path) => Some(path),
+            _ => None,
+        };
+        if path.map(String::as_str) == self.photos.as_ref().map(BringIn::path) {
+            return false;
+        }
+        self.photos = path.map(|path| BringIn::new(path, common));
+        self.photos.is_some()
+    }
+
     /// The view that it is to have of the place it is at.
     fn view_here(&self, with: With<'_>) -> View {
         let view = match with.chooser {
@@ -353,10 +372,10 @@ impl Pane {
         }
     }
 
-    /// Goes to the drives, of a pane that rests.
-    pub fn step_out(&mut self) {
-        self.history.go(Where::Computer, self.left());
-        self.own = Listed::unread(Where::Computer);
+    /// Goes to `to`, of a pane that rests.
+    pub fn step_out(&mut self, to: &Where) {
+        self.history.go(to.clone(), self.left());
+        self.own = Listed::unread(to.clone());
         self.coming = Some(Left::default());
     }
 
@@ -392,8 +411,7 @@ impl Pane {
         }
     }
 
-    /// Shows what `typed` fits, of what is in the Trash or was opened lately:
-    /// no other place is sifted.
+    /// Shows what `typed` fits, where the pane [is sifted](Self::is_sifted).
     pub fn sift(&mut self, typed: String, cx: &mut Cx<Atlas>) {
         if self.is_sifted() && self.sifted != typed {
             self.own.show_only(Only::fitting(&typed), cx);
@@ -405,7 +423,7 @@ impl Pane {
     /// that are there: they lie in many folders, and all are known.
     #[must_use]
     pub fn is_sifted(&self) -> bool {
-        matches!(self.place(), Where::Trash | Where::Recent)
+        matches!(self.place(), Where::Trash | Where::Recent | Where::Shared | Where::Network)
     }
 
     /// What is typed that the rows of such a place are to fit.

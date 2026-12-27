@@ -40,6 +40,8 @@ pub enum Ground {
     Area,
     /// The heads of the columns of a list: a line over it and one under it.
     Heads,
+    /// What the words over a group leave of their row: a line across it.
+    Rule,
     /// The field of the address, on the frame's glass. It cuts what is on
     /// it.
     Field {
@@ -79,6 +81,7 @@ impl Laid {
             | Ground::Side
             | Ground::Area
             | Ground::Heads
+            | Ground::Rule
             | Ground::Past
             | Ground::Card { .. } => 0.0,
             Ground::Field { .. } | Ground::Frame | Ground::Asks => 1.0,
@@ -123,6 +126,10 @@ impl<C: Commands> Widget<C> for Laid {
                 for top in [bounds.top(), bounds.bottom() - 1.0] {
                     painter.fill(&line(&bounds, top), cx.color(Token::Border));
                 }
+            }
+            Ground::Rule => {
+                let middle = (bounds.top() + bounds.height() / 2.0).floor();
+                painter.fill(&line(&bounds, middle), cx.color(Token::Border));
             }
             Ground::Field { past } => {
                 field(cx, painter, bounds);

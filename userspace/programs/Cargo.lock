@@ -740,6 +740,7 @@ dependencies = [
  "launchers",
  "libc",
  "manifest",
+ "serde",
  "serde_json",
  "settings-file",
  "sha2 0.10.9",
@@ -2332,6 +2333,7 @@ name = "docd"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
+ "acl",
  "file-inside",
  "file-job",
  "file-types",
@@ -3109,6 +3111,7 @@ dependencies = [
  "icu_properties",
  "launchers",
  "libc",
+ "manifest",
  "serde",
  "serde_json",
  "settings-file",
@@ -3344,8 +3347,6 @@ dependencies = [
 [[package]]
 name = "fluent-syntax"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
 dependencies = [
  "memchr",
  "thiserror 2.0.21",
@@ -3372,6 +3373,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "fuser",
  "libc",
+ "sysapi",
 ]
 
 [[package]]
@@ -4536,8 +4538,6 @@ dependencies = [
 [[package]]
 name = "image-webp"
 version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
 dependencies = [
  "byteorder-lite",
  "quick-error",
@@ -5481,7 +5481,7 @@ name = "nfs"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
- "fuser",
+ "folder-server",
  "kerberos",
  "libc",
  "nfsd",
@@ -6233,8 +6233,6 @@ checksum = "d4dcf6494b3c3efb17296ea83ed6b0040d857785b2806e66d61ef3f73f5e03ef"
 [[package]]
 name = "parley"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c998861be0826caf644770d2c2471af7c8167d39094dc863fa02e46de7ae73"
 dependencies = [
  "fontique",
  "hashbrown 0.17.1",
@@ -6430,6 +6428,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
 dependencies = [
  "siphasher",
+]
+
+[[package]]
+name = "phone-files"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "file-work",
+ "folder-server",
+ "libc",
+ "radix-abi",
+ "sysapi",
 ]
 
 [[package]]
@@ -7322,8 +7331,6 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.52.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc0282eb061a7d039435f10075f22988e0dd7468901ee247a803021786afc662"
 dependencies = [
  "chrono",
  "crossterm",
@@ -7372,6 +7379,26 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "remote-files"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "file-work",
+ "folder-server",
+ "libc",
+ "nfs",
+ "nfsd",
+ "ring",
+ "russh",
+ "serde",
+ "serde_json",
+ "sftp",
+ "smb",
+ "smbd",
+ "sysapi",
+ "tokio",
+]
 
 [[package]]
 name = "report-test"
@@ -8255,6 +8282,7 @@ name = "settings"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
+ "acl",
  "app-icon",
  "desktop-keys",
  "dukui",
@@ -8268,6 +8296,7 @@ dependencies = [
  "keymap",
  "launchers",
  "libc",
+ "manifest",
  "notifications",
  "nukesh",
  "serde_json",
@@ -8305,6 +8334,14 @@ dependencies = [
  "ppmd-rust",
  "sha2 0.11.1",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "sftp"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "folder-server",
+ "libc",
 ]
 
 [[package]]
@@ -8513,10 +8550,11 @@ checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
 name = "smb"
 version = "1.0.0-alpha.1"
 dependencies = [
- "fuser",
+ "folder-server",
  "libc",
  "radix-abi",
  "smb2",
+ "smbd",
  "sysapi",
  "tokio",
 ]

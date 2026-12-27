@@ -16,9 +16,11 @@ mod search;
 mod sidebar;
 mod trouble;
 
+pub(crate) use sidebar::goes_out;
+
 use dukui::prelude::*;
 use file_kit::menus::Does;
-use file_kit::places::{self, Places, Where};
+use file_kit::places::{self, NETWORK, Places, Where};
 use settings_file::files::Look;
 
 use crate::commands::{AtlasCommand, MenuOf};
@@ -42,7 +44,7 @@ const FOLDERS: f64 = 120.0;
 /// How narrow a window is, in points, whose sidebar is a menu in the command bar.
 const NARROW: f64 = 720.0;
 /// How low one is that has all its room for the files, and none for the
-/// details.
+/// details or the greeting.
 const LOW: f64 = 480.0;
 /// How high one is at the least that has room for the recent files over the
 /// home folder.
@@ -83,7 +85,7 @@ fn within(atlas: &Atlas, room: dukui::Room) -> Element<AtlasCommand> {
     col![
         header::header(atlas),
         bar::bar(atlas, kept.sidebar && !is_wide, button),
-        notices::notices(atlas),
+        notices::notices(atlas, is_high),
         below(atlas, sides).height(Length::Fill),
         drop_menu(atlas),
     ]
@@ -137,8 +139,11 @@ fn folders(atlas: &Atlas, sides: Sides) -> Element<AtlasCommand> {
     let details = sides.details.then(|| pane(foot::foot(atlas)).fits().key("details"));
     // The two have keys, so that details that come back leave the folders be.
     // What was found says the same whatever is chosen in it, so that no row
-    // moves between the two presses that open one.
-    let details = if atlas.used().search().is_some() { None } else { details };
+    // moves between the two presses that open one, and the page that brings
+    // in photos says all there is to say itself.
+    let used = atlas.used();
+    let says_itself = used.search().is_some() || used.photos.is_some();
+    let details = if says_itself { None } else { details };
     split([folders.key("folders")].into_iter().chain(details))
         .down()
         .id("atlas.foot")
@@ -157,11 +162,14 @@ pub(crate) fn name_at(at: &Where, names: &Places, now: DateTime) -> (Text, &'sta
         Where::Computer => (places::computer(), "computer"),
         Where::Trash => (places::trash(), "user-trash"),
         Where::Recent => (places::recent(), "text-x-generic"),
+        Where::Shared => (places::shared(), "system-users"),
+        Where::Network => (places::network(), names.icon(NETWORK)),
         Where::Search(search) => (search.title(names), "edit-find"),
         Where::Earlier(was) => {
             let path = was.now();
             (was.title(names.words(&path), now), names.icon(&path))
         }
+        Where::Photos(path) => (places::photos(), names.icon(path)),
     }
 }
 

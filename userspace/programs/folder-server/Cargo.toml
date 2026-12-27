@@ -13,6 +13,8 @@ publish.workspace = true
 [dependencies]
 fuser = { version = "0.16.0", default-features = false, features = ["abi-7-31"] }
 libc = "0.2.191"
+# Pipes and poll(2), behind safe calls (ADR 0730).
+sysapi = { path = "../sysapi" }
 
 [lints]
 workspace = true

@@ -88,7 +88,7 @@ impl Atlas {
     fn places_of(&self, about: &About) -> Vec<Where> {
         match about {
             About::Place(place) => vec![place.clone()],
-            About::Chosen if *self.used().place() != Where::Computer => {
+            About::Chosen if self.used().rows().is_some() => {
                 let chosen = self.chosen_with_paths().into_iter();
                 let at = self.used().place();
                 chosen
@@ -115,15 +115,24 @@ impl Atlas {
 
     /// Opens what is chosen: one folder in the pane, several in tabs.
     pub(crate) fn open_chosen(&mut self, cx: &mut Cx<Atlas>) {
-        if self.chooser.is_some() && *self.used().place() != Where::Computer {
+        if self.chooser.is_some() && self.used().rows().is_some() {
             let chosen = self.used().chosen().keys().to_vec();
             self.open_in_chooser(&chosen, cx);
             return;
         }
         self.remember_search(self.used().id(), cx);
+        if *self.used().place() == Where::Network {
+            match self.place_of(&About::Chosen) {
+                Some(path) => self.use_goes(Where::Folder(path), Left::default(), cx),
+                None => self.open_computer(&About::Chosen, cx),
+            }
+            return;
+        }
         if *self.used().place() == Where::Computer {
             if let Some(drive) = self.drive_of(&About::Chosen) {
                 self.open_drive(&drive, cx);
+            } else if let Some(phone) = self.phone_of(&About::Chosen) {
+                self.use_goes(Where::Folder(phone), Left::default(), cx);
             }
             return;
         }
@@ -140,7 +149,8 @@ impl Atlas {
     /// The row `key` of the pane `id` was opened.
     pub(crate) fn open_row(&mut self, id: PaneId, key: &Name, cx: &mut Cx<Atlas>) {
         let Some(pane) = self.pane(id) else { return };
-        if pane.chosen().contains(key) || *pane.place() == Where::Computer {
+        // Drives and computers are no rows of files, and are chosen first.
+        if pane.chosen().contains(key) || pane.rows().is_none() {
             self.open(&About::Chosen, cx);
             return;
         }
@@ -161,10 +171,12 @@ impl Atlas {
     pub(crate) fn open_behind(&mut self, id: PaneId, key: &Name, cx: &mut Cx<Atlas>) {
         let Some(pane) = self.pane(id) else { return };
         let folder = pane.path().unwrap_or("/");
-        if let Some(item) = pane.get(key).filter(|item| item.is_folder()) {
-            let place = folder_at(pane.place(), item, item.path(folder));
-            self.open_tab(place, Left::default(), Beside::Behind, cx);
-        }
+        let place = match pane.get(key) {
+            Some(item) if item.is_folder() => folder_at(pane.place(), item, item.path(folder)),
+            None if key.starts_with('/') => Where::Folder(key.to_string()),
+            _ => return,
+        };
+        self.open_tab(place, Left::default(), Beside::Behind, cx);
     }
 
     /// Opens the row `item`, which is at `path`, or gives the path back of
@@ -267,8 +279,12 @@ impl Atlas {
     }
 
     /// Opens a terminal in the folder that is chosen, or else in the one
-    /// shown.
-    pub(super) fn open_in_terminal(&mut self, _cx: &mut Cx<Atlas>) {
+    /// shown. One for another computer signs in there.
+    pub(super) fn open_in_terminal(&mut self, about: &About, _cx: &mut Cx<Atlas>) {
+        if let Some(address) = self.by_ssh(about) {
+            self.trouble = programs::sign_in(&address).err();
+            return;
+        }
         let chosen = self.places_of(&About::Chosen).into_iter().next();
         let folder = match chosen {
             Some(Where::Folder(path)) => Some(path),

@@ -736,6 +736,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "launchers"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "manifest",
+ "serde_json",
+ "settings-file",
+ "sysapi",
+ "toml",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2019,6 +2030,7 @@ dependencies = [
  "dkv",
  "font-index",
  "image-webp",
+ "launchers",
  "manifest",
  "miniz_oxide 0.9.1",
  "png",

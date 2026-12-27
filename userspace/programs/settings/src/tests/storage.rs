@@ -135,7 +135,7 @@ fn is_emptying(ask: &Ask) -> bool {
 }
 
 fn doing(id: u64, act: Act) -> Doing {
-    Doing { id, act, count: 5, first: "a".into(), from: None, to: None }
+    Doing { id, act, count: 5, first: "a".into(), from: None, to: None, client: None }
 }
 
 /// The job with the number 7, which empties the Trash and has done `done` of
@@ -159,7 +159,7 @@ const STOP: Say = Say { job: 7, say: Saying::Stop };
 
 /// An emptying that ended and left `left` of 5.
 fn ended(left: u64) -> Answer {
-    let row = Left { path: "/x".into(), to: None, why: Why::Denied };
+    let row = Left { path: "/x".into(), to: None, why: Why::Denied, entry: None };
     Answer::Ended(Box::new(End {
         act: None,
         ended: Ended {
@@ -174,10 +174,11 @@ fn ended(left: u64) -> Answer {
         },
         left: std::iter::repeat_n(row, usize::try_from(left).unwrap()).collect(),
         made: Vec::new(),
+        went: Vec::new(),
     }))
 }
 
-fn drive(name: Option<&str>, place: &str, kind: Kind, state: Is) -> Drive {
+pub(super) fn drive(name: Option<&str>, place: &str, kind: Kind, state: Is) -> Drive {
     Drive {
         name: name.map(str::to_owned),
         device: name.map_or("nvme0n1p2", |_| "sdb1").into(),
@@ -278,7 +279,7 @@ impl Stage {
 
 /// An authd that answers one request with `answer`, and gives what it was
 /// asked.
-fn authd(stage: &Stage, answer: &'static str) -> std::thread::JoinHandle<String> {
+pub(super) fn authd(stage: &Stage, answer: &'static str) -> std::thread::JoinHandle<String> {
     let listener = UnixListener::bind(stage.folder.files().computer.authd).unwrap();
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();

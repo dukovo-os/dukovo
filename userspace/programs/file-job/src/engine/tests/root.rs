@@ -13,7 +13,7 @@ use crate::files::{Files, Lists, reach};
 
 /// The plan with the yes given now, and the clock two seconds on: FAT keeps
 /// its times no finer.
-fn as_root(model: &Model, act: Act) -> Plan {
+pub(super) fn as_root(model: &Model, act: Act) -> Plan {
     let mut now = model.now();
     let yes = now.tick();
     now.tick();
@@ -55,7 +55,8 @@ fn what_is_made_belongs_to_whoever_has_the_folder() {
 #[test]
 fn nobody_else_writes_to_what_root_copied() {
     let mut computer = computer(1);
-    let lists = Lists { access: Some(b"access".to_vec()), inherited: Some(b"below".to_vec()) };
+    let list = Some(chance::shared_with(1001));
+    let lists = Lists { access: list.clone(), inherited: list };
     let text = file("anyone's to write");
     for (path, what) in [
         ("/users/dana/open.toml", text.clone()),
@@ -223,7 +224,7 @@ fn another_folder_in_the_place_of_the_goal_gets_nothing() {
     let item = Item { into: Some(into), ..Item::going("/users/dana/a", "/users/dana/in/a") };
     let plan = as_root(&model, Act::Copy);
     let came = run(&model, &plan, std::slice::from_ref(&item), Choice::LeaveOut);
-    assert_eq!(came.left, [Left { path: item.path, to: item.to, why: Why::Changed }]);
+    assert_eq!(came.left, [Left { path: item.path, to: item.to, why: Why::Changed, entry: None }]);
     assert!(model.now().look("/users/dana/in/a").is_none());
 }
 

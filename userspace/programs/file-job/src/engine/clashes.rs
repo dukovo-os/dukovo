@@ -190,7 +190,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             // not what they meant.
             if self.is_ours(&into, new) {
                 to.free = true;
-            } else if !self.is_the_one(&met.there.seen, &there.seen) {
+            } else if !self.is_the_one(&met.there.seen, &there) {
                 self.clash((&from, &name, &facts), (&into, &to, &there));
                 return Ok(());
             }

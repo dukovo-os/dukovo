@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use file_work::lines::{ROWS_BYTES, grouped};
@@ -20,7 +20,7 @@ use file_work::plan::{Act, Item, Moment, Plan, Seen, Step, Word};
 use file_work::said::{Checked, Ended, How, Left, Limits, NotKept, Report, Why};
 use file_work::{is_in, join, split};
 
-use crate::files::{Dress, Drive, Facts, Files, Held, Kind, reach};
+use crate::files::{Dress, Drive, Facts, Files, Held, Kind, ListsFrom, reach};
 use crate::pace::Pace;
 use crate::talk::Talk;
 use crate::why::{error, why};
@@ -28,6 +28,8 @@ use crate::why::{error, why};
 mod clashes;
 mod clear;
 mod copy;
+mod handed;
+mod ledger;
 mod look;
 mod make;
 mod moves;
@@ -42,6 +44,8 @@ mod unpack;
 
 use clashes::{Met, PutAway};
 use copy::{Batch, Coming, Crew, To};
+use handed::{Down, Gets};
+use ledger::Ledger;
 use moves::{Away, Carried};
 use trash::Bin;
 
@@ -88,13 +92,18 @@ struct Place<F: Files> {
     id: (u64, u64),
     /// Whose what a job as root makes in it is.
     owner: (u32, u32),
-    /// Who may change what is in it: the nine bits, and the one with which
-    /// only the owner of a file takes it away.
+    /// Its permissions: who may change what is in it, and whose group that
+    /// has.
     mode: u32,
     /// When something in it was changed last, as it was opened.
     changed: Moment,
     /// Whether this job made it, so that all in it is the job's own.
     fresh: bool,
+    /// What it hands down to what comes in it, once that was looked at.
+    down: OnceLock<Down>,
+    /// The rights that all that is copied into it gets, where it is a copy
+    /// itself.
+    gets: Option<Gets>,
 }
 
 type At<F> = Arc<Place<F>>;
@@ -103,7 +112,8 @@ impl<F: Files> Place<F> {
     /// The open `folder` at `path`, of which these are the `facts`.
     fn new(folder: F::Folder, path: String, facts: &Facts) -> Place<F> {
         let (id, owner, changed) = (facts.id(), facts.owner, facts.seen.changed);
-        Place { folder, path, id, owner, mode: facts.mode, changed, fresh: false }
+        let (down, gets) = (OnceLock::new(), None);
+        Place { folder, path, id, owner, mode: facts.mode, changed, fresh: false, down, gets }
     }
 
     fn path_of(&self, name: &str) -> String {
@@ -164,8 +174,8 @@ impl Steps {
             Step::Moved { from, to, .. } | Step::Found { from, to, .. } => {
                 is_in(from, path) && is_in(to, copy)
             }
-            Step::Gone { path: from, .. } => is_in(from, path),
-            Step::Trashed { .. } | Step::Pointed { .. } | Step::Rights { .. } => false,
+            Step::Gone { path: from, .. } | Step::Rights { path: from, .. } => is_in(from, path),
+            Step::Trashed { .. } | Step::Pointed { .. } => false,
         };
         let steps: Vec<Step> = self.steps.extract_if(.., is_of).collect();
         self.bytes -= steps.iter().map(Step::size).sum::<usize>();
@@ -178,6 +188,8 @@ pub struct Job<'a, F: Files, T: Talk> {
     files: &'a F,
     talk: &'a mut T,
     plan: &'a Plan,
+    /// The permissions that new files never get.
+    umask: u32,
     /// Whether each copy is read back and compared, from here on.
     check: bool,
     pace: Pace,
@@ -246,6 +258,7 @@ pub struct Job<'a, F: Files, T: Talk> {
     settled_pace: (u64, u64),
     steps: Steps,
     not_kept: Vec<NotKept>,
+    ledger: Ledger<F>,
     /// Whether a drive went, and what stands there may be this job's.
     again: bool,
     /// Whether it was told to stop while it took old files away.
@@ -272,6 +285,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             files,
             talk,
             plan,
+            umask: files.umask(),
             check: plan.check,
             pace: Pace::default(),
             places: Vec::new(),
@@ -309,6 +323,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             settled_pace: (0, 0),
             steps: Steps::default(),
             not_kept: Vec::new(),
+            ledger: Ledger::default(),
             again: false,
             stopping: false,
             held: None,
@@ -356,6 +371,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         } else {
             self.pace.of = items.len() as u64;
         }
+        self.open_ledger(items);
         let turn;
         let mut items = items;
         if *act == Act::Rename {
@@ -384,6 +400,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             self.listen()?;
             self.next = at + 1;
             self.item(item)?;
+            if self.ledger.is_full() {
+                self.settle()?;
+            }
             if self.is_settled() {
                 *done = at + 1;
                 self.keep();
@@ -391,6 +410,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         }
         self.settle()?;
         self.resolve()?;
+        self.enter_due()?;
         self.save()?;
         *done = items.len();
         self.keep();
@@ -408,7 +428,11 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             Act::Delete | Act::Empty => self.delete_item(item),
             Act::MakeFolder => self.make_folder_item(item),
             Act::MakeFile => self.make_file_item(item),
-            Act::Rights(change) => self.rights_item(item, change),
+            act @ (Act::Rights(_) | Act::Share(_)) => match act.rights(&item.path) {
+                Some(change) => self.rights_item(item, change),
+                // docd takes no work that says no rights for an item.
+                None => Ok(()),
+            },
             Act::Unpack(how) => self.unpack_item(item, how),
             // They have no items, or do all of them as one.
             Act::Undo | Act::Look | Act::Pack(_) => Ok(()),
@@ -423,6 +447,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             && self.later.is_empty()
             && self.hollow.is_empty()
             && self.unsaved.is_empty()
+            && self.ledger.is_empty()
     }
 
     /// Takes that everything so far is finished, and says the steps of it
@@ -471,6 +496,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         self.later.clear();
         self.hollow.clear();
         self.unsaved.clear();
+        self.ledger.start_over();
         self.drop_batch();
         self.carrying = false;
         self.throwing = false;
@@ -497,16 +523,17 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     /// files by the numbers they have now.
     fn check_steps(&mut self) {
         let mut steps = Steps::default();
-        for mut step in std::mem::take(&mut self.steps).steps {
+        let mut went = HashSet::new();
+        let known = std::mem::take(&mut self.steps).steps;
+        for mut step in known.into_iter().rev() {
             let is_copy = matches!(step, Step::Made { .. });
             let stands = match &mut step {
                 Step::Made { path, seen }
                 | Step::New { path, seen }
-                | Step::Back { path, seen }
+                | Step::Back { path, seen, .. }
                 | Step::Trashed { at: path, seen, .. }
                 | Step::Moved { to: path, seen, .. }
-                | Step::Pointed { path, seen, .. }
-                | Step::Rights { path, seen, .. } => {
+                | Step::Pointed { path, seen, .. } => {
                     let now = self.facts_at(path);
                     let stands = now.as_ref().is_some_and(|now| copy::is_like(seen, &now.seen));
                     let path = self.hash(path);
@@ -522,17 +549,41 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
                 Step::Gone { path, .. } | Step::Found { from: path, .. } => {
                     self.seen_at(path).is_none()
                 }
+                // It says what the file had that a later step took away, or
+                // one that is still there.
+                Step::Rights { path, seen, .. } => match self.seen_at(path) {
+                    Some(now) => {
+                        let stands = copy::is_like(seen, &now);
+                        *seen = if stands { now } else { *seen };
+                        stands
+                    }
+                    None => {
+                        let mut above = std::iter::successors(Some(&**path), |path| {
+                            split(path).map(|(above, _)| above)
+                        });
+                        above.any(|path| went.contains(path))
+                    }
+                },
             };
-            if stands {
-                steps.push(step);
+            if !stands {
+                continue;
             }
+            if let Step::Gone { path, .. }
+            | Step::Moved { from: path, .. }
+            | Step::Found { from: path, .. } = &step
+            {
+                went.insert(path.clone());
+            }
+            steps.push(step);
         }
+        steps.steps.reverse();
         self.steps = steps;
     }
 
     fn end(mut self, done: Done<()>) {
         let how = if done.is_err() { How::Stopped } else { How::Done };
         self.drop_parts();
+        self.enter_last();
         self.leave_there();
         for (_, at) in std::mem::take(&mut self.unsaved) {
             // It was stopped: what a drive that is gone lost is nobody's
@@ -715,8 +766,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     /// Leaves out the file at `path`.
     fn leave(&mut self, path: &str, to: Option<&str>, why: Why) {
         if self.open.left.len() < LEFT_MAX {
+            let entry = self.ledger.entry(self.hash(path)).cloned();
             let (path, to) = (path.to_owned(), to.map(str::to_owned));
-            self.open.left.push(Left { path, to, why });
+            self.open.left.push(Left { path, to, why, entry });
         } else {
             self.open.left_more += 1;
         }
@@ -846,9 +898,12 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
 
     /// The drive that `at` is on.
     fn drive(&mut self, at: &Place<F>) -> Drive {
+        self.known_drive(at).clone()
+    }
+
+    fn known_drive(&mut self, at: &Place<F>) -> &Drive {
         let known = self.drives.entry(at.id.0);
-        let (_, drive) = known.or_insert_with(|| (at.path.clone(), self.files.drive(&at.path)));
-        drive.clone()
+        &known.or_insert_with(|| (at.path.clone(), self.files.drive(&at.path))).1
     }
 
     /// The folder an item is in, its name there and what it is; none when it
@@ -874,9 +929,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             }
             None => return Ok(None),
         };
-        if item.seen.is_some_and(|seen| !self.is_taken(&seen, &facts.seen))
-            || !self.is_trusted(&facts)
-        {
+        if item.seen.is_some_and(|seen| !self.is_taken(&seen, &facts)) || !self.is_trusted(&facts) {
             self.leave(&item.path, to, Why::Changed);
             return Ok(None);
         }
@@ -891,22 +944,25 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         before || self.gone.contains(&self.hash(&item.path))
     }
 
-    /// Whether an item is taken that was `shown` and is as `now`. One that
-    /// can be had back goes though a program still writes to it, as to a log
-    /// or a download; for good goes only what the person saw.
-    fn is_taken(&self, shown: &Seen, now: &Seen) -> bool {
+    /// Whether an item is taken that was `shown` and is as `facts` say. One
+    /// that can be had back goes though a program still writes to it, as to a
+    /// log or a download; for good goes only what the person saw.
+    fn is_taken(&self, shown: &Seen, facts: &Facts) -> bool {
         let comes_back = self.plan.act != Act::Delete && !self.as_root();
-        self.is_the_one(shown, now) || comes_back && shown.same_file(now)
+        self.is_the_one(shown, facts) || comes_back && shown.same_file(&facts.seen)
     }
 
     /// Whether a file is the one that the person was shown, with the same in
     /// it. A folder is the one whatever came into it since: that is no more
     /// than its time says. A drive that was taken out and came back has a new
-    /// number, and FAT gives its files new ones too; an administrator's yes
-    /// is for the very file as it was, though.
-    fn is_the_one(&self, shown: &Seen, now: &Seen) -> bool {
+    /// number, and FAT gives its files new ones too. An administrator's yes
+    /// is for the very file as it was, though, but for the rights that this
+    /// job gave it.
+    fn is_the_one(&self, shown: &Seen, facts: &Facts) -> bool {
+        let now = &facts.seen;
         if self.as_root() {
-            return shown == now;
+            let is_touched = self.touched.contains(&facts.id());
+            return shown == now || is_touched && shown.same_content(now);
         }
         let like = (shown.size, shown.modified) == (now.size, now.modified);
         shown.same_file(now) && (shown.folder || like) || self.again && like
@@ -1046,5 +1102,5 @@ fn goes_into_itself(item: &Item, facts: &Facts) -> bool {
 /// How something new is to be: with the times it has already.
 fn as_new(mode: u32, owner: Option<(u32, u32)>, facts: &Facts) -> Dress {
     let (accessed, modified) = (facts.accessed, facts.seen.modified);
-    Dress { mode, owner, lists: false, accessed, modified }
+    Dress { mode, owner, lists: ListsFrom::Folder, accessed, modified }
 }

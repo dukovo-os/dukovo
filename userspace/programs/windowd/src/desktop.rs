@@ -1977,9 +1977,10 @@ where
     }
 
     /// sessiond answered the start windowd numbered `serial`: the process
-    /// of the app's runner, or why there is none.
+    /// of the program, or of the app's runner, or why there is none.
     pub fn app_started(&mut self, serial: u32, started: Result<u64, &str>) {
-        if self.shell.consents.started(serial, started) || self.sessiond_launched(serial, started) {
+        if self.shell.started_for_client(serial, started) || self.sessiond_launched(serial, started)
+        {
             return;
         }
         if let Err(why) = started {

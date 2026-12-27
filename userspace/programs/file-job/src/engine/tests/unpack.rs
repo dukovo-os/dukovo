@@ -13,7 +13,7 @@ use file_work::said::NotKept;
 
 use super::chance::{COUNT, contents, many};
 use super::*;
-use crate::files::Kind;
+use crate::files::{Kind, Lists};
 
 const AT: &str = "/users/dana/a.zip";
 
@@ -394,6 +394,35 @@ fn files_have_the_rights_and_times_of_the_archive_but_no_more_than_the_person_gi
         let facts = facts(path);
         assert_eq!((facts.kind, facts.mode), (kind, mode), "{path}");
         assert_eq!(facts.seen.modified, Moment(1_000_000, 0), "{path}");
+    }
+}
+
+/// The owner of the shared folder said who may use what is in it; whoever
+/// packed the archive said only who may use it where they were.
+#[test]
+fn what_is_unpacked_in_a_shared_folder_is_for_its_people() {
+    let packed = archive()
+        .say(&Out::Thing(Thing {
+            path: "letter".into(),
+            what: Inside::File,
+            changed: None,
+            mode: Some(0o100_600),
+            locked: false,
+        }))
+        .say(&Out::End(None))
+        .file("other", "")
+        .over(None);
+    let model = with(packed);
+    let list = super::chance::shared_with(1001);
+    let lists = Lists { access: Some(list.clone()), inherited: Some(list) };
+    model.now().put(&format!("{SHARED}/ours"), folder());
+    model.now().give(&format!("{SHARED}/ours"), (1000, 1000), 0o770);
+    model.now().give_lists(&format!("{SHARED}/ours"), lists);
+    let came = run(&model, &unpack(), &to(&format!("{SHARED}/ours")), Choice::LeaveOut);
+    assert_eq!(came.left, []);
+    for (path, mode) in [("", 0o770), ("/letter", 0o660), ("/other", 0o660)] {
+        let facts = model.now().facts_of(&format!("{SHARED}/ours/a{path}"));
+        assert_eq!(facts.unwrap().mode, mode, "{path}");
     }
 }
 

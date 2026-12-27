@@ -28,6 +28,7 @@ pub mod recent;
 pub mod records;
 pub mod report;
 pub mod service;
+pub mod sharing;
 pub mod tasks;
 pub mod tickets;
 pub mod trash;

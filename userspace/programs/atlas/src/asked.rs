@@ -3,8 +3,9 @@
 
 //! What the desktop has Atlas do with files of its own, by a link
 //! ([`file_kit::asked`]): the properties of files in the window they always
-//! have, and anything else in a window at their folder with them chosen, as
-//! if the person had chosen the line there.
+//! have, their folder where a window has it open or in a new one, and
+//! anything else in a window at their folder with them chosen, as if the
+//! person had chosen the line there.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -60,12 +61,35 @@ pub(crate) fn preview_of(paths: &[String]) -> Option<Window<Preview>> {
     (!files.is_empty()).then(|| Preview::new(common, None, files, 0).window())
 }
 
+/// The folder that `link` asks to see, with the files in it chosen that it
+/// names. A drive is no file of a folder: it is asked for in a window.
+pub(crate) fn in_folder(link: &Url) -> Option<(Where, Left)> {
+    let (_, paths) =
+        asked::of_link(link.as_str()).filter(|(does, _)| *does == Does::OpenItsFolder)?;
+    let (folder, _) = split(paths.first()?)?;
+    Some((Where::Folder(folder.to_owned()), chosen(folder, &paths)))
+}
+
+/// How a pane comes to `folder` that has those of `paths` chosen that are in
+/// it.
+fn chosen(folder: &str, paths: &[String]) -> Left {
+    let names = paths.iter().filter_map(|path| split(path));
+    let names = names.filter(|(its, _)| *its == folder).map(|(_, name)| name.into());
+    Left { chosen: names.collect(), sight: None }
+}
+
 impl Atlas {
-    /// The window that does anything else that `link` asks for.
+    /// The window that does anything else that `link` asks for. A folder to
+    /// see is left to [`in_folder`], as a window may have it open.
     pub(crate) fn asked(link: &Url) -> Option<Atlas> {
         let (does, paths) = asked::of_link(link.as_str())?;
         let has_own = does == Does::Preview || page(&does, &paths).is_some();
-        if has_own { None } else { Atlas::to_do(does, &paths) }
+        let is_drive = || {
+            let common = Shared::<Common>::of_app();
+            common.get().top_of_drive(paths.first().map_or("", |path| path)).is_some()
+        };
+        let shows = does == Does::OpenItsFolder && !is_drive();
+        if has_own || shows { None } else { Atlas::to_do(does, &paths) }
     }
 
     /// A window that does `does` with the files at `paths`, in the folder of
@@ -78,10 +102,7 @@ impl Atlas {
             let window = Atlas::at(Where::Computer, Left::default());
             return Some(Atlas { first: Some((does, about)), ..window });
         }
-        let names = paths.iter().filter_map(|path| split(path));
-        let names = names.filter(|(its, _)| *its == folder).map(|(_, name)| name.into());
-        let coming = Left { chosen: names.collect(), sight: None };
-        let window = Atlas::at(Where::Folder(folder.to_owned()), coming);
+        let window = Atlas::at(Where::Folder(folder.to_owned()), chosen(folder, paths));
         // The window itself is what shows the files in their folder.
         let first = (does != Does::OpenItsFolder).then_some((does, About::Chosen));
         Some(Atlas { first, ..window })

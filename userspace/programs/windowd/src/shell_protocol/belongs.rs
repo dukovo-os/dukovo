@@ -79,6 +79,12 @@ impl Launchers {
         self.system.iter().find(|system| system.launcher.id == id)
     }
 
+    /// The system's own launcher whose program AI clients know as the app
+    /// `app`.
+    pub fn of_app(&self, app: &str) -> Option<&System> {
+        self.system.iter().find(|system| system.app.as_deref() == Some(app))
+    }
+
     /// The launcher of the ID `id`.
     pub fn get(&self, id: &str) -> Option<&Launcher> {
         let own = self.of_system(id).map(|system| &system.launcher);

@@ -8071,22 +8071,65 @@ impl Vm {
     /// Presses keys on the PS/2 keyboard through QMP's `send-key`: each
     /// of `combos` is QEMU key codes held together, joined by `-`, such as
     /// `alt-f2` or `shift-a`.
+    ///
+    /// Each waits until the machine has read the ones before
+    /// ([`Vm::keyboard_is_read`]).
     pub fn press(&mut self, combos: &[&str]) -> Result<(), String> {
         let socket = self.qmp.clone().ok_or("no QMP socket")?;
         let mut qmp = Qmp::connect(&socket)?;
+        // What QEMU still takes for the combination before, which it holds
+        // for [`KEY_TAKES`] a key.
+        let mut rest = Duration::ZERO;
+        let mut reads = true;
         for combo in combos {
+            std::thread::sleep(rest);
+            reads = self.keyboard_is_read(&mut qmp, reads)?;
             let keys: Vec<String> = combo
                 .split('-')
                 .map(|key| format!(r#"{{"type":"qcode","data":"{key}"}}"#))
                 .collect();
             qmp.execute(&format!(
-                r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":20}}}}"#,
-                keys.join(",")
+                r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":{}}}}}"#,
+                keys.join(","),
+                KEY_TAKES.as_millis() / 2
             ))?;
             // The next key after this one's release, as a typist would.
-            std::thread::sleep(Duration::from_millis(40));
+            std::thread::sleep(KEY_TAKES);
+            rest = KEY_TAKES * (keys.len() as u32 - 1);
         }
         Ok(())
+    }
+
+    /// Waits until the PS/2 controller has no byte left that the machine has
+    /// not read: for up to [`READS_KEYS`] if `reads`, and else not at all.
+    /// Returns whether it has none.
+    ///
+    /// QEMU keeps 16 bytes for a machine that reads none, eight letters, and
+    /// drops the keys after them. A host that is short of memory can hold a
+    /// virtual CPU up for longer than those take to type. A keyboard on a
+    /// desk loses nothing there, as the machine it is plugged in to stops
+    /// for no host. A wait that is long is told, since a kernel that keeps
+    /// its interrupts masked looks the same.
+    fn keyboard_is_read(&self, qmp: &mut Qmp, reads: bool) -> Result<bool, String> {
+        const STATUS: &str =
+            r#"{"execute":"human-monitor-command","arguments":{"command-line":"i /b 0x64"}}"#;
+        let since = Instant::now();
+        let read = loop {
+            if !byte_waits(&qmp.execute_reply(STATUS)?) {
+                break true;
+            }
+            if !reads || since.elapsed() >= READS_KEYS {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let waited = since.elapsed();
+        if waited >= KEYS_WAIT_LONG {
+            let log = self.stderr_log.file_name().unwrap_or_default().to_string_lossy();
+            let name = log.trim_start_matches("boot-").trim_end_matches(".qemu.log");
+            eprintln!("    HELD  {name:<15} it read no key for {} ms", waited.as_millis());
+        }
+        Ok(read)
     }
 
     /// Sends QEMU input events (QMP's InputEvent, as JSON) to the devices
@@ -8451,6 +8494,26 @@ fn returned_string(reply: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// How long QEMU takes for a key of a combination: half of it from its press
+/// to the next one's, and half after its release.
+const KEY_TAKES: Duration = Duration::from_millis(40);
+
+/// How long a key waits for the machine to read the ones before it. Later
+/// ones go to a machine that reads none.
+const READS_KEYS: Duration = Duration::from_secs(2);
+
+/// A wait of the keyboard that the run's output names.
+const KEYS_WAIT_LONG: Duration = Duration::from_millis(200);
+
+/// Whether a byte waits in the PS/2 controller, by `reply`, QEMU's to a read
+/// of its status port: `portb[0x0064] = 0x1c`. A machine without the
+/// controller reads 0xff.
+fn byte_waits(reply: &str) -> bool {
+    let status =
+        reply.split_once("= 0x").and_then(|(_, rest)| u8::from_str_radix(rest.get(..2)?, 16).ok());
+    status.is_some_and(|status| status != 0xff && status & 1 != 0)
 }
 
 /// The QEMU key codes (`send-key`'s qcodes) that type `c` on a US
@@ -14000,6 +14063,16 @@ mod tests {
         assert_eq!(key_combo('-').unwrap(), "minus");
         assert_eq!(key_combo('\n').unwrap(), "ret");
         assert!(key_combo('é').is_err());
+    }
+
+    #[test]
+    fn a_byte_waits_while_the_controller_says_so() {
+        let reply = |status: &str| format!("{{\"return\": \"portb[0x0064] = {status}\\r\\n\"}}\n");
+        assert!(byte_waits(&reply("0x1d")));
+        assert!(byte_waits(&reply("0x3d")), "a mouse's byte is one too");
+        assert!(!byte_waits(&reply("0x1c")));
+        assert!(!byte_waits(&reply("0xff")), "a machine without the controller");
+        assert!(!byte_waits("{\"return\": \"\"}\n"));
     }
 
     #[test]

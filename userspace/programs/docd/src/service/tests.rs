@@ -14,7 +14,7 @@ use file_work::allow::Refused;
 use file_work::archive::{Password, Trouble, Unpack};
 use file_work::ask::{
     Answer, Ask, Asked, Doing, End, Hello, Items, OPEN_MAX, Refusal, Row, Say, Saying, State,
-    VERSION, Work,
+    VERSION, Went, Work,
 };
 use file_work::inside;
 use file_work::plan::{Act, Item, Moment, Person, Seen, Step, Word};
@@ -115,7 +115,7 @@ impl World {
 
     fn does_work(&mut self, id: u32, act: Act, items: Vec<Item>) {
         let items = Items { items, more: false };
-        self.asks(ONE, id, Ask::Do(Work { act, items, check: false }));
+        self.asks(ONE, id, Ask::Do(Work { act, items, check: false, ledger: None, client: None }));
     }
 
     /// Copies `/a` to `/b`.
@@ -212,6 +212,67 @@ fn end(answers: &[Answer]) -> &End {
 }
 
 #[test]
+fn what_is_done_for_a_client_says_so_while_it_runs_and_in_undo() {
+    let mut world = World::new();
+    world.asks(TWO, 1, Ask::Jobs);
+    world.asks(TWO, 2, Ask::Back);
+    let items = Items { items: vec![Item::going("/a", "/b")], more: false };
+    let client = Some("Helper".to_owned());
+    let work = Work { act: Act::Copy, items, check: false, ledger: None, client: client.clone() };
+    world.asks(ONE, 1, Ask::Do(work));
+    world.on(1, "sda");
+    world.says(1, Report::Steps(vec![made("/b")]));
+    world.pass(Duration::from_secs(1));
+    let jobs = world.answers(TWO, 1);
+    let Some(Answer::Row(row)) = jobs.last() else { panic!("{jobs:?}") };
+    assert_eq!(row.doing.client, client);
+    world.says(1, Report::Ended(ended(0)));
+    world.hears(Heard::Over { job: 1 });
+    let back = world.answers(TWO, 2);
+    let Some(Answer::Back(back)) = back.last() else { panic!("{back:?}") };
+    assert_eq!(back.undo.as_ref().unwrap().client, client);
+}
+
+#[test]
+fn a_client_is_told_from_where_to_where_each_of_its_items_went() {
+    let Step::Made { seen, .. } = made("/") else { panic!() };
+    let to = |from: &str, to: &str| Went { from: from.into(), to: to.into() };
+    let ends = |act: Act, items: &[&str], steps: Vec<Step>, client: bool| {
+        let mut world = World::new();
+        let to = (act != Act::Trash).then(|| "/x".to_owned());
+        let item = |path: &&str| Item { to: to.clone(), ..Item::new(*path) };
+        let items = Items { items: items.iter().map(item).collect(), more: false };
+        let client = client.then(|| "Helper".to_owned());
+        world.asks(ONE, 1, Ask::Do(Work { act, items, check: false, ledger: None, client }));
+        world.on(1, "sda");
+        world.says(1, Report::Steps(steps));
+        world.says(1, Report::Ended(ended(0)));
+        let end = end(&world.answers(ONE, 1)).clone();
+        (end.went, end.made)
+    };
+    let moved = |from: &str, to: &str| Step::Moved { from: from.into(), to: to.into(), seen };
+    // One from another drive is there last, though it was the first.
+    let steps = vec![moved("/home/b", "/x/b"), moved("/stick/a", "/x/a 2")];
+    let items = ["/stick/a", "/home/b"];
+    let both = vec![to("/home/b", "/x/b"), to("/stick/a", "/x/a 2")];
+    assert_eq!(ends(Act::Move, &items, steps.clone(), true), (both, Vec::new()));
+    let paths = vec!["/x/b".to_owned(), "/x/a 2".to_owned()];
+    assert_eq!(ends(Act::Move, &items, steps, false), (Vec::new(), paths));
+    // The folder that was made for a file that is back is no item, and it is
+    // told apart.
+    let steps = vec![
+        Step::New { path: "/x".into(), seen },
+        Step::Back { at: "/trash/files/a 3".into(), path: "/x/a".into(), seen },
+    ];
+    let back = ends(Act::PutBack, &["/trash/files/a 3"], steps, true);
+    assert_eq!(back, (vec![to("/trash/files/a 3", "/x/a")], vec!["/x".to_owned()]));
+    let at = |name: &str| format!("/trash/files/{name}");
+    let thrown = Step::Trashed { from: "/x/a".into(), at: at("a 3"), seen };
+    let thrown = ends(Act::Trash, &["/x/a"], vec![thrown], true);
+    assert_eq!(thrown, (vec![to("/x/a", &at("a 3"))], Vec::new()));
+}
+
+#[test]
 fn work_that_is_done_at_once_is_in_no_list() {
     let mut world = World::new();
     world.asks(TWO, 1, Ask::Jobs);
@@ -237,6 +298,7 @@ fn work_that_is_done_at_once_is_in_no_list() {
         first: "/a".into(),
         from: Some("/".into()),
         to: Some("/".into()),
+        client: None,
     };
     assert_eq!((&back.undo, &back.redo), (&Some(doing), &None));
     assert_eq!(world.does(), []);
@@ -274,10 +336,41 @@ fn work_that_takes_longer_shows_and_goes_when_it_is_done() {
 }
 
 #[test]
+fn a_ledger_is_in_the_home_and_what_is_tried_again_goes_into_it() {
+    let mut world = World::new();
+    let item = Item { entry: Some("x".into()), ..Item::going("/a/x", "/b/x") };
+    let items = Items { items: vec![item.clone()], more: false };
+    let work =
+        Work { act: Act::Move, items, check: true, ledger: Some("photos".into()), client: None };
+    world.asks(ONE, 1, Ask::Do(work));
+    let ledger = Some(file_work::ledger::path(&world.service.person.home, "photos"));
+    let does = world.does();
+    let [Does::Start { job: 1, order }] = &does[..] else { panic!("{does:?}") };
+    assert_eq!((&order.plan.ledger, &order.items), (&ledger, &vec![item.clone()]));
+    let (path, to, entry) = (item.path.clone(), item.to.clone(), item.entry.clone());
+    world.says(1, Report::Left(vec![Left { path, to, why: Why::Denied, entry }]));
+    world.says(1, Report::Ended(ended(1)));
+    for (id, administrator) in [(2, true), (3, false)] {
+        world.does();
+        world.asks(ONE, id, Ask::Say(Say { job: 1, say: Saying::Again { administrator } }));
+        match &world.does()[..] {
+            [Does::Allow { job, order, .. }] if administrator => {
+                assert_eq!(order.plan.ledger, None);
+                world.hears(Heard::Allowed { job: *job, allowed: Err(Refused::Canceled) });
+            }
+            [Does::Start { order, .. }] if !administrator => {
+                assert_eq!((&order.plan.ledger, &order.items), (&ledger, &vec![item.clone()]));
+            }
+            does => panic!("{does:?}"),
+        }
+    }
+}
+
+#[test]
 fn what_is_left_out_stays_until_it_was_seen() {
     let mut world = World::new();
     world.copies(1);
-    let left = Left { path: "/a/x".into(), to: Some("/b/x".into()), why: Why::Denied };
+    let left = Left { path: "/a/x".into(), to: Some("/b/x".into()), why: Why::Denied, entry: None };
     world.says(1, Report::Left(vec![left.clone()]));
     world.says(1, Report::Ended(ended(1)));
     let answers = world.answers(ONE, 1);
@@ -417,8 +510,10 @@ fn an_archive_that_was_left_out_is_tried_again_but_not_what_was_in_it() {
     let mut world = World::new();
     let act = || Act::Unpack(Unpack::default());
     world.does_work(1, act(), vec![Item { free: true, ..Item::going("/a.zip", "/b/a") }]);
-    let inner = Left { path: "/b/a/x".into(), to: None, why: Why::Archive(Trouble::Outside) };
-    let whole = Left { path: "/a.zip".into(), to: Some("/b/a".into()), why: Why::Denied };
+    let inner =
+        Left { path: "/b/a/x".into(), to: None, why: Why::Archive(Trouble::Outside), entry: None };
+    let whole =
+        Left { path: "/a.zip".into(), to: Some("/b/a".into()), why: Why::Denied, entry: None };
     world.says(1, Report::Left(vec![inner, whole]));
     world.says(1, Report::Ended(ended(2)));
     world.does();
@@ -694,7 +789,13 @@ fn whoever_makes_no_sense_is_refused() {
 fn items_come_in_lines_of_their_own() {
     let mut world = World::new();
     let items = |path: &str, more| Items { items: vec![Item::new(path)], more };
-    let work = Work { act: Act::Trash, items: items("/a", true), check: false };
+    let work = Work {
+        act: Act::Trash,
+        items: items("/a", true),
+        check: false,
+        ledger: None,
+        client: None,
+    };
     world.asks(ONE, 1, Ask::Do(work.clone()));
     world.asks(ONE, 1, Ask::Items(items("/b", true)));
     assert_eq!(world.does(), []);

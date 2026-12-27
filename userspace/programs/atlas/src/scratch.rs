@@ -11,6 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use dukui::Text;
 use dukui::i18n::{Catalog, Translations};
+use file_kit::household;
+use file_kit::network::Network;
 use file_kit::places::Places;
 
 use crate::common::Common;
@@ -19,7 +21,11 @@ use crate::common::Common;
 static MADE: AtomicU32 = AtomicU32::new(0);
 
 /// A folder that is there while this is.
-pub(crate) struct Scratch(PathBuf);
+pub(crate) struct Scratch {
+    folder: PathBuf,
+    /// What goes with it: itself, or the folder that it is in.
+    whole: PathBuf,
+}
 
 impl Scratch {
     pub(crate) fn new() -> Scratch {
@@ -29,18 +35,26 @@ impl Scratch {
         // be a link.
         let folder = std::env::temp_dir().canonicalize().unwrap().join(name);
         fs::create_dir(&folder).unwrap();
-        Scratch(folder)
+        Scratch { whole: folder.clone(), folder }
+    }
+
+    /// One called alex, for a picture that shows its name.
+    pub(crate) fn of_alex() -> Scratch {
+        let mut scratch = Scratch::new();
+        scratch.folder.push("alex");
+        fs::create_dir(&scratch.folder).unwrap();
+        scratch
     }
 
     /// Its path, with `rest` behind it.
     pub(crate) fn path(&self, rest: &str) -> String {
-        let path = if rest.is_empty() { self.0.clone() } else { self.0.join(rest) };
+        let path = if rest.is_empty() { self.folder.clone() } else { self.folder.join(rest) };
         path.into_os_string().into_string().unwrap()
     }
 
     /// Writes `text` to the file `name`, and makes the folders above it.
     pub(crate) fn write(&self, name: &str, text: &str) {
-        let path = self.0.join(name);
+        let path = self.folder.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
@@ -54,12 +68,32 @@ impl Scratch {
 
     /// Makes the folder `name`, and those above it.
     pub(crate) fn folder(&self, name: &str) {
-        fs::create_dir_all(self.0.join(name)).unwrap();
+        fs::create_dir_all(self.folder.join(name)).unwrap();
     }
 
-    /// What the windows of somebody share whose home this is.
+    /// What the windows of somebody share whose home this is, and who has
+    /// this computer for themselves, whoever else has the one of the test.
     pub(crate) fn common(&self) -> Common {
-        Common::new(Places::new(self.path("")), NOBODY)
+        let common = Common::new(Places::new(self.path("")), NOBODY);
+        common.with_network(self.network()).with_household(self.household())
+    }
+
+    /// The other computers that this person knows, whose remote-files a test
+    /// plays in the folder `.others`.
+    pub(crate) fn network(&self) -> Network {
+        Network::in_folder(&self.folder.join(".others"))
+    }
+
+    /// The files that say who else is here and what is shared, which are in
+    /// the same folder.
+    pub(crate) fn household(&self) -> household::Files {
+        let at = |name: &str| self.folder.join(".others").join(name);
+        household::Files {
+            passwd: at("passwd"),
+            group: at("group"),
+            shared: at("shared.json"),
+            served: at("shares.toml"),
+        }
     }
 }
 
@@ -67,13 +101,13 @@ impl std::ops::Deref for Scratch {
     type Target = Path;
 
     fn deref(&self) -> &Path {
-        &self.0
+        &self.folder
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.whole);
     }
 }
 

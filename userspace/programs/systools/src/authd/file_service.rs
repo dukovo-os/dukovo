@@ -32,7 +32,7 @@ use file_work::allow::{self, Asked, END_SECONDS, Refused, Running, Socket, Told}
 use file_work::lines;
 use radix_abi::process::LoginKind;
 
-use super::{Authd, Files, Peer, ai_store, guest, runs, screens};
+use super::{Authd, Files, Peer, ai_store, everyone, guest, runs, screens};
 use crate::proc::{self, Process};
 use crate::{signin, util};
 
@@ -219,6 +219,12 @@ impl FileServices {
         sockets.collect()
     }
 
+    /// Whether the person `uid` has one: from their first session until it
+    /// ended after their last.
+    pub(super) fn has(&self, uid: u32) -> bool {
+        self.of.contains_key(&uid)
+    }
+
     /// Has sessiond, which connected again, told of all work once more.
     pub(super) fn tell_again(&mut self) {
         for service in self.of.values_mut() {
@@ -341,9 +347,16 @@ impl Authd {
         }
     }
 
-    /// Makes the sockets of `user`'s file service, if there are none, before
-    /// the first program of a session of theirs runs.
-    pub(super) fn open_file_service(&mut self, user: &User) {
+    /// Makes what the programs of a session of `user`'s find in their view:
+    /// the sockets of their file service, and their served folders. Each way
+    /// to sign in does this before the first of the programs starts.
+    pub(super) fn open_for_session(&mut self, user: &User) {
+        self.open_file_service(user);
+        self.open_served_folders(user);
+    }
+
+    /// Makes the sockets of `user`'s file service, if there are none.
+    fn open_file_service(&mut self, user: &User) {
         if !user.is_person() || rescue::is_rescue() || self.file_services.of.contains_key(&user.uid)
         {
             return;
@@ -357,6 +370,7 @@ impl Authd {
             Ok(listeners) => {
                 let service = Service::new(&user.name, Some(listeners));
                 self.file_services.of.insert(user.uid, service);
+                self.write_shared_for(user);
             }
             // They sign in all the same.
             Err(err) => eprintln!(
@@ -399,6 +413,12 @@ impl Authd {
         let user = files.users.entries().find(|user| user.uid == uid);
         let user = user.ok_or_else(|| format!("user {uid}, who asks for docd, has no account"))?;
         let groups = guest::other_groups(&files, user);
+        if groups.contains(&accounts::EVERYONE_GROUP)
+            && let Err(err) = everyone::make_trash(user)
+        {
+            let err = util::strip_os_error(&err);
+            eprintln!("authd: the Trash of {} for shared files: {err}", user.name);
+        }
         let domain = self.people.of(user);
         signin::start_file_service(names, user, &groups, domain)
     }
@@ -536,6 +556,7 @@ impl Authd {
                 }
                 Err(why) => refused(Refused::Failed(why)),
             },
+            Ok(Asked::Shared(news)) => Some((self.shares(files, peer.user, news, now), now)),
             Err(err) => refused(Refused::Unclear(err.to_string())),
         }
     }

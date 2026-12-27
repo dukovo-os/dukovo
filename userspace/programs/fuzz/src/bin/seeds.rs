@@ -45,7 +45,9 @@ use startup_image::modules::{self, FileRef, Module, Modules};
 use startup_image::pe;
 use startup_image::request;
 use system_release::list::{Entry, FORMAT, Kind, Release};
-use update_fuzz::{canary_report, root, root_of_version, snapshot, targets, timestamp, value};
+use update_fuzz::{
+    canary_report, phone, root, root_of_version, snapshot, targets, timestamp, value,
+};
 
 /// The test keys of `tools/test-keys/secure-boot/`, which `ob` signs
 /// test builds with.
@@ -219,6 +221,15 @@ fn picture_seeds(profile: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
             riff_chunk(*b"ANIM", &[0, 0, 0, 0, 0, 0]),
             anmf(0, 0, 4, 4, 50, &vp8l(4, 4, &[red; 16].concat())),
             anmf(2, 2, 2, 2, 70, &vp8l(2, 2, &pixels)),
+        ]),
+    ));
+    // Its frame's faintest pixels stay as they are over a clear canvas.
+    seeds.push((
+        "webp-faint",
+        webp_file(&[
+            vp8x(0x10 | 0x02, 2, 2),
+            riff_chunk(*b"ANIM", &[0, 0, 0, 0, 0, 0]),
+            anmf(0, 0, 2, 2, 50, &vp8l(2, 2, &[[255, 255, 255, 1]; 4].concat())),
         ]),
     ));
     // An animated GIF with each disposal, a frame reaching past the canvas.
@@ -654,6 +665,10 @@ fn main() {
 
     put("fatmap-locate", "volume", &fat_volume());
 
+    for (name, input) in phone::seeds() {
+        put("phone-device", name, &input);
+    }
+
     put("startup-image", "image", &startup_image());
     put("startup-image", "sbat", SBAT.as_bytes());
     let start = cmdline::slot_start(&SlotStart {
@@ -861,6 +876,9 @@ fn main() {
         &seed(&[functions, "n=i9223372036854775807", "count=finf"]),
     );
     put("fluent-args", "broken-file", &seed(&["m = { $count -> [one] x\n  .a = {", "count=i2"]));
+    // An escape cut off by a letter of two bytes, and one of three.
+    let cut = "m = { \"\\u00é\" }\n    .a = { \"\\U01F€\" }\n";
+    put("fluent-args", "cut-escape", cut.as_bytes());
     put("fluent-args", "no-arguments", b"m = Hello\n");
 
     for (name, written) in [
@@ -948,9 +966,20 @@ fn main() {
     let answer = Openers {
         kind: "text/markdown".into(),
         words: "Markdown document".into(),
-        apps: [opener].into(),
+        apps: [opener.clone()].into(),
     };
     let same = Openers { kind: "text/plain".into(), words: "Text".into(), ..answer.clone() };
+    let other = Opener { name: "Other".into(), ..opener };
+    let again = Openers { apps: [other].into(), ..answer.clone() };
+    let third = Openers { apps: again.apps.clone(), ..same.clone() };
+    // Each is written by itself, for the third's apps to be said in full.
+    let mut twice = Vec::new();
+    for kind in [answer.clone(), again, third] {
+        twice.extend(openers::write(&[kind]));
+        twice.truncate(twice.len() - "end\n".len());
+    }
+    twice.extend(b"end\n");
+    put("file-opens", "answer-twice", &twice);
     put("file-opens", "answer", &openers::write(&[answer, same]));
 
     file_manager();
@@ -1019,6 +1048,29 @@ fn main() {
         put("notification-lines", name, lines);
     }
 
+    // ws-discovery: a ProbeMatches answering the target's probe, and a
+    // computer's description.
+    for (name, text) in [
+        (
+            "probe-matches",
+            "<s:Envelope><s:Header><a:RelatesTo>urn:uuid:11111111-2222-4333-8444-555555555555\
+             </a:RelatesTo></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch>\
+             <a:EndpointReference><a:Address>urn:uuid:1234</a:Address></a:EndpointReference>\
+             <d:Types>wsdp:Device pub:Computer</d:Types>\
+             <d:XAddrs>http://192.168.1.5:5357/1234</d:XAddrs></d:ProbeMatch>\
+             </d:ProbeMatches></s:Body></s:Envelope>",
+        ),
+        (
+            "description",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml\r\n\r\n<s:Envelope><s:Body>\
+             <wsdp:Host><wsdp:Types>pub:Computer</wsdp:Types>\
+             <pub:Computer>DESKTOP-4F/Workgroup:WORKGROUP</pub:Computer></wsdp:Host>\
+             </s:Body></s:Envelope>",
+        ),
+    ] {
+        put("ws-discovery", name, text.as_bytes());
+    }
+
     // dukui-text-edit: a flags byte, a text of pieces, then intents, each
     // a byte naming it and the bytes of its arguments (see the target).
     for (name, seed) in [
@@ -1026,6 +1078,14 @@ fn main() {
         (
             "bidi-wrapped",
             &[3, 40, 8, 6, 7, 8, 9, 10, 11, 12, 10, 11, 1, 0, 10, 12, 0, 0, 10, 11, 2, 1][..],
+        ),
+        // A mark, a space and a mark in one cluster, which a line's end parts.
+        (
+            "space-between-marks",
+            &[
+                3, 40, 8, 6, 247, 12, 2, 109, 111, 114, 116, 1, 255, 255, 255, 5, 0, 0, 0, 10, 11,
+                2, 109, 111, 114, 116, 1,
+            ][..],
         ),
         ("emoji-backspace", &[0, 5, 13, 14, 15, 16, 16, 0, 5, 0, 0, 5, 0, 0, 6, 1][..]),
         ("composing", &[4, 2, 0, 0, 0, 4, 2, 21, 21, 0, 0, 3, 1, 21, 0, 4, 0, 0, 0][..]),

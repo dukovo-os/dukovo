@@ -51,6 +51,8 @@ pub struct Astray {
     pub why: Text,
     /// A folder that may have been meant.
     pub near: Option<Box<Near>>,
+    /// Whether it is on another computer, which is to be connected to.
+    pub is_elsewhere: bool,
 }
 
 impl Astray {
@@ -63,7 +65,7 @@ impl Astray {
 
 impl From<Text> for Astray {
     fn from(why: Text) -> Astray {
-        Astray { why, near: None }
+        Astray { why, near: None, is_elsewhere: false }
     }
 }
 
@@ -107,7 +109,7 @@ pub struct Ground {
     /// The name of this computer.
     pub computer: String,
     /// What the places without a path are called.
-    pub words: [(String, Where); 3],
+    pub words: [(String, Where); 5],
     /// The person's language, for names without regard to capitals.
     pub language: Language,
     /// Whether hidden folders are offered.
@@ -138,26 +140,27 @@ impl Ground {
     pub fn read(&self, typed: &str) -> Reading {
         let here =
             Here { home: self.places.home(), folder: &self.folder, computer: &self.computer };
-        let [computer, trash, recent] = &self.words;
-        let own = [
-            (&*computer.0, Where::Computer),
-            (&*trash.0, Where::Trash),
-            (&*recent.0, Where::Recent),
-            // Whatever the language, for one who learned it elsewhere.
+        let words = self.words.iter().map(|(words, place)| (&**words, place.clone()));
+        // Whatever the language, for one who learned it elsewhere.
+        let plain = [
             ("computer", Where::Computer),
             ("trash", Where::Trash),
             ("recent", Where::Recent),
+            ("network", Where::Network),
         ];
+        let own: Vec<_> = words.chain(plain).collect();
         read(typed, here, &own)
     }
 }
 
 /// What the places without a path are called, by how `words` says a text.
-pub fn own_words(words: impl Fn(&Text) -> String) -> [(String, Where); 3] {
+pub fn own_words(words: impl Fn(&Text) -> String) -> [(String, Where); 5] {
     [
         (words(&places::computer()), Where::Computer),
         (words(&places::trash()), Where::Trash),
         (words(&places::recent()), Where::Recent),
+        (words(&places::shared()), Where::Shared),
+        (words(&places::network()), Where::Network),
     ]
 }
 
@@ -169,8 +172,12 @@ pub fn written(place: &Where, words: impl Fn(&Text) -> String) -> String {
         Where::Computer => words(&places::computer()),
         Where::Trash => words(&places::trash()),
         Where::Recent => words(&places::recent()),
+        Where::Shared => words(&places::shared()),
+        Where::Network => words(&places::network()),
         Where::Search(search) => search.folder.clone(),
         Where::Earlier(was) => was.now(),
+        // The phone's folder is the nearest that has a path.
+        Where::Photos(path) => path.clone(),
     }
 }
 
@@ -237,11 +244,14 @@ fn in_its_folder(path: &str) -> Arrived {
     Arrived { at: Where::Folder(folder.to_owned()), chosen: Some(name.into()) }
 }
 
-/// The folder at which the one of another computer is attached here.
-fn attached(elsewhere: &Elsewhere) -> Result<String, Text> {
+/// The folder at which an administrator attached the one of another
+/// computer here, or else the word that it is to be connected to.
+fn attached(elsewhere: &Elsewhere) -> Result<String, Astray> {
     let mounts = sysapi::mounts::mounts().unwrap_or_default();
-    super::path::attached(elsewhere, &mounts)
-        .ok_or_else(|| t!("atlas-address-not-connected", computer = elsewhere.computer.clone()))
+    super::path::attached(elsewhere, &mounts).ok_or_else(|| {
+        let why = t!("atlas-address-not-connected", computer = elsewhere.computer.clone());
+        Astray { is_elsewhere: true, ..why.into() }
+    })
 }
 
 /// What to say of a path that is not there: the first folder on the way that
@@ -266,7 +276,7 @@ fn missing(path: &str, ground: &Ground) -> Astray {
     let question = t!("atlas-address-near", near = called.clone());
     let said = t!("atlas-address-near-said", name = name, folder = folder, near = called);
     let at = Where::Folder(join(above, &near));
-    Astray { why, near: Some(Box::new(Near { question, said, at })) }
+    Astray { why, near: Some(Box::new(Near { question, said, at })), is_elsewhere: false }
 }
 
 /// The one of `names` that `typed` was most likely meant to be: one it is a

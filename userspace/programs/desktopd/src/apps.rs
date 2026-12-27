@@ -302,6 +302,7 @@ mod tests {
             task_arguments: std::collections::BTreeMap::new(),
             pages: Vec::new(),
             links: None,
+            app: None,
         }
     }
 

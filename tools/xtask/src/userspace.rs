@@ -168,6 +168,8 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/nfs", "nfs"),
     ("system/commands/nfsd", "nfsd"),
     ("system/commands/nukesh", "nukesh"),
+    ("system/commands/phone-files", "phone-files"),
+    ("system/commands/remote-files", "remote-files"),
     ("system/commands/screen-check", "screen-check"),
     ("system/commands/sessiond", "sessiond"),
     ("system/commands/settings", "settings"),
@@ -844,7 +846,9 @@ pub const HOST_TESTED: &[&str] = &[
     "nfsd",
     "notifications",
     "nukesh",
+    "phone-files",
     "reading",
+    "remote-files",
     "rubble",
     "screen-check",
     "screen-colors",
@@ -854,6 +858,7 @@ pub const HOST_TESTED: &[&str] = &[
     "sessiond",
     "settings",
     "settings-file",
+    "sftp",
     "slots",
     "smb",
     "smbd",
@@ -1128,6 +1133,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, POINTERS, POINTERS_DIR, &[], &mut files)?;
     install_tree(ctx, ICONS, ICONS_DIR, &[], &mut files)?;
     install_tree(ctx, ACTIONS, ACTIONS_DIR, &[], &mut files)?;
+    crate::bundles::system::install(ctx, &mut files)?;
     install_admin(ctx, &mut files)?;
     files.extend(dukovo_catalog(ctx)?);
     files.push(os_release(ctx)?);

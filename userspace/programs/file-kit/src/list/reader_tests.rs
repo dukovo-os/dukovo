@@ -21,9 +21,8 @@ use tokio::runtime::Runtime;
 
 use super::item::{Inside, Item, May, There, What};
 use super::line::{self, Line};
-use super::news::{Change, News, Told};
+use super::news::{About, Change, News, Told};
 use super::{AT_ONCE, Phase, Source};
-use crate::drives::Room;
 use crate::kinds::Kind;
 use crate::names::Name;
 use crate::order::{Column, Order};
@@ -44,7 +43,7 @@ struct Window {
     inside: BTreeMap<String, Inside>,
     phases: Vec<Phase>,
     facts: Vec<(usize, usize)>,
-    about: Option<(May, Option<Room>)>,
+    about: Option<About>,
 }
 
 impl Window {
@@ -118,7 +117,7 @@ impl Window {
             }
             Told::Phase(phase) => self.phases.push(phase.clone()),
             Told::Facts(there, of) => self.facts.push((*there, *of)),
-            Told::About(may, room) => self.about = Some((*may, *room)),
+            Told::About(about) => self.about = Some(*about),
             Told::Search(_) => {}
         }
     }
@@ -157,8 +156,8 @@ fn a_small_folder_comes_in_one_piece_with_its_facts() {
     assert!(notes.facts.as_ref().unwrap().seen.is_some());
     assert!(window.rows[".profile"].hidden);
     assert_eq!(window.rows["photos"].kind, Kind::Folder);
-    let (may, room) = window.about.expect("the folder itself was looked at");
-    assert_eq!(may, May { open: true, change: true });
+    let About { may, room, is_far } = window.about.expect("the folder itself was looked at");
+    assert_eq!((may, is_far), (May { open: true, change: true }, false));
     assert!(room.unwrap().total >= room.unwrap().free);
 }
 
@@ -517,8 +516,15 @@ fn the_trash_is_what_docd_says_with_the_names_things_had() {
     assert_eq!(window.rows["/nowhere/files/b"].size(), Some(7), "and docd says how large it is");
     // Something was put back: docd says that another act is the last, and
     // is asked again.
-    let doing =
-        Doing { id: 2, act: Act::PutBack, count: 1, first: "b".into(), from: None, to: None };
+    let doing = Doing {
+        id: 2,
+        act: Act::PutBack,
+        count: 1,
+        first: "b".into(),
+        from: None,
+        to: None,
+        client: None,
+    };
     played.answer(back, Answer::Back(Box::new(Back { undo: Some(doing), redo: None })));
     let trash = played.asked_for(&Ask::Trash);
     let rows = vec![trashed(&at, Some("/users/dana/a.txt"))];

@@ -77,7 +77,21 @@ The pictures of files on the drive that holds the system are kept in
 _/system/state/files/NUMBER/pictures_, at most 512 MB, and the ones that were not
 used for the longest time go first. *pictures* of *files.json*(5) says which
 drives' files get them; *settings*(1) says how much room they take, on the page
-*Storage*, and clears them.
+*Storage*, and clears them. A photo on a phone or a camera has a small picture
+there already: docd asks *phone-files*(8) for that and does not keep it.
+
+# SHARED FOLDERS
+
+What is put into a folder that has a default access list, as one that is shared
+in Atlas has, gets the rights of that list, whether it is copied, moved or
+unpacked. What moves within such a folder keeps its own, and so does what moves
+out to a folder that has none (ADR 1264).
+
+After each job that gave rights, or moved or deleted folders, docd tells
+*authd*(8) which folders of the person's name other people in their access
+lists, or groups that those people are in, and so it does at its start. Those
+people find them under *Shared with me* in Atlas. A folder in one that is shared with the same people is not listed
+beside it, and what is on a drive that is not plugged in stays listed.
 
 # UNDO
 
@@ -91,7 +105,8 @@ administrator again.
 
 Files are thrown away as freedesktop.org lays it out: into
 _~/.local/share/Trash_, and on other drives into _.Trash-NUMBER_ at their
-top. Once a day docd deletes what has been there for as many days as
+top. What was in _/shared_ goes into _.Trash-NUMBER_ there, which *authd*(8)
+makes for each person, so that a file stays its owner's. Once a day docd deletes what has been there for as many days as
 *trash.days* of *files.json*(5) says, 30 as built. The days count from when
 docd first saw a file there, at its daily look or when the Trash was opened,
 and only by a clock that *timed*(8) has set.
@@ -119,6 +134,11 @@ _~/.local/state/files/recent.json_
 
 _/system/state/files/NUMBER/pictures/_
 	The small pictures of files.
+
+_~/.local/state/files/ledgers/photos_
+	The photos that were brought in from phones and cameras, a line for each,
+	so that none is offered as new again, also after it was renamed, deleted
+	or taken back. Without the file every photo is new.
 
 # EXIT STATUS
 

@@ -50,7 +50,7 @@ use crate::bundles::folder::{Dir, fd_stat, same};
 use crate::bundles::history::{Event, What};
 use crate::bundles::minisign::PublicKey;
 use crate::bundles::protocol::{
-    Answer, DevelopKey, DevelopedIn, Develops, Flags, Listed, Offering,
+    Answer, AppFrom, DevelopKey, DevelopedIn, Develops, Flags, Listed, Offering,
 };
 use crate::bundles::registry::{Installed, Place, Registry, Trust, base_id};
 use crate::bundles::{run, services, sheet};
@@ -721,7 +721,8 @@ fn released_as(manifest: &Manifest, id: &str) -> bool {
 pub(super) fn offered(shared: &Shared, uid: u32) -> Vec<Offering> {
     let one = |(one, _): (Developed, Manifest)| {
         let Developed { app, path } = one;
-        Offering { id: app.id, version: app.version, key: app.key, dukovo: false, folder: path }
+        let from = AppFrom::Other(app.key);
+        Offering { id: app.id, version: app.version, from, folder: path }
     };
     with_manifests(shared, uid).into_iter().map(one).collect()
 }

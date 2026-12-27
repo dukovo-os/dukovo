@@ -209,7 +209,11 @@ pub fn remove_for_everyone(elevate: &Path, bundle: &str) -> Result<(), Text> {
 }
 
 /// Runs `command`, for which an administrator is asked, to its end.
-pub(crate) fn as_administrator(mut command: Command) -> Result<(), Text> {
+///
+/// # Errors
+///
+/// Why it was not done, in the command's own last words.
+pub fn as_administrator(mut command: Command) -> Result<(), Text> {
     let done = command.stdin(Stdio::null()).output();
     let done = done.map_err(|why| t!("uninstall-not-asked", why = why.to_string()))?;
     if done.status.success() {

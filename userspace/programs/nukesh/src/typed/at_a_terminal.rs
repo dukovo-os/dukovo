@@ -71,6 +71,11 @@ fn a_typed_line_whose_input_output_or_errors_exec_sent_elsewhere_is_not_held() {
     play("output elsewhere since the start");
 }
 
+#[test]
+fn lines_typed_while_a_command_runs_are_read_one_after_the_other() {
+    play("ahead");
+}
+
 /// A pseudo-terminal of a usual size.
 fn pty() -> Pty {
     terminal::open_pty(Some(WindowSize { rows: 24, cols: 80, ..WindowSize::default() })).unwrap()
@@ -97,21 +102,9 @@ fn type_line(
     let mut entered = false;
     while !read.load(Ordering::SeqCst) {
         if Instant::now() > until {
-            let why =
-                format!("not read: {:?}, {:?}\n", keys.line(), String::from_utf8_lossy(&seen));
-            let _ = sys::write_all(harness, why.as_bytes());
-            sys::exit_now(1);
+            give_up(harness, &format!("{:?}, {:?}", keys.line(), String::from_utf8_lossy(&seen)));
         }
-        if sysapi::poll::wait_readable(drawn, Duration::from_millis(5)).unwrap() {
-            let mut some = [0; 512];
-            let count = fd::read(drawn, &mut some).unwrap();
-            // The editor asks where the cursor is, and reads the answer
-            // where it reads its keys.
-            if some[..count].windows(4).any(|asked| asked == b"\x1b[6n") {
-                fd::write(at.0, b"\x1b[1;1R").unwrap();
-            }
-            seen.extend_from_slice(&some[..count]);
-        }
+        take_in(drawn, at.0, &mut seen);
         let shown = seen.windows(PROMPT.len()).any(|text| text == PROMPT.as_bytes());
         let taken = !keys.line().undrawn && keys.line().text.len() == typed;
         if !shown || !taken {
@@ -138,6 +131,49 @@ fn type_line(
     }
 }
 
+/// Adds what is drawn on `drawn` to `seen`. The editor asks there where the
+/// cursor is, and reads the answer where it reads its keys, at `keys`.
+fn take_in(drawn: &OwnedFd, keys: &OwnedFd, seen: &mut Vec<u8>) {
+    if sysapi::poll::wait_readable(drawn, Duration::from_millis(5)).unwrap() {
+        let mut some = [0; 512];
+        let count = fd::read(drawn, &mut some).unwrap();
+        if some[..count].windows(4).any(|asked| asked == b"\x1b[6n") {
+            fd::write(keys, b"\x1b[1;1R").unwrap();
+        }
+        seen.extend_from_slice(&some[..count]);
+    }
+}
+
+/// Ends the process, whose editor would wait on for a line. `harness` hears
+/// `why`.
+fn give_up(harness: i32, why: &str) -> ! {
+    let _ = sys::write_all(harness, format!("not read: {why}\n").as_bytes());
+    sys::exit_now(1)
+}
+
+/// Reads two lines that were typed at `own` before the first is read, where
+/// the terminal makes lines of what is typed, as it does while a command
+/// runs.
+fn read_ahead(editor: &mut Editor, own: &OwnedFd, harness: i32) -> [Input; 2] {
+    fd::write(own, b"one\rtwo\r").unwrap();
+    let read = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let until = Instant::now() + Duration::from_secs(20);
+            let mut seen = Vec::new();
+            while !read.load(Ordering::SeqCst) {
+                if Instant::now() > until {
+                    give_up(harness, &String::from_utf8_lossy(&seen));
+                }
+                take_in(own, own, &mut seen);
+            }
+        });
+        let lines = [editor.read_command(), editor.read_command()];
+        read.store(true, Ordering::SeqCst);
+        lines
+    })
+}
+
 /// The hold of the line `text` that the person typed, as `shell` runs it.
 fn held_for(shell: &mut Shell, text: &str) -> Option<Hold> {
     let complete = Parser::new(text, "test".into(), 1, shell.parse_options())
@@ -156,6 +192,15 @@ fn held_for(shell: &mut Shell, text: &str) -> Option<Hold> {
 /// Runs `text` in `shell`, as a startup file's line is.
 fn run(shell: &mut Shell, text: &str) {
     assert!(matches!(shell.run_text(text, "test".into(), None), Ok(0)), "{text}");
+}
+
+/// Puts the harness's own descriptors back.
+fn give_back(harness: [i32; 3], own: Pty) {
+    for (number, harness) in harness.into_iter().enumerate() {
+        sys::dup2(harness, i32::try_from(number).unwrap()).unwrap();
+    }
+    // The end of the master would hang up the process, whose terminal it is.
+    std::mem::forget(own);
 }
 
 #[test]
@@ -209,6 +254,13 @@ fn the_shell() {
     let shell = Rc::new(RefCell::new(shell));
     let mut editor = Editor::new(shell.clone());
     let keys = editor.keys();
+    if part == "ahead" {
+        let [one, two] = read_ahead(&mut editor, &own.master, harness[2]);
+        give_back(harness, own);
+        assert!(matches!(one, Input::Command(line) if line == "one"));
+        assert!(matches!(two, Input::Command(line) if line == "two"));
+        return;
+    }
     let read = AtomicBool::new(false);
     let input = std::thread::scope(|scope| {
         scope.spawn(|| type_line(drawn, at, &keys, &read, harness[2], then));
@@ -224,11 +276,7 @@ fn the_shell() {
         _ => {}
     }
     let held = held_for(&mut shell, TYPED).is_some();
-    for (number, harness) in harness.into_iter().enumerate() {
-        sys::dup2(harness, i32::try_from(number).unwrap()).unwrap();
-    }
-    // The end of the master would hang up the process, whose terminal it is.
-    std::mem::forget(own);
+    give_back(harness, own);
     assert!(matches!(input, Input::Command(line) if line == TYPED));
     let typed = part == "own terminal" || part.contains("elsewhere");
     assert_eq!(editor.typed(), typed, "typed");

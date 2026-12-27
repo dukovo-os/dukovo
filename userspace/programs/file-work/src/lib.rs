@@ -21,11 +21,18 @@ pub mod archive;
 pub mod ask;
 pub mod drives;
 pub mod inside;
+pub mod ledger;
 pub mod lines;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod mounts;
 pub mod names;
+pub mod network;
+pub mod phones;
 pub mod places;
 pub mod plan;
 pub mod said;
+pub mod served;
+pub mod shared;
 pub mod snapshots;
 #[cfg(all(any(target_os = "linux", target_os = "radix"), feature = "testing"))]
 pub mod testing;

@@ -12,16 +12,24 @@
 //! on the item under the pointer and on those selected, and on every item
 //! once a finger has touched the collection, which has no other way to
 //! select many. The reader hears whether an item is selected without them.
+//!
+//! Where check boxes alone select (`Selecting::by_check_boxes`), all items
+//! have theirs at any time, and [`ListWidget::by_checks`] turns what a press
+//! or a key asks of the selection elsewhere into what it does there.
+
+use std::ops::Range;
 
 use crate::controls::{CHECK_BOX, paint_check_box};
+use crate::element::Act;
 use crate::layout::{Point, Rect, Size};
 use crate::render::Painter;
 use crate::widget::PaintCx;
 use crate::window_tree::env::Direction;
 
+use super::choice::{Choice, Join};
 use super::entries::Entry;
 use super::selecting::CheckBoxes;
-use super::source::Selects;
+use super::source::{Gesture, Selects, Snapshot};
 use super::widget::ListWidget;
 
 /// The room that a row leaves at its start for its check box.
@@ -42,9 +50,55 @@ impl ListWidget {
         let has = match self.source.selecting().check_boxes {
             CheckBoxes::None => false,
             CheckBoxes::ForFingers => self.fingers,
-            CheckBoxes::Shown => true,
+            CheckBoxes::Shown | CheckBoxes::Alone => true,
         };
         has && self.source.selects() == Selects::Many
+    }
+
+    /// Whether the check boxes alone change the selection.
+    pub(super) fn checks_alone(&self) -> bool {
+        self.source.selecting().check_boxes == CheckBoxes::Alone
+            && self.source.selects() == Selects::Many
+    }
+
+    /// The change that `gesture` makes where check boxes alone select, if it
+    /// makes one.
+    pub(super) fn by_checks(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {
+        match gesture {
+            // The arrows, a secondary press and one on the empty part.
+            Gesture::Only(_) | Gesture::Nothing => None,
+            Gesture::Extend(index) => {
+                let anchor = self.source.anchor(snapshot).unwrap_or(index);
+                let is_in = self.source.item_selected(snapshot, anchor);
+                let items = anchor.min(index)..anchor.max(index) + 1;
+                self.check(snapshot, &items, is_in, anchor)
+            }
+            _ => self.source.select(snapshot, gesture),
+        }
+    }
+
+    /// Puts `items` in the selection, or takes them out if all are in.
+    pub(super) fn check_section(&self, snapshot: &Snapshot, items: &Range<usize>) -> Option<Act> {
+        let mut each = items.clone();
+        let puts_in = each.any(|item| !self.source.item_selected(snapshot, item));
+        self.check(snapshot, items, puts_in, items.start)
+    }
+
+    fn check(
+        &self,
+        snapshot: &Snapshot,
+        items: &Range<usize>,
+        puts_in: bool,
+        anchor: usize,
+    ) -> Option<Act> {
+        let before = self.source.selection()?;
+        let join = if puts_in { Join::Add } else { Join::Without };
+        let choice = Choice {
+            items: std::slice::from_ref(items),
+            beside: Some((&*before, join)),
+            anchor: Some(anchor),
+        };
+        self.source.choose(snapshot, &choice)
     }
 
     /// The room that each row leaves at its start for its check box.
@@ -60,15 +114,19 @@ impl ListWidget {
         }
     }
 
-    /// Whether the check boxes are over the corners of a grid's cells.
-    fn checks_in_corners(&self) -> bool {
-        self.source.grid().is_some_and(|grid| !grid.shape().cells_fill())
+    /// Whether the check boxes are over the corners of the cells of a grid's
+    /// row `row`.
+    fn checks_in_corners(&self, row: usize) -> bool {
+        match (self.source.grid(), &self.snapshot) {
+            (Some(grid), Some(snapshot)) => !grid.cells_fill(snapshot, row),
+            _ => false,
+        }
     }
 
-    /// Where a press is on the check box of the item whose place is `item`:
-    /// all of the room at its start, or its corner.
-    fn check_place(&self, item: Rect) -> Rect {
-        let size = if self.checks_in_corners() {
+    /// Where a press is on the check box of the item whose place in the row
+    /// `row` is `item`: all of the room at its start, or its corner.
+    fn check_place(&self, row: usize, item: Rect) -> Rect {
+        let size = if self.checks_in_corners(row) {
             Size::new(CORNER_PLACE, CORNER_PLACE)
         } else {
             Size::new(CHECK_ROOM, item.height())
@@ -86,7 +144,7 @@ impl ListWidget {
         self.has_checks()
             && self
                 .item_place(row, self.cell)
-                .is_some_and(|item| self.check_place(item).contains(point))
+                .is_some_and(|item| self.check_place(row, item).contains(point))
     }
 
     /// Draws the check boxes of the row or the cells that the child `child`
@@ -110,12 +168,12 @@ impl ListWidget {
             let item = self.source.item_of(snapshot, *row, cell);
             let chosen = self.source.item_selected(snapshot, item);
             let hovered = self.hovered == Some((Entry::Item(*row), cell));
-            if !(chosen || hovered || self.fingers) {
+            if !(chosen || hovered || self.fingers || self.checks_alone()) {
                 continue;
             }
-            let room = self.check_place(self.cell_place(place, cell));
+            let room = self.check_place(*row, self.cell_place(place, *row, cell));
             let side = CHECK_BOX;
-            let (down, from_start) = if self.checks_in_corners() {
+            let (down, from_start) = if self.checks_in_corners(*row) {
                 (CORNER, CORNER)
             } else {
                 (((room.height() - side) / 2.0).round(), BEFORE)

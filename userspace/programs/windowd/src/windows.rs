@@ -77,7 +77,7 @@ use shape::Lead;
 use work::Reserved;
 use zones::{Divider, Fills, Outer, Side, Splits, Zone};
 
-use crate::clients::{self, Kind, Peer};
+use crate::clients::{self, Peer};
 use crate::look::Dress;
 use crate::picture::{On, Picture};
 use crate::plates::Plate;
@@ -1213,15 +1213,13 @@ impl Windows {
         self.by_use().into_iter().find(shows).map(|framed| framed.window.clone())
     }
 
-    /// Whether `window` is of an app that was started quietly and none of
-    /// whose windows the person has used: it opens behind.
-    pub fn opens_behind(&self, window: &Window) -> bool {
+    /// Whether the person has used a window of the program of `window`.
+    pub fn is_of_used(&self, window: &Window) -> bool {
         let client = |window: &Window| Resource::client(&*window.wl_surface()?);
         let Some(its) = client(window) else { return false };
-        let Kind::App(app) = &Peer::of(&its).who.kind else { return false };
         let used =
             |framed: &Framed| framed.used > 0 && client(&framed.window).as_ref() == Some(&its);
-        app.quiet && !self.framed.iter().any(used)
+        self.framed.iter().any(used)
     }
 
     /// `window`, and the windows it is a dialog of, the nearest first.

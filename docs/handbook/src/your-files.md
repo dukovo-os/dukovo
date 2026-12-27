@@ -187,6 +187,63 @@ When a drive is nearly full, choose it in **This computer** and press **See
 what uses space**: its folders show with the largest first. **Largest files**
 above them then lists the files in all of them, the largest first.
 
+## Phones and cameras
+
+A phone or camera that you connect by its cable shows in the sidebar under
+**This computer**. A phone has to be unlocked, and asks on its own screen:
+choose **File transfer** on an Android phone, **Allow** or **Trust** on an
+iPhone. Then **Bring in photos** shows the pictures that are not here yet and
+copies the ones you want into your Pictures, in a folder for each day or
+month. Once you ticked it, each is deleted from the phone after its copy was
+checked.
+
+An Android phone, a camera or a music player opens as a folder too, so you
+can copy to it and from it. Press **Disconnect** before you pull out the
+cable. **Settings > Devices > Drives and phones** says what happens when one
+is plugged in.
+
+## Other computers
+
+**Network** in the sidebar shows the computers that share files. Open one,
+type the name and the password that you have there, and its folders are
+folders like any other, in the Terminal too: `/network/nas/media` is the
+folder media on the computer nas.
+
+**Connect to a computer...** in its menu takes an address, for a computer
+that does not show by itself: `\\nas\media` or `smb://nas/media` for one that
+shares files as Windows does, `nfs://nas/media` for NFS, and
+`sftp://dana@nas` for one that you sign in to over SSH. A computer that you
+meet for the first time over SSH shows its key. Compare it with the one that
+the computer itself shows, and connect only if both are the same. **Open in
+Terminal** in the menu of such a computer signs you in there.
+
+A place that you keep is in the sidebar from then on, connects when you open
+it, and shows only to you. Its password is in your keyring if you had it kept
+there. When the other computer is off, Atlas says so and does not wait for
+it.
+
+## Sharing a folder
+
+Choose a folder of yours and press **Share**.
+
+**With people of this computer** lets the persons and groups you name see
+what is in it, or change it too. They find it under **Shared with me**.
+**Take away** ends it for one of them.
+
+**With computers on this network** asks for an administrator and shares it
+with other computers. Whoever opens it there signs in with their name on
+this computer and a **sharing password**, which is another one than that
+for signing in here: set yours once with **Set your sharing password...**.
+The sheet shows the address that others type. The firewall lets in only the
+network that this computer is on.
+
+For what belongs to nobody in particular there is **For everyone** in the
+sidebar, once the computer has more than one person's account. Everyone here
+can add to it, change what is there and delete it.
+
+**Settings > Network > Shared folders** lists all that you share and every
+place you keep on other computers.
+
 ## Opening files with apps
 
 A double click opens a file with the app that is chosen for its kind. Until you
@@ -261,6 +318,13 @@ keyboard, **Shift+F10**.
   file over 4 GB. Atlas says which it is.
 - **A drive cannot be ejected.** Something still has a file on it open.
   Atlas names the program; close it there and eject again.
+- **A computer lets only administrators in by NFS.** Many NFS servers do, as
+  long as `insecure` is not among the options of the folder there. An
+  administrator connects this computer to it for everyone with `nfs mount`
+  (nfs(1)).
+- **A computer shows another key than before.** It may be another one that
+  pretends to be it. If it was set up anew, take the line that Atlas names out
+  of the file `.ssh/known_hosts` in your home and connect again.
 - **You may not look into a folder.** It belongs to another person. If you
   are an administrator, press **Look as administrator** and give your
   password. You can then see what is in it for five minutes, or until you

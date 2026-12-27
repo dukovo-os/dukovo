@@ -21,6 +21,7 @@ go-to-page = Go to page
 group-system = System
 group-personalize = Personalize
 group-devices = Devices
+group-network = Network
 group-apps = Apps
 group-search = Search
 group-date-and-time = Date and time
@@ -355,6 +356,76 @@ earlier-ask = How long are copies of earlier versions kept?
 earlier-ask-line = The latest day keeps one of each hour, the latest week one of each day, and the time before that one of each week. Copies that are older are deleted, for everyone on this computer.
 earlier-keep = For { $time }
 earlier-so-now = They are kept so long now
+
+## Drives and phones
+
+drives = Drives and phones
+drives-words = usb stick disk card reader camera phone photos disc dvd cd autoplay automount removable media eject everyone
+plugged = When I plug something in
+plugged-stick = Sticks and drives
+plugged-phone = Phones and cameras
+plugged-disc = Discs
+plugged-notice = Show the notice
+plugged-open = Open it in Atlas
+plugged-photos = Bring in its photos
+plugged-nothing = Do nothing
+plugged-or = Or open it in Atlas, bring in its photos, or do nothing.
+drives-never = Nothing on a drive or phone ever runs by itself. This cannot be turned off.
+drives-everyone = Drives for everyone here
+drives-yours = A drive you plug in is yours alone. An administrator can open one to all people of this computer.
+drives-all-change = Everyone can change it
+drives-take-back = Take back
+drives-add = Add a drive...
+drives-none-to-add = To add a drive, plug it in first.
+drives-number = Drive { $number }
+drives-away = Not plugged in
+drives-plug-in = Plug it in to take it back
+
+## Shared folders
+
+shared = Shared folders
+shared-words = network share smb samba nfs sftp ssh windows mac connect server nas map drive people family
+shared-here = Shared from this computer
+shared-nothing = Nothing is shared from this computer
+shared-reading = Looking at what is shared
+shared-look = { $who }, can look
+shared-can-change = { $who }, can change
+shared-network = Network
+shared-share = Share a folder...
+shared-share-title = Choose a folder to share
+shared-change = Change
+shared-end = End
+shared-asks = An administrator is asked
+shared-ended = { $folder } is no longer shared
+shared-not-ended = { $folder } is still shared: { $why }
+shared-places = Places on other computers
+shared-no-places = No place on another computer is kept
+shared-connect = Connect to one...
+shared-forget = Forget
+shared-place-guest = as a guest
+shared-place-kept = as { $name }, password kept
+shared-place-asks = as { $name }, asks each time
+shared-place-asks-who = asks each time
+shared-place-key = as { $name }, with your key
+shared-place-own-key = with your key
+shared-place-nobody = without a name
+shared-forget-line = Forgetting a place also forgets its password. Nothing on the other computer changes.
+shared-not-forgotten = The place on { $computer } was not forgotten: { $why }
+shared-no-atlas = Atlas did not open: { $why }
+shared-password = Set your sharing password...
+shared-password-line = On another computer, sign in with your name, { $name }, and your sharing password.
+shared-password-title = Your sharing password
+shared-password-ask = Other computers use it with your name, { $name }, to open what is shared here. Choose another one than you sign in with.
+shared-password-now = The password you sign in with
+shared-password-new = New sharing password
+shared-password-again = The same again
+shared-password-set = Set password
+shared-password-setting = It is being set
+shared-password-empty = Type all three first
+shared-password-not-same = This is not the same as the line above
+shared-password-is-set = Your sharing password is set
+shared-password-weak = Your sharing password is set. { $warning }
+shared-password-not-set = It was not set, and nothing says why
 
 ## Power and lock
 

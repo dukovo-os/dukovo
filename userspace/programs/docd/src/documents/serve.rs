@@ -64,6 +64,12 @@ impl Files for Tree {
         std::time::Duration::ZERO
     }
 
+    fn reads_ahead(&self) -> bool {
+        // The files are here, and what another program writes to one is seen
+        // by the app at its next read.
+        false
+    }
+
     fn look_up(&mut self, _: Who, folder: u64, name: &OsStr) -> Result<FileAttr, Errno> {
         let name = name.to_str().ok_or(libc::ENOENT)?;
         self.look(folder, name).map_err(|error| number(&error))
@@ -151,11 +157,6 @@ impl Files for Tree {
         u32::try_from(data.len()).map_err(|_| libc::EINVAL)
     }
 
-    fn flush(&mut self, _: u64) -> Result<(), Errno> {
-        // Each write is the file's at once.
-        Ok(())
-    }
-
     fn sync(&mut self, handle: u64) -> Result<(), Errno> {
         Tree::sync(self, handle).map_err(|error| number(&error))
     }
@@ -169,7 +170,7 @@ impl Files for Tree {
         Tree::list(self, node).map_err(|error| number(&error))
     }
 
-    fn space(&mut self, _: Who) -> Result<Space, Errno> {
+    fn space(&mut self, _: Who, _: u64) -> Result<Space, Errno> {
         let room = self.room().map_err(|error| number(&error))?;
         Ok(Space {
             block: u32::try_from(room.f_frsize).unwrap_or(4096),

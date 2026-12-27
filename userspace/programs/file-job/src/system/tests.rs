@@ -53,6 +53,16 @@ fn a_drive_is_known_by_the_disk_that_its_partition_is_on() {
 }
 
 #[test]
+fn a_folder_on_another_computer_is_not_on_the_main_disk() {
+    let system = System;
+    for path in ["/network/nas/media/Films", "/phones/Pixel 9/DCIM"] {
+        let drive = system.drive(path);
+        assert!(drive.remote && !drive.clones && drive.is_fleeting(), "{path}: {drive:?}");
+        assert_ne!(drive.source, system.drive("/").source, "{path}");
+    }
+}
+
+#[test]
 fn a_drive_that_was_pulled_out_is_known_again_by_its_number() {
     let mounts = [mount("/", "nvme0n1p2", "btrfs"), mount("/volumes/STICK", "sdb1", "fat")];
     let stick = Drive {

@@ -31,7 +31,7 @@ use window_protocols::consent::{Answer, Rule};
 use crate::call::Calls;
 use crate::catalog::prefix::Prefixes;
 use crate::catalog::{App, Catalog, ReadFile};
-use crate::links::bundled::Waits;
+use crate::links::bundled::{Unreached, Waits};
 use crate::log::{self, By, Canceler, InApp, Record, What};
 use crate::manage;
 use crate::naming::{self, Facts, Known, Run, Unnamed};
@@ -154,7 +154,7 @@ pub enum Heard {
         /// The app.
         app: AppKey,
         /// The connection.
-        link: Result<Link, String>,
+        link: Result<Link, Unreached>,
         /// The process at its other end, as the kernel says, whose windows
         /// get the marks of clients that act in them.
         process: Option<u64>,

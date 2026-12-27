@@ -25,7 +25,7 @@ pub use column::{Column, column};
 pub use ground::{Ground, ground};
 pub use pairs::pairs;
 pub use press::{Face, Press, press};
-pub use room::room;
+pub use room::{room, used};
 pub use sign::{Sign, sign};
 pub use steps::{Folded, steps};
 pub use stops::{Stop, Stops, stops};

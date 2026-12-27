@@ -244,7 +244,7 @@ from = ["dukui/dukui/src/task/", "dukui/dukui/src/subscription", "dukui/dukui/sr
 title = "AI clients"
 at = "ai-clients"
 words = "What a client may ask an app that acts for a person, beside its commands."
-from = ["dukui/dukui/src/query.rs", "dukui/dukui/src/outbound.rs"]
+from = ["dukui/dukui/src/query.rs", "dukui/dukui/src/quoted.rs", "dukui/dukui/src/outbound.rs"]
 also = ["queries", "prompts", "QueryValue"]
 
 [[group]]

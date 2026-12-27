@@ -3,13 +3,14 @@
 
 //! Each act once, where nothing goes wrong.
 
+use acl::{Acl, Entry, NO_ID, Tag};
 use file_work::places::Keeper;
 use file_work::plan::{May, Moment, Rights, Whom};
 use file_work::trash::Info;
 
 use super::*;
 use crate::bins;
-use crate::files::Files;
+use crate::files::{Files, Lists};
 
 #[test]
 fn a_folder_is_copied_with_all_in_it_and_comes_back_off() {
@@ -144,7 +145,8 @@ fn what_cannot_be_deleted_stays_with_the_folders_it_is_in() {
         list(&model, HOME),
         ["/users/dana/old/", "/users/dana/old/theirs/", "/users/dana/old/theirs/x = x"]
     );
-    let row = Left { path: "/users/dana/old/theirs/x".into(), to: None, why: Why::Denied };
+    let row =
+        Left { path: "/users/dana/old/theirs/x".into(), to: None, why: Why::Denied, entry: None };
     assert_eq!(came.left, [row]);
 }
 
@@ -222,7 +224,12 @@ fn a_link_leads_to_the_very_path_and_fat_has_none() {
         ["/users/dana/link", "/volumes/STICK/link"].map(|to| Item::going(format!("{HOME}/a"), to));
     let came = run(&model, &plan(Act::Link), &items, Choice::LeaveOut);
     assert_eq!(list(&model, HOME), ["/users/dana/a = one", "/users/dana/link -> /users/dana/a"]);
-    let row = Left { path: items[1].path.clone(), to: items[1].to.clone(), why: Why::NoLinks };
+    let row = Left {
+        path: items[1].path.clone(),
+        to: items[1].to.clone(),
+        why: Why::NoLinks,
+        entry: None,
+    };
     assert_eq!(came.left, [row]);
     undo(&model, came.steps);
     assert_eq!(list(&model, HOME), ["/users/dana/a = one"]);
@@ -238,7 +245,10 @@ fn a_link_is_pointed_elsewhere_and_back_and_nothing_else_is() {
     let items = ["link", "a"].map(|name| Item::new(format!("{HOME}/{name}")));
     let came = run(&model, &plan(Act::Point("../b".into())), &items, Choice::LeaveOut);
     assert_eq!(list(&model, HOME), ["/users/dana/a = one", "/users/dana/link -> ../b"]);
-    assert_eq!(came.left, [Left { path: items[1].path.clone(), to: None, why: Why::Changed }]);
+    assert_eq!(
+        came.left,
+        [Left { path: items[1].path.clone(), to: None, why: Why::Changed, entry: None }]
+    );
     assert!(matches!(&came.steps[..], [Step::Pointed { to, .. }] if to == "a"));
     let back = undo(&model, came.steps);
     assert_eq!(model.now().tree(), before);
@@ -305,7 +315,7 @@ fn a_folder_is_copied_beside_itself_and_never_into_itself() {
     let inside = Item { free: true, ..Item::going(&there.path, format!("{HOME}/a/b/a")) };
     for item in [there, inside] {
         let to = item.to.clone();
-        let left = Left { path: format!("{HOME}/a"), to, why: Why::IntoItself };
+        let left = Left { path: format!("{HOME}/a"), to, why: Why::IntoItself, entry: None };
         assert_eq!(copy(item).left, [left]);
     }
     assert_eq!(list(&model, HOME), all);
@@ -345,6 +355,28 @@ fn what_is_new_gets_the_next_free_name_and_goes_while_it_is_empty() {
         "/users/dana/empty.txt = written",
     ];
     assert_eq!(list(&model, HOME), stay);
+}
+
+/// Erin's file is Erin's again when Dana, who threw it away, puts it back.
+/// Only root makes a folder in `/shared`, so Dana's Trash there is authd's
+/// work, and a file goes into it as it is and not as a copy of Dana's.
+#[test]
+fn a_file_of_somebody_else_s_comes_back_from_the_trash_as_theirs() {
+    let note = "/shared/everyone/note";
+    let mut computer = computer(1);
+    computer.attach(SHARED, "sda2", DiskKind { clones: true, ..DiskKind::default() });
+    computer.close(SHARED);
+    computer.put(note, file("note"));
+    computer.give(note, (1001, 1001), 0o664);
+    computer.put("/shared/.Trash-1000", folder());
+    let model = Model::new(computer);
+    let owner = |path: &str| model.now().facts_of(path).map(|facts| facts.owner);
+    let came = run(&model, &plan(Act::Trash), &[Item::new(note)], Choice::LeaveOut);
+    assert_eq!(came.left, []);
+    let thrown = "/shared/.Trash-1000/files/note";
+    assert_eq!((owner(note), owner(thrown)), (None, Some((1001, 1001))));
+    assert_eq!(undo(&model, came.steps).left, []);
+    assert_eq!((owner(note), owner(thrown)), (Some((1001, 1001)), None));
 }
 
 #[test]
@@ -395,7 +427,7 @@ fn what_is_put_back_goes_where_it_was_also_into_a_folder_that_is_gone() {
     assert_eq!(home, back);
     assert_eq!(list(&model, SHARED), ["/shared/c = c"]);
     assert!(model.now().look("/volumes/DISK/e").is_some());
-    assert_eq!(came.left, [Left { path: d.clone(), to: None, why: Why::Missing }]);
+    assert_eq!(came.left, [Left { path: d.clone(), to: None, why: Why::Missing, entry: None }]);
     // Nothing is left that says where what is back was; an undo throws it
     // away again, and takes the folders away that were made for it.
     let infos = |model: &Model| {
@@ -433,13 +465,135 @@ fn rights_change_inside_too_and_come_back() {
         ["/users/dana/ours", "/users/dana/ours/far/link", "/volumes/STICK/x"].map(Item::new);
     let came = run(&model, &plan(act), &items, Choice::LeaveOut);
     let now = rights(&model);
-    assert_eq!(now.each_ref().map(|(mode, _)| *mode), [0o670, 0o660, 0o670, 0o660]);
+    assert_eq!(now.each_ref().map(|(mode, _)| *mode), [0o770, 0o660, 0o770, 0o660]);
     assert!(now.iter().all(|(_, lists)| lists.access.is_some()));
     assert!(now[2].1.inherited.is_some() && now[3].1.inherited.is_none());
     let left: Vec<_> = came.left.iter().map(|left| left.path.as_str()).collect();
     assert_eq!(left, ["/users/dana/ours/far/link", "/volumes/STICK/x"]);
     let back = undo(&model, came.steps);
     assert_eq!((back.left, rights(&model)), (Vec::new(), before));
+}
+
+#[test]
+fn sharing_a_folder_opens_the_way_to_it_and_one_undo_closes_all() {
+    let lake = "/users/dana/ours";
+    let mut computer = computer(1);
+    deep(&mut computer, lake);
+    let model = Model::new(computer);
+    let modes = |model: &Model| {
+        let mode = |path| model.now().facts_of(path).unwrap().mode;
+        [HOME, lake].map(mode)
+    };
+    let before = modes(&model);
+    let to =
+        |may, inside| Rights { may: vec![(Whom::Person(1001), may)], inside, ..Rights::default() };
+    let each = [(HOME.into(), to(May::Pass, false)), (lake.into(), to(May::Read, true))];
+    let items = [Item::new(lake), Item::new(HOME)];
+    let came = run(&model, &plan(Act::Share(each.into())), &items, Choice::LeaveOut);
+    assert_eq!(came.left, []);
+    let entry = |path| {
+        let lists = model.now().lists_of(path).unwrap();
+        let list = Acl::from_value(&lists.access.unwrap()).unwrap();
+        list.get(Tag::User, 1001).map(|entry| entry.perm)
+    };
+    assert_eq!((entry(HOME), entry(lake)), (Some(1), Some(5)));
+    let back = undo(&model, came.steps);
+    assert_eq!((back.left, modes(&model)), (Vec::new(), before));
+    assert!(model.now().lists_of(HOME).unwrap().access.is_none());
+}
+
+/// A home is closed, and what is in it is open to everybody by its own
+/// rights. Whoever is let through it finds nothing there but what is theirs.
+#[test]
+fn a_folder_that_lets_somebody_through_closes_what_is_in_it() {
+    let mut computer = computer(1);
+    let modes = [
+        ("letters", 0o755, 0o750),
+        ("letters/old", 0o755, 0o755),
+        ("notes.txt", 0o644, 0o640),
+        ("ours", 0o755, 0o750),
+    ];
+    for (path, mode, _) in modes {
+        let path = format!("{HOME}/{path}");
+        computer.put(&path, if path.ends_with("txt") { file("a") } else { folder() });
+        computer.give(&path, (1000, 1000), mode);
+    }
+    computer.put(&format!("{DISK}/late"), folder());
+    computer.give(&format!("{DISK}/late"), (1000, 1000), 0o755);
+    let kims = Acl::from_mode(0o644);
+    let kims =
+        [(Tag::User, 1002, 4), (Tag::Mask, NO_ID, 0)].into_iter().fold(kims, |mut list, of| {
+            list.set(Entry { tag: of.0, id: of.1, perm: of.2 });
+            list
+        });
+    let access = Some(kims.to_value());
+    computer.give_lists(&format!("{HOME}/notes.txt"), Lists { access, inherited: None });
+    let model = Model::new(computer);
+    let before = chance::rights(&model.now());
+
+    let ours = format!("{HOME}/ours");
+    let to = |may| Rights { may: vec![(Whom::Person(1001), may)], ..Rights::default() };
+    let way = Rights { closes: true, ..to(May::Pass) };
+    let each = [(ours.clone(), to(May::Read)), (HOME.to_owned(), way)];
+    let items = [Item::new(&ours), Item::new(HOME)];
+    let came = run(&model, &plan(Act::Share(each.into())), &items, Choice::LeaveOut);
+    assert_eq!(came.left, []);
+    let mode = |path: &str| model.now().facts_of(path).unwrap().mode & 0o777;
+    for (path, _, then) in modes {
+        // With a list the middle bits are the most that those named may.
+        let kept = if path == "notes.txt" { 0o600 } else { then };
+        assert_eq!(mode(&format!("{HOME}/{path}")), kept, "{path}");
+    }
+    let list = |path: &str| model.now().lists_of(path).unwrap();
+    let access = Acl::from_value(&list(&ours).access.unwrap()).unwrap();
+    assert_eq!(access.get(Tag::User, 1001).map(|entry| entry.perm), Some(5));
+    let inherited = Acl::from_value(&list(HOME).inherited.unwrap()).unwrap();
+    assert_eq!(inherited, Acl::from_mode(0o750));
+
+    // What comes later loses the same, and no more: by a copy from another
+    // drive and by a new name on this one.
+    let shared = "/shared/late";
+    model.now().put(shared, folder());
+    model.now().give(shared, (1000, 1000), 0o755);
+    for (act, from) in [(Act::Copy, format!("{DISK}/late")), (Act::Move, shared.to_owned())] {
+        let to = format!("{HOME}/{}", if act == Act::Copy { "copied" } else { "moved" });
+        let had = mode(&from);
+        let late =
+            run(&model, &plan(act), &[Item::going(from.as_str(), to.as_str())], Choice::LeaveOut);
+        assert_eq!((late.left, mode(&to)), (vec![], 0o750), "{to}");
+        undo(&model, late.steps);
+        assert_eq!(mode(&from), had);
+    }
+
+    let back = undo(&model, came.steps);
+    assert_eq!(back.left, []);
+    model.now().take(shared);
+    assert_eq!(chance::rights(&model.now()), before);
+}
+
+/// Dana cannot change the rights of a file that Erin put into the shared
+/// folder. That file has no need of it: Erin is its owner.
+#[test]
+fn the_files_that_a_person_put_into_a_shared_folder_stay_as_they_are_when_they_leave_it() {
+    let lake = "/users/dana/ours";
+    let mut computer = computer(1);
+    deep(&mut computer, lake);
+    let model = Model::new(computer);
+    let erin = Whom::Person(1001);
+    let shared = Rights { may: vec![(erin, May::Change)], inside: true, ..Rights::default() };
+    let act = plan(Act::Rights(shared));
+    assert_eq!(run(&model, &act, &[Item::new(lake)], Choice::LeaveOut).left, []);
+    let theirs = format!("{lake}/far/b.jpg");
+    model.now().give(&theirs, (1001, 1001), 0o660);
+    let named = |path: &str| {
+        let access = model.now().lists_of(path).unwrap().access;
+        access.and_then(|list| Acl::from_value(&list)?.get(Tag::User, 1001).copied()).is_some()
+    };
+    let closed = Rights { out: vec![erin], inside: true, ..Rights::default() };
+    let came = run(&model, &plan(Act::Rights(closed)), &[Item::new(lake)], Choice::LeaveOut);
+    assert_eq!(came.left, []);
+    let far = format!("{lake}/far");
+    assert_eq!([lake, &far, &theirs].map(named), [false, false, true]);
 }
 
 /// Asks for more folders, and then for the end.
@@ -819,7 +973,7 @@ fn nothing_takes_the_place_of_what_a_program_looks_after() {
             let before = list(&model, "/shared");
             let items = [Item::going(&*from, &*to)];
             let came = run(&model, &plan(act.clone()), &items, Choice::Replace);
-            let row = Left { path: from, to: Some(to), why: Why::Kept(keeper) };
+            let row = Left { path: from, to: Some(to), why: Why::Kept(keeper), entry: None };
             assert_eq!(came.left, [row], "{act:?}");
             assert_eq!(list(&model, HOME), kept, "{act:?} {name}");
             assert_eq!(list(&model, "/shared"), before, "{act:?} {name}");
@@ -846,7 +1000,10 @@ fn rights_for_all_that_is_in_a_home_leave_its_apps_alone() {
     let change = Rights { mode: Some(0o755), inside: true, ..Rights::default() };
     let came = run(&model, &plan(Act::Rights(change)), &[Item::new(HOME)], Choice::LeaveOut);
     let apps = format!("{HOME}/applications");
-    assert_eq!(came.left, [Left { path: apps, to: None, why: Why::Kept(Keeper::App) }]);
+    assert_eq!(
+        came.left,
+        [Left { path: apps, to: None, why: Why::Kept(Keeper::App), entry: None }]
+    );
     let mode = |path: &str| model.now().facts_of(&format!("{HOME}/{path}")).unwrap().mode & 0o777;
     assert_ne!(mode("documents/letter"), 0o600);
     assert_eq!(mode("applications/game/run"), 0o600);

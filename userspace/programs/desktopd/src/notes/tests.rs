@@ -266,6 +266,10 @@ fn the_system_s_go_by_their_own_names_with_an_icon_for_each() {
     ] {
         assert_eq!(shown(&system(app)), (app.to_owned(), icon));
     }
+    // windowd's, which is of the person's account.
+    let screen =
+        Notification { user: Some(1000), desktop: true, ..system("Pictures of the screen") };
+    assert_eq!(shown(&screen), ("Pictures of the screen".to_owned(), "camera-photo"));
     let critical = Notification { urgency: Urgency::Critical, ..system("Other") };
     assert_eq!(shown(&critical).1, "dialog-warning");
     // Without a name of its own, the process it is from.

@@ -25,6 +25,7 @@ use file_work::inside::{Answer, Ask, Name, Nothing};
 use file_work::join;
 use file_work::lines::grouped;
 use file_work::said::Group;
+use file_work::split;
 use settings_file::files::{Files, When};
 use sysapi::memory::MemoryFile;
 
@@ -34,6 +35,7 @@ use crate::report::report;
 
 mod fan;
 pub mod kept;
+mod phone;
 mod smaller;
 mod source;
 #[cfg(test)]
@@ -88,6 +90,8 @@ struct Shared {
     ours: Ours,
     /// The system's settings of files, and the person's own.
     settings: (PathBuf, PathBuf),
+    /// The socket of phone-files(8).
+    phones: PathBuf,
     /// Whose files show a picture, and when that was read.
     when: Mutex<Option<(Instant, When)>>,
     refused: Mutex<HashMap<Key, Nothing>>,
@@ -145,9 +149,15 @@ impl Queue {
 
 impl Looks {
     /// Those that `workers` read, whose pictures are kept as `kept`. The
-    /// `settings` are the system's and the person's own.
+    /// `settings` are the system's and the person's own, and phone-files(8)
+    /// is at the socket `phones`.
     #[must_use]
-    pub fn new(workers: Workers, kept: Kept, settings: (PathBuf, PathBuf)) -> Looks {
+    pub fn new(
+        workers: Workers,
+        kept: Kept,
+        settings: (PathBuf, PathBuf),
+        phones: PathBuf,
+    ) -> Looks {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         let threads_most = cores.clamp(*THREADS.start(), *THREADS.end());
         // The folder itself is made only at the first picture.
@@ -158,6 +168,7 @@ impl Looks {
             kept,
             ours,
             settings,
+            phones,
             when: Mutex::default(),
             refused: Mutex::default(),
             queue: Mutex::new(queue),
@@ -330,6 +341,11 @@ impl Shared {
         let when = self.when();
         if when == When::Never {
             return Err(Nothing::NotHere);
+        }
+        if let Some((_, name)) = split(path)
+            && let Some(small) = phone::small(&self.phones, path)
+        {
+            return self.workers.picture(&small, name, side);
         }
         let source = match Source::open(path, &self.ours) {
             Err(Nothing::Unknown) => return self.folder(path, side),

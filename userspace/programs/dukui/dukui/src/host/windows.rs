@@ -704,31 +704,38 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// Opens, brings forward or closes a window as `call` asks, from a
-    /// component of the window whose root is `from`.
-    pub(super) fn carry_out(&mut self, from: InstanceId, call: WindowCall) {
+    /// component of the window whose root is `from`, or from a model.
+    pub(super) fn carry_out(&mut self, from: Option<InstanceId>, call: WindowCall) {
         match call {
             WindowCall::Open { id, make, spec, origin } => {
                 self.app.runtime.note_open_asked();
+                self.wake_quiet_for_window();
                 let root = make(&mut self.app.runtime);
-                let owner = spec.owned.then_some(from);
+                let owner = from.filter(|_| spec.owned);
                 let claim = Some(claim_of(&origin));
                 let opening = Opening { owner, claim, returning: None };
                 or_logged(self.open_window(id, root, &spec, opening));
             }
             WindowCall::Focus { id, origin } => self.bring_forward(id, claim_of(&origin)),
             WindowCall::TakeKeyboard { origin } => {
-                if let Some(id) = self.windows.iter().find(|w| w.root == from).map(|w| w.public) {
+                if let Some(id) =
+                    self.windows.iter().find(|w| Some(w.root) == from).map(|w| w.public)
+                {
                     self.bring_forward(id, claim_of(&origin));
                 }
             }
             WindowCall::Palette => {
-                if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
+                if let Some(window) =
+                    self.windows.iter_mut().find(|w| w.open && Some(w.root) == from)
+                {
                     window.enter();
                     window.open_palette(&mut self.app);
                 }
             }
             WindowCall::Close(None) => {
-                if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
+                if let Some(window) =
+                    self.windows.iter_mut().find(|w| w.open && Some(w.root) == from)
+                {
                     window.enter();
                     // The app does so by itself when a recording is played.
                     window.end(&mut self.app);

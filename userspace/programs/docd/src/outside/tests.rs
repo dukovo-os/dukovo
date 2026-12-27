@@ -96,6 +96,7 @@ impl Computer {
                 }),
                 Kept::new(self.folder.join("kept")),
                 (self.folder.join("none"), self.folder.join("none")),
+                self.folder.join("none"),
             ),
             peer: |stream| Ok((7, net::peer_user(stream)?)),
             apps: Apps { keep: |_| Ok(()), name: Box::new(|_| Ok(Some(app()))) },
@@ -213,6 +214,7 @@ fn play_authd(
                 serves = Some(stream);
             }
             AskedOfAuthd::Running(_) => stream.write_all(b"ok\n").unwrap(),
+            AskedOfAuthd::Shared(news) => panic!("nothing is shared here: {news:?}"),
             AskedOfAuthd::Bundled => panic!("no app is asked about here"),
             AskedOfAuthd::Allow { program } => {
                 assert_eq!(program, 7);
@@ -279,7 +281,7 @@ impl Program {
 
     fn does(&mut self, act: Act, items: Vec<Item>) -> End {
         let items = Items { items, more: false };
-        self.done(Ask::Do(Work { act, items, check: false }))
+        self.done(Ask::Do(Work { act, items, check: false, ledger: None, client: None }))
     }
 
     fn done(&mut self, ask: Ask) -> End {
@@ -391,6 +393,8 @@ fn an_administrator_is_asked_through_authd() {
         act: Act::Delete,
         items: Items { items: vec![Item::new(&*a)], more: false },
         check: false,
+        ledger: None,
+        client: None,
     }));
     let Answered { answer: Answer::Job(job), .. } = program.hears() else { panic!() };
     let Answer::Ended(end) = program.end(id) else { panic!() };
@@ -436,6 +440,8 @@ fn a_large_job_is_offered_again_after_a_sign_out() {
         act: Act::Copy,
         items: Items { items: vec![Item::going(&*a, &*b)], more: false },
         check: true,
+        ledger: None,
+        client: None,
     };
     let jobs = program.asks(Ask::Jobs);
     program.asks(Ask::Do(work));

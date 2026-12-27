@@ -59,6 +59,7 @@ mod cost;
 mod keys;
 mod looks;
 mod mcp_client;
+mod mcp_files;
 mod panes;
 mod screens;
 mod seeing;

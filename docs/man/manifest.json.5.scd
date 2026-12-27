@@ -813,8 +813,10 @@ fields show:
 	*anyOf*, *oneOf*, *format*, *pattern*, *description*, *$ref* to its own
 	*$defs*, and *$defs*, of which there are at most 256, none made of
 	itself; and of patterns only those of the types of
-	*dukui-commands*(5). No text in one holds a character that does not
-	show.
+	*dukui-commands*(5). An answer's schema may have *x-dukovo-quoted*,
+	which is *true*, beside the type *string*: what is there was written by
+	somebody else, and *actionsd*(8) hands it to a client as data. No text
+	in one holds a character that does not show.
 
 # EXAMPLES
 

@@ -22,15 +22,26 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use fuser::{FileAttr, FileType, TimeOrNow};
 
+mod ahead;
+mod bound;
+mod followers;
 mod kept;
+mod known;
+mod links;
 mod listing;
 mod nodes;
+mod paths;
 mod place;
 mod server;
 mod tree;
 
+pub use bound::ListingBound;
+pub use followers::Followers;
 pub use kept::Kept;
-pub use server::{Begins, serve};
+pub use known::Known;
+pub use links::Links;
+pub use paths::Paths;
+pub use server::{Begins, next_connection, serve};
 pub use tree::{PlaceId, Tree};
 
 /// Linux's number of an error, as the kernel is told it.
@@ -142,6 +153,13 @@ pub trait Files: Send {
         KEEPS
     }
 
+    /// Whether more than was asked for is read of a file that is read from
+    /// front to back, and kept for a moment. Only the way to another
+    /// computer or a phone is worth that.
+    fn reads_ahead(&self) -> bool {
+        true
+    }
+
     /// What `name` in `folder` is.
     fn look_up(&mut self, who: Who, folder: u64, name: &OsStr) -> Result<FileAttr, Errno>;
 
@@ -175,8 +193,8 @@ pub trait Files: Send {
     -> Result<(), Errno>;
 
     /// Renames `from` to `to`, each a folder and a name in it. What is at
-    /// `to` is replaced if `replace`; if not, the other side makes sure in
-    /// the same step that nothing is, or this fails with `EINVAL`.
+    /// `to` is replaced if `replace`, and otherwise stays, with `EEXIST`:
+    /// the other side looks and renames in one step, if it has such a step.
     fn rename(
         &mut self,
         who: Who,
@@ -214,26 +232,25 @@ pub trait Files: Send {
     /// Reads up to `size` bytes; fewer only at the end of the file.
     fn read(&mut self, handle: u64, offset: u64, size: u32) -> Result<Vec<u8>, Errno>;
 
-    /// Writes `data`, and says how much of it was written.
+    /// Writes `data`, and says how much of it was written. That much is
+    /// with the other side from here on, though it may last there only once
+    /// it is saved by [`Files::sync`]: the kernel tells a program nothing of
+    /// what goes wrong when it closes the file.
     fn write(&mut self, handle: u64, offset: u64, data: &[u8]) -> Result<u32, Errno>;
-
-    /// A program closed its descriptor: what it wrote is on the other side
-    /// from here on, so that an error of it is this program's to hear.
-    fn flush(&mut self, handle: u64) -> Result<(), Errno>;
 
     /// What was written lasts on the other side from here on.
     fn sync(&mut self, handle: u64) -> Result<(), Errno>;
 
-    /// The last descriptor of an open file is closed. Nobody hears of an
-    /// error. This and [`Files::forget`] never try to reach a computer that
-    /// is lost.
+    /// The open file is closed. Only the log hears of an error
+    /// ([`Tree::reports`]). This and
+    /// [`Files::forget`] never try to reach a computer that is lost.
     fn close(&mut self, handle: u64) -> Result<(), Errno>;
 
     /// What is in a folder, without `.` and `..`.
     fn list(&mut self, who: Who, node: u64) -> Result<Vec<Listed>, Errno>;
 
-    /// How much room there is.
-    fn space(&mut self, who: Who) -> Result<Space, Errno>;
+    /// How much room there is where `node` is.
+    fn space(&mut self, who: Who, node: u64) -> Result<Space, Errno>;
 
     /// Nobody asks any more: closes what is open and leaves.
     fn end(&mut self);
@@ -241,6 +258,19 @@ pub trait Files: Send {
 
 /// The longest that a call of [`Files`] waits for the other side.
 pub const ANSWER_MAX: Duration = Duration::from_secs(20);
+
+/// The longest name of a file, as the kernel takes one of a listing.
+const NAME_MAX: usize = 1024;
+
+/// Whether `name`, which another computer or a phone gave, can be the name
+/// of a file. The kernel refuses the whole listing for one that cannot.
+#[must_use]
+pub fn is_name(name: &OsStr) -> bool {
+    let bytes = name.as_encoded_bytes();
+    !matches!(bytes, b"" | b"." | b"..")
+        && bytes.len() <= NAME_MAX
+        && !bytes.iter().any(|byte| matches!(byte, b'/' | 0))
+}
 
 /// Whether `error` says that the other side is not to be reached, so that
 /// whoever waits behind the call need not try it too.

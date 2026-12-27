@@ -3,17 +3,18 @@
 
 //! The system's own launchers, a file `NAME.toml` each in [`DIR`]
 //! (launchers(5)): the keys of a launcher in a manifest, with `program` a
-//! command of the system's, `listed`, and `opens`, whose items are those of
-//! a manifest's `entries.opens`.
+//! command of the system's, `listed`, `opens`, whose items are those of a
+//! manifest's `entries.opens`, and `app`, the ID of a program that AI
+//! clients use.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
-use manifest::bundle::check_command_name;
 use manifest::bundle::launchers::Launcher as Keys;
 use manifest::bundle::opens::Opens;
+use manifest::bundle::{check_command_name, check_id};
 
 use crate::{Launcher, Task, check_launcher_id};
 
@@ -49,6 +50,9 @@ pub struct System {
     /// The scheme of the links that its pages are given as, for a program
     /// that takes a bare word for a file's name.
     pub links: Option<String>,
+    /// The ID that its program gives itself as an app, for one that AI
+    /// clients may use (ADR 1266).
+    pub app: Option<String>,
 }
 
 impl System {
@@ -165,6 +169,11 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<(System, Vec<Opens>), 
         Some(toml::Value::String(scheme)) if check_launcher_id(&scheme).is_ok() => Some(scheme),
         Some(_) => return Err("links is the scheme of the links that pages are given as".into()),
     };
+    let app = match table.remove("app") {
+        None => None,
+        Some(toml::Value::String(id)) if check_id(&id).is_ok() => Some(id),
+        Some(_) => return Err("app is the ID of its program, such as org.dukovo.atlas".into()),
+    };
     let opens = table.remove("opens").map(toml::Value::try_into::<Vec<Opens>>).transpose();
     let opens = opens.map_err(|e| format!("opens: {e}"))?.unwrap_or_default();
     for item in &opens {
@@ -216,6 +225,7 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<(System, Vec<Opens>), 
         task_arguments,
         pages,
         links,
+        app,
     };
     Ok((system, opens))
 }
@@ -397,6 +407,18 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
         for wrong in ["\"a b\"", "\"logs:\"", "1"] {
             let text = format!("{LOGS}links = {wrong}\n");
             assert!(parse("logs", &text, Path::new(DIR)).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_ai_clients_use_is_named_by_its_id_as_an_app() {
+        let app = |id: &str| {
+            let text = format!("{LOGS}app = {id}\n");
+            parse("logs", &text, Path::new(DIR)).map(|(logs, _)| logs.app)
+        };
+        assert_eq!(app("\"org.dukovo.logs\""), Ok(Some("org.dukovo.logs".into())));
+        for wrong in ["\"logs\"", "\"org.dukovo.Logs\"", "\"org.dukovo.logs/main\"", "1"] {
+            assert!(app(wrong).is_err(), "{wrong}");
         }
     }
 }

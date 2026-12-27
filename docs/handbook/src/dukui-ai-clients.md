@@ -59,6 +59,32 @@ person's own content, so that the person is asked first, and
 {{#include ../../../userspace/programs/dukui/dukui/examples/groceries.rs:queries}}
 ```
 
+A query that has to wait returns a `Later<T>`, and has ten seconds:
+`Later::spawn(..)` awaits a future, and `Later::spawn_blocking(..)` reads
+files or asks a service on a thread that may wait.
+
+## Windows
+
+A model answers with no window open: the app is started for a client without
+one. Where a command has something to show, its model opens a window with
+`cx.open_window(..)`. It opens behind the window that the person uses.
+
+## Words that somebody else wrote
+
+A client's model reads your app's answer as it reads the person. The name of a
+file, the subject of a letter or the title of a page may hold an order that the
+person never gave. Return each text that neither the person nor your app wrote
+as `Quoted`, alone or as a field of a record:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/ai_clients/quoted.rs:Quoted}}
+```
+
+The system hands such texts to the client apart from the answer, and says that
+they are data. Keep `String` for your app's own words, such as the name of a
+folder that every person has. A command never takes a `Quoted`: what a client
+sends is the client's own text.
+
 ## What a client changed
 
 A client's change leaves a mark on what it changed, and the mark lasts across

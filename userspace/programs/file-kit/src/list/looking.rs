@@ -209,7 +209,7 @@ pub(super) fn access(at: &At, name: &str, what: What, facts: &Facts) -> Access {
         shared: at
             .dir
             .xattr_at(name, acl::ACCESS)
-            .is_ok_and(|value| acl::Acl::from_value(&value).is_some_and(|acl| acl.has_named())),
+            .is_ok_and(|value| acl::Acl::from_value(&value).is_some_and(|acl| acl.lets_in())),
         downloaded: acts && origin(at, name).is_some_and(|origin| origin.asks_first()),
     }
 }

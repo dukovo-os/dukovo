@@ -12,6 +12,7 @@
 //! is listed first: what belongs to the system, what is closed to them, and
 //! what gets another name.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::mem::discriminant;
 use std::rc::Rc;
@@ -188,7 +189,7 @@ fn heading(act: &Act, things: &[&Thing], names: &Names) -> String {
         Act::Rights(_) => format!("Change who may use {what}?"),
         Act::Look => format!("Look into {what} as administrator?"),
         // No thing has one of these: they are the plan's own, or refused.
-        Act::Empty | Act::Undo | Act::Pack(_) | Act::Unpack(_) => {
+        Act::Empty | Act::Undo | Act::Pack(_) | Act::Unpack(_) | Act::Share(_) => {
             format!("Undo what was done with {what}?")
         }
     }
@@ -280,7 +281,10 @@ fn places(act: Option<&Act>, things: &[&Thing], plan: &Plan, names: &Names) -> V
         _ => None,
     });
     let rights = match (only(rights.clone().map(Some)), rights.count()) {
-        (Some(all), _) => rights_words(all, names),
+        (Some(all), _) => {
+            let folders = things.iter().all(|thing| thing.kind == Some(Kind::Folder));
+            rights_words(all, folders, names)
+        }
         (None, 0) => None,
         (None, _) => Some("Each gets the rights back that it had.".to_owned()),
     };
@@ -345,8 +349,9 @@ fn warnings(things: &[&Thing], plan: &Plan) -> Vec<String> {
     lines
 }
 
-/// What `rights` give, the most to the most people first.
-fn rights_words(rights: &Rights, names: &Names) -> Option<String> {
+/// What `rights` give, the most to the most people first. `folders` says
+/// that they are for nothing but folders, which nobody can run.
+fn rights_words(rights: &Rights, folders: bool, names: &Names) -> Option<String> {
     let named = |who: &HashMap<u32, String>, number: u32| {
         who.get(&number).map_or_else(|| format!("number {number}"), |name| clean(name, NAME_MAX))
     };
@@ -355,8 +360,9 @@ fn rights_words(rights: &Rights, names: &Names) -> Option<String> {
         for (whom, shift) in [(Whom::Others, 0), (Whom::Group, 3), (Whom::Owner, 6)] {
             let given = match mode >> shift & 0o7 {
                 bits if bits & 0o2 != 0 => May::Change,
+                bits if bits & 0o4 != 0 => May::Read,
                 0 => May::Nothing,
-                _ => May::Read,
+                _ => May::Pass,
             };
             if !may.iter().any(|(of, _)| *of == whom) {
                 may.push((whom, given));
@@ -371,12 +377,7 @@ fn rights_words(rights: &Rights, names: &Names) -> Option<String> {
             Whom::Group => 3,
             Whom::Owner => 4,
         };
-        let may = match may {
-            May::Change => 0,
-            May::Read => 1,
-            May::Nothing => 2,
-        };
-        (may, whom)
+        (Reverse(*may), whom)
     });
     let who = |whom: Whom| match whom {
         Whom::Owner => "Its owner".to_owned(),
@@ -392,6 +393,8 @@ fn rights_words(rights: &Rights, names: &Names) -> Option<String> {
         let may = match may {
             May::Change => "may change it",
             May::Read => "may open it",
+            May::Pass if folders => "may go through it, and not see what is there",
+            May::Pass => "may run it",
             May::Nothing => "may not open it",
         };
         format!("{} {may}", who(whom))

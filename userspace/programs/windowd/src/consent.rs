@@ -23,7 +23,7 @@ use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 
 use consent::Card;
-use display::screen_link::{AiRule, Behind, Opens};
+use display::screen_link::{AiRule, Behind, Launches, Opens};
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
@@ -39,6 +39,7 @@ use crate::cards::{Cards, Id, Owner, Place, Told};
 use crate::clients::{Peer, Serves};
 use crate::session_protocol::{Sessions, app_of_bundle};
 use crate::shell::Shell;
+use crate::shell_protocol::started::First;
 
 mod acting;
 pub mod service;
@@ -81,6 +82,15 @@ struct Question {
     theirs: u32,
 }
 
+/// A start that actionsd asked for, which sessiond answers.
+#[derive(Debug)]
+struct Start {
+    question: Question,
+    /// The system's own launcher that is started, if it is one, and how the
+    /// first window of its program opens.
+    launcher: Option<(String, First)>,
+}
+
 /// The most questions of sessiond's who had an app ask that wait at once.
 /// sessiond has no more prompts than this waiting, so more are questions
 /// it gave up on.
@@ -110,7 +120,7 @@ pub struct Consents {
     /// The client whose card the person last said yes to, and when.
     allowed: Option<(u32, u64)>,
     /// The apps that are being started, and the rules asked for.
-    starts: Vec<Question>,
+    starts: Vec<Start>,
     rules: Vec<Question>,
     /// sessiond's questions that actionsd has, the oldest first.
     whos: Vec<Who>,
@@ -349,15 +359,6 @@ impl Consents {
         sessions.who_asked(who.theirs, who.app, client);
     }
 
-    /// sessiond answered the start windowd numbered `ours`: the process of
-    /// the app's runner, or why there is none. Returns whether actionsd
-    /// asked for it.
-    pub fn started(&mut self, ours: u32, process: Result<u64, &str>) -> bool {
-        let Some(theirs) = answered(&mut self.starts, ours) else { return false };
-        self.tell_started(theirs, process);
-        true
-    }
-
     fn tell_started(&self, serial: u32, process: Result<u64, &str>) {
         let [high, low] = halves(process.unwrap_or(0));
         let why = CString::new(process.err().unwrap_or_default()).unwrap_or_default();
@@ -389,8 +390,8 @@ impl Consents {
     pub fn unlinked(&mut self) {
         // Nobody hears their answers.
         self.whos.clear();
-        for Question { theirs, .. } in std::mem::take(&mut self.starts) {
-            self.tell_started(theirs, Err("The session lost its sign-in screen."));
+        for Start { question, .. } in std::mem::take(&mut self.starts) {
+            self.tell_started(question.theirs, Err("The session lost its sign-in screen."));
         }
         for Question { theirs, .. } in std::mem::take(&mut self.rules) {
             self.tell_rule(theirs, Rule::Unknown);
@@ -558,6 +559,50 @@ impl Shell {
         })
     }
 
+    /// Has the app `app` started for a client's call, which actionsd
+    /// numbered `theirs`, at `now_ns`. Its windows open behind the one the
+    /// person works in.
+    fn start_for_client(&mut self, theirs: u32, app: &str, how: Option<How>, now_ns: u64) {
+        let system = self.desktopd.owners.launchers.of_app(app);
+        let launcher = system.map(|system| system.launcher.id.clone());
+        // A way that this version does not know opens a window too, so that
+        // the person sees what runs.
+        let quietly = how == Some(How::Quiet);
+        let ours = match &launcher {
+            Some(launcher) => {
+                let how = if quietly { Launches::Windowless } else { Launches::Behind };
+                Some(self.sessions.launch_for_client(launcher, how))
+            }
+            None => {
+                let opens = if quietly { Opens::Nothing } else { Opens::Behind };
+                self.sessions.start_app(app, opens)
+            }
+        };
+        let Some(ours) = ours else {
+            return self.consents.tell_started(theirs, Err("There is no such app."));
+        };
+        let first = First { by_person: false, at_ns: now_ns };
+        let launcher = launcher.map(|launcher| (launcher, first));
+        self.consents.starts.push(Start { question: Question { ours, theirs }, launcher });
+    }
+
+    /// sessiond answered the start windowd numbered `ours`: the process of
+    /// the program, or of the app's runner, or why there is none. Returns
+    /// whether actionsd asked for it.
+    pub fn started_for_client(&mut self, ours: u32, process: Result<u64, &str>) -> bool {
+        let starts = &mut self.consents.starts;
+        let Some(at) = starts.iter().position(|start| start.question.ours == ours) else {
+            return false;
+        };
+        let Start { question, launcher } = starts.remove(at);
+        if let (Ok(process), Some((launcher, first))) = (process, launcher) {
+            self.desktopd.owners.started.add(process, &launcher, Some(first));
+            self.desktopd.owners_changed();
+        }
+        self.consents.tell_started(question.theirs, process);
+        true
+    }
+
     /// Does what the request `opcode` of actionsd's object asks with
     /// `args`: any but `card`, and `destroy`, which is told of as the
     /// object goes.
@@ -600,20 +645,7 @@ impl Shell {
                 object::START,
                 [Argument::Uint(serial), Argument::Str(Some(app)), Argument::Uint(how)],
             ) => {
-                let app = text_of(app)?;
-                // Its windows open behind the one the person works in. A way
-                // this version does not know opens one too, so that the
-                // person sees what runs.
-                let opens = match How::of(*how) {
-                    Some(How::Quiet) => Opens::Nothing,
-                    Some(How::Shown) | None => Opens::Behind,
-                };
-                match self.sessions.start_app(app, opens) {
-                    Some(ours) => {
-                        self.consents.starts.push(Question { ours, theirs: *serial });
-                    }
-                    None => self.consents.tell_started(*serial, Err("There is no such app.")),
-                }
+                self.start_for_client(*serial, text_of(app)?, How::of(*how), now_ns);
             }
             (
                 object::TYPED,

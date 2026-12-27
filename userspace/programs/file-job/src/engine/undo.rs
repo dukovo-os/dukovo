@@ -29,6 +29,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         self.rest.extend(steps.into_iter().rev());
         self.rest.extend(self.full.take().unwrap_or_default());
         self.rest.reverse();
+        // Whoever goes on with them does not know what this undo gave
+        // another number.
+        let mut rest = std::mem::take(&mut self.rest);
+        for step in &mut rest {
+            if let Step::Rights { path, seen, .. } = step
+                && let Some(facts) = self.facts_at(path)
+                && self.is_put_back(path, &facts, seen)
+            {
+                *seen = facts.seen;
+            }
+        }
+        self.rest = rest;
         done
     }
 
@@ -105,7 +117,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
 
     fn undo_one(&mut self, step: &Step) -> Done<()> {
         match step {
-            Step::Made { path, seen } | Step::Back { path, seen } => self.take_back(path, seen),
+            Step::Made { path, seen } | Step::Back { path, seen, .. } => self.take_back(path, seen),
             Step::New { path, seen } => self.take_new(path, seen),
             Step::Gone { path, folder, mode } => self.make_again(path, *folder, *mode),
             Step::Moved { from, to, seen } => {
@@ -136,19 +148,29 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 self.point(&at, &name, &facts, to)
             }
             Step::Rights { path, seen, owner, group, mode, access, inherited } => {
-                let Some((at, name, facts)) = self.still_there(path, None, seen)? else {
+                self.pace.at(path);
+                let Some((at, name, facts)) = self.source(&Item::new(path))? else {
                     return Ok(());
                 };
+                if !facts.seen.same_file(seen) && !self.is_put_back(path, &facts, seen) {
+                    self.leave(path, None, Why::Changed);
+                    return Ok(());
+                }
                 let lists = self.tried(path, None, |files| files.lists(&at.folder, &name))?;
                 let Some(lists) = lists else { return Ok(()) };
                 let old = Lists { access: access.clone(), inherited: inherited.clone() };
-                let differs = |old: u32, now: u32| (old != now).then_some(old);
-                let rights = NewRights {
-                    owner: differs(*owner, facts.owner.0),
-                    group: differs(*group, facts.owner.1),
-                    mode: *mode,
-                    lists: old,
-                };
+                // What was copied back belongs to whoever did that, who cannot
+                // give it away.
+                let gives = self.as_root() || facts.seen.same_file(seen);
+                let differs = |old: u32, now: u32| (gives && old != now).then_some(old);
+                let owner = differs(*owner, facts.owner.0);
+                let group = differs(*group, facts.owner.1);
+                // It is as it was already where its drive keeps no rights.
+                if (owner, group, *mode, &old) == (None, None, facts.mode, &lists) {
+                    self.count();
+                    return Ok(());
+                }
+                let rights = NewRights { owner, group, mode: *mode, lists: old };
                 self.set_rights(&at, &name, &facts, lists, &rights)
             }
         }
@@ -196,6 +218,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         false
     }
 
+    /// Whether the file at `path` came back there by this undo. Its time may
+    /// be that of its like, which the job had found and left as it was.
+    fn is_put_back(&self, path: &str, facts: &Facts, seen: &Seen) -> bool {
+        let now = &facts.seen;
+        let is_like = now.folder == seen.folder && (seen.folder || now.size == seen.size);
+        let is_own = is_like && self.given.contains_key(&self.hash(path));
+        is_own || self.is_renewed(path, facts, seen)
+    }
+
     /// The folder that `to` is in, for the file at `of` to go back to.
     fn back_to(&mut self, of: &str, to: &str) -> Done<Option<(At<F>, To)>> {
         self.target(&Item::going(of, to))
@@ -227,6 +258,14 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.leave(path, None, Why::Changed);
             return Ok(());
         }
+        // Of a file nothing is read after the last look: what somebody writes
+        // into it meanwhile is not to go.
+        let rights = if folder {
+            self.tried(path, None, |files| at.rights_to_note(files, &name, &facts))?
+        } else {
+            Some(None)
+        };
+        let Some(rights) = rights else { return Ok(()) };
         self.will_change(&at);
         loop {
             let gone = if folder {
@@ -247,6 +286,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
         }
         self.forget_thrown(path);
+        rights.into_iter().for_each(|step| self.note(step));
         self.note(Step::Gone { path: path.to_owned(), folder, mode: facts.mode & 0o7777 });
         self.count();
         Ok(())

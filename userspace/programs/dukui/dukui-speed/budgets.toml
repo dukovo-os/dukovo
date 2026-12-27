@@ -67,18 +67,18 @@ window = 1_216_618_459
 
 [rows.desktop_title]
 [rows.desktop_title.counted]
-desktop = 1_799_437
+desktop = 1_657_173
 machine = 5_334_836
 window = 5_243_105
 
 [rows.desktop_window]
 [rows.desktop_window.counted]
-desktop = 3_592_994
+desktop = 3_373_772
 
 [rows.folder_1000]
 [rows.folder_1000.counted]
-machine = 226_705_860
-window = 223_548_541
+machine = 214_718_560
+window = 211_181_936
 
 [rows.folder_10000]
 [rows.folder_10000.counted]
@@ -115,16 +115,16 @@ machine = 37_627_990
 window = 37_576_438
 
 [rows.memory_atlas]
-why = "The same program as start_atlas; docd hands files to apps, and keeps the looks and the lists of apps for that"
+why = "The same program as start_atlas; docd hands files to apps and to AI clients, and keeps the looks and the lists of apps for that"
 [rows.memory_atlas.counted]
 private = 21_844
 private_dates = 95_784
 private_folder = 64_180
 private_left = 24_752
-program = 13_804
-program_dates = 14_164
-program_folder = 14_096
-program_left = 14_232
+program = 14_468
+program_dates = 14_868
+program_folder = 14_800
+program_left = 14_936
 windows = 4_976
 windows_dates = 4_976
 windows_folder = 4_976
@@ -183,13 +183,13 @@ machine = 9_278_319
 window = 9_225_363
 
 [rows.rest_atlas]
-why = "The same program as start_atlas; docd hands files to apps, and keeps the looks and the lists of apps for that"
+why = "The same program as start_atlas; docd hands files to apps and to AI clients, and keeps the looks and the lists of apps for that"
 [rows.rest_atlas.counted]
 machine = 2_902_126
 private = 21_648
-private_docd = 724
-program = 13_828
-program_docd = 1_564
+private_docd = 776
+program = 14_460
+program_docd = 1_684
 wakes = 0
 wakes_docd = 0
 window = 0
@@ -212,13 +212,13 @@ window = 4_065_846
 
 [rows.scroll_details]
 [rows.scroll_details.counted]
-machine = 24_830_417
-window = 24_801_341
+machine = 15_829_058
+window = 15_799_851
 
 [rows.scroll_icons]
 [rows.scroll_icons.counted]
-machine = 22_786_990
-window = 22_756_613
+machine = 15_368_615
+window = 15_339_517
 
 [rows.search]
 why = "The letters of a result that match are bold as well as underlined, so its words are drawn again at each letter; one line more at each letter looks for the letters in all files"
@@ -235,17 +235,17 @@ window = 1_069_033_079
 [rows.spread]
 why = "The highest of its counts, which differ by up to 4 percent with where a step falls in a refresh; the taskbar beside it draws its words light or dark for what is behind them"
 [rows.spread.counted]
-desktop = 41_325_345
-machine = 208_420_330
-window = 207_965_949
+desktop = 42_308_482
+machine = 210_343_027
+window = 209_893_691
 
 [rows.start_atlas]
-why = "Atlas has previews, search, archives, the installing of apps and earlier versions of files; bundled says which apps open which files, and a process that can reach nothing else makes the small pictures"
+why = "Atlas has other computers, phones, sharing and what an AI client can ask of it, beside previews, search, archives, the installing of apps and earlier versions of files; bundled says which apps open which files, and a process that can reach nothing else makes the small pictures"
 [rows.start_atlas.counted]
-machine = 336_587_119
-program = 47_194_496
+machine = 343_142_004
+program = 50_439_160
 read = 1_369_619
-window = 309_319_726
+window = 315_438_532
 
 [rows.start_counter]
 why = "DukUI has lists with columns, grids, names changed in place, drags of files and a header of an app's own; every app opens TIFF, BMP, ICO and QOI pictures and takes a file that is handed to it"
@@ -273,9 +273,9 @@ window = 30_677_535
 [rows.super_menu_first]
 why = "The Super menu lists the person's folders and this computer among its places"
 [rows.super_menu_first.counted]
-desktop = 98_158_680
-machine = 107_839_448
-window = 104_372_509
+desktop = 88_693_033
+machine = 98_263_987
+window = 94_779_445
 
 [rows.tabs]
 [rows.tabs.counted]
@@ -310,5 +310,5 @@ window = 10_490_467
 
 [rows.window_atlas]
 [rows.window_atlas.counted]
-machine = 203_000_405
-window = 184_578_626
+machine = 196_263_335
+window = 167_184_585

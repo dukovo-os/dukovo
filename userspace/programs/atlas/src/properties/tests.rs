@@ -41,7 +41,7 @@ fn ended(left: Vec<Left>) -> Answer {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    Answer::Ended(Box::new(End { act: Some(1), ended, left, made: Vec::new() }))
+    Answer::Ended(Box::new(End { act: Some(1), ended, left, made: Vec::new(), went: Vec::new() }))
 }
 
 /// A household of alex, who looks, and Dana.
@@ -51,7 +51,7 @@ fn accounts(scratch: &Scratch) -> Accounts {
         "alex:x:1000:1000::/users/alex:/s\ndana:x:1001:1001:Dana:/users/dana:/s\n",
     );
     scratch.write("group", "alex:x:1000:\ndana:x:1001:\n");
-    Accounts { passwd: scratch.path("passwd"), group: scratch.path("group") }
+    Accounts { passwd: scratch.path("passwd").into(), group: scratch.path("group").into() }
 }
 
 /// The window about `of` over the files of `scratch`, asking docd at
@@ -215,7 +215,7 @@ fn who_may_use_it_is_said_and_changed_by_docd() {
         move |ask| match ask {
             Ask::Say(_) => vec![ended(Vec::new())],
             _ => {
-                let left = Left { path: path.clone(), to: None, why: Why::Denied };
+                let left = Left { path: path.clone(), to: None, entry: None, why: Why::Denied };
                 vec![Answer::Job(4), ended(vec![left])]
             }
         }
@@ -243,7 +243,7 @@ fn what_docd_refuses_is_said_and_the_disk_keeps_showing() {
     let docd = Played::new(&scratch, {
         let path = path.clone();
         move |_| {
-            let left = Left { path: path.clone(), to: None, why: Why::ReadOnly };
+            let left = Left { path: path.clone(), to: None, entry: None, why: Why::ReadOnly };
             vec![ended(vec![left])]
         }
     });

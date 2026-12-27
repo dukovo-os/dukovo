@@ -97,6 +97,13 @@ impl Drive {
         self.removable || self.remote
     }
 
+    /// Whether a file on it has rights of its own. FAT and its like show the
+    /// same ones for all, which say nothing of the file.
+    #[must_use]
+    pub fn keeps_rights(&self) -> bool {
+        self.names != Names::Windows
+    }
+
     /// Whether `now`, the drive of the same folder, is one that is there. A
     /// stick that was pulled out can stay attached for a moment, but its
     /// disk is no longer known.
@@ -121,12 +128,23 @@ pub struct Dress {
     pub mode: u32,
     /// Its owner and group, for a job that runs as root.
     pub owner: Option<(u32, u32)>,
-    /// Whether it gets the access lists of what it is a copy of.
-    pub lists: bool,
+    /// Where its access lists come from.
+    pub lists: ListsFrom,
     /// When it was read last.
     pub accessed: Moment,
     /// When it was changed last.
     pub modified: Moment,
+}
+
+/// Where a copy has its access lists from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListsFrom {
+    /// The folder it is in, which may have given it some as it was made.
+    Folder,
+    /// What it is a copy of.
+    Source,
+    /// What it is a copy of, and those that its folder gave it go.
+    SourceAlone,
 }
 
 /// The marks that say where a file came from, each with its name and value
@@ -207,6 +225,8 @@ pub trait Files: Sync {
     fn facts_of(&self, held: Held<'_, Self>) -> io::Result<Facts>;
     /// The path of the folder at `path` with no link on the way.
     fn real(&self, path: &str) -> io::Result<String>;
+    /// The permissions that the person has new files never allow.
+    fn umask(&self) -> u32;
     /// The drive that the folder at `path` is on.
     fn drive(&self, path: &str) -> Drive;
     /// The disks that the `folders` are on, each by one name for all its
@@ -218,7 +238,11 @@ pub trait Files: Sync {
     /// say.
     fn room(&self, folder: &Self::Folder) -> Option<u64>;
     /// Has everything the drive of `folder` was given written out.
+    /// Asks nothing of a drive that is [`Drive::remote`]: there each file
+    /// takes a [`Files::save`] of its own.
     fn write_out(&self, folder: &Self::Folder) -> io::Result<()>;
+    /// Has what was written to one file last where it is.
+    fn save(&self, file: &Self::File) -> io::Result<()>;
 
     /// Makes a folder with the permissions `mode`, less what the person has
     /// new files never allow (the umask) or as the access list for new files
@@ -257,6 +281,10 @@ pub trait Files: Sync {
     /// Makes a file, its permissions as in [`Files::make_folder`], and opens
     /// it to write.
     fn create(&self, folder: &Self::Folder, name: &str, mode: u32) -> io::Result<Self::File>;
+    /// Adds `lines` at the end of the file `name` and has them on the drive.
+    /// It is made, for nobody else to read, if it is not there. They begin
+    /// on a line of their own, though what is there may have been cut short.
+    fn append(&self, folder: &Self::Folder, name: &str, lines: &[u8]) -> io::Result<()>;
     /// Reads at `at`; 0 at the file's end.
     fn read(&self, file: &Self::File, at: u64, to: &mut [u8]) -> io::Result<usize>;
     /// Writes all of `bytes` at `at`.
@@ -288,6 +316,8 @@ pub trait Files: Sync {
         name: &str,
         dress: &Dress,
     ) -> io::Result<Vec<NotKept>>;
+    /// The access list that `folder` has for what is made in it.
+    fn inherited(&self, folder: &Self::Folder) -> io::Result<Option<Vec<u8>>>;
     /// The marks of a file.
     fn marks(&self, file: &Self::File) -> io::Result<Marks>;
     /// Gives a file `marks`, if its drive keeps any.

@@ -169,10 +169,10 @@ pub(crate) struct Runtime {
     /// The `cx.pick_emoji` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     emoji_asks: Vec<(InstanceId, Pick)>,
-    /// What the windows' components asked of the app's windows, each with
-    /// the root of the window it came from, which the app host takes after
-    /// the batch.
-    window_calls: Vec<(InstanceId, WindowCall)>,
+    /// What the models and the windows' components asked of the app's
+    /// windows, each with the root of the window it came from, which the app
+    /// host takes after the batch. A model's came from none.
+    window_calls: Vec<(Option<InstanceId>, WindowCall)>,
     /// The emoji the person picked lately and their skin tone, for every
     /// window of the app.
     emoji: Remembered,
@@ -1356,10 +1356,10 @@ impl Runtime {
         asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
     }
 
-    /// What the windows' components asked of the app's windows since this
-    /// was last asked, in order, each with the root of the window it came
-    /// from.
-    pub(crate) fn take_window_calls(&mut self) -> Vec<(InstanceId, WindowCall)> {
+    /// What the models and the windows' components asked of the app's
+    /// windows since this was last asked, in order, each with the root of
+    /// the window it came from; a model's came from none.
+    pub(crate) fn take_window_calls(&mut self) -> Vec<(Option<InstanceId>, WindowCall)> {
         std::mem::take(&mut self.window_calls)
     }
 
@@ -1641,8 +1641,8 @@ impl Runtime {
     /// order. One that is about to close would say it to no one: it is left
     /// for [`Runtime::close_root`].
     pub(crate) fn take_announcements(&mut self, root: InstanceId) -> Vec<Text> {
-        let closes = |(of, call): &(InstanceId, WindowCall)| {
-            *of == root && matches!(call, WindowCall::Close(None))
+        let closes = |(of, call): &(Option<InstanceId>, WindowCall)| {
+            *of == Some(root) && matches!(call, WindowCall::Close(None))
         };
         if self.window_calls.iter().any(closes) {
             return Vec::new();
@@ -2953,10 +2953,10 @@ impl Runtime {
         }
         // The models `run` made, which the subscriptions may name.
         self.take_lives();
+        let keeps_view = keeps_view && ui.is_empty();
+        self.hold_ui(to, ui);
         match to {
             Address::Instance(instance) => {
-                let keeps_view = keeps_view && ui.is_empty();
-                self.hold_ui(instance, ui);
                 if !keeps_view {
                     self.ran(instance);
                 }
@@ -3270,20 +3270,23 @@ impl Runtime {
             let via = Via::Start;
             self.later.push(Queued { via, ..Queued::new(me, command, Arc::new(apart)) });
         }
-        if let Address::Instance(instance) = me {
-            self.hold_ui(instance, ui);
-        }
+        self.hold_ui(me, ui);
     }
 
-    /// Holds the window calls `instance` made for the batch's end. What it
-    /// asked of the app's windows no longer needs it: a part that opened a
-    /// window and ended in the same batch has its window open.
-    fn hold_ui(&mut self, instance: InstanceId, ui: Vec<UiCall>) {
-        let window = self.window_of(Address::Instance(instance));
+    /// Holds the window calls `from` made for the batch's end. What it asked
+    /// of the app's windows no longer needs it: a part that opened a window
+    /// and ended in the same batch has its window open.
+    fn hold_ui(&mut self, from: Address, ui: Vec<UiCall>) {
+        let window = self.window_of(from);
         for call in ui {
-            match (call, window) {
-                (UiCall::Window(call), Some(window)) => self.window_calls.push((window, call)),
-                (call, _) => self.ui.push((instance, call)),
+            match (call, from) {
+                (UiCall::Window(call), Address::Model(_)) => self.window_calls.push((None, call)),
+                (UiCall::Window(call), _) if window.is_some() => {
+                    self.window_calls.push((window, call));
+                }
+                (call, Address::Instance(instance)) => self.ui.push((instance, call)),
+                // A model's context has no other call of a window's.
+                (_, Address::Model(_)) => {}
             }
         }
     }

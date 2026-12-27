@@ -15,10 +15,11 @@ use dukui::prelude::*;
 use file_kit::drives::Drive;
 use file_kit::list::{Folder, News, Phase};
 use file_kit::order::Order;
-use file_kit::places::Where;
+use file_kit::places::{Where, phone_of};
 use file_kit::search::Search;
 use file_kit::views::View;
 use file_work::join;
+use file_work::places::EVERYONE;
 
 use crate::commands::AtlasCommand;
 use crate::common::Common;
@@ -47,6 +48,16 @@ pub enum Row {
     Folder(Arc<str>),
     /// The drive with this device.
     Drive(Arc<str>),
+    /// The phone or camera with this folder.
+    Phone(Arc<str>),
+    /// The folder for everybody here.
+    Everyone,
+    /// What others here share with the person.
+    Shared,
+    /// The network, over its places.
+    Network,
+    /// The place on another computer with this path.
+    Place(Arc<str>),
 }
 
 /// What is said in the sidebar.
@@ -218,16 +229,29 @@ pub fn row_of(at: &Where, common: &Common) -> Option<Row> {
         Where::Computer => return Some(Row::Computer),
         Where::Trash => return Some(Row::Trash),
         Where::Recent => return Some(Row::Recent),
+        Where::Shared => return Some(Row::Shared),
+        Where::Network => return Some(Row::Network),
         Where::Search(search) => {
             return common.kept_search(search).map(|kept| Row::Search(kept.name.as_str().into()));
         }
+        // A press on the phone leads to its files.
+        Where::Photos(_) => return None,
     };
     if path == common.places().home() {
         return Some(Row::Home);
     }
+    if path == EVERYONE {
+        return Some(Row::Everyone);
+    }
+    if common.others().place(path).is_some() {
+        return Some(Row::Place(path.as_str().into()));
+    }
     let drive = common.drives().all().iter().find(|drive| drive.path() == Some(path));
     if let Some(drive) = drive {
         return Some(Row::Drive(drive.said.device.as_str().into()));
+    }
+    if phone_of(path) == Some(path) {
+        return Some(Row::Phone(path.as_str().into()));
     }
     let is_favorite = common.files().sidebar.favorites.iter().any(|one| one.path == *path);
     let in_home = file_work::is_in(path, common.places().home());
@@ -248,7 +272,12 @@ pub fn place_of(row: &Row, common: &Common) -> Option<Where> {
         Row::Computer => Some(Where::Computer),
         Row::Trash => Some(Where::Trash),
         Row::Recent => Some(Where::Recent),
-        Row::Favorite(path) | Row::Folder(path) => Some(Where::Folder(path.to_string())),
+        Row::Shared => Some(Where::Shared),
+        Row::Network => Some(Where::Network),
+        Row::Everyone => Some(Where::Folder(EVERYONE.to_owned())),
+        Row::Favorite(path) | Row::Folder(path) | Row::Phone(path) | Row::Place(path) => {
+            Some(Where::Folder(path.to_string()))
+        }
         Row::Search(name) => {
             let kept = common.files().search.kept.iter().find(|kept| kept.name == **name)?;
             Some(Where::Search(Arc::new(Search::of_kept(kept, common.places().home()))))
@@ -267,6 +296,7 @@ pub fn group(row: &Row) -> Option<&'static str> {
         Row::Favorites => Some("favorites"),
         Row::Home => Some("home"),
         Row::Computer => Some("computer"),
+        Row::Network => Some("network"),
         _ => None,
     }
 }

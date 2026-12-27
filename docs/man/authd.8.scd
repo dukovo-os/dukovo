@@ -566,13 +566,15 @@ closes the connection, but for a session (below):
 	log. Refused for a session that is not ready or is ending. Only
 	*sessiond* may ask.
 
-*screen-program* _N_ *person*|*administrator* _name_ [_task_ [_folder_]]
+*screen-program* _N_ *person*|*administrator*|*client* _name_ [_task_ [_folder_]]
 	Starts what the system's own launcher _name_ starts in session _N_, or
 	its _task_, as *screen-terminal* starts a terminal. The command is the
 	one in _/system/resources/launchers/NAME.toml_ (*launchers*(5)): the
 	asker names a launcher and never a command. One that runs in a
 	terminal is started in one. As *administrator* the command runs through
-	*elevate*(8), which has the secure screen ask for a password. It
+	*elevate*(8), which has the secure screen ask for a password. For an
+	AI client's call, *client*, it is told *DUKUI_STARTED_FOR=client* and
+	opens no window until it is asked for one. It
 	starts in _folder_, an absolute path of at most 1024 bytes, which is
 	entered with the person's own rights, and in their home folder without
 	one or where they may not enter it. The answer is *ok* and the process
@@ -865,6 +867,35 @@ docd connects to authd and says one line of JSON in each *files* request:
   session, who is asked before a sign-out ends it.
 - *{"allow": {"program": N}}*: do the plan that comes with it as root (WORK AS
   AN ADMINISTRATOR), for the program _N_.
+- *{"shared": {"path": ..., "was": ..., "with": [N, ...]}}*: the access list
+  of this folder of the person's names these accounts, or nobody any more. With
+  _was_ it is the folder that was there before.
+
+authd keeps the shared folders of each person in
+_/system/state/authd/shared.json_, up to 256, and writes for each person who is
+signed in which folders they share and which others share with them, in
+_/system/live/authd/files/_*uid*_/shared.json_. It is a list to find folders
+by, *Shared with me* in Atlas, and gives nobody a right to them: the access
+lists do. Somebody who is new to a folder gets a notification of it, from one
+person 10 in an hour at most. What goes into the list is what docd says of the
+person it runs as. authd opens none of the folders.
+
+A managed person whose rules say *sharing* *never* (MANAGED ACCOUNTS) adds
+nobody to the list: news of a folder that is new to somebody is refused. What
+they shared before stays in it, under another name too, until they take it
+back. This is about what Atlas offers and lists: a person with a terminal can
+still change an access list with *setfacl*(1).
+_shared.json_ also says in *off* what the person's managers keep them from,
+*connecting* and *sharing*, and is written again when their rules change.
+
+_/shared/everyone_ is the folder of everyone here (ADR 1234). authd makes it
+if it is not there, root's and of the group *everyone*, which it makes too: each
+session of a person is in it, whatever the group file says, and one of the
+guest is not. Whoever is in it may add to the folder, change what is there and
+delete it. authd leaves the rights of a folder that is there as they are, so an
+administrator closes it for good with *chmod*(1). Beside it, as it starts
+the file service of such a person, authd makes their Trash for shared files,
+_/shared/.Trash-_*uid*, which is closed to everyone else.
 
 When the last session of a person ends, authd tells their docd so. It has 10
 seconds to finish or take away the file that each of its jobs is at, and is
@@ -888,7 +919,8 @@ On the yes the child becomes */system/commands/file-job* with the same plan. A
 file that is another one by then is left out, and the job says so. What it
 makes belongs to the owner of the folder it is in, and nobody else may write
 to it: a copy takes no access list with it, and no right of a group or of
-everyone to write. What it moves is copied and then deleted where a rename
+everyone to write. Only a folder that is shared gives its own list to what comes
+into it (ADR 1264). What it moves is copied and then deleted where a rename
 would let somebody write in there who may not, and always on the way into
 _/system/settings_ or out of it. A person has at most 4 such jobs at once and
 one prompt. Nothing that is found on the disk makes authd
@@ -934,6 +966,54 @@ as *bitlocker* and the number that Windows gave the drive (KEYRINGS), and opens
 it the next time without a question. *keyring remove* takes it out again. One
 that does not open the drive stays, unless the person has the new one kept: the
 number can be copied to another drive.
+
+# FOLDERS OF OTHER COMPUTERS
+
+Each person has a folder _/network_ of their own, with the shared folders of
+other computers (ADR 1231). authd makes it when they sign in, as a filesystem
+that a program serves (FUSE) and that is mounted nowhere, and puts it in the
+view of every program that it starts for them, but for the workers of the
+servers that share this computer's own files. Nobody else has a way to it.
+A managed person whose rules say *connecting* *never* has none, from their
+next sign-in after the change.
+
+*remote-files*(8) serves it. authd starts that as the person when something
+first looks into the folder, or connects to its socket, with the network and a
+view that holds nothing of theirs but _~/.local/state/remote-files_. It may end
+when nobody needs it, and the folder stays. One that fails takes the calls with
+it that it had not answered, and is started again at the next look; one that
+fails soon after its start rests first, a second and then longer, up to 30
+seconds. authd's log says when it starts and how it ended:
+
+```
+authd: started the server of /network for alice, process 812
+```
+
+It asks authd for the passwords of other computers, and may read, keep and
+remove those entries of the person's keyring (KEYRINGS) whose names begin with
+*network* or *ssh* and a space. It asks for signatures of the person's SSH keys
+too: authd starts *remote-files --keys* for each computer it signs in to, as
+the person, with _~/.ssh_ and without the network, at most 16 at once. Anything
+else that it says ends it.
+
+When the person signs out the server has 10 seconds to write out what it holds.
+An authd that is started again makes new folders for the programs that start
+from then on. Those that run keep theirs, with its server, without the keyring.
+
+# PHONES AND CAMERAS
+
+A phone or a camera that is plugged in is the device _/devices/image0_ or the
+next, root's alone (*radix-image*(4)). authd opens it for the person at the
+screen and hands it to that person's *phone-files*(8), which it starts as them,
+with that device and nothing else, and which shows its files in their _/phones_
+(ADR 1232). Nobody else has a way to it, an administrator included, and authd
+reads nothing that the phone says.
+
+When somebody else signs in at the screen, or takes their session there up
+again, authd asks for the phone back and gives it to them. It goes once nothing
+on it is in use, so a copy that is under way ends first. While the screens show
+the sign-in it stays whose it was, and one that is plugged in then waits for who
+signs in.
 
 # WRONG PASSWORDS
 
@@ -2011,11 +2091,18 @@ too, has one refusal for each request, the same on every account.
 	*ok password* when one is needed.
 
 *rules* _name_ *password*|*ask*|*none* _password_ _key_ _value_...
-	Changes them: _key_ is *installs*, *ai-actions*, *places*, *hours*
+	Changes them: _key_ is *installs*, *ai-actions*, *connecting*,
+	*sharing* (*allowed* or *never*), *places*, *hours*
 	(windows with *;* between them, or empty for any time) or *more*
 	(minutes). Root and the account's managers may, a manager with their
 	password as above; the _password_ field is empty but after
 	*password*.
+
+*connecting* and *sharing* are never asked for. With *connecting* *never*,
+authd makes no folder _/network_ for the person at their sign-in (FOLDERS OF
+OTHER COMPUTERS), so a change counts from their next one. With *sharing*
+*never*, authd takes no news of a folder that is new to somebody (FILE
+SERVICES).
 
 *ai-actions* _number_ _client_
 	The *ai-actions* rule of the person _number_: *ok allowed*, *ok ask*
@@ -2208,8 +2295,18 @@ _/system/state/authd/lifecycle_
 	each password was set, root's alone (ACCOUNTS THAT END), and the
 	mark of the guest's account (GUEST).
 
+_/system/state/authd/shared.json_
+	The folders that people share with each other, root's alone (FILE
+	SERVICES).
+
 _/system/state/authd/guest-number_
 	The user number the last guest session had (GUEST).
+
+_/shared/everyone_
+	The folder of everyone here, *For everyone* in Atlas (FILE SERVICES).
+
+_/shared/.Trash-_*uid*
+	What a person threw away of the shared files.
 
 _/users/.wiping_
 	The guest's last homes, and what the guest's apps kept, waiting for
@@ -2306,7 +2403,9 @@ _/system/live/authd/socket_
 _/system/live/authd/files/_*uid*
 	The folder of a person's file service (FILE SERVICES), root's: the
 	sockets *files* and *find*, theirs, mode 0600, and *docd*, the number
-	of its process.
+	of its process. The sockets *network* and *phones* are those of the
+	servers of _/network_ and _/phones_, theirs too. *shared.json* says
+	what they share and what is shared with them, for them alone to read.
 
 _/system/state/files/_*uid*
 	What the person's file services can make again, theirs, mode 0700.
@@ -2348,6 +2447,6 @@ exits with 1 if it cannot start.
 # SEE ALSO
 
 *login*(1), *sshd*(8), *help-session*(1), *dukovo-rescue*(8), *elevate*(8), *sudo*(8), *user*(8), *group*(8), *passwd*(1), *keyring*(1), *id*(1), *last*(1),
-*lastlog*(8), *consoled*(8), *admind*(8), *admin.toml*(5), *dukovo-admin*(7), *service*(8),
+*lastlog*(8), *phone-files*(8), *remote-files*(8), *consoled*(8), *admind*(8), *admin.toml*(5), *dukovo-admin*(7), *service*(8),
 *timerd*(8), *crontab*(1), *service.toml*(5), *blocking.toml*(5), *firewall*(8), *spark*(8),
 *logd*(8), *radix-names*(2), *radix-firewall*(2), *radix-posix*(7), *systools*(1)

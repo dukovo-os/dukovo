@@ -28,6 +28,7 @@ fn apps() -> Apps {
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
         links: None,
+        app: None,
     };
     Apps::join(&[launcher("a/x", "Alpha")], &[terminal], &[], &Language::new("en"))
 }

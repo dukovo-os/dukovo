@@ -62,7 +62,8 @@ const INPUT: usize = PAGE_SIZE;
 const BUFFER: usize = 2 * PAGE_SIZE;
 const PAGES: usize = 3;
 
-/// How long a control transfer may take, as Linux allows.
+/// How long a control transfer may take, as Linux allows, unless
+/// [`Device::answers_within`] says otherwise.
 const CONTROL_US: u64 = 5_000_000;
 
 /// The input control context's add flags for the slot context and
@@ -249,6 +250,8 @@ pub struct Device {
     memory: Dma,
     ep0: Ring,
     max_packet: u16,
+    /// How long a control transfer may take.
+    control_us: u64,
     /// The endpoints it was configured with.
     endpoints: [Option<Endpoint>; MAX_ENDPOINTS],
     /// Those given streams.
@@ -290,6 +293,7 @@ impl Device {
             memory,
             ep0,
             max_packet: place.speed.default_max_packet(),
+            control_us: CONTROL_US,
             endpoints: [const { None }; MAX_ENDPOINTS],
             streams: [const { None }; MAX_STREAM_ENDPOINTS],
             entries: EP0,
@@ -305,7 +309,10 @@ impl Device {
         match xhci.command(Command::AddressDevice { slot, input, block }, host) {
             Ok(_) => Ok(device),
             Err(err) => {
-                let _ = device.disable(xhci, host);
+                // Not `disable`, for which the frame would hold it twice.
+                if device.end_slot(xhci, host).is_err() {
+                    core::mem::forget(device);
+                }
                 Err(err)
             }
         }
@@ -322,6 +329,12 @@ impl Device {
         let input = self.memory.phys() + INPUT as u64;
         let address = Command::AddressDevice { slot: self.slot, input, block: false };
         xhci.command(address, host).map(|_| ())
+    }
+
+    /// Has each control transfer from now on fail once it took `us`
+    /// microseconds: everything else on the controller waits with it.
+    pub fn answers_within(&mut self, us: u64) {
+        self.control_us = us;
     }
 
     /// Its slot.
@@ -1207,7 +1220,7 @@ impl Device {
         });
         xhci.ring(self.slot, u32::from(EP0));
         let mut residual = 0;
-        let deadline = host.now_us().saturating_add(CONTROL_US);
+        let deadline = host.now_us().saturating_add(self.control_us);
         loop {
             while let Some(event) = xhci.next_event() {
                 let Event::Transfer { trb, code, slot, endpoint, residual: left } = event else {
@@ -1302,14 +1315,21 @@ impl Device {
     /// controller may still use it.
     #[inline(never)]
     pub fn disable(self, xhci: &mut Xhci, host: &mut dyn Host) -> Result<(), Error> {
+        let ended = self.end_slot(xhci, host);
+        if ended.is_err() {
+            core::mem::forget(self);
+        }
+        ended
+    }
+
+    /// Ends its slot. On an error the controller may still use the device's
+    /// memory, which must not be given back then.
+    fn end_slot(&self, xhci: &mut Xhci, host: &mut dyn Host) -> Result<(), Error> {
         let result = xhci.command(Command::DisableSlot { slot: self.slot }, host);
         xhci.set_device_context(self.slot, 0);
         match result {
             Ok(_) | Err(Error::Completion(code::SLOT_NOT_ENABLED)) => Ok(()),
-            Err(err) => {
-                core::mem::forget(self);
-                Err(err)
-            }
+            Err(err) => Err(err),
         }
     }
 }

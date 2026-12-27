@@ -21,7 +21,7 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::Duration;
 
-use file_job::files::{Dress, Facts, Files, Held, Kind, reach};
+use file_job::files::{Dress, Facts, Files, Held, Kind, ListsFrom, reach};
 use file_job::system::System;
 use file_job::why::{error, is_unsupported};
 use file_types::marks::mark_saved;
@@ -178,7 +178,7 @@ impl Tree {
             let dress = Dress {
                 mode: old.mode & 0o777,
                 owner: (System.facts_of(Held::File(&to))?.owner != old.owner).then_some(old.owner),
-                lists: true,
+                lists: ListsFrom::SourceAlone,
                 accessed: facts.seen.modified,
                 modified: facts.seen.modified,
             };

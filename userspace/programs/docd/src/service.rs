@@ -33,6 +33,7 @@ use crate::documents::Common;
 use crate::history::{Done, History};
 use crate::jobs::{For, Job, Jobs, Order, Stage, doing};
 use crate::records::{Loaded, Note, Record, Way};
+use crate::sharing::Touched;
 use crate::tasks::{Came, Task};
 use crate::who::Who;
 
@@ -298,6 +299,9 @@ pub enum Does {
     Renew(Vec<(String, Seen)>),
     /// Says what a sign-out would cut off.
     Running(Option<Running>),
+    /// Says which folders the person shares, after a job that can have
+    /// changed that.
+    Shared(Touched),
     /// Ends docd.
     End,
 }
@@ -676,12 +680,12 @@ impl Service {
     }
 
     fn items(&self, act: Act, items: Vec<Item>) -> Order {
-        Order { plan: Plan::new(act, self.person.clone()), items, steps: Vec::new() }
+        Order { plan: Plan::new(act, self.person.clone()), items, steps: Vec::new(), client: None }
     }
 
     fn steps(&self, steps: Vec<Step>, going_on: bool) -> Order {
         let plan = Plan { going_on, ..Plan::new(Act::Undo, self.person.clone()) };
-        Order { plan, items: Vec::new(), steps }
+        Order { plan, items: Vec::new(), steps, client: None }
     }
 
     /// Has every job end, since the person signed out. What is written down

@@ -51,6 +51,7 @@ mod looking;
 mod named;
 mod news;
 mod only;
+mod page;
 mod reader;
 #[cfg(test)]
 mod reader_tests;
@@ -58,6 +59,7 @@ mod rows;
 mod watching;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -72,16 +74,18 @@ use crate::order::{Group, Order, Rank, Ranking};
 use crate::search::{Finder, Progress, Search};
 use crate::work::{Docd, Failure};
 
-pub(crate) use by_docd::local_time;
+pub use by_docd::local_time;
+pub use by_findd::Firsts;
 pub use counting::inside;
 use fitting::Pattern;
 pub use item::{Access, Facts, Found, FoundIn, InTrash, Inside, Item, Leads, May, There, What};
 use line::Line;
-pub use named::{at, beside};
+pub use named::{at, beside, in_full};
 pub use news::News;
-use news::Told;
+use news::{About, Told};
 use only::Shows;
 pub use only::{Only, ends};
+pub use page::{Page, hidden_in, is_hidden, page};
 use rows::Rows;
 
 /// The most changed rows that are put in their places at once. More are
@@ -126,15 +130,6 @@ pub enum Phase {
     /// docd, which was to say what is in it, did not, for this reason
     /// ([`words::refused`](crate::work::words::refused)).
     Refused(Failure),
-}
-
-impl Phase {
-    /// Whether its rows are there, or on their way. Else there is something
-    /// to say in their place.
-    #[must_use]
-    pub fn has_rows(&self) -> bool {
-        matches!(self, Phase::Reading | Phase::Waiting | Phase::Ready)
-    }
 }
 
 /// How many rows there are, and what they hold.
@@ -190,6 +185,9 @@ pub(crate) enum Source {
     Trash(Docd),
     /// The files that were used lately.
     Recent(Docd),
+    /// The folders that others share with the person, as this file of
+    /// authd's lists them.
+    Shared(Arc<Path>),
     /// What findd finds.
     Search(Finder),
 }
@@ -213,8 +211,7 @@ pub struct Folder {
     /// How many of the shown rows have a size that is not known yet.
     uncounted: usize,
     facts: Option<(usize, usize)>,
-    may: May,
-    room: Option<Room>,
+    about: About,
     progress: Progress,
     /// The rows that are being deleted for good, each with its job.
     deleting: HashMap<Name, Option<u64>>,
@@ -249,6 +246,13 @@ impl Folder {
     #[must_use]
     pub fn recent(docd: Docd, setup: Setup) -> Folder {
         Folder::of(Source::Recent(docd), setup)
+    }
+
+    /// The folders that others here share with the person, as the file at
+    /// `list` has them ([`file_work::shared`]).
+    #[must_use]
+    pub fn shared(list: Arc<Path>, setup: Setup) -> Folder {
+        Folder::of(Source::Shared(list), setup)
     }
 
     /// The files that fit `search`, wherever they are. Hidden ones among
@@ -293,8 +297,7 @@ impl Folder {
             hidden_count: 0,
             uncounted: 0,
             facts: None,
-            may: May { open: true, change: true },
-            room: None,
+            about: About { may: May { open: true, change: true }, room: None, is_far: false },
             progress: Progress::default(),
             deleting: HashMap::new(),
             left: HashMap::new(),
@@ -307,7 +310,7 @@ impl Folder {
     pub fn path(&self) -> Option<&str> {
         match &self.source {
             Source::Folder(path) | Source::Administrator(path, _) => Some(path),
-            Source::Trash(_) | Source::Recent(_) | Source::Search(_) => None,
+            Source::Trash(_) | Source::Recent(_) | Source::Shared(_) | Source::Search(_) => None,
         }
     }
 
@@ -332,7 +335,7 @@ impl Folder {
             Told::Only(names) => self.leave_only(names, &mut heard, cx),
             Told::Inside(inside) => self.fill_in(inside, cx),
             Told::Phase(phase) => self.phase = phase.clone(),
-            Told::About(may, room) => (self.may, self.room) = (*may, *room),
+            Told::About(about) => self.about = *about,
             Told::Facts(there, of) => self.facts = (there < of).then_some((*there, *of)),
             Told::Search(progress) => self.progress = progress.clone(),
         }
@@ -345,17 +348,35 @@ impl Folder {
         &self.phase
     }
 
+    /// Whether its rows are there, or the first of them on their way. Else
+    /// there is something to say in their place.
+    #[must_use]
+    pub fn has_rows(&self) -> bool {
+        match self.phase {
+            Phase::Reading | Phase::Ready => true,
+            Phase::Waiting => !self.keys().is_empty(),
+            _ => false,
+        }
+    }
+
     /// What the person may do in the folder itself: look into it, and make,
     /// rename and take away what is in it. Everything until it is known.
     #[must_use]
     pub fn may(&self) -> May {
-        self.may
+        self.about.may
     }
 
     /// The room on the drive the folder is on, once that is known.
     #[must_use]
     pub fn room(&self) -> Option<Room> {
-        self.room
+        self.about.room
+    }
+
+    /// Whether the folder is on another computer or on a phone, wherever
+    /// that is attached.
+    #[must_use]
+    pub fn is_far(&self) -> bool {
+        self.about.is_far
     }
 
     /// How far the facts are that the order waits for, from 0 to 1: a thin

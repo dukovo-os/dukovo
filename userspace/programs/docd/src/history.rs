@@ -177,7 +177,8 @@ mod tests {
 
     fn act(id: u64, steps: Vec<Step>) -> Done {
         let act = file_work::plan::Act::Copy;
-        let doing = Doing { id, act, count: 1, first: "/a".into(), from: None, to: None };
+        let doing =
+            Doing { id, act, count: 1, first: "/a".into(), from: None, to: None, client: None };
         Done::new(doing, false, steps)
     }
 

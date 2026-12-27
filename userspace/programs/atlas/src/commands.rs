@@ -29,25 +29,31 @@ use file_kit::places::{Places, Where};
 use file_kit::views;
 use file_kit::work::{Failure, Step, Thrown};
 use file_work::plan::Act;
+use file_work::said::Why;
 use settings_file::files::{Files, Look};
 use uninstall::Data;
 
 use crate::address::beneath::Beneath;
 use crate::address::field::Astray;
 use crate::app::Asked;
+use crate::bring_in::PhotosCommand;
 use crate::choosing::OnChoosing;
+use crate::connecting::OnConnecting;
 use crate::history::Along;
 use crate::listed::ListId;
+use crate::network::OnNetwork;
 use crate::opening::OnOpening;
 use crate::opening::install::{InstallFor, OnInstall};
 use crate::opening::with::OnWith;
 use crate::packing::{ArchiveKind, OnPacking};
 use crate::pane::{Moments, PaneId};
 use crate::preview::{OnPeek, OnPreview};
+use crate::properties::PropertiesLevel;
 use crate::questions::{Question, Reply};
 use crate::recent_row::OnLately;
 use crate::rename_many::OnNames;
 use crate::searching::OnSearch;
+use crate::sharing::{NetworkLevel, OnSharing};
 use crate::sidebar::OnSidebar;
 use crate::tabs::TabId;
 use crate::uninstalling::OnUninstall;
@@ -69,6 +75,8 @@ pub enum AtlasCommand {
     Show(Asked),
     /// Something about where a pane is.
     Pane(PaneId, Said),
+    /// Something on the page of a pane that brings in photos.
+    Photos(PaneId, PhotosCommand),
     /// Something in a list of files.
     List(ListId, OnList),
     /// Something in the row of recent files above the home folder.
@@ -121,6 +129,12 @@ pub enum AtlasCommand {
     Uninstalling(OnUninstall),
     /// Something of files that are opened, or of a sheet for that.
     Opening(OnOpening),
+    /// Something of other computers.
+    Network(OnNetwork),
+    /// Something in the sheet that connects to one.
+    Connecting(OnConnecting),
+    /// Something in the sheet that shares a folder.
+    Sharing(OnSharing),
     /// Something in the preview of a file.
     Previewed(OnPreview),
     /// Something came back from the look into the file that is chosen.
@@ -155,6 +169,8 @@ pub enum AtlasCommand {
     TakeBack(u64),
     /// Something that all windows share changed.
     Shared,
+    /// The phone with this folder was let go of, or why it was not.
+    Disconnected(String, Result<(), Why>),
     /// It is the next day.
     Day(DateTime),
     /// The person has read a line that shows once.
@@ -166,8 +182,8 @@ pub enum AtlasCommand {
 pub struct Choice {
     /// Its words.
     pub words: Text,
-    /// Its icon.
-    pub icon: &'static str,
+    /// Its icon, if it has one.
+    pub icon: Option<&'static str>,
     /// What it does.
     pub then: AtlasCommand,
 }
@@ -206,6 +222,10 @@ pub enum MenuOf {
     Sizes(PaneId),
     /// What becomes of files that were dropped with the other button.
     Dropped,
+    /// Which photos of a phone show in a pane.
+    PhotosShown(PaneId),
+    /// What the folders are for that they go into.
+    PhotosFolders(PaneId),
 }
 
 /// What is said of a tab.
@@ -344,8 +364,12 @@ pub struct Arrived {
 impl AtlasCommand {
     /// A line of a menu with the words `words` that does `then`.
     #[must_use]
-    pub fn choice(words: Text, icon: &'static str, then: AtlasCommand) -> AtlasCommand {
-        AtlasCommand::Choice(Box::new(Choice { words, icon, then }))
+    pub fn choice(
+        words: Text,
+        icon: impl Into<Option<&'static str>>,
+        then: AtlasCommand,
+    ) -> AtlasCommand {
+        AtlasCommand::Choice(Box::new(Choice { words, icon: icon.into(), then }))
     }
 
     /// The line `line`, about `about`.
@@ -393,7 +417,11 @@ impl Commands for AtlasCommand {
             AtlasCommand::Packing(_) => "atlas.packing",
             AtlasCommand::Unpack(..) => "atlas.unpack",
             AtlasCommand::Uninstalling(_) => "atlas.uninstalling",
+            AtlasCommand::Photos(..) => "atlas.photos",
             AtlasCommand::Opening(_) => "atlas.opening",
+            AtlasCommand::Network(_) => "atlas.network",
+            AtlasCommand::Connecting(_) => "atlas.connecting",
+            AtlasCommand::Sharing(_) => "atlas.sharing",
             AtlasCommand::Previewed(_) => "atlas.previewed",
             AtlasCommand::Peek(_) => "atlas.peek",
             AtlasCommand::Papered(_) => "atlas.papered",
@@ -419,6 +447,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::AskNames { .. } => "atlas.ask-names",
             AtlasCommand::Return(_) => "atlas.return",
             AtlasCommand::Shared => "atlas.shared",
+            AtlasCommand::Disconnected(..) => "atlas.disconnected",
             AtlasCommand::Day(_) => "atlas.day",
             AtlasCommand::Read(_) => "atlas.read",
         }
@@ -426,7 +455,11 @@ impl Commands for AtlasCommand {
 
     fn attributes(&self) -> Attributes {
         if let AtlasCommand::Choice(choice) = self {
-            return Attributes::new().icon(choice.icon).internal();
+            let attributes = Attributes::new().internal();
+            return match choice.icon {
+                Some(icon) => attributes.icon(icon),
+                None => attributes,
+            };
         }
         if let AtlasCommand::Reply(reply) = self
             && reply.is_for_good()
@@ -437,7 +470,9 @@ impl Commands for AtlasCommand {
         // buttons that wait for something typed are not such.
         if matches!(
             self,
-            AtlasCommand::Sheet(OnSheet::Done) | AtlasCommand::Names(OnNames::Done(_))
+            AtlasCommand::Sheet(OnSheet::Done)
+                | AtlasCommand::Names(OnNames::Done(_))
+                | AtlasCommand::Photos(_, PhotosCommand::BringIn(_))
         ) {
             return Attributes::new();
         }
@@ -454,6 +489,12 @@ impl Commands for AtlasCommand {
                 return if asks { attributes.icon("shield") } else { attributes };
             }
             AtlasCommand::Packing(_) => return Attributes::new(),
+            AtlasCommand::Connecting(said) if said.words().is_some() => return Attributes::new(),
+            AtlasCommand::Sharing(said) if said.words().is_some() => {
+                let attributes = Attributes::new();
+                let asks = said.asks_administrator();
+                return if asks { attributes.icon("shield") } else { attributes };
+            }
             AtlasCommand::Choosing(OnChoosing::Cancel) => {
                 return Attributes::new().shortcuts(&["Escape"]);
             }
@@ -484,8 +525,11 @@ impl Commands for AtlasCommand {
             AtlasCommand::Sheet(OnSheet::Leave) => Some(t!("atlas-reply-cancel")),
             AtlasCommand::Names(said) => said.words(),
             AtlasCommand::Packing(said) => Some(said.words()),
+            AtlasCommand::Photos(_, said) => said.words(),
             AtlasCommand::Uninstalling(said) => said.words(),
             AtlasCommand::Opening(said) => said.words(),
+            AtlasCommand::Connecting(said) => said.words(),
+            AtlasCommand::Sharing(said) => said.words(),
             AtlasCommand::Choosing(said) => said.words(),
             AtlasCommand::StopWork(_) => Some(t!("atlas-stop")),
             AtlasCommand::TakeBack(_) => Some(t!("atlas-take-back")),
@@ -527,6 +571,13 @@ impl SetsValue<String> for AtlasCommand {
             AtlasCommand::Opening(OnOpening::With(OnWith::Find(_))) => {
                 AtlasCommand::Opening(OnOpening::With(OnWith::Find(value)))
             }
+            AtlasCommand::Connecting(OnConnecting::Typed(_)) => {
+                AtlasCommand::Connecting(OnConnecting::Typed(value))
+            }
+            AtlasCommand::Connecting(OnConnecting::Name(_)) => {
+                AtlasCommand::Connecting(OnConnecting::Name(value))
+            }
+            AtlasCommand::Sharing(_) => AtlasCommand::Sharing(OnSharing::Name(value)),
             AtlasCommand::Choosing(_) => AtlasCommand::Choosing(OnChoosing::Name(value)),
             other => other,
         }
@@ -545,8 +596,27 @@ impl SetsValue<Edit> for AtlasCommand {
 impl SetsValue<bool> for AtlasCommand {
     fn with_value(self, value: bool) -> AtlasCommand {
         AtlasCommand::Opening(match self {
+            AtlasCommand::Photos(pane, said) => {
+                return AtlasCommand::Photos(pane, said.with_tick(value));
+            }
             AtlasCommand::Packing(OnPacking::Throw(_)) => {
                 return AtlasCommand::Packing(OnPacking::Throw(value));
+            }
+            AtlasCommand::Connecting(OnConnecting::Keep(_)) => {
+                return AtlasCommand::Connecting(OnConnecting::Keep(value));
+            }
+            AtlasCommand::Connecting(OnConnecting::Remember(_)) => {
+                return AtlasCommand::Connecting(OnConnecting::Remember(value));
+            }
+            AtlasCommand::Sharing(said) => {
+                return AtlasCommand::Sharing(match said {
+                    OnSharing::Through(_) => OnSharing::Through(value),
+                    OnSharing::On(_) => OnSharing::On(value),
+                    OnSharing::Here(_) => OnSharing::Here(value),
+                    OnSharing::Smb(_) => OnSharing::Smb(value),
+                    OnSharing::Nfs(_) => OnSharing::Nfs(value),
+                    other => other,
+                });
             }
             AtlasCommand::Opening(OnOpening::With(OnWith::Always(_, words))) => {
                 OnOpening::With(OnWith::Always(value, words))
@@ -559,6 +629,17 @@ impl SetsValue<bool> for AtlasCommand {
     }
 }
 
+impl SetsValue<Option<String>> for AtlasCommand {
+    fn with_value(self, value: Option<String>) -> AtlasCommand {
+        match self {
+            AtlasCommand::Photos(pane, PhotosCommand::To(_)) => {
+                AtlasCommand::Photos(pane, PhotosCommand::To(value))
+            }
+            other => other,
+        }
+    }
+}
+
 impl SetsValue<ArchiveKind> for AtlasCommand {
     fn with_value(self, value: ArchiveKind) -> AtlasCommand {
         AtlasCommand::Packing(OnPacking::Kind(value))
@@ -567,7 +648,27 @@ impl SetsValue<ArchiveKind> for AtlasCommand {
 
 impl SetsValue<Secret> for AtlasCommand {
     fn with_value(self, value: Secret) -> AtlasCommand {
-        AtlasCommand::Packing(OnPacking::Password(value))
+        match self {
+            AtlasCommand::Connecting(_) => AtlasCommand::Connecting(OnConnecting::Password(value)),
+            _ => AtlasCommand::Packing(OnPacking::Password(value)),
+        }
+    }
+}
+
+impl SetsValue<PropertiesLevel> for AtlasCommand {
+    fn with_value(self, value: PropertiesLevel) -> AtlasCommand {
+        match self {
+            AtlasCommand::Sharing(OnSharing::Level(whom, _)) => {
+                AtlasCommand::Sharing(OnSharing::Level(whom, value))
+            }
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<NetworkLevel> for AtlasCommand {
+    fn with_value(self, value: NetworkLevel) -> AtlasCommand {
+        AtlasCommand::Sharing(OnSharing::Can(value))
     }
 }
 

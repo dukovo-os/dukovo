@@ -30,7 +30,9 @@ use serde_json::{Value, json};
 use settings_file::before::Kept;
 
 mod defaults;
+mod drives;
 mod search;
+mod shared;
 mod storage;
 
 use crate::app;

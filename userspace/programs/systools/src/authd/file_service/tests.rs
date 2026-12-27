@@ -431,11 +431,14 @@ fn a_plan_says_all_that_its_act_needs_and_nothing_more() {
     other.plan.version = VERSION + 1;
     let mut clearing = one(Act::Delete, Item::new("/shared/a"));
     clearing.plan.clearing = true;
+    let mut noted = one(Act::Copy, Item::going("/shared/a", "/shared/b/a"));
+    noted.plan.ledger = Some("/shared/ledger".into());
     let mut both = undo(vec![Step::New { path: "/shared/a".into(), seen: SEEN }]);
     both.items.push(Item::new("/shared/a"));
     for bad in [
         other,
         clearing,
+        noted,
         both,
         undo(Vec::new()),
         asked(Act::Delete, Vec::new()),
@@ -464,6 +467,26 @@ fn a_plan_says_all_that_its_act_needs_and_nothing_more() {
         ),
     ] {
         assert!(matches!(fit(&bad), Err(Refused::Unclear(_))), "{bad:?}");
+    }
+}
+
+#[test]
+fn an_administrator_is_asked_about_one_change_of_a_share() {
+    let to =
+        |may, inside| Rights { may: vec![(Whom::Person(1001), may)], inside, ..Rights::default() };
+    let lake = format!("{HOME}/lake");
+    let each = [(HOME.into(), to(May::Pass, false)), (lake.clone(), to(May::Read, true))];
+    let share = |items: &[&str]| {
+        asked(Act::Share(each.clone().into()), items.iter().copied().map(Item::new).collect())
+    };
+    let (one, two) = (format!("{lake}/a"), format!("{lake}/far/b"));
+    let mut inside = share(&[&one, &two]);
+    assert_eq!(check::is_fit(&inside, &ana()), Ok(()));
+    // The prompt says what these get, as for any change of rights.
+    let things = check::fill(&System, &mut inside, &ana(), soon());
+    assert!(things.iter().all(|thing| *thing.act == Act::Rights(to(May::Read, true))));
+    for other in [share(&[&one, HOME]), share(&["/users/ben"])] {
+        assert!(matches!(check::is_fit(&other, &ana()), Err(Refused::Unclear(_))), "{other:?}");
     }
 }
 
@@ -625,6 +648,19 @@ fn authd_says_itself_which_files_a_plan_means() {
     let said = words(&things, &plan.plan, &names());
     assert_eq!(said.heading, "Undo what was done with 2 items?");
     assert!(said.files.contains(&"missing, is made again, empty".to_owned()), "{said:?}");
+
+    // What a file that was moved on had before is known by its old path.
+    let had = |path: &str, seen: Seen| {
+        let (owner, group, mode, access, inherited) = (0, 0, 0o600, None, None);
+        Step::Rights { path: path.to_owned(), seen, owner, group, mode, access, inherited }
+    };
+    let (old, at) = (place.path("old"), place.path("real"));
+    let moved = Step::Moved { from: old.clone(), to: at, seen: SEEN };
+    let mut plan = undo(vec![had(&format!("{old}/x"), SEEN), moved, had(&missing, SEEN)]);
+    let things = check::fill(&System, &mut plan, &ana(), soon());
+    assert_eq!((things[0].kind, things[2].kind), (Some(Kind::File), None));
+    let seen: Vec<_> = plan.steps.iter_mut().map(|step| step.seen_mut().unwrap().ino).collect();
+    assert_eq!(seen, [SEEN.ino, 0, 0]);
 }
 
 #[test]

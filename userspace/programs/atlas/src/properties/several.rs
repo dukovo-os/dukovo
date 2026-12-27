@@ -91,6 +91,7 @@ impl Properties {
         let words = |may: Option<May>| match may {
             Some(May::Change) => t!("atlas-properties-may-all", may = "change"),
             Some(May::Read) => t!("atlas-properties-may-all", may = "look"),
+            Some(May::Pass) => t!("atlas-properties-may-all", may = "pass"),
             Some(May::Nothing) => t!("atlas-properties-may-all", may = "nothing"),
             None => t!("atlas-properties-mixed"),
         };

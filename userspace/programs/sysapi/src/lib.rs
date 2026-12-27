@@ -7,9 +7,10 @@
 //! through this crate: signals, terminals, descriptors passed over a
 //! socket, a fork, folders reached without following links, the accounts'
 //! entries, local time, the C library's patterns, what is mounted where, a
-//! driver's card, the BMC's interface, mapped memory and accesses a test
-//! needs to happen, memory shared with the kernel by a file, the kernel's
-//! own interface, who connected to a local socket and who started it, the
+//! driver's card, the BMC's interface, a service offered on the local
+//! networks through discoverd(8), mapped memory and accesses a test needs
+//! to happen, memory shared with the kernel by a file, the kernel's own
+//! interface, who connected to a local socket and who started it, the
 //! sockets of a network space the program holds, the descriptor numbers a
 //! shell keeps, the desktop a person is signed in to, jobs that borrow from
 //! the thread that waits for them, files and folders that change, what an
@@ -47,6 +48,8 @@ pub mod desktop;
 pub mod device;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod dir;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod discovery;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod domain;
 #[cfg(any(target_os = "linux", target_os = "radix"))]

@@ -120,6 +120,7 @@ pub mod prelude;
 #[cfg(feature = "preview")]
 mod preview;
 mod query;
+mod quoted;
 mod reconcile;
 pub mod recording;
 pub mod render;
@@ -258,6 +259,7 @@ pub use power::{Power, PowerSource, Thermal};
 #[doc(hidden)]
 pub use preview::native;
 pub use query::{DocumentId, Later, Names, Prompt, Query};
+pub use quoted::Quoted;
 pub use recording::{Played, Recording};
 pub use restore::Restore;
 pub use secret::Secret;
