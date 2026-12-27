@@ -65,7 +65,7 @@ fn of(window: &Mosaic, played: &Played, width: f64) -> Element<AppCommand> {
     ]
     .spacing(8.0)
     .align(Align::Center)
-    .padding(Inset::default().start(12.0).end(10.0).bottom(2.0))
+    .padding(Inset::of(0.0, 0.0).start(12.0).end(10.0).bottom(2.0))
 }
 
 /// The mark of a game that was played with help: the star alone where there
@@ -80,7 +80,7 @@ fn helped(width: f64) -> Element<AppCommand> {
     row![dukui::icon::decorative("starred"), words]
         .spacing(5.0)
         .align(Align::Center)
-        .padding(Inset::vertical(2.0).horizontal(9.0))
+        .padding(Inset::of(2.0, 9.0))
         .clip(Outline::Rounded(Corner::Balloon))
         .border(Border::Normal)
         .tooltip(t!("with-help-about"))

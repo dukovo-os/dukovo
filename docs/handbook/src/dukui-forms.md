@@ -41,12 +41,9 @@ names it. A `range` on a number bounds what the control accepts.
 A choice takes an enum that derives `CommandArg`, and each variant's label is a message of its
 own. `.of(values)` lists some of them. `.drawn(..)` shows each as a picture the app draws, of which
 a screen reader reads nothing: `.describe(..)` says what the picture shows beyond the value's name,
-such as the words on it, or an empty text where the name tells all. A second press on a drawn one,
-and Enter, send what `.on_activate(PlayCommand::Level)` gives, as in a list; the first press
-chooses it. A choice that is `.segmented()` shows its answers side by side where there is room for
-them, and is a combo box where there is not, in every language and at every size of text. An answer
-takes its words with 12 pixels at each side, and 75 pixels at least: a choice of four needs about
-300 pixels, more where an answer is a long word.
+such as the words on it, or an empty text where the name tells all. A choice that is `.segmented()`
+shows its answers side by side where there is room for them, and is a combo box where there is not,
+in every language and at every size of text.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/forms.rs:state}}

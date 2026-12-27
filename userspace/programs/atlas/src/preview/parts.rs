@@ -46,9 +46,7 @@ where
     let editor = editor.read_only(true).flat().colored(colors(said)).chosen(front);
     let editor = if said.code { editor.mono() } else { editor };
     let editor = editor.accessible_name(name);
-    let end = said.more.then(|| {
-        quiet(t!("atlas-preview-text-more")).padding(Inset::vertical(4.0).horizontal(12.0))
-    });
+    let end = said.more.then(|| quiet(t!("atlas-preview-text-more")).padding(Inset::of(4.0, 12.0)));
     let editor = editor.width(Length::Fill).height(Length::Fill);
     // The bar at its end stays at the edge.
     let inset = Inset::default().top(5.0).start(8.0);
@@ -103,10 +101,8 @@ pub fn holds<T: Peeks>(
     });
     let listed = peek.inside()?.names.len() as u64;
     let left = of.things.saturating_sub(listed);
-    let end = (left > 0).then(|| {
-        quiet(t!("atlas-preview-holds-more", count = left))
-            .padding(Inset::vertical(4.0).horizontal(12.0))
-    });
+    let end = (left > 0)
+        .then(|| quiet(t!("atlas-preview-holds-more", count = left)).padding(Inset::of(4.0, 12.0)));
     Some(col![rows.accessible_name(name).height(Length::Fill), end].spacing(0.0))
 }
 
@@ -125,7 +121,7 @@ fn row_of<C: Commands>(shelf: &Shelf, now: DateTime, units: Units) -> Element<C>
         said(size, SIZE),
     ];
     let start = 10.0 + STEP * shelf.depth as f64;
-    let inset = Inset::vertical(3.0).horizontal(start).end(10.0);
+    let inset = Inset::of(3.0, start).end(10.0);
     line.spacing(Space::Related).align(Align::Center).padding(inset)
 }
 

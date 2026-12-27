@@ -108,9 +108,6 @@ struct Screenless {
     /// filled the screen.
     size: Size,
     before_full: Option<Size>,
-    /// Whether it filled the screen before it first showed, so that the
-    /// window server has no size for it to go back to.
-    opened_full: bool,
     /// The scale a panel was last told, its screen's.
     scale: f64,
     /// How a panel is.
@@ -781,13 +778,6 @@ impl Headless {
     fn configure(&mut self, window: WindowId, size: Size) {
         let Some(screenless) = self.windows.get_mut(&window) else { return };
         screenless.size = size;
-        self.tell(window, Some(size));
-    }
-
-    /// Tells the state that `window` is in, and its `size`, or that the size
-    /// is for the app to choose.
-    fn tell(&mut self, window: WindowId, size: Option<Size>) {
-        let Some(screenless) = self.windows.get(&window) else { return };
         let state = WindowState {
             active: true,
             above: screenless.above,
@@ -799,7 +789,7 @@ impl Headless {
             },
             ..WindowState::default()
         };
-        let scale = self.scale;
+        let (size, scale) = (Some(size), self.scale);
         self.events.push_back(Event::Configure { window, size, state, scale, serial: None });
     }
 
@@ -915,7 +905,6 @@ impl Platform for Headless {
             place: None,
             size: options.size,
             before_full: None,
-            opened_full: false,
             scale: self.scale,
             manner: PanelManner::default(),
             limits: options.limits,
@@ -1048,24 +1037,19 @@ impl Platform for Headless {
 
     fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
         let screen = self.screen().unwrap_or_default();
-        // It still has to hear of its first size.
-        let opens =
-            |event: &Event| matches!(event, Event::Configure { window: of, .. } if *of == window);
-        let is_opening = self.events.iter().any(opens);
         let screenless = self.toplevel_mut(window)?;
-        match (full, screenless.before_full) {
+        let size = match (full, screenless.before_full) {
             (true, None) => {
                 screenless.before_full = Some(screenless.size);
-                screenless.opened_full = is_opening;
-                self.configure(window, screen);
+                screen
             }
             (false, Some(before)) => {
-                (screenless.before_full, screenless.size) = (None, before);
-                let known = (!screenless.opened_full).then_some(before);
-                self.tell(window, known);
+                screenless.before_full = None;
+                before
             }
-            _ => {}
-        }
+            _ => return Ok(()),
+        };
+        self.configure(window, size);
         Ok(())
     }
 

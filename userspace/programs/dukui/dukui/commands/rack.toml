@@ -1,0 +1,19 @@
+format = 1
+prefix = "rack"
+owner = "component"
+
+[commands.put]
+description = "Puts other things on the rack."
+args = [{ name = "things", type = "list", of = "u32" }]
+
+[commands.open]
+description = "Opens a thing."
+args = [{ name = "thing", type = "u32" }]
+
+[commands.close]
+flags = ["view"]
+description = "Closes what is open."
+
+[internal.select]
+args = [{ name = "value", type = "native" }]
+value = "value"

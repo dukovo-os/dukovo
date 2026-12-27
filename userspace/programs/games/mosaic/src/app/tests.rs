@@ -20,7 +20,7 @@ use dukui::widget::KeyCode;
 
 use super::book::BookCommand;
 use super::window::AppCommand;
-use super::{mosaic, previews, samples, words};
+use super::{mosaic, previews, samples};
 use crate::kept::Results;
 use crate::preferences::{BoardSize, Effects, PreferencesCommand};
 use crate::rules::{Cell, Game, Grid, Size};
@@ -91,18 +91,10 @@ fn table(app: &mut TestApp) -> Table {
     table.expect("a board is under way")
 }
 
-/// The app on its home page, in a window as large as the design's, on the day
-/// its pictures show.
+/// The app in a window as large as the design's, on the day its pictures
+/// show.
 fn app() -> TestApp {
-    at_home(TestApp::new(mosaic()))
-}
-
-/// `app` on its home page: at the first start of all it opens on a game.
-fn at_home(app: TestApp) -> TestApp {
-    let mut app = at_evening(app);
-    app.run(AppCommand::GoHome);
-    app.settle();
-    app
+    at_evening(TestApp::new(mosaic()))
 }
 
 /// `app` on the design's evening, once its files are read.
@@ -205,14 +197,6 @@ fn every_page_and_state() {
             _ => app.snapshot(name),
         }
         app.check_accessibility();
-    }
-}
-
-#[test]
-fn the_time_played_in_all_is_said_in_hours_and_minutes() {
-    let _app = TestApp::new(mosaic());
-    for (minutes, said) in [(0, "0 min"), (45, "45 min"), (60, "1:00 h"), (425, "7:05 h")] {
-        assert_eq!(words::said(&words::long_time(minutes * 60_000 + 59_999)), said);
     }
 }
 

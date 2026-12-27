@@ -16,7 +16,6 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use dukui_platform::{Key, Named};
 use dukui_render::color::Color;
 use dukui_render::geometry::{Circle, Line, Point, Rect, Size};
 use dukui_render::glyph::Antialias;
@@ -56,10 +55,6 @@ const DRAWN_GAP: f64 = 9.0;
 /// How far the ground under a drawn item reaches past it while the pointer
 /// is over it.
 const DRAWN_HOVER: f64 = 3.0;
-
-/// How long after a press on a drawn item another one is the second of a
-/// double press, in microseconds, as in a list.
-const DOUBLE_PRESS: u64 = 500_000;
 
 /// How the items of a group are placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,8 +348,6 @@ pub(super) struct ItemKind {
     pub(super) place: Place,
     /// What a drawn item shows beyond its name.
     pub(super) description: Option<Text>,
-    /// What a drawn item sends when it is pressed twice, or with Enter.
-    pub(super) activation: Option<Act>,
 }
 
 impl ElementKind for ItemKind {
@@ -372,9 +365,6 @@ struct ItemWidget {
     words: String,
     shown: Shown,
     touch: Touch,
-    /// When it was last pressed, in microseconds: a press soon after it is
-    /// the second of a double one.
-    last_press: Option<u64>,
     text: Option<Arc<Laid>>,
     /// Where the label's left edge sits from the start edge, for a box
     /// and its label.
@@ -388,7 +378,6 @@ impl ItemWidget {
             words: String::new(),
             shown: Shown { available: true, reason: None },
             touch: Touch::default(),
-            last_press: None,
             text: None,
             label_at: 0.0,
         };
@@ -405,25 +394,6 @@ impl ItemWidget {
     /// nothing to change.
     fn changes_on_press(&self) -> bool {
         self.shown.available && !(self.kind.role == Role::RadioButton && self.kind.on)
-    }
-
-    /// Whether `event`, which presses the item, is one that `.on_activate`
-    /// is for: the second press of two, Enter, or the reader's on the item
-    /// that is chosen.
-    fn is_activated_by(&mut self, event: &Event) -> bool {
-        match event {
-            Event::Pointer(pointer) => {
-                let at = pointer.time();
-                let is_second =
-                    self.last_press.is_some_and(|last| at.saturating_sub(last) <= DOUBLE_PRESS);
-                self.last_press = (!is_second).then_some(at);
-                is_second && self.shown.available
-            }
-            Event::Key(key) => {
-                matches!(key.key(), Key::Named(Named::Enter)) && self.shown.available
-            }
-            _ => self.kind.on && self.shown.available,
-        }
     }
 
     fn lay_out_segment(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
@@ -551,14 +521,7 @@ impl AnyWidget for ItemWidget {
         if touched.changed {
             cx.repaint();
         }
-        if !touched.activated {
-            return Handled::Yes;
-        }
-        if let Some(activation) = self.kind.activation.clone()
-            && self.is_activated_by(event)
-        {
-            cx.send(activation);
-        } else if self.changes_on_press() {
+        if touched.activated && self.changes_on_press() {
             cx.send_edit(self.kind.act.clone());
         }
         Handled::Yes

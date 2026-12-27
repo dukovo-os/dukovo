@@ -66,10 +66,11 @@ pub(crate) fn time(milliseconds: u64) -> Text {
     format::duration(Duration::from_millis(milliseconds), DurationStyle::Clock)
 }
 
-/// The time all games took together: "3:12 h", or "12 min".
+/// The time all games took together: "3 h 12 min".
 pub(crate) fn long_time(milliseconds: u64) -> Text {
     let minutes = milliseconds / 60_000;
-    let (hours, minutes) = (minutes / 60, minutes % 60);
-    let shown = if hours == 0 { minutes.to_string() } else { format!("{minutes:02}") };
-    t!("long-time", hours = hours, minutes = Text::data(&shown))
+    {
+        let rest = format!("{:02}", minutes % 60);
+        t!("long-time", hours = minutes / 60, minutes = Text::data(&rest))
+    }
 }

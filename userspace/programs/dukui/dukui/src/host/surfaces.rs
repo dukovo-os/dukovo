@@ -496,7 +496,7 @@ impl Surfaces {
     /// The number of the modal dialog that keeps the keys from what is under
     /// it, unique in the window.
     pub(super) fn modal_dialog(&self) -> Option<u64> {
-        self.modal().and_then(|index| self.get(index)).map(|layer| layer.id)
+        self.open().rev().find(|(_, layer)| layer.modal()).map(|(_, layer)| layer.id)
     }
 
     /// Whether the root's child `root` holds a dialog.
@@ -1056,7 +1056,7 @@ impl WindowHost {
                         self.keyboard.came((app.clock)());
                     }
                     self.surfaces.keyboard = Some(window);
-                    self.guard.keyboard_came(super::guard::now(app));
+                    self.guard.keyboard_came((app.clock)());
                     self.tree.keyboard_away(false);
                     self.tell_focus_within(app);
                 } else if self.surfaces.keyboard.is_none_or(|had| had == window) {

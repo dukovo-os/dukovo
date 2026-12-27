@@ -73,12 +73,6 @@ fn a_figure_is_chosen_by_a_press_played_by_two_and_has_a_menu() {
     app.expect(Role::MenuItem, "Play stage 3");
     app.press("Escape");
     app.settle();
-    let first = "Stage 1 · First Light. In your sky, in gold. Best alone: 2,310.";
-    app.find(Role::ListItem, first).perform(dukui::access::Action::ShowMenu);
-    app.settle();
-    app.expect(Role::MenuItem, "Play stage 1");
-    app.press("Escape");
-    app.settle();
     app.double_click(Role::ListItem, hook);
     app.settle();
     assert_eq!(status(&mut app).stage.as_deref(), Some("Stage 3 · The Hook"));

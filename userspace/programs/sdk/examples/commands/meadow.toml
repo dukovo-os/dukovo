@@ -1,8 +1,0 @@
-format = 1
-prefix = "meadow"
-
-[commands.set-playing]
-description = "Pauses the game, and goes on with it."
-args = [{ name = "value", type = "bool" }]
-value = "value"
-shortcut = ["P"]

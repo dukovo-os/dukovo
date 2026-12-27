@@ -91,7 +91,7 @@ impl Shelf {
     fn all(&self) -> Element<ShelfCommand> {
         let places = (0..pictures::COUNT).map(|number| place(number, self.found(number)));
         let places = grid_auto(PLACE, places).spacing(2.0);
-        scroll(col![places].padding(Inset::vertical(8.0).horizontal(6.0))).into_element()
+        scroll(col![places].padding(Inset::of(8.0, 6.0))).into_element()
     }
 }
 
@@ -103,7 +103,7 @@ fn place(number: u8, found: Option<Found>) -> Element<ShelfCommand> {
         .height(Length::Fixed(PICTURE.1));
     let Some(found) = found else {
         return col![picture.accessible_name(t!("not-found-yet"))]
-            .padding(Inset::vertical(PAD))
+            .padding(Inset::of(PAD, 0.0))
             .align(Align::Center)
             .key(number);
     };

@@ -35,7 +35,7 @@ impl WindowTree {
                 self.remembered_within(&column).or_else(|| self.stop_within(&column))
             {
                 self.set_focus(Some(target));
-                self.note_led();
+                self.show_ring(true);
                 return;
             }
             column.pop();

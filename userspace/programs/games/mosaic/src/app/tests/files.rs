@@ -92,7 +92,7 @@ fn a_board_in_another_window_is_brought_here() {
     let (app, folder) = with_folder();
     let game = samples::played(Size::Small, 5, samples::HERON, 0.5, 100);
     stored::write(&folder, &UnderWay::of(&game)).expect("it is written");
-    let other = Turn::take(&folder, "other").expect("nobody plays yet");
+    let other = Turn::take(&folder, "window").expect("nobody plays yet");
     let mut app = at_evening(app);
     app.expect(Role::Heading, "This board is open in another window");
     app.press("Enter");
@@ -108,7 +108,7 @@ fn a_board_in_another_window_is_brought_here() {
 #[test]
 fn a_window_closed_while_a_clients_moves_show_keeps_what_they_did() {
     let (app, folder) = with_folder();
-    let mut app = at_home(app);
+    let mut app = at_evening(app);
     let game = samples::played(Size::Small, 5, samples::HERON, 0.5, 100);
     app.run(BookCommand::Keep(Arc::clone(&game)));
     app.run(AppCommand::GoOn);
@@ -139,7 +139,7 @@ fn a_window_closed_while_a_clients_moves_show_keeps_what_they_did() {
 #[test]
 fn a_board_whose_end_can_not_be_kept_is_there_at_the_next_start() {
     let (app, folder) = with_folder();
-    let mut app = at_home(app);
+    let mut app = at_evening(app);
     let game = samples::played(Size::Small, 5, samples::HERON, 0.5, 100);
     app.run(BookCommand::Keep(Arc::clone(&game)));
     app.run(AppCommand::GoOn);
@@ -168,12 +168,12 @@ fn a_board_is_let_go_of_for_another_window() {
             app.window(0).close();
             app.settle();
         }
-        assert!(Turn::take(&folder, "other").is_err(), "this app has it");
+        assert!(Turn::take(&folder, "window").is_err(), "this app has it");
         Turn::ask(&folder, "window").expect("the folder can be written");
         app.settle();
         app.advance(Duration::from_secs(3));
         app.settle();
-        let turn = Turn::take(&folder, "other");
+        let turn = Turn::take(&folder, "window");
         assert!(turn.is_ok(), "it was let go of, with the window closed: {is_closed}");
         let kept = UnderWay::read(&folder).expect("the board is there").seen();
         assert_eq!(kept.tiles, game.seen().tiles);

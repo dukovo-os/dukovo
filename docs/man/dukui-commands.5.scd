@@ -39,9 +39,6 @@ with the enum and with what the group's owner declares:
 - With *CI* set (to anything but *false*, *0* or nothing), a missing
   file is not written: it fails as a difference does. These two still
   write it.
-- The commands of a test's own component are no part of the app: no file is
-  written for a group in a module whose name is *tests* or ends so, nor in a
-  crate of the _tests_ folder. A file that is there is compared all the same.
 - A file is written whole or not at all, so a test that reads the folder
   while another writes it never sees half a file.
 
@@ -477,7 +474,7 @@ the build, a *warning* or a *note* does not.
 
 *shortcut-unread*, *shortcut-shared*
 	Error: a shortcut does not read. Warning: commands of two groups have
-	the same one. Escape may be the way out of each.
+	the same one.
 
 *short-name*
 	Error: the last part of the app's ID is not lowercase letters and

@@ -121,18 +121,9 @@ impl<R: CanvasContent> TestFrame<R> {
         self.pane = self.pane.take().map(|_| None);
     }
 
-    /// Has the view be on a display with `scale` pixels to a logical one from
-    /// the next frame on, as [`RenderFrame::scale`] says; it is 1 until then.
-    /// What a game puts between two pixels shows at 1.25, and a frame has
-    /// four times the pixels at 2.
-    pub fn set_scale(&mut self, scale: f64) {
-        self.scale = scale;
-        self.pane = self.pane.take().map(|_| None);
-    }
-
     /// Has each frame from the next one on be drawn as a window draws it and
     /// measured: [`FrameReport::costs`] says what it took. The first one, and
-    /// the first of another size or scale, draws all of the view.
+    /// the first of another size, draws all of the view.
     pub fn measure(&mut self) {
         self.pane = Some(None);
     }
@@ -295,8 +286,7 @@ impl<R: CanvasContent> TestFrame<R> {
                 }
                 Written::View(Seen { size, scale, look, direction, lock }) => {
                     self.resize(size);
-                    self.set_scale(scale);
-                    self.lock = lock;
+                    (self.scale, self.lock) = (scale, lock);
                     (self.look, self.direction) = (look, direction);
                     self.show_look();
                 }

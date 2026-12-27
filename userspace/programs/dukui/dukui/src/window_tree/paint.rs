@@ -5,11 +5,11 @@
 //! its modifiers draw around it.
 //!
 //! A node is drawn moved by its transform and at its opacity; its shadow
-//! and its ground are under it, its content is cut to its clip, and its
-//! border is over it, each following the clip's outline. A marker from the
-//! person's data is a bar along its start edge, inside the clip. A node that
-//! does not fit its place is clipped to it, and a debug build draws a
-//! hatched edge on it, so the overflow is seen in development.
+//! is under it, its content is cut to its clip, and its border is over it,
+//! each following the clip's outline. A marker from the person's data is a
+//! bar along its start edge, inside the clip. A node that does not fit its
+//! place is clipped to it, and a debug build draws a hatched edge on it, so
+//! the overflow is seen in development.
 //!
 //! A node that moves at the window's top level is drawn at rest into a
 //! layer of its own, which the render thread moves (section 19.3). Only a
@@ -39,10 +39,10 @@ use super::drawings::Stamps;
 use super::env::{Direction, Env, Inherited};
 use super::motion::{self, MotionBook};
 use super::pass::overflow;
-use crate::controls::look::{data_color, item_ground};
+use crate::controls::look::data_color;
 use crate::reconcile::Retained;
 use crate::render::{ElementLayer, Lift, Painter, ScrollLayer};
-use crate::style::{Corner, Elevation, Ground, Outline};
+use crate::style::{Corner, Elevation, Outline};
 use crate::widget::PaintCx;
 
 /// The width of the debug build's hatched edge, and the distance between
@@ -479,7 +479,7 @@ fn at_opacity(
     }
 }
 
-/// Draws the shadow, the ground, the clipped content, the border and the overflow's
+/// Draws the shadow, the clipped content, the border and the overflow's
 /// hatch of `node`.
 fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, around: Inherited<'_>) {
     let modifiers = &node.modifiers;
@@ -493,9 +493,6 @@ fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, arou
     }
     if modifiers.glass {
         draw_glass(walk, painter, node.place, inside);
-    }
-    if let Some(ground) = modifiers.ground {
-        draw_ground(painter, ground, node, inside);
     }
     let content = |painter: &mut Painter<'_>| {
         match node.turn {
@@ -610,16 +607,6 @@ fn draw_marker(painter: &mut Painter<'_>, node: &Retained, color: Color, tokens:
     let bar = Rect::new(Point::new(left, place.top()), Size::new(MARKER, place.height()));
     let ground = color_named(tokens, Token::Background.name());
     painter.fill(&bar, data_color(color, ground));
-}
-
-/// Draws the `ground` of `node`, in the outline it is clipped to.
-fn draw_ground(painter: &mut Painter<'_>, ground: Ground, node: &Retained, inside: Inherited<'_>) {
-    let outline = node.modifiers.clip.unwrap_or(ground.outline());
-    let shape = |inset: f64| outline.path(node.place.inset(inset), inside.tokens);
-    match ground {
-        Ground::Pane => painter.fill(&shape(0.0), color(inside.tokens.color(Token::Pane))),
-        Ground::Chosen => item_ground(painter, inside, &node.place, true, shape),
-    }
 }
 
 /// Draws each layer of the shadow token's value under an element whose

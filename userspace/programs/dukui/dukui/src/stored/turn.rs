@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! One program of an app at a time: a lock on the file `turn.lock`, which
-//! says who has it and its process id. Another asks for it by writing
-//! `turn.asked`. The holder writes what it has, frees the lock and then
-//! removes that file, so that a program that watches the folder knows when to
-//! try again. The system frees the lock of a program that ends in any way.
+//! says who has it. Another asks for it by writing `turn.asked`. The holder
+//! writes what it has, frees the lock and then removes that file, so that a
+//! program that watches the folder knows when to try again. The system frees
+//! the lock of a program that ends in any way.
 
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, Write};
@@ -49,7 +49,7 @@ const WHO_MOST: u64 = 64;
 #[derive(Debug)]
 #[must_use = "the turn is let go of when it is dropped"]
 pub struct Turn {
-    // Closing the file frees the lock, in whatever way the program ends.
+    // Closing the file frees the lock.
     lock: File,
     asked: PathBuf,
 }
@@ -114,43 +114,22 @@ impl Turn {
     /// Lets go of the turn and answers the request for it. Everything is to
     /// be on the disk by then: in a window `cx.let_go` waits for that.
     pub fn let_go(self) {
-        // Closed alone, the file stays locked for as long as a program that
-        // another thread starts at this moment has a copy of it.
-        let _ = self.lock.unlock();
         drop(self.lock);
         remove(&self.asked);
     }
-
-    /// Whether the turn in `folder`, which is taken, is this very process's
-    /// own, had with the word `who`.
-    pub(super) fn is_ours(folder: &Path, who: &str) -> bool {
-        let lock = File::open(folder.join(LOCK));
-        lock.is_ok_and(|lock| start(&lock) == holder(who))
-    }
 }
 
-/// The word in `file`, or none that can be read. The file of the lock has
-/// the holder's process id below it.
+/// The word in `file`, or none that can be read.
 fn word(file: &File) -> String {
-    start(file).lines().next().unwrap_or_default().to_owned()
-}
-
-/// The start of `file`, or nothing that is no text.
-fn start(file: &File) -> String {
-    let mut start = String::new();
-    let read = file.take(WHO_MOST).read_to_string(&mut start);
-    if read.is_ok() { start } else { String::new() }
-}
-
-/// What the lock's file holds while this process has the turn as `who`.
-fn holder(who: &str) -> String {
-    format!("{who}\n{}", std::process::id())
+    let mut word = String::new();
+    let read = file.take(WHO_MOST).read_to_string(&mut word);
+    if read.is_ok() { word } else { String::new() }
 }
 
 fn write_word(mut lock: &File, who: &str) -> io::Result<()> {
     lock.set_len(0)?;
     lock.rewind()?;
-    lock.write_all(holder(who).as_bytes())
+    lock.write_all(who.as_bytes())
 }
 
 /// Removes the request at `asked`, if there is one. One that stays would only
@@ -192,15 +171,6 @@ mod tests {
     fn a_turn_that_is_dropped_is_let_go_of() {
         let folder = Folder::new();
         drop(Turn::take(&folder.0, "window").unwrap());
-        assert!(Turn::take(&folder.0, "terminal").is_ok());
-    }
-
-    #[test]
-    fn a_turn_is_let_go_of_at_once_while_a_program_being_started_has_a_copy() {
-        let folder = Folder::new();
-        let window = Turn::take(&folder.0, "window").unwrap();
-        let _copy = window.lock.try_clone().unwrap();
-        window.let_go();
         assert!(Turn::take(&folder.0, "terminal").is_ok());
     }
 

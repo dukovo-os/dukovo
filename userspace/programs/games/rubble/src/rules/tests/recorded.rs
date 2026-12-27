@@ -51,11 +51,9 @@ fn line(number: u64) -> String {
 
 #[test]
 fn recorded_games_end_as_they_did() {
-    // REUSE-IgnoreStart
     let mut text = "# SPDX-FileCopyrightText: 2026 The Dukovo contributors\n\
                     # SPDX-License-Identifier: Apache-2.0 OR MIT\n"
         .to_owned();
-    // REUSE-IgnoreEnd
     for number in 0..GAMES {
         writeln!(text, "{}", line(number)).expect("a line");
     }

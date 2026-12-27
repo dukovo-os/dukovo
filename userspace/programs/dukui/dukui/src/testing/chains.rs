@@ -181,22 +181,6 @@ impl TestApp {
     }
 }
 
-impl TestApp {
-    /// Fails the test for a `cx.focus` that found nothing: the keyboard
-    /// stayed where it was, which a person who uses no mouse would meet.
-    pub(super) fn check_focus(&mut self) {
-        let Some(engine) = &mut self.engine else { return };
-        let lost = engine.host.runtime_mut().take_lost_focus();
-        assert!(
-            lost.is_empty(),
-            "nothing that shows has the name:\n  {}\n`cx.focus` takes the name that `.id(..)` \
-             gives an element in the view of the component that calls it. A part names its own: \
-             send it a command whose `run` calls `cx.focus`",
-            lost.join("\n  ")
-        );
-    }
-}
-
 /// The app is over, so its chains did all they will.
 impl Drop for Engine {
     fn drop(&mut self) {

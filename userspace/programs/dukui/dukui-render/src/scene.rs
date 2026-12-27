@@ -316,7 +316,8 @@ impl Posed {
 
     /// The scene's pixels that what it draws can touch.
     fn touched(&self) -> Bounds {
-        Bounds::around(self.to_scene.transform_rect_bbox(self.drawn())).grown(-1)
+        let touched = Bounds::around(self.to_scene.transform_rect_bbox(self.drawn())).grown(-1);
+        touched.intersect(self.whole())
     }
 
     /// How many times its pixels are halved before they are sampled.

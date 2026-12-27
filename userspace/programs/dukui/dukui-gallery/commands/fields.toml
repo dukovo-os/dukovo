@@ -61,6 +61,16 @@ description = "Shows unavailable tags."
 args = [{ name = "value", type = "list", of = "string" }]
 value = "value"
 
+[commands.key]
+description = "Sets a game's key."
+args = [{ name = "value", type = "option", of = "key-code" }]
+value = "value"
+
+[commands.locked-key]
+description = "Shows an unavailable key."
+args = [{ name = "value", type = "option", of = "key-code" }]
+value = "value"
+
 [internal.password]
 args = [{ name = "value", type = "native" }]
 value = "value"
@@ -71,12 +81,4 @@ value = "value"
 
 [internal.locked-notes]
 args = [{ name = "value", type = "native" }]
-value = "value"
-
-[internal.key]
-args = [{ name = "value", type = "option", of = "key-code" }]
-value = "value"
-
-[internal.locked-key]
-args = [{ name = "value", type = "option", of = "key-code" }]
 value = "value"

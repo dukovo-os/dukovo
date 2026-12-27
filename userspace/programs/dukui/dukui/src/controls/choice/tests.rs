@@ -69,8 +69,6 @@ enum Prefs {
     Zone(String),
     Faces(Vec<Face>),
     Ink(u32),
-    /// What a second press on an ink does: writes with it.
-    Write(u32),
 }
 
 impl Commands for Prefs {
@@ -84,7 +82,6 @@ impl Commands for Prefs {
             Prefs::Zone(_) => "prefs.zone",
             Prefs::Faces(_) => "prefs.faces",
             Prefs::Ink(_) => "prefs.ink",
-            Prefs::Write(_) => "prefs.write",
         }
     }
 
@@ -104,7 +101,6 @@ impl Commands for Prefs {
             Prefs::Zone(_) => Text::message_in("prefs-zone", "prefs-zone = Time zone\n"),
             Prefs::Faces(_) => Text::message_in("prefs-faces", "prefs-faces = Text style\n"),
             Prefs::Ink(_) => Text::message_in("prefs-ink", "prefs-ink = Ink\n"),
-            Prefs::Write(_) => Text::verbatim("Write"),
         })
     }
 }
@@ -235,7 +231,7 @@ impl Component for Form {
             Prefs::Shade(shade) => self.shade = shade,
             Prefs::Zone(zone) => self.zone = zone,
             Prefs::Faces(faces) => self.faces = faces,
-            Prefs::Before | Prefs::After | Prefs::Ink(_) | Prefs::Write(_) => {}
+            Prefs::Before | Prefs::After | Prefs::Ink(_) => {}
         }
     }
 
@@ -1033,93 +1029,6 @@ fn drawn_items_are_one_radio_group_and_one_stop_whose_arrows_choose() {
     assert!(app.find(Role::RadioButton, "Blue").is_checked());
     app.press("Tab");
     assert_eq!(focused(&mut app), "After");
-}
-
-thread_local! {
-    /// What the pots' commands were, since a test last asked.
-    static WROTE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Three inks that a second press writes with, but for the dry one.
-#[derive(Default)]
-struct Pots {
-    ink: u32,
-}
-
-impl Component for Pots {
-    type Command = Prefs;
-
-    fn view(&self) -> Element<Prefs> {
-        choice(self.ink, Prefs::Ink)
-            .of([0, 1, 2])
-            .label(|ink| Text::verbatim(["Black", "Red", "Dry"][*ink as usize]))
-            .drawn(|_| crate::text(Text::verbatim("a pot")).into_element())
-            .describe(|_| Text::verbatim(""))
-            .on_activate(Prefs::Write)
-            .into_element()
-    }
-
-    fn run(&mut self, command: Prefs, _: &mut Cx<Pots>) {
-        WROTE.with_borrow_mut(|wrote| wrote.push(format!("{command:?}")));
-        if let Prefs::Ink(ink) = command {
-            self.ink = ink;
-        }
-    }
-
-    fn command_state(&self, command: &Prefs) -> CommandState {
-        match command {
-            Prefs::Write(2) => CommandState::unavailable(Text::verbatim("It is dry")),
-            _ => CommandState::available(),
-        }
-    }
-}
-
-fn wrote() -> Vec<String> {
-    WROTE.with_borrow_mut(std::mem::take)
-}
-
-#[test]
-fn a_second_press_on_a_drawn_item_and_enter_send_what_on_activate_gives() {
-    let mut app = TestApp::showing(Pots::default());
-    app.click(Role::RadioButton, "Red");
-    assert_eq!(wrote(), ["Ink(1)"]);
-    app.advance(Duration::from_secs(1));
-    app.click(Role::RadioButton, "Red");
-    app.advance(Duration::from_secs(1));
-    assert!(wrote().is_empty(), "two single presses, the second on the chosen one");
-    app.double_click(Role::RadioButton, "Red");
-    app.advance(Duration::from_secs(1));
-    assert_eq!(wrote(), ["Write(1)"]);
-    app.double_tap(Role::RadioButton, "Black");
-    assert_eq!(wrote(), ["Ink(0)", "Write(0)"]);
-    // A finger moves no focus, which the click before gave to "Red".
-    app.press("Space");
-    app.press("Enter");
-    assert_eq!(wrote(), ["Ink(1)", "Write(1)"]);
-}
-
-#[test]
-fn the_reader_chooses_a_drawn_item_and_then_activates_it() {
-    let mut app = TestApp::showing(Pots::default());
-    for sent in ["Ink(1)", "Write(1)"] {
-        app.find(Role::RadioButton, "Red").perform(Action::Default);
-        assert_eq!(wrote(), [sent]);
-    }
-}
-
-#[test]
-fn a_drawn_item_whose_activation_cannot_run_is_chosen_and_sends_nothing_more() {
-    let mut app = TestApp::showing(Pots::default());
-    app.double_click(Role::RadioButton, "Dry");
-    app.press("Enter");
-    assert_eq!(wrote(), ["Ink(2)"]);
-}
-
-#[test]
-#[should_panic(expected = "`.on_activate` is for a choice whose items `.drawn` shows")]
-fn on_activate_of_a_choice_that_shows_words_is_a_bug() {
-    let _: Element<Prefs> =
-        choice(Lid::Sleep, Prefs::Lid).on_activate(|_| Prefs::After).into_element();
 }
 
 /// Two cards, of which the first is higher.

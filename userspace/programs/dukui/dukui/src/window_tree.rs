@@ -809,37 +809,8 @@ impl WindowTree {
             self.reveal(&path);
             return Dispatched { handled: true, ..Dispatched::default() };
         }
-        if action == Action::ShowMenu && part.is_none() {
-            return self.show_menu_of_node(path);
-        }
         let chain = above(&path);
-        if action == Action::ShowMenu {
-            return self.show_menu_of(&chain, part);
-        }
         self.deliver_to_part(&chain, part, &Event::Action(action))
-    }
-
-    /// Asks for the menu of the widget at `path`, or of what it is read as one
-    /// with, and else for the nearest around it.
-    fn show_menu_of_node(&mut self, mut path: Vec<usize>) -> Dispatched {
-        let within = self.node(&path).filter(|node| node.modifiers.read_as_one);
-        if let Some(menu) = within.and_then(|node| access::menu_within(node, &self.env.keymap)) {
-            path.extend(menu);
-        }
-        self.deliver(&above(&path), &Event::Action(Action::ShowMenu))
-    }
-
-    /// Asks for the menu of the part `part` of the first widget of `chain`:
-    /// the widget's own answer for it, or the menu around the widget, as a
-    /// press of the secondary button in the part's middle opens it.
-    fn show_menu_of(&mut self, chain: &[Vec<usize>], part: Option<u64>) -> Dispatched {
-        let own = self.deliver_to_part(&chain[..1], part, &Event::Action(Action::ShowMenu));
-        if own.handled {
-            return own;
-        }
-        let place = self.root.as_ref().and_then(|root| part_place(root, &chain[0], part));
-        let Some(place) = place else { return own };
-        self.deliver(chain, &Event::MenuAt(place.center()))
     }
 
     /// Opens the menu of the widget at `path`, or of the nearest one around
@@ -990,7 +961,6 @@ impl WindowTree {
                     &mut Vec::new(),
                     &self.env.keymap,
                     &mut self.numbers,
-                    false,
                     &mut nodes,
                 );
             } else {
@@ -1006,7 +976,6 @@ impl WindowTree {
                             &mut path,
                             &self.env.keymap,
                             &mut self.numbers,
-                            false,
                             &mut nodes,
                         );
                     }
@@ -1102,7 +1071,6 @@ impl WindowTree {
             &mut path.to_vec(),
             &self.env.keymap,
             &mut self.numbers,
-            false,
             &mut nodes,
         );
         let [node] = nodes.as_slice() else { return None };
@@ -1128,7 +1096,7 @@ impl WindowTree {
             if child.laid.placed {
                 at.push(index);
                 let window = geometry::Transform::identity();
-                access::describe(child, window, &mut at, &env.keymap, numbers, false, &mut nodes);
+                access::describe(child, window, &mut at, &env.keymap, numbers, &mut nodes);
                 at.pop();
             }
             let name = |node| access::first_words(node, env);
@@ -1968,7 +1936,7 @@ fn target_place(root: &Retained, path: &[usize], below: &[usize]) -> Option<Rect
     }
     let own = window_place(root, path)?;
     let inner: Vec<usize> = path.iter().chain(below).copied().collect();
-    let focused = focus::node_at(root, &inner)
+    let part = focus::node_at(root, &inner)
         .and_then(|node| node.state.as_ref())
         .map(|widget| widget.focused_path())
         .and_then(|within| {
@@ -1976,21 +1944,11 @@ fn target_place(root: &Retained, path: &[usize], below: &[usize]) -> Option<Rect
             deeper.extend(within);
             window_place(root, &deeper)
         });
-    let place = part_place(root, &inner, None).or(focused);
-    let place = match place {
+    let place = match part {
         Some(place) => place,
         None => window_place(root, &inner)?,
     };
     Some(Rect::new(Point::new(place.left() - own.left(), place.top() - own.top()), place.size))
-}
-
-/// Where the part `part` of the widget at `path` is in the window, or, with
-/// none named, the part that the keyboard is on ([`AnyWidget::part_place`]).
-fn part_place(root: &Retained, path: &[usize], part: Option<u64>) -> Option<Rect> {
-    let place = focus::node_at(root, path)?.state.as_ref()?.part_place(part)?;
-    let (to_window, node) = placed(root, path)?;
-    let corner = node.content.origin - Point::default();
-    Some(access::bounds(to_window, Rect::new(place.origin + corner, place.size)))
 }
 
 /// Where the widget under the one at `path` is whose place that one asks for

@@ -85,15 +85,11 @@ impl Component for Statistics {
         let pages = nav_pane(&self.kind, StatisticsCommand::Show, rows).beside(page);
         let buttons =
             button_row![button(StatisticsCommand::CopyAsText), button(BookCommand::StartOver)];
-        col![
-            pages.height(Length::Fill),
-            divider(),
-            buttons.padding(Inset::vertical(11.0).horizontal(16.0))
-        ]
-        .spacing(0.0)
-        .model(&self.book)
-        .model(&self.shelf)
-        .window_title(t!("statistics-window"))
+        col![pages.height(Length::Fill), divider(), buttons.padding(Inset::of(11.0, 16.0))]
+            .spacing(0.0)
+            .model(&self.book)
+            .model(&self.shelf)
+            .window_title(t!("statistics-window"))
     }
 
     fn run(&mut self, command: StatisticsCommand, cx: &mut Cx<Statistics>) {

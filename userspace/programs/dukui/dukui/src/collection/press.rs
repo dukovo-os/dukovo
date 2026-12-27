@@ -300,11 +300,6 @@ impl ListWidget {
     fn select_pointed_for_menu(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) {
         let Some((Entry::Item(row), cell)) = self.under(pointer.position()) else { return };
         self.cell = cell;
-        self.select_for_menu(cx, row);
-    }
-
-    /// The same for the row `row`, on which the reader asks for the menu.
-    pub(super) fn select_for_menu(&mut self, cx: &mut EventCx<'_>, row: usize) {
         let Some(snapshot) = &self.snapshot else { return };
         let index = self.item_at(row);
         self.cursor = Some(Entry::Item(row));

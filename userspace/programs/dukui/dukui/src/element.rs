@@ -42,7 +42,7 @@ use crate::modifiers::{
 };
 use crate::motion::{Motion, Transition};
 use crate::part::PartNode;
-use crate::style::{Border, ControlSize, DataColor, Elevation, Ground, Outline, Scheme};
+use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
 use crate::widget::{AnyWidget, BuildCx};
 use crate::{Commands, Text, Uses};
 
@@ -135,7 +135,7 @@ pub(crate) trait ElementKind: Any {
     }
 
     /// The words a text shows, for the reader of a hover card that holds
-    /// them and for the tip of a button that does: other kinds give none.
+    /// them: its other kinds give none.
     fn words(&self) -> Option<&Text> {
         None
     }
@@ -887,16 +887,6 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.clip = Some(outline))
     }
 
-    /// Draws the element on a ground of its own, following its clip: a
-    /// `.ground(Ground::Pane)` for the tools beside a picture, or a
-    /// `.ground(Ground::Chosen)` under the chosen one of the rows that a
-    /// `choice(..).drawn(..)` has. The words on it have the color that is
-    /// read there, in high contrast too.
-    #[track_caller]
-    fn ground(self, ground: Ground) -> Element<C> {
-        self.into_element().modified(|m| m.ground = Some(ground))
-    }
-
     /// Draws a border token around the element, following its clip.
     #[track_caller]
     fn border(self, border: Border) -> Element<C> {
@@ -1244,9 +1234,8 @@ pub trait IntoElement<C>: Sized {
     ///
     /// The method of an element that draws several things takes the place of
     /// the press as well, `fn menu(&self, press: Option<Point>)`: from the
-    /// element's corner, and `None` when a key asks, for what the keyboard
-    /// is on, or when the reader asks on the whole element. When it asks on
-    /// a part of a canvas, that is the middle of the part.
+    /// element's corner, and `None` when a key or the reader asks, for what
+    /// the keyboard is on.
     #[track_caller]
     fn context_menu<M>(self, menu: impl controls::menu::IntoMenuSource<C, M>) -> Element<C> {
         controls::menu::context_menu_of(self.into_element(), &menu.into_source())

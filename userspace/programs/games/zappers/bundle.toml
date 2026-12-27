@@ -6,10 +6,3 @@ id = "org.dukovo.zappers"
 name = "Zenith Zappers"
 icon = "icon.svg"
 sdk = "1.0"
-summary = "Shoot down the stars that dive, and join up the constellations"
-description = "A shooter under the night sky. Drones hang in the shape of a constellation and dive at your ship; shooting the ones that dive fills the Zap, a bolt that leaps from one to the next. There are twenty stages with four bosses, and Endless after them, and each stage you clear joins up a figure in your own sky. It plays with a mouse, a finger or keys. The keys can be changed, help with playing can be turned on, and a screen reader hears what happens. A game you leave comes back as it was. It keeps its results in its own folder and needs no network."
-homepage = "https://dukovo.org"
-source = "https://github.com/dukovo-os/dukovo"
-
-[app]
-keywords = ["shooter", "ship", "stars", "arcade", "game"]

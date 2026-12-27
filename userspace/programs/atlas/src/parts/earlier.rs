@@ -31,7 +31,7 @@ pub fn band(atlas: &Atlas, pane: &Pane, was: &Was) -> Element<AtlasCommand> {
     let content =
         col![row![said, back].spacing(Space::Related).align(Align::Start), line(atlas, pane, was)]
             .spacing(Space::Related);
-    ground(Ground::Past, content.padding(Inset::vertical(9.0).horizontal(14.0)))
+    ground(Ground::Past, content.padding(Inset::of(9.0, 14.0)))
 }
 
 /// What goes to the folder as it is.

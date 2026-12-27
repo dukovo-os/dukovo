@@ -71,6 +71,12 @@ pub(crate) struct Kept(Rc<RefCell<Option<Made>>>);
 type Made = (Wanted, Rc<Kit>);
 
 impl Kept {
+    /// The scale of the display the board was drawn for last. A view has no
+    /// way to ask for it, and where a press lands hangs on it.
+    pub(crate) fn scale(&self) -> f64 {
+        self.0.borrow().as_ref().map_or(1.0, |(wanted, _)| wanted.scale)
+    }
+
     /// The kit for the board `seen` in `field`, drawn anew only when
     /// something about it is other than before.
     pub(super) fn kit(

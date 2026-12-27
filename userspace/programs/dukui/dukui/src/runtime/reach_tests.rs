@@ -5,7 +5,6 @@
 //! the design): a client's on the answer its first command was given, and
 //! the app's own past the marks of items that are gone.
 
-use std::any::TypeId;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -523,7 +522,7 @@ fn a_window_s_file_has_the_marks_of_one_instant_in_the_order_of_its_parts() {
     const FIRSTS: [&str; 12] = ["m", "c", "x", "a", "q", "b", "z", "f", "k", "d", "t", "e"];
     let root = InstanceId::new();
     for first in FIRSTS {
-        let mut part = Instance::new(Some(root), root, 1, "part", TypeId::of::<()>());
+        let mut part = Instance::new(Some(root), root, 1, "part");
         let client = Chain::new(terminal(), first, &PLAIN);
         part.marks = client.leaves(first, DateTime::UNIX_EPOCH);
         runtime.instances.insert(InstanceId::new(), part);

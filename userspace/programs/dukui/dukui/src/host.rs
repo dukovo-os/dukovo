@@ -358,9 +358,6 @@ pub(crate) struct WindowHost {
     found: Vec<(Vec<usize>, Act)>,
     /// The window's size in points and its scale, as last configured.
     size: Size,
-    /// The size it has while it fills no part of the screen, without the
-    /// rows of a shared title bar.
-    unfilled: Size,
     scale: f64,
     state: WindowState,
     /// Whether the window server configured the window yet: xdg-shell
@@ -565,7 +562,6 @@ impl WindowHost {
             lists_go_on: false,
             found: Vec::new(),
             size,
-            unfilled: size,
             scale: 1.0,
             state: WindowState::default(),
             configured: false,
@@ -928,11 +924,8 @@ impl WindowHost {
         serial: Option<u32>,
     ) {
         self.configured = true;
-        // windowd has no size for a window that opened full screen to go back
-        // to, and leaves it to the app.
-        let is_back = size.is_none() && fills(self.state) && !fills(state);
-        let (frame, rows) = (self.frame(), if is_back { 0 } else { self.bar_rows() });
-        if let Some(size) = size.or(is_back.then_some(self.unfilled))
+        let (frame, rows) = (self.frame(), self.bar_rows());
+        if let Some(size) = size
             && size != self.size
         {
             self.size = size;
@@ -968,10 +961,6 @@ impl WindowHost {
             // of the window may ask for.
             self.resized = true;
             self.frame_changed(app);
-        }
-        if !fills(state) {
-            let height = self.size.height.saturating_sub(self.bar_rows());
-            self.unfilled = Size { height, ..self.size };
         }
         self.keep_dialogs_within_room(app);
         app.render.note(Note::State(self.id, state, serial));
@@ -1078,10 +1067,10 @@ impl WindowHost {
     /// nothing else changes their answers.
     fn show_view<P: Platform>(&mut self, app: &mut Common<P>) {
         self.show_rebuilt(app);
-        // What `cx.focus`, `cx.reveal` and `cx.scroll_to` name may be there
-        // only once a deferred view is built after the layout: they wait for
-        // that layout, which this asks for where the view came out the same.
-        if app.runtime.names_asked(self.root) {
+        // A list or a scroll `cx.reveal` and `cx.scroll_to` name may be one
+        // only the build of a deferred view after the layout makes: they
+        // wait for that layout, which this asks for.
+        if app.runtime.scrolls_asked(self.root) {
             self.tree.relayout_at(&[]);
         }
         self.edit_rows(app);
@@ -1120,7 +1109,7 @@ impl WindowHost {
         let by_client = app.client_ran > had;
         let bar_changed = self.take_bar(app);
         if bar_changed && by_client {
-            self.guard.bar_changed(guard::now(app));
+            self.guard.bar_changed((app.clock)());
         }
         self.ask_for_chooser(app);
         let dock_changed = bar_changed | self.take_dialogs(app);
@@ -1140,7 +1129,7 @@ impl WindowHost {
             && let Some(view) = &self.view
         {
             let views = app.client_viewed > had;
-            self.guard.changed(&self.tree, view, views, guard::now(app));
+            self.guard.changed(&self.tree, view, views, (app.clock)());
         }
         let Some(shown) = taken.or_else(|| self.app_view()) else { return };
         let view = self.stacked(app, &shown, true);
@@ -1265,8 +1254,6 @@ impl WindowHost {
             self.focus_due.get_or_insert(false);
         }
         if let Some(first) = self.focus_due.take() {
-            #[cfg(feature = "testing")]
-            self.note_lost_focus(app);
             self.place_focus(app, first);
         }
         // A page's controls take the focus once they are laid out.
@@ -1276,18 +1263,6 @@ impl WindowHost {
         }
         self.picture_named(app);
         self.tell_frame(app);
-    }
-
-    /// Notes for a test the names that `cx.focus` gave and nothing shown
-    /// has, before `place_focus` takes them.
-    #[cfg(feature = "testing")]
-    fn note_lost_focus<P: Platform>(&self, app: &mut Common<P>) {
-        let Some(view) = &self.view else { return };
-        for (instance, name) in app.runtime.focus_asks(self.root) {
-            if keys::named_path(view, self.root, instance, &name, &mut Vec::new()).is_none() {
-                app.runtime.note_lost_focus(instance, &name);
-            }
-        }
     }
 
     /// The window's size in device pixels, if a frame of it can be drawn:
@@ -1415,8 +1390,9 @@ impl WindowHost {
         frame.marks = marked && !damaged.window();
         self.resized = false;
         if self.drawn.is_none() {
-            self.drawn = Some((app.clock)());
-            self.guard.first_drawn(guard::now(app));
+            let now = (app.clock)();
+            self.drawn = Some(now);
+            self.guard.first_drawn(now);
         }
         #[cfg(feature = "testing")]
         self.handing(self.id, &frame);
@@ -1850,12 +1826,6 @@ impl WindowHost {
     pub(crate) fn is_in_sight(&self) -> bool {
         self.open && !self.state.suspended
     }
-}
-
-/// Whether a window in `state` fills its screen or a part of it, at a size
-/// that is not its own.
-fn fills(state: WindowState) -> bool {
-    state.fullscreen || state.maximized || state.tiled
 }
 
 /// Whether `event` is the person's own use of a window. A key that comes up

@@ -32,8 +32,7 @@ impl App {
                 (self.text(t!("term-give-up")), Paint::Bold),
                 (self.text(t!("term-give-up-keys")), Paint::Plain),
             ];
-            let rows = screen.size().1;
-            plate(&mut screen, rows, &lines);
+            plate(&mut screen, &lines);
         } else {
             match self.page {
                 Page::Home => self.draw_home(&mut screen),
@@ -426,8 +425,6 @@ impl App {
     fn draw_over(&self, screen: &mut Screen, seen: &Seen) {
         let plain = |text: Text| (self.text(text), Paint::Plain);
         let title = |text: Text| (self.text(text), Paint::Bold);
-        // The strip, the garden in its frame and the keys.
-        let rows = u16::from(seen.rows) + 4;
         let mut lines = match seen.status {
             Status::Over(_) if seen.snakes.len() > 1 => vec![title(t!("term-over"))],
             Status::Over(_) => {
@@ -438,7 +435,7 @@ impl App {
             Status::Cleared => vec![title(t!("term-cleared"))],
             Status::RoundOver(_) => vec![title(t!("term-round-over"))],
             Status::Playing | Status::Waiting if self.paused => {
-                plate(screen, rows, &[title(t!("term-paused")), plain(t!("term-paused-keys"))]);
+                plate(screen, &[title(t!("term-paused")), plain(t!("term-paused-keys"))]);
                 return;
             }
             Status::Playing | Status::Waiting => return,
@@ -464,15 +461,13 @@ impl App {
             Status::Over(_) => lines.push(plain(t!("term-again-keys"))),
             _ => lines.push(plain(t!("term-next-keys"))),
         }
-        plate(screen, rows, &lines);
+        plate(screen, &lines);
     }
 }
 
-/// A framed plate with `lines` in the middle of the first `rows` of the
-/// screen.
-fn plate(screen: &mut Screen, rows: u16, lines: &[(String, Paint)]) {
-    let (columns, most) = screen.size();
-    let rows = rows.min(most);
+/// A framed plate with `lines` in the middle of the screen.
+fn plate(screen: &mut Screen, lines: &[(String, Paint)]) {
+    let (columns, rows) = screen.size();
     let longest = lines.iter().map(|line| line.0.chars().count()).max().unwrap_or(0);
     let width = (longest as u16).saturating_add(4).min(columns);
     let x = (columns - width) / 2;

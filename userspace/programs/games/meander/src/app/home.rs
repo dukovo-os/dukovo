@@ -29,32 +29,24 @@ const WAYS_GAP: f64 = 14.0;
 const WAY_HIGH: f64 = 104.0;
 const LISTS: f64 = 338.0;
 const GAP: f64 = 16.0;
-/// The least room over a page, and how far its title may reach into the
-/// hedge behind it.
-const ABOVE: f64 = 22.0;
-const INTO_THE_HEDGE: f64 = 3.0;
 /// The narrowest page on which the lists stand beside the choices.
 const BESIDE: f64 = 700.0;
-/// The lowest page that has its buttons in sight under the choices. On a
-/// smaller one they come first.
-const STILL: f64 = 500.0;
 /// The best scores that show.
 const SHOWN: usize = 3;
 
 /// The page of `window`.
 pub(super) fn page(_: &Meander) -> Element<AppCommand> {
     let page = responsive(|window: &Meander, room: Room| {
-        let width = (room.width() - 2.0 * round(room)).min(WIDEST);
-        let is_small = width < BESIDE || room.height() < STILL;
+        let round = round(room);
+        let width = (room.width() - 2.0 * round).min(WIDEST);
         let content = col![
             title(),
-            is_small.then(|| starts(window, Some(width)).padding(Inset::default().bottom(14.0))),
-            ways(window, width).align_self(Align::Start).padding(Inset::default().bottom(14.0)),
-            plates(window, width, !is_small),
+            ways(window, width).align_self(Align::Start).padding(Inset::of(0.0, 0.0).bottom(14.0)),
+            plates(window, width),
         ]
         .spacing(0.0)
         .width(Length::Fixed(width));
-        scroll(content).around(around(room)).align(Align::Center).id("home")
+        scroll(content).around(Inset::of(22.0, round)).align(Align::Center).id("home")
     });
     stack![scenes::behind(false), page].into_element()
 }
@@ -62,12 +54,6 @@ pub(super) fn page(_: &Meander) -> Element<AppCommand> {
 /// The room beside a page, less in a narrow window.
 pub(super) fn round(room: Room) -> f64 {
     if room.width() < 700.0 { 14.0 } else { 30.0 }
-}
-
-/// The room round a page that lies on the garden.
-pub(super) fn around(room: Room) -> Inset {
-    let above = (scenes::hedge(room.height()) - INTO_THE_HEDGE).max(ABOVE);
-    Inset::vertical(ABOVE).top(above).horizontal(round(room))
 }
 
 fn title() -> Element<AppCommand> {
@@ -116,15 +102,17 @@ fn way(mode: Mode, reached: u8, wide: f64) -> Element<AppCommand> {
         .height(Length::Fill)
 }
 
-/// The choices, `with_buttons` under them, and the lists beside or under
-/// both.
-fn plates(window: &Meander, width: f64, with_buttons: bool) -> Element<AppCommand> {
+/// The choices and the buttons, and the lists beside or under them.
+fn plates(window: &Meander, width: f64) -> Element<AppCommand> {
     let beside = width >= BESIDE;
     let start_width = if beside { width - LISTS - GAP } else { width };
-    let start =
-        col![plate(choices(window), start_width), with_buttons.then(|| starts(window, None)),]
-            .spacing(14.0)
-            .width(Length::Fixed(start_width));
+    let start = col![
+        plate(choices(window), start_width),
+        buttons(window),
+        going_on(window, beside, start_width),
+    ]
+    .spacing(14.0)
+    .width(Length::Fixed(start_width));
     let lists_width = if beside { LISTS } else { width };
     let lists = [Some(today(window)), best(window)];
     let lists = lists.into_iter().flatten().enumerate();
@@ -139,7 +127,7 @@ fn plates(window: &Meander, width: f64, with_buttons: bool) -> Element<AppComman
 /// A plate as wide as `width`.
 fn plate(content: Element<AppCommand>, width: f64) -> Element<AppCommand> {
     // A plate's own padding is 12 all round.
-    card(content.padding(Inset::default().horizontal(2.0))).over_scene().width(Length::Fixed(width))
+    card(content.padding(Inset::of(0.0, 2.0))).over_scene().width(Length::Fixed(width))
 }
 
 /// What the chosen way to play lets the person choose, and nothing else.
@@ -203,17 +191,6 @@ fn best_so_far(window: &Meander) -> Text {
     }
 }
 
-/// The buttons, and under them how the game under way came to wait here: on
-/// a plate of this width where the page is small and the hedge under it.
-fn starts(window: &Meander, plate_width: Option<f64>) -> Element<AppCommand> {
-    let words = going_on(window);
-    let words = match plate_width {
-        Some(width) => words.map(|words| plate(words, width)),
-        None => words,
-    };
-    col![buttons(window), words].spacing(14.0)
-}
-
 /// Go on where there is a game under way, and New game.
 fn buttons(window: &Meander) -> Element<AppCommand> {
     let new = button(AppCommand::NewGame(None)).control_size(ControlSize::Scene);
@@ -238,14 +215,16 @@ fn buttons(window: &Meander) -> Element<AppCommand> {
 }
 
 /// How the game under way came to wait here.
-fn going_on(window: &Meander) -> Option<Element<AppCommand>> {
+fn going_on(window: &Meander, beside: bool, width: f64) -> Option<Element<AppCommand>> {
     let book = window.book.get();
     let words = match (book.under_way(), book.was_closed) {
         (None, _) => return None,
         (Some(_), true) => t!("was-closed"),
         (Some(_), false) => t!("waits-here"),
     };
-    Some(text(words).style(small()).into_element())
+    let words = text(words).style(small()).into_element();
+    // In a narrow page it lies over the hedge, too, where it needs a ground.
+    Some(if beside { words } else { plate(words, width) })
 }
 
 /// Today's garden: the last seven days, and today's best.

@@ -153,7 +153,7 @@ fn a_client_whose_board_is_left_while_it_is_laid_is_told_so() {
 fn a_client_hears_that_the_boards_are_in_another_window() {
     let app = TestApp::new(mosaic());
     let folder = app.data_folder();
-    let _other = dukui::stored::Turn::take(&folder, "other").expect("nobody plays yet");
+    let _other = dukui::stored::Turn::take(&folder, "window").expect("nobody plays yet");
     let mut app = at_evening(app);
     let refused = call(&mut app, "mosaic.new-game", json!({})).expect_err("there is none here");
     assert!(refused.contains("another window"), "{refused}");

@@ -135,7 +135,7 @@ time-taken = { $minutes ->
 }
 long-time = { $hours ->
     [0] { $minutes } min
-   *[other] { $hours }:{ $minutes } h
+   *[other] { $hours } h { $minutes } min
 }
 helped-about = Played with help, so it is not among the best scores.
 go-on-after = Go on

@@ -50,9 +50,6 @@ pub(crate) struct Book {
     folder: Folder,
     /// Whether the files were read.
     is_read: bool,
-    /// Whether the files were there as at a first start: no game was ever
-    /// played, and there was nothing to tell.
-    is_new: bool,
     pub(crate) results: Results,
     game: Option<Arc<Game>>,
     /// Whether the game under way is from before the app started.
@@ -86,7 +83,6 @@ impl Book {
             path: None,
             folder: Folder::default(),
             is_read: true,
-            is_new: false,
             results,
             game: None,
             was_closed: false,
@@ -139,12 +135,6 @@ impl Book {
     /// asked for it.
     pub(crate) fn is_asked(&self) -> bool {
         self.asked
-    }
-
-    /// Whether this is the first start of all. The game itself shows then,
-    /// and not the home page.
-    pub(crate) fn is_new(&self) -> bool {
-        self.is_new
     }
 
     /// What the person is to be told next.
@@ -211,10 +201,6 @@ impl Book {
     }
 
     fn opened(&mut self, opened: Opened, cx: &mut ModelCx<Book>) {
-        if self.folder.has_turn() {
-            // This one waited behind the one that has the files now.
-            return;
-        }
         let from_there = std::mem::replace(&mut self.is_read, true);
         self.folder = opened.folder;
         self.notices.extend(self.folder.set_aside().iter().cloned().map(Notice::Aside));
@@ -231,10 +217,6 @@ impl Book {
         self.results = opened.results;
         self.game = opened.under_way.map(Arc::new);
         self.was_closed = self.game.is_some();
-        self.is_new = !from_there
-            && self.notices.is_empty()
-            && self.results.last.is_empty()
-            && self.game.is_none();
     }
 
     fn not_kept(&mut self, why: FileError) {

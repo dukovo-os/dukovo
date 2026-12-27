@@ -1,0 +1,18 @@
+format = 1
+prefix = "album"
+
+[internal.take]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.taken]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.save]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.saved]
+args = [{ name = "value", type = "bool" }]
+value = "value"

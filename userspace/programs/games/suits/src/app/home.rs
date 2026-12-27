@@ -31,9 +31,6 @@ const DECK: f64 = 444.0;
 const GAP: f64 = 16.0;
 /// The narrowest page on which the deck's plate stands beside the choices.
 const BESIDE: f64 = 800.0;
-/// The lowest page that has its buttons in sight under the choices. On a
-/// smaller one they come first.
-const STILL: f64 = 520.0;
 /// The size of the words on the largest buttons.
 const LARGE: f32 = 15.0;
 /// The width of the field for the number of a deal.
@@ -47,19 +44,14 @@ pub(super) fn page(window: &Suits) -> Element<AppCommand> {
     let page = responsive(|window: &Suits, room: Room| {
         let round = round(room);
         let width = (room.width() - 2.0 * round).min(WIDEST);
-        let is_small = width < BESIDE || room.height() < STILL;
         let content = col![
             title(),
-            is_small.then(|| buttons(window).padding(Inset::default().bottom(16.0))),
-            ways(window, width).align_self(Align::Start).padding(Inset::default().bottom(14.0)),
-            plates(window, width, !is_small),
+            ways(window, width).align_self(Align::Start).padding(Inset::of(0.0, 0.0).bottom(14.0)),
+            plates(window, width),
         ]
         .spacing(0.0)
         .width(Length::Fixed(width));
-        scroll(content)
-            .around(Inset::vertical(22.0).horizontal(round))
-            .align(Align::Center)
-            .id("home")
+        scroll(content).around(Inset::of(22.0, round)).align(Align::Center).id("home")
     });
     let preferences = window.preferences.get();
     let wears = Wears::of(&preferences, preferences.kind);
@@ -126,12 +118,11 @@ fn way(window: &Suits, kind: Kind, wide: f64) -> Element<AppCommand> {
         .height(Length::Fill)
 }
 
-/// The choices, `with_buttons` under them, and the deck beside or under
-/// both.
-fn plates(window: &Suits, width: f64, with_buttons: bool) -> Element<AppCommand> {
+/// The choices and the buttons, and the deck beside or under them.
+fn plates(window: &Suits, width: f64) -> Element<AppCommand> {
     let beside = width >= BESIDE;
     let start_width = if beside { width - DECK - GAP } else { width };
-    let start = col![plate(choices(window), start_width), with_buttons.then(|| buttons(window))]
+    let start = col![plate(choices(window), start_width), buttons(window)]
         .spacing(16.0)
         .width(Length::Fixed(start_width));
     let deck_width = if beside { DECK } else { width };
@@ -150,7 +141,7 @@ fn plates(window: &Suits, width: f64, with_buttons: bool) -> Element<AppCommand>
 /// A plate as wide as `width`.
 fn plate(content: Element<AppCommand>, width: f64) -> Element<AppCommand> {
     // A plate's own padding is 12 all round.
-    card(content.padding(Inset::default().horizontal(2.0))).over_scene().width(Length::Fixed(width))
+    card(content.padding(Inset::of(0.0, 2.0))).over_scene().width(Length::Fixed(width))
 }
 
 /// What the chosen solitaire lets the person choose, and nothing else.
@@ -181,7 +172,7 @@ fn choices(window: &Suits) -> Element<AppCommand> {
 fn free_cell(preferences: &Preferences) -> Element<AppCommand> {
     let number = number_field(preferences.deal, PreferencesCommand::Deal);
     let deal = row![number.width(Length::Fixed(NUMBER)), button(PreferencesCommand::AnyDeal)];
-    let deal = deal.spacing(8.0).padding(Inset::default().bottom(6.0));
+    let deal = deal.spacing(8.0).padding(Inset::of(0.0, 0.0).bottom(6.0));
     let label = |words: Text| text(words).into_element();
     let cells = choice(preferences.cells, PreferencesCommand::Cells).segmented().into_element();
     grid([Length::Shrink, Length::Fill])

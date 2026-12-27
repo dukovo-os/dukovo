@@ -4,7 +4,6 @@
 //! Apps, components and the state they keep.
 
 mod component;
-mod kept;
 mod models;
 mod opened;
 mod parts;

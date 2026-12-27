@@ -303,12 +303,8 @@ fn a_press_that_began_before_the_change_is_dropped_as_it_ends() {
 fn a_key_that_acts_on_what_a_client_opened_is_dropped_and_one_that_only_shows_runs() {
     let (mut host, mut far) = tray();
     called(&mut host, &mut far, "tray.open", json!({ "memo": 2 }));
-    let _ = crate::log::take();
     chord(&mut host, 'K', 37);
     assert_eq!(deleted(&mut host), NONE);
-    let told = crate::log::take();
-    let tells = |line: &String| line.contains("under the person's hand. In a test, `app.advance(");
-    assert!(told.iter().any(tells), "a test's output says why: {told:?}");
     chord(&mut host, 'J', 36);
     assert_eq!(with_tray(&mut host, |tray| tray.open), 1);
     pass(500 * MS);

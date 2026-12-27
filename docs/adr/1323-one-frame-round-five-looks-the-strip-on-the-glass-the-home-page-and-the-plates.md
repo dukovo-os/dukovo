@@ -23,10 +23,7 @@ be read in every one.
   that matters never leaves.
 - **A home page of one build**: the ways to play, their choices, today's, the
   best, and one button in the highlight, which goes on where a game is under
-  way. Escape leads home. On a small page that button is right under the title.
-- **The first start of all is a game** that waits, with one line of what to
-  press. Every later start is the home page. Suit Yourself has five games to
-  choose from, so it begins at home.
+  way. Escape leads home.
 - **Plates** (`plate`, `cover`) carry what is said over a scene. A view has one
   prominent button, and Enter presses it.
 - **A game window** opens at 944 by 640, after that as it was left, and is no

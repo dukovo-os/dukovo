@@ -4,11 +4,9 @@
 //! Touch through `TestApp` (section 16.3): a tap beside a small control
 //! lands on it, within its 40 by 40 target, and one far from every
 //! control lands on none. A finger held on an element opens its context
-//! menu (section 16.6). Two taps, or two clicks, are a double one by the
-//! test's clock alone.
+//! menu (section 16.6).
 
 use std::cell::RefCell;
-use std::time::Duration;
 
 use super::TestApp;
 use crate::access::Role;
@@ -16,9 +14,7 @@ use crate::element::{Element, IntoElement};
 use crate::host::LONG_PRESS;
 use crate::layout::Length;
 use crate::widget::PointerPhase;
-use crate::{
-    Attributes, Commands, Component, Cx, Text, button, canvas, col, dialog, double_tap_at, text,
-};
+use crate::{Attributes, Commands, Component, Cx, Text, button, canvas, col, dialog, text};
 
 thread_local! {
     static RAN: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
@@ -32,8 +28,6 @@ enum Tap {
     /// What the pad says as the finger lifts, and as it is taken away.
     Lift,
     Lost,
-    /// What the board says of a double tap or a double click.
-    Twice,
 }
 
 impl Commands for Tap {
@@ -43,7 +37,6 @@ impl Commands for Tap {
             Tap::Ask => "tap.ask",
             Tap::Lift => "tap.lift",
             Tap::Lost => "tap.lost",
-            Tap::Twice => "tap.twice",
         }
     }
 
@@ -76,8 +69,7 @@ impl Component for Taps {
             text(Text::verbatim("A heading over the button")),
             button(Tap::Go),
             text(Text::verbatim("Held")).context_menu(Taps::menu),
-            pad(),
-            board()
+            pad()
         ]
         .dialog(self.asking.then(|| dialog(text(Text::verbatim("Sure?"))).button(Tap::Go)))
     }
@@ -98,15 +90,6 @@ fn pad() -> impl IntoElement<Tap> {
             PointerPhase::Cancel => Some(Tap::Lost),
             _ => None,
         })
-        .width(Length::Fixed(100.0))
-        .height(Length::Fixed(100.0))
-}
-
-/// A canvas that answers a double tap.
-fn board() -> impl IntoElement<Tap> {
-    canvas(|_, _| {})
-        .describe(Text::verbatim("Board"))
-        .on_gesture(double_tap_at(|_| Tap::Twice))
         .width(Length::Fixed(100.0))
         .height(Length::Fixed(100.0))
 }
@@ -176,29 +159,4 @@ fn a_finger_held_on_a_control_with_no_menu_is_one_press_of_the_primary_button() 
     let mut app = TestApp::showing(Taps::default());
     app.long_press(Role::Image, "Pad");
     assert_eq!(RAN.with_borrow_mut(std::mem::take), ["tap.go", "tap.lift"]);
-}
-
-#[test]
-fn two_presses_are_a_double_one_however_long_the_machine_takes_between_them() {
-    let mut app = TestApp::showing(Taps::default());
-    let at = app.middle_of(Role::Image, "Board");
-    app.tap_at(at);
-    // Longer than a double tap may take.
-    std::thread::sleep(Duration::from_millis(450));
-    app.tap_at(at);
-    assert_eq!(RAN.with_borrow_mut(std::mem::take), ["tap.twice"]);
-    app.advance(Duration::from_secs(1));
-    app.double_tap(Role::Image, "Board");
-    app.advance(Duration::from_secs(1));
-    app.double_click(Role::Image, "Board");
-    assert_eq!(RAN.with_borrow_mut(std::mem::take), ["tap.twice", "tap.twice"]);
-}
-
-#[test]
-fn two_presses_with_time_between_them_on_the_tests_clock_are_two_single_ones() {
-    let mut app = TestApp::showing(Taps::default());
-    app.tap(Role::Image, "Board");
-    app.advance(Duration::from_millis(401));
-    app.tap(Role::Image, "Board");
-    assert!(RAN.with_borrow_mut(std::mem::take).is_empty());
 }

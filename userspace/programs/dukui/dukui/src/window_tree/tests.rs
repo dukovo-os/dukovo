@@ -25,7 +25,7 @@ use crate::layout::{
 };
 use crate::menu::Entry;
 use crate::render::Transform;
-use crate::style::{Border, Color, ControlSize, Elevation, Ground, Outline, Scheme};
+use crate::style::{Border, Color, ControlSize, Elevation, Outline, Scheme};
 use crate::widget::probe::{Tracer, probe, reading};
 use crate::widget::{
     Event, Focus, KeyEvent, KeySet, PointerButton, PointerEvent, PointerKind, PointerPhase,
@@ -222,56 +222,6 @@ fn a_border_is_drawn_inside_the_edge() {
     let focus = tokens.color_named("focus").unwrap();
     assert_eq!(pixel(&data, 40, 0, 10), [focus.red, focus.green, focus.blue, focus.alpha]);
     assert_eq!(pixel(&data, 40, 10, 10), token(tokens, Token::Accent));
-}
-
-#[test]
-fn a_pane_has_its_own_ground_to_its_edges() {
-    let tokens = Resolved::built_in();
-    let view = row![col![probe(20.0, 20.0)].padding(10.0).ground(Ground::Pane), probe(10.0, 10.0)];
-    let data = pixels(&mut shown(&view.spacing(5.0), 60.0, 40.0), 60, 40);
-    for (across, down) in [(0, 0), (5, 20), (39, 39)] {
-        assert_eq!(pixel(&data, 60, across, down), token(tokens, Token::Pane));
-    }
-    assert_eq!(pixel(&data, 60, 20, 20), token(tokens, Token::Accent), "its content is over it");
-    assert_eq!(pixel(&data, 60, 42, 20), token(tokens, Token::Background), "beside it");
-}
-
-#[test]
-fn an_upright_divider_is_as_high_as_the_row_it_stands_in() {
-    let tokens = Resolved::built_in();
-    let view = row![probe(20.0, 20.0), crate::divider().vertical(), probe(20.0, 40.0)];
-    let data = pixels(&mut shown(&view.spacing(0.0), 60.0, 40.0), 60, 40);
-    for down in [0, 20, 39] {
-        assert_eq!(pixel(&data, 60, 20, down), token(tokens, Token::Border));
-    }
-    assert_eq!(pixel(&data, 60, 21, 20), token(tokens, Token::Accent), "it is one pixel wide");
-}
-
-#[test]
-fn words_on_a_chosen_ground_have_the_color_that_reads_there() {
-    let tokens = Resolved::built_in();
-    let inked = || {
-        let words = crate::canvas(|painter, cx| {
-            painter.fill(&Rect::new(Point::new(0.0, 0.0), cx.size()), cx.ink(Token::Muted));
-        });
-        col![words.width(Length::Fixed(20.0)).height(Length::Fixed(20.0))].padding(10.0)
-    };
-    let data = pixels(&mut shown(&inked(), 40.0, 40.0), 40, 40);
-    assert_eq!(pixel(&data, 40, 20, 20), token(tokens, Token::Muted));
-    assert_eq!(pixel(&data, 40, 5, 20), token(tokens, Token::Background));
-
-    let data = pixels(&mut shown(&inked().ground(Ground::Chosen), 40.0, 40.0), 40, 40);
-    let border = tokens.color_named("item.selected.border").unwrap();
-    let border = [border.red, border.green, border.blue, border.alpha];
-    assert_eq!(pixel(&data, 40, 0, 20), border);
-    assert_ne!(pixel(&data, 40, 0, 0), border, "its corners are round");
-    let (ink, muted) = (pixel(&data, 40, 20, 20), token(tokens, Token::Muted));
-    assert!(ink[..3].iter().zip(&muted[..3]).all(|(ink, muted)| ink >= muted) && ink != muted);
-
-    // A pane on it is a ground of its own again.
-    let view = col![inked().ground(Ground::Pane)].ground(Ground::Chosen);
-    let data = pixels(&mut shown(&view, 40.0, 40.0), 40, 40);
-    assert_eq!(pixel(&data, 40, 20, 20), muted);
 }
 
 #[test]

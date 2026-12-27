@@ -283,12 +283,6 @@ impl<'a> Painter<'a> {
     ///
     /// It is drawn once however the painter moves it, so a view that shakes
     /// or scrolls by a little moves it whole.
-    ///
-    /// The first one of a view is there at once. One that takes its place in
-    /// a game's loop, as the next level's does, is drawn on another thread,
-    /// and the one before it shows until it is there: some frames on a large
-    /// display. So what has to show in the very frame that it happens in, as
-    /// lightning does, is drawn over the backdrop and not in it.
     pub fn backdrop(&mut self, key: impl Hash, draw: impl FnOnce(&mut Painter<'_>)) {
         let shown_in = (self.visible, self.scale());
         let Some(backdrops) = &mut self.backdrops else {

@@ -40,18 +40,10 @@ fn status(app: &mut TestApp) -> Standing {
     app.query_id("meander.status", json!({})).expect("the window answers")
 }
 
-/// The app on its home page, in a window as large as the design's, on the day
-/// its pictures show.
+/// The app in a window as large as the design's, on the day its pictures
+/// show.
 fn app() -> TestApp {
-    at_home(TestApp::new(meander()))
-}
-
-/// `app` on its home page: at the first start of all it opens on a game.
-fn at_home(app: TestApp) -> TestApp {
-    let mut app = at_evening(app);
-    app.run(AppCommand::GoHome);
-    app.settle();
-    app
+    at_evening(TestApp::new(meander()))
 }
 
 /// `app` on the design's evening, once its files are read.

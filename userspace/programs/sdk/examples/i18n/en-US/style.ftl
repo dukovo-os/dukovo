@@ -8,8 +8,3 @@ colors-work = Work
 colors-home = Home
 colors-days = Two days of the calendar
 dish-cook = Cook
-
-berries-title = Berries
-berries-board = A berry on the grass
-berries-eaten = { $count } eaten
-berries-record = Your record

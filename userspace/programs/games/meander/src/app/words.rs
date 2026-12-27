@@ -135,12 +135,10 @@ pub(crate) fn day(day: Date) -> Text {
     }
 }
 
-/// The time all games took together: "3:12 h", or "12 min".
+/// The time all games took together: "3 h 12 min".
 pub(crate) fn long_time(milliseconds: u64) -> Text {
     let minutes = milliseconds / 60_000;
-    let (hours, minutes) = (minutes / 60, minutes % 60);
-    let shown = if hours == 0 { minutes.to_string() } else { format!("{minutes:02}") };
-    t!("long-time", hours = hours, minutes = Text::data(&shown))
+    t!("long-time", hours = minutes / 60, minutes = minutes % 60)
 }
 
 /// The time a game took: "8 min 12 s".

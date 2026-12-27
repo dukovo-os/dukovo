@@ -90,9 +90,7 @@ impl Folder {
     /// program whose word for itself is `who`, such as `"window"`.
     ///
     /// It waits for the disk, so a window calls it in `cx.spawn_blocking` and
-    /// reads the files there too. Where it may be opened again before the
-    /// first answer is there, a model that [has the turn](Folder::has_turn)
-    /// passes the second answer over: that one found the first one's turn.
+    /// reads the files there too.
     #[must_use]
     pub fn open(path: impl Into<PathBuf>, who: &str) -> Folder {
         let path = path.into();
@@ -182,14 +180,9 @@ impl Folder {
 
     /// Asks the other program that has the folder for it. Open it again a
     /// while later, for that one to have let go. Asking when the folder is
-    /// here does nothing, and neither does asking this program itself, which
-    /// opened it before. It knows itself by its process and its word, so a
-    /// test that plays another program takes a word of its own.
+    /// here does nothing.
     pub fn ask(&mut self) {
         let (Some(path), Held::There { asked, .. }) = (&self.path, &mut self.held) else { return };
-        if Turn::is_ours(path, &self.who) {
-            return;
-        }
         match Turn::ask(path, &self.who) {
             Ok(()) => *asked = true,
             Err(error) => self.refused = Some(error),
@@ -291,17 +284,6 @@ mod tests {
         let mut terminal = Folder::open(&made.0, "terminal");
         assert_eq!(terminal.read(), Some(Game { moves: 4 }));
         assert!(terminal.has_turn());
-    }
-
-    #[test]
-    fn a_program_that_opened_a_folder_before_is_not_asked_by_itself() {
-        let made = Made::new();
-        let _first = Folder::open(&made.0, "window");
-        let mut second = Folder::open(&made.0, "window");
-        assert_eq!(second.elsewhere(), Some("window"));
-        second.ask();
-        assert!(!second.is_asked_for());
-        assert_eq!(Turn::asked(&made.0), None);
     }
 
     #[test]

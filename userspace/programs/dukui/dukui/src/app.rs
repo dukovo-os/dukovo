@@ -282,7 +282,7 @@ impl App {
     /// cannot be read, the model is its `Default`.
     ///
     /// Another program of the app may write the file meanwhile, such as a
-    /// command in a terminal with [`stored::write`](crate::stored::write).
+    /// command in a terminal with [`stored::write`](crate::stored::write()).
     /// The model takes what is new in it before its next write and when the
     /// person comes back to the app; a field that both changed stays as it
     /// is here.
@@ -408,9 +408,7 @@ impl App {
     /// opened with, one for each request, and sends it to the component of
     /// [`App::window`], in the window the person used last, or to a model
     /// of the app: `.on_open(NotesCommand::Opened)`. A command that starts
-    /// the app comes once the window has started, whether or not a model has
-    /// read its files by then, as [`Model::ready`](crate::Model::ready) holds
-    /// back scripts and clients alone. In an app with
+    /// the app comes once the window has started. In an app with
     /// [`App::opens_files`] too, only the links come here, and with
     /// [`App::opens_links`] or [`App::opens_together`] those that they give
     /// no window.

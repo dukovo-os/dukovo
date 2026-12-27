@@ -134,18 +134,3 @@ fn a_window_that_closes_right_after_a_brick_has_kept_it() {
     let file = std::fs::read(folder.join("walls/my-wall.rubble")).expect("it is kept");
     assert_eq!(read(&file).expect("a wall").bricks().count(), 12);
 }
-
-#[test]
-fn a_page_without_walls_has_one_button_that_starts_one() {
-    let mut app = app();
-    app.run(PreferencesCommand::Mode(Mode::Walls));
-    app.click(Role::Button, "New wall");
-    assert_eq!(status(&mut app).page, "builder");
-    // An empty wall is not kept. The button below goes on with a game that
-    // waits, so the page has it.
-    app.press("Escape");
-    app.run(BookCommand::Keep(samples::kept(samples::played(65))));
-    app.settle();
-    app.click(Role::Button, "New wall");
-    assert_eq!(status(&mut app).page, "builder");
-}

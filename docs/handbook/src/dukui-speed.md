@@ -170,11 +170,6 @@ and seven glows that add their light, over a sky. `game` is in a window of 944 b
 640 pixels and `game_full` on the whole screen. The picture follows from the
 frame's number alone, so each run draws the same.
 
-Counted, a step is ten frames that a key asks for. A second of the game would
-not do: on the counting machine an instruction is a nanosecond, so a frame that
-takes a little more than a refresh has every second one left out, and the count
-of a second falls as the drawing gets slower.
-
 By the clock, `draw` is the loop and the drawing of its frame. It is to stay under
 3 ms in the window and 6 ms at 1920 by 1080, and `missed` is to be 0. Those
 limits are for a real machine: a virtual one draws more slowly.

@@ -101,11 +101,6 @@ impl Rubble {
             };
             self.trouble.get_or_insert(Trouble { file, why });
         }
-        let waits = |played: &Played| !played.is_trial && !played.has_begun();
-        if self.played.as_ref().is_some_and(waits) {
-            // The walls are to be seen, and there is no game to keep.
-            self.leave(cx);
-        }
         self.pause();
         if !taken.is_empty() {
             cx.send(&self.preferences, PreferencesCommand::Mode(Mode::Walls));

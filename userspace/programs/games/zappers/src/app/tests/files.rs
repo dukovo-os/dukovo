@@ -60,7 +60,7 @@ fn a_window_that_closes_keeps_the_game_as_it_stood() {
     let played = played(&folder);
     assert!(played > 500, "{played} ms");
     drop(app);
-    assert!(Turn::take(&folder, "other").is_ok(), "the turn went with the app");
+    assert!(Turn::take(&folder, "window").is_ok(), "the turn went with the app");
 }
 
 /// Quit, signed out or gone at once: at the next start the game waits where
@@ -154,7 +154,7 @@ fn a_full_disk_is_told_of_once_and_the_game_goes_on() {
 fn a_game_in_another_window_is_brought_here() {
     let (app, folder) = with_folder();
     keep_long_game(&folder);
-    let other = Turn::take(&folder, "other").expect("nobody plays yet");
+    let other = Turn::take(&folder, "window").expect("nobody plays yet");
     let mut app = at_evening(app);
     app.expect(Role::Heading, "This game goes on in another window");
     app.press("Enter");
@@ -174,7 +174,7 @@ fn a_game_in_another_window_is_brought_here() {
 fn nothing_starts_here_while_the_game_is_in_another_window() {
     let (app, folder) = with_folder();
     keep_long_game(&folder);
-    let other = Turn::take(&folder, "other").expect("nobody plays yet");
+    let other = Turn::take(&folder, "window").expect("nobody plays yet");
     let mut app = at_evening(app);
     app.press("Ctrl+N");
     app.settle();
@@ -195,7 +195,7 @@ fn nothing_starts_here_while_the_game_is_in_another_window() {
 #[test]
 fn what_was_chosen_in_another_window_comes_over_with_the_game() {
     let (app, folder) = with_folder();
-    let other = Turn::take(&folder, "other").expect("nobody plays yet");
+    let other = Turn::take(&folder, "window").expect("nobody plays yet");
     let mut app = at_evening(app);
     let there = Preferences { speed: Speed::Fast, ..Preferences::default() };
     stored::write(&folder, &there).expect("it is written");
@@ -218,7 +218,7 @@ fn another_window_that_asks_gets_the_game_as_it_stands() {
     let mut app = at_evening(app);
     app.press("Enter");
     app.advance(Duration::from_millis(700));
-    let taken = Turn::take(&folder, "other").expect_err("this window has it");
+    let taken = Turn::take(&folder, "window").expect_err("this window has it");
     assert_eq!(taken, NoTurn::Theirs("window".to_owned()));
     Turn::ask(&folder, "window").expect("the folder can be written");
     for _ in 0..20 {
@@ -227,7 +227,7 @@ fn another_window_that_asks_gets_the_game_as_it_stands() {
         app.settle();
     }
     app.expect(Role::Heading, "This game goes on in another window");
-    let _other = Turn::take(&folder, "other").expect("the window let go");
+    let _other = Turn::take(&folder, "window").expect("the window let go");
     let played = played(&folder);
     assert!(played >= 600, "{played} ms: it paused and wrote before it let go");
 }

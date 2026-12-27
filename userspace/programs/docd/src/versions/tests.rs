@@ -192,21 +192,6 @@ fn what_docd_does_with_files_is_followed_in_its_order() {
     assert_eq!(documents(), 0);
 }
 
-#[test]
-fn a_folder_that_is_emptied_from_the_trash_before_its_move_is_followed_takes_its_versions() {
-    let world = World::new("emptied");
-    fs::create_dir(world.path("work")).unwrap();
-    world.has("org.one", "work/a", &["a1"]);
-    fs::create_dir_all(world.path(".local/share/Trash/files")).unwrap();
-    let to_trash = world.moves("work", ".local/share/Trash/files/work");
-    fs::remove_dir_all(world.path(".local/share/Trash/files/work")).unwrap();
-    world.versions.follow(Follow::Did(vec![to_trash]));
-    world.versions.follow(Follow::Goes { job: 1, paths: None });
-    world.versions.follow(Follow::Went { job: 1 });
-    assert!(world.versions.rest(WITHIN));
-    assert_eq!(world.versions.used().unwrap().bytes, 0);
-}
-
 /// The drives of a person, and one more that cannot be read.
 struct WithBroken(Drives, Place);
 

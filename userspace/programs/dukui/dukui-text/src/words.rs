@@ -7,7 +7,7 @@
 use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::words::Words;
 
-use crate::laid::Laid;
+use crate::laid::{Cell, Laid};
 use crate::style::Weight;
 
 /// How high small letters are, in ems: about what they are in every face
@@ -19,19 +19,13 @@ const SMALL_LETTERS: f64 = 0.5;
 pub(crate) fn of(laid: &Laid, origin: Point, to_scene: &dyn Fn(Rect) -> Rect) -> Words {
     let (size, weight) = laid.letters;
     let height = f64::from(size) * SMALL_LETTERS;
-    // The left and the right edge of what is written in each line, found in
-    // one pass: a long text has very many of both.
-    let mut edges: Vec<Option<(f64, f64)>> = vec![None; laid.lines.len()];
-    for cell in &laid.cells {
-        if let Some(edge) = edges.get_mut(cell.line)
-            && !laid.text()[cell.range.clone()].trim().is_empty()
-        {
-            let (left, right) = edge.unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
-            *edge = Some((left.min(cell.x), right.max(cell.x + cell.width)));
-        }
-    }
-    let lines = laid.lines.iter().zip(edges).filter_map(|(line, edge)| {
-        let (left, right) = edge?;
+    let lines = laid.lines.iter().enumerate().filter_map(|(number, line)| {
+        let written = |cell: &&Cell| {
+            cell.line == number && !laid.text()[cell.range.clone()].trim().is_empty()
+        };
+        let cells = || laid.cells.iter().filter(written);
+        let left = cells().map(|cell| cell.x).reduce(f64::min)?;
+        let right = cells().map(|cell| cell.x + cell.width).reduce(f64::max)?;
         let corner = Point::new(origin.x + left, origin.y + line.baseline - height);
         Some(to_scene(Rect::new(corner, Size::new(right - left, height))))
     });

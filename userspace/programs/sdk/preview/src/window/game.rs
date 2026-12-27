@@ -18,10 +18,10 @@ use dukui::menu::{Menu, check_item, item, radio_items, separator, submenu};
 use dukui::prelude::*;
 use dukui_host::Input;
 use dukui_host::game::{Game, Plays};
-use window_parts::ground::ground;
 
 use super::Window;
 use super::command::PreviewCommand;
+use super::ground::ground;
 use super::live::Playing;
 use super::viewing::ViewingCommand;
 use super::words::{Look, said};

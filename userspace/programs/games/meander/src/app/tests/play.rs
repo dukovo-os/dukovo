@@ -4,7 +4,6 @@
 //! A game by the keys: it waits, moves, pauses and comes to its end.
 
 use super::*;
-use crate::kept::UnderWay;
 use crate::rules::{Choice, Speed, Status};
 
 /// Runs `app` until its snake ran into the wall.
@@ -16,29 +15,6 @@ fn run_to_the_wall(app: &mut TestApp) {
         app.advance(Duration::from_millis(100));
     }
     panic!("the snake never came to the wall: {:?}", status(app));
-}
-
-#[test]
-fn the_first_start_of_all_opens_on_a_game_and_a_later_one_at_home() {
-    let app = TestApp::new(meander());
-    let folder = app.data_folder();
-    let mut app = at_evening(app);
-    let waits = status(&mut app);
-    assert_eq!((waits.page.as_str(), waits.paused), ("garden", true));
-    app.expect(
-        Role::Label,
-        "Eat the berries, grow, and don’t bite yourself. The snake waits for you.",
-    );
-    app.press("Escape");
-    app.settle();
-    let home = status(&mut app);
-    assert_eq!((home.page.as_str(), home.game), ("home", None), "it never began");
-    assert!(UnderWay::read(&folder).is_none(), "nothing is kept");
-    drop(app);
-
-    let app = TestApp::new(meander());
-    stored::write(&app.data_folder(), &samples::results()).expect("it is written");
-    assert_eq!(status(&mut at_evening(app)).page, "home");
 }
 
 #[test]
@@ -260,7 +236,7 @@ fn a_reader_hears_the_places_after_each_berry_and_the_tries_after_a_lost_one() {
     let maze = Choice::Maze { number: 1, speed: Speed::Normal };
     let game = samples::played(maze, 10);
     let before = app.announcements().len();
-    app.run(AppCommand::Stands { number: 2, game: game.clone() });
+    app.run(AppCommand::Stands { number: 1, game: game.clone() });
     app.settle();
     let after_a_berry = heard(&mut app, before);
     assert_eq!(after_a_berry.len(), 2, "{after_a_berry:?}");
@@ -271,7 +247,7 @@ fn a_reader_hears_the_places_after_each_berry_and_the_tries_after_a_lost_one() {
         lost.step();
     }
     let before = app.announcements().len();
-    app.run(AppCommand::Stands { number: 2, game: Arc::new(lost) });
+    app.run(AppCommand::Stands { number: 1, game: Arc::new(lost) });
     app.settle();
     assert_eq!(heard(&mut app, before), ["2 tries left."]);
     assert!(status(&mut app).paused, "the snake waits for a turn");

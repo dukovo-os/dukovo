@@ -440,12 +440,10 @@ const MOST_IN_A_LETTER: usize = 16;
 
 /// A name that somebody else wrote, such as the title in a file from another
 /// person or what an AI client calls something, as an app can show it beside
-/// its own words and keep it: on one line, with a blank for a tab or for
-/// lines that it broke into, without other control characters, without marks
-/// that can't be seen or that turn the direction of the text around them,
-/// without blanks at its ends, and with at most `letters` characters as a
-/// person counts them, none of them cut in two. None if nothing is left to
-/// see.
+/// its own words and keep it: without control characters, without marks that
+/// can't be seen or that turn the direction of the text around them, without
+/// blanks at its ends, and with at most `letters` characters as a person
+/// counts them, none of them cut in two. None if nothing is left to see.
 ///
 /// A letter under a heap of more marks than any language puts on one ends
 /// the name, as it would be drawn over the lines above and below. The two
@@ -458,7 +456,6 @@ const MOST_IN_A_LETTER: usize = 16;
 /// use dukui::text::safe_name;
 ///
 /// assert_eq!(safe_name(" Tower\u{202e}\n ", 40).as_deref(), Some("Tower"));
-/// assert_eq!(safe_name("The tower\r\nat sea", 40).as_deref(), Some("The tower at sea"));
 /// assert_eq!(safe_name("The tower at sea", 9).as_deref(), Some("The tower"));
 /// assert_eq!(safe_name("\u{200b} ", 40), None);
 /// ```
@@ -468,22 +465,14 @@ pub fn safe_name(name: &str, letters: usize) -> Option<String> {
     let is_joiner = |c: char| matches!(c, '\u{200c}' | '\u{200d}');
     // They choose how the character before them is drawn, as with most emoji.
     let is_selector = |c: char| matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
-    let is_break = |c: char| matches!(c, '\t'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
     let is_hidden = |c: char| {
         c.is_control()
-            || matches!(c, '\u{fff9}'..='\u{fffb}')
+            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}')
             || (ignorable.contains(c) && !is_joiner(c) && !is_selector(c))
-    };
-    // A break is a blank, but for one after a blank, which parts the words.
-    let mut after_blank = false;
-    let on_a_line = |c: char| {
-        let seen = if is_break(c) { (!after_blank).then_some(' ') } else { Some(c) };
-        after_blank = c.is_whitespace();
-        seen
     };
     // A file can hold a name of megabytes, of which only the start counts.
     let most = letters.saturating_mul(MOST_IN_A_LETTER).saturating_add(1);
-    let seen = name.chars().filter(|&c| is_break(c) || !is_hidden(c)).filter_map(on_a_line);
+    let seen = name.chars().filter(|&c| !is_hidden(c));
     let seen: String = seen.skip_while(|c| c.is_whitespace()).take(most).collect();
     let ends = graphemes(&seen);
     let fits = |ends: &&[usize]| seen[ends[0]..ends[1]].chars().count() <= MOST_IN_A_LETTER;
@@ -667,13 +656,9 @@ mod tests {
     fn a_safe_name_keeps_no_mark_that_hides_or_turns() {
         let safe = |name: &str| super::safe_name(name, 40);
         let is = |name: &str| Some(name.to_owned());
-        assert_eq!(safe(" My first\tcastle\u{7}\r\n "), is("My first castle"));
-        assert_eq!(safe("a\u{202e}b\u{2066}c\u{200f}d\u{feff}e\u{e0041}f"), is("abcdef"));
-        assert_eq!(safe("a\u{ad}b\u{34f}c\u{3164}d\u{fff9}ef"), is("abcdef"));
-        for broken in ["a\r\nb", "a \n\tb", "a\u{85}b", "a\u{2028}\u{202e}\u{2029}b", "\n\na\u{b}b"]
-        {
-            assert_eq!(safe(broken), is("a b"), "{broken:?}: the words stay two");
-        }
+        assert_eq!(safe(" My first\tcastle\u{7}\r\n "), is("My firstcastle"));
+        assert_eq!(safe("a\u{202e}b\u{2066}c\u{200f}d\u{feff}e\u{e0041}\u{2029}f"), is("abcdef"));
+        assert_eq!(safe("a\u{ad}b\u{34f}c\u{3164}d\u{fff9}e\u{85}f"), is("abcdef"));
         assert_eq!(safe("می\u{200c}خواهم"), is("می\u{200c}خواهم"), "words need the joiners");
         for blank in ["", "  ", "\u{202e}\u{200b}", "\u{200d} \u{200c}", "\u{fe0f}"] {
             assert_eq!(safe(blank), None, "{blank:?}");

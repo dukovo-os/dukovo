@@ -36,11 +36,6 @@ a command with `cx.send(&self.bookmarks, command)`. The group names its model wi
 `#[commands(model = Bookmarks)]`, and a component whose view holds the model's commands lists
 them with `uses(..)`.
 
-A type of your own that a command carries derives `CommandArg`, which is all it takes: the derive
-needs no window and no command. So the type stands where it has its meaning, in the module of the
-rules or of the data, and the commands import it from there. The derive writes serde's `Serialize`
-and `Deserialize` as well, so a stored file can hold the type.
-
 ## Giving windows a model
 
 Register a model on the app with `.model(..)`, or `.model_with(..)` when it needs the app to
@@ -70,12 +65,6 @@ the one with that key.
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/models.rs:part}}
 ```
-
-A button of the part may be there for something the window does, such as Save in an editor's own
-bar. The part then names the window's commands in `uses(..)`, as it does a model's, and holds the
-button as if it were its own. The command goes to the nearest component around the part that has
-such commands: its `command_state` dims the button and its `run` does the work. To hear what the
-part itself does, its holder shows it with `.on_command(..)`.
 
 A test builds the app and uses it:
 

@@ -613,15 +613,7 @@ impl Meander {
             }
         } else if let Some(Wish::GoOn) = self.wish.take() {
             self.fetch();
-        } else if self.is_first_start() {
-            self.start(self.choice(None), cx);
         }
-    }
-
-    /// Whether a game is to show that waits for the first key: at the first
-    /// start of all, before anything was done in the window.
-    fn is_first_start(&self) -> bool {
-        self.book.get().is_new() && self.games == 0 && self.page == Page::Home
     }
 
     /// Has the game under way in the garden, if there is one.
@@ -708,8 +700,8 @@ impl Meander {
     fn stands(&mut self, number: u64, game: Arc<Game>, cx: &mut Cx<Meander>) {
         let Some(played) = self.played.as_mut().filter(|played| played.number == number) else {
             // The view went meanwhile, and the book has the game to go on
-            // with, unless it never began or another one took its place.
-            if number == self.games && game.seen().played_ms > 0 {
+            // with, unless another one took its place.
+            if number == self.games {
                 let is_over = matches!(game.status(), Status::Over(_));
                 let keep = if is_over { BookCommand::Ended } else { BookCommand::Keep };
                 cx.send(&self.book, keep(game));

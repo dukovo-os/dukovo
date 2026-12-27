@@ -1,0 +1,6 @@
+format = 1
+prefix = "tests-clock"
+owner = "component"
+
+[commands.copy]
+description = "Copies the time."

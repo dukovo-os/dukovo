@@ -99,13 +99,13 @@ pub fn chips(atlas: &Atlas, pane: &Pane, search: &Search) -> Element<AtlasComman
         .then(|| link(t!("atlas-search-keep"), says(id, OnSearch::Keep)));
     let line = row![all.width(Length::Fill).shrink_priority(1), keep];
     let line = line.spacing(Space::Related).align(Align::Center);
-    ground(Ground::Head, line.padding(Inset::vertical(7.0).horizontal(14.0)))
+    ground(Ground::Head, line.padding(Inset::of(7.0, 14.0)))
 }
 
 /// A button that is `on` or not.
 fn chip(on: bool, words: Text, command: AtlasCommand) -> Element<AtlasCommand> {
     press(Face::Chip { on }, words.clone(), command)
-        .holds(text(words).single_line().padding(Inset::vertical(2.0).horizontal(9.0)))
+        .holds(text(words).single_line().padding(Inset::of(2.0, 9.0)))
 }
 
 /// A button that offers one of several, and has the one that is chosen on
@@ -123,7 +123,7 @@ fn choices(pane: &Pane, choices: Choices) -> Element<AtlasCommand> {
     let Choices { words, chosen, takes_off, menu, offers } = choices;
     let laid = |words: Text, sign| {
         let line = row![text(words).single_line(), sign].spacing(5.0).align(Align::Center);
-        line.padding(Inset::vertical(2.0).horizontal(9.0))
+        line.padding(Inset::of(2.0, 9.0))
     };
     if let Some(chosen) = chosen {
         return press(Face::Chip { on: true }, chosen.clone(), says(id, takes_off))
@@ -144,7 +144,7 @@ fn choices(pane: &Pane, choices: Choices) -> Element<AtlasCommand> {
 /// Words that do `command` when they are pressed.
 fn link(words: Text, command: AtlasCommand) -> Element<AtlasCommand> {
     press(Face::Step, words.clone(), command)
-        .holds(text(words).link().single_line().padding(Inset::vertical(1.0).horizontal(3.0)))
+        .holds(text(words).link().single_line().padding(Inset::of(1.0, 3.0)))
 }
 
 /// How far the search of `pane` is, what it could not know, and what it
@@ -173,7 +173,7 @@ pub fn foot(atlas: &Atlas, pane: &Pane, search: &Search) -> Element<AtlasCommand
         row![link(t!("atlas-search-stop"), says(id, OnSearch::Stop))]
     };
     let line = wrap![text(far), more.spacing(Space::Related)].spacing(12.0);
-    ground(Ground::Foot, line.padding(Inset::vertical(7.0).horizontal(14.0))).width(Length::Fill)
+    ground(Ground::Foot, line.padding(Inset::of(7.0, 14.0))).width(Length::Fill)
 }
 
 /// "Left out: hidden files, SANDISK."

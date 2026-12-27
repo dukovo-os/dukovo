@@ -102,7 +102,7 @@ echo 'dukui-widgets: done' >$L
 
 const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
-    Disk { fat: DUKUI_WIDGETS_FILES, ..dukui_files_disk(96 * 1024, LABEL) },
+    Disk { fat: DUKUI_WIDGETS_FILES, ..dukui_files_disk(64 * 1024, LABEL) },
 ];
 
 /// The test.

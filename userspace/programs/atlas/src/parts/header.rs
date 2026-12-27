@@ -72,7 +72,7 @@ fn tab(atlas: &Atlas, tab: &Tab<Halves>) -> Element<AtlasCommand> {
     let content = row![sized(icon::decorative(icon), TAB_ICON), words, close]
         .spacing(Space::Label)
         .align(Align::Center);
-    let content = content.padding(Inset::default().horizontal(TAB.1));
+    let content = content.padding(Inset::of(0.0, TAB.1));
     let turn = |by: isize| AtlasCommand::Tab(atlas.tabs.beside(id, by), OnTab::Show);
     press(Face::Tab { shown }, name.clone(), AtlasCommand::Tab(id, OnTab::Show))
         .middle(AtlasCommand::Tab(id, OnTab::Close))
@@ -107,7 +107,7 @@ pub fn header(atlas: &Atlas) -> Element<AtlasCommand> {
         search::field(atlas, pane),
     ];
     let row = row.spacing(Space::Related).align(Align::Center);
-    row.padding(Inset::default().horizontal(2.0).bottom(5.0)).extend_glass()
+    row.padding(Inset::of(0.0, 2.0).bottom(5.0)).extend_glass()
 }
 
 fn both_names(atlas: &Atlas) -> Element<AtlasCommand> {

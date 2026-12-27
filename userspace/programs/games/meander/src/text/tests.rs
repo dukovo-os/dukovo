@@ -139,9 +139,6 @@ fn space_pauses_and_escape_keeps_the_game_for_the_next_start() {
     let mut again = Fixture::in_folder(kept);
     again.press(&[Key::Enter]);
     assert_eq!((again.head(), again.app.paused), (head, true));
-    // The snake goes up already, and waited for a turn.
-    again.press(&[UP]);
-    assert!(!again.app.paused && again.app.wait().is_some());
 }
 
 #[test]
@@ -411,15 +408,6 @@ fn without_color_every_thing_still_has_a_shape_of_its_own() {
     terminal::write(&mut colored, None, &screen, true).unwrap();
     assert!(String::from_utf8(colored).unwrap().contains("\x1b[38;5;2m"));
     assert_eq!(screen.glyph(1, 0).paint, Paint::Plain);
-}
-
-#[test]
-fn a_console_with_no_second_screen_is_left_empty() {
-    let mut out = Vec::new();
-    terminal::leave(&mut out).unwrap();
-    let out = String::from_utf8(out).unwrap();
-    let (before, after) = out.split_once("\x1b[?1049l").unwrap();
-    assert!(before.contains("\x1b[2J\x1b[1;1H") && after.is_empty(), "{out:?}");
 }
 
 #[test]

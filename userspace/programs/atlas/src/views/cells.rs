@@ -238,5 +238,5 @@ impl Atlas {
 pub fn heading(words: Text) -> Element<AtlasCommand> {
     let words =
         text(words).style(TextStyle::body().weight(Weight::Semibold)).color(Token::Instruction);
-    words.padding(Inset::vertical(7.0).bottom(3.0))
+    words.padding(Inset::of(7.0, 0.0).bottom(3.0))
 }

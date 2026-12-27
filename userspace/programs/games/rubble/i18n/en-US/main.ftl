@@ -75,6 +75,7 @@ no-games-yet = None yet.
 ## Your walls
 
 walls-count = { $count ->
+    [0] No walls yet
     [one] 1 wall
    *[other] { $count } walls
 }
@@ -223,7 +224,7 @@ time-taken = { $minutes ->
 }
 long-time = { $hours ->
     [0] { $minutes } min
-   *[other] { $hours }:{ $minutes } h
+   *[other] { $hours } h { $minutes } min
 }
 helped-about = Played with help, so it is not among the best scores.
 not-kept = Your games can’t be kept
@@ -395,7 +396,6 @@ rubble-change-wall = Change…
 rubble-copy-file = Copy
 rubble-copy-wall = Make a copy
 rubble-save-wall = Save as…
-rubble-try-it = Try it
 rubble-take-out = Take out
 rubble-play-chosen = Play
 rubble-back-to-building = Back to building
@@ -430,8 +430,6 @@ book-start-over = Start over…
     .title = Empty all statistics of Rubble Rebound
     .confirm = Start the statistics over? The best scores, the counts and the levels you reached go. Your walls stay.
     .card = Rubble Rebound empties its statistics: the best scores, the counts and the levels reached.
-book-holds-levels = Levels played
-book-holds-games = Games played
 book-query-statistics = The best scores and the levels reached
 
 walls-make-wall = Make a wall
@@ -452,6 +450,11 @@ builder-undo = Undo
 builder-redo = Redo
 builder-rename = Name…
 builder-take-name = Name it
+builder-try-it = Try it
+builder-new-wall = New wall
+builder-copy-wall = Make a copy
+builder-save-wall = Save as…
+builder-go-home = Home
 
 settings-show = Page
 statistics-show = Page

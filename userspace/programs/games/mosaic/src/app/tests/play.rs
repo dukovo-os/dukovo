@@ -4,7 +4,6 @@
 //! A board by the pointer and by the keys, from its first press to its end.
 
 use super::*;
-use crate::kept::UnderWay;
 
 const MIDDLE: Cell = Cell { x: 4, y: 4 };
 
@@ -39,27 +38,6 @@ fn lose(app: &mut TestApp, game: &Game) {
     press(app, mine);
     app.settle();
     assert_eq!(table(app).status, "lost");
-}
-
-#[test]
-fn the_first_start_of_all_opens_on_a_board_and_a_later_one_at_home() {
-    let app = TestApp::new(mosaic());
-    let folder = app.data_folder();
-    let mut app = at_evening(app);
-    assert_eq!((status(&mut app).page.as_str(), status(&mut app).seconds), ("board", 0));
-    app.expect(
-        Role::Label,
-        "The first press always opens a clearing. A number counts the mines in the tiles around it.",
-    );
-    app.press("Escape");
-    app.settle();
-    assert_eq!(status(&mut app).page, "home");
-    assert!(UnderWay::read(&folder).is_none(), "nothing is kept");
-    drop(app);
-
-    let app = TestApp::new(mosaic());
-    stored::write(&app.data_folder(), &samples::results()).expect("it is written");
-    assert_eq!(status(&mut at_evening(app)).page, "home");
 }
 
 #[test]

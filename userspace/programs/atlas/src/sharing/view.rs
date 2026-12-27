@@ -33,7 +33,7 @@ const NAME: f64 = 220.0;
 
 /// One row of a frame.
 fn boxed(row: impl IntoElement<AtlasCommand>) -> Element<AtlasCommand> {
-    row.padding(Inset::vertical(8.0).horizontal(10.0))
+    row.padding(Inset::of(8.0, 10.0))
 }
 
 /// The name of a folder, as it is shown.

@@ -13,7 +13,6 @@
 
 mod desktop;
 
-use std::any::TypeId;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -216,8 +215,7 @@ impl Runtime {
             peek: false,
         };
         self.roots.insert(id, root);
-        let name = std::any::type_name::<Chooser>();
-        let instance = Instance::new(None, window, 0, name, TypeId::of::<Cmd>());
+        let instance = Instance::new(None, window, 0, std::any::type_name::<Chooser>());
         self.instances.insert(id, instance);
         let shown = Shown { instance: id, mode: ask.mode, by, node: None };
         self.choosers.open.insert(window, shown);
@@ -286,12 +284,10 @@ impl Runtime {
         {
             return Some(Rc::clone(node));
         }
-        let content =
-            part_node(id, PART, TypeId::of::<Cmd>(), Element::from_rc(self.with_parts(&view, id)))
-                .node;
+        let content = part_node(id, PART, Element::from_rc(self.with_parts(&view, id))).node;
         let dismissal = Act::new(Rc::new(Cmd::Cancel), Route::Own);
         let open = Open { content, dismissal: Some(Press::Act(dismissal)), step: 0 };
-        let node = part_node(id, PART, TypeId::of::<Cmd>(), hosting::<()>(None, Some(open))).node;
+        let node = part_node(id, PART, hosting::<()>(None, Some(open))).node;
         self.choosers.open.get_mut(&window)?.node = Some((view, Rc::clone(&node)));
         Some(node)
     }
@@ -348,11 +344,10 @@ impl Runtime {
 pub(super) fn part_node(
     id: InstanceId,
     type_name: &'static str,
-    group: TypeId,
     child: Element<()>,
 ) -> Element<()> {
     // The part is reached by its own ID, never through a holder.
     let reach: Reach = Rc::new(|_: &mut dyn std::any::Any| None::<&mut dyn AnyPart>);
-    let part = PartNode { id, type_name, group, reach, on_command: None };
+    let part = PartNode { id, type_name, reach, on_command: None };
     Element::new(Kind::Part(part), vec![child], false)
 }

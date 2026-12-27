@@ -89,7 +89,7 @@ fn buttons_of_a_row_share_it_without_the_one_left_out() {
 
 #[test]
 fn padding_by_side_goes_by_the_way_text_runs() {
-    let inset = Inset::vertical(2.0).horizontal(Space::Related).start(20.0).bottom(9.0);
+    let inset = Inset::of(2.0, Space::Related).start(20.0).bottom(9.0);
     let view: E = col![probe(10.0, 10.0).height(Length::Fill).width(Length::Fill)].padding(inset);
     let inside = |env: Env| place(&shown_in(env, &view, 100.0, 50.0), &[0]);
     assert_eq!(inside(Env::for_tests()), rect(20.0, 2.0, 73.0, 39.0));
@@ -102,9 +102,9 @@ fn padding_by_side_goes_by_the_way_text_runs() {
 #[test]
 fn an_inset_is_written_as_the_call_that_makes_it() {
     let written = |inset: Inset| format!("{inset:?}");
-    assert_eq!(written(Space::Margin.into()), written(Inset::from(Space::Margin)));
+    assert_eq!(written(Space::Margin.into()), written(Inset::of(Space::Margin, Space::Margin)));
     assert_eq!(written(4.0.into()), format!("{:?}", crate::layout::Gap::from(4.0)));
-    assert!(written(Inset::vertical(4.0).horizontal(2.0)).starts_with("Inset {"));
+    assert!(written(Inset::of(4.0, 2.0)).starts_with("Inset {"));
 }
 
 #[test]

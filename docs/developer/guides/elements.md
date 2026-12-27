@@ -49,25 +49,20 @@ person's language, and the whole window turns around with it.
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/reference/style/surfaces.rs:Border}}
 
-{{#include ../../../userspace/programs/sdk/examples/src/reference/style/surfaces.rs:Ground}}
-
 {{#include ../../../userspace/programs/sdk/examples/src/reference/style/surfaces.rs:Corner}}
 
 {{#include ../../../userspace/programs/sdk/examples/src/reference/style/surfaces.rs:Scheme}}
 ```
 
-`.border`, `.ground`, `.shadow` and `.clip` take names from the theme, not
-numbers, so they fit every scheme and are lines where the person wants high
-contrast. A pane of tools beside the content has `.ground(Ground::Pane)`. In a
-`choice(..).drawn(..)` the chosen one has `.border(Border::Chosen)` around it if
-it is a picture, and `.ground(Ground::Chosen)` under it if it is a row of words.
+`.border`, `.shadow` and `.clip` take names from the theme, not numbers, so they
+fit every scheme and are lines where the person wants high contrast.
 [Colors and themes](colors.md) has the colors.
 
 ## Words
 
 | Write | For |
 | --- | --- |
-| `.tooltip(t!("..."))` | A word after the pointer rests, or the focus comes. A control with a command has one already, unless it would only repeat what the control shows |
+| `.tooltip(t!("..."))` | A word after the pointer rests, or the focus comes. A control with a command has one already |
 | `.accessible_name(..)` | What the screen reader says where nothing on the element says it |
 | `.description(..)` | What it reads after the name |
 | `.read_as_one()` | Parts that mean one thing, such as a number with its unit, read together |

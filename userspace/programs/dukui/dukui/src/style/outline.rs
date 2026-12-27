@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! An element's edge and size from the theme (section 15 of the design):
-//! the outline `.clip` cuts it to, the ground, border and shadow it is
-//! drawn with, and the size of the standard controls inside it.
+//! the outline `.clip` cuts it to, the border and shadow drawn around it,
+//! and the size of the standard controls inside it.
 //!
 //! Each is a token, so it follows the scheme and high contrast: an
 //! [`Outline`] is relative to the element's bounds, so it fits whatever
@@ -116,28 +116,6 @@ impl Border {
             Border::Strong => ("control", 1.0),
             Border::Focus => ("focus", 2.0),
             Border::Chosen => ("highlight", 2.5),
-        }
-    }
-}
-
-/// Names the ground that `.ground(..)` draws an element on, from the tokens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Ground {
-    /// The ground of a pane beside the content (`pane`), as the one of a
-    /// window's navigation: tools, or what the content is chosen from.
-    Pane,
-    /// The ground of the chosen one among rows that an app draws itself, as a
-    /// list draws the one that is selected. What shows itself, such as a
-    /// picture, has [`Border::Chosen`] around it instead.
-    Chosen,
-}
-
-impl Ground {
-    /// The outline it is drawn in where the element has no clip.
-    pub(crate) fn outline(self) -> Outline {
-        match self {
-            Ground::Pane => Outline::Rect,
-            Ground::Chosen => Outline::Rounded(Corner::Field),
         }
     }
 }

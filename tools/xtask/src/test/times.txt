@@ -147,7 +147,9 @@ crash-log-uefi 37
 crontab 480
 desktop-apps 76
 desktop-files 178
+desktop-games 106
 desktop-glance 360
+desktop-more-games 100
 desktop-notify 300
 desktop-picture 300
 desktop-quick 300
@@ -177,9 +179,7 @@ dukovo-check 240
 dukui-actions 700
 dukui-documents 240
 dukui-frames 82
-dukui-gallery 155
-# An estimate, not measured.
-dukui-game-canvas 155
+dukui-gallery 110
 dukui-input 55
 dukui-reconnect 52
 dukui-text 46
@@ -200,10 +200,6 @@ fpu 31
 framework-ec 29
 fuse 28
 fuzz 27
-# Estimates, not measured.
-games-ai 300
-games-play 230
-games-text 100
 git-https 25
 git-keyring 148
 go-commands 240

@@ -517,9 +517,7 @@ impl AnyWidget for BarWidget {
 /// that draws several things: where the press was that opens the menu, from
 /// the element's corner as
 /// [`PointerEvent::position`](crate::widget::PointerEvent::position) says it. It is
-/// `None` when a key asks, when the reader asks on the whole element, and for
-/// a menu button's menu. When the reader asks on a part of a canvas, it is
-/// that part's middle.
+/// `None` when a key or the reader asks, and for a menu button's menu.
 pub trait IntoMenuSource<C, M> {
     /// The menu's entries source.
     #[doc(hidden)]
@@ -1217,10 +1215,6 @@ impl AnyWidget for ContextWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ContextKind>() else { return };
-        if self.kind.empty != kind.empty {
-            // The reader offers the menu on what it is around.
-            cx.accessibility_changed();
-        }
         self.kind = kind.clone();
         self.translations = Rc::clone(&cx.env.translations);
         if let Some(panel) = &mut self.shell.panel {

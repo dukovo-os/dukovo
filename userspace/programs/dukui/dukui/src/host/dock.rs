@@ -215,7 +215,7 @@ impl WindowHost {
     /// The person pressed the bar's button: Undo runs the step Ctrl+Z
     /// would, and a note's button sends its command.
     pub(super) fn press_bar<P: Platform>(&mut self, app: &mut Common<P>) {
-        if self.guard.holds_back_bar(guard::now(app)) {
+        if self.guard.holds_back_bar((app.clock)()) {
             return guard::say_press_held_back("the bar");
         }
         let Some(shown) = self.dock.bar.take() else { return };
@@ -258,7 +258,7 @@ impl WindowHost {
         } else {
             self.tree.set_focus(Some(regions[next - 1].1.clone()));
         }
-        self.tree.note_led();
+        self.tree.show_ring(true);
         true
     }
 
@@ -271,7 +271,7 @@ impl WindowHost {
         to: Address,
         command: Box<dyn AnyCommand>,
     ) {
-        let now = guard::now(app);
+        let now = (app.clock)();
         if self.guard.came_too_soon(now) {
             return guard::say_too_soon(&*command);
         }
@@ -331,7 +331,7 @@ impl WindowHost {
         // seen what it is about.
         if yes
             && let Some(asked) = self.dock.confirm.front()
-            && self.guard.holds_back_command(&*asked.held.command, guard::now(app))
+            && self.guard.holds_back_command(&*asked.held.command, (app.clock)())
         {
             return guard::say_held_back(&*asked.held.command);
         }

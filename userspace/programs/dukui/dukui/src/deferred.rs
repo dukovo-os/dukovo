@@ -91,9 +91,6 @@ pub(crate) struct Ask {
     pub(crate) window: Size,
     /// The class of the room, or of the window on a first view.
     pub(crate) class: SizeClass,
-    /// The device pixels a logical pixel is, which builds the node again
-    /// when it changes.
-    pub(crate) scale: f64,
     /// The idiom of the window, which builds the node again when it
     /// changes.
     pub(crate) idiom: Idiom,

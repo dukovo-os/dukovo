@@ -105,7 +105,7 @@ fn area(
         field = field.on_escape(AppCommand::Pause);
     }
     let zap_key = sides::zap_key(&preferences);
-    let under = |side: Element<AppCommand>| col![side].padding(Inset::default().top(above));
+    let under = |side: Element<AppCommand>| col![side].padding(Inset::of(0.0, 0.0).top(above));
     // Each has its place whether it shows or not, so that the loop goes on
     // as the room beside the field comes and goes.
     let field = field
@@ -144,7 +144,7 @@ fn cleared(window: &Zappers, played: &Played, height: f64) -> Option<Element<App
     let title = title.size(if is_low { 20.0 } else { 28.0 });
     let words = text(headline(counts, brought)).style(title).text_align(TextAlign::Center);
     let facts = card(facts(brings(brought)).at_ends()).over_scene().max_width(CARD);
-    let under = Inset::default().horizontal(12.0).top(height * UNDER_THE_FIGURE);
+    let under = Inset::of(0.0, 12.0).top(height * UNDER_THE_FIGURE);
     Some(col![words, facts].spacing(10.0).align(Align::Center).padding(under))
 }
 
@@ -169,7 +169,7 @@ fn opening(window: &Zappers, played: &Played, height: f64) -> Option<Element<App
         ]
         .spacing(3.0)
         .align(Align::Center)
-        .padding(Inset::default().horizontal(12.0).top(height * UNDER_THE_FIGURE))
+        .padding(Inset::of(0.0, 12.0).top(height * UNDER_THE_FIGURE))
     })
 }
 

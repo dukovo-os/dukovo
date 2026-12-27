@@ -82,7 +82,7 @@ mod unavailable_tests;
 
 pub use avatar::{Avatar, AvatarStack, Presence, avatar, avatar_stack};
 pub use badge::{Badge, BadgeTone, badge};
-pub(crate) use bars::{BarItem, Bars, own_info_bar, strip};
+pub(crate) use bars::{Bars, own_info_bar, strip};
 pub use bars::{
     CommandBar, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, command_bar_of, info_bar,
     status_bar_of,
@@ -97,7 +97,7 @@ pub use card::{Card, StatusPage, card, status_page};
 pub(crate) use choice::list::RowKind as ChoiceRow;
 pub use choice::{Choice, Several, choice, choices};
 pub use disclosure::disclosure;
-pub use divider::{Divider, divider};
+pub use divider::divider;
 pub use facts::{Facts, facts};
 pub(crate) use field::{Draft, draft_field};
 pub use field::{

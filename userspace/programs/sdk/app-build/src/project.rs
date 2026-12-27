@@ -17,7 +17,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use fluent_syntax::ast;
-use manifest::bundle::launchers::MADE_ID;
 use manifest::bundle::{ICON_EXTENSIONS, VERSION};
 use serde_json::{Map, Value as Json, json};
 
@@ -387,20 +386,9 @@ impl Project {
         let opening = opening.filter_map(|(key, value)| {
             Some((key.to_owned(), value.clone()?, Origin::Bundle(key.into())))
         });
-        // An app that says no more of its launcher has the one every app of
-        // windows has (manifest.json(5)); this is that one, with its words.
-        let launcher = (!bundle.keywords.is_empty()).then(|| {
-            let launcher = json!({
-                "id": MADE_ID,
-                "program": self.program(),
-                "keywords": bundle.keywords,
-            });
-            let origin = Origin::Bundle("app.keywords".into());
-            ("launchers".to_owned(), json!([launcher]), origin)
-        });
-        let entries: Vec<_> = launcher.into_iter().chain(opening).collect();
-        if !entries.is_empty() {
-            out.members("entries", entries);
+        let opening: Vec<_> = opening.collect();
+        if !opening.is_empty() {
+            out.members("entries", opening);
         }
         for (key, value) in
             [("provides", &bundle.provides), ("uses", &bundle.uses), ("update", &bundle.update)]
@@ -977,24 +965,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_app_is_found_by_its_keywords_at_the_launcher_it_has_anyway() {
-        let folder = scratch("keywords");
-        let project = counter(&folder.0, "[app]\nkeywords = [\"tally\", \"add up\"]\n").unwrap();
-        let launchers = parsed(&project).launchers();
-        let [launcher] = launchers.as_slice() else { panic!("{launchers:?}") };
-        let words: Vec<&str> = launcher.keywords.iter().map(|word| word.0.as_str()).collect();
-        assert_eq!(words, ["tally", "add up"]);
-        let made = parsed(&counter(&folder.0, "").unwrap()).launchers();
-        assert_eq!((&made[0].id, &made[0].program), (&launcher.id, &launcher.program));
-    }
-
-    #[test]
     fn an_error_of_the_manifest_names_the_line_of_bundle_toml() {
         let folder = scratch("line");
         for (more, line) in [
             ("[permissions]\nnetwork.listen = \"Serves.\"\n", 6),
             ("short_name = \"Not Lower\"\n", 5),
-            ("[app]\nkeywords = [\"\"]\n", 6),
             ("support = \"nobody\"\n", 5),
             ("opens = [{ types = [\"text/csv\"], role = \"read\" }]\n", 5),
             ("types = [{ type = \"csv\", words = \"Table\", endings = [\"csv\"] }]\n", 5),

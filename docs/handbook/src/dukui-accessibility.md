@@ -44,10 +44,6 @@ A finger needs at least 24 by 24 logical pixels for every control. DukUI's
 own targets are 40 by 40 where there is room, so a widget of your own is the
 thing to measure.
 
-A `.context_menu(..)` needs nothing more from you: the Menu key and Shift+F10
-open it for what has the focus, and a screen reader offers it on the element, on
-each row of a list and on each part of a canvas.
-
 ## Contrast, text size and motion
 
 Widgets follow the person's color scheme, high contrast among them, their

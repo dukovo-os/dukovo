@@ -230,11 +230,6 @@ pub(super) struct Engine {
     pub(super) host: AppHost<Headless>,
     /// How far the frames' clock is ahead of the monotonic clock.
     ahead: u64,
-    /// The frames' clock as the app started, which the times of the person's
-    /// input are counted from.
-    began: u64,
-    /// How far the test has moved this app's clock since then.
-    advanced: u64,
     /// The scene of the last frame built, by which a new one is counted.
     seen: Option<Arc<Scene>>,
     /// The refresh at which the screen last showed what it was handed.
@@ -412,7 +407,6 @@ impl TestApp {
                     continue;
                 }
                 self.check_chains();
-                self.check_focus();
                 self.show_on_screen(deadline);
                 return Ok(());
             }
@@ -625,7 +619,6 @@ impl TestApp {
             let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
             let last = engine.animation / REFRESH;
             engine.animation = engine.animation.saturating_add(nanos);
-            engine.advanced = engine.advanced.saturating_add(nanos);
             engine.pass(nanos);
             let frame = engine.animation / REFRESH;
             engine.host.shown_mut().set_motion_clock(frame * REFRESH);
@@ -1060,8 +1053,6 @@ impl TestApp {
         self.engine = Some(Engine {
             host,
             ahead: 0,
-            began: frames_clock(),
-            advanced: 0,
             seen: None,
             beat: 0,
             animation: 0,
@@ -1310,13 +1301,6 @@ impl Engine {
     /// The frames' clock of this app now.
     pub(super) fn now(&self) -> u64 {
         sysapi::time::monotonic_ns().saturating_add(self.ahead)
-    }
-
-    /// When what the person does now comes, on the frames' clock: later than
-    /// what they did before by as much as the test moved the clock between,
-    /// however long the machine took for it.
-    pub(super) fn input_time(&self) -> u64 {
-        self.began.saturating_add(self.advanced)
     }
 
     /// Moves the frames' clock on by `nanos`.

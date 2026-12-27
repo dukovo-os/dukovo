@@ -118,32 +118,6 @@ same test:
 {{#include ../../../userspace/programs/dukui/dukui/examples/tally.rs:test}}
 ```
 
-A value that grows as the app is used, such as a list of results, needs a test
-of its own. From the day it is longer than `at_most`, no write works again, and
-nobody meets that day in development. DukUI can't fill the value for you, since
-how many entries there may be is a rule of your app's. So the test takes the
-value there by the app's own functions, with the most of everything, and writes
-and reads it once:
-
-```rust,ignore
-#[test]
-fn the_most_results_with_the_longest_names_can_be_written() {
-    let mut results = Results::default();
-    for number in 0..MOST_GAMES {
-        results.record(&"👩🏽‍👩🏽‍👧🏽‍👦🏽".repeat(MOST_LETTERS), u32::MAX - number);
-    }
-    let app = TestApp::new(app());
-    let folder = app.data_folder();
-    stored::write(&folder, &results).expect("the largest value is written");
-    assert_eq!(stored::read(&folder).expect("it is read").value, Some(results));
-}
-```
-
-A name counts in bytes here. One letter that a person sees may have 40 of them,
-and a quote or a backslash is written with one more. Give numbers their most
-digits, and fill an `Option` too. Where the test fails, keep fewer entries or
-raise `at_most`.
-
 ## When something does not come back
 
 Look in the app's data folder for a name with `damaged` in it, and in the app's

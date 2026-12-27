@@ -20,8 +20,10 @@ fn run_to_the_end(app: &mut TestApp) {
 }
 
 #[test]
-fn the_first_start_is_a_game_that_begins_with_its_stage() {
-    let mut app = at_evening(TestApp::new(zappers()));
+fn enter_starts_a_game_that_begins_with_its_stage() {
+    let mut app = app();
+    app.press("Enter");
+    app.settle();
     let begun = status(&mut app);
     assert_eq!((begun.page.as_str(), begun.ships), ("field", 3));
     assert_eq!(begun.stage.as_deref(), Some("Stage 1 · First Light"));
@@ -238,7 +240,7 @@ fn a_reader_hears_the_points_of_a_stage_alone_that_was_cleared() {
     app.settle();
     let game = samples::cleared(1);
     let points = game.seen().score;
-    app.run(AppCommand::Stands { number: 2, game });
+    app.run(AppCommand::Stands { number: 1, game });
     app.settle();
     let said: Vec<String> = app.announcements().into_iter().map(|said| said.text).collect();
     let points = format!("{},{:03} points.", points / 1_000, points % 1_000);
@@ -359,8 +361,8 @@ fn a_game_after_a_boss_begins_there_and_one_stage_is_played_alone() {
 #[test]
 fn a_cleared_stage_is_in_the_sky_even_if_the_game_is_never_finished() {
     let mut app = flying();
-    app.run(AppCommand::Stands { number: 2, game: samples::between() });
-    app.run(AppCommand::Stands { number: 2, game: samples::between() });
+    app.run(AppCommand::Stands { number: 1, game: samples::between() });
+    app.run(AppCommand::Stands { number: 1, game: samples::between() });
     app.settle();
     app.run(AppCommand::GoHome);
     app.settle();

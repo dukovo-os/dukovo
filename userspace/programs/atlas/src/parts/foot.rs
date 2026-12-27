@@ -38,7 +38,7 @@ pub fn foot(atlas: &Atlas) -> Element<AtlasCommand> {
         [item] => of_item(atlas, pane.list(), item),
         several => of_several(atlas, pane, several.len()),
     };
-    let inside = content.padding(Inset::vertical(6.0).horizontal(14.0));
+    let inside = content.padding(Inset::of(6.0, 14.0));
     ground(Ground::Foot, inside).width(Length::Fill).accessible_name(t!("atlas-details"))
 }
 

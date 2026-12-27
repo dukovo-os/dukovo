@@ -43,7 +43,9 @@ impl Sides {
         let shape = f64::from(WIDTH) / f64::from(HEIGHT);
         let field = (height * shape).clamp(0.0, width);
         let own = (width - field) / 2.0 - 2.0 * AROUND;
-        (own >= LEAST).then_some(Sides { width: own.min(WIDE) })
+        // Large words need more room.
+        let least = LEAST * system::accessibility().text_size().max(1.0);
+        (own >= least).then_some(Sides { width: own.min(WIDE.max(least)) })
     }
 }
 
@@ -62,9 +64,7 @@ fn small() -> TextStyle {
 }
 
 fn side(content: Element<AppCommand>, sides: Sides) -> Element<AppCommand> {
-    content
-        .width(Length::Fixed(sides.width + 2.0 * AROUND))
-        .padding(Inset::vertical(TOP).horizontal(AROUND))
+    content.width(Length::Fixed(sides.width + 2.0 * AROUND)).padding(Inset::of(TOP, AROUND))
 }
 
 /// The stage and its figure, whose stars light up.
@@ -89,7 +89,7 @@ pub(super) fn start(played: &Played, sides: Sides) -> Element<AppCommand> {
             text(Text::data(counts.name)).style(small()),
             scenes::figure(counts.stage, &counts.lit)
                 .height(Length::Fixed(FIGURE * sides.width / WIDE))
-                .padding(Inset::vertical(6.0).horizontal(8.0)),
+                .padding(Inset::of(6.0, 8.0)),
             text(about).style(small()),
             helped,
         ]
@@ -110,7 +110,7 @@ pub(super) fn end(counts: &Counts, sides: Sides, key: Option<Text>) -> Element<A
     let with_you = (!powers.is_empty()).then(|| {
         col![heading(t!("with-you")), col(powers).spacing(9.0)]
             .spacing(8.0)
-            .padding(Inset::default().top(14.0))
+            .padding(Inset::of(0.0, 0.0).top(14.0))
     });
     side(
         col![
@@ -216,5 +216,5 @@ pub(super) fn folded(counts: &Counts) -> Element<AppCommand> {
         .spacing(14.0)
         .line_spacing(6.0)
         .align(Align::Center)
-        .padding(8.0)
+        .padding(Inset::of(8.0, 8.0))
 }

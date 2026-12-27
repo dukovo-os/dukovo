@@ -31,7 +31,7 @@ use crate::command::{AnyCommand, label_message};
 use crate::i18n::{self, Catalog, Translations};
 use crate::image::{DEFAULT_BUDGET, Pictures};
 use crate::keymap::{self, Keymap};
-use crate::style::{ControlSize, Ground, Scheme};
+use crate::style::{ControlSize, Scheme};
 use crate::time::settings::locale_and_extensions;
 
 /// Answers whether a command can run now, as the component holding it
@@ -415,11 +415,6 @@ impl<'a> Inherited<'a> {
         }
         if let Some(size) = modifiers.control_size {
             inside.control_size = size;
-        }
-        match modifiers.ground {
-            Some(Ground::Pane) => inside.under = Under::Region,
-            Some(Ground::Chosen) => inside.under = Under::Selected,
-            None => {}
         }
         inside
     }

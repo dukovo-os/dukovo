@@ -291,12 +291,8 @@ fn subjects(
         };
         by_name.entry(key).or_default().push(public);
     }
-    let by_name = functions_apart(by_name, |public| {
-        let is_function = crates.item(public.id).is_some_and(|item| item.kind() == "function");
-        is_function.then(|| group_of(crates, public, plan))
-    });
     let mut subjects = Vec::new();
-    for mut publics in by_name {
+    for (_, mut publics) in by_name {
         publics.sort_by_key(|public| rank(crates.item(public.id).map_or("", Item::kind)));
         let first = &publics[0];
         let title = title(crates, &publics);
@@ -325,29 +321,6 @@ fn subjects(
     subjects.sort_by_key(|subject| (subject.title.to_lowercase(), subject.title.clone()));
     give_addresses(crates, &mut subjects, plan, problems);
     subjects
-}
-
-/// `by_name` with functions that share no more than their name, such as
-/// `pdf::write` and `stored::write`, each on a page of its own: those that
-/// are in different groups, which `group` gives for a function.
-fn functions_apart(
-    by_name: BTreeMap<(String, bool), Vec<Public>>,
-    group: impl Fn(&Public) -> Option<Option<usize>>,
-) -> Vec<Vec<Public>> {
-    let mut apart = Vec::new();
-    for publics in by_name.into_values() {
-        let groups: Option<Vec<_>> = publics.iter().map(&group).collect();
-        let Some(groups) = groups else {
-            apart.push(publics);
-            continue;
-        };
-        let mut by_group: BTreeMap<Option<usize>, Vec<Public>> = BTreeMap::new();
-        for (public, group) in publics.into_iter().zip(groups) {
-            by_group.entry(group).or_default().push(public);
-        }
-        apart.extend(by_group.into_values());
-    }
-    apart
 }
 
 /// Titles that several subjects have say their modules: `print::Text`
@@ -1025,29 +998,6 @@ mod tests {
         assert_eq!(one(&both, &["words/text"]).as_deref(), Some("words/text"));
         assert_eq!(one(&both, &[]), None);
         assert_eq!(one(&["printing/text"], &[]).as_deref(), Some("printing/text"));
-    }
-
-    #[test]
-    fn functions_of_one_name_in_two_groups_have_a_page_each() {
-        let public = |id, module: &str| Public {
-            id: (0, id),
-            name: "write".into(),
-            modules: vec![module.into()],
-            inside: BTreeSet::new(),
-            in_prelude: false,
-        };
-        let by_name = || {
-            let both = vec![public(1, "pdf"), public(2, "stored")];
-            BTreeMap::from([(("write".to_string(), true), both)])
-        };
-        let sizes = |group: fn(&Public) -> Option<Option<usize>>| {
-            let apart = functions_apart(by_name(), group);
-            apart.iter().map(Vec::len).collect::<Vec<_>>()
-        };
-        assert_eq!(sizes(|public| Some(Some(public.id.1 as usize))), [1, 1]);
-        assert_eq!(sizes(|_| Some(Some(1))), [2]);
-        // A macro and its function stay together.
-        assert_eq!(sizes(|public| (public.id.1 == 1).then_some(None)), [2]);
     }
 
     #[test]

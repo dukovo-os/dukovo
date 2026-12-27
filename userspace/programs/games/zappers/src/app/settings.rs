@@ -156,7 +156,7 @@ fn help(preferences: &Preferences) -> Element<SettingsCommand> {
 
 /// A check box with a sentence about it under its words.
 fn explained(toggle: impl IntoElement<SettingsCommand>, about: Text) -> Element<SettingsCommand> {
-    col![toggle, text(about).color(Token::Muted).padding(Inset::default().start(LABEL))]
+    col![toggle, text(about).color(Token::Muted).padding(Inset::of(0.0, 0.0).start(LABEL))]
         .spacing(1.0)
 }
 

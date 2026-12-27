@@ -134,7 +134,7 @@ fn damaged_files_are_told_of_once_and_kept_under_another_name() {
 fn a_game_in_another_window_is_brought_here() {
     let (app, folder) = with_folder();
     let game = keep_long_game(&folder);
-    let other = Turn::take(&folder, "other").expect("nobody plays yet");
+    let other = Turn::take(&folder, "window").expect("nobody plays yet");
     let mut app = at_evening(app);
     app.expect(Role::Heading, "This game goes on in another window");
     app.press("Enter");
@@ -327,16 +327,13 @@ fn preferences_with_numbers_nobody_can_choose_are_put_aside() {
 fn a_new_game_starts_here_where_the_other_window_has_one() {
     let app = TestApp::new(rubble());
     let folder = app.data_folder();
-    let other = Turn::take(&folder, "other").expect("nobody plays yet");
+    let other = Turn::take(&folder, "window").expect("nobody plays yet");
     let mut app = at_evening(app);
     app.press("Ctrl+N");
     app.settle();
     app.expect(Role::Heading, "This game goes on in another window");
     assert_eq!(status(&mut app).page, "home", "none starts under the plate");
     app.click(Role::Button, "New game here");
-    // The other window is asked once the files were looked at, and only then
-    // does this one look again each second.
-    app.settle();
     other.let_go();
     app.advance(Duration::from_millis(1_100));
     app.settle();
@@ -347,7 +344,7 @@ fn a_new_game_starts_here_where_the_other_window_has_one() {
 fn a_file_that_comes_while_the_games_are_elsewhere_waits_for_them() {
     let app = TestApp::new(rubble());
     let folder = app.data_folder();
-    let other = Turn::take(&folder, "other").expect("nobody plays yet");
+    let other = Turn::take(&folder, "window").expect("nobody plays yet");
     let mut app = at_evening(app);
     open(&mut app, &[("gate.rubble", GOOD)]);
     assert!(!folder.join("walls").exists(), "the folder is the other window's");

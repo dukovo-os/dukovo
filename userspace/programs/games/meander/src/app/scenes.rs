@@ -20,22 +20,12 @@ const DRAWN: Place = (36, 22);
 /// A cell of a way's picture.
 const WAY_CELL: f64 = 22.0;
 
-/// The cells of the garden behind a page along a side of this `length`.
-fn cells(length: f64) -> u8 {
-    ((length - 2.0 * HEDGE) / CELL).floor().clamp(4.0, 200.0) as u8
-}
-
-/// How far the hedge reaches into a page of this `height` from its top: the
-/// garden has whole cells, and the hedge what is left.
-pub(super) fn hedge(height: f64) -> f64 {
-    ((height - CELL * f64::from(cells(height))) / 2.0).max(HEDGE)
-}
-
 /// The garden behind the pages, as large as the window: a snake and a berry
 /// at its top where they leave room for the page's title.
 pub(super) fn behind<C>(plain: bool) -> Canvas<C> {
     picture_beside_words(&plain, move |size, mirrored| {
-        let (columns, rows) = (cells(size.width), cells(size.height));
+        let count = |length: f64| ((length - 2.0 * HEDGE) / CELL).floor().clamp(4.0, 200.0) as u8;
+        let (columns, rows) = (count(size.width), count(size.height));
         let garden = Still::open(columns, rows).cells_of(CELL);
         if plain || columns < 30 || rows < 6 {
             return garden;
@@ -67,7 +57,8 @@ pub(super) fn behind<C>(plain: bool) -> Canvas<C> {
 /// The garden of a game that is played elsewhere, as large as the window.
 pub(super) fn elsewhere<C>() -> Canvas<C> {
     picture(&(), move |size| {
-        let (columns, rows) = (cells(size.width), cells(size.height));
+        let count = |length: f64| ((length - 2.0 * HEDGE) / CELL).floor().clamp(4.0, 200.0) as u8;
+        let (columns, rows) = (count(size.width), count(size.height));
         let garden = Still::open(columns, rows).cells_of(CELL);
         if columns < 14 || rows < 6 {
             return garden;

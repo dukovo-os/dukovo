@@ -1,0 +1,10 @@
+Pods
+..S....S..
+.KKKKKKKK.
+DDDPDDPDDD
+.DD.DD.DD.
+
+crest mirror 02 07 11 12 13 14 15
+swoop plain 16 17 18 20 21 22 23
+fall mirror 24 25 26 27 28 29 31
+arch plain 32 34 35 37 38

@@ -69,10 +69,10 @@ pub(super) fn field(window: &Rubble) -> Element<AppCommand> {
         over.unwrap_or_else(Element::empty)
     });
     let hint = hint(window, played).filter(|_| !played.is_covered());
-    let hint = hint.map(|hint| col![hint].padding(Inset::default().bottom(OVER_PADDLE)));
+    let hint = hint.map(|hint| col![hint].padding(Inset::of(0.0, 0.0).bottom(OVER_PADDLE)));
     let slow = (window.slow == Slow::Told && !played.is_covered()).then(slow);
     let field = field
-        .overlay(powers.padding(Inset::default().top(above)), Anchor::TopStart)
+        .overlay(powers.padding(Inset::of(0.0, 0.0).top(above)), Anchor::TopStart)
         .overlay(hint, Anchor::Bottom)
         .overlay(slow, Anchor::Top)
         .overlay(over(window, played), Anchor::Center);
@@ -202,13 +202,11 @@ fn hint(window: &Rubble, played: &Played) -> Option<Plate<AppCommand>> {
     if let Some(notice) = window.book.get().notice() {
         return Some(told(notice));
     }
-    // Beyond the first ball of a game the paddle says enough.
-    if played.has_begun() {
-        return None;
-    }
     let send = window.preferences.get().controls().send.first().map(|key| key.label());
     let start = t!("to-start", key = send.unwrap_or_else(|| t!("none")));
     match window.hint {
+        // Beyond the first ball of a game the paddle says enough.
+        Hint::Brief if played.has_begun() => None,
         Hint::Brief => Some(plate(start)),
         Hint::First => {
             Some(plate(start).description(t!("first-start")).button(button(AppCommand::HowToPlay)))

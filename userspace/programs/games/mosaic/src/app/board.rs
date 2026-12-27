@@ -56,23 +56,23 @@ pub(super) fn page(window: &Mosaic) -> Element<AppCommand> {
 
 /// What is under the strip.
 fn area(window: &Mosaic, played: &Played, room: Room) -> Element<AppCommand> {
+    let size = Size::new(room.width(), room.height());
     if played.paused && played.is_on() {
         return cover::paused();
     }
     if let Some(winning) = played.winning {
-        return won(window, played, winning, room);
+        return won(window, played, winning, size);
     }
     if played.is_lost() {
-        return lost(window, played, room);
+        return lost(window, played, size);
     }
-    stack![scenes::ground(), table(window, played, room.size(), room.scale())]
+    stack![scenes::ground(), table(window, played, size)]
         .overlay(cover::hint(window, played), Anchor::Bottom)
 }
 
 /// A board that was lost, with the reason beside it or, in a narrow window,
 /// under it.
-fn lost(window: &Mosaic, played: &Played, room: Room) -> Element<AppCommand> {
-    let (size, scale) = (room.size(), room.scale());
+fn lost(window: &Mosaic, played: &Played, size: Size) -> Element<AppCommand> {
     let mut plate = match &played.reason {
         Reason::Told(told) => Some(cover::reason(told)),
         Reason::Looking { slow: true } => Some(cover::looking()),
@@ -80,7 +80,7 @@ fn lost(window: &Mosaic, played: &Played, room: Room) -> Element<AppCommand> {
     };
     let behind = scenes::beside(&played.seen);
     if size.width >= BESIDE {
-        let board = table(window, played, Size::new(size.width - SIDE, size.height), scale);
+        let board = table(window, played, Size::new(size.width - SIDE, size.height));
         let side = scroll(plate).width(Length::Fixed(SIDE)).height(Length::Fill);
         return stack![behind, row![board, side].spacing(0.0)].into_element();
     }
@@ -91,15 +91,14 @@ fn lost(window: &Mosaic, played: &Played, room: Room) -> Element<AppCommand> {
     }
     // The board keeps the upper part in sight.
     let high = (size.height * 0.5).max(size.height - 330.0);
-    let board = table(window, played, Size::new(size.width, high), scale);
+    let board = table(window, played, Size::new(size.width, high));
     let plate = scroll(plate).align(Align::Center);
     stack![behind, col![board, plate.height(Length::Fill)].spacing(0.0)].into_element()
 }
 
 /// A board that is won: its picture spreads over it, takes its place and
 /// gets the plate under it.
-fn won(window: &Mosaic, played: &Played, winning: Winning, room: Room) -> Element<AppCommand> {
-    let size = room.size();
+fn won(window: &Mosaic, played: &Played, winning: Winning, size: Size) -> Element<AppCommand> {
     let grid = played.seen.size.grid();
     let gold = played.seen.day.is_some();
     let frame = if gold { scenes::GOLD } else { 0.0 };
@@ -168,42 +167,46 @@ struct Drawn {
     look: u32,
     picture: bool,
     held: Vec<Cell>,
-    field: Field,
+    size: [u64; 3],
 }
 
-/// The board as it is played, or after a loss, in a view of `size` whose
-/// logical pixels are `scale` of the display's.
-fn table(window: &Mosaic, played: &Played, size: Size, scale: f64) -> Element<AppCommand> {
+/// The board as it is played, or after a loss, in a view of `size`.
+fn table(window: &Mosaic, played: &Played, size: Size) -> Element<AppCommand> {
     let grid = played.seen.size.grid();
     let cell = fitted(window, grid, size);
     let side = |count: u8| cell * f64::from(count) + 2.0 * AROUND;
     let whole = Size::new(size.width.max(side(grid.columns)), size.height.max(side(grid.rows)));
     let scrolls = whole.width > size.width || whole.height > size.height;
-    let field = Field::new(grid, cell, whole, scale);
+    let lie = move |scale: f64| Field::new(grid, cell, whole, scale);
     let held = played.held_down();
     let marks = match &played.reason {
         Reason::Told(told) => Marks { rings: told.rings.clone(), safe: told.safe.clone() },
         _ => Marks::default(),
     };
     let picture = window.preferences.get().picture;
-    let key =
-        Drawn { number: played.number, look: played.look, picture, held: held.clone(), field };
+    let key = Drawn {
+        number: played.number,
+        look: played.look,
+        picture,
+        held: held.clone(),
+        size: [cell.to_bits(), whole.width.to_bits(), whole.height.to_bits()],
+    };
     let (kept, seen) = (window.kept.clone(), Arc::clone(&played.seen));
     let tiles: Canvas<AppCommand> = canvas(move |painter, cx| {
-        let easel = Easel { kept: &kept, field, look: look(cx) };
+        let easel = Easel { kept: &kept, field: lie(cx.scale()), look: look(cx) };
         let shown = Shown { seen: &seen, picture, marks: &marks, held: &held, won: None };
         easel.draw(painter, cx, &shown);
     });
     let tiles = tiles.redraw_when(&key);
     let (wide, high) = (Length::Fixed(whole.width), Length::Fixed(whole.height));
-    let hand = hand(window, played, field);
-    let at = field.place(played.ring);
+    let hand = hand(window, played, lie(window.kept.scale()), lie);
+    let at = lie(window.kept.scale()).place(played.ring);
     // What scrolls into sight with the ring, in its place.
     let mark = Element::empty()
         .width(Length::Fixed(at.size.width))
         .height(Length::Fixed(at.size.height))
-        .offset(at.origin - Point::default())
         .id("ring");
+    let mark = col![mark].padding(Inset::of(0.0, 0.0).top(at.top()).start(at.left()));
     let board = stack![tiles.width(wide).height(high), mark, hand.width(wide).height(high)]
         .keep_direction()
         .width(wide)
@@ -219,13 +222,20 @@ fn table(window: &Mosaic, played: &Played, size: Size, scale: f64) -> Element<Ap
     }
 }
 
-/// What lies over the tiles of `field` and takes the presses and the keys.
-fn hand(window: &Mosaic, played: &Played, field: Field) -> Element<AppCommand> {
+/// What lies over the tiles and takes the presses and the keys. The tiles
+/// lie as `field` has it, and on a display of another scale as `lie` says.
+fn hand(
+    window: &Mosaic,
+    played: &Played,
+    field: Field,
+    lie: impl Fn(f64) -> Field + Copy + 'static,
+) -> Element<AppCommand> {
     let (has_ring, at, is_on) = (played.has_ring, played.ring, played.is_on());
     let under = played.under.filter(|&cell| {
         played.held.is_none() && matches!(played.tile(cell), crate::rules::seen::Tile::Closed)
     });
     let shown = canvas(move |painter, cx: &CanvasCx<'_, '_>| {
+        let field = lie(cx.scale());
         if let Some(cell) = under {
             scenes::lit(painter, field.place(cell));
         }
@@ -234,18 +244,19 @@ fn hand(window: &Mosaic, played: &Played, field: Field) -> Element<AppCommand> {
             ring(painter, field.place(at), color);
         }
     });
+    let (kept, rests) = (window.kept.clone(), window.kept.clone());
     let (before, is_held) = (played.under, played.held.is_some());
     let shown = shown
-        .redraw_when(&(has_ring, at, under, field))
+        .redraw_when(&(has_ring, at, under, field.cell.to_bits(), field.corner.x.to_bits()))
         .describe(described(played))
         .accessible(nodes(played, &field));
     let shown = if is_on {
         let keys = window.preferences.get().keys.clone();
         shown
-            .on_pointer(move |event| pointed(&event, &field, before, is_held))
+            .on_pointer(move |event| pointed(&event, &lie(kept.scale()), before, is_held))
             .on_key(move |event| typed(&event, |code| keys.action(code)))
             .focusable()
-            .gesture(long_press_at(move |at| AppCommand::LongPress(field.at(at))))
+            .gesture(long_press_at(move |at| AppCommand::LongPress(lie(rests.scale()).at(at))))
     } else {
         shown.into_element()
     };

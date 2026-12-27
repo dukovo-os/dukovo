@@ -38,7 +38,7 @@ impl Component for Loan {
         ]
         .spacing(Space::Unrelated)
         // ANCHOR: Inset
-        .padding(Inset::vertical(Space::Related).horizontal(Space::Margin).top(Space::Margin))
+        .padding(Inset::of(Space::Related, Space::Margin).top(Space::Margin))
         // ANCHOR_END: Inset
     }
 

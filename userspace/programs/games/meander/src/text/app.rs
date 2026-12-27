@@ -595,15 +595,12 @@ impl App {
             (Status::Waiting | Status::Playing, Key::Letter('l')) => {
                 self.said = Some(say::sentences(&self.words, &say::places(&game.seen())));
             }
-            (Status::Waiting | Status::Playing, _) => {
+            (Status::Waiting | Status::Playing, _) if !self.paused => {
                 let two = game.choice() == Choice::Two;
-                if let Some((player, way)) = turn_of(key, two) {
-                    // A turn goes on with a game that is paused, also one that
-                    // has nothing to turn.
-                    self.paused = false;
-                    if game.turn(player, way) == Turned::Taken {
-                        self.said = None;
-                    }
+                if let Some((player, way)) = turn_of(key, two)
+                    && game.turn(player, way) == Turned::Taken
+                {
+                    self.said = None;
                 }
             }
             _ => {}

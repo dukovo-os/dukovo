@@ -63,12 +63,7 @@ for an app built in the tree.
 	in the background; _files_ has no program, only files for others.
 
 *app* = _table_
-	What a *kind* = _"app"_ says of how it is found and used:
-
-	*keywords* = [_"word"_, ...]
-		Words that people find the app by besides its name, when they
-		type in the Super menu: at most 16 of at most 32
-		characters.
+	What a *kind* = _"app"_ says of how it is used. Its one key:
 
 	*terminal* = _true_ | _false_
 		Whether the app works in a terminal too, as a game that plays
@@ -89,7 +84,6 @@ for an app built in the tree.
 
 ```
 [app]
-keywords = ["snake", "maze"]
 terminal = true
 ```
 

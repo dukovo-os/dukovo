@@ -625,13 +625,23 @@ desktop-firmware userspace/programs/windowd/ userspace/programs/window-test/ use
 desktop-firmware userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-firmware kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
 desktop-firmware ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-games userspace/programs/game-kit/ userspace/programs/meander/ userspace/programs/rubble/ ports/meander/ ports/rubble/
+desktop-games userspace/programs/windowd/ userspace/programs/consoled/ userspace/programs/window-protocols/ userspace/programs/window-frame/
+desktop-games userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/ userspace/programs/sysapi/
+desktop-games kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-games kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
+desktop-games tools/xtask/src/test/cases/desktop-terminal.rs tools/xtask/src/test/cases/desktop-windows.rs tools/xtask/src/screen.rs
+desktop-games tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/nukesh/
+desktop-games userspace/programs/desktop-reader/ userspace/programs/reading/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
+desktop-games userspace/programs/audio/ userspace/programs/systools/src/reader.rs userspace/programs/systools/src/signals.rs
+desktop-games userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
 desktop-glance userspace/programs/desktopd/ userspace/programs/app-icon/ userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/window-frame/ userspace/programs/dukui/
 desktop-glance userspace/programs/launchers/ userspace/launchers/ userspace/wallpapers/ userspace/programs/settings-file/ userspace/programs/terminal/ userspace/programs/nukesh/
 desktop-glance userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/consoled/ userspace/programs/display/
 desktop-glance userspace/programs/inputd/ userspace/programs/input/ kernel/drivers/virtio/
 desktop-glance userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 desktop-glance tools/xtask/src/test/cases/desktop-glance.rs tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/desktop-windows.rs tools/xtask/src/test/cases/desktop-terminal.rs
-desktop-glance tools/xtask/src/test/cases/games-play.rs tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
+desktop-glance tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
 desktop-keys userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-keys userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-keys userspace/programs/touchpad/
@@ -646,6 +656,16 @@ desktop-looks kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ ke
 desktop-looks kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
 desktop-looks tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
 desktop-looks userspace/programs/systools/src/signals.rs
+desktop-more-games userspace/programs/game-kit/ userspace/programs/zappers/ userspace/programs/mosaic/ userspace/programs/suits/ ports/zappers/ ports/mosaic/ ports/suits/
+desktop-more-games userspace/programs/windowd/ userspace/programs/consoled/ userspace/programs/window-protocols/ userspace/programs/window-frame/
+desktop-more-games userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-more-games kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-more-games kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
+desktop-more-games tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/screen.rs
+desktop-more-games tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/nukesh/
+desktop-more-games userspace/programs/desktop-reader/ userspace/programs/reading/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
+desktop-more-games userspace/programs/audio/ userspace/programs/systools/src/reader.rs userspace/programs/systools/src/signals.rs
+desktop-more-games userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
 desktop-quick userspace/programs/sessiond/ userspace/programs/systools/src/sound.rs userspace/programs/audio/ userspace/programs/windowd/src/keys.rs
 desktop-quick userspace/programs/systools/src/authd/desktop.rs userspace/programs/systools/src/tune.rs userspace/programs/supplies/ userspace/defaults/spark/services/audiod.toml tools/xtask/src/test/cases/desktop-quick.rs
 desktop-reader userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs
@@ -680,7 +700,7 @@ desktop-seeing userspace/programs/systools/src/signals.rs userspace/programs/scr
 desktop-notify userspace/programs/notifications/ userspace/programs/systools/src/notifyd.rs userspace/programs/systools/src/notifyd/ userspace/programs/desktopd/ userspace/programs/app-icon/
 desktop-notify userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/sessiond/ userspace/programs/session-screens/
 desktop-notify userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/terminal/ userspace/programs/input/ kernel/lib/input/
-desktop-notify tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/games-play.rs tools/xtask/src/test/cases/desktop-windows.rs tools/xtask/src/test/cases/desktop-terminal.rs
+desktop-notify tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/test/cases/desktop-windows.rs tools/xtask/src/test/cases/desktop-terminal.rs
 desktop-notify tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
 desktop-picture userspace/programs/windowd/ userspace/programs/window-frame/ userspace/programs/notifications/ userspace/programs/input/ kernel/lib/input/
 desktop-picture userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/terminal/ userspace/programs/systools/src/notifyd.rs
@@ -697,8 +717,8 @@ desktop-start userspace/programs/app-icon/ userspace/programs/launchers/ userspa
 desktop-start userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/consoled/ userspace/programs/display/
 desktop-start userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ kernel/lib/posix/
 desktop-start userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
-desktop-start userspace/programs/manifest/ userspace/programs/games/rubble/ ports/rubble/ tools/xtask/src/bundles.rs
-desktop-start tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs tools/xtask/src/test/cases/games-play.rs tools/xtask/src/test/cases/desktop-terminal.rs
+desktop-start userspace/programs/manifest/ userspace/programs/game-kit/ userspace/programs/rubble/ ports/rubble/ tools/xtask/src/bundles.rs
+desktop-start tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/test/cases/desktop-terminal.rs
 desktop-terminal userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs userspace/programs/windowd/ userspace/programs/consoled/
 desktop-terminal userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-terminal kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
@@ -730,7 +750,7 @@ desktop-yours userspace/programs/systools/src/reader.rs userspace/defaults/spark
 desktop-yours userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-yours kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs kernel/radix/src/audio/
 desktop-yours kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
-desktop-yours tools/xtask/src/userspace.rs tools/xtask/src/screen.rs tools/xtask/src/test/cases/games-play.rs tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/desktop-terminal.rs tools/xtask/src/test/cases/desktop-windows.rs
+desktop-yours tools/xtask/src/userspace.rs tools/xtask/src/screen.rs tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/desktop-terminal.rs tools/xtask/src/test/cases/desktop-windows.rs
 desktop-yours tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
 developer-tools ports/shfmt/ ports/git-lfs/ ports/gh/ ports/glab/ ports/go/ ports/go-modules/
 developer-tools ports/git/ tools/xtask/src/ports.rs tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs
@@ -911,25 +931,6 @@ fpu kernel/arch/
 framework-ec kernel/drivers/crosec/ tools/xtask/src/acpi/ userspace/programs/systools/src/ectool.rs
 fuse kernel/fs/fuse/ userspace/programs/fuse-test/
 fuzz kernel/ipc/ userspace/usertests/
-games-ai userspace/programs/games/mosaic/ ports/mosaic/ userspace/programs/games/suits/ ports/suits/
-games-ai userspace/programs/actionsd/ userspace/programs/actions/ userspace/actions/
-games-ai userspace/programs/dukui/ userspace/programs/window-test/ userspace/programs/desktopd/ userspace/programs/windowd/
-games-ai tools/xtask/src/bundles.rs tools/xtask/src/bundles/ userspace/programs/dkv/ userspace/programs/manifest/
-games-ai userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
-games-ai tools/xtask/src/test/cases/games-play.rs tools/xtask/src/test/cases/dukui-actions.rs tools/xtask/src/test/cases/desktop-start.rs
-games-play userspace/programs/games/meander/ ports/meander/ userspace/programs/games/mosaic/ ports/mosaic/ userspace/programs/games/suits/ ports/suits/
-games-play userspace/programs/games/rubble/ ports/rubble/ userspace/programs/games/zappers/ ports/zappers/ userspace/programs/games/.cargo/ tools/xtask/src/screen.rs
-games-play userspace/programs/windowd/ userspace/programs/consoled/ userspace/programs/window-protocols/ userspace/programs/dukui/
-games-play userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/ userspace/programs/sysapi/
-games-play kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
-games-play kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
-games-play userspace/programs/desktop-reader/ userspace/programs/reading/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
-games-play tools/xtask/src/bundles.rs tools/xtask/src/bundles/ userspace/programs/dkv/ userspace/programs/manifest/
-games-play userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
-games-text userspace/programs/games/meander/ ports/meander/
-games-text tools/xtask/src/bundles.rs tools/xtask/src/bundles/ userspace/programs/dkv/ userspace/programs/manifest/
-games-text userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
-games-text ports/openssh/ userspace/programs/systools/src/signin.rs tools/xtask/src/test/cases/games-play.rs
 git-https kernel/net/ ports/ca-certificates/ ports/curl/ ports/git/ ports/rustls-ffi/
 git-https userspace/programs/git-https-test/ userspace/programs/systools/src/git_credential.rs
 git-keyring ports/ca-certificates/ ports/curl/ ports/git/ ports/rustls-ffi/
@@ -1513,8 +1514,8 @@ sdk-machine kernel/drivers/virtio/ kernel/radix/src/fs/disk/virtio.rs kernel/rad
 sdk-mark userspace/programs/desktopd/ userspace/programs/app-icon/ userspace/programs/launchers/ userspace/programs/windowd/ userspace/programs/window-frame/
 sdk-mark userspace/programs/settings/ userspace/launchers/ userspace/programs/dukui/ userspace/programs/dkv/ userspace/programs/manifest/
 sdk-mark userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
-sdk-mark userspace/programs/systools/src/authd/runs.rs userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ userspace/programs/games/rubble/ ports/rubble/
-sdk-mark tools/xtask/src/test/cases/games-play.rs tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
+sdk-mark userspace/programs/systools/src/authd/runs.rs userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ userspace/programs/rubble/ ports/rubble/
+sdk-mark tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
 sdk-publish userspace/programs/sdk/dukovo/src/publish/ userspace/programs/sdk/dukovo/src/key.rs
 sdk-publish userspace/programs/sdk/app-build/ userspace/programs/bundle-feed/ userspace/programs/tuf/
 sdk-publish userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs

@@ -87,7 +87,7 @@ fn way_back(played: &Played, width: f64) -> Element<AppCommand> {
         .spacing(10.0)
         .align(Align::Center);
     // A plate's own padding is 12 all round.
-    let content = col![head, line].spacing(10.0).padding(Inset::vertical(1.0).horizontal(8.0));
+    let content = col![head, line].spacing(10.0).padding(Inset::of(1.0, 8.0));
     card(content).over_scene().width(Length::Fixed(width))
 }
 

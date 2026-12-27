@@ -28,16 +28,6 @@ repository gets.
   games share, as an outside developer would have none. A game that lacks
   something does not work round it: it is added to DukUI or the SDK.
 - **One library and one program in each**, so that tests reach the game.
-- **The catalog packs the project.** A recipe's `[bundle]` names its folder with
-  `app`, and the manifest, the icon, the words, the skills and the files come
-  from there, through the code `dukovo pack` uses. The recipe repeats the ID, the
-  name and the version, and `ob` refuses a recipe that differs from the project
-  or a `Cargo.toml` that names a path, a git address or a crate that only this
-  repository has.
-- **In the repository they are built with its DukUI**, which
-  `games/.cargo/config.toml` gives them, with the crates that `ob` patches. A
-  copy of a project elsewhere has none of that file, and CI builds, checks,
-  packs and tests such copies with the SDK made from the same commit.
 
 ## Alternatives
 
@@ -54,14 +44,9 @@ repository gets.
   an app's kept files, pans and long presses, and loops of their own.
 - Some code stands nearly word for word in several games, where it is each
   game's own.
-- The catalog's bundle and the one `dukovo pack` makes have the same manifest and
-  files. The programs differ, as DukUI comes from this repository in one and
-  from the SDK's index in the other, and so do the papers of the licenses: the
-  catalog's bundle has the SBOM and the texts that every bundle of the catalog
-  has.
-- Each project has a `Cargo.lock`, which names what DukUI is made of. A change of
-  DukUI's crates needs the five brought along, and a build of the catalog's
-  bundle refuses a lock that DukUI has outgrown.
-- `game-kit` and the earlier crates are gone. A bundle's ID and the folder of
-  what it keeps are the same as before, and each game reads the best scores of
-  its earlier version once.
+- DukUI is not published yet. A build in this repository has to say where
+  `1.0.0-alpha.1` is found, and no check of `ob` or CI job builds these folders
+  or refuses a path dependency in them. Both are still to do, as are the
+  catalog's recipes for the new bundles.
+- `game-kit` and the earlier crates stay, and the catalog builds from them,
+  until the new games take their place.

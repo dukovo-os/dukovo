@@ -431,10 +431,10 @@ impl Mosaic {
         let mut winning = Winning { last, time: Duration::ZERO };
         if is_calm {
             winning.finish();
-            cx.focus("onward");
         }
         (played.winning, played.just_ended) = (Some(winning), true);
         (played.held, played.under) = (None, None);
+        cx.focus("onward");
     }
 
     fn lost(&mut self, cx: &mut Cx<Mosaic>) {
@@ -444,6 +444,7 @@ impl Mosaic {
         let (game, number) = (Arc::clone(&played.game), played.number);
         let work = move || game.why(&AtomicBool::new(false)).map(Arc::new);
         cx.spawn_compute(work, move |why| AppCommand::Explained { number, why }).latest("why");
+        cx.focus("onward");
     }
 
     /// Takes the answer to why the board of `number` was lost.

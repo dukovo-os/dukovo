@@ -145,8 +145,6 @@ impl Model for Desk {
                     cx.let_go(turn);
                 }
             }
-            // One that waited behind the opening that has the turn now.
-            DeskCommand::Opened(_) if self.folder.has_turn() => {}
             DeskCommand::Opened(opened) => (self.folder, self.tally) = opened.into_inner(),
             DeskCommand::Written(how) => self.failed = how.err(),
         }
@@ -244,18 +242,6 @@ mod tests {
         app.expect(Role::Label, "15 points");
     }
     // ANCHOR_END: test
-
-    #[test]
-    fn a_folder_that_is_opened_twice_at_once_stays_the_window_s() {
-        let mut app = TestApp::new(tally());
-        app.settle();
-        Turn::ask(&app.data_folder(), "terminal").expect("the folder can be written");
-        look(&mut app);
-        app.run(DeskCommand::Look);
-        app.run(DeskCommand::BringHere);
-        app.settle();
-        app.expect(Role::Label, "0 points");
-    }
 
     #[test]
     fn a_tally_that_is_damaged_is_set_aside_in_the_terminal_too() {

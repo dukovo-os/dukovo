@@ -25,9 +25,9 @@ use crate::world::{Table, World};
 /// How wide the plate of what ended is, and that of a pause.
 const PLATE: f64 = 430.0;
 const PAUSE: f64 = 396.0;
-/// The strip's plate in full screen: how high the strip is on it, what a
-/// card keeps free over and under its content, and how much of the hedge
-/// shows round it.
+/// The strip's plate in full screen: how high the strip is on it with words
+/// of 100 percent, what a card keeps free over and under its content, and
+/// how much of the hedge shows round it.
 const ON_PLATE: f64 = 26.0;
 const IN_CARD: f64 = 24.0;
 const AROUND: f64 = 8.0;
@@ -38,7 +38,8 @@ pub(super) fn garden(window: &Meander) -> Element<AppCommand> {
     let preferences = window.preferences.get();
     let steering = preferences.steering(played.seen.snakes.len());
     let keys = KeyCapture::codes(steering.keys());
-    let above = if system::is_full_screen() { ON_PLATE + IN_CARD + 2.0 * AROUND } else { 0.0 };
+    let on_plate = ON_PLATE * system::accessibility().text_size().max(1.0);
+    let above = if system::is_full_screen() { on_plate + IN_CARD + 2.0 * AROUND } else { 0.0 };
     let table = Table {
         number: played.number,
         game: played.game.clone(),
@@ -71,7 +72,7 @@ pub(super) fn garden(window: &Meander) -> Element<AppCommand> {
     let (framed, on_scene) =
         if above > 0.0 { (None, Some(strip())) } else { (Some(strip()), None) };
     let on_scene = on_scene.map(|strip| {
-        let plate = card(strip.height(Length::Fixed(ON_PLATE))).over_scene();
+        let plate = card(strip.height(Length::Fixed(on_plate))).over_scene();
         col![plate.width(Length::Fill)].padding(AROUND).width(Length::Fill)
     });
     let field = field.overlay(on_scene, Anchor::Top);

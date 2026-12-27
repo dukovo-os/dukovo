@@ -177,7 +177,10 @@ fn nodes(results: &Results, lay: Lay, ring: u8) -> Vec<CanvasNode<AppCommand>> {
         if stage > results.reached {
             return node;
         }
-        node.actions([(Action::Default, AppCommand::PlayStage(stage))])
+        node.actions([
+            (Action::Default, AppCommand::PlayStage(stage)),
+            (Action::ShowMenu, AppCommand::Choose(stage)),
+        ])
     };
     (1..=stages::COUNT).map(node).collect()
 }

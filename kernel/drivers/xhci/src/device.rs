@@ -309,10 +309,7 @@ impl Device {
         match xhci.command(Command::AddressDevice { slot, input, block }, host) {
             Ok(_) => Ok(device),
             Err(err) => {
-                // Not `disable`, for which the frame would hold it twice.
-                if device.end_slot(xhci, host).is_err() {
-                    core::mem::forget(device);
-                }
+                let _ = device.disable(xhci, host);
                 Err(err)
             }
         }
@@ -1315,21 +1312,14 @@ impl Device {
     /// controller may still use it.
     #[inline(never)]
     pub fn disable(self, xhci: &mut Xhci, host: &mut dyn Host) -> Result<(), Error> {
-        let ended = self.end_slot(xhci, host);
-        if ended.is_err() {
-            core::mem::forget(self);
-        }
-        ended
-    }
-
-    /// Ends its slot. On an error the controller may still use the device's
-    /// memory, which must not be given back then.
-    fn end_slot(&self, xhci: &mut Xhci, host: &mut dyn Host) -> Result<(), Error> {
         let result = xhci.command(Command::DisableSlot { slot: self.slot }, host);
         xhci.set_device_context(self.slot, 0);
         match result {
             Ok(_) | Err(Error::Completion(code::SLOT_NOT_ENABLED)) => Ok(()),
-            Err(err) => Err(err),
+            Err(err) => {
+                core::mem::forget(self);
+                Err(err)
+            }
         }
     }
 }

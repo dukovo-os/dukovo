@@ -70,11 +70,11 @@ fn still(window: &Rubble, room: Room) -> Element<AppCommand> {
     .spacing(GAP)
     .align(Align::Start)
     .height(Length::Fill);
-    col![title(), choices, buttons(window).padding(Inset::default().top(12.0).bottom(14.0))]
+    col![title(), choices, buttons(window).padding(Inset::of(0.0, 0.0).top(12.0).bottom(14.0))]
         .spacing(0.0)
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(Inset::default().horizontal(margin).top(26.0))
+        .padding(Inset::of(0.0, margin).top(26.0))
 }
 
 /// The page of a small window, with the button right under the title.
@@ -83,7 +83,7 @@ fn scrolling(window: &Rubble, room: Room) -> Element<AppCommand> {
     let width = room.width() - 2.0 * round;
     let content = col![title(), buttons(window), ways(window, false, width), lists(window)];
     let content = content.spacing(GAP).width(Length::Fixed(width));
-    scroll(content).around(round).align(Align::Center).id("home")
+    scroll(content).around(Inset::of(round, round)).align(Align::Center).id("home")
 }
 
 fn title() -> Element<AppCommand> {
@@ -96,16 +96,14 @@ fn title() -> Element<AppCommand> {
 /// scrolls by itself where the page stands still.
 fn ways(window: &Rubble, is_still: bool, width: f64) -> Element<AppCommand> {
     let mode = window.preferences.get().mode;
-    let walls = window.shelf.get().sorted().len();
     let about = match mode {
-        Mode::Journey => Some(t!("level-of", level = window.level(), of = levels::COUNT)),
-        // The page says so itself where there is none, and starts one.
-        Mode::Walls => (walls > 0).then(|| t!("walls-count", count = walls)),
+        Mode::Journey => t!("level-of", level = window.level(), of = levels::COUNT),
+        Mode::Walls => t!("walls-count", count = window.shelf.get().sorted().len()),
     };
     let kinds = choice(mode, PreferencesCommand::Mode).segmented();
     let about = row![
-        about.map(|about| text(about).style(TextStyle::body().size(12.0)).color(Token::Muted)),
-        (mode == Mode::Walls && walls > 0).then(|| button(AppCommand::NewWall)),
+        text(about).style(TextStyle::body().size(12.0)).color(Token::Muted),
+        (mode == Mode::Walls).then(|| button(AppCommand::NewWall)),
     ]
     .spacing(8.0)
     .align(Align::Center);
@@ -154,7 +152,6 @@ fn levels_from(window: &Rubble, first: u8, width: f64) -> Element<AppCommand> {
         .label(|&level| t!("level-named", level = level, name = words::level_name(level)))
         .drawn(move |&level| level_card(level, width, level == chosen, level <= reached))
         .describe(move |&level| if level <= reached { t!("reached") } else { t!("not-reached") })
-        .on_activate(AppCommand::PlayLevel)
         .spacing(CARD_GAP)
 }
 
@@ -174,7 +171,13 @@ fn level_card(level: u8, width: f64, is_chosen: bool, is_reached: bool) -> Eleme
         .picture(scenes::level(level).height(Length::Fixed((width * PICTURE).round())))
         .width(Length::Fixed(width));
     let card = if is_chosen { card.border(Border::Chosen) } else { card };
-    if is_reached { card } else { card.opacity(0.57) }
+    if !is_reached {
+        return card.opacity(0.57);
+    }
+    // A choice hears one press; the second of two plays the level.
+    let twice = canvas(|_, _| ()).on_gesture(double_tap_at(move |_| AppCommand::PlayLevel(level)));
+    let twice = twice.describe(words::level_name(level));
+    card.overlay(Some(twice.width(Length::Fill).height(Length::Fill)), Anchor::Center)
 }
 
 /// What starts, and what waits.
@@ -201,14 +204,12 @@ fn buttons(window: &Rubble) -> Element<AppCommand> {
         (false, _) if window.preferences.get().mode == Mode::Walls => t!("three-lives"),
         (false, _) => t!("three-lives-journey"),
     };
-    // Whoever reached no other level is at the start of the journey.
-    let is_on_the_way = window.preferences.get().mode == Mode::Journey && book.results.reached > 1;
-    let other = if has_game {
-        Some(AppCommand::NewGame(None))
+    let other = has_game || window.preferences.get().mode == Mode::Walls;
+    let other = if other {
+        has_game.then(|| button(AppCommand::NewGame(None)).control_size(ControlSize::Scene))
     } else {
-        is_on_the_way.then_some(AppCommand::FromTheStart)
+        Some(button(AppCommand::FromTheStart).control_size(ControlSize::Scene))
     };
-    let other = other.map(|command| button(command).control_size(ControlSize::Scene));
     let about = text(about).style(TextStyle::body().size(12.5));
     wrap![first, other, about].spacing(10.0).align(Align::Center)
 }

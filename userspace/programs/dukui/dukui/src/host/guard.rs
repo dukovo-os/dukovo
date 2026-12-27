@@ -34,7 +34,7 @@ use std::time::Duration;
 use dukui_platform::Platform;
 
 use super::keys::{held_by, node_at};
-use super::{Common, WindowHost, nanos};
+use super::{Common, WindowHost};
 use crate::collection::{EntryKey, ListKind, RowKind};
 use crate::command::AnyCommand;
 use crate::controls::ChoiceRow;
@@ -62,7 +62,7 @@ const CHANGES_MOST: usize = 8;
 /// did not shows that they are in this window now, and ends the guard.
 #[derive(Clone, Copy, Debug, Default)]
 struct Arrival {
-    /// Until when a key runs nothing, on the guard's clock.
+    /// Until when a key runs nothing, on the frames' clock.
     keys_until: u64,
     /// The same for a press.
     presses_until: u64,
@@ -93,7 +93,7 @@ pub(super) struct Guard {
     /// scrolls does, which nothing holds back.
     by: Option<By>,
     changes: Vec<Change>,
-    /// Until when the bar's button does nothing, on the guard's clock.
+    /// Until when the bar's button does nothing, on the frames' clock.
     bar_until: u64,
     /// For a window over another program's.
     arrival: Option<Arrival>,
@@ -101,7 +101,7 @@ pub(super) struct Guard {
 
 /// One or more batches in which a client's command ran.
 struct Change {
-    /// When it is over, on the guard's clock.
+    /// When it is over, on the frames' clock.
     until: u64,
     /// A client's `view` command was among those that ran.
     views: bool,
@@ -282,26 +282,10 @@ impl Guard {
     }
 }
 
-/// The guard's clock, in nanoseconds: the one the app measures spans by,
-/// which in a test only the test moves. So a press is held back there or is
-/// not at every run alike, however long the machine takes.
-pub(super) fn now<P: Platform>(app: &Common<P>) -> u64 {
-    nanos(app.runtime.steady())
-}
-
-/// What a line about a press or a key that did nothing says besides to the
-/// person who writes a test, who has no other way to learn of the guard.
-const IN_A_TEST: &str = if cfg!(feature = "testing") {
-    ". In a test, `app.advance(Duration::from_millis(500))` before it gives the person the \
-     time to see the change"
-} else {
-    ""
-};
-
 /// Says in the app's log that `command` was held back.
 pub(super) fn say_held_back(command: &dyn AnyCommand) {
     log::info(format_args!(
-        "{} is not run: a client changed what it would act on under the person's hand{IN_A_TEST}",
+        "{} is not run: a client changed what it would act on under the person's hand",
         command.id()
     ));
 }
@@ -310,7 +294,7 @@ pub(super) fn say_held_back(command: &dyn AnyCommand) {
 /// [came too soon](Guard::came_too_soon).
 pub(super) fn say_too_soon(command: &dyn AnyCommand) {
     log::info(format_args!(
-        "{} is not run: the window only just came over another program's{IN_A_TEST}",
+        "{} is not run: the window only just came over another program's",
         command.id()
     ));
 }
@@ -318,7 +302,7 @@ pub(super) fn say_too_soon(command: &dyn AnyCommand) {
 /// Says in the app's log that a press on `what` was held back.
 pub(super) fn say_press_held_back(what: &str) {
     log::info(format_args!(
-        "a press on {what} does nothing: a client changed it under the person's hand{IN_A_TEST}"
+        "a press on {what} does nothing: a client changed it under the person's hand"
     ));
 }
 
@@ -334,7 +318,7 @@ impl WindowHost {
         let held_back = self
             .view
             .as_ref()
-            .is_some_and(|view| self.guard.holds_back_press(view, chain, at, now(app)));
+            .is_some_and(|view| self.guard.holds_back_press(view, chain, at, (app.clock)()));
         if held_back {
             say_press_held_back("a list");
         }

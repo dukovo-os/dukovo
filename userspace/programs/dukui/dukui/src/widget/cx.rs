@@ -1159,9 +1159,6 @@ pub struct AccessCx {
     pub(crate) bounds: Rect,
     /// The keys that reach the commands.
     pub(crate) keymap: Keymap,
-    /// Whether a context menu is around the widget, which the reader may ask
-    /// for on the parts it writes.
-    pub(crate) menu: bool,
 }
 
 impl AccessCx {

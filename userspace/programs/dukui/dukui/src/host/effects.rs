@@ -88,7 +88,7 @@ impl WindowHost {
                     if let Some(mut path) = self.tree.path_of_serial(serial) {
                         path.push(index);
                         self.tree.set_focus(Some(path));
-                        self.tree.note_led();
+                        self.tree.show_ring(true);
                     }
                 }
                 Effect::FocusSibling(index) => {
@@ -97,7 +97,7 @@ impl WindowHost {
                     {
                         path.push(index);
                         self.tree.set_focus(Some(path));
-                        self.tree.note_led();
+                        self.tree.show_ring(true);
                     }
                 }
                 Effect::FocusPage { back, content, title } => {

@@ -26,12 +26,3 @@ dukovo test
 | `src/kept` | The files: results, the game under way, and the person's walls |
 | `levels` | The journey's walls, one `.rubble` file each |
 | `i18n` | The words |
-
-The pictures in `tests/golden` are drawn anew with `DUKUI_BLESS=1 cargo test`; look at
-each beside the one before. Some tests are run by hand, in a release build:
-
-```
-cargo test --release -- --ignored --nocapture the_busiest_frame  # what the busiest frame costs
-cargo test --release -- --ignored sheet              # a picture of the journey's walls
-RUBBLE_BLESS=1 cargo test --release recorded         # the recorded games anew, once the rules changed
-```

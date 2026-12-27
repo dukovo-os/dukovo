@@ -1,0 +1,25 @@
+format = 1
+prefix = "write-prefs"
+owner = "model"
+
+[commands.wrap-lines]
+description = "Sets the setting \"wrap lines\"."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+shortcut = ["Ctrl+Shift+W"]
+
+[commands.font-size]
+description = "The size of the text."
+args = [{ name = "value", type = "u16" }]
+value = "value"
+range = "8..=72"
+
+[commands.wide-page]
+description = "Sets the setting \"wide page\"."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.preview]
+description = "Sets the setting \"preview\"."
+args = [{ name = "value", type = "bool" }]
+value = "value"
