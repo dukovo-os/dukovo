@@ -11,7 +11,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 ## Context
 
 The boot archive had the programs, services and files that test the system, in
-`/system/tests`: 93 MiB of it, a fifth. Every image was made from that one
+`/system/tests`: 81 MiB of its 471, a sixth. Every image was made from that one
 archive, so each stick, each installed system, twice with its two slots, and
 each update carried them. Nobody but a boot test and the lab runs them. Some
 crash on purpose, and others change disks that they are pointed at.
@@ -30,14 +30,20 @@ The lab has an image of its own already, with routes that no other image has
 - **The tests' is what boots under `ob run`, `ob test boot` and `ob bench`.**
   The lab's image has them too, and so has an image with `--disk-check`, whose
   check is one of these programs.
-- **The folder itself stays**, empty. The services' files name it (reportd
-  reads the names of a test's functions there), and a service with a folder in
-  its view that is not there does not start (service.toml(5)).
+- **The folder stays, and the folders in it, empty.** reportd's service names
+  `/system/tests`, for the names of a test's functions, and a service with a
+  folder in its view that is not there does not start (service.toml(5)). The
+  others stay for sysupdate(8): up to 1.0.0-alpha.1 it stops at a release that
+  lacks a folder of the running system with files in it, and it is the running
+  system's that stages the next. It is mended here, so they can go once no
+  release is updated from that has the old one.
+- **The boot tests that update from an old release** stage a system without
+  what is in these folders, as people get it.
 
 ## Consequences
 
-- An image for people is some 93 MiB smaller, and an update to the first such
-  release removes the files from the slot it writes.
+- The boot archive for people takes 389 MiB, 81 less, and an update to the first
+  such release removes the files from the slot it writes.
 - The archive that people get is not byte for byte the one the boot tests ran:
   it lacks these files, and has every other as it was.
 - A machine that was installed from a release has none of the test programs. A

@@ -12,6 +12,7 @@
 //! files the ports put there (ADR 0069) and the programs on Rust's
 //! standard library of userspace/programs (ADR 0070).
 
+use std::collections::BTreeSet;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -1116,9 +1117,9 @@ pub enum For {
 }
 
 /// The folder of the programs, services and files that test the system. It is
-/// there in every system, if empty: reportd's view has it, and a service whose
-/// view has a folder that is not there does not start.
-const TESTS_DIR: &str = "system/tests";
+/// there in every system: reportd's view has it, and a service whose view has
+/// a folder that is not there does not start.
+pub const TESTS_DIR: &str = "system/tests";
 
 /// Builds the ports, the C test programs and the user programs, installs
 /// the test image as `out/sysroot/boot/usertests`, and writes the boot
@@ -1258,15 +1259,16 @@ pub fn build_for(ctx: &Ctx, profile: Profile, whom: For) -> Result<Programs> {
     // runs it as a Linux program (ADR 0610).
     crate::personality::check("the system image", &files)?;
     shared_dukui::check(&files)?;
-    if whom == For::People {
-        leave_out_tests(&mut files);
-    }
+    let empty = match whom {
+        For::People => leave_out_tests(&mut files),
+        For::Tests | For::Lab => BTreeSet::new(),
+    };
     // A crash report names their functions all the same (ADR 1359).
     if profile == Profile::Release {
         crate::names::pack(ctx, &ports.toolchain, &mut files)?;
     }
     let epoch = crate::image::source_date_epoch(ctx);
-    let archive = write_archive(&files, epoch.clone())?;
+    let archive = write_archive(&files, &empty, epoch.clone())?;
     // A debug build's programs are many times as large.
     if profile == Profile::Release {
         check_archive_size(&files, archive.len(), ARCHIVE_BUDGET)?;
@@ -1290,9 +1292,22 @@ pub fn build_for(ctx: &Ctx, profile: Profile, whom: For) -> Result<Programs> {
 }
 
 /// Takes what is in [`TESTS_DIR`] out of `files`, the boot archive's by
-/// their paths in it.
-fn leave_out_tests(files: &mut Vec<(String, PathBuf)>) {
-    files.retain(|(path, _)| !Path::new(path).starts_with(TESTS_DIR));
+/// their paths in it, and gives the folders that held it. They stay in the
+/// archive, empty: sysupdate(8) up to 1.0.0-alpha.1 stages no release that
+/// lacks a folder of the running system with files in it, and the running
+/// system's sysupdate stages the next.
+fn leave_out_tests(files: &mut Vec<(String, PathBuf)>) -> BTreeSet<String> {
+    let mut folders = BTreeSet::new();
+    files.retain(|(path, _)| {
+        let path = Path::new(path);
+        let tests = path.starts_with(TESTS_DIR);
+        if tests {
+            let above = path.ancestors().skip(1).take_while(|above| above.starts_with(TESTS_DIR));
+            folders.extend(above.map(|folder| folder.display().to_string()));
+        }
+        !tests
+    });
+    folders
 }
 
 /// The most the boot archive may take. The installer's stick has all of it in
@@ -1835,17 +1850,21 @@ enum Entry<'a> {
 
 /// The boot archive: `files`, each a path in the archive and the file
 /// it holds (a symbolic link stays one, with its target), the
-/// directories above them, those of [`ARCHIVE_DIRS`] and [`TESTS_DIR`], the
+/// directories above them, those of [`ARCHIVE_DIRS`] and `empty`, the
 /// links of [`ARCHIVE_LINKS`] and [`DEFAULT_LINKS`] and [`ARCHIVE_HIDDEN`],
 /// owned by root and dated `epoch` (the commit's time), so the same programs make the same
 /// bytes. A file is 0755 if its source may be run by anyone (a program
 /// or a script), and 0644 otherwise (settings, manual pages, a test's
 /// expected output), as Linux installs them. No file may be under one of
 /// the links: it belongs in the folder the link leads to.
-fn write_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> Result<Vec<u8>> {
+fn write_archive(
+    files: &[(String, PathBuf)],
+    empty: &BTreeSet<String>,
+    epoch: Option<String>,
+) -> Result<Vec<u8>> {
     let mtime = epoch.and_then(|epoch| epoch.parse().ok()).unwrap_or(0);
     let mut entries: Vec<(String, Entry<'_>)> = Vec::new();
-    for dir in ARCHIVE_DIRS.iter().chain(&[TESTS_DIR]) {
+    for dir in ARCHIVE_DIRS.iter().copied().chain(empty.iter().map(String::as_str)) {
         entries.push((dir.to_string(), Entry::Directory));
     }
     let mut leaves: Vec<(String, Entry<'_>)> = Vec::new();
@@ -2219,7 +2238,7 @@ mod tests {
     }
 
     #[test]
-    fn an_archive_for_people_has_the_tests_folder_and_nothing_in_it() {
+    fn an_archive_for_people_has_the_folders_of_the_tests_and_nothing_in_them() {
         let folder = std::env::temp_dir().join(format!("ob-archive-people-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let program = folder.join("program");
@@ -2228,15 +2247,15 @@ mod tests {
             ["system/commands/atlas", "system/tests/hello", "system/tests/posix/bench"]
                 .map(|path| (path.to_string(), program.clone()))
                 .into();
-        leave_out_tests(&mut files);
-        let bytes = write_archive(&files, None).unwrap();
+        let empty = leave_out_tests(&mut files);
+        let bytes = write_archive(&files, &empty, None).unwrap();
         let archive = radix_bootfs::open(&bytes).unwrap();
         let below = |folder: &str| -> Vec<String> {
             let paths = archive.entries().map(|entry| entry.path().to_string());
             paths.filter(|path| path.trim_start_matches('/').starts_with(folder)).collect()
         };
         assert_eq!(below("system/commands").len(), 2);
-        assert_eq!(below(TESTS_DIR).len(), 1, "{:?}", below(TESTS_DIR));
+        assert_eq!(below(TESTS_DIR), ["system/tests", "system/tests/posix"]);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -2408,7 +2427,7 @@ mod tests {
         files.push(("system/settings/hosts".to_string(), dir.join("hosts")));
         std::os::unix::fs::symlink("spark", dir.join("init")).unwrap();
         files.push(("system/commands/init".to_string(), dir.join("init")));
-        let bytes = write_archive(&files, Some("1700000000".into())).unwrap();
+        let bytes = write_archive(&files, &BTreeSet::new(), Some("1700000000".into())).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let archive = radix_bootfs::open(&bytes).unwrap();
         let paths: Vec<String> = archive.entries().map(|e| e.path().to_string()).collect();
@@ -2467,9 +2486,16 @@ mod tests {
         }
         let hidden = archive.find("/system/.hidden").unwrap();
         assert_eq!((hidden.mode, hidden.data), (0o644, &b"bin\nlib\nshare\n"[..]));
-        assert_eq!(write_archive(&files, None).ok(), None, "the programs are gone");
+        assert_eq!(
+            write_archive(&files, &BTreeSet::new(), None).ok(),
+            None,
+            "the programs are gone"
+        );
         let under_a_link = [("system/bin/ls".to_string(), dir.join("ls"))];
-        assert!(write_archive(&under_a_link, None).is_err(), "a file under /system/bin");
+        assert!(
+            write_archive(&under_a_link, &BTreeSet::new(), None).is_err(),
+            "a file under /system/bin"
+        );
     }
 
     #[test]

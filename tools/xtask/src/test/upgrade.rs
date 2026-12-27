@@ -274,6 +274,10 @@ pub fn make_full_repository(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case
     }
     let tree = staging.join("slot");
     image::stage_system(ctx, &built.kernel, &built.programs, &tree)?;
+    // As a release has them: an old release's sysupdate must be able to stage
+    // a system that lacks what is in the tests' folders (ADR 1361).
+    let tests = userspace::TESTS_DIR.strip_prefix("system/").expect("it is in the system");
+    remove_files(&tree.join(tests))?;
     let version = test_update_version(UPDATE);
     let about = slots::about::About { version: version.clone(), flags: String::new() };
     let path = tree.join(image::SLOT_STARTUP).join(image::SLOT_ABOUT);
@@ -289,6 +293,19 @@ pub fn make_full_repository(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case
             needed >> 20,
             FULL_KIB >> 10
         );
+    }
+    Ok(())
+}
+
+/// Removes the files in `folder` and in the folders in it, which stay.
+fn remove_files(folder: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(folder).context(|| format!("reading {}", folder.display()))? {
+        let path = entry.context(|| format!("reading {}", folder.display()))?.path();
+        if path.is_dir() && !path.is_symlink() {
+            remove_files(&path)?;
+        } else {
+            std::fs::remove_file(&path).context(|| format!("removing {}", path.display()))?;
+        }
     }
     Ok(())
 }

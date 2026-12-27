@@ -534,12 +534,18 @@ pub fn build(
     // come last.
     let mut found = Vec::new();
     walk(slot, "", &mut found)?;
+    // A folder comes before what is in it, which goes with it.
+    let mut gone: Option<&str> = None;
     for (path, is_dir) in &found {
+        if gone.is_some_and(|folder| Path::new(path).starts_with(folder)) {
+            continue;
+        }
         let full = slot.join(path);
         if !listed.contains(path.as_str()) {
             let removed =
                 if *is_dir { std::fs::remove_dir_all(&full) } else { std::fs::remove_file(&full) };
             removed.map_err(|err| crate::util::failed(&full.display(), err))?;
+            gone = Some(path);
         } else if *is_dir {
             set_mode(&full, 0o755)?;
         }
@@ -842,6 +848,41 @@ mod tests {
         paths.sort_unstable();
         assert_eq!(paths, ["added", "edited", "grown"]);
         assert_eq!(found.bytes, 4 + 4 + 3);
+    }
+
+    #[test]
+    fn a_folder_that_the_release_lacks_goes_with_all_that_is_in_it() {
+        let base = std::env::temp_dir().join(format!("sysupdate-folders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (slot, next) = (base.join("slot"), base.join("next"));
+        tree(
+            &slot,
+            &[
+                ("commands/ls", b"ls"),
+                ("tests/hello", b"x"),
+                ("tests/posix/bench", b"x"),
+                ("tests/posix/deep/file", b"x"),
+                ("tests/posix-more", b"x"),
+                ("text", b"kept"),
+            ],
+        );
+        tree(&next, &[("commands/ls", b"ls"), ("tests/hello", b"x"), ("text", b"kept")]);
+        let about = About {
+            version: "0.16.0".into(),
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            toolchain: "1.95.0".into(),
+            built: 0,
+            updates_from: "0.15.0".into(),
+        };
+        let release = Release::of_tree(&next, about).unwrap();
+        let files = Files::Rescue { rescue: &next, system: &next };
+        let built = build(&slot, &release, &files, None);
+        let mut left = Vec::new();
+        walk(&slot, "", &mut left).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(built.unwrap(), 0);
+        let left: Vec<&str> = left.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(left, ["commands", "commands/ls", "tests", "tests/hello", "text"]);
     }
 
     fn spare(version: &str) -> Update {

@@ -50,8 +50,9 @@ programs that are built, sealed, updated and rolled back together.
   program costs what it has of its own.
 - A start costs what it did: Atlas's takes 3% fewer instructions, the
   desktop's under 1% more.
-- Atlas's own pages in memory grew by 3%, 0.7 MiB: the library's tables of
-  addresses are larger than what one program needs of them. The code is in
+- Atlas's own pages in memory grew by 3%, 0.7 MiB, and the desktop's by 4%,
+  1 MiB: the library's tables of addresses are larger than what one program
+  needs of them. The code is in
   memory once for all programs, where each had some 13 MiB of it for itself.
 - A name in the library carries the hash of its crate and its compiler. A
   program beside another build's library stops at its start, at the name it
@@ -64,8 +65,9 @@ programs that are built, sealed, updated and rolled back together.
 - These programs load a library when they start. Who a program is does not
   depend on its file (ADR 1098): authd starts a person's app with a clean
   environment, in a view that has none of their folders among those libraries
-  are loaded from, and the dynamic linker takes no library from the
-  environment of a program with more rights than its runner.
+  are loaded from. A program that a person starts from a shell can be made to
+  load another library by its environment, as any program that loads some, and
+  is trusted with no more than the shell is.
 - A program built by hand with Cargo, and not by `ob`, has DukUI in itself and
   runs as well.
 - The target's description in the tree stays as it is. `ob` gives rustc a copy

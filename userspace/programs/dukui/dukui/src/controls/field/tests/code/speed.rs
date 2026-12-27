@@ -6,7 +6,7 @@
 //! asked:
 //!
 //! ```text
-//! cargo test --release -p dukui --lib -- --ignored --nocapture the_times
+//! cargo test --release -p dukui --features testing --lib -- --ignored --nocapture the_times
 //! ```
 
 use std::cell::Cell;

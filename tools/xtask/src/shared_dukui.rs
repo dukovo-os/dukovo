@@ -64,10 +64,20 @@ pub fn cargo(ctx: &Ctx, toolchain: &Toolchain) -> Result<PathBuf> {
     let text = std::fs::read_to_string(&from).context(|| format!("reading {}", from.display()))?;
     let target = target(&text).context(|| format!("reading {}", from.display()))?;
     let path = folder.join(STD_TARGET_NAME).with_extension("json");
-    std::fs::write(&path, target).context(|| format!("writing {}", path.display()))?;
+    replace(&path, |new| {
+        std::fs::write(new, &target).context(|| format!("writing {}", new.display()))
+    })?;
     let cargo = folder.join("cargo");
-    toolchain.write_cargo_with(ctx, &folder, &cargo)?;
+    replace(&cargo, |new| toolchain.write_cargo_with(ctx, &folder, new))?;
     Ok(cargo)
+}
+
+/// Has `write` write the file `path`, which another `ob` in the same checkout
+/// may be reading: it finds the old one or the new one whole.
+fn replace(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let new = path.with_extension(format!("new-{}", std::process::id()));
+    write(&new)?;
+    std::fs::rename(&new, path).context(|| format!("writing {}", path.display()))
 }
 
 /// The description `tree` of the target, with [`ALLOWS`].
