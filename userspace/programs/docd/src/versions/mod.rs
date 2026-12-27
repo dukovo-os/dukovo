@@ -49,6 +49,7 @@ use self::strand::Strand;
 use crate::documents::open_file;
 use crate::kept;
 use crate::report::report;
+use crate::sharing::DRIVES;
 use crate::trash::is_clock_set;
 
 /// For how long an app has to be gone until its versions go, in seconds: as
@@ -549,8 +550,19 @@ impl Inner {
 
 impl Others for Inner {
     fn store_of(&self, path: &str) -> io::Result<Arc<Store>> {
-        let (folder, _) = split(path).ok_or(io::ErrorKind::InvalidInput)?;
-        self.finds.of(folder, true).map(|place| self.store(place))
+        let mut at = path;
+        loop {
+            let (folder, _) = split(at).ok_or(io::ErrorKind::NotFound)?;
+            match self.finds.of(folder, true) {
+                // It went since, as a folder in the Trash does that is emptied
+                // right away: it was on the drive of the one above it, unless
+                // the drive itself is gone.
+                Err(why) if why.raw_os_error() == Some(libc::ENOENT) && !is_away(folder) => {
+                    at = folder;
+                }
+                found => return found.map(|place| self.store(place)),
+            }
+        }
     }
 
     fn is_on(&self, folder: &str, place: &Place) -> io::Result<bool> {
@@ -561,6 +573,13 @@ impl Others for Inner {
 /// How many folders of one act are looked at to find a drive that is in no
 /// list: that of another computer.
 const FOLDERS_MAX: usize = 1_000;
+
+/// Whether `folder`, which is not there, can be so since its drive is not: it
+/// is the place of one, or on another machine.
+fn is_away(folder: &str) -> bool {
+    let elsewhere = ["/network/", "/phones/"].iter().any(|top| folder.starts_with(top));
+    elsewhere || split(folder).is_some_and(|(above, _)| above == DRIVES)
+}
 
 /// Whether `path` is in a Trash, by the names of the folders on the way.
 fn is_in_trash(path: &str) -> bool {

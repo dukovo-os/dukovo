@@ -192,6 +192,27 @@ fn what_docd_does_with_files_is_followed_in_its_order() {
     assert_eq!(documents(), 0);
 }
 
+/// The Trash is emptied so fast that the file is gone before docd's list of
+/// versions hears that it was thrown away.
+#[test]
+fn versions_go_with_a_file_that_went_before_its_move_was_followed() {
+    let world = World::new("fast");
+    fs::create_dir(world.path("work")).unwrap();
+    world.has("org.one", "work/a", &["a1"]);
+    fs::create_dir_all(world.path(".local/share/Trash/files/old")).unwrap();
+    let to_trash = world.moves("work/a", ".local/share/Trash/files/old/a");
+    fs::remove_dir_all(world.path(".local/share/Trash/files/old")).unwrap();
+    world.versions.follow(Follow::Did(vec![to_trash]));
+    world.versions.follow(Follow::Goes { job: 1, paths: None });
+    world.versions.follow(Follow::Went { job: 1 });
+    assert!(world.versions.rest(WITHIN));
+    let store = world.folder.0.join("home/.local/share/versions");
+    assert_eq!(fs::read_dir(&store).unwrap().count(), 0);
+    // What is on a drive that was pulled out stays for when it comes back.
+    assert!(is_away("/volumes/STICK") && is_away("/network/shed/photos/a"));
+    assert!(!is_away("/volumes/STICK/.Trash-1000/files/a") && !is_away("/users/dana/a"));
+}
+
 /// The drives of a person, and one more that cannot be read.
 struct WithBroken(Drives, Place);
 
