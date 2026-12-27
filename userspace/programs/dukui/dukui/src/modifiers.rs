@@ -135,6 +135,9 @@ pub(crate) struct Modifiers {
     pub(crate) keep_direction: bool,
     /// Whether the element takes the focus when its window opens.
     pub(crate) initial_focus: bool,
+    /// Whether the window first gives the focus to what is outside the
+    /// element, if anything there takes it.
+    pub(crate) focused_last: bool,
     pub(crate) layout_data: Option<LayoutData>,
     pub(crate) accessible_name: Option<Text>,
     pub(crate) description: Option<Text>,

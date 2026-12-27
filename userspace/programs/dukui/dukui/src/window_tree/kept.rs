@@ -194,9 +194,9 @@ impl WindowTree {
     }
 
     /// Where the focus was in the last run, once: the first stop in the
-    /// element that held it, if that shows one.
+    /// element that held it, as soon as that shows one.
     pub(super) fn returning_focus(&mut self) -> Option<Vec<usize>> {
-        let wanted = self.returning.focus.take()?;
+        let wanted = self.returning.focus.clone()?;
         let mut serial = None;
         let mut walk = Walk::to(wanted.starts_with(UNNAMED));
         each(self.root.as_mut()?, &mut walk, &mut |node, walk| {
@@ -205,7 +205,9 @@ impl WindowTree {
             }
         });
         let path = find_serial(self.root.as_ref()?, serial?)?;
-        self.stop_within(&path)
+        let stop = self.stop_within(&path)?;
+        self.returning.focus = None;
+        Some(stop)
     }
 }
 

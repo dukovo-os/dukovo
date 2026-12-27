@@ -11,13 +11,13 @@ use dukui_pdf::read::Pdf;
 use super::open::first_words;
 use super::tests_letter::{Cmd, Letter, all, app, button, press, says, titles, write};
 use super::window::as_name;
-use crate::access::Role;
+use crate::access::{Action, Role};
 use crate::controls::command_bar_of;
 use crate::menu::{self, item};
 use crate::testing::{DialogKind, Ending, TestApp, TestFile};
 use crate::{
     App, Component, Cx, Doc, DocState, Element, IntoElement, SetsValue, StartPage, Text, col,
-    menu_bar, text_field,
+    menu_bar, text, text_field,
 };
 
 /// Past the pause after which a change is written.
@@ -560,6 +560,88 @@ fn the_file_menu_has_what_documents_are_done_with() {
             "Quit",
         ]
     );
+}
+
+/// A letter with a bar of commands and two fields, any of which the focus can
+/// be in.
+struct Signed(Doc<Letter>);
+
+impl Component for Signed {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let words = &self.0.get().0;
+        let bar = command_bar_of(|bar| bar.push(item(Cmd::Say("!".to_owned()))));
+        let body = text_field(words, Cmd::Say).accessible_name(Text::data("Body")).id("body");
+        let name = text_field(words, Cmd::Say).accessible_name(Text::data("Name")).id("name");
+        col![bar, body, name].into_element()
+    }
+
+    fn run(&mut self, _command: Cmd, _cx: &mut Cx<Signed>) {}
+}
+
+/// The window shows nothing while its file is read, and the person types.
+#[test]
+fn what_a_document_is_written_in_has_the_focus_as_it_shows() {
+    let signed = || App::new("org.example.letters").documents(Signed);
+    let mut app = TestApp::new(signed());
+    assert!(app.find(Role::TextField, "Body").has_focus());
+    let _trip = app.open_document("Trip.letter", "Dear lake");
+    assert_eq!(app.windows(), 1);
+    assert!(app.find(Role::TextField, "Body").has_focus(), "in place of a new letter");
+    let _more = app.open_document("More.letter", "Dear ferry");
+    assert_eq!(app.windows(), 2);
+    assert!(app.find(Role::TextField, "Body").has_focus(), "in a window of its own");
+    press(&mut app, "Tab");
+    assert!(app.find(Role::TextField, "Name").has_focus());
+    let mut app = app.restarted(Ending::SignOut, signed());
+    app.settle();
+    assert_eq!(app.windows(), 2);
+    assert!(app.find(Role::TextField, "Name").has_focus(), "where it was");
+}
+
+/// A letter that is only read: nothing in its window takes the focus.
+struct Read(Doc<Letter>);
+
+impl Component for Read {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        col![menu_bar![menu::file![]], text(Text::data(&self.0.get().0))].into_element()
+    }
+
+    fn run(&mut self, _command: Cmd, _cx: &mut Cx<Read>) {}
+}
+
+/// The menu is made again as it shows, for a view that was built anew.
+#[test]
+fn a_file_menu_stays_whole_as_the_file_changes_where_nothing_has_the_focus() {
+    let mut app = TestApp::new(App::new("org.example.letters").documents(Read));
+    let trip = app.open_document("Trip.letter", "Dear lake");
+    assert!(app.focused().is_none());
+    app.click(Role::MenuItem, "File");
+    app.settle();
+    let items = app.find(Role::Menu, "").items();
+    assert_eq!(items.len(), 11, "{items:?}");
+    trip.write("Dear sea");
+    app.advance(PAUSE);
+    app.settle();
+    assert!(format!("{:?}", app.reader()).contains("Dear sea"));
+    assert_eq!(app.find(Role::Menu, "").items(), items);
+}
+
+/// The sheet of the title has the keyboard as the reader opens a menu.
+#[test]
+fn a_menu_that_the_reader_opens_beside_the_title_s_sheet_is_about_the_window() {
+    let mut app = TestApp::new(App::new("org.example.letters").documents(Menued));
+    let _trip = app.open_document("Trip.letter", "Dear lake");
+    app.window(0).press_title();
+    app.expect(Role::TextField, "Name");
+    app.find(Role::MenuItem, "File").perform(Action::Expand);
+    app.settle();
+    app.expect_none(Role::TextField, "Name");
+    let items = app.find(Role::Menu, "").items();
+    assert_eq!(items.len(), 11, "{items:?}");
 }
 
 #[test]

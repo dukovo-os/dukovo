@@ -395,8 +395,9 @@ impl Surfaces {
     }
 
     /// The widget that had the focus before the menus it is in, at
-    /// `focus`, took it; none where it is in no menu.
-    pub(super) fn before_menus(&self, focus: &[usize]) -> Option<&NodeRef> {
+    /// `focus`, took it, or none if nothing had it. None at all where it is
+    /// in no menu.
+    pub(super) fn before_menus(&self, focus: &[usize]) -> Option<Option<&NodeRef>> {
         let mut found: Option<&NodeRef> = None;
         // A chain of menus is no longer than the layers there are.
         for _ in 0..self.layers.len() {
@@ -404,10 +405,11 @@ impl Surfaces {
             let layer = at.first().and_then(|root| self.get(root.checked_sub(FIRST)?));
             match layer.filter(|layer| layer.is_menu()).and_then(|layer| layer.restore.as_ref()) {
                 Some(Some(before)) => found = Some(before),
-                _ => break,
+                Some(None) => return Some(None),
+                None => break,
             }
         }
-        found
+        found.map(Some)
     }
 
     /// The path of the widget whose surface the surface that the widget
@@ -703,7 +705,7 @@ impl WindowHost {
                 self.tree.focus_dialog(&[FIRST + index]);
             }
             _ if refocus => {
-                self.tree.refocus();
+                self.refocus();
             }
             _ => {}
         }
@@ -1298,6 +1300,29 @@ impl WindowHost {
             self.dismiss(app, *index);
         }
         !grabbing.is_empty()
+    }
+
+    /// The platform's window of the modal dialog that the person is to answer
+    /// first, if one shows.
+    pub(super) fn asking(&self) -> Option<WindowId> {
+        self.surfaces.get(self.surfaces.modal()?)?.window
+    }
+
+    /// The screen reader's `request` is about to be done. One that opens a
+    /// menu or a list of a widget in the window itself dismisses the popups
+    /// that grab, as a press there does, and goes on: the menu takes the
+    /// keyboard from them, and is about the window and not about them.
+    pub(super) fn reader_opens<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        request: &accesskit::ActionRequest,
+    ) {
+        use accesskit::Action::{Expand, ShowContextMenu};
+        let opens = matches!(request.action, Expand | ShowContextMenu);
+        let in_window = |path: Vec<usize>| path.first().is_none_or(|root| *root < FIRST);
+        if opens && self.tree.path_of(request.target_node).is_some_and(in_window) {
+            self.pressed_outside_surfaces(app);
+        }
     }
 
     /// Whether the window has the person answer a modal dialog. One opens

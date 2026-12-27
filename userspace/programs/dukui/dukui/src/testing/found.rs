@@ -126,7 +126,7 @@ pub(super) fn outline(tree: &Tree, top: u32) -> String {
 impl TestApp {
     /// The screen reader's tree of the window, once the window shows all
     /// it has been told.
-    pub(super) fn reader(&mut self) -> &Tree {
+    pub(crate) fn reader(&mut self) -> &Tree {
         self.show();
         self.tree()
     }
