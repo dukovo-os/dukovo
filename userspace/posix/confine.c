@@ -528,7 +528,9 @@ static void *makes_writable_code(void *argument) {
 }
 
 // A thread that makes such pages all the while has none once this process is
-// confined.
+// confined. What keeps the two apart is the kernel's lock. A kernel without it
+// fails here only by chance, more surely the longer it takes between its look
+// and the change.
 static void race(void) {
 	for(int turn = 0; turn < 40; turn++) {
 		pid_t child = check_fork();
