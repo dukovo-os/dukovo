@@ -3,7 +3,7 @@
 
 //! `ob setup` and `ob doctor`: preparing and checking the build host.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::process::{self, step};
@@ -84,6 +84,21 @@ pub fn cargo_fuzz_version() -> Option<String> {
 /// How to install the pinned cargo-fuzz.
 pub fn cargo_fuzz_install() -> String {
     format!("install it with `cargo install --locked cargo-fuzz --version {CARGO_FUZZ_VERSION}`")
+}
+
+/// The headers of the libraries that the build machine's own Python is built
+/// with, which then builds the ports of Python and its packages (ADR 0915).
+const PYTHON_HEADERS: [&str; 5] = ["zlib.h", "openssl/ssl.h", "ffi.h", "bzlib.h", "lzma.h"];
+
+/// Where a distribution puts the headers of its packages: Debian has those
+/// that differ between architectures in a folder of their own.
+const HEADER_FOLDERS: [&str; 2] = ["/usr/include", "/usr/include/x86_64-linux-gnu"];
+
+/// What [`PYTHON_HEADERS`] are of, if each is in one of `folders`.
+fn python_libraries(folders: &[impl AsRef<Path>]) -> Option<String> {
+    let is_there = |header| folders.iter().any(|folder| folder.as_ref().join(header).is_file());
+    let whole = PYTHON_HEADERS.iter().all(is_there);
+    whole.then(|| "zlib, OpenSSL, libffi, bzip2 and liblzma".to_string())
 }
 
 /// Package names on the distributions `ob doctor` knows.
@@ -672,6 +687,20 @@ fn requirements() -> Vec<Requirement> {
             fallback: None,
         },
         Requirement {
+            name: "C libraries",
+            purpose: "zlib, OpenSSL, libffi, bzip2 and liblzma with their headers, for the Python \
+                      that builds Python's port and its packages",
+            found: |_| python_libraries(&HEADER_FOLDERS),
+            // One of them seldom comes alone, and a package that is there
+            // already is left as it is.
+            packages: Packages {
+                apt: Some("zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev"),
+                dnf: Some("zlib-devel openssl-devel libffi-devel bzip2-devel xz-devel"),
+                pacman: Some("zlib openssl libffi bzip2 xz"),
+            },
+            fallback: None,
+        },
+        Requirement {
             name: "xz",
             purpose: "unpacks the ports' .tar.xz release archives",
             found: |_| program_version("xz", "--version"),
@@ -1015,6 +1044,46 @@ mod tests {
             "sudo apt install ovmf mtools"
         );
         assert_eq!(Distro::Pacman.install_command(&["grub"]), "sudo pacman -S --needed grub");
+    }
+
+    #[test]
+    fn a_host_that_lacks_one_library_of_pythons_is_told() {
+        let folder = std::env::temp_dir().join(format!("ob-headers-{}", std::process::id()));
+        let (common, own) = (folder.join("common"), folder.join("own"));
+        std::fs::create_dir_all(common.join("openssl")).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        for header in ["zlib.h", "openssl/ssl.h", "bzlib.h", "lzma.h"] {
+            std::fs::write(common.join(header), "").unwrap();
+        }
+        let folders = [common, own.clone()];
+        assert_eq!(python_libraries(&folders), None, "ffi.h is missing");
+        std::fs::write(own.join("ffi.h"), "").unwrap();
+        assert!(python_libraries(&folders).is_some());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// CI's jobs, the container, the port's own message and the handbook name
+    /// the packages too.
+    #[test]
+    fn pythons_libraries_are_the_same_packages_everywhere() {
+        let requirements = requirements();
+        let libraries = requirements.iter().find(|need| need.name == "C libraries").unwrap();
+        let handbook = include_str!("../../../docs/handbook/src/building.md");
+        for (distro, first) in
+            [(Distro::Apt, "| Debian"), (Distro::Dnf, "| Fedora"), (Distro::Pacman, "| Arch")]
+        {
+            let line = handbook.lines().find(|line| line.starts_with(first)).unwrap();
+            let named = distro.package(libraries.packages).unwrap();
+            assert!(line.contains(named), "building.md's line \"{first}\" lacks {named}");
+        }
+        let apt = libraries.packages.apt.unwrap();
+        for (file, text) in [
+            ("ci.yml", include_str!("../../../.github/workflows/ci.yml")),
+            ("Containerfile", include_str!("../../container/Containerfile")),
+            ("python's build.sh", include_str!("../../../ports/python/build.sh")),
+        ] {
+            assert!(text.contains(apt), "{file} lacks {apt}");
+        }
     }
 
     #[test]

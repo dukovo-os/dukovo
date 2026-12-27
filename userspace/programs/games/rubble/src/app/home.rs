@@ -199,12 +199,14 @@ fn buttons(window: &Rubble) -> Element<AppCommand> {
         (false, _) if window.preferences.get().mode == Mode::Walls => t!("three-lives"),
         (false, _) => t!("three-lives-journey"),
     };
-    let other = has_game || window.preferences.get().mode == Mode::Walls;
-    let other = if other {
-        has_game.then(|| button(AppCommand::NewGame(None)).control_size(ControlSize::Scene))
+    // Whoever reached no other level is at the start of the journey.
+    let is_on_the_way = window.preferences.get().mode == Mode::Journey && book.results.reached > 1;
+    let other = if has_game {
+        Some(AppCommand::NewGame(None))
     } else {
-        Some(button(AppCommand::FromTheStart).control_size(ControlSize::Scene))
+        is_on_the_way.then_some(AppCommand::FromTheStart)
     };
+    let other = other.map(|command| button(command).control_size(ControlSize::Scene));
     let about = text(about).style(TextStyle::body().size(12.5));
     wrap![first, other, about].spacing(10.0).align(Align::Center)
 }

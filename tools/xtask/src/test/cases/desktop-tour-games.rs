@@ -29,33 +29,37 @@ look() { echo "{$BASE${1:+,$1}}" >$HOME/.config/windowd.next; mv $HOME/.config/w
 menu() { retried click popup-button Game; }
 item() { menu && sleep 0.6 && retried click menu-item "$1"; }
 BASE='"locale":{"languages":["en-US"]},"region":{"formats":"en-US","hours":"12"},"session":{"lock_after":0},"at_sign_in":[]'
-# What every game has: its game as it waits and as it is paused, its menu,
-# the windows it opens, its home page and the whole screen.
+# What every game has: its menu, the windows it opens, the whole screen and its
+# home page. What a game NAME needs to go on in the whole screen is the second
+# word, and what it needs to go home the ones after it.
 common() {
-  menu; shot $1-menu; keys esc
-  item 'Statistics…'; shot $1-statistics; keys esc
-  keys f1; shot $1-how-to-play; keys esc
-  keys ctrl+comma; shot $1-preferences; keys esc
-  keys f11; shot $1-full-screen; keys f11
-  keys esc; shot $1-home
+  name=$1 on=$2; shift 2
+  menu; shot $name-menu; keys esc
+  item 'Statistics…'; shot $name-statistics; keys alt+f4; sleep 1
+  keys f1; shot $name-how-to-play; keys alt+f4; sleep 1
+  keys ctrl+comma; shot $name-preferences; keys alt+f4; sleep 1
+  keys f11; sleep 1; [ $on = none ] || keys $on; at_once $name-full-screen; keys f11; sleep 1
+  for key in "$@"; do keys $key; done; shot $name-home
 }
 cd $HOME
 at 1270 5
+sleep 4
 
 opens meander
 shot meander-first
 keys right up right; at_once meander-play
 keys p; shot meander-paused
-common meander
+common meander enter esc
 retried click radio-button Mazes; shot meander-home-mazes
 retried click radio-button 'Two players'; shot meander-home-two
+keys ctrl+n; shot meander-two; keys esc
 closes meander
 
 opens mosaic
 shot mosaic-first
 keys space; shot mosaic-play
 keys p; shot mosaic-paused; keys p
-common mosaic
+common mosaic none esc
 keys enter; sleep 1
 n=0; while [ $n -lt 12 ]; do n=$((n + 1)); keys n; keys space; done
 shot mosaic-lost
@@ -66,7 +70,7 @@ shot suits-first
 keys enter; sleep 6; shot suits-klondike
 keys home space; shot suits-turned
 keys h; shot suits-hint
-common suits
+common suits none esc
 for game in Spider FreeCell TriPeaks Pyramid; do
   retried click radio-button $game; sleep 0.5; shot suits-home-$game
   retried click button 'New deal'; sleep 5; shot suits-$game
@@ -78,17 +82,17 @@ opens rubble
 shot rubble-first
 keys space; sleep 0.8; at_once rubble-play
 keys p; shot rubble-paused
-common rubble
+common rubble enter esc
 retried click radio-button 'Your walls'; shot rubble-walls
 retried click button 'New wall'; shot rubble-builder
 keys esc
 closes rubble
 
 opens zappers
-shot zappers-first
+at_once zappers-first
 keys space right space; at_once zappers-play
 keys esc; shot zappers-paused
-common zappers
+common zappers enter esc esc
 closes zappers
 
 for set in 'light|"look":{"theme":"light"}' 'contrast|"look":{"theme":"high-contrast"}' 'largest|"look":{"size":"largest"}'; do
@@ -149,7 +153,7 @@ pub const CASE: Case = Case {
     ],
     script: tour,
     disks: &[
-        Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
+        Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 1024, ROOT, root_checked) },
         Disk { fat: GAMES_TOUR_FILES, ..dukui_files_disk(256 * 1024, LABEL) },
     ],
     second: None,

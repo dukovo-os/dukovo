@@ -49,6 +49,9 @@ pub(crate) struct Book {
     folder: Folder,
     /// Whether the files were read.
     is_read: bool,
+    /// Whether the files were there as at a first start: no game was ever
+    /// played, and there was nothing to tell.
+    is_new: bool,
     pub(crate) results: Results,
     /// The game for one that a window can go on with.
     alone: Option<Arc<Game>>,
@@ -85,6 +88,7 @@ impl Book {
             path: None,
             folder: Folder::default(),
             is_read: true,
+            is_new: false,
             results,
             alone: None,
             two: None,
@@ -143,6 +147,12 @@ impl Book {
     /// asked for it.
     pub(crate) fn is_asked(&self) -> bool {
         self.asked.is_some()
+    }
+
+    /// Whether this is the first start of all. The game itself shows then,
+    /// and not the home page.
+    pub(crate) fn is_new(&self) -> bool {
+        self.is_new
     }
 
     /// What the person is to be told next.
@@ -245,6 +255,10 @@ impl Book {
         self.alone = opened.under_way.map(Arc::new);
         let moved = |game: &Arc<Game>| game.seen().played_ms > 0;
         self.was_closed = self.alone.as_ref().is_some_and(moved);
+        self.is_new = !from_there
+            && self.notices.is_empty()
+            && self.results.last.is_empty()
+            && self.alone.is_none();
     }
 
     fn not_kept(&mut self, why: FileError) {

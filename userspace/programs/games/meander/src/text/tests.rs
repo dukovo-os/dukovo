@@ -139,6 +139,9 @@ fn space_pauses_and_escape_keeps_the_game_for_the_next_start() {
     let mut again = Fixture::in_folder(kept);
     again.press(&[Key::Enter]);
     assert_eq!((again.head(), again.app.paused), (head, true));
+    // The snake goes up already, and waited for a turn.
+    again.press(&[UP]);
+    assert!(!again.app.paused && again.app.wait().is_some());
 }
 
 #[test]

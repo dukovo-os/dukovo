@@ -108,7 +108,7 @@ fn a_board_in_another_window_is_brought_here() {
 #[test]
 fn a_window_closed_while_a_clients_moves_show_keeps_what_they_did() {
     let (app, folder) = with_folder();
-    let mut app = at_evening(app);
+    let mut app = at_home(app);
     let game = samples::played(Size::Small, 5, samples::HERON, 0.5, 100);
     app.run(BookCommand::Keep(Arc::clone(&game)));
     app.run(AppCommand::GoOn);
@@ -139,7 +139,7 @@ fn a_window_closed_while_a_clients_moves_show_keeps_what_they_did() {
 #[test]
 fn a_board_whose_end_can_not_be_kept_is_there_at_the_next_start() {
     let (app, folder) = with_folder();
-    let mut app = at_evening(app);
+    let mut app = at_home(app);
     let game = samples::played(Size::Small, 5, samples::HERON, 0.5, 100);
     app.run(BookCommand::Keep(Arc::clone(&game)));
     app.run(AppCommand::GoOn);

@@ -50,8 +50,7 @@ pub(super) fn current(results: &Results, under_way: Option<u8>) -> u8 {
 /// The page of `window`.
 pub(super) fn page(_: &Zappers) -> Element<AppCommand> {
     let page = responsive(|window: &Zappers, room: Room| {
-        let words = system::accessibility().text_size().max(1.0);
-        if room.width() >= BESIDE.width * words && room.height() >= BESIDE.height * words {
+        if room.width() >= BESIDE.width && room.height() >= BESIDE.height {
             stack![scenes::sky(true), beside(window, room)]
         } else {
             // What scrolls would come to lie on the planet.

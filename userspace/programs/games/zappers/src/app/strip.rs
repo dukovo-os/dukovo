@@ -94,8 +94,7 @@ pub(super) fn strip(
     sides: Option<Sides>,
 ) -> Element<AppCommand> {
     let counts = &played.counts;
-    let room = width / system::accessibility().text_size().max(1.0);
-    let parts = Parts::in_room(room, sides.is_none(), counts);
+    let parts = Parts::in_room(width, sides.is_none(), counts);
     let best =
         window.book.get().results.best_with(played.game.choice(), counts.score, counts.helped);
     let middle = parts.middle.map(|wide| match &counts.boss {
@@ -204,12 +203,14 @@ fn beside(window: &Zappers, played: &Played, with_key: bool) -> Element<AppComma
     if played.is_over() {
         return button(AppCommand::GoHome).into_element();
     }
-    if played.paused {
-        return button(AppCommand::GoOn).into_element();
-    }
+    let (made, words) = if played.paused {
+        (button(AppCommand::GoOn), t!("zappers-go-on"))
+    } else {
+        (button(AppCommand::Pause), t!("pause"))
+    };
     let keys = &window.preferences.get().keys;
     let key = keys.places(Action::Pause).into_iter().flatten().next().map(KeyCode::label);
-    button(AppCommand::Pause).content(keyed(t!("pause"), key.filter(|_| with_key))).into_element()
+    made.content(keyed(words, key.filter(|_| with_key))).into_element()
 }
 
 impl Zappers {
