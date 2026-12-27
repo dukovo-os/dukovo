@@ -49,6 +49,9 @@ const NOT_THE_FIRST_TIME: &str =
 /// what it looks for, and `until_true` a test of the disk, a minute at the
 /// most. `saves_until` presses Save in the file window until such a test is
 /// true, as a press does nothing there in the first half second (ADR 1226).
+/// `chosen` chooses an item of a menu until a button that it leads to is
+/// there: a press that comes before the menu is drawn goes to the window under
+/// it and closes the menu.
 /// Only what each step ends with goes on.
 const SCRIPT: &str = r##"D=/volumes/vdb
 L=/devices/kmsg
@@ -59,6 +62,7 @@ fails() { says "no $*"; cat $F >$L; ls -lA $HOME >$L; $D/dukui-driver windows >$
 retried() { n=0; until $D/dukui-driver "$@" >$F 2>&1; do n=$((n + 1)); [ $n -gt 120 ] && fails "$*"; sleep 0.5; done; }
 until_true() { n=0; until eval "$1"; do n=$((n + 1)); [ $n -gt 120 ] && fails "$1"; sleep 0.5; done; }
 saves_until() { until_true '$D/dukui-driver click button Save >$F 2>&1; sleep 1; '"$1"; }
+chosen() { n=0; until $D/dukui-driver find button "$3" >$F 2>&1; do n=$((n + 1)); [ $n -gt 40 ] && fails "$3"; $D/dukui-driver click menu-item "$1" >$F 2>&1; sleep 1; $D/dukui-driver click menu-item "$2" >$F 2>&1; sleep 2; done; }
 typed() { retried click field Text; retried keys ctrl+end; retried type "$1"; }
 cd $HOME
 says 'install'
@@ -73,8 +77,7 @@ typed 'the tent'
 until_true 'grep -q "^the tent$" lake.md'
 
 says 'an earlier version'
-retried click menu-item File
-retried click menu-item Revert to…
+chosen File 'Revert to…' Older
 retried click button Older
 retried click button Restore this one
 until_true '! grep -q tent lake.md && grep -q Lake lake.md'
