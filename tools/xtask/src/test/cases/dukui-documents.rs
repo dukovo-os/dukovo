@@ -231,12 +231,22 @@ mod tests {
                 "../../../../../userspace/programs/sdk/samples/markdown/i18n/en-US/main.ftl"
             )
         );
+        let is_said = |name: &str| words.contains(&format!(" = {name}\n"));
         for line in SCRIPT.lines() {
-            let of_saving = line.split_once("dukui-driver click ").map(|(_, rest)| rest);
+            // Its words are the menu, the item in quotes and the button.
+            if let Some(chosen) = line.strip_prefix("chosen ") {
+                let names: Vec<&str> = chosen.split('\'').map(str::trim).collect();
+                assert_eq!(names.len(), 3, "{line}");
+                assert!(names.iter().all(|name| is_said(name)), "{line}");
+                continue;
+            }
+            let of_saving = line
+                .strip_prefix("saves_until() ")
+                .and_then(|line| Some(line.split_once("dukui-driver click ")?.1));
             let what = line.strip_prefix("retried click ").or(of_saving);
             let Some(what) = what.and_then(|what| what.split(" >").next()) else { continue };
             let (_, name) = what.split_once(' ').unwrap();
-            assert!(words.contains(&format!(" = {name}\n")), "{name}");
+            assert!(is_said(name), "{name}");
         }
     }
 }
