@@ -1206,7 +1206,6 @@ pub(super) fn read_device(
         audio: radix_usb::audio::find(&config),
         image: None,
     };
-    let images = radix_usb::image::find(&config);
     let mut named: [&str; 4] = [""; 4];
     let mut count = 0;
     let mut endpoints = 0;
@@ -1262,27 +1261,7 @@ pub(super) fn read_device(
     }
     plan.serial_count =
         radix_usb::serial::ports(&found, &config, &mut plan.serials).min(MAX_SERIALS);
-    let mut kind = TextBuf::<64>::new();
-    if found.class != class::PER_INTERFACE {
-        let _ = kind.write_str(class_name(found.class, found.subclass, found.protocol));
-    } else {
-        for (i, this) in named[..count].iter().enumerate() {
-            let _ = write!(kind, "{}{this}", if i == 0 { "" } else { " and " });
-        }
-        if count == 0 {
-            let _ = kind.write_str("composite");
-        }
-    }
-    let mut from = TextBuf::<72>::new();
-    if !maker.is_empty() {
-        let _ = write!(from, ", {maker}");
-    }
-    info!(
-        "USB: {}: {name} ({:04x}:{:04x}{from}), {kind}, {speed}",
-        Name(bus, path),
-        found.vendor,
-        found.product
-    );
+    say_device((bus, path, speed), &found, (name, &maker), &named[..count]);
     if endpoints > plan.count {
         warn!(
             "USB: {}: only {} of its {endpoints} endpoints are used",
@@ -1311,9 +1290,56 @@ pub(super) fn read_device(
         product,
         serial,
     });
-    // An interface of a vendor's class that may be a phone's is one if its
-    // name says so.
-    let mut is_one = |image: &radix_usb::image::Image| {
+    let image = image_of(control, buffer, came, language);
+    plan.image = image.map(|image| (image, (found.vendor, found.product)));
+    Ok(plan)
+}
+
+/// Logs the device `found` with its name, its maker, and `kinds`, what its
+/// interfaces are. Kept out of [`read_device`]'s frame.
+#[inline(never)]
+fn say_device(
+    (bus, path, speed): (usize, Path, Speed),
+    found: &DeviceDescriptor,
+    (name, maker): (&TextBuf<64>, &TextBuf<64>),
+    kinds: &[&str],
+) {
+    let mut kind = TextBuf::<64>::new();
+    if found.class != class::PER_INTERFACE {
+        let _ = kind.write_str(class_name(found.class, found.subclass, found.protocol));
+    } else {
+        for (i, this) in kinds.iter().enumerate() {
+            let _ = write!(kind, "{}{this}", if i == 0 { "" } else { " and " });
+        }
+        if kinds.is_empty() {
+            let _ = kind.write_str("composite");
+        }
+    }
+    let mut from = TextBuf::<72>::new();
+    if !maker.is_empty() {
+        let _ = write!(from, ", {maker}");
+    }
+    info!(
+        "USB: {}: {name} ({:04x}:{:04x}{from}), {kind}, {speed}",
+        Name(bus, path),
+        found.vendor,
+        found.product
+    );
+}
+
+/// The still-image interface of the configuration that the first `length`
+/// bytes of `buffer` hold, which are written over: one of a vendor's class
+/// that may be a phone's is one if its name, in `language`, says so. Kept out
+/// of [`read_device`]'s frame.
+#[inline(never)]
+fn image_of(
+    control: &mut ControlIn<'_>,
+    buffer: &mut [u8],
+    length: usize,
+    language: u16,
+) -> Option<radix_usb::image::Image> {
+    let images = radix_usb::image::find(&Configuration::parse(&buffer[..length])?);
+    images.into_iter().flatten().find(|image| {
         let Some(index) = image.named else { return true };
         let setup = Setup::get_descriptor(descriptor::STRING, index, language, 255);
         let mut name = TextBuf::<8>::new();
@@ -1321,10 +1347,7 @@ pub(super) fn read_device(
             let _ = radix_usb::string(&buffer[..came], &mut name);
         }
         name.as_str() == radix_usb::image::NAME
-    };
-    let image = images.into_iter().flatten().find(&mut is_one);
-    plan.image = image.map(|image| (image, (found.vendor, found.product)));
-    Ok(plan)
+    })
 }
 
 /// Reads the configuration of index `index` whole into `buffer`; says how
