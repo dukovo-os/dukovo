@@ -416,7 +416,12 @@ impl Opened {
     /// known.
     pub fn path(&self) -> Option<(&[u8], bool)> {
         (self.state != Opened::UNKNOWN)
-            .then(|| (&self.bytes[..usize::from(self.len)], self.state == Opened::CUT))
+            .then(|| (&self.bytes[..usize::from(self.len)], self.is_cut()))
+    }
+
+    /// Whether its end was cut off.
+    fn is_cut(&self) -> bool {
+        self.state == Opened::CUT
     }
 }
 
@@ -450,6 +455,9 @@ pub struct FileObject {
     /// The directory it was opened in, held, if the watches were told of
     /// the open (`open_told`).
     parent: Option<NodeRef>,
+    /// Its name in that directory, if [`Opened`] had no room for the end of
+    /// its path.
+    long_name: Option<watch_file::Name>,
     /// The name it acts for (ADR 0214): what the second gate checks on
     /// the files opened or made through it, which take it too.
     pub name: Identity,
@@ -573,6 +581,7 @@ impl FileObject {
             (&raw mut (*place).next).write(SpinLock::new(Link { queued: false, next: None }));
             (&raw mut (*place).name).write(name);
             (&raw mut (*place).parent).write(None);
+            (&raw mut (*place).long_name).write(None);
             (&raw mut (*place).writer).write(writer);
             (&raw mut (*place).opener).write(opener);
             Opened::write_at(&raw mut (*place).opened, &(*place).at, from);
@@ -622,9 +631,14 @@ impl FileObject {
     /// Notes that the watches of its file were told of its open (for
     /// writing, if `for_writing`), and sets the directory it was opened
     /// in, whose watches hear its changes with its name: its last close
-    /// is told to them as well. Called once, by the open that made it,
-    /// while nothing else refers to it.
-    pub fn open_told(&mut self, directory: Option<NodeRef>, for_writing: bool) {
+    /// is told to them as well. `name` is its name there. Called once, by
+    /// the open that made it, while nothing else refers to it.
+    pub fn open_told(&mut self, directory: Option<NodeRef>, name: &[u8], for_writing: bool) {
+        if directory.is_some() && self.opened.is_cut() {
+            // With no memory for it, the watches hear of the changes
+            // without a name.
+            self.long_name = notify::named(name).ok();
+        }
         self.parent = directory;
         let bits = OPEN_TOLD | if for_writing { OPENED_FOR_WRITING } else { 0 };
         *self.flags.get_mut() |= bits;
@@ -637,9 +651,12 @@ impl FileObject {
     }
 
     /// The last name of the path it was opened by, which its directory's
-    /// watches hear its changes with: none if the path is not known,
-    /// was cut, or is `/`.
+    /// watches hear its changes with: none if the path is not known or is
+    /// `/`, or was cut with no memory for the name.
     pub fn last_name(&self) -> Option<&[u8]> {
+        if let Some(name) = &self.long_name {
+            return Some(name);
+        }
         let (path, cut) = self.opened.path()?;
         let name = path.rsplit(|&byte| byte == b'/').next()?;
         (!cut && !name.is_empty()).then_some(name)
