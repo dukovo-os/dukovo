@@ -246,8 +246,20 @@ impl Screens {
             let note = run_notes::read(Path::new(run_notes::FOLDER), at, uid?)?;
             (note.screen == Some(number)).then_some(note.id)
         };
-        asker_in(process, number, first, terminals, read, ran)
+        let starters = Starters { first, terminals, authd: std::process::id().into() };
+        asker_in(process, number, starters, read, ran)
     }
+}
+
+/// What starts the apps of a screen session.
+#[derive(Clone, Copy)]
+struct Starters<'a> {
+    /// The session's first program, `login --screen`.
+    first: Option<u64>,
+    /// The terminals authd started for Ctrl+Alt+T.
+    terminals: &'a [u64],
+    /// This authd.
+    authd: u64,
 }
 
 /// What a secure screen's prompt names of the program that asks.
@@ -276,12 +288,13 @@ pub(super) fn is_sessiond(files: &Files, peer: Peer) -> bool {
 /// as the terminal a command was typed in, and the bundle whose run it is
 /// in. A process's name in /processes is the file name the process that
 /// built it gave it, which a program of the person's may choose for what it
-/// starts, so the app is named only from a program the session itself
-/// started: one its first program `first`, `login --screen`, started (the
-/// person's `at_sign_in`, the terminal unless they set another), or one of
-/// the `terminals` authd started for Ctrl+Alt+T. The nearest such ancestor
+/// starts, so the app is named only from a program that one of `starters`
+/// started: the session's first program (the person's `at_sign_in`, the
+/// terminal unless they set another), or authd, for Ctrl+Alt+T and for a
+/// launcher of the system's. The nearest such ancestor
 /// is the app; with none, as for an orphan or after authd started again,
-/// the app is empty. The bundle is the one authd noted for the nearest
+/// the app is empty, and so it is for a bundle, whose runner has a name that
+/// says nothing. The bundle is the one authd noted for the nearest
 /// process that is a runner of an app ([`run_notes`]), which no program can
 /// claim by a name or its environment. All are empty when the process
 /// cannot be read or is not of the session. The asker's own name is the one
@@ -291,8 +304,7 @@ pub(super) fn is_sessiond(files: &Files, peer: Peer) -> bool {
 fn asker_in(
     process: u64,
     number: u64,
-    first: Option<u64>,
-    terminals: &[u64],
+    starters: Starters<'_>,
     read: impl Fn(u64) -> Option<(String, u64, u64)>,
     ran: impl Fn(u64) -> Option<String>,
 ) -> Behind {
@@ -311,10 +323,15 @@ fn asker_in(
         if behind.asker.is_empty() {
             behind.asker.clone_from(&name);
         }
-        if bundle.is_none() {
-            bundle = ran(at);
-        }
-        if !named && (terminals.contains(&at) || first == Some(parent)) {
+        let runs = ran(at);
+        // An elevate that authd started is the desktop's: the person had a
+        // launcher run as an administrator, and no app asks.
+        let is_launched = parent == starters.authd && runs.is_none() && name != "elevate";
+        let is_started = starters.first == Some(parent)
+            || starters.terminals.contains(&at)
+            || is_launched && starters.first != Some(at);
+        bundle = bundle.or(runs);
+        if !named && is_started {
             behind.app = name;
             named = true;
         }
@@ -1886,19 +1903,23 @@ mod tests {
     #[test]
     fn a_prompt_names_only_a_program_the_session_started_as_the_app() {
         // elevate 40, in a shell 30, in the terminal 20, which login 10,
-        // the session's first program, started; authd 1 is outside, and
-        // started the terminal 60 for Ctrl+Alt+T. The orphan 70, which
-        // named itself, was left to process 1 by what started it.
+        // the session's first program, started; authd 2 is outside, and
+        // started the terminal 60 for Ctrl+Alt+T, and atlas 80 as a launcher
+        // of the system's. The orphan 70, which named itself, was left to
+        // process 1 by what started it.
         let tree = |at: u64| -> Option<(String, u64, u64)> {
             let (name, parent, login) = match at {
                 40 => ("elevate", 30, 10),
                 30 => ("sh", 20, 10),
                 20 => ("terminal", 10, 10),
-                10 => ("login", 1, 10),
-                1 => ("authd", 0, 0),
+                10 => ("login", 2, 10),
+                2 => ("authd", 1, 0),
                 50 => ("odd", 50, 10),
                 61 => ("elevate", 60, 10),
-                60 => ("terminal", 1, 10),
+                60 => ("terminal", 2, 10),
+                81 => ("elevate", 80, 10),
+                80 => ("atlas", 2, 10),
+                90 => ("elevate", 2, 10),
                 71 => ("elevate", 70, 10),
                 70 => ("Software Update", 1, 10),
                 _ => return None,
@@ -1910,42 +1931,51 @@ mod tests {
             Behind { asker, app, bundle: String::new() }
         };
         let none = |_| None;
-        let asker = |process, number| asker_in(process, number, Some(10), &[60], tree, none);
+        let starters = Starters { first: Some(10), terminals: &[60], authd: 2 };
+        let asker = |process, number| asker_in(process, number, starters, tree, none);
         assert_eq!(asker(40, 10), named("elevate", "terminal"));
         assert_eq!(asker(20, 10), named("terminal", "terminal"));
         assert_eq!(asker(61, 10), named("elevate", "terminal"));
-        // What no program of the session's own started is no app.
+        assert_eq!(asker(81, 10), named("elevate", "atlas"));
+        // What no program of the session's own started is no app, nor is the
+        // desktop, for which authd has a launcher run as an administrator.
+        assert_eq!(asker(90, 10), named("elevate", ""));
         assert_eq!(asker(71, 10), named("elevate", ""));
         assert_eq!(asker(10, 10), named("login", ""));
         assert_eq!(asker(50, 10), named("odd", ""));
         // Not of the session, or gone: nothing to name.
         assert_eq!(asker(40, 11), named("", ""));
         assert_eq!(asker(99, 10), named("", ""));
-        // Not knowing the first program, after authd started again.
-        assert_eq!(asker_in(40, 10, None, &[], tree, none), named("elevate", ""));
+        // After authd started again: it knows of nothing that it started.
+        let starters = Starters { first: None, terminals: &[], authd: 3 };
+        assert_eq!(asker_in(40, 10, starters, tree, none), named("elevate", ""));
     }
 
     #[test]
     fn a_prompt_names_the_bundle_of_the_nearest_runner_in_the_session() {
         // elevate 40, started by the app 30, which its runner 20 runs, which
-        // authd 1 started. 25 is a runner too, of another session, where the
+        // authd 2 started. 25 is a runner too, of another session, where the
         // program 41 of this one was left after it.
         let tree = |at: u64| -> Option<(String, u64, u64)> {
             let (name, parent, login) = match at {
                 40 => ("elevate", 30, 10),
                 30 => ("disks", 20, 10),
-                20 => ("bundle", 1, 10),
+                20 => ("bundle", 2, 10),
                 41 => ("elevate", 25, 10),
-                25 => ("bundle", 1, 11),
+                25 => ("bundle", 2, 11),
                 _ => return None,
             };
             Some((name.into(), parent, login))
         };
-        let bundle = |process, noted: &[(u64, &str)]| {
+        let starters = Starters { first: None, terminals: &[], authd: 2 };
+        let behind = |process, noted: &[(u64, &str)]| {
             let ran = |at| noted.iter().find(|(of, _)| *of == at).map(|(_, id)| (*id).to_owned());
-            asker_in(process, 10, None, &[], tree, ran).bundle
+            asker_in(process, 10, starters, tree, ran)
         };
+        let bundle = |process, noted: &[(u64, &str)]| behind(process, noted).bundle;
         assert_eq!(bundle(40, &[(20, "org.dukovo.disks")]), "org.dukovo.disks");
+        // The runner's own name is no app's.
+        assert_eq!(behind(40, &[(20, "org.dukovo.disks")]).app, "");
         assert_eq!(bundle(20, &[(20, "org.dukovo.disks")]), "org.dukovo.disks");
         // The nearest, where one app runs another.
         let both = [(30, "org.dukovo.repair"), (20, "org.dukovo.disks")];
@@ -1954,7 +1984,8 @@ mod tests {
         assert_eq!(bundle(41, &[(25, "org.dukovo.disks")]), "");
         // The walk goes on past the terminal the session started.
         let ran = |at| (at == 20).then(|| "org.dukovo.terminal".to_owned());
-        let behind = asker_in(40, 10, None, &[30], tree, ran);
+        let starters = Starters { terminals: &[30], ..starters };
+        let behind = asker_in(40, 10, starters, tree, ran);
         assert_eq!((behind.app.as_str(), behind.bundle.as_str()), ("disks", "org.dukovo.terminal"));
     }
 
