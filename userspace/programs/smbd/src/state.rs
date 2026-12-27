@@ -162,12 +162,12 @@ impl Handoff {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use smb2::crypto::encryption::Cipher;
 
-    #[test]
-    fn a_handoff_goes_and_comes_back() {
+    /// That of a session of alice's.
+    pub(crate) fn handoff() -> Handoff {
         let negotiated = Negotiated {
             dialect: 0x0311,
             cipher: Cipher::Aes256Gcm,
@@ -181,14 +181,19 @@ mod tests {
             preauth: [3; 64],
         };
         let keys = Keys { signing: [4; 16], decrypt: vec![5; 32], encrypt: vec![6; 32] };
-        let handoff = Handoff {
+        Handoff {
             negotiated,
             session_id: 77,
             next_message: 3,
             keys,
             user: "alice".into(),
             from: "::1".into(),
-        };
+        }
+    }
+
+    #[test]
+    fn a_handoff_goes_and_comes_back() {
+        let handoff = handoff();
         let mut pipe = Vec::new();
         handoff.send(&mut pipe).unwrap();
         let back = Handoff::receive(&mut &pipe[..]).unwrap();
