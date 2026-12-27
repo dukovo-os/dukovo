@@ -75,7 +75,6 @@ no-games-yet = None yet.
 ## Your walls
 
 walls-count = { $count ->
-    [0] No walls yet
     [one] 1 wall
    *[other] { $count } walls
 }

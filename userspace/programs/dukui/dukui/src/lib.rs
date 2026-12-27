@@ -223,8 +223,8 @@ pub use controls::{
     text_editor, text_field, toggle, token_field,
 };
 pub use controls::{
-    CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, NavPane,
-    Page, Tab, breadcrumb, disclosure, divider, info_bar, nav_group, nav_item, nav_pane,
+    CommandBar, Crumb, Divider, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem,
+    NavPane, Page, Tab, breadcrumb, disclosure, divider, info_bar, nav_group, nav_item, nav_pane,
     nav_pane_within, nav_section, pages, tab, tabs,
 };
 pub use controls::{

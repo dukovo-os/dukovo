@@ -42,7 +42,7 @@ use crate::modifiers::{
 };
 use crate::motion::{Motion, Transition};
 use crate::part::PartNode;
-use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
+use crate::style::{Border, ControlSize, DataColor, Elevation, Ground, Outline, Scheme};
 use crate::widget::{AnyWidget, BuildCx};
 use crate::{Commands, Text, Uses};
 
@@ -885,6 +885,16 @@ pub trait IntoElement<C>: Sized {
     #[track_caller]
     fn clip(self, outline: Outline) -> Element<C> {
         self.into_element().modified(|m| m.clip = Some(outline))
+    }
+
+    /// Draws the element on a ground of its own, following its clip: a
+    /// `.ground(Ground::Pane)` for the tools beside a picture, or a
+    /// `.ground(Ground::Chosen)` under the chosen one of the rows that a
+    /// `choice(..).drawn(..)` has. The words on it have the color that is
+    /// read there, in high contrast too.
+    #[track_caller]
+    fn ground(self, ground: Ground) -> Element<C> {
+        self.into_element().modified(|m| m.ground = Some(ground))
     }
 
     /// Draws a border token around the element, following its clip.

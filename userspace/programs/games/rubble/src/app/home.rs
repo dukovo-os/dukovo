@@ -96,14 +96,16 @@ fn title() -> Element<AppCommand> {
 /// scrolls by itself where the page stands still.
 fn ways(window: &Rubble, is_still: bool, width: f64) -> Element<AppCommand> {
     let mode = window.preferences.get().mode;
+    let walls = window.shelf.get().sorted().len();
     let about = match mode {
-        Mode::Journey => t!("level-of", level = window.level(), of = levels::COUNT),
-        Mode::Walls => t!("walls-count", count = window.shelf.get().sorted().len()),
+        Mode::Journey => Some(t!("level-of", level = window.level(), of = levels::COUNT)),
+        // The page says so itself where there is none, and starts one.
+        Mode::Walls => (walls > 0).then(|| t!("walls-count", count = walls)),
     };
     let kinds = choice(mode, PreferencesCommand::Mode).segmented();
     let about = row![
-        text(about).style(TextStyle::body().size(12.0)).color(Token::Muted),
-        (mode == Mode::Walls).then(|| button(AppCommand::NewWall)),
+        about.map(|about| text(about).style(TextStyle::body().size(12.0)).color(Token::Muted)),
+        (mode == Mode::Walls && walls > 0).then(|| button(AppCommand::NewWall)),
     ]
     .spacing(8.0)
     .align(Align::Center);

@@ -97,7 +97,7 @@ pub use card::{Card, StatusPage, card, status_page};
 pub(crate) use choice::list::RowKind as ChoiceRow;
 pub use choice::{Choice, Several, choice, choices};
 pub use disclosure::disclosure;
-pub use divider::divider;
+pub use divider::{Divider, divider};
 pub use facts::{Facts, facts};
 pub(crate) use field::{Draft, draft_field};
 pub use field::{

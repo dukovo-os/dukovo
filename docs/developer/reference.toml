@@ -459,7 +459,7 @@ names = ["Color", "DataColor", "ColorSpace", "Gradient", "ColorError"]
 
 [[group.topic]]
 title = "The look of an element"
-names = ["Border", "Corner", "Elevation", "Outline", "ControlSize"]
+names = ["Border", "Ground", "Corner", "Elevation", "Outline", "ControlSize"]
 
 [[group]]
 title = "Pictures and drawing"

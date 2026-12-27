@@ -22,7 +22,7 @@ use crate::gesture::{LongPressed, Panning};
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::{Align, Gap, Inset, Length, Point, Transform, Vector};
 use crate::motion::{Motion, Transition};
-use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
+use crate::style::{Border, ControlSize, DataColor, Elevation, Ground, Outline, Scheme};
 use crate::widget::KeyCode;
 
 /// The command `.on_press_outside(..)` names.
@@ -128,6 +128,7 @@ pub(crate) struct Modifiers {
     pub(crate) transform: Transform,
     pub(crate) quarter_turns: i32,
     pub(crate) clip: Option<Outline>,
+    pub(crate) ground: Option<Ground>,
     pub(crate) border: Option<Border>,
     pub(crate) shadow: Option<Elevation>,
     pub(crate) scheme: Option<Scheme>,

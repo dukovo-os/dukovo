@@ -17,7 +17,7 @@ use std::sync::Arc;
 use dukui::layout::Room;
 use dukui::menu;
 use dukui::prelude::*;
-use dukui::style::Border;
+use dukui::style::{Border, Ground};
 use dukui::{Choices, Numerals, Weight};
 
 use super::shelf::{Shelf, ShelfCommand};
@@ -28,6 +28,8 @@ use crate::walls::{Wall, faults, held};
 
 /// How wide the pane at the start is.
 const PANE: f64 = 206.0;
+/// The line beside it.
+const LINE: f64 = 1.0;
 /// The narrowest page with the pane beside the field.
 const BESIDE: f64 = 640.0;
 /// The height a line under the field needs.
@@ -207,12 +209,14 @@ impl Component for Builder {
             if room.width() >= BESIDE {
                 let pane = scroll(builder.pane()).around(14.0);
                 let pane = pane.width(Length::Fixed(PANE)).height(Length::Fill);
-                let field = builder.field(room.width() - PANE, room.height());
-                row![pane, divider(), field].spacing(0.0)
+                let pane = pane.ground(Ground::Pane);
+                let field = builder.field(room.width() - PANE - LINE, room.height());
+                row![pane, divider().vertical(), field].spacing(0.0)
             } else {
                 let field = builder.field(room.width(), room.height() * 0.62);
                 let pane = scroll(builder.pane()).around(Inset::vertical(8.0).horizontal(14.0));
-                col![field, pane.height(Length::Fill)].spacing(0.0)
+                let pane = pane.height(Length::Fill).ground(Ground::Pane);
+                col![field, divider(), pane].spacing(0.0)
             }
         });
         let name = Text::data(self.draft.wall().name());
@@ -426,7 +430,7 @@ fn material_row(material: Material, is_chosen: bool) -> Element<BuilderCommand> 
     .align(Align::Center)
     .width(Length::Fixed(PANE - 28.0))
     .padding(Inset::vertical(4.0).horizontal(7.0));
-    if is_chosen { row.border(Border::Chosen) } else { row }
+    if is_chosen { row.ground(Ground::Chosen) } else { row }
 }
 
 fn place_card(place: Place, is_chosen: bool) -> Element<BuilderCommand> {

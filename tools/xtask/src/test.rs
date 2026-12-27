@@ -669,10 +669,6 @@ const DUKUI_WIDGETS_FILES: u8 = 70;
 /// `dukui-game-canvas` test ([`cases::dukui_game_canvas::make_disk`]).
 const DUKUI_GAME_FILES: u8 = 85;
 
-/// [`Disk::fat`] for the games' bundles with the script of the
-/// `desktop-tour-games` tour ([`cases::desktop_tour_games::make_disk`]).
-const GAMES_TOUR_FILES: u8 = 88;
-
 /// [`Disk::fat`] for the same programs with the script of the
 /// `dukui-reconnect` test ([`cases::dukui_reconnect::make_disk`]).
 const DUKUI_RECONNECT_FILES: u8 = 71;
@@ -2284,7 +2280,6 @@ fn needs_packing(case: &Case) -> bool {
                 | CATALOG_SITE
                 | DEV_TOOLS_FILES
                 | GAMES_FILES
-                | GAMES_TOUR_FILES
                 | GO_APPS_FILES
                 | GO_SUITE_FILES
                 | GO_TOOLCHAIN_FILES
@@ -2320,7 +2315,6 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_FRAMES_FILES
                 | DUKUI_GALLERY_FILES
                 | DUKUI_GAME_FILES
-                | GAMES_TOUR_FILES
                 | DUKUI_INPUT_FILES
                 | DUKUI_RECONNECT_FILES
                 | DUKUI_TEXT_FILES
@@ -6509,11 +6503,6 @@ fn make_disks(
         }
         if disk.fat == SDK_TRACE_FILES {
             cases::sdk_trace::make_disk(ctx, disk, &image.path)?;
-            made.push(image);
-            continue;
-        }
-        if disk.fat == GAMES_TOUR_FILES {
-            cases::desktop_tour_games::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

@@ -255,9 +255,10 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
     /// Shows the choices as items side by side, wrapped into rows, each with
     /// the element `draw` gives for its value as all it shows: a picture, or
     /// a color. The items are one radio group, so `draw` marks the chosen
-    /// one, and the screen reader says each by its words and reads nothing
-    /// of the element. Those in a row are equally high, and `.spacing(..)`
-    /// says how far apart they are.
+    /// one: a picture with `.border(Border::Chosen)`, a row of words with
+    /// `.ground(Ground::Chosen)`. The screen reader says each by its words
+    /// and reads nothing of the element. Those in a row are equally high,
+    /// and `.spacing(..)` says how far apart they are.
     #[must_use]
     pub fn drawn(mut self, draw: impl Fn(&V) -> Element<C> + 'a) -> Choice<'a, C, G, V, S> {
         self.draw = Some(Box::new(draw));
