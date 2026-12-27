@@ -91,6 +91,9 @@ window-protocols = { path = "../../window-protocols" }
 # The spread of a row's times, read by the same rule as other toolkits'.
 wire-times = { path = "../wire-times", optional = true }
 
+[target.'cfg(target_os = "radix")'.dependencies]
+dukui-shared = { path = "../dukui-shared" }
+
 [dev-dependencies]
 # Asks bundled(8) for an app's icon, as the desktop does.
 app-icon = { path = "../../app-icon" }

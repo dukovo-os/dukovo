@@ -5,6 +5,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "radix")]
+use dukui_shared as _;
+
 fn main() -> dukui::Result {
     dukui_speed::editor::app(dukui_speed::EDITOR).launch()
 }

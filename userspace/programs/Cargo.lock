@@ -739,6 +739,7 @@ dependencies = [
  "accounts",
  "acl",
  "dukui",
+ "dukui-shared",
  "file-kit",
  "file-types",
  "file-versions",
@@ -1478,6 +1479,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "dukui",
  "dukui-code",
+ "dukui-shared",
 ]
 
 [[package]]
@@ -2213,6 +2215,7 @@ dependencies = [
  "desktop-keys",
  "dukui",
  "dukui-render",
+ "dukui-shared",
  "file-kit",
  "file-work",
  "finding",
@@ -2730,6 +2733,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-shared"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+]
+
+[[package]]
 name = "dukui-speed"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -2743,6 +2753,7 @@ dependencies = [
  "dukui-actions-protocol",
  "dukui-driver",
  "dukui-notes",
+ "dukui-shared",
  "file-inside",
  "file-kit",
  "file-work",
@@ -8502,6 +8513,7 @@ dependencies = [
  "app-icon",
  "desktop-keys",
  "dukui",
+ "dukui-shared",
  "file-kit",
  "file-types",
  "file-versions",
@@ -9462,6 +9474,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "dukui",
  "dukui-code",
+ "dukui-shared",
  "file-kit",
  "serde_json",
  "text-checks",

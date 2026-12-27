@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::test::fat_tool;
-use crate::{Context, Ctx, Result, process, userspace};
+use crate::{Context, Ctx, Result, process, shared_dukui, userspace};
 
 /// Below the tree's build folder: where each sort of program is built. The
 /// window server's is the one the DukUI boot tests build theirs in.
@@ -87,6 +87,11 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
         copy(&shipped.join(app), &dir.join(SHIPPED).join(app))?;
         copy(&measured.join(app), &dir.join(MEASURED).join(app))?;
     }
+    // Each build's programs load the library of that build.
+    let library = shared_dukui::FILE;
+    copy(&shipped.join(library), &dir.join(SHIPPED).join(library))?;
+    copy(&measured.join(library), &dir.join(MEASURED).join(library))?;
+    copy(&measured.join(library), &dir.join(library))?;
     let services = ctx.root.join(SERVICES_FROM);
     for service in SERVICES {
         copy(&services.join(service), &dir.join(SERVICES_FOLDER).join(service))?;
@@ -102,6 +107,7 @@ fn build(ctx: &Ctx, target: &str, which: &[&str], features: &str) -> Result<Path
     let target = ctx.target.join(target);
     userspace::forget_stale_programs_in(ctx, &toolchain, &target)?;
     let mut cmd = userspace::std_cargo(ctx, "build", &toolchain)?;
+    shared_dukui::beside(&mut cmd, PACKAGE);
     cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", features]).args(which);
     process::run(ctx, &mut cmd)?;
     Ok(target.join(userspace::STD_TARGET_NAME).join("release"))

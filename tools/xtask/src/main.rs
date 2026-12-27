@@ -85,6 +85,7 @@ mod secure_boot;
 mod secure_boot_cloud;
 mod secure_boot_objects;
 mod security;
+mod shared_dukui;
 mod shellbench;
 mod signoff;
 mod site;

@@ -7,6 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "radix")]
+use dukui_shared as _;
+
 use dukui_notes::samples::many_notes;
 use dukui_notes::{NoteStore, notes_app_with};
 use dukui_speed::hung::Hung;

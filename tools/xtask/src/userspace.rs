@@ -21,7 +21,7 @@ use crate::config::Profile;
 use crate::licenses::{Source, TreeEntry, parse_tree_line};
 use crate::ports::{self, Ports};
 use crate::process::{self, step};
-use crate::{Context, Ctx, Error, Result, doctor, patched};
+use crate::{Context, Ctx, Error, Result, doctor, patched, shared_dukui};
 
 /// The user programs' target specification, relative to the repository
 /// root.
@@ -614,7 +614,9 @@ pub fn cargo(ctx: &Ctx, subcommand: &str) -> std::process::Command {
 ///
 /// If a patched crate cannot be made.
 pub fn std_cargo(ctx: &Ctx, subcommand: &str, toolchain: &ports::Toolchain) -> Result<Command> {
-    std_cargo_at(ctx, subcommand, toolchain, Path::new(STD_MANIFEST))
+    let mut cmd = std_cargo_at(ctx, subcommand, toolchain, Path::new(STD_MANIFEST))?;
+    shared_dukui::configure(&mut cmd);
+    Ok(cmd)
 }
 
 /// [`std_cargo`] for the package whose manifest is `manifest`, which need
@@ -1639,6 +1641,9 @@ fn build_std(
         process::copy(&built.join(package), &installed)?;
         files.push((path.to_string(), installed));
     }
+    let library = ctx.out.join("sysroot").join(shared_dukui::PATH);
+    process::copy(&built.join(shared_dukui::FILE), &library)?;
+    files.push((shared_dukui::PATH.to_string(), library));
     for (path, target) in STD_LINKS {
         let link = ctx.out.join("sysroot").join(path);
         if link.symlink_metadata().is_ok() {
