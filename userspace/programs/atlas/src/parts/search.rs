@@ -45,7 +45,7 @@ pub fn field(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         })
         .on_submit(says(id, OnSearch::Enter))
         .on_cancel(says(id, OnSearch::Leave))
-        .into_element()
+        .own_focus_ring()
         .id(SearchField)
         .accessible_name(t!("atlas-search-field"))
         .width(Length::Fixed(WIDTH))
