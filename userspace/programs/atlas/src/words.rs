@@ -4,11 +4,14 @@
 //! What is written of a file in a column, beside its icon and in the
 //! details at the bottom.
 
+use dukui::format::{self, DateStyle};
 use dukui::prelude::*;
+use dukui::time::Date;
 use file_kit::list::{Facts, Item, There, What};
 use file_kit::names;
 use file_kit::order::Column;
 use file_kit::places::Where;
+use file_types::marks::Origin;
 use file_work::names::stem_and_ending;
 use file_work::plan::Moment;
 use file_work::split;
@@ -44,11 +47,15 @@ pub fn cell(item: &Item, column: Column, common: &Common, now: DateTime) -> Opti
         Column::Rights => facts.map(|facts| Text::data(&rights(facts))),
         Column::Ending => ending(item),
         Column::Deleted => trashed?.deleted.map(day),
+        Column::Opened => item.opened.as_deref().copied().map(day),
         Column::From => trashed?.from.as_deref().map(|from| before(from, common)),
         Column::Goes => trashed?.goes.map(|goes| {
             let at = names::instant(goes);
             names::coming(at.date(), now.date())
         }),
+        Column::Folder => item.is_gathered().then(|| before(&item.key, common)),
+        // Nothing but the order says it.
+        Column::Best => None,
     }
 }
 
@@ -83,6 +90,32 @@ pub fn kind(item: &Item, common: &Common) -> Text {
     }
 }
 
+/// A day by its date, also when it is today or yesterday: within a sentence
+/// those words would not read right.
+#[must_use]
+pub fn plain_day(day: Date, today: Date) -> Text {
+    if day.year() == today.year() {
+        format::long_month_day(day)
+    } else {
+        format::date(day, DateStyle::Long)
+    }
+}
+
+/// Where a file marked with `origin` came from and when, as the end of a
+/// sentence or by itself: "example.org on December 12".
+#[must_use]
+pub fn came_from(origin: &Origin, since: DateTime, now: DateTime, common: &Common) -> Text {
+    let day = plain_day(since.date(), now.date());
+    match origin {
+        Origin { host: Some(host), .. } => t!("atlas-came-host", host = &**host, day = day),
+        Origin { app: Some(app), .. } => {
+            let name = common.apps().by_id(app).map_or(&**app, |app| &app.name);
+            t!("atlas-came-app", app = name, day = day)
+        }
+        _ => t!("atlas-came-network", day = day),
+    }
+}
+
 /// The size of `item`; of a folder what was counted so far.
 fn size(item: &Item, common: &Common) -> Option<Text> {
     let bytes = item.size()?;
@@ -98,7 +131,7 @@ fn ending(item: &Item) -> Option<Text> {
 }
 
 /// The folder that something in the Trash was in, with those it is in from
-/// the home or the drive on: "Pictures / Walks".
+/// the home or the drive on: "Pictures › Walks".
 fn before(from: &str, common: &Common) -> Text {
     let Some((above, _)) = split(from) else { return none() };
     let steps = common.places().steps(above);
@@ -148,8 +181,8 @@ mod tests {
         let home = Scratch::new();
         let common = home.common();
         let was_in = |path: &str| said(&before(path, &common));
-        assert_eq!(was_in(&home.path("pictures/Walks/duke.jpg")), "Pictures / Walks");
-        assert_eq!(was_in("/volumes/SANDISK/Camera/lake.jpg"), "SANDISK / Camera");
+        assert_eq!(was_in(&home.path("pictures/Walks/duke.jpg")), "Pictures › Walks");
+        assert_eq!(was_in("/volumes/SANDISK/Camera/lake.jpg"), "SANDISK › Camera");
         assert_eq!(was_in(&home.path("list.txt")), said(&common.places().words(&home.path(""))));
         assert_eq!(was_in("no path"), "");
     }

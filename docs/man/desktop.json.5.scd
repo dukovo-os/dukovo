@@ -60,7 +60,12 @@ Each is one JSON object, which has no comments:
     "arrange": false,
     "sort": "none",
     "one_press": false,
-    "screens": "main"
+    "screens": "main",
+    "files": true,
+    "home": false,
+    "computer": false,
+    "trash": true,
+    "drives": false
   },
   "wallpaper": {
     "picture": "twilight",
@@ -242,7 +247,9 @@ The menu that the Super button and the Super key open.
 
 *super_menu.show_pinned*, *super_menu.show_recent*, *super_menu.show_all*
 	Whether it shows what is pinned, what was used last, and the list
-	of all apps: each *true* or *false*. *true* as built.
+	of all apps: each *true* or *false*. *true* as built. With
+	*show_recent* *false*, the menus of apps' buttons on the taskbar show no
+	files either, and *docd*(8) keeps no list of those used last.
 
 *super_menu.show_person*
 	Whether it shows the person's picture and name: *true* or *false*.
@@ -305,15 +312,36 @@ The icons that stand on the desktop, under the windows (*desktop*(1),
 	whatever their *at*. *false* as built.
 
 *icons.sort*
-	The order that was chosen last: *"none"*, *"name"* or *"kind"*. An
-	order is made once, when it is chosen. *"none"* as built.
+	The order that was chosen last: *"none"*, *"name"*, *"changed"*,
+	*"kind"* or *"size"*. An order is made once, when it is chosen: the
+	apps go by it first, then the files of the Desktop folder. An app has
+	no size and no time, so these two leave the apps by name. *"none"* as
+	built, which has files by name.
 
 *icons.one_press*
-	Whether one press opens an icon, in place of two. *false* as built.
+	Whether one press opens an icon, and a file in *atlas*(1), in place of
+	two. *false* as built.
 
 *icons.screens*
 	The screens that show the icons: *"main"*, the main screen alone, or
 	*"all"*. *"main"* as built.
+
+*icons.files*
+	Whether what is in the person's Desktop folder stands among the
+	icons, each in the next free place. When there are more files than
+	places, the last place opens the folder. *true* as built.
+
+*icons.home*, *icons.computer*, *icons.trash*
+	Whether the home folder, the drives and phones of this computer, and
+	the Trash each have an icon. *true* for the Trash as built, and
+	*false* for the two others.
+
+*icons.drives*
+	Whether each drive that is plugged in has an icon while it is there.
+	*false* as built.
+
+Where these icons stand is not kept here: a file's place goes by its name,
+and is in *~/.local/state/desktopd/icons.json*.
 
 # WALLPAPER
 
@@ -447,8 +475,9 @@ its program ends, whatever is here.
 	(*Shut down or sign out*) and *"desktop"*.
 
 	*"app"*, the menu of an app in the Super menu and on its button of
-	the taskbar: *"open"*, *"new-window"*, *"run-as-administrator"*,
-	*"tasks"* (all of the app's own), *"pin-menu"*, *"pin-taskbar"*,
+	the taskbar: *"recent"* (the files it had last, on its button alone),
+	*"open"*, *"new-window"*, *"run-as-administrator"*, *"tasks"* (all of
+	the app's own), *"pin-menu"*, *"pin-taskbar"*,
 	*"on-desktop"*, *"start-at-sign-in"*, *"details"*, *"uninstall"*, *"change"*,
 	*"remove"* and *"close"*.
 
@@ -466,23 +495,29 @@ its program ends, whatever is here.
 	too. Their row of pictures has *"cut"*, *"copy"*, *"rename"* and
 	*"trash"*.
 
-	*"file"* and *"folder"*: those four, *"open"*, *"open-in-tab"*,
-	*"open-in-window"*, *"open-beside"*, *"open-in-terminal"*,
-	*"show-target"* and *"point-elsewhere"* (of a link), *"paste-into"*,
-	*"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
+	*"file"* and *"folder"*: those four, *"extract-here"* and
+	*"extract-to"* (of an archive), *"open"*, *"open-with"* and
+	*"install"* (of a file), *"open-in-tab"*, *"open-in-window"*,
+	*"open-beside"*, *"open-in-terminal"*, *"preview"*, *"wallpaper"*
+	(*Set as wallpaper*, of a picture), *"show-target"* and
+	*"point-elsewhere"* (of a link), *"paste-into"*, *"copy-path"*,
+	*"compress"*, *"add-favorite"*, *"remove-favorite"*,
+	*"previous-versions"* and *"more"*.
 
-	*"program"*: those four, *"run"*, *"open-in-terminal"*,
-	*"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
+	*"program"*: those four, *"run"*, *"open-with"*, *"open-in-terminal"*,
+	*"preview"*, *"copy-path"*, *"compress"*, *"add-favorite"*,
+	*"remove-favorite"*, *"previous-versions"* and *"more"*.
 
-	*"several-files"*: those four, *"open"*, *"new-folder-with-these"*,
-	*"copy-path"* and *"more"*.
+	*"several-files"*: those four, *"open"*, *"open-with"*,
+	*"preview"*, *"extract-here"*, *"extract-to"*, *"compress"*,
+	*"new-folder-with-these"*, *"copy-path"* and *"more"*.
 
 	*"drive"*: *"open"*, *"open-in-tab"*, *"open-in-window"*, *"eject"*,
 	*"rename-drive"* and *"what-uses-space"*.
 
 	*"folder-empty-part"*: *"view"*, *"sort"*, *"group"*, *"new"*,
-	*"paste"*, *"paste-link"*, *"undo"*, *"select-all"* and
-	*"open-in-terminal"*.
+	*"paste"*, *"paste-link"*, *"undo"*, *"select-all"*,
+	*"open-in-terminal"* and *"previous-versions"*.
 
 # KEYS THE SYSTEM FIXES
 

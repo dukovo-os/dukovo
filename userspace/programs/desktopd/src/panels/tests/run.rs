@@ -414,6 +414,8 @@ fn removed() -> Stage {
     assert!(on_the_desktop(&mut stage));
     stage.menu();
     stage.app.type_text("backup");
+    // The last line of what can be done with it is below the edge.
+    stage.app.scroll(Role::Button, "Open", dukui::layout::Vector::new(0.0, 60.0));
     stage.app.click(Role::Button, "Remove");
     stage.app.settle();
     stage

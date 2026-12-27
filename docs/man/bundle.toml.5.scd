@@ -126,6 +126,14 @@ for an app built in the tree.
 	not one of them. A bundle of the kind *files* needs one with a file in
 	it, or skills.
 
+*opens* = _list_
+	The kinds of files and links the app opens, as *manifest.json*(5)
+	writes *entries.opens*. See FILES THE APP OPENS.
+
+*types* = _list_
+	The kinds of files the app brings that the system does not know, as
+	*manifest.json*(5) writes *entries.types*.
+
 *actions* = _table_
 	What the app offers AI clients that no command says: its
 	*description* for the card that grants it, its *kinds* and the
@@ -169,6 +177,27 @@ network.listen = { why = "Shares a page.", ports = [8080] }
 
 An app of windows is given *display* without asking for it. Adding a
 permission in a new version asks the person again at the update.
+
+# FILES THE APP OPENS
+
+An app that says what it opens is there under *Open with*, and a person can
+have it open such files always. It asks for no permission by that: it is
+handed the files that a person opens with it, and no others.
+
+```
+[[opens]]
+types = ["text/markdown", "text/plain"]
+role = "edit"
+
+[[opens]]
+types = ["application/vnd.example.notebook"]
+role = "edit"
+
+[[types]]
+type = "application/vnd.example.notebook"
+words = "Notebook"
+endings = ["notebook"]
+```
 
 # PUBLISHING
 

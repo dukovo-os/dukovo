@@ -5,7 +5,7 @@ docd(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-docd - a person's file service
+docd - a person's file service, for their programs and apps
 
 # SYNOPSIS
 
@@ -28,6 +28,56 @@ them. Jobs on different disks run side by side. Of those that share a disk the
 one asked for first goes first; another begins at once all the same and is
 paused after a second, so that a small job never waits for a large one. 32
 run at once at the most.
+
+docd starts *findd*(8) too, which finds files for the person's programs, and
+starts it again when it ended.
+
+# FILES IN THE HANDS OF APPS
+
+An app in a sandbox comes to docd by a socket of its own,
+_/system/live/authd/files/NUMBER/apps_, the only one in its view. docd learns
+from the kernel and *bundled*(8) which app it is, and answers it about nothing
+but what the person put into its hands (ADR 1221): what they chose for it in
+Atlas's chooser, opened with it, or dropped or pasted there.
+
+It finds such a file at _/documents/7/NAME_, where 7 is a number that is that
+app's alone, and reads and saves it there as any other file (ADR 1225). A new
+version of a file is put in place of the old one whole, with the old one's
+rights and where it came from. An app that may only read gets an error when it
+writes. A folder that was handed over is there with all in it, but for links
+that lead out of it and for what programs keep in the person's home, such as
+_~/.ssh_. What the desktop runs or goes by, such as its settings, can be read
+there but not changed.
+
+What an app has in its hands it keeps, over restarts too, until the person takes
+it back in *settings*(1), on the page *Default apps*. That works at once,
+but for what the app has open to read. At most 1,000 files and folders are kept
+for each app, and the one that was used longest ago goes first.
+
+Files on their way from one program to another, by a drag or the clipboard, go
+by a ticket: a word that nobody can guess, good for one use within 30 seconds
+(ADR 1227).
+
+# FILES USED LAST
+
+docd notes which files were opened or saved, by whichever program, at most
+1,000. The menu of an app's button on the taskbar shows its last ones. The list
+stays on this computer. With *super_menu.show_recent* of *desktop.json*(5)
+*false* docd notes nothing and forgets what it noted.
+
+# SMALL PICTURES AND PREVIEWS
+
+docd hands out small pictures of files, and what a preview shows of one. It
+reads no file's inside itself: *file-worker*(8) does, a process for each file
+that can reach nothing else (ADR 1229). As many run at once as the machine has
+processors, but from two to eight, and at most half of them for files on another
+computer. A file nobody looks at any more is not read.
+
+The pictures of files on the drive that holds the system are kept in
+_/system/state/files/NUMBER/pictures_, at most 512 MB, and the ones that were not
+used for the longest time go first. *pictures* of *files.json*(5) says which
+drives' files get them; *settings*(1) says how much room they take, on the page
+*Storage*, and clears them.
 
 # UNDO
 
@@ -61,6 +111,15 @@ _~/.local/state/files/jobs/_
 _~/.local/state/files/trash.json_
 	Since when each file has been in the Trash.
 
+_~/.local/state/files/handed_
+	What each app has in its hands.
+
+_~/.local/state/files/recent.json_
+	The files used last.
+
+_/system/state/files/NUMBER/pictures/_
+	The small pictures of files.
+
 # EXIT STATUS
 
 0 when authd told it to end, 1 when it cannot serve, with the reason in the
@@ -68,4 +127,5 @@ log, and 2 for a mistake in the command line.
 
 # SEE ALSO
 
-*file-job*(8), *files.json*(5), *authd*(8), *timed*(8)
+*atlas*(1), *open*(1), *file-job*(8), *file-worker*(8), *findd*(8),
+*files.json*(5), *authd*(8), *bundled*(8), *timed*(8)

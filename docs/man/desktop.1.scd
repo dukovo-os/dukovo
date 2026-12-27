@@ -371,7 +371,8 @@ More of them than there is room for scroll.
 At the right are the search field and:
 
 - *Pinned*: the apps the person pinned here, as tiles.
-- *Recent*: the four apps started last.
+- *Recent*: the four apps and files used last, whatever app a file was
+  opened with. *More* opens the page Recent of *atlas*(1).
 - *All apps*: a button to the list of every app, by name, with the letters
   to jump by. An app that came in the last 3 days and was not opened is
   marked *New*. *Back* returns.
@@ -389,7 +390,7 @@ and on a low one the menu takes the whole height and its panel scrolls.
 
 Typing anywhere in the Super menu searches. It looks at this computer
 only (ADR 1204): at apps and their tasks, at the titles of the open
-windows, at the pages of *settings*(1) by their titles and the words on
+windows, at files by their names and by what is in them (*findd*(8)), at the pages of *settings*(1) by their titles and the words on
 them, and at what the session does, which is *Lock*, *Switch user*,
 *Sign out*, *Sleep*, *Restart*, *Shut down*, *Dark theme*, *Do not
 disturb* and *Run*. A text such as _18\*24_ is also worked out, with
@@ -404,19 +405,30 @@ Case and accents do not matter. Results come by how they match, then by
 what the person opened after typing the same text, then by what they
 open often and lately.
 
-The best match comes first and larger, and the others stand under
-*Apps*, *Open windows*, *Settings* and *Actions*. A page of Settings is
-never the best match while an app matches as well. Buttons over the
+Files come a moment after the rest, once the typing rests. Three show, or
+five when nothing else matches, those whose name matches first. A file found
+by its text alone says what it has inside, and the others say the folder
+they are in. *All files with* what was typed opens the search in Atlas, which
+goes on through every place. Words such as _kind:picture_ narrow the files
+here as they do there (*atlas*(1)).
+
+The best match comes first and larger, and the others stand under *Apps*,
+*Open windows*, *Files*, *Settings* and *Actions*. A page of Settings or a
+file is never the best match while an app matches as well. Buttons over the
 results show one group alone when there is more than one. Where there is
-room, the chosen app is shown large beside the list, with what its right
-press offers. When nothing matches, the menu says *Nothing here is
-called that.* and offers to run the text as a command, which *Enter*
-does as the Run box would, or to run it in a terminal.
+room, the chosen app or file is shown large beside the list, with what its
+right press offers, and a folder with how much it holds. When nothing
+matches, the menu says *Nothing here is called that.* and offers to run the
+text as a command, which *Enter* does as the Run box would, or to run it in
+a terminal.
 
 # THE DESKTOP
 
 Under the windows, icons stand on the main screen, or on every screen
-(*desktop.json*(5), _icons_). At first they are Settings and Terminal.
+(*desktop.json*(5), _icons_). At first they are the Trash, Settings and
+Terminal, and what is in the person's Desktop folder. Computer, Home and the
+drives that are plugged in stand there too where *settings*(1), page _Desktop_,
+says so.
 An icon is a picture over its name, in a cell of a grid that fills from
 the top corner where reading starts, down and then across. A name over a
 bright part of the wallpaper has a dark shade behind it.
@@ -428,7 +440,18 @@ touches, and a press on an empty place chooses nothing. What is chosen
 shows fainter while a window has the keyboard. A dragged icon takes the
 other chosen ones with it, and *Esc* puts them back. An app is dragged
 from the Super menu or the taskbar to where it is to stand, and an icon
-dragged onto the taskbar is pinned there.
+of an app dragged onto the taskbar is pinned there.
+
+The files of the Desktop folder are files as in Atlas (*atlas*(1)): what is done
+to them is *docd*(8)'s work, and *Ctrl+Z* undoes it. Each stands in the next
+free place when it comes, and keeps its place through a new name. They are
+dragged and pasted between the desktop, Atlas and the windows of apps. A file
+dropped on an app's icon, or on its button on the taskbar, opens with that app; on
+a folder or a drive it goes there, and on the Trash into it. When not all fit,
+the last place says how many more there are, and opens the folder. A drag that
+rests on a button of the taskbar for 600 ms brings the app's window to the
+front, or shows the previews of several, and one that rests on a preview brings
+that window.
 
 *Super+D* gives the desktop of the screen the keyboard. The arrows move
 by the grid, *Home* and *End* go to the first and last icon, and typed
@@ -438,7 +461,8 @@ or lets go the one with the keyboard, and *Ctrl+A* chooses all. *Alt* with
 an arrow moves that icon, with the other chosen ones if it is chosen, one
 place at a time. *Enter* opens, *F2* types a new name in place, which *Enter*
 keeps and *Esc* leaves, an empty one giving the app's own back. *Delete*
-takes the chosen icons off the desktop, and the app stays installed;
+moves chosen files to the Trash and
+takes the other chosen icons off the desktop, where the app stays installed;
 for 10 seconds a line offers *Undo*, as *Ctrl+Z* does. *Alt+Enter* shows
 *App details*. A screen without icons hands *Super+D*'s keyboard to the one
 that has them.
@@ -467,6 +491,9 @@ keyboard, shows a menu. A line that cannot be done is left out.
   Trash...*, under *Tasks*; and *New window* with the other lines of a
   button. The favorites are the sidebar's of its windows
   (*files.json*(5)).
+- The button of an app that opens files: the last files that it had, under
+  *Recent*, each with *Remove from this list* in a menu of its own, unless
+  _super_menu.show_recent_ of *desktop.json*(5) is *false*.
 - An empty part of the taskbar: *See every window*; *Show the desktop*;
   *Arrange the windows*, with the layouts that suit the screen
   (*SNAPPING*). One lays the windows that show there into its zones, the
@@ -502,7 +529,10 @@ keyboard, shows a menu. A line that cannot be done is left out.
   the pins, and *Add to* or *Remove from the desktop*; *Remove it...*;
   *Close window*.
 - An app in *Recent*: *Open*, *Pin to Super menu*, *Remove from this
-  list*, *Clear the list*.
+  list*, *Clear the list*, which clears the files too.
+- A file in *Recent* or found by a search: *Open its folder*, and what its
+  right press offers in Atlas but for what makes a file beside it. *Move to
+  the Trash* leaves the menu open, with *Undo*.
 - A place: *Open*, for a folder *Open in Terminal*, *Remove from Super
   menu*, *Choose places...*.
 - An empty part of the Super menu: whether to show *Pinned*, *Recent* and
@@ -512,11 +542,14 @@ keyboard, shows a menu. A line that cannot be done is left out.
 - An icon on the desktop: *Open*; *Run as administrator*; its tasks;
   *Pin to* or *Unpin from* the taskbar and the Super menu; *Rename*;
   *Remove from the desktop*; *App details*. With several chosen: *Open*,
-  the pins, and *Remove from the desktop*.
+  the pins, and *Remove from the desktop*. A file has the menu that it has in
+  Atlas, and so has a drive. The Trash has *Open*, *Empty the Trash...* and
+  *Remove from the desktop*.
 - The empty desktop: *View*, with *Large icons*, *Medium icons*, *Small
   icons*, *Line up on a grid*, *Arrange by itself* and *Show icons on the
-  desktop*; *Sort by*, with *Name* and *Kind*; *New*, with *App or
-  program...*; *Open in Terminal*; *Change wallpaper...*, *Display
+  desktop*; *Sort by*, with *Name*, *Date changed*, *Kind* and *Size*; *New*,
+  with *Folder*, the templates and *App or program...*; *Paste*; *Undo*;
+  *Open in Terminal*; *Change wallpaper...*, *Display
   settings*, *Desktop settings*.
 
 *Edit this menu* is the last line of the menus of the Super button, of an

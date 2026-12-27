@@ -30,11 +30,14 @@ use std::sync::Arc;
 
 pub use stack::drag_stack;
 
+use dukui_platform::{DropEffect, Offer};
+
 use crate::clipboard::ClipboardData;
 pub use crate::clipboard::{DataKind, OwnKind};
 use crate::collection::Place;
 use crate::command::{AnyCommand, Route};
 use crate::element::{Act, Element, Node};
+use crate::file::service::Service;
 use crate::key::ElementKey;
 use crate::layout::{Axis, Point, Rect};
 use crate::{CommandArg, Commands, Component, FileRef, Text, Uses};
@@ -54,13 +57,41 @@ impl DropOperation {
     /// Every operation, in the order a drop without modifiers prefers.
     pub(crate) const ALL: [DropOperation; 3] =
         [DropOperation::Move, DropOperation::Copy, DropOperation::Link];
+
+    /// The operation as the window server has it.
+    pub(crate) fn effect(self) -> DropEffect {
+        match self {
+            DropOperation::Copy => DropEffect::Copy,
+            DropOperation::Move => DropEffect::Move,
+            DropOperation::Link => DropEffect::Link,
+        }
+    }
+
+    /// What the window server says that a drop does.
+    pub(crate) fn of(effect: DropEffect) -> DropOperation {
+        match effect {
+            DropEffect::Copy => DropOperation::Copy,
+            DropEffect::Move => DropOperation::Move,
+            DropEffect::Link => DropOperation::Link,
+        }
+    }
 }
 
 /// A value of the app's own that a drag carries.
 type OwnValue = Arc<dyn Any + Send + Sync>;
 
 /// Bytes a drag offers that a task makes only once a drop takes them.
-type LaterTask = Box<dyn FnOnce() -> io::Result<ClipboardData> + Send>;
+type LaterTask = Box<dyn FnOnce(&Wanted) -> io::Result<ClipboardData> + Send>;
+
+/// What a drop takes of the data that is made for it.
+pub(crate) struct Wanted {
+    pub(crate) kinds: Vec<DataKind>,
+    /// Whether the person let files be changed too, by holding Alt.
+    pub(crate) change: bool,
+}
+
+/// Tells the program that the drag came from how it ended.
+type Teller = Box<dyn FnOnce(Option<DropOperation>)>;
 
 /// The command `on_done` makes for the source.
 type DoneMaker = Box<dyn FnOnce(Option<DropOperation>) -> Box<dyn AnyCommand>>;
@@ -76,6 +107,8 @@ pub struct DragData {
     operations: Vec<DropOperation>,
     count: Option<usize>,
     on_done: Option<DoneMaker>,
+    /// What another program that the drag came from is told.
+    tell: Option<Teller>,
 }
 
 impl DragData {
@@ -87,7 +120,23 @@ impl DragData {
             operations: DropOperation::ALL.to_vec(),
             count: None,
             on_done: None,
+            tell: None,
         }
+    }
+
+    /// What another program drags: `kinds`, which `read` reads once they
+    /// were dropped, with the `operations` that it allows. It hears how the
+    /// drag ended through `tell`.
+    pub(crate) fn brought(
+        (kinds, operations): (Vec<DataKind>, Vec<DropOperation>),
+        read: impl FnOnce(&Wanted) -> io::Result<ClipboardData> + Send + 'static,
+        tell: impl FnOnce(Option<DropOperation>) + 'static,
+    ) -> DragData {
+        let mut data = DragData::of(None);
+        data.later = Some((kinds, Box::new(read)));
+        data.operations = operations;
+        data.tell = Some(Box::new(tell));
+        data
     }
 
     /// Nothing that a target takes: rows on their way to another place in
@@ -132,6 +181,14 @@ impl DragData {
         DragData::of(Some(ClipboardData::files(files))).count(count)
     }
 
+    /// Marks files as being on the computer's main disk, all of them, so
+    /// that a target in another program can say beforehand whether a drop
+    /// moves them: [`DropOffer::kinds`] has [`DataKind::MainDisk`] then.
+    #[must_use]
+    pub fn on_main_disk(self) -> DragData {
+        self.and(DragData::of(Some(ClipboardData::mark(DataKind::MainDisk))))
+    }
+
     /// A value of the app's own, any [`CommandArg`], such as the keys of
     /// the messages dragged: a target lists `DataKind::own::<T>()` among
     /// its kinds and reads it with [`DropData::own`]. It never leaves the
@@ -146,14 +203,15 @@ impl DragData {
     /// Offers `kinds` whose bytes `task` makes on the blocking pool only
     /// once a target takes one of them, as a file that must be downloaded
     /// or exported first: a drag that is canceled makes nothing. An error
-    /// fails the drop, which the reader and the log say.
+    /// fails the drop, which the reader and the log say. Another app is not
+    /// offered them.
     #[must_use]
     pub fn later(
         kinds: &[DataKind],
         task: impl FnOnce() -> io::Result<ClipboardData> + Send + 'static,
     ) -> DragData {
         let mut data = DragData::of(None);
-        data.later = Some((kinds.to_vec(), Box::new(task)));
+        data.later = Some((kinds.to_vec(), Box::new(move |_: &Wanted| task())));
         data
     }
 
@@ -178,6 +236,7 @@ impl DragData {
         self.operations.retain(|operation| other.operations.contains(operation));
         self.count = self.count.or(other.count);
         self.on_done = self.on_done.or(other.on_done);
+        self.tell = self.tell.or(other.tell);
         self
     }
 
@@ -199,7 +258,9 @@ impl DragData {
     /// Sends the source the command `make` builds when the drag ends: with
     /// the operation the target performed, or `None` when nothing was
     /// dropped, so a move removes its originals once, and only once, they
-    /// have arrived. `C` is the source component's command.
+    /// have arrived. Files dropped on another app always end as a copy:
+    /// what moves them there took them away itself. `C` is the source
+    /// component's command.
     #[must_use]
     pub fn on_done<C: Commands>(
         mut self,
@@ -207,6 +268,12 @@ impl DragData {
     ) -> DragData {
         self.on_done = Some(Box::new(move |operation| Box::new(make(operation))));
         self
+    }
+
+    /// What other programs can read of it, files through `service` too if
+    /// there is one: neither the app's own values nor what is made later.
+    pub(crate) fn offer(&self, service: Option<&Arc<Service>>) -> Offer {
+        self.shared.as_ref().map_or_default(|shared| shared.offer_through(service, true))
     }
 
     /// The kinds offered, in the order given.
@@ -238,15 +305,19 @@ impl DragData {
     /// A drag that holds only this one's `on_done`, taken from it: what is
     /// left to tell the source once its data was served.
     pub(crate) fn take_done_alone(&mut self) -> DragData {
-        DragData { on_done: self.on_done.take(), ..DragData::of(None) }
+        let (on_done, tell) = (self.on_done.take(), self.tell.take());
+        DragData { on_done, tell, ..DragData::of(None) }
     }
 
     /// The command the source is sent when the drag ends with `operation`;
-    /// taken, so it is sent once.
+    /// taken, so it is sent once. Another program is told of it here.
     pub(crate) fn take_done(
         &mut self,
         operation: Option<DropOperation>,
     ) -> Option<Box<dyn AnyCommand>> {
+        if let Some(tell) = self.tell.take() {
+            tell(operation);
+        }
         self.on_done.take().map(|make| make(operation))
     }
 
@@ -296,6 +367,7 @@ impl DragData {
             place: landed.place,
             operation: landed.operation,
             point: landed.point,
+            in_window: landed.in_window,
             asks: landed.asks,
             shared,
             own,
@@ -318,6 +390,8 @@ pub(crate) struct Landed {
     pub(crate) place: PlaceAny,
     pub(crate) operation: DropOperation,
     pub(crate) point: Point,
+    /// The same point, from the window's corner.
+    pub(crate) in_window: Point,
     /// Whether the person is to be asked what the drop does.
     pub(crate) asks: bool,
 }
@@ -463,6 +537,7 @@ pub struct DropData {
     place: PlaceAny,
     operation: DropOperation,
     point: Point,
+    in_window: Point,
     asks: bool,
     shared: Option<ClipboardData>,
     own: Vec<(DataKind, OwnValue)>,
@@ -495,11 +570,16 @@ impl DropData {
         self.point
     }
 
+    /// Where in the window it was dropped.
+    pub(crate) fn in_window(&self) -> Point {
+        self.in_window
+    }
+
     /// Whether the person is to be asked what the drop does: they dragged
     /// with the secondary button (`.drag_with_secondary`), so the target
-    /// opens a menu at [`DropData::point`] with what it can do, as "Copy
-    /// here" and "Move here", and does what is chosen. The operation is
-    /// then the one a drag with the primary button would have done.
+    /// opens a menu there, with [`Cx::show_drop_menu`](crate::Cx::show_drop_menu),
+    /// that has what it can do, as "Copy here" and "Move here", and does
+    /// what is chosen. The operation is then the one a drag with the primary button would have done.
     #[must_use]
     pub fn asks(&self) -> bool {
         self.asks
@@ -675,6 +755,19 @@ impl DropSpec {
     }
 }
 
+/// What a press of the secondary button may begin a drag of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Secondary {
+    /// Nothing.
+    #[default]
+    Nothing,
+    /// The row under it: beside the rows the press does what it does
+    /// elsewhere.
+    Row,
+    /// The element, wherever it is pressed.
+    Whole,
+}
+
 /// An element's drag and drop modifiers.
 #[derive(Clone, Default)]
 pub(crate) struct Dragging {
@@ -683,8 +776,8 @@ pub(crate) struct Dragging {
     /// lets the person put them in another order: nothing, where it has no
     /// `source` that says more.
     pub(crate) reorder: Option<Rc<dyn DragSource>>,
-    /// Whether the secondary button drags as well, for a drop that asks.
-    pub(crate) secondary: bool,
+    /// What the secondary button drags as well, for a drop that asks.
+    pub(crate) secondary: Secondary,
     pub(crate) drop: Option<DropSpec>,
     /// The operations the target supports; all three when not given.
     pub(crate) operations: Option<Vec<DropOperation>>,
@@ -694,6 +787,8 @@ pub(crate) struct Dragging {
     /// What a rest of the pointer over the element sends while a drag is
     /// over it.
     pub(crate) spring: Option<SpringSpec>,
+    /// The kinds of data that `spring` is for; any if there are none.
+    pub(crate) springs_for: Vec<DataKind>,
     /// What is said under what is dragged of a drop here.
     pub(crate) words: Option<Rc<dyn WordsSource>>,
     /// The way that a press has to move more along than along the other for
@@ -742,6 +837,7 @@ impl PartialEq for Dragging {
             && self.accepts.is_some() == other.accepts.is_some()
             && self.preview.is_some() == other.preview.is_some()
             && self.spring.is_some() == other.spring.is_some()
+            && self.springs_for == other.springs_for
             && self.words.is_some() == other.words.is_some()
     }
 }
@@ -852,6 +948,16 @@ where
     let make: SpringMaker = Rc::new(move || Rc::new(make()));
     let spec = SpringSpec { make, route: C::route() };
     dragging(element, |dragging| dragging.spring = Some(spec))
+}
+
+/// `.springs_for(kinds)`.
+pub(crate) fn springs_for<C>(element: Element<C>, kinds: &[DataKind]) -> Element<C> {
+    dragging(element, |dragging| dragging.springs_for = kinds.to_vec())
+}
+
+/// `.drag_with_secondary()`.
+pub(crate) fn with_secondary<C>(element: Element<C>) -> Element<C> {
+    dragging(element, |dragging| dragging.secondary = Secondary::Whole)
 }
 
 /// `element` as `.spring_loaded` makes it, for a control that has its

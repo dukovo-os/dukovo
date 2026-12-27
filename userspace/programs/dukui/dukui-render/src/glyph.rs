@@ -320,6 +320,30 @@ impl GlyphRun {
         self.one_position = true;
         self
     }
+
+    /// The run cut where `key` changes from one glyph to the next: each
+    /// piece with the key of its glyphs, in the run's order.
+    #[must_use]
+    pub fn cut_by<K: PartialEq>(&self, key: impl Fn(&Glyph) -> K) -> Vec<(K, GlyphRun)> {
+        let mut pieces: Vec<(K, GlyphRun)> = Vec::new();
+        for glyph in &self.glyphs {
+            let its = key(glyph);
+            match pieces.last_mut() {
+                Some((last, piece)) if *last == its => piece.glyphs.push(*glyph),
+                _ => {
+                    let piece = GlyphRun {
+                        font: self.font.clone(),
+                        size: self.size,
+                        coords: Arc::clone(&self.coords),
+                        glyphs: vec![*glyph],
+                        one_position: self.one_position,
+                    };
+                    pieces.push((its, piece));
+                }
+            }
+        }
+        pieces
+    }
 }
 
 /// A run as the scene keeps it, in device pixels.

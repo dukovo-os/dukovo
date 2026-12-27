@@ -306,6 +306,23 @@ fn escape_lets_go_of_a_frame_and_then_of_what_is_chosen() {
 }
 
 #[test]
+fn space_is_the_windows_where_the_collection_leaves_it() {
+    for shape in [Shape::List, Shape::Table, Shape::Grid] {
+        let mut app = files(8, shape, framed().leaves_space(true));
+        app.click(role_in(shape), "File 2");
+        app.press("Space");
+        assert_eq!(seen().chosen, [2], "{shape:?}");
+        app.press("Ctrl+Space");
+        assert!(seen().chosen.is_empty(), "{shape:?}");
+        drop(app);
+        let mut app = files(8, shape, framed());
+        app.click(role_in(shape), "File 2");
+        app.press("Space");
+        assert!(seen().chosen.is_empty(), "{shape:?}");
+    }
+}
+
+#[test]
 fn a_frame_past_the_edge_scrolls_and_chooses_what_comes() {
     let mut app = files(1_000, Shape::List, framed());
     let [_, two, ..] = place(&mut app, Shape::List, 2);

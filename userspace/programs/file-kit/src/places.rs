@@ -9,10 +9,14 @@
 //! in the person's language; the path stays what it is, and the address
 //! bar's field shows it so.
 
-use dukui::{Text, t};
-use file_work::is_in;
+use std::sync::Arc;
 
+use dukui::{Text, t};
+use file_work::{is_in, join};
+
+use crate::earlier::Was;
 use crate::names;
+use crate::search::Search;
 
 /// Where drives are attached.
 pub(crate) const VOLUMES: &str = "/volumes";
@@ -31,6 +35,43 @@ pub enum Where {
     Computer,
     /// In the Trash.
     Trash,
+    /// At the files that were opened or saved lately.
+    Recent,
+    /// At the files that this finds.
+    Search(Arc<Search>),
+    /// In a folder as it was at a moment, in which nothing can be changed.
+    Earlier(Was),
+}
+
+impl Where {
+    /// Whether it gathers files that lie in folders of their own anywhere.
+    #[must_use]
+    pub fn gathers(&self) -> bool {
+        matches!(self, Where::Search(_) | Where::Recent)
+    }
+
+    /// Where the folder is read that this is, whoever looks at it and as of
+    /// whatever moment.
+    #[must_use]
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Where::Folder(path) | Where::Administrator(path) => Some(path),
+            Where::Earlier(was) => Some(was.path()),
+            Where::Computer | Where::Trash | Where::Recent | Where::Search(_) => None,
+        }
+    }
+
+    /// The folder called `name` in this one, as somebody looks at it who
+    /// looks at this one so.
+    #[must_use]
+    pub fn beneath(&self, name: &str) -> Option<Where> {
+        match self {
+            Where::Folder(path) => Some(Where::Folder(join(path, name))),
+            Where::Administrator(path) => Some(Where::Administrator(join(path, name))),
+            Where::Earlier(was) => Some(Where::Earlier(was.child(name))),
+            Where::Computer | Where::Trash | Where::Recent | Where::Search(_) => None,
+        }
+    }
 }
 
 /// A folder that has words of its own.
@@ -336,6 +377,12 @@ pub fn drive_of(path: &str) -> Option<&str> {
 #[must_use]
 pub fn computer() -> Text {
     t!("file-kit-place-computer")
+}
+
+/// The words for the files that were opened or saved lately.
+#[must_use]
+pub fn recent() -> Text {
+    t!("file-kit-place-recent")
 }
 
 /// The words for the Trash.

@@ -10,6 +10,8 @@ use file_work::ask::{ITEMS_MAX, OPEN_MAX, Refusal, Work};
 use file_work::plan::{Act, Item, can_lead};
 use file_work::{is_plain, split};
 
+use crate::who::Who;
+
 /// The number of a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Conn(pub u64);
@@ -32,15 +34,26 @@ pub enum Open {
     Jobs,
     /// What undo and redo would do.
     Back,
-    /// A folder is looked into, or the Trash is listed.
+    /// A folder is looked into, the Trash is listed, or something else that
+    /// a thread does.
     Looks,
+    /// The list of recent files is followed.
+    Recents,
+    /// It is the desktop, and waits for what to start.
+    Desktop,
+    /// The person chooses files for it in this chooser.
+    Chooser(u64),
+    /// It is the window of this chooser.
+    Choosing(u64),
+    /// What is in a file is read.
+    Inside,
 }
 
 /// One connection.
 #[derive(Debug)]
 pub struct Desk {
-    /// The number of the process at the other end.
-    pub program: u32,
+    /// Who is at the other end.
+    pub who: Who,
     /// Whether it said which words it speaks.
     pub greeted: bool,
     mistakes: u8,
@@ -48,9 +61,15 @@ pub struct Desk {
 }
 
 impl Desk {
-    /// The desk of the process `program`.
-    pub fn new(program: u32) -> Desk {
-        Desk { program, greeted: false, mistakes: 0, open: BTreeMap::new() }
+    /// The desk of `who`.
+    pub fn new(who: Who) -> Desk {
+        Desk { who, greeted: false, mistakes: 0, open: BTreeMap::new() }
+    }
+
+    /// The process that a prompt opens for: none for an app, which has no
+    /// work that needs one.
+    pub fn program(&self) -> u32 {
+        self.who.program().unwrap_or_default()
     }
 
     /// Takes that a line made sense, or none. Whether the connection stays.
@@ -105,6 +124,14 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
     let is_act = match &work.act {
         Act::Undo | Act::Empty | Act::Look => false,
         Act::Point(to) => can_lead(to),
+        Act::Pack(pack) => {
+            // All of them go into one archive, which takes nobody's name: a
+            // job that goes on after a power cut knows by an item that is
+            // not free that the archive is whole.
+            let to = items.first().map(|item| &item.to);
+            let goes_there = |item: &Item| item.free && Some(&item.to) == to;
+            (!pack.locked || pack.format.locks()) && items.iter().all(goes_there)
+        }
         _ => true,
     };
     let sound = is_act
@@ -126,9 +153,13 @@ fn is_sound(act: &Act, item: &Item) -> bool {
             let folder = |path| split(path).map(|(folder, _)| folder);
             to.is_some_and(|to| is_file(to) && folder(to) == folder(&item.path))
         }
-        Act::Copy | Act::Move | Act::Link | Act::MakeFolder | Act::MakeFile => {
-            to.is_some_and(is_file)
-        }
+        Act::Copy
+        | Act::Move
+        | Act::Link
+        | Act::MakeFolder
+        | Act::MakeFile
+        | Act::Pack(_)
+        | Act::Unpack(_) => to.is_some_and(is_file),
         Act::PutBack => to.is_none_or(is_file),
         _ => to.is_none(),
     }
@@ -136,18 +167,25 @@ fn is_sound(act: &Act, item: &Item) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use file_work::archive::{Format, Pack, Unpack};
     use file_work::ask::{ITEMS_MAX, Items, OPEN_MAX, Refusal, Work};
     use file_work::plan::{Act, Item, Rights};
 
     use super::{Desk, Open, check};
+    use crate::who::Who;
 
     fn work(act: Act, items: &[Item]) -> Work {
         Work { act, items: Items { items: items.to_vec(), more: false }, check: false }
     }
 
+    fn pack(format: Format, locked: bool) -> Act {
+        Act::Pack(Pack { format, locked, password: None, throw: false })
+    }
+
     #[test]
     fn work_that_makes_no_sense_is_refused() {
         let (path, to) = (Item::new("/a/b"), Item::going("/a/b", "/c/d"));
+        let free = Item { free: true, ..to.clone() };
         for (act, item) in [
             (Act::Copy, &to),
             (Act::Move, &to),
@@ -162,6 +200,9 @@ mod tests {
             (Act::MakeFolder, &Item::going("", "/a/new")),
             (Act::MakeFile, &Item::going("", "/a/new")),
             (Act::MakeFile, &to),
+            (Act::Unpack(Unpack::default()), &to),
+            (pack(Format::Zip, true), &free),
+            (pack(Format::TarZst, false), &free),
         ] {
             assert_eq!(check(&work(act.clone(), std::slice::from_ref(item))), Ok(()), "{act:?}");
         }
@@ -172,6 +213,10 @@ mod tests {
             (Act::Empty, &path),
             (Act::Look, &path),
             (Act::Copy, &path),
+            (Act::Unpack(Unpack::default()), &path),
+            (pack(Format::Zip, false), &path),
+            (pack(Format::Zip, false), &to),
+            (pack(Format::TarZst, true), &free),
             (Act::Rename, &to),
             (Act::Trash, &to),
             (Act::MakeFolder, &to),
@@ -184,13 +229,15 @@ mod tests {
             assert_eq!(check(&work), Err(Refusal::Words), "{act:?} {item:?}");
         }
         assert_eq!(check(&work(Act::Trash, &[])), Err(Refusal::Words));
+        let apart = [free.clone(), Item { free: true, ..Item::going("/a/e", "/c/e") }];
+        assert_eq!(check(&work(pack(Format::Zip, false), &apart)), Err(Refusal::Words));
         let many = vec![path; ITEMS_MAX + 1];
         assert_eq!(check(&work(Act::Trash, &many)), Err(Refusal::TooLong));
     }
 
     #[test]
     fn a_program_has_so_many_requests_and_mistakes() {
-        let mut desk = Desk::new(1);
+        let mut desk = Desk::new(Who::Person(1));
         for id in 0..OPEN_MAX as u32 {
             assert_eq!(desk.open(id, Open::Jobs), Ok(()));
         }

@@ -89,6 +89,10 @@ pub struct Computer {
     pub authd: PathBuf,
     /// The socket of the person's docd(8), which has the Trash.
     pub docd: PathBuf,
+    /// The socket of the person's findd(8), which keeps the index of files.
+    pub findd: PathBuf,
+    /// The snap.toml(5) of the system.
+    pub snap: PathBuf,
 }
 
 impl Computer {
@@ -121,6 +125,8 @@ impl Computer {
             drives: Source::of_the_system(person),
             authd: accounts::SOCKET.into(),
             docd: file_work::allow::socket(person).into(),
+            findd: finding::client::socket(person),
+            snap: file_versions::SETTINGS.into(),
         }
     }
 
@@ -169,6 +175,8 @@ impl Computer {
             },
             authd: at("authd"),
             docd: at("docd"),
+            findd: at("findd"),
+            snap: at("snap.toml"),
         }
     }
 }

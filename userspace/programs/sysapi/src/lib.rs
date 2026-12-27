@@ -36,6 +36,8 @@ mod elsewhere;
 
 pub mod alloc_count;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod alloc_limit;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod clock;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod deadline;
@@ -84,6 +86,8 @@ pub mod signal;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod space;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod subvolume;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod system;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod terminal;
@@ -95,6 +99,8 @@ pub mod time;
 pub mod users;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod volatile;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod walls;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod watch;
 

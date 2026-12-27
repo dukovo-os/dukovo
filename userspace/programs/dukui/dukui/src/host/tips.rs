@@ -127,7 +127,8 @@ impl WindowHost {
     /// The tip the element at `path` has: the one it was given, or the
     /// tooltip of the command it is placed with.
     fn tip_of(&self, path: &[usize]) -> Option<Tip> {
-        self.tip_given(path).or_else(|| self.command_tip(self.tipped_command(path)?))
+        self.tip_given(path)
+            .or_else(|| self.command_tip(self.tipped_command(path)?, self.shows_label(path)))
     }
 
     /// The tip the element at `path` was given: its hover card, or its
@@ -158,6 +159,15 @@ impl WindowHost {
         kind.command().filter(|_| tipped.contains(&kind.name()))
     }
 
+    /// Whether the element at `path` shows its command's label itself.
+    fn shows_label(&self, path: &[usize]) -> bool {
+        let node = self.view.as_ref().and_then(|view| node_at(view, path));
+        node.is_some_and(|node| match &node.kind {
+            Kind::Widget(kind) => kind.shows_label() && node.children.is_empty(),
+            _ => false,
+        })
+    }
+
     /// Whether the app says all of `words` in the tip of the element at
     /// `path`, or of the nearest around it that has one. A button's tip
     /// repeats its label where the app says nothing there: that helps nobody
@@ -184,15 +194,21 @@ impl WindowHost {
     }
 
     /// What a control placed with `act` says: its command's tooltip, or its
-    /// label, and its first shortcut.
-    fn command_tip(&self, act: &Act) -> Option<Tip> {
+    /// label, and its first shortcut. Where the control `shows` the label, a
+    /// tip that has no more to say than that does not come.
+    fn command_tip(&self, act: &Act, shows: bool) -> Option<Tip> {
         let command = &*act.command;
         if command.attributes().internal || command.message().is_none() {
             return None;
         }
         let env = self.tree.env();
-        let words = env.command_attribute(command, "tooltip").unwrap_or_else(|| env.label(command));
-        Some(Tip::Words(match env.keymap.first(command) {
+        let more = env.command_attribute(command, "tooltip");
+        let keys = env.keymap.first(command);
+        if shows && more.is_none() && keys.is_none() {
+            return None;
+        }
+        let words = more.unwrap_or_else(|| env.label(command));
+        Some(Tip::Words(match keys {
             Some(keys) => format!("{words} ({})", keymap::spelled(&keys)),
             None => words,
         }))

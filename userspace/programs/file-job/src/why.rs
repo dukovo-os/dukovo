@@ -17,6 +17,8 @@ pub fn why(error: &io::Error) -> Why {
     let Some(number) = error.raw_os_error() else {
         return match error.kind() {
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Why::Full,
+            // A name with a zero in it never gets to the kernel.
+            io::ErrorKind::InvalidInput => Why::Name,
             _ => Why::Other(error.to_string()),
         };
     };
@@ -94,6 +96,7 @@ mod tests {
         assert_eq!(why(&error(libc::EDQUOT)), Why::Full);
         assert_eq!(why(&error(libc::ENXIO)), Why::DriveGone);
         assert_eq!(why(&std::io::Error::other("odd")), Why::Other("odd".into()));
+        assert_eq!(why(&std::io::ErrorKind::InvalidInput.into()), Why::Name);
         assert_eq!(why(&because(Why::NoLinks)), Why::NoLinks);
         assert!(is_unsupported(&error(libc::EXDEV)));
         assert!(!is_unsupported(&error(libc::EIO)));

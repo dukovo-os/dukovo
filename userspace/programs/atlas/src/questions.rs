@@ -9,24 +9,31 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use dukui::clipboard::ClipboardData;
 use dukui::format;
 use dukui::prelude::*;
 use file_kit::drives::Drive;
+use file_kit::earlier::Copies;
 use file_kit::kinds::Kind;
 use file_kit::list::{Folder, Item};
 use file_kit::names::{self, Name};
+use file_kit::places::Where;
 use file_kit::work::words;
+use file_work::apps::With;
+use file_work::archive::Trouble;
 use file_work::ask::{End, Row};
 use file_work::drives::{Refused, User};
 use file_work::plan::{Act, Item as Planned};
-use file_work::said::Why;
+use file_work::said::{Left, Why};
 use file_work::split;
+use launchers::openers::Opener;
 
 use crate::acts::TrashOn;
 use crate::commands::About;
 use crate::common::Common;
+use crate::opening::First;
 use crate::window::Atlas;
-use crate::working::Asked;
+use file_kit::work::Asked;
 
 /// What is asked or said.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,16 +62,14 @@ pub enum Question {
     },
     /// What a program is that was to be opened, and what can be done with
     /// it.
-    Program {
-        /// Its path.
-        path: String,
-        /// Its name.
-        name: Name,
-        /// Its kind.
-        kind: Kind,
-        /// Whether it is a script, which can be read.
-        reads: bool,
-    },
+    Program(Box<First>),
+    /// Whether that program is to run, though it came from elsewhere.
+    RunMarked(Box<First>),
+    /// It is a program of another system's, or a part of programs.
+    RunsNowhere(Box<First>),
+    /// Where a link in a file leads, and the app that follows it, if there
+    /// is one.
+    Link(Box<First>, Option<Opener>),
     /// A link leads to something that is not there.
     Broken {
         /// The link's path.
@@ -74,12 +79,16 @@ pub enum Question {
         /// Where it leads.
         to: String,
     },
-    /// Nothing here opens the file.
+    /// No app opens the file by itself.
     NothingOpens {
+        /// Its path.
+        path: String,
         /// Its name.
         name: Name,
         /// Its kind.
         kind: Kind,
+        /// An app that can.
+        app: Option<Opener>,
     },
     /// The folder of a favorite is not there any more.
     FavoriteGone {
@@ -115,6 +124,20 @@ pub enum Question {
         /// The work.
         asked: Box<Asked>,
     },
+    /// Things in an archive would have gone outside the folder that it was
+    /// unpacked into, and were left out.
+    LeftOutside {
+        /// The first one's name, as the archive has it.
+        name: String,
+        /// How many they are.
+        count: usize,
+        /// How many other things came out.
+        done: u64,
+        /// The paths of what was made.
+        made: Vec<String>,
+    },
+    /// There is nothing from before of the folder, and whether there will be.
+    NothingEarlier(Copies),
     /// A folder that programs look for is to get another name.
     RenamePlace {
         /// What that means.
@@ -131,16 +154,29 @@ pub enum Reply {
     No,
     /// To the Trash.
     Trash,
+    /// What was unpacked, to the Trash.
+    TrashMade,
     /// For good.
     Delete,
     /// Empties the Trash.
     Empty,
     /// Opens them all.
     OpenAll,
-    /// Opens the script in the editor.
+    /// Opens the text to be read.
     Read,
-    /// Runs the program in a terminal.
+    /// Runs the program in a terminal, once it is asked about it again if
+    /// it came from elsewhere.
     Run,
+    /// Runs it, though it did.
+    RunMarked,
+    /// Copies the address of the link.
+    CopyAddress,
+    /// Opens the address of the link.
+    Follow,
+    /// Opens the file with the app of this name.
+    With(String),
+    /// Shows every app that may open it.
+    OtherApp,
     /// Has the link lead elsewhere.
     PointElsewhere,
     /// Takes the favorite out.
@@ -161,6 +197,8 @@ pub enum Reply {
     StopAndEject,
     /// Empties its Trash, and ejects it then.
     EmptyAndEject,
+    /// Opens the settings that say what is copied, and how often.
+    StorageSettings,
 }
 
 impl Reply {
@@ -172,17 +210,31 @@ impl Reply {
                     t!("atlas-reply-keep", count = *count)
                 }
                 Question::Empty { .. } => t!("atlas-reply-keep", count = 2),
-                Question::Program { .. }
+                Question::Program(_)
+                | Question::RunsNowhere(_)
+                | Question::Link(_, None)
                 | Question::NothingOpens { .. }
+                | Question::LeftOutside { .. }
+                | Question::NothingEarlier(_)
                 | Question::Broken { .. } => t!("atlas-reply-close"),
                 _ => t!("atlas-reply-cancel"),
             },
             Reply::Trash => t!("atlas-reply-trash"),
+            Reply::TrashMade => t!("atlas-reply-trash-made"),
             Reply::Delete => t!("atlas-reply-delete"),
             Reply::Empty => t!("atlas-reply-empty"),
             Reply::OpenAll => t!("atlas-reply-open-all"),
+            Reply::StorageSettings => t!("atlas-reply-storage-settings"),
             Reply::Read => t!("atlas-reply-read"),
-            Reply::Run => t!("atlas-reply-run"),
+            Reply::Run => match question {
+                Question::Program(first) if first.asks_first() => t!("atlas-reply-run-asks"),
+                _ => t!("atlas-reply-run"),
+            },
+            Reply::RunMarked => t!("atlas-reply-run-marked"),
+            Reply::CopyAddress => t!("atlas-reply-copy-address"),
+            Reply::Follow => t!("atlas-reply-follow"),
+            Reply::With(app) => t!("atlas-reply-open-with", app = app.clone()),
+            Reply::OtherApp => t!("atlas-reply-other-app"),
             Reply::PointElsewhere => t!("atlas-reply-point-elsewhere"),
             Reply::RemoveFavorite => t!("atlas-reply-remove-favorite"),
             Reply::Rename => t!("atlas-reply-rename"),
@@ -216,6 +268,9 @@ struct Said {
     below: Option<Text>,
     /// The answers but No, in the order of their buttons.
     replies: Vec<Reply>,
+    /// Whether Enter answers No: what the others do is no small thing, or
+    /// nothing the person came for.
+    leaves: bool,
 }
 
 /// What is in the Trash when it is asked whether to empty it.
@@ -268,13 +323,6 @@ impl Question {
         }
     }
 
-    /// About the program `item`, which is at `path`.
-    #[must_use]
-    pub fn program(item: &Item, path: String) -> Question {
-        let reads = item.kind.class() == file_kit::kinds::Class::Text;
-        Question::Program { path, name: item.name.clone(), kind: item.kind, reads }
-    }
-
     /// Whether an administrator is to be asked for what `asked` left out, as
     /// `end` says. It looks at the disk.
     #[must_use]
@@ -290,6 +338,27 @@ impl Question {
         }
     }
 
+    /// What to say of an archive with things in it that would have gone
+    /// outside its folder, if `end` left out any.
+    #[must_use]
+    pub fn left_outside(end: &End) -> Option<Question> {
+        let outside = |left: &&Left| left.why == Why::Archive(Trouble::Outside);
+        let first = end.left.iter().find(outside)?;
+        // The archive's own words for it come after the folder that was made
+        // for it, or after the one around it if the archive has one folder.
+        let beneath = |folder: &str| first.path.strip_prefix(folder)?.strip_prefix('/');
+        let name = end
+            .made
+            .iter()
+            .find_map(|made| beneath(made).or_else(|| beneath(file_work::split(made)?.0)));
+        Some(Question::LeftOutside {
+            name: name.unwrap_or(&first.path).to_owned(),
+            count: end.left.iter().filter(outside).count(),
+            done: end.ended.done,
+            made: end.made.clone(),
+        })
+    }
+
     /// About the link `item`, which is at `path` and leads nowhere.
     #[must_use]
     pub fn broken(item: &Item, path: String) -> Question {
@@ -300,7 +369,7 @@ impl Question {
 
     fn said(&self, common: &Common) -> Said {
         let shown = |name: &str| names::shown(name).into_owned();
-        let say = |icon, large, below, replies| Said { icon, large, below, replies };
+        let say = |icon, large, below, replies| Said { icon, large, below, replies, leaves: false };
         match self {
             Question::Chosen { reply: Reply::Trash, count, first } => {
                 let large = t!("atlas-ask-trash", count = *count, name = shown(first));
@@ -326,10 +395,41 @@ impl Question {
                 let large = t!("atlas-ask-open-many", count = *count);
                 say("folder-open", large, None, vec![Reply::OpenAll])
             }
-            Question::Program { name, kind, reads, .. } => {
-                let large = t!("atlas-ask-program", name = shown(name), kind = kind.words());
-                let read = reads.then_some(Reply::Read);
-                say(kind.icon(), large, None, read.into_iter().chain([Reply::Run]).collect())
+            Question::Program(first) => {
+                let large = t!("atlas-ask-program", name = shown(&first.name));
+                let below = t!("atlas-ask-program-may", says = first.says(common));
+                let read = first.reads().then_some(Reply::Read);
+                let replies = read.into_iter().chain([Reply::Run]).collect();
+                Said { leaves: true, ..say(first.kind.icon(), large, Some(below), replies) }
+            }
+            Question::RunMarked(first) => {
+                let large = t!("atlas-ask-run-marked", name = shown(&first.name));
+                let below = t!("atlas-ask-run-marked-may");
+                let replies = vec![Reply::RunMarked];
+                Said { leaves: true, ..say("dialog-warning", large, Some(below), replies) }
+            }
+            Question::RunsNowhere(first) => {
+                let name = shown(&first.name);
+                let says = first.says(common);
+                let (large, below) = if first.is_library() {
+                    (t!("atlas-is-part", name = name), t!("atlas-is-part-of", says = says))
+                } else {
+                    (t!("atlas-runs-nowhere", name = name), t!("atlas-runs-elsewhere", says = says))
+                };
+                let read = first.reads().then_some(Reply::Read);
+                let replies = read.into_iter().chain([Reply::Properties]).collect();
+                Said { leaves: true, ..say(first.kind.icon(), large, Some(below), replies) }
+            }
+            Question::Link(first, app) => {
+                let large = t!("atlas-ask-link", name = shown(&first.name));
+                let to = first.link.as_deref().map_or_default(shown);
+                let below = match app {
+                    Some(app) => t!("atlas-ask-link-to", to = to, app = &*app.name),
+                    None => t!("atlas-ask-link-nowhere", to = to),
+                };
+                let follow = app.is_some().then_some(Reply::Follow);
+                let replies = [Reply::CopyAddress].into_iter().chain(follow).collect();
+                Said { leaves: app.is_none(), ..say("insert-link", large, Some(below), replies) }
             }
             Question::Broken { name, to, .. } => {
                 let large = t!("atlas-link-broken", name = shown(name));
@@ -337,10 +437,18 @@ impl Question {
                 let replies = vec![Reply::PointElsewhere, Reply::Trash];
                 say("insert-link", large, Some(below), replies)
             }
-            Question::NothingOpens { name, kind } => {
+            Question::NothingOpens { name, kind, app, .. } => {
                 let large = t!("atlas-nothing-opens", name = shown(name));
-                let below = t!("atlas-nothing-opens-kind", kind = kind.words());
-                say(kind.icon(), large, Some(below), vec![Reply::Properties])
+                let below = match app {
+                    Some(app) => {
+                        t!("atlas-nothing-opens-but", kind = kind.words(), app = &*app.name)
+                    }
+                    None => t!("atlas-nothing-opens-kind", kind = kind.words()),
+                };
+                let with = app.as_ref().map(|app| Reply::With(app.name.clone()));
+                let leaves = with.is_none();
+                let replies = with.into_iter().chain([Reply::OtherApp]).collect();
+                Said { leaves, ..say(kind.icon(), large, Some(below), replies) }
             }
             Question::FavoriteGone { words, .. } => {
                 let large = t!("atlas-favorite-gone", name = words.clone());
@@ -360,6 +468,24 @@ impl Question {
                     None => t!("atlas-needs-administrator-ask"),
                 };
                 say("shield", large, Some(below), vec![Reply::Continue])
+            }
+            Question::LeftOutside { name, count, done, made } => {
+                let large = t!("atlas-left-outside", count = *count);
+                let below = t!("atlas-left-outside-why", name = shown(name), more = count - 1);
+                let below = match &made[..] {
+                    [made] => {
+                        let folder = common.places().words(made);
+                        t!("atlas-left-outside-rest", why = below, count = *done, folder = folder)
+                    }
+                    _ => below,
+                };
+                let replies = if made.is_empty() { vec![] } else { vec![Reply::TrashMade] };
+                Said { leaves: true, ..say("dialog-warning", large, Some(below), replies) }
+            }
+            Question::NothingEarlier(copies) => {
+                let replies = copies.may_be_set().then_some(Reply::StorageSettings);
+                let replies = replies.into_iter().collect();
+                Said { leaves: true, ..say("clock", copies.words(false), None, replies) }
             }
             Question::RenamePlace { warning, .. } => {
                 let large = t!("atlas-ask-rename-place");
@@ -395,7 +521,7 @@ impl Question {
     /// answer.
     #[must_use]
     pub fn dialog<C: Commands>(&self, common: &Common, command: impl Fn(Reply) -> C) -> Dialog<C> {
-        let Said { icon, large, below, replies } = self.said(common);
+        let Said { icon, large, below, replies, leaves } = self.said(common);
         let dialog = task_dialog(large).icon(icon);
         let dialog = match below {
             Some(below) => dialog.content(below),
@@ -406,7 +532,8 @@ impl Question {
             let all = all.answer(words, command(reply));
             if is_for_good { all.destructive() } else { all }
         });
-        dialog.on_cancel(command(Reply::No)).cancel_words(Reply::No.words(self))
+        let dialog = dialog.on_cancel(command(Reply::No)).cancel_words(Reply::No.words(self));
+        if leaves { dialog.cancel_by_default() } else { dialog }
     }
 }
 
@@ -430,11 +557,38 @@ impl Atlas {
                 self.ask_as_administrator(*asked, cx);
             }
             (Reply::Trash, _) => self.trash_now(cx),
+            (Reply::TrashMade, Question::LeftOutside { made, .. }) => {
+                self.ask(&Act::Trash, made.into_iter().map(Planned::new).collect(), cx);
+            }
             (Reply::Delete, _) => self.delete_now(cx),
             (Reply::Empty, Question::Empty { drive, .. }) => self.empty_now(drive, cx),
             (Reply::OpenAll, _) => self.open_chosen(cx),
-            (Reply::Read, Question::Program { path, .. }) => self.read_in_terminal(&path),
-            (Reply::Run, Question::Program { path, .. }) => self.run_in_terminal(&path),
+            (Reply::StorageSettings, _) => self.storage_settings(),
+            (Reply::Read, Question::Program(first) | Question::RunsNowhere(first)) => {
+                self.read_text(first.path, cx);
+            }
+            (Reply::Run, Question::Program(first)) if first.asks_first() => {
+                self.question = Some(Question::RunMarked(first));
+            }
+            (Reply::Run, Question::Program(first))
+            | (Reply::RunMarked, Question::RunMarked(first)) => self.run_in_terminal(&first.path),
+            (Reply::CopyAddress, Question::Link(first, _)) => {
+                if let Some(link) = first.link {
+                    cx.copy(ClipboardData::text(link));
+                    cx.show_note(t!("atlas-address-copied"));
+                }
+            }
+            (Reply::Follow, Question::Link(first, Some(app))) => {
+                if let Some(link) = first.link {
+                    self.follow_link(link, app);
+                }
+            }
+            (Reply::With(_), Question::NothingOpens { path, app: Some(app), .. }) => {
+                self.hand_over(vec![path], Some(With::of(&app.launcher)), cx);
+            }
+            (Reply::OtherApp, Question::NothingOpens { path, name, kind, .. }) => {
+                self.ask_open_with(vec![(path, name, kind)], cx);
+            }
             (Reply::PointElsewhere, _) => self.ask_where_link_leads(cx),
             (Reply::RemoveFavorite, Question::FavoriteGone { path, .. }) => {
                 self.remove_favorite(path, cx);
@@ -442,7 +596,9 @@ impl Atlas {
             (Reply::Rename, Question::RenamePlace { item, .. }) => {
                 self.ask(&Act::Rename, vec![item], cx);
             }
-            (Reply::Properties, _) => self.properties(&About::Chosen, cx),
+            (Reply::Properties, Question::RunsNowhere(first)) => {
+                self.properties(&About::Place(Where::Folder(first.path)), cx);
+            }
             (Reply::ShowProgram(process, _), _) => cx.show_window_of(u64::from(*process)),
             (
                 Reply::Eject,

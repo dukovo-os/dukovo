@@ -101,7 +101,9 @@ impl FileToken {
                 (path, metadata)
             }
         };
-        Ok(FileRef::seen(At::Path(path), Seen::of(&metadata), true))
+        let file = FileRef::seen(At::Path(path), Seen::of(&metadata), true);
+        // One file comes back for one.
+        Ok(FileRef::told(vec![file.clone()]).pop().unwrap_or(file))
     }
 }
 

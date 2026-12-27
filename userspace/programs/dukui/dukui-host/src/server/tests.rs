@@ -3,7 +3,7 @@
 
 use accesskit::{Node, NodeId, TreeId, TreeInfo, TreeUpdate};
 use dukui_platform::{
-    Area, Button, Content, DragEvent, DropEffect, Edge, KeyEvent, Modifiers, PointerEvent,
+    Area, Button, Content, DragEnd, DragEvent, DropEffect, Edge, KeyEvent, Modifiers, PointerEvent,
     PointerKind,
 };
 use window_frame::Button as Knob;
@@ -445,7 +445,7 @@ fn a_press_whose_pointer_is_taken_away_does_nothing() {
     rig.told();
     rig.point(PointerKind::Leave, inside);
     let left = Event::Drag { window, event: DragEvent::Leave };
-    assert_eq!(rig.told(), [left, Event::DragEnded { dropped: false }]);
+    assert_eq!(rig.told(), [left, Event::DragEnded(DragEnd::Nowhere)]);
 }
 
 #[test]
@@ -691,7 +691,8 @@ fn an_app_s_drag_goes_over_its_windows_and_drops_where_that_does_something() {
         assert_eq!(told[0], Event::Drag { window, event });
         let end = if dropped { DragEvent::Drop { x: 60.0, y: 10.0 } } else { DragEvent::Leave };
         assert_eq!(told[1], Event::Drag { window, event: end });
-        assert_eq!(told[2], Event::DragEnded { dropped });
+        let end = if dropped { DragEnd::Here } else { DragEnd::Nowhere };
+        assert_eq!(told[2], Event::DragEnded(end));
         assert!(matches!(told[3], Event::Pointer(PointerEvent { kind: PointerKind::Enter, .. })));
     }
 }

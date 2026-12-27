@@ -50,6 +50,43 @@ names begin with a full stop are hidden; **Ctrl+H** shows them.
 which makes it easy to move things from one to the other; **F6** goes from
 side to side.
 
+## A quick look
+
+Choose a file and press **Space** to see what is in it: a picture, a text, a
+letter, a song with its cover, or what an archive holds. The arrow keys go on
+to the next file, and **Space** closes the look again. Nothing is opened or
+changed by it, so it is the way to look at a file that you do not know.
+**Preview pane** under **Views** keeps such a look beside the files all the
+time.
+
+## Finding
+
+Press **Ctrl+F** and type a part of a name, or words that are in the file:
+texts, letters, tables and books are known by what is in them. PDFs are known
+by their names alone. Files show from the first letter on. Under the field you
+choose where to look: the folder that you came from, your home folder, or
+everywhere.
+
+Narrow it down with **Kind**, **Changed** and **Size**, or type the same among
+your words:
+
+| Typed | Finds |
+| --- | --- |
+| `rent kind:pdf` | PDFs with rent in the name |
+| `kind:picture changed:week` | Pictures of the last seven days |
+| `"due in april"` | These words, one after the other |
+| `report -draft` | Reports without the word draft |
+| `size:>1gb` | Files over a gigabyte |
+
+**Keep it** keeps a search under Favorites. It looks anew each time you open
+it.
+
+What Atlas knows of your files stays on this computer, and no app can ask for
+it. Sticks and other computers are not in it, so they are looked through when
+you ask, which takes longer. **Settings > Search** says how far it is and
+which folders it leaves out, and can turn it off. In a terminal, search(1)
+finds the same.
+
 ## Choosing
 
 Press a file once to choose it. To choose more than one:
@@ -75,6 +112,11 @@ and it shows every old and new name before anything happens.
 
 ## Copying and moving
 
+Files can be dragged between Atlas, the desktop and apps. Rest on a folder, a tab
+or a button of the taskbar for a moment, and it opens to drop there. Drag with the
+right button to be asked whether to copy, move or link. Dropped on the Terminal,
+files are typed as their paths.
+
 Choose what you want, press **Ctrl+C**, go to the folder where it should
 be, and press **Ctrl+V**. With **Ctrl+X** in place of Ctrl+C it is moved
 and not copied. You can also drag files onto a folder; words at the
@@ -84,6 +126,17 @@ Work that takes a while shows in a small window with how far it is, which
 you may close: the work goes on. **Organize** has **Show running work** to
 bring it back. When a file of the same name is already there, you are
 asked what to do; nothing is replaced without your word.
+
+## Archives
+
+A file that ends in `.zip`, `.7z`, `.rar` or `.tar.gz` is an **archive**: many
+files packed into one. Press it twice to see the list of what is in it.
+**Extract here** in its menu takes everything out beside it, and **Extract
+to...** asks where. The archive stays as it is.
+
+To pack files yourself, choose them, and then **Compress...** in their menu. A
+ZIP is right for sending, as every computer opens it, and it can have a
+password.
 
 ## The Trash and Undo
 
@@ -104,6 +157,18 @@ In a terminal, `trash notes.txt` moves a file to the same Trash,
 `trash --list` shows what is there, and `trash --put-back notes.txt`
 brings it back. `rm` deletes for good at once.
 
+## As it was earlier
+
+Dukovo keeps what your files were like each hour, for a day, then one a day for
+a week and one a week for a month. When a file was overwritten, or a folder
+lacks something that was there, choose **Previous versions** in its menu. Look
+at each with **Preview**, then choose **Put this one back**, or **Copy to...** to
+have both. What was there goes to the Trash. A folder's version opens as the
+folder was then, so that one file can be taken from it.
+
+This helps with mistakes, not with a broken disk. For that, make a backup: see
+[Updates, snapshots, backups and recovery](updates.md).
+
 ## Drives
 
 A stick or a card that you plug in shows in the sidebar under **This
@@ -119,9 +184,28 @@ A drive that is locked has **Unlock** in its menu, which asks for its
 password or recovery key.
 
 When a drive is nearly full, choose it in **This computer** and press **See
-what uses space**: its folders show with the largest first.
+what uses space**: its folders show with the largest first. **Largest files**
+above them then lists the files in all of them, the largest first.
 
-## Apps
+## Opening files with apps
+
+A double click opens a file with the app that is chosen for its kind. Until you
+choose one, pictures, texts and archives open in **Preview**, a part of Atlas:
+the arrow keys go on to the next file. **Open
+with** in its menu lists the other apps that open it, and **Choose another
+app...** all of them; tick **Always open .txt files with it** there to have it open
+every such file from then on. **Settings**, **Apps**, **Default apps** shows what opens
+what, by kind and by app.
+
+An app from the catalog cannot look around in your files. It gets the ones
+that you open with it, drop on it, or choose in the window it shows for opening and
+saving, which is a small Atlas. It keeps them until you press **Take back...**
+beside its name in **Default apps**.
+
+A program or a script never starts by a double click. A window says what it is
+and which website it came from, and lets you look at it or run it in the
+Terminal. A file that ends in `.dkv` is an app: opening it shows who made it and
+what it may do, and installs it.
 
 **Applications** in your home folder has the apps that you installed. To
 remove one, choose **Uninstall** in its menu. You are asked first, and can

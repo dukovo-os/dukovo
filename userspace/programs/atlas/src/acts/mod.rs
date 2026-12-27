@@ -5,6 +5,7 @@
 //! thing in a file of its own.
 
 mod drives;
+mod earlier;
 mod files;
 mod go;
 mod lists;
@@ -17,20 +18,25 @@ mod work;
 
 use dukui::Cx;
 use file_kit::menus::Does;
+use file_work::apps::With;
 use file_work::plan::Act;
 
 pub use drives::TrashOn;
-pub use files::Paste;
 pub use go::FieldId;
 
 use crate::commands::About;
 use crate::every_key::EveryKey;
 use crate::history::Along;
+use crate::searching::SearchField;
 use crate::window::Atlas;
 
 impl Atlas {
     /// Does `does`, about `about`.
     pub(crate) fn act(&mut self, does: Does, about: &About, cx: &mut Cx<Atlas>) {
+        if let About::Lately(key) = about {
+            self.act_lately(&does, key, cx);
+            return;
+        }
         match does {
             Does::NewWindow => self.new_window(cx),
             Does::NewTab => self.new_tab(cx),
@@ -53,6 +59,7 @@ impl Atlas {
             Does::Home => self.home(cx),
             Does::Go(path) => self.go_to(path, cx),
             Does::EditPath => self.edit_path(about, cx),
+            Does::Search => cx.focus(SearchField),
             Does::ReadAgain => self.read_again(),
 
             Does::Open => self.open(about, cx),
@@ -61,7 +68,17 @@ impl Atlas {
             Does::OpenBeside => self.open_beside(about, cx),
             Does::OpenItsFolder => self.open_its_folder(cx),
             Does::OpenInTerminal => self.open_in_terminal(cx),
-            Does::Run => self.ask_to_run(cx),
+            Does::Run => self.look_at_chosen(cx),
+            Does::OpenWith(app) => {
+                self.hand_over(self.chosen_paths(), Some(With::of(&app)), cx);
+            }
+            Does::OpenWithOther => self.ask_for_app(cx),
+            Does::Install => self.look_at_chosen(cx),
+            Does::ExtractHere => self.unpack(&self.chosen_paths(), None, cx),
+            Does::ExtractTo => Atlas::ask_where_to_unpack(self.chosen_paths(), cx),
+            Does::Compress => self.compress(cx),
+            Does::Preview => self.preview(cx),
+            Does::Wallpaper => self.set_wallpaper(cx),
             Does::LookInside => self.look_inside(cx),
             Does::Uninstall => self.uninstall(cx),
             Does::ShowTarget => self.show_target(cx),
@@ -92,10 +109,17 @@ impl Atlas {
             Does::DeleteForGood => self.ask_to_delete(cx),
             Does::PutBack => self.put_back(cx),
             Does::EmptyTrash => self.ask_to_empty(cx),
+            Does::TakeOffList => self.forget(self.chosen_paths(), cx),
+            // None that is named is all of them.
+            Does::ClearList => self.forget(Vec::new(), cx),
             Does::Undo => self.undo(cx),
             Does::Redo => self.redo(cx),
-            // A drag with the first button asks nothing at its end.
-            Does::DropCopy | Does::DropMove | Does::DropLink | Does::NeverMind => {}
+            Does::DropCopy | Does::DropMove | Does::DropLink | Does::NeverMind => {
+                let paste = self.asking.take().and_then(|asking| asking.chosen(&does));
+                if let Some(paste) = paste {
+                    self.bring(&paste, cx);
+                }
+            }
 
             Does::SelectAll => self.select_all(cx),
             Does::SelectOthers => self.select_others(),
@@ -112,6 +136,8 @@ impl Atlas {
             Does::ViewForAll => self.view_for_all(cx),
             Does::Sidebar => self.toggle_sidebar(cx),
             Does::Details => self.toggle_details(cx),
+            Does::PreviewPane => self.toggle_preview(cx),
+            Does::RecentRow => self.toggle_recent_row(cx),
             Does::FullScreen => self.full_screen = !self.full_screen,
             Does::ShowMenu => cx.show_menu(self.used().list()),
             // The table has a menu of its own for its header, with these.
@@ -125,7 +151,9 @@ impl Atlas {
             Does::Unlock => self.unlock(about, cx),
             Does::RenameDrive => self.rename_drive(about, cx),
             Does::WhatUsesSpace => self.what_uses_space(about, cx),
+            Does::LargestFiles => self.largest_files(cx),
 
+            Does::EarlierVersions => self.earlier_versions(cx),
             Does::Properties => self.properties(about, cx),
             Does::FolderProperties => self.folder_properties(cx),
             Does::EditMenu => self.edit_menu(cx),

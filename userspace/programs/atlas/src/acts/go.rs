@@ -44,7 +44,11 @@ impl Atlas {
     pub(crate) fn above_of<'a>(&self, pane: &'a Pane) -> Option<(Where, &'a str)> {
         let common = self.common.get();
         match pane.place() {
-            Where::Computer | Where::Trash => None,
+            Where::Computer | Where::Trash | Where::Recent | Where::Search(_) => None,
+            Where::Earlier(was) => {
+                let (_, name) = split(was.path())?;
+                Some((Where::Earlier(was.parent()?), name))
+            }
             place @ (Where::Folder(path) | Where::Administrator(path)) => {
                 let Some((above, name)) =
                     split(path).filter(|_| common.top_of_drive(path).is_none())
@@ -94,6 +98,16 @@ impl Atlas {
         let field = Field::opened(text, pane.field.as_ref());
         cx.focus(FieldId(pane.id(), field.again));
         pane.field = Some(field);
+    }
+
+    /// The path that is typed begins with `text`.
+    pub(crate) fn write_address(&mut self, text: String, cx: &mut Cx<Atlas>) {
+        self.edit_path(&About::Chosen, cx);
+        let id = self.used().id();
+        if let Some(field) = &mut self.halves_mut().used_mut().field {
+            field.is_begun = true;
+        }
+        self.addressed(id, OnAddress::Typed(text), cx);
     }
 
     /// What was typed, or found for it, in the address of the pane `id`.

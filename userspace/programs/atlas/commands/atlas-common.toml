@@ -25,6 +25,10 @@ value = "value"
 args = [{ name = "value", type = "native" }]
 value = "value"
 
+[internal.looked-for]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
 [internal.drives]
 args = [{ name = "value", type = "native" }]
 value = "value"
@@ -62,6 +66,10 @@ value = "value"
 [internal.apps-changed]
 
 [internal.apps]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.openers]
 args = [{ name = "value", type = "native" }]
 value = "value"
 

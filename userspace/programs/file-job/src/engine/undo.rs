@@ -172,15 +172,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     }
 
     /// Whether the file at `path` is the one a step left there, but with
-    /// other numbers: its drive was taken out and put in again, or this undo
-    /// took it back there from another drive.
+    /// other numbers: its drive was taken out and put in again, it is on a
+    /// drive of another computer, whose files keep a number only for a while,
+    /// or this undo took it back there from another drive.
     fn is_renewed(&self, path: &str, facts: &Facts, seen: &Seen) -> bool {
         if !is_like(seen, &facts.seen) {
             return false;
         }
         // Anyone could make such a file on another drive, for a job as root
         // to take.
-        if !self.as_root() && facts.seen.dev != seen.dev && facts.seen.ino == seen.ino {
+        let came_again = facts.seen.dev != seen.dev && facts.seen.ino == seen.ino;
+        let is_remote = self.drives.get(&facts.seen.dev).is_some_and(|(_, drive)| drive.remote);
+        if !self.as_root() && (came_again || is_remote) {
             return true;
         }
         let mut at = Some(path);

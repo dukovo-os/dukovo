@@ -5,6 +5,7 @@
 //! the undo steps they make, and the cursor across a change the editor did
 //! not make.
 
+use std::ops::Range;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,6 +22,7 @@ use crate::{
 };
 
 use super::node;
+use crate::style::{NamedColor, Token};
 
 /// The commands of `Notes`.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +35,10 @@ enum Note {
     Insert(usize, String),
     /// A document made afresh in place of the notes.
     Replace(String),
+    /// The app finds bytes of the log.
+    Find(Range<usize>),
+    /// Space closes the window.
+    Close,
 }
 
 impl Commands for Note {
@@ -42,22 +48,26 @@ impl Commands for Note {
             Note::Prepend(_) => "notes.prepend",
             Note::Insert(..) => "notes.insert",
             Note::Replace(_) => "notes.replace",
+            Note::Find(_) => "notes.find",
+            Note::Close => "notes.close",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
-            Note::Edit(_) => Attributes::new().internal(),
+            Note::Edit(_) | Note::Find(_) => Attributes::new().internal(),
             Note::Prepend(_) | Note::Insert(..) | Note::Replace(_) => Attributes::new(),
+            Note::Close => Attributes::new().shortcuts(&["Space"]),
         }
     }
 
     fn message(&self) -> Option<Text> {
         match self {
-            Note::Edit(_) => None,
+            Note::Edit(_) | Note::Find(_) => None,
             Note::Prepend(_) => Some(Text::verbatim("Prepend")),
             Note::Insert(..) => Some(Text::verbatim("Insert")),
             Note::Replace(_) => Some(Text::verbatim("Replace")),
+            Note::Close => Some(Text::verbatim("Close")),
         }
     }
 }
@@ -75,6 +85,7 @@ impl SetsValue<Edit> for Note {
 struct Notes {
     notes: TextDocument,
     log: TextDocument,
+    found: Option<Range<usize>>,
 }
 
 impl Component for Notes {
@@ -85,6 +96,7 @@ impl Component for Notes {
             text_editor(&self.notes, Note::Edit).accessible_name(Text::verbatim("Notes")),
             text_editor(&self.log, Note::Edit)
                 .accessible_name(Text::verbatim("Log"))
+                .chosen(self.found.clone())
                 .read_only(true),
         ]
         .into_element()
@@ -119,6 +131,8 @@ impl Component for Notes {
                 }
             }
             Note::Replace(text) => self.notes = TextDocument::from(text),
+            Note::Find(range) => self.found = Some(range),
+            Note::Close => {}
         }
     }
 }
@@ -127,6 +141,7 @@ fn notes(text: &str) -> TestApp {
     let mut app = TestApp::showing(Notes {
         notes: TextDocument::from(text),
         log: TextDocument::from("started\nready"),
+        found: None,
     });
     app.settle();
     app
@@ -407,6 +422,88 @@ fn a_read_only_editor_selects_and_copies_and_changes_nothing() {
     let read = node(&mut app, Role::TextField, "Log");
     assert!(read.states.contains(&reading::tree::State::ReadOnly));
     assert_eq!(app.undo_label(), "Undo");
+}
+
+/// A script, colored as a preview shows it.
+struct Script(TextDocument);
+
+impl Component for Script {
+    type Command = Note;
+
+    fn view(&self) -> Element<Note> {
+        let colors = [
+            (0..11, Token::Muted),
+            (12..15, Token::Label(NamedColor::Blue)),
+            (26..32, Token::Label(NamedColor::Green)),
+        ];
+        text_editor(&self.0, Note::Edit)
+            .accessible_name(Text::verbatim("Script"))
+            .read_only(true)
+            .mono()
+            .flat()
+            .colored(colors)
+            .into_element()
+    }
+
+    fn run(&mut self, _: Note, _: &mut Cx<Script>) {}
+}
+
+#[test]
+fn the_parts_of_a_text_that_is_read_have_their_colors() {
+    let script = "# the day's\nset -eu\ncp -n \"$day\"/* to";
+    let mut app = TestApp::showing(Script(TextDocument::from(script.to_owned())));
+    app.resize(240, 80);
+    app.settle();
+    app.snapshot("editor-colored");
+}
+
+/// A text that is only read, in a window that closes with Space.
+struct Read(TextDocument);
+
+impl Component for Read {
+    type Command = Note;
+
+    fn view(&self) -> Element<Note> {
+        text_editor(&self.0, Note::Edit)
+            .accessible_name(Text::verbatim("Page"))
+            .read_only(true)
+            .offer(Note::Close)
+    }
+
+    fn run(&mut self, command: Note, cx: &mut Cx<Read>) {
+        if command == Note::Close {
+            cx.close_window();
+        }
+    }
+}
+
+#[test]
+fn a_letter_typed_in_a_text_that_is_only_read_is_the_windows() {
+    let mut app = TestApp::showing(Read(TextDocument::from("one".to_owned())));
+    app.click(Role::TextField, "Page");
+    app.press("x");
+    app.settle();
+    assert_eq!(app.windows(), 1);
+    app.press("Space");
+    app.settle();
+    assert_eq!(app.windows(), 0);
+}
+
+#[test]
+fn what_the_app_finds_is_selected_and_the_persons_selection_stands_until_the_next() {
+    let mut app = notes("");
+    app.run(Note::Find(8..13));
+    app.settle();
+    assert_eq!(selection(&mut app, "Log"), Some([1, 0, 1, 5]));
+    app.find(Role::TextField, "Log").perform(Action::Focus);
+    app.press("Ctrl+Home");
+    assert_eq!(selection(&mut app, "Log"), None);
+    app.run(Note::Prepend("x".into()));
+    app.settle();
+    assert_eq!(selection(&mut app, "Log"), None, "nothing else was found");
+    app.run(Note::Find(0..3));
+    app.settle();
+    assert_eq!(selection(&mut app, "Log"), Some([0, 0, 0, 3]));
 }
 
 #[test]

@@ -3,7 +3,8 @@
 
 //! The system's own launchers, a file `NAME.toml` each in [`DIR`]
 //! (launchers(5)): the keys of a launcher in a manifest, with `program` a
-//! command of the system's, and `listed`.
+//! command of the system's, `listed`, and `opens`, whose items are those of
+//! a manifest's `entries.opens`.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -12,6 +13,7 @@ use std::path::Path;
 
 use manifest::bundle::check_command_name;
 use manifest::bundle::launchers::Launcher as Keys;
+use manifest::bundle::opens::Opens;
 
 use crate::{Launcher, Task, check_launcher_id};
 
@@ -44,22 +46,28 @@ pub struct System {
     /// The pages its program opens at when one is its only argument. The
     /// desktop's own menus lead to them; the launcher's does not list them.
     pub pages: Vec<String>,
+    /// The scheme of the links that its pages are given as, for a program
+    /// that takes a bare word for a file's name.
+    pub links: Option<String>,
 }
 
 impl System {
     /// The command that starts it, a path and its arguments: with those of
     /// its task `task`, or at the page of that name, if one is named. A page
     /// may be followed by a slash and one word for the page itself, named as
-    /// a launcher is, which the program gets as a second argument. Nothing
-    /// when it has neither.
+    /// a launcher is, which the program gets as a second argument, or in the
+    /// same link. Nothing when it has neither.
     #[must_use]
     pub fn command(&self, task: Option<&str>) -> Option<Vec<String>> {
         let page = |name: &str| -> Option<Vec<String>> {
             let (page, its) = name.split_once('/').map_or((name, None), |(p, w)| (p, Some(w)));
             let known = self.pages.iter().any(|known| known == page);
             let fits = its.is_none_or(|word| check_launcher_id(word).is_ok());
-            let words = [Some(page), its].into_iter().flatten();
-            (known && fits).then(|| words.map(str::to_owned).collect())
+            let words = || match &self.links {
+                Some(scheme) => vec![format!("{scheme}://{name}")],
+                None => [Some(page), its].into_iter().flatten().map(str::to_owned).collect(),
+            };
+            (known && fits).then(words)
         };
         let arguments = match task {
             Some(task) => match self.task_arguments.get(task) {
@@ -82,7 +90,7 @@ pub fn system_launcher(folder: &Path, id: &str) -> Result<System, String> {
     check_launcher_id(id)?;
     let path = folder.join(format!("{id}.toml"));
     let read = read_text(&path).and_then(|text| parse(id, &text, folder));
-    read.map_err(|why| format!("{}: {why}", path.display()))
+    read.map(|(system, _)| system).map_err(|why| format!("{}: {why}", path.display()))
 }
 
 /// Reads the launchers in `folder`, which is [`DIR`] but in tests, in the
@@ -90,6 +98,14 @@ pub fn system_launcher(folder: &Path, id: &str) -> Result<System, String> {
 /// folder that is not there holds none.
 #[must_use]
 pub fn system(folder: &Path) -> (Vec<System>, Vec<String>) {
+    let (all, passed) = system_openers(folder);
+    (all.into_iter().map(|(system, _)| system).collect(), passed)
+}
+
+/// The launchers as [`system`] reads them, each with the files and links it
+/// opens.
+#[must_use]
+pub fn system_openers(folder: &Path) -> (Vec<(System, Vec<Opens>)>, Vec<String>) {
     let mut passed = Vec::new();
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
@@ -131,8 +147,9 @@ fn read_text(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-/// The launcher that `text`, the file `name.toml` of `folder`, describes.
-fn parse(name: &str, text: &str, folder: &Path) -> Result<System, String> {
+/// The launcher that `text`, the file `name.toml` of `folder`, describes, and
+/// what it opens.
+fn parse(name: &str, text: &str, folder: &Path) -> Result<(System, Vec<Opens>), String> {
     let mut table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
     let listed = match table.remove("listed") {
         None => true,
@@ -143,6 +160,19 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<System, String> {
         None => Vec::new(),
         Some(pages) => pages_of(pages).ok_or("pages is a list of at most 64 names")?,
     };
+    let links = match table.remove("links") {
+        None => None,
+        Some(toml::Value::String(scheme)) if check_launcher_id(&scheme).is_ok() => Some(scheme),
+        Some(_) => return Err("links is the scheme of the links that pages are given as".into()),
+    };
+    let opens = table.remove("opens").map(toml::Value::try_into::<Vec<Opens>>).transpose();
+    let opens = opens.map_err(|e| format!("opens: {e}"))?.unwrap_or_default();
+    for item in &opens {
+        item.check()?;
+        if item.launcher.is_some() {
+            return Err("what it opens is its own: opens names no launcher".into());
+        }
+    }
     let keys: Keys = toml::Value::Table(table).try_into().map_err(|e| format!("{e}"))?;
     keys.check()?;
     if keys.id.0 != name {
@@ -165,7 +195,7 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<System, String> {
         task_arguments.insert(task.id.0.clone(), words(task.arguments));
         tasks.push(Task { id: task.id.0, name: task.name.0 });
     }
-    Ok(System {
+    let system = System {
         launcher: Launcher {
             id: keys.id.0,
             name: title.0,
@@ -185,7 +215,9 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<System, String> {
         arguments: words(keys.arguments),
         task_arguments,
         pages,
-    })
+        links,
+    };
+    Ok((system, opens))
 }
 
 /// The pages that the key of that name lists, each named as a launcher is.
@@ -197,6 +229,8 @@ fn pages_of(listed: toml::Value) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    use manifest::bundle::opens::Role;
+
     use super::*;
 
     const LOGS: &str = r#"id = "logs"
@@ -211,7 +245,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
 "#;
 
     #[test]
-    fn the_image_s_own_files_read_with_their_icons_and_four_are_unlisted() {
+    fn the_image_s_own_files_read_with_their_icons_and_six_are_unlisted() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
         let (read, passed) = system(&folder);
         assert!(passed.is_empty(), "{passed:?}");
@@ -224,7 +258,9 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
                 ("disks", false),
                 ("help", true),
                 ("logs", false),
+                ("nano", false),
                 ("network", false),
+                ("preview", false),
                 ("settings", true),
                 ("terminal", true),
                 ("updates", false),
@@ -236,8 +272,36 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
     }
 
     #[test]
+    fn the_editor_changes_text_in_a_terminal_and_the_preview_shows_it_in_a_window() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+        let (all, _) = system_openers(&folder);
+        let opens: Vec<_> = all.iter().filter(|(_, opens)| !opens.is_empty()).collect();
+        let [(nano, opens), (preview, _)] = opens.as_slice() else { panic!("{opens:?}") };
+        assert!(preview.launcher.id == "preview" && !preview.launcher.terminal);
+        assert!(nano.launcher.id == "nano" && nano.launcher.terminal);
+        let types: Vec<&str> = opens.iter().flat_map(|o| &o.types).map(|t| t.0.as_str()).collect();
+        assert_eq!((types, opens[0].role), (vec!["text/plain", "text/*"], Some(Role::Edit)));
+    }
+
+    #[test]
+    fn what_a_program_opens_is_checked_as_a_bundle_s_is() {
+        let with =
+            |opens: &str| parse("logs", &format!("{LOGS}opens = [{opens}]\n"), Path::new(DIR));
+        let (_, opens) = with("{ types = [\"text/x-log\"], role = \"view\" }").unwrap();
+        assert_eq!(opens[0].types[0].0, "text/x-log");
+        for wrong in [
+            "{ types = [\"text/x-log\"] }",
+            "{ types = [\"log\"], role = \"view\" }",
+            "{ types = [\"text/x-log\"], role = \"view\", launcher = \"logs\" }",
+            "{ schemes = [\"file\"] }",
+        ] {
+            assert!(with(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
     fn a_file_reads_with_what_it_starts() {
-        let logs = parse("logs", LOGS, Path::new(DIR)).unwrap();
+        let (logs, _) = parse("logs", LOGS, Path::new(DIR)).unwrap();
         assert!(!logs.launcher.listed && logs.launcher.terminal && logs.launcher.everyones);
         assert_eq!(logs.launcher.icon, "/system/resources/launchers/icons/logs.svg");
         assert_eq!(
@@ -249,7 +313,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
 
     #[test]
     fn a_launcher_s_command_is_its_own_or_one_of_its_tasks() {
-        let logs = parse("logs", LOGS, Path::new(DIR)).unwrap();
+        let (logs, _) = parse("logs", LOGS, Path::new(DIR)).unwrap();
         assert_eq!(logs.command(None).unwrap(), ["/system/commands/log", "-f"]);
         assert_eq!(logs.command(Some("boot")).unwrap(), ["/system/commands/log", "-b"]);
         assert_eq!(logs.command(Some("week")), None);
@@ -258,7 +322,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
     #[test]
     fn a_page_is_the_only_argument_and_no_task_of_the_menus() {
         let text = format!("{LOGS}pages = [\"boot\", \"this-week\"]\n");
-        let logs = parse("logs", &text, Path::new(DIR)).unwrap();
+        let (logs, _) = parse("logs", &text, Path::new(DIR)).unwrap();
         assert_eq!(logs.launcher.tasks.len(), 1);
         assert_eq!(logs.command(Some("this-week")).unwrap(), ["/system/commands/log", "this-week"]);
         assert_eq!(logs.command(Some("boot")).unwrap(), ["/system/commands/log", "-b"]);
@@ -314,12 +378,25 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
     #[test]
     fn a_page_takes_one_word_of_its_own_after_a_slash_named_as_a_launcher_is() {
         let text = format!("{LOGS}pages = [\"boot\"]\n");
-        let logs = parse("logs", &text, Path::new(DIR)).unwrap();
+        let (logs, _) = parse("logs", &text, Path::new(DIR)).unwrap();
         let command = |task| logs.command(Some(task));
         let program = "/system/commands/log".to_owned();
         assert_eq!(command("boot/a-b"), Some(vec![program, "boot".into(), "a-b".into()]));
         for wrong in ["boot/", "boot/A b", "boot/a/b", "boot/-x", "gone/a", "boot/../x"] {
             assert_eq!(command(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_one_link_for_a_program_that_takes_words_for_files() {
+        let text = format!("{LOGS}pages = [\"boot\"]\nlinks = \"logs\"\n");
+        let (logs, _) = parse("logs", &text, Path::new(DIR)).unwrap();
+        let link = |link: &str| Some(vec!["/system/commands/log".to_owned(), link.into()]);
+        assert_eq!(logs.command(Some("boot/12")), link("logs://boot/12"));
+        assert_eq!(logs.command(Some("gone")), None);
+        for wrong in ["\"a b\"", "\"logs:\"", "1"] {
+            let text = format!("{LOGS}links = {wrong}\n");
+            assert!(parse("logs", &text, Path::new(DIR)).is_err(), "{wrong}");
         }
     }
 }

@@ -427,6 +427,12 @@ impl Store {
         &self.area_icons
     }
 
+    /// Where the files are, and the programs that a page asks.
+    #[must_use]
+    pub fn at(&self) -> &Files {
+        &self.files
+    }
+
     /// What says and sets the computer's own settings.
     #[must_use]
     pub fn computer(&self) -> &Computer {

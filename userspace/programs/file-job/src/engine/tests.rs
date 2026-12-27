@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use file_work::archive::Password;
 use file_work::plan::{Act, Item, Person, Plan, Step, Word};
 use file_work::said::{Answer, Choice, Ended, How, Left, Report, Why};
 
@@ -17,7 +18,9 @@ use crate::talk::Talk;
 
 mod acts;
 mod chance;
+mod pack;
 mod root;
+mod unpack;
 
 const HOME: &str = "/users/dana";
 const STICK: &str = "/volumes/STICK";
@@ -68,6 +71,8 @@ struct Starter<'a> {
     /// What it says once this many calls were made.
     says: Option<(u64, Word)>,
     answer: Answer,
+    /// The passwords it knows, the last one first.
+    passwords: Vec<&'static str>,
     /// Where the job said that folders are copied to, before the power cut.
     named: Vec<(String, String)>,
 }
@@ -75,7 +80,15 @@ struct Starter<'a> {
 impl<'a> Starter<'a> {
     fn new(model: &'a Model, others: Choice) -> Starter<'a> {
         let answer = Answer { rows: Vec::new(), unchosen: Vec::new(), others, leave_same: false };
-        Starter { model, said: Vec::new(), answered: 0, says: None, answer, named: Vec::new() }
+        Starter {
+            model,
+            said: Vec::new(),
+            answered: 0,
+            says: None,
+            answer,
+            passwords: Vec::new(),
+            named: Vec::new(),
+        }
     }
 }
 
@@ -104,6 +117,10 @@ impl Talk for Starter<'_> {
                 self.answered = self.said.len();
                 Some(Word::Answer(self.answer.clone()))
             }
+            Some(Report::Locked { .. }) => Some(match self.passwords.pop() {
+                Some(password) => Word::Password(Password(password.into())),
+                None => Word::Stop,
+            }),
             Some(Report::Held { .. }) => {
                 self.model.now().put_in();
                 Some(Word::Go)

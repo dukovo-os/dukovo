@@ -5,13 +5,15 @@
 //! the windows of the app's start, and in the app that runs those of each
 //! launch after it.
 //!
-//! Files go to `App::opens_files` and links to `App::opens_links`, a window
-//! for each, and what is left to `App::on_open`, as one command, to the
-//! window of its component that the person used last or to its model. A launch with neither has a window:
-//! a new one, or for an app of a single window that one. A launch that
-//! says nothing of who asked for it opens its windows as a program that
-//! starts does, with the keyboard, and leaves an open window that it is
-//! for behind the one the person works in.
+//! A launch that `App::opens_together` has a window for opens that alone.
+//! Otherwise files go to `App::opens_files` and links to
+//! `App::opens_links`, a window for each, and what is left to
+//! `App::on_open`, as one command, to the window of its component that the
+//! person used last or to its model. A launch with neither has a window: a
+//! new one, or for an app of a single window that one. A launch that says
+//! nothing of who asked for it opens its windows as a program that starts
+//! does, with the keyboard, and leaves an open window that it is for behind
+//! the one the person works in.
 
 use std::any::TypeId;
 use std::mem;
@@ -109,6 +111,9 @@ impl OwnWindows {
 /// `main` describes it.
 #[derive(Default)]
 pub(crate) struct Opens {
+    /// Makes one window of all of a request, if that has one
+    /// (`App::opens_together`).
+    together: Option<Box<MakeOfRequest>>,
     /// Makes the window of one file (`App::opens_files`).
     file: Option<Box<dyn Fn(FileRef) -> MadeWindow>>,
     /// Each makes the window of one link, if it has one
@@ -126,6 +131,9 @@ pub(crate) struct Opens {
 /// type of its group.
 type MakeNotified = dyn Fn(NotificationEvent) -> (TypeId, Box<dyn AnyCommand>);
 
+/// Makes the one window of a request, if it has one.
+type MakeOfRequest = dyn Fn(&OpenedWith) -> Option<MadeWindow>;
+
 /// Makes the window of a link, if it has one.
 type MakeOfLink = dyn Fn(&Url) -> Option<MadeWindow>;
 
@@ -133,6 +141,13 @@ type MakeOfLink = dyn Fn(&Url) -> Option<MadeWindow>;
 type MakeCommand = dyn Fn(OpenedWith) -> Box<dyn AnyCommand>;
 
 impl Opens {
+    pub(crate) fn together_with<C: Component>(
+        &mut self,
+        open: impl Fn(&OpenedWith) -> Option<Window<C>> + 'static,
+    ) {
+        self.together = Some(Box::new(move |opened| open(opened).map(MadeWindow::of)));
+    }
+
     pub(crate) fn files_with<C: Component>(
         &mut self,
         open: impl Fn(FileRef) -> Window<C> + 'static,
@@ -150,10 +165,14 @@ impl Opens {
     /// The windows that files and links of `opened` have, which it takes,
     /// each with what a recording has of it. All were sent by `by`.
     fn windows_of(&self, opened: &mut OpenedWith, by: &Origin) -> Vec<(MadeWindow, Opened)> {
+        if let Some(window) = self.window_of_request(opened) {
+            // One that no recording holds ends the playing there.
+            let kept = Own::keep(&mem::take(opened)).unwrap_or_default();
+            return vec![(window, Opened::Together { opened: kept, by: by.into() })];
+        }
         let mut windows = Vec::new();
         if let Some(open) = &self.file {
             for file in mem::take(&mut opened.files) {
-                // One that no recording holds ends the playing there.
                 let path = Own::keep(&file).unwrap_or_default();
                 windows.push((open(file), Opened::File { path, by: by.into() }));
             }
@@ -164,6 +183,10 @@ impl Opens {
             false
         });
         windows
+    }
+
+    fn window_of_request(&self, opened: &OpenedWith) -> Option<MadeWindow> {
+        self.together.as_ref().filter(|_| !opened.is_empty())?(opened)
     }
 
     fn window_of_link(&self, link: &Url) -> Option<MadeWindow> {
@@ -334,6 +357,13 @@ impl<P: Platform> AppHost<P> {
             let window = self.sent_by(window, by);
             or_logged(self.open_made(window, claim, Some(opened)));
         }
+    }
+
+    /// The one window the app opens for all of `opened`, which `by` sent, if
+    /// it has one.
+    pub(super) fn window_of_request(&self, opened: &OpenedWith, by: &Origin) -> Option<MadeWindow> {
+        let window = self.own.as_ref()?.opens.window_of_request(opened)?;
+        Some(self.sent_by(window, by))
     }
 
     /// The window the app opens for `file`, which `by` sent, if it opens

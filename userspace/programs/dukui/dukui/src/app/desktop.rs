@@ -20,6 +20,7 @@ use super::told::{HEARS, Told};
 use super::{APP_NAME, App, Folders, checked_bundle, logged, name_in, opening_title};
 use crate::about::Facts;
 use crate::error::{Error, Result};
+use crate::file::service::Service;
 use crate::host::first::FirstFrame;
 use crate::host::{AppHost, OwnWindows};
 use crate::i18n::{Catalog, Translations};
@@ -82,7 +83,7 @@ pub(super) fn run(mut app: App) -> Result {
     if past.records() {
         host.shows_beside(Copies::of_this_program(&data, host.waker(), None));
     }
-    past.opens(&mut host, windows, request).map_err(|error| desktop_error(&id, &error))?;
+    past.opens(&mut host, windows, request.told()).map_err(|error| desktop_error(&id, &error))?;
     host.send_notifications(Outbox::to_notifyd());
     host.serve(serving);
     if std::env::var_os(TELL).is_some_and(|tell| tell == "1") {
@@ -159,7 +160,8 @@ impl App {
     ) -> Result<AppHost<Wayland>> {
         let id = self.id.clone();
         let image_cache = self.image_cache;
-        let runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
+        let mut runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
+        runtime.hand_over_by(Service::of_the_person());
         let options = WindowOptions {
             title: opening_title(&id, &catalog),
             app_id: id.clone(),

@@ -1,0 +1,66 @@
+format = 1
+prefix = "desktop-files"
+owner = "model"
+
+[internal.settings]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.drives]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.back]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.templates]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.apps-changed]
+
+[internal.openers]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.cut]
+args = [{ name = "value", type = "list", of = "string" }]
+value = "value"
+
+[internal.changed]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.renamed]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
+
+[internal.seen]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
+
+[internal.trash]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.pin]
+args = [{ name = "value", type = "list", of = "string" }]
+value = "value"
+
+[internal.pins]
+args = [{ name = "value", type = "list", of = "string" }]
+value = "value"
+
+[internal.shows]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
+
+[internal.pictured]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.pinned]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.written]
+args = [{ name = "value", type = "native" }]
+value = "value"

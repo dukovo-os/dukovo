@@ -188,6 +188,10 @@ pub(crate) struct WindowSpec {
     /// never saved.
     #[serde(skip)]
     pub(crate) panel: Option<Box<Panel>>,
+    /// The name of another program's window that it is a dialog of, which
+    /// means nothing in another run.
+    #[serde(skip)]
+    pub(crate) over: Option<String>,
 }
 
 impl WindowSpec {
@@ -223,6 +227,7 @@ impl Default for WindowSpec {
             unique: None,
             owned: false,
             panel: None,
+            over: None,
         }
     }
 }
@@ -356,6 +361,25 @@ impl<C: Component> Window<C> {
     #[must_use]
     pub fn owned(mut self) -> Window<C> {
         self.options.owned = true;
+        self
+    }
+
+    /// The window is a modal dialog of another program's window, which the
+    /// window server gave that program the name `name` for, as the desktop's
+    /// chooser of files is of the app that asks (ADR 1226). It lies under
+    /// that window's title bar and has neither a frame nor a ground: its view
+    /// is a [`sheet`](crate::sheet).
+    ///
+    /// For half a second after it shows and has the keyboard, what the
+    /// person presses and types runs no command: it was meant for the other
+    /// program. What they type into a control stays, and Escape works.
+    ///
+    /// The window server takes this from the person's own programs, and from
+    /// no app in a sandbox. Without it, and once the other window is gone,
+    /// the window stands by itself.
+    #[must_use]
+    pub fn over(mut self, name: impl Into<String>) -> Window<C> {
+        self.options.over = Some(name.into());
         self
     }
 

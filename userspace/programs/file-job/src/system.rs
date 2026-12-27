@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use acl::{ACCESS, DEFAULT};
+use file_inside::unpack::Unpacking;
+use file_types::marks;
+use file_work::archive::Unpack;
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
@@ -20,7 +23,7 @@ use sysapi::dir::Dir;
 use sysapi::fs::Time;
 use sysapi::mounts::Mount;
 
-use crate::files::{Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights};
+use crate::files::{Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, Marks, NewRights};
 use crate::why::error;
 
 /// How much is read ahead at once.
@@ -231,6 +234,28 @@ impl Files for System {
         Ok(not_kept)
     }
 
+    fn marks(&self, file: &File) -> io::Result<Marks> {
+        let mut marks = Marks::new();
+        for mark in [marks::URL, marks::ZONE] {
+            match sysapi::fs::xattr_of(file, mark) {
+                Ok(value) => marks.push((mark, value)),
+                Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(marks)
+    }
+
+    fn mark(&self, file: &File, marks: &Marks) -> io::Result<()> {
+        for (mark, value) in marks {
+            match sysapi::fs::set_xattr_of(file, mark, Some(value)) {
+                Err(e) if errno(&e) == libc::EOPNOTSUPP => return Ok(()),
+                set => set?,
+            }
+        }
+        Ok(())
+    }
+
     fn lists(&self, folder: &Dir, name: &str) -> io::Result<Lists> {
         let list = |attribute| match folder.xattr_at(name, attribute) {
             Ok(value) => Ok(Some(value)),
@@ -291,6 +316,10 @@ impl Files for System {
             }
         }
         Ok(())
+    }
+
+    fn unpack(&self, file: &File, name: &str, how: Unpack) -> io::Result<Unpacking> {
+        Unpacking::start(file, name, how)
     }
 
     fn wall_clock(&self) -> String {

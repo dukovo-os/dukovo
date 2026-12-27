@@ -14,8 +14,7 @@ use file_kit::places;
 
 use crate::commands::{About, AtlasCommand, OnList};
 use crate::common::Common;
-use crate::look::{Face, Ground, Inset, Sign, ground, press, room, sign, sized, toned};
-use crate::menu::context;
+use crate::look::{Face, Ground, Sign, ground, press, room, sign, sized};
 use crate::pane::{Pane, PaneId};
 use crate::views::cells::heading;
 use crate::window::Atlas;
@@ -32,7 +31,7 @@ const GAP: f64 = 8.0;
 pub fn computer(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let (id, list) = (pane.id(), pane.list());
     let says = move |said| AtlasCommand::List(list, said);
-    let one_press = atlas.common.get().files().one_press;
+    let one_press = atlas.common.get().one_press();
     let cards = grid_list(Atlas::drives, move |atlas: &Atlas, key: &Name| card(atlas, id, key))
         .columns(GridColumns::Fill(CARD))
         .gap(GAP)
@@ -53,7 +52,7 @@ pub fn computer(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         .collapsible();
     let cards = cards.id(list).context_menu(Atlas::computer_menu);
     let cards = cards.accessible_name(places::computer());
-    if id == atlas.used().id() { cards.initial_focus() } else { cards }
+    if id == atlas.used().id() && atlas.begins_in_files() { cards.initial_focus() } else { cards }
 }
 
 impl Atlas {
@@ -68,7 +67,7 @@ impl Atlas {
         let common = self.common.get();
         let around = self.around(&common, self.used(), &[], &[]);
         let menu = if around.drive.is_some() { around.drive() } else { around.empty_part() };
-        context(&common, menu, &About::Chosen)
+        self.context(&common, menu, &About::Chosen)
     }
 }
 
@@ -82,7 +81,7 @@ fn card(atlas: &Atlas, id: PaneId, key: &Name) -> Element<AtlasCommand> {
     let does = |does| AtlasCommand::line(&around.line(does), &About::Drive(key.to_string()));
     let leaves = common.on_its_way(drive);
     let eject = (drive.can_be_ejected() && leaves.is_none()).then(|| {
-        let picture = Inset::of(2.0, 2.0).around(sign(Sign::Eject, 11.0, Token::Muted));
+        let picture = row![sign(Sign::Eject, 11.0, Token::Muted)].padding(2.0);
         pressed(Face::Sign, does(Does::Eject)).holds(picture)
     });
     let name = text(drive.words()).style(TextStyle::body().weight(Weight::Semibold));
@@ -109,7 +108,7 @@ fn card(atlas: &Atlas, id: PaneId, key: &Name) -> Element<AtlasCommand> {
     let card =
         row![sized(icon::decorative(drive.icon()), ICON), below].spacing(11.0).align(Align::Center);
     // As high as the highest beside it.
-    ground(Ground::Card { chosen }, Inset::of(9.0, 11.0).around(card)).height(Length::Fill)
+    ground(Ground::Card { chosen }, card.padding(Inset::of(9.0, 11.0))).height(Length::Fill)
 }
 
 /// What is pressed to send `command`, named by its words.
@@ -121,7 +120,7 @@ fn pressed(face: Face, command: AtlasCommand) -> crate::look::Press<AtlasCommand
 fn line(drive: &Drive, units: Units) -> Element<AtlasCommand> {
     let words = drive.line(units);
     if drive.is_nearly_full() {
-        toned(words, TextStyle::caption(), Token::Warn)
+        text(words).caption().color(Token::Warn).into_element()
     } else {
         text(words).caption().into_element()
     }
@@ -175,7 +174,7 @@ pub fn trash_line(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         sized(icon::decorative("dialog-information"), 15.0),
         wrap![text(stays), change].spacing(Space::Related).width(Length::Fill),
     ];
-    ground(Ground::Head, Inset::of(7.0, 14.0).around(line.spacing(9.0).align(Align::Center)))
+    ground(Ground::Head, line.spacing(9.0).align(Align::Center).padding(Inset::of(7.0, 14.0)))
 }
 
 #[cfg(test)]

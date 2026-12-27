@@ -2,22 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What tests share: a folder that goes with the test, which can be a
-//! person's home, and a docd that a test plays on a thread.
+//! person's home.
 
-use std::io::{BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
-use std::{fs, thread};
+use std::time::{Duration, SystemTime};
 
 use dukui::Text;
 use dukui::i18n::{Catalog, Translations};
 use file_kit::places::Places;
-use file_work::ask::{Answer, Answered, Ask, Asked, End, Hello};
-use file_work::lines;
-use file_work::said::{Checked, Ended, How};
 
 use crate::common::Common;
 
@@ -51,6 +45,13 @@ impl Scratch {
         fs::write(path, text).unwrap();
     }
 
+    /// Has the file `name` be changed last on a day long ago, which reads the
+    /// same whenever a test runs.
+    pub(crate) fn long_ago(&self, name: &str) {
+        let day = SystemTime::UNIX_EPOCH + Duration::from_hours(437_676);
+        fs::File::options().write(true).open(self.path(name)).unwrap().set_modified(day).unwrap();
+    }
+
     /// Makes the folder `name`, and those above it.
     pub(crate) fn folder(&self, name: &str) {
         fs::create_dir_all(self.0.join(name)).unwrap();
@@ -62,81 +63,19 @@ impl Scratch {
     }
 }
 
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-
-/// A docd that answers each request as `script` says, and hands on what was
-/// asked.
-pub(crate) struct Played {
-    pub(crate) socket: String,
-    asked: Receiver<Ask>,
-}
-
-impl Played {
-    pub(crate) fn new(
-        scratch: &Scratch,
-        mut script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static,
-    ) -> Played {
-        let socket = scratch.path("docd");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (sender, asked) = channel();
-        thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else { return };
-            let mut to: UnixStream = stream.try_clone().unwrap();
-            let mut from = BufReader::new(stream);
-            let hello: Hello = lines::read(&mut from).unwrap().unwrap();
-            lines::write(&mut to, &hello).unwrap();
-            while let Ok(Some(Asked { id, ask })) = lines::read::<Asked>(&mut from) {
-                let answers = script(&ask);
-                if sender.send(ask).is_err() {
-                    return;
-                }
-                for answer in answers {
-                    lines::write(&mut to, &Answered { id, answer }).unwrap();
-                }
-                to.flush().unwrap();
-            }
-        });
-        Played { socket, asked }
-    }
-
-    /// What was asked next.
-    pub(crate) fn asked(&self) -> Ask {
-        self.asked.recv_timeout(PATIENCE).expect("nothing was asked of docd")
-    }
-
-    /// What was asked next, if something was yet.
-    pub(crate) fn asked_yet(&self) -> Option<Ask> {
-        self.asked.try_recv().ok()
-    }
-
-    /// Whether nothing was asked.
-    pub(crate) fn was_left_alone(&self) -> bool {
-        self.asked_yet().is_none()
-    }
-}
-
-/// docd's word that work on one file is done: it can be undone as `act`,
-/// and made `made`.
-pub(crate) fn done(act: Option<u64>, made: Vec<String>) -> Answer {
-    let ended = Ended {
-        how: How::Done,
-        done: 1,
-        of: 1,
-        bytes: 0,
-        stayed: 0,
-        left: 0,
-        not_kept: Vec::new(),
-        checked: Checked::No,
-    };
-    Answer::Ended(Box::new(End { act, ended, left: Vec::new(), made }))
-}
-
-/// How long a test waits for what is to come, however busy the machine is.
-pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
 
 /// A person that no computer has, so that no docd answers a test.
 const NOBODY: u32 = 4_000_000_000;

@@ -52,10 +52,11 @@ impl Desk {
         Now { wall, steady: Instant::now() }
     }
 
-    /// Has the copies be as the settings are at `now`.
-    pub(super) fn follow_copies(&mut self, now: DateTime) {
+    /// Has the copies be as the settings are at `now`. Whether that changed
+    /// anything.
+    pub(super) fn follow_copies(&mut self, now: DateTime) -> bool {
         let (on, stay) = (self.settings().clipboard.history, self.copies_stay());
-        self.copies.follow(on, stay, Desk::copies_now(now));
+        self.copies.follow(on, stay, Desk::copies_now(now))
     }
 
     /// When the history has something to drop next.

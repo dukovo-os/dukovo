@@ -6,18 +6,23 @@
 //! forgets what was not written out when the power goes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
 use std::time::Duration;
 
+use file_inside::unpack::{Failed, Out, Unpacking};
+use file_work::archive::Unpack;
+use file_work::lines;
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
 
 pub use others::{ELSEWHERE, Others};
 
-use crate::files::{Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights, reach};
+use crate::files::{Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, Marks, NewRights, reach};
 use crate::why::error;
 
 mod others;
@@ -70,6 +75,7 @@ struct Node {
     modified: Moment,
     changed: Moment,
     lists: Lists,
+    marks: Marks,
     /// When its content was written last, by the count of calls.
     written: u64,
 }
@@ -222,9 +228,9 @@ impl Computer {
     fn node(&mut self, what: What) -> Node {
         let now = self.tick();
         let links = 1;
-        let (owner, lists, written) = ((1000, 1000), Lists::default(), self.calls);
-        let (accessed, modified, changed) = (now, now, now);
-        Node { what, links, mode: 0o600, owner, accessed, modified, changed, lists, written }
+        let (owner, lists, marks) = ((1000, 1000), Lists::default(), Marks::new());
+        let (accessed, modified, changed, written) = (now, now, now, self.calls);
+        Node { what, links, mode: 0o600, owner, accessed, modified, changed, lists, marks, written }
     }
 
     pub fn tick(&mut self) -> Moment {
@@ -335,6 +341,22 @@ impl Computer {
         }
     }
 
+    /// Gives every file and folder of the drive that is attached at `path` a
+    /// new number, as a server does that forgot them.
+    pub fn number_anew(&mut self, path: &str) {
+        let disk = self.disks.iter_mut().find(|disk| disk.path == path).expect("a drive");
+        let by = disk.next;
+        let anew = |number: u64| if number == TOP { TOP } else { number + by };
+        let nodes = std::mem::take(&mut disk.nodes);
+        disk.nodes = nodes.into_iter().map(|(number, node)| (anew(number), node)).collect();
+        for node in disk.nodes.values_mut() {
+            if let What::Folder(names) = &mut Arc::make_mut(node).what {
+                names.values_mut().for_each(|number| *number = anew(*number));
+            }
+        }
+        disk.next += by;
+    }
+
     /// The name in `names` that is `name` to the drive.
     fn known(disk: &Disk, names: &BTreeMap<String, u64>, name: &str) -> Option<String> {
         if disk.kind.fat {
@@ -440,6 +462,18 @@ impl Computer {
         self.save(at.dev).expect("the drive is there");
     }
 
+    /// Gives the file at `path` these marks.
+    pub fn give_marks(&mut self, path: &str, marks: Marks) {
+        let at = self.look(path).expect("it is there");
+        self.change(at, |node| node.marks = marks).expect("it is there");
+        self.save(at.dev).expect("the drive is there");
+    }
+
+    /// The marks of the file at `path`.
+    pub fn marks_of(&self, path: &str) -> Marks {
+        self.get(self.look(path).expect("it is there")).expect("it is there").marks.clone()
+    }
+
     /// Gives what is at `path` these access lists.
     pub fn give_lists(&mut self, path: &str, lists: Lists) {
         let at = self.look(path).expect("it is there");
@@ -484,7 +518,7 @@ impl Computer {
             return Err(error(libc::EOPNOTSUPP));
         }
         let node = self.node(what);
-        let mode = if kind.fat { 0o755 } else { mode };
+        let mode = if kind.fat { 0o755 } else { mode & !0o022 };
         let disk = &mut self.disks[disk];
         let ino = disk.next;
         disk.next += 1;
@@ -932,6 +966,21 @@ impl Files for Model {
         })
     }
 
+    fn marks(&self, file: &Handle) -> io::Result<Marks> {
+        Ok(self.call()?.get(*file)?.marks.clone())
+    }
+
+    fn mark(&self, file: &Handle, marks: &Marks) -> io::Result<()> {
+        self.changing(file.dev, |computer| {
+            let keeps = !computer.disk(file.dev)?.kind.fat;
+            computer.change(*file, |node| {
+                if keeps {
+                    node.marks.clone_from(marks);
+                }
+            })
+        })
+    }
+
     fn lists(&self, folder: &Handle, name: &str) -> io::Result<Lists> {
         let computer = self.call()?;
         let at = computer.find(*folder, name)?.ok_or_else(|| error(libc::ENOENT))?;
@@ -960,6 +1009,31 @@ impl Files for Model {
                 node.lists = rights.lists.clone();
             })
         })
+    }
+
+    /// The archives of the tests are what a worker says of them, after a
+    /// line with their password if they have one.
+    fn unpack(&self, file: &Handle, _: &str, how: Unpack) -> io::Result<Unpacking> {
+        let What::File(mut said) = self.call()?.get(*file)?.what.clone() else {
+            return Err(error(libc::EISDIR));
+        };
+        if said.starts_with(b"locked ") {
+            let end = said.iter().position(|&byte| byte == b'\n').expect("a password has an end");
+            let password = String::from_utf8_lossy(&said[7..end]).into_owned();
+            let failed = match how.password {
+                None => Some(Failed::Locked),
+                Some(given) => (given.0 != password).then_some(Failed::WrongPassword),
+            };
+            said.drain(..=end);
+            if failed.is_some() {
+                said.clear();
+                lines::write(&mut said, &Out::Over(failed)).expect("a list takes it");
+            }
+        }
+        let (here, mut there) = UnixStream::pair()?;
+        // It is gone when the job is done with it.
+        thread::spawn(move || there.write_all(&said));
+        Ok(Unpacking::played(here))
     }
 
     fn wall_clock(&self) -> String {

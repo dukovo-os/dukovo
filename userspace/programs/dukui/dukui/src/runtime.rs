@@ -40,7 +40,7 @@ mod flows;
 pub(crate) mod frames;
 mod marks;
 
-pub(crate) use chooser::{Ask, Mode};
+pub(crate) use chooser::{Ask, Chosen, Mode};
 use marks::{Changes, Ended, ModelMarks};
 pub(crate) use noting::Asking;
 use noting::Sending;
@@ -70,6 +70,7 @@ use crate::document::EditKind;
 use crate::element::{Act, Kind, Memos, ModelRoute, Node, RunMark};
 use crate::emoji::{Pick, Remembered};
 use crate::feedback::Feedback;
+use crate::file::service::Service;
 use crate::find_window::WindowAsk;
 use crate::global_shortcuts::Shortcuts;
 use crate::holders::Holders;
@@ -77,7 +78,7 @@ use crate::ids::{Address, InstanceId, ModelId, StepId};
 use crate::inspector::record::{Because, Place, Recorder, SystemValue, Via};
 use crate::keep::{self, Here};
 use crate::key::{ElementKey, KeyName, ModelKey};
-use crate::layout::Edge;
+use crate::layout::{Edge, Point};
 use crate::log;
 use crate::model::{AnyModel, Model, Shared};
 use crate::network::{self, Connectivity, Network};
@@ -153,7 +154,7 @@ pub(crate) struct Runtime {
     scroll_asks: Vec<(InstanceId, InstanceId, ElementKey, Option<Edge>)>,
     /// The menus `cx.show_menu` asked for, each as the window's root, the
     /// component that asked and the name of the element.
-    menu_asks: Vec<(InstanceId, InstanceId, ElementKey)>,
+    menu_asks: Vec<(InstanceId, InstanceId, ElementKey, Option<Point>)>,
     /// The `cx.announce` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     announcements: Vec<(InstanceId, Text)>,
@@ -279,8 +280,8 @@ struct Instance {
     on_command: Option<OnCommand>,
     type_name: &'static str,
     needs_view: bool,
-    /// The models the last view read.
-    reads: Vec<ModelId>,
+    /// What the last view read of models. Parts are not noted for a view.
+    reads: Reads,
     retained: Option<Retained>,
     /// The element tree its last view returned.
     view: Option<Rc<Node>>,
@@ -322,7 +323,7 @@ impl Instance {
             on_command: None,
             type_name,
             needs_view: true,
-            reads: Vec::new(),
+            reads: Reads::default(),
             retained: None,
             view: None,
             memos: Memos::default(),
@@ -743,6 +744,17 @@ impl Runtime {
         self.clipboard.attach(port);
     }
 
+    /// Has files that the person hands over, here or to another program, go
+    /// through `service`.
+    pub(crate) fn hand_over_by(&mut self, service: Option<Arc<Service>>) {
+        self.clipboard.hand_over_by(service);
+    }
+
+    /// What hands files over, if it is there.
+    pub(crate) fn service(&self) -> Option<&Arc<Service>> {
+        self.clipboard.service()
+    }
+
     /// The person gave real input: a key or button pressed, or the screen
     /// reader's action. Work of the app's own may copy for a second after.
     pub(crate) fn person_input(&mut self) {
@@ -998,7 +1010,7 @@ impl Runtime {
             let said = self.announcements.iter_mut().filter(|(window, _)| *window == root);
             said.for_each(|(window, _)| *window = there);
         }
-        drop(self.end_chooser(root));
+        drop(self.take_chooser(root));
         // Ending its components purges their inverses first, so a step
         // that changed a model and a component keeps the model's part.
         self.end_instance(root);
@@ -1271,11 +1283,7 @@ impl Runtime {
         drop(named);
         let reads = context::stop_reads();
         if let Some(found) = self.instances.get_mut(&instance) {
-            for read in reads.models {
-                if !found.reads.contains(&read) {
-                    found.reads.push(read);
-                }
-            }
+            found.reads.add(&reads);
         }
         looked
     }
@@ -1484,14 +1492,19 @@ impl Runtime {
             || self.menu_asks.iter().any(|(window, ..)| *window == root)
     }
 
-    /// The elements whose menus `cx.show_menu` asked for in the window whose
-    /// root is `root`: each by the component whose view names it.
-    pub(crate) fn take_menu_asks(&mut self, root: InstanceId) -> Vec<(InstanceId, ElementKey)> {
+    /// The elements whose menus `cx.show_menu` and `cx.show_drop_menu` asked
+    /// for in the window whose root is `root`: each by the component whose
+    /// view names it, with the point of the window to open it at, if the ask
+    /// has one.
+    pub(crate) fn take_menu_asks(
+        &mut self,
+        root: InstanceId,
+    ) -> Vec<(InstanceId, ElementKey, Option<Point>)> {
         let (asked, kept) = std::mem::take(&mut self.menu_asks)
             .into_iter()
             .partition(|(window, ..)| *window == root);
         self.menu_asks = kept;
-        asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
+        asked.into_iter().map(|(_, instance, name, at)| (instance, name, at)).collect()
     }
 
     /// The scrolls and lists `cx.scroll_to` named in the window whose root
@@ -2010,6 +2023,9 @@ impl Runtime {
                 self.store.wrote(file, written);
             }
             self.show_stored_statuses();
+        }
+        for chosen in outcome.chosen {
+            self.chosen_there(chosen);
         }
         for owner in outcome.refreshed {
             if let Address::Instance(instance) = owner {
@@ -2691,6 +2707,7 @@ impl Runtime {
             touched_all,
             removed,
             ui,
+            keeps_view,
             tasks,
             cancels,
             progress,
@@ -2848,11 +2865,11 @@ impl Runtime {
             if answer.has_args()
                 && let Some(found) = self.instances.get(&holder)
             {
-                found.reads.iter().for_each(|&model| chain.note_model(model));
+                found.reads.models.iter().for_each(|&model| chain.note_model(model));
             }
             queue.push_back(next(Address::Instance(holder), answer));
         }
-        self.after_run(to, ui);
+        self.after_run(to, ui, keeps_view);
         self.making.clear();
         if let Some(ran) = recorded {
             self.record_ended(to, step_number, ran);
@@ -2924,8 +2941,9 @@ impl Runtime {
 
     /// What follows any command's run in its owner: a component's window
     /// calls and the rebuild rule, the owner's subscriptions read again,
-    /// and the models and parts made or dropped.
-    fn after_run(&mut self, to: Address, mut ui: Vec<UiCall>) {
+    /// and the models and parts made or dropped. With `keeps_view` the views
+    /// stay, unless the window is asked for something.
+    fn after_run(&mut self, to: Address, mut ui: Vec<UiCall>, keeps_view: bool) {
         for call in &mut ui {
             if let UiCall::Bar(ask) = call
                 && ask.undo
@@ -2937,10 +2955,13 @@ impl Runtime {
         self.take_lives();
         match to {
             Address::Instance(instance) => {
+                let keeps_view = keeps_view && ui.is_empty();
                 self.hold_ui(instance, ui);
-                self.ran(instance);
+                if !keeps_view {
+                    self.ran(instance);
+                }
                 self.called.changed(to);
-                if self.window_of(to).is_some_and(|window| self.is_hidden(window)) {
+                if keeps_view || self.window_of(to).is_some_and(|window| self.is_hidden(window)) {
                     self.read_subscriptions(to);
                     // No view reads its holders' again.
                     self.outdate_subscriptions(to);
@@ -2991,7 +3012,7 @@ impl Runtime {
             .map_or_else(Vec::new, |entry| std::mem::take(&mut entry.subscribers));
         let because = self.because_of_model(model);
         for instance in self.instances.values_mut() {
-            if instance.reads.contains(&model) {
+            if instance.reads.are_old_by(model) {
                 instance.needs_view = true;
                 keep_reason(&mut instance.because, because);
             }
@@ -3445,7 +3466,7 @@ impl Runtime {
         let Some(node) = node else { return };
         let retained = reconcile(found.retained.take(), &node, type_name);
         found.retained = Some(retained);
-        found.reads = reads.models;
+        found.reads = reads;
         found.watches_window = watches_window(&node);
         found.view = Some(Rc::clone(&node));
         if let Some(root) = self.roots.get_mut(&window) {
@@ -3661,8 +3682,8 @@ impl Runtime {
                     UiCall::EditRow { list, key } => {
                         self.edit_asks.push((found.window, instance, list, key));
                     }
-                    UiCall::ShowMenu(name) => {
-                        self.menu_asks.push((found.window, instance, name));
+                    UiCall::ShowMenu(name, at) => {
+                        self.menu_asks.push((found.window, instance, name, at));
                     }
                     UiCall::Announce(_)
                     | UiCall::Choose(_)
@@ -3684,7 +3705,7 @@ impl Runtime {
                 }
                 UiCall::ScrollTo { name, edge: None } => format!("scroll_into_sight({name:?})"),
                 UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
-                UiCall::ShowMenu(name) => format!("show_menu({name:?})"),
+                UiCall::ShowMenu(name, _) => format!("show_menu({name:?})"),
                 UiCall::Announce(_)
                 | UiCall::Choose(_)
                 | UiCall::Chosen(..)

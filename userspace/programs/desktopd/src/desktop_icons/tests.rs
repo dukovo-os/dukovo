@@ -19,8 +19,8 @@ fn icons() -> Vec<Icon> {
     let places = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)];
     let icons = names.iter().zip(places).map(|(name, (column, row))| {
         let at = At::new(f64::from(column), f64::from(row));
-        let placed = Placed { launcher: name.to_lowercase(), at, drifts: false };
-        Icon { placed, name: (*name).to_owned(), rect: grid.rect(at) }
+        let placed = Placed { id: Id::App(name.to_lowercase()), at, drifts: false };
+        Icon { placed, name: Text::data(name), rect: grid.rect(at) }
     });
     icons.collect()
 }
@@ -41,12 +41,22 @@ const SHIFT: Held = Held { control: false, shift: true };
 
 fn click(surface: &mut Surface, id: Option<&str>, held: Held, now: u64) -> Option<Deed> {
     let icons = icons();
-    surface.down(id, Point::new(900.0, 700.0), held, &icons);
-    surface.up(id, time(now), false)
+    let id = id.map(Id::from);
+    surface.down(id.as_ref(), Point::new(900.0, 700.0), held, &icons);
+    surface.up(id.as_ref(), time(now), false)
 }
 
 fn chosen(surface: &Surface) -> Vec<String> {
-    surface.chosen(&icons())
+    surface.chosen(&icons()).iter().map(app).collect()
+}
+
+fn app(id: &Id) -> String {
+    id.app().unwrap().to_owned()
+}
+
+/// The icon with the keyboard.
+fn focus(surface: &Surface) -> Option<&str> {
+    surface.focus().and_then(Id::app)
 }
 
 #[test]
@@ -71,10 +81,10 @@ fn a_press_on_one_of_several_keeps_them_for_a_drag_and_chooses_it_alone_on_relea
     click(&mut surface, Some("settings"), PLAIN, 0);
     click(&mut surface, Some("mail"), CTRL, 1000);
     let icons = icons();
-    surface.down(Some("mail"), Point::new(0.0, 0.0), PLAIN, &icons);
+    surface.down(Some(&"mail".into()), Point::new(0.0, 0.0), PLAIN, &icons);
     assert_eq!(chosen(&surface), ["settings", "mail"]);
-    assert_eq!(surface.pressed(), Some("mail"));
-    surface.up(Some("mail"), time(2000), false);
+    assert_eq!(surface.pressed(), Some(&"mail".into()));
+    surface.up(Some(&"mail".into()), time(2000), false);
     assert_eq!(chosen(&surface), ["mail"]);
 }
 
@@ -86,9 +96,9 @@ fn a_double_press_opens_and_one_press_opens_when_it_is_set() {
     assert_eq!(click(&mut surface, Some("mail"), PLAIN, 300), open);
     assert_eq!(click(&mut surface, Some("mail"), PLAIN, 5000), None, "too late is one press");
     assert_eq!(click(&mut surface, Some("music"), PLAIN, 5100), None, "another icon");
-    surface.down(Some("mail"), Point::new(0.0, 0.0), PLAIN, &icons());
-    assert_eq!(surface.up(Some("mail"), time(9000), true), open);
-    surface.down(Some("mail"), Point::new(0.0, 0.0), PLAIN, &icons());
+    surface.down(Some(&"mail".into()), Point::new(0.0, 0.0), PLAIN, &icons());
+    assert_eq!(surface.up(Some(&"mail".into()), time(9000), true), open);
+    surface.down(Some(&"mail".into()), Point::new(0.0, 0.0), PLAIN, &icons());
     assert_eq!(surface.up(None, time(9100), true), None, "let go elsewhere");
 }
 
@@ -117,23 +127,28 @@ fn the_menu_chooses_the_icon_under_it_unless_it_is_chosen() {
     let mut surface = Surface::default();
     click(&mut surface, Some("settings"), PLAIN, 0);
     click(&mut surface, Some("mail"), CTRL, 1000);
-    surface.menu_at(Some("mail"));
+    surface.menu_at(Some(&"mail".into()));
     assert_eq!(chosen(&surface), ["settings", "mail"]);
-    surface.menu_at(Some("help"));
+    surface.menu_at(Some(&"help".into()));
     assert_eq!(chosen(&surface), ["help"]);
     surface.menu_at(None);
     assert_eq!(chosen(&surface), [""; 0]);
 }
 
+/// The names of these tests are no texts of a language.
+fn words(name: &Text) -> String {
+    crate::text::english(name)
+}
+
 fn key(surface: &mut Surface, key: &Key, now: u64) -> Option<Deed> {
-    surface.key(key, false, &icons(), time(now))
+    surface.key(key, false, &icons(), time(now), &words)
 }
 
 #[test]
 fn the_arrows_go_by_the_grid_and_home_and_end_to_its_ends() {
     let mut surface = Surface::default();
     surface.enter(&icons());
-    assert_eq!((surface.focus(), chosen(&surface)), (Some("settings"), vec!["settings".into()]));
+    assert_eq!((focus(&surface), chosen(&surface)), (Some("settings"), vec!["settings".into()]));
     for (arrow, on) in [
         (Arrow::Down, "terminal"),
         (Arrow::Ahead, "music"),
@@ -143,13 +158,13 @@ fn the_arrows_go_by_the_grid_and_home_and_end_to_its_ends() {
         (Arrow::Up, "terminal"),
     ] {
         key(&mut surface, &Key::Arrow(arrow), 0);
-        assert_eq!(surface.focus(), Some(on), "{arrow:?}");
+        assert_eq!(focus(&surface), Some(on), "{arrow:?}");
     }
     key(&mut surface, &Key::End, 0);
-    assert_eq!(surface.focus(), Some("mosaic"));
+    assert_eq!(focus(&surface), Some("mosaic"));
     key(&mut surface, &Key::Home, 0);
     assert_eq!(chosen(&surface), ["settings"]);
-    surface.key(&Key::Arrow(Arrow::Down), true, &icons(), time(0));
+    surface.key(&Key::Arrow(Arrow::Down), true, &icons(), time(0), &words);
     assert_eq!(chosen(&surface), ["settings", "terminal"]);
 }
 
@@ -158,11 +173,11 @@ fn only_what_the_keyboard_chose_as_it_came_is_let_go_of_with_the_desktop() {
     let mut surface = Surface::default();
     surface.enter(&icons());
     surface.leave();
-    assert_eq!((surface.focus(), chosen(&surface)), (None, vec![]));
+    assert_eq!((focus(&surface), chosen(&surface)), (None, vec![]));
     surface.enter(&icons());
     key(&mut surface, &Key::Arrow(Arrow::Down), 0);
     surface.leave();
-    assert_eq!((surface.focus(), chosen(&surface)), (Some("terminal"), vec!["terminal".into()]));
+    assert_eq!((focus(&surface), chosen(&surface)), (Some("terminal"), vec!["terminal".into()]));
     let mut surface = Surface::default();
     surface.enter(&icons());
     key(&mut surface, &Key::All, 0);
@@ -175,11 +190,11 @@ fn letters_jump_to_a_name_and_space_and_ctrl_a_choose() {
     let mut surface = Surface::default();
     surface.enter(&icons());
     key(&mut surface, &Key::Letters("m".into()), 0);
-    assert_eq!(surface.focus(), Some("mail"));
+    assert_eq!(focus(&surface), Some("mail"));
     key(&mut surface, &Key::Letters("o".into()), 100);
-    assert_eq!(surface.focus(), Some("mosaic"));
+    assert_eq!(focus(&surface), Some("mosaic"));
     key(&mut surface, &Key::Letters("m".into()), 5000);
-    assert_eq!(surface.focus(), Some("mail"), "round from the end");
+    assert_eq!(focus(&surface), Some("mail"), "round from the end");
     key(&mut surface, &Key::Choose, 0);
     assert_eq!(chosen(&surface), [""; 0]);
     key(&mut surface, &Key::Choose, 0);
@@ -192,17 +207,16 @@ fn letters_jump_to_a_name_and_space_and_ctrl_a_choose() {
 fn the_keys_of_the_chosen_say_what_is_asked() {
     let mut surface = Surface::default();
     surface.enter(&icons());
-    let one = "settings".to_owned();
+    let one = Id::from("settings");
     assert_eq!(key(&mut surface, &Key::Open, 0), Some(Deed::Open(vec![one.clone()])));
     assert_eq!(key(&mut surface, &Key::Rename, 0), Some(Deed::Rename(one.clone())));
-    assert_eq!(key(&mut surface, &Key::Details, 0), Some(Deed::Details(one.clone())));
+    assert_eq!(key(&mut surface, &Key::Details, 0), Some(Deed::Details(vec![one.clone()])));
     assert_eq!(key(&mut surface, &Key::Undo, 0), Some(Deed::Undo));
     assert_eq!(key(&mut surface, &Key::Delete, 0), Some(Deed::Remove(vec![one])));
     key(&mut surface, &Key::All, 0);
     assert_eq!(key(&mut surface, &Key::Rename, 0), None);
-    assert_eq!(key(&mut surface, &Key::Details, 0), None);
-    let Some(Deed::Open(all)) = key(&mut surface, &Key::Open, 0) else { panic!() };
-    assert_eq!(all.len(), 6);
+    let all = surface.chosen(&icons());
+    assert_eq!(key(&mut surface, &Key::Open, 0), Some(Deed::Open(all)));
 }
 
 #[test]
@@ -210,7 +224,7 @@ fn ctrl_and_an_arrow_keep_the_choice_and_alt_moves_the_one_with_the_keyboard() {
     let mut surface = Surface::default();
     surface.enter(&icons());
     key(&mut surface, &Key::Walk(Arrow::Down), 0);
-    assert_eq!((surface.focus(), chosen(&surface)), (Some("terminal"), vec!["settings".into()]));
+    assert_eq!((focus(&surface), chosen(&surface)), (Some("terminal"), vec!["settings".into()]));
     let alone = Some(Deed::Move(Arrow::Ahead, vec!["terminal".into()]));
     assert_eq!(key(&mut surface, &Key::Move(Arrow::Ahead), 0), alone);
     key(&mut surface, &Key::Choose, 0);
@@ -219,37 +233,47 @@ fn ctrl_and_an_arrow_keep_the_choice_and_alt_moves_the_one_with_the_keyboard() {
 }
 
 #[test]
-fn a_name_is_kept_cut_and_an_empty_one_gives_the_app_s_own_back() {
-    let own = |_: &str| "Mail".to_owned();
+fn a_name_is_one_line_of_what_its_kind_of_name_may_have() {
     let mut surface = Surface::default();
-    surface.rename("mail", &icons());
+    surface.rename(&"mail".into(), "Mail".to_owned());
     assert_eq!(surface.renaming().unwrap().text, "Mail");
-    surface.typed_name(&format!("a\nb{}", "é".repeat(100)));
-    let text = &surface.renaming().unwrap().text;
-    assert!(text.len() <= ICON_NAME_MOST && text.starts_with("abé"), "{text}");
-    surface.typed_name("  Letters ");
-    let renamed = |name: Option<&str>| Some(Change::Rename("mail".into(), name.map(str::to_owned)));
-    assert_eq!(surface.keep_name(own), renamed(Some("Letters")));
-    for empty in ["", "   ", "Mail"] {
-        surface.rename("mail", &icons());
-        surface.typed_name(empty);
-        assert_eq!(surface.keep_name(own), renamed(None), "{empty:?}");
-    }
-    surface.rename("mail", &icons());
+    let long = format!("a\nb{}", "é".repeat(200));
+    surface.typed_name(&long);
+    let app = surface.keep_name().unwrap();
+    assert_eq!(app.id, "mail".into());
+    assert!(app.text.len() <= ICON_NAME_MOST && app.text.starts_with("abé"), "{}", app.text);
+    surface.rename(&Id::File("a.txt".into()), "a.txt".to_owned());
+    surface.typed_name(&long);
+    let file = surface.keep_name().unwrap().text;
+    assert!(file.len() > ICON_NAME_MOST && file.len() <= NAME_MAX, "{file}");
+    surface.rename(&"mail".into(), "Mail".to_owned());
     surface.leave_name();
-    assert_eq!(surface.keep_name(own), None);
+    assert_eq!(surface.keep_name(), None);
+}
+
+#[test]
+fn a_file_with_another_name_stays_chosen_and_keeps_the_keyboard() {
+    let (from, to) = (Id::File("a.txt".into()), Id::File("b.txt".into()));
+    let mut surface = Surface::default();
+    surface.choose([from.clone(), "mail".into()]);
+    surface.follow_focus(from.clone());
+    surface.renamed(&from, &to);
+    assert!(
+        surface.is_chosen(&to) && !surface.is_chosen(&from) && surface.is_chosen(&"mail".into())
+    );
+    assert_eq!(surface.focus(), Some(&to));
 }
 
 #[test]
 fn undo_is_offered_for_ten_seconds() {
     let mut surface = Surface::default();
     let items = vec![(2, Item::new("mail"))];
-    surface.took(items.clone(), icons()[3].rect, wall(0));
+    surface.took(items.clone(), Vec::new(), icons()[3].rect, wall(0));
     surface.expire(wall(9_999));
     assert_eq!(surface.removed().map(|removed| removed.at), Some(icons()[3].rect));
-    assert_eq!(surface.undo(), Some(Change::PutBack(items.clone())));
+    assert_eq!(surface.undo(), Some(Change::PutBack(items.clone(), Vec::new())));
     assert_eq!(surface.undo(), None);
-    surface.took(items, icons()[3].rect, wall(0));
+    surface.took(items, vec![Id::Trash], icons()[3].rect, wall(0));
     surface.expire(wall(10_000));
     assert_eq!(surface.removed(), None);
 }
@@ -259,5 +283,5 @@ fn what_is_gone_is_neither_chosen_nor_focused() {
     let mut surface = Surface::default();
     surface.enter(&icons());
     surface.keep(&icons()[1..]);
-    assert_eq!((surface.focus(), chosen(&surface)), (None, vec![]));
+    assert_eq!((focus(&surface), chosen(&surface)), (None, vec![]));
 }

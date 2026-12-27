@@ -41,7 +41,6 @@ testing = [
     "dukui-render/testing",
     "dukui-text/testing",
     "dep:screen-colors",
-    "dep:window-protocols",
 ]
 # An app shown on a developer's computer (ADR 1246): one of its previews, or
 # the app itself, alive in the window of `dukovo preview`, and in every theme,
@@ -59,6 +58,9 @@ window = ["preview", "dukui-host/window"]
 [dependencies]
 # What notifyd(8) takes of an app.
 notifications = { path = "../../notifications" }
+# What docd(8) is asked about files in the hands of apps (ADRs 1221 and
+# 1225 to 1227).
+file-work = { path = "../../file-work" }
 # Numbers, dates, lists, sorting and case folding in the person's language
 # (section 14.3 of the design), with ICU4X's data compiled in.
 fixed_decimal = { version = "0.7.3", default-features = false, features = ["ryu"] }
@@ -140,7 +142,9 @@ reading = { path = "../../reading" }
 # The window server inside a previewed app's own process, and what the app
 # and the window that shows it tell each other.
 dukui-host = { path = "../dukui-host", optional = true }
-window-protocols = { path = "../../window-protocols", optional = true }
+# The kinds of data that go between programs by a drag or the clipboard,
+# and the words of a preview's process and its window.
+window-protocols = { path = "../../window-protocols" }
 # The window server's color filter matrices, which the golden images take.
 screen-colors = { path = "../../screen-colors", optional = true }
 
@@ -157,9 +161,6 @@ dukui-platform = { path = "../dukui-platform", features = ["wayland"] }
 dukui-render = { path = "../dukui-render", features = ["testing"] }
 # The fonts every machine has the same, for the tests of text's runs.
 dukui-text = { path = "../dukui-text", features = ["testing"] }
-# What a reader asks, for the tests that a window's nodes reach it as
-# section 17.8 names them.
-window-protocols = { path = "../../window-protocols" }
 # The animations the tests of playing them write.
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 

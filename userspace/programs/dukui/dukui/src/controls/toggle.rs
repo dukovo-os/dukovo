@@ -159,6 +159,10 @@ impl ElementKind for ToggleKind {
         Some(&self.change)
     }
 
+    fn shows_label(&self) -> bool {
+        true
+    }
+
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(ToggleWidget::new(self.clone(), cx.env))
     }

@@ -281,6 +281,16 @@ impl Ledger {
         (0..MOST).filter(|slot| self.entries[*slot].is_some_and(|entry| !entry.held)).collect()
     }
 
+    /// The slot of the buffer that a window with all it can have does
+    /// without, once the window server lets one go: not the one that the
+    /// next frame catches up from.
+    #[must_use]
+    pub fn third(&self) -> Option<usize> {
+        let all = self.entries.iter().all(Option::is_some);
+        let free = |slot: &usize| self.entries[*slot].is_some_and(|entry| !entry.held);
+        (0..MOST).filter(|_| all).filter(free).rfind(|slot| self.newest != Some(*slot))
+    }
+
     /// The slot of the newest frame, while a buffer holds it.
     #[must_use]
     pub fn newest(&self) -> Option<usize> {
@@ -386,9 +396,17 @@ mod tests {
         let (third, _) = frame(&mut ledger, &shape, &[]);
         assert_eq!(ledger.made(0).buffers, 3);
         assert_eq!(ledger.choose(&shape), Choice::Wait);
+        assert_eq!(ledger.third(), None, "the window server has them all");
         ledger.released(first);
         assert_eq!(ledger.choose(&shape), Choice::Use(first));
         assert!(third != first && third != second);
+        // One goes, and it is not the one with the newest frame.
+        ledger.released(third);
+        assert_eq!(ledger.third(), Some(first));
+        ledger.released(second);
+        ledger.dropped(ledger.third().unwrap());
+        assert_eq!((ledger.newest(), ledger.third()), (Some(third), None));
+        assert_eq!(ledger.made(0).buffers, 2);
     }
 
     #[test]

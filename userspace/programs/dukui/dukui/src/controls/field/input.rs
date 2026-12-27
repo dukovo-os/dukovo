@@ -530,6 +530,9 @@ impl Input {
         cut: &mut bool,
     ) -> Outcome {
         match event {
+            // Nothing can be typed here, so the key is for whoever else has
+            // something to do with it.
+            Event::Text(_) if rules.read_only => Outcome::Ignored,
             Event::Text(text) => self.insert(cx, source, rules, text, Intent::Type),
             Event::Pasted(text) => {
                 self.place_middle(cx, source, rules);
@@ -635,6 +638,14 @@ impl Input {
             Some(changes) => Outcome::Changed(changes),
             None => Outcome::Handled,
         }
+    }
+
+    /// Selects the bytes `range` and brings them into sight, as the app says
+    /// and not the person.
+    pub(super) fn choose(&mut self, range: &Range<usize>, source: &dyn Source) {
+        self.returning = None;
+        self.editing.select(vec![Selection::new(range.start, range.end)], source);
+        self.relay(source);
     }
 
     /// Selects `selections`, as the reader's action or a script does.
@@ -921,6 +932,7 @@ impl Input {
         painter: &mut Painter<'_>,
         bounds: Rect,
         ink: Color,
+        parts: &[(Range<usize>, Color)],
         focused: bool,
     ) {
         let origin = self.text_origin();
@@ -943,7 +955,19 @@ impl Input {
                     continue;
                 }
                 let corner = at(Point::new(origin.x, origin.y + top));
-                laid.paint(painter, corner, ink, Antialias::Gray);
+                // Those of this paragraph, by the bytes in it. They are in
+                // order, and most are not in view.
+                let first = parts.partition_point(|(part, _)| part.end <= range.start);
+                let its = parts[first..].iter().take_while(|(part, _)| part.start < range.end);
+                let within = |at: usize| at.clamp(range.start, range.end) - range.start;
+                let its: Vec<(Range<usize>, Color)> = its
+                    .map(|(part, color)| (within(part.start)..within(part.end), *color))
+                    .collect();
+                if its.is_empty() {
+                    laid.paint(painter, corner, ink, Antialias::Gray);
+                } else {
+                    laid.paint_parts(painter, corner, ink, &its, Antialias::Gray);
+                }
                 let (_, composing) = self.editing.shown(laid.text(), range.clone());
                 if let Some(composed) = composing {
                     underline(painter, laid, corner, composed, ink);

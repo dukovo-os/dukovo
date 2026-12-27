@@ -18,8 +18,10 @@
 
 mod adaptive;
 mod custom;
+mod ends;
 mod grid;
 mod layers;
+mod like;
 mod linear;
 mod scroll;
 mod space;
@@ -37,8 +39,10 @@ pub use custom::{Children, Layout, layout};
 pub use dukui_render::geometry::{
     Circle, Line, Path, Point, Rect, RoundedRect, Shape, Size, Vector,
 };
+pub use ends::row_ends;
 pub use grid::{Grid, grid, grid_auto};
 pub(crate) use layers::{Layers, OverlayKind};
+pub(crate) use like::high_as;
 #[cfg(feature = "preview")]
 pub(crate) use scroll::PageTurn;
 pub(crate) use scroll::{
@@ -46,7 +50,8 @@ pub(crate) use scroll::{
     paint_bar, pixels, record, rows, thumb_layer,
 };
 pub use scroll::{Edge, Scroll, ScrollPosition, Snap, scroll};
-pub use space::{Align, Anchor, Gap, Space};
+pub(crate) use space::Sides;
+pub use space::{Align, Anchor, Gap, Inset, Space};
 pub(crate) use split::Splits;
 pub use split::{Pane, Split, pane, split};
 pub use transform::Transform;

@@ -40,6 +40,8 @@
 //! `owner.rs` runs a component or a model. [`layout_of`] runs a layout of
 //! an app's own alone, over children of given sizes (section 11.10).
 
+#[cfg(test)]
+mod across_tests;
 mod app;
 #[cfg(test)]
 mod app_host_tests;
@@ -77,6 +79,8 @@ mod inspector_tests;
 mod confirm_tests;
 #[cfg(test)]
 mod damage_tests;
+#[cfg(test)]
+mod desktop_chooser_tests;
 #[cfg(test)]
 mod dialog_part_tests;
 #[cfg(test)]

@@ -12,23 +12,30 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::{HashSet, VecDeque};
+use std::path::Path;
+use std::sync::Arc;
 
-use dukui::Notification;
 use dukui::prelude::*;
+use dukui::{FileRef, Notification};
 use file_kit::Language;
 use file_kit::drag::Dragged;
 use file_kit::drives::{self, Drive, Drives};
 use file_kit::lately::{self, Lately};
-use file_kit::list::Setup;
+use file_kit::list::{Only, Setup};
 use file_kit::menus::Menu;
 use file_kit::menus::{Template, own_templates};
 use file_kit::names::Units;
+use file_kit::naming;
+use file_kit::opening::Table;
 use file_kit::places::{Places, Where};
+use file_kit::search::Finder;
 use file_kit::settings::{self, Change, Settings};
 use file_kit::views::{self, View, Views};
 use file_kit::work::{Docd, Jobs, JobsNews, Step};
+use file_work::apps::With;
 use file_work::ask::Back;
 use file_work::drives::{Ask, Refused};
+use launchers::openers::Opener;
 use settings_file::files::{Files, Look, When};
 
 use crate::apps::{self, Apps};
@@ -44,7 +51,13 @@ pub struct Common {
     views: Views,
     lately: Lately,
     apps: Apps,
+    /// The apps that open files of each kind.
+    openers: Table,
+    /// Where bundled(8) is asked.
+    bundled: Arc<Path>,
     drives: Drives,
+    /// Who is asked for files that are looked for.
+    finder: Finder,
     /// What the drives are asked for.
     asking: Asking,
     /// The name of this computer.
@@ -101,6 +114,9 @@ pub enum CommonCommand {
     /// A window opened this place.
     #[command(internal)]
     Opened(Where),
+    /// The person looked for this and found it.
+    #[command(internal)]
+    LookedFor(String),
     /// The drives changed, or the room on them.
     #[command(internal)]
     Drives(drives::News),
@@ -135,6 +151,9 @@ pub enum CommonCommand {
     /// The installed apps were read.
     #[command(internal)]
     Apps(apps::News),
+    /// What opens files of each kind was read, or could not be.
+    #[command(internal)]
+    Openers(Option<Table>),
     /// These paths were cut, or, for none, are no longer.
     #[command(internal)]
     Cut(Vec<String>),
@@ -156,7 +175,10 @@ impl Common {
             views: Views::read(&places),
             lately: Lately::read(&places),
             apps: Apps::new(places.home()),
+            openers: Table::default(),
+            bundled: Path::new(uninstall::SOCKET).into(),
             drives: Drives::new(uid),
+            finder: Finder::of(uid, places.home()),
             asking: Asking::default(),
             computer: sysapi::system::host_name().unwrap_or_default(),
             language: Language::of_person(),
@@ -186,6 +208,25 @@ impl Common {
         Common { drives, ..self }
     }
 
+    /// The same with `finder` to find files with, not the one of the person
+    /// that runs this.
+    #[must_use]
+    pub fn finding_with(self, finder: Finder) -> Common {
+        Common { finder, ..self }
+    }
+
+    /// The same with a bundled that answers at `socket`.
+    #[cfg(test)]
+    pub(crate) fn with_bundled(self, socket: &Path) -> Common {
+        Common { bundled: socket.into(), ..self }
+    }
+
+    /// The same with what opens files as `openers` says.
+    #[cfg(test)]
+    pub(crate) fn with_openers(self, openers: Table) -> Common {
+        Common { openers, ..self }
+    }
+
     /// The names of folders.
     #[must_use]
     pub fn places(&self) -> &Places {
@@ -198,10 +239,28 @@ impl Common {
         &self.docd
     }
 
+    /// Who is asked for files that are looked for.
+    #[must_use]
+    pub fn finder(&self) -> &Finder {
+        &self.finder
+    }
+
     /// The settings of files.
     #[must_use]
     pub fn files(&self) -> &Files {
         self.settings.get()
+    }
+
+    /// Whether one press opens a file or a drive, and not two.
+    #[must_use]
+    pub fn one_press(&self) -> bool {
+        self.settings.one_press()
+    }
+
+    /// Whether the files that were opened lately are listed.
+    #[must_use]
+    pub fn lists_recent(&self) -> bool {
+        self.settings.lists_recent()
     }
 
     /// The person's language.
@@ -216,10 +275,39 @@ impl Common {
         &self.apps
     }
 
+    /// The apps that open files of each kind.
+    #[must_use]
+    pub fn openers(&self) -> &Table {
+        &self.openers
+    }
+
+    /// Where bundled(8) is asked.
+    #[must_use]
+    pub fn bundled(&self) -> &Arc<Path> {
+        &self.bundled
+    }
+
+    /// The icon of the app `app`, if it has one.
+    #[must_use]
+    pub fn icon_of(&self, app: &Opener) -> Option<FileRef> {
+        let With { app: id, launcher } = With::of(&app.launcher);
+        if launcher.is_some() {
+            return self.apps.by_id(&id)?.icon.clone();
+        }
+        let icon = &self.openers.own(app)?.icon;
+        icon.starts_with('/').then(|| FileRef::at(icon))
+    }
+
     /// The drives of this computer.
     #[must_use]
     pub fn drives(&self) -> &Drives {
         &self.drives
+    }
+
+    /// The names that the drive takes on which the folder at `path` is.
+    #[must_use]
+    pub fn names_at(&self, path: &str) -> file_work::names::Names {
+        naming::rules(self.drives.of(path))
     }
 
     /// The drive with the device `device`.
@@ -275,6 +363,13 @@ impl Common {
         self.lately.folders()
     }
 
+    /// What the person looked for last that goes on from `typed`, if they
+    /// want that remembered.
+    pub fn searches_like(&self, typed: &str) -> impl Iterator<Item = &str> {
+        let is_like = move |search: &&str| search.starts_with(typed) && *search != typed;
+        self.lately.searches().filter(|_| self.files().search.remember).filter(is_like)
+    }
+
     /// Where a window opens that nobody gave a folder.
     #[must_use]
     pub fn first_place(&self) -> Where {
@@ -317,16 +412,11 @@ impl Common {
         self.views.view(at, self.files(), &self.places)
     }
 
-    /// Whether the file with this path was cut and not yet pasted.
+    /// Whether the file with this path was cut and is still on the clipboard
+    /// to be pasted.
     #[must_use]
     pub fn is_cut(&self, path: &str) -> bool {
-        self.cut.contains(path)
-    }
-
-    /// Whether `paths` are what was cut, so that a paste moves them.
-    #[must_use]
-    pub fn were_cut(&self, paths: &[String]) -> bool {
-        !paths.is_empty() && paths.iter().all(|path| self.cut.contains(path))
+        self.cut.contains(path) && system::clipboard().has(DataKind::Cut)
     }
 
     /// Notes what a drag that begins carries.
@@ -363,6 +453,7 @@ impl Common {
         Setup {
             order: view.order,
             hidden,
+            only: Only::All,
             sizes: self.files().folder_sizes != When::Never,
             language: self.language.clone(),
             now,
@@ -384,16 +475,22 @@ impl Common {
         cx.spawn_blocking(move || write.write(), CommonCommand::Written).latest("files.json");
     }
 
-    fn written(&mut self, done: Result<(), String>, cx: &mut ModelCx<Common>) {
+    /// Something was written, or was not, and why. Says whether that is to be
+    /// seen.
+    fn written(&mut self, done: Result<(), String>, cx: &mut ModelCx<Common>) -> bool {
         let written = self.writes.pop_front();
+        let failed = done.is_err();
         if let Err(why) = done {
             self.unwritten = Some(t!("atlas-not-written", why = why));
         }
         // What others changed meanwhile was passed over.
-        if written.is_some_and(|write| write.is_of_settings()) && !self.has_settings_to_write() {
+        let settings =
+            written.is_some_and(|write| write.is_of_settings()) && !self.has_settings_to_write();
+        if settings {
             self.settings.read_again();
         }
         self.write_next(cx);
+        failed || settings
     }
 
     fn has_settings_to_write(&self) -> bool {
@@ -472,16 +569,30 @@ impl Write {
     }
 }
 
-impl Model for Common {
-    type Command = CommonCommand;
+/// Makes `known` what it is `now`, and tells whether it was something else.
+fn becomes<T: PartialEq>(known: &mut T, now: T) -> bool {
+    let is_new = *known != now;
+    *known = now;
+    is_new
+}
 
-    fn run(&mut self, command: CommonCommand, cx: &mut ModelCx<Common>) {
+impl Common {
+    /// Does what `command` says, and tells whether a window may look another
+    /// way for it. Much of what is heard is what was known: the room on a
+    /// drive, or a file that this program wrote itself.
+    fn obey(&mut self, command: CommonCommand, cx: &mut ModelCx<Common>) -> bool {
         match command {
             // What was changed here since counts more than the file, which
             // does not have it yet.
-            CommonCommand::Settings(_) if self.has_settings_to_write() => {}
+            CommonCommand::Settings(_) if self.has_settings_to_write() => return false,
             CommonCommand::Settings(news) => {
-                self.settings.hear(news);
+                let is_new = self.settings.hear(news);
+                if !self.files().search.remember
+                    && let Some(write) = self.lately.forget_searches()
+                {
+                    self.write(Write::Folder(write), cx);
+                }
+                return is_new;
             }
             CommonCommand::Change(change) => {
                 if let Some(write) = self.settings.change(change) {
@@ -499,44 +610,78 @@ impl Model for Common {
                     }
                 }
             }
-            CommonCommand::Views(news) => {
-                self.views.hear(news);
-            }
+            CommonCommand::Views(news) => return self.views.hear(news),
             CommonCommand::Opened(at) => {
                 if let Some(write) = self.lately.opened(&at) {
                     self.write(Write::Folder(write), cx);
                 }
                 self.drives.ask_room();
+                return false;
             }
-            CommonCommand::Drives(news) => {
-                self.drives.hear(news);
+            CommonCommand::LookedFor(typed) => {
+                if self.files().search.remember
+                    && let Some(write) = self.lately.looked_for(&typed)
+                {
+                    self.write(Write::Folder(write), cx);
+                }
             }
+            CommonCommand::Drives(news) => return self.drives.hear(news),
             // Another program may have filled a drive or emptied it.
             CommonCommand::System(SystemEvent::Returned | SystemEvent::Wake) => {
                 self.drives.ask_room();
+                // Settings or a terminal may have chosen another app.
+                Common::read_openers(cx);
+                return false;
             }
-            CommonCommand::System(_) => {}
+            CommonCommand::System(_) => return false,
             CommonCommand::Drive(asked) => self.ask_drive(asked, cx),
             CommonCommand::DriveAnswered(name, Ok(())) => self.asking.let_go(&name),
             CommonCommand::DriveAnswered(name, Err(why)) => self.refused(&name, why, cx),
             CommonCommand::DriveSaid(name) => self.asking.let_go(&name),
             CommonCommand::Emptied(name, step) => self.emptied(&name, &step, cx),
             CommonCommand::Jobs(news) => {
-                self.jobs.hear(news);
+                let is_new = self.jobs.hear(news);
                 self.drives.ask_room();
-                for asked in self.asking.whose_work_ended(&self.jobs) {
+                let ended = self.asking.whose_work_ended(&self.jobs);
+                let any_ended = !ended.is_empty();
+                for asked in ended {
                     self.ask_drive(Asked { at: At::UnderWay, ..asked }, cx);
                 }
+                return is_new || any_ended;
             }
-            CommonCommand::Back(back) => self.back = *back,
+            CommonCommand::Back(back) => return becomes(&mut self.back, *back),
             CommonCommand::Templates(own) => {
-                self.templates = Template::of_the_system().into_iter().chain(own).collect();
+                let all = Template::of_the_system().into_iter().chain(own).collect();
+                return becomes(&mut self.templates, all);
             }
-            CommonCommand::AppsChanged => self.read_apps(cx),
-            CommonCommand::Apps(news) => self.apps.hear(news),
+            CommonCommand::AppsChanged => {
+                self.read_apps(cx);
+                Common::read_openers(cx);
+                return false;
+            }
+            CommonCommand::Openers(Some(openers)) => return becomes(&mut self.openers, openers),
+            // When they cannot be read, those that were known open files as
+            // well as before.
+            CommonCommand::Openers(None) => return false,
+            CommonCommand::Apps(news) => return self.apps.hear(news),
             CommonCommand::Cut(paths) => self.cut = paths.into_iter().collect(),
-            CommonCommand::Written(done) => self.written(done, cx),
+            CommonCommand::Written(done) => return self.written(done, cx),
             CommonCommand::Read => self.unwritten = None,
+        }
+        true
+    }
+}
+
+impl Model for Common {
+    type Command = CommonCommand;
+
+    fn declare(d: &mut Declare<Common>) {
+        d.reports_touched();
+    }
+
+    fn run(&mut self, command: CommonCommand, cx: &mut ModelCx<Common>) {
+        if self.obey(command, cx) {
+            cx.touched_all();
         }
     }
 
@@ -561,6 +706,7 @@ impl Model for Common {
     fn start(&self, cx: &mut ModelCx<Common>) {
         self.read_templates(cx);
         self.read_apps(cx);
+        Common::read_openers(cx);
     }
 }
 
@@ -576,5 +722,10 @@ impl Common {
     /// Reads the installed apps again.
     fn read_apps(&self, cx: &mut ModelCx<Common>) {
         cx.spawn_blocking(self.apps.look(), CommonCommand::Apps).replacing("apps");
+    }
+
+    /// Reads again what opens files.
+    fn read_openers(cx: &mut ModelCx<Common>) {
+        cx.spawn_blocking(|| Table::read().ok(), CommonCommand::Openers).replacing("openers");
     }
 }

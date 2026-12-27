@@ -14,6 +14,7 @@
 mod access;
 mod checksum;
 mod drive;
+mod earlier;
 mod facts;
 mod front;
 mod general;
@@ -30,6 +31,7 @@ use std::sync::Arc;
 
 use dukui::clipboard::{ClipboardData, PasteError};
 use dukui::prelude::*;
+use file_kit::earlier::{Back, Past, Version, Was};
 use file_kit::list::{Folder, Inside, Item, News};
 use file_kit::names;
 use file_kit::places::Where;
@@ -37,10 +39,10 @@ use file_kit::work::{Docd, Failure, Step};
 
 use crate::asking::Asker;
 use crate::common::Common;
-use crate::look::Inset;
 use crate::paths;
 use crate::questions::Reply;
 use access::Bit;
+use earlier::Versions;
 use facts::Thing;
 use front::Front;
 use people::People;
@@ -58,8 +60,19 @@ pub enum Of {
         /// The rows chosen there.
         items: Vec<Arc<Item>>,
     },
-    /// The folder, or the file, at this path.
-    Folder(String),
+    /// The folders and files at these paths.
+    Files(Vec<String>),
+}
+
+impl Of {
+    /// What is at `path`, which can be a drive's own folder.
+    #[must_use]
+    pub fn at(path: String, common: &Common) -> Of {
+        match common.top_of_drive(&path) {
+            Some(drive) => Of::Drive(drive.said.device.clone()),
+            None => Of::Files(vec![path]),
+        }
+    }
 }
 
 /// How large the window opens, in points: the same for whatever it is about,
@@ -84,6 +97,8 @@ pub enum PropertiesPage {
     General,
     /// Its owner and its access list.
     Rights,
+    /// What it was before.
+    Earlier,
 }
 
 /// The checksum of the file.
@@ -143,6 +158,7 @@ pub struct Properties {
     /// The folders that [`Properties::inside`] was counted for.
     counted: Vec<file_work::plan::Seen>,
     sum: Sum,
+    versions: Versions,
     /// The sum that was on the clipboard as this one was asked for.
     copied: Option<String>,
     detailed: bool,
@@ -278,14 +294,61 @@ pub enum PropertiesCommand {
     AskEmpty,
     /// Lets everyone here use the drive, or only the person.
     Everyone(bool),
+    /// The versions of the file from before, or why they cannot be read.
+    #[command(internal)]
+    Versions(Result<Past<Version>, Text>),
+    /// Another version was chosen.
+    #[command(internal)]
+    PickVersion(SelectionChange<String>),
+    /// Puts the version that is chosen in the place of the file.
+    PutVersionBack,
+    /// It goes back by this work.
+    #[command(internal)]
+    Return(Result<Back, Text>),
+    /// Shows what is in the version that is chosen.
+    PreviewVersion,
+    /// That is this file, which is from before if it says when.
+    #[command(internal)]
+    ShowVersion(Option<Arc<Item>>, Option<Was>),
+    /// Asks for a folder to copy the version to that is chosen.
+    CopyVersion,
+    /// The version at the path goes into this folder, if one was chosen.
+    #[command(internal)]
+    CopyVersionTo(String, Option<String>),
+    /// docd asked for this many names that the work with the number in its
+    /// list needs and that are taken.
+    #[command(internal)]
+    AskNames {
+        /// The number of the work.
+        job: u64,
+        /// How many names.
+        count: u64,
+        /// Whether docd has its answer.
+        is_answered: bool,
+    },
+    /// Undoes the act with this number.
+    TakeBack(u64),
+    /// Opens the settings that say what is copied, and how often.
+    StorageSettings,
 }
 
 impl Properties {
     /// The window about `of`, at `now`.
     pub fn window(common: Shared<Common>, of: Of, now: DateTime) -> Window<Properties> {
+        Properties::window_at(PropertiesPage::General, common, of, now)
+    }
+
+    /// The same, which opens with the page `page`.
+    pub fn window_at(
+        page: PropertiesPage,
+        common: Shared<Common>,
+        of: Of,
+        now: DateTime,
+    ) -> Window<Properties> {
         let docd = common.get().docd().clone();
         let accounts = Accounts { passwd: accounts::PASSWD.into(), group: accounts::GROUP.into() };
         let properties = Properties::new(common, of, now, docd, sysapi::process::uid(), accounts);
+        let properties = Properties { page, ..properties };
         Window::new(properties).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
     }
 
@@ -299,7 +362,7 @@ impl Properties {
     ) -> Properties {
         let subject = match of {
             Of::Drive(device) => Subject::Drive(device),
-            Of::Folder(path) => Subject::Files(vec![path]),
+            Of::Files(paths) => Subject::Files(paths),
             Of::Items { folder, items } => {
                 Subject::Files(items.iter().map(|item| item.path(&folder)).collect())
             }
@@ -321,6 +384,7 @@ impl Properties {
             inside: None,
             counted: Vec::new(),
             sum: Sum::Idle,
+            versions: Versions::default(),
             copied: None,
             detailed: false,
             everything_inside: false,
@@ -390,6 +454,7 @@ impl Properties {
             self.sum = Sum::Idle;
         }
         self.count_folders(cx);
+        self.read_versions(cx);
         if std::mem::take(&mut self.stale) {
             self.read_again(cx);
         }
@@ -463,17 +528,16 @@ impl Properties {
     fn content(&self) -> Element<PropertiesCommand> {
         let general = || self.page_of(|| self.general());
         let rights = || self.page_of(|| self.rights());
-        let tabs = tabs(
-            &self.page,
-            PropertiesCommand::Show,
-            [
-                tab(t!("properties-page-general"), general),
-                tab(t!("properties-page-rights"), rights),
-            ],
-        );
+        let earlier = || self.framed(self.shown(|| self.earlier_page()).height(Length::Fill));
+        let pages = [
+            tab(t!("properties-page-general"), general),
+            tab(t!("properties-page-rights"), rights),
+            tab(t!("properties-page-earlier"), earlier).only_if(self.has_versions()),
+        ];
+        let tabs = tabs(&self.page, PropertiesCommand::Show, pages);
         let tabs = tabs.height(Length::Fill);
-        let top = Inset { top: 8.0, end: 0.0, bottom: 0.0, start: 0.0 };
-        col![top.around(tabs).height(Length::Fill), foot()].spacing(0.0)
+        let top = Inset::default().top(8.0);
+        col![tabs.padding(top).height(Length::Fill), foot()].spacing(0.0)
     }
 
     /// A page with what it has to say first, which scrolls.
@@ -481,18 +545,30 @@ impl Properties {
         &self,
         page: impl FnOnce() -> Element<PropertiesCommand>,
     ) -> Element<PropertiesCommand> {
+        scroll(self.framed(self.shown(page))).into_element().height(Length::Fill)
+    }
+
+    /// `content` with room around it, and over it what was not done.
+    fn framed(&self, content: Element<PropertiesCommand>) -> Element<PropertiesCommand> {
         let trouble =
             self.trouble.clone().map(|why| info_bar(InfoKind::Warning, why).into_element());
-        let content = match &self.read {
+        let inside = content.padding(Inset::of(13.0, 16.0));
+        col![trouble, inside].spacing(0.0).width(Length::Fill)
+    }
+
+    /// What `page` says of the files, once they are read and if they are
+    /// there.
+    fn shown(
+        &self,
+        page: impl FnOnce() -> Element<PropertiesCommand>,
+    ) -> Element<PropertiesCommand> {
+        match &self.read {
             None => Element::empty(),
             Some(read) if read.things.is_empty() && !matches!(self.subject, Subject::Drive(_)) => {
                 status_page("dialog-warning", t!("atlas-properties-gone")).into_element()
             }
             Some(_) => page(),
-        };
-        let inside = Inset { top: 13.0, end: 16.0, bottom: 13.0, start: 16.0 }.around(content);
-        let inside = col![trouble, inside].spacing(0.0).width(Length::Fill);
-        scroll(inside).into_element().height(Length::Fill)
+        }
     }
 
     fn run_more(&mut self, command: PropertiesCommand, cx: &mut Cx<Properties>) {
@@ -517,6 +593,21 @@ impl Properties {
             PropertiesCommand::Reply(reply) => self.replied(&reply, cx),
             PropertiesCommand::AskEmpty => self.ask_empty(),
             PropertiesCommand::Everyone(everyone) => self.set_everyone(everyone, cx),
+            PropertiesCommand::Versions(found) => self.take_versions(found),
+            PropertiesCommand::PickVersion(change) => self.pick_version(change),
+            PropertiesCommand::PutVersionBack => self.put_version_back(cx),
+            PropertiesCommand::Return(back) => self.return_version(back, cx),
+            PropertiesCommand::PreviewVersion => self.preview_version(cx),
+            PropertiesCommand::ShowVersion(item, was) => self.show_version(item, was, cx),
+            PropertiesCommand::CopyVersion => self.ask_version_goal(cx),
+            PropertiesCommand::CopyVersionTo(path, to) => self.copy_version(path, to, cx),
+            PropertiesCommand::AskNames { job, count, is_answered } => {
+                if !is_answered {
+                    self.ask_names(job, count, cx);
+                }
+            }
+            PropertiesCommand::TakeBack(act) => self.take_back(act, cx),
+            PropertiesCommand::StorageSettings => self.storage_settings(),
             _ => {}
         }
     }
@@ -539,7 +630,10 @@ impl Component for Properties {
     fn run(&mut self, command: PropertiesCommand, cx: &mut Cx<Properties>) {
         match command {
             PropertiesCommand::Close => cx.close_window(),
-            PropertiesCommand::Show(page) => self.page = page,
+            PropertiesCommand::Show(page) => {
+                self.page = page;
+                self.read_versions(cx);
+            }
             PropertiesCommand::Read(read) => self.take(*read, cx),
             PropertiesCommand::Folder(news) => {
                 if let Some(watch) = &mut self.watch {
@@ -595,6 +689,7 @@ impl Component for Properties {
             PropertiesCommand::AddPerson if self.to_add().is_empty() => {
                 Some(t!("atlas-properties-nobody-to-add"))
             }
+            PropertiesCommand::PutVersionBack => self.cannot_put_version_back(),
             _ => None,
         };
         why.map_or_else(CommandState::available, CommandState::unavailable)

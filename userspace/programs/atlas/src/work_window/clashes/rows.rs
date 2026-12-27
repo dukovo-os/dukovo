@@ -19,7 +19,7 @@ use file_work::said::{Choice, Clash, Side};
 use file_work::{is_in, split};
 
 use super::{ClashCommand, Clashes, RowChoice};
-use crate::look::{self, Ground, Inset};
+use crate::look::{self, Ground};
 
 /// The name of the list, for the focus.
 pub(super) const LIST: &str = "atlas.clashes";
@@ -48,11 +48,9 @@ impl Clashes {
         let common = self.common.get();
         let row = common.jobs().get(self.job);
         let above = col![self.heading(row), self.for_all()].spacing(9.0);
-        let top = col![
-            Inset { top: 12.0, ..Inset::of(9.0, SIDE) }.around(above),
-            columns(row, &common, narrow),
-        ]
-        .spacing(0.0);
+        let top =
+            col![above.padding(Inset::of(9.0, SIDE).top(12.0)), columns(row, &common, narrow),]
+                .spacing(0.0);
         let list = list(Clashes::ids, move |window: &Clashes, &id| window.clash_row(id, narrow))
             .row_name(|window: &Clashes, &id| window.clash_name(id))
             .accessible_name(t!("atlas-clash-list"))
@@ -134,12 +132,12 @@ impl Clashes {
     }
 
     /// What the file is called under the folder the work goes to, so that
-    /// one deeper down says where: "Letters / to Dana.txt".
+    /// one deeper down says where: "Letters › to Dana.txt".
     fn shown(&self, clash: &Clash) -> String {
         let path = clash.to.path.as_str();
         let name = self.under(clash);
         let name = name.unwrap_or_else(|| split(path).map_or(path, |(_, name)| name));
-        name.split('/').map(names::shown).collect::<Vec<_>>().join(" / ")
+        name.split('/').map(names::shown).collect::<Vec<_>>().join(" › ")
     }
 
     /// The path of the file that is there from the folder the work goes to.
@@ -188,7 +186,7 @@ impl Clashes {
             let choose = choose.width(Length::Fixed(CHOICES));
             row![coming, there, choose].spacing(APART).align(Align::Center)
         };
-        let row = Inset::of(7.0, SIDE).around(both);
+        let row = both.padding(Inset::of(7.0, SIDE));
         col![row, crate::work_window::separator_line()].spacing(0.0)
     }
 
@@ -221,7 +219,7 @@ impl Clashes {
             None => text(fact).caption().into_element(),
             Some((word, tone)) => {
                 let fact = text(fact).style(TextStyle::caption());
-                row![fact, look::toned(word, TextStyle::caption(), tone)].spacing(4.0)
+                row![fact, text(word).caption().color(tone)].spacing(4.0)
             }
         };
         let newer = side.modified > other.modified;
@@ -249,7 +247,7 @@ fn words_of(choice: RowChoice, trash: bool) -> Text {
 
 /// Words of the usual size in the color of what is less important.
 pub(super) fn muted(words: Text) -> Element<ClashCommand> {
-    look::toned(words, TextStyle::body(), Token::Muted)
+    text(words).color(Token::Muted).into_element()
 }
 
 /// What became of the files that had a free name.
@@ -286,5 +284,5 @@ fn columns(
         text(to).caption().width(Length::Fill),
         (!narrow).then(|| spacer().width(Length::Fixed(CHOICES))),
     ];
-    look::ground(Ground::Heads, Inset::of(4.0, SIDE).around(heads.spacing(APART)))
+    look::ground(Ground::Heads, heads.spacing(APART).padding(Inset::of(4.0, SIDE)))
 }

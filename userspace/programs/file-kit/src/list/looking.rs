@@ -13,6 +13,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use file_types::marks::{self, Origin};
 use file_work::plan::{Moment, Seen};
 use libc::mode_t;
 use sysapi::dir::{Dir, c_name};
@@ -27,11 +28,6 @@ use crate::names::{self, Name};
 pub(super) const HIDDEN: &str = ".hidden";
 /// The most bytes of it that are read.
 const HIDDEN_MAX: u64 = 1 << 20;
-
-/// The attribute with the address a file was downloaded from.
-const ORIGIN: &str = "user.xdg.origin.url";
-/// The one with the zone it came from, as Windows writes it.
-const ZONE: &str = "user.Zone.Identifier";
 
 /// A folder that is open, with its path.
 pub(super) struct At {
@@ -48,6 +44,23 @@ pub(super) struct Eye {
     /// The names in the folder that a look at could wait for ever for:
     /// another computer is attached there.
     far: HashSet<String>,
+}
+
+/// The folders that files of many are in, each opened once for all of its
+/// files that follow one another.
+#[derive(Default)]
+pub(super) struct Folders(Option<(String, Option<At>)>);
+
+impl Folders {
+    /// The folder at `path`, if it can be opened.
+    pub(super) fn at(&mut self, path: &str) -> Option<&At> {
+        if self.0.as_ref().is_none_or(|(at, _)| at != path) {
+            let dir = Dir::open(path).ok();
+            let at = dir.map(|dir| At { dir, path: path.to_owned() });
+            self.0 = Some((path.to_owned(), at));
+        }
+        self.0.as_ref()?.1.as_ref()
+    }
 }
 
 /// What the type in `mode` is.
@@ -86,18 +99,35 @@ impl Eye {
         &self.mounts
     }
 
+    /// Whether `path` is on another computer.
+    pub(super) fn is_on_far(&self, path: &str) -> bool {
+        self.mounts.is_far(path)
+    }
+
     /// Whether `name` in the folder is not to be asked anything.
     pub(super) fn is_far(&self, name: &str) -> bool {
         self.far.contains(name)
     }
 
     /// The row of a file of which only this is known. `key` is its name, or
-    /// its path in the Trash.
+    /// its path in the Trash and in a search.
     pub(super) fn item(&self, key: Name, name: Name, what: What, hidden: bool) -> Item {
         let sort_key = self.language.sort_key(&name).into();
         let kind = kinds::of(&name, what, None);
         let hidden = hidden || name.starts_with('.');
-        Item { key, name, what, kind, hidden, facts: None, inside: None, trashed: None, sort_key }
+        Item {
+            key,
+            name,
+            what,
+            kind,
+            hidden,
+            facts: None,
+            inside: None,
+            trashed: None,
+            found: None,
+            opened: None,
+            sort_key,
+        }
     }
 
     /// What `name` in the folder `at` is and what is known of it; none if it
@@ -173,8 +203,6 @@ pub(super) fn access(at: &At, name: &str, what: What, facts: &Facts) -> Access {
         }
         None => what,
     };
-    let has = |attribute| at.dir.xattr_at(name, attribute).is_ok();
-    let runs = facts.mode & kinds::RUNS != 0;
     let acts = what == What::File && kinds::of(name, what, Some(facts)).is_run();
     Access {
         may: may(&path, what),
@@ -182,8 +210,14 @@ pub(super) fn access(at: &At, name: &str, what: What, facts: &Facts) -> Access {
             .dir
             .xattr_at(name, acl::ACCESS)
             .is_ok_and(|value| acl::Acl::from_value(&value).is_some_and(|acl| acl.has_named())),
-        downloaded: acts && !runs && (has(ORIGIN) || has(ZONE)),
+        downloaded: acts && origin(at, name).is_some_and(|origin| origin.asks_first()),
     }
+}
+
+/// Where the file `name` in `at` came from, if it has a mark of that.
+fn origin(at: &At, name: &str) -> Option<Origin> {
+    let mark = |attribute| at.dir.xattr_at(name, attribute).ok();
+    Origin::of_values(mark(marks::URL).as_deref(), mark(marks::ZONE).as_deref())
 }
 
 /// What the person may do with the `what` at `path`.

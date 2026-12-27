@@ -58,8 +58,12 @@ aer 112
 aml-off 30
 ansible 121
 app-data 559
+atlas-apps 720
+atlas-desktop 390
 atlas-drives 260
 atlas-files 694
+atlas-find 160
+atlas-inside 360
 atlas-settings 572
 atlas-small 351
 atlas-troubles 362
@@ -283,6 +287,7 @@ ntfs-write 57
 offered-sockets 67
 ollama 72
 oom 38
+open-files 140
 open-webui 680
 optical 136
 optical-ide 105

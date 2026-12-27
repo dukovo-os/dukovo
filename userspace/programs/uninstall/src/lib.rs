@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Uninstalling an app as the desktop and Atlas do it (ADR 1235).
+//! Uninstalling an app as the desktop and Atlas do it (ADR 1235), and
+//! installing one from its file ([`install`], ADR 1228).
 //!
 //! An app's folder that goes behind the back of bundled(8) leaves the app's
 //! commands and services, so a person who would delete one is asked the
@@ -14,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod bundled;
+pub mod install;
 mod question;
 
 pub use crate::bundled::{

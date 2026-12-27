@@ -10,6 +10,7 @@ use file_kit::places::Where;
 
 use crate::kept::Kept;
 use crate::pane::Left;
+use crate::pictured::Pictured;
 use crate::scratch::Scratch;
 use crate::window::Atlas;
 
@@ -23,6 +24,7 @@ fn sheet(scratch: &Scratch, files: &[&str]) -> TestApp {
     let folder = Where::Folder(scratch.path("folder"));
     let app = App::new("org.dukovo.atlas")
         .model_with(move || common)
+        .model_with(|| Pictured::new(Shared::of_app()))
         .stored::<Kept>()
         .window(move || Atlas::at(folder.clone(), Left::default()).window());
     let mut app = TestApp::new(app);

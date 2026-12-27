@@ -9,8 +9,14 @@
 //! never through a link, so whoever writes a plan follows the links on the
 //! way to a folder first. The last part is the thing itself, a link too.
 
+#[cfg(unix)]
+use std::fs::Metadata;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+
 use serde::{Deserialize, Serialize};
 
+use crate::archive::{Pack, Password, Unpack};
 use crate::said::Answer;
 
 /// The version of these words, in each plan. A job that reads another ends.
@@ -40,6 +46,24 @@ pub struct Seen {
     /// When anything of it was changed last, as only the kernel sets it.
     /// FAT and exFAT keep no such time, and give `modified`.
     pub changed: Moment,
+}
+
+// DukUI needs the plans on every system that previews an app, and no system
+// but these has such numbers.
+#[cfg(unix)]
+impl From<&Metadata> for Seen {
+    fn from(of: &Metadata) -> Seen {
+        let moment =
+            |seconds, nanoseconds| Moment(seconds, u32::try_from(nanoseconds).unwrap_or(0));
+        Seen {
+            dev: of.dev(),
+            ino: of.ino(),
+            folder: of.is_dir(),
+            size: of.len(),
+            modified: moment(of.mtime(), of.mtime_nsec()),
+            changed: moment(of.ctime(), of.ctime_nsec()),
+        }
+    }
 }
 
 impl Seen {
@@ -96,6 +120,10 @@ pub enum Act {
     /// [`Word::Look`] names, for [`LOOK_SECONDS`]: names, sizes and dates,
     /// for a person whom an administrator let look.
     Look,
+    /// Packs the items into an archive.
+    Pack(Pack),
+    /// Unpacks the item, an archive.
+    Unpack(Unpack),
 }
 
 /// How long a job goes on looking into folders.
@@ -281,6 +309,8 @@ pub enum Word {
     Check(bool),
     /// Look into this folder too.
     Look(String),
+    /// The password that was asked for.
+    Password(Password),
 }
 
 /// One thing a job did, so that it can be undone. The steps of a job are

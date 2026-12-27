@@ -22,3 +22,6 @@ radio-songs = { $count ->
 radio-newest = Newest: number { $number }
 
 inbox-offline = You are offline.
+
+station-name = Name of the station
+station-found = Stations like { $name }

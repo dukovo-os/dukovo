@@ -327,7 +327,7 @@ impl Runtime {
         let (to, chain) = match asked {
             Asked::Files { window, folder } => {
                 let root = self.root_of(*window)?;
-                let by = self.end_chooser(root).ok_or_else(not_asked)?;
+                let by = self.take_chooser(root).ok_or_else(not_asked)?;
                 self.choosers.answered_in(folder.as_ref().map(std::path::PathBuf::from));
                 (by.asker, by.chain)
             }

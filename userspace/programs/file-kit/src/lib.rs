@@ -12,11 +12,19 @@
 //! - [`names`], [`kinds`], [`places`] and [`marks`]: how a name, a size, a
 //!   date, a kind of file, a folder and what is special about a file are
 //!   said and drawn.
-//! - [`drives`]: what is attached, and the room it has.
+//! - [`drives`]: what is attached, and the room it has; [`trash`]: whether
+//!   something is in the Trash.
 //! - [`menus`]: every line of every menu and the key of each.
 //! - [`work`]: the client of docd(8), which does the work on files, and the
 //!   words for work that runs, waits, met trouble or ended.
-//! - [`drag`]: what a drop does.
+//! - [`opening`]: which apps open a file, and how one is started with it;
+//!   [`asked`]: what the desktop has Atlas do with files.
+//! - [`search`]: what a window looks for, where, and how far that is.
+//! - [`earlier`]: files and folders as they were.
+//! - [`pictures`]: the small pictures of files that views show.
+//! - [`drag`]: what a drop does; [`paste`]: files that come from a drop or
+//!   the clipboard; [`naming`]: what is wrong with a name that is typed.
+//! - [`archives`]: what can be unpacked, and what a new archive is called.
 //! - [`settings`]: files.json(5); [`views`]: how each folder is shown;
 //!   [`sidebar`]: which folders of the home the sidebar has; [`lately`]:
 //!   the folders that were opened last.
@@ -27,10 +35,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod archives;
+pub mod asked;
+pub mod asking;
 mod bell;
+pub mod content;
 pub mod drag;
 pub mod drives;
+pub mod earlier;
 mod following;
+pub mod index;
 pub mod kinds;
 pub mod language;
 pub mod lately;
@@ -38,13 +52,20 @@ pub mod list;
 pub mod marks;
 pub mod menus;
 pub mod names;
+pub mod naming;
+pub mod opening;
 pub mod order;
+pub mod paste;
+pub mod pictures;
 pub mod places;
 #[cfg(test)]
 mod scratch;
+pub mod search;
 pub mod settings;
 pub mod sidebar;
+pub mod trash;
 pub mod views;
+pub mod wallpaper;
 pub mod work;
 
 pub use language::Language;

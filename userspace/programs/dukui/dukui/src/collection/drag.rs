@@ -33,7 +33,7 @@ use crate::Keys;
 use crate::Uses;
 use crate::drag::{
     AcceptSource, DragData, DragSource, DropData, DropOffer, DropOperation, DropPlace, DropSpec,
-    PlaceAny, PreviewSource, WordsSource, accept_source, words_source,
+    PlaceAny, PreviewSource, Secondary, WordsSource, accept_source, words_source,
 };
 use crate::element::{Act, Element, Node};
 use crate::key::ElementKey;
@@ -191,7 +191,9 @@ impl Dragger {
             return element;
         }
         crate::drag::dragging(element, |dragging| {
-            dragging.secondary = self.secondary && self.source.is_some();
+            if self.secondary && self.source.is_some() {
+                dragging.secondary = Secondary::Row;
+            }
             dragging.source = self.source;
             dragging.reorder = self.reorder;
             dragging.drop = self.drop;

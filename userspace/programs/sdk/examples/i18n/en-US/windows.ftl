@@ -31,3 +31,8 @@ album-kept-in = Kept in { $name }
 album-cover-is = Cover: { $name }
 album-folder-title = Folder for the album
 album-cover-title = Cover of the album
+
+stamp-title = Stamps
+stamp-lighthouse = Lighthouse, 1961
+stamp-taken = On the letter
+stamp-take = Take

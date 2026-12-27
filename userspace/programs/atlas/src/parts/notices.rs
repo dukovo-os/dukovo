@@ -11,12 +11,7 @@ use crate::window::Atlas;
 
 /// The lines there are now, the most serious first.
 pub fn notices(atlas: &Atlas) -> Element<AtlasCommand> {
-    let common = atlas.common.get();
     let read = AtlasCommand::Read;
-    let wrong =
-        |words: &Text, notice| info_bar(InfoKind::Error, words.clone()).command(read(notice));
-    let trouble = atlas.trouble.as_ref().map(|words| wrong(words, Notice::Trouble));
-    let unwritten = common.unwritten().map(|words| wrong(words, Notice::Unwritten));
     let pane = atlas.used();
     let as_administrator = pane.looking().map(|looking| {
         info_bar(InfoKind::Warning, t!("atlas-administrator", minutes = looking.minutes()))
@@ -24,5 +19,17 @@ pub fn notices(atlas: &Atlas) -> Element<AtlasCommand> {
     });
     let greeting = (!atlas.kept.get().greeted)
         .then(|| info_bar(InfoKind::Info, t!("atlas-greeting")).command(read(Notice::Greeting)));
-    col![trouble, unwritten, as_administrator, greeting].spacing(0.0)
+    col![troubles(atlas), as_administrator, greeting].spacing(0.0)
+}
+
+/// What went wrong, and was not read yet.
+pub(crate) fn troubles(atlas: &Atlas) -> Option<Element<AtlasCommand>> {
+    let common = atlas.common.get();
+    let wrong = |words: &Text, notice| {
+        info_bar(InfoKind::Error, words.clone()).command(AtlasCommand::Read(notice))
+    };
+    let trouble = atlas.trouble.as_ref().map(|words| wrong(words, Notice::Trouble));
+    let unwritten = common.unwritten().map(|words| wrong(words, Notice::Unwritten));
+    let is_none = trouble.is_none() && unwritten.is_none();
+    (!is_none).then(|| col![trouble, unwritten].spacing(0.0).into_element())
 }

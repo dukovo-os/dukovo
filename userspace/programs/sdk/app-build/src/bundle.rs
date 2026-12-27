@@ -49,6 +49,8 @@ pub const KEYS: &[&str] = &[
     "commands",
     "service",
     "files",
+    "opens",
+    "types",
     "actions",
     "provides",
     "uses",
@@ -222,6 +224,11 @@ pub struct Bundle {
     pub service: Option<serde_json::Map<String, Json>>,
     /// The folders of the project to carry along.
     pub folders: Vec<String>,
+    /// The files and links it opens, as `manifest.json` has them in
+    /// `entries`.
+    pub opens: Option<Json>,
+    /// The kinds of files it brings, as `manifest.json` has them there.
+    pub types: Option<Json>,
     /// What the app is to AI clients.
     pub actions: Declared,
     /// The interfaces and sockets it offers, as `manifest.json` has them.
@@ -560,6 +567,8 @@ impl Reader<'_> {
             commands,
             service,
             folders: self.folders(table)?,
+            opens: json("opens")?,
+            types: json("types")?,
             actions,
             provides: json("provides")?,
             uses: json("uses")?,
@@ -1001,6 +1010,13 @@ mod tests {
         assert!(with(&publish.replace("github", "../site/notes")).is_ok());
         let of_the_guide = with(include_str!("bundle/published.toml")).unwrap().publish.unwrap();
         assert_eq!(of_the_guide.address, "https://alex.github.io/notes/");
+    }
+
+    #[test]
+    fn the_handbooks_app_opens_what_it_says() {
+        let opens = with(include_str!("bundle/opens.toml")).unwrap().opens.unwrap();
+        let types = serde_json::json!(["text/markdown", "text/plain"]);
+        assert_eq!(opens, serde_json::json!([{"types": types, "role": "edit"}]));
     }
 
     #[test]

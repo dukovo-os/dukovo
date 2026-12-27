@@ -25,7 +25,10 @@ impl Service {
         }
         let halts = matches!(
             report,
-            Report::Before(_) | Report::Held { .. } | Report::Clashes { more: false, .. }
+            Report::Before(_)
+                | Report::Held { .. }
+                | Report::Clashes { more: false, .. }
+                | Report::Locked { .. }
         );
         match report {
             Report::On(disks) => job.disks = Some(disks.into_iter().collect()),
@@ -53,6 +56,14 @@ impl Service {
             }
             Report::Held { why, path, by_itself } => {
                 job.halted = Some(Halted::Held { why, path, by_itself });
+            }
+            Report::Locked { path, wrong } => {
+                if let Some(password) = job.password.clone().filter(|_| !wrong) {
+                    let word = Word::Password(password);
+                    self.does.push(Does::Tell { job: number, word });
+                    return;
+                }
+                job.halted = Some(Halted::Locked { path, wrong });
             }
             Report::Going => {
                 job.halted = None;

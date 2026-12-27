@@ -11,6 +11,8 @@
 use std::sync::Arc;
 
 use file_work::plan::{Item as Planned, Moment, Seen};
+use finding::lines::Line;
+use finding::order::Why;
 
 use crate::kinds::{self, Kind};
 use crate::names::Name;
@@ -47,8 +49,8 @@ pub struct Access {
     /// Whether an access list lets others at it whom its rights do not
     /// name.
     pub shared: bool,
-    /// Whether it came from the network and is a program or a script, which
-    /// nobody allowed to run yet.
+    /// Whether it came from elsewhere and is a program or a script, about
+    /// which somebody is asked before it first runs (ADR 1228).
     pub downloaded: bool,
 }
 
@@ -134,12 +136,47 @@ pub struct InTrash {
     pub size: u64,
 }
 
+/// Where a search found something, in the order in which that is listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FoundIn {
+    /// By its name, in the very folder that is looked in.
+    Here,
+    /// By its name, in a folder below that.
+    Below,
+    /// By its name, where no folder is nearer than another.
+    Names,
+    /// By what is inside it.
+    Inside,
+    /// By a name that has one other letter, where nothing else fits.
+    Near,
+}
+
+/// Why something is among what a search found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// Where it was found.
+    pub at: FoundIn,
+    /// Its place among the others that were found there.
+    pub(crate) rank: finding::order::Rank,
+    /// The line of the file with the words, once the row was on the screen.
+    pub line: Option<Line>,
+}
+
+impl Found {
+    /// Whether its name, or a word in it, begins with what was looked for.
+    #[must_use]
+    pub fn begins(&self) -> bool {
+        self.rank.why() <= Why::Word
+    }
+}
+
 /// One row of a folder. It is shared, never changed: a change to the file
 /// makes a new one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     /// What the row is known by, in the list, the selection and commands:
-    /// its name, or, in the Trash, its path there.
+    /// its name, or its path where the list gathers files of many folders:
+    /// in the Trash, in a search and among the recent files.
     pub key: Name,
     /// Its name. [`names::shown`](crate::names::shown) makes it safe to
     /// show.
@@ -158,6 +195,11 @@ pub struct Item {
     pub inside: Option<Box<Inside>>,
     /// What the Trash knows of it, in the Trash.
     pub trashed: Option<Arc<InTrash>>,
+    /// Why a search found it, among what it found.
+    pub found: Option<Arc<Found>>,
+    /// When it was opened or saved last, among the recent files. In a box,
+    /// so that a row has the size that `tests` holds it to.
+    pub opened: Option<Box<Moment>>,
     /// The place of the name in the person's language.
     pub(crate) sort_key: Arc<[u8]>,
 }
@@ -184,10 +226,24 @@ impl Item {
         self.what == What::File && may && self.kind.is_run()
     }
 
+    /// Whether it is an app's package, whose press shows what would be
+    /// installed.
+    #[must_use]
+    pub fn installs(&self) -> bool {
+        self.what == What::File && self.kind.is_package()
+    }
+
+    /// Whether it is a row among files of many folders, each at the path
+    /// that is its key.
+    #[must_use]
+    pub fn is_gathered(&self) -> bool {
+        self.found.is_some() || self.opened.is_some()
+    }
+
     /// Its path in `folder`.
     #[must_use]
     pub fn path(&self, folder: &str) -> String {
-        if self.trashed.is_some() {
+        if self.trashed.is_some() || self.is_gathered() {
             return self.key.to_string();
         }
         file_work::join(folder, &self.name)
@@ -234,5 +290,18 @@ impl Item {
     pub(crate) fn with_facts(&self, facts: Facts) -> Item {
         let kind = kinds::of(&self.name, self.what, Some(&facts));
         Item { kind, facts: Some(Box::new(facts)), ..self.clone() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The C library's blocks are of 128, 256 and so on. A row shares a
+    /// block with the two counts of its `Arc`, and a folder of 100,000
+    /// files would take 12 MiB more with rows of one word more.
+    #[test]
+    fn a_row_fits_into_a_block_of_128_bytes() {
+        assert!(size_of::<Item>() + 2 * size_of::<usize>() <= 128);
     }
 }

@@ -54,6 +54,10 @@ work: what costs nothing must be what an app gets without asking.
   component, after DukUI's own caches of pictures, glyphs and shaped text
   went. Its level says why: `Hidden` once nobody has seen a window of the
   app for 30 seconds, `Low` and `Critical` when the system asks.
+- **A window at rest has two buffers.** One shows and the next frame goes
+  into the other. A window that begins or moves quickly takes a third while
+  the window server has both, and frees it 5 seconds after the last frame
+  that needed it. That is a third of its buffers, 8 MiB at 1080p.
 
 ## Consequences
 

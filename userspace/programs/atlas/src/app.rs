@@ -9,13 +9,25 @@
 //! computer, the Trash, the Trash with the question whether to empty it, and
 //! the work under way (`atlas://home`, `atlas://computer`, `atlas://trash`,
 //! `atlas://empty-trash`, `atlas://work`). With `atlas://by-size` the folders
-//! named beside it open with the largest first.
+//! named beside it open with the largest first, and with `atlas://preview` the
+//! files do in one window of the preview: that is the system's own launcher for
+//! pictures, texts and archives (launchers(5)).
+//!
+//! `atlas://search?WORDS` opens the search for what was typed in the Super
+//! menu. Four more links are for the desktop, which has work done on files
+//! too: the work in a window that closes with it (`atlas://following/JOB`), the
+//! questions about names that are taken (`atlas://names/JOB-COUNT`) and for
+//! the password of an archive (`atlas://password/JOB`), and a line of a menu
+//! ([`asked`]).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use dukui::Url;
 use dukui::prelude::*;
+use file_kit::paste::path_of;
 use file_kit::places::{Places, Where};
+use file_kit::search::Search;
 use file_work::split;
 
 use crate::address::path;
@@ -24,15 +36,19 @@ use crate::common::Common;
 use crate::halves::Halves;
 use crate::kept::Kept;
 use crate::pane::{Left, Pane};
-use crate::paths;
+use crate::pictured::Pictured;
 use crate::questions::Question;
 use crate::window::Atlas;
-use crate::work_window::WorkWindow;
+use crate::work_window::{WorkWindow, clashes, locked};
+use crate::{asked, choosing};
 
 /// Atlas's name among the apps.
 const ID: &str = "org.dukovo.atlas";
 /// The link that has folders open with the largest first.
 const BY_SIZE: &str = "by-size";
+
+/// The link that has files open in the preview.
+const PREVIEW: &str = "preview";
 
 /// Runs Atlas until its last window is closed, and longer while a drive is
 /// being ejected: what comes of that is still to be told.
@@ -48,11 +64,42 @@ pub fn launch() -> dukui::Result {
 pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
     App::new(ID)
         .model_with(common)
+        .model_with(|| Pictured::new(Shared::of_app()))
         .stored::<Kept>()
         .window(|| Atlas::first().window())
         .opens_links(|link| Atlas::of_link(link).map(Atlas::window))
+        .opens_links(|link| Atlas::asked(link).map(Atlas::window))
+        .opens_links(asked::properties)
+        .opens_links(asked::preview)
         .opens_links(|link| {
-            (own(link)? == "work").then(|| WorkWindow::by_hand(Shared::<Common>::of_app()))
+            let common = Shared::<Common>::of_app();
+            match own(link)? {
+                "work" => Some(WorkWindow::by_hand(common)),
+                "following" => {
+                    let job = link.path().trim_start_matches('/').parse().ok()?;
+                    Some(WorkWindow::window(common, job))
+                }
+                _ => None,
+            }
+        })
+        .opens_links(|link| {
+            let names = (own(link)? == "names").then(|| link.path().trim_start_matches('/'))?;
+            let (job, count) = names.split_once('-')?;
+            let common = Shared::<Common>::of_app();
+            let docd = common.get().docd().clone();
+            Some(clashes::window(common, docd, job.parse().ok()?, count.parse().ok()?))
+        })
+        .opens_links(|link| {
+            let job = (own(link)? == "password").then(|| link.path().trim_start_matches('/'))?;
+            let common = Shared::<Common>::of_app();
+            let docd = common.get().docd().clone();
+            Some(locked::window(common, docd, job.parse().ok()?))
+        })
+        .opens_links(|link| (own(link)? == choosing::LINK).then(|| choosing::of_link(link))?)
+        .opens_together(|opened| {
+            let is_asked = opened.links().iter().any(|link| own(link) == Some(PREVIEW));
+            let paths = || opened.files().iter().filter_map(path_of).collect::<Vec<_>>();
+            is_asked.then(|| asked::preview_of(&paths()))?
         })
         .on_open(AtlasCommand::Came)
         .stays_while(|common: &Common| common.asking().any_eject())
@@ -86,7 +133,7 @@ pub struct Asked {
 #[must_use]
 pub fn asked(opened: &Opened) -> Asked {
     Asked {
-        places: opened.files().iter().filter_map(paths::of).map(to_show).collect(),
+        places: opened.files().iter().filter_map(path_of).map(to_show).collect(),
         by_size: opened.links().iter().any(|link| own(link) == Some(BY_SIZE)),
         is_new: opened.has_new_window(),
     }
@@ -124,7 +171,14 @@ impl Atlas {
             return Some(Atlas { question, ..at(Where::Trash) });
         }
         let common = Shared::<Common>::of_app();
-        path::own(name, common.get().places().home()).map(at)
+        let common = common.get();
+        if let Some(typed) = file_kit::asked::of_search(link.as_str()) {
+            // Everywhere, as it was looked for where it was typed.
+            let mut search = Search::begun_at(&Where::Computer, common.places());
+            search.typed = typed;
+            return Some(at(Where::Search(Arc::new(search))));
+        }
+        path::own(name, common.places().home()).map(at)
     }
 
     /// Opens what was asked for from outside.

@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn the_workflow_is_for_an_app_at_the_top_of_its_repository() {
         let files = [("notes/Cargo.toml", LOAN), ("notes/src/main.rs", MAIN)];
-        let top = package("github-below", &files);
+        let top = package("init-github-below", &files);
         let folder = top.join("notes");
         let planned = |text: &str| plan(&folder, &line(text), &own());
         let begins = |at: &Path| git(at).args(["init", "--quiet"]).status().unwrap().success();

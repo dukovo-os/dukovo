@@ -33,7 +33,8 @@ use window_protocols::shell::{How, Layout, ScreenId};
 pub use desktop::IconsAct;
 
 use crate::apps::{App, Apps};
-use crate::files::{self, ATLAS, COMPUTER, Folders, Opens};
+use crate::files::recent::{self, FileAct};
+use crate::files::{self, ATLAS, COMPUTER, Lists, Opens};
 use crate::pictures::Own;
 use crate::preferences::{Bar, Part, Pins};
 use crate::quick::Tile;
@@ -57,6 +58,9 @@ const ADMINISTRATOR: &str = "administrator";
 /// The word in `menus.hidden` for all of an app's own tasks, which differ
 /// from app to app.
 const TASKS: &str = "tasks";
+
+/// The word of an app's recent files, which come and go together.
+const RECENT: &str = "recent";
 
 /// A menu that the person can edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +115,7 @@ impl MenuName {
                 "open",
                 "new-window",
                 "run-as-administrator",
+                RECENT,
                 TASKS,
                 "pin-menu",
                 "pin-taskbar",
@@ -125,9 +130,18 @@ impl MenuName {
             MenuName::Taskbar => {
                 &["every-window", "desktop", "arrange", "locked", "hide", "icons", "settings"]
             }
-            MenuName::Desktop => {
-                &["view", "sort", "new", "terminal", "wallpaper", "display", "settings"]
-            }
+            MenuName::Desktop => &[
+                "view",
+                "sort",
+                "new",
+                "paste",
+                "undo",
+                "terminal",
+                "atlas",
+                "wallpaper",
+                "display",
+                "settings",
+            ],
         }
     }
 }
@@ -143,7 +157,11 @@ pub struct EditLine {
 
 /// The word in `menus.hidden` for `line`.
 fn word_of(line: &Line) -> &str {
-    if line.id.starts_with("task:") { TASKS } else { &line.id }
+    match line.id.split_once(':') {
+        Some(("task", _)) => TASKS,
+        Some(("recent", _)) => RECENT,
+        _ => &line.id,
+    }
 }
 
 /// What the person's account may do.
@@ -260,6 +278,11 @@ pub enum Action {
     Icons(IconsAct),
     /// Open Atlas.
     Files(Opens),
+    /// Something of a file that was used last.
+    File(FileAct),
+    /// Something to do with the file at this path, which the Super menu
+    /// shows.
+    Found(file_kit::menus::Does, String),
     /// Open the terminal in this folder.
     Terminal(PathBuf),
     /// Ask notifyd.
@@ -290,6 +313,12 @@ impl From<Opens> for Action {
     }
 }
 
+impl From<FileAct> for Action {
+    fn from(act: FileAct) -> Action {
+        Action::File(act)
+    }
+}
+
 /// The icon of a line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -311,6 +340,7 @@ impl Action {
             Action::Uninstall(_) => "edit-delete",
             Action::Close(_)
             | Action::Forget(_)
+            | Action::File(FileAct::Forget(_))
             | Action::Remove(_)
             | Action::RemovePlace(_)
             | Action::Notes(NoteAsk::Remove(_))
@@ -350,6 +380,9 @@ impl Action {
             | Action::Arrange(..)
             | Action::Row(..)
             | Action::Session(_)
+            // A file's line has the icon of its kind.
+            | Action::File(FileAct::Open(..))
+            | Action::Found(..)
             | Action::Notes(_) => return None,
         }))
     }
@@ -403,7 +436,8 @@ pub struct Line {
     pub keys: Option<String>,
     /// What it asks; none for one that opens a submenu.
     pub action: Option<Action>,
-    /// The lines below it.
+    /// The lines below it, or those of a menu of its own for one that asks
+    /// something: a right press on it opens that.
     pub submenu: Vec<Entry>,
 }
 
@@ -458,7 +492,11 @@ fn edited<E: Into<Entry>>(name: MenuName, groups: Vec<Vec<E>>, desktop: &Desktop
     for line in groups.iter().flatten().filter_map(Entry::line) {
         let word = word_of(line);
         if !all.iter().any(|its| its.word == word) {
-            let words = if word == TASKS { t!("own-tasks") } else { line.words.clone() };
+            let words = match word {
+                RECENT => t!("recent-files"),
+                TASKS => t!("own-tasks"),
+                _ => line.words.clone(),
+            };
             all.push(EditLine { word: word.to_owned(), words });
         }
     }
@@ -476,7 +514,11 @@ fn edited<E: Into<Entry>>(name: MenuName, groups: Vec<Vec<E>>, desktop: &Desktop
     let shown = groups.into_iter().map(|mut group| {
         group.retain(|entry| entry.line().is_none_or(shows));
         // A heading goes with the last line below it.
-        if group.iter().any(|entry| entry.line().is_some()) { group } else { Vec::new() }
+        let is_heading = |entry: Option<&Entry>| matches!(entry, None | Some(Entry::Heading(_)));
+        let is_bare = |at: usize| is_heading(group.get(at)) && is_heading(group.get(at + 1));
+        let bare: Vec<bool> = (0..group.len()).map(is_bare).collect();
+        let kept = group.into_iter().zip(bare).filter(|(_, bare)| !bare);
+        kept.map(|(entry, _)| entry).collect::<Vec<_>>()
     });
     joined(shown.chain(iter::once(edit.map(Entry::Line).into_iter().collect())))
 }
@@ -837,13 +879,13 @@ pub fn orb(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
 }
 
 /// The menu of an app's button on the taskbar, pinned or running. Atlas's
-/// has the `folders` too.
+/// has the folders of `lists` too, and that of another app its files.
 #[must_use]
 pub fn button(
     button: &Button,
     apps: &Apps,
     desktop: &Desktop,
-    folders: &Folders,
+    lists: &Lists,
     rules: Rules,
 ) -> Vec<Entry> {
     let close = button.open().then(|| {
@@ -869,7 +911,13 @@ pub fn button(
     // The app's own task says the same, where it has one.
     let run = administrator_line(app, rules).filter(|_| !button.key.elevated && !asks);
     let about = if app.own.is_some() { change_line(app, rules) } else { Some(details(app)) };
-    let tasks = if is_atlas { files::list(folders) } else { under_heading(tasks(app, rules)) };
+    let tasks = if is_atlas {
+        files::list(&lists.folders)
+    } else {
+        let mut own = recent::list(id, &lists.recent);
+        own.extend(under_heading(tasks(app, rules)));
+        own
+    };
     let own = [Some(more), run, pin_line(id, Pins::Taskbar, desktop), about];
     let own = own.into_iter().flatten().map(Entry::Line).collect();
     edited(MenuName::App, vec![tasks, own, close.into_iter().map(Entry::Line).collect()], desktop)

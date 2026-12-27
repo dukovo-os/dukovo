@@ -1,0 +1,601 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Archives, packages and disk images (types(5)).
+
+icon = "package-x-generic"
+
+# ---- Archives ----
+
+[[kind]]
+type = "application/zip"
+words = "ZIP archive"
+also = ["application/x-zip-compressed", "application/x-zip"]
+icon = "application-zip"
+endings = ["zip"]
+bytes = ["'PK' 03 04", "'PK' 05 06", "'PK' 07 08"]
+
+[[kind]]
+type = "application/x-tar"
+words = "TAR archive"
+also = ["application/x-gtar", "application/x-ustar"]
+endings = ["tar"]
+bytes = ["@257 'ustar'"]
+
+[[kind]]
+type = "application/x-7z-compressed"
+words = "7-Zip archive"
+endings = ["7z"]
+bytes = ["'7z' bc af 27 1c"]
+
+[[kind]]
+type = "application/vnd.rar"
+words = "RAR archive"
+also = ["application/x-rar-compressed", "application/x-rar"]
+endings = ["rar"]
+bytes = ["'Rar!' 1a 07"]
+
+[[kind]]
+type = "application/x-zipx"
+words = "Extended ZIP archive"
+endings = ["zipx"]
+
+[[kind]]
+type = "application/vnd.ms-cab-compressed"
+words = "Windows cabinet archive"
+endings = ["cab"]
+bytes = ["'MSCF' 00 00 00 00"]
+
+[[kind]]
+type = "application/x-cpio"
+words = "CPIO archive"
+endings = ["cpio"]
+bytes = ["'070701'", "'070702'", "'070707'", "c7 71"]
+
+[[kind]]
+type = "application/x-shar"
+words = "Shell archive"
+parent = "text/plain"
+endings = ["shar"]
+
+[[kind]]
+type = "application/x-lzh-compressed"
+words = "LHA archive"
+also = ["application/x-lha"]
+endings = ["lzh", "lha"]
+bytes = ["@2 '-lh'", "@2 '-lz'"]
+
+[[kind]]
+type = "application/x-arj"
+words = "ARJ archive"
+endings = ["arj"]
+bytes = ["60 ea"]
+
+[[kind]]
+type = "application/x-ace-compressed"
+words = "ACE archive"
+endings = ["ace"]
+bytes = ["@7 '**ACE**'"]
+
+[[kind]]
+type = "application/x-arc"
+words = "ARC archive"
+endings = ["arc"]
+
+[[kind]]
+type = "application/x-zoo"
+words = "Zoo archive"
+endings = ["zoo"]
+bytes = ["@20 dc a7 c4 fd"]
+
+[[kind]]
+type = "application/x-stuffit"
+words = "StuffIt archive"
+endings = ["sit"]
+bytes = ["'SIT!'", "'StuffIt (c)1997'"]
+
+[[kind]]
+type = "application/x-stuffitx"
+words = "StuffIt X archive"
+endings = ["sitx"]
+bytes = ["'StuffIt!'"]
+
+[[kind]]
+type = "application/mac-binhex40"
+words = "BinHex archive"
+parent = "text/plain"
+endings = ["hqx"]
+bytes = ["'(This file must be converted'"]
+
+[[kind]]
+type = "application/x-macbinary"
+words = "MacBinary file"
+endings = ["macbin"]
+
+[[kind]]
+type = "application/x-xar"
+words = "XAR archive"
+endings = ["xar"]
+
+[[kind]]
+type = "application/warc"
+words = "Web archive (WARC)"
+endings = ["warc"]
+bytes = ["'WARC/'"]
+
+[[kind]]
+type = "application/x-openzim"
+words = "Offline website archive (ZIM)"
+endings = ["zim"]
+bytes = ["'ZIM' 04"]
+
+[[kind]]
+type = "application/x-asar"
+words = "Electron app archive"
+endings = ["asar"]
+
+[[kind]]
+type = "application/x-dar"
+words = "DAR archive"
+endings = ["dar"]
+
+[[kind]]
+type = "application/x-par2"
+words = "Parity recovery file (PAR2)"
+endings = ["par2"]
+bytes = ["'PAR2' 00 'PKT'"]
+
+[[kind]]
+type = "application/x-nix-nar"
+words = "Nix archive"
+endings = ["nar"]
+bytes = ["0d 00 00 00 00 00 00 00 'nix-archive-1'"]
+
+# ---- Compressed files ----
+
+[[kind]]
+type = "application/gzip"
+words = "Compressed file (gzip)"
+also = ["application/x-gzip"]
+endings = ["gz"]
+bytes = ["1f 8b"]
+
+[[kind]]
+type = "application/x-xz"
+words = "Compressed file (XZ)"
+endings = ["xz"]
+bytes = ["fd '7zXZ' 00"]
+
+[[kind]]
+type = "application/zstd"
+words = "Compressed file (Zstandard)"
+also = ["application/x-zstd"]
+endings = ["zst", "zstd"]
+bytes = ["28 b5 2f fd"]
+
+[[kind]]
+type = "application/x-bzip2"
+words = "Compressed file (bzip2)"
+also = ["application/bzip2"]
+endings = ["bz2"]
+bytes = ["'BZh'"]
+
+[[kind]]
+type = "application/x-lz4"
+words = "Compressed file (LZ4)"
+endings = ["lz4"]
+bytes = ["04 22 4d 18"]
+
+[[kind]]
+type = "application/x-lzma"
+words = "Compressed file (LZMA)"
+endings = ["lzma"]
+bytes = ["5d 00 00"]
+
+[[kind]]
+type = "application/x-brotli"
+words = "Compressed file (Brotli)"
+endings = ["br"]
+
+[[kind]]
+type = "application/x-lzip"
+words = "Compressed file (lzip)"
+endings = ["lz"]
+bytes = ["'LZIP'"]
+
+[[kind]]
+type = "application/x-lzop"
+words = "Compressed file (LZO)"
+endings = ["lzo"]
+bytes = ["89 'LZO' 00 0d 0a 1a 0a"]
+
+[[kind]]
+type = "application/x-compress"
+words = "Compressed file (Unix compress)"
+endings = ["z"]
+bytes = ["1f 9d"]
+
+[[kind]]
+type = "application/x-bzip"
+words = "Compressed file (bzip)"
+endings = ["bz"]
+bytes = ["'BZ0'"]
+
+[[kind]]
+type = "application/x-lrzip"
+words = "Compressed file (lrzip)"
+endings = ["lrz"]
+bytes = ["'LRZI'"]
+
+[[kind]]
+type = "application/x-rzip"
+words = "Compressed file (rzip)"
+endings = ["rz"]
+bytes = ["'RZIP'"]
+
+[[kind]]
+type = "application/x-snappy-framed"
+words = "Compressed file (Snappy)"
+endings = ["sz", "snappy"]
+bytes = ["ff 06 00 00 'sNaPpY'"]
+
+[[kind]]
+type = "application/zlib"
+words = "Compressed file (zlib)"
+endings = ["zz", "zlib"]
+
+# ---- Compressed TAR archives ----
+
+[[kind]]
+type = "application/x-compressed-tar"
+words = "TAR archive (gzip)"
+endings = ["tar.gz", "tgz"]
+
+[[kind]]
+type = "application/x-xz-compressed-tar"
+words = "TAR archive (XZ)"
+endings = ["tar.xz", "txz"]
+
+[[kind]]
+type = "application/x-zstd-compressed-tar"
+words = "TAR archive (Zstandard)"
+endings = ["tar.zst", "tzst"]
+
+[[kind]]
+type = "application/x-bzip2-compressed-tar"
+words = "TAR archive (bzip2)"
+endings = ["tar.bz2", "tbz2", "tbz"]
+
+[[kind]]
+type = "application/x-lz4-compressed-tar"
+words = "TAR archive (LZ4)"
+endings = ["tar.lz4"]
+
+[[kind]]
+type = "application/x-lzma-compressed-tar"
+words = "TAR archive (LZMA)"
+endings = ["tar.lzma", "tlz"]
+
+[[kind]]
+type = "application/x-lzip-compressed-tar"
+words = "TAR archive (lzip)"
+endings = ["tar.lz"]
+
+[[kind]]
+type = "application/x-tzo"
+words = "TAR archive (LZO)"
+endings = ["tar.lzo", "tzo"]
+
+[[kind]]
+type = "application/x-tarz"
+words = "TAR archive (compress)"
+endings = ["tar.z", "taz"]
+
+[[kind]]
+type = "application/x-brotli-compressed-tar"
+words = "TAR archive (Brotli)"
+endings = ["tar.br"]
+
+# ---- Packages of source and of programming languages ----
+
+[[kind]]
+type = "application/x-wheel+zip"
+words = "Python wheel"
+endings = ["whl"]
+
+[[kind]]
+type = "application/x-python-egg"
+words = "Python egg"
+endings = ["egg"]
+
+[[kind]]
+type = "application/x-ruby-gem"
+words = "Ruby gem"
+endings = ["gem"]
+bytes = ["'metadata.gz' 00"]
+
+[[kind]]
+type = "application/x-rust-crate"
+words = "Rust crate"
+endings = ["crate"]
+
+[[kind]]
+type = "application/x-nuget-package"
+words = "NuGet package"
+endings = ["nupkg"]
+
+[[kind]]
+type = "application/x-conda-package"
+words = "Conda package"
+endings = ["conda"]
+
+[[kind]]
+type = "application/x-php-archive"
+words = "PHP archive"
+endings = ["phar"]
+
+[[kind]]
+type = "application/x-java-jmod"
+words = "Java module"
+endings = ["jmod"]
+bytes = ["'JM' 01 00"]
+
+[[kind]]
+type = "application/x-android-library"
+words = "Android library"
+endings = ["aar"]
+
+[[kind]]
+type = "application/x-source-rpm"
+words = "RPM source package"
+endings = ["src.rpm", "srpm"]
+
+[[kind]]
+type = "application/x-ipk"
+words = "OpenWrt package"
+endings = ["ipk"]
+
+[[kind]]
+type = "application/x-xbps"
+words = "Void Linux package"
+endings = ["xbps"]
+
+[[kind]]
+type = "application/x-freebsd-package"
+words = "FreeBSD package"
+endings = ["txz.pkg"]
+
+[[kind]]
+type = "application/x-mozilla-archive"
+words = "Mozilla update archive"
+endings = ["mar"]
+bytes = ["'MAR1'"]
+
+# ---- Disk images ----
+
+[[kind]]
+type = "application/x-iso9660-image"
+words = "Disk image"
+also = ["application/x-cd-image", "application/x-raw-disk-image"]
+icon = "application-x-cd-image"
+endings = ["iso", "img", "ima"]
+
+[[kind]]
+type = "application/x-apple-diskimage"
+words = "Mac disk image"
+icon = "application-x-cd-image"
+endings = ["dmg"]
+
+[[kind]]
+type = "application/x-ms-wim"
+words = "Windows installation image"
+icon = "application-x-cd-image"
+endings = ["wim", "swm", "esd"]
+bytes = ["'MSWIM' 00 00 00"]
+
+[[kind]]
+type = "application/vnd.squashfs"
+words = "SquashFS disk image"
+also = ["application/x-squashfs"]
+icon = "application-x-cd-image"
+endings = ["squashfs", "sqfs", "sfs"]
+bytes = ["'hsqs'"]
+
+[[kind]]
+type = "application/x-cramfs"
+words = "Cramfs disk image"
+icon = "application-x-cd-image"
+endings = ["cramfs"]
+bytes = ["45 3d cd 28"]
+
+[[kind]]
+type = "application/x-ext-image"
+words = "Linux file system disk image"
+icon = "application-x-cd-image"
+endings = ["ext2", "ext3", "ext4"]
+
+[[kind]]
+type = "application/x-nrg"
+words = "Nero disk image"
+icon = "application-x-cd-image"
+endings = ["nrg"]
+
+[[kind]]
+type = "application/x-mdf-image"
+words = "Alcohol 120% disk image"
+icon = "application-x-cd-image"
+endings = ["mdf", "mds"]
+
+[[kind]]
+type = "application/x-compressed-iso"
+words = "Compressed disk image (CSO)"
+icon = "application-x-cd-image"
+endings = ["cso", "ciso"]
+bytes = ["'CISO'"]
+
+[[kind]]
+type = "application/x-mame-chd"
+words = "MAME compressed disk image"
+icon = "application-x-cd-image"
+endings = ["chd"]
+bytes = ["'MComprHD'"]
+
+[[kind]]
+type = "application/x-isz"
+words = "Zipped disk image (ISZ)"
+icon = "application-x-cd-image"
+endings = ["isz"]
+bytes = ["'IsZ!'"]
+
+[[kind]]
+type = "application/x-apple-toast"
+words = "Toast disk image"
+icon = "application-x-cd-image"
+endings = ["toast"]
+
+[[kind]]
+type = "application/x-ewf"
+words = "Forensic disk image (EnCase)"
+icon = "application-x-cd-image"
+endings = ["e01", "ex01"]
+bytes = ["'EVF' 09 0d 0a ff 00"]
+
+[[kind]]
+type = "application/x-aff"
+words = "Forensic disk image (AFF)"
+icon = "application-x-cd-image"
+endings = ["aff"]
+bytes = ["'AFF10' 0d 0a 00"]
+
+[[kind]]
+type = "application/x-amiga-disk-format"
+words = "Amiga floppy disk image"
+icon = "application-x-cd-image"
+endings = ["adf"]
+bytes = ["'DOS' 00"]
+
+[[kind]]
+type = "application/x-d64"
+words = "Commodore 64 disk image"
+icon = "application-x-cd-image"
+endings = ["d64", "d71", "d81"]
+
+[[kind]]
+type = "application/x-apple2-disk"
+words = "Apple II disk image"
+icon = "application-x-cd-image"
+endings = ["2mg", "dsk"]
+bytes = ["'2IMG'"]
+
+[[kind]]
+type = "application/x-floppy-image"
+words = "Floppy disk image"
+icon = "application-x-cd-image"
+endings = ["vfd", "flp.img"]
+
+[[kind]]
+type = "application/x-imd"
+words = "ImageDisk floppy image"
+icon = "application-x-cd-image"
+endings = ["imd"]
+bytes = ["'IMD '"]
+
+# ---- Virtual disks and machines ----
+
+[[kind]]
+type = "application/x-qemu-disk"
+words = "QEMU virtual disk"
+icon = "application-x-cd-image"
+endings = ["qcow2", "qcow"]
+bytes = ["'QFI' fb"]
+
+[[kind]]
+type = "application/x-qed-disk"
+words = "QEMU enhanced virtual disk"
+icon = "application-x-cd-image"
+endings = ["qed"]
+bytes = ["'QED' 00"]
+
+[[kind]]
+type = "application/x-virtualbox-vdi"
+words = "VirtualBox virtual disk"
+icon = "application-x-cd-image"
+endings = ["vdi"]
+bytes = ["'<<< Oracle VM VirtualBox Disk Image >>>'", "'<<< QEMU VM Virtual Disk Image >>>'"]
+
+[[kind]]
+type = "application/x-vmdk"
+words = "VMware virtual disk"
+also = ["application/x-vmdk-disk"]
+icon = "application-x-cd-image"
+endings = ["vmdk"]
+bytes = ["'KDMV'", "'# Disk DescriptorFile'"]
+
+[[kind]]
+type = "application/x-vhd"
+words = "Virtual PC virtual disk"
+also = ["application/x-virtualbox-vhd"]
+icon = "application-x-cd-image"
+endings = ["vhd"]
+bytes = ["'conectix'"]
+
+[[kind]]
+type = "application/x-vhdx"
+words = "Hyper-V virtual disk"
+icon = "application-x-cd-image"
+endings = ["vhdx", "avhdx"]
+bytes = ["'vhdxfile'"]
+
+[[kind]]
+type = "application/x-parallels-disk"
+words = "Parallels virtual disk"
+icon = "application-x-cd-image"
+endings = ["hds"]
+bytes = ["'WithoutFreeSpace'", "'WithouFreSpacExt'"]
+
+[[kind]]
+type = "application/ovf"
+words = "Virtual machine description"
+icon = "text-xml"
+parent = "text/xml"
+endings = ["ovf"]
+
+[[kind]]
+type = "application/x-virtualbox-ova"
+words = "Virtual machine archive"
+endings = ["ova"]
+
+# ---- Backups ----
+
+[[kind]]
+type = "application/x-android-backup"
+words = "Android backup"
+endings = ["ab"]
+bytes = ["'ANDROID BACKUP' 0a"]
+
+[[kind]]
+type = "application/x-windows-backup"
+words = "Windows backup"
+endings = ["bkf"]
+bytes = ["'TAPE' 00 00"]
+
+[[kind]]
+type = "application/x-acronis-backup"
+words = "Acronis backup"
+endings = ["tib", "tibx"]
+
+[[kind]]
+type = "application/x-ghost-image"
+words = "Norton Ghost backup"
+endings = ["gho", "ghs"]
+bytes = ["fe ef 01"]
+
+[[kind]]
+type = "application/x-macrium-backup"
+words = "Macrium Reflect backup"
+endings = ["mrimg", "mrbak"]
+
+[[kind]]
+type = "application/x-veeam-backup"
+words = "Veeam backup"
+endings = ["vbk", "vib"]

@@ -8,11 +8,13 @@
 use dukui::{Text, t};
 use settings_file::files::Look;
 
-use super::{Around, Does, Line, Menu, Part, Template};
+use super::{Around, Does, Line, Menu, Part, Template, tidy};
+use crate::archives;
 use crate::drives::Drive;
-use crate::list::There;
+use crate::list::{There, What};
 use crate::order::{Column, Groups};
 use crate::places::Where;
+use crate::wallpaper;
 
 /// The columns that a folder can be sorted by, in the order of the menus.
 const COLUMNS: [Column; 8] = [
@@ -28,9 +30,26 @@ const COLUMNS: [Column; 8] = [
 /// Those of the Trash.
 const TRASH_COLUMNS: [Column; 6] =
     [Column::Name, Column::Deleted, Column::From, Column::Size, Column::Goes, Column::Kind];
+/// Those of what was found.
+const SEARCH_COLUMNS: [Column; 6] =
+    [Column::Best, Column::Name, Column::Folder, Column::Changed, Column::Kind, Column::Size];
+
+/// Those of the recent files.
+const RECENT_COLUMNS: [Column; 6] =
+    [Column::Opened, Column::Name, Column::Folder, Column::Changed, Column::Kind, Column::Size];
 
 /// The groups, in the order of the menu.
 const GROUPS: [Groups; 5] = [Groups::No, Groups::Name, Groups::Kind, Groups::Day, Groups::Size];
+
+/// What the files at `at` can be sorted by, in the order of the menus.
+fn columns(at: &Where) -> &'static [Column] {
+    match at {
+        Where::Trash => &TRASH_COLUMNS,
+        Where::Search(_) => &SEARCH_COLUMNS,
+        Where::Recent => &RECENT_COLUMNS,
+        _ => &COLUMNS,
+    }
+}
 
 impl Around<'_> {
     fn parts(&self, does: impl IntoIterator<Item = Does>) -> Vec<Part> {
@@ -50,6 +69,7 @@ impl Around<'_> {
     pub fn menu(&self) -> Menu {
         match (self.at, self.chosen) {
             (Where::Trash, [_, ..]) => self.in_trash(),
+            (Where::Earlier(_), [_, ..]) => self.in_the_past(),
             (Where::Computer, _) if self.drive.is_some() => self.drive(),
             (Where::Computer, _) => self.computer(),
             (_, []) => self.empty_part(),
@@ -76,32 +96,51 @@ impl Around<'_> {
             };
         }
         let mut parts = Vec::new();
+        if archives::unpacks(item.kind) {
+            parts.extend(self.parts([Does::ExtractHere, Does::ExtractTo]));
+            parts.push(Part::Rule);
+        }
         let name = if item.is_folder() {
             parts.extend(self.opens_folder());
             parts.extend(self.parts([Does::OpenBeside, Does::OpenInTerminal]));
             "folder"
         } else if item.runs() {
-            parts.extend(self.parts([Does::Run, Does::OpenInTerminal]));
+            parts.extend([self.part(Does::Run), self.open_with()]);
+            parts.push(self.part(Does::OpenInTerminal));
             "program"
+        } else if item.installs() {
+            parts.extend([self.part(Does::Install), self.open_with()]);
+            "file"
         } else {
-            parts.push(self.part(Does::Open));
+            parts.extend([self.part(Does::Open), self.open_with()]);
             "file"
         };
+        parts.push(self.part(Does::Preview));
+        if self.at.gathers() {
+            parts.push(self.part(Does::OpenItsFolder));
+        }
+        if *self.at == Where::Recent {
+            parts.push(self.part(Does::TakeOffList));
+        }
         match item.there() {
             Some(There::Nothing) => parts.push(self.part(Does::PointElsewhere)),
             Some(_) => parts.push(self.part(Does::ShowTarget)),
             None => {}
         }
+        if wallpaper::can_be(item.kind) {
+            parts.push(self.part(Does::Wallpaper));
+        }
         parts.push(Part::Rule);
         if item.is_folder() {
             parts.push(self.part(Does::PasteInto));
         }
-        parts.push(self.part(Does::CopyPath));
+        parts.extend(self.parts([Does::CopyPath, Does::Compress]));
         if self.is_favorite() {
             parts.push(self.part(Does::RemoveFavorite));
         } else if self.has_room_for_favorite() {
             parts.push(self.part(Does::AddFavorite));
         }
+        parts.push(self.part(Does::EarlierVersions));
         parts.push(self.more(!item.is_folder()));
         parts.extend(self.end(Does::Properties));
         Menu { name, row: self.row(), parts }
@@ -110,11 +149,82 @@ impl Around<'_> {
     /// The menu of several files.
     fn several(&self) -> Menu {
         let mut parts = self.parts([Does::Open]);
+        if self.chosen.iter().all(|item| item.what == What::File) {
+            parts.push(self.open_with());
+        }
+        parts.push(self.part(Does::Preview));
+        if *self.at == Where::Recent {
+            parts.push(self.part(Does::TakeOffList));
+        }
         parts.push(Part::Rule);
+        if self.chosen.iter().all(|item| archives::unpacks(item.kind)) {
+            parts.extend(self.parts([Does::ExtractHere, Does::ExtractTo]));
+        }
+        parts.push(self.part(Does::Compress));
         parts.extend(self.parts([Does::NewFolderWithThese, Does::Rename, Does::CopyPath]));
         parts.push(self.more(false));
         parts.extend(self.end(Does::Properties));
         Menu { name: "several-files", row: self.row(), parts }
+    }
+
+    /// "Open with": the apps that open what is chosen, and a window that has
+    /// them all.
+    fn open_with(&self) -> Part {
+        let words = t!("file-kit-line-open-with");
+        Part::More { id: "open-with", words, icon: None, parts: self.apps() }
+    }
+
+    fn apps(&self) -> Vec<Part> {
+        let apps = self.openers.iter().map(|opener| Does::OpenWith(opener.launcher.clone()));
+        let mut parts = self.parts(apps);
+        if !parts.is_empty() {
+            parts.push(Part::Rule);
+        }
+        parts.push(self.part(Does::OpenWithOther));
+        parts
+    }
+
+    /// The menu of the window that shows the one file chosen; with its folder
+    /// where the file `is_elsewhere` than in the folder it was asked from.
+    #[must_use]
+    pub fn previewed(&self, is_elsewhere: bool) -> Menu {
+        let is_picture = self.chosen.iter().any(|item| wallpaper::can_be(item.kind));
+        let mut parts = Vec::new();
+        let is_past = matches!(self.at, Where::Earlier(_));
+        if *self.at != Where::Trash && !is_past {
+            parts.extend(self.unpacking_menu().parts);
+            parts.push(Part::Rule);
+            parts.push(self.part(Does::Open));
+            if self.chosen.iter().all(|item| item.what == What::File) {
+                parts.push(self.open_with());
+            }
+            parts.push(Part::Rule);
+        }
+        parts.extend(self.parts([Does::Copy, Does::CopyPath]));
+        if is_picture {
+            parts.push(self.part(Does::Wallpaper));
+        }
+        if is_elsewhere && !is_past {
+            parts.extend([Part::Rule, self.part(Does::OpenItsFolder)]);
+        }
+        tidy(&mut parts);
+        Menu { name: "preview", row: Vec::new(), parts }
+    }
+
+    /// The ways to unpack the one file chosen, none if it is no archive.
+    #[must_use]
+    pub fn unpacking_menu(&self) -> Menu {
+        let is_archive = self.chosen.iter().any(|item| archives::unpacks(item.kind));
+        let does = is_archive.then_some([Does::ExtractHere, Does::ExtractTo]);
+        let parts = self.parts(does.into_iter().flatten());
+        Menu { name: "preview", row: Vec::new(), parts }
+    }
+
+    /// The apps that open the one file chosen, and a window that has them
+    /// all.
+    #[must_use]
+    pub fn openers_menu(&self) -> Menu {
+        Menu { name: "preview", row: Vec::new(), parts: self.apps() }
     }
 
     /// "More", with "Use as a template" for a file.
@@ -163,22 +273,59 @@ impl Around<'_> {
             parts.push(self.part(Does::EmptyTrash));
             return Menu { name: "trash-empty-part", row: Vec::new(), parts };
         }
+        if let Where::Search(_) = self.at {
+            parts.extend(self.parts([Does::Undo, Does::SelectAll]));
+            return Menu { name: "search-empty-part", row: Vec::new(), parts };
+        }
+        if *self.at == Where::Recent {
+            parts.extend(self.parts([Does::Undo, Does::SelectAll]));
+            parts.push(Part::Rule);
+            parts.push(self.part(Does::ClearList));
+            return Menu { name: "recent-empty-part", row: Vec::new(), parts };
+        }
+        if let Where::Earlier(_) = self.at {
+            parts.push(self.part(Does::SelectAll));
+            return Menu { name: "earlier-empty-part", row: Vec::new(), parts };
+        }
         parts.push(self.news());
         parts.extend(self.parts([Does::Paste, Does::PasteLink, Does::Undo]));
         parts.push(Part::Rule);
-        parts.extend(self.parts([Does::SelectAll, Does::OpenInTerminal]));
+        parts.extend(self.parts([Does::SelectAll, Does::OpenInTerminal, Does::EarlierVersions]));
         parts.extend(self.end(Does::FolderProperties));
         Menu { name: "folder-empty-part", row: Vec::new(), parts }
     }
 
     /// The menu of what is chosen in the Trash.
     fn in_trash(&self) -> Menu {
-        let mut parts = self.parts([Does::PutBack, Does::PutBackTo]);
+        let mut parts = self.parts([Does::Preview, Does::PutBack, Does::PutBackTo]);
         parts.push(Part::Rule);
         parts.push(self.part(Does::DeleteForGood));
         parts.push(Part::Rule);
         parts.push(self.part(Does::Properties));
         Menu { name: "trashed", row: Vec::new(), parts }
+    }
+
+    /// The menu of what is chosen in a folder as it was.
+    fn in_the_past(&self) -> Menu {
+        let mut parts = Vec::new();
+        if let [folder] = self.chosen
+            && folder.is_folder()
+        {
+            parts.extend(self.opens_folder());
+        }
+        parts.extend(self.parts([Does::Preview, Does::PutBack]));
+        parts.push(Part::Rule);
+        parts.push(self.part(Does::Copy));
+        parts.push(self.sent(
+            "copy-to",
+            t!("file-kit-line-copy-to-one"),
+            Does::CopyInto,
+            Does::CopyTo,
+        ));
+        parts.push(self.part(Does::CopyPath));
+        parts.push(Part::Rule);
+        parts.push(self.part(Does::Properties));
+        Menu { name: "earlier", row: Vec::new(), parts }
     }
 
     /// "View", with every view.
@@ -191,8 +338,7 @@ impl Around<'_> {
     /// "Sort", with the columns and the two ways around.
     #[must_use]
     pub fn sorts(&self) -> Part {
-        let columns = if *self.at == Where::Trash { &TRASH_COLUMNS[..] } else { &COLUMNS };
-        let mut parts = self.parts(columns.iter().map(|&column| Does::Sort(column)));
+        let mut parts = self.parts(columns(self.at).iter().map(|&column| Does::Sort(column)));
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::Down(false), Does::Down(true)]));
         let words = t!("file-kit-line-sort");
@@ -201,12 +347,14 @@ impl Around<'_> {
 
     /// "Group", with what groups can be made by.
     fn groups(&self) -> Part {
-        let parts = self.parts(GROUPS.map(Does::Group));
+        let found = matches!(self.at, Where::Search(_)).then_some(Groups::Found);
+        let parts = self.parts(found.into_iter().chain(GROUPS).map(Does::Group));
         Part::More { id: "group", words: t!("file-kit-line-group"), icon: None, parts }
     }
 
     /// "New", with a folder, the system's templates and the person's own.
-    fn news(&self) -> Part {
+    #[must_use]
+    pub fn news(&self) -> Part {
         let (systems, own): (Vec<_>, Vec<_>) =
             self.templates.iter().partition(|template| template.is_systems());
         let made = |from: Vec<&Template>| {
@@ -278,8 +426,10 @@ impl Around<'_> {
     /// The menu of the header of a column. The name always shows.
     #[must_use]
     pub fn header(&self) -> Menu {
-        let columns = if *self.at == Where::Trash { &TRASH_COLUMNS[..] } else { &COLUMNS };
-        let mut parts = self.parts(columns[1..].iter().map(|&column| Does::ShowColumn(column)));
+        // What fits best is an order and shows nothing.
+        let others =
+            columns(self.at).iter().filter(|column| !matches!(column, Column::Name | Column::Best));
+        let mut parts = self.parts(others.map(|&column| Does::ShowColumn(column)));
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::FitColumn, Does::FitColumns, Does::ColumnsBack]));
         Menu { name: "column", row: Vec::new(), parts }
@@ -301,6 +451,12 @@ impl Around<'_> {
         Menu { name: "favorite", row: Vec::new(), parts }
     }
 
+    /// The menu of a search that is kept among the favorites.
+    #[must_use]
+    pub fn kept_search(&self) -> Menu {
+        Menu { name: "kept-search", ..self.favorite() }
+    }
+
     /// The menu of a folder of the home in the sidebar.
     #[must_use]
     pub fn sidebar_folder(&self) -> Menu {
@@ -318,6 +474,28 @@ impl Around<'_> {
         parts.push(Part::Rule);
         parts.push(self.part(Does::EmptyTrash));
         Menu { name: "sidebar-trash", row: Vec::new(), parts }
+    }
+
+    /// The menu of the recent files in the sidebar. The list is cleared
+    /// where one sees what is in it.
+    #[must_use]
+    pub fn sidebar_recent(&self) -> Menu {
+        let parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        Menu { name: "sidebar-recent", row: Vec::new(), parts }
+    }
+
+    /// The menu of a file in the row above the home folder.
+    #[must_use]
+    pub fn recent_row(&self) -> Menu {
+        let line = |does| self.part(does);
+        let parts = vec![
+            line(Does::Open),
+            self.shows_in_its_folder(),
+            Part::Rule,
+            line(Does::TakeOffList),
+            line(Does::Properties),
+        ];
+        Menu { name: "recent-row", row: Vec::new(), parts }
     }
 
     /// What a press on Atlas in the taskbar with the other button lists: the
@@ -349,10 +527,16 @@ impl Around<'_> {
     /// stand at its other end, [`Around::views`] and [`Around::help`].
     #[must_use]
     pub fn bar(&self) -> Vec<Part> {
+        if let Where::Earlier(_) = self.at {
+            // It stands beside no goals here, so its words say what is done.
+            let words = t!("file-kit-line-copy-to-asks");
+            let copies = Part::Line(Line { words, ..self.line(Does::CopyTo) });
+            return vec![self.part(Does::PutBack), copies, self.part(Does::Preview)];
+        }
         let mut parts = vec![self.organize()];
         let has_chosen = !self.chosen.is_empty();
         match self.at {
-            Where::Administrator(_) => {}
+            Where::Administrator(_) | Where::Earlier(_) => {}
             Where::Trash => parts.extend(self.parts([
                 Does::PutBack,
                 Does::PutBackTo,
@@ -366,6 +550,12 @@ impl Around<'_> {
                     parts.push(self.part(Does::WhatUsesSpace));
                 }
             }
+            Where::Search(_) => parts.push(self.shows_in_its_folder()),
+            Where::Recent => {
+                parts.extend(has_chosen.then(|| self.opens()));
+                parts.push(self.shows_in_its_folder());
+                parts.push(self.part(Does::TakeOffList));
+            }
             Where::Folder(_) if has_chosen => {
                 parts.push(self.opens());
                 if self.two_sides {
@@ -377,7 +567,17 @@ impl Around<'_> {
             }
             Where::Folder(_) => parts.push(self.news()),
         }
+        if self.by_size {
+            parts.push(self.part(Does::LargestFiles));
+        }
         parts
+    }
+
+    /// The button that leads to the folder of what was found, which is not
+    /// called by "its folder" alone where no menu of the file is around it.
+    fn shows_in_its_folder(&self) -> Part {
+        let words = t!("file-kit-line-show-in-its-folder");
+        Part::Line(Line { words, ..self.line(Does::OpenItsFolder) })
     }
 
     fn organize(&self) -> Part {
@@ -390,7 +590,7 @@ impl Around<'_> {
             id: "panes",
             words: t!("file-kit-line-panes"),
             icon: Some("details-pane"),
-            parts: self.parts([Does::Sidebar, Does::Details]),
+            parts: self.parts([Does::Sidebar, Does::Details, Does::PreviewPane, Does::RecentRow]),
         });
         parts.push(self.part(Does::ShowWork));
         parts.push(Part::Rule);
@@ -409,7 +609,8 @@ impl Around<'_> {
         ]
     }
 
-    /// "Open" of the command bar: for a folder, where.
+    /// "Open" of the command bar: for a folder, where, and for files, with
+    /// which app.
     fn opens(&self) -> Part {
         match self.chosen {
             [item] if item.is_folder() => Part::More {
@@ -419,6 +620,13 @@ impl Around<'_> {
                 parts: self.opens_folder().into(),
             },
             [item] if item.runs() => self.part(Does::Run),
+            [item] if item.installs() => self.part(Does::Install),
+            chosen if chosen.iter().all(|item| item.what == What::File) => Part::More {
+                id: "open",
+                words: t!("file-kit-line-open"),
+                icon: Does::Open.icon(),
+                parts: self.apps(),
+            },
             _ => self.part(Does::Open),
         }
     }
@@ -438,8 +646,10 @@ impl Around<'_> {
     pub fn views(&self) -> Menu {
         let mut parts = self.parts(Look::WORDS.map(|(_, look)| Does::Look(look)));
         parts.push(Part::Rule);
-        parts.extend([self.sorts(), self.groups(), self.part(Does::ShowHidden), Part::Rule]);
-        parts.push(self.part(Does::ViewForAll));
+        parts.extend([self.sorts(), self.groups(), self.part(Does::ShowHidden)]);
+        if !self.at.gathers() {
+            parts.extend([Part::Rule, self.part(Does::ViewForAll)]);
+        }
         Menu { name: "views", row: Vec::new(), parts }
     }
 

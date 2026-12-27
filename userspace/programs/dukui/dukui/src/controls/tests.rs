@@ -246,6 +246,8 @@ fn text_is_drawn_in_the_color_of_its_role() {
     assert!(has_ink(col![text(words()).caption()], "muted"));
     assert!(has_ink(col![text(words()).category()], "category"));
     assert!(has_ink(col![text(words()).heading()], "instruction"));
+    let bold = TextStyle::body().size(30.0);
+    assert!(has_ink(col![text(words()).style(bold).color(Token::Bad)], "bad"));
 }
 
 #[test]
@@ -415,6 +417,17 @@ fn a_line_is_drawn_under_the_underlined_letters_alone() {
 }
 
 #[test]
+fn a_highlight_shows_in_high_contrast_where_its_ground_is_the_windows() {
+    let drawn = |mark| {
+        let words = text(Text::verbatim("HH HH"));
+        let high = super::golden::env(Scheme::HighContrast, 1.0, Direction::LeftToRight, 1.0);
+        let view = col![words.marked(mark, Mark::Highlight)];
+        pixels(&mut shown_in(high, &view, 120.0, 60.0), 120, 60)
+    };
+    assert_ne!(drawn(Some(0..2)), drawn(None));
+}
+
+#[test]
 fn what_a_message_is_filled_in_with_has_a_color_of_its_own() {
     let words = || {
         let to = Text::message_in("test-to", "test-to = HH { $to }\n").arg("to", "HH");
@@ -461,6 +474,22 @@ fn an_image_is_drawn_at_its_box() {
     assert!(near(pixel(&data, 30, 1, 1), [255, 0, 0, 255]));
     assert!(near(pixel(&data, 30, 3, 3), [255, 0, 0, 255]));
     assert_eq!(pixel(&data, 30, 10, 10), token(Resolved::built_in(), "background"));
+}
+
+/// Other tests show pictures meanwhile, so the count is one more at least.
+#[cfg(feature = "measure")]
+#[test]
+fn a_picture_that_the_app_holds_is_counted_once_it_is_drawn() {
+    let shown_so_far = || crate::measure::counts().pictures;
+    let mut before = shown_so_far();
+    let view = |held: Image| col![image(ImageSource::held(held), Text::verbatim("Red"))];
+    let mut window = shown(&view(picture(4, 4)));
+    for _ in 0..2 {
+        window.paint();
+        assert!(shown_so_far() > before);
+        before = shown_so_far();
+        window.show(&view(picture(4, 4)).node);
+    }
 }
 
 #[test]

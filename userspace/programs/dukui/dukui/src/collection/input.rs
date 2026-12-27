@@ -11,7 +11,8 @@
 //! extend, Ctrl+arrows move without selecting;
 //! Space toggles the keyboard's row in a list that selects many rows and
 //! selects it alone in one that selects one row, Ctrl+Space toggles it in
-//! either, and a list that selects nothing leaves Space to the window;
+//! either, and a list that selects nothing, or whose [`Selecting`] says so,
+//! leaves Space to the window;
 //! Ctrl+A selects every item and Ctrl+Shift+I the others. Enter activates;
 //! with Ctrl or Shift held it is left to the window, whose commands may open
 //! the item elsewhere. Alt+Up and Alt+Down move the selected rows when
@@ -67,6 +68,7 @@ impl ListWidget {
             | Event::Pasted(_)
             | Event::Standard(_)
             | Event::Popup(_)
+            | Event::MenuAt(_)
             | Event::Pad(_)
             | Event::Focus(_) => Handled::No,
         }
@@ -140,6 +142,9 @@ impl ListWidget {
             },
             // A space within a word being typed goes on with the word.
             Key::Named(Named::Space) if self.find.typing(nanos(key.time())) => self.typed(cx, key),
+            Key::Named(Named::Space) if self.source.selecting().leaves_space && !held.control => {
+                Handled::No
+            }
             Key::Named(Named::Space) => match self.keyboard_entry() {
                 Some(Entry::Item(_)) if self.source.selects() == Selects::Nothing => Handled::No,
                 Some(Entry::Item(row)) => {
@@ -195,7 +200,8 @@ impl ListWidget {
             .snapshot
             .as_ref()
             .is_some_and(|snapshot| !self.source.selected_indices(snapshot).is_empty());
-        if !self.source.selecting().frame || !chosen {
+        let selecting = self.source.selecting();
+        if !selecting.frame || selecting.leaves_escape || !chosen {
             return Handled::No;
         }
         self.select(cx, Gesture::Nothing);

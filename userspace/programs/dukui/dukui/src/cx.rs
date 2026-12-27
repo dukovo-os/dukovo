@@ -31,6 +31,7 @@ use crate::chain::{Chain, DialogKind};
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
 use crate::context;
+use crate::drag::DropData;
 use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::file::FileRef;
@@ -39,7 +40,7 @@ use crate::global_shortcuts::Proposal;
 use crate::i18n::pieces;
 use crate::ids::Address;
 use crate::key::{ElementKey, ModelKey};
-use crate::layout::Edge;
+use crate::layout::{Edge, Point};
 use crate::log;
 use crate::model::{Model, Shared};
 use crate::notification::NotifyCall;
@@ -78,6 +79,8 @@ pub(crate) struct CxCore {
     /// The keys among those touched whose items are gone.
     pub(crate) removed: Vec<ModelKey>,
     pub(crate) ui: Vec<UiCall>,
+    /// Whether the command says that it changed nothing that shows.
+    pub(crate) keeps_view: bool,
     pub(crate) tasks: Vec<TaskRecord>,
     /// Each `cancel`, after how many of `tasks` it was asked.
     pub(crate) cancels: Vec<(usize, ElementKey, Option<Text>)>,
@@ -146,6 +149,7 @@ impl CxCore {
             touched_all: false,
             removed: Vec::new(),
             ui: Vec::new(),
+            keeps_view: false,
             tasks: Vec::new(),
             cancels: Vec::new(),
             progress: Vec::new(),
@@ -263,7 +267,9 @@ pub(crate) enum UiCall {
         list: ElementKey,
         key: ElementKey,
     },
-    ShowMenu(ElementKey),
+    /// With the point of the window to open it at, if it is not to open as
+    /// the Menu key opens it.
+    ShowMenu(ElementKey, Option<Point>),
     Announce(Text),
     PickEmoji(Pick),
     Choose(Box<Ask>),
@@ -281,7 +287,7 @@ impl UiCall {
             | UiCall::Reveal { list: name, .. }
             | UiCall::ScrollTo { name, .. }
             | UiCall::EditRow { list: name, .. }
-            | UiCall::ShowMenu(name) => Some(name),
+            | UiCall::ShowMenu(name, _) => Some(name),
             UiCall::Announce(_)
             | UiCall::Choose(_)
             | UiCall::Chosen(..)
@@ -296,7 +302,7 @@ impl UiCall {
     pub(crate) fn is_replaced_by(&self, newer: &UiCall) -> bool {
         match (self, newer) {
             (UiCall::Focus(_), UiCall::Focus(_))
-            | (UiCall::ShowMenu(_), UiCall::ShowMenu(_))
+            | (UiCall::ShowMenu(..), UiCall::ShowMenu(..))
             | (UiCall::Announce(_), UiCall::Announce(_))
             | (UiCall::Bar(_), UiCall::Bar(_)) => true,
             (UiCall::Reveal { list: of, .. }, UiCall::Reveal { list, .. })
@@ -910,7 +916,20 @@ impl<T: Component> Cx<T> {
     /// focus on it: for the desktop's own key that opens a menu of a panel's.
     #[cfg(any(test, feature = "shell"))]
     pub fn show_menu<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {
-        self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name)));
+        self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name), None));
+    }
+
+    /// Opens the context menu of the element named `name` with `.id`, in the
+    /// rebuilt view, where `dropped` was dropped: what a target does with a
+    /// drop that asks ([`DropData::asks`]). The menu has nothing to do with
+    /// a press on the element, so it is one with no size, which holds the
+    /// menu and shows nothing.
+    pub fn show_drop_menu<N>(&mut self, name: N, dropped: &DropData)
+    where
+        N: Hash + Eq + fmt::Debug + 'static,
+    {
+        let at = Some(dropped.in_window());
+        self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name), at));
     }
 
     /// Opens the command palette over the window this component is in, as
@@ -932,6 +951,17 @@ impl<T: Component> Cx<T> {
     /// changes not saved, and with none the window closes.
     pub fn close_window_id(&mut self, id: WindowId) {
         self.core.ui.push(UiCall::Window(WindowCall::Close(Some(id))));
+    }
+
+    /// Keeps the view as it is: says that this command changed nothing that
+    /// shows, here or in a part or a holder that reads this component. They
+    /// are all described again after a command that does not say so. It is
+    /// for a command that comes often and mostly changes nothing to be seen,
+    /// such as the word of a list which rows are on the screen. A view is
+    /// described all the same after a change of a model it reads, and when
+    /// the command asks something of the window, such as the focus.
+    pub fn keep_view(&mut self) {
+        self.core.keeps_view = true;
     }
 
     /// Moves the keyboard focus to the element named `name` with `.id`,

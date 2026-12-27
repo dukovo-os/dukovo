@@ -187,8 +187,10 @@ fn heading(act: &Act, things: &[&Thing], names: &Names) -> String {
         Act::MakeFile => format!("Make {} files{}?", things.len(), going("in")),
         Act::Rights(_) => format!("Change who may use {what}?"),
         Act::Look => format!("Look into {what} as administrator?"),
-        // No thing has one of these: they are the plan's own.
-        Act::Empty | Act::Undo => format!("Undo what was done with {what}?"),
+        // No thing has one of these: they are the plan's own, or refused.
+        Act::Empty | Act::Undo | Act::Pack(_) | Act::Unpack(_) => {
+            format!("Undo what was done with {what}?")
+        }
     }
 }
 

@@ -55,7 +55,9 @@ enum Need {
 impl Need {
     fn of(row: &Row) -> Option<Need> {
         match row.state {
-            State::Before(_) | State::Clashes(_) | State::Held { .. } => Some(Need::Answer),
+            State::Before(_) | State::Clashes(_) | State::Held { .. } | State::Locked { .. } => {
+                Some(Need::Answer)
+            }
             State::CutOff => Some(Need::CutOff),
             State::Waiting
             | State::Running
@@ -87,6 +89,12 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// The jobs there are.
+    #[must_use]
+    pub fn jobs(&self) -> &Jobs {
+        &self.jobs
+    }
+
     /// Takes in what docd said, and gives what notifyd is asked for it.
     /// `in_front` is whether a window of Atlas is, which says it all by
     /// itself.

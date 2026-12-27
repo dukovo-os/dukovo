@@ -116,14 +116,23 @@ pub enum Sort {
     None,
     /// By name.
     Name,
+    /// By when they were changed last, the newest first.
+    Changed,
     /// By kind.
     Kind,
+    /// By size, the largest first.
+    Size,
 }
 
 impl Sort {
     /// The word for each, as the file has them.
-    pub const WORDS: [(&str, Sort); 3] =
-        [("none", Sort::None), ("name", Sort::Name), ("kind", Sort::Kind)];
+    pub const WORDS: [(&str, Sort); 5] = [
+        ("none", Sort::None),
+        ("name", Sort::Name),
+        ("changed", Sort::Changed),
+        ("kind", Sort::Kind),
+        ("size", Sort::Size),
+    ];
 
     /// The word the file has for it.
     #[must_use]
@@ -131,7 +140,9 @@ impl Sort {
         match self {
             Sort::None => "none",
             Sort::Name => "name",
+            Sort::Changed => "changed",
             Sort::Kind => "kind",
+            Sort::Size => "size",
         }
     }
 }
@@ -171,6 +182,16 @@ pub struct Icons {
     pub one_press: bool,
     /// The screens that show them.
     pub screens: IconScreens,
+    /// Whether what is in the person's Desktop folder stands among them.
+    pub files: bool,
+    /// Whether the home folder does.
+    pub home: bool,
+    /// Whether the drives and phones of the computer do, as one icon.
+    pub computer: bool,
+    /// Whether the Trash does.
+    pub trash: bool,
+    /// Whether each drive that is plugged in does.
+    pub drives: bool,
 }
 
 impl Default for Icons {
@@ -184,6 +205,11 @@ impl Default for Icons {
             sort: Sort::None,
             one_press: false,
             screens: IconScreens::Main,
+            files: true,
+            home: false,
+            computer: false,
+            trash: true,
+            drives: false,
         }
     }
 }

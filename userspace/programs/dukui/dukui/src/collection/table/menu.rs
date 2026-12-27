@@ -85,6 +85,7 @@ impl ColumnMenu {
             check: Check::Mark(shows),
             keys: None,
             state,
+            own: Rc::default(),
         })
     }
 
@@ -98,6 +99,7 @@ impl ColumnMenu {
             check: Check::None,
             keys: None,
             state,
+            own: Rc::default(),
         })
     }
 }

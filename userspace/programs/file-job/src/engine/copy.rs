@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 
 use file_work::plan::{Item, Moment, Seen, Step};
 use file_work::said::{NotKept, Report, Why};
-use file_work::{names, split};
+use file_work::{names, snapshots, split};
 
 use super::clashes::Over;
 use super::moves::How;
 use super::{At, DEPTH_MAX, Done, Halt, Job, Next, Place, goes_into_itself};
-use crate::files::{Ahead, Dress, Facts, Files, Held, Kind};
+use crate::files::{Ahead, Dress, Facts, Files, Held, Kind, Lists, NewRights};
 use crate::talk::Talk;
 use crate::why::{because, is_unsupported};
 
@@ -101,6 +101,20 @@ struct Part<F: Files> {
     copied: Option<Copied>,
     /// Whether the copy was read back, and is the same.
     checked: bool,
+}
+
+impl<F: Files> Part<F> {
+    /// The file whose place it takes, with its access lists, if it is an
+    /// earlier version of that.
+    fn present(&self, files: &F) -> io::Result<Option<(Facts, Lists)>> {
+        let takes_its_place = self.to.over != Over::Nothing;
+        if !takes_its_place || !snapshots::is_version(&self.from.path_of(&self.name)) {
+            return Ok(None);
+        }
+        let (folder, name) = (&self.into.folder, &self.to.name);
+        let there = files.facts(folder, name)?.filter(|there| there.kind == Kind::File);
+        there.map(|there| Ok((there, files.lists(folder, name)?))).transpose()
+    }
 }
 
 /// Has something get a name in a folder that nothing there has.
@@ -327,7 +341,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         if own {
             // That what is made in it goes to its group it has from the
             // folder it is in.
-            let mut dress = self.rules().dress(&facts, into);
+            let mut dress = self.rules().dress(&facts, into, None);
             dress.mode |= there.mode & 0o2000;
             self.batch.folders += 1;
             self.batch.ends.push_back(End::Dress(Made { from: source, at, dress }));
@@ -387,7 +401,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         if self.take_name((from, name, facts), into, &mut to, &make)? != Taken::Yes {
             return Ok(());
         }
-        let dress = self.rules().dress(facts, into);
+        let dress = self.rules().dress(facts, into, None);
         match self.files.dress_link(&into.folder, &to.name, &dress) {
             Ok(not_kept) => self.not_kept(not_kept),
             Err(_) => self.not_kept(vec![NotKept::Times]),
@@ -1137,7 +1151,20 @@ impl CopyRules {
     /// nobody else may write to it: the old file's rights were for the
     /// place it was in, and a program may have set them before the
     /// administrator said yes.
-    fn dress<F: Files>(&self, facts: &Facts, into: &Place<F>) -> Dress {
+    ///
+    /// One that takes the `place` of an earlier or later version of itself
+    /// has the rights of that: what the person made private since is not to
+    /// be open again.
+    fn dress<F: Files>(&self, facts: &Facts, into: &Place<F>, place: Option<&Facts>) -> Dress {
+        if let Some(there) = place {
+            return Dress {
+                mode: there.mode & 0o777,
+                owner: self.as_root.then_some(there.owner),
+                lists: false,
+                accessed: facts.accessed,
+                modified: facts.seen.modified,
+            };
+        }
         Dress {
             mode: facts.mode & if self.as_root { 0o755 } else { 0o777 },
             owner: self.as_root.then_some(into.owner),
@@ -1221,8 +1248,17 @@ fn copy_part<F: Files>(
         if files.facts_of(Held::File(&from))?.seen != facts.seen {
             return Err(Fault::Changed);
         }
-        let dress = rules.dress(&facts, &part.into);
-        Ok(files.dress(Some(Held::File(&from)), Held::File(&to), &dress)?)
+        let present = part.present(files)?;
+        let dress = rules.dress(&facts, &part.into, present.as_ref().map(|(there, _)| there));
+        let mut not_kept = files.dress(Some(Held::File(&from)), Held::File(&to), &dress)?;
+        if let Some((_, lists)) = present.filter(|(_, lists)| *lists != Lists::default()) {
+            let id = files.facts_of(Held::File(&to))?.id();
+            let rights = NewRights { mode: dress.mode, lists, ..NewRights::default() };
+            if files.set_rights(into, &part.part, id, &rights).is_err() {
+                not_kept.push(NotKept::Rights);
+            }
+        }
+        Ok(not_kept)
     })();
     drop(to);
     match copied {

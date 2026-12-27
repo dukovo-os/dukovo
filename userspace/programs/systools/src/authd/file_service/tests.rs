@@ -15,6 +15,7 @@ use file_job::files::Kind;
 use file_job::start::{self, Asked};
 use file_job::system::System;
 use file_work::allow::{Doing, ITEMS_MAX, Refused, Running};
+use file_work::archive::Unpack;
 use file_work::places::Keeper;
 use file_work::plan::{
     self, Act, Item, May, Moment, Plan, Rights, Seen, Step, VERSION, Whom, Word,
@@ -440,6 +441,7 @@ fn a_plan_says_all_that_its_act_needs_and_nothing_more() {
         asked(Act::Delete, Vec::new()),
         asked(Act::Look, vec![Item::new("/shared"), Item::new("/root")]),
         one(Act::Empty, Item::new("/volumes/a")),
+        one(Act::Unpack(Unpack::default()), Item::going("/shared/a.zip", "/shared/a")),
         one(Act::Copy, Item::new("/shared/a")),
         one(Act::PutBack, Item::new("/shared/.Trash-1000/files/a")),
         one(Act::Delete, Item::going("/shared/a", "/shared/b")),
@@ -752,7 +754,7 @@ fn a_docd_that_keeps_ending_is_started_less_and_less_often() {
     let socket = place.0.join("files");
     let bind = || {
         let _ = std::fs::remove_file(&socket);
-        Some(UnixListener::bind(&socket).unwrap())
+        Some(vec![UnixListener::bind(&socket).unwrap()])
     };
     let mut service = Service::new("ana", bind());
     let mut now = Instant::now();
@@ -768,7 +770,7 @@ fn a_docd_that_keeps_ending_is_started_less_and_less_often() {
         assert!(!service.waits(now + Duration::from_secs(rest) - Duration::from_millis(1)));
         now += Duration::from_secs(rest);
         assert!(service.waits(now));
-        service.listener = bind();
+        service.listeners = bind();
     }
     // One that worked for a while, then was killed, is started at the next
     // connection, which stays.
@@ -777,7 +779,7 @@ fn a_docd_that_keeps_ending_is_started_less_and_less_often() {
     service.running = Some(copying(5));
     service.ended(SOON, now);
     assert!(service.waits(now) && service.running.is_none());
-    assert!(service.listener.as_ref().unwrap().accept().is_ok());
+    assert!(service.listeners.as_ref().unwrap()[0].accept().is_ok());
 }
 
 #[test]

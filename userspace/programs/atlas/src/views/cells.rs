@@ -13,9 +13,10 @@ use file_kit::kinds::Class;
 use file_kit::list::{Item, What};
 use file_kit::marks::Mark;
 use file_kit::names::{self, Name};
-use file_kit::order::Column;
-use file_kit::places::Place;
-use file_kit::{kinds, marks};
+use file_kit::naming;
+use file_kit::order::{Column, Groups};
+use file_kit::places::{Place, Where};
+use file_kit::{kinds, marks, pictures};
 use file_work::names::stem_and_ending;
 
 use super::says;
@@ -23,7 +24,7 @@ use crate::apps::Installed;
 use crate::commands::{AtlasCommand, OnList};
 use crate::common::Common;
 use crate::listed::ListId;
-use crate::look::{Inset, app_icon, sized, toned};
+use crate::look::{Tone, app_icon, sized, tag};
 use crate::window::Atlas;
 use crate::words;
 
@@ -40,8 +41,11 @@ pub fn icon_of(atlas: &Atlas, list: ListId, item: &Item, points: f64) -> Element
     let size = (points / 3.0).clamp(9.0, 32.0);
     let corners = [Anchor::BottomStart, Anchor::BottomEnd];
     let place = place_of(atlas, &common, list, item);
-    let name = place.map_or_else(|| kinds::icon(item), Place::icon);
-    let picture = sized(icon::decorative(name), points);
+    let pictured = atlas.pictured.get();
+    let folder = atlas.listed(list).and_then(|listed| listed.folder_of(item));
+    let own = folder.and_then(|folder| pictured.get(&item.path(folder)));
+    let icon = icon::decorative(place.map_or_else(|| kinds::icon(item), Place::icon));
+    let picture = pictures::icon_of(item, sized(icon, points), own, points);
     marks::of(item).zip(corners).fold(picture, |picture, (mark, corner)| {
         // The reader hears the marks among the words of the row.
         picture.overlay(sized(icon::icon(mark.icon(), mark.words()), size), corner)
@@ -51,15 +55,28 @@ pub fn icon_of(atlas: &Atlas, list: ListId, item: &Item, points: f64) -> Element
 /// The place that `item` in the list `list` is, if it is one: a folder that
 /// each home has, or one at the top of the main disk.
 fn place_of(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Option<Place> {
-    let folder = atlas.listed(list)?.path()?;
-    common.places().place_in(folder, &item.name).filter(|_| item.kind.class() == Class::Folder)
+    if item.kind.class() != Class::Folder {
+        return None;
+    }
+    let listed = atlas.listed(list)?;
+    match listed.place() {
+        // It is called as it is now.
+        Where::Earlier(was) => common.places().place_in(&was.now(), &item.name),
+        _ => common.places().place_in(listed.folder_of(item)?, &item.name),
+    }
 }
 
 /// What people call `item` in the list `list`, if that is not its name: the
 /// words of a place, or of the app that it is.
-fn called(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Option<Text> {
+pub(super) fn called(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Option<Text> {
     let app = atlas.app(common, list, item).map(|app| Text::data(&app.name));
     app.or_else(|| place_of(atlas, common, list, item).map(Place::words))
+}
+
+/// The word beside the name of `item` that it is in the folder no longer,
+/// where that shows as it was.
+pub fn gone_since(atlas: &Atlas, list: ListId, item: &Item) -> Option<Element<AtlasCommand>> {
+    atlas.is_gone_since(list, item).then(|| tag(Tone::Past, t!("atlas-earlier-gone")))
 }
 
 /// The name of `item` in the list `list` as the settings show it, or what
@@ -81,6 +98,19 @@ pub fn kind_of(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     place.and_then(Place::line).unwrap_or_else(|| words::kind(item, &common))
 }
 
+/// When `item` in the list `list` was opened last: under a heading that says
+/// the day the time alone, and under one that says the month the day alone.
+pub fn opened_of(atlas: &Atlas, list: ListId, item: &Item) -> Option<Text> {
+    let at = names::instant(*item.opened.as_deref()?);
+    let days = at.date().days_until(atlas.now.date());
+    let order = atlas.listed(list)?.rows()?.order();
+    Some(match days {
+        _ if order.groups != Groups::Day => names::when(at, atlas.now),
+        0..7 => dukui::format::time(at.time()),
+        _ => dukui::format::long_month_day(at.date()),
+    })
+}
+
 /// The tip of `item` in the list `list`: its whole name, what it is and what
 /// its marks mean.
 pub fn tip(atlas: &Atlas, list: ListId, item: &Item) -> Text {
@@ -91,7 +121,8 @@ pub fn tip(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     };
     let when = words::cell(item, Column::Changed, &common, atlas.now);
     let when = when.map(|when| t!("atlas-tip-changed", when = when));
-    let lines = [what].into_iter().chain(when).chain(marks::of(item).map(Mark::words));
+    let gone = atlas.is_gone_since(list, item).then(|| t!("atlas-earlier-gone-since"));
+    let lines = [what].into_iter().chain(when).chain(gone).chain(marks::of(item).map(Mark::words));
     lines.fold(whole_name(atlas, &common, list, item), |above, below| {
         t!("atlas-tip", above = above, below = below)
     })
@@ -151,13 +182,13 @@ pub fn renaming(list: ListId) -> RowEdit<Atlas, Name, AtlasCommand> {
 impl Atlas {
     /// The installed app that the row `item` of the list `list` is, if it is
     /// one.
-    pub(super) fn app<'a>(
+    pub(crate) fn app<'a>(
         &self,
         common: &'a Common,
         list: ListId,
         item: &Item,
     ) -> Option<&'a Installed> {
-        common.apps().get(self.listed(list)?.path()?, &item.name)
+        common.apps().get(self.listed(list)?.folder_of(item)?, &item.name)
     }
 
     /// How much of `name`, that of the row `key` in the list `list`, is marked
@@ -173,21 +204,23 @@ impl Atlas {
     /// What is wrong with `name` for the row `key` of the list `list`.
     fn wrong_name(&self, list: ListId, key: &Name, name: &str) -> Option<Text> {
         let listed = self.listed(list)?;
-        let item = listed.get(key)?;
-        let other = listed.get(name).filter(|other| other.key != *key);
-        let rules = crate::names::rules(listed.path()?, &self.common.get());
-        crate::names::wrong(name, rules).or_else(|| {
-            other.map(|other| match (&item.what, &other.what) {
-                (_, What::Folder) => t!("atlas-name-folder-there"),
-                _ => t!("atlas-name-there"),
-            })
-        })
+        let folder = listed.folder_of(listed.get(key)?)?;
+        // What was found is known by its path.
+        let taken = match listed.place() {
+            at if at.gathers() => listed.get(&file_work::join(folder, name)),
+            _ => listed.get(name),
+        };
+        let other = taken.filter(|other| other.key != *key);
+        let rules = self.common.get().names_at(folder);
+        naming::wrong(name, rules)
+            .or_else(|| other.map(|other| naming::is_there(other.what == What::Folder)))
     }
 }
 
 /// The heading `words` of a group of files or drives, which the list draws
 /// with an arrow and a line.
 pub fn heading(words: Text) -> Element<AtlasCommand> {
-    let words = toned(words, TextStyle::body().weight(Weight::Semibold), Token::Instruction);
-    Inset { top: 7.0, bottom: 3.0, ..Inset::default() }.around(words)
+    let words =
+        text(words).style(TextStyle::body().weight(Weight::Semibold)).color(Token::Instruction);
+    words.padding(Inset::of(7.0, 0.0).bottom(3.0))
 }

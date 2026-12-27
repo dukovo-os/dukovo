@@ -161,6 +161,8 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/docd", "docd"),
     ("system/commands/dukovo-install", "dukovo-install"),
     ("system/commands/file-job", "file-job"),
+    ("system/commands/file-worker", "file-worker"),
+    ("system/commands/findd", "findd"),
     ("system/commands/inputd", "inputd"),
     ("system/commands/linuxd", "linuxd"),
     ("system/commands/nfs", "nfs"),
@@ -330,6 +332,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/notifyd", "systools"),
     ("system/commands/ntfsresize", "systools"),
     ("system/commands/nvme", "systools"),
+    ("system/commands/open", "systools"),
     ("system/commands/passwd", "systools"),
     ("system/commands/pgrep", "systools"),
     ("system/commands/pidstat", "systools"),
@@ -356,6 +359,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/rtrace", "systools"),
     ("system/commands/script", "systools"),
     ("system/commands/scrub", "systools"),
+    ("system/commands/search", "systools"),
     ("system/commands/secureboot", "systools"),
     ("system/commands/sensors", "systools"),
     ("system/commands/sendmail", "systools"),
@@ -438,6 +442,11 @@ pub const TEMPLATES_DIR: &str = "system/resources/templates";
 /// desktop's own search reads it. A test of settings holds it to the pages.
 pub const SETTINGS_SEARCH: &str = "userspace/programs/settings/search.json";
 pub const SETTINGS_SEARCH_PATH: &str = "system/resources/settings/search.json";
+
+/// The list of kinds of files (types(5), ADR 0760), and where in the boot
+/// archive it goes.
+pub const TYPES: &str = "userspace/types";
+pub const TYPES_DIR: &str = "system/resources/types";
 
 /// The system's own default settings (ADR 0090), and where in the boot
 /// archive they go: among the ports' defaults, which Spark copies into
@@ -807,9 +816,16 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui-tokens",
     "dukui-tool",
     "docd",
+    "file-inside",
     "file-job",
     "file-kit",
+    "file-types",
+    "file-versions",
     "file-work",
+    "file-worker",
+    "findd",
+    "finding",
+    "folder-server",
     "font-index",
     "game-kit",
     "git-https-test",
@@ -1102,6 +1118,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     let search = ctx.out.join("sysroot").join(SETTINGS_SEARCH_PATH);
     process::copy(&ctx.root.join(SETTINGS_SEARCH), &search)?;
     files.push((SETTINGS_SEARCH_PATH.into(), search));
+    install_tree(ctx, TYPES, TYPES_DIR, &[], &mut files)?;
     install_tree(ctx, TROUBLESHOOT, TROUBLESHOOT_DIR, &[], &mut files)?;
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
     install_tree(ctx, DEVBOX, DEVBOX_DIR, &[], &mut files)?;

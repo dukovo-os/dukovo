@@ -83,6 +83,7 @@ impl Timers {
         let due = match identity.what {
             What::Every(_) => Due::Now,
             What::At(time) => Due::At(time),
+            What::After(delay) => now.checked_add(delay).map_or(Due::Never, Due::At),
             _ => return,
         };
         let mut timer =
@@ -149,10 +150,12 @@ impl Timers {
     }
 
     /// The clock was set, or the zone changed: each `every` fires once,
-    /// and counts from the new time.
+    /// and counts from the new time. So does each `after` that still waits,
+    /// whose time was worked out from the old one.
     pub(super) fn clock_changed(&mut self) {
         for timer in &mut self.timers {
-            if matches!(timer.identity.what, What::Every(_)) {
+            let waits = matches!(timer.identity.what, What::After(_)) && timer.due != Due::Never;
+            if waits || matches!(timer.identity.what, What::Every(_)) {
                 timer.due = Due::Now;
             }
         }
@@ -381,6 +384,32 @@ mod tests {
         let (mut timers, _) = one(What::At(at("2020-01-01T00:00:00Z")), Options::default(), start);
         assert_eq!(timers.next(start, false), Some(at("2020-01-01T00:00:00Z")));
         assert_eq!(fired(&mut timers, start, TimeZone::UTC), 1);
+    }
+
+    #[test]
+    fn after_fires_once_when_it_has_waited_and_not_before() {
+        let start = at("2026-12-22T10:00:00Z");
+        let (mut timers, owner) = one(What::After(seconds(3)), Options::default(), start);
+        assert!(!timers.has_new());
+        assert_eq!(fired(&mut timers, at("2026-12-22T10:00:02.9Z"), TimeZone::UTC), 0);
+        // Each view asks for it again, which does not begin it anew.
+        let asked = at("2026-12-22T10:00:02Z");
+        timers.keep(owner, &identity(What::After(seconds(3))), Options::default(), asked);
+        assert_eq!(timers.next(asked, false), Some(at("2026-12-22T10:00:03Z")));
+        assert_eq!(fired(&mut timers, at("2026-12-22T10:00:03Z"), TimeZone::UTC), 1);
+        assert_eq!(timers.next(at("2026-12-22T10:00:03Z"), false), None);
+    }
+
+    #[test]
+    fn a_clock_that_is_set_ends_the_wait_of_after_and_does_not_repeat_one_that_came() {
+        let start = at("2026-12-22T10:00:00Z");
+        let (mut timers, _) = one(What::After(seconds(3)), Options::default(), start);
+        // An hour back: by the clock there would be an hour to wait.
+        let set = at("2026-12-22T09:00:01Z");
+        timers.clock_changed();
+        assert_eq!(fired(&mut timers, set, TimeZone::UTC), 1);
+        timers.clock_changed();
+        assert_eq!(fired(&mut timers, set, TimeZone::UTC), 0);
     }
 
     #[test]

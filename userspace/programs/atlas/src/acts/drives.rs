@@ -45,7 +45,7 @@ impl Atlas {
             About::Place(Where::Folder(path)) => {
                 common.drives().of(path).map(|drive| drive.said.device.clone())
             }
-            About::Place(_) | About::Tab(_) => None,
+            About::Place(_) | About::Tab(_) | About::Lately(_) => None,
         }
     }
 

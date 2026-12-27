@@ -497,6 +497,7 @@ impl Terminal {
             }
             Heard::Send { to } => self.clipboard.send(to),
             Heard::Replaced => self.clipboard.replaced(),
+            Heard::Dropped(window) => self.take_drop(window),
         }
     }
 
@@ -663,6 +664,19 @@ impl Terminal {
         let (number, tab) = (window.number(), window.front_tab().child());
         if let Err(error) = self.clipboard.paste(desktop, number, tab) {
             eprintln!("terminal: a paste: {error}");
+        }
+    }
+
+    /// Asks for what the person dropped on the window with this number, for
+    /// its tab in front.
+    fn take_drop(&mut self, number: Number) {
+        let Some(at) = self.windows.iter().position(|window| window.number() == number) else {
+            return;
+        };
+        let tab = self.windows[at].front_tab().child();
+        let Some(desktop) = &mut self.desktop else { return };
+        if let Err(error) = self.clipboard.take_drop(desktop, number, tab) {
+            eprintln!("terminal: a drop: {error}");
         }
     }
 

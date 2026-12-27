@@ -32,7 +32,13 @@ impl Atlas {
                 cx.focus(pane.list());
             }
             pane.show_as(view.clone(), cx);
-            cx.send(&self.common, CommonCommand::Keep(place, view));
+            match &mut self.chooser {
+                // Atlas's own views stay as they are.
+                Some(chooser) => *chooser.view_mut(&place) = view,
+                None => {
+                    cx.send(&self.common, CommonCommand::Keep(place, view));
+                }
+            }
         }
     }
 
@@ -104,6 +110,9 @@ impl Atlas {
     }
 
     pub(super) fn toggle_hidden(&mut self, cx: &mut Cx<Atlas>) {
+        if let Some(search) = self.used().search().cloned() {
+            return self.toggle_hidden_found(&search, cx);
+        }
         let show = !self.shows_hidden();
         self.hidden = Some(show);
         self.halves_mut().iter_mut().for_each(|pane| pane.show_hidden(show, cx));
@@ -123,6 +132,21 @@ impl Atlas {
     pub(super) fn toggle_details(&mut self, cx: &mut Cx<Atlas>) {
         let show = !self.kept.get().details;
         cx.send(&self.kept, KeptCommand::Details(show));
+    }
+
+    pub(super) fn toggle_preview(&mut self, cx: &mut Cx<Atlas>) {
+        match &mut self.chooser {
+            Some(chooser) => chooser.toggle_preview(),
+            None => {
+                let show = !self.kept.get().preview;
+                cx.send(&self.kept, KeptCommand::Preview(show));
+            }
+        }
+    }
+
+    pub(super) fn toggle_recent_row(&mut self, cx: &mut Cx<Atlas>) {
+        let show = !self.kept.get().home_row;
+        cx.send(&self.kept, KeptCommand::HomeRow(show));
     }
 
     pub(super) fn select_all(&mut self, cx: &mut Cx<Atlas>) {

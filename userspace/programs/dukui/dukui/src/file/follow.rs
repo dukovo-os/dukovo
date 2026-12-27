@@ -42,12 +42,21 @@ pub(super) enum Located {
 
 /// A handle on the regular file or folder at `path`, where it can be had.
 /// Opening a pipe would wait for its other end.
-pub(super) fn keep_open(path: &Path) -> Option<Held> {
+fn keep_open(path: &Path) -> Option<Held> {
     within::reaches(path).ok()?;
     if system::waits(fs::metadata(path).ok()?.file_type()) {
         return None;
     }
     File::open(path).ok().map(Held::new)
+}
+
+/// Keeps the file at `path` open, which looked like `seen`, and says what it
+/// is. Another file may have come there since it was looked at, and the one
+/// that is held is the one a later call has to find again.
+pub(super) fn hold(path: &Path, seen: Seen) -> (Seen, Option<Held>) {
+    let held = keep_open(path);
+    let open = held.as_ref().and_then(Held::file).and_then(|file| file.metadata().ok());
+    (open.map_or(seen, |metadata| Seen::of(&metadata)), held)
 }
 
 /// Refuses `full`, a path below the folder `base`, when a link on the way
@@ -147,12 +156,13 @@ impl FileRef {
         error.into()
     }
 
-    /// Takes the file at `path` as this one.
+    /// Takes the file at `path` as this one, which looked like `metadata`.
     pub(super) fn take(&self, path: &Path, metadata: &Metadata) {
         // A folder's child holds no descriptor, however many are listed.
         let alone = matches!(self.state().at, At::Path(_));
-        let held = if self.0.handed && alone { keep_open(path) } else { None };
-        let (before, seen) = (self.identity(), Seen::of(metadata));
+        let seen = Seen::of(metadata);
+        let (seen, held) = if self.0.handed && alone { hold(path, seen) } else { (seen, None) };
+        let before = self.identity();
         if let Some(before) = before
             && before != seen.identity
         {

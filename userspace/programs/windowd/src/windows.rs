@@ -1015,6 +1015,7 @@ impl Windows {
     /// draw it at the size that fills it inside the new frame.
     pub fn dress_in(&mut self, dress: Dress) {
         self.dress = Rc::new(dress);
+        self.views.cleared.look_changed();
         let theme = self.dress.theme;
         for index in 0..self.framed.len() {
             let framed = &mut self.framed[index];
@@ -2043,6 +2044,10 @@ impl Windows {
         self.tell(window);
         let framed = &mut self.framed[index];
         let Some(toplevel) = framed.window.toplevel().cloned() else { return false };
+        // What a program draws once it was told that its window is seen.
+        if !toplevel.current_state().states.contains(State::Suspended) {
+            self.views.cleared.drew(window);
+        }
         framed.keep_within_limits();
         let shape = Windows::shape_of(window, framed.parent.is_some());
         let before = framed.layout;

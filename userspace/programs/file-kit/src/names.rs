@@ -93,11 +93,17 @@ fn joins(letters: &[char], at: usize) -> bool {
 /// have an ending: `invoice.pdf.sh` is a script, and no PDF.
 #[must_use]
 pub fn in_row(item: &Item, endings: bool) -> Cow<'_, str> {
-    if endings || item.what != What::File {
-        return shown(&item.name);
+    if item.what == What::File { of_file(&item.name, endings) } else { shown(&item.name) }
+}
+
+/// The name `name` of a file in the same way.
+#[must_use]
+pub fn of_file(name: &str, endings: bool) -> Cow<'_, str> {
+    if endings {
+        return shown(name);
     }
-    let (stem, _) = file_work::names::stem_and_ending(&item.name);
-    shown(if kinds::is_told_by(stem) { &item.name } else { stem })
+    let (stem, _) = file_work::names::stem_and_ending(name);
+    shown(if kinds::is_told_by(stem) { name } else { stem })
 }
 
 /// What a new folder is called at first.
@@ -232,7 +238,7 @@ pub fn since(at: DateTime, now: DateTime) -> Text {
 }
 
 /// "December 2", or "December 2, 2025" for another year.
-fn day_alone(day: Date, today: Date) -> Text {
+pub(crate) fn day_alone(day: Date, today: Date) -> Text {
     if day.year() == today.year() {
         format::long_month_day(day)
     } else {

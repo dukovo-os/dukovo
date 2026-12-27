@@ -30,7 +30,8 @@ use super::{Phase, Source, reader};
 use crate::bell::Bell;
 use crate::language::Language;
 use crate::names::Name;
-use crate::order::Order;
+use crate::order::{Order, Ranking};
+use crate::search::Search;
 
 /// How long a thread may be silent at work before the window says that it
 /// waits.
@@ -51,6 +52,8 @@ pub(super) struct Over;
 #[derive(Debug)]
 pub(super) struct Line {
     pub(super) language: Language,
+    /// How the window sorts the rows, as of the day it opened the folder.
+    ranking: Mutex<Ranking>,
     wanted: Mutex<Wanted>,
     /// Counts what the window took out by itself. Whoever looks at the disk
     /// notes it first, and the window takes no notice of a file that was
@@ -78,6 +81,10 @@ pub(super) struct Wanted {
     /// Rows to look at once more: the window knows that something was done
     /// with them.
     pub(super) look_at: Vec<Name>,
+    /// What is looked for, in a search.
+    pub(super) search: Option<Arc<Search>>,
+    /// Whether the search is to go on. What it found stays when it is not.
+    pub(super) looks: bool,
 }
 
 /// Where the thread is reached, and where it tells.
@@ -120,10 +127,11 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Line {
-    pub(super) fn new(language: Language, order: Order, sizes: bool) -> Line {
-        let (all, made) = (order.needs_facts(), order.needs_made());
+    pub(super) fn new(ranking: Ranking, sizes: bool) -> Line {
+        let (all, made) = (ranking.order.needs_facts(), ranking.order.needs_made());
         Line {
-            language,
+            language: ranking.language.clone(),
+            ranking: Mutex::new(ranking),
             wanted: Mutex::new(Wanted { all, made, sizes, ..Wanted::default() }),
             turn: AtomicU64::new(0),
             heard: AtomicU64::new(0),
@@ -131,16 +139,30 @@ impl Line {
         }
     }
 
+    /// The line of a folder in English that is sorted by `order`, for a test.
+    #[cfg(test)]
+    pub(super) fn for_test(order: Order, sizes: bool) -> Line {
+        let now = "2026-12-24T12:00:00Z".parse().expect("a time");
+        Line::new(Ranking::new(order, Language::new("en-US"), now), sizes)
+    }
+
     /// Asks for the facts of the rows `names` before those of others.
     pub(super) fn want(&self, names: Vec<Name>) {
         self.ask(|wanted| wanted.seen = names.into());
     }
 
-    /// Asks for the facts that `order` needs of every row, or no longer.
+    /// The rows are sorted by `order` from now on: asks for the facts it
+    /// needs of every row, or no longer.
     pub(super) fn want_for(&self, order: Order) {
+        locked(&self.ranking).order = order;
         self.ask(|wanted| {
             (wanted.all, wanted.made) = (order.needs_facts(), order.needs_made());
         });
+    }
+
+    /// How the window sorts the rows.
+    pub(super) fn ranking(&self) -> Ranking {
+        locked(&self.ranking).clone()
     }
 
     /// Asks for what folders hold, or no longer.
@@ -151,6 +173,16 @@ impl Line {
     /// Asks for another look at the rows `names`.
     pub(super) fn look_at(&self, names: impl IntoIterator<Item = Name>) {
         self.ask(|wanted| wanted.look_at.extend(names));
+    }
+
+    /// Asks for what fits `search`.
+    pub(super) fn look_for(&self, search: Arc<Search>) {
+        self.ask(|wanted| (wanted.search, wanted.looks) = (Some(search), true));
+    }
+
+    /// Asks for no more than was found.
+    pub(super) fn end_search(&self) {
+        self.ask(|wanted| wanted.looks = false);
     }
 
     /// The window took rows out by itself: what was seen before this moment
@@ -182,7 +214,7 @@ impl Line {
     /// Has the folder read again, by a new thread if the last was given up
     /// on.
     pub(super) fn read_again(self: &Arc<Line>) {
-        self.ask(|wanted| wanted.again = true);
+        self.ask(|wanted| (wanted.again, wanted.looks) = (true, true));
         let mut post = locked(&self.post);
         if post.errand.is_none()
             && let Some(listener) = post.listener.clone()
@@ -445,7 +477,6 @@ mod tests {
 
     use super::{Errand, Heard, LEFT_MOST, Line, Mark, Over, Phase, Told};
     use crate::bell::Bell;
-    use crate::language::Language;
 
     fn heard(line: &Arc<Line>) -> (Heard, Errand) {
         let (sender, marks) = unbounded_channel();
@@ -471,7 +502,7 @@ mod tests {
 
     #[test]
     fn a_thread_that_is_silent_at_work_shows_as_waiting_until_it_speaks() {
-        let line = Arc::new(Line::new(Language::new("en-US"), Order::default(), false));
+        let line = Arc::new(Line::for_test(Order::default(), false));
         line.heard.store(1, Ordering::Release);
         let ((mut heard, errand), runtime) = (heard(&line), runtime());
         errand.busy().unwrap();
@@ -489,7 +520,7 @@ mod tests {
 
     #[test]
     fn a_thread_that_rests_or_was_given_up_on_is_not_waited_for() {
-        let line = Arc::new(Line::new(Language::new("en-US"), Order::default(), false));
+        let line = Arc::new(Line::for_test(Order::default(), false));
         line.heard.store(1, Ordering::Release);
         let ((mut heard, errand), runtime) = (heard(&line), runtime());
         let mut hear = || {

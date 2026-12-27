@@ -627,6 +627,26 @@ fn a_job_goes_on_by_itself_once_the_very_drive_is_back() {
     assert!(held > 5, "{held} of {calls}");
 }
 
+/// The server of another computer's drive numbers files as it likes, and
+/// anew once it has forgotten them.
+#[test]
+fn a_move_to_another_computer_is_undone_though_its_files_have_new_numbers() {
+    let mut computer = computer(1);
+    computer.put("/shared/in/a", file("one"));
+    computer.put("/shared/in/b/c", file("another"));
+    computer.put("/shared/d", file("alone"));
+    let before = list(&Model::new(computer.clone()), "/shared");
+    let model = Model::new(computer);
+    let to = |name: &str| format!("{NAS}/{name}");
+    let items = [Item::going("/shared/in", &*to("in")), Item::going("/shared/d", &*to("d"))];
+    let came = run(&model, &plan(Act::Move), &items, Choice::LeaveOut);
+    assert!(came.left.is_empty() && list(&model, "/shared").is_empty(), "{:?}", came.left);
+    model.now().number_anew(NAS);
+    let came = undo(&model, came.steps);
+    assert_eq!((came.left, list(&model, "/shared")), (vec![], before));
+    assert!(list(&model, NAS).is_empty());
+}
+
 /// The copy got a number, the drive went, and the file that was there first
 /// holds the same: undone, no copy stays.
 #[test]
@@ -678,6 +698,35 @@ fn half_a_file_goes_from_a_folder_with_a_number_too() {
         }
     }
     assert!(half > 0);
+}
+
+#[test]
+fn a_version_that_is_put_back_has_the_rights_of_the_present_file() {
+    let (version, present, other) =
+        ("/snapshots/daily-1/users/dana/a", "/users/dana/a", "/users/dana/b");
+    let mut computer = computer(1);
+    computer.put(version, file("as it was"));
+    computer.put(present, file("as it is"));
+    computer.put(other, file("another"));
+    let model = Model::new(computer);
+    let rights = |path| {
+        let now = model.now();
+        (now.facts_of(path).unwrap().mode, now.lists_of(path).unwrap())
+    };
+    let may = vec![(Whom::Person(1001), May::Change), (Whom::Others, May::Nothing)];
+    let private = Act::Rights(Rights { may, ..Rights::default() });
+    run(&model, &plan(private), &[Item::new(present)], Choice::LeaveOut);
+    let ours = rights(present);
+    assert_ne!(ours, rights(version));
+
+    let copy =
+        |from: &str| run(&model, &plan(Act::Copy), &[Item::going(from, present)], Choice::Replace);
+    copy(version);
+    assert_eq!(model.now().what(present), Some(&file("as it was")));
+    assert_eq!(rights(present), ours);
+    // Another file that takes its place brings its own.
+    copy(other);
+    assert_eq!(rights(present), rights(other));
 }
 
 #[test]

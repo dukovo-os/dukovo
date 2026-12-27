@@ -243,6 +243,11 @@ pub trait Presenter: Send {
     /// as when the show a spare was made for does not come.
     fn free_spare(&mut self, window: WindowId);
 
+    /// Gives the memory of a third buffer of `window` back, if it has one
+    /// that the window server does not hold: it was made while that held
+    /// both others, as at the start of a window or in a quick motion.
+    fn free_third(&mut self, window: WindowId);
+
     /// Frees all of `window`'s memory but the buffer the window server
     /// shows: its free buffers and its picture, as for a window hidden
     /// for 30 seconds (section 35.4).

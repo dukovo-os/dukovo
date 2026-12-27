@@ -32,7 +32,7 @@ use crate::document::EditKind;
 use crate::holders::Holders;
 use crate::ids::ModelId;
 use crate::key::ElementKey;
-use crate::layout::{Align, Anchor, Gap, Length, OverlayKind, Point, Transform, Vector};
+use crate::layout::{Align, Anchor, Gap, Inset, Length, OverlayKind, Point, Transform, Vector};
 use crate::model::{Model, Shared};
 use crate::modifiers::{FullScreen, LayoutData, Modifiers, TitleBar};
 use crate::motion::{Motion, Transition};
@@ -147,6 +147,13 @@ pub(crate) trait ElementKind: Any {
     /// the command's shortcut runs while the control shows (section 9.8).
     fn command(&self) -> Option<&Act> {
         None
+    }
+
+    /// Whether it shows the label of its [`command`](ElementKind::command)
+    /// where the view gives it no content of its own, so that a tooltip has
+    /// no need to.
+    fn shows_label(&self) -> bool {
+        false
     }
 
     /// For a widget that keeps children that leave its view, as a page
@@ -481,11 +488,12 @@ pub trait IntoElement<C>: Sized {
     }
 
     /// Room inside the element's edge, around its content: a [`Space`]
-    /// token, such as `Space::Margin` around a page, or logical pixels.
+    /// token, such as `Space::Margin` around a page, or logical pixels, or an
+    /// [`Inset`] where it is not the same on each side.
     ///
     /// [`Space`]: crate::layout::Space
     #[track_caller]
-    fn padding(self, padding: impl Into<Gap>) -> Element<C> {
+    fn padding(self, padding: impl Into<Inset>) -> Element<C> {
         let padding = padding.into();
         self.into_element().modified(|m| m.padding = Some(padding))
     }
@@ -543,6 +551,14 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.max_height = Some(px))
     }
 
+    /// Has the element as high as `other` would be, however large the
+    /// letters are: a list that takes one row's height and no more. `other`
+    /// does not show.
+    #[track_caller]
+    fn height_of(self, other: impl IntoElement<C>) -> Element<C> {
+        crate::layout::high_as(other.into_element(), self.into_element())
+    }
+
     /// Keeps the element's width over its height at `ratio`, as a video's
     /// frame or an avatar needs: it takes the largest size of that shape
     /// that its parent allows.
@@ -585,7 +601,9 @@ pub trait IntoElement<C>: Sized {
     }
 
     /// Sits a grid's cell at the start, the middle or the end of its cell
-    /// rather than filling it.
+    /// rather than filling it. `Align::Baseline` is at the start too, with its
+    /// first line of text on one line with those of the row's other cells
+    /// that have it.
     #[track_caller]
     fn cell_align(self, align: Align) -> Element<C> {
         self.into_element().modified(|m| m.cell_align = Some(align))
@@ -1102,6 +1120,16 @@ pub trait IntoElement<C>: Sized {
         crate::drag::preview(self.into_element(), method)
     }
 
+    /// Lets the secondary button drag the element as well: what it drops
+    /// [asks](crate::drag::DropData::asks) the person what to do, so the
+    /// target opens a menu with "Copy here" and "Move here". The menu that a
+    /// press of that button opens waits for the button to come up. It comes
+    /// with `.drag`.
+    #[track_caller]
+    fn drag_with_secondary(self) -> Element<C> {
+        crate::drag::with_secondary(self.into_element())
+    }
+
     /// Says `method`'s words under what is dragged while a drop on the
     /// element would land, as "Move to Receipts": a method of the
     /// component, given the offer with the operation the drop would
@@ -1128,6 +1156,14 @@ pub trait IntoElement<C>: Sized {
         F: Fn() -> G + 'static,
     {
         crate::drag::spring_loaded(self.into_element(), make)
+    }
+
+    /// Has `.spring_loaded` go by drags alone that carry one of `kinds`, as
+    /// a button that opens under files stays as it is while buttons are put
+    /// in another order.
+    #[track_caller]
+    fn springs_for(self, kinds: &[crate::drag::DataKind]) -> Element<C> {
+        crate::drag::springs_for(self.into_element(), kinds)
     }
 
     /// Asks for an icon in a color from the person's data, a

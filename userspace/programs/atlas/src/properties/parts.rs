@@ -83,8 +83,12 @@ pub(super) fn framed(
         }
         all.push(row);
     }
-    let column = col(all).spacing(0.0).width(Length::Fill);
-    <Frame as Widget<PropertiesCommand>>::element_with((), [column])
+    boxed(col(all).spacing(0.0).width(Length::Fill))
+}
+
+/// `list` in the same frame.
+pub(super) fn boxed(list: Element<PropertiesCommand>) -> Element<PropertiesCommand> {
+    <Frame as Widget<PropertiesCommand>>::element_with((), [list])
 }
 
 /// A thin line across its room, with so many points above it and under it.

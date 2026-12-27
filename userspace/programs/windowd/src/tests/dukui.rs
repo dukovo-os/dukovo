@@ -43,6 +43,7 @@ use super::desks::{SUPER_CTRL, chord};
 use super::desktopd::shows;
 use super::dialogs::dimmed;
 use super::glass::dress;
+use super::kept::{file, world_on};
 use super::screens::set;
 use super::seeing::shows_enlarged;
 use super::typed::program;
@@ -213,7 +214,11 @@ pub(super) fn ask<T: Send + 'static>(
 /// A desktop with an app's window of `SIZE` that shows the pattern of
 /// 7, and has the keyboard and the pointer.
 fn with_window() -> (World, App, WindowId) {
-    let mut world = World::one_screen();
+    with_window_on(World::one_screen())
+}
+
+/// As [`with_window`], on the desktop `world`.
+fn with_window_on(mut world: World) -> (World, App, WindowId) {
     let app = start(&mut world);
     let window = ask(&mut world, &app, |pump| {
         let (window, _) = pump.open("Notes");
@@ -229,7 +234,8 @@ fn with_window() -> (World, App, WindowId) {
 
 /// What the app selects: `text`, in the kinds a test program reads.
 fn selected(text: &str) -> Offer {
-    let kind = |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().into() };
+    let kind =
+        |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().to_vec().into() };
     Offer { contents: KINDS.map(kind).to_vec(), sensitive: false }
 }
 
@@ -1115,10 +1121,22 @@ fn open_attached(
     size: Size,
     seed: u32,
 ) -> (WindowId, Option<Size>) {
+    let options = WindowOptions { title: "Save".into(), size, ..WindowOptions::default() };
+    open_attached_as(world, app, window, options, seed)
+}
+
+/// As [`open_attached`], for a dialog that is opened with `options`.
+fn open_attached_as(
+    world: &mut World,
+    app: &App,
+    window: WindowId,
+    options: WindowOptions,
+    seed: u32,
+) -> (WindowId, Option<Size>) {
     ask(world, app, move |pump| {
         let role = Role::Dialog { parent: window, modal: true };
-        let options =
-            WindowOptions { title: "Save".into(), size, role, ..WindowOptions::default() };
+        let options = WindowOptions { role, ..options };
+        let size = options.size;
         let dialog = pump.platform.open(&options).expect("the desktop takes the dialog");
         let told = pump
             .until(|event| matches!(event, Event::Configure { window, .. } if *window == dialog));
@@ -1136,6 +1154,28 @@ fn an_attached_dialog_is_configured_with_no_size_the_program_chooses_it() {
     let (mut world, app, window) = with_window();
     let (_, asked) = open_attached(&mut world, &app, window, Size { width: 200, height: 100 }, 30);
     assert_eq!(asked, None);
+}
+
+#[test]
+fn an_attached_dialog_with_a_name_is_as_large_each_time_as_it_was() {
+    let (mut world, app, window) =
+        with_window_on(world_on(&file("attached"), &[Some((1024, 768))]));
+    let size = Size { width: 200, height: 100 };
+    let (app_id, name) = (APP_ID.to_owned(), Some("chooser".to_owned()));
+    let named = WindowOptions { app_id, name, size, ..WindowOptions::default() };
+    let (mut dialog, asked) = open_attached_as(&mut world, &app, window, named.clone(), 30);
+    assert_eq!(asked, None);
+    for seed in 31..34 {
+        world.settle();
+        ask(&mut world, &app, move |pump| {
+            pump.platform.close(dialog);
+            pump.send();
+        });
+        world.settle();
+        let again = open_attached_as(&mut world, &app, window, named.clone(), seed);
+        assert_eq!(again.1, Some(size));
+        dialog = again.0;
+    }
 }
 
 #[test]

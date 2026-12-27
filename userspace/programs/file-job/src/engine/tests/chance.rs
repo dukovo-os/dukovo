@@ -31,7 +31,13 @@ pub(super) fn contents(tree: &BTreeMap<String, What>) -> BTreeSet<Vec<u8>> {
 const NAMES: [&str; 6] = ["a", "A", "b.txt", "c", "d:e", "f.tar.gz"];
 
 /// Puts files by chance into the folder at `path`.
-fn grow(computer: &mut Computer, rng: &mut Rng, path: &str, depth: usize, count: &mut u32) {
+pub(super) fn grow(
+    computer: &mut Computer,
+    rng: &mut Rng,
+    path: &str,
+    depth: usize,
+    count: &mut u32,
+) {
     for _ in 0..rng.below(4) {
         let path = file_work::join(path, rng.of(&NAMES));
         let there = computer.look(&path).is_some();
@@ -158,7 +164,7 @@ fn check_whole(seed: u64, before: &BTreeMap<String, What>, after: &Computer, wha
     }
 }
 
-fn check_kept(seed: u64, before: &BTreeMap<String, What>, after: &Computer, what: &str) {
+pub(super) fn check_kept(seed: u64, before: &BTreeMap<String, What>, after: &Computer, what: &str) {
     let now = contents(&after.everything());
     for text in contents(before) {
         let text_is = String::from_utf8_lossy(&text).into_owned();
@@ -166,7 +172,12 @@ fn check_kept(seed: u64, before: &BTreeMap<String, What>, after: &Computer, what
     }
 }
 
-fn check_same(seed: u64, now: &BTreeMap<String, What>, then: &BTreeMap<String, What>, what: &str) {
+pub(super) fn check_same(
+    seed: u64,
+    now: &BTreeMap<String, What>,
+    then: &BTreeMap<String, What>,
+    what: &str,
+) {
     let differ = |one: &BTreeMap<String, What>, other: &BTreeMap<String, What>| {
         let only = one.iter().filter(|(path, what)| other.get(*path) != Some(what));
         only.map(|(path, _)| path.clone()).collect::<Vec<_>>()

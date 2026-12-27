@@ -9,6 +9,7 @@
 use dukui::layout::{Point, Rect, Size, Vector};
 use settings_file::desktop::At;
 
+use super::Id;
 use super::edit::Change;
 use super::keys::Arrow;
 
@@ -61,6 +62,12 @@ impl Grid {
             columns: many(area.width, cell.width, pitch.width),
             rows: many(area.height, cell.height, pitch.height),
         }
+    }
+
+    /// How many cells there are.
+    #[must_use]
+    pub fn cells(&self) -> usize {
+        self.columns as usize * self.rows as usize
     }
 
     /// The box of an icon and its name.
@@ -181,8 +188,8 @@ pub struct Rules {
 /// An icon as it stands.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
-    /// Its launcher.
-    pub launcher: String,
+    /// What it is.
+    pub id: Id,
     /// Where it stands.
     pub at: At,
     /// Whether it has no place of its own yet.
@@ -197,19 +204,18 @@ pub fn dropped(
     grid: &Grid,
     rules: Rules,
     placed: &[Placed],
-    moved: &[String],
-    (pressed, by): (&str, Vector),
+    moved: &[Id],
+    (pressed, by): (&Id, Vector),
 ) -> Option<Change> {
-    let is_moved = |icon: &&Placed| moved.contains(&icon.launcher);
+    let is_moved = |icon: &&Placed| moved.contains(&icon.id);
     let to = |icon: &Placed| grid.at(grid.rect(icon.at).origin + by);
     if rules.arrange {
-        let held = placed.iter().find(|icon| icon.launcher == pressed)?;
-        let index = grid.number_of(to(held));
+        let held = placed.iter().find(|icon| icon.id == *pressed)?;
+        let index = usize::try_from(grid.number_of(to(held))).unwrap_or(usize::MAX);
         let rest = placed.iter().filter(|icon| !is_moved(icon));
-        let before = rest.clone().nth(usize::try_from(index).unwrap_or(usize::MAX));
-        let launchers = placed.iter().filter(is_moved).map(|icon| icon.launcher.clone());
-        let before = before.map(|icon| icon.launcher.clone());
-        return Some(Change::Insert { launchers: launchers.collect(), before });
+        let before = rest.skip(index).find_map(|icon| icon.id.app()).map(str::to_owned);
+        let launchers = apps(placed.iter().filter(is_moved));
+        return (!launchers.is_empty()).then_some(Change::Insert { launchers, before });
     }
     let mut taken: Vec<At> =
         placed.iter().filter(|icon| !is_moved(icon)).map(|icon| icon.at).collect();
@@ -217,35 +223,47 @@ pub fn dropped(
     for icon in placed.iter().filter(is_moved) {
         let at = if rules.grid { grid.nearest_free(to(icon), &taken) } else { to(icon) };
         taken.push(at);
-        places.push((icon.launcher.clone(), at));
+        places.push((icon.id.clone(), at));
     }
     places.extend(kept(placed, moved));
     Some(Change::Place(places))
 }
 
+/// The launchers of those of `icons` that are apps.
+fn apps<'a>(icons: impl Iterator<Item = &'a Placed>) -> Vec<String> {
+    icons.filter_map(|icon| icon.id.app().map(str::to_owned)).collect()
+}
+
 /// Where the icons with no place of their own stand once those of `leaving`
 /// have left their cells: where they are, and not in a cell that is left.
 #[must_use]
-pub fn kept(placed: &[Placed], leaving: &[String]) -> Vec<(String, At)> {
-    let stay = placed.iter().filter(|icon| icon.drifts && !leaving.contains(&icon.launcher));
-    stay.map(|icon| (icon.launcher.clone(), icon.at)).collect()
+pub fn kept(placed: &[Placed], leaving: &[Id]) -> Vec<(Id, At)> {
+    let stay = placed.iter().filter(|icon| icon.drifts && !leaving.contains(&icon.id));
+    stay.map(|icon| (icon.id.clone(), icon.at)).collect()
 }
 
-/// What brings the icon of `launcher` to the desktop at `point` of the
+/// The place of an icon that is dropped at `point` of the work area, with
+/// the others of `placed` where they are.
+#[must_use]
+pub fn place_at(grid: &Grid, rules: Rules, placed: &[Placed], point: Point) -> At {
+    let cell = grid.cell();
+    let at = grid.at(Point::new(point.x - cell.width / 2.0, point.y - cell.height / 2.0));
+    let taken: Vec<At> = placed.iter().map(|icon| icon.at).collect();
+    if rules.grid { grid.nearest_free(at, &taken) } else { at }
+}
+
+/// What brings the app with `launcher` to the desktop at `point` of the
 /// work area.
 #[must_use]
 pub fn added(grid: &Grid, rules: Rules, placed: &[Placed], launcher: &str, point: Point) -> Change {
-    let cell = grid.cell();
-    let corner = Point::new(point.x - cell.width / 2.0, point.y - cell.height / 2.0);
-    let at = grid.at(corner);
     let launcher = launcher.to_owned();
     if rules.arrange {
+        let at = place_at(grid, Rules { grid: false, ..rules }, placed, point);
         let index = usize::try_from(grid.number_of(at)).unwrap_or(usize::MAX);
-        let before = placed.get(index).map(|icon| icon.launcher.clone());
+        let before = placed.iter().skip(index).find_map(|icon| icon.id.app()).map(str::to_owned);
         return Change::Add { launcher, at: None, before };
     }
-    let taken: Vec<At> = placed.iter().map(|icon| icon.at).collect();
-    let at = if rules.grid { grid.nearest_free(at, &taken) } else { at };
+    let at = place_at(grid, rules, placed, point);
     Change::Add { launcher, at: Some(at), before: None }
 }
 
@@ -257,24 +275,31 @@ pub fn lined_up(grid: &Grid, placed: &[Placed]) -> Change {
     for icon in placed {
         let at = grid.nearest_free(icon.at, &taken);
         taken.push(at);
-        places.push((icon.launcher.clone(), at));
+        places.push((icon.id.clone(), at));
     }
     Change::Place(places)
 }
 
 /// Where the icons stand once those of `moved` have gone one place `way`:
 /// in the order where they arrange themselves, on a grid to the next place
-/// with room for all of them, and else one cell. None if they cannot go.
+/// with room for all of them, and else one cell. None if they cannot go: the
+/// apps alone have an order of the person's.
 #[must_use]
 pub fn stepped(
     grid: &Grid,
     rules: Rules,
     placed: &[Placed],
-    moved: &[String],
+    moved: &[Id],
     way: Arrow,
 ) -> Option<Vec<Placed>> {
-    let is_moved = |icon: &Placed| moved.contains(&icon.launcher);
+    let is_moved = |icon: &Placed| moved.contains(&icon.id);
     if rules.arrange {
+        let is_app = |icon: &Placed| icon.id.app().is_some();
+        let first = placed.iter().position(is_app)?;
+        let last = placed.iter().rposition(is_app)?;
+        if !moved.iter().all(|id| id.app().is_some()) {
+            return None;
+        }
         let held = placed.iter().position(is_moved)?;
         let rows = grid.rows as isize;
         let by = match way {
@@ -285,13 +310,14 @@ pub fn stepped(
         };
         let (block, mut order): (Vec<Placed>, Vec<Placed>) =
             placed.iter().cloned().partition(is_moved);
-        let to = held.saturating_add_signed(by).min(order.len());
+        let most = (last + 1).saturating_sub(block.len());
+        let to = held.saturating_add_signed(by).clamp(first, most.max(first));
         order.splice(to..to, block);
         for (at, icon) in (0..).zip(&mut order) {
             icon.at = grid.numbered(at);
         }
-        let same = order.iter().map(|icon| &icon.launcher);
-        return (!same.eq(placed.iter().map(|icon| &icon.launcher))).then_some(order);
+        let same = order.iter().map(|icon| &icon.id);
+        return (!same.eq(placed.iter().map(|icon| &icon.id))).then_some(order);
     }
     let (across, down) = match way {
         Arrow::Up => (0.0, -1.0),
@@ -329,14 +355,15 @@ pub fn stepped(
 
 /// What writes the places that [`stepped`] gave the icons of `moved`.
 #[must_use]
-pub fn step_change(rules: Rules, placed: &[Placed], moved: &[String]) -> Change {
-    let is_moved = |icon: &&Placed| moved.contains(&icon.launcher);
+pub fn step_change(rules: Rules, placed: &[Placed], moved: &[Id]) -> Change {
+    let is_moved = |icon: &&Placed| moved.contains(&icon.id);
     if rules.arrange {
-        let launchers = placed.iter().filter(is_moved).map(|icon| icon.launcher.clone()).collect();
+        let launchers = apps(placed.iter().filter(is_moved));
         let after = placed.iter().skip_while(|icon| !is_moved(icon)).find(|icon| !is_moved(icon));
-        return Change::Insert { launchers, before: after.map(|icon| icon.launcher.clone()) };
+        let before = after.and_then(|icon| icon.id.app()).map(str::to_owned);
+        return Change::Insert { launchers, before };
     }
-    let went = placed.iter().filter(is_moved).map(|icon| (icon.launcher.clone(), icon.at));
+    let went = placed.iter().filter(is_moved).map(|icon| (icon.id.clone(), icon.at));
     Change::Place(went.chain(kept(placed, moved)).collect())
 }
 

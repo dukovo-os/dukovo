@@ -14,6 +14,8 @@ use std::io;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use file_inside::unpack::Unpacking;
+use file_work::archive::Unpack;
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
@@ -126,6 +128,10 @@ pub struct Dress {
     /// When it was changed last.
     pub modified: Moment,
 }
+
+/// The marks that say where a file came from, each with its name and value
+/// (ADR 1228): none for a file that was made here.
+pub type Marks = Vec<(&'static str, Vec<u8>)>;
 
 /// The access lists of a file or folder, as its attributes hold them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -282,6 +288,10 @@ pub trait Files: Sync {
         name: &str,
         dress: &Dress,
     ) -> io::Result<Vec<NotKept>>;
+    /// The marks of a file.
+    fn marks(&self, file: &Self::File) -> io::Result<Marks>;
+    /// Gives a file `marks`, if its drive keeps any.
+    fn mark(&self, file: &Self::File, marks: &Marks) -> io::Result<()>;
     /// The access lists of `name`.
     fn lists(&self, folder: &Self::Folder, name: &str) -> io::Result<Lists>;
     /// Has the file or folder `name`, if it still is the one with the
@@ -294,6 +304,9 @@ pub trait Files: Sync {
         id: (u64, u64),
         rights: &NewRights,
     ) -> io::Result<()>;
+
+    /// Has a worker unpack the archive `file`, whose name is `name`.
+    fn unpack(&self, file: &Self::File, name: &str, how: Unpack) -> io::Result<Unpacking>;
 
     /// The day and time on the wall, as a Trash writes it:
     /// `2026-12-23T17:04:09`.

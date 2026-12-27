@@ -10,6 +10,10 @@ value = "value"
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
+[internal.preview]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
 [internal.home-row]
 args = [{ name = "value", type = "bool" }]
 value = "value"

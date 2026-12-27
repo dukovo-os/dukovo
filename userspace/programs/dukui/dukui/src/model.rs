@@ -13,7 +13,7 @@ use std::rc::Rc;
 use crate::actions::ActsOn;
 use crate::command::{AnyCommand, downcast};
 use crate::component::Declare;
-use crate::context;
+use crate::context::{self, Glance};
 use crate::cx::{CxCore, ModelCx};
 use crate::ids::ModelId;
 use crate::query::Offering;
@@ -160,10 +160,29 @@ impl<T: Model> Shared<T> {
     #[must_use]
     pub fn get(&self) -> Read<'_, T> {
         context::note_read(self.0.id);
-        match self.0.state.try_borrow() {
-            Ok(state) => Read(state),
-            Err(_) => panic!("{} is read while its own command runs", std::any::type_name::<T>()),
+        Read(self.0.state())
+    }
+
+    /// Reads the model for a view that shows only what `by` gives of it:
+    /// the view is described again once `by` gives another value, and not
+    /// after each change of the model. Whatever else the view reads there it
+    /// shows as it was, so `by` gives all that the view needs, or a number
+    /// that the model raises whenever something of that changes. Anywhere
+    /// but in a view it reads as [`get`](Shared::get) does. For a view that
+    /// a profile shows is described over and over for nothing.
+    ///
+    /// # Panics
+    ///
+    /// As [`get`](Shared::get) does.
+    #[must_use]
+    pub fn get_by<R: PartialEq + 'static>(&self, by: impl Fn(&T) -> R + 'static) -> Read<'_, T> {
+        let state = self.0.state();
+        if context::notes_reads() {
+            let (cell, given) = (Rc::downgrade(&self.0), by(&state));
+            let is_same = move || cell.upgrade().is_none_or(|cell| by(&cell.state()) == given);
+            context::note_glance(Glance::new(self.0.id, is_same));
         }
+        Read(state)
     }
 
     pub(crate) fn id(&self) -> ModelId {

@@ -606,6 +606,10 @@ impl WindowHost {
         // chose from with the press that began it.
         let shows = self.view.as_ref().is_some_and(|shown| Rc::ptr_eq(shown, view));
         for (path, act) in sent {
+            if !act.edit && self.guard.came_too_soon((app.clock)()) {
+                guard::say_too_soon(&*act.command);
+                continue;
+            }
             if shows && self.guard.holds_back(&self.tree, view, path, act, (app.clock)()) {
                 guard::say_held_back(&*act.command);
                 continue;

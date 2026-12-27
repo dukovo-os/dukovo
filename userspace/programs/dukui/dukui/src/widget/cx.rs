@@ -322,7 +322,8 @@ impl LayoutCx<'_> {
             let padding = node.laid.padding;
             node = node.children.get(index).filter(|child| child.laid.placed)?;
             let inner = node.laid.relative.origin;
-            origin = Point::new(origin.x + padding + inner.x, origin.y + padding + inner.y);
+            origin =
+                Point::new(origin.x + padding.start + inner.x, origin.y + padding.top + inner.y);
         }
         Some(Rect::new(origin, node.laid.relative.size))
     }

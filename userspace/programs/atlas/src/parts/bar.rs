@@ -6,7 +6,7 @@
 
 use dukui::menu;
 use dukui::prelude::*;
-use file_kit::menus::{Does, Line, Part};
+use file_kit::menus::{Around, Does, Line, Part};
 use file_kit::places::Where;
 
 use super::address::{choices, first_places};
@@ -19,30 +19,39 @@ use crate::window::Atlas;
 const PICTURES: [Does; 5] = [Does::Cut, Does::Copy, Does::Paste, Does::Rename, Does::Trash];
 
 /// The command bar for what is chosen. With no room for the sidebar it has
-/// a menu of the places, and where the `details_fit` a button for them.
-pub fn bar(atlas: &Atlas, sidebar_is_away: bool, details_fit: bool) -> Element<AtlasCommand> {
+/// a menu of the places, and at its end a button for the pane that `side`
+/// shows and hides, where there is room for one.
+pub fn bar(atlas: &Atlas, sidebar_is_away: bool, side: Option<Does>) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let pane = atlas.used();
     let chosen = pane.chosen_items();
-    let around = atlas.around(&common, pane, &chosen, &[]);
+    let openers = common.openers().of_all(chosen.iter().map(|item| item.kind));
+    let around = Around { openers: &openers, ..atlas.around(&common, pane, &chosen, &[]) };
     let about = About::Chosen;
     let places = sidebar_is_away.then(|| places(atlas).icon("sidebar-pane").icon_only());
     let lines: Vec<_> = around.bar().iter().map(|part| entry(&in_words(part), &about)).collect();
-    let pictures = matches!(pane.place(), Where::Folder(_)).then_some(PICTURES);
+    let has_files = matches!(pane.place(), Where::Folder(_) | Where::Search(_));
+    let pictures = has_files.then_some(PICTURES);
     let pictures = pictures
         .into_iter()
         .flatten()
         .map(|does| entry(&Part::Line(around.line(does)), &about).icon_only());
     let pictures: Vec<_> = pictures.collect();
-    let details = details_fit.then(|| {
-        let line = Line { icon: Some("details-pane"), ..around.line(Does::Details) };
+    // What is said of a search stands where the details would.
+    let side = side.filter(|side| *side != Does::Details || pane.search().is_none());
+    let side = side.map(|side| {
+        let icon = if side == Does::Details { "details-pane" } else { "preview-pane" };
+        let line = Line { icon: Some(icon), ..around.line(side) };
         entry(&Part::Line(line), &about).icon_only().keep_visible()
     });
     let rule = (!pictures.is_empty()).then(separator);
+    // Little can be done in a folder as it was, and its band says what.
+    let help =
+        pane.was().is_none().then(|| help(&around).icon("help-browser").icon_only().keep_visible());
     command_bar![places, lines, rule, pictures]
         .end(views(&around).icon("view-list-details").icon_only().keep_visible())
-        .end(details)
-        .end(help(&around).icon("help-browser").icon_only().keep_visible())
+        .end(side)
+        .end(help)
         .into_element()
 }
 
@@ -65,7 +74,7 @@ fn views(around: &file_kit::menus::Around<'_>) -> menu::Entry<AtlasCommand> {
 }
 
 /// What the sidebar would show: the favorites, and where one can begin.
-fn places(atlas: &Atlas) -> menu::Entry<AtlasCommand> {
+pub(crate) fn places(atlas: &Atlas) -> menu::Entry<AtlasCommand> {
     let common = atlas.common.get();
     let pane = atlas.used();
     let favorites = common.files().sidebar.favorites.iter().map(|one| {
@@ -76,7 +85,7 @@ fn places(atlas: &Atlas) -> menu::Entry<AtlasCommand> {
     menu::submenu_of(t!("atlas-places-menu"), |entries| {
         entries.push(choices(pane, favorites));
         entries.push(separator());
-        entries.push(choices(pane, first_places(&common)));
+        entries.push(choices(pane, first_places(atlas)));
     })
 }
 

@@ -40,6 +40,7 @@ pub fn own(name: &str, home: &str) -> Option<Where> {
         "home" => Where::Folder(home.to_owned()),
         "computer" => Where::Computer,
         "trash" => Where::Trash,
+        "recent" => Where::Recent,
         _ => return None,
     })
 }

@@ -1645,7 +1645,7 @@ fn launch_then(
         .iter()
         .map(|&(fd, number)| (fd, number))
         .chain(late.descriptors.iter().map(|(fd, number)| (fd.as_fd(), *number)))
-        .map(|(fd, number)| (sysapi::kernel::slot_of(fd), startup::SLOT_FD_BASE + number));
+        .map(|(fd, number)| (sysapi::kernel::slot_of(&fd), startup::SLOT_FD_BASE + number));
     for (from, to) in base.into_iter().chain(descriptors) {
         process::share(&SYS, child, from, to, Rights::ALL, 0)
             .map_err(failed("giving it its capabilities"))?;

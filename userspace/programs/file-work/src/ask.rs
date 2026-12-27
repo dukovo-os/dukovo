@@ -15,9 +15,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::allow::Refused;
-use crate::lines;
+use crate::archive::Password;
 use crate::plan::{Act, Item, Moment};
 use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
+use crate::{apps, inside, lines, split};
 
 /// The version of these words.
 pub const VERSION: u32 = 1;
@@ -39,14 +40,14 @@ pub struct Hello {
     pub version: u32,
 }
 
-/// A line to docd.
+/// A line to docd, which asks for `A`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Asked {
+pub struct Asked<A = Ask> {
     /// The number the answers carry. One that is open is no new request:
     /// only [`Ask::Items`] and [`Ask::Close`] name it again.
     pub id: u32,
     /// What is asked.
-    pub ask: Ask,
+    pub ask: A,
 }
 
 /// What can be asked.
@@ -65,7 +66,9 @@ pub enum Ask {
     Say(Say),
     /// Every job there is, and each change to one from then on: first an
     /// [`Answer::Jobs`] in groups, then an [`Answer::Row`] or
-    /// [`Answer::NoRow`] at a time, about ten a second for one job.
+    /// [`Answer::NoRow`] at a time, about ten a second for one job. The
+    /// newest one that is off the list already is told of as well, right
+    /// after the groups.
     Jobs,
     /// The names that were taken in a job, answered with
     /// [`Answer::Clashes`] groups.
@@ -121,6 +124,15 @@ pub enum Ask {
     },
     /// The request with this number is over: a job goes on without it.
     Close,
+    /// What a confined app may ask too, about files in its hands, answered
+    /// with [`Answer::App`]. docd takes nothing but this and
+    /// [`Ask::Close`] from one.
+    App(apps::Ask),
+    /// What the person's other programs ask about apps and the files they
+    /// hold, answered likewise.
+    Manage(apps::Manage),
+    /// What is inside a file, answered with [`Answer::Inside`].
+    Inside(inside::Ask),
 }
 
 /// Work on files.
@@ -203,15 +215,17 @@ pub enum Saying {
     /// Its row is no longer needed: it ended and the person saw how, or it
     /// was cut off and they leave it so, and what is half copied goes.
     Seen,
+    /// The password it waits for.
+    Password(Password),
 }
 
-/// A line from docd.
+/// A line from docd, with the answer `A`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Answered {
+pub struct Answered<A = Answer> {
     /// The number of the request.
     pub id: u32,
     /// The answer.
-    pub answer: Answer,
+    pub answer: A,
 }
 
 /// What docd answers.
@@ -244,6 +258,22 @@ pub enum Answer {
     Folder(Group<Entry>),
     /// Why a folder cannot be looked into, though the person may.
     NoFolder(Why),
+    /// What there is to say about files in the hands of apps.
+    App(apps::Answer),
+    /// What is inside a file.
+    Inside(inside::Answer),
+}
+
+impl Answer {
+    /// How many descriptors are beside it.
+    #[must_use]
+    pub fn beside(&self) -> usize {
+        match self {
+            Answer::Inside(answer) => answer.beside(),
+            Answer::App(answer) => answer.beside(),
+            _ => 0,
+        }
+    }
 }
 
 /// What undo and redo would do now.
@@ -322,6 +352,28 @@ pub struct Doing {
     pub to: Option<String>,
 }
 
+impl Doing {
+    /// What doing `act` with `items` is about, before it has a number.
+    #[must_use]
+    pub fn of(act: &Act, items: &[Item]) -> Doing {
+        let first = items.first();
+        let above = |path: &str| split(path).map(|(above, _)| above.to_owned());
+        let to = first.and_then(|item| item.to.as_deref());
+        // What these make is not what they are about.
+        let keeps = matches!(act, Act::Rename | Act::Pack(_) | Act::Unpack(_));
+        let named = to.filter(|_| !keeps).or(first.map(|item| item.path.as_str()));
+        let whole = matches!(act, Act::Rename | Act::Pack(_));
+        Doing {
+            id: 0,
+            act: act.clone(),
+            count: items.len() as u64,
+            first: named.and_then(split).map_or_default(|(_, name)| name.to_owned()),
+            from: first.and_then(|item| above(&item.path)),
+            to: to.and_then(|to| if whole { Some(to.to_owned()) } else { above(to) }),
+        }
+    }
+}
+
 /// A job as the list of running work shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
@@ -383,6 +435,13 @@ pub enum State {
     /// A crash or a power cut ended it, in this session or the last one:
     /// [`Saying::Go`] goes on with it, and [`Saying::Seen`] leaves it.
     CutOff,
+    /// It waits for the password of an archive.
+    Locked {
+        /// The archive.
+        path: String,
+        /// Whether the last one was wrong.
+        wrong: bool,
+    },
 }
 
 /// Something in the Trash.

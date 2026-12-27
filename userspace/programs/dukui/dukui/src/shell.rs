@@ -21,6 +21,7 @@
 use std::os::unix::net::UnixStream;
 
 use dukui_platform::WindowColor;
+pub use dukui_platform::clipboard::Bytes;
 pub use dukui_platform::shell::{
     BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, Handed, How, Layer, Panel, PanelKeyboard,
     PanelManner, PanelPlace, Pasted, Picture, PictureOf, Pictured, Progress, SceneKind, SceneStep,

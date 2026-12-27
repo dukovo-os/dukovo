@@ -14,10 +14,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui::layout::Edge;
 use dukui::{Cx, Keys, Selection, Visible};
-use file_kit::list::{Folder, Heard, Item, News, Phase};
+use file_kit::list::{Folder, Heard, Item, News, Only, Phase};
 use file_kit::names::Name;
 use file_kit::order::Order;
 use file_kit::places::Where;
+use file_kit::search::Search;
 use file_kit::views::View;
 
 use crate::pane::With;
@@ -60,6 +61,9 @@ impl Listed {
         let common = with.common;
         let mut setup = common.setup(view, with.hidden, with.now);
         setup.sizes &= counts;
+        if let Some(chooser) = with.chooser {
+            setup.only = chooser.only();
+        }
         if let Some(rows) = &self.rows {
             rows.count_folders(setup.sizes);
             return;
@@ -69,7 +73,12 @@ impl Listed {
             Where::Administrator(path) => {
                 Some(Folder::as_administrator(path, common.docd().clone(), setup))
             }
+            Where::Earlier(was) => Some(Folder::new(was.path(), setup)),
             Where::Trash => Some(Folder::trash(common.docd().clone(), setup)),
+            Where::Recent => Some(Folder::recent(common.docd().clone(), setup)),
+            Where::Search(search) => {
+                Some(Folder::search(common.finder().clone(), Arc::clone(search), setup))
+            }
             Where::Computer => {
                 // The free room is what is looked at here.
                 common.drives().ask_room();
@@ -93,7 +102,24 @@ impl Listed {
     /// The path of the folder it lists, whoever looks at it.
     #[must_use]
     pub fn path(&self) -> Option<&str> {
-        path(&self.place)
+        self.place.path()
+    }
+
+    /// The path of the folder that `item`, a row of it, is in: of a search
+    /// each may be in another.
+    #[must_use]
+    pub fn folder_of<'a>(&'a self, item: &'a Item) -> Option<&'a str> {
+        if item.is_gathered() {
+            file_work::split(&item.key).map(|(folder, _)| folder)
+        } else {
+            self.path()
+        }
+    }
+
+    /// The path of its row `item`, where that is a file or a folder.
+    #[must_use]
+    pub fn path_of(&self, item: &Item) -> Option<String> {
+        self.folder_of(item).map(|folder| item.path(folder))
     }
 
     /// The rows, while they are read or followed.
@@ -124,6 +150,16 @@ impl Listed {
     pub fn chosen_items(&self) -> Vec<Arc<Item>> {
         let keys = self.chosen.keys();
         keys.iter().filter_map(|key| self.get(key).cloned()).collect()
+    }
+
+    /// The rows on the screen.
+    pub fn seen(&self) -> impl Iterator<Item = &Name> {
+        self.seen.iter().flat_map(|seen| seen.keys().iter())
+    }
+
+    /// Those that come next as the person scrolls, the nearest first.
+    pub fn ahead(&self) -> impl Iterator<Item = &Name> {
+        self.seen.iter().flat_map(|seen| seen.ahead().iter())
     }
 
     /// The first row that is on the screen.
@@ -179,20 +215,33 @@ impl Listed {
         true
     }
 
-    /// Shows hidden files, or does not.
+    /// Looks for `search`, where it looked for something else, with the best
+    /// that fits at the top.
+    pub fn look_for(&mut self, search: Arc<Search>, cx: &mut Cx<Atlas>) {
+        self.place = Where::Search(Arc::clone(&search));
+        if let Some(rows) = &mut self.rows {
+            rows.look_for(search);
+            cx.scroll_to(self.id, Edge::Top);
+        }
+    }
+
+    /// Shows hidden files, or does not. A search says itself whether it
+    /// finds them.
     pub fn show_hidden(&mut self, show: bool, cx: &mut Cx<Atlas>) {
+        if matches!(self.place, Where::Search(_)) {
+            return;
+        }
         let Some(rows) = &mut self.rows else { return };
         for key in rows.show_hidden(show, cx).gone {
             self.chosen.remove(&key);
         }
     }
-}
 
-/// The path of the folder that `place` is, whoever looks at it.
-#[must_use]
-pub fn path(place: &Where) -> Option<&str> {
-    match place {
-        Where::Folder(path) | Where::Administrator(path) => Some(path),
-        Where::Computer | Where::Trash => None,
+    /// Shows `only` these files, and folders.
+    pub fn show_only(&mut self, only: Only, cx: &mut Cx<Atlas>) {
+        let Some(rows) = &mut self.rows else { return };
+        for key in rows.show_only(only, cx).gone {
+            self.chosen.remove(&key);
+        }
     }
 }

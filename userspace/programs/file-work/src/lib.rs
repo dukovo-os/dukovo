@@ -9,20 +9,31 @@
 //! plan that authd(8) checked. So a [`plan`], what is [`said`] while it
 //! runs, how a [`trash`] folder is laid out, how files are named when a
 //! name is taken ([`names`]) and which [`places`] nobody changes by hand
-//! are written once, here. This crate only holds words and rules: it opens
-//! no file and draws nothing.
+//! are written once, here, and so is how the words go along a socket, with
+//! descriptors beside them ([`wire`]). This crate opens no file and draws
+//! nothing.
 
 #![forbid(unsafe_code)]
 
 pub mod allow;
+pub mod apps;
+pub mod archive;
 pub mod ask;
 pub mod drives;
+pub mod inside;
 pub mod lines;
 pub mod names;
 pub mod places;
 pub mod plan;
 pub mod said;
+pub mod snapshots;
+#[cfg(all(any(target_os = "linux", target_os = "radix"), feature = "testing"))]
+pub mod testing;
 pub mod trash;
+// Descriptors go along a socket on Dukovo and on Linux, where the tests run.
+// DukUI needs the other modules on every system that previews an app.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod wire;
 
 /// The folder a path is in and its last part. None for `/`, for a path that
 /// is not absolute, and for one with an empty, `.` or `..` part: such a

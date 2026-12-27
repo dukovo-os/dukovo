@@ -118,6 +118,7 @@ where
                 check: Check::None,
                 keys: None,
                 state: None,
+                own: Rc::default(),
             });
         }
         let kind = PlaceKind { name: place.name(), act, last };

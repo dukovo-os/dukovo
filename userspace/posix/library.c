@@ -398,6 +398,42 @@ static void keeps_the_last(void) {
 	CHECK(faults <= 8);
 }
 
+// malloc_trim gives back what is kept of small and large blocks that were
+// freed, and the next are there as before (ADR 1342).
+static void trims(void) {
+	enum { SIZE = 1024, BLOCKS = (4 << 20) / SIZE, LARGE = 1228800, MOST = 64 };
+	static unsigned char *blocks[BLOCKS];
+	memset_(blocks, 0, sizeof(blocks));
+	malloc_trim(0);
+	long before = check_anonymous_pages();
+	for(int round = 0; round < 2; round++) {
+		int missing = 0;
+		for(int i = 0; i < BLOCKS; i++) {
+			blocks[i] = malloc_(SIZE);
+			if(blocks[i])
+				memset_(blocks[i], round, SIZE);
+			else
+				missing++;
+		}
+		unsigned char *large = malloc_(LARGE);
+		if(large)
+			memset_(large, round, LARGE);
+		CHECK(missing == 0 && large);
+		for(int i = 0; i < BLOCKS; i++)
+			free(blocks[i]);
+		free(large);
+		long kept = check_anonymous_pages() - before;
+		CHECK(kept > (BLOCKS * SIZE) / 4096);
+		// The second time there is nothing left to give.
+		int gave = malloc_trim(0), gave_again = malloc_trim(0);
+		CHECK(gave == 1 && gave_again == 0);
+		long left = check_anonymous_pages() - before;
+		if(left > MOST)
+			fprintf(stderr, "library: %ld pages left of %ld after malloc_trim\n", left, kept);
+		CHECK(before > 0 && left <= MOST);
+	}
+}
+
 // Each thread's cache of freed blocks (ADR 0657). Threads allocate and
 // free blocks of every size the caches keep and some they do not, hand
 // blocks to each other to free, and check that no block changed while
@@ -1046,6 +1082,7 @@ int main(void) {
 	RUN(kept_blocks);
 	RUN(gives_back);
 	RUN(keeps_the_last);
+	RUN(trims);
 	RUN(thread_caches);
 	RUN(environment);
 	RUN(popens);

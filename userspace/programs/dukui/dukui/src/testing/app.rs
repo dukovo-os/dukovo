@@ -200,6 +200,8 @@ pub struct TestApp {
     pub(super) stand: Stand,
     /// The screens the desktop's app starts with.
     pub(super) screens: Vec<Screen>,
+    /// Whether a button of the pointer is down.
+    pub(super) button_down: bool,
     /// Pixels to a point.
     pub(super) scale: f64,
     /// The fonts, words, icons and pictures, for a preview, which has not
@@ -269,6 +271,7 @@ impl TestApp {
             seed: SEED,
             stand: Stand::default(),
             screens: vec![super::shell::screen(1)],
+            button_down: false,
             scale: 1.0,
             shared: None,
             ready: None,
@@ -662,7 +665,7 @@ impl TestApp {
     /// Has the window server say, before the next size it gives the window,
     /// that the window shows whole on its screen beside the taskbar where it
     /// is no larger than `width` by `height` points.
-    pub(super) fn set_room(&mut self, width: u32, height: u32) {
+    pub(crate) fn set_room(&mut self, width: u32, height: u32) {
         self.start();
         let engine = self.engine_mut();
         let room = Event::Room { window: engine.window(), size: Size { width, height } };

@@ -10,11 +10,14 @@ use file_kit::list::{Folder, Phase};
 use file_kit::menus::{Does, Line};
 use file_kit::names;
 use file_kit::places::Where;
+use file_kit::search::{Search, Within};
 use file_kit::work::words;
 
 use crate::commands::{About, AtlasCommand, Said};
 use crate::pane::Pane;
 use crate::parts::name_at;
+use crate::programs;
+use crate::searching::{OnSearch, says};
 use crate::window::Atlas;
 
 /// What shows in place of the rows of `pane`, if they cannot be there.
@@ -34,11 +37,23 @@ pub fn instead(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<Element<Atla
         Phase::Closed { owner } => {
             let path = pane.path().unwrap_or("/").to_owned();
             let look = AtlasCommand::Pane(pane.id(), Said::Go(Where::Administrator(path)));
-            status_page("dialog-blocked", t!("atlas-closed"))
-                .description(t!("atlas-closed-whose", owner = owner.as_str()))
-                .command(AtlasCommand::choice(t!("atlas-look-as-administrator"), "shield", look))
+            let page = status_page("dialog-blocked", t!("atlas-closed"))
+                .description(t!("atlas-closed-whose", owner = owner.as_str()));
+            // A program gets what the person may open, and no more.
+            if atlas.chooser.is_some() {
+                return Some(page.into_element());
+            }
+            page.command(AtlasCommand::choice(t!("atlas-look-as-administrator"), "shield", look))
         }
-        Phase::Gone => gone(atlas, pane),
+        Phase::Gone => match pane.was() {
+            Some(was) => {
+                let now = AtlasCommand::Pane(pane.id(), Said::Go(Where::Folder(was.now())));
+                status_page("folder", t!("atlas-earlier-cleared"))
+                    .description(t!("atlas-earlier-cleared-why"))
+                    .command(AtlasCommand::choice(t!("atlas-earlier-back"), "folder", now))
+            }
+            None => gone(atlas, pane),
+        },
         Phase::NotAFolder => {
             with_way_out(atlas, pane, status_page("text-x-generic", t!("atlas-not-a-folder")))
         }
@@ -90,7 +105,7 @@ fn with_way_out(
     page: StatusPage<AtlasCommand>,
 ) -> StatusPage<AtlasCommand> {
     let Some((above, _)) = atlas.above_of(pane) else { return page };
-    let (name, _) = name_at(&above, atlas.common.get().places());
+    let (name, _) = name_at(&above, atlas.common.get().places(), atlas.now);
     let words = t!("atlas-go-to", place = name);
     let go = AtlasCommand::Pane(pane.id(), Said::Go(above));
     page.command(AtlasCommand::choice(words, "go-up", go))
@@ -102,14 +117,21 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let Some(rows) = pane.rows().filter(|rows| *rows.phase() == Phase::Ready) else {
         return Element::empty();
     };
-    let page = if *pane.place() == Where::Trash {
+    if let Some(search) = pane.search() {
+        return nothing_found(pane, search, rows).into_element();
+    }
+    let page = if pane.is_sifted() && !pane.sifted().is_empty() {
+        status_page("edit-find", t!("atlas-search-nothing"))
+    } else if *pane.place() == Where::Recent {
+        nothing_opened(atlas)
+    } else if *pane.place() == Where::Trash {
         status_page("user-trash", t!("atlas-trash-empty"))
     } else if rows.hidden_count() > 0 && !rows.shows_hidden() {
         let show = named(atlas, pane, Does::ShowHidden, t!("atlas-show-them"));
         status_page("folder", t!("atlas-only-hidden"))
             .description(t!("atlas-only-hidden-count", count = rows.hidden_count()))
             .command(show)
-    } else if rows.may().change {
+    } else if rows.may().change && pane.was().is_none() {
         let page = status_page("folder", t!("atlas-empty"));
         let new = named(atlas, pane, Does::NewFolder, t!("atlas-new-folder"));
         let page = page.command(new);
@@ -122,6 +144,44 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         status_page("folder", t!("atlas-empty"))
     };
     page.into_element()
+}
+
+/// What is said where no file was opened lately, or where the person does
+/// not want them to be listed.
+fn nothing_opened(atlas: &Atlas) -> StatusPage<AtlasCommand> {
+    if atlas.common.get().lists_recent() {
+        return status_page("text-x-generic", t!("atlas-recent-empty"));
+    }
+    let settings = AtlasCommand::OpenSettings(programs::SUPER_MENU_PAGE);
+    let settings = AtlasCommand::choice(t!("atlas-open-settings"), "preferences-system", settings);
+    status_page("text-x-generic", t!("atlas-recent-off"))
+        .description(t!("atlas-recent-off-how"))
+        .command(settings)
+}
+
+/// What is said where nothing fits, or nothing is asked for yet.
+fn nothing_found(pane: &Pane, search: &Search, rows: &Folder) -> StatusPage<AtlasCommand> {
+    if search.is_empty() {
+        return status_page("edit-find", t!("atlas-search-empty"))
+            .description(t!("atlas-search-empty-how"));
+    }
+    if !rows.progress().is_done {
+        return status_page("edit-find", t!("atlas-search-begins"));
+    }
+    let page = status_page("edit-find", t!("atlas-search-nothing"))
+        .description(t!("atlas-search-nothing-how"));
+    if search.within == Within::Everywhere {
+        return page;
+    }
+    let everywhere = says(pane.id(), OnSearch::Within(Within::Everywhere));
+    let back = AtlasCommand::Pane(pane.id(), Said::LookBack(search.folder.clone()));
+    let page =
+        page.command(AtlasCommand::choice(t!("atlas-search-everywhere"), "computer", everywhere));
+    // In the home as a whole there are too many folders to look into.
+    if search.within != Within::Folder {
+        return page;
+    }
+    page.command(AtlasCommand::choice(t!("atlas-search-earlier"), "clock", back))
 }
 
 fn command(atlas: &Atlas, pane: &Pane, does: Does) -> AtlasCommand {

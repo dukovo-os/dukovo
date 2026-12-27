@@ -12,13 +12,13 @@
 //! `settings --search-list` prints for `search.json`. The tests of this
 //! module hold it to all of that.
 
-use std::path::Path;
+use std::fmt;
+use std::sync::Arc;
 
-use ::notifications::Change;
 use dukui::{Text, t};
 use serde_json::Value;
 
-use crate::key::Key;
+use crate::key::{Files, Key};
 use crate::rows::Row;
 
 pub(crate) mod accessibility;
@@ -27,6 +27,7 @@ mod atlas;
 mod clipboard;
 mod colors;
 mod date_time;
+mod defaults;
 mod desktop;
 mod developers;
 mod display;
@@ -35,6 +36,7 @@ mod layouts;
 mod mouse;
 mod notifications;
 mod power;
+mod search;
 mod shortcuts;
 mod startup;
 mod storage;
@@ -60,8 +62,10 @@ pub const PAGES: &[Page] = &[
     keyboard::PAGE,
     shortcuts::PAGE,
     atlas::PAGE,
+    defaults::PAGE,
     startup::PAGE,
     added::PAGE,
+    search::PAGE,
     date_time::PAGE,
     accessibility::PAGE,
 ];
@@ -77,6 +81,8 @@ pub enum Group {
     Devices,
     /// The programs.
     Apps,
+    /// Finding files, a page of its own.
+    Search,
     /// The clock and the calendar, a page of its own.
     DateAndTime,
     /// Seeing, hearing and moving with less, a page of its own.
@@ -86,11 +92,12 @@ pub enum Group {
 impl Group {
     /// The groups, in the order of the tree. One without a page does not
     /// show.
-    pub const ALL: [Group; 6] = [
+    pub const ALL: [Group; 7] = [
         Group::System,
         Group::Personalize,
         Group::Devices,
         Group::Apps,
+        Group::Search,
         Group::DateAndTime,
         Group::Accessibility,
     ];
@@ -103,6 +110,7 @@ impl Group {
             Group::Personalize => t!("group-personalize"),
             Group::Devices => t!("group-devices"),
             Group::Apps => t!("group-apps"),
+            Group::Search => t!("group-search"),
             Group::DateAndTime => t!("group-date-and-time"),
             Group::Accessibility => t!("group-accessibility"),
         }
@@ -116,6 +124,7 @@ impl Group {
             Group::Personalize => "image-x-generic",
             Group::Devices => "input-mouse",
             Group::Apps => "software-store",
+            Group::Search => "edit-find",
             Group::DateAndTime => "clock",
             Group::Accessibility => "accessibility",
         }
@@ -124,7 +133,7 @@ impl Group {
     /// Whether it is one page, which stands in the tree by itself.
     #[must_use]
     pub fn is_page(self) -> bool {
-        matches!(self, Group::DateAndTime | Group::Accessibility)
+        matches!(self, Group::Search | Group::DateAndTime | Group::Accessibility)
     }
 }
 
@@ -160,18 +169,50 @@ pub struct Page {
 }
 
 /// What undoes what another program put back, and why it did not do all.
-pub type PutBack = (Vec<Change>, Option<Text>);
+pub type PutBack = (Option<Undoes>, Option<Text>);
 
 /// What of a page another program keeps.
 #[derive(Clone, Copy)]
 pub struct Elsewhere {
-    /// The words of the box that has what the person made put back too.
-    pub too: fn() -> Text,
-    /// Puts it back through the socket given, with what the person made if
+    /// Whether some of it is what the person made, which stays unless they
+    /// tick a box: whether that is put back too is asked first.
+    pub asks: bool,
+    /// Puts it back at the programs of `Files`, with what the person made if
     /// the box is ticked, and gives what undoes it.
-    pub put_back: fn(&Path, bool) -> PutBack,
-    /// Makes those changes.
-    pub undo: fn(&Path, Vec<Change>) -> Result<(), Text>,
+    pub put_back: fn(&Files, bool) -> PutBack,
+}
+
+/// What undoes a change that was made at another program.
+#[derive(Clone)]
+pub struct Undoes(Arc<dyn Fn() -> Result<(), Text> + Send + Sync>);
+
+impl Undoes {
+    /// What `undo` does, which waits for the other program.
+    #[must_use]
+    pub fn by(undo: impl Fn() -> Result<(), Text> + Send + Sync + 'static) -> Undoes {
+        Undoes(Arc::new(undo))
+    }
+
+    /// Undoes it.
+    ///
+    /// # Errors
+    ///
+    /// Why the other program did not.
+    pub fn undo(&self) -> Result<(), Text> {
+        (self.0)()
+    }
+}
+
+impl PartialEq for Undoes {
+    fn eq(&self, other: &Undoes) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl fmt::Debug for Undoes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Undoes")
+    }
 }
 
 impl Page {

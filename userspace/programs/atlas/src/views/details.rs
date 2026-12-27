@@ -7,6 +7,7 @@
 use dukui::prelude::*;
 use file_kit::names::Name;
 use file_kit::order::{Column, Group};
+use file_kit::places::Where;
 
 use super::{cells, columns, files, grouped, says};
 use crate::commands::{AtlasCommand, OnList};
@@ -22,7 +23,11 @@ const ICON: f64 = 18.0;
 const ROW: f64 = 24.0;
 /// The least a name has before the other columns leave.
 const NAME: f64 = 250.0;
-/// The same with two folders side by side, each half as wide.
+/// The same among the recent files, whose folder and moment are what tells
+/// one from another.
+const RECENT: f64 = 140.0;
+/// The same with two folders side by side, each half as wide, and in the
+/// small window of the chooser.
 const BESIDE: f64 = 170.0;
 /// The bar that shows a row's part of the whole.
 const BAR: (f64, f64) = (56.0, 6.0);
@@ -32,9 +37,16 @@ pub fn details(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let id = pane.list();
     let layout = columns::layout(pane.view(), pane.place(), &atlas.kept.get());
     let columns = columns::offered(pane.place()).iter().enumerate();
-    let least = if atlas.halves().are_two() { BESIDE } else { NAME };
+    let is_small = atlas.halves().are_two() || atlas.chooser.is_some();
+    let least = match pane.place() {
+        Where::Recent => RECENT,
+        _ if is_small => BESIDE,
+        _ => NAME,
+    };
     let columns = columns.map(|(at, &column)| {
-        described(id, column, at, least).width(columns::width(column, pane.place()))
+        let label = columns::label(column, pane.place());
+        let width = columns::width(column, pane.place(), pane.view().order.groups);
+        described(id, column, label, at, least).width(width)
     });
     let table = table(move |atlas: &Atlas| atlas.keys(id), columns)
         .sort(pane.view().order.sorts(), move |sorts| says(id, OnList::Sorted(sorts)))
@@ -46,11 +58,17 @@ pub fn details(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     grouped!(table, pane.own())
 }
 
-/// The column `column`, which leaves the table when the name would have
+/// The column `column` under the header `label`, which leaves the table when the name would have
 /// less than `least` beside it: the kind first, as the icon says it too,
 /// then the others, the later one stands among all, `at`, the earlier.
-fn described(id: ListId, column: Column, at: usize, least: f64) -> dukui::TableColumn<Atlas, Name> {
-    let described = table_column(words::label(column), move |atlas: &Atlas, key: &Name| {
+fn described(
+    id: ListId,
+    column: Column,
+    label: Text,
+    at: usize,
+    least: f64,
+) -> dukui::TableColumn<Atlas, Name> {
+    let described = table_column(label, move |atlas: &Atlas, key: &Name| {
         cell(atlas, id, key, column).unwrap_or_else(Element::empty)
     });
     let described = described.id(column).sort_key(column);
@@ -67,7 +85,7 @@ fn cell(atlas: &Atlas, id: ListId, key: &Name, column: Column) -> Option<Element
     if column == Column::Name {
         let name = text(cells::name_of(atlas, id, item)).single_line();
         return Some(
-            row![cells::icon_of(atlas, id, item, ICON), name]
+            row![cells::icon_of(atlas, id, item, ICON), name, cells::gone_since(atlas, id, item)]
                 .spacing(7.0)
                 .align(Align::Center)
                 .min_height(ROW)
@@ -77,6 +95,7 @@ fn cell(atlas: &Atlas, id: ListId, key: &Name, column: Column) -> Option<Element
     let common = atlas.common.get();
     let said = match column {
         Column::Kind => Some(cells::kind_of(atlas, id, item)),
+        Column::Opened => cells::opened_of(atlas, id, item),
         _ => words::cell(item, column, &common, atlas.now),
     };
     // A folder whose files are still counted has a dash.

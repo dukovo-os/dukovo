@@ -80,36 +80,72 @@ fn remove_line(bundle: &str, data: Data) -> String {
     format!("remove\t{bundle}\tme\t{}\n", data.word())
 }
 
+/// One thing that bundled says.
+pub(crate) enum Told {
+    /// It is done.
+    Done,
+    /// It is not done, and why.
+    Refused(String),
+    /// A document in JSON.
+    Document(Vec<u8>),
+    /// It asks whether to go on.
+    Asks,
+    /// Something for a program of the terminal.
+    Else,
+}
+
+/// The next thing that bundled says in `input`.
+pub(crate) fn next(input: &mut impl BufRead) -> Result<Told, Text> {
+    let mut line = Vec::new();
+    input.by_ref().take(LINE_MOST).read_until(b'\n', &mut line).map_err(away)?;
+    let line = line.strip_suffix(b"\n").ok_or_else(unread)?;
+    let line = String::from_utf8_lossy(line);
+    let (word, rest) = line.split_once(' ').unwrap_or((&line, ""));
+    Ok(match word {
+        "ok" => Told::Done,
+        "error" => {
+            let why = rest.chars().filter(|c| !c.is_control()).take(WHY_MOST);
+            Told::Refused(why.collect())
+        }
+        "question" => Told::Asks,
+        "document" | "sheet" => {
+            let length = rest.parse().ok().filter(|&length: &u64| length <= FACTS_MOST);
+            let mut held = Vec::new();
+            input.by_ref().take(length.ok_or_else(unread)?).read_to_end(&mut held).map_err(away)?;
+            if word == "sheet" { Told::Else } else { Told::Document(held) }
+        }
+        _ => Told::Else,
+    })
+}
+
+/// bundled does not answer.
+#[expect(clippy::needless_pass_by_value, reason = "it is what `map_err` is given")]
+pub(crate) fn away(why: io::Error) -> Text {
+    t!("uninstall-silent", why = why.to_string())
+}
+
+/// bundled said something else than it does.
+pub(crate) fn unread() -> Text {
+    t!("uninstall-unread")
+}
+
 /// Sends `request` and reads to the answer's last line: the document that
 /// came before it, or why it was refused.
 fn ask(socket: &Path, request: &str) -> Result<Vec<u8>, Text> {
-    let away = |e: io::Error| t!("uninstall-silent", why = e.to_string());
     let stream = UnixStream::connect(socket).map_err(away)?;
     let mut asked = Deadline::each(&stream, WAIT).map_err(away)?;
     asked.write_all(request.as_bytes()).map_err(away)?;
     let mut input = BufReader::new(asked);
     let mut document = Vec::new();
     for _ in 0..LINES_MOST {
-        let mut line = Vec::new();
-        input.by_ref().take(LINE_MOST).read_until(b'\n', &mut line).map_err(away)?;
-        let Some(line) = line.strip_suffix(b"\n") else { break };
-        let line = String::from_utf8_lossy(line);
-        let (word, rest) = line.split_once(' ').unwrap_or((&line, ""));
-        match word {
-            "ok" => return Ok(document),
-            "error" => {
-                let why = rest.chars().filter(|c| !c.is_control()).take(WHY_MOST);
-                return Err(why.collect::<String>().into());
-            }
-            "document" => {
-                let length = rest.parse().ok().filter(|&n: &u64| n <= FACTS_MOST);
-                let Some(length) = length else { break };
-                input.by_ref().take(length).read_to_end(&mut document).map_err(away)?;
-            }
-            _ => {}
+        match next(&mut input)? {
+            Told::Done => return Ok(document),
+            Told::Refused(why) => return Err(why.into()),
+            Told::Document(facts) => document = facts,
+            Told::Asks | Told::Else => {}
         }
     }
-    Err(t!("uninstall-unread"))
+    Err(unread())
 }
 
 /// What bundled knows of an app.
@@ -136,8 +172,8 @@ pub struct Facts {
 /// Why that is not known.
 pub fn facts(socket: &Path, bundle: &str) -> Result<Facts, Text> {
     let facts = ask(socket, &info_line(bundle))?;
-    let facts: Value = serde_json::from_slice(&facts).map_err(|_| t!("uninstall-unread"))?;
-    let program = facts["bytes"].as_u64().ok_or_else(|| t!("uninstall-unread"))?;
+    let facts: Value = serde_json::from_slice(&facts).map_err(|_| unread())?;
+    let program = facts["bytes"].as_u64().ok_or_else(unread)?;
     let data = facts["data_size"]["bytes"].as_u64();
     let asked = facts["permissions"].as_array().map_or(&[][..], Vec::as_slice);
     Ok(Facts {
@@ -167,11 +203,15 @@ pub fn remove(socket: &Path, bundle: &str, data: Data) -> Result<(), Text> {
 ///
 /// Why it was not removed, in words for the person.
 pub fn remove_for_everyone(elevate: &Path, bundle: &str) -> Result<(), Text> {
-    let done = Command::new(elevate)
-        .args(["bundle", "remove", bundle, "--for-everyone", "--keep-data"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|why| t!("uninstall-not-asked", why = why.to_string()))?;
+    let mut remove = Command::new(elevate);
+    remove.args(["bundle", "remove", bundle, "--for-everyone", "--keep-data"]);
+    as_administrator(remove)
+}
+
+/// Runs `command`, for which an administrator is asked, to its end.
+pub(crate) fn as_administrator(mut command: Command) -> Result<(), Text> {
+    let done = command.stdin(Stdio::null()).output();
+    let done = done.map_err(|why| t!("uninstall-not-asked", why = why.to_string()))?;
     if done.status.success() {
         return Ok(());
     }

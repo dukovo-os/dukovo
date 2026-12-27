@@ -23,6 +23,10 @@
 //!
 //! What the person types into a control, every press on what the change left
 //! as it was, and what the person has opened since go on.
+//!
+//! It is also the guard on what they do as a window comes up over another
+//! program's ([`Arrival`]), as the desktop's chooser does over the app that
+//! asks for a file.
 
 use std::any::Any;
 use std::time::Duration;
@@ -49,6 +53,23 @@ const GUARDED: u64 = Duration::from_millis(500).as_nanos() as u64;
 /// client that calls on and on, the last one kept counts for the others too.
 const CHANGES_MOST: usize = 8;
 
+/// A window that came up over another program's. What the person types and
+/// presses in the first moments was meant for that program, which could have
+/// it save or replace a file. So until they had [`GUARDED`] to see the window,
+/// no key and no press runs a command, but for their edit of a control's own
+/// value and Escape, by which they get back. Each one that came too soon has
+/// the time begin again, so that no run of them gets through. The first that
+/// did not shows that they are in this window now, and ends the guard.
+#[derive(Clone, Copy, Debug, Default)]
+struct Arrival {
+    /// Until when a key runs nothing, on the frames' clock.
+    keys_until: u64,
+    /// The same for a press.
+    presses_until: u64,
+    /// Whether it had the keyboard, for which it may wait long after that.
+    had_keyboard: bool,
+}
+
 /// What the person used to have a command sent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum By {
@@ -56,6 +77,8 @@ pub(super) enum By {
     /// window.
     Press(Point),
     Key,
+    /// The Escape key.
+    Escape,
     /// What reads the window to them, or acts on it for them.
     Reader,
     /// A choice of the list a control shows over the window, which what
@@ -72,6 +95,8 @@ pub(super) struct Guard {
     changes: Vec<Change>,
     /// Until when the bar's button does nothing, on the frames' clock.
     bar_until: u64,
+    /// For a window over another program's.
+    arrival: Option<Arrival>,
 }
 
 /// One or more batches in which a client's command ran.
@@ -108,6 +133,45 @@ struct Item {
 }
 
 impl Guard {
+    /// The guard of a window that opens over another program's.
+    pub(super) fn over_another() -> Guard {
+        Guard { arrival: Some(Arrival::default()), ..Guard::default() }
+    }
+
+    /// The window drew its first frame.
+    pub(super) fn first_drawn(&mut self, now: u64) {
+        if let Some(arrival) = &mut self.arrival {
+            let until = now.saturating_add(GUARDED);
+            (arrival.keys_until, arrival.presses_until) = (until, until);
+        }
+    }
+
+    /// The keyboard came to the window.
+    pub(super) fn keyboard_came(&mut self, now: u64) {
+        if let Some(arrival) = &mut self.arrival
+            && !std::mem::replace(&mut arrival.had_keyboard, true)
+        {
+            arrival.keys_until = now.saturating_add(GUARDED);
+        }
+    }
+
+    /// Whether what the person does now was meant for the program that the
+    /// window came up over.
+    pub(super) fn came_too_soon(&mut self, now: u64) -> bool {
+        let Some(arrival) = &mut self.arrival else { return false };
+        let until = match self.by {
+            Some(By::Key) => &mut arrival.keys_until,
+            Some(By::Press(_) | By::Choice) => &mut arrival.presses_until,
+            None | Some(By::Escape | By::Reader) => return false,
+        };
+        if now < *until {
+            *until = now.saturating_add(GUARDED);
+            return true;
+        }
+        self.arrival = None;
+        false
+    }
+
     /// The person's input comes by `by` from here on, or theirs is over.
     pub(super) fn arrives(&mut self, by: Option<By>) {
         self.by = by;
@@ -160,7 +224,7 @@ impl Guard {
         // A list's command for a press is about the item pressed, which was
         // let through, and not about the one that is open.
         let names_item = match by {
-            By::Key => false,
+            By::Key | By::Escape => false,
             By::Choice => true,
             By::Press(_) | By::Reader => {
                 node_at(view, path).and_then(kind_of::<ListKind>).is_some()
@@ -222,6 +286,15 @@ impl Guard {
 pub(super) fn say_held_back(command: &dyn AnyCommand) {
     log::info(format_args!(
         "{} is not run: a client changed what it would act on under the person's hand",
+        command.id()
+    ));
+}
+
+/// Says in the app's log that `command` was not run since it
+/// [came too soon](Guard::came_too_soon).
+pub(super) fn say_too_soon(command: &dyn AnyCommand) {
+    log::info(format_args!(
+        "{} is not run: the window only just came over another program's",
         command.id()
     ));
 }

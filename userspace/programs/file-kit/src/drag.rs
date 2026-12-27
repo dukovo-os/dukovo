@@ -9,12 +9,12 @@
 //! the pointer before the files are let go, and what cannot be is refused
 //! there with its reason.
 
-use dukui::drag::DropOperation;
+use dukui::drag::{DataKind, DropOffer, DropOperation};
 use dukui::{Text, t};
 use file_work::places::{Keeper, closed, keeper};
 use file_work::{is_in, split};
 
-use crate::places::Places;
+use crate::places::{Places, Where};
 use crate::work::words;
 
 /// What is being dragged, and what is the same for every place it is held
@@ -58,6 +58,12 @@ impl Dragged {
     pub fn paths(&self) -> &[String] {
         &self.paths
     }
+
+    /// Whether all of them are on the main disk.
+    #[must_use]
+    pub fn is_on_main_disk(&self, places: &Places) -> bool {
+        self.on_one_drive && self.paths.first().is_some_and(|path| places.same_drive(path, "/"))
+    }
 }
 
 /// What they are held over.
@@ -69,6 +75,22 @@ pub enum Target<'a> {
     Trash,
 }
 
+impl Target<'_> {
+    /// The place `at`, if it takes files.
+    #[must_use]
+    pub fn of(at: &Where) -> Option<Target<'_>> {
+        match at {
+            Where::Folder(path) => Some(Target::Folder(path)),
+            Where::Trash => Some(Target::Trash),
+            Where::Administrator(_)
+            | Where::Computer
+            | Where::Recent
+            | Where::Search(_)
+            | Where::Earlier(_) => None,
+        }
+    }
+}
+
 /// What the person holds down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Held {
@@ -78,6 +100,15 @@ pub struct Held {
     pub shift: bool,
     /// The other button, instead of the first.
     pub other_button: bool,
+}
+
+impl Held {
+    /// The keys that are held while `offer` is made.
+    #[must_use]
+    pub fn of(offer: &DropOffer) -> Held {
+        let keys = offer.modifiers();
+        Held { ctrl: keys.control, shift: keys.shift, other_button: offer.asks() }
+    }
 }
 
 /// What a drop does.
@@ -152,6 +183,52 @@ pub fn on_drop(
     }
 }
 
+/// The same of what another program drags, of which no more is known until
+/// it is dropped than whether all of it `is_on_main_disk`.
+///
+/// # Errors
+///
+/// The reason to say at the pointer.
+pub fn on_drop_of_others(
+    is_on_main_disk: bool,
+    target: Target<'_>,
+    held: Held,
+    places: &Places,
+) -> Result<Does, Text> {
+    let Target::Folder(folder) = target else { return Ok(Does::Move) };
+    if let Some(who) = closed(folder, places.home()) {
+        return Err(words::kept(who));
+    }
+    Ok(match (held.ctrl, held.shift) {
+        _ if held.other_button => Does::Ask,
+        (true, true) => Does::Link,
+        (true, false) => Does::Copy,
+        (false, true) => Does::Move,
+        (false, false) if is_on_main_disk && places.same_drive(folder, "/") => Does::Move,
+        (false, false) => Does::Copy,
+    })
+}
+
+/// What a drop of `offer` on `target` does: of `own`, which this program
+/// drags, or else of what another one does.
+///
+/// # Errors
+///
+/// As those of [`on_drop`].
+pub fn offered(
+    offer: &DropOffer,
+    own: Option<&Dragged>,
+    target: Target<'_>,
+    places: &Places,
+) -> Result<Does, Option<Text>> {
+    let held = Held::of(offer);
+    let Some(own) = own else {
+        let is_on_main_disk = offer.kinds().contains(&DataKind::MainDisk);
+        return on_drop_of_others(is_on_main_disk, target, held, places).map_err(Some);
+    };
+    on_drop(own, target, held, places)
+}
+
 /// What is said at the pointer: "Copy to Documents", "Move to Trash".
 #[must_use]
 pub fn words(does: Does, target: Target<'_>, places: &Places) -> Text {
@@ -180,6 +257,31 @@ mod tests {
         let places = Places::new("/users/dana");
         let dragged = Dragged::new(paths, true, &places);
         on_drop(&dragged, to, held, &places).map_err(|why| why.map(|why| said(&why)))
+    }
+
+    #[test]
+    fn what_another_program_drags_moves_within_the_main_disk_alone() {
+        let places = Places::new("/users/dana");
+        let work = Target::Folder("/users/dana/work");
+        let stick = Target::Folder("/volumes/SANDISK/work");
+        let drop = |is_on_main_disk, target, held| {
+            on_drop_of_others(is_on_main_disk, target, held, &places).map_err(|why| said(&why))
+        };
+        assert_eq!(drop(true, work, NOTHING), Ok(Does::Move));
+        assert_eq!(drop(true, work, CTRL), Ok(Does::Copy));
+        assert_eq!(drop(true, stick, NOTHING), Ok(Does::Copy));
+        assert_eq!(drop(false, work, NOTHING), Ok(Does::Copy));
+        assert_eq!(drop(false, work, SHIFT), Ok(Does::Move));
+        assert_eq!(drop(false, work, BOTH), Ok(Does::Link));
+        assert_eq!(drop(false, Target::Trash, NOTHING), Ok(Does::Move));
+        assert!(drop(true, Target::Folder("/system"), NOTHING).is_err());
+        let dragged = |paths: &[&str]| {
+            let paths = paths.iter().map(|path| (*path).to_owned()).collect();
+            Dragged::new(paths, true, &places).is_on_main_disk(&places)
+        };
+        assert!(dragged(&["/users/dana/a", "/shared/b"]));
+        assert!(!dragged(&["/users/dana/a", "/volumes/SANDISK/b"]));
+        assert!(!dragged(&["/volumes/SANDISK/a"]));
     }
 
     #[test]

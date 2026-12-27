@@ -8,7 +8,6 @@
 atlas-sidebar = Places
 atlas-favorites = Favorites
 # Under Favorites while there are none.
-atlas-no-favorites = Drag a folder here to keep it close
 atlas-add-favorite = Add this folder to Favorites
 atlas-drop-favorite = Add to Favorites
 # A folder of the home that was not there before.
@@ -68,7 +67,7 @@ atlas-number = { $count }
 # Beside the folder that something in the Trash was in.
 atlas-was-in = Was in
 # A folder, by the folders it is in.
-atlas-within = { $above } / { $name }
+atlas-within = { $above } › { $name }
 atlas-you = You
 atlas-you-change = can change it
 atlas-you-read = can only read it
@@ -90,24 +89,43 @@ atlas-kind-app = App
 atlas-kind-link = Link to { $to }
 atlas-kind-link-gone = Link to { $to }, which is gone
 
+# What a file says of itself: two facts in one line, then each by itself.
+atlas-inside-two = { $first } · { $then }
+atlas-inside-size = Size
+atlas-inside-wide-high = { $width } × { $height }
+atlas-inside-taken = Taken
+atlas-inside-when = { $day }, { $time }
+atlas-inside-place = Place
+atlas-inside-north-east = { NUMBER($north, minimumFractionDigits: 4, maximumFractionDigits: 4) }° N, { NUMBER($east, minimumFractionDigits: 4, maximumFractionDigits: 4) }° E
+atlas-inside-north-west = { NUMBER($north, minimumFractionDigits: 4, maximumFractionDigits: 4) }° N, { NUMBER($west, minimumFractionDigits: 4, maximumFractionDigits: 4) }° W
+atlas-inside-south-east = { NUMBER($south, minimumFractionDigits: 4, maximumFractionDigits: 4) }° S, { NUMBER($east, minimumFractionDigits: 4, maximumFractionDigits: 4) }° E
+atlas-inside-south-west = { NUMBER($south, minimumFractionDigits: 4, maximumFractionDigits: 4) }° S, { NUMBER($west, minimumFractionDigits: 4, maximumFractionDigits: 4) }° W
+atlas-inside-camera = Camera
+atlas-inside-lens = Lens
+atlas-inside-title = Title
+atlas-inside-author = Author
+atlas-inside-artist = Artist
+atlas-inside-album = Album
+atlas-inside-plays = Length
+atlas-inside-pages = Pages
+atlas-inside-page-count =
+    { $count ->
+        [one] { $count } page
+       *[other] { $count } pages
+    }
+atlas-inside-font = Font
+
 # A file that is being worked on, and work.
 atlas-deleting = Deleting
 atlas-stop = Stop
 atlas-take-back = Undo
-atlas-work-lost = The connection to the file service broke. The work may still be going on: “Show running work” in Organize says how far it is.
-atlas-ending-changed = The ending changed from { $from } to { $to }
-atlas-ending-gone = The ending { $ending } is gone
-atlas-path-copied = { $count ->
-    [one] The path is copied
-   *[other] { $count } paths are copied
-}
-atlas-nothing-to-paste = There are no files to paste
 atlas-not-written = A setting could not be written, so it is as it was before: { $why }
 
 # Choosing a folder or a file for something.
 atlas-choose-copy = Copy to
 atlas-choose-move = Move to
 atlas-choose-put-back = Put back into
+atlas-choose-extract = Extract to
 atlas-choose-target = What “{ $name }” is to lead to
 
 # Why something cannot be done now.
@@ -125,20 +143,8 @@ atlas-name-drive = Name of the drive
 atlas-choose-by-name = Choose by name
 atlas-choose-example = A word that the names hold, or a pattern such as *.jpg
 
-# What is wrong with a name for a file.
-atlas-name-empty = A file needs a name
-atlas-name-dots = “.” and “..” are the names of folders already
-atlas-name-long = This is { $has } bytes long, and a name can have { $most }
-atlas-name-control = There is a character in it that cannot be seen
-atlas-name-character = A name cannot hold “{ $character }”
-atlas-name-character-drive = This drive cannot write “{ $character }” in a name
-atlas-name-end = On this drive a name cannot end with a period or a space
-atlas-name-device = Windows keeps “{ $name }” for itself, so this drive cannot use it
-atlas-name-there = There is already a file with that name
-atlas-name-folder-there = There is already a folder with that name
-
 # The lines under the command bar.
-atlas-greeting = New here? Press a letter to jump to a name, F2 to rename, and Ctrl+? for every key
+atlas-greeting = New here? Press a letter to jump to a name, Space to preview, F2 to rename, and Ctrl+? for every key
 atlas-administrator =
     { $minutes ->
         [one] You are looking as administrator. Nothing can be opened or changed from here. It ends in { $minutes } minute.
@@ -158,6 +164,15 @@ atlas-only-hidden-count = { $count ->
 }
 atlas-show-them = Show them
 atlas-trash-empty = The Trash is empty
+atlas-recent-empty = Files you open show up here
+atlas-recent-off = Files you open are not listed
+atlas-recent-off-how = They are listed here while "Recent" is on in the settings of the Super menu.
+# The folder of a recent file, over a narrow column.
+atlas-column-in = In
+atlas-recent-row = Recent files
+atlas-recent-row-hide = Hide this row
+atlas-line-recent = Files you opened or saved in the last 30 days
+atlas-open-settings = Open the settings
 atlas-closed = You may not look into this folder
 atlas-closed-whose = It belongs to { $owner }.
 atlas-look-as-administrator = Look as administrator…
@@ -202,11 +217,22 @@ atlas-ask-open-many = { $count ->
     [one] Open { $count } item?
    *[other] Open { $count } items at once?
 }
-atlas-ask-program = “{ $name }” is a program ({ $kind })
+atlas-ask-program = “{ $name }” is a program
+atlas-ask-program-may = { $says } A program can do everything you can do. Run it only if you know who made it.
+atlas-ask-run-marked = Run “{ $name }”?
+atlas-ask-run-marked-may = It did not come with this computer or from its apps. Once it runs, it can read, change and delete all of your files.
+atlas-runs-nowhere = “{ $name }” does not run here
+atlas-runs-elsewhere = { $says } It is made for another system.
+atlas-is-part = “{ $name }” is a part of a program
+atlas-is-part-of = { $says } Programs load it by themselves, and nothing opens it.
+atlas-ask-link = “{ $name }” is a link
+atlas-ask-link-to = It leads to { $to }, and { $app } opens it.
+atlas-ask-link-nowhere = It leads to { $to }. No app here opens it.
 atlas-link-broken = “{ $name }” leads to something that is gone
 atlas-link-broken-to = It pointed to { $to }.
 atlas-nothing-opens = Nothing here opens “{ $name }”
-atlas-nothing-opens-kind = Its kind is { $kind }. An app that opens this kind can be added later.
+atlas-nothing-opens-kind = Its kind is { $kind }, and no app here is made for it.
+atlas-nothing-opens-but = Its kind is { $kind }. { $app } can open it.
 atlas-favorite-gone = { $name } is gone
 atlas-favorite-gone-ask = Its folder was deleted or moved, or its drive is not here. Remove it from Favorites?
 atlas-ask-rename-place = Rename this folder?
@@ -223,16 +249,24 @@ atlas-drive-trash-ask = Those files take space on the drive until its Trash is e
 # The answers.
 atlas-reply-cancel = Cancel
 atlas-reply-close = Close
+atlas-reply-storage-settings = Open the settings
 atlas-reply-keep = { $count ->
     [one] Keep it
    *[other] Keep them
 }
+atlas-reply-trash-made = Move all of it to the Trash
 atlas-reply-trash = Move to Trash
 atlas-reply-delete = Delete for good
 atlas-reply-empty = Empty the Trash
 atlas-reply-open-all = Open them all
 atlas-reply-read = Look at it
 atlas-reply-run = Run in Terminal
+atlas-reply-run-asks = Run in Terminal…
+atlas-reply-run-marked = Run it
+atlas-reply-copy-address = Copy the address
+atlas-reply-follow = Open the link
+atlas-reply-open-with = Open in { $app }
+atlas-reply-other-app = Choose another app…
 atlas-reply-point-elsewhere = Point it elsewhere…
 atlas-reply-remove-favorite = Remove it
 atlas-reply-rename = Rename it
@@ -281,6 +315,53 @@ atlas-names-rename = { $count ->
    *[other] Rename { $count }
 }
 atlas-names-not-ready = Change the names first, so that each file gets one of its own
+
+## An archive that would have written outside the folder it was unpacked into.
+
+atlas-left-outside = { $count ->
+    [1] One thing was left out
+   *[other] { $count } things were left out
+}
+atlas-left-outside-why = { $more ->
+    [0] “{ $name }”
+    [1] “{ $name }” and one more
+   *[other] “{ $name }” and { $more } more
+} would have gone outside the folder. An honest archive does not do that.
+# $why is the sentence above. $folder is what was unpacked: “The other 38 are
+# in fonts.”
+atlas-left-outside-rest = { $why } { $count ->
+    [0] Nothing else was in it.
+    [1] The other one is in { $folder }.
+   *[other] The other { $count } are in { $folder }.
+}
+
+## The window that asks for the password of an archive.
+
+atlas-locked = { $name } is locked
+atlas-locked-below = Type its password to extract what is in it.
+atlas-locked-pack = Type the password that it is to open with once more.
+atlas-locked-wrong = That password is not right. Try another one
+atlas-locked-empty = Type the password first
+atlas-locked-tries = The password is being tried
+
+## The sheet that packs files into an archive.
+
+atlas-pack-title = { $count ->
+    [1] Compress { $name }
+   *[other] Compress { $count } items
+}
+atlas-pack-name = Name
+atlas-pack-kind = Kind
+archive-kind-zip = ZIP
+archive-kind-tar-zst = TAR.ZST
+archive-kind-seven-z = 7Z
+atlas-pack-kinds = ZIP opens on every computer. TAR.ZST is smaller and keeps who may use what.
+atlas-pack-password = Password
+# In the field for the password, while nothing is typed.
+atlas-pack-none = None
+atlas-pack-no-password = A TAR.ZST file cannot have a password
+atlas-pack-throw = Move the originals to the Trash after
+atlas-pack-go = Compress
 
 ## The window of every key.
 
@@ -491,8 +572,6 @@ atlas-properties-copy = Copy
 atlas-properties-same = The same as the one you copied
 atlas-properties-unread = It could not be read: { $why }
 atlas-properties-from = Came from
-atlas-properties-from-host = { $host } on { $day }
-atlas-properties-from-network = The network on { $day }
 atlas-properties-forget-this = Forget this
 atlas-properties-not-forgot = Where it came from could not be forgotten: { $why }
 atlas-properties-not-done = Not changed: { $why }
@@ -597,6 +676,16 @@ atlas-properties-everyone-here = Everyone here
 # The pages, and what a line of the list may do.
 properties-page-general = General
 properties-page-rights = Who may use it
+properties-page-earlier = Previous versions
+
+atlas-properties-put-version-back = Put this one back
+atlas-properties-preview-version = Preview
+atlas-properties-copy-version = Copy to…
+atlas-properties-take-back = Undo
+atlas-properties-storage-settings = Open the settings
+atlas-properties-is-that-version = This is the file as it is now
+atlas-properties-no-versions = The earlier versions cannot be read
+atlas-properties-versions-undo = What is there now goes to the Trash, so this can be undone.
 properties-level-change = Can change
 properties-level-look = Can look
 properties-level-nothing = Nothing
@@ -625,3 +714,236 @@ atlas-trash-goes = { $days ->
 }
 atlas-trash-stays = Items stay here until you empty the Trash.
 atlas-trash-change = Change…
+
+## Files that are opened
+
+# Where a file came from and when.
+atlas-came-host = { $host } on { $day }
+atlas-came-app = the app { $app } on { $day }
+atlas-came-network = the network on { $day }
+# What a file is that does something itself.
+atlas-first-is = { $kind }, { $size }.
+atlas-first-came = { $is } It came from { $from }.
+atlas-not-read = “{ $name }” could not be read: { $why }.
+atlas-not-opened = { $count ->
+    [one] { $count } file was not opened. Open it by itself to see why.
+   *[other] { $count } files were not opened. Open one by itself to see why.
+}
+atlas-no-text-app = No app here shows text.
+atlas-address-copied = The address was copied
+
+# The sheet with every app.
+atlas-with-title = { $count ->
+    [one] Open “{ $name }” with
+   *[other] Open { $count } files with
+}
+atlas-with-find = Find an app
+atlas-with-apps = Apps
+atlas-with-none = No app has that name
+atlas-with-made = Made for this kind of file
+atlas-with-others = Other apps
+atlas-with-now = Opens these files now
+atlas-with-own-now = Comes with this computer. Opens these files now
+atlas-with-changes = Opens and changes these files
+atlas-with-shows = Shows these files
+atlas-with-may-not = May not understand this file
+atlas-with-always = Always open .{ $ending } files with it
+atlas-with-always-kind = Always open files of this kind with it
+atlas-with-not-made = Only an app that is made for these files can always open them.
+atlas-with-choose = Choose an app first.
+atlas-with-open = Open
+atlas-with-not-kept = The app does not open these files by itself yet: { $why }.
+
+# The sheet that installs an app from its file.
+atlas-install-looks = Looking at “{ $name }”…
+atlas-install-looks-still = It is still being looked at.
+atlas-install-name = { $name } { $version }
+atlas-install-from = { $from } · { $size }
+atlas-install-from-catalog = From { $publisher }, as the catalog { $catalog } says
+atlas-install-from-own = Made by you, with your own key
+atlas-install-from-known = From { $publisher }, whose key you know since { $day }
+atlas-install-from-known-key = From { $publisher }, whose key you know
+atlas-install-from-new = It says that it is from { $publisher }. Nobody here has seen its key before
+atlas-install-from-other = From { $publisher }, with another key than the last version’s
+atlas-install-update = Version { $now } is installed now, and this one takes its place.
+atlas-install-may = It may
+atlas-install-may-keep = Keep its own settings and data
+atlas-install-may-not-see = Not see your files, unless you hand it one
+atlas-install-whose = Who can use it
+install-for-me = For me
+install-for-everyone = For everyone on this computer
+atlas-install-everyone-alone = It runs services, so it is installed for everyone on this computer.
+atlas-install-trash = Move the file to the Trash after
+atlas-install-go = Install
+atlas-install-installs = Installing it…
+atlas-install-under-way = It is being installed.
+atlas-install-done = { $name } was installed
+atlas-install-refused = This app cannot be installed
+atlas-install-refused-changed = What is inside is not what its maker signed. It was damaged on the way, or changed by someone.
+atlas-install-failed = { $name } was not installed
+atlas-install-throw = Move it to the Trash
+atlas-install-not-read = The file could not be read: { $why }.
+
+# The chooser, over the window of a program that asks for a file.
+atlas-chooser-one = Choose a file
+atlas-chooser-many = Choose files
+atlas-chooser-folder = Choose a folder
+atlas-chooser-save = Save as
+atlas-chooser-choose = Choose
+atlas-chooser-this-folder = Choose this folder
+atlas-chooser-save-here = Save
+atlas-chooser-show = Show
+atlas-chooser-name = Name
+atlas-chooser-kind = Kind
+atlas-chooser-together = All supported files
+atlas-chooser-all = All files
+atlas-chooser-kind-endings = { $name } ({ $endings })
+# { $when } is a day or an hour: “today, 8:02 AM”, “October 19”.
+atlas-chooser-replace = Replace { $name }? It is from { $when }, { $size }.
+atlas-chooser-replace-size = Replace { $name }? It has { $size }.
+atlas-chooser-replace-it = Replace
+atlas-chooser-keep-both = Keep both
+atlas-chooser-back = Another name
+# What a program gets that sees nothing else.
+atlas-chooser-gets-choice = { $app } gets what you choose and nothing else.
+atlas-chooser-gets-one = { $class ->
+    [picture] { $app } gets this one picture and nothing else.
+    [song] { $app } gets this one song and nothing else.
+    [video] { $app } gets this one video and nothing else.
+   *[file] { $app } gets this one file and nothing else.
+}
+atlas-chooser-gets-many = { $count ->
+    [one] { $app } gets this one file and nothing else.
+   *[other] { $app } gets these { $count } files and nothing else.
+}
+atlas-chooser-gets-with = { $count ->
+    [one] { $app } gets this file, and “{ $name }”, which belongs to it.
+   *[other] { $app } gets these { $count } files, and “{ $name }”, which belongs to them.
+}
+atlas-chooser-gets-with-more = { $count ->
+    [one] { $app } gets this file, and { $more } more that belong to it.
+   *[other] { $app } gets these { $count } files, and { $more } more that belong to them.
+}
+atlas-chooser-gets-its-folder = { $count ->
+    [one] { $app } gets this file with everything in the folder “{ $folder }”.
+   *[other] { $app } gets these { $count } files with everything in the folder “{ $folder }”.
+}
+atlas-chooser-gets-folder = { $app } will be able to change everything inside “{ $folder }”.
+# Why the button that takes the choice does nothing.
+atlas-chooser-nothing = Nothing is chosen yet.
+atlas-chooser-files-alone = Choose files alone, without folders.
+atlas-chooser-no-folder = Go to a folder first.
+atlas-chooser-not-here = You may not save in “{ $folder }”.
+atlas-chooser-on-its-way = Your choice is on its way.
+atlas-chooser-link = “{ $name }” is a link that leads nowhere. Give the file another name.
+atlas-chooser-trouble = That could not be looked at: { $why }.
+# Said at the pointer, over a chooser, of files that another program drags:
+# it goes to the folder that they are in.
+atlas-chooser-goes-to = Go to it
+
+## Looking for files
+
+# In the field over a window.
+atlas-search-hint = Search { $place }
+atlas-search-hint-everywhere = Search this computer
+atlas-search-hint-trash = Search the Trash
+atlas-search-hint-earlier = Search this day
+atlas-search-field = Search
+# The buttons under it, for what the files are to be like.
+atlas-search-kind = Kind
+atlas-search-changed = Changed
+atlas-search-size = Size
+atlas-search-inside = Inside files
+atlas-search-keep = Keep it
+# What there is to say under what was found, and what can be done about it.
+atlas-search-stop = Stop
+atlas-search-left-out = Left out: { $these }.
+atlas-search-left-and = { $these }, { $next }
+atlas-search-hidden = hidden files
+atlas-search-there-too = Look there too
+atlas-search-read = Look inside files too
+atlas-search-empty = Type what you are looking for
+atlas-search-empty-how = A name, words from inside a file, or both. kind:picture and changed:week work here, too.
+atlas-search-begins = Looking…
+atlas-search-nothing = Nothing found
+atlas-search-nothing-how = Fewer words, or only their beginnings, find more.
+atlas-search-everywhere = Look everywhere
+atlas-search-earlier = Look in earlier versions
+# The sheets for a search that is kept.
+atlas-keep-search = Keep this search
+atlas-keep-search-where = It stands under Favorites and looks anew each time. One with the same name makes way for it.
+atlas-name-search = Rename the search
+
+atlas-preview = Preview
+atlas-preview-choose = Choose a file to see what is in it
+atlas-preview-file = File
+atlas-preview-open-with = Open with
+atlas-preview-place = { $at } of { $of }
+atlas-preview-closes = { $place } · Space closes
+atlas-preview-close = Close the preview
+atlas-preview-next = Next
+atlas-preview-before = Previous
+atlas-preview-first = This is the first one
+atlas-preview-last = This is the last one
+atlas-preview-larger = Zoom in
+atlas-preview-smaller = Zoom out
+atlas-preview-full = Actual size
+atlas-preview-whole = Fit to the window
+atlas-preview-turn-right = Turn to the right
+atlas-preview-turn-left = Turn to the left
+atlas-preview-copy-picture = Copy the picture
+atlas-preview-copied = The picture is copied
+atlas-preview-find = Find
+atlas-preview-find-field = Find in this text
+atlas-preview-find-next = Next place
+atlas-preview-find-before = Previous place
+atlas-preview-find-none = Not found
+atlas-preview-text-more = The file goes on: open it to read the rest.
+atlas-preview-holds-more = { $count ->
+    [one] One more is not listed.
+   *[other] { $count } more are not listed.
+}
+atlas-preview-sum = { $size }, { $count ->
+    [one] 1 item
+   *[other] { $count } items
+}
+atlas-preview-sum-so-far = { $size }, { $count ->
+    [one] 1 item
+   *[other] { $count } items
+} so far
+atlas-preview-newest = Newest: { $name }, { $day }
+atlas-preview-newest-today = Newest: { $name }, today
+atlas-preview-newest-yesterday = Newest: { $name }, yesterday
+atlas-preview-packed = { $count ->
+    [one] 1 thing
+   *[other] { $count } things
+}, { $size }, { $all } unpacked
+atlas-preview-packed-more = More than { $count } things, { $size }
+atlas-preview-earlier = Put it back or copy it first to open it
+atlas-preview-trash = Put it back first, then it can be opened
+atlas-preview-no-app = No app here opens this by itself. Choose one with “Open with”
+atlas-preview-unknown = No preview for this kind
+atlas-preview-program = This is a program
+atlas-preview-damaged = This file is damaged
+atlas-preview-locked = This file is locked with a password
+atlas-preview-too-large = This file is too large for a preview
+atlas-preview-unread = This file cannot be read
+atlas-preview-not-here = Its preview is not made, as the file is not on this computer
+atlas-preview-busy = Too much is going on for a preview now
+atlas-papered = This is the wallpaper now
+
+# A folder as it was at a moment. The band over it says { $when }, such as
+# "December 20, 2:00 PM", and what can be done there.
+atlas-earlier-when = { $when }.
+atlas-earlier-may = You can look, search and copy from here.
+atlas-earlier-may-not = Nothing here can be changed.
+atlas-earlier-back = Back to now
+atlas-earlier-moments = Moment
+# The end of the line of moments.
+atlas-earlier-now = Now
+# Beside the name of a file that was deleted or moved since.
+atlas-earlier-gone = not there now
+atlas-earlier-gone-since = It is not in the folder now
+atlas-earlier-cleared = This copy is no longer kept
+atlas-earlier-cleared-why = The oldest copies go when new ones are made.
+atlas-earlier-unread = The earlier versions cannot be read: { $why }

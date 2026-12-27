@@ -9,11 +9,12 @@
 
 use dukui::ColumnLayout;
 use dukui::prelude::*;
-use file_kit::order::Column;
+use file_kit::order::{Column, Groups};
 use file_kit::places::Where;
 use file_kit::views::View;
 
 use crate::kept::Kept;
+use crate::words;
 
 /// The columns of a folder.
 const OF_FOLDER: [Column; 8] = [
@@ -31,18 +32,46 @@ const OF_FOLDER: [Column; 8] = [
 const OF_TRASH: [Column; 6] =
     [Column::Name, Column::Deleted, Column::From, Column::Size, Column::Goes, Column::Kind];
 
+/// Those of what was found.
+const OF_SEARCH: [Column; 7] = [
+    Column::Name,
+    Column::Folder,
+    Column::Changed,
+    Column::Made,
+    Column::Kind,
+    Column::Size,
+    Column::Owner,
+];
+
+/// Those of the recent files.
+const OF_RECENT: [Column; 6] =
+    [Column::Name, Column::Folder, Column::Opened, Column::Changed, Column::Kind, Column::Size];
+
 /// The columns that the place `at` can show.
 #[must_use]
 pub fn offered(at: &Where) -> &'static [Column] {
     match at {
         Where::Trash => &OF_TRASH,
+        Where::Search(_) => &OF_SEARCH,
+        Where::Recent => &OF_RECENT,
         _ => &OF_FOLDER,
     }
 }
 
-/// How wide `column` is at the place `at` before anybody changed it.
+/// The header of `column` at the place `at`.
 #[must_use]
-pub fn width(column: Column, at: &Where) -> Length {
+pub fn label(column: Column, at: &Where) -> Text {
+    match (column, at) {
+        // Its column is as narrow as the short names of folders.
+        (Column::Folder, Where::Recent) => t!("atlas-column-in"),
+        _ => words::label(column),
+    }
+}
+
+/// How wide `column` is at the place `at`, whose rows stand in groups by
+/// `groups`, before anybody changed it.
+#[must_use]
+pub fn width(column: Column, at: &Where, groups: Groups) -> Length {
     // What the folders at the top of the main disk are for is a line of
     // words, and their names are short.
     let is_main_disk = matches!(at, Where::Folder(path) if path == "/");
@@ -51,11 +80,17 @@ pub fn width(column: Column, at: &Where) -> Length {
         Column::Kind if is_main_disk => return Length::Fill,
         // The name has what the others leave.
         Column::Name => return Length::Fill,
-        Column::Changed | Column::Made | Column::Deleted => 136.0,
+        // The headings over the rows have the days.
+        Column::Opened if groups == Groups::Day => 96.0,
+        Column::Folder if *at == Where::Recent => 128.0,
+        Column::Changed | Column::Made | Column::Deleted | Column::Opened => 136.0,
         Column::Kind | Column::From => 124.0,
         Column::Size | Column::Ending => 72.0,
         Column::Owner => 88.0,
         Column::Rights | Column::Goes => 96.0,
+        Column::Folder => 200.0,
+        // An order and nothing to show: no table offers it.
+        Column::Best => 0.0,
     })
 }
 

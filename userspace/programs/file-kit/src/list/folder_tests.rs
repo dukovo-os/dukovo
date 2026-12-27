@@ -11,7 +11,7 @@ use dukui::time::{Date, Time};
 use dukui::{Attributes, Commands, Component, Cx, Element, Keys};
 
 use super::news::{Change, News, Told};
-use super::{AT_ONCE, Count, Folder, Heard, Inside, Item, Setup, What};
+use super::{AT_ONCE, Count, Folder, Heard, Inside, Item, Only, Setup, What};
 use crate::language::Language;
 use crate::names::Name;
 use crate::order::{Column, Group, Groups, Order};
@@ -34,6 +34,7 @@ enum Command {
     TakeOut(Vec<Name>),
     Sort(Order),
     ShowHidden(bool),
+    ShowOnly(Only),
     /// A day begins.
     Day(Date),
 }
@@ -61,6 +62,7 @@ impl Component for Window {
             Command::Hear(news) => self.folder.hear(news, cx),
             Command::TakeOut(keys) => self.folder.take_out(&keys, cx),
             Command::ShowHidden(show) => self.folder.show_hidden(show, cx),
+            Command::ShowOnly(only) => self.folder.show_only(only, cx),
             Command::Sort(order) => {
                 self.folder.set_order(order, cx);
                 Heard::default()
@@ -81,7 +83,7 @@ impl Window {
     fn sorted(order: Order) -> Window {
         let language = Language::new("en-US");
         let now = today().at(Time::new(12, 0));
-        let setup = Setup { order, hidden: false, sizes: false, language, now };
+        let setup = Setup { order, hidden: false, only: Only::All, sizes: false, language, now };
         Window { folder: Folder::new("/users/dana", setup), heard: Heard::default() }
     }
 
@@ -205,6 +207,21 @@ fn what_docd_made_is_told_once_all_of_it_is_there() {
     assert_eq!(window.heard.arrived, Some(names(&["b", "c"])));
     window.here([file("c").with_facts(facts(1, 0))]);
     assert_eq!(window.heard.arrived, None, "it is told once");
+}
+
+#[test]
+fn a_chooser_s_folder_has_the_folders_and_the_files_with_an_ending() {
+    let mut window =
+        Window::with([file("duke.JPG"), file("jpg"), file("list.txt"), folder("2025")]);
+    window.run(Command::ShowOnly(Only::Endings(["jpg".to_owned()].into())));
+    assert_eq!(window.rows(), ["2025", "duke.JPG"]);
+    assert_eq!(window.heard.gone.len(), 2);
+    window.here([file("coast.jpg"), file("notes.txt")]);
+    assert_eq!(window.rows(), ["2025", "coast.jpg", "duke.JPG"]);
+    window.run(Command::ShowOnly(Only::Folders));
+    assert_eq!(window.rows(), ["2025"]);
+    window.run(Command::ShowOnly(Only::All));
+    assert_eq!(window.rows().len(), 6);
 }
 
 #[test]

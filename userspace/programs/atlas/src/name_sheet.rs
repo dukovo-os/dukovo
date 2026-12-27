@@ -8,6 +8,7 @@ use dukui::prelude::*;
 use file_kit::names::Name;
 use file_kit::settings::Change;
 use file_work::drives::{Ask, NAME_MAX};
+use settings_file::files::{Kept, is_name};
 
 use crate::commands::{AtlasCommand, OnSheet};
 use crate::common::CommonCommand;
@@ -31,6 +32,10 @@ pub enum Names {
     Drive(String),
     /// Choosing the rows that fit. These were chosen before.
     Choose(Vec<Name>),
+    /// This search, which is to be kept.
+    Keep(Kept),
+    /// The search that is kept with this name.
+    Search(String),
 }
 
 impl NameSheet {
@@ -50,6 +55,7 @@ impl NameSheet {
             Names::Favorite(_) => true,
             Names::Drive(_) => (1..=NAME_MAX).contains(&self.text.trim().len()),
             Names::Choose(_) => !self.text.trim().is_empty(),
+            Names::Keep(_) | Names::Search(_) => is_name(self.text.trim()),
         }
     }
 
@@ -60,9 +66,12 @@ impl NameSheet {
             Names::Favorite(_) => (t!("atlas-name-favorite"), Some(t!("atlas-name-favorite-here"))),
             Names::Drive(_) => (t!("atlas-name-drive"), None),
             Names::Choose(_) => (t!("atlas-choose-by-name"), Some(t!("atlas-choose-example"))),
+            Names::Keep(_) => (t!("atlas-keep-search"), Some(t!("atlas-keep-search-where"))),
+            Names::Search(_) => (t!("atlas-name-search"), None),
         };
         let done = AtlasCommand::Sheet(OnSheet::Done);
         let field = text_field(&self.text, |text| AtlasCommand::Sheet(OnSheet::Typed(text)))
+            .selected()
             .on_submit(done.clone())
             .into_element()
             .id(NameSheet::FIELD)
@@ -94,6 +103,14 @@ impl Atlas {
                 let change = Change::NameFavorite { path, name };
                 cx.send(&self.common, CommonCommand::Change(change));
             }
+            (OnSheet::Done, Names::Keep(search)) => {
+                let search = Kept { name: sheet.text.trim().to_owned(), ..search };
+                cx.send(&self.common, CommonCommand::Change(Change::KeepSearch(search)));
+            }
+            (OnSheet::Done, Names::Search(from)) => {
+                let to = sheet.text.trim().to_owned();
+                cx.send(&self.common, CommonCommand::Change(Change::NameSearch { from, to }));
+            }
             (OnSheet::Done, Names::Drive(name)) => {
                 let to = sheet.text.trim().to_owned();
                 if to != name {
@@ -115,7 +132,7 @@ impl Atlas {
         match &self.sheet {
             Some(crate::window::Sheet::Name(sheet)) => sheet.is_ready(),
             Some(crate::window::Sheet::Rename(sheet)) => sheet.is_ready(),
-            Some(crate::window::Sheet::Uninstall(_)) | None => true,
+            _ => true,
         }
     }
 }

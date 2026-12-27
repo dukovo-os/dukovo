@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn the_workflow_is_for_an_app_at_the_top_of_its_repository() {
-        let here = scratch("github-below");
+        let here = scratch("new-github-below");
         let env = crate::project::tests::env(&here);
         let made = || run(&env, &line("new notes --kind files --github"));
         assert!(git(&here).args(["init", "--quiet"]).status().unwrap().success());

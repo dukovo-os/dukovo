@@ -75,16 +75,17 @@ pub fn control(
     argument: u64,
     buffer: &mut [u8],
 ) -> Result<u64, Status> {
-    let slot = slot_of(fd);
+    let slot = slot_of(&fd);
     let address = if buffer.is_empty() { 0 } else { buffer.as_mut_ptr() as u64 };
     file::control(&SYS, slot, request, argument, address, buffer.len() as u64)
         .map(|done| done.result)
 }
 
 /// The slot of descriptor `fd`'s capability (radix-posix(7)), for a call
-/// of `radix_abi`'s on the file it holds.
+/// of `radix_abi`'s on the file it holds. It is only borrowed, since a file
+/// that was given away here would be closed before that call.
 #[must_use]
-pub fn slot_of(fd: impl AsFd) -> u32 {
+pub fn slot_of(fd: &impl AsFd) -> u32 {
     slot_of_number(fd.as_fd().as_raw_fd())
 }
 
@@ -151,7 +152,7 @@ fn in_null_slot(
 /// `missing_rights` if `fd`'s capability lacks one of `rights` or may not
 /// be copied; `no_room` when the process can open no more descriptors.
 pub fn narrowed(fd: impl AsFd, rights: Rights) -> Result<OwnedFd, Status> {
-    let from = slot_of(fd);
+    let from = slot_of(&fd);
     new_descriptor(|to| capability::derive(&SYS, from, to, rights, 0))
 }
 

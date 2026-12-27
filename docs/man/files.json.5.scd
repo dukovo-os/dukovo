@@ -5,7 +5,7 @@ files.json(5) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-files.json - how files are shown, the Trash, and drives for everyone
+files.json - how files are shown and found, the Trash, and drives for everyone
 
 # SYNOPSIS
 
@@ -15,8 +15,8 @@ _~/.config/files.json_
 
 # DESCRIPTION
 
-How Atlas and the desktop show files, how long the Trash keeps them, and
-which drives everyone may use is set in these two files: the system's, for
+How Atlas and the desktop show files, which files are found, how long the Trash
+keeps them, and which drives everyone may use is set in these two files: the system's, for
 everyone who uses the machine, and then the person's own, which is laid over
 it key by key, as *desktop.json*(5) is. A key the person's file does not have
 keeps what the system's says, and a key neither has is as built. Neither file
@@ -28,7 +28,6 @@ Each is one JSON object, which has no comments:
 {
   "open_at": "home",
   "new_in": "tab",
-  "one_press": false,
   "tab_row": false,
   "view": {
     "default": "details",
@@ -39,6 +38,7 @@ Each is one JSON object, which has no comments:
   "endings": true,
   "check_boxes": "auto",
   "folder_sizes": "here",
+  "pictures": "here",
   "units": 1000,
   "ask_trash": false,
   "sidebar": {
@@ -49,12 +49,22 @@ Each is one JSON object, which has no comments:
   },
   "trash": {
     "days": 30
+  },
+  "search": {
+    "files": true,
+    "inside": true,
+    "battery": true,
+    "add": ["/shared/plans"],
+    "skip": ["/users/ada/documents/old"],
+    "built": false,
+    "remember": false,
+    "kept": [{ "name": "Big videos", "looks_for": "kind:video size:>1gb" }]
   }
 }
 ```
 
 The example has each key of the person's with the value it has as built, but
-for the lists of *sidebar*, which are empty then.
+for the lists of *sidebar* and *search*, which are empty then.
 
 Which view a folder has of its own, and which folders were opened last, are
 no settings. Atlas keeps them in _~/.local/state/files/_.
@@ -70,9 +80,6 @@ no settings. Atlas keeps them in _~/.local/state/files/_.
 	Where a folder opens that another program shows: *"tab"*, in a tab
 	of the window that is open, or *"window"*, in one of its own.
 	*"tab"* as built.
-
-*one_press*
-	Whether one press opens a file, and not two. *false* as built.
 
 *tab_row*
 	Whether the row of tabs shows with a single tab, too. *false* as
@@ -111,6 +118,12 @@ no settings. Atlas keeps them in _~/.local/state/files/_.
 	*"never"*, or *"here"*, on the drives of this computer and on none
 	that is reached over a network. *"here"* as built.
 
+*pictures*
+	Whether a file shows a small picture of what is in it, as a photo
+	does, in place of its kind's icon: *"always"*, *"never"*, or *"here"*,
+	on the drives of this computer and on none that is reached over a
+	network. *"here"* as built.
+
 *units*
 	How many bytes a kilobyte is where a size is shown: *1000*, as the
 	makers of drives count, or *1024*. *1000* as built.
@@ -146,6 +159,50 @@ Each list has 256 entries at the most, and each path 4096 bytes.
 *trash.days*
 	After how many days in the Trash a file is deleted for good: a whole
 	number from 1 to 3650, or *"never"*. *30* as built.
+
+# FINDING FILES
+
+*findd*(8) goes by these. What is in the index in any case, and what never is,
+is said there.
+
+*search.files*
+	Whether there is an index of the person's files. Without one, folders
+	are looked through at each question, by name. *true* as built.
+
+*search.inside*
+	Whether the words inside files are in the index, and not only their
+	names. *true* as built.
+
+*search.battery*
+	Whether files are read for it while a battery runs down that is at 40
+	percent or more. Below that none are read. *true* as built.
+
+*search.add*
+	Folders beside the home that are in the index too, such as one in
+	_/shared_: a list of whole paths. No folder in _/volumes_, _/network_
+	or _/phones_ is.
+
+*search.skip*
+	Folders that are left out, with all that is in them: a list of whole
+	paths.
+
+*search.built*
+	Whether the folders *target*, *node_modules* and *build* in
+	_~/development_ are in the index. What is in them is made again by
+	programs. *false* as built.
+
+*search.remember*
+	Whether Atlas offers what was looked for before. *false* as built, and
+	then it keeps none of it.
+
+*search.kept*
+	The searches that stand among the favorites of Atlas: a list of objects,
+	each with its *name*, what it *looks_for* as it can be typed (see
+	*search*(1)), and *in*, the whole path of the folder it looks in, without
+	which it looks everywhere. With *names_alone* *true* it does not look
+	inside files, and with *hidden* *true* it looks at hidden ones, too.
+
+Each list has 256 entries at the most.
 
 # DRIVES
 
@@ -206,4 +263,5 @@ _~/.local/state/files/folders.json_
 
 # SEE ALSO
 
-*desktop*(1), *desktop.json*(5), *volumed*(8), *authd*(8), *blkid*(8)
+*desktop*(1), *desktop.json*(5), *findd*(8), *volumed*(8), *authd*(8),
+*blkid*(8)

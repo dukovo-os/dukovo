@@ -9,9 +9,9 @@ use file_kit::work::Docd;
 use file_work::ask::{Answer, Ask, Trashed, Work};
 use file_work::plan::Act;
 use file_work::said::Group;
+use file_work::testing::done;
 
 use super::*;
-use crate::scratch::done;
 
 #[test]
 fn a_folder_that_programs_look_for_is_asked_about_once_its_new_name_is_typed() {

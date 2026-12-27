@@ -17,8 +17,11 @@ use file_kit::lately::{self, Lately};
 use file_kit::places::Places;
 use settings_file::files::{self, Files};
 
+use self::recent::RecentFiles;
 use crate::menus::{Entry, Icon, Line, line};
 
+pub mod found;
+pub mod recent;
 pub mod room;
 pub mod work;
 
@@ -48,8 +51,23 @@ pub enum Opens {
     Folder(PathBuf),
     /// One with what takes the most room in it first.
     BySize(PathBuf),
+    /// The drives and phones of this computer.
+    Computer,
+    /// What is in the Trash.
+    Trash,
+    /// The files that were used last.
+    Recent,
     /// The window of the work that runs.
     Work,
+    /// The same for the job with this number, which closes by itself once the
+    /// work is done.
+    Following(u64),
+    /// The window that asks what becomes of the names that are taken, of the
+    /// job with this number and so many files.
+    Names(u64, u64),
+    /// The window that asks for the password of an archive, for the job with
+    /// this number.
+    Password(u64),
     /// The question whether to empty the Trash.
     EmptyTrash,
 }
@@ -61,7 +79,13 @@ impl Opens {
         let (task, folder) = match self {
             Opens::Folder(folder) => (Some(HERE), Some(folder)),
             Opens::BySize(folder) => (Some(BY_SIZE), Some(folder)),
+            Opens::Computer => (Some(COMPUTER), None),
+            Opens::Trash => (Some("trash"), None),
+            Opens::Recent => (Some("recent"), None),
             Opens::Work => (Some("work"), None),
+            Opens::Following(job) => return (Some(format!("following/{job}")), None),
+            Opens::Names(job, count) => return (Some(format!("names/{job}-{count}")), None),
+            Opens::Password(job) => return (Some(format!("password/{job}")), None),
             Opens::EmptyTrash => (Some("empty-trash"), None),
         };
         (task.map(str::to_owned), folder)
@@ -72,7 +96,11 @@ impl Opens {
     pub fn icon(&self) -> &'static str {
         match self {
             Opens::Folder(_) | Opens::BySize(_) => "folder",
-            Opens::Work => "folder-copy",
+            Opens::Computer => "computer",
+            Opens::Trash => "user-trash",
+            Opens::Recent => "clock",
+            Opens::Work | Opens::Following(_) | Opens::Names(..) => "folder-copy",
+            Opens::Password(_) => "package-x-generic",
             Opens::EmptyTrash => "user-trash-full",
         }
     }
@@ -113,6 +141,15 @@ pub struct Folders {
 #[must_use]
 pub fn kept_in(home: &Path) -> [PathBuf; 2] {
     [home.join(files::PERSONAL), home.join(lately::FILE)]
+}
+
+/// What the menus of the taskbar's buttons have of files.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lists {
+    /// Those of Atlas.
+    pub folders: Folders,
+    /// Those of the other apps.
+    pub recent: RecentFiles,
 }
 
 impl Folders {
