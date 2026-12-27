@@ -297,6 +297,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The tests' programs and the apps of the developer site take more than
+      # the runner's disk has free, so programs of the runner that no test
+      # uses go first.
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Allow QEMU to use KVM
         run: |
           if [ -e /dev/kvm ]; then
