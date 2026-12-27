@@ -608,34 +608,23 @@ pub fn cargo(ctx: &Ctx, subcommand: &str) -> std::process::Command {
 /// points libsqlite3-sys at the sqlite port's library ([`sqlite_env`]),
 /// builds at the ports' time ([`ports::PORT_TIME`]), and runs rustc
 /// through `ob` ([`crate::rustc_wrapper`]). The crates the workspace
-/// patches are in place first ([`patched::PROGRAMS`]).
+/// patches are in place first ([`patched::PROGRAMS`]), and the programs of
+/// the system share DukUI ([`shared_dukui`]).
 ///
 /// # Errors
 ///
 /// If a patched crate cannot be made.
 pub fn std_cargo(ctx: &Ctx, subcommand: &str, toolchain: &ports::Toolchain) -> Result<Command> {
-    let mut cmd = std_cargo_at(ctx, subcommand, toolchain, Path::new(STD_MANIFEST))?;
+    let cargo = shared_dukui::cargo(ctx, toolchain)?;
+    let mut cmd = std_cargo_with(ctx, &cargo, subcommand, Path::new(STD_MANIFEST))?;
     shared_dukui::configure(&mut cmd);
     Ok(cmd)
 }
 
 /// [`std_cargo`] for the package whose manifest is `manifest`, which need
-/// not be in the programs' workspace: `ob app` builds an app's own folder.
-///
-/// # Errors
-///
-/// If a patched crate cannot be made.
-pub fn std_cargo_at(
-    ctx: &Ctx,
-    subcommand: &str,
-    toolchain: &ports::Toolchain,
-    manifest: &Path,
-) -> Result<Command> {
-    std_cargo_with(ctx, &toolchain.cargo(), subcommand, manifest)
-}
-
-/// [`std_cargo_at`] with `cargo` as Cargo for Radix: `ob app` gives the
-/// toolchain's wrapper for the crates one app takes.
+/// not be in the programs' workspace, with `cargo` as Cargo for Radix: `ob
+/// app` gives an app's own folder, and the toolchain's wrapper for the
+/// crates that app takes. What it builds shares no DukUI.
 ///
 /// # Errors
 ///
@@ -669,7 +658,8 @@ pub fn std_cargo_with(
 /// link the sqlite port's `libsqlite3.a` from the sysroot `sysroot` and
 /// read its `sqlite3.h` there, so that a program and the system's other
 /// SQLite users have one library to update (ADR 0511). `SQLITE3_STATIC`
-/// makes the link static, which every program on Radix is. The crate
+/// makes the link static, as a program on Radix has its own copy of each
+/// library but the C library's and DukUI's. The crate
 /// asks pkg-config first, which a build for another target does not take
 /// an answer from, and then links `sqlite3` from `SQLITE3_LIB_DIR`.
 pub fn sqlite_env(sysroot: &Path) -> [(&'static str, PathBuf); 3] {

@@ -11,7 +11,9 @@ repository.workspace = true
 publish.workspace = true
 
 [lib]
-crate-type = ["dylib"]
+# Cargo makes the second where it is not told how the first is linked, as in a
+# build by hand: a program then has DukUI in itself, and runs as well.
+crate-type = ["dylib", "rlib"]
 
 [dependencies]
 dukui = { path = "../dukui" }

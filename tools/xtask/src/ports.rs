@@ -1881,7 +1881,17 @@ exec '{clang}' "$@"
     /// which the name stands for; the caller's `CARGO_ENCODED_RUSTFLAGS`
     /// follow its own flags.
     fn cargo_script(&self, ctx: &Ctx) -> Result<String> {
-        self.cargo_script_of(ctx, None)
+        self.cargo_script_of(ctx, None, &ctx.root.join(crate::userspace::STD_TARGET_FOLDER))
+    }
+
+    /// Writes at `path` Cargo for Radix as [`Toolchain::cargo`] is, which
+    /// has rustc take the target's description from the folder `targets`.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be written.
+    pub fn write_cargo_with(&self, ctx: &Ctx, targets: &Path, path: &Path) -> Result<()> {
+        write_script(path, &self.cargo_script_of(ctx, None, targets)?)
     }
 
     /// Writes at `path` Cargo for Radix as [`Toolchain::cargo`] is, which
@@ -1892,10 +1902,16 @@ exec '{clang}' "$@"
     ///
     /// If the file cannot be written.
     pub fn write_cargo_of(&self, ctx: &Ctx, crates: &[String], path: &Path) -> Result<()> {
-        write_script(path, &self.cargo_script_of(ctx, Some(crates))?)
+        let targets = ctx.root.join(crate::userspace::STD_TARGET_FOLDER);
+        write_script(path, &self.cargo_script_of(ctx, Some(crates), &targets)?)
     }
 
-    fn cargo_script_of(&self, ctx: &Ctx, only: Option<&[String]>) -> Result<String> {
+    fn cargo_script_of(
+        &self,
+        ctx: &Ctx,
+        only: Option<&[String]>,
+        targets: &Path,
+    ) -> Result<String> {
         // Empty for the toolchain's own wrapper, whose text the ports'
         // stamps count.
         let only = only.map_or_else(String::new, |crates| {
@@ -2009,7 +2025,7 @@ exec cargo "$command" "$@"
             remaps = crate::repro::rustc_flags(ctx)
                 .iter()
                 .fold(String::new(), |all, flag| format!("{all}\"$us\"'{flag}'")),
-            targets = ctx.root.join(crate::userspace::STD_TARGET_FOLDER).display(),
+            targets = targets.display(),
             name = crate::userspace::STD_TARGET_NAME,
             rust = self.rust().display(),
             cc = self.cc().display(),
@@ -5495,7 +5511,9 @@ mod tests {
         // and a filter is all that sets the two apart.
         let ctx = test_ctx(&root);
         let whole = toolchain.cargo_script(&ctx).unwrap();
-        let filtered = toolchain.cargo_script_of(&ctx, Some(&only)).unwrap();
+        let filtered = toolchain
+            .cargo_script_of(&ctx, Some(&only), &ctx.root.join(crate::userspace::STD_TARGET_FOLDER))
+            .unwrap();
         assert!(!whole.contains("*) continue"), "{whole}");
         assert_eq!(filtered.lines().count(), whole.lines().count() + 4);
     }

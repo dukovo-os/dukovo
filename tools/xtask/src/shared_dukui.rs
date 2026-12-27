@@ -8,7 +8,12 @@
 //! program that loads libraries. Every other program, and each app that is
 //! made with the SDK, has the parts of DukUI it uses in itself.
 
+use std::path::PathBuf;
 use std::process::Command;
+
+use crate::ports::Toolchain;
+use crate::userspace::{STD_TARGET_NAME, STD_TARGET_SPEC};
+use crate::{Context, Ctx, Result, process};
 
 /// The library's file, as Cargo names it.
 pub const FILE: &str = "libdukui_shared.so";
@@ -31,9 +36,44 @@ const LOADS_LIBRARIES: &str = "-Ctarget-feature=-crt-static";
 /// file take a fraction of the room.
 const LINKED: &str = "-Clink-arg=-Wl,-z,now,-z,pack-relative-relocs";
 
-/// What the toolchain's compiler takes to link a program that loads
-/// libraries.
-const DYNAMIC: &str = "-Clink-arg=-dynamic";
+/// What a program takes: rustc is to choose the library where it could also
+/// put DukUI in the program, and the toolchain's compiler to link a program
+/// that loads libraries.
+const DYNAMIC: [&str; 2] = ["-Cprefer-dynamic", "-Clink-arg=-dynamic"];
+
+/// What the target's description says beside the rest for these programs:
+/// that a library of Rust code can be made although programs are static
+/// unless they are told otherwise.
+const ALLOWS: &str = "crt-static-allows-dylibs";
+
+/// Cargo for the system's programs: the toolchain's, but for the target's
+/// description, to which [`ALLOWS`] is added. The description in the tree
+/// is left as it is, because Cargo would then make the standard library, the
+/// crates of ports and those of apps into such libraries too, wherever
+/// their manifests say that they can be.
+///
+/// # Errors
+///
+/// If the description cannot be read, or a file cannot be written.
+pub fn cargo(ctx: &Ctx, toolchain: &Toolchain) -> Result<PathBuf> {
+    let folder = ctx.target.join("shared-dukui");
+    process::create_dir(&folder)?;
+    let from = ctx.root.join(STD_TARGET_SPEC);
+    let text = std::fs::read_to_string(&from).context(|| format!("reading {}", from.display()))?;
+    let target = target(&text).context(|| format!("reading {}", from.display()))?;
+    let path = folder.join(STD_TARGET_NAME).with_extension("json");
+    std::fs::write(&path, target).context(|| format!("writing {}", path.display()))?;
+    let cargo = folder.join("cargo");
+    toolchain.write_cargo_with(ctx, &folder, &cargo)?;
+    Ok(cargo)
+}
+
+/// The description `tree` of the target, with [`ALLOWS`].
+fn target(tree: &str) -> std::io::Result<String> {
+    let mut target: serde_json::Map<String, serde_json::Value> = serde_json::from_str(tree)?;
+    target.insert(ALLOWS.to_string(), true.into());
+    Ok(serde_json::to_string_pretty(&target)?)
+}
 
 /// Makes `cargo` build the library, and [`PROGRAMS`] to load it.
 pub fn configure(cargo: &mut Command) {
@@ -42,14 +82,15 @@ pub fn configure(cargo: &mut Command) {
     // each of some 12,000 by its name whenever a program starts.
     link(cargo, LIBRARY, &["-Clink-arg=-Wl,-Bsymbolic"]);
     for program in PROGRAMS {
-        link(cargo, program, &[DYNAMIC]);
+        link(cargo, program, &DYNAMIC);
     }
 }
 
 /// Makes `cargo` build the programs of `package`, which are not part of the
 /// system, to load the library from the folder they are in themselves.
 pub fn beside(cargo: &mut Command, package: &str) {
-    link(cargo, package, &[DYNAMIC, "-Clink-arg=-Wl,-rpath,$ORIGIN"]);
+    let [prefers, dynamic] = DYNAMIC;
+    link(cargo, package, &[prefers, dynamic, "-Clink-arg=-Wl,-rpath,$ORIGIN"]);
 }
 
 /// Has Cargo give rustc the flags for what loads libraries, and `also`, for
@@ -144,6 +185,14 @@ mod tests {
     }
 
     #[test]
+    fn the_programs_target_is_the_trees_but_for_one_line() {
+        let tree = include_str!("../../../userspace/targets/x86_64-unknown-radix.json");
+        let mut ours: serde_json::Value = serde_json::from_str(&target(tree).unwrap()).unwrap();
+        assert_eq!(ours.as_object_mut().unwrap().remove(ALLOWS), Some(true.into()));
+        assert_eq!(ours, serde_json::from_str::<serde_json::Value>(tree).unwrap());
+    }
+
+    #[test]
     fn cargo_takes_the_flags_for_either_profile() {
         let mut cargo = Command::new("cargo");
         configure(&mut cargo);
@@ -164,7 +213,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("nothing for {package} in {profile}"));
                 let flags = flags["rustflags"].as_array().unwrap();
                 assert_eq!(flags[0].as_str(), Some(LOADS_LIBRARIES));
-                assert!(flags[2].as_str().unwrap().ends_with(own), "{flags:?}");
+                assert!(flags.last().unwrap().as_str().unwrap().ends_with(own), "{flags:?}");
             }
         }
     }
