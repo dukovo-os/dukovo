@@ -85,7 +85,7 @@ pub(crate) struct Modifiers {
     /// What `.tooltip(..)` says.
     pub(crate) tooltip: Option<Text>,
     /// The panel `.popover(..)` shows while it is open.
-    pub(crate) popover: Option<crate::popover::Popover>,
+    pub(crate) popover: Option<Box<crate::popover::Popover>>,
     /// The card `.hover_card(..)` shows when the pointer rests.
     pub(crate) hover_card: Option<crate::popover::HoverCard>,
     /// Whether the element's ground goes on from the window's frame, in the
@@ -125,7 +125,23 @@ pub(crate) struct Modifiers {
     pub(crate) own_ring: bool,
 }
 
+// With the two counts of its `Rc` it fits a kilobyte: the C library's blocks
+// are powers of two, so one byte more takes two kilobytes for each element.
+const _: () = assert!(size_of::<Modifiers>() + 2 * size_of::<usize>() <= 1024);
+
+thread_local! {
+    static NONE: Rc<Modifiers> = Rc::default();
+}
+
 impl Modifiers {
+    /// The modifiers of an element that has none of its own. They are one
+    /// value for all of them, since they take a kilobyte and most elements of
+    /// a long list have none.
+    pub(crate) fn none() -> Rc<Modifiers> {
+        // The value may be gone where an element is made as its thread ends.
+        NONE.try_with(Rc::clone).unwrap_or_default()
+    }
+
     /// Whether the element is drawn moved, sized or turned from where the
     /// layout placed it.
     pub(crate) fn moves(&self) -> bool {
@@ -221,8 +237,20 @@ impl PartialEq for TitleBar {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::Modifiers;
-    use crate::layout::{Transform, Vector};
+    use crate::element::{Element, IntoElement};
+    use crate::layout::{Space, Transform, Vector};
+
+    #[test]
+    fn elements_without_any_share_one_value() {
+        let (one, other) = (Element::<()>::empty(), Element::<()>::empty());
+        assert!(Rc::ptr_eq(&one.node.modifiers, &other.node.modifiers));
+        let padded = one.padding(Space::Related);
+        assert!(!Rc::ptr_eq(&padded.node.modifiers, &other.node.modifiers));
+        assert_eq!(*other.node.modifiers, Modifiers::default());
+    }
 
     #[test]
     fn the_default_moves_nothing_and_turns_reduce_to_a_whole_turn() {

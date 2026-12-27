@@ -226,14 +226,14 @@ impl RunMark {
 }
 
 impl Act {
-    /// `command`, going where `route` says, sent other than by editing a
-    /// value.
     /// The act that sends `command` to the component whose view holds it, of
     /// whose group it is.
     pub(crate) fn own<C: Commands>(command: C) -> Act {
         Act::new(Rc::new(command), <C as Uses<C>>::route())
     }
 
+    /// `command`, going where `route` says, sent other than by editing a
+    /// value.
     pub(crate) fn new(command: Rc<dyn AnyCommand>, route: Route) -> Act {
         Act { command, route, edit: false, run: None }
     }
@@ -265,7 +265,7 @@ impl<C> Element<C> {
             name: None,
             offers: Vec::new(),
             models: Vec::new(),
-            modifiers: Rc::default(),
+            modifiers: Modifiers::none(),
             children: children.into_iter().map(|child| child.node).collect(),
             from_iterator,
             made: MadeAt::here(),
@@ -798,7 +798,7 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let popover = crate::popover::Popover::shown(open, make, content);
-        self.into_element().modified(|m| m.popover = popover)
+        self.into_element().modified(|m| m.popover = popover.map(Box::new))
     }
 
     /// Says which side of its element the popover before it prefers; it

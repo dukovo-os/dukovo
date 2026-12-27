@@ -56,7 +56,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
             .edited(edited && !self.is_blank())
             .dialog(self.question())
             .modified(|modifiers| {
-                modifiers.popover = self.title_sheet();
+                modifiers.popover = self.title_sheet().map(Box::new);
                 modifiers.title_opens = Some(self.doc().is_some() && self.versions.is_none());
             })
     }

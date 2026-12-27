@@ -1650,7 +1650,7 @@ fn update(
             dirty = Dirty::ALL;
         }
     }
-    if *node.modifiers != *element.modifiers {
+    if !Rc::ptr_eq(&node.modifiers, &element.modifiers) && node.modifiers != element.modifiers {
         // The widgets below read the scheme, the direction and the control
         // size this node's modifiers set, so they are laid out and drawn
         // again too.
