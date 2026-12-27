@@ -76,7 +76,8 @@ pub const CASE: Case = Case {
     media: Media::Usb,
     cmdline: "lockdep",
     cpus: 2,
-    memory: "1G",
+    // The app, docd and the prompt with its password check, beside a desktop.
+    memory: "2G",
     reboot: true,
     image: TestImage::Plain,
     cpu_model: None,

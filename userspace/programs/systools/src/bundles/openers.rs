@@ -345,11 +345,19 @@ impl<'a> Apps<'a> {
                 Some((app, app.handles(&types[place..])?, step))
             };
             let declares = |systems: bool, step| {
-                let by_itself = |app: &&&App| {
+                let by_itself = |app: &&App| {
                     app.key.is_none() == systems && (at == At::Console || !app.terminal)
                 };
-                let mut apps = shown.iter().filter(by_itself);
-                apps.find_map(|app| Some((*app, app.opens.get(&**kind)?, step)))
+                let apps = shown.iter().copied().filter(by_itself);
+                let mut apps = apps.filter_map(|app| Some((app, app.opens.get(&**kind)?, step)));
+                // Of the system's own, the editor of a kind goes before what
+                // only shows it. Of bundles, no later one takes a kind over.
+                let first = apps.next()?;
+                let edits = |(_, handles, _): &(&App, &Handles, Step)| handles.change;
+                if !systems || edits(&first) {
+                    return Some(first);
+                }
+                Some(apps.find(edits).unwrap_or(first))
             };
             chosen(mine, Step::Person)
                 .or_else(|| chosen(everyones, Step::Everyone))

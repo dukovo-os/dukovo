@@ -160,6 +160,14 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     let mut copy = std::process::Command::new("cp");
     host_tool(copy.arg("-r").arg(ctx.root.join(SAMPLE)).arg(&folder))?;
     let app = folder.join("markdown");
+    // The sample asks for the DukUI that is published. This is about the tree's.
+    let manifest = app.join("Cargo.toml");
+    let mut text = std::fs::read_to_string(&manifest)
+        .map_err(|err| format!("reading {}: {err}", manifest.display()))?;
+    let dukui = ctx.root.join("userspace/programs/dukui/dukui");
+    text.push_str(&format!("\n[patch.crates-io]\ndukui = {{ path = {dukui:?} }}\n"));
+    std::fs::write(&manifest, text)
+        .map_err(|err| format!("writing {}: {err}", manifest.display()))?;
     let built = crate::app::bundle(ctx, &app).map_err(|err| err.to_string())?;
     let bundle = folder.join(BUNDLE);
     std::fs::copy(&built, &bundle).map_err(|err| format!("copying {}: {err}", built.display()))?;

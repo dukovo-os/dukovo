@@ -77,7 +77,7 @@ const SAYS: [&str; 5] = [
 
 const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
-    Disk { fat: WINDOW_TABS_FILES, ..dukui_files_disk(64 * 1024, LABEL) },
+    Disk { fat: WINDOW_TABS_FILES, ..dukui_files_disk(96 * 1024, LABEL) },
 ];
 
 /// The test.

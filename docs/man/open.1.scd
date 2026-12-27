@@ -49,8 +49,9 @@ turn:
 
 . what you chose
 . what an administrator chose for everyone
-. the programs of Dukovo's own: *atlas*(1) shows pictures, texts and archives in
-  its preview
+. the programs of Dukovo's own, one that changes such files before one that only
+  shows them: *text-editor*(1) opens texts, and *atlas*(1) shows pictures and
+  archives in its preview
 . of your apps, the one that was installed first
 
 An app that opens the very kind goes before one that opens what it is a kind
