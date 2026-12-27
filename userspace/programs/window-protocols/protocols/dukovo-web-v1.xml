@@ -424,6 +424,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="scale" type="uint"/>
     </request>
 
+    <request name="set_screen">
+      <description summary="how large the screen is">
+        The size of the screen that the view is on, in the page's units.
+        What a page opens goes no further to the right or down than that
+        size from the view's corner.
+      </description>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
+
     <request name="set_shown">
       <description summary="whether anybody can see the page">
         A page that is hidden, as each is at first, draws nothing, and its

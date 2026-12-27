@@ -95,6 +95,7 @@ pub static PAGE: Interface = Interface {
     requests: &[
         last("destroy"),
         message("set_size", &[UINT, UINT, UINT]),
+        message("set_screen", &[UINT, UINT]),
         message("set_shown", &[UINT]),
         message("frame", &[UINT, UINT, UINT]),
         message("release", &[UINT]),
@@ -227,86 +228,88 @@ pub mod page {
     pub const DESTROY: u16 = 0;
     /// The request `set_size`: width, height, scale.
     pub const SET_SIZE: u16 = 1;
+    /// The request `set_screen`: width, height.
+    pub const SET_SCREEN: u16 = 2;
     /// The request `set_shown`: shown.
-    pub const SET_SHOWN: u16 = 2;
+    pub const SET_SHOWN: u16 = 3;
     /// The request `frame`: time high, time low, interval.
-    pub const FRAME: u16 = 3;
+    pub const FRAME: u16 = 4;
     /// The request `release`: buffer.
-    pub const RELEASE: u16 = 4;
+    pub const RELEASE: u16 = 5;
     /// The request `load`: address.
-    pub const LOAD: u16 = 5;
+    pub const LOAD: u16 = 6;
     /// The request `load_html`: file, size, base.
-    pub const LOAD_HTML: u16 = 6;
+    pub const LOAD_HTML: u16 = 7;
     /// The request `go`: step.
-    pub const GO: u16 = 7;
+    pub const GO: u16 = 8;
     /// The request `load_remote`.
-    pub const LOAD_REMOTE: u16 = 8;
+    pub const LOAD_REMOTE: u16 = 9;
     /// The request `focus`: focus.
-    pub const FOCUS: u16 = 9;
+    pub const FOCUS: u16 = 10;
     /// The request `pointer`: time, x, y, modifiers.
-    pub const POINTER: u16 = 10;
+    pub const POINTER: u16 = 11;
     /// The request `pointer_left`: time.
-    pub const POINTER_LEFT: u16 = 11;
+    pub const POINTER_LEFT: u16 = 12;
     /// The request `button`: time, button, pressed, clicks.
-    pub const BUTTON: u16 = 12;
+    pub const BUTTON: u16 = 13;
     /// The request `scroll`: time, x, y, source, phase.
-    pub const SCROLL: u16 = 13;
+    pub const SCROLL: u16 = 14;
     /// The request `touch`: time, finger, phase, x, y.
-    pub const TOUCH: u16 = 14;
+    pub const TOUCH: u16 = 15;
     /// The request `key`: number, time, key, symbol, text, pressed, modifiers.
-    pub const KEY: u16 = 15;
+    pub const KEY: u16 = 16;
     /// The request `compose`: text, begin, end.
-    pub const COMPOSE: u16 = 16;
+    pub const COMPOSE: u16 = 17;
     /// The request `type`: before, after, text.
-    pub const TYPE: u16 = 17;
+    pub const TYPE: u16 = 18;
     /// The request `edit`: edit.
-    pub const EDIT: u16 = 18;
+    pub const EDIT: u16 = 19;
     /// The request `offer`: type, file, size.
-    pub const OFFER: u16 = 19;
+    pub const OFFER: u16 = 20;
     /// The request `offer_file`: name, file.
-    pub const OFFER_FILE: u16 = 20;
+    pub const OFFER_FILE: u16 = 21;
     /// The request `paste`: plain.
-    pub const PASTE: u16 = 21;
+    pub const PASTE: u16 = 22;
     /// The request `drag_over`: x, y, allowed, modifiers.
-    pub const DRAG_OVER: u16 = 22;
+    pub const DRAG_OVER: u16 = 23;
     /// The request `drag_left`.
-    pub const DRAG_LEFT: u16 = 23;
+    pub const DRAG_LEFT: u16 = 24;
     /// The request `drop`.
-    pub const DROP: u16 = 24;
+    pub const DROP: u16 = 25;
     /// The request `drag_ended`: done.
-    pub const DRAG_ENDED: u16 = 25;
+    pub const DRAG_ENDED: u16 = 26;
     /// The request `pick`: menu, pick.
-    pub const PICK: u16 = 26;
+    pub const PICK: u16 = 27;
     /// The request `find`: text, match case.
-    pub const FIND: u16 = 27;
+    pub const FIND: u16 = 28;
     /// The request `find_next`: backward.
-    pub const FIND_NEXT: u16 = 28;
+    pub const FIND_NEXT: u16 = 29;
     /// The request `set_zoom`: zoom.
-    pub const SET_ZOOM: u16 = 29;
+    pub const SET_ZOOM: u16 = 30;
     /// The request `print`: number, width, height, margin, grounds, pages.
-    pub const PRINT: u16 = 30;
+    pub const PRINT: u16 = 31;
     /// The request `answer`: question, answer.
-    pub const ANSWER: u16 = 31;
+    pub const ANSWER: u16 = 32;
     /// The request `answer_text`: question, text.
-    pub const ANSWER_TEXT: u16 = 32;
+    pub const ANSWER_TEXT: u16 = 33;
     /// The request `answer_name`: question, name, password.
-    pub const ANSWER_NAME: u16 = 33;
+    pub const ANSWER_NAME: u16 = 34;
     /// The request `answer_files`: question.
-    pub const ANSWER_FILES: u16 = 34;
+    pub const ANSWER_FILES: u16 = 35;
     /// The request `answer_download`: question, file.
-    pub const ANSWER_DOWNLOAD: u16 = 35;
+    pub const ANSWER_DOWNLOAD: u16 = 36;
     /// The request `answer_call`: question, file, size.
-    pub const ANSWER_CALL: u16 = 36;
+    pub const ANSWER_CALL: u16 = 37;
     /// The request `refuse_call`: question, words.
-    pub const REFUSE_CALL: u16 = 37;
+    pub const REFUSE_CALL: u16 = 38;
     /// The request `post`: file, size.
-    pub const POST: u16 = 38;
+    pub const POST: u16 = 39;
     /// The request `set_muted`: muted.
-    pub const SET_MUTED: u16 = 39;
+    pub const SET_MUTED: u16 = 40;
     /// The request `set_described`: described.
-    pub const SET_DESCRIBED: u16 = 40;
+    pub const SET_DESCRIBED: u16 = 41;
     /// The request `act`: node, action, argument.
-    pub const ACT: u16 = 41;
+    pub const ACT: u16 = 42;
     /// The event `buffer`: buffer, file, width, height, stride.
     pub const BUFFER: u16 = 0;
     /// The event `buffer_gone`: buffer.
@@ -932,6 +935,7 @@ mod tests {
         let numbers = [
             page::DESTROY,
             page::SET_SIZE,
+            page::SET_SCREEN,
             page::SET_SHOWN,
             page::FRAME,
             page::RELEASE,
@@ -976,6 +980,7 @@ mod tests {
         let names = [
             "destroy",
             "set_size",
+            "set_screen",
             "set_shown",
             "frame",
             "release",
