@@ -200,10 +200,10 @@ the function calls.
 
 *bundle*, *project*, *manifest*, *files*, *icon*
 	_bundle.toml_ or _Cargo.toml_ says something that no app can have, names
-	a file that is not there or holds a line that nothing reads. The
-	finding is at the line. *--fix* corrects a key that is one letter off,
-	and takes away a *version* that _Cargo.toml_ has already.
-	*bundle.toml*(5) has every key.
+	a file that is not there, gives a command the name of one of the
+	system's own or holds a line that nothing reads. The finding is at the
+	line. *--fix* corrects a key that is one letter off, and takes away a
+	*version* that _Cargo.toml_ has already. *bundle.toml*(5) has every key.
 
 *permissions*
 	The code uses what _bundle.toml_ does not ask for, so the app would be

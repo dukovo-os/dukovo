@@ -111,6 +111,8 @@ for an app built in the tree.
 	The commands a *kind* = _"command"_ adds, each name with how it runs:
 	_"sandbox"_ or _"your-access"_, or a table with *runs_with*. Without
 	it, one command named after the ID's last part runs in the sandbox.
+	No name may be that of a command of the system's own, such as _tar_: a
+	Dukovo would not install the app.
 
 *service* = _table_
 	How a *kind* = _"service"_ runs: the settings *manifest.json*(5)

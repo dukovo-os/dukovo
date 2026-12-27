@@ -77,6 +77,12 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The names of the system's commands, a line each, which the SDK reads whole.
+[[annotations]]
+path = "userspace/programs/sdk/app-build/src/system-commands.txt"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # JSON has no comments.
 [[annotations]]
 path = [
