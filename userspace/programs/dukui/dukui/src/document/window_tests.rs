@@ -538,6 +538,21 @@ impl Component for Menued {
     }
 }
 
+/// The person writes, the file is saved, and they go back to what it was.
+#[test]
+fn an_earlier_version_is_chosen_in_the_file_menu() {
+    let mut app = TestApp::new(App::new("org.example.letters").documents(Menued));
+    let _trip = app.open_document("Trip.letter", "Dear lake");
+    write(&mut app, ", more");
+    app.advance(PAUSE);
+    app.settle();
+    app.click(Role::MenuItem, "File");
+    app.settle();
+    app.click(Role::MenuItem, "Revert to…");
+    app.settle();
+    app.expect(Role::Button, "Older");
+}
+
 #[test]
 fn the_file_menu_has_what_documents_are_done_with() {
     let mut app = TestApp::new(App::new("org.example.letters").documents(Menued));

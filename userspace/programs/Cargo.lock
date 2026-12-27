@@ -3569,6 +3569,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "function-names"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "zstd",
+]
+
+[[package]]
 name = "fuse-test"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -9316,6 +9323,7 @@ dependencies = [
  "file-versions",
  "file-work",
  "finding",
+ "function-names",
  "getrandom 0.4.3",
  "gimli",
  "http",

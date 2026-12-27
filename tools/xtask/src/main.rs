@@ -53,6 +53,7 @@ mod linux_twins;
 mod look;
 mod manuals;
 mod memtest;
+mod names;
 mod npm;
 mod patched;
 mod performance;
