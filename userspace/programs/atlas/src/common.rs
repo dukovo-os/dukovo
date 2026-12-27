@@ -209,6 +209,7 @@ impl Common {
     #[must_use]
     pub fn new(places: Places, uid: u32) -> Common {
         let computer = sysapi::system::host_name().unwrap_or_default();
+        let household_files = household::Files::of(uid);
         Common {
             settings: Settings::read(&places),
             views: Views::read(&places),
@@ -221,8 +222,10 @@ impl Common {
             asking: Asking::default(),
             plugged: Plugged::new(uid),
             others: Others::new(Network::of(uid, places.home(), &computer)),
-            household_files: household::Files::of(uid),
-            household: Arc::default(),
+            // Known from the start, so that a new window is not drawn once
+            // more when it is told.
+            household: Household::read(&household_files).into(),
+            household_files,
             ways: Ways::of(uid, &computer),
             computer,
             language: Language::of_person(),
@@ -268,7 +271,7 @@ impl Common {
     /// The same with the people and the shares that `files` tell of.
     #[cfg(test)]
     pub(crate) fn with_household(self, files: household::Files) -> Common {
-        Common { household_files: files, ..self }
+        Common { household: Household::read(&files).into(), household_files: files, ..self }
     }
 
     /// The same with other ways to share folders.
