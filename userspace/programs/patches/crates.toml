@@ -106,3 +106,11 @@ name = "reedline"
 version = "0.52.1"
 sha256 = "cc0282eb061a7d039435f10075f22988e0dd7468901ee247a803021786afc662"
 license = "MIT"
+
+# The reader of WebP pictures. The patch corrects a debug assertion that
+# refused the brightest pixels of a nearly clear frame.
+[[crate]]
+name = "image-webp"
+version = "0.2.5"
+sha256 = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+license = "Apache-2.0 OR MIT"

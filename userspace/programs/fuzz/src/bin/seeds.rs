@@ -223,6 +223,15 @@ fn picture_seeds(profile: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
             anmf(2, 2, 2, 2, 70, &vp8l(2, 2, &pixels)),
         ]),
     ));
+    // Its frame's faintest pixels stay as they are over a clear canvas.
+    seeds.push((
+        "webp-faint",
+        webp_file(&[
+            vp8x(0x10 | 0x02, 2, 2),
+            riff_chunk(*b"ANIM", &[0, 0, 0, 0, 0, 0]),
+            anmf(0, 0, 2, 2, 50, &vp8l(2, 2, &[[255, 255, 255, 1]; 4].concat())),
+        ]),
+    ));
     // An animated GIF with each disposal, a frame reaching past the canvas.
     let mut gif = Vec::new();
     let mut encoder =
@@ -957,9 +966,20 @@ fn main() {
     let answer = Openers {
         kind: "text/markdown".into(),
         words: "Markdown document".into(),
-        apps: [opener].into(),
+        apps: [opener.clone()].into(),
     };
     let same = Openers { kind: "text/plain".into(), words: "Text".into(), ..answer.clone() };
+    let other = Opener { name: "Other".into(), ..opener };
+    let again = Openers { apps: [other].into(), ..answer.clone() };
+    let third = Openers { apps: again.apps.clone(), ..same.clone() };
+    // Each is written by itself, for the third's apps to be said in full.
+    let mut twice = Vec::new();
+    for kind in [answer.clone(), again, third] {
+        twice.extend(openers::write(&[kind]));
+        twice.truncate(twice.len() - "end\n".len());
+    }
+    twice.extend(b"end\n");
+    put("file-opens", "answer-twice", &twice);
     put("file-opens", "answer", &openers::write(&[answer, same]));
 
     file_manager();
