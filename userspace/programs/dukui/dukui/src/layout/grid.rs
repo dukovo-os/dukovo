@@ -373,7 +373,7 @@ impl AnyWidget for GridWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        cx.paint_children(painter);
+        cx.paint_side_by_side(painter);
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

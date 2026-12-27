@@ -137,11 +137,15 @@ impl ListWidget {
         // scene those in view.
         let view = cx.bounds().outset(REACH);
         let cells = self.source.grid().is_some();
-        for child in (0..self.row_children(cx)).filter(|child| !apart(*child)) {
-            let Some(place) = cx.child_place(child) else { continue };
-            if !layered && place.intersect(&view).is_none() {
-                continue;
-            }
+        let rows: Vec<(usize, Rect)> = (0..self.row_children(cx))
+            .filter(|child| !apart(*child))
+            .filter_map(|child| Some((child, cx.child_place(child)?)))
+            .filter(|(_, place)| layered || place.intersect(&view).is_some())
+            .collect();
+        if cells {
+            rows.iter().for_each(|(child, _)| cx.cast_shadows_in(*child, painter));
+        }
+        for (child, place) in rows {
             // Each cell of a grid's row repeats what it holds by itself.
             if cells {
                 cx.paint_child_of_item(child, selected(child), painter);

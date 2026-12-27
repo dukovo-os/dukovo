@@ -39,6 +39,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 use crate::window_tree::env::Direction;
+use crate::window_tree::floating::paint_shadow;
 
 /// Room around the popup's content and between its two months.
 const PAD: f64 = 8.0;
@@ -315,6 +316,7 @@ impl AnyWidget for Panel {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let radius = cx.token_size("corner.field");
+        paint_shadow(cx, painter, bounds, radius);
         painter.fill(&RoundedRect::new(bounds, radius), cx.color(Token::Pane));
         let edge = if cx.high_contrast() { Token::Text } else { Token::Border };
         painter.stroke(

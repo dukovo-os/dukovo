@@ -5,6 +5,7 @@
 //! itself, which opens the list of the others (`panel`).
 
 use std::any::Any;
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -32,7 +33,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
     LayoutCx, PaintCx, PopupEvent, Surface, SurfaceKind, UpdateCx,
 };
-use crate::window_tree::env::{Direction, Env};
+use crate::window_tree::env::Env;
 
 /// How wide the field is where nothing sets a width.
 const WIDTH: f64 = 200.0;
@@ -103,12 +104,28 @@ pub(super) struct Entry {
     pub(super) family: Family,
     pub(super) group: String,
     sample: Arc<str>,
+    /// Its name as a search sees it, once one was made.
+    folded: OnceCell<String>,
+}
+
+impl Entry {
+    fn new(family: Family, group: String, sample: Arc<str>) -> Entry {
+        Entry { family, group, sample, folded: OnceCell::new() }
+    }
+}
+
+/// Whether `letter` is a mark without a shape: one that sets the direction
+/// of a text, or joins or parts letters.
+fn is_format_mark(letter: char) -> bool {
+    matches!(letter, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}')
 }
 
 /// The list while it is open.
 struct Open {
     /// Every family there is, in the list's order.
     entries: Vec<Entry>,
+    /// The family that was chosen as it opened.
+    chosen: String,
     query: String,
     /// The lines of what was found.
     lines: Vec<Line>,
@@ -133,7 +150,7 @@ pub(super) fn entries(env: &Env) -> Vec<Entry> {
         .filter_map(|family| {
             let (name, sample) = scripts::of(&family, &own)?;
             let group = env.text(&Text::message(name));
-            Some(Entry { family, group, sample: sample.into() })
+            Some(Entry::new(family, group, sample.into()))
         })
         .collect();
     entries.sort_by(|one, other| {
@@ -150,6 +167,7 @@ impl Open {
     fn new(entries: Vec<Entry>, chosen: &str) -> Open {
         let mut open = Open {
             entries,
+            chosen: chosen.to_owned(),
             query: String::new(),
             lines: Vec::new(),
             count: 0,
@@ -158,35 +176,52 @@ impl Open {
             content: Element::<Own>::empty().node,
         };
         open.find();
-        let of_chosen =
-            |line: &Line| matches!(line, Line::Font { family, .. } if **family == *chosen);
-        if let Some(Line::Font { at, .. }) = open.lines.iter().find(|line| of_chosen(line)) {
-            open.light(*at);
-        }
         open
     }
 
     /// Lists the families whose name, or whose script's, holds what is
-    /// searched for, with the light on the first.
+    /// searched for. The light is on the first whose name begins with that,
+    /// or else on the first; with nothing searched for, on the chosen one.
     fn find(&mut self) {
         let language = crate::i18n::locale();
-        let wanted = collate::fold(self.query.trim(), &language);
-        let holds = |words: &str| collate::fold(words, &language).contains(&wanted);
+        // Marks that turn or join letters are not typed.
+        let fold = |words: &str| {
+            let is_typed = |letter: &char| !letter.is_control() && !is_format_mark(*letter);
+            let typed: String = words.chars().filter(is_typed).collect();
+            collate::fold(&typed, &language)
+        };
+        let wanted = fold(self.query.trim());
+        let is_all = wanted.is_empty();
         (self.lines, self.count) = (Vec::new(), 0);
-        let mut group = None;
-        for entry in &self.entries {
-            if !holds(&entry.family.name) && !holds(&entry.group) {
-                continue;
+        let mut best = None;
+        for of_group in self.entries.chunk_by(|one, next| one.group == next.group) {
+            let group = &of_group[0].group;
+            let is_of_group = is_all || fold(group).contains(&wanted);
+            let mut shows = false;
+            for entry in of_group {
+                let folded = || entry.folded.get_or_init(|| fold(&entry.family.name));
+                if !is_of_group && !folded().contains(&wanted) {
+                    continue;
+                }
+                if !shows {
+                    self.lines.push(Line::Group(group.clone()));
+                    shows = true;
+                }
+                let is_best = if is_all {
+                    *entry.family.name == *self.chosen
+                } else {
+                    folded().starts_with(&wanted)
+                };
+                if is_best && best.is_none() {
+                    best = Some(self.count);
+                }
+                let (family, sample) = (Arc::clone(&entry.family.name), Arc::clone(&entry.sample));
+                self.lines.push(Line::Font { family, sample, at: self.count });
+                self.count += 1;
             }
-            if group != Some(&entry.group) {
-                group = Some(&entry.group);
-                self.lines.push(Line::Group(entry.group.clone()));
-            }
-            let (family, sample) = (Arc::clone(&entry.family.name), Arc::clone(&entry.sample));
-            self.lines.push(Line::Font { family, sample, at: self.count });
-            self.count += 1;
         }
         (self.lit, self.top) = (0, 0);
+        self.light(best.unwrap_or(0));
     }
 
     /// Puts the light on the family at place `at` and shows it, with the
@@ -316,7 +351,7 @@ impl AnyWidget for FieldWidget {
         }
         (self.kind, self.shown, self.is_there) = (kind.clone(), shown, is_there);
         if !self.shown.available {
-            self.open = None;
+            (self.open, self.is_opening) = (None, false);
         }
         if is_other {
             self.describe();
@@ -479,14 +514,8 @@ impl AnyWidget for SizedWidget {
         let field = cx.measure(0, Constraints::loose(Size::new(left, room.max.height)));
         let size =
             room.fit(Size::new(field.width + GAP + sized.width, field.height.max(sized.height)));
-        let across = |start: f64, width: f64| match cx.direction() {
-            Direction::LeftToRight => start,
-            Direction::RightToLeft => size.width - start - width,
-        };
-        let (of_field, of_size) =
-            (across(0.0, field.width), across(field.width + GAP, sized.width));
-        cx.place(0, Point::new(of_field, 0.0), field);
-        cx.place(1, Point::new(of_size, 0.0), sized);
+        cx.place(0, Point::new(0.0, 0.0), field);
+        cx.place(1, Point::new(field.width + GAP, 0.0), sized);
         size
     }
 
@@ -508,10 +537,9 @@ mod tests {
     /// A list of 30 families that write Latin and one that writes Greek,
     /// with the light on `chosen`.
     fn long(chosen: &str) -> Open {
-        let entry = |name: String, group: &str| Entry {
-            family: Family { name: name.into(), scripts: Vec::new() },
-            group: group.to_owned(),
-            sample: "".into(),
+        let entry = |name: String, group: &str| {
+            let family = Family { name: name.into(), scripts: Vec::new() };
+            Entry::new(family, group.to_owned(), "".into())
         };
         let latin = (0..30).map(|number| entry(format!("Latin {number:02}"), "Latin"));
         let entries = latin.chain([entry("Attic".to_owned(), "Greek")]).collect();
@@ -543,6 +571,41 @@ mod tests {
         open.light(30);
         let shown = &open.lines[open.top..];
         assert!(shown.contains(&Line::Group("Greek".to_owned())));
+    }
+
+    #[test]
+    fn a_search_lights_the_first_name_that_begins_with_it() {
+        let mut open = long("Latin 20");
+        let mut search = |query: &str| {
+            query.clone_into(&mut open.query);
+            open.find();
+            (open.count, open.lit().map(ToString::to_string))
+        };
+        assert_eq!(search("2"), (12, Some("Latin 02".to_owned())), "none begins with it");
+        assert_eq!(search("at"), (31, Some("Attic".to_owned())), "all hold it");
+        assert_eq!(search("greek"), (1, Some("Attic".to_owned())), "by its script");
+        assert_eq!(search("none"), (0, None));
+        assert_eq!(search(" "), (31, Some("Latin 20".to_owned())), "back at the chosen one");
+    }
+
+    #[test]
+    fn a_list_that_opens_folds_no_name_for_a_search() {
+        let mut open = long("Latin 20");
+        let folded = |open: &Open| open.entries.iter().filter(|e| e.folded.get().is_some()).count();
+        assert_eq!(folded(&open), 0);
+        open.query = "latin 1".to_owned();
+        open.find();
+        assert_eq!(folded(&open), 31);
+    }
+
+    #[test]
+    fn a_name_with_marks_of_direction_is_found_as_it_reads() {
+        let family = Family { name: "\u{202A}Al\u{200E}ef\u{202C}".into(), scripts: Vec::new() };
+        let entries = vec![Entry::new(family, "Hebrew".to_owned(), "".into())];
+        let mut open = Open::new(entries, "");
+        open.query = "alef".to_owned();
+        open.find();
+        assert_eq!(open.count, 1);
     }
 
     #[test]

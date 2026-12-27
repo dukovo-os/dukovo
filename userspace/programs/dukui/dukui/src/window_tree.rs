@@ -35,6 +35,7 @@ pub(crate) mod drawings;
 #[cfg(feature = "preview")]
 pub(crate) mod drawn;
 pub(crate) mod env;
+pub(crate) mod floating;
 pub(crate) mod focus;
 mod hand;
 mod hit;

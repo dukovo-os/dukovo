@@ -337,6 +337,11 @@ impl Env {
         &self.tokens
     }
 
+    /// The tokens of a `.scheme(asked)` region of the window's own.
+    pub(crate) fn tokens_in(&self, asked: Scheme) -> &Resolved {
+        self.region(self.scheme, asked).map_or(&*self.tokens, |(_, tokens)| tokens)
+    }
+
     /// Adds the tokens of `scheme`, which `.scheme(scheme)` regions use.
     pub(crate) fn add_scheme(&mut self, scheme: Scheme, tokens: Rc<Resolved>) {
         self.others.retain(|(known, _)| *known != scheme);

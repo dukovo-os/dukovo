@@ -105,6 +105,21 @@ folder's right. None reaches outside the folder: a `RelativePath` has no
 `..`, and a link that leads out is refused. A file that the person handed
 over alone cannot be renamed or deleted.
 
+## Show a file in its folder
+
+`cx.show_in_folder(&file)` opens Atlas at the folder that the file is in, with
+the file chosen there. A folder is shown the same way, in the folder around it.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/files.rs:show}}
+```
+
+An app in a sandbox can show what the person handed to it and nothing else. It
+learns neither where that is nor what lies beside it. A file that the app keeps
+for itself is in no folder of the person's: a note at the foot of the window
+then says that it cannot be shown. In a test, `shown_in_folders()` gives what
+the app showed.
+
 ## Keep a file for later
 
 `keep` gives a `FileToken`, which serde stores, and `open` gives the file

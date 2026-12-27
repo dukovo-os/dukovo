@@ -26,7 +26,7 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::super::look::{Face, Shown, Touch, control_height, from_start, same_act, two_stops};
-use super::group::joined_face;
+use super::group::{joined_face, paint_divider};
 use super::list::{ROWS, Row, list};
 use super::{Pick, same_picks};
 use crate::access::{self, Action, Role, State};
@@ -524,6 +524,9 @@ pub(crate) fn paint_drop_box(
         let face = if is_open { Face::Pressed } else { touch.face() };
         painter.clip(&outline, |painter| {
             joined_face(cx, painter, cell, face, at_end, !at_end);
+            if !at_end {
+                paint_divider(cx, painter, cell, face, true);
+            }
         });
         paint_arrow(cx, painter, cell, is_available && touch.hovered);
         let held = is_open || (touch.pressed && touch.hovered);

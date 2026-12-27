@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use super::stored::Instead;
-use super::{EditBy, Queued, Runtime};
+use super::{By, EditBy, Queued, Runtime};
 use crate::chain::Chain;
 use crate::command::AnyCommand;
 use crate::ids::Address;
@@ -239,6 +239,7 @@ impl Runtime {
         self.bars.clear();
         self.feedback.clear();
         self.links.clear();
+        self.folder_asks.clear();
         self.shell_asks.clear();
         self.fell_short = None;
         // What was posted was shown then.
@@ -338,9 +339,11 @@ impl Runtime {
         let (to, chain) = match asked {
             Asked::Files { window, folder } => {
                 let root = self.root_of(*window)?;
-                let by = self.take_chooser(root).ok_or_else(not_asked)?;
+                let Some(By::Component { asker, chain, .. }) = self.take_chooser(root) else {
+                    return Err(not_asked());
+                };
                 self.choosers.answered_in(folder.as_ref().map(std::path::PathBuf::from));
-                (by.asker, by.chain)
+                (asker, chain)
             }
             Asked::Permission(kind) => {
                 let kind = PermissionKind::back(kind).ok_or_else(not_asked)?;

@@ -246,10 +246,10 @@ impl WindowTree {
     }
 
     /// Paints the widget at `path` and what it holds into a scene of its
-    /// own whose corner is the widget's: a surface's content, all of it.
-    pub(crate) fn paint_surface(&self, path: &[usize]) -> Option<Scene> {
+    /// own, whose corner is that of `place`: a surface's content, all of it,
+    /// with the room its shadow falls in.
+    pub(crate) fn paint_surface(&self, path: &[usize], place: Rect) -> Option<Scene> {
         let root = self.root.as_ref()?;
-        let place = window_place(root, path)?;
         let ring = self
             .focus()
             .filter(|focused| self.ring_shown() && focused.starts_with(path))

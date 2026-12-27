@@ -39,6 +39,8 @@ enum Act {
     Layout(ColumnLayout),
     Expanded(Keys<u32>),
     Load(u32),
+    /// The parts of the Shell came.
+    Came,
 }
 
 impl Commands for Act {
@@ -64,6 +66,8 @@ struct Programs {
     layout: ColumnLayout,
     /// How many parts Files has beyond its two.
     workers: u32,
+    /// Whether the parts of Shell are there.
+    has_shell: bool,
 }
 
 impl Programs {
@@ -75,6 +79,7 @@ impl Programs {
         match key {
             1 => TreeChildren::Keys(self.sorted((3..=4).chain(100..100 + self.workers).collect())),
             2 => TreeChildren::Keys(Keys::from([5])),
+            6 if self.has_shell => TreeChildren::Keys(Keys::from([7])),
             6 => TreeChildren::Loading,
             _ => TreeChildren::None,
         }
@@ -107,6 +112,7 @@ fn name(key: u32) -> &'static str {
         3 => "Search",
         4 => "Thumbnails",
         5 => "Tab",
+        7 => "Job",
         _ => "Shell",
     }
 }
@@ -145,6 +151,7 @@ impl Component for Programs {
             Act::Layout(layout) => self.layout = layout,
             Act::Expanded(keys) => self.expanded = keys,
             Act::Load(key) => HELD.with_borrow_mut(|held| held.loads.push(key)),
+            Act::Came => self.has_shell = true,
         }
     }
 }
@@ -161,6 +168,7 @@ fn with_workers(layout: ColumnLayout, workers: u32) -> TestApp {
         sorts: Sorts::by(0),
         layout,
         workers,
+        has_shell: false,
     });
     app.resize(400, 300);
     app
@@ -242,6 +250,33 @@ fn a_row_whose_parts_are_loading_asks_the_app_for_them_once() {
     app.press("Right");
     app.press("Down");
     assert_eq!(held().loads, [6]);
+}
+
+#[test]
+fn parts_that_come_late_show_under_their_program_and_move_no_selection() {
+    let mut app = programs(ColumnLayout::new());
+    app.click(Role::RowHeader, "Shell");
+    app.press("Right");
+    app.click(Role::RowHeader, "Web");
+    app.run(Act::Came);
+    app.settle();
+    assert_eq!(shown(&mut app), ["Files", "Shell", "Job", "Web"]);
+    assert_eq!(held().selected, [2]);
+    app.press("Up");
+    assert_eq!(held().selected, [7], "the keyboard is where the person left it");
+}
+
+#[test]
+fn right_to_left_the_arrow_keys_are_the_other_way_round() {
+    let mut app = programs(ColumnLayout::new());
+    app.set_direction(Direction::RightToLeft);
+    app.click(Role::RowHeader, "Files");
+    app.press("Left");
+    assert_eq!(held().expanded, [1]);
+    app.press("Left");
+    assert_eq!(held().selected, [3]);
+    app.press("Right Right");
+    assert!(held().expanded.is_empty());
 }
 
 #[test]

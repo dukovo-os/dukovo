@@ -41,6 +41,7 @@ mod divider;
 mod facts;
 mod field;
 mod figure;
+pub(crate) mod file;
 pub(crate) mod font;
 mod form;
 mod game_canvas;
@@ -73,6 +74,7 @@ mod text_table;
 mod time_ruler;
 mod tip;
 mod toggle;
+pub(crate) mod turn;
 
 #[cfg(test)]
 mod board_tests;
@@ -128,6 +130,7 @@ pub use field::{
     text_field, token_field,
 };
 pub use figure::{Figure, figure};
+pub use file::{FileField, FolderField, file_field, folder_field};
 pub use font::{FontFamily, FontField, font_field};
 pub use form::{form, form_row, labeled, section};
 pub use game_canvas::{GameCanvas, game_canvas};

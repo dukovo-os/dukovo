@@ -51,6 +51,9 @@ impl ScrollWidget {
     fn track_of(&self, cx: &EventCx<'_>, down: bool) -> Option<(Bar, Rect)> {
         let bounds = Rect::new(Point::default(), cx.size());
         let bar = Some(self.bar(bounds, down)).filter(|bar| bar.limit > 0.0 && !bar.touchpad)?;
+        if self.is_shelf {
+            return None;
+        }
         Some((bar, bar.track(bounds, cx.direction())))
     }
 

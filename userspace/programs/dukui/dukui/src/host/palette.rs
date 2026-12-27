@@ -104,6 +104,11 @@ struct Entry {
     /// The controller buttons that reach it.
     gamepad: Vec<&'static str>,
     available: bool,
+    /// Whether it is one of the values that a control offers.
+    is_value: bool,
+    /// Whether it shows only once the person searches: one of so many
+    /// values that they would hide the commands.
+    waits: bool,
     /// Why it cannot run.
     reason: Option<String>,
     group: Group,
@@ -147,24 +152,28 @@ pub(super) struct Palette {
 }
 
 impl Open {
-    /// Keeps the entries the query matches, the most recently run first in
-    /// the palette, and puts the choice on the first.
+    /// Keeps the entries the query matches and puts the choice on the
+    /// first. In the palette the most recently run come first; of the others
+    /// those whose label begins with the query, then those that have a word
+    /// that does, and of these the commands before the values of controls.
     fn filter(&mut self, recent: &[(&'static str, String)]) {
         let query = self.query.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
         let entries = &self.entries;
         self.shown = (0..entries.len())
             .filter(|&index| words.iter().all(|word| entries[index].haystack.contains(word)))
+            .filter(|&index| !words.is_empty() || !entries[index].waits)
             .collect();
         if self.mode == Mode::Commands {
             let rank = |index: &usize| {
                 let entry = &entries[*index];
-                recent
+                let ran = recent
                     .iter()
                     .position(|(id, label)| *id == entry.id && *label == entry.label)
-                    .unwrap_or(usize::MAX)
+                    .unwrap_or(usize::MAX);
+                (ran, how_far(&entry.haystack, &query), entry.is_value && !words.is_empty())
             };
-            self.shown.sort_by_key(rank);
+            self.shown.sort_by_cached_key(rank);
         }
         self.chosen = 0;
         self.top = 0;
@@ -207,6 +216,35 @@ impl Open {
         self.top = self.top.min(lines.len().saturating_sub(LINES));
         self.visible = lines.into_iter().skip(self.top).take(LINES).collect();
     }
+}
+
+/// How far `haystack`, which begins with the label, is from what the person
+/// typed: 0 where it begins with that, 1 where a word in it does, else 2.
+fn how_far(haystack: &str, query: &str) -> u8 {
+    let query = query.trim();
+    let begins = |(at, _): (usize, &str)| {
+        haystack[..at].chars().next_back().is_none_or(|before| !before.is_alphanumeric())
+    };
+    if haystack.starts_with(query) {
+        0
+    } else if haystack.match_indices(query).any(begins) {
+        1
+    } else {
+        2
+    }
+}
+
+/// The most values of one control that the palette lists before the person
+/// searches, and the most it lists at all: a list of thousands is searched
+/// in the control itself, which has a search made for it.
+const FEW_VALUES: usize = 8;
+const MOST_VALUES: usize = 1_000;
+
+/// One of the values that a control offers, as the palette lists it.
+struct Offered {
+    words: Text,
+    /// Whether it shows only once the person searches.
+    waits: bool,
 }
 
 impl WindowHost {
@@ -572,15 +610,14 @@ impl WindowHost {
     }
 
     /// What a key reaches, and where `mode` is the palette, a command that
-    /// a control holds with a value once for each value the control offers,
-    /// with the words of the value.
+    /// a control holds with a value once for each value the control offers.
     fn listed_reachable<P: Platform>(
         &mut self,
         app: &mut Common<P>,
         view: &Node,
         mode: Mode,
-    ) -> Vec<(Reachable, Option<Text>)> {
-        let mut reachable: Vec<(Reachable, Option<Text>)> = Vec::new();
+    ) -> Vec<(Reachable, Option<Offered>)> {
+        let mut reachable: Vec<(Reachable, Option<Offered>)> = Vec::new();
         for entry in self.reachable(app, view) {
             let values = match (&entry.reached, mode) {
                 (Reached::Act(path, act), Mode::Commands) => node_at(view, path)
@@ -591,15 +628,17 @@ impl WindowHost {
                 reachable.push((entry, None));
                 continue;
             };
-            if values.is_empty() {
+            if values.is_empty() || values.len() > MOST_VALUES {
                 reachable.push((entry, None));
                 continue;
             }
+            let are_many = values.len() > FEW_VALUES;
             for (act, words) in values {
                 let same = held.command.same(&*act.command);
                 let keys = if same { entry.keys.clone() } else { Vec::new() };
                 let reached = Reached::Act(path.clone(), act);
-                reachable.push((Reachable { keys, reached }, Some(words)));
+                let offered = Offered { words, waits: are_many && !same };
+                reachable.push((Reachable { keys, reached }, Some(offered)));
             }
         }
         reachable
@@ -660,7 +699,8 @@ impl WindowHost {
             let env = self.tree.env();
             // One choice of a command reads with that choice, or the
             // entries for its other choices would read the same.
-            let choice = value.or_else(|| command.choice());
+            let (is_value, waits) = (value.is_some(), value.as_ref().is_some_and(|v| v.waits));
+            let choice = value.map(|value| value.words).or_else(|| command.choice());
             let label = step.unwrap_or_else(|| match &choice {
                 Some(choice) => {
                     let name = env
@@ -708,6 +748,8 @@ impl WindowHost {
                 keys,
                 gamepad,
                 available: state.is_available(),
+                is_value,
+                waits,
                 reason,
                 group,
                 reached: Some(reached),

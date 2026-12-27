@@ -79,7 +79,7 @@ pub use event_loop::{Descriptor, EventLoop, Source, Timer, Wait, Waker, Woke};
 pub use global_shortcuts::{Shortcut, Why};
 pub use headless::Headless;
 pub use keys::{Key, KeyEvent, KeyPrints, Modifiers, Named};
-pub use placement::{Area, Edge, Placement};
+pub use placement::{Area, Around, Edge, Placement};
 pub use pointer_lock::{PointerHold, PointerMotion};
 pub use present::{Canvas, Commit, Held, Presenter};
 use shell::{Panel, PanelManner, PanelPlace, ShellEvent, ShellRequest};

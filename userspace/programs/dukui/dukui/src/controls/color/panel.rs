@@ -272,7 +272,9 @@ fn paint_bar(
     let (size, past) = (cx.size(), BAR / 2.0);
     let top = ((size.height - BAR) / 2.0).round();
     let bar = Rect::new(Point::new(-past, top), Size::new(size.width + 2.0 * past, BAR));
-    let outline = RoundedRect::new(bar, BAR / 2.0);
+    // The colors end under the middle of the edge's line, so that none of
+    // them shows outside it at the ends.
+    let outline = RoundedRect::new(bar.inset(0.5), (BAR - 1.0) / 2.0);
     if lets_through {
         painter.clip(&outline, |painter| paint_checks(painter, bar));
     }
@@ -282,8 +284,7 @@ fn paint_bar(
     };
     let way = Gradient::linear(Point::new(from, 0.0), Point::new(to, 0.0), stops);
     painter.fill(&outline, way.interpolate(ColorSpace::Srgb));
-    let edge = RoundedRect::new(bar.inset(0.5), BAR / 2.0);
-    painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(1.0));
+    painter.stroke(&outline, cx.color(Token::Border), &StrokeStyle::new(1.0));
 }
 
 /// What a key does that none of the parts takes.

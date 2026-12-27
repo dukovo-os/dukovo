@@ -20,6 +20,7 @@ use super::ticks::Wall;
 
 use crate::element::{Element, IntoElement, Node};
 use crate::layout::scroll;
+use crate::popover::{Ground, bubble};
 use crate::{Text, TextTable, format};
 
 /// The most rows a table has.
@@ -40,7 +41,7 @@ pub(super) fn content(model: &Model, kind: &ChartKind, wall: Wall) -> Rc<Node> {
         .into_element()
         .max_width(MOST_WIDE)
         .max_height(MOST_HIGH);
-    shown.node
+    bubble(Ground::Sheet, shown.node)
 }
 
 /// The titles and the rows.

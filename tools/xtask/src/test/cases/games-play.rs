@@ -6,7 +6,8 @@
 //! their projects, are on a second one. The computer starts with the kernel
 //! flags *speech* and *reader-log*, so the desktop's screen reader
 //! speaks and logs each thing it says, which the case follows. Alice signs
-//! in at the console as the owner and installs the five bundles.
+//! in at the console as the owner, grows the root, which has no room for
+//! all five, and installs the bundles.
 //!
 //! Each game is then played with the keys, in the same steps
 //! ([`Game`] says what is its own):
@@ -54,6 +55,20 @@ pub(super) const DISKS: &[Disk] = &[
     Disk { fat: GAMES_FILES, ..bundle_files_disk(128 * 1024, LABEL) },
 ];
 
+/// The room after the root the image makes, which is 512 MiB: with it the
+/// root has 1 GiB, for all five games.
+const ROOM_KIB: u64 = 512 * 1024;
+
+/// The disks for all five games, whose root grows.
+const ROOMY: &[Disk] = &[
+    Disk {
+        label: image::ROOT_LABEL,
+        kib: ROOM_KIB,
+        ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
+    },
+    Disk { fat: GAMES_FILES, ..bundle_files_disk(128 * 1024, LABEL) },
+];
+
 /// The machine's graphics card with its tablet, as the desktop's other
 /// tests have it, and the sound card readerd plays on.
 pub(super) const MACHINE: &[&str] = &[
@@ -83,7 +98,7 @@ pub const CASE: Case = Case {
     cpu_model: None,
     qemu: MACHINE,
     script: games_play,
-    disks: DISKS,
+    disks: ROOMY,
     second: None,
 };
 
@@ -285,6 +300,15 @@ pub(super) fn installs<'a>(
     Ok(())
 }
 
+/// Dukovo's root takes the room after it.
+fn grows_root(vm: &mut Vm) -> Result<(), String> {
+    unlock(vm)?;
+    answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
+    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 1 GiB."])?;
+    answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
+    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])
+}
+
 /// A game that opens on its field, which waits for the first key.
 fn waits(vm: &mut Vm) -> Result<(), String> {
     shown(vm, "a game that waits", playing)
@@ -359,6 +383,7 @@ fn played(vm: &mut Vm, game: &Game) -> Result<(), String> {
 
 fn games_play(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
+    grows_root(vm)?;
     installs(vm, GAMES.map(|(id, _)| id))?;
     // readerd speaks from here on, for the desktop's reader as for the
     // console's.

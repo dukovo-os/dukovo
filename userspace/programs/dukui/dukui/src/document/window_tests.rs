@@ -563,6 +563,20 @@ fn the_file_menu_has_what_documents_are_done_with() {
 }
 
 #[test]
+fn the_file_menu_opens_the_earlier_versions() {
+    let mut app = TestApp::new(App::new("org.example.letters").documents(Menued));
+    let _trip = app.open_document("Trip.letter", "Dear lake");
+    app.click(Role::TextField, "Letter");
+    write(&mut app, "!");
+    app.advance(PAUSE);
+    app.click(Role::MenuItem, "File");
+    app.settle();
+    app.click(Role::MenuItem, "Revert to…");
+    app.settle();
+    button(&mut app, "Older");
+}
+
+#[test]
 fn a_document_prints_on_the_paper_chosen_in_settings() {
     let mut app = TestApp::new(app());
     app.choose_paper(file_work::apps::Paper::A4);

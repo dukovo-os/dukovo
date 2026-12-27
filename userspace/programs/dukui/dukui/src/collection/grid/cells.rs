@@ -245,6 +245,9 @@ impl AnyWidget for CellWidget {
         cx.item(painter, state, cx.bounds());
         if cx.len() > 0 {
             painter.opacity(self.kind.apart.opacity(), |painter| {
+                // What is drawn again holds no shadow, which the grid may
+                // have drawn before its items.
+                cx.cast_shadow(0, painter);
                 cx.repeat_child_of_item(0, selected, painter);
             });
         }

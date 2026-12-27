@@ -22,6 +22,7 @@
 //! leaves from the parent it was in.
 
 use std::any::TypeId;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::rc::Rc;
@@ -93,6 +94,9 @@ pub(crate) struct Retained {
     pub(crate) motion: Option<Box<NodeMotion>>,
     /// What its last paint drew, where it was one that keeps it.
     pub(crate) drawing: Drawing,
+    /// Whether this paint drew its shadow before it, under what stands
+    /// beside it.
+    pub(crate) has_cast: Cell<bool>,
     /// What the reader was told of its words, while it is `.live(..)`.
     pub(crate) live: Option<Box<Live>>,
 }
@@ -124,6 +128,7 @@ impl Retained {
             laid: Laid::default(),
             motion: None,
             drawing: Drawing::default(),
+            has_cast: Cell::new(false),
         }
     }
 

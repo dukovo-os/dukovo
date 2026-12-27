@@ -201,6 +201,11 @@ impl Desk {
                     DeskCommand::Work(WorkCommand::Started(start, done))
                 });
             }
+            WorkCommand::Starts(Starts::Show(path)) => {
+                if let Some(atlas) = WorkCommand::atlas(&Does::OpenItsFolder, &[path]) {
+                    self.work_command(atlas, cx);
+                }
+            }
             WorkCommand::Started(start, done) => {
                 if let Err(why) = done {
                     self.history.failed(&launcher_of(&start.with));

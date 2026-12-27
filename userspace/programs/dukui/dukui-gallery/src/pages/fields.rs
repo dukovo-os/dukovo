@@ -31,6 +31,8 @@ pub struct Fields {
     ink: Color,
     font: FontFamily,
     points: u32,
+    picture: Option<FileRef>,
+    folder: Option<FileRef>,
 }
 
 impl Default for Fields {
@@ -56,6 +58,8 @@ impl Default for Fields {
             ink: Color::rgb8(0x5c, 0x8f, 0xcb),
             font: FontFamily::mono(),
             points: 13,
+            picture: None,
+            folder: None,
         }
     }
 }
@@ -132,6 +136,15 @@ pub enum FieldsCommand {
     Points(u32),
     /// Shows an unavailable font.
     LockedFont(FontFamily),
+    /// Sets the picture.
+    #[command(internal)]
+    Picture(Option<FileRef>),
+    /// Shows an unavailable picture.
+    #[command(internal)]
+    LockedPicture(Option<FileRef>),
+    /// Sets the folder to save in.
+    #[command(internal)]
+    SaveIn(Option<FileRef>),
 }
 
 impl Component for Fields {
@@ -280,6 +293,21 @@ impl Component for Fields {
                     .size(self.points, FieldsCommand::Points),
                 font_field(&self.font, FieldsCommand::LockedFont),
             ),
+            beside(
+                t!("caption-file"),
+                file_field(self.picture.clone(), FieldsCommand::Picture)
+                    .kinds([FileKind::Image])
+                    .clearable()
+                    .accessible_name(t!("fields-photo")),
+                file_field(self.picture.clone(), FieldsCommand::LockedPicture)
+                    .unavailable(Some(t!("unavailable-reason")))
+                    .accessible_name(t!("fields-photo")),
+            ),
+            shown(
+                t!("caption-folder"),
+                folder_field(self.folder.clone(), FieldsCommand::SaveIn)
+                    .accessible_name(t!("fields-saved-in")),
+            ),
             shown(
                 t!("caption-read-only"),
                 text_editor(&self.terms, FieldsCommand::Notes)
@@ -312,6 +340,8 @@ impl Component for Fields {
             FieldsCommand::Ink(ink) => self.ink = ink,
             FieldsCommand::Font(font) => self.font = font,
             FieldsCommand::Points(points) => self.points = points,
+            FieldsCommand::Picture(picture) => self.picture = picture,
+            FieldsCommand::SaveIn(folder) => self.folder = folder,
             FieldsCommand::Locked(_)
             | FieldsCommand::LockedNumber(_)
             | FieldsCommand::LockedKeys(_)
@@ -322,7 +352,8 @@ impl Component for Fields {
             | FieldsCommand::LockedNotes(_)
             | FieldsCommand::LockedKey(_)
             | FieldsCommand::LockedInk(_)
-            | FieldsCommand::LockedFont(_) => {}
+            | FieldsCommand::LockedFont(_)
+            | FieldsCommand::LockedPicture(_) => {}
         }
     }
 

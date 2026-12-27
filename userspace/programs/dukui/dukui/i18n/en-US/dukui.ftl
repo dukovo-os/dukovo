@@ -139,8 +139,14 @@ dukui-palette-search = Search commands
 dukui-palette-placeholder = Type a command
 dukui-palette-none = No command matches.
 dukui-palette-unavailable = This command cannot run right now.
-dukui-pager-place = Page { $page } of { $count }
 dukui-palette-choice = { $name }: { $choice }
+
+# A pager and a shelf (section 11.6): the page shown, and the buttons that
+# turn to the one before and the next.
+
+dukui-pager-place = Page { $page } of { $count }
+dukui-turn-back = Previous
+dukui-turn-on = Next
 
 # The window that lists every shortcut (section 9.6).
 
@@ -1011,6 +1017,9 @@ dukui-notice-restore = Restore Windows
 
 # { $site } is the host of a web address, such as "example.org".
 dukui-link-no-app = No app on this computer opens links to { $site }.
+
+# { $name } is the name of a file or a folder, and { $reason } a sentence.
+dukui-show-in-folder-failed = “{ $name }” cannot be shown in its folder. { $reason }
 dukui-notice-not-now = Not Now
 dukui-notice-updated = { $app } was updated. Restart to use the new version.
 dukui-notice-restart = Restart
@@ -2118,6 +2127,20 @@ dukui-rich-table = { $rows } rows, { $columns } columns
 # stands in its place when it was pressed.
 dukui-rich-load-pictures = Load Pictures from the Web
 dukui-rich-pictures-unavailable = Pictures from the web can't be shown yet.
+
+# A field that holds a file or a folder. "Choose…" opens the system's
+# chooser. What is missing is a file that a document or a setting names.
+dukui-file-field-choose = Choose…
+dukui-file-field-clear = Clear
+dukui-file-field-none = No file chosen
+dukui-file-field-no-folder = No folder chosen
+dukui-file-field-gone = { $name } (missing)
+dukui-file-field-gone-why = There is nothing by this name there any more.
+# Why what the person dropped on the field does not go in it.
+dukui-file-field-only-one = Only one can go here.
+dukui-file-field-only-file = Only a file can go here, not a folder.
+dukui-file-field-only-folder = Only a folder can go here.
+dukui-file-field-other-kind = { $name } is of a kind that does not go here.
 
 # The chooser of a color: its field and its bars, the box with the code and
 # the swatches.

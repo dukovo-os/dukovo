@@ -13,7 +13,8 @@
 //! blocking pool, as the program that holds the clipboard may be slow;
 //! the text comes back to the widget that asked as `Event::Pasted` in a
 //! later turn, or nothing does when it no longer shows. A middle press
-//! on a text control reads the primary selection the same way.
+//! on a text control reads the primary selection the same way, and a field
+//! that shows a file has it looked at there.
 
 use std::mem;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -24,6 +25,8 @@ use super::{Common, WindowHost};
 use crate::Priority;
 use crate::access::{Action, Politeness};
 use crate::clipboard::{self, ClipboardData, DataKind, PasteError, Reading};
+use crate::controls::file::Found;
+use crate::file::FileRef;
 use crate::inspector::record::SystemValue;
 use crate::key::ElementKey;
 use crate::log;
@@ -38,6 +41,14 @@ pub(super) struct Paste {
     serial: u64,
     /// Where the blocking pool hands back what it read.
     read: Receiver<Result<ClipboardData, PasteError>>,
+}
+
+/// A file being looked at, for the widget that shows it.
+#[derive(Debug)]
+pub(super) struct Look {
+    serial: u64,
+    file: FileRef,
+    found: Receiver<Found>,
 }
 
 /// A page stack that showed another page (`Effect::FocusPage`).
@@ -73,6 +84,11 @@ impl WindowHost {
                 }
                 Effect::ColorUsed(_) => {}
                 Effect::PickColor => self.color_asked = Some(serial),
+                Effect::Choose(ask) => {
+                    app.runtime.choose_for_control(self.root, serial, ask);
+                    self.show_view(app);
+                }
+                Effect::LookAt(file) => self.look_at(app, serial, file),
                 Effect::PrimarySelection(text) => Self::offer_primary(app, text),
                 Effect::Announce(text, politeness) => {
                     let words = self.tree.env().text(&text);
@@ -240,6 +256,60 @@ impl WindowHost {
         self.send(app, &dispatched.sent);
         self.carry_out_effects(app);
         true
+    }
+
+    /// Looks at `file` on the blocking pool, as its disk may be slow or gone,
+    /// for the widget with the `serial`.
+    fn look_at<P: Platform>(&mut self, app: &mut Common<P>, serial: u64, file: FileRef) {
+        let (answer, found) = mpsc::channel();
+        let (waker, looked_at) = (app.event_loop.waker(), file.clone());
+        let job = move || {
+            // A window that closed meanwhile has no one to hear it.
+            let _ = answer.send(Found::of(&looked_at));
+            waker.wake();
+        };
+        pool::pools().blocking.push(
+            Priority::UserInitiated,
+            BlockingKind::App,
+            false,
+            Box::new(job),
+        );
+        self.looks.push(Look { serial, file, found });
+    }
+
+    /// Tells each widget what was found of its file since the last turn.
+    pub(super) fn deliver_looks<P: Platform>(&mut self, app: &mut Common<P>) {
+        let mut sent = Vec::new();
+        for look in mem::take(&mut self.looks) {
+            match look.found.try_recv() {
+                Err(TryRecvError::Empty) => self.looks.push(look),
+                // The pool drops a job only when the app ends.
+                Err(TryRecvError::Disconnected) => {}
+                Ok(found) => {
+                    // The disk may answer before the widget was ever laid out.
+                    self.lay_out(app);
+                    let event = crate::controls::file::looked(look.file, found);
+                    sent.extend(self.tree.deliver_to_serial(look.serial, &event).sent);
+                }
+            }
+        }
+        self.send(app, &sent);
+        self.carry_out_effects(app);
+    }
+
+    /// Hands each control the file that the person chose for it.
+    pub(super) fn deliver_chosen<P: Platform>(&mut self, app: &mut Common<P>) {
+        for (serial, file) in app.runtime.take_chosen(self.root) {
+            let event = crate::controls::file::chosen(file);
+            let dispatched = self.tree.deliver_to_serial(serial, &event);
+            self.send(app, &dispatched.sent);
+            self.carry_out_effects(app);
+        }
+    }
+
+    /// How many files are still being looked at.
+    pub(super) fn looks_left(&self) -> usize {
+        self.looks.len()
     }
 
     /// How many pastes are still being read.

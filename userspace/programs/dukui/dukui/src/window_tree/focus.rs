@@ -10,7 +10,9 @@
 //! right, and reading starts there too. A widget that is a group (a
 //! toolbar, a list, tabs, a radio group) is one stop: Tab lands on the
 //! item last focused in it, else its first, and the arrows move among its
-//! items.
+//! items. What takes the focus inside that item, as the button on a card
+//! that is a button itself, is a stop after it: the arrows go from item to
+//! item, and Tab goes into one.
 //!
 //! The focus is held by path and by the serial of its node, which a node
 //! keeps from view to view while it matches (`reconcile`). After each view
@@ -363,7 +365,8 @@ impl WindowTree {
                 chooses =
                     node_at(root, &group).is_some_and(|node| focusable(node) == Focus::Chooser);
                 let items = items_of(root, &group);
-                let at = items.iter().position(|item| *item == focused)?;
+                // From what an item holds, the arrows go on from the item.
+                let at = items.iter().position(|item| focused.starts_with(item))?;
                 let forward = step == Step::Forward;
                 let next = if forward { at.checked_add(1) } else { at.checked_sub(1) }?;
                 items.get(next)?.clone()
@@ -555,7 +558,12 @@ impl WindowTree {
         let mut node = root;
         for (depth, &index) in path.iter().enumerate() {
             let remembers = node.state.as_ref().is_some_and(|widget| widget.remembers_focus());
-            if focusable(node).is_group() || remembers {
+            if focusable(node).is_group() {
+                // The item, also where the focus is on something inside it.
+                let item = items_of(root, &path[..depth]).into_iter().find(|i| path.starts_with(i));
+                let end = item.map_or(path.len(), |item| item.len());
+                self.focus.remembered.insert(node.serial, path[depth..end].to_vec());
+            } else if remembers {
                 self.focus.remembered.insert(node.serial, path[depth..].to_vec());
             }
             let Some(child) = node.children.get(index) else { break };
@@ -742,15 +750,27 @@ fn gather(
                 Focus::Chooser => chosen.cloned().or(kept),
                 _ => kept.or_else(|| chosen.cloned()),
             };
-            if let Some(first) = landing.or_else(|| items.first().cloned()) {
-                let landing = path.iter().chain(&first).copied().collect();
-                stops.push(Stop { whole: path.clone(), landing });
+            let Some(item) = landing.or_else(|| items.first().cloned()) else { return };
+            let landing: Vec<usize> = path.iter().chain(&item).copied().collect();
+            stops.push(Stop { whole: path.clone(), landing: landing.clone() });
+            if let Some(held) = node_at(node, &item) {
+                gather_in(held, &mut landing.clone(), remembered, stops);
             }
             return;
         }
         Focus::None if node.modifiers.still => return,
         Focus::None => {}
     }
+    gather_in(node, path, remembered, stops);
+}
+
+/// Adds the stops inside `node`, which is at `path`, to `stops`.
+fn gather_in(
+    node: &Retained,
+    path: &mut Vec<usize>,
+    remembered: &HashMap<u64, Vec<usize>>,
+    stops: &mut Vec<Stop>,
+) {
     for (index, child) in node.children.iter().enumerate().skip(covered_to(node)) {
         path.push(index);
         gather(child, path, remembered, stops);

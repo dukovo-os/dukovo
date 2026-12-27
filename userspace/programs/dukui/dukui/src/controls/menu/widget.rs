@@ -51,6 +51,7 @@ use crate::widget::{
     LayoutCx, PaintCx, PointerPhase, PopupEvent, Surface, SurfaceKind, UpdateCx,
 };
 use crate::window_tree::env::Direction;
+use crate::window_tree::floating::paint_shadow;
 
 /// How high an item is.
 const ROW: f64 = 25.0;
@@ -359,6 +360,7 @@ impl AnyWidget for MenuWidget {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let radius = cx.token_size("corner.menu");
+        paint_shadow(cx, painter, bounds, radius);
         painter.fill(&RoundedRect::new(bounds, radius), cx.color(Token::Pane));
         let rolls = self.kind.link.rolls();
         if rolls.has_more(false) || rolls.has_more(true) {

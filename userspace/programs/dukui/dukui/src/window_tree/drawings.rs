@@ -104,6 +104,7 @@ pub(crate) fn paint_or_repeat(
     if let Some(last) = last.as_deref().filter(|last| as_it_was(last))
         && painter.draw_again(&last.drawn, corner)
     {
+        node.has_cast.set(false);
         walk.passed(node.place);
         return;
     }

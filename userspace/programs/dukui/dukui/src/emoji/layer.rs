@@ -30,6 +30,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
     UpdateCx,
 };
+use crate::window_tree::floating::paint_shadow;
 
 /// How wide and tall a cell is, in logical pixels.
 const CELL: f64 = 38.0;
@@ -196,6 +197,7 @@ impl AnyWidget for PieceWidget {
                 cx.paint_children(painter);
             }
             Piece::Panel(_) => {
+                paint_shadow(cx, painter, bounds, RADIUS);
                 painter.fill(&RoundedRect::new(bounds, RADIUS), cx.color(Token::Area));
                 painter.stroke(
                     &RoundedRect::new(bounds.inset(0.5), RADIUS),

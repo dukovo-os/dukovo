@@ -150,6 +150,7 @@ fn an_app_names_only_what_is_in_its_hands() {
         let all = || files(&["/documents/2/a.txt", path]);
         let offer = Offer { files: vec![Offered::At(path.into())], change: true };
         for ask in [
+            apps::Ask::Show { file: path.into() },
             apps::Ask::Again { files: all() },
             apps::Ask::Open { files: all() },
             apps::Ask::Offer(offer),
@@ -489,6 +490,33 @@ fn an_app_opens_its_files_with_others_by_the_desktop() {
     let many = vec!["/documents/2/a.txt".to_owned(); OPEN_AT_ONCE + 1];
     world.asks_app(DRAW, 3, apps::Ask::Open { files: many });
     assert_eq!(world.told_app(DRAW, 3), refused(Not::TooMany));
+}
+
+#[test]
+fn an_app_has_a_file_of_its_own_shown_in_the_folder_it_is_in() {
+    let mut world = world();
+    let shows = |file: &str| apps::Ask::Show { file: file.into() };
+    world.asks_app(DRAW, 1, shows("/documents/2/a.txt"));
+    assert_eq!(world.told_app(DRAW, 1), refused(Not::NoDesktop));
+    world.has_desktop();
+    // One it may only read, one in a folder it has, and that folder.
+    let its = ["/documents/2/a.txt", "/documents/1/work/x.sh", "/documents/1/work"];
+    for (id, (file, name)) in (2..).zip(its.into_iter().zip(["a.txt", "work/x.sh", "work"])) {
+        world.asks_app(DRAW, id, shows(file));
+        assert_eq!(world.told_app(DRAW, id), [apps::Answer::Ok], "and no word of where it is");
+        assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Show(home(name))]);
+    }
+    // A copy is in no folder of the person's, but in docd's own.
+    let copy = Entry { copy: true, ..entry(("copy.png", false, true)) };
+    let hands = &world.service.apps.common.hands;
+    assert_eq!(hands.hand(&app("org.play", 72).key, None, vec![copy]), Some(vec![2]));
+    world.asks_app(PLAY, 1, shows("/documents/2/copy.png"));
+    assert_eq!(world.told_app(PLAY, 1), refused(Not::NotAllowed));
+    // A program outside a sandbox names a path.
+    world.asks_app(DESKTOP, 2, shows("/users/dana/b.txt"));
+    assert_eq!(world.told_app(DESKTOP, 2), [apps::Answer::Ok]);
+    assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Show("/users/dana/b.txt".into())]);
+    assert_eq!(world.does, []);
 }
 
 #[test]

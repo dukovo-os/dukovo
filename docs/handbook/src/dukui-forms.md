@@ -31,6 +31,7 @@ component or model.
 | `shortcut_field(shortcut, ..)` | The keys of something, set by pressing them |
 | `color_well(color, ..)` | A color, from the chooser that it opens |
 | `font_field(&family, ..)` | A font, from a list in which each is written in itself |
+| `file_field(file, ..)`, `folder_field(folder, ..)` | A file or a folder that the person chose, from the system's chooser |
 | `calendar(date, ..)` | A day; `.marked(days)` marks some, `.tiles()` fills a page with them |
 | `text_field`, `text_area` | Text |
 | `password_field` | A password |
@@ -119,6 +120,31 @@ text in it shows in the system's font. Give the name to `TextStyle::font`.
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/choosers.rs:font_field}}
 ```
+
+## Files and folders
+
+A `file_field` shows the icon and the name of a file with a button after it, and a `folder_field`
+those of a folder. The button opens the system's chooser, and a file dropped on the field goes the
+same way: your command gets it once, as an `Option<FileRef>`, and with it the right to read that
+file and no other. A cancel sends nothing. `.kinds(..)` says which files the chooser offers, and a
+drop of another kind is refused with a sentence under the field. `.clearable()` lets the person
+take the file away, and the command then holds `None`. The whole path is in the tip and is read
+out. A file that is gone since keeps its name in the field, which says that it is missing.
+
+A `FileRef` is no argument that another program or an AI client can give, so mark the command
+`internal`. An internal command has no label, so `.accessible_name(..)` names the field, in the
+form as for a screen reader. Nor is `command_state` asked about it: while the field cannot be
+used, say why with `.unavailable(Some(reason))`, which dims it and takes the focus and drops from
+it.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/paths.rs:file_field}}
+```
+
+A test answers the chooser with `TestApp::answer_file_chooser`, cancels it with
+`cancel_file_chooser`, and drops files with `drop_files`. For a file that is chosen once and not
+kept in a form, such as one to open, use `cx.choose_file`
+([Files](dukui-files.md)).
 
 ## Passwords
 

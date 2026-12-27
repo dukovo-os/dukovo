@@ -61,6 +61,10 @@ ending and gets no dot at its start. What the app has open goes on at the new
 place. Such a move is a job like any other: it is in the list if it takes long,
 and the person can undo it.
 
+An app may have a file or folder in its hands shown to the person in the folder
+around it. docd has the desktop open Atlas there, and tells the app neither where
+that is nor what else is in it.
+
 Files on their way from one program to another, by a drag or the clipboard, go
 by a ticket: a word that nobody can guess, good for one use within 30 seconds
 (ADR 1227).

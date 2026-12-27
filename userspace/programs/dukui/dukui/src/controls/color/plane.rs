@@ -198,7 +198,9 @@ impl AnyWidget for PlaneWidget {
         } else {
             (bounds.left(), bounds.right())
         };
-        let outline = RoundedRect::new(bounds, CORNER);
+        // The colors end under the middle of the edge's line, so that none
+        // of them shows outside it at the corners.
+        let outline = RoundedRect::new(bounds.inset(0.5), CORNER - 0.5);
         let white = Color::rgb8(255, 255, 255);
         let across = Gradient::linear(
             Point::new(start, 0.0),
@@ -214,11 +216,7 @@ impl AnyWidget for PlaneWidget {
         painter.fill(&outline, across.interpolate(ColorSpace::Srgb));
         painter.fill(&outline, down.interpolate(ColorSpace::Srgb));
         let line = if cx.high_contrast() { Token::Text } else { Token::Border };
-        painter.stroke(
-            &RoundedRect::new(bounds.inset(0.5), CORNER),
-            cx.color(line),
-            &StrokeStyle::new(1.0),
-        );
+        painter.stroke(&outline, cx.color(line), &StrokeStyle::new(1.0));
         let ring = Point::new(
             start + (end - start) * self.shade.saturation,
             bounds.bottom() - bounds.height() * self.shade.brightness,

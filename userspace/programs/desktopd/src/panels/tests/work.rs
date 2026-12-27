@@ -46,3 +46,13 @@ fn an_app_that_cannot_be_started_with_a_file_says_why() {
     stage.app.window(2);
     stage.app.find_containing(Role::Label, "Meander could not be started");
 }
+
+#[test]
+fn a_file_is_shown_in_its_folder_by_atlas() {
+    let mut stage = Stage::new(&[]);
+    starts(&mut stage, Starts::Show("/users/dana/lake.jpg".into()));
+    stage.app.settle();
+    // There is no Atlas where the tests run.
+    stage.app.window(2);
+    stage.app.find_containing(Role::Label, "Atlas could not be started");
+}

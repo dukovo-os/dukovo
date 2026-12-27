@@ -11,10 +11,14 @@
 //! takes the popup's grab away when the person presses in another
 //! program ([`Event::Dismissed`]). A grab names the press or key that
 //! opened the popup: the last one the app's windows were sent, which the
-//! window server refuses when it is not the latest. A popup with no grab
-//! that takes no pointer has an empty input region, so the pointer goes
-//! through it; one that takes the pointer (a hover card) keeps the whole
-//! surface as its region.
+//! window server refuses when it is not the latest.
+//!
+//! A popup's surface is larger than the popup by the room its shadow falls
+//! in ([`Placement::around`]). Its window geometry leaves that room out, so
+//! the window server places the popup itself, and so does its input region,
+//! so a press on the shadow goes to what is behind. A popup with no grab
+//! that takes no pointer has an empty input region, and the pointer goes
+//! through all of it.
 
 use wayland_client::protocol::wl_surface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
@@ -24,7 +28,7 @@ use super::Told;
 use super::access::not_sent;
 use super::present::Configures;
 use super::window::{Shell, refused, signed};
-use crate::{Area, Edge, Event, Placement, PlatformError, Size, WindowId, WindowState};
+use crate::{Area, Around, Edge, Event, Placement, PlatformError, Size, WindowId, WindowState};
 
 /// The version of `xdg_wm_base` whose positioner is reactive and whose
 /// popups can be placed again.
@@ -76,7 +80,45 @@ fn adjustment_of(placement: &Placement) -> xdg_positioner::ConstraintAdjustment 
     adjust
 }
 
+/// How many points the popup of `placement` lies within its surface: from
+/// the surface's left and its top.
+fn inset(around: Around) -> (f64, f64) {
+    (f64::from(around.left), f64::from(around.top))
+}
+
 impl Told {
+    /// `at`, from the corner of the surface of `window`, from the corner of
+    /// the window itself, which a popup's shadow is around.
+    pub(super) fn within(&self, window: Option<WindowId>, at: (f64, f64)) -> (f64, f64) {
+        let window = window.and_then(|window| self.windows.get(&window));
+        let (left, top) = window.map_or_default(|window| inset(window.around));
+        (at.0 - left, at.1 - top)
+    }
+
+    /// Tells the window server which part of the popup's `surface`, whose
+    /// xdg surface is `role`, is the popup that `placement` places, and
+    /// where it `takes` the pointer. It holds from the next commit.
+    fn bound(
+        &self,
+        (surface, role): (&wl_surface::WlSurface, &xdg_surface::XdgSurface),
+        placement: &Placement,
+        takes: bool,
+        handle: &QueueHandle<Told>,
+    ) {
+        let (left, top) = (signed(placement.around.left), signed(placement.around.top));
+        let width = signed(placement.size.width.max(1));
+        let height = signed(placement.size.height.max(1));
+        role.set_window_geometry(left, top, width, height);
+        if let Some(compositor) = &self.compositor {
+            let region = compositor.create_region(handle, ());
+            if takes {
+                region.add(left, top, width, height);
+            }
+            surface.set_input_region(Some(&region));
+            region.destroy();
+        }
+    }
+
     /// A positioner that says `placement`.
     fn positioner(
         &self,
@@ -129,18 +171,12 @@ impl Told {
         if let Some(panel) = parent.panel() {
             panel.get_popup(&popup.id()).map_err(not_sent)?;
         }
-        match (grab, self.seat.as_ref(), self.pressed) {
-            (true, Some(seat), Some(serial)) => popup.grab(seat, serial),
-            (true, ..) => {}
-            (false, ..) if pointer => {}
-            (false, ..) => {
-                if let Some(compositor) = &self.compositor {
-                    let region = compositor.create_region(handle, ());
-                    surface.set_input_region(Some(&region));
-                    region.destroy();
-                }
-            }
+        if grab
+            && let (Some(seat), Some(serial)) = (self.seat.as_ref(), self.pressed)
+        {
+            popup.grab(seat, serial);
         }
+        self.bound((surface, role), placement, grab || pointer, handle);
         Ok(popup)
     }
 
@@ -152,17 +188,27 @@ impl Told {
         handle: &QueueHandle<Told>,
     ) -> Result<(), PlatformError> {
         let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
-        let Shell::Popup { popup, .. } = &window.shell else {
+        let (Shell::Popup { popup, takes, .. }, Configures::Xdg(role)) =
+            (&window.shell, &window.role)
+        else {
             return Err(refused("only a popup is placed"));
         };
         if popup.version() < REPOSITIONS {
             return Err(PlatformError::Lacks("a popup's new place"));
         }
-        let popup = popup.clone();
+        let (popup, takes) = (popup.clone(), *takes);
+        // The render thread commits nothing while these are said.
+        let turn = window.turn.clone();
+        let turn = turn.take();
+        self.bound((&window.surface, role), placement, takes, handle);
+        drop(turn);
         let positioner = self.positioner(placement, handle)?;
         self.repositions = self.repositions.wrapping_add(1);
         popup.reposition(&positioner, self.repositions);
         positioner.destroy();
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.around = placement.around;
+        }
         Ok(())
     }
 }
@@ -205,6 +251,12 @@ mod tests {
         assert_eq!(anchor_of(Edge::BottomLeft), Anchor::BottomLeft);
         assert_eq!(gravity_of(Edge::BottomRight), Gravity::BottomRight);
         assert_eq!(gravity_of(Edge::Top), Gravity::Top);
+    }
+
+    #[test]
+    fn a_popup_is_told_of_the_pointer_from_its_own_corner() {
+        assert_eq!(inset(Around { left: 44, top: 28, right: 44, bottom: 56 }), (44.0, 28.0));
+        assert_eq!(inset(Around::default()), (0.0, 0.0));
     }
 
     #[test]

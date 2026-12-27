@@ -50,7 +50,7 @@ use crate::part::Part;
 use crate::permission::PermissionCall;
 use crate::print::PrintOutcome;
 use crate::rng::Rng;
-use crate::runtime::{Ask, PrintAsk};
+use crate::runtime::{Ask, By, PrintAsk};
 use crate::sign_in::SignInCall;
 use crate::stored::{self, StoredFile, Turn};
 use crate::task::{Handing, Inbox, MadeIn, Progress, Sender, Spawning, TaskRecord};
@@ -286,10 +286,12 @@ pub(crate) enum UiCall {
     Picture(ElementKey, picture::Take),
     Announce(Text),
     PickEmoji(Pick),
-    Choose(Box<Ask>),
+    Choose(Box<Ask>, By),
     Chosen(Vec<FileRef>, Option<PathBuf>),
     Print(Box<PrintAsk>),
     PrintDone(PrintOutcome),
+    /// Atlas shows this file in the folder around it.
+    ShowInFolder(FileRef),
     Bar(BarAsk),
     Window(WindowCall),
 }
@@ -306,10 +308,11 @@ impl UiCall {
             | UiCall::ShowMenu(name, _)
             | UiCall::Picture(name, _) => Some(name),
             UiCall::Announce(_)
-            | UiCall::Choose(_)
+            | UiCall::Choose(..)
             | UiCall::Chosen(..)
             | UiCall::Print(_)
             | UiCall::PrintDone(_)
+            | UiCall::ShowInFolder(_)
             | UiCall::PickEmoji(_)
             | UiCall::Bar(_)
             | UiCall::Window(_) => None,
@@ -1367,6 +1370,7 @@ mod administrator;
 mod chooser;
 pub(crate) mod picture;
 mod print;
+mod showing;
 #[cfg(test)]
 mod tests;
 

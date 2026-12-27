@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use dukui_platform::Around;
 use dukui_platform::shell::{Backdrop, Layer, PanelKeyboard};
 
 use super::*;
@@ -34,6 +35,7 @@ fn asked(anchor: Area) -> Placement {
         offset: (3, 4),
         flip: true,
         slide: true,
+        around: Around::default(),
     }
 }
 

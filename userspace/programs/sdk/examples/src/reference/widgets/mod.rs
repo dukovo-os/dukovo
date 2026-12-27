@@ -14,6 +14,7 @@ mod form;
 mod guide;
 mod looks;
 mod navigation;
+mod paths;
 mod people;
 mod stay;
 mod text;

@@ -49,6 +49,10 @@ const ROOM: f64 = 4.0;
 /// How far the popover is from the well.
 const GAP: f64 = 2.0;
 
+/// The most colors that wait for the app's answer: a drag sends one with
+/// each move, and an app that takes none of them answers none.
+const MOST_SENT: usize = 16;
+
 /// The element a color well makes.
 #[derive(Clone)]
 pub(super) struct WellKind {
@@ -88,6 +92,9 @@ struct WellWidget {
     touch: Touch,
     used: Rc<UsedColors>,
     open: Option<Open>,
+    /// The colors sent that the app has not answered yet, the last
+    /// [`MOST_SENT`] of them.
+    sent: Vec<Color>,
     /// Changes whenever the popover's content does.
     version: u64,
     /// The swatches and the ground, as the scheme of its region has them.
@@ -98,7 +105,9 @@ struct WellWidget {
 
 /// The popover while it is open.
 struct Open {
-    /// The color there was as it opened.
+    /// The color there was as it opened, or the one that the app set by
+    /// itself since: Escape takes back what the person did here, and not
+    /// what came from elsewhere.
     before: Color,
     shade: Shade,
     /// The text of the box, which is the color's code while nothing else is
@@ -121,6 +130,7 @@ impl WellWidget {
             touch: Touch::default(),
             used: Rc::clone(&env.used_colors),
             open: None,
+            sent: Vec::new(),
             version: 0,
             swatches: Vec::new(),
             ground: None,
@@ -173,15 +183,33 @@ impl WellWidget {
             return;
         }
         self.color = color;
+        if self.sent.len() == MOST_SENT {
+            self.sent.remove(0);
+        }
+        self.sent.push(color);
         cx.send_edit((self.kind.send)(color));
         cx.repaint();
         cx.accessibility_changed();
     }
 
-    /// Takes `color` from a part that gives a whole one: its alpha only
-    /// where the person can see and change that.
+    /// Whether the app has `color` from this well: it is one of those sent,
+    /// or the app made another of it while one was on its way.
+    fn is_answer(&mut self, color: Color) -> bool {
+        let answers = !self.sent.is_empty();
+        let answered = self.sent.iter().position(|sent| *sent == color).unwrap_or(0);
+        self.sent.drain(..(answered + 1).min(self.sent.len()));
+        answers
+    }
+
+    /// `color` as the person may choose it: it lets something through only
+    /// where they can see and change that.
+    fn allowed(&self, color: Color) -> Color {
+        if self.kind.has_alpha { color } else { color.with_alpha(1.0) }
+    }
+
+    /// Takes `color` from a part that gives a whole one.
     fn choose(&mut self, cx: &mut EventCx<'_>, color: Color) {
-        let color = if self.kind.has_alpha { color } else { color.with_alpha(1.0) };
+        let color = self.allowed(color);
         if let Some(open) = &mut self.open {
             open.shade = open.shade.following(color);
         }
@@ -193,7 +221,7 @@ impl WellWidget {
         let Some(open) = &mut self.open else { return };
         change(&mut open.shade);
         let color = open.shade.color();
-        self.send(cx, color);
+        self.send(cx, self.allowed(color));
         self.write_code();
     }
 
@@ -305,6 +333,7 @@ impl AnyWidget for WellWidget {
         let Some(kind) = element.downcast_ref::<WellKind>() else { return };
         let shown = Shown::of(cx.env, &kind.shown);
         let recolored = kind.color != self.color;
+        let is_set = kind.color != self.kind.color;
         let changed = recolored
             || shown.available != self.shown.available
             || shown.reason != self.shown.reason
@@ -318,14 +347,18 @@ impl AnyWidget for WellWidget {
         if !self.shown.available && self.open.take().is_some() {
             cx.relayout();
         }
+        let answers = !is_set || self.is_answer(kind.color);
         if recolored {
             self.color = kind.color;
             if let Some(open) = &mut self.open {
                 open.shade = open.shade.following(kind.color);
+                if !answers {
+                    open.before = kind.color;
+                }
             }
             self.write_code();
         }
-        if recolored || other_parts {
+        if changed || other_parts {
             self.describe();
             cx.relayout();
         }
@@ -418,7 +451,12 @@ impl AnyWidget for WellWidget {
             }
             Event::Pasted(text) => {
                 match code::read(text) {
-                    Some(color) => self.choose(cx, color),
+                    Some(color) => {
+                        self.choose(cx, color);
+                        self.write_code();
+                        self.describe();
+                        cx.relayout();
+                    }
                     None => cx.announce(Text::message("dukui-color-not-a-color")),
                 }
                 return Handled::Yes;

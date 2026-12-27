@@ -15,12 +15,13 @@
 
 use dukui_render::color::Color;
 use dukui_render::geometry::{Circle, Point, Rect, Size};
+use dukui_render::golden::{Picture, Threads};
 use dukui_render::stroke::StrokeStyle;
 use dukui_text::TextStyle;
 use dukui_tokens::Token;
 
 use super::display_tests::*;
-use super::golden::sheets;
+use super::golden::{panel, sheets};
 use super::tests::{Cmd, E};
 use super::{
     CanvasCx, avatar, avatar_stack, calendar, canvas, card, image, keys_label, meter, shelf,
@@ -28,11 +29,12 @@ use super::{
 };
 use crate::format::PersonName;
 use crate::image::{Alpha, Image, ImageSource};
-use crate::layout::Length;
+use crate::layout::{Align, Length};
 use crate::render::Painter;
-use crate::style::Border;
+use crate::style::{Border, Scheme};
 use crate::time::settings::{begin_batch, forget_batches, set_zone_for_test};
 use crate::time::{Date, TimeZone};
+use crate::window_tree::env::Direction;
 use crate::{IntoElement, Presence, Text, col, row};
 
 fn people() -> Vec<PersonName> {
@@ -300,4 +302,30 @@ fn a_shelf_in_its_variants() {
     let view: E =
         col![shelf(Text::data("Popular this week"), cards).see_all(Cmd::Save)].padding(10.0);
     sheets("shelf", Size::new(420.0, 160.0), &view);
+}
+
+/// The shadow of a card falls on the ground alone, whatever comes after it.
+#[test]
+fn a_card_casts_no_shadow_on_the_one_beside_it() {
+    let one = |words: &'static str| -> E {
+        card(text(Text::verbatim(words))).into_element().width(Length::Fixed(80.0))
+    };
+    let blank = || -> E { text(Text::verbatim("")).into_element().width(Length::Fixed(80.0)) };
+    let drawn = |view: E| {
+        let variant = (Scheme::Light, 1.0, Direction::LeftToRight);
+        panel(&view, Size::new(200.0, 120.0), variant, 1.0, &Threads(1))
+    };
+    let face = |picture: &Picture| -> Vec<u8> {
+        let line = |y: usize| (y * usize::from(picture.width) + 12) * 4;
+        (12..30).flat_map(|y| picture.data[line(y)..line(y) + 70 * 4].to_vec()).collect()
+    };
+    for (pair, alone) in [
+        (row![one("One"), one("Two")], row![one("One"), blank()]),
+        (col![one("One"), one("Two")], col![one("One"), blank()]),
+    ] {
+        let pair = drawn(pair.align(Align::Start).padding(8.0));
+        let alone = drawn(alone.align(Align::Start).padding(8.0));
+        assert_ne!(face(&alone)[..4], [255; 4], "a card has a color of its own");
+        assert_eq!(face(&pair), face(&alone));
+    }
 }

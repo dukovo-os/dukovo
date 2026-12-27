@@ -40,7 +40,7 @@ mod flows;
 pub(crate) mod frames;
 mod marks;
 
-pub(crate) use chooser::{Ask, Chosen, Mode};
+pub(crate) use chooser::{Ask, By, Chosen, Mode};
 use marks::{Changes, Ended, ModelMarks};
 pub(crate) use noting::Asking;
 use noting::Sending;
@@ -70,6 +70,7 @@ use crate::document::EditKind;
 use crate::element::{Act, Kind, Memos, ModelRoute, Node, RunMark};
 use crate::emoji::{Pick, Remembered};
 use crate::feedback::Feedback;
+use crate::file::FileRef;
 use crate::file::service::Service;
 use crate::find_window::WindowAsk;
 use crate::global_shortcuts::Shortcuts;
@@ -233,6 +234,9 @@ pub(crate) struct Runtime {
     /// The addresses to open outside the app, each with the window that
     /// tells the person when nothing opens it, if one was open.
     links: Vec<(Option<InstanceId>, Url)>,
+    /// The files to show in their folders, each with the window that tells
+    /// the person when one cannot be.
+    folder_asks: Vec<(InstanceId, FileRef)>,
     /// What the desktop asks of the window server, and whether it is for
     /// the person.
     shell_asks: Vec<(ShellRequest, bool)>,
@@ -264,6 +268,9 @@ pub(crate) struct Runtime {
     /// Every address opened outside the app, for a test.
     #[cfg(feature = "testing")]
     opened_links: Vec<OpenedLink>,
+    /// Every file that was to be shown in its folder, for the tests.
+    #[cfg(feature = "testing")]
+    shown_in_folders: Vec<FileRef>,
     /// What each `cx.focus` that found nothing named, for a test.
     #[cfg(feature = "testing")]
     lost_focus: Vec<String>,
@@ -792,6 +799,7 @@ impl Runtime {
             batch_age: age_now(),
             permissions: Permissions::new(Box::new(NoService)),
             links: Vec::new(),
+            folder_asks: Vec::new(),
             shell_asks: Vec::new(),
             window_asks: Vec::new(),
             #[cfg(feature = "testing")]
@@ -808,6 +816,8 @@ impl Runtime {
             chains: Vec::new(),
             #[cfg(feature = "testing")]
             opened_links: Vec::new(),
+            #[cfg(feature = "testing")]
+            shown_in_folders: Vec::new(),
             #[cfg(feature = "testing")]
             lost_focus: Vec::new(),
         }
@@ -1026,7 +1036,7 @@ impl Runtime {
             let said = self.announcements.iter_mut().filter(|(window, _)| *window == root);
             said.for_each(|(window, _)| *window = there);
         }
-        drop(self.take_chooser(root));
+        self.close_chooser(root);
         self.close_print(root);
         // Ending its components purges their inverses first, so a step
         // that changed a model and a component keeps the model's part.
@@ -1602,6 +1612,13 @@ impl Runtime {
             std::mem::take(&mut self.links).into_iter().partition(|(window, _)| *window == root);
         self.links = kept;
         asked.into_iter().map(|(_, url)| url).collect()
+    }
+
+    /// The files to show in their folders that the window whose root is
+    /// `root` answers for, in the order asked.
+    pub(crate) fn take_folder_asks(&mut self, root: InstanceId) -> Vec<FileRef> {
+        let asks = self.folder_asks.extract_if(.., |(window, _)| *window == root);
+        asks.map(|(_, file)| file).collect()
     }
 
     /// Keeps what a `run` in `chain` asked of the window server.
@@ -3834,9 +3851,9 @@ impl Runtime {
                 self.take_pick(window, pick);
                 continue;
             }
-            if let UiCall::Choose(ask) = call {
+            if let UiCall::Choose(ask, by) = call {
                 let window = found.window;
-                self.open_chooser(window, *ask);
+                self.open_chooser(window, *ask, by);
                 continue;
             }
             if let UiCall::Chosen(files, folder) = call {
@@ -3850,6 +3867,12 @@ impl Runtime {
             }
             if let UiCall::PrintDone(outcome) = call {
                 self.print_answered(instance, outcome);
+                continue;
+            }
+            if let UiCall::ShowInFolder(file) = call {
+                #[cfg(feature = "testing")]
+                self.shown_in_folders.push(file.clone());
+                self.folder_asks.push((found.window, file));
                 continue;
             }
             let Some(name) = call.name() else { continue };
@@ -3878,10 +3901,11 @@ impl Runtime {
                         self.picture_asks.push((found.window, instance, name, take));
                     }
                     UiCall::Announce(_)
-                    | UiCall::Choose(_)
+                    | UiCall::Choose(..)
                     | UiCall::Chosen(..)
                     | UiCall::Print(_)
                     | UiCall::PrintDone(_)
+                    | UiCall::ShowInFolder(_)
                     | UiCall::PickEmoji(_)
                     | UiCall::Bar(_)
                     | UiCall::Window(_) => {}
@@ -3902,10 +3926,11 @@ impl Runtime {
                 UiCall::ShowMenu(name, _) => format!("show_menu({name:?})"),
                 UiCall::Picture(name, _) => format!("picture_of({name:?})"),
                 UiCall::Announce(_)
-                | UiCall::Choose(_)
+                | UiCall::Choose(..)
                 | UiCall::Chosen(..)
                 | UiCall::Print(_)
                 | UiCall::PrintDone(_)
+                | UiCall::ShowInFolder(_)
                 | UiCall::PickEmoji(_)
                 | UiCall::Bar(_)
                 | UiCall::Window(_) => {
@@ -4201,6 +4226,12 @@ impl Runtime {
     /// Every address opened outside the app.
     pub(crate) fn opened_links(&self) -> &[OpenedLink] {
         &self.opened_links
+    }
+
+    /// Every file that was to be shown in its folder.
+    #[cfg(feature = "testing")]
+    pub(crate) fn shown_in_folders(&self) -> &[FileRef] {
+        &self.shown_in_folders
     }
 
     /// The app's one model of the type `kind`.

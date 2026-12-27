@@ -73,6 +73,16 @@ pub enum Ask {
         /// The files.
         files: Vec<String>,
     },
+    /// Has Atlas show the person a file or a folder where it is, chosen in
+    /// the folder around it: answered with [`Answer::Ok`] once the desktop
+    /// was told. A confined app names one that is in its hands, itself or in
+    /// a folder, and is told [`Refused::NotYours`] for any other and
+    /// [`Refused::NotAllowed`] for a copy, which is in no folder of the
+    /// person's.
+    Show {
+        /// The file or the folder.
+        file: String,
+    },
     /// Moves files it may change to the Trash: answered with
     /// [`Answer::Left`].
     Trash {
@@ -565,6 +575,8 @@ pub enum Answer {
     Start(Start),
     /// Start the chooser with this number.
     Chooser(u64),
+    /// Have Atlas show what is at this path in the folder around it.
+    Show(String),
     /// The list of recent files is another than before.
     Recents,
     /// The text is in the file, and [`Ask::Unwrite`] takes this number for

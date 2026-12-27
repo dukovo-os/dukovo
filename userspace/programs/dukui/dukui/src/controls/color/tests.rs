@@ -11,7 +11,7 @@ use super::color_well;
 use super::panel::Shown;
 use crate::access::{Action, Role};
 use crate::clipboard::ClipboardData;
-use crate::controls::golden::sheets;
+use crate::controls::golden::{sheets, sheets_in_scheme};
 use crate::controls::own::Own;
 use crate::layout::{Size, Vector};
 use crate::style::{Color, NamedColor, Scheme, Token};
@@ -380,9 +380,156 @@ fn a_well_that_cannot_run_takes_no_focus_and_says_why() {
     assert_eq!(app.find(Role::Button, "Ink").reason(), "The pen is dry");
 }
 
-/// The chooser as its popover shows it, without the popover.
-fn chooser(readable: bool) -> Element<Own> {
-    let tokens = crate::controls::golden::tokens(Scheme::Dark);
+#[test]
+fn a_color_set_from_elsewhere_while_the_chooser_is_open_is_not_taken_back() {
+    let mut app = open(Pen::default());
+    app.press("Shift+Up");
+    app.run(Command::Ink(hex("#FF6347")));
+    app.settle();
+    assert_eq!(code(&mut app), "#FF6347", "the chooser shows what the app holds");
+    ran();
+    app.press("Escape");
+    assert_eq!(ran(), [], "the person changed nothing since");
+
+    app.press("Space");
+    app.run(Command::Ink(hex("#00FF00")));
+    app.press("Shift+Down");
+    ran();
+    app.press("Escape");
+    assert_eq!(ran(), [hex("#00FF00")]);
+}
+
+#[test]
+fn without_the_bar_of_opacity_every_color_chosen_is_opaque() {
+    let mut app = open(Pen { ink: Some(hex("#80404080")), ..Pen::default() });
+    app.press("Right");
+    assert_eq!(ran(), [hex("#803F3F")], "the field");
+    app.press("Escape");
+    assert_eq!(ran(), [hex("#80404080")], "what the app held comes back whole");
+}
+
+#[test]
+fn a_long_text_pasted_into_the_box_is_cut_and_is_no_color() {
+    let mut app = open(Pen::default());
+    into_code(&mut app);
+    app.set_clipboard(&ClipboardData::text("f".repeat(10_000_000)));
+    app.press("Ctrl+V");
+    app.settle();
+    assert!(code(&mut app).len() <= super::code::LONGEST);
+    app.press("Enter");
+    assert_eq!(ran(), []);
+    assert!(is_open(&mut app));
+}
+
+#[test]
+fn a_code_left_half_typed_keeps_the_last_whole_color() {
+    let mut app = open(Pen::default());
+    into_code(&mut app);
+    app.type_text("#1E90F");
+    app.drag_by((5.0, 5.0), Vector::new(0.0, 0.0));
+    app.settle();
+    assert!(!is_open(&mut app));
+    assert_eq!(ran(), []);
+    assert_eq!(app.find(Role::Button, "Ink").value(), "Blue, #5C8FCB");
+}
+
+/// Two wells, the second of which the app takes away.
+struct Pair {
+    has_second: bool,
+}
+
+/// Which well a color is for, or that the second goes.
+#[derive(Clone, Debug, PartialEq)]
+enum Of {
+    First(Color),
+    Second(Color),
+    Drop,
+}
+
+impl Commands for Of {
+    fn id(&self) -> &'static str {
+        match self {
+            Of::First(_) => "pair.first",
+            Of::Second(_) => "pair.second",
+            Of::Drop => "pair.drop",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim(match self {
+            Of::First(_) => "First",
+            Of::Second(_) => "Second",
+            Of::Drop => "Drop",
+        }))
+    }
+}
+
+impl SetsValue<Color> for Of {
+    fn with_value(self, value: Color) -> Of {
+        match self {
+            Of::First(_) => Of::First(value),
+            Of::Second(_) => Of::Second(value),
+            Of::Drop => Of::Drop,
+        }
+    }
+}
+
+impl Component for Pair {
+    type Command = Of;
+
+    fn view(&self) -> Element<Of> {
+        let second = self.has_second.then(|| color_well(blue(), Of::Second));
+        col![color_well(blue(), Of::First), second].padding(20.0).spacing(40.0)
+    }
+
+    fn run(&mut self, command: Of, _: &mut Cx<Pair>) {
+        match command {
+            Of::First(color) | Of::Second(color) => RAN.with_borrow_mut(|ran| ran.push(color)),
+            Of::Drop => self.has_second = false,
+        }
+    }
+}
+
+#[test]
+fn a_chooser_goes_with_its_well_and_the_keyboard_to_what_is_left() {
+    ran();
+    let mut app = TestApp::showing(Pair { has_second: true });
+    app.settle();
+    app.click(Role::Button, "Second");
+    app.settle();
+    app.expect(Role::TextField, "Code");
+
+    app.run(Of::Drop);
+    app.settle();
+    app.expect_none(Role::TextField, "Code");
+    assert_eq!(ran(), [], "it sent no color as it went");
+    app.press("Space");
+    app.settle();
+    assert!(app.find(Role::Button, "First").is_expanded(), "the keyboard is on what is left");
+}
+
+#[test]
+fn whether_a_color_can_be_read_is_told_of_the_scheme_in_use() {
+    let mut app = showing(Pen { readable: true, ..Pen::default() });
+    let mut told = |scheme| {
+        app.set_scheme(scheme);
+        app.click(Role::Button, "Ink");
+        app.settle();
+        let words = app.find_containing(Role::Label, "Readable on this window").text();
+        app.press("Escape");
+        words
+    };
+    assert!(told(Scheme::Dark).contains(": yes"));
+    assert!(told(Scheme::Light).contains(": no"));
+}
+
+/// The chooser as its popover shows it in `scheme`, without the popover.
+fn chooser(readable: bool, scheme: Scheme) -> Element<Own> {
+    let tokens = crate::controls::golden::tokens(scheme);
     let of = |token| crate::window_tree::paint::color(tokens.color(token));
     let named = NamedColor::ALL.map(|named| of(Token::Label(named)));
     let color = if readable { blue() } else { hex("#2B466480") };
@@ -403,12 +550,14 @@ fn chooser(readable: bool) -> Element<Own> {
 
 #[test]
 fn a_chooser_in_its_variants() {
-    sheets("color-chooser", Size::new(306.0, 290.0), &col![chooser(true)].padding(16.0));
+    let view = |scheme| col![chooser(true, scheme)].padding(16.0);
+    sheets_in_scheme("color-chooser", Size::new(306.0, 330.0), &view);
 }
 
 #[test]
 fn a_chooser_with_a_wrong_code_in_its_variants() {
-    sheets("color-chooser-wrong", Size::new(306.0, 400.0), &col![chooser(false)].padding(16.0));
+    let view = |scheme| col![chooser(false, scheme)].padding(16.0);
+    sheets_in_scheme("color-chooser-wrong", Size::new(306.0, 400.0), &view);
 }
 
 #[test]

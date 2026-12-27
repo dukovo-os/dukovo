@@ -27,6 +27,7 @@ use crate::text::Text;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
+use crate::window_tree::floating::paint_shadow;
 
 /// The room around the words, across and down, and the corner's radius.
 const ROOM: (f64, f64) = (13.0, 10.0);
@@ -117,6 +118,7 @@ impl AnyWidget for ReadoutWidget {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
+        paint_shadow(cx, painter, bounds, RADIUS);
         tip_ground(cx, painter, bounds, RADIUS);
         let inner = Rect::new(
             Point::new(bounds.left() + ROOM.0, bounds.top() + ROOM.1),

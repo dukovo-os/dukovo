@@ -27,7 +27,7 @@ use toml::Table;
 
 use super::tests::{Cmd, E, locked};
 use super::{Mark, button, card, facts, image, progress, swatch, text, toggle};
-use crate::element::Element;
+use crate::element::{Element, Node};
 use crate::image::{Alpha, DEFAULT_BUDGET, Image, ImageSource, Pictures};
 use crate::layout::{Length, Size};
 use crate::style::{ControlSize, Corner, Outline, Scheme};
@@ -103,14 +103,14 @@ pub(crate) fn panel<C>(
     scale: f64,
     workers: &dyn TileWorkers,
 ) -> Picture {
-    panel_with(view, size, variant, scale, false, &|_| {}, workers)
+    panel_with(&view.node, size, variant, scale, false, &|_| {}, workers)
 }
 
 /// `panel`, with the person reducing motion where `reduce_motion`. Every
 /// decode in view is waited for before the picture is drawn, as the design
 /// says of golden images (section 22.5).
-fn panel_with<C>(
-    view: &Element<C>,
+fn panel_with(
+    view: &Rc<Node>,
     size: Size,
     variant: (Scheme, f64, Direction),
     scale: f64,
@@ -120,7 +120,7 @@ fn panel_with<C>(
 ) -> Picture {
     let (scheme, text_size, direction) = variant;
     let mut window = WindowTree::new(env_with(scheme, text_size, direction, scale, reduce_motion));
-    window.show(&view.node);
+    window.show(view);
     window.layout(size);
     prepare(&mut window);
     let pictures = Rc::clone(&window.env().pictures);
@@ -162,13 +162,19 @@ pub(crate) fn sheets<C>(name: &str, size: Size, view: &Element<C>) {
 
 /// `sheets`, with the person reducing motion where `reduce_motion`.
 pub(crate) fn sheets_with<C>(name: &str, size: Size, view: &Element<C>, reduce_motion: bool) {
-    drawn(name, size, view, reduce_motion, &|_| {}, &SCALES);
+    drawn(name, size, &|_| Rc::clone(&view.node), reduce_motion, &|_| {}, &SCALES);
+}
+
+/// `sheets` of a look that holds colors of the scheme it is drawn in, which
+/// `view` makes.
+pub(crate) fn sheets_in_scheme<C>(name: &str, size: Size, view: &dyn Fn(Scheme) -> Element<C>) {
+    drawn(name, size, &|scheme| view(scheme).node, false, &|_| {}, &SCALES);
 }
 
 /// `sheets` at one and two pixels alone, for large looks of whose edges no
 /// other scale says more.
 pub(crate) fn sheets_at_whole_scales<C>(name: &str, size: Size, view: &Element<C>) {
-    drawn(name, size, view, false, &|_| {}, &[1.0, 2.0]);
+    drawn(name, size, &|_| Rc::clone(&view.node), false, &|_| {}, &[1.0, 2.0]);
 }
 
 /// `sheets`, after `prepare` has had each panel's tree, for a look that an
@@ -179,13 +185,13 @@ pub(crate) fn sheets_after<C>(
     view: &Element<C>,
     prepare: &dyn Fn(&mut WindowTree),
 ) {
-    drawn(name, size, view, false, prepare, &SCALES);
+    drawn(name, size, &|_| Rc::clone(&view.node), false, prepare, &SCALES);
 }
 
-fn drawn<C>(
+fn drawn(
     name: &str,
     size: Size,
-    view: &Element<C>,
+    view: &dyn Fn(Scheme) -> Rc<Node>,
     reduce_motion: bool,
     prepare: &dyn Fn(&mut WindowTree),
     scales: &[f64],
@@ -207,7 +213,8 @@ fn drawn<C>(
                     schemes.map(|scheme| (scheme, text_size, direction))
                 })
                 .map(|variant| {
-                    panel_with(view, size, variant, scale, reduce_motion, prepare, workers)
+                    let view = view(variant.0);
+                    panel_with(&view, size, variant, scale, reduce_motion, prepare, workers)
                 })
                 .collect();
             Picture::sheet(&panels, schemes.len())

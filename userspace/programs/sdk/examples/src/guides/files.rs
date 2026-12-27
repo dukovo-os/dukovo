@@ -69,6 +69,8 @@ enum DiaryCommand {
     Note,
     #[command(internal)]
     Noted(Result<(), FileError>),
+    /// Shows the first page in the folder it is in.
+    Show,
 }
 
 impl Component for Diary {
@@ -82,7 +84,11 @@ impl Component for Diary {
             self.photo.as_ref().map(|file| image(ImageSource::file(file), t!("diary-photo")));
         // ANCHOR_END: image
         col![
-            row![button(DiaryCommand::Open), button(DiaryCommand::Note)],
+            row![
+                button(DiaryCommand::Open),
+                button(DiaryCommand::Note),
+                button(DiaryCommand::Show),
+            ],
             col(pages),
             col(links),
             photo,
@@ -103,6 +109,12 @@ impl Component for Diary {
                 }
             }
             DiaryCommand::Noted(result) => self.problem = result.err(),
+            // ANCHOR: show
+            DiaryCommand::Show => {
+                if let Some(page) = self.files.first() {
+                    cx.show_in_folder(page);
+                }
+            } // ANCHOR_END: show
         }
     }
 }
@@ -142,7 +154,7 @@ fn two_pages() -> Diary {
 
 #[dukui::preview]
 fn chooser_picture() -> App {
-    crate::shown(two_pages, 300.0, 140.0)
+    crate::shown(two_pages, 360.0, 140.0)
 }
 
 // ANCHOR: test
@@ -158,6 +170,13 @@ fn a_chosen_page_gets_a_line() {
     assert_eq!(std::fs::read_to_string(page.path()).unwrap(), "Day one.\nArrived.\n");
 }
 // ANCHOR_END: test
+
+#[test]
+fn a_page_is_shown_in_its_folder() {
+    let mut app = TestApp::showing(two_pages());
+    app.click(Role::Button, "Show in folder");
+    assert_eq!(app.shown_in_folders(), [FileRef::at("/trips/oslo.md")]);
+}
 
 #[test]
 fn a_folder_s_pictures_and_a_kept_file_are_found() {

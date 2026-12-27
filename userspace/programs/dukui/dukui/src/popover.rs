@@ -32,6 +32,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Handled, LayoutCx, PaintCx,
     PopupEvent, UpdateCx,
 };
+use crate::window_tree::floating::paint_shadow;
 use crate::{Commands, Uses};
 
 mod tip;
@@ -349,6 +350,7 @@ impl AnyWidget for BubbleWidget {
         let shape = RoundedRect::new(body, RADIUS);
         let edge = RoundedRect::new(body.inset(0.5), RADIUS);
         let line = StrokeStyle::new(1.0);
+        paint_shadow(cx, painter, body, RADIUS);
         match self.bubble.ground {
             Ground::Tip | Ground::Card => {
                 let fill = two_stops(

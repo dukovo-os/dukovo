@@ -39,7 +39,7 @@ unwritten = [
     # files: what a start page and `cx.open_document` take
     "StartCommand", "ToOpen",
     # widgets
-    "Bar", "ColorWell", "Field", "FontField", "NumberField",
+    "Bar", "ColorWell", "Field", "FileField", "FolderField", "FontField", "NumberField",
     # charts: what the marks and `chart!` make, and what they take
     "AnyX", "Chart", "Data", "Mark", "Marks", "Place", "Placing", "Rule",
     # lists
@@ -92,6 +92,8 @@ date_field = ["date picker"]
 date_range_field = ["date range picker"]
 dialog = ["modal", "alert", "message box", "popup"]
 disclosure = ["accordion", "expander", "collapsible"]
+file_field = ["file picker", "browse button", "path box"]
+folder_field = ["folder picker", "directory picker"]
 font_field = ["font picker", "typeface"]
 grid_auto = ["responsive grid"]
 grid_list = ["collection view", "icon view", "tiles"]
@@ -271,7 +273,7 @@ title = "Values to set"
 names = [
     "toggle", "choice", "choices", "slider", "range_slider", "stepper", "number_field", "calendar",
     "date_field", "date_range_field", "time_field", "rating", "rating_shown", "shortcut_field",
-    "NotAShortcut", "color_well", "font_field", "FontFamily",
+    "NotAShortcut", "color_well", "font_field", "FontFamily", "file_field", "folder_field",
 ]
 
 [[group.topic]]

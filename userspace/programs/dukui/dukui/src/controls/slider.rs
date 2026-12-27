@@ -233,7 +233,7 @@ impl Scale {
             return position;
         }
         let on_grid = match self.grid {
-            Some(step) => self.low + ((position - self.low) / step).round() * step,
+            Some(step) => self.after(((position - self.low) / step).round(), step),
             None => position,
         };
         on_grid.clamp(self.low, self.high)
@@ -251,7 +251,21 @@ impl Scale {
             true => steps.ceil(),
             false => steps.floor(),
         };
-        self.low + steps * step
+        self.after(steps, step)
+    }
+
+    /// The place `steps` of `step` after the start. A step such as a tenth
+    /// has no exact value, so its places are reckoned in whole ones: the
+    /// third is 0.3, which the app and its files hold, not 0.1 three times.
+    fn after(&self, steps: f64, step: f64) -> f64 {
+        let in_one = (1.0 / step).round();
+        let from = self.low * in_one;
+        let near = |value: f64, whole: f64| (value - whole).abs() < 1e-9;
+        if step < 1.0 && near(step * in_one, 1.0) && near(from, from.round()) {
+            (from.round() + steps) / in_one
+        } else {
+            self.low + steps * step
+        }
     }
 
     /// `position` moved up by `steps` of a key's step, or of a page's when
@@ -598,7 +612,7 @@ impl ElementKind for SliderKind {
         }
         (0..=count as u32)
             .map(|at| {
-                let place = (self.normalize)((low + f64::from(at) * step).min(high));
+                let place = (self.normalize)(self.scale.settle(low + f64::from(at) * step));
                 ((self.send)(place), (self.spoken)(place))
             })
             .collect()

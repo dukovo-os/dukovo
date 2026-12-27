@@ -97,6 +97,7 @@ mod service;
 mod service_tests;
 mod session;
 mod shortcuts;
+mod showing;
 mod sizes;
 mod spots;
 mod surfaces;
@@ -427,6 +428,10 @@ pub(crate) struct WindowHost {
     pictures: Vec<dukui_platform::shell::Pictured>,
     /// The pastes the widgets asked for that are still being read.
     pastes: Vec<effects::Paste>,
+    /// The files being looked at for the widgets that show them.
+    looks: Vec<effects::Look>,
+    /// The files that docd is asked to show in their folders.
+    showing: Vec<showing::Showing>,
     /// The serial of the widget that waits for a color from the screen.
     color_asked: Option<u64>,
     /// The drag under way, and the drops waiting for their data.
@@ -602,6 +607,8 @@ impl WindowHost {
             #[cfg(any(test, feature = "shell"))]
             pictures: Vec::new(),
             pastes: Vec::new(),
+            looks: Vec::new(),
+            showing: Vec::new(),
             color_asked: None,
             drag: drag::Drag::default(),
             pan: pan::Pan::default(),
@@ -683,11 +690,13 @@ impl WindowHost {
     }
 
     /// Hands the batch about to run what the window received outside
-    /// input: pastes read, drops' data, pictures decoded.
+    /// input: pastes read, files looked at, drops' data, pictures decoded.
     pub(crate) fn before_batch<P: Platform>(&mut self, app: &mut Common<P>) {
         self.keyboard_settled(app);
         if self.open {
             self.deliver_pastes(app);
+            self.deliver_looks(app);
+            self.end_showing(app);
             self.deliver_drops(app);
             self.animate(app);
         }
@@ -1102,6 +1111,7 @@ impl WindowHost {
         }
         self.edit_rows(app);
         self.open_emoji_asks(app);
+        self.deliver_chosen(app);
     }
 
     /// Has the screen reader say what `cx.announce` was given for the
@@ -1132,6 +1142,7 @@ impl WindowHost {
                 app.runtime.show_note(self.root, text);
             }
         }
+        self.show_in_folders(app);
         self.say_announced(app);
         let by_client = app.client_ran > had;
         let bar_changed = self.take_bar(app);
@@ -1590,12 +1601,15 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// The work still going on off the UI thread that a window will hear
-    /// of: the app's tasks, the pastes being read, the drops waiting for
-    /// their data, the pictures being decoded and what widgets asked the pool
-    /// for.
+    /// of: the app's tasks, the pastes being read, the files looked at, the
+    /// drops waiting for their data, the pictures being decoded and what
+    /// widgets asked the pool for.
     pub(crate) fn tasks_left(&self) -> usize {
-        let windows: usize =
-            self.windows.iter().map(|window| window.pastes_left() + window.drag.waiting()).sum();
+        let left = |window: &WindowHost| {
+            let looked = window.looks_left() + window.showing_left();
+            window.pastes_left() + looked + window.drag.waiting()
+        };
+        let windows: usize = self.windows.iter().map(left).sum();
         let asked = self.app.shared.pictures.pending() + crate::pool::ask::waiting();
         self.app.runtime.tasks_left() + windows + asked
     }

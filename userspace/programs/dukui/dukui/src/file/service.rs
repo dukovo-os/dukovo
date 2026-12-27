@@ -209,6 +209,14 @@ impl Service {
         file.ok_or(NotDone::Refused(Refused::NotYours))
     }
 
+    /// Has the desktop show the file at `path` in its folder.
+    pub(crate) fn show(&self, path: &Path) -> Result<(), NotDone> {
+        match self.begin(apps::Ask::Show { file: text(path)? }, &[])?.answer()?.0 {
+            DocumentReply::Ok => Ok(()),
+            other => Err(unasked(&other)),
+        }
+    }
+
     /// How the text of the `file`, as [`Service::saves`] names it, can be
     /// saved.
     pub(super) fn saving(&self, file: String) -> Result<Saving, NotDone> {

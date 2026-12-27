@@ -430,6 +430,7 @@ impl Sink {
                 let starts = match answer {
                     apps::Answer::Start(start) => Starts::App(start),
                     apps::Answer::Chooser(chooser) => Starts::Chooser(chooser),
+                    apps::Answer::Show(path) => Starts::Show(path),
                     apps::Answer::Recents => Starts::Recents,
                     // It is asked for again with the next docd.
                     _ => return Some(Sink::Starts(to)),

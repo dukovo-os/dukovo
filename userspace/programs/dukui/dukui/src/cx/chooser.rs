@@ -13,7 +13,7 @@ use crate::chooser::{FileRequest, FolderRequest, OpenAnswer, SaveAs};
 use crate::component::Component;
 use crate::file::FileRef;
 use crate::log;
-use crate::runtime::{Ask, Mode};
+use crate::runtime::{Ask, By, Mode};
 
 impl<T: Component> Cx<T> {
     /// Opens a chooser of files to open over this component's window, once
@@ -75,8 +75,8 @@ impl<T: Component> Cx<T> {
             self.run_next(make(Vec::new()));
             return;
         }
-        let ask = ask.from(self.core.me, Arc::clone(chain), make);
-        self.core.ui.push(UiCall::Choose(Box::new(ask)));
+        let by = By::component(self.core.me, Arc::clone(chain), make);
+        self.core.ui.push(UiCall::Choose(Box::new(ask), by));
     }
 
     /// Closes the chooser this component is and answers with `files`, an

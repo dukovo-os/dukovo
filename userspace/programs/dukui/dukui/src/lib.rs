@@ -231,7 +231,10 @@ pub use controls::{
     CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks,
     Indent, Severity, code_editor,
 };
-pub use controls::{ColorWell, FontFamily, FontField, color_well, font_field};
+pub use controls::{
+    ColorWell, FileField, FolderField, FontFamily, FontField, color_well, file_field, folder_field,
+    font_field,
+};
 pub use controls::{
     CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, NavPane,
     Page, Pages, Tab, breadcrumb, disclosure, divider, info_bar, job_list, job_view, nav_group,

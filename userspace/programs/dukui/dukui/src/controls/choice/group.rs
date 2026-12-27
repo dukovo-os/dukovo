@@ -615,12 +615,24 @@ pub(super) fn joined_face(
     painter.clip(&bounds, |painter| {
         button_face(cx, painter, wide, face, Emphasis::Plain);
         if left {
-            let line = 1.0 + f64::from(cx.high_contrast());
-            let x = bounds.left() + line / 2.0;
-            let divider = Line::new(Point::new(x, bounds.top()), Point::new(x, bounds.bottom()));
-            painter.stroke(&divider, cx.color_named(face.border()), &StrokeStyle::new(line));
+            paint_divider(cx, painter, bounds, face, false);
         }
     });
+}
+
+/// The line between a part of a strip and its neighbor on the left, or on
+/// the right of the last part `at_right`.
+pub(super) fn paint_divider(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    bounds: Rect,
+    face: Face,
+    at_right: bool,
+) {
+    let line = 1.0 + f64::from(cx.high_contrast());
+    let x = if at_right { bounds.right() - line / 2.0 } else { bounds.left() + line / 2.0 };
+    let divider = Line::new(Point::new(x, bounds.top()), Point::new(x, bounds.bottom()));
+    painter.stroke(&divider, cx.color_named(face.border()), &StrokeStyle::new(line));
 }
 
 /// The radio button: a sunken circle with a dot of the accent's color

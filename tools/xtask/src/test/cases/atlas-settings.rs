@@ -43,7 +43,9 @@ pub const CASE: Case = Case {
     media: Media::Usb,
     cmdline: "lockdep",
     cpus: 2,
-    memory: "1G",
+    // The system's image takes 700 MiB of it, as it starts from a stick, and
+    // Atlas, Settings and the screen reader run beside each other.
+    memory: "2G",
     reboot: false,
     image: TestImage::Plain,
     cpu_model: None,

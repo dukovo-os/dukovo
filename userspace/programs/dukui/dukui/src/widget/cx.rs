@@ -166,6 +166,12 @@ impl LayoutCx<'_> {
         pass::measure(self.pass, &mut self.children[index], room, self.inherited)
     }
 
+    /// Which layout pass this is: a widget laid out twice in one, as its
+    /// parent tries a bar beside it, is asked with the same number.
+    pub(crate) fn pass_number(&self) -> u64 {
+        self.pass.number
+    }
+
     /// Places child `index` at `origin`, from the widget's start corner, at
     /// `size`: a size it was measured at, or a smaller one, which clips it.
     /// A child not placed in a pass is not shown.
@@ -309,6 +315,13 @@ impl LayoutCx<'_> {
             .filter(|row| row.laid.placed)
             .map(|row| row.laid.relative.top())
             .collect()
+    }
+
+    /// Where child `index` placed its own children in this layout: from
+    /// where to where each is across, from its start, in order.
+    pub(crate) fn child_columns(&self, index: usize) -> Vec<(f64, f64)> {
+        let shown = self.children[index].children.iter().filter(|child| child.laid.placed);
+        shown.map(|child| (child.laid.relative.left(), child.laid.relative.right())).collect()
     }
 
     /// The value `.layout_data(..)` gave child `index`.
@@ -673,6 +686,29 @@ impl PaintCx<'_> {
         }
     }
 
+    /// Paints every child as [`PaintCx::paint_children`] does, for children
+    /// that stand beside one another: all their shadows first, so that none
+    /// lies on a neighbor's face.
+    pub(crate) fn paint_side_by_side(&self, painter: &mut Painter<'_>) {
+        for child in self.children {
+            painting::cast_shadow(self.walk, child, painter, self.inherited);
+        }
+        self.paint_children(painter);
+    }
+
+    /// Draws the shadows of what the cells of a grid's row `index` hold,
+    /// before any row is painted.
+    pub(crate) fn cast_shadows_in(&self, index: usize, painter: &mut Painter<'_>) {
+        for held in self.children[index].children.iter().filter_map(|cell| cell.children.first()) {
+            painting::cast_shadow(self.walk, held, painter, self.inherited);
+        }
+    }
+
+    /// Draws the shadow of child `index`, if that is not drawn yet.
+    pub(crate) fn cast_shadow(&self, index: usize, painter: &mut Painter<'_>) {
+        painting::cast_shadow(self.walk, &self.children[index], painter, self.inherited);
+    }
+
     /// Draws `draw` over the widget's scroll layer, within `area` of the
     /// window: what the widget draws into `painter` is under the rows it
     /// drew into that layer. It is called after the layer was made. Where
@@ -833,6 +869,13 @@ pub(crate) enum Effect {
     /// Have the person pick a color from the screen, which comes back to the
     /// widget as a command of its own popup.
     PickColor,
+    /// Open the chooser this asks for. What the person chose comes back to
+    /// the widget as a command of its own
+    /// ([`Event::Own`](crate::widget::Event::Own)); a cancel does not.
+    Choose(crate::runtime::Ask),
+    /// Look, off the UI thread, whether this file is there and is a folder,
+    /// which comes back to the widget in the same way.
+    LookAt(crate::FileRef),
     /// Offer this as the primary selection, which a middle click pastes
     /// in another program; none takes the offer back.
     PrimarySelection(Option<String>),

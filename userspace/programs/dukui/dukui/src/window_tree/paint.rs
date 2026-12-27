@@ -484,12 +484,8 @@ fn at_opacity(
 fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, around: Inherited<'_>) {
     let modifiers = &node.modifiers;
     let inside = around.inside(walk.env, modifiers);
-    if let Some(token) = elevation_of(node, walk.motion).and_then(Elevation::token) {
-        let shape = |spread: f64| {
-            let outline = modifiers.clip.unwrap_or_default();
-            outline.path(node.place.outset(spread), inside.tokens)
-        };
-        draw_shadow(painter, shape, inside.tokens.get(token));
+    if !node.has_cast.take() {
+        shadow_of(node, elevation_of(node, walk.motion), painter, inside);
     }
     if modifiers.glass {
         draw_glass(walk, painter, node.place, inside);
@@ -609,9 +605,54 @@ fn draw_marker(painter: &mut Painter<'_>, node: &Retained, color: Color, tokens:
     painter.fill(&bar, data_color(color, ground));
 }
 
+/// Draws the shadow of `node`, which [`paint_node`] then leaves out: called
+/// for every one of the nodes that stand side by side before any of them is
+/// painted, it keeps the shadow of each off the faces of the others. One that
+/// moves, turns or fades takes its shadow with it, as does a surface of its
+/// own.
+pub(crate) fn cast_shadow(
+    walk: &PaintWalk<'_>,
+    node: &Retained,
+    painter: &mut Painter<'_>,
+    around: Inherited<'_>,
+) {
+    let elevation = node.modifiers.shadow;
+    if elevation.is_none() || !node.laid.placed || node.has_cast.get() {
+        return;
+    }
+    let changed = node.turn.is_some()
+        || node.state.as_ref().is_some_and(|widget| widget.apart())
+        || motion::transform(node, walk.motion).is_some()
+        || motion::opacity(node, walk.motion.now).is_some()
+        || walk.motion.raises(node)
+        || walk.motion.lifts_node(node);
+    if !changed {
+        shadow_of(node, elevation, painter, around.inside(walk.env, &node.modifiers));
+        node.has_cast.set(true);
+    }
+}
+
+fn shadow_of(
+    node: &Retained,
+    elevation: Option<Elevation>,
+    painter: &mut Painter<'_>,
+    inside: Inherited<'_>,
+) {
+    let Some(token) = elevation.and_then(Elevation::token) else { return };
+    let shape = |spread: f64| {
+        let outline = node.modifiers.clip.unwrap_or_default();
+        outline.path(node.place.outset(spread), inside.tokens)
+    };
+    draw_shadow(painter, shape, inside.tokens.get(token));
+}
+
 /// Draws each layer of the shadow token's value under an element whose
 /// outline, grown by a layer's spread, `shape` gives.
-fn draw_shadow(painter: &mut Painter<'_>, shape: impl Fn(f64) -> Path, value: Option<&Value>) {
+pub(super) fn draw_shadow(
+    painter: &mut Painter<'_>,
+    shape: impl Fn(f64) -> Path,
+    value: Option<&Value>,
+) {
     let Some(Value::Shadow(layers)) = value else { return };
     for layer in layers {
         let shape = shape(f64::from(layer.spread));

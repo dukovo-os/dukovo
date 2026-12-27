@@ -208,6 +208,11 @@ impl Shared {
                 Ok(files) => self.handed(&files, true)?,
                 Err(why) => (Answer::Refused(why), vec![]),
             },
+            // docd knows an app's files by what is in its hands.
+            apps::Ask::Show { file } if Path::new(&file).starts_with(&self.documents) => {
+                (Answer::Ok, vec![])
+            }
+            apps::Ask::Show { .. } => (Answer::Refused(Refused::NotYours), vec![]),
             apps::Ask::Write { file, .. } => (self.written(beside, Some(&file))?, vec![]),
             apps::Ask::Unwrite { .. } => (self.written(beside, None)?, vec![]),
             apps::Ask::Check(_) => {

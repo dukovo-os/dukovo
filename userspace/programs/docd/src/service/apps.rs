@@ -246,6 +246,7 @@ impl Service {
             Ask::Open { files } => files.len(),
             Ask::Choose(_)
             | Ask::Take { .. }
+            | Ask::Show { .. }
             | Ask::Held
             | Ask::Wish
             | Ask::Keep { .. }
@@ -285,6 +286,7 @@ impl Service {
                 let files = self.apps.named(who, files)?;
                 self.task(asker, Task::Open { files, with: None, read_only: false, desktop: true })
             }
+            Ask::Show { file } => self.shows(asker, who, &file),
             Ask::Trash { files } => self.trash(asker, who, files),
             Ask::Held => {
                 // A program outside a sandbox has nothing in its hands: it
@@ -557,6 +559,20 @@ impl Service {
             (left.file, why)
         });
         apps::Answer::Left(left.collect())
+    }
+
+    /// Has the desktop show what the program names as `file` in its folder.
+    /// The app learns nothing by it: not where the file is, nor what is
+    /// around it.
+    fn shows(&mut self, asker: Asker, who: &Who, file: &str) -> Result<(), Not> {
+        let &desktop = self.apps.desktops.last().ok_or(Refused::NoDesktop)?;
+        let File { place, copy, .. } = self.apps.file(who, file)?;
+        if copy {
+            return Err(Refused::NotAllowed.into());
+        }
+        self.tell_app(desktop, apps::Answer::Show(place));
+        self.tell_app(asker, apps::Answer::Ok);
+        Ok(())
     }
 
     // The Trash.

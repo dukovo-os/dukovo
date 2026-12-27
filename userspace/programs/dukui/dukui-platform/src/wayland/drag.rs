@@ -394,6 +394,7 @@ impl Told {
                     let (theirs, incoming) = self.incoming(offer, connection);
                     (Carried::Theirs(theirs), Some(incoming))
                 };
+                let (x, y) = self.within(Some(window), (x, y));
                 // Nothing is taken until the app says what a drop does.
                 let over = Over { window, carried, serial, at: (x, y), effect: None };
                 if let Some(before) = self.drags.over.replace(over) {
@@ -403,9 +404,13 @@ impl Told {
                     .push_back(Event::Drag { window, event: DragEvent::Enter { x, y, from } });
             }
             wl_data_device::Event::Motion { x, y, .. } => {
-                let Some(over) = &mut self.drags.over else { return };
-                over.at = (x, y);
-                let window = over.window;
+                let Some(window) = self.drags.over.as_ref().map(|over| over.window) else {
+                    return;
+                };
+                let (x, y) = self.within(Some(window), (x, y));
+                if let Some(over) = &mut self.drags.over {
+                    over.at = (x, y);
+                }
                 self.events.push_back(Event::Drag { window, event: DragEvent::Motion { x, y } });
             }
             wl_data_device::Event::Leave => {

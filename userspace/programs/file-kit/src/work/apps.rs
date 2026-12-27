@@ -25,6 +25,8 @@ pub enum Starts {
     App(Start),
     /// The chooser with this number.
     Chooser(u64),
+    /// Atlas, with what is at this path chosen in the folder around it.
+    Show(String),
     /// Nothing: the list of [`Docd::recent`] is another than before.
     Recents,
 }

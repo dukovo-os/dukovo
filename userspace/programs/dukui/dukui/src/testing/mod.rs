@@ -71,6 +71,8 @@ mod find_window;
 #[cfg(test)]
 mod find_window_tests;
 #[cfg(test)]
+mod floating_tests;
+#[cfg(test)]
 mod following_tests;
 mod found;
 mod global_shortcuts;
@@ -160,6 +162,8 @@ mod settings_tests;
 mod shell;
 #[cfg(test)]
 mod shell_tests;
+#[cfg(test)]
+mod showing_tests;
 #[cfg(feature = "preview")]
 mod shown;
 mod sign_in;

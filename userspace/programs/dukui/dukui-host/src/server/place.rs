@@ -14,7 +14,7 @@
 //! all of them ([`Input::Most`](crate::Input::Most)), the windows stand side
 //! by side, as a person has an app and its inspector.
 
-use dukui_platform::{Area, Event, Placement, Role, Size, WindowId};
+use dukui_platform::{Area, Around, Event, Placement, Role, Size, WindowId};
 use window_frame::{Bar, Layout, Margins, Rect, Shape};
 
 use super::{Server, Window, pair, size_of};
@@ -234,15 +234,16 @@ impl Server {
         self.layout(id).icon.w
     }
 
-    /// Where the window's corner is in the picture, in pixels.
+    /// Where the window's corner is in the picture, in pixels, or that of the
+    /// shadow around a popup.
     pub fn corner(&self, id: WindowId) -> (i32, i32) {
         let window = &self.windows[&id];
         let at = (self.zoom.pixels(window.at.0), self.zoom.pixels(window.at.1));
         match self.holder(id) {
             // A window's parent opened before it, so this ends.
             Some(parent) if window.popup() => {
-                let surface = self.surface(parent);
-                (surface.x + at.0, surface.y + at.1)
+                let (surface, [left, top, ..]) = (self.surface(parent), self.room_around(id));
+                (surface.x + at.0 - left, surface.y + at.1 - top)
             }
             Some(parent) if window.shape == Shape::Attached => {
                 let (corner, content) = (self.corner(parent), self.layout(parent).content);
@@ -256,10 +257,22 @@ impl Server {
         }
     }
 
-    /// Where what the app draws of the window is in the picture, in pixels.
+    /// Where what the app draws of the window is in the picture, in pixels,
+    /// less the room around a popup that its shadow falls in.
     pub fn surface(&self, id: WindowId) -> Rect {
         let (x, y) = self.corner(id);
-        self.layout(id).surface.moved(x, y)
+        let drawn = self.layout(id).surface.moved(x, y);
+        let [left, top, right, bottom] = self.room_around(id);
+        Rect::new(drawn.x + left, drawn.y + top, drawn.w - left - right, drawn.h - top - bottom)
+    }
+
+    /// The room around a popup that its shadow falls in, in pixels: on the
+    /// left, the top, the right and the bottom. A window has none.
+    fn room_around(&self, id: WindowId) -> [i32; 4] {
+        let Role::Popup { placement, .. } = &self.windows[&id].role else { return [0; 4] };
+        let Around { left, top, right, bottom } = placement.around;
+        [left, top, right, bottom]
+            .map(|points| self.zoom.pixels(i32::try_from(points).unwrap_or(i32::MAX)))
     }
 
     /// The windows that show, from back to front: each window of its own,

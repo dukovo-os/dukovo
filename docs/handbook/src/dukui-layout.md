@@ -123,8 +123,9 @@ What an app counts reads the same in every app with these:
   other, as on a receipt.
 
 `shelf(title, cards)` is a titled row of cards that moves sideways, for the few worth showing
-first, and `.see_all(command)` adds the link to the rest. The row is one stop for Tab, and the
-arrows move along it:
+first, and `.see_all(command)` adds the link to the rest. The row is one stop for Tab, the arrows
+move along it, and another Tab goes to the buttons in the card. Two fingers move it sideways, and
+where more cards wait on a side, a button there shows them:
 
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui/examples/walks.rs:shelf}}
@@ -133,8 +134,10 @@ arrows move along it:
 Thousands of cards in sections are a `grid_list` with `.sections`, which draws only what is seen.
 
 `pager(index, count, make, Self::page)` shows one of several pages, such as an app's pictures,
-with an arrow at each side and, with `.dots(true)`, a dot for each. The method is called for the
-page shown alone, and the component keeps the index:
+with a button at each side and, with `.dots(true)`, a dot for each, or "Page 3 of 50" where the
+dots are too many. The arrow keys and a swipe sideways turn the page as well. The method is called
+for the page shown alone, and the component keeps the index. When fewer pages are left than the
+index says, the pager shows the last one and sends `make` with it:
 
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui/examples/walks.rs:pager}}

@@ -111,7 +111,7 @@ impl AnyWidget for ChipWidget {
             (false, false) => None,
         };
         if let Some((token, width)) = line {
-            let edge = RoundedRect::new(bounds.inset(width / 2.0), CORNER);
+            let edge = RoundedRect::new(bounds.inset(width / 2.0), CORNER - width / 2.0);
             painter.stroke(&edge, cx.color(token), &StrokeStyle::new(width));
         }
         if cx.ringed() {
@@ -171,7 +171,7 @@ pub(super) fn paint_color(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: R
     } else {
         cx.color(Token::Text).with_alpha(0.35)
     };
-    let inner = RoundedRect::new(bounds.inset(0.5), CORNER);
+    let inner = RoundedRect::new(bounds.inset(0.5), CORNER - 0.5);
     painter.stroke(&inner, edge, &StrokeStyle::new(1.0));
 }
 

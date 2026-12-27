@@ -34,6 +34,7 @@ use crate::widget::{
     UpdateCx,
 };
 use crate::window_tree::env::Env;
+use crate::window_tree::floating::paint_shadow;
 
 use super::state::BusyLook;
 
@@ -213,6 +214,7 @@ impl AnyWidget for Chip {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
+        paint_shadow(cx, painter, bounds, RADIUS);
         tip_ground(cx, painter, bounds, RADIUS);
         let lines = if self.stands == Stands::InTwo { 2.0 } else { 1.0 };
         let first = bounds.top() + ((bounds.height() - lines * self.line) / 2.0).round();

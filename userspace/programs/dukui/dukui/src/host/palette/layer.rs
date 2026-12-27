@@ -34,6 +34,7 @@ use crate::widget::{
     UpdateCx,
 };
 use crate::window_tree::env::Direction;
+use crate::window_tree::floating::paint_shadow;
 
 /// The widest the dialog is, in logical pixels.
 const DIALOG_WIDTH: f64 = 560.0;
@@ -334,6 +335,7 @@ impl AnyWidget for PieceWidget {
             Piece::Sheet { .. } => cx.paint_children(painter),
             Piece::Dialog(_) => {
                 let shape = RoundedRect::new(bounds, RADIUS);
+                paint_shadow(cx, painter, bounds, RADIUS);
                 painter.fill(&shape, cx.color(Token::Area));
                 painter.stroke(
                     &RoundedRect::new(bounds.inset(0.5), RADIUS),
