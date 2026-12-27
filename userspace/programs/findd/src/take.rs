@@ -238,7 +238,7 @@ impl Taking {
             }
             return if now == was { Ok(()) } else { self.change(store, now, was.inside) };
         }
-        if let Some(mut now) = Taking::moved(store, there)? {
+        if let Some(mut now) = Taking::moved(store, id, there)? {
             let was = now.inside;
             (now.folder, now.name) = (id, there.name.clone());
             now.inside = match (can_be_read, now.inside) {
@@ -264,11 +264,17 @@ impl Taking {
         Ok(())
     }
 
-    /// What `there` was before it was moved here; none when it is new, or
-    /// one more name of a file that is still where it was.
-    fn moved(store: &Store, there: &There) -> Result<Option<Thing>> {
+    /// What `there` was before it was moved into the folder `id`; none when
+    /// it is new, or one more name of a file that is still where it was.
+    fn moved(store: &Store, id: Id, there: &There) -> Result<Option<Thing>> {
         for old in store.with_ino(there.seen.ino)? {
             if old.folder == 0 || !there.was(&old) {
+                continue;
+            }
+            // No folder is in itself. Where the index has `id` in what `there`
+            // was, others have the names of both now, which the look at the
+            // folder they were in finds out. Until then `there` is new.
+            if there.is_folder && store.is_in(id, old.id)? {
                 continue;
             }
             let Some(path) = store.path(&old)? else { continue };

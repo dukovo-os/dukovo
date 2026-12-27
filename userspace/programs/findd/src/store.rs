@@ -366,6 +366,20 @@ impl Store {
         self.several("ino = ?1", [ino.cast_signed()])
     }
 
+    /// Whether `id` is the folder `above`, or is somewhere in it.
+    pub fn is_in(&self, id: Id, above: Id) -> Result<bool> {
+        let mut at = id;
+        while at != above {
+            let sql = "SELECT folder FROM things WHERE id = ?1";
+            let mut folder = self.conn.prepare_cached(sql)?;
+            let Some(folder) = folder.query_row([at], |row| row.get(0)).optional()? else {
+                return Ok(false);
+            };
+            at = folder;
+        }
+        Ok(true)
+    }
+
     /// The path of `thing`; none for one whose folder is not there.
     pub fn path(&self, thing: &Thing) -> Result<Option<String>> {
         let mut parts = vec![thing.name.clone()];

@@ -180,6 +180,26 @@ fn what_is_moved_stays_what_it_was_whichever_folder_is_looked_at_first() {
 }
 
 #[test]
+fn a_folder_that_is_found_in_another_of_its_old_name_is_not_in_itself() {
+    let mut trial = Trial::new("itself");
+    trial.write("work/papers/tax.txt", "x");
+    trial.look(&[""]);
+    trial.rename("work", "old");
+    fs::create_dir_all(trial.path("work/papers")).unwrap();
+    trial.rename("old", "work/papers/old");
+    // The index still has the papers in the folder that is in them now.
+    trial.look(&["work/papers", ""]);
+    let expected = [
+        "work",
+        "work/papers",
+        "work/papers/old",
+        "work/papers/old/papers",
+        "work/papers/old/papers/tax.txt",
+    ];
+    assert_eq!(trial.names(), expected);
+}
+
+#[test]
 fn a_second_name_of_a_file_is_one_more_file() {
     let mut trial = Trial::new("links");
     trial.write("tax.txt", "x");
