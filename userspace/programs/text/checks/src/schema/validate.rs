@@ -494,8 +494,27 @@ impl<'a> Check<'a> {
             [form] if !self.judge(form, place, false, depth) => false,
             _ => {
                 let at = self.mark(place);
-                self.refuse(false, at, What::NoFormFits)
+                let what = match self.one_key_each(&of_type) {
+                    Some(names) if found == "object" => What::OneRequired { names },
+                    _ => What::NoFormFits,
+                };
+                self.refuse(false, at, what)
             }
         }
+    }
+
+    /// The keys of `forms`, where each asks for one key and nothing else.
+    fn one_key_each(&self, forms: &[NodeId]) -> Option<String> {
+        let rules = self.schema;
+        let mut names = Vec::new();
+        for &form in forms {
+            let Value::Object(members) = &rules.tree.nodes[form].value else { return None };
+            let [name] = rules.items(rules.get(form, "required")?) else { return None };
+            if members.len() != 1 {
+                return None;
+            }
+            names.push(excerpt(rules.string(*name)?));
+        }
+        (!names.is_empty()).then(|| names.join(", "))
     }
 }

@@ -29,12 +29,17 @@ title() { case $1 in
   buttons) echo Buttons ;;
   text) echo Text ;;
   fields) echo Fields ;;
+  code) echo Editor of code ;;
+  reading) echo Text to read ;;
   choices) echo Choices ;;
   sliders) echo Sliders and progress ;;
   display) echo Display ;;
+  numbers) echo Numbers and plates ;;
+  charts) echo Charts ;;
   lists) echo Lists ;;
   files) echo File views ;;
   containers) echo Containers ;;
+  work) echo Work and Time ;;
   bars) echo Bars and overlays ;;
   drawing) echo Drawing ;;
   games) echo Games ;;
@@ -63,7 +68,7 @@ echo "dukui-gallery: closed $?" >$L
 
 const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
-    Disk { fat: DUKUI_GALLERY_FILES, ..dukui_files_disk(64 * 1024, LABEL) },
+    Disk { fat: DUKUI_GALLERY_FILES, ..dukui_files_disk(96 * 1024, LABEL) },
 ];
 
 /// The test.
@@ -90,17 +95,22 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
 }
 
 /// The page names the gallery has, in the sidebar's order.
-const PAGES: [&str; 13] = [
+const PAGES: [&str; 18] = [
     "welcome",
     "buttons",
     "text",
     "fields",
+    "code",
+    "reading",
     "choices",
     "sliders",
     "display",
+    "numbers",
+    "charts",
     "lists",
     "files",
     "containers",
+    "work",
     "bars",
     "drawing",
     "games",
@@ -152,6 +162,9 @@ mod tests {
         for (role, kind) in [("click item ", "    Item,\n"), ("find heading ", "    Heading,\n")] {
             assert!(SCRIPT.contains(&format!("retried {role}")) && roles.contains(kind), "{role}");
         }
+        let named = WORDS.lines().filter_map(|line| line.strip_prefix("page-name-"));
+        let named = named.filter_map(|line| line.split(' ').next());
+        assert_eq!(named.collect::<Vec<_>>(), PAGES, "the pages of the gallery");
         for page in PAGES {
             let title = SCRIPT.split(&format!("  {page}) echo ")).nth(1).expect("a title");
             let title = title.split(" ;;").next().expect("the title ends");

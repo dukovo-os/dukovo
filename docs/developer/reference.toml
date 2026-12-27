@@ -39,7 +39,7 @@ unwritten = [
     # files: what a start page and `cx.open_document` take
     "StartCommand", "ToOpen",
     # widgets
-    "Bar", "Field", "NumberField",
+    "Bar", "ColorWell", "Field", "FontField", "NumberField",
     # charts: what the marks and `chart!` make, and what they take
     "AnyX", "Chart", "Data", "Mark", "Marks", "Place", "Placing", "Rule",
     # lists
@@ -83,6 +83,7 @@ canvas = ["custom drawing", "painting"]
 card = ["panel", "group box"]
 choice = ["radio button", "dropdown", "drop-down", "combo box", "select", "picker", "segmented control"]
 choices = ["check boxes", "multi select"]
+color_well = ["color picker", "colour picker", "eyedropper"]
 "col!" = ["column", "vstack", "vertical box"]
 combo_field = ["autocomplete", "editable combo box", "suggestions"]
 "command_bar!" = ["toolbar", "ribbon"]
@@ -91,6 +92,7 @@ date_field = ["date picker"]
 date_range_field = ["date range picker"]
 dialog = ["modal", "alert", "message box", "popup"]
 disclosure = ["accordion", "expander", "collapsible"]
+font_field = ["font picker", "typeface"]
 grid_auto = ["responsive grid"]
 grid_list = ["collection view", "icon view", "tiles"]
 info_bar = ["banner", "snackbar", "toast", "inline message"]
@@ -102,6 +104,7 @@ nav_pane = ["sidebar", "navigation view", "drawer"]
 Notification = ["toast"]
 number_field = ["spin box", "numeric input"]
 pages = ["navigation stack", "router"]
+pager = ["carousel", "page view", "slideshow"]
 popover_button = ["popover", "flyout"]
 job_view = ["transfer", "download"]
 progress = ["progress bar"]
@@ -116,6 +119,7 @@ slider = ["range input", "track bar"]
 spacer = ["flexible space"]
 split_button = ["drop-down button"]
 "stack!" = ["zstack", "overlay"]
+shelf = ["carousel", "row of cards"]
 status_page = ["empty state", "placeholder page"]
 stepper = ["spin button", "counter"]
 table = ["data grid"]
@@ -267,7 +271,7 @@ title = "Values to set"
 names = [
     "toggle", "choice", "choices", "slider", "range_slider", "stepper", "number_field", "calendar",
     "date_field", "date_range_field", "time_field", "rating", "rating_shown", "shortcut_field",
-    "NotAShortcut",
+    "NotAShortcut", "color_well", "font_field", "FontFamily",
 ]
 
 [[group.topic]]
@@ -283,7 +287,7 @@ names = [
 
 [[group.topic]]
 title = "Groups of controls"
-names = ["form!", "section!", "card"]
+names = ["form!", "section!", "card", "shelf", "pager"]
 
 [[group]]
 title = "Charts"

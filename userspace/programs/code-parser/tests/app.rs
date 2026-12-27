@@ -6,12 +6,14 @@
 
 #![forbid(unsafe_code)]
 
+use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use coded::parser::Parser;
@@ -34,12 +36,23 @@ struct App {
 
 /// A coded that starts the parser of this package, as `name`.
 fn coded(name: &str) -> PathBuf {
+    coded_that_rests(name, &Arc::default())
+}
+
+/// A coded that has no parser to give while `rests`.
+fn coded_that_rests(name: &str, rests: &Arc<AtomicBool>) -> PathBuf {
+    let rests = Arc::clone(rests);
     let socket = std::env::temp_dir().join(format!("code-app-{name}-{}", std::process::id()));
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap();
     std::thread::spawn(move || {
         let parser = Path::new(env!("CARGO_BIN_EXE_code-parser"));
-        let start = Box::new(|socket: OwnedFd| Parser::start(parser, &socket));
+        let start = Box::new(move |socket: OwnedFd| {
+            if rests.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::ResourceBusy.into());
+            }
+            Parser::start(parser, &socket)
+        });
         Coded::new(listener, REST, start).unwrap().serve().unwrap();
     });
     socket
@@ -138,6 +151,21 @@ fn a_parser_that_is_killed_in_the_middle_leaves_the_app_whole() {
     app.until("null again", |app| app.kind_after("[12, ") == Some(Token::Constant));
     assert_eq!(app.colors.state(), State::Colored);
     assert_eq!(app.document.len(), text.len() - 2);
+}
+
+/// As when coded is started again: an update does that.
+#[test]
+fn a_service_that_was_gone_for_a_moment_is_asked_again_at_once() {
+    let rests = Arc::default();
+    let app = App::new(&coded_that_rests("rests", &rests), Language::Json, "[1]");
+    app.until("colored", |app| app.words(Token::Number) == ["1"]);
+    rests.store(true, Ordering::Release);
+    end_parser();
+    app.until("plain", |app| app.colors.state() == State::Plain(Plain::NoService));
+    rests.store(false, Ordering::Release);
+    let since = Instant::now();
+    app.until("colored again", |app| app.colors.state() == State::Colored);
+    assert!(since.elapsed() < Duration::from_secs(30), "{:?}", since.elapsed());
 }
 
 #[test]

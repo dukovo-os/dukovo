@@ -28,11 +28,11 @@ use std::rc::Rc;
 use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, PointerEvent, PointerKind};
 
 use self::layer::Piece;
-use super::keys::{Own, Reachable, Reached};
+use super::keys::{Own, Reachable, Reached, node_at};
 use super::surfaces::Overlay;
 use super::{Common, WindowHost};
 use crate::command::{AnyCommand, label_message};
-use crate::element::Node;
+use crate::element::{Act, Kind, Node};
 use crate::i18n::Translations;
 use crate::inspector::record::Via;
 use crate::keymap;
@@ -492,9 +492,9 @@ impl WindowHost {
             _ => false,
         };
         let offered: Vec<Reached> = self
-            .reachable(app, view)
+            .listed_reachable(app, view, Mode::Commands)
             .into_iter()
-            .map(|reachable| reachable.reached)
+            .map(|(reachable, _)| reachable.reached)
             .filter(|now| same(now))
             .collect();
         let here = |now: &&Reached| matches!((was, now), (Reached::Act(then, _), Reached::Act(path, _)) if then == path);
@@ -571,6 +571,40 @@ impl WindowHost {
         }
     }
 
+    /// What a key reaches, and where `mode` is the palette, a command that
+    /// a control holds with a value once for each value the control offers,
+    /// with the words of the value.
+    fn listed_reachable<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Node,
+        mode: Mode,
+    ) -> Vec<(Reachable, Option<Text>)> {
+        let mut reachable: Vec<(Reachable, Option<Text>)> = Vec::new();
+        for entry in self.reachable(app, view) {
+            let values = match (&entry.reached, mode) {
+                (Reached::Act(path, act), Mode::Commands) => node_at(view, path)
+                    .map_or_else(Vec::new, |node| values_of(node, act.command.id())),
+                _ => Vec::new(),
+            };
+            let Reached::Act(path, held) = &entry.reached else {
+                reachable.push((entry, None));
+                continue;
+            };
+            if values.is_empty() {
+                reachable.push((entry, None));
+                continue;
+            }
+            for (act, words) in values {
+                let same = held.command.same(&*act.command);
+                let keys = if same { entry.keys.clone() } else { Vec::new() };
+                let reached = Reached::Act(path.clone(), act);
+                reachable.push((Reachable { keys, reached }, Some(words)));
+            }
+        }
+        reachable
+    }
+
     /// The commands the overlay lists, from what a key may reach now.
     fn overlay_entries<P: Platform>(
         &mut self,
@@ -581,7 +615,7 @@ impl WindowHost {
         let english = Translations::new(&["en-US"], &app.shared.catalog);
         let mut seen: Vec<Box<dyn AnyCommand>> = Vec::new();
         let mut entries = Vec::new();
-        for Reachable { keys, reached } in self.reachable(app, view) {
+        for (Reachable { keys, reached }, value) in self.listed_reachable(app, view, mode) {
             let own = match &reached {
                 Reached::Own(own) => Some(*own),
                 Reached::Standard(..) | Reached::Act(..) | Reached::Keyed(..) => None,
@@ -626,7 +660,7 @@ impl WindowHost {
             let env = self.tree.env();
             // One choice of a command reads with that choice, or the
             // entries for its other choices would read the same.
-            let choice = command.choice();
+            let choice = value.or_else(|| command.choice());
             let label = step.unwrap_or_else(|| match &choice {
                 Some(choice) => {
                     let name = env
@@ -654,7 +688,9 @@ impl WindowHost {
             .flatten()
             .collect::<Vec<_>>()
             .join(" ")
-            .to_lowercase();
+            .to_lowercase()
+            // The marks that keep a value's direction apart are not typed.
+            .replace(['\u{2068}', '\u{2069}'], "");
             let reason = if state.is_available() {
                 None
             } else {
@@ -700,3 +736,20 @@ impl WindowHost {
 
 #[cfg(all(test, feature = "testing"))]
 mod tests;
+/// The values the element `node` offers for the command `id`: its own, or
+/// else those of the controls it is made of, as a row of radio buttons is.
+fn values_of(node: &Node, id: &str) -> Vec<(Act, Text)> {
+    let kind = match &node.kind {
+        Kind::Widget(kind) => kind,
+        Kind::Empty | Kind::Part(_) => return Vec::new(),
+    };
+    if kind.command().is_some_and(|act| act.command.id() != id) {
+        return Vec::new();
+    }
+    let mut values = kind.values();
+    if values.is_empty() && kind.command().is_some() {
+        values = node.children.iter().flat_map(|child| values_of(child, id)).collect();
+    }
+    values.retain(|(act, _)| act.command.id() == id);
+    values
+}

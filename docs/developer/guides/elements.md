@@ -62,7 +62,7 @@ fit every scheme and are lines where the person wants high contrast.
 
 | Write | For |
 | --- | --- |
-| `.tooltip(t!("..."))` | A word after the pointer rests, or the focus comes. A control with a command has one already |
+| `.tooltip(t!("..."))` | A word after the pointer rests, or the focus comes. A control with a command has one already, unless it would only repeat what the control shows |
 | `.accessible_name(..)` | What the screen reader says where nothing on the element says it |
 | `.description(..)` | What it reads after the name |
 | `.live(Politeness::Polite)` | Words that the screen reader says as they change |

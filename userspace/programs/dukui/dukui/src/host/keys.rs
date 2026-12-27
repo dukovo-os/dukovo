@@ -333,7 +333,7 @@ impl WindowHost {
             // Arrows a list or a group took move the keyboard's place, which
             // the ring then shows, however the focus came there (16.1).
             if begins && moves_the_place(&key.key) {
-                self.tree.show_ring(true);
+                self.tree.note_led();
             }
             return;
         }

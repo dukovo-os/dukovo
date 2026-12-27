@@ -256,15 +256,23 @@ impl Handing {
                 let mut row = given.row();
                 row.owner = given.owner();
                 row.change &= row.owner.is_none();
-                let (Some(app), Some(number)) = (app, given.number) else { return row };
+                let saves = || {
+                    if given.entry.change && !given.entry.copy && !row.folder {
+                        self.saves.saving(&given.place())
+                    } else {
+                        Saving::Freely
+                    }
+                };
+                let (Some(app), Some(number)) = (app, given.number) else {
+                    row.saves = saves();
+                    return row;
+                };
                 if given.opens
                     && let Some(descriptor) = given.read()
                 {
                     beside.push(descriptor);
                     row.descriptor = true;
-                    if given.entry.change && !given.entry.copy {
-                        row.saves = self.saves.saving(&given.place());
-                    }
+                    row.saves = saves();
                     self.common.hands.is_open(app, number);
                 }
                 row

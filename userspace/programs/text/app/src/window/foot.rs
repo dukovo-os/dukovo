@@ -15,6 +15,7 @@ use dukui::{command_bar, status_bar};
 use super::{Editor, EditorCommand};
 use crate::checks::State;
 use crate::file::encoding_name;
+use crate::kinds::Kind;
 use crate::schemas::Held;
 
 impl Editor {
@@ -114,11 +115,13 @@ impl Editor {
 
     /// The kind, as the foot and its menu say it.
     pub(super) fn kind_words(&self) -> Text {
-        let kind = self.kind.label();
+        let (kind, kind_is_plain) = (self.kind.label(), self.kind == Kind::Text);
         let content = self.doc.get();
         match (&self.schema, &content.known) {
             (Held::To(_, name), None) => t!("text-kind-of", kind = kind, name = name.clone()),
             (_, Some(known)) if known.kind == self.kind => match &known.name {
+                // Its colors are those of plain text, which says nothing.
+                Some(name) if kind_is_plain => name.clone(),
                 Some(name) => t!("text-kind-of", kind = kind, name = name.clone()),
                 None => kind,
             },

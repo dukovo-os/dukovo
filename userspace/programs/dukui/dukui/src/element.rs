@@ -137,7 +137,7 @@ pub(crate) trait ElementKind: Any {
     }
 
     /// The words a text shows, for the reader of a hover card that holds
-    /// them: its other kinds give none.
+    /// them and for the tip of a button that does: other kinds give none.
     fn words(&self) -> Option<&Text> {
         None
     }
@@ -154,6 +154,13 @@ pub(crate) trait ElementKind: Any {
     /// the command's shortcut runs while the control shows (section 9.8).
     fn command(&self) -> Option<&Act> {
         None
+    }
+
+    /// The values a person can give its command through it, each as the
+    /// command that sets it and the words that say the value, in their
+    /// order: what the command palette lists (section 9.9).
+    fn values(&self) -> Vec<(Act, Text)> {
+        Vec::new()
     }
 
     /// The standard command of the window's own that it shows and runs, which
@@ -1424,9 +1431,10 @@ pub trait IntoElement<C>: Sized {
     }
 
     /// Asks for an icon in a color from the person's data, a
-    /// [`NamedColor`](crate::style::NamedColor) or any color. The icon is
-    /// drawn in its own colors while the painter has no one-color draw
-    /// (docs/deferred.md).
+    /// [`NamedColor`](crate::style::NamedColor) or any color, such as a
+    /// calendar's. The whole symbol is drawn in it, moved in lightness as
+    /// far as 3:1 contrast with its ground needs. On an element with icons
+    /// in it, such as a button, it colors them all.
     #[track_caller]
     fn tint(self, color: impl Into<DataColor>) -> Element<C> {
         let color = color.into();

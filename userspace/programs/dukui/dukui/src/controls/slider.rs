@@ -80,6 +80,9 @@ const TRACK: f64 = 5.0;
 /// The thumb's diameter.
 const THUMB: f64 = 13.0;
 
+/// The marker that a bar has in a thumb's place.
+const MARKER: Size = Size::new(5.0, 17.0);
+
 /// The mark's line under the track: its height, and how far below the
 /// thumb it begins.
 const MARK: f64 = 4.0;
@@ -262,6 +265,10 @@ impl Scale {
 /// A place on the track as the tip and the screen reader say it.
 type Spoken = Rc<dyn Fn(f64) -> Text>;
 
+/// The most steps of a slider the command palette lists one by one: beyond
+/// it, the list would be longer than the slider is quick.
+const LISTED_VALUES: u16 = 25;
+
 /// A slider, as `slider(value, make)` makes it.
 pub struct Slider<C, G, V> {
     /// The number field beside it, where `.field()` asks for one.
@@ -276,6 +283,8 @@ pub struct Slider<C, G, V> {
     value_shown: bool,
     said: Option<Spoken>,
     drawn: Option<Drawn>,
+    /// Whether a marker across the track is in the thumb's place.
+    marked: bool,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
@@ -315,6 +324,7 @@ where
         value_shown: false,
         said: None,
         drawn: None,
+        marked: false,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -410,6 +420,15 @@ impl<C, G, V: SliderValue> Slider<C, G, V> {
         draw: impl Fn(&mut Painter<'_>, &CanvasCx<'_, '_>) + 'static,
     ) -> Slider<C, G, V> {
         self.drawn = Some(Drawn::new(key, draw));
+        self
+    }
+
+    /// Has a narrow marker across the track be the thumb, which hides little
+    /// of a bar that says something at every place, and Shift with an arrow
+    /// move it by a page, as in the field over such bars.
+    #[must_use]
+    pub(crate) fn marker(mut self) -> Slider<C, G, V> {
+        self.marked = true;
         self
     }
 }
@@ -522,6 +541,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: SliderValue> IntoElement<C> for 
             value_shown: self.value_shown,
             spoken: self.said.unwrap_or_else(|| Rc::new(V::spoken)),
             drawn: self.drawn,
+            marked: self.marked,
         };
         let slider = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made);
         match field {
@@ -549,6 +569,8 @@ pub(crate) struct SliderKind {
     spoken: Spoken,
     /// What draws the track, where the standard one is not wanted.
     drawn: Option<Drawn>,
+    /// Whether a marker across the track is in the thumb's place.
+    marked: bool,
 }
 
 impl ElementKind for SliderKind {
@@ -565,6 +587,21 @@ impl ElementKind for SliderKind {
     /// changes.
     fn command(&self) -> Option<&Act> {
         Some(&self.shown)
+    }
+
+    /// The places of a track with a step and few enough of them to list.
+    fn values(&self) -> Vec<(Act, Text)> {
+        let Scale { low, high, grid: Some(step), .. } = self.scale else { return Vec::new() };
+        let count = ((high - low) / step + 1e-6).floor();
+        if !(0.0..=f64::from(LISTED_VALUES)).contains(&count) {
+            return Vec::new();
+        }
+        (0..=count as u32)
+            .map(|at| {
+                let place = (self.normalize)((low + f64::from(at) * step).min(high));
+                ((self.send)(place), (self.spoken)(place))
+            })
+            .collect()
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -772,6 +809,10 @@ impl SliderWidget {
         let wanted = match (*named, scale.mark) {
             (Named::Delete, Some(mark)) => mark,
             _ => match key_move(scale, value, *named, cx.direction()) {
+                Some(wanted) if self.kind.marked && held.shift && wanted != value => {
+                    let forward = if wanted > value { 1.0 } else { -1.0 };
+                    scale.moved(value, forward, true)
+                }
                 Some(wanted) => wanted,
                 None => return Handled::No,
             },
@@ -869,8 +910,12 @@ impl AnyWidget for SliderWidget {
                 paint_track(cx, painter, track, 0.0, along - way.before);
                 self.paint_mark(cx, painter, bounds);
             }
-            let hot = self.hot && self.shown.available;
-            paint_thumb(cx, painter, bounds, along, self.grab.is_some(), hot);
+            let (held, hot) = (self.grab.is_some(), self.hot && self.shown.available);
+            if self.kind.marked {
+                paint_marker(cx, painter, bounds, along, held || hot);
+            } else {
+                paint_thumb(cx, painter, bounds, along, held, hot);
+            }
         });
     }
 
@@ -1123,6 +1168,23 @@ fn paint_thumb(
         cx.color_named(border),
         &StrokeStyle::new(line),
     );
+}
+
+/// Draws the marker that is a thumb's place on a bar, with its middle
+/// `along` from the start edge of `bounds`: a light bar with a dark edge,
+/// which shows on every color, and a glow while the pointer has it (`lit`).
+fn paint_marker(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, along: f64, lit: bool) {
+    let left = from_start(bounds, cx.direction(), along - MARKER.width / 2.0, MARKER.width);
+    let top = bounds.top() + ((bounds.height() - MARKER.height) / 2.0).round();
+    let marker = Rect::new(Point::new(left, top), MARKER);
+    let outline = RoundedRect::new(marker, MARKER.width / 2.0);
+    if lit {
+        let glow = cx.color_named("button.hover.border").with_alpha(0.6);
+        painter.shadow(&outline, &Shadow::new(Vector::new(0.0, 0.0), 4.0, glow));
+    }
+    painter.fill(&outline, Color::rgb8(255, 255, 255));
+    let edge = Color::rgb8(0, 0, 0).with_alpha(0.7);
+    painter.stroke(&outline, edge, &StrokeStyle::new(1.0));
 }
 
 impl SliderWidget {

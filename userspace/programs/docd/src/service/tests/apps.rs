@@ -532,9 +532,10 @@ fn an_app_has_an_administrator_asked_only_about_what_it_may_change() {
     world.asks_app(DRAW, 2, write("/documents/1/work/x.toml"));
     let place = home("work/x.toml");
     assert_eq!(world.tasks(), [(DRAW, 2, Task::Write { place, was: [7; 32] })]);
-    // A program outside a sandbox has the work that docd does as root.
-    world.asks_app(DESKTOP, 3, write(&home("a.txt")));
-    assert_eq!(world.told_app(DESKTOP, 3), refused(Not::NotAllowed));
+    // A program outside a sandbox has the person's rights, and names a path.
+    world.asks_app(DESKTOP, 3, write("/system/settings/x"));
+    let place = "/system/settings/x".to_owned();
+    assert_eq!(world.tasks(), [(DESKTOP, 3, Task::Write { place, was: [7; 32] })]);
 }
 
 #[test]

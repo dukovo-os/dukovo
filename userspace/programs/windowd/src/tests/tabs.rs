@@ -142,8 +142,8 @@ fn a_window_opens_alone_where_its_program_leaves_it_to_the_person_or_says_never(
         world.open_tab(&program, tab_of(seed, mode, 0, ""));
     }
     assert_eq!(world.frames(), [["[Tab 1]"], ["[Tab 2]"], ["[Tab 3]"]]);
-    // Beside a window that its program names it is a tab all the same, right
-    // after that one, but for a window that is to be alone.
+    // Beside a window that its program names it is a tab all the same, after
+    // that one and those opened beside it, but for a window that is to be alone.
     let beside = TabOf { beside: Some(0), ..tab_of(4, Mode::Automatic, 0, "") };
     world.open_tab(&program, beside);
     let beside = TabOf { beside: Some(0), ..tab_of(5, Mode::Automatic, 0, "") };
@@ -151,7 +151,7 @@ fn a_window_opens_alone_where_its_program_leaves_it_to_the_person_or_says_never(
     let beside = TabOf { beside: Some(0), ..tab_of(6, Mode::Never, 0, "") };
     world.open_tab(&program, beside);
     let frames = world.frames();
-    assert_eq!(frames[0], ["Tab 1", "[Tab 5]", "Tab 4"]);
+    assert_eq!(frames[0], ["Tab 1", "Tab 4", "[Tab 5]"]);
     assert_eq!(frames.last().unwrap(), &["[Tab 6]"]);
 }
 
@@ -330,6 +330,28 @@ fn a_tab_moves_out_to_a_frame_of_the_same_size_and_all_are_gathered_again() {
     world.tells(&program, |client| client.tabs_object(0).unwrap().merge_all().unwrap());
     world.follow_tabs(&program);
     assert_eq!(world.frames(), [["[Tab 1]", "Tab 2", "Tab 3"]]);
+}
+
+#[test]
+fn a_tab_that_moves_out_stays_on_the_screen_whole() {
+    let mut world = World::one_screen();
+    let _program = world.tabbed(2);
+    let (one, two) = (world.window("Tab 1"), world.window("Tab 2"));
+    let began = world.tab_frame("Tab 1").frame().loc;
+    // Each time the other one goes a step on from where the last came to.
+    for turn in 0..60 {
+        let (stays, goes) = if turn % 2 == 0 { (&one, &two) } else { (&two, &one) };
+        let shell = world.desktop.shell_mut();
+        shell.tab_in(goes, stays, None);
+        shell.move_tab_out(goes, None);
+        world.settle();
+    }
+    let screen = world.desktop.shell_mut().windows.screen_at((0.0, 0.0).into());
+    for title in ["Tab 1", "Tab 2"] {
+        let frame = world.tab_frame(title).frame();
+        assert!(frame.loc.x > began.x && frame.loc.y > began.y, "{frame:?}");
+        assert!(screen.contains_rect(frame), "{title} is at {frame:?}");
+    }
 }
 
 #[test]

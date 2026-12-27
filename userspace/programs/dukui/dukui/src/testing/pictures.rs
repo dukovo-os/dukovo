@@ -24,11 +24,11 @@ use dukui_render::geometry::Rect;
 use dukui_render::golden::{self, Golden, Picture};
 use dukui_render::kept;
 use dukui_render::scene::Scene;
-use dukui_render::tiles::{Renderer, TileWorkers};
+use dukui_render::tiles::{CallingThread, Renderer, TileWorkers};
 use screen_colors::filter::{Filter, Kind};
 
 use super::{Direction, Found, TestApp, left};
-use crate::style::Scheme;
+use crate::style::{Color, Scheme};
 
 /// The thread counts each image is drawn with beside one thread, which
 /// must draw the same bytes.
@@ -300,6 +300,35 @@ impl TestApp {
         (self.look.scheme, self.look.text_size, self.direction, self.size) = kept;
         self.engine_mut().host.draw_flat(false);
         self.apply_look();
+    }
+
+    /// Picks the color at `(x, y)`, in the window's points, as the person does
+    /// with the eyedropper of a color well, after "Pick from Screen" was
+    /// pressed. The screen of a test is the window with what is open over it.
+    ///
+    /// # Panics
+    ///
+    /// When nothing in the app asked for a color from the screen, or the point
+    /// is off the picture.
+    #[track_caller]
+    pub fn pick_color_at(&mut self, (x, y): (f64, f64)) {
+        let (scene, size) = self.scene();
+        let surfaces = self.engine().host.shown().hung_scenes();
+        let (renderer, scale) = (Renderer::new(), scene.scale() / self.text_size());
+        let picture = golden::draw(&scene, size.0, size.1, &renderer, &CallingThread);
+        let (picture, corner) = composed(picture, &surfaces, &renderer, &CallingThread);
+        #[expect(clippy::cast_possible_truncation, reason = "a place in a picture")]
+        let [left, top] = [x, y].map(|place| (place * scale).floor() as i64);
+        let pixel = cropped(&picture, corner, [left, top, 1, 1]).data;
+        let [red, green, blue, _] = pixel[..] else {
+            panic!("the point {x}, {y} is off the screen");
+        };
+        let color = Color::rgb8(red, green, blue);
+        assert!(
+            self.engine_mut().host.picked_color(color),
+            "nothing asked for a color from the screen: press \"Pick from Screen\" first"
+        );
+        self.show();
     }
 
     /// The window's last frame, and its size in logical pixels.

@@ -14,8 +14,9 @@ use text_checks::{Finding, Severity as Grave};
 use super::{Editor, EditorCommand};
 use crate::checks;
 
-/// How high the list is at the most: five rows and its header.
-const HIGHEST: f64 = 220.0;
+/// How high the rows are at the most: four of them and a part of the next,
+/// so that the text keeps its room where the letters are large.
+const HIGHEST: f64 = 126.0;
 
 impl Editor {
     /// The list with its header.
@@ -29,16 +30,19 @@ impl Editor {
         };
         let header = row![
             text(title)
-                .style(TextStyle::body().weight(Weight::Semibold))
                 .heading_level(2)
+                .style(TextStyle::body().weight(Weight::Semibold))
+                .color(Token::Text)
                 .single_line()
                 .shrink_priority(2),
             text(t!("text-findings-as", kind = self.kind_words()))
                 .color(Token::Muted)
                 .single_line(),
             spacer(),
-            keys_label("F8").shrink_priority(1),
-            text(t!("text-findings-next")).color(Token::Muted).single_line().shrink_priority(1),
+            (count > 0).then(|| keys_label("F8").shrink_priority(1)),
+            (count > 0).then(|| {
+                text(t!("text-findings-next")).color(Token::Muted).single_line().shrink_priority(1)
+            }),
             button(EditorCommand::HideList)
                 .flat()
                 .content(text(t!("text-cross")))

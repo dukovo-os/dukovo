@@ -2,19 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The Text editor's schema of service files
-//! (`userspace/schemas/service.json`), held to the reader here. A test that fails after
+//! (`userspace/schemas/service.json`), held to the reader of `manifest`. A test that fails after
 //! a setting is added or changed asks for the same in the schema.
-
-extern crate std;
-
-use std::format;
-use std::string::{String, ToString};
-use std::vec::Vec;
 
 use text_checks::Kind;
 use text_checks::testing::{Difference, Schema, examples, expected_keys, hold};
 
-use super::{File, from_toml};
+use manifest::service::{from_toml, refusal};
 
 fn read(text: &str) -> Result<(), String> {
     from_toml(text).map(drop).map_err(|why| why.to_string())
@@ -22,7 +16,7 @@ fn read(text: &str) -> Result<(), String> {
 
 /// The service files the system comes with.
 fn shipped() -> Vec<String> {
-    let folder = format!("{}/../../defaults/spark/services", env!("CARGO_MANIFEST_DIR"));
+    let folder = format!("{}/../../../defaults/spark/services", env!("CARGO_MANIFEST_DIR"));
     let mut files: Vec<_> = std::fs::read_dir(folder)
         .expect("the service files")
         .map(|entry| entry.expect("an entry").path())
@@ -115,7 +109,7 @@ fn the_schema_of_service_files_has_the_keys_of_their_reader() {
     for (table, header) in TABLES {
         let text = format!("{header}zzz = 1\n");
         // The reader rewords what serde says, so serde is asked itself.
-        let why = toml::from_str::<File>(&text).err().expect("a key there is not").to_string();
+        let why = refusal(&text).expect("a key there is not");
         let mut known = expected_keys(&why);
         assert!(!known.is_empty(), "{table}: {why}");
         // Read by hand, and named without the others.

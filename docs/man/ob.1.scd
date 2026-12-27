@@ -69,7 +69,9 @@ _target/userspace/_).
 	Sleuth Kit, btrfs-progs, e2fsprogs, the tools that build
 	the ports (Clang 20 or later with compiler-rt's builtins, LLD, LLVM's
 	tools, Meson 1.3 or later, Ninja, *localedef*, git, curl and patch,
-	the last two of which the kernel's patched crates need too), scdoc,
+	the last two of which the kernel's patched crates need too), the
+	libraries that Python's port builds a Python for the host with (zlib,
+	OpenSSL, libffi, bzip2 and liblzma, with their headers), scdoc,
 	mandoc and mdBook. For anything missing, print the exact install
 	command for Debian, Ubuntu, Fedora or Arch Linux. Also report whether KVM is usable (without it QEMU still works,
 	only slower), whether GDB is installed for *run --gdb*, and whether

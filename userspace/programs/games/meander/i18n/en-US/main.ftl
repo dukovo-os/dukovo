@@ -127,7 +127,7 @@ time-taken = { $minutes ->
 }
 long-time = { $hours ->
     [0] { $minutes } min
-   *[other] { $hours } h { $minutes } min
+   *[other] { $hours }:{ $minutes } h
 }
 rounds-won = { $rounds ->
     [one] 1 round
@@ -442,7 +442,7 @@ say-tries = { $left ->
 }
 
 term-paused = Paused
-term-paused-keys = Space goes on · Esc home
+term-paused-keys = Space or a turn goes on · Esc home
 term-over = Game over
 term-best-garden = A best garden
 term-cleared = The maze is cleared

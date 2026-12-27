@@ -95,6 +95,7 @@ schema-wrong-type =
        *[other] {" "}or another kind of value.
     }
 schema-key-required = The setting “{ $name }” is missing here.
+schema-one-required = One of these settings is missing here: { $names }.
 schema-key-unknown = There is no setting called “{ $name }” here.
 schema-key-misspelled = There is no setting called “{ $name }” here. Did you mean “{ $meant }”?
 schema-not-allowed = This should be one of: { $allowed }.

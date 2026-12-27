@@ -23,8 +23,8 @@ use super::display_tests::*;
 use super::golden::sheets;
 use super::tests::{Cmd, E};
 use super::{
-    CanvasCx, avatar, avatar_stack, calendar, canvas, card, image, keys_label, meter, status_page,
-    swatch, text,
+    CanvasCx, avatar, avatar_stack, calendar, canvas, card, image, keys_label, meter, shelf,
+    status_page, swatch, text,
 };
 use crate::format::PersonName;
 use crate::image::{Alpha, Image, ImageSource};
@@ -283,4 +283,21 @@ fn badges_of_words_in_their_variants() {
     .padding(8.0)
     .spacing(8.0);
     sheets("badge_words", Size::new(130.0, 160.0), &view);
+}
+
+#[test]
+fn a_shelf_in_its_variants() {
+    let app = |name: &str, about: &str| {
+        card(col![text(Text::data(name)).heading(), text(Text::data(about))].spacing(4.0))
+            .width(Length::Fixed(150.0))
+    };
+    let cards = [
+        app("Paint", "Draw and touch up"),
+        app("Spreadsheet", "Numbers and charts"),
+        app("Pigment", "A sketchbook"),
+        app("Code editor", "For code"),
+    ];
+    let view: E =
+        col![shelf(Text::data("Popular this week"), cards).see_all(Cmd::Save)].padding(10.0);
+    sheets("shelf", Size::new(420.0, 160.0), &view);
 }

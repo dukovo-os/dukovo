@@ -22,7 +22,7 @@
 //! check.
 
 use super::super::*;
-use super::atlas_files::{goes_to, keys, on_the_disk_beside_work};
+use super::atlas_files::{comes_up, goes_to, keys, on_the_disk_beside_work};
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched, start};
 use super::desktop_windows::CARD_AND_TABLET;
 use super::dukui_actions::disk_with;
@@ -76,7 +76,8 @@ pub const CASE: Case = Case {
     media: Media::Usb,
     cmdline: "lockdep",
     cpus: 2,
-    memory: "1G",
+    // The app, docd and the prompt with its password check, beside a desktop.
+    memory: "2G",
     reboot: true,
     image: TestImage::Plain,
     cpu_model: None,
@@ -122,7 +123,8 @@ fn mends(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let relays =
         as_root("/system/tests/posix/window-test relays mends /users/.app-data/1000/mends/said");
     vm.type_text(&format!("{relays} >/dev/null 2>&1 &\n"))?;
-    start(vm, alice, "mends")?;
+    // The keys that follow are for its window, and not for the terminal.
+    comes_up(vm, |vm| start(vm, alice, "mends"))?;
     says(vm, "opens a window")?;
 
     keys(vm, &["ctrl-o"])?;
@@ -180,7 +182,7 @@ fn is_stopped(vm: &mut Vm) -> Result<(), String> {
 }
 
 /// Has the app ask for an administrator by `key`, and answers with `answer`.
-fn asked(vm: &mut Vm, alice: u64, key: &str, answer: &str) -> Result<(), String> {
+pub(super) fn asked(vm: &mut Vm, alice: u64, key: &str, answer: &str) -> Result<(), String> {
     vm.press(&[key])?;
     vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
     std::thread::sleep(CARD_SHOWS);

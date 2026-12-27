@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io;
 use std::net::Shutdown;
 use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
@@ -27,6 +28,13 @@ pub(in crate::file) fn sealed(bytes: &[u8]) -> io::Result<File> {
 /// The user this program runs as.
 pub(super) fn euid() -> Option<u32> {
     Some(sysapi::process::euid())
+}
+
+/// Whether the person may write to the file at `path`: by its rights, or since
+/// it is theirs, whatever those say. One that is not there may be.
+pub(super) fn is_theirs(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else { return true };
+    metadata.uid() == sysapi::process::euid() || sysapi::fs::access(path, libc::W_OK)
 }
 
 /// A question that docd was asked, until it answered.

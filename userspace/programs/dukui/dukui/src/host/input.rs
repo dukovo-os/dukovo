@@ -28,6 +28,7 @@ use super::guard::{self, By};
 use super::long_press::Resting;
 use super::{Common, WindowHost};
 use crate::Origin;
+use crate::command::Route;
 use crate::element::{Act, Node};
 use crate::layout::{Point, Vector};
 use crate::runtime::EditBy;
@@ -694,6 +695,10 @@ impl WindowHost {
         }
         for (path, act) in sent {
             if self.is_held_back(app, (view, path), act) {
+                continue;
+            }
+            if act.route == Route::Shower {
+                self.tell_shower(app, path, act);
                 continue;
             }
             if act.ask || act.command.attributes().confirm {

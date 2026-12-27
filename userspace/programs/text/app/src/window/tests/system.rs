@@ -77,7 +77,7 @@ fn a_file_of_the_systems_is_saved_by_an_administrator_and_says_what_is_still_to_
     let (mut app, _folder, file) = sshd_config(FileSaving::AsAdministrator);
     let whose = "This file belongs to the system. Saving asks for an administrator.";
     app.expect(Role::Status, whose);
-    app.expect(Role::PopupButton, "Plain text: SSH server");
+    app.expect(Role::PopupButton, "SSH server");
     type_at_end(&mut app, "# more\n");
     save_checked(&mut app, Ok(vec![]));
     let Some(AdministratorQuestion::Save(asked, bytes)) = app.administrator_question() else {

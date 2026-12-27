@@ -51,6 +51,8 @@ pub struct Service {
     listener: UnixListener,
     start: Start,
     rest: Duration,
+    /// What can be read once the service is to end.
+    told_to_end: Option<OwnedFd>,
     apps: Vec<App>,
     starts: Starts,
     /// Whether the system had no room for the last one that connected.
@@ -88,13 +90,20 @@ impl Service {
             listener,
             start,
             rest,
+            told_to_end: None,
             apps: Vec::new(),
             starts: Starts::default(),
             is_full: false,
         })
     }
 
-    /// Serves until nobody is connected for a while.
+    /// Has it end, and the parsers with it, as soon as `end` can be read.
+    #[must_use]
+    pub fn until(self, end: OwnedFd) -> Service {
+        Service { told_to_end: Some(end), ..self }
+    }
+
+    /// Serves until nobody is connected for a while, or it is told to end.
     ///
     /// # Errors
     ///
@@ -103,8 +112,10 @@ impl Service {
         loop {
             let listener = if self.is_full { 0 } else { libc::POLLIN };
             let listener = PollFd::new(self.listener.as_fd(), listener);
+            let end = self.told_to_end.as_ref().map(AsFd::as_fd);
+            let first = [listener, PollFd::optional(end, libc::POLLIN)];
             let apps = self.apps.iter().map(|app| PollFd::new(app.stream.as_fd(), libc::POLLIN));
-            let mut waits: Vec<PollFd<'_>> = std::iter::once(listener).chain(apps).collect();
+            let mut waits: Vec<PollFd<'_>> = first.into_iter().chain(apps).collect();
             let time =
                 if self.is_full { Some(FULL) } else { self.apps.is_empty().then_some(self.rest) };
             match poll(&mut waits, time) {
@@ -118,7 +129,10 @@ impl Service {
             };
             let ready: Vec<bool> = waits.iter().map(|wait| wait.revents() != 0).collect();
             drop(waits);
-            for (app, _) in self.apps.iter_mut().zip(&ready[1..]).filter(|(_, ready)| **ready) {
+            if ready[1] {
+                return Ok(());
+            }
+            for (app, _) in self.apps.iter_mut().zip(&ready[2..]).filter(|(_, ready)| **ready) {
                 app.says = heard(&app.stream);
             }
             // Those that go make room before anybody is given something.

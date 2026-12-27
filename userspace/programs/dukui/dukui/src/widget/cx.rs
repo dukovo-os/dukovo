@@ -828,6 +828,11 @@ pub(crate) enum Effect {
     /// Read the clipboard's text, which comes back to the widget as
     /// [`Event::Pasted`](crate::widget::Event::Pasted).
     Paste,
+    /// Keep this color as one the person used.
+    ColorUsed(crate::style::Color),
+    /// Have the person pick a color from the screen, which comes back to the
+    /// widget as a command of its own popup.
+    PickColor,
     /// Offer this as the primary selection, which a middle click pastes
     /// in another program; none takes the offer back.
     PrimarySelection(Option<String>),
@@ -1029,6 +1034,11 @@ impl<C> EventCx<'_, C> {
     /// does not show where the person's reader is, such as "Copied".
     pub(crate) fn announce(&mut self, text: impl Into<Text>) {
         self.effects.push(Effect::Announce(text.into(), Politeness::Polite));
+    }
+
+    /// Has the window carry out `effect` once the event is handled.
+    pub(crate) fn effect(&mut self, effect: Effect) {
+        self.effects.push(effect);
     }
 
     /// Has the window's view built again, as a change the view reads that

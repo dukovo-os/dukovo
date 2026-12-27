@@ -239,6 +239,15 @@ impl Shares {
     }
 }
 
+/// What serde says of `text` where it is no shares file, before it is put
+/// in plain words: it names every key it would take, which a schema of the
+/// file is held to.
+#[cfg(feature = "schema")]
+#[must_use]
+pub fn refusal(text: &str) -> Option<String> {
+    toml::from_str::<File>(text).err().map(|why| why.to_string())
+}
+
 /// Reads the file's `text`: every share checked, and no name twice.
 pub fn from_toml(text: &str) -> Result<Shares, Error> {
     let file: File = toml::from_str(text).map_err(|err| {
@@ -333,8 +342,6 @@ fn quoted(text: &str) -> String {
     out
 }
 
-#[cfg(test)]
-mod known;
 #[cfg(test)]
 mod tests {
     use super::*;

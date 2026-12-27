@@ -259,6 +259,7 @@ impl TestApp {
     #[must_use]
     pub fn new(app: App) -> TestApp {
         let clock = Rc::new(Cell::new(fixed_clock()));
+        crate::controls::color::have_test_screen();
         TestApp {
             waiting: Some(app),
             #[cfg(test)]

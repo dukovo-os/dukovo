@@ -67,6 +67,12 @@ impl WindowHost {
                     Ok(reading) => self.read_paste(app, serial, reading),
                     Err(error) => log::debug(format_args!("a text control's paste: {error}")),
                 },
+                // Nothing of a private window is kept.
+                Effect::ColorUsed(color) if !self.hints.private => {
+                    app.shared.used_colors.remember(color, app.runtime.store());
+                }
+                Effect::ColorUsed(_) => {}
+                Effect::PickColor => self.color_asked = Some(serial),
                 Effect::PrimarySelection(text) => Self::offer_primary(app, text),
                 Effect::Announce(text, politeness) => {
                     let words = self.tree.env().text(&text);
@@ -90,7 +96,7 @@ impl WindowHost {
                     if let Some(mut path) = self.tree.path_of_serial(serial) {
                         path.push(index);
                         self.tree.set_focus(Some(path));
-                        self.tree.show_ring(true);
+                        self.tree.note_led();
                     }
                 }
                 Effect::FocusSibling(index) => {
@@ -99,7 +105,7 @@ impl WindowHost {
                     {
                         path.push(index);
                         self.tree.set_focus(Some(path));
-                        self.tree.show_ring(true);
+                        self.tree.note_led();
                     }
                 }
                 Effect::FocusPage { back, content, title } => {
@@ -218,6 +224,22 @@ impl WindowHost {
         }
         self.send(app, &sent);
         self.carry_out_effects(app);
+    }
+
+    /// Gives `color`, which the person picked from the screen, to the widget
+    /// that asked for one. Returns whether one did.
+    #[cfg(feature = "testing")]
+    pub(super) fn picked_color<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        color: crate::style::Color,
+    ) -> bool {
+        let Some(serial) = self.color_asked.take() else { return false };
+        let dispatched =
+            self.tree.deliver_to_serial(serial, &crate::controls::color::picked(color));
+        self.send(app, &dispatched.sent);
+        self.carry_out_effects(app);
+        true
     }
 
     /// How many pastes are still being read.

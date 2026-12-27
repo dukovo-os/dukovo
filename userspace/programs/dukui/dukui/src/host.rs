@@ -364,6 +364,9 @@ pub(crate) struct WindowHost {
     found: Vec<(Vec<usize>, Act)>,
     /// The window's size in points and its scale, as last configured.
     size: Size,
+    /// The size it has while it fills no part of the screen, without the
+    /// rows of a shared title bar.
+    unfilled: Size,
     scale: f64,
     state: WindowState,
     /// Whether the window server configured the window yet: xdg-shell
@@ -424,6 +427,8 @@ pub(crate) struct WindowHost {
     pictures: Vec<dukui_platform::shell::Pictured>,
     /// The pastes the widgets asked for that are still being read.
     pastes: Vec<effects::Paste>,
+    /// The serial of the widget that waits for a color from the screen.
+    color_asked: Option<u64>,
     /// The drag under way, and the drops waiting for their data.
     drag: drag::Drag,
     /// The pan under way.
@@ -569,6 +574,7 @@ impl WindowHost {
             lists_go_on: false,
             found: Vec::new(),
             size,
+            unfilled: size,
             scale: 1.0,
             state: WindowState::default(),
             configured: false,
@@ -596,6 +602,7 @@ impl WindowHost {
             #[cfg(any(test, feature = "shell"))]
             pictures: Vec::new(),
             pastes: Vec::new(),
+            color_asked: None,
             drag: drag::Drag::default(),
             pan: pan::Pan::default(),
             dock: dock::Dock::default(),
@@ -937,8 +944,11 @@ impl WindowHost {
         serial: Option<u32>,
     ) {
         self.configured = true;
-        let (frame, rows) = (self.frame(), self.bar_rows());
-        if let Some(size) = size
+        // windowd has no size for a window that opened full screen to go back
+        // to, and leaves it to the app.
+        let is_back = size.is_none() && fills(self.state) && !fills(state);
+        let (frame, rows) = (self.frame(), if is_back { 0 } else { self.bar_rows() });
+        if let Some(size) = size.or(is_back.then_some(self.unfilled))
             && size != self.size
         {
             self.size = size;
@@ -974,6 +984,10 @@ impl WindowHost {
             // of the window may ask for.
             self.resized = true;
             self.frame_changed(app);
+        }
+        if !fills(state) {
+            let height = self.size.height.saturating_sub(self.bar_rows());
+            self.unfilled = Size { height, ..self.size };
         }
         self.keep_dialogs_within_room(app);
         app.render.note(Note::State(self.id, state, serial));
@@ -1613,6 +1627,13 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
+    /// Gives `color`, picked from the screen, to the window that asked for
+    /// one. Returns whether one did.
+    #[cfg(feature = "testing")]
+    pub(crate) fn picked_color(&mut self, color: crate::style::Color) -> bool {
+        self.windows.iter_mut().any(|window| window.picked_color(&mut self.app, color))
+    }
+
     /// Has the test drive the window at `index` among the open windows.
     pub(crate) fn select(&mut self, index: usize) {
         let Some(window) = self.windows.get(index) else {
@@ -1891,6 +1912,12 @@ impl WindowHost {
     pub(crate) fn is_in_sight(&self) -> bool {
         self.open && !self.state.suspended
     }
+}
+
+/// Whether a window in `state` fills its screen or a part of it, at a size
+/// that is not its own.
+fn fills(state: WindowState) -> bool {
+    state.fullscreen || state.maximized || state.tiled
 }
 
 /// Whether `event` is the person's own use of a window. A key that comes up

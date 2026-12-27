@@ -60,7 +60,8 @@ breaks, and nothing else.
 
 A program may come with a **schema**, a file that says what its settings may
 hold. Choose it under the kind in the foot, and the editor holds your file to
-it. A schema that a file names on the web is not fetched, since that would tell
+it. A file can name the one beside it too: a line `#:schema shop.json` in TOML,
+or `$schema` in JSON and YAML. A schema that a file names on the web is not fetched, since that would tell
 somebody that you opened it.
 
 ## Large files and logs

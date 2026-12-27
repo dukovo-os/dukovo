@@ -167,8 +167,8 @@ struct State {
     held: Option<Held>,
     /// What docd gave to read the file itself by, for one that it serves.
     direct: Option<Held>,
-    /// The hash of what the last whole read or write of one that docd serves
-    /// left it with, by which an administrator's save finds it unchanged.
+    /// The hash of what the last whole read or write of one that docd has a
+    /// say in the saving of left it with, by which an administrator's save finds it unchanged.
     read: Option<file_work::write::Hash>,
 }
 
@@ -625,7 +625,7 @@ impl FileRef {
         }
         let bytes = read_whole(&file, size, most)?;
         if bytes.len() as u64 <= TEXT_MAX
-            && self.service().is_some_and(|service| service.serves(&self.path()))
+            && self.service().is_some_and(|service| service.saves(&self.path()).is_some())
         {
             self.state().read = Some(administrator::hash(&bytes));
         }

@@ -298,7 +298,9 @@ fn builtin(name: &str) -> Option<Value> {
     let schema = match name {
         "bool" => json!({"type": "boolean"}),
         "f32" | "f64" => json!({"type": "number"}),
-        "string" | "color" | "time-zone" | "relative-path" => json!({"type": "string"}),
+        "string" | "color" | "font-family" | "time-zone" | "relative-path" => {
+            json!({"type": "string"})
+        }
         QUOTED_TEXT => json!({"type": "string", QUOTED: true}),
         "char" => json!({"type": "string", "minLength": 1, "maxLength": 1}),
         "decimal" => text(pattern::DECIMAL),

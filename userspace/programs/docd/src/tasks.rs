@@ -36,7 +36,7 @@ use crate::opening::Named;
 use crate::outbox::Outbox;
 use crate::outside::real;
 use crate::report::report;
-use crate::saving::sent;
+use crate::saving::{Saver, sent};
 use crate::tickets;
 use crate::versions::Moved;
 use crate::versions::index::Row;
@@ -328,11 +328,11 @@ impl Handing {
             }
             Task::Write { place, was } => {
                 let text = request.beside.pop().map(File::from);
-                self.write(app, &place, &was, text.as_ref(), &request);
+                self.write(&place, &was, text.as_ref(), &request);
                 return None;
             }
             Task::Unwrite(act) => {
-                self.unwrite(app, act, &request);
+                self.unwrite(act, &request);
                 return None;
             }
             Task::Mistakes(check) => {
@@ -350,42 +350,38 @@ impl Handing {
 
     // Texts.
 
-    /// Writes `text` into an app's file at `place`, and answers `request`.
-    fn write(
-        &self,
-        app: Option<&App>,
-        place: &str,
-        was: &Hash,
-        text: Option<&File>,
-        request: &Request,
-    ) {
-        let Some((app, text)) = app.zip(text) else {
+    /// Writes `text` into the file at `place`, and answers `request`.
+    fn write(&self, place: &str, was: &Hash, text: Option<&File>, request: &Request) {
+        let Some((app, text)) = Saver::of(&request.who).zip(text) else {
             return request.answer(Answer::Refused(Refused::NotAllowed));
         };
-        let saved = self.saves.save(app, place, was, text, &|| !request.outbox.is_closed());
-        self.is_written(app, saved, request);
+        let saved = self.saves.save(&app, place, was, text, &|| !request.outbox.is_closed());
+        self.is_written(&app, saved, request);
     }
 
-    /// Takes back the save `act` of `app`'s, and answers `request`. An app
+    /// Takes back the save `act` of who asks, and answers `request`. An app
     /// that no longer has the file changes nothing in it.
-    fn unwrite(&self, app: Option<&App>, act: u64, request: &Request) {
-        let Some(app) = app else {
+    fn unwrite(&self, act: u64, request: &Request) {
+        let Some(app) = Saver::of(&request.who) else {
             return request.answer(Answer::Refused(Refused::NotAllowed));
         };
-        let place = self.saves.place(app, act);
-        if !place.is_some_and(|place| self.common.hands.has(&app.key, &place, true)) {
+        let has = |place: String| {
+            app.key.as_ref().is_none_or(|key| self.common.hands.has(key, &place, true))
+        };
+        if !self.saves.place(&app, act).is_some_and(has) {
             return request.answer(Answer::Refused(Refused::NotYours));
         }
-        let saved = self.saves.back(app, act, &|| !request.outbox.is_closed());
-        self.is_written(app, saved, request);
+        let saved = self.saves.back(&app, act, &|| !request.outbox.is_closed());
+        self.is_written(&app, saved, request);
     }
 
-    /// Tells an app what came of its save.
-    fn is_written(&self, app: &App, saved: Result<u64, NoSave>, request: &Request) {
+    /// Tells `app` what came of its save.
+    fn is_written(&self, app: &Saver, saved: Result<u64, NoSave>, request: &Request) {
         if let Ok(act) = saved
             && let Some(place) = self.saves.place(app, act)
         {
-            self.common.recents.used(&[place], Some(&app.key.id), (self.common.now)());
+            let id = app.key.as_ref().map(|key| key.id.as_str());
+            self.common.recents.used(&[place], id, (self.common.now)());
         }
         request.answer(saved.map_or_else(Answer::NotWritten, Answer::Written));
     }

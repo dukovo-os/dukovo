@@ -29,6 +29,7 @@ pub use pointer::{
 pub use dukui_text::edit::Composition;
 
 use crate::access::Action;
+use crate::controls::own::OwnCommand;
 use crate::game::PointerLock;
 use crate::layout::{Point, Vector};
 use crate::standard::Standard;
@@ -104,6 +105,10 @@ pub enum Event {
     /// more. Only a game's view asks for that.
     #[doc(hidden)]
     PointerLock(PointerLock),
+    /// Something on the popup that it shows sent this command, which is of
+    /// its own group. Only DukUI's own widgets show one.
+    #[doc(hidden)]
+    Own(OwnCommand),
 }
 
 /// What the person did in the list a widget shows over the window, as a
@@ -209,6 +214,7 @@ impl Event {
             | Event::Popup(_)
             | Event::Pad(_)
             | Event::PointerLock(_)
+            | Event::Own(_)
             | Event::Focus(_) => None,
         }
     }
@@ -255,6 +261,7 @@ impl Event {
             | Event::Popup(_)
             | Event::Pad(_)
             | Event::PointerLock(_)
+            | Event::Own(_)
             | Event::Focus(_) => self.clone(),
         }
     }

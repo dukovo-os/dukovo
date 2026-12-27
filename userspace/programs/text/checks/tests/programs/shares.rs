@@ -2,19 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The Text editor's schema of shares.toml (`userspace/schemas/shares.json`),
-//! held to the reader here. A test that fails after a setting is added or
+//! held to the reader of `manifest`. A test that fails after a setting is added or
 //! changed asks for the same in the schema.
-
-extern crate std;
-
-use std::format;
-use std::string::{String, ToString};
-use std::vec::Vec;
 
 use text_checks::Kind;
 use text_checks::testing::{Difference, Schema, examples, expected_keys, hold};
 
-use super::{File, from_toml};
+use manifest::shares::{from_toml, refusal};
 
 fn read(text: &str) -> Result<(), String> {
     from_toml(text).map(drop).map_err(|why| why.to_string())
@@ -51,7 +45,7 @@ fn the_schema_of_shares_has_the_keys_of_their_reader() {
     let schema = Schema::of("shares");
     for (table, header) in [("", ""), ("share", "[[share]]\n")] {
         let text = format!("{header}zzz = 1\n");
-        let why = toml::from_str::<File>(&text).err().expect("no such key").to_string();
+        let why = refusal(&text).expect("no such key");
         assert_eq!(schema.keys(table), expected_keys(&why), "{table}");
     }
 }

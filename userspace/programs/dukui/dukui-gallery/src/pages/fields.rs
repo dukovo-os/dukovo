@@ -28,6 +28,9 @@ pub struct Fields {
     notes: TextDocument,
     terms: TextDocument,
     key: Option<KeyCode>,
+    ink: Color,
+    font: FontFamily,
+    points: u32,
 }
 
 impl Default for Fields {
@@ -50,6 +53,9 @@ impl Default for Fields {
             notes: TextDocument::from("Buy flour and eggs."),
             terms: TextDocument::from("Shared notes can be read by everyone in the folder."),
             key: Some(KeyCode::Space),
+            ink: Color::rgb8(0x5c, 0x8f, 0xcb),
+            font: FontFamily::mono(),
+            points: 13,
         }
     }
 }
@@ -116,6 +122,16 @@ pub enum FieldsCommand {
     /// Shows an unavailable key.
     #[command(internal)]
     LockedKey(Option<KeyCode>),
+    /// Sets the color of the ink.
+    Ink(Color),
+    /// Shows an unavailable color.
+    LockedInk(Color),
+    /// Sets the font.
+    Font(FontFamily),
+    /// Sets the size of the font.
+    Points(u32),
+    /// Shows an unavailable font.
+    LockedFont(FontFamily),
 }
 
 impl Component for Fields {
@@ -250,6 +266,20 @@ impl Component for Fields {
                     .accessible_name(t!("fields-fire")),
                 key_field(self.key, FieldsCommand::LockedKey).accessible_name(t!("fields-fire")),
             ),
+            beside(
+                t!("caption-color"),
+                color_well(self.ink, FieldsCommand::Ink)
+                    .alpha()
+                    .readable_on(Token::Background)
+                    .eyedropper(),
+                color_well(self.ink, FieldsCommand::LockedInk),
+            ),
+            beside(
+                t!("caption-font"),
+                font_field(&self.font, FieldsCommand::Font)
+                    .size(self.points, FieldsCommand::Points),
+                font_field(&self.font, FieldsCommand::LockedFont),
+            ),
             shown(
                 t!("caption-read-only"),
                 text_editor(&self.terms, FieldsCommand::Notes)
@@ -279,6 +309,9 @@ impl Component for Fields {
             // An edit of a text the person no longer sees changes nothing.
             FieldsCommand::Notes(edit) => _ = self.notes.apply(edit),
             FieldsCommand::Key(key) => self.key = key,
+            FieldsCommand::Ink(ink) => self.ink = ink,
+            FieldsCommand::Font(font) => self.font = font,
+            FieldsCommand::Points(points) => self.points = points,
             FieldsCommand::Locked(_)
             | FieldsCommand::LockedNumber(_)
             | FieldsCommand::LockedKeys(_)
@@ -287,7 +320,9 @@ impl Component for Fields {
             | FieldsCommand::LockedStay(_)
             | FieldsCommand::LockedTags(_)
             | FieldsCommand::LockedNotes(_)
-            | FieldsCommand::LockedKey(_) => {}
+            | FieldsCommand::LockedKey(_)
+            | FieldsCommand::LockedInk(_)
+            | FieldsCommand::LockedFont(_) => {}
         }
     }
 
@@ -301,7 +336,9 @@ impl Component for Fields {
             | FieldsCommand::LockedStay(_)
             | FieldsCommand::LockedTags(_)
             | FieldsCommand::LockedNotes(_)
-            | FieldsCommand::LockedKey(_) => CommandState::unavailable(t!("unavailable-reason")),
+            | FieldsCommand::LockedKey(_)
+            | FieldsCommand::LockedInk(_)
+            | FieldsCommand::LockedFont(_) => CommandState::unavailable(t!("unavailable-reason")),
             _ => CommandState::available(),
         }
     }

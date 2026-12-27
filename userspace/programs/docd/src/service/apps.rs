@@ -154,17 +154,17 @@ impl Apps {
         found.filter(is_shown).ok_or(Refused::NotYours)
     }
 
-    /// The real path of the file into which an app has a text put by an
-    /// administrator: one that is in its hands to be changed, itself or in a
-    /// folder, and none that is kept from it there. A program outside a
-    /// sandbox has none in its hands, and asks for work instead.
-    fn writable(&self, who: &Who, path: &str) -> Result<String, Refused> {
+    /// The real path of the file into which a program has a text put by an
+    /// administrator. An app's is one that is in its hands to be changed,
+    /// itself or in a folder, and none that is kept from it there. A program
+    /// outside a sandbox names any path, as it does for work.
+    fn writable(&self, who: &Who, path: &str) -> Result<String, Not> {
         if who.app().is_none() {
-            return Err(Refused::NotAllowed);
+            return Ok(self.file(who, path)?.place);
         }
         let found = self.found(who, path)?;
         if !found.entry.change || found.entry.copy {
-            return Err(Refused::NotYours);
+            return Err(Refused::NotYours.into());
         }
         Ok(found.place())
     }

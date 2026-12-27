@@ -94,6 +94,8 @@ struct Look {
     /// The height of the letters in logical pixels, where it is not the
     /// font's own.
     size: Option<f32>,
+    /// How many times the font's own the lines are high, where it is not once.
+    lines: Option<f32>,
     /// With no box around it.
     flat: bool,
     /// What parts of the text look like.
@@ -101,10 +103,19 @@ struct Look {
 }
 
 impl Look {
+    /// What the size of the text depends on.
+    fn letters(&self) -> (bool, Option<f32>, Option<f32>) {
+        (self.mono, self.size, self.lines)
+    }
+
     fn style(&self) -> TextStyle {
         let style = if self.mono { TextStyle::mono() } else { TextStyle::body() };
-        match self.size {
+        let style = match self.size {
             Some(px) => style.size(px),
+            None => style,
+        };
+        match self.lines {
+            Some(times) => style.taller_lines(times),
             None => style,
         }
     }

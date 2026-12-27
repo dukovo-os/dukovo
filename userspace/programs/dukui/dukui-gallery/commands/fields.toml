@@ -101,6 +101,31 @@ description = "Shows unavailable tags."
 args = [{ name = "value", type = "list", of = "string" }]
 value = "value"
 
+[commands.ink]
+description = "Sets the color of the ink."
+args = [{ name = "value", type = "color" }]
+value = "value"
+
+[commands.locked-ink]
+description = "Shows an unavailable color."
+args = [{ name = "value", type = "color" }]
+value = "value"
+
+[commands.font]
+description = "Sets the font."
+args = [{ name = "value", type = "font-family" }]
+value = "value"
+
+[commands.points]
+description = "Sets the size of the font."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.locked-font]
+description = "Shows an unavailable font."
+args = [{ name = "value", type = "font-family" }]
+value = "value"
+
 [internal.password]
 args = [{ name = "value", type = "native" }]
 value = "value"

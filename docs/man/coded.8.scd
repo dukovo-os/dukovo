@@ -41,7 +41,8 @@ text without colors where there is no parser.
 # THE SERVICE
 
 *spark*(8) holds the socket and starts coded at the first connection. With
-nobody connected, coded ends after a minute. While apps are connected it waits
+nobody connected, coded ends after a minute. When it is told to end, the parsers
+end with it, and the apps ask for new ones. While apps are connected it waits
 without waking up.
 
 It runs with a capability to its own resource domain and none to anybody's files

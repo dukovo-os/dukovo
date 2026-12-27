@@ -12,11 +12,10 @@
 //! pane color; in high contrast it has a line all round and no shade. A
 //! shortcut that names no key is shown as one cap of the text it was given.
 //!
-//! The letters on the caps are the shortcut's own, in capitals. Drawing
-//! them as the person's keyboard layout labels the keys needs a lookup
-//! from a shortcut's key to the key of that layout, which DukUI's keymap
-//! does not make: it reads the layout only for dead keys
-//! (docs/deferred.md).
+//! The letters on the caps are the shortcut's own, in capitals. A shortcut
+//! matches the key its letter is typed on in the person's layout
+//! (`crate::keymap`), so the cap is the key the person looks for: `Ctrl+Z`
+//! is the key labeled Z on a French and on a German keyboard.
 
 use std::any::Any;
 use std::rc::Rc;

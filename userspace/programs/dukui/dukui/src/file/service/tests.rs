@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use file_work::apps::{Ask, Choose, How, Offer, Offered, Refused};
@@ -204,6 +206,40 @@ fn a_file_is_saved_as_an_administrator_over_what_the_app_read() {
     file.read_blocking().unwrap();
     let _ = file.save_as_administrator(was, b"five", &open.link());
     assert_eq!(docd.asked().last().cloned(), was.map(|hash| Ask::Write { file: path, hash }));
+}
+
+#[test]
+fn a_program_outside_a_sandbox_asks_for_what_the_person_may_not_write_to() {
+    let docd = StandIn::new(false);
+    let (theirs, _) = handed(&docd, b"one");
+    docd.saves(Saving::AsAdministrator, None);
+    assert_eq!(theirs.saving_blocking(), Ok(FileSaving::Freely));
+    let asked = docd.asked().len();
+    theirs.read_blocking().unwrap();
+    assert_eq!((theirs.was_read(), docd.asked().len()), (None, asked), "it is theirs to save");
+
+    let service = Service {
+        socket: docd.service.socket.clone(),
+        documents: docd.service.documents.clone(),
+        confined: false,
+        theirs: |_| false,
+    };
+    let service = Arc::new(service);
+    let ticket = service.ticket(&[FileRef::at(docd.file("a.toml", b"one"))], true).unwrap();
+    let file = service.take(ticket, true).unwrap().remove(0);
+    assert_eq!(file.saving_blocking(), Ok(FileSaving::AsAdministrator));
+    file.read_blocking().unwrap();
+    let open = Open::default();
+    file.save_as_administrator(file.was_read(), b"two", &open.link()).unwrap();
+    let path = file.path().to_str().unwrap().to_owned();
+    assert_eq!(docd.asked().last(), Some(&Ask::Write { file: path, hash: hash(b"one") }));
+    // docd is told no path that leads through a link.
+    let elsewhere = Folder::new();
+    let link = elsewhere.0.join("link");
+    symlink(file.path().parent().unwrap(), &link).unwrap();
+    let real = file.path().parent().unwrap().canonicalize().unwrap().join("a.toml");
+    let named = service.saves(&link.join("a.toml")).unwrap().unwrap();
+    assert_eq!(named, real.to_str().unwrap());
 }
 
 #[test]

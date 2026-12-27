@@ -202,11 +202,13 @@ fn hint(window: &Rubble, played: &Played) -> Option<Plate<AppCommand>> {
     if let Some(notice) = window.book.get().notice() {
         return Some(told(notice));
     }
+    // Beyond the first ball of a game the paddle says enough.
+    if played.has_begun() {
+        return None;
+    }
     let send = window.preferences.get().controls().send.first().map(|key| key.label());
     let start = t!("to-start", key = send.unwrap_or_else(|| t!("none")));
     match window.hint {
-        // Beyond the first ball of a game the paddle says enough.
-        Hint::Brief if played.has_begun() => None,
         Hint::Brief => Some(plate(start)),
         Hint::First => {
             Some(plate(start).description(t!("first-start")).button(button(AppCommand::HowToPlay)))

@@ -32,6 +32,7 @@ pub struct Colors {
     line: usize,
     shown: Decorations,
     folds: Folds,
+    has_folds: bool,
 }
 
 impl Colors {
@@ -51,6 +52,7 @@ impl Colors {
             line: 0,
             shown: Decorations::new(text, []),
             folds: Folds::new(text, []),
+            has_folds: false,
         };
         colors.look(text);
         colors
@@ -66,6 +68,12 @@ impl Colors {
     #[must_use]
     pub fn folds(&self) -> &Folds {
         &self.folds
+    }
+
+    /// Whether anything folds.
+    #[must_use]
+    pub fn has_folds(&self) -> bool {
+        self.has_folds
     }
 
     /// The text was edited.
@@ -93,7 +101,9 @@ impl Colors {
         let spans =
             spans.filter_map(|span| Some(Decoration::new(span.range).color(token(span.token)?)));
         self.shown = Decorations::new(text, spans);
-        self.folds = Folds::new(text, reader.folds());
+        let folds = reader.folds();
+        self.has_folds = !folds.is_empty();
+        self.folds = Folds::new(text, folds);
     }
 
     /// Whether the text is plain because it is large.

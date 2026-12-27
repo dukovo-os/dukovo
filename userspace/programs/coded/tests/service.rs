@@ -30,12 +30,26 @@ struct Coded {
 impl Coded {
     /// The service of the test `name`, which rests after `rest`.
     fn new(name: &str, rest: Duration) -> Coded {
+        Coded::with(name, move |service| service, rest)
+    }
+
+    /// The service, and what is dropped to have it end.
+    fn until_told(name: &str) -> (Coded, OwnedFd) {
+        let (told, tells) = sysapi::fd::pipe().unwrap();
+        (Coded::with(name, move |service| service.until(told), Duration::from_mins(1)), tells)
+    }
+
+    fn with(
+        name: &str,
+        so: impl FnOnce(Service) -> Service + Send + 'static,
+        rest: Duration,
+    ) -> Coded {
         let socket = std::env::temp_dir().join(format!("coded-{name}-{}", std::process::id()));
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).unwrap();
         let thread = std::thread::spawn(move || {
             let start = Box::new(|socket: OwnedFd| Parser::start(Path::new("/bin/cat"), &socket));
-            Service::new(listener, rest, start)?.serve()
+            so(Service::new(listener, rest, start)?).serve()
         });
         Coded { socket, thread }
     }
@@ -124,4 +138,16 @@ fn it_ends_once_nobody_is_connected() {
 fn a_program_that_is_missing_is_no_parser() {
     let missing = UnixStream::pair().unwrap().0;
     assert!(Parser::start(Path::new("/nowhere/code-parser"), &missing.into()).is_err());
+}
+
+/// Spark does not see the parsers, which are in domains of their own.
+#[test]
+fn the_parsers_end_with_the_service_that_is_told_to_end() {
+    let (coded, tells) = Coded::until_told("told");
+    let app = coded.connect();
+    let of_app = parser(&app).unwrap();
+    assert!(runs(&of_app));
+    drop(tells);
+    ends(&of_app);
+    coded.thread.join().unwrap().unwrap();
 }

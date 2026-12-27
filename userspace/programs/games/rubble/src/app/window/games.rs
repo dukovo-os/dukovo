@@ -166,9 +166,24 @@ impl Rubble {
                     }
                 }
             }
+        } else if self.is_first_start() {
+            if let Some(wish) = self.wish(Some(Mode::Journey), cx) {
+                self.start(wish, cx);
+            }
         } else if self.page == Page::Home && self.place != (self.level() - 1) / OF_A_PLACE {
             self.show_place(cx);
         }
+    }
+
+    /// Whether a game is to show that waits for the first ball: at the first
+    /// start of all, before anything was done in the window. A file that the
+    /// app was opened with goes first.
+    fn is_first_start(&self) -> bool {
+        self.book.get().is_new()
+            && self.games == 0
+            && self.page == Page::Home
+            && self.came.is_empty()
+            && self.trouble.is_none()
     }
 
     /// Has the game under way in the field, if there is one, and paused.
@@ -310,9 +325,9 @@ impl Rubble {
     }
 
     /// Takes the game of `number`, whose view went meanwhile: the book has it
-    /// to go on with, unless another one took its place.
+    /// to go on with, unless it never began or another one took its place.
     pub(super) fn stood(&mut self, number: u64, game: Arc<Game>, cx: &mut Cx<Rubble>) {
-        if number != self.games || number == self.trial {
+        if number != self.games || number == self.trial || game.seen().played_ms == 0 {
             return;
         }
         let wall = self.book.get().under_way().and_then(|kept| kept.wall.clone());

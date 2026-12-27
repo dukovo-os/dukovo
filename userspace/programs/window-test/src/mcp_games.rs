@@ -30,9 +30,11 @@ const FLAGGED: char = 'F';
 /// How long the search for a game that can be won may take.
 const DEALT_WITHIN: Duration = Duration::from_secs(60);
 
-/// The value that an action answered with.
+/// The value that an action answered with: an object is the answer itself,
+/// and anything else is its `value`.
 fn value(result: &Value) -> Outcome<Value> {
-    Ok(done(result)?["value"].clone())
+    let answer = done(result)?;
+    Ok(answer.get("value").unwrap_or(answer).clone())
 }
 
 /// The tile in `row` and `column`, counted from 0, as a call names it.
@@ -74,17 +76,17 @@ pub fn plays() -> Outcome {
 /// A tile that the person said no to stays closed.
 fn mosaic(peer: &mut Peer) -> Outcome {
     let start = json!({"value": "small"});
-    done(&asked(peer, "mosaic.new-game", "mosaic_mosaic_new_game", start)?)?;
+    done(&asked(peer, "mosaic.new-game", "mosaic_new_game", start)?)?;
     write("has a board");
 
     let middle = (MIDDLE - 1, MIDDLE - 1);
-    let board = value(&asked(peer, "mosaic.open", "mosaic_mosaic_open", tile(middle))?)?;
+    let board = value(&asked(peer, "mosaic.open", "mosaic_open", tile(middle))?)?;
     let seen = rows(&board)?;
     ensure(seen[middle.0][middle.1] == '0', || format!("no clearing in the middle: {board}"))?;
     write("opened a clearing");
 
     let (row, column) = closed(&seen)?;
-    let flagged = asked(peer, "mosaic.flag", "mosaic_mosaic_flag", tile((row, column)))?;
+    let flagged = asked(peer, "mosaic.flag", "mosaic_flag", tile((row, column)))?;
     let flagged = value(&flagged)?;
     ensure(rows(&flagged)?[row][column] == FLAGGED, || format!("no flag: {flagged}"))?;
     let left = |board: &Value| board["mines_left"].as_i64();
@@ -94,11 +96,11 @@ fn mosaic(peer: &mut Peer) -> Outcome {
     write("set a flag");
 
     let next = closed(&rows(&flagged)?)?;
-    let no = asked(peer, "mosaic.open", "mosaic_mosaic_open", tile(next))?;
+    let no = asked(peer, "mosaic.open", "mosaic_open", tile(next))?;
     refused(&no, "The person declined.")?;
-    let still = value(&command(peer, "mosaic_mosaic_board", json!({}))?)?;
+    let still = value(&command(peer, "mosaic_board", json!({}))?)?;
     ensure(still == flagged, || format!("{flagged} and after a no {still}"))?;
-    let status = value(&command(peer, "mosaic_mosaic_status", json!({}))?)?;
+    let status = value(&command(peer, "mosaic_status", json!({}))?)?;
     ensure(status["helped"] == true, || format!("not marked as played with help: {status}"))?;
     write("read the board, which a no left as it was");
     Ok(())
@@ -107,26 +109,26 @@ fn mosaic(peer: &mut Peer) -> Outcome {
 /// Deals Klondike, makes a move and takes it back.
 fn suits(peer: &mut Peer) -> Outcome {
     let deal = json!({"value": "klondike"});
-    done(&asked(peer, "suits.new-game", "suits_suits_new_game", deal)?)?;
+    done(&asked(peer, "suits.new-game", "suits_new_game", deal)?)?;
     let until = Instant::now() + DEALT_WITHIN;
     let moves = loop {
-        let moves = value(&command(peer, "suits_suits_moves", json!({}))?)?;
+        let moves = value(&command(peer, "suits_moves", json!({}))?)?;
         if moves.as_array().is_some_and(|moves| !moves.is_empty()) {
             break moves;
         }
         ensure(Instant::now() < until, || format!("nothing was dealt: {moves}"))?;
         std::thread::sleep(TURN);
     };
-    let dealt = value(&command(peer, "suits_suits_table", json!({}))?)?;
+    let dealt = value(&command(peer, "suits_table", json!({}))?)?;
     write("has a deal");
 
     let first = json!({"value": moves[0]["number"]});
-    let moved = value(&asked(peer, "suits.move", "suits_suits_move", first)?)?;
+    let moved = value(&asked(peer, "suits.move", "suits_move", first)?)?;
     ensure(moved["piles"] != dealt["piles"], || format!("nothing moved: {moves} on {dealt}"))?;
     write("made a move");
-    let back = value(&asked(peer, "suits.undo", "suits_suits_undo", json!({}))?)?;
+    let back = value(&asked(peer, "suits.undo", "suits_undo", json!({}))?)?;
     ensure(back["piles"] == dealt["piles"], || format!("{dealt}, and after the undo {back}"))?;
-    let status = value(&command(peer, "suits_suits_status", json!({}))?)?;
+    let status = value(&command(peer, "suits_status", json!({}))?)?;
     ensure(status["helped"] == true, || format!("not marked as played with help: {status}"))?;
     write("took it back");
     Ok(())
@@ -140,6 +142,14 @@ mod tests {
         let mut rows = vec![first.to_owned()];
         rows.resize(SMALL, "#".repeat(SMALL));
         json!({"rows": rows, "mines_left": 10, "status": "playing"})
+    }
+
+    #[test]
+    fn a_board_is_an_answer_and_a_list_is_its_value() {
+        let answer = |answer: Value| value(&json!({"structuredContent": answer}));
+        assert_eq!(answer(board("0011F####")), Ok(board("0011F####")));
+        assert_eq!(answer(json!({"value": [1, 2]})), Ok(json!([1, 2])));
+        assert!(value(&json!({"isError": true, "content": []})).is_err());
     }
 
     #[test]

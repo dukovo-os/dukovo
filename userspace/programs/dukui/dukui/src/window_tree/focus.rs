@@ -130,6 +130,9 @@ pub(crate) struct Held {
     /// Whether the ring shows: after the keyboard moved the focus or was
     /// typed with, until the pointer or a touch is used.
     pub(crate) ring: bool,
+    /// Whether the person's keys brought the focus where it is, rather than
+    /// the app, the window or a press.
+    led: bool,
     /// Whether the keyboard left the window and its surfaces for another
     /// program's, where a ring would promise that keys go to it.
     away: bool,
@@ -170,6 +173,19 @@ impl WindowTree {
         }
     }
 
+    /// Whether the person's keys brought the focus where it is, so that they
+    /// may want to know what is there.
+    pub(crate) fn is_led(&self) -> bool {
+        self.focus.led
+    }
+
+    /// Notes that a key of the person's brought the focus where it is, which
+    /// the ring shows.
+    pub(crate) fn note_led(&mut self) {
+        self.focus.led = true;
+        self.show_ring(true);
+    }
+
     /// Gives the focus to the widget at `path`, or takes it from every
     /// widget. Returns the move when the focus is somewhere else now.
     pub(crate) fn set_focus(&mut self, path: Option<Vec<usize>>) -> Option<Moved> {
@@ -186,6 +202,7 @@ impl WindowTree {
         }
         self.repaint_focus();
         let from = self.focus.path.take();
+        self.focus.led = false;
         self.note_focus(path.clone());
         if let Some(path) = &path {
             self.remember(path);
@@ -352,7 +369,9 @@ impl WindowTree {
                 items.get(next)?.clone()
             }
         };
-        self.set_focus(Some(target)).map(|moved| Moved { chooses, ..moved })
+        let moved = self.set_focus(Some(target));
+        self.note_led();
+        moved.map(|moved| Moved { chooses, ..moved })
     }
 
     /// The arrow `step` a key in the group around the focus stands for:

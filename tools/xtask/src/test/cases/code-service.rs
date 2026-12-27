@@ -8,16 +8,17 @@
 //!
 //! The parser reads what anybody may have written, so it holds no more than
 //! its thread, its memory, random numbers and the socket to the app: no
-//! folder, no network, no log and no way to start a program. Then it is
-//! killed. The app goes on, gets another, and what is typed has its color.
-//! Once the app ended, no parser is left.
+//! folder, no network, no log and no way to start a program. Then coded is
+//! started again, which ends the parser: a signal from the console does not
+//! reach a service's process. The app goes on, gets another parser, and what
+//! is typed has its color. Once the app ended, no parser is left.
 
 use super::super::*;
 
 /// The test.
 pub const CASE: Case = Case {
     name: "code-service",
-    about: "the colors of code (ADR 1358): coded starts with the first app that asks, and a number in the app's text gets its color from a parser that holds its thread, its memory, random numbers and one socket to the app and nothing else; the parser is killed, and another colors what the app types; with the app the parser ends",
+    about: "the colors of code (ADR 1358): coded starts with the first app that asks, and a number in the app's text gets its color from a parser that holds its thread, its memory, random numbers and one socket to the app and nothing else; coded starts again, which ends the parser, and another colors what the app types; with the app the parser ends",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep console-sign-in=off",
@@ -78,7 +79,7 @@ fn code_service(vm: &mut Vm, case: &Case) -> Result<(), String> {
     shows(
         vm,
         &format!(
-            "first=$(pgrep -x code-parser); kill -KILL $first; {another}; \
+            "first=$(pgrep -x code-parser); service coded restart -q; {another}; \
              echo \"another: $([ -n \"$p\" ] && [ \"$p\" != $first ] && echo it runs)\""
         ),
         "another: it runs",

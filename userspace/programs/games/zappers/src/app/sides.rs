@@ -43,9 +43,7 @@ impl Sides {
         let shape = f64::from(WIDTH) / f64::from(HEIGHT);
         let field = (height * shape).clamp(0.0, width);
         let own = (width - field) / 2.0 - 2.0 * AROUND;
-        // Large words need more room.
-        let least = LEAST * system::accessibility().text_size().max(1.0);
-        (own >= least).then_some(Sides { width: own.min(WIDE.max(least)) })
+        (own >= LEAST).then_some(Sides { width: own.min(WIDE) })
     }
 }
 

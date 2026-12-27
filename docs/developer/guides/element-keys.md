@@ -76,6 +76,8 @@ find a line, Enter picks it, and Escape leaves the choice as it was.
 | `date_range_field` | `DateField` | As a date field, for each of the two days; Tab goes from one to the other |
 | `time_field` | `TimeField` | Left and Right go to the hour or the minutes, Up and Down change them, digits set them |
 | `shortcut_field` | `Button` | Enter and Space begin, and the keys pressed next are the shortcut; Backspace sets none and Escape leaves it as it was |
+| `font_field` | `ComboBox` | Enter, Space and Down open the list, with the keyboard in its search; Up and Down go through the fonts, Enter takes one, Escape closes the list |
+| `color_well` | `Button` | Enter and Space open the chooser, where the arrows move in the field and on its bars, with Shift ten times as far; Enter closes it, Escape takes back the color from before; Ctrl+C and Ctrl+V copy and paste the code |
 
 Every field of text has the keys of text too. Ctrl with an arrow goes by a word, Home and End to the
 ends of the line, and Shift with any of them selects. Ctrl+Backspace deletes a word. Ctrl+A,

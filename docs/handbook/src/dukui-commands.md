@@ -57,7 +57,8 @@ commands used most. An item takes its label, icon and shortcut from its command.
 ```
 
 The command palette (Ctrl+Shift+P) and the shortcuts window (Ctrl+?) list your commands
-without any code of yours.
+without any code of yours. The palette lists a command that a choice or a stepped slider holds
+once for each value, as "Text size: 125 percent", and choosing one sets it.
 
 ## When a command cannot be used
 

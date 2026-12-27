@@ -250,6 +250,17 @@ impl TextStyle {
         self
     }
 
+    /// With its lines `times` as high as they are, for the space between
+    /// them that a person reads best with: from 0.8 to 2, and one that is not
+    /// a number leaves them as they were.
+    #[must_use]
+    pub fn taller_lines(mut self, times: f32) -> Self {
+        if !times.is_nan() {
+            self.line_height *= times.clamp(0.8, 2.0);
+        }
+        self
+    }
+
     /// Drawn at `weight`.
     #[must_use]
     pub fn weight(mut self, weight: Weight) -> Self {

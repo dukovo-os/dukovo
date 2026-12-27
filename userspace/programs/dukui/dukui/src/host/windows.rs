@@ -1295,6 +1295,7 @@ impl WindowHost {
         let text_size = self.tree.env().text_size;
         if !self.configured {
             self.size = self.sizes.first(text_size, app.platform.window_most());
+            self.unfilled = self.size;
         }
     }
 

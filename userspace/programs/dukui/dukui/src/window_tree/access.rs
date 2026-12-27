@@ -215,7 +215,7 @@ pub(crate) fn describe(
     if node.modifiers.tooltip.is_some() || node.modifiers.hover_card.is_some() {
         let mut words: Vec<Text> = node.modifiers.tooltip.iter().cloned().collect();
         if let Some(card) = &node.modifiers.hover_card {
-            card_words(&card.content, &mut words);
+            content_words(&card.content, &mut words);
         }
         if written.role().is_some() {
             // One that has the whole of words that are trimmed says to who
@@ -302,16 +302,17 @@ fn only_read(node: &mut AccessNode) {
     node.children.iter_mut().for_each(only_read);
 }
 
-/// The words a hover card's content shows, in reading order, which the
-/// reader gives as its element's description.
-pub(crate) fn card_words(node: &crate::element::Node, out: &mut Vec<Text>) {
+/// The words that the content at `node` shows, in reading order: a hover
+/// card's, which the reader gives as its element's description, or a
+/// button's.
+pub(crate) fn content_words(node: &crate::element::Node, out: &mut Vec<Text>) {
     if let crate::element::Kind::Widget(kind) = &node.kind
         && let Some(words) = kind.words()
     {
         out.push(words.clone());
     }
     for child in &node.children {
-        card_words(child, out);
+        content_words(child, out);
     }
 }
 

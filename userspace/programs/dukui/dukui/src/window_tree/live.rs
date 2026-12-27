@@ -17,7 +17,7 @@
 use std::time::Duration;
 
 use super::WindowTree;
-use super::access::card_words;
+use super::access::content_words;
 use super::env::Env;
 use crate::access::Politeness;
 use crate::element::Node;
@@ -84,7 +84,7 @@ fn words_of(element: &Node, env: &Env) -> String {
         return env.text(name);
     }
     let mut words = Vec::new();
-    card_words(element, &mut words);
+    content_words(element, &mut words);
     let words: Vec<String> = words.iter().map(|text| env.text(text)).collect();
     words.join(" ")
 }

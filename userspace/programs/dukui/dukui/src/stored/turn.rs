@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! One program of an app at a time: a lock on the file `turn.lock`, which
-//! says who has it. Another asks for it by writing `turn.asked`. The holder
-//! writes what it has, frees the lock and then removes that file, so that a
-//! program that watches the folder knows when to try again. The system frees
-//! the lock of a program that ends in any way.
+//! says who has it and its process id. Another asks for it by writing
+//! `turn.asked`. The holder writes what it has, frees the lock and then
+//! removes that file, so that a program that watches the folder knows when to
+//! try again. The system frees the lock of a program that ends in any way.
 
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, Write};
@@ -120,19 +120,37 @@ impl Turn {
         drop(self.lock);
         remove(&self.asked);
     }
+
+    /// Whether the turn in `folder`, which is taken, is this very process's
+    /// own, had with the word `who`.
+    pub(super) fn is_ours(folder: &Path, who: &str) -> bool {
+        let lock = File::open(folder.join(LOCK));
+        lock.is_ok_and(|lock| start(&lock) == holder(who))
+    }
 }
 
-/// The word in `file`, or none that can be read.
+/// The word in `file`, or none that can be read. The file of the lock has
+/// the holder's process id below it.
 fn word(file: &File) -> String {
-    let mut word = String::new();
-    let read = file.take(WHO_MOST).read_to_string(&mut word);
-    if read.is_ok() { word } else { String::new() }
+    start(file).lines().next().unwrap_or_default().to_owned()
+}
+
+/// The start of `file`, or nothing that is no text.
+fn start(file: &File) -> String {
+    let mut start = String::new();
+    let read = file.take(WHO_MOST).read_to_string(&mut start);
+    if read.is_ok() { start } else { String::new() }
+}
+
+/// What the lock's file holds while this process has the turn as `who`.
+fn holder(who: &str) -> String {
+    format!("{who}\n{}", std::process::id())
 }
 
 fn write_word(mut lock: &File, who: &str) -> io::Result<()> {
     lock.set_len(0)?;
     lock.rewind()?;
-    lock.write_all(who.as_bytes())
+    lock.write_all(holder(who).as_bytes())
 }
 
 /// Removes the request at `asked`, if there is one. One that stays would only

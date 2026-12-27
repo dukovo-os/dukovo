@@ -46,7 +46,7 @@ mod trim;
 #[cfg(feature = "testing")]
 mod words;
 
-pub use fonts::{Fonts, IndexProblem};
+pub use fonts::{Family, Fonts, IndexProblem, scripts};
 pub use laid::{Laid, Line};
 pub use shaper::{Request, Shaper};
 pub use style::{

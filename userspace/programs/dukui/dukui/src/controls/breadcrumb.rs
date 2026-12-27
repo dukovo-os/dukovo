@@ -447,7 +447,7 @@ impl AnyWidget for PlaceWidget {
 
 /// Draws the chevron between two places, `start` from the start edge of
 /// `bounds`.
-fn paint_separator(
+pub(super) fn paint_separator(
     painter: &mut Painter<'_>,
     bounds: Rect,
     direction: Direction,

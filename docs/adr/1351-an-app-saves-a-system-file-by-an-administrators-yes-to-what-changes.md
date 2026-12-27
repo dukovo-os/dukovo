@@ -11,9 +11,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 ## Context
 
 The Text editor opens files of the system's, such as a service's, and an
-administrator wants to save them there. The editor is an app in a sandbox. It has
-the files it was handed and no way to root, and it should have none: a file that
-gets the better of an editor would have the way too.
+administrator wants to save them there. So does an app from the Store, which is in a
+sandbox and has the files it was handed. Neither has a way to root, and none should
+have one: a file that gets the better of an editor would have the way too.
 
 ADR 1222 has one job run as root for a person's files, behind a prompt in
 authd's own words. A save looks like such a job, and differs in three things. Its
@@ -26,7 +26,7 @@ that read these files know best what is a mistake.
 
 ## Decision
 
-- **An app names no path.** It says to docd which of the files in its hands it
+- **An app in a sandbox names no path.** It says to docd which of the files in its hands it
   means, and what that held when it read it, as a SHA-256, and sends the text in a
   sealed memory file of 20 MB at most. docd looks at the file with the person's own
   rights. So an app gets nothing asked about a file that it was not handed, or that
@@ -113,7 +113,11 @@ that read these files know best what is a mistake.
 - An app can bring an administrator to save a file that does harm, when the file was
   handed to it and the administrator says yes. The prompt says how much changes, and
   the app says what.
-- Programs outside a sandbox cannot ask. They run as the person, who has *elevate*.
+- A program outside a sandbox can ask as well, by a path, for a file that the person
+  cannot write to: the Text editor that Dukovo comes with is such a program. It gets
+  no more by it than by a job of ADR 1222, whose prompt it could have too. All such
+  programs count as one for the questions that were closed, since each could start
+  another.
 - The way back is gone when docd ends, which it does when the person has signed out.
 - A file larger than 20 MB, or with a hard link, is changed in a terminal.
 - A program that is to check its file needs a way to read it from its standard input,

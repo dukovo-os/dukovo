@@ -141,6 +141,24 @@ pub(crate) struct Painted {
     pub(crate) monospace: bool,
 }
 
+/// A family of a set of fonts, for a list that a person picks one from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Family {
+    /// Its name, for [`TextStyle::font`].
+    pub name: Arc<str>,
+    /// The scripts that its faces write, as ISO 15924 tags, in the index's
+    /// order.
+    pub scripts: Vec<[u8; 4]>,
+}
+
+impl Family {
+    /// Whether the family has the letters of every script in `text`.
+    #[must_use]
+    pub fn writes(&self, text: &str) -> bool {
+        scripts(text).iter().all(|script| self.scripts.contains(script))
+    }
+}
+
 impl Fonts {
     /// The system's fonts, from the index at [`font_index::PATH`], each
     /// file read the first time text needs it, as
@@ -269,6 +287,35 @@ impl Fonts {
         }
         self.shared.generation.fetch_add(1, Ordering::Relaxed);
         families
+    }
+
+    /// The families there are, the system's and an app's own, each once, in
+    /// the order of their first faces.
+    #[must_use]
+    pub fn families(&self) -> Vec<Family> {
+        let state = self.state();
+        let mut places: HashMap<&str, usize> = HashMap::new();
+        let mut families: Vec<Family> = Vec::new();
+        for entry in state.faces.iter().filter(|entry| !state.failed(entry)) {
+            let face = &entry.face;
+            let place = *places.entry(&face.family).or_insert_with(|| {
+                families.push(Family { name: face.family.as_str().into(), scripts: Vec::new() });
+                families.len() - 1
+            });
+            for script in &face.scripts {
+                if !families[place].scripts.contains(script) {
+                    families[place].scripts.push(*script);
+                }
+            }
+        }
+        families
+    }
+
+    /// Whether there is a family called `name`, letter for letter.
+    #[must_use]
+    pub fn has_family(&self, name: &str) -> bool {
+        let state = self.state();
+        state.faces.iter().any(|entry| entry.face.family == name && !state.failed(entry))
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -536,7 +583,8 @@ fn matching(
 /// The scripts of `text`'s letters, as ISO 15924 tags, in the order they
 /// first appear; characters every script shares (spaces, digits, marks)
 /// take their neighbors' font and are left out.
-fn scripts(text: &str) -> Vec<[u8; 4]> {
+#[must_use]
+pub fn scripts(text: &str) -> Vec<[u8; 4]> {
     let of = CodePointMapData::<Script>::new();
     let names = PropertyNamesShort::<Script>::new();
     let mut found: Vec<[u8; 4]> = Vec::new();

@@ -13,8 +13,9 @@
 //!
 //! - it opens on a game that waits for its first key, or, as Suit Yourself
 //!   does, on its home page, from which Enter deals one;
-//! - the first keys play it, and Escape shows the home page, where the
-//!   reader says the button that goes on with the game;
+//! - the first keys play it, and Escape, which pauses Zenith Zappers first,
+//!   shows the home page, where the reader says the button that goes on with
+//!   the game;
 //! - Enter goes on, and Alt+F4 closes the window in the middle of the game;
 //!   the desktop ends with the game's exit status;
 //! - opened again, it shows its home page with the game that was left, Enter
@@ -24,9 +25,8 @@
 //! - the game under way and what was played are in the game's own folder.
 //!
 //! Nothing was said of an error at her console. Whether a game shows is
-//! read by one color, that of the strip over it, which no home page has.
-//! What the rest looks like is each game's own tests', which compare it with
-//! pictures.
+//! read by the strip over it, which no home page has. What the rest looks
+//! like is each game's own tests', which compare it with pictures.
 
 use super::super::*;
 use super::help_session::as_root;
@@ -100,11 +100,14 @@ pub(crate) fn is_game(name: &str) -> bool {
 /// What readerd's log starts each thing it says with.
 const SAYS: &str = "readerd: says: ";
 
-/// The strip over a game, on the dark look that a system has at first, and
-/// the least of its pixels that show one: the narrowest strip of the games'
-/// own pictures has over 8500 of them, and a home page has none.
-const STRIP: [u8; 3] = [0x1a, 0x34, 0x5d];
-const STRIP_PIXELS: usize = 8_000;
+/// The strip over a game, on the dark look that a system has at first: it is
+/// of glass, so its color goes a little by what lies behind the window. A
+/// line of it has at least so many of these pixels, and a game that shows at
+/// least so many lines. A strip has over 20 lines in the games' own pictures
+/// and over 35 on a screen; a home page has none.
+const STRIP: ([u8; 3], [u8; 3]) = ([0x18, 0x30, 0x50], [0x1e, 0x39, 0x63]);
+const STRIP_WIDTH: usize = 400;
+const STRIP_LINES: usize = 15;
 
 /// How long the screen may take to show what a key or a line brought: a
 /// frame of a game, drawn without KVM.
@@ -201,33 +204,35 @@ const PLAYED: [Game; 5] = [
         begins: |vm| {
             vm.press(&["spc"])?;
             std::thread::sleep(A_MOMENT);
-            Ok(())
+            // Escape pauses this one, with a button to go on there too,
+            // before it goes home.
+            vm.press(&["esc"])?;
+            said(vm, "Go on").map(|_| ())
         },
         plays: from_side_to_side,
     },
 ];
 
-/// How many pixels of `image` have `color`.
-fn pixels_of(image: &Image, color: [u8; 3]) -> usize {
-    pixels_in(image, (color, color))
-}
-
 /// How many pixels of `image` have each part between the least and the
 /// greatest of `range`, as a color that goes through the two does.
-pub(super) fn pixels_in(image: &Image, (least, greatest): ([u8; 3], [u8; 3])) -> usize {
-    (0..image.height)
-        .flat_map(|y| (0..image.width).map(move |x| (x, y)))
-        .filter(|&(x, y)| {
-            let pixel = image.pixel(x, y);
-            (0..3).all(|part| (least[part]..=greatest[part]).contains(&pixel[part]))
-        })
-        .count()
+pub(super) fn pixels_in(image: &Image, range: ([u8; 3], [u8; 3])) -> usize {
+    (0..image.height).map(|y| pixels_of_line(image, y, range)).sum()
+}
+
+/// The same for the line `y` of `image`.
+fn pixels_of_line(image: &Image, y: usize, (least, greatest): ([u8; 3], [u8; 3])) -> usize {
+    let within = |&x: &usize| {
+        let pixel = image.pixel(x, y);
+        (0..3).all(|part| (least[part]..=greatest[part]).contains(&pixel[part]))
+    };
+    (0..image.width).filter(within).count()
 }
 
 /// Whether the screen shows one of the games being played, waiting or
 /// paused, and not its home page.
 pub(super) fn playing(image: &Image) -> bool {
-    pixels_of(image, STRIP) >= STRIP_PIXELS
+    let of_strip = |&y: &usize| pixels_of_line(image, y, STRIP) >= STRIP_WIDTH;
+    (0..image.height).filter(of_strip).count() >= STRIP_LINES
 }
 
 /// Looks at the screen until `shows` is true of it.
@@ -393,7 +398,7 @@ mod tests {
             [[0x10, 0x20, 0x30], [0x12, 0x22, 0x32], [0x14, 0x24, 0x34], [0x15, 0x24, 0x34]]
                 .concat();
         let image = Image::parse_ppm(&[&b"P6\n4 1\n255\n"[..], &pixels].concat()).unwrap();
-        assert_eq!(pixels_of(&image, [0x12, 0x22, 0x32]), 1);
+        assert_eq!(pixels_in(&image, ([0x12, 0x22, 0x32], [0x12, 0x22, 0x32])), 1);
         assert_eq!(pixels_in(&image, ([0x10, 0x20, 0x30], [0x14, 0x24, 0x34])), 3);
     }
 

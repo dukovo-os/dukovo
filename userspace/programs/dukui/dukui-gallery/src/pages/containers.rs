@@ -13,11 +13,12 @@ pub struct Containers {
     open: bool,
     /// The page that the pane of groups has chosen.
     place: Side,
+    picture: u32,
 }
 
 impl Default for Containers {
     fn default() -> Containers {
-        Containers { tab: Side::First, path: vec![1], open: false, place: Side::First }
+        Containers { tab: Side::First, path: vec![1], open: false, place: Side::First, picture: 1 }
     }
 }
 
@@ -33,6 +34,9 @@ pub enum ContainersCommand {
     Open(bool),
     /// Goes to a page of the pane of groups.
     Place(Side),
+    /// Turns the pager.
+    #[command(view)]
+    Picture(u32),
     /// Shows an unavailable disclosure.
     LockedOpen(bool),
     /// Shows unavailable tabs.
@@ -55,6 +59,10 @@ pub enum Folder {
 
 #[allow(clippy::unused_self, reason = "an adaptive layout takes methods of this shape")]
 impl Containers {
+    fn picture(&self, index: u32) -> Element<ContainersCommand> {
+        text(t!("containers-page", number = index + 1)).into_element()
+    }
+
     fn stacked(&self) -> Element<ContainersCommand> {
         col![text(t!("side-first")), text(t!("side-second"))]
     }
@@ -91,6 +99,22 @@ impl Component for Containers {
                         tab(t!("side-second"), || text(t!("side-second")).into_element()),
                     ]
                 ),
+            ),
+            shown(
+                t!("caption-shelf"),
+                shelf(
+                    t!("shelf-title"),
+                    (1..=6).map(|number: u32| {
+                        card(text(t!("containers-page", number = number)))
+                            .width(Length::Fixed(150.0))
+                    }),
+                ),
+            ),
+            shown(
+                t!("caption-pager"),
+                pager(self.picture, 3, ContainersCommand::Picture, Containers::picture)
+                    .dots(true)
+                    .height(Length::Fixed(80.0)),
             ),
             shown(
                 t!("caption-pages"),
@@ -193,6 +217,7 @@ impl Component for Containers {
             ContainersCommand::Path(path) => self.path = path,
             ContainersCommand::Open(open) => self.open = open,
             ContainersCommand::Place(place) => self.place = place,
+            ContainersCommand::Picture(picture) => self.picture = picture,
             ContainersCommand::Crumbs(_)
             | ContainersCommand::LockedOpen(_)
             | ContainersCommand::LockedTab(_)

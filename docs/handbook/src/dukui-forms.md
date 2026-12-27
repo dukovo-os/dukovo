@@ -29,6 +29,8 @@ component or model.
 | `date_field(date, ..)`, `time_field(time, ..)` | A day or a time of day, typed as the person writes one |
 | `date_range_field(days, ..)` | A first and a last day |
 | `shortcut_field(shortcut, ..)` | The keys of something, set by pressing them |
+| `color_well(color, ..)` | A color, from the chooser that it opens |
+| `font_field(&family, ..)` | A font, from a list in which each is written in itself |
 | `calendar(date, ..)` | A day; `.marked(days)` marks some, `.tiles()` fills a page with them |
 | `text_field`, `text_area` | Text |
 | `password_field` | A password |
@@ -87,6 +89,35 @@ keys already, and the command that takes them from there.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:shortcut_field}}
+```
+
+## Colors
+
+A `color_well` shows a color and opens a chooser under itself: a field and a bar to drag on, a box
+for the code, and the colors of `.swatches(..)`, which are the theme's named ones when you give
+none. Your command gets the color with each move, and one undo takes back all of them. The box
+takes `#5C8FCB`, `rgb(92 143 203)` and the names that CSS has. `.alpha()` adds a bar for how much
+the color lets through, and `.readable_on(token)` says whether words in the color can be read on
+that ground and offers the nearest color that can. `.eyedropper()` adds Pick from Screen where the
+system has a magnifier to pick with.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/choosers.rs:color_well}}
+```
+
+In a test, `TestApp::pick_color_at((x, y))` picks the color that the window shows there.
+
+## Fonts
+
+A `font_field` holds a `FontFamily`, which is a family's name, and opens a list with a search. The
+fonts that write the person's language come first and the others by their scripts. The list has the
+system's fonts and none that the person installed, since the fonts of a computer tell it from
+another. `.size(points, ..)` adds a box for the size of the letters. A family that a document or a
+setting names and that is not there keeps its name in the field, which says that it is missing;
+text in it shows in the system's font. Give the name to `TextStyle::font`.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/choosers.rs:font_field}}
 ```
 
 ## Passwords

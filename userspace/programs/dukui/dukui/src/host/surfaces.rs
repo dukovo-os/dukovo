@@ -67,8 +67,9 @@ use crate::access;
 use crate::access::Politeness;
 use crate::context;
 use crate::controls::menu;
+use crate::controls::own::OwnCommand;
 use crate::dialog::{open_of, shows_dialog};
-use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::holders::Holders;
 use crate::ids::InstanceId;
 #[cfg(feature = "testing")]
@@ -1408,6 +1409,35 @@ impl WindowHost {
             self.restack(app);
         }
         self.lay_out(app);
+    }
+
+    /// Hands `act`, which the element at `path` on a control's own popup
+    /// sent, to that control (`controls::own`), and sends what the control
+    /// has for the app. The popup shows what the control holds after it from
+    /// here on: a field on it that was shown its old text for one frame
+    /// would move its caret back.
+    pub(super) fn tell_shower<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        path: &[usize],
+        act: &Act,
+    ) {
+        let index = path.first().and_then(|root| root.checked_sub(FIRST));
+        let Some(index) = index else { return };
+        let Some(layer) = self.surfaces.get(index) else { return };
+        let (owner, id) = (layer.owner.clone(), layer.id);
+        let event = Event::Own(OwnCommand::new(Rc::clone(&act.command)));
+        let dispatched = self.tree.deliver(std::slice::from_ref(&owner), &event);
+        let shown = self.tree.node(&owner).and_then(|node| node.state.as_ref()?.surface());
+        if let Some(Surface { content, version, kind }) = shown
+            && let Some(layer) = self.surfaces.get_mut(index).filter(|layer| layer.id == id)
+            && layer.version != version
+        {
+            (layer.content, layer.version, layer.kind) = (content, version, kind);
+            self.restack(app);
+        }
+        self.send(app, &dispatched.sent);
+        self.carry_out_effects(app);
     }
 
     /// The surfaces the host shows itself: the palette's or the emoji

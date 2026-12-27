@@ -20,7 +20,6 @@ use super::scenes;
 use super::window::{AppCommand, Page, Rubble};
 use super::words;
 use crate::draw;
-use crate::preferences::Mode;
 use crate::rules::seen::Lasts;
 
 /// How high the strip is.
@@ -127,8 +126,7 @@ impl Rubble {
         let home = if is_trial { AppCommand::BackToBuilding } else { AppCommand::GoHome };
         menu![
             t!("game-menu"),
-            (self.page != Page::Home && !is_trial)
-                .then(|| menu::item(AppCommand::NewGame(Some(Mode::Journey)))),
+            (self.page != Page::Home && !is_trial).then(|| menu::item(AppCommand::NewGame(None))),
             menu::item(AppCommand::StartAgain),
             menu::separator(),
             menu::item(AppCommand::Pause),

@@ -319,4 +319,8 @@ fn larger_letters_show_fewer_lines() {
         editor.letter_size(24.0).line_numbers(true).on_scroll(Do::Seen).follow_end(true, Do::Follow)
     });
     assert_eq!(twice, Some(Do::Seen(97)), "five lines of twice the height");
+    let apart = first_in_view(|_, editor| {
+        editor.taller_lines(2.0).line_numbers(true).on_scroll(Do::Seen).follow_end(true, Do::Follow)
+    });
+    assert_eq!(apart, twice, "letters as they were, with twice the room");
 }

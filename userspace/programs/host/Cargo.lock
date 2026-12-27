@@ -5392,7 +5392,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "text-checks",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -9487,9 +9486,11 @@ name = "text-checks"
 version = "1.0.0-alpha.1"
 dependencies = [
  "fluent-bundle 0.16.0",
+ "manifest",
  "regex",
  "saphyr-parser",
  "serde_json",
+ "text-checks",
  "toml 0.9.12+spec-1.1.0",
  "toml_datetime 0.7.5+spec-1.1.0",
  "toml_parser",

@@ -245,17 +245,36 @@ impl Icon {
 impl Painter<'_> {
     /// Draws `icon` as large as fits `rect`, in the middle of it.
     pub fn icon(&mut self, icon: &Icon, rect: crate::geometry::Rect) {
-        self.draw_icon(icon, rect, false);
+        self.draw_icon(icon, rect, false, None);
     }
 
     /// Draws `icon` as [`Painter::icon`] does, flipped from left to right
     /// about the middle of `rect`, for an icon that points in a right-to-left
     /// window ([`Icon::mirrors`]).
     pub fn icon_mirrored(&mut self, icon: &Icon, rect: crate::geometry::Rect) {
-        self.draw_icon(icon, rect, true);
+        self.draw_icon(icon, rect, true, None);
     }
 
-    fn draw_icon(&mut self, icon: &Icon, rect: crate::geometry::Rect, mirrored: bool) {
+    /// Draws `icon` as [`Painter::icon`] does, or `mirrored` as
+    /// [`Painter::icon_mirrored`] does, with every shape in `ink`, as a
+    /// symbol in a color of the person's data is drawn.
+    pub fn icon_in(
+        &mut self,
+        icon: &Icon,
+        rect: crate::geometry::Rect,
+        ink: Color,
+        mirrored: bool,
+    ) {
+        self.draw_icon(icon, rect, mirrored, Some(ink));
+    }
+
+    fn draw_icon(
+        &mut self,
+        icon: &Icon,
+        rect: crate::geometry::Rect,
+        mirrored: bool,
+        ink: Option<Color>,
+    ) {
         let Ok(drawing) = icon.drawing() else { return };
         let side = rect.width().min(rect.height());
         if !(side > 0.0 && side.is_finite()) {
@@ -272,7 +291,7 @@ impl Painter<'_> {
         };
         let place =
             flip.then(&Transform::scale(side / drawing.size)).then(&Transform::translate(corner));
-        self.transform(place, |painter| drawing.root.draw(painter));
+        self.transform(place, |painter| drawing.root.draw(painter, ink));
     }
 }
 
@@ -417,13 +436,13 @@ impl Group {
         })
     }
 
-    fn draw(&self, painter: &mut Painter<'_>) {
+    fn draw(&self, painter: &mut Painter<'_>, ink: Option<Color>) {
         painter.transform(self.transform, |painter| {
             painter.opacity(self.opacity, |painter| {
                 for item in &self.children {
                     match item {
-                        Item::Group(group) => group.draw(painter),
-                        Item::Shape(shape) => shape.draw(painter),
+                        Item::Group(group) => group.draw(painter, ink),
+                        Item::Shape(shape) => shape.draw(painter, ink),
                     }
                 }
             });
@@ -447,17 +466,21 @@ impl Shape {
         }))
     }
 
-    fn draw(&self, painter: &mut Painter<'_>) {
+    fn draw(&self, painter: &mut Painter<'_>, ink: Option<Color>) {
         if self.stroke_first {
-            self.draw_stroke(painter);
-            self.draw_fill(painter);
+            self.draw_stroke(painter, ink);
+            self.draw_fill(painter, ink);
         } else {
-            self.draw_fill(painter);
-            self.draw_stroke(painter);
+            self.draw_fill(painter, ink);
+            self.draw_stroke(painter, ink);
         }
     }
 
-    fn draw_fill(&self, painter: &mut Painter<'_>) {
+    fn draw_fill(&self, painter: &mut Painter<'_>, ink: Option<Color>) {
+        if let Some(ink) = ink.filter(|_| self.fill.is_some()) {
+            painter.fill(&self.path, ink);
+            return;
+        }
         match &self.fill {
             Some(Fill::Solid(color)) => painter.fill(&self.path, *color),
             Some(Fill::Gradient { gradient, space, shape }) => {
@@ -467,9 +490,9 @@ impl Shape {
         }
     }
 
-    fn draw_stroke(&self, painter: &mut Painter<'_>) {
+    fn draw_stroke(&self, painter: &mut Painter<'_>, ink: Option<Color>) {
         if let Some(stroke) = &self.stroke {
-            let paint = stroke.paint.clone();
+            let paint = ink.map_or_else(|| stroke.paint.clone(), Paint::from);
             painter.stroke_kept(&self.path, paint, &stroke.style, Some(&stroke.expanded));
         }
     }

@@ -433,6 +433,9 @@ impl Maker<'_> {
             "key-code" => text(["KeyW", "Space", "ArrowLeft"][usize::try_from(small % 3).ok()?]),
             "decimal" => text(["0", "1", "-2.5", "1000000"][usize::try_from(small % 4).ok()?]),
             "url" => text("https://example.org/"),
+            "font-family" => {
+                text(["Noto Sans", "JetBrains Mono"][usize::try_from(small % 2).ok()?])
+            }
             "color" => text(["#000000", "#ff8800"][usize::try_from(small % 2).ok()?]),
             "point" | "vector" => Some(Made::Map(vec![
                 ("x".to_owned(), Made::F64(small as f64)),

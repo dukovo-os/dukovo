@@ -1,0 +1,17 @@
+format = 1
+prefix = "leaflet"
+
+[commands.ink]
+description = "Sets the color of the words."
+args = [{ name = "value", type = "color" }]
+value = "value"
+
+[commands.font]
+description = "Sets the font of the words."
+args = [{ name = "value", type = "font-family" }]
+value = "value"
+
+[commands.points]
+description = "Sets the size of the words."
+args = [{ name = "value", type = "u32" }]
+value = "value"

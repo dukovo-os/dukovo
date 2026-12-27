@@ -95,6 +95,14 @@ impl<T: Probe> Probe for RangeInclusive<T> {
     }
 }
 
+/// The color opposite on a screen.
+impl Probe for crate::style::Color {
+    fn other(&self) -> Option<crate::style::Color> {
+        let [red, green, blue] = self.srgb_channels();
+        Some(crate::style::Color::srgb(1.0 - red, 1.0 - green, if blue < 0.5 { 1.0 } else { 0.0 }))
+    }
+}
+
 impl Probe for String {
     fn other(&self) -> Option<String> {
         Some(format!("{self}\u{0}"))

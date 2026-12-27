@@ -8,6 +8,7 @@ use dukui::SystemEvent;
 
 use super::*;
 use crate::app::words;
+use crate::kept::UnderWay;
 use crate::rules::Game;
 
 /// Lets every ball fall until the game is over.
@@ -20,6 +21,31 @@ fn lose(app: &mut TestApp) {
         app.advance(Duration::from_millis(250));
     }
     panic!("the balls never fell: {:?}", status(app));
+}
+
+#[test]
+fn the_first_start_of_all_opens_on_a_game_and_a_later_one_at_home() {
+    let app = TestApp::new(rubble());
+    let folder = app.data_folder();
+    let mut app = at_evening(app);
+    let waits = status(&mut app);
+    assert_eq!((waits.page.as_str(), waits.paused), ("field", true));
+    assert_eq!(waits.wall.as_deref(), Some("Level 1 · First Arch"));
+    app.expect(
+        Role::Label,
+        "Break the bricks that hold the wall up, and the rest comes down by itself.",
+    );
+    app.press("Escape");
+    app.settle();
+    let home = status(&mut app);
+    assert_eq!((home.page.as_str(), home.game), ("home", None), "it never began");
+    let kept = stored::read::<UnderWay>(&folder).expect("the file can be read").value;
+    assert!(kept.is_none_or(|kept| kept.game.is_none()), "nothing is kept");
+    drop(app);
+
+    let app = TestApp::new(rubble());
+    stored::write(&app.data_folder(), &samples::results()).expect("it is written");
+    assert_eq!(status(&mut at_evening(app)).page, "home");
 }
 
 #[test]
@@ -74,6 +100,20 @@ fn after_go_on_a_ring_closes_for_a_second_before_the_ball_flies() {
     assert!(status(&mut app).paused, "the ring still closes");
     app.advance(Duration::from_millis(400));
     assert!(!status(&mut app).paused, "the ball flies");
+}
+
+#[test]
+fn how_to_send_the_ball_is_told_no_more_once_it_flew() {
+    let mut app = at_evening(TestApp::new(rubble()));
+    app.expect(Role::Heading, "Space or a press sends the ball");
+    app.press_code(KeyCode::Space);
+    app.advance(Duration::from_millis(400));
+    app.press("P");
+    app.expect(Role::Heading, "Paused");
+    app.press("Enter");
+    app.advance(Duration::from_millis(500));
+    assert!(status(&mut app).paused, "the ring still closes");
+    app.expect_none(Role::Heading, "Space or a press sends the ball");
 }
 
 #[test]
@@ -160,6 +200,8 @@ fn a_level_is_played_whole_and_the_next_one_is_reached() {
         // The paddle goes about, so that no way repeats for ever.
         let way = if second % 4 < 2 { KeyCode::ArrowLeft } else { KeyCode::ArrowRight };
         app.press_code(way);
+        // A ball that was caught waits for it.
+        app.press_code(KeyCode::Space);
         app.advance(Duration::from_secs(1));
     }
     app.expect(Role::Heading, "Level 1 cleared");
@@ -261,7 +303,7 @@ fn a_level_that_is_left_right_after_its_last_brick_is_cleared_all_the_same() {
     app.press("Enter");
     app.press("Escape");
     app.settle();
-    let number = 1;
+    let number = 2;
     app.run(AppCommand::Stands { number, game: Arc::new(game) });
     app.settle();
     assert!(app.has(Role::RadioButton, "Level 9 · Row Houses"));

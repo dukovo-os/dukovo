@@ -22,7 +22,7 @@ use crate::testing::{TestApp, Variants};
 use crate::widget::Edge;
 use crate::{
     Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, SetsValue, Text,
-    button, col, command_bar, image, menu, meter, popover_button, text,
+    button, col, command_bar, image, menu, meter, popover_button, row, text,
 };
 
 thread_local! {
@@ -209,6 +209,43 @@ fn a_label_shows_as_a_tooltip_only_where_the_button_does_not_show_it() {
     }
 }
 
+/// A button of a command, with these words as content of its own.
+struct Filled {
+    command: Act,
+    words: &'static [&'static str],
+}
+
+impl Component for Filled {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        let words = self.words.iter().map(|words| text(Text::verbatim(words)));
+        button(self.command.clone()).content(row(words)).into_element()
+    }
+
+    fn run(&mut self, _command: Act, _cx: &mut Cx<Filled>) {}
+}
+
+#[test]
+fn a_tooltip_says_only_what_the_content_of_its_button_does_not() {
+    let tips: [(Act, &str, &[&str], Option<&str>); 5] = [
+        (Act::Save, "Save", &["Save", "Ctrl+S"], None),
+        (Act::Save, "Save", &["Save as well"], Some("Save (Ctrl+S)")),
+        (Act::Write, "Write", &["Write to Ana"], None),
+        (Act::Write, "Write", &["To Ana"], Some("Write")),
+        (Act::Export, "Export", &["Export"], Some("Export the notes as a file")),
+    ];
+    for (command, name, words, tip) in tips {
+        let mut app = TestApp::showing(Filled { command, words });
+        app.hover(Role::Button, name);
+        app.advance(MS(600));
+        assert_eq!(app.surfaces().len(), usize::from(tip.is_some()), "{words:?}");
+        if let Some(tip) = tip {
+            app.expect(Role::Label, tip);
+        }
+    }
+}
+
 /// A bar of commands and a button, of which Save and Export can't run.
 struct Bar;
 
@@ -316,6 +353,52 @@ fn the_keyboards_focus_shows_the_tooltip_after_the_same_rest() {
     app.advance(MS(400));
     assert!(app.surfaces().is_empty());
     app.advance(MS(150));
+    app.expect(Role::Label, "Export the notes as a file");
+}
+
+/// Saving asks what to do next, on a button that has the focus from then on.
+struct Asks {
+    asks: bool,
+    icon_only: bool,
+}
+
+impl Component for Asks {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        let next = button(Act::Export);
+        let next = if self.icon_only { next.icon_only() } else { next };
+        let next = self.asks.then(|| next.id("next"));
+        col![button(Act::Save), next].into_element()
+    }
+
+    fn run(&mut self, command: Act, cx: &mut Cx<Asks>) {
+        if command == Act::Save {
+            self.asks = true;
+            cx.focus("next");
+        }
+    }
+}
+
+#[test]
+fn the_focus_that_the_app_put_on_a_button_with_its_label_brings_no_tooltip() {
+    let mut app = TestApp::showing(Asks { asks: false, icon_only: false });
+    app.press("Ctrl+S");
+    app.advance(MS(2000));
+    assert!(app.find(Role::Button, "Export").has_focus());
+    assert!(app.engine().host.shown().tree().ring_shown());
+    assert!(app.surfaces().is_empty(), "the person did not go there");
+    app.press("Shift+Tab");
+    app.press("Tab");
+    app.advance(MS(600));
+    app.expect(Role::Label, "Export the notes as a file");
+}
+
+#[test]
+fn the_focus_that_the_app_put_on_an_icon_brings_the_tooltip_that_names_it() {
+    let mut app = TestApp::showing(Asks { asks: false, icon_only: true });
+    app.press("Ctrl+S");
+    app.advance(MS(600));
     app.expect(Role::Label, "Export the notes as a file");
 }
 

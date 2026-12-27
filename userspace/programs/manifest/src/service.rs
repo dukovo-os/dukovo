@@ -45,8 +45,6 @@ use crate::limits::{
 
 mod container;
 mod image;
-#[cfg(test)]
-mod known;
 
 use container::ContainerFile;
 pub use container::{
@@ -1664,6 +1662,15 @@ pub(crate) fn template_line(key: &str) -> Option<String> {
     let (name, value) = find(&text, key)?;
     let start = text[..name.start].rfind('\n').map_or(0, |newline| newline + 1);
     Some(text[start..value.end].to_owned())
+}
+
+/// What serde says of `text` where it is no service file, before it is put
+/// in plain words: it names every key it would take, which a schema of the
+/// file is held to.
+#[cfg(feature = "schema")]
+#[must_use]
+pub fn refusal(text: &str) -> Option<String> {
+    toml::from_str::<File>(text).err().map(|why| why.to_string())
 }
 
 /// Reads a service file.

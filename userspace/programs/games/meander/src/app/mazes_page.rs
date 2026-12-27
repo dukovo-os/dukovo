@@ -25,8 +25,7 @@ const MAZES: u8 = 5;
 /// The page of `window`.
 pub(super) fn page(_: &Meander) -> Element<AppCommand> {
     let page = responsive(|window: &Meander, room: Room| {
-        let round = home::round(room);
-        let width = (room.width() - 2.0 * round).min(WIDEST);
+        let width = (room.width() - 2.0 * home::round(room)).min(WIDEST);
         let chosen = window.maze();
         let content = col![
             col![
@@ -50,10 +49,7 @@ pub(super) fn page(_: &Meander) -> Element<AppCommand> {
         ]
         .spacing(14.0)
         .width(Length::Fixed(width));
-        scroll(content)
-            .around(Inset::vertical(22.0).horizontal(round))
-            .align(Align::Center)
-            .id("mazes")
+        scroll(content).around(home::around(room)).align(Align::Center).id("mazes")
     });
     stack![scenes::behind(true), page].into_element()
 }

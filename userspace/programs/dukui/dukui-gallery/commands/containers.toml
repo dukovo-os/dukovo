@@ -26,6 +26,12 @@ description = "Goes to a page of the pane of groups."
 args = [{ name = "value", type = "side" }]
 value = "value"
 
+[commands.picture]
+flags = ["view"]
+description = "Turns the pager."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
 [commands.locked-open]
 description = "Shows an unavailable disclosure."
 args = [{ name = "value", type = "bool" }]

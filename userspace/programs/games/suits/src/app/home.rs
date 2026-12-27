@@ -31,6 +31,9 @@ const DECK: f64 = 444.0;
 const GAP: f64 = 16.0;
 /// The narrowest page on which the deck's plate stands beside the choices.
 const BESIDE: f64 = 800.0;
+/// The lowest page that has its buttons in sight under the choices. On a
+/// smaller one they come first.
+const STILL: f64 = 520.0;
 /// The size of the words on the largest buttons.
 const LARGE: f32 = 15.0;
 /// The width of the field for the number of a deal.
@@ -44,10 +47,12 @@ pub(super) fn page(window: &Suits) -> Element<AppCommand> {
     let page = responsive(|window: &Suits, room: Room| {
         let round = round(room);
         let width = (room.width() - 2.0 * round).min(WIDEST);
+        let is_small = width < BESIDE || room.height() < STILL;
         let content = col![
             title(),
+            is_small.then(|| buttons(window).padding(Inset::default().bottom(16.0))),
             ways(window, width).align_self(Align::Start).padding(Inset::default().bottom(14.0)),
-            plates(window, width),
+            plates(window, width, !is_small),
         ]
         .spacing(0.0)
         .width(Length::Fixed(width));
@@ -121,11 +126,12 @@ fn way(window: &Suits, kind: Kind, wide: f64) -> Element<AppCommand> {
         .height(Length::Fill)
 }
 
-/// The choices and the buttons, and the deck beside or under them.
-fn plates(window: &Suits, width: f64) -> Element<AppCommand> {
+/// The choices, `with_buttons` under them, and the deck beside or under
+/// both.
+fn plates(window: &Suits, width: f64, with_buttons: bool) -> Element<AppCommand> {
     let beside = width >= BESIDE;
     let start_width = if beside { width - DECK - GAP } else { width };
-    let start = col![plate(choices(window), start_width), buttons(window)]
+    let start = col![plate(choices(window), start_width), with_buttons.then(|| buttons(window))]
         .spacing(16.0)
         .width(Length::Fixed(start_width));
     let deck_width = if beside { DECK } else { width };

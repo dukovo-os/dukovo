@@ -122,6 +122,24 @@ What an app counts reads the same in every app with these:
 - **`facts(rows).at_ends()`** has the labels at one end and the values at the
   other, as on a receipt.
 
+`shelf(title, cards)` is a titled row of cards that moves sideways, for the few worth showing
+first, and `.see_all(command)` adds the link to the rest. The row is one stop for Tab, and the
+arrows move along it:
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui/examples/walks.rs:shelf}}
+```
+
+Thousands of cards in sections are a `grid_list` with `.sections`, which draws only what is seen.
+
+`pager(index, count, make, Self::page)` shows one of several pages, such as an app's pictures,
+with an arrow at each side and, with `.dots(true)`, a dot for each. The method is called for the
+page shown alone, and the component keeps the index:
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui/examples/walks.rs:pager}}
+```
+
 `text_table(titles, rows)` is a table of a few rows to read, with nothing to select
 and nothing to sort. What is under the first title begins its line, and the other
 columns end theirs. `.as_text()` gives it for the clipboard, where a spreadsheet

@@ -139,6 +139,7 @@ dukui-palette-search = Search commands
 dukui-palette-placeholder = Type a command
 dukui-palette-none = No command matches.
 dukui-palette-unavailable = This command cannot run right now.
+dukui-pager-place = Page { $page } of { $count }
 dukui-palette-choice = { $name }: { $choice }
 
 # The window that lists every shortcut (section 9.6).
@@ -2117,3 +2118,91 @@ dukui-rich-table = { $rows } rows, { $columns } columns
 # stands in its place when it was pressed.
 dukui-rich-load-pictures = Load Pictures from the Web
 dukui-rich-pictures-unavailable = Pictures from the web can't be shown yet.
+
+# The chooser of a color: its field and its bars, the box with the code and
+# the swatches.
+dukui-color-field = Saturation and brightness
+dukui-color-saturation = Saturation
+dukui-color-brightness = Brightness
+dukui-color-hue = Hue
+dukui-color-alpha = Opacity
+dukui-color-code = Code
+dukui-color-swatches = Swatches
+dukui-color-used = Used last
+dukui-color-from-screen = Pick from Screen
+dukui-color-nearest = Use Nearest Readable
+dukui-color-not-a-color = This is not a color.
+# Whether words in the color can be read on the window's ground, with how far
+# apart the two are in lightness: "yes, 5.1 to 1".
+dukui-color-readable = Readable on this window: yes, { $ratio } to 1
+dukui-color-unreadable = Readable on this window: no, { $ratio } to 1
+# What the screen reader calls a color: its nearest name, with a word for a
+# light or a dark one, and then its code: "Blue, light, #A9C8EE".
+dukui-color-said = { $color }, { $code }
+dukui-color-light = { $color }, light
+dukui-color-dark = { $color }, dark
+# The same as the ring moves in the field, and as the bar of hues moves,
+# with the hue in degrees of the color wheel.
+dukui-color-field-said = { $color }, saturation { $saturation }, brightness { $brightness }
+dukui-color-hue-said = { $color }, { NUMBER($degrees) }
+dukui-color-white = White
+dukui-color-black = Black
+dukui-color-gray = Gray
+dukui-color-red = Red
+dukui-color-orange = Orange
+dukui-color-yellow = Yellow
+dukui-color-green = Green
+dukui-color-mint = Mint
+dukui-color-teal = Teal
+dukui-color-blue = Blue
+dukui-color-indigo = Indigo
+dukui-color-purple = Purple
+dukui-color-pink = Pink
+dukui-color-brown = Brown
+
+# The field with a font, and the list it opens. The sample is a short text in
+# the language of this file, with letters that show a font's shapes; the
+# families that have all of its letters come first in the list. A family that
+# is gone is one that a document or a setting names.
+dukui-font-find = Find a font
+dukui-font-sample = The quick brown fox
+dukui-font-none = No font has this name.
+dukui-font-gone = { $family } (missing)
+dukui-font-gone-why = This font is not on this computer. The text shows in another.
+dukui-font-count = { $count ->
+    [0] No fonts
+    [one] { $count } font
+   *[other] { $count } fonts
+}
+
+# The scripts that the fonts in the list are grouped by.
+dukui-script-latin = Latin
+dukui-script-greek = Greek
+dukui-script-cyrillic = Cyrillic
+dukui-script-armenian = Armenian
+dukui-script-hebrew = Hebrew
+dukui-script-arabic = Arabic
+dukui-script-syriac = Syriac
+dukui-script-thaana = Thaana
+dukui-script-devanagari = Devanagari
+dukui-script-bengali = Bengali
+dukui-script-gurmukhi = Gurmukhi
+dukui-script-gujarati = Gujarati
+dukui-script-odia = Odia
+dukui-script-tamil = Tamil
+dukui-script-telugu = Telugu
+dukui-script-kannada = Kannada
+dukui-script-malayalam = Malayalam
+dukui-script-sinhala = Sinhala
+dukui-script-thai = Thai
+dukui-script-lao = Lao
+dukui-script-tibetan = Tibetan
+dukui-script-burmese = Burmese
+dukui-script-georgian = Georgian
+dukui-script-korean = Korean
+dukui-script-ethiopic = Ethiopic
+dukui-script-cherokee = Cherokee
+dukui-script-khmer = Khmer
+dukui-script-mongolian = Mongolian
+dukui-script-japanese = Japanese
+dukui-script-chinese = Chinese

@@ -36,6 +36,10 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// How long the texts stay plain before coded is asked again.
 const AGAIN: Duration = Duration::from_mins(1);
 
+/// How soon coded is asked again when it had given a parser before: it may
+/// just be starting again. Each time it has none, it is given twice as long.
+const SOON: Duration = Duration::from_millis(500);
+
 /// The texts of an app by their numbers.
 pub(crate) type Texts = BTreeMap<u32, Arc<Mutex<Text>>>;
 
@@ -111,6 +115,8 @@ impl Link {
         // When coded is asked again, and whether that alone wakes the thread:
         // not on a system that has no coded.
         let mut again: Option<(Instant, bool)> = None;
+        // How long until then, once a parser was lost.
+        let mut soon: Option<Duration> = None;
         loop {
             let texts = locked(&self.texts).texts.clone();
             let wants_parser = texts.values().any(|text| locked(text).wants_parser());
@@ -118,10 +124,14 @@ impl Link {
                 talk = None;
             } else if talk.is_none() && again.is_none_or(|(at, _)| at <= Instant::now()) {
                 let parser = self.parser();
-                again = match &parser {
-                    Ok(Some(_)) => None,
-                    Ok(None) => Some((Instant::now() + AGAIN, true)),
-                    Err(_) => Some((Instant::now() + AGAIN, false)),
+                again = match (&parser, soon.filter(|soon| *soon < AGAIN)) {
+                    (Ok(Some(_)), _) => None,
+                    (_, Some(wait)) => {
+                        soon = Some(wait * 2);
+                        Some((Instant::now() + wait, true))
+                    }
+                    (Ok(None), None) => Some((Instant::now() + AGAIN, true)),
+                    (Err(_), None) => Some((Instant::now() + AGAIN, false)),
                 };
                 talk = parser.ok().flatten().map(|(coded, parser)| Talk::new(coded, parser));
                 tell_all(&texts, |text| match again {
@@ -141,7 +151,7 @@ impl Link {
                     Ok(next) => wakes = next,
                     Err(_) => {
                         told.end(&texts);
-                        talk = None;
+                        (talk, soon) = (None, Some(SOON));
                         continue;
                     }
                 }
@@ -154,7 +164,7 @@ impl Link {
                 && told.hear(&texts).is_err()
             {
                 told.end(&texts);
-                talk = None;
+                (talk, soon) = (None, Some(SOON));
             }
         }
     }

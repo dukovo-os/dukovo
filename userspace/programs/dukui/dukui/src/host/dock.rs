@@ -259,7 +259,7 @@ impl WindowHost {
         } else {
             self.tree.set_focus(Some(regions[next - 1].1.clone()));
         }
-        self.tree.show_ring(true);
+        self.tree.note_led();
         true
     }
 

@@ -25,6 +25,12 @@ pub(super) fn euid() -> Option<u32> {
     None
 }
 
+/// Whether the person may write to the file at `path`: here nobody says that
+/// they may not.
+pub(super) fn is_theirs(_path: &Path) -> bool {
+    true
+}
+
 /// A question to docd, which nobody can ask.
 pub(super) enum Asking {}
 

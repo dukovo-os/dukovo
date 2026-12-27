@@ -3690,6 +3690,8 @@ impl Runtime {
     ) -> Option<Address> {
         match act.route {
             Route::Own => Some(Address::Instance(id)),
+            // The host hands it to the control: no component has it.
+            Route::Shower => None,
             Route::Model { model, name } => {
                 if let Some(app_model) = self.app_model_ids.get(&model) {
                     return Some(Address::Model(*app_model));

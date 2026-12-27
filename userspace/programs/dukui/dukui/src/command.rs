@@ -244,6 +244,9 @@ pub enum Route {
         /// Its name, for a debug build's message.
         name: &'static str,
     },
+    /// To the control that shows the popup it is on, whose own it is
+    /// (`controls::own`).
+    Shower,
 }
 
 impl Route {

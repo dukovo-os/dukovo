@@ -231,13 +231,15 @@ pub use controls::{
     CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks,
     Indent, Severity, code_editor,
 };
+pub use controls::{ColorWell, FontFamily, FontField, color_well, font_field};
 pub use controls::{
     CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, NavPane,
     Page, Pages, Tab, breadcrumb, disclosure, divider, info_bar, job_list, job_view, nav_group,
     nav_item, nav_pane, nav_pane_within, nav_section, pages, tab, tabs, time_ruler,
 };
 pub use controls::{
-    Cover, Facts, Figure, Plate, TextTable, Week, cover, figure, outcomes, plate, text_table, week,
+    Cover, Facts, Figure, Pager, Plate, Shelf, TextTable, Week, cover, figure, outcomes, pager,
+    plate, shelf, text_table, week,
 };
 pub use controls::{
     DateField, DateRangeField, NotAShortcut, RangeShortcut, Shortcut, ShortcutField, Taken,

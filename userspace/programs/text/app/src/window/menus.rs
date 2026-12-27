@@ -7,7 +7,7 @@
 use dukui::Choices;
 use dukui::document::{Encoding, LineEnding};
 use dukui::menu::{
-    self, Menu, check_item, heading, item, radio_item, radio_items_of, separator, submenu,
+    self, Entry, Menu, check_item, heading, item, radio_item, radio_items_of, separator, submenu,
 };
 use dukui::prelude::*;
 use dukui::submenu as submenu_of;
@@ -19,6 +19,25 @@ use crate::kinds::{Kind, OTHERS, USUAL};
 
 /// How many of the legacy encodings stand in the menu itself.
 const NEAR: usize = 3;
+
+/// The choices of `named` with a dot at `value`, each with the words that
+/// `hint` has for it at the end of its line.
+fn hinted<V: Clone + PartialEq>(
+    value: &V,
+    named: impl IntoIterator<Item = (V, Text)>,
+    make: impl Fn(V) -> EditorCommand,
+    hint: impl Fn(&V) -> Option<Text>,
+) -> Vec<Entry<EditorCommand>> {
+    let item = |(choice, label): (V, Text)| {
+        let words = hint(&choice);
+        let item = radio_items_of(value.clone(), [(choice, label)], &make);
+        match words {
+            Some(words) => item.hint(words),
+            None => item,
+        }
+    };
+    named.into_iter().map(item).collect()
+}
 
 #[expect(clippy::unused_self, reason = "a menu is a method of the component it is in")]
 impl Editor {
@@ -64,7 +83,7 @@ impl Editor {
         let kept = self.kept.get();
         menu::view![
             separator(),
-            check_item(kept.numbers(self.kind), EditorCommand::Numbers),
+            check_item(self.has_numbers(), EditorCommand::Numbers),
             check_item(kept.wrap(self.kind), EditorCommand::Wrap),
             check_item(self.spaces, EditorCommand::Spaces),
             separator(),
@@ -80,12 +99,21 @@ impl Editor {
     }
 
     pub(super) fn kind_menu(&self) -> Menu<EditorCommand> {
+        // The one that was found stands above the others with its dot.
+        let said = self.kind_said.then_some(self.kind);
         let kinds = |kinds: &[Kind]| {
-            let named = kinds.iter().map(|kind| (*kind, kind.label()));
-            radio_items_of(self.kind, named, EditorCommand::BeKind)
+            let named = kinds.iter().map(|kind| (Some(*kind), kind.label()));
+            let kind = |kind: Option<Kind>| EditorCommand::BeKind(kind.unwrap_or(Kind::Text));
+            radio_items_of(said, named, kind)
+        };
+        let found = if self.kind_said {
+            radio_item(false, EditorCommand::FindKind)
+        } else {
+            radio_items_of((), [((), self.kind_words())], |()| EditorCommand::FindKind)
+                .hint(t!("text-hint-found"))
         };
         context_menu![
-            radio_item(!self.kind_said, EditorCommand::FindKind),
+            found,
             separator(),
             kinds(&USUAL),
             submenu_of![t!("text-menu-more"), kinds(&OTHERS)],
@@ -103,12 +131,16 @@ impl Editor {
         };
         let form = self.form();
         let save = |names: &[&str]| {
-            radio_items_of(Code(code(form.encoding)), named(names), EditorCommand::SaveIn)
+            hinted(&Code(code(form.encoding)), named(names), EditorCommand::SaveIn, |code| {
+                (code.0 == UNICODE[0]).then(|| t!("text-hint-usual"))
+            })
         };
         let is_legacy = matches!(form.encoding, Encoding::Legacy(_));
         let read = |names: &[&str]| {
             let now = if is_legacy { code(form.encoding) } else { String::new() };
-            radio_items_of(Code(now), named(names), EditorCommand::ReadAgain)
+            hinted(&Code(now), named(names), EditorCommand::ReadAgain, |code| {
+                (code.0 == LEGACY[0]).then(|| t!("text-hint-guess"))
+            })
         };
         context_menu![
             heading(t!("text-menu-save-as")),
@@ -129,7 +161,7 @@ impl Editor {
         };
         let is_mixed = self.form().ending == LineEnding::Mixed;
         let named =
-            [(Some(Ends::Feed), Ends::Feed.label()), (Some(Ends::Both), Ends::Both.label())];
+            [(Some(Ends::Feed), t!("text-ending-lf")), (Some(Ends::Both), t!("text-ending-crlf"))];
         let ending = |ends: Option<Ends>| EditorCommand::EndLines(ends.unwrap_or(Ends::Feed));
         context_menu![
             is_mixed.then(|| {
@@ -137,7 +169,11 @@ impl Editor {
                 heading(t!("text-menu-ends-otherwise", other = other, all = all))
             }),
             is_mixed.then(|| heading(t!("text-menu-make-same"))),
-            radio_items_of(ends, named, ending),
+            hinted(&ends, named, ending, |ends| match ends {
+                Some(Ends::Feed) => Some(t!("text-hint-lf")),
+                Some(Ends::Both) => Some(t!("text-hint-crlf")),
+                None => None,
+            }),
         ]
     }
 
@@ -155,7 +191,9 @@ impl Editor {
         ];
         let indent = |level: Option<Level>| EditorCommand::Indent(level.unwrap_or(Level::Four));
         context_menu![
-            radio_items_of(level, levels, indent),
+            hinted(&level, levels, indent, |choice| {
+                (self.indent_found && *choice == level).then(|| t!("text-hint-found"))
+            }),
             separator(),
             submenu_of![
                 t!("text-menu-indent-all"),

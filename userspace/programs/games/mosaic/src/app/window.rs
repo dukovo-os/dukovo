@@ -651,7 +651,15 @@ impl Mosaic {
             }
         } else if std::mem::take(&mut self.wish) {
             self.fetch(cx);
+        } else if self.is_first_start() {
+            self.start(self.choice(None), cx);
         }
+    }
+
+    /// Whether a board is to show that waits for the first tile: at the
+    /// first start of all, before anything was done in the window.
+    fn is_first_start(&self) -> bool {
+        self.book.get().is_new() && self.games == 0 && self.page == Page::Home
     }
 
     /// Has the board under way on the table, if there is one.

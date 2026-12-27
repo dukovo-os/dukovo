@@ -207,7 +207,8 @@ const MARKER: u64 = 2;
 impl EditorWidget {
     /// The numbers are as high as the letters they are beside.
     fn numbers_style(&self) -> TextStyle {
-        let look = Look { mono: true, size: self.kind.look.size, ..Look::default() };
+        let Look { size, lines, .. } = self.kind.look;
+        let look = Look { mono: true, size, lines, ..Look::default() };
         look.style()
     }
 

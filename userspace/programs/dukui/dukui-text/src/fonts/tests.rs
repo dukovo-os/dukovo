@@ -310,3 +310,25 @@ fn fonts_with_no_faces_lay_out_empty_lines() {
     assert!(laid.runs().is_empty());
     assert_eq!(laid.lines().len(), 1);
 }
+
+#[test]
+fn each_family_is_told_once_with_the_scripts_it_writes() {
+    let fonts = Fonts::for_tests();
+    let families = fonts.families();
+    let mut names: Vec<&str> = families.iter().map(|family| &*family.name).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["JetBrains Mono", "Noto Sans", "Noto Sans Arabic"]);
+    let of = |name: &str| families.iter().find(|family| &*family.name == name).expect("a family");
+    assert!(of("Noto Sans").writes("The quick brown fox"));
+    assert!(!of("Noto Sans").writes("fox ثعلب"));
+    assert!(of("Noto Sans Arabic").writes("ثعلب"));
+}
+
+#[test]
+fn a_family_is_there_by_its_whole_name_alone() {
+    let fonts = Fonts::for_tests();
+    assert!(fonts.has_family("Noto Sans"));
+    for name in ["Noto", "noto sans", "Garden Script", ""] {
+        assert!(!fonts.has_family(name), "{name:?}");
+    }
+}

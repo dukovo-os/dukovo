@@ -697,6 +697,10 @@ $ bundle install meander
 $ desktop meander
 ```
 
+The first time a game opens it shows the game itself and says what to
+press; from then on it opens on its home page, with everything there is to
+choose. Suit Yourself, with five games in it, always does.
+
 Each follows the desktop's look, light, dark or high contrast. When a
 game's window loses the keyboard or the computer sleeps, Meander, Rubble
 Rebound and Zenith Zappers pause, and go on from their card; in Mine

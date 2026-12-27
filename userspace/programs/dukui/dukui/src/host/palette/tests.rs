@@ -9,10 +9,10 @@
 use std::cell::RefCell;
 
 use crate::access::Role;
-use crate::command::{Keyed, KeyedMake};
+use crate::command::{Keyed, KeyedMake, SetsValue};
 use crate::element::{Element, IntoElement};
 use crate::testing::TestApp;
-use crate::{Attributes, CommandState, Commands, Component, Cx, Origin, Text, button, col};
+use crate::{Attributes, CommandState, Commands, Component, Cx, Origin, Text, button, col, slider};
 
 thread_local! {
     /// The commands the pad ran, each with its origin.
@@ -398,4 +398,64 @@ fn an_entry_whose_command_left_the_view_while_the_palette_was_open_runs_nothing(
     app.send_as(Shelf::Drop, Origin::App);
     app.press("Enter");
     app.expect(Role::Heading, "Taken: 0");
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Set {
+    Size(u8),
+}
+
+impl Commands for Set {
+    fn id(&self) -> &'static str {
+        "set.size"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim("Size"))
+    }
+}
+
+impl SetsValue<u8> for Set {
+    fn with_value(self, size: u8) -> Set {
+        Set::Size(size)
+    }
+}
+
+/// A slider of three steps.
+#[derive(Default)]
+struct Sized(u8);
+
+impl Component for Sized {
+    type Command = Set;
+
+    fn view(&self) -> Element<Set> {
+        slider(self.0, Set::Size).range(0..=2).step(1).into_element()
+    }
+
+    fn run(&mut self, command: Set, _: &mut Cx<Sized>) {
+        let Set::Size(size) = command;
+        self.0 = size;
+        SIZES.with_borrow_mut(|sizes| sizes.push(size));
+    }
+}
+
+thread_local! {
+    static SIZES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+#[test]
+fn a_value_of_a_control_is_an_entry_of_its_own_and_is_set_by_it() {
+    let mut app = TestApp::showing(Sized::default());
+    open(&mut app);
+    app.expect(Role::ListItem, "Size: 0");
+    app.expect(Role::ListItem, "Size: 1");
+    type_in(&mut app, "size: 2");
+    app.expect_none(Role::ListItem, "Size: 1");
+    app.expect(Role::ListItem, "Size: 2");
+    app.press("Enter");
+    assert_eq!(SIZES.with_borrow_mut(std::mem::take), [2]);
 }

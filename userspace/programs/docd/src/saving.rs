@@ -9,6 +9,10 @@
 //! so it sends authd(8) no more than they can read. authd believes none of it
 //! and looks again itself.
 //!
+//! A program outside a sandbox names a path. It has the person's own rights,
+//! and could have docd put any file there as root by the same prompt (ADR
+//! 1222), so it gets nothing here that it has not already.
+//!
 //! A prompt lies over everything else on the screen, so an app does not have
 //! it for the asking. One question is open at a time for the whole person,
 //! and an app whose questions they closed [`CLOSED_MAX`] times within
@@ -48,7 +52,7 @@ use sysapi::memory::{MemoryFile, is_sealed};
 use sysapi::process::uid;
 
 use crate::authd::Authd;
-use crate::who::{App, AppKey};
+use crate::who::{AppKey, Who};
 
 /// How many questions of an app end without a yes before it asks no more.
 const CLOSED_MAX: usize = 3;
@@ -62,13 +66,31 @@ const BACK_MAX: usize = 20;
 /// How many bytes the texts for that have together: three of the largest.
 const BACK_BYTES: usize = 60 << 20;
 
+/// Who has a text saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saver {
+    /// The app; none for a program outside a sandbox. Those count as one:
+    /// each could start another to ask in its place.
+    pub key: Option<AppKey>,
+    /// The number of its first process, at whose screen the prompt is.
+    pub run: u64,
+}
+
+impl Saver {
+    /// The one that `who` is, if anybody can say.
+    #[must_use]
+    pub fn of(who: &Who) -> Option<Saver> {
+        Some(Saver { key: who.app().map(|app| app.key.clone()), run: who.run()? })
+    }
+}
+
 /// A save that can be taken back.
 #[derive(Debug)]
 struct Done {
     /// Its number.
     act: u64,
-    /// The app that saved.
-    key: AppKey,
+    /// The app that saved, as in [`Saver`].
+    key: Option<AppKey>,
     /// The file's real path.
     place: String,
     /// What was written.
@@ -82,7 +104,7 @@ struct State {
     /// Whether a question is open.
     is_asking: bool,
     /// When the questions of an app were closed, by the person or by its end.
-    closed: BTreeMap<AppKey, VecDeque<Instant>>,
+    closed: BTreeMap<Option<AppKey>, VecDeque<Instant>>,
     /// The saves, the oldest first.
     done: VecDeque<Done>,
     /// The number of the last one.
@@ -141,7 +163,7 @@ impl Saves {
     /// Why the file is as it was.
     pub fn save(
         &self,
-        app: &App,
+        app: &Saver,
         place: &str,
         was: &Hash,
         text: &File,
@@ -155,7 +177,7 @@ impl Saves {
     /// Which file the save with this number wrote; none if `app` did none
     /// such, or it was too long ago.
     #[must_use]
-    pub fn place(&self, app: &App, act: u64) -> Option<String> {
+    pub fn place(&self, app: &Saver, act: u64) -> Option<String> {
         let state = self.state();
         let done = state.done.iter().find(|done| done.act == act && done.key == app.key);
         done.map(|done| done.place.clone())
@@ -168,7 +190,7 @@ impl Saves {
     /// # Errors
     ///
     /// Why the file is as it was.
-    pub fn back(&self, app: &App, act: u64, is_heard: &dyn Fn() -> bool) -> Result<u64, NoSave> {
+    pub fn back(&self, app: &Saver, act: u64, is_heard: &dyn Fn() -> bool) -> Result<u64, NoSave> {
         let _turn = self.turn(&app.key, Instant::now())?;
         let which = |done: &Done| done.act == act && done.key == app.key;
         let done = {
@@ -185,7 +207,7 @@ impl Saves {
 
     /// Lets the app with this `key` ask, if no question is open and not too
     /// many of its own were closed.
-    fn turn(&self, key: &AppKey, now: Instant) -> Result<Turn<'_>, NoSave> {
+    fn turn(&self, key: &Option<AppKey>, now: Instant) -> Result<Turn<'_>, NoSave> {
         let mut state = self.state();
         state.closed.retain(|_, closed| {
             closed.retain(|at| now.duration_since(*at) < CLOSED_WITHIN);
@@ -201,7 +223,7 @@ impl Saves {
 
     fn put(
         &self,
-        app: &App,
+        app: &Saver,
         place: &str,
         was: &Hash,
         text: &[u8],
@@ -249,7 +271,7 @@ impl Saves {
     }
 
     /// What the app hears of authd's no.
-    fn refused(&self, app: &App, refused: Refused) -> NoSave {
+    fn refused(&self, app: &Saver, refused: Refused) -> NoSave {
         match refused {
             Refused::Canceled => {
                 let mut state = self.state();

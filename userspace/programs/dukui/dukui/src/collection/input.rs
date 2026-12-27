@@ -71,6 +71,7 @@ impl ListWidget {
             | Event::MenuAt(_)
             | Event::Pad(_)
             | Event::PointerLock(_)
+            | Event::Own(_)
             | Event::Focus(_) => Handled::No,
         }
     }

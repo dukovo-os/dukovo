@@ -5,6 +5,8 @@
 //! (`userspace/text/known.toml`), the schemas it names and the handbook's
 //! page of them.
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 

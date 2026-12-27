@@ -362,6 +362,14 @@ impl ElementKind for ItemKind {
         "choice item"
     }
 
+    /// One of several in a set is no value of its own: it is flipped.
+    fn values(&self) -> Vec<(Act, Text)> {
+        if matches!(self.role, Role::CheckBox | Role::ToggleButton) {
+            return Vec::new();
+        }
+        vec![(self.act.clone(), self.label.clone())]
+    }
+
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(ItemWidget::new(self.clone(), cx.env))
     }

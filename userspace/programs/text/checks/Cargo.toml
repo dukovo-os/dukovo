@@ -39,6 +39,9 @@ toml_datetime = "0.7.5"
 toml_parser = "1.1.5"
 
 [dev-dependencies]
+# Its own parts for tests, and what reads service files and shares.toml.
+text-checks = { path = ".", features = ["testing"] }
+manifest = { path = "../../manifest", features = ["schema"] }
 # The schemas of userspace/schemas are read as JSON by the test of the table.
 serde_json = "1.0.140"
 # The tests say every finding's words with Fluent, as the app does.
