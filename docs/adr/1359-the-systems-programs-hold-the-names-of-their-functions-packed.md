@@ -14,7 +14,7 @@ A crash report names the functions a program was in, and a crash is known
 again by the first three of them (ADR 0531). reportd(8) read the names in the
 program's symbol table, which every program was built with for that alone.
 
-The boot archive, which holds the whole system, had grown to 699 MiB. A machine
+The boot archive, which holds the whole system, had grown to 679 MiB. A machine
 that starts from it, as the installer's stick does, has it in its memory, and an
 installed system has it on its disk twice, once for each slot. 116 MiB of it
 were the symbol tables of 148 programs: a quarter of the size of each large one.
@@ -46,7 +46,8 @@ asks for. The names of the functions alone, compressed, take a twentieth.
   of 80 programs, so it is not done.
 - **The boot archive has a budget** (`ARCHIVE_BUDGET` in
   `tools/xtask/src/userspace.rs`): a release build whose archive is larger
-  fails, and names the largest files.
+  fails, and names the largest files. It takes 543 MiB with the names packed and
+  the crates compiled so.
 - **`std-test` keeps its table**, as it checks the backtraces of Rust's
   standard library.
 

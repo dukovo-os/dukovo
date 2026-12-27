@@ -108,15 +108,12 @@ fn copy(objcopy: &Path, file: &Path, functions: Vec<Function>, to: &Path) -> Res
 }
 
 /// The functions that the symbol table of the file `bytes` names; none for a
-/// file with no such table, or one that a debugger is to read.
+/// file with no such table.
 fn functions(bytes: &[u8]) -> Option<Vec<Function>> {
     if !bytes.starts_with(b"\x7fELF") || !LOADED.contains(&read_u16(bytes, 16)?) {
         return None;
     }
     let elf = Elf::parse(bytes)?;
-    if elf.section(".debug_info").is_some() {
-        return None;
-    }
     let table = elf.section(".symtab")?;
     let strings = elf.sections.get(usize::try_from(table.link).ok()?)?;
     let strings = elf.data(strings)?;
@@ -137,21 +134,12 @@ fn functions(bytes: &[u8]) -> Option<Vec<Function>> {
 mod tests {
     use super::*;
 
-    /// This test's own program: the host links it with its symbols, and with
-    /// what a debugger reads, which is taken out first.
-    fn program(folder: &Path) -> PathBuf {
-        let program = folder.join("program");
-        let mut strip = Command::new("objcopy");
-        strip.arg("--strip-debug").arg(std::env::current_exe().unwrap()).arg(&program);
-        assert!(strip.status().unwrap().success());
-        program
-    }
-
     #[test]
     fn a_program_with_packed_names_has_no_symbol_table_and_names_its_functions() {
         let folder = std::env::temp_dir().join(format!("ob-names-{}", std::process::id()));
         process::create_dir(&folder).unwrap();
-        let program = program(&folder);
+        // This test's own, which the host links with its symbols.
+        let program = std::env::current_exe().unwrap();
         let bytes = std::fs::read(&program).unwrap();
         let named = functions(&bytes).unwrap();
         assert!(named.iter().any(|(_, _, name)| name.contains("function_names")));
@@ -175,9 +163,5 @@ mod tests {
     fn what_is_no_program_is_left_as_it_is() {
         assert!(functions(b"#!/bin/sh\n").is_none());
         assert!(functions(b"\x7fELF").is_none());
-        // One with what a debugger reads.
-        let own = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-        let has_it = Elf::parse(&own).unwrap().section(".debug_info").is_some();
-        assert_eq!(functions(&own).is_none(), has_it);
     }
 }

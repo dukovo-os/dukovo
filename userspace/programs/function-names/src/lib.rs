@@ -75,20 +75,19 @@ pub fn unpack(section: &[u8], most: usize) -> Option<Vec<Function>> {
     let count = usize::try_from(read(&mut rest)?).ok()?;
     // Each takes three bytes or more before its name.
     let fits = count <= rest.len() / 3 && count.checked_mul(size_of::<Function>())? <= most;
-    let mut functions = Vec::with_capacity(fits.then_some(count)?);
+    let mut places = Vec::with_capacity(fits.then_some(count)?);
     let mut start = 0u64;
-    let mut lengths = Vec::with_capacity(count);
     for _ in 0..count {
         start = start.checked_add(read(&mut rest)?)?;
-        functions.push((start, read(&mut rest)?, String::new()));
-        lengths.push(usize::try_from(read(&mut rest)?).ok()?);
+        let size = read(&mut rest)?;
+        places.push((start, size, usize::try_from(read(&mut rest)?).ok()?));
     }
-    for (function, length) in functions.iter_mut().zip(lengths) {
+    let named = |(start, size, length)| {
         let name;
         (name, rest) = rest.split_at_checked(length)?;
-        function.2 = std::str::from_utf8(name).ok()?.to_owned();
-    }
-    Some(functions)
+        Some((start, size, std::str::from_utf8(name).ok()?.to_owned()))
+    };
+    places.into_iter().map(named).collect()
 }
 
 fn write(to: &mut Vec<u8>, mut number: u64) {

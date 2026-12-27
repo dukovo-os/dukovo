@@ -1249,7 +1249,9 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     // runs it as a Linux program (ADR 0610).
     crate::personality::check("the system image", &files)?;
     // A crash report names their functions all the same (ADR 1359).
-    crate::names::pack(ctx, &ports.toolchain, &mut files)?;
+    if profile == Profile::Release {
+        crate::names::pack(ctx, &ports.toolchain, &mut files)?;
+    }
     let epoch = crate::image::source_date_epoch(ctx);
     let archive = write_archive(&files, epoch.clone())?;
     // A debug build's programs are many times as large.
