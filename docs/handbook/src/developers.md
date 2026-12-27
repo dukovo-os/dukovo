@@ -166,6 +166,10 @@ so its dependencies must have permissive licenses. To add one:
    `./ob run --cmdline "-- /system/tests/yourprogram one two"`, or as the
    first program itself with `init=/system/tests/yourprogram`.
 
+What is in `/system/tests` is there for `ob run`, the boot tests and the lab.
+The images that people get have that folder empty (ADR 1361), so a program
+that people run belongs elsewhere.
+
 `tar tvf out/sysroot/boot/bootfs` lists what the archive holds. How
 processes are built, loaded and ended is in `radix-processes(7)` and
 `docs/design/processes.md`.

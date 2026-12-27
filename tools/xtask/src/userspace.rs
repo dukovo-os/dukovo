@@ -1099,25 +1099,42 @@ fn dukovo_catalog(ctx: &Ctx) -> Result<Vec<(String, PathBuf)>> {
     Ok(vec![(format!("{at}/url"), url), (format!("{at}/root.json"), root)])
 }
 
-/// Builds the ports, the C test programs and the user programs, installs
-/// the test image as `out/sysroot/boot/usertests`, and writes the boot
-/// archive to `out/sysroot/boot/bootfs`. The programs are the ones for
-/// people, without the lab's routes: [`build_for`] with `lab` false.
-pub fn build(ctx: &Ctx, profile: Profile) -> Result<Programs> {
-    build_for(ctx, profile, false)
+/// Whom a boot archive is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For {
+    /// People: what is released. [`TESTS_DIR`] is empty in it (ADR 1361).
+    People,
+    /// The boot tests, the benchmarks and `ob run`: what people get, and the
+    /// programs that test it.
+    Tests,
+    /// The lab's machines: what the boot tests get, with systools' `lab`
+    /// feature ([`LAB_FEATURE`]), which gives admind the route the lab's
+    /// tests run an elevated command by, `POST /api/1/test/elevate`, and the
+    /// console the long action `lab.long` that its task tests run (ADRs 0514
+    /// and 0516).
+    Lab,
 }
 
-/// As [`build`], and with `lab` true builds systools with its `lab`
-/// feature ([`LAB_FEATURE`]), which gives admind the route the lab's tests
-/// run an elevated command by, `POST /api/1/test/elevate`, and the
-/// console the long action `lab.long` that its task tests run (ADRs 0514
-/// and 0516). Only the lab image is built so (`ob image --lab`,
-/// [`crate::image::build_release`]): a lab test runs on that image alone
-/// and needs those routes. Every other image, the boot tests' among them,
-/// is a build for people, so nothing that ships has them. A build with
-/// the feature and one without it share `target/programs`, and each puts
-/// its own systools in place.
-pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
+/// The folder of the programs, services and files that test the system. It is
+/// there in every system, if empty: reportd's view has it, and a service whose
+/// view has a folder that is not there does not start.
+const TESTS_DIR: &str = "system/tests";
+
+/// Builds the ports, the C test programs and the user programs, installs
+/// the test image as `out/sysroot/boot/usertests`, and writes the boot
+/// archive to `out/sysroot/boot/bootfs`: [`build_for`] the tests.
+pub fn build(ctx: &Ctx, profile: Profile) -> Result<Programs> {
+    build_for(ctx, profile, For::Tests)
+}
+
+/// As [`build`], for `whom`. Only the lab image is built with the lab's
+/// routes (`ob image --lab`, [`crate::image::build_release`]): a lab test
+/// runs on that image alone and needs them. The boot tests' programs are
+/// those that people get, so nothing that ships has the routes. A build
+/// with the feature and one without it share `target/programs`, and each
+/// puts its own systools in place.
+pub fn build_for(ctx: &Ctx, profile: Profile, whom: For) -> Result<Programs> {
+    let lab = whom == For::Lab;
     install_headers(ctx)?;
     let ports = ports::build_all(ctx, &[])?;
     let mut files = build_posix(ctx, &ports.toolchain)?;
@@ -1241,6 +1258,9 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     // runs it as a Linux program (ADR 0610).
     crate::personality::check("the system image", &files)?;
     shared_dukui::check(&files)?;
+    if whom == For::People {
+        leave_out_tests(&mut files);
+    }
     // A crash report names their functions all the same (ADR 1359).
     if profile == Profile::Release {
         crate::names::pack(ctx, &ports.toolchain, &mut files)?;
@@ -1267,6 +1287,12 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
         archive.len() / 1024
     ));
     Ok(Programs { usertests: installed, bootfs, startup, ports })
+}
+
+/// Takes what is in [`TESTS_DIR`] out of `files`, the boot archive's by
+/// their paths in it.
+fn leave_out_tests(files: &mut Vec<(String, PathBuf)>) {
+    files.retain(|(path, _)| !Path::new(path).starts_with(TESTS_DIR));
 }
 
 /// The most the boot archive may take. The installer's stick has all of it in
@@ -1809,9 +1835,9 @@ enum Entry<'a> {
 
 /// The boot archive: `files`, each a path in the archive and the file
 /// it holds (a symbolic link stays one, with its target), the
-/// directories above them, those of [`ARCHIVE_DIRS`], the links of
-/// [`ARCHIVE_LINKS`] and [`DEFAULT_LINKS`] and [`ARCHIVE_HIDDEN`], owned by root and dated
-/// `epoch` (the commit's time), so the same programs make the same
+/// directories above them, those of [`ARCHIVE_DIRS`] and [`TESTS_DIR`], the
+/// links of [`ARCHIVE_LINKS`] and [`DEFAULT_LINKS`] and [`ARCHIVE_HIDDEN`],
+/// owned by root and dated `epoch` (the commit's time), so the same programs make the same
 /// bytes. A file is 0755 if its source may be run by anyone (a program
 /// or a script), and 0644 otherwise (settings, manual pages, a test's
 /// expected output), as Linux installs them. No file may be under one of
@@ -1819,7 +1845,7 @@ enum Entry<'a> {
 fn write_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> Result<Vec<u8>> {
     let mtime = epoch.and_then(|epoch| epoch.parse().ok()).unwrap_or(0);
     let mut entries: Vec<(String, Entry<'_>)> = Vec::new();
-    for dir in ARCHIVE_DIRS {
+    for dir in ARCHIVE_DIRS.iter().chain(&[TESTS_DIR]) {
         entries.push((dir.to_string(), Entry::Directory));
     }
     let mut leaves: Vec<(String, Entry<'_>)> = Vec::new();
@@ -2190,6 +2216,28 @@ mod tests {
         let without: Vec<&str> =
             lab.iter().copied().filter(|a| *a != "--features" && *a != LAB_FEATURE).collect();
         assert_eq!(without, people);
+    }
+
+    #[test]
+    fn an_archive_for_people_has_the_tests_folder_and_nothing_in_it() {
+        let folder = std::env::temp_dir().join(format!("ob-archive-people-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("program");
+        std::fs::write(&program, "a program").unwrap();
+        let mut files: Vec<(String, PathBuf)> =
+            ["system/commands/atlas", "system/tests/hello", "system/tests/posix/bench"]
+                .map(|path| (path.to_string(), program.clone()))
+                .into();
+        leave_out_tests(&mut files);
+        let bytes = write_archive(&files, None).unwrap();
+        let archive = radix_bootfs::open(&bytes).unwrap();
+        let below = |folder: &str| -> Vec<String> {
+            let paths = archive.entries().map(|entry| entry.path().to_string());
+            paths.filter(|path| path.trim_start_matches('/').starts_with(folder)).collect()
+        };
+        assert_eq!(below("system/commands").len(), 2);
+        assert_eq!(below(TESTS_DIR).len(), 1, "{:?}", below(TESTS_DIR));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

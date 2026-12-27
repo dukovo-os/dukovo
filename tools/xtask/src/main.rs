@@ -1646,6 +1646,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
                 cmdline: args.value("--cmdline")?,
                 microcode: args.value("--microcode")?,
                 disk_check: args.value("--disk-check")?,
+                tests: false,
                 account: None,
                 lab: None,
                 release: None,

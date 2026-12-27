@@ -4892,7 +4892,7 @@ pub fn lab_updates(ctx: &Ctx, profile: crate::config::Profile) -> Result<PathBuf
     step("Building the test updates, for the lab's update tests");
     let built = Built {
         kernel: kernel::build(ctx, profile)?,
-        programs: userspace::build_for(ctx, profile, true)?,
+        programs: userspace::build_for(ctx, profile, userspace::For::Lab)?,
     };
     let dir = ctx.out.join("lab");
     process::create_dir(&dir)?;
