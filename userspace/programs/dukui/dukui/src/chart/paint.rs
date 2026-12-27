@@ -72,6 +72,8 @@ pub(super) struct Drawing<'a, 'b> {
     /// one until the pool has cut this.
     pub(super) drawn: &'a [Drawn],
     pub(super) drawn_of: &'a Model,
+    /// The slices of the model, or where they are on the way to theirs.
+    pub(super) slices: &'a [Slice],
     /// The place along that the pointer or the keys are at, or the item: its
     /// series and its step.
     pub(super) at: Option<f64>,
@@ -189,7 +191,7 @@ impl Drawing<'_, '_> {
     pub(super) fn paint(&self, painter: &mut Painter<'_>) {
         self.paint_grid(painter);
         if let Some(ring) = self.plan.ring {
-            for (index, slice) in self.model.slices.iter().enumerate() {
+            for (index, slice) in self.slices.iter().enumerate() {
                 self.paint_slice(painter, ring, slice, self.slice == Some(index));
             }
         }

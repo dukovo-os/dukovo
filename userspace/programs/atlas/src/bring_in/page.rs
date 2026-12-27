@@ -108,7 +108,7 @@ impl Page<'_> {
     fn name(&self) -> String {
         match &self.of.phone {
             Some(phone) => words::name(phone),
-            None => names::shown(file_work::split(&self.of.path).map_or("", |(_, name)| name))
+            None => format::file_name(file_work::split(&self.of.path).map_or("", |(_, name)| name))
                 .into_owned(),
         }
     }
@@ -141,13 +141,13 @@ impl Page<'_> {
         if self.of.looking == Looking::GoesOn {
             return t!("atlas-photos-looking", count = new.photos + before);
         }
-        let size = names::size(new.bytes, self.atlas.common.get().units());
+        let size = format::file_size(new.bytes);
         match (new.photos, photos.since()) {
             (0, _) => t!("atlas-photos-nothing-new", before = before),
             (count, Some(day)) => t!(
                 "atlas-photos-new-since",
                 count = count,
-                day = names::day(day, self.atlas.now.date()),
+                day = format::day(day, self.atlas.now.date()),
                 size = size,
                 before = before
             ),
@@ -275,14 +275,14 @@ impl Page<'_> {
                 ground(Ground::Field { past: false }, icon)
             }
         };
-        photo.tooltip(self.tip(shot))
+        photo.tooltip(Self::tip(shot))
     }
 
     /// The name, the size and the time of a photo, and that it came in
     /// before.
-    fn tip(&self, shot: &Shot) -> Text {
-        let size = names::size(shot.photo.size, self.atlas.common.get().units());
-        let name = Text::data(&names::shown(shot.name()));
+    fn tip(shot: &Shot) -> Text {
+        let size = format::file_size(shot.photo.size);
+        let name = Text::data(&format::file_name(shot.name()));
         let when = shot.photo.taken.map(|seconds| {
             names::when_in_full(names::instant(file_work::plan::Moment(seconds, 0)))
         });
@@ -293,7 +293,7 @@ impl Page<'_> {
 
     fn spoken(&self, key: &Name) -> Text {
         let Some(shot) = self.of.photos.get(key) else { return none() };
-        let name = Text::data(&names::shown(shot.name()));
+        let name = Text::data(&format::file_name(shot.name()));
         if shot.is_new { name } else { t!("atlas-photos-spoken-before", name = name) }
     }
 
@@ -375,8 +375,8 @@ fn day_words(day: Date, today: Date) -> Text {
         2..=6 => t!(
             "atlas-photos-weekday",
             weekday = format::weekday(day.weekday(), format::Width::Long),
-            day = names::day(day, today)
+            day = format::day(day, today)
         ),
-        _ => names::day(day, today),
+        _ => format::day(day, today),
     }
 }

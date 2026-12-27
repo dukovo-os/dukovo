@@ -95,6 +95,26 @@ impl<T: Probe> Probe for RangeInclusive<T> {
     }
 }
 
+/// Moved by a logical pixel more.
+impl Probe for crate::layout::Transform {
+    fn other(&self) -> Option<crate::layout::Transform> {
+        let x = self.offset.x.other()?;
+        Some(crate::layout::Transform {
+            offset: crate::layout::Vector::new(x, self.offset.y),
+            ..*self
+        })
+    }
+}
+
+/// A logical pixel further on.
+impl Probe for crate::layout::Rect {
+    fn other(&self) -> Option<crate::layout::Rect> {
+        let x = self.origin.x.other()?;
+        let origin = crate::layout::Point::new(x, self.origin.y);
+        Some(crate::layout::Rect::new(origin, self.size))
+    }
+}
+
 /// The color opposite on a screen.
 impl Probe for crate::style::Color {
     fn other(&self) -> Option<crate::style::Color> {

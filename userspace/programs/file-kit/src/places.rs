@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use dukui::format;
 use dukui::{Text, t};
 use file_work::network;
 use file_work::phones::{Kind, Phone};
@@ -19,7 +20,6 @@ use file_work::served::Folder;
 use file_work::{is_in, join};
 
 use crate::earlier::Was;
-use crate::names;
 use crate::search::Search;
 
 /// Where drives are attached.
@@ -372,14 +372,14 @@ impl Places {
     #[must_use]
     pub fn words(&self, path: &str) -> Text {
         if let Some((_, name)) = self.named.iter().find(|(named, _)| named == path) {
-            return Text::from(names::shown(name).into_owned());
+            return Text::from(format::file_name(name).into_owned());
         }
         match self.place(path) {
             Some(place) if place != Place::Home => place.words(),
             _ if network_of(path) == Some(path) => place_on_network(path),
             _ => {
                 let name = file_work::split(path).map_or(path, |(_, name)| name);
-                Text::from(names::shown(name).into_owned())
+                Text::from(format::file_name(name).into_owned())
             }
         }
     }
@@ -483,7 +483,7 @@ pub fn computer_of(path: &str) -> Option<&str> {
 /// gives it a name.
 fn place_on_network(path: &str) -> Text {
     let names = path[NETWORK.len() + 1..].split_once('/');
-    let shown = |name: &str| names::shown(name).into_owned();
+    let shown = |name: &str| format::file_name(name).into_owned();
     if let Some((computer, share)) = names {
         return t!("file-kit-network-share", share = shown(share), computer = shown(computer));
     }

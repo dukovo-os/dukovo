@@ -7,10 +7,11 @@
 //! The key of a place is its path, and that of a computer the name by which
 //! it is reached, which has no slash.
 
+use dukui::format;
 use dukui::prelude::*;
 use dukui::{GridColumns, Keys, Selecting, TextAlign, status_page};
 use file_kit::menus::{Does, Line};
-use file_kit::names::{self, Name};
+use file_kit::names::Name;
 use file_kit::network::words::{self, stands};
 use file_kit::places::{self, NETWORK};
 use file_work::network::{Computer, Place, State};
@@ -170,10 +171,10 @@ fn of_place(atlas: &Atlas, common: &Common, place: &Place, chosen: bool) -> Elem
     let room = common.others().room(&place.path);
     let line = match (stands(place), room) {
         (Some(protocol), Some(room)) => {
-            let room = room.words(common.units());
+            let room = room.words();
             Some(t!("atlas-network-room", room = room, protocol = protocol))
         }
-        (says, room) => says.or_else(|| Some(room?.words(common.units()))),
+        (says, room) => says.or_else(|| Some(room?.words())),
     };
     let next = match place.state {
         State::Unreachable => Some(OnConnecting::TryAgain),
@@ -206,7 +207,7 @@ fn of_computer(computer: &Computer) -> Element<AtlasCommand> {
 }
 
 fn name(computer: &Computer) -> Text {
-    Text::data(&names::shown(&computer.name))
+    Text::data(&format::file_name(&computer.name))
 }
 
 /// "4 computers found, 2 places kept".

@@ -241,8 +241,9 @@ pub use controls::{
     nav_item, nav_pane, nav_pane_within, nav_section, pages, tab, tabs, time_ruler,
 };
 pub use controls::{
-    Cover, Facts, Figure, Pager, Plate, Shelf, TextTable, Week, cover, figure, outcomes, pager,
-    plate, shelf, text_table, week,
+    Cover, CropFrame, Facts, Figure, FullView, Pager, Plate, Shelf, TextTable, Week, Zoomable,
+    cover, crop_frame, figure, full_view, outcomes, pager, plate, shelf, text_table, week,
+    zoomable,
 };
 pub use controls::{
     DateField, DateRangeField, NotAShortcut, RangeShortcut, Shortcut, ShortcutField, Taken,

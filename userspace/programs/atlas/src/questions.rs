@@ -16,7 +16,7 @@ use file_kit::drives::Drive;
 use file_kit::earlier::Copies;
 use file_kit::kinds::Kind;
 use file_kit::list::{Folder, Item};
-use file_kit::names::{self, Name};
+use file_kit::names::Name;
 use file_kit::places::Where;
 use file_kit::work::words;
 use file_work::apps::With;
@@ -302,17 +302,17 @@ impl InTrash {
         }
     }
 
-    fn words(&self, common: &Common) -> Text {
+    fn words(&self) -> Text {
         let mut what = t!("atlas-line", count = self.count);
         if let Some(bytes) = self.size {
-            let size = names::size(bytes, common.units());
+            let size = format::file_size(bytes);
             what = t!("atlas-ask-empty-size", items = what, size = size);
         }
         if self.drives.is_empty() {
             return t!("atlas-ask-empty-all", what = what);
         }
         let drives = self.drives.iter().filter_map(|drive| split(drive));
-        let drives = drives.map(|(_, name)| names::shown(name));
+        let drives = drives.map(|(_, name)| format::file_name(name));
         t!("atlas-ask-empty-drives", what = what, drives = format::list(drives))
     }
 }
@@ -367,7 +367,7 @@ impl Question {
     }
 
     fn said(&self, common: &Common) -> Said {
-        let shown = |name: &str| names::shown(name).into_owned();
+        let shown = |name: &str| format::file_name(name).into_owned();
         let say = |icon, large, below, replies| Said { icon, large, below, replies, leaves: false };
         match self {
             Question::Chosen { reply: Reply::Trash, count, first, .. } => {
@@ -390,7 +390,7 @@ impl Question {
                     }
                     None => t!("atlas-ask-empty"),
                 };
-                let below = there.as_ref().map(|there| there.words(common));
+                let below = there.as_ref().map(InTrash::words);
                 let below = below.unwrap_or_else(|| t!("atlas-ask-no-undo"));
                 say("user-trash", large, Some(below), vec![Reply::Empty])
             }
@@ -509,7 +509,7 @@ impl Question {
                 say(drive_icon(drive, common), large, Some(below), replies)
             }
             Question::DriveTrash(TrashOn { drive, bytes }) => {
-                let size = bytes.map(|bytes| names::size(bytes, common.units()));
+                let size = bytes.map(format::file_size);
                 let large = match size {
                     Some(size) => t!("atlas-drive-trash", drive = drive.clone(), size = size),
                     None => t!("atlas-drive-trash-files", drive = drive.clone()),

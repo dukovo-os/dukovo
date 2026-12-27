@@ -148,6 +148,22 @@ dukui-pager-place = Page { $page } of { $count }
 dukui-turn-back = Previous
 dukui-turn-on = Next
 
+# Why Zoom In, Zoom Out and Actual Size change nothing over a picture or
+# a map that one looks at more closely.
+
+dukui-zoom-closest = It can't be shown any larger.
+dukui-zoom-farthest = It can't be shown any smaller.
+dukui-zoom-fitted = It already shows at this size.
+
+# The frame around the part of a picture to keep: its size in pixels, and its
+# four edges, which the screen reader moves.
+
+dukui-crop-size = { $width } by { $height }
+dukui-crop-left = Left edge
+dukui-crop-top = Top edge
+dukui-crop-right = Right edge
+dukui-crop-bottom = Bottom edge
+
 # The window that lists every shortcut (section 9.6).
 
 dukui-shortcuts-title = Keyboard Shortcuts
@@ -188,11 +204,24 @@ dukui-format-size-byte = { $value ->
     [one] { NUMBER($value) } byte
    *[other] { NUMBER($value) } bytes
 }
-dukui-format-size-kilobyte = { NUMBER($value, maximumFractionDigits: 1) } kB
+dukui-format-size-kilobyte = { NUMBER($value, maximumFractionDigits: 1) } KB
 dukui-format-size-megabyte = { NUMBER($value, maximumFractionDigits: 1) } MB
 dukui-format-size-gigabyte = { NUMBER($value, maximumFractionDigits: 1) } GB
 dukui-format-size-terabyte = { NUMBER($value, maximumFractionDigits: 1) } TB
 dukui-format-size-petabyte = { NUMBER($value, maximumFractionDigits: 1) } PB
+# The same in steps of 1,024, for a person who chose to count so.
+dukui-format-size-kibibyte = { NUMBER($value, maximumFractionDigits: 1) } KiB
+dukui-format-size-mebibyte = { NUMBER($value, maximumFractionDigits: 1) } MiB
+dukui-format-size-gibibyte = { NUMBER($value, maximumFractionDigits: 1) } GiB
+dukui-format-size-tebibyte = { NUMBER($value, maximumFractionDigits: 1) } TiB
+dukui-format-size-pebibyte = { NUMBER($value, maximumFractionDigits: 1) } PiB
+# An amount of money: the function puts the sign where the language has it.
+dukui-format-currency = { CURRENCY($amount) }
+# When something was, beside today.
+dukui-format-when-today = Today, { $time }
+dukui-format-when-yesterday = Yesterday, { $time }
+dukui-format-today = Today
+dukui-format-yesterday = Yesterday
 
 # Measures (format::measure): the number, then each unit, short and in words.
 dukui-measure-number = { $places ->
@@ -491,7 +520,7 @@ dukui-measure-byte-long = { $value ->
     [one] { $number } byte
    *[other] { $number } bytes
 }
-dukui-measure-kilobyte = { $number } kB
+dukui-measure-kilobyte = { $number } KB
 dukui-measure-kilobyte-long = { $value ->
     [one] { $number } kilobyte
    *[other] { $number } kilobytes
@@ -521,7 +550,7 @@ dukui-measure-byte-per-second-long = { $value ->
     [one] { $number } byte per second
    *[other] { $number } bytes per second
 }
-dukui-measure-kilobyte-per-second = { $number } kB/s
+dukui-measure-kilobyte-per-second = { $number } KB/s
 dukui-measure-kilobyte-per-second-long = { $value ->
     [one] { $number } kilobyte per second
    *[other] { $number } kilobytes per second

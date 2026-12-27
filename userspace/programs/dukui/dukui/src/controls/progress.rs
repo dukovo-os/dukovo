@@ -5,11 +5,12 @@
 //! that fills as work is done, a bar that sweeps while the end is not
 //! known, and a small ring for a row or a button (section 12).
 //!
-//! A busy bar's shine and a ring's arc are motions for the render thread
+//! A busy bar's shine is a motion for the render thread
 //! (`AnyWidget::loops`), meant to run when the person reduces motion too,
-//! since they show that work is going on. Nothing moves them yet
-//! (docs/deferred.md), so they are drawn at the start of their round,
-//! which is also what a golden image shows.
+//! since it shows that work is going on. Nothing moves it yet
+//! (docs/deferred.md), so it is drawn at the start of its round, which is
+//! also what a golden image shows. A ring turns by the window's clock, a
+//! step at a time, and stands for a person who has less motion.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -40,9 +41,6 @@ const RING: f64 = 16.0;
 
 /// How long a round of a busy bar's sweep takes.
 const SWEEP: Duration = Duration::from_millis(1400);
-
-/// How long a turn of the ring takes.
-const TURN: Duration = Duration::from_millis(900);
 
 /// How many steps a turn has that [`Turning`] draws, and how long each shows.
 const STEPS: u32 = 12;
@@ -109,23 +107,34 @@ impl ElementKind for Bar {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(self.clone())
+        Box::new(BarWidget { bar: self.clone(), turning: None, is_still: false })
     }
 }
 
-impl AnyWidget for Bar {
+/// A bar or a ring on the screen.
+struct BarWidget {
+    bar: Bar,
+    /// How far a ring has turned; none until the window's clock first
+    /// reached it.
+    turning: Option<Turning>,
+    /// Whether the person has less motion, for whom the ring stands.
+    is_still: bool,
+}
+
+impl AnyWidget for BarWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(next) = element.downcast_ref::<Bar>() else { return };
-        if next.0 != self.0 {
+        if next.0 != self.bar.0 {
             cx.repaint();
             cx.accessibility_changed();
         }
-        *self = next.clone();
+        self.bar = next.clone();
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        match self.0 {
+        self.is_still = cx.env().reduce_motion;
+        match self.bar.0 {
             Shows::Ring => room.fit(Size::new(RING, RING)),
             Shows::Fraction(..) | Shows::Busy => {
                 room.fit(Size::new(BAR_WIDTH, cx.token_size("control-size.progress")))
@@ -135,8 +144,10 @@ impl AnyWidget for Bar {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        match self.0 {
-            Shows::Ring => paint_ring(cx, painter, bounds, 0.0),
+        match self.bar.0 {
+            Shows::Ring => {
+                paint_ring(cx, painter, bounds, self.turning.map_or(0.0, Turning::turned));
+            }
             Shows::Fraction(fraction, paused) => {
                 paint_track(cx, painter, bounds);
                 let width = ((bounds.width() - 2.0) * fraction).round();
@@ -158,8 +169,9 @@ impl AnyWidget for Bar {
     }
 
     fn loops(&self, bounds: Rect) -> Vec<Loop> {
-        match self.0 {
-            Shows::Fraction(..) => Vec::new(),
+        match self.bar.0 {
+            // A ring turns by the window's clock.
+            Shows::Fraction(..) | Shows::Ring => Vec::new(),
             Shows::Busy => vec![Loop {
                 part: Bar::sweep(bounds),
                 property: Property::X,
@@ -168,15 +180,22 @@ impl AnyWidget for Bar {
                 period: SWEEP,
                 while_reduced: true,
             }],
-            Shows::Ring => vec![Loop {
-                part: bounds,
-                property: Property::Rotation,
-                from: 0.0,
-                to: std::f64::consts::TAU,
-                period: TURN,
-                while_reduced: true,
-            }],
         }
+    }
+
+    fn wants_window(&self) -> bool {
+        self.bar.0 == Shows::Ring
+    }
+
+    fn due(&self) -> Option<Duration> {
+        let turns = self.bar.0 == Shows::Ring && !self.is_still;
+        turns.then(|| self.turning.map_or(Duration::ZERO, Turning::due))
+    }
+
+    fn tick(&mut self, now: Duration) -> bool {
+        let has_begun = self.turning.is_some();
+        self.turning.get_or_insert_with(|| Turning::from(now)).tick(now);
+        has_begun
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
@@ -185,7 +204,7 @@ impl AnyWidget for Bar {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::ProgressBar);
-        match self.0 {
+        match self.bar.0 {
             Shows::Fraction(fraction, _) => node.set_value(fraction, 0.0..=1.0),
             Shows::Busy | Shows::Ring => node.set_state(State::Busy),
         }
@@ -285,6 +304,12 @@ impl Turning {
 
     pub(crate) fn due(self) -> Duration {
         self.next
+    }
+
+    /// One that stands at the start of its turn after its first tick, which
+    /// is `now`.
+    fn from(now: Duration) -> Turning {
+        Turning { steps: STEPS - 1, next: now }
     }
 
     /// Turns it on by a step, once it is due.

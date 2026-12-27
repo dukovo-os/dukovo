@@ -209,6 +209,15 @@ a failure.
 {{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/work.rs:job_view}}
 ```
 
+A window with much work, such as the one of Atlas, says more: `Job::plain`
+leaves the icon out, `.status(..)` puts words of your own over the bar ("The
+drive is full. Make room and go on"), `.button(..)` adds what no other button
+says, and `.below(..)` holds what folds out, such as a small chart of
+`pace.speeds()`. A job that did all but a part of its work is
+`JobState::Partly`. In a `job_list`, the arrows go from job to job, Space
+pauses one or has it go on, and Delete sends what `.on_delete(..)` was given,
+which asks before it throws work away.
+
 ## A ruler of time
 
 `time_ruler(range, at, make)` goes along a span of time, such as a recording

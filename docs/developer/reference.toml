@@ -88,6 +88,7 @@ color_well = ["color picker", "colour picker", "eyedropper"]
 combo_field = ["autocomplete", "editable combo box", "suggestions"]
 "command_bar!" = ["toolbar", "ribbon"]
 "context_menu!" = ["right-click menu", "popup menu"]
+crop_frame = ["crop tool", "crop rectangle"]
 date_field = ["date picker"]
 date_range_field = ["date range picker"]
 dialog = ["modal", "alert", "message box", "popup"]
@@ -95,6 +96,7 @@ disclosure = ["accordion", "expander", "collapsible"]
 file_field = ["file picker", "browse button", "path box"]
 folder_field = ["folder picker", "directory picker"]
 font_field = ["font picker", "typeface"]
+full_view = ["lightbox", "photo viewer"]
 grid_auto = ["responsive grid"]
 grid_list = ["collection view", "icon view", "tiles"]
 info_bar = ["banner", "snackbar", "toast", "inline message"]
@@ -289,7 +291,7 @@ names = [
 
 [[group.topic]]
 title = "Groups of controls"
-names = ["form!", "section!", "card", "shelf", "pager"]
+names = ["form!", "section!", "card", "shelf", "pager", "full_view", "zoomable", "crop_frame"]
 
 [[group]]
 title = "Charts"
@@ -467,13 +469,18 @@ title = "Numbers and formats"
 at = "formats"
 words = "Numbers, money, sizes, names and dates as each person writes them."
 from = ["dukui/dukui/src/format", "dukui/dukui/src/number/"]
+also = ["sort_key", "sort_key_in"]
 
 [[group.topic]]
 title = "Numbers and money"
 names = [
     "number", "NumberStyle", "NumberFormat", "percent", "bytes", "measure", "in_words", "Currency",
-    "Decimal", "decimal_point",
+    "currency", "Decimal", "decimal_point",
 ]
+
+[[group.topic]]
+title = "Files"
+names = ["file_name", "file_size", "when", "day", "sort_key", "sort_key_in"]
 
 [[group.topic]]
 title = "Dates and times"

@@ -143,6 +143,42 @@ index says, the pager shows the last one and sends `make` with it:
 {{#include ../../../userspace/programs/dukui/dukui/examples/walks.rs:pager}}
 ```
 
+`zoomable(content, &view, make)` shows a picture, a map or a page as it fits and lets the person look
+closer. The component keeps the view, a `Transform`, and `make` takes the next one, so a button, a
+script or an AI client zooms by the same command. Everything a person expects works by itself: Ctrl
+with the wheel zooms about the pointer, a double press zooms to the place and back, Zoom In, Zoom Out
+and Actual Size do it from the keyboard and the menus, and a drag, two fingers and the arrow keys move
+what is larger than its room. It never shows empty room beside a picture that could fill it, and it
+draws a picture anew for the size it shows at, so that a photo gets sharper as one comes closer.
+`.scale_range(1.0..=16.0)` says how far it goes:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/poster.rs:zoomable}}
+```
+
+In a pager the picture moves first, and the page turns where the picture is at its edge.
+
+`full_view(content, close)` shows something as large as the window until the person presses Escape or
+the button of `close`. It goes on top of the page in a `stack!`, and nothing under it is in reach
+meanwhile. With `.opens(command)` a pager sends that command when its page is pressed, which is how a
+row of pictures opens large:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/poster.rs:full_view}}
+```
+
+What lies over the picture in a `zoomable` zooms with it. A canvas there draws in the picture's own
+points at any zoom, and its pointer events come in the same points, with every point that a pen
+reported, so a mark stays where it was drawn. `mark.is_near(at, 8.0)` says whether a press at `at`
+meets a line, and `shape.contains(at)` whether it is in a filled shape. `crop_frame(part, make)` over
+the picture is the frame that says which part to keep: it has a handle on each corner and edge, the
+arrow keys move it, with Shift its right and lower edge, and the screen reader reads and sets the four
+edges. The part is a `Rect` in the picture's points:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/drawing/markup.rs:crop_frame}}
+```
+
 `text_table(titles, rows)` is a table of a few rows to read, with nothing to select
 and nothing to sort. What is under the first title begins its line, and the other
 columns end theirs. `.as_text()` gives it for the clipboard, where a spreadsheet

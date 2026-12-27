@@ -15,15 +15,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui::Subscription;
+use dukui::format;
 use dukui::prelude::*;
-use file_kit::names;
 use file_work::plan::{Act, Item as Planned};
 use uninstall::ELEVATE;
 use uninstall::install::{self, May, Offer, Question, Trust};
 
 use super::OnOpening;
 use crate::commands::AtlasCommand;
-use crate::common::Common;
 use crate::look::{Ground, ground};
 use crate::window::{Atlas, QUIET, Sheet};
 use crate::words::plain_day;
@@ -148,7 +147,7 @@ impl Installing {
 
     /// The sheet's window, once there is something to say.
     #[must_use]
-    pub fn dialog(&self, common: &Common) -> Option<Dialog<AtlasCommand>> {
+    pub fn dialog(&self) -> Option<Dialog<AtlasCommand>> {
         match &self.stage {
             Stage::Looks { long: false } => None,
             Stage::Looks { long: true } => {
@@ -161,8 +160,8 @@ impl Installing {
                         .on_cancel(leave),
                 )
             }
-            Stage::Offers(offer) => Some(self.offers(offer, false, common)),
-            Stage::Installs(offer) => Some(self.offers(offer, true, common)),
+            Stage::Offers(offer) => Some(self.offers(offer, false)),
+            Stage::Installs(offer) => Some(self.offers(offer, true)),
             Stage::Refused(why) => Some(
                 task_dialog(t!("atlas-install-refused"))
                     .icon("dialog-error")
@@ -181,13 +180,13 @@ impl Installing {
     }
 
     /// The sheet that shows `offer`, or that it is being installed.
-    fn offers(&self, offer: &Offer, installs: bool, common: &Common) -> Dialog<AtlasCommand> {
+    fn offers(&self, offer: &Offer, installs: bool) -> Dialog<AtlasCommand> {
         let picture = |name, size| {
             icon::decorative(name).width(Length::Fixed(size)).height(Length::Fixed(size))
         };
         let name =
             t!("atlas-install-name", name = shown(&offer.name), version = shown(&offer.version));
-        let from = from(offer, common);
+        let from = from(offer);
         let words = col![text(name).heading(), text(from).caption()].spacing(Space::Tight);
         let head = row![picture("package-x-bundle", ICON), words.width(Length::Fill)]
             .spacing(Space::Related)
@@ -236,11 +235,11 @@ impl Installing {
 /// `words` that the app says of itself, with a box for each character that
 /// nobody sees.
 fn shown(words: &str) -> String {
-    names::shown(words).into_owned()
+    format::file_name(words).into_owned()
 }
 
 /// Whose app it is, how that is known, and how large it is.
-fn from(offer: &Offer, common: &Common) -> Text {
+fn from(offer: &Offer) -> Text {
     let publisher = shown(&offer.publisher);
     let from = match &offer.trust {
         Trust::Catalog(catalog) => {
@@ -256,7 +255,7 @@ fn from(offer: &Offer, common: &Common) -> Text {
         Trust::New => t!("atlas-install-from-new", publisher = publisher),
         Trust::Other => t!("atlas-install-from-other", publisher = publisher),
     };
-    t!("atlas-install-from", from = from, size = names::size(offer.size, common.units()))
+    t!("atlas-install-from", from = from, size = format::file_size(offer.size))
 }
 
 /// What the app may do: the icon of each line, its words, and what for, in

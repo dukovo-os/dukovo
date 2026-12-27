@@ -23,6 +23,7 @@ mod element;
 mod lane;
 mod mark;
 mod model;
+mod motion;
 mod paint;
 mod place;
 mod plan;
@@ -79,6 +80,8 @@ macro_rules! chart {
 
 #[cfg(test)]
 mod golden;
+#[cfg(test)]
+mod motion_tests;
 #[cfg(test)]
 mod odd_tests;
 #[cfg(test)]

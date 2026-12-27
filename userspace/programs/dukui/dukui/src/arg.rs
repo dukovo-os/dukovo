@@ -17,7 +17,7 @@ use dukui_render::geometry::{Point, Vector};
 
 use crate::encoding::Value;
 use crate::folder::{FolderType, TypeRef, Types};
-use crate::layout::Transform;
+use crate::layout::{Rect, Size, Transform};
 use crate::task::{Report, TaskEnd};
 use crate::time::{Date, HourCycle, Time, TimeZone, Weekday};
 use crate::widget::KeyCode;
@@ -113,6 +113,8 @@ builtin! {
     Color => "color",
     Point => "point",
     Vector => "vector",
+    Size => "size",
+    Rect => "rect",
     Transform => "transform",
 }
 

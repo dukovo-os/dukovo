@@ -23,7 +23,7 @@ use file_kit::drives::{self, Drive, Drives, Source};
 use file_kit::household::{self, Household};
 use file_kit::list::{Item, Only, Setup};
 use file_kit::menus::{Goal, Template, own_templates};
-use file_kit::names::{self, Name, Units};
+use file_kit::names::{self, Name};
 use file_kit::opening::Table;
 use file_kit::order::{Column, Order};
 use file_kit::pictures::{self, Pictures, Wanted};
@@ -212,12 +212,6 @@ impl DesktopFiles {
     #[must_use]
     pub fn finder(&self) -> Option<Finder> {
         self.finder.clone().filter(|_| self.files().search.files)
-    }
-
-    /// How sizes are counted.
-    #[must_use]
-    pub fn units(&self) -> Units {
-        if self.files().in_1024s { Units::Binary } else { Units::Thousand }
     }
 
     /// The person's settings of files.

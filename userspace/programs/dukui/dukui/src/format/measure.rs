@@ -348,7 +348,7 @@ impl Measure {
         }
         if let Quantity::Data | Quantity::ByteRate | Quantity::BitRate = quantity {
             let of_quantity = || UNITS.iter().filter(move |(_, other, ..)| *other == quantity);
-            let (value, step) = scaled(self.value * factor, of_quantity().count());
+            let (value, step) = scaled(self.value * factor, 1000.0, of_quantity().count());
             let unit = of_quantity().nth(step);
             return unit.map_or((self.value, self.unit), |(unit, ..)| (value, *unit));
         }

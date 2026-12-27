@@ -174,6 +174,10 @@ pub(crate) struct Modifiers {
     /// How changes to its place, size, opacity, offset, scale and rotation
     /// move (`.animate(..)`).
     pub(crate) motion: Option<Motion>,
+    /// Whether that motion is for a leap of its scale alone, as a double
+    /// press zooms: what the hand moves and sizes little by little is
+    /// followed at once.
+    pub(crate) leaps: bool,
     /// How it arrives and leaves (`.transition(..)`).
     pub(crate) transition: Option<Transition>,
     /// What names it in the whole window, so that it glides from one

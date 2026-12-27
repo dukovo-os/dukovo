@@ -621,7 +621,7 @@ impl Atlas {
                 Sheet::Pack(sheet) => Some(sheet.dialog()),
                 Sheet::Uninstall(sheet) => Some(sheet.dialog()),
                 Sheet::With(sheet) => Some(sheet.dialog()),
-                Sheet::Install(sheet) => sheet.dialog(&common),
+                Sheet::Install(sheet) => sheet.dialog(),
                 Sheet::Connect(sheet) => sheet.dialog(),
                 Sheet::Share(sheet) => Some(sheet.dialog()),
             })

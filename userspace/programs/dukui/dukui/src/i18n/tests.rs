@@ -384,6 +384,16 @@ fn a_translation_without_the_marks_of_the_english_fails() {
 }
 
 #[test]
+fn two_messages_with_one_key_are_told_with_their_lines() {
+    let found = problems("note-new = New note\nother = Other\n\n# Lower\nnote-new = Make one\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("line 1 and 5, has another `note-new`"), "{found:?}");
+    // One said twice alike hides nothing.
+    let alike = check_problems("tiles = tiles\n# Beside a number\ntiles = tiles\n", "");
+    assert_eq!(alike, Vec::<String>::new());
+}
+
+#[test]
 fn a_file_that_is_not_fluent_fails() {
     let found = problems("note-hello = { \n");
     assert!(found.iter().any(|line| line.contains("is not valid Fluent")), "{found:?}");

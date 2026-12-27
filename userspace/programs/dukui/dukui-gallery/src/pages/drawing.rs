@@ -11,18 +11,24 @@ use dukui::style::{Corner, Gradient, Outline, Scheme, Token};
 
 use crate::pages::rating::rating;
 
+use super::scenery::hills;
 use super::{beside, shown};
 
 /// How high the picture of a night is.
 const NIGHT: f64 = 210.0;
+/// How large the picture to cut is.
+const TO_CUT: Size = Size::new(288.0, 180.0);
 
 pub struct Drawing {
     stars: u8,
+    picture: Image,
+    keep: Rect,
 }
 
 impl Default for Drawing {
     fn default() -> Drawing {
-        Drawing { stars: 4 }
+        let keep = Rect::new(Point::new(60.0, 30.0), Size::new(160.0, 110.0));
+        Drawing { stars: 4, picture: hills(1), keep }
     }
 }
 
@@ -34,6 +40,8 @@ pub enum DrawingCommand {
     Clear,
     /// Shows an unavailable rating.
     Locked(u8),
+    /// Sets the part of the picture to keep.
+    Keep(Rect),
 }
 
 /// Notes written on each of five days, as bars, with the best day marked.
@@ -105,6 +113,16 @@ impl Drawing {
     }
 }
 
+impl Drawing {
+    /// A picture with the frame that says which part of it to keep.
+    fn to_cut(&self) -> Element<DrawingCommand> {
+        let picture = image(ImageSource::held(self.picture.clone()), t!("containers-hills"));
+        stack![picture, crop_frame(self.keep, DrawingCommand::Keep)]
+            .width(Length::Fixed(TO_CUT.width))
+            .height(Length::Fixed(TO_CUT.height))
+    }
+}
+
 impl Component for Drawing {
     type Command = DrawingCommand;
 
@@ -119,6 +137,7 @@ impl Component for Drawing {
                 rating(self.stars, DrawingCommand::Stars),
                 rating(3, DrawingCommand::Locked),
             ),
+            shown(t!("caption-crop"), self.to_cut()),
             shown(t!("caption-dark-part"), self.over_the_night()),
         ]
     }
@@ -128,6 +147,7 @@ impl Component for Drawing {
             DrawingCommand::Stars(stars) => self.stars = stars,
             DrawingCommand::Clear => self.stars = 0,
             DrawingCommand::Locked(_) => {}
+            DrawingCommand::Keep(part) => self.keep = part,
         }
     }
 

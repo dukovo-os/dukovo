@@ -46,7 +46,8 @@ state first asked for it: for a sheet that shows only when something takes a
 while. A pause in typing is `after(delay, make).key(typed)`, which begins anew
 with each letter. `frames(make)` fires before each frame, for an animation the
 app draws itself, so ask for it only while something moves. `changes` follows a
-model and `watch(file, make)` a file or folder. Two
+model and `watch(file, make)` a file or folder, also when another takes its place,
+when a folder above it moves, and when the drive it is on goes and comes back. Two
 subscriptions that would be the same need different `.key(..)`s.
 
 ## Streams and reconnection

@@ -11,7 +11,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use dukui_render::color::Color;
-use dukui_render::geometry::{Point, Vector};
+use dukui_render::geometry::{Point, Rect, Size, Vector};
 use jiff::SignedDuration;
 use serde::de::{self, Deserialize, Deserializer, SeqAccess, Unexpected, Visitor};
 use serde::ser::{Serialize, SerializeStruct, SerializeTuple, Serializer};
@@ -217,11 +217,13 @@ macro_rules! records {
 records! {
     Point("point") { x: In<f64>, y: In<f64> }
     Vector("vector") { x: In<f64>, y: In<f64> }
+    Size("size") { width: In<f64>, height: In<f64> }
+    Rect("rect") { origin: In<Point>, size: Stated<Size> }
     Transform("transform") { offset: In<Vector>, scale: Stated<f64>, rotation: In<f64> }
 }
 
 /// A field that a reader does not give a default: a transform whose scale
-/// were 0 would show nothing.
+/// were 0 would show nothing, and a rectangle with no size is none.
 struct Stated<T>(T);
 
 impl<'de, T: Value> Deserialize<'de> for Stated<T> {

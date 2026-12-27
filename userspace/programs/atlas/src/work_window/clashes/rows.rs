@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 
+use dukui::format;
 use dukui::prelude::*;
 use dukui::style::Token;
 use dukui::{Room, Truncate, Weight, Words, icon};
@@ -82,7 +83,7 @@ impl Clashes {
             .filter_map(|clash| Some(self.under(clash)?.split_once('/')?.0.to_owned()))
             .collect();
         let first = folders.first()?;
-        let (count, name) = (folders.len(), names::shown(first).into_owned());
+        let (count, name) = (folders.len(), format::file_name(first).into_owned());
         Some(t!("atlas-clash-joined", count = count, name = name))
     }
 
@@ -139,7 +140,7 @@ impl Clashes {
         let path = clash.to.path.as_str();
         let name = self.under(clash);
         let name = name.unwrap_or_else(|| split(path).map_or(path, |(_, name)| name));
-        name.split('/').map(names::shown).collect::<Vec<_>>().join(" / ")
+        name.split('/').map(format::file_name).collect::<Vec<_>>().join(" / ")
     }
 
     /// The path of the file that is there from the folder the work goes to.
@@ -189,7 +190,7 @@ impl Clashes {
             row![coming, there, choose].spacing(APART).align(Align::Center)
         };
         let row = both.padding(Inset::vertical(7.0).horizontal(SIDE));
-        col![row, crate::work_window::separator_line()].spacing(0.0)
+        col![row, divider()].spacing(0.0)
     }
 
     /// One of the two files: its icon, its `name`, and its date and size with
@@ -227,11 +228,11 @@ impl Clashes {
         };
         let newer = side.modified > other.modified;
         let newer = newer.then(|| (t!("atlas-clash-newer"), Token::Ok));
-        let when = names::when(names::instant(side.modified), self.now);
+        let when = format::when(names::instant(side.modified), self.now);
         let sized = (!side.folder).then(|| {
             let larger = !other.folder && side.size > other.size;
             let larger = larger.then(|| (t!("atlas-clash-larger"), Token::Link));
-            line(names::size(side.size, self.common.get().units()), larger)
+            line(format::file_size(side.size), larger)
         });
         col![line(when, newer), sized].spacing(1.0)
     }

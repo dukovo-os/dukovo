@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use dukui::clipboard::{ClipboardData, PasteError};
+use dukui::format;
 use dukui::icon;
 use dukui::layout::Anchor;
 use dukui::prelude::*;
@@ -138,7 +139,7 @@ impl Properties {
         let home = self.common.get().places().home().to_owned();
         let below = target.to.strip_prefix(&home).filter(|rest| rest.starts_with('/'));
         let short = below.map_or_else(|| target.to.clone(), |rest| format!("~{rest}"));
-        let to = text(Text::data(&names::shown(&short))).width(Length::Fill);
+        let to = text(Text::data(&format::file_name(&short))).width(Length::Fill);
         let change = link(t!("atlas-properties-change"), PropertiesCommand::ChangeTarget);
         let leads = row![to, change].spacing(Space::Related).align(Align::Center);
         let there = match (target.there, target.items) {
@@ -166,14 +167,13 @@ impl Properties {
             let step = self.steps(folder, Some(&thing.name));
             rows.push(Row::Fact(t!("atlas-properties-in"), step));
         }
-        let units = self.common.get().units();
         if thing.seen.folder {
-            let size = self.inside.map_or_else(|| t!("atlas-dash"), |inside| self.sizes_in(inside));
+            let size = self.inside.map_or_else(|| t!("atlas-dash"), Self::sizes_in);
             rows.push(fact(t!("atlas-properties-size"), size));
         } else {
-            let size = names::size_and_bytes(thing.size(), units);
+            let size = names::size_and_bytes(thing.size());
             rows.push(fact(t!("atlas-properties-size"), size));
-            let on_drive = names::size(thing.on_drive, units);
+            let on_drive = format::file_size(thing.on_drive);
             rows.push(fact(t!("atlas-properties-on-drive"), on_drive));
         }
         rows
@@ -212,7 +212,7 @@ impl Properties {
         }
         let recent = |at: DateTime| {
             if at.date().days_until(self.now.date()) <= 1 {
-                names::when(at, self.now)
+                format::when(at, self.now)
             } else {
                 names::when_in_full(at)
             }
@@ -320,7 +320,7 @@ impl Properties {
     pub(super) fn ask_target(&mut self, cx: &mut Cx<Properties>) {
         let Some(thing) = self.one() else { return };
         let Some(target) = &thing.target else { return };
-        let title = t!("atlas-choose-target", name = names::shown(&thing.name).into_owned());
+        let title = t!("atlas-choose-target", name = format::file_name(&thing.name).into_owned());
         let then =
             |to: Option<FileRef>| PropertiesCommand::PointedTo(to.as_ref().and_then(path_of));
         let folder = match target.there {

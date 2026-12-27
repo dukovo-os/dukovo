@@ -4,14 +4,15 @@
 //! Jobs in a window: what they show in each state, their buttons, what the
 //! screen reader hears, and their picture.
 
+use std::cell::RefCell;
 use std::time::Duration;
 
 use super::{Job, JobState, job_list};
 use crate::access::{Politeness, Role};
-use crate::element::Element;
+use crate::element::{Element, IntoElement};
 use crate::inspector::read::as_read;
 use crate::testing::{TestApp, Variants};
-use crate::{Commands, Component, Cx, Text};
+use crate::{Commands, Component, Cx, Text, disclosure, text};
 
 #[derive(Commands)]
 enum CopyCommand {
@@ -29,6 +30,12 @@ enum CopyCommand {
     Back,
     /// Ends the copy without its being done.
     Fail,
+    /// Has the copy go before the others.
+    First,
+    /// Asks whether to stop the copy.
+    AskToStop,
+    /// Shows more of the copy.
+    More(bool),
 }
 
 struct Copy {
@@ -59,7 +66,10 @@ impl Component for Copy {
             CopyCommand::GoOn => self.state = JobState::Running,
             CopyCommand::Stop => self.state = JobState::Stopped,
             CopyCommand::Fail => self.state = JobState::Failed,
-            CopyCommand::Show => {}
+            CopyCommand::Show
+            | CopyCommand::First
+            | CopyCommand::AskToStop
+            | CopyCommand::More(_) => {}
             CopyCommand::Back => self.done -= 1_000_000_000,
             CopyCommand::Step => {
                 self.done += 1_000_000_000;
@@ -150,6 +160,121 @@ fn a_failure_is_heard_at_once() {
     app.run(CopyCommand::Fail);
     let last = said(&mut app).pop().expect("something was said");
     assert_eq!(last, ("Failed: Writing lake.iso".to_owned(), Politeness::Assertive));
+}
+
+thread_local! {
+    static SENT: RefCell<Vec<CopyCommand>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Two copies of a list, the second of which waits.
+struct Copies {
+    states: [JobState; 2],
+    more: bool,
+}
+
+fn copies() -> TestApp {
+    let states = [JobState::Running, JobState::Waiting];
+    let mut app = TestApp::showing(Copies { states, more: false });
+    app.settle();
+    app
+}
+
+impl Component for Copies {
+    type Command = CopyCommand;
+
+    fn view(&self) -> Element<CopyCommand> {
+        let jobs = self.states.iter().enumerate().map(|(at, &state)| {
+            let job = Job::plain(Text::verbatim(["Copying a.iso", "Copying b.iso"][at]));
+            let job = job.state(state).fraction(0.3).stop(CopyCommand::Stop);
+            let job = job.go_on(CopyCommand::GoOn).retry(CopyCommand::Step);
+            let job = job.on_delete(CopyCommand::AskToStop);
+            let job = match state {
+                JobState::Waiting => {
+                    job.status(Text::verbatim("Waits for the one above")).button(CopyCommand::First)
+                }
+                JobState::Partly => job.status(Text::verbatim("2 could not be read")),
+                _ => job.pause(CopyCommand::Pause),
+            };
+            let more = disclosure(Text::verbatim("More"), self.more, CopyCommand::More, || {
+                text(Text::verbatim("9 of 14 files")).caption().into_element()
+            });
+            (at, job.below(more))
+        });
+        job_list(jobs)
+    }
+
+    fn run(&mut self, command: CopyCommand, _: &mut Cx<Copies>) {
+        match command {
+            CopyCommand::Pause => self.states[0] = JobState::Paused,
+            CopyCommand::GoOn => self.states[0] = JobState::Running,
+            CopyCommand::Fail => self.states[0] = JobState::Partly,
+            CopyCommand::More(more) => self.more = more,
+            _ => {}
+        }
+        SENT.with_borrow_mut(|sent| sent.push(command));
+    }
+}
+
+fn sent() -> Vec<CopyCommand> {
+    SENT.with_borrow(Vec::clone)
+}
+
+#[test]
+fn the_arrows_go_from_job_to_job_and_space_and_delete_act_on_the_one_reached() {
+    let mut app = copies();
+    assert!(app.find(Role::Group, "Copying a.iso").has_focus());
+    app.press("Space");
+    app.press("Space");
+    app.press("Down");
+    assert!(app.find(Role::Group, "Copying b.iso").has_focus());
+    app.press("Down");
+    app.press("Delete");
+    app.press("Up");
+    assert!(app.find(Role::Group, "Copying a.iso").has_focus());
+    let expected = [CopyCommand::Pause, CopyCommand::GoOn, CopyCommand::AskToStop];
+    assert_eq!(sent(), expected);
+}
+
+#[test]
+fn delete_is_the_job_s_also_from_one_of_its_buttons() {
+    let mut app = copies();
+    app.press("Tab");
+    assert!(app.find(Role::Button, "Pause").has_focus());
+    app.press("Delete");
+    app.press("Down");
+    assert!(app.find(Role::Group, "Copying b.iso").has_focus());
+    assert_eq!(sent(), [CopyCommand::AskToStop]);
+}
+
+#[test]
+fn a_job_s_own_words_stand_for_the_kit_s_and_its_own_button_acts() {
+    let mut app = copies();
+    app.expect(Role::Label, "Waits for the one above");
+    app.expect_none(Role::Label, "Waiting");
+    app.click(Role::Button, "Do this first");
+    assert_eq!(sent(), [CopyCommand::First]);
+    app.check_accessibility();
+}
+
+#[test]
+fn work_done_but_for_a_part_can_be_tried_again_and_is_heard_as_done() {
+    let mut app = copies();
+    app.run(CopyCommand::Fail);
+    app.expect(Role::Button, "Step");
+    app.expect_none(Role::ProgressBar, "never");
+    assert_eq!(said(&mut app).last().expect("the end").0, "Done: Copying a.iso");
+}
+
+#[test]
+fn jobs_with_words_of_their_own_as_drawn() {
+    let mut app = copies();
+    app.run(CopyCommand::More(true));
+    app.press("Down");
+    app.resize(480, 260);
+    app.snapshot("jobs-own-words");
+    app.run(CopyCommand::Fail);
+    app.settle();
+    app.snapshot("jobs-partly");
 }
 
 #[test]

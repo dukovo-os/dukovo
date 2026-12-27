@@ -10,12 +10,12 @@ use super::{
     Axis, Legend, Rows, Ticks, area_mark, band_x, bar_mark, line_mark, point_mark, rect_mark,
     rule_y, sector_mark,
 };
-use crate::controls::golden::sheets_at_whole_scales;
+use crate::controls::golden::{sheets_after, sheets_at_whole_scales};
 use crate::controls::tests::Cmd;
 use crate::element::Element;
 use crate::layout::{Length, Size};
 use crate::testing::{TestApp, Variants};
-use crate::{Component, Cx, IntoElement, Text, col};
+use crate::{Component, Cx, IntoElement, Text, col, row};
 
 type E = Element<Cmd>;
 
@@ -56,6 +56,31 @@ fn readings() -> Rows<Reading> {
             waiting,
         })
         .collect()
+}
+
+#[test]
+fn a_chart_halfway_to_other_data() {
+    let state = |hours: [f64; 4], sizes: [f64; 3]| -> E {
+        let days: Rows<_> = DAYS.into_iter().zip(hours).collect();
+        let sizes: Rows<_> = ["Photos", "Music", "Mail"].into_iter().zip(sizes).collect();
+        let line = line_mark(&days, |day| (day.0, day.1));
+        row![
+            chart![bar_mark(&days, |day| (day.0, day.1))].width(Length::Fixed(140.0)),
+            chart![line, point_mark(&days, |day| (day.0, day.1))].width(Length::Fixed(140.0)),
+            chart![sector_mark(&sizes, |size| *size).inner_radius(0.5)].width(Length::Fixed(140.0)),
+        ]
+        .height(Length::Fixed(130.0))
+        .padding(10.0)
+    };
+    let from = state([10.0, 40.0, 20.0, 30.0], [60.0, 25.0, 15.0]);
+    let to = state([60.0, 20.0, 80.0, 10.0], [20.0, 30.0, 50.0]);
+    sheets_after("chart-moves", Size::new(480.0, 150.0), &from, &|window| {
+        window.show(&to.node);
+        window.layout(Size::new(480.0, 150.0));
+        for now in [0, 60] {
+            window.tick_widgets(Duration::from_millis(now));
+        }
+    });
 }
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

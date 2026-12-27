@@ -57,7 +57,7 @@ use crate::render::Record;
 use crate::rng::Rng;
 use crate::style::Scheme;
 use crate::system::Feature;
-use crate::time::{HourCycle, TimeZone, settings};
+use crate::time::{HourCycle, Measurement, Temperature, TimeZone, settings};
 use crate::window_tree::env::Shared;
 use crate::{App, Commands, Component, DateTime};
 #[cfg(any(test, feature = "unstable-dynamic"))]
@@ -532,6 +532,21 @@ impl TestApp {
     /// has every view built again.
     pub fn set_hour_cycle(&mut self, hour_cycle: HourCycle) {
         settings::set_hour_cycle_for_test(hour_cycle);
+        self.settle_if_started();
+    }
+
+    /// Sets the units the person measures in and reads temperatures in, which
+    /// `format::measure` follows, and has every view built again.
+    pub fn set_units(&mut self, measurement: Measurement, temperature: Temperature) {
+        settings::set_units_for_test(measurement, temperature);
+        self.settle_if_started();
+    }
+
+    /// Sets whether the person counts sizes of data in steps of 1,024, which
+    /// `format::bytes` and `format::file_size` follow, and has every view
+    /// built again.
+    pub fn set_binary_sizes(&mut self, binary: bool) {
+        settings::set_binary_sizes_for_test(binary);
         self.settle_if_started();
     }
 

@@ -107,6 +107,9 @@ copy-show = Show
 copy-step = Step
 copy-back = Back
 copy-fail = Fail
+copy-first = Do this first
+copy-ask-to-stop = Stop?
+copy-more = More
 
 # The recording of the tests of a ruler of time.
 recording-go = Go

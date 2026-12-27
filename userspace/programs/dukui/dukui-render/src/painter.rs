@@ -207,6 +207,17 @@ impl<'a> Painter<'a> {
         self.scene.scale()
     }
 
+    /// How many times larger than its own size what is drawn here shows, by
+    /// the transforms around it: 2 where one doubles it, whichever way it is
+    /// turned.
+    #[must_use]
+    pub fn magnified(&self) -> f64 {
+        let origin = self.transform.apply(Point::default());
+        let across = self.transform.apply(Point::new(1.0, 0.0)) - origin;
+        let down = self.transform.apply(Point::new(0.0, 1.0)) - origin;
+        across.x.hypot(across.y).max(down.x.hypot(down.y))
+    }
+
     /// Fills `shape` with `paint`.
     pub fn fill(&mut self, shape: &impl Shape, paint: impl Into<Paint>) {
         let Some(brush) = self.brush(&paint.into()) else {

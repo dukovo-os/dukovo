@@ -49,6 +49,14 @@ fn a_file_the_app_is_opened_with_takes_the_place_of_a_new_document() {
 }
 
 #[test]
+fn a_title_shows_a_box_for_a_letter_that_turns_text_around() {
+    let mut app = TestApp::new(app());
+    let _file = app.open_document("Trip\u{202e}gpj.letter", "Dear lake");
+    assert_eq!(titles(&mut app), ["Trip\u{25a1}gpj.letter"]);
+    assert_eq!(app.recent_documents(), ["Trip\u{202e}gpj.letter"]);
+}
+
+#[test]
 fn a_file_that_a_window_shows_opens_no_other() {
     let mut app = TestApp::new(app());
     let trip = app.open_document("Trip.letter", "Dear lake");

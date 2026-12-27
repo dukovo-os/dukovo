@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use dukui::format;
 use dukui::{Commands, Subscription, Text, t};
 use file_work::drives::{Drive as Said, Kind, List, State, Whose};
 
@@ -36,7 +37,6 @@ pub(crate) use mounts::is_attached_at;
 
 use crate::following::{Caller, Following};
 use crate::menus::Goal;
-use crate::names::{self, Units};
 use crate::places::{NETWORK, PHONES, Place, USERS};
 
 /// How much room a drive has.
@@ -67,8 +67,8 @@ impl Room {
 
     /// What it is in words: "71 GB free of 119 GB".
     #[must_use]
-    pub fn words(self, units: Units) -> Text {
-        let size = |bytes| names::size(bytes, units);
+    pub fn words(self) -> Text {
+        let size = |bytes| format::file_size(bytes);
         t!("file-kit-drive-room", free = size(self.free), total = size(self.total))
     }
 
@@ -110,9 +110,11 @@ impl Drive {
     pub fn words(&self) -> Text {
         match &self.said.name {
             _ if self.said.kind == Kind::System => Place::MainDisk.words(),
-            Some(name) if *name != self.said.device => Text::from(names::shown(name).into_owned()),
+            Some(name) if *name != self.said.device => {
+                Text::from(format::file_name(name).into_owned())
+            }
             _ => {
-                let device = names::shown(&self.said.device).into_owned();
+                let device = format::file_name(&self.said.device).into_owned();
                 t!("file-kit-drive-no-label", kind = self.kind(), device = device)
             }
         }
@@ -195,10 +197,10 @@ impl Drive {
     /// The line under its name: "120 GB free of 500 GB", or in a word or two
     /// why there is no such number.
     #[must_use]
-    pub fn line(&self, units: Units) -> Text {
-        let size = |bytes| names::size(bytes, units);
+    pub fn line(&self) -> Text {
+        let size = |bytes| format::file_size(bytes);
         if let Some(other) = &self.other {
-            return t!("file-kit-drive-in-use", name = names::shown(other).into_owned());
+            return t!("file-kit-drive-in-use", name = format::file_name(other).into_owned());
         }
         match (self.said.state, self.room) {
             (State::Locked, _) => t!("file-kit-drive-locked", size = size(self.said.size)),
@@ -206,7 +208,7 @@ impl Drive {
             (State::ReadOnly | State::Asleep, _) => {
                 t!("file-kit-drive-read-only", size = size(self.said.size))
             }
-            (State::Open, Some(room)) => room.words(units),
+            (State::Open, Some(room)) => room.words(),
             (State::Open, None) => size(self.said.size),
         }
     }
@@ -216,7 +218,10 @@ impl Drive {
     #[must_use]
     pub fn note(&self) -> Option<Text> {
         if let Some(other) = &self.other {
-            return Some(t!("file-kit-drive-of-other", name = names::shown(other).into_owned()));
+            return Some(t!(
+                "file-kit-drive-of-other",
+                name = format::file_name(other).into_owned()
+            ));
         }
         Some(match self.said.state {
             State::Locked => t!("file-kit-drive-is-locked"),
@@ -445,7 +450,7 @@ mod tests {
         let theirs = drives.get("THEIRS").unwrap();
         assert_eq!((theirs.path(), theirs.room), (None, None), "it is not even asked for its room");
         assert!(!theirs.can_be_ejected() && !theirs.can_be_renamed());
-        assert_eq!(scratch::said(&theirs.line(Units::Thousand)), "In use by dana1001");
+        assert_eq!(scratch::said(&theirs.line()), "In use by dana1001");
         assert!(!drives.get("SHUT").unwrap().is_locked(), "their password is not asked for here");
         let goals: Vec<String> = drives.goals().into_iter().map(|goal| goal.path).collect();
         assert_eq!(goals, ["/volumes/MINE"]);
@@ -460,7 +465,7 @@ mod tests {
             said("FILM", Kind::Disc, State::ReadOnly, Whose::Files),
             said("CARD", Kind::Card, State::ReadOnly, Whose::Files),
         ]);
-        let line = |name| scratch::said(&drives.get(name).unwrap().line(Units::Thousand));
+        let line = |name| scratch::said(&drives.get(name).unwrap().line());
         let note = |name| english(drives.get(name).unwrap().note().as_ref());
         assert_eq!(line("SHUT"), "32 GB, locked with BitLocker");
         assert_eq!(line("FILM"), "32 GB, can only be read");
@@ -479,7 +484,7 @@ mod tests {
         let drives = drives(vec![said("A", Kind::Usb, State::Open, Whose::Everyone)]);
         let main = drives.main_disk().unwrap();
         assert_eq!(scratch::said(&main.words()), "Main disk");
-        assert_eq!(scratch::said(&main.line(Units::Thousand)), "4.2 GB free of 500 GB");
+        assert_eq!(scratch::said(&main.line()), "4.2 GB free of 500 GB");
         assert_eq!(english(main.note().as_ref()), "Nearly full");
         assert!(!main.can_be_renamed() && !main.can_be_ejected());
         assert_eq!(main.is_everyones(), None);

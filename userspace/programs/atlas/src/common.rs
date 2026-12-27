@@ -26,7 +26,6 @@ use file_kit::lately::{self, Lately};
 use file_kit::list::{Only, Setup};
 use file_kit::menus::Menu;
 use file_kit::menus::{Template, own_templates};
-use file_kit::names::Units;
 use file_kit::naming;
 use file_kit::network::Network;
 use file_kit::opening::Table;
@@ -555,12 +554,6 @@ impl Common {
     #[must_use]
     pub fn templates(&self) -> &[Template] {
         &self.templates
-    }
-
-    /// How the person reads sizes.
-    #[must_use]
-    pub fn units(&self) -> Units {
-        if self.files().in_1024s { Units::Binary } else { Units::Thousand }
     }
 
     /// `menu` without the lines that the person took out of it.

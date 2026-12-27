@@ -16,6 +16,7 @@ mod looks;
 mod navigation;
 mod paths;
 mod people;
+mod poster;
 mod stay;
 mod text;
 mod toggles;

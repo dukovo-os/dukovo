@@ -20,9 +20,10 @@ use unic_langid::LanguageIdentifier;
 use super::locale::{NoData, locale_of, writing};
 use crate::Text;
 use crate::text::Arg;
+use crate::time::settings::time_settings;
 
 /// The decimal formatter of a language, with or without grouping.
-struct Decimals(DecimalFormatter);
+pub(super) struct Decimals(pub(super) DecimalFormatter);
 
 impl Memoizable for Decimals {
     type Args = bool;
@@ -181,33 +182,46 @@ pub fn percent(fraction: f64) -> Text {
     Text::message("dukui-format-percent").arg("value", fraction)
 }
 
-/// The decimal units a size is shown in, a thousand to the next.
+/// The units a size is shown in, a thousand to the next.
 const SIZE_UNITS: [&str; 6] = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte", "petabyte"];
 
-/// Writes a size of data in the largest decimal unit that keeps it above one:
+/// The units a size is shown in, 1,024 to the next.
+const BINARY_UNITS: [&str; 6] =
+    ["byte", "kibibyte", "mebibyte", "gibibyte", "tebibyte", "pebibyte"];
+
+/// Writes a size of data in the largest unit that keeps it above one:
 /// `999 bytes`, `1.5 MB`, `12.3 GB`, with the unit's name from the
-/// language's messages.
+/// language's messages. A person who counts in 1,024s reads `1.4 MiB`. The
+/// size of a file in a row is [`file_size`](super::file_size).
 #[must_use]
 pub fn bytes(count: u64) -> Text {
     // The conversion to a float keeps the 15 digits a size is shown with.
-    let (scaled, unit) = scaled(count as f64, SIZE_UNITS.len());
-    Text::message(format!("dukui-format-size-{}", SIZE_UNITS[unit])).arg("value", scaled)
+    let step = time_settings().size_step();
+    let (scaled, unit) = scaled(count as f64, step, SIZE_UNITS.len());
+    size_of(scaled, unit)
 }
 
-/// `count` of a unit of data as the decimal unit that keeps it above one:
-/// the number of that unit, and how many thousands up it is, of the `units`
-/// there are.
-pub(super) fn scaled(count: f64, units: usize) -> (f64, usize) {
+/// `value` in the `unit`th of the units that the person counts sizes in.
+pub(super) fn size_of(value: f64, unit: usize) -> Text {
+    let binary = time_settings().binary_sizes();
+    let units = if binary { BINARY_UNITS } else { SIZE_UNITS };
+    Text::message(format!("dukui-format-size-{}", units[unit])).arg("value", value)
+}
+
+/// `count` of a unit of data as the unit that keeps it above one: the number
+/// of that unit, and how many times `step` up it is, of the `units` there
+/// are.
+pub(super) fn scaled(count: f64, step: f64, units: usize) -> (f64, usize) {
     // A size has at most 20 digits, so six units hold any of them.
     let mut scaled = count;
     let mut unit = 0;
-    while scaled.abs() >= 1000.0 && unit + 1 < units {
-        scaled /= 1000.0;
+    while scaled.abs() >= step && unit + 1 < units {
+        scaled /= step;
         unit += 1;
     }
     // A size shown as 1.0 after rounding up from 999.95 reads as the next unit.
-    if unit + 1 < units && (scaled.abs() * 10.0).round() >= 10_000.0 {
-        scaled /= 1000.0;
+    if unit + 1 < units && (scaled.abs() * 10.0).round() >= step * 10.0 {
+        scaled /= step;
         unit += 1;
     }
     (scaled, unit)

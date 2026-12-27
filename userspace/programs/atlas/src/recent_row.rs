@@ -120,7 +120,7 @@ fn file(atlas: &Atlas, key: &Name) -> Element<AtlasCommand> {
 fn day(at: DateTime, now: DateTime) -> Text {
     match at.date().days_until(now.date()) {
         2..7 => format::weekday(at.date().weekday(), Width::Long),
-        _ => names::day(at.date(), now.date()),
+        _ => format::day(at.date(), now.date()),
     }
 }
 

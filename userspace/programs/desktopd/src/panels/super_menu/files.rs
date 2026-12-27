@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use dukui::format;
 use dukui::menu;
 use file_kit::kinds::{self, Kind};
 use file_kit::list::{self, Inside, Item as File};
@@ -356,7 +357,6 @@ impl SuperMenu {
     /// What is said of `item` where it shows large: what it is with how
     /// large it is, and when it was changed.
     pub(super) fn file_facts(&self, item: &File) -> Vec<Text> {
-        let units = self.files.get().units();
         let counted = self.inside.as_ref().filter(|(path, inside)| {
             // A count that goes on would say what is not so.
             *path == *item.key && inside.whole
@@ -365,16 +365,16 @@ impl SuperMenu {
         let first = match (item.size(), counted) {
             (_, Some((_, inside))) => {
                 let count = inside.files + inside.folders;
-                let size = names::size(inside.bytes, units);
+                let size = format::file_size(inside.bytes);
                 t!("folder-holds", kind = kind, count = count, size = size)
             }
             (Some(size), None) if !item.is_folder() => {
-                t!("file-of-size", kind = kind, size = names::size(size, units))
+                t!("file-of-size", kind = kind, size = format::file_size(size))
             }
             _ => kind,
         };
         let changed = item.facts.as_ref().map(|facts| {
-            let when = names::when(names::instant(facts.modified), self.now);
+            let when = format::when(names::instant(facts.modified), self.now);
             t!("changed-when", when = when)
         });
         [first].into_iter().chain(changed).collect()

@@ -34,7 +34,8 @@ const SAMPLES: [f64; 9] = [0.0, 1.0, 2.0, 3.0, 5.0, 11.0, 21.0, 100.0, 1.5];
 /// # Errors
 ///
 /// The problems found, when a mark (`<b>`, `<i>`) is not closed in the words
-/// that open it, or a translation has a message or an attribute
+/// that open it, two messages with one key differ, so that one
+/// of them never shows, or a translation has a message or an attribute
 /// the English `i18n/en-US` no longer has, uses other arguments than the
 /// English does, marks no words where the English marks some, has a plural
 /// select whose keys are no plural category, or cannot be formatted with a
@@ -95,6 +96,8 @@ struct Language {
 /// One message as the check reads it.
 struct Entry {
     file: String,
+    /// Its value and its attributes as they are written.
+    source: String,
     /// The value's parts then each attribute's, by attribute name (the
     /// value under the empty name).
     parts: BTreeMap<String, Part>,
@@ -178,8 +181,8 @@ fn read_language(folder: &Path) -> Result<Language, Vec<String>> {
         .collect();
     paths.sort();
     let mut problems = Vec::new();
-    let mut messages = BTreeMap::new();
-    let mut files = Vec::new();
+    let mut messages: BTreeMap<String, Entry> = BTreeMap::new();
+    let mut files: Vec<String> = Vec::new();
     for path in paths {
         let label = display(&path);
         let source = match std::fs::read_to_string(&path) {
@@ -192,9 +195,17 @@ fn read_language(folder: &Path) -> Result<Language, Vec<String>> {
         match fluent_syntax::parser::parse(source.as_str()) {
             Ok(resource) => {
                 for entry in resource.body {
-                    if let ast::Entry::Message(message) = entry {
-                        messages.insert(message.id.name.to_owned(), entry_of(&label, &message));
+                    let ast::Entry::Message(message) = entry else { continue };
+                    let (id, entry) = (message.id.name.to_owned(), entry_of(&label, &message));
+                    if let Some(first) = messages.get(&id).filter(|it| it.source != entry.source) {
+                        problems.push(format!(
+                            "{label}{} has another `{id}` than {}: only one of them shows, so \
+                             give the other a key of its own",
+                            lines_of(&source, &id),
+                            first.file
+                        ));
                     }
+                    messages.insert(id, entry);
                 }
             }
             Err((_, errors)) => {
@@ -207,6 +218,15 @@ fn read_language(folder: &Path) -> Result<Language, Vec<String>> {
         files.push(source);
     }
     if problems.is_empty() { Ok(Language { messages, files }) } else { Err(problems) }
+}
+
+/// The lines of `source` that a message `id` begins on, as `, line 3 and 9`.
+fn lines_of(source: &str, id: &str) -> String {
+    let begins =
+        |line: &str| line.strip_prefix(id).is_some_and(|rest| rest.trim_start().starts_with('='));
+    let found = source.lines().zip(1..).filter(|(line, _)| begins(line));
+    let numbers: Vec<String> = found.map(|(_, number): (_, usize)| number.to_string()).collect();
+    format!(", line {},", numbers.join(" and "))
 }
 
 /// A file as its last two path parts, `fr/main.ftl`, as problems name it.
@@ -227,7 +247,9 @@ fn entry_of(file: &str, message: &ast::Message<&str>) -> Entry {
     for attribute in &message.attributes {
         parts.insert(attribute.id.name.to_owned(), part_of(&attribute.value));
     }
-    Entry { file: file.to_owned(), parts }
+    let entry = ast::Entry::Message(ast::Message { comment: None, ..message.clone() });
+    let source = fluent_syntax::serializer::serialize(&ast::Resource { body: vec![entry] });
+    Entry { file: file.to_owned(), source, parts }
 }
 
 fn part_of(pattern: &ast::Pattern<&str>) -> Part {

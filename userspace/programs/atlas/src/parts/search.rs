@@ -56,7 +56,6 @@ pub fn field(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
 pub fn chips(atlas: &Atlas, pane: &Pane, search: &Search) -> Element<AtlasCommand> {
     let id = pane.id();
     let today = atlas.now.date();
-    let units = atlas.common.get().units();
     let within = [Within::Folder, Within::Home, Within::Everywhere].map(|within| {
         let on = search.within == within;
         chip(on, within.words(), says(id, OnSearch::Within(within)))
@@ -81,7 +80,7 @@ pub fn chips(atlas: &Atlas, pane: &Pane, search: &Search) -> Element<AtlasComman
     let sizes = SIZES.map(|size| (Group::Size(size).words(), OnSearch::Size(Some(size))));
     let size = Choices {
         words: t!("atlas-search-size"),
-        chosen: question.size.map(|sizes| size_words(sizes, units)),
+        chosen: question.size.map(size_words),
         takes_off: OnSearch::Size(None),
         menu: MenuOf::Sizes(id),
         offers: sizes.into(),

@@ -15,6 +15,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui::clipboard::ClipboardData;
+use dukui::format;
 use dukui::prelude::*;
 use file_kit::menus::Does;
 use file_work::plan::{May, Whom};
@@ -395,7 +396,7 @@ impl Atlas {
         let Sharing { found, wanted, .. } = sheet;
         let work = found.work(&wanted);
         if work.is_none() {
-            let folder = file_kit::names::shown(&wanted.network.name).into_owned();
+            let folder = format::file_name(&wanted.network.name).into_owned();
             cx.show_note(if wanted.on {
                 t!("atlas-share-done", folder = folder)
             } else {

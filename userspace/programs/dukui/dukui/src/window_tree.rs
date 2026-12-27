@@ -943,6 +943,8 @@ impl WindowTree {
             crate::access::PLAY_ID => Some(Action::Play),
             crate::access::PAUSE_ID => Some(Action::Pause),
             crate::access::TABLE_ID => Some(Action::ShowTable),
+            crate::access::CLOSER_ID => Some(Action::Increment),
+            crate::access::FARTHER_ID => Some(Action::Decrement),
             _ => None,
         };
         if let Some(action) = asked {
@@ -1572,9 +1574,14 @@ impl WindowTree {
             if dispatched.handled && !(event.is_overheard() && self.overhears(path)) {
                 continue;
             }
-            let mut event = match event.position().and_then(|point| self.local(path, point)) {
-                Some(local) => event.at(local),
-                None => event.clone(),
+            let mut event = match (event, event.position()) {
+                (Event::Pointer(pointer), _) => {
+                    Event::Pointer(pointer.clone().placed(|point| self.local(path, point)))
+                }
+                (_, Some(point)) => {
+                    self.local(path, point).map_or(event.clone(), |at| event.at(at))
+                }
+                (_, None) => event.clone(),
             };
             if let (Event::Pointer(pointer), Some(node)) = (&mut event, self.node(path)) {
                 pointer.is_for(node.content.size, node.laid.direction);

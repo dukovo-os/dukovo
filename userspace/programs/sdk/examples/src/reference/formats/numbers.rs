@@ -37,6 +37,9 @@ impl Component for Budget {
             // ANCHOR: percent
             text(format::percent(0.256)),
             // ANCHOR_END: percent
+            // ANCHOR: currency
+            text(format::currency(self.price, Currency::EUR)),
+            // ANCHOR_END: currency
             // ANCHOR: bytes
             text(format::bytes(1_500_000)),
             // ANCHOR_END: bytes
@@ -68,8 +71,10 @@ fn number_picture() -> App {
 fn numbers_are_written_as_the_person_writes_them() {
     let mut app = TestApp::showing(budget());
     app.expect(Role::Label, "1,234,567");
+    app.expect(Role::Label, "€85.00");
     app.set_languages(&["en-US"], "de-DE");
     app.expect(Role::Label, "1.234.567");
+    app.expect(Role::Label, "85,00\u{a0}€");
     app.expect(Role::Label, "420\u{a0}km");
 }
 

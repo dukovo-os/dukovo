@@ -431,6 +431,7 @@ fn bundle<'a>(
     }
     // A new bundle has no function yet, so no name can clash.
     let _ = bundle.add_builtins();
+    let _ = bundle.add_function("CURRENCY", crate::format::CURRENCY);
     let _ = bundle.add_function("DATETIME", crate::format::DATETIME);
     let _ = bundle.add_function("LIST", crate::format::LIST);
     bundle.set_formatter(Some(format_value));

@@ -5,11 +5,11 @@
 //! their fields, and each old name beside the new one.
 
 use dukui::TextStyle;
+use dukui::format;
 use dukui::icon;
 use dukui::prelude::*;
 use dukui::style::Token;
 use file_kit::kinds;
-use file_kit::names;
 use file_kit::naming::{self, wrong};
 
 use super::rules::{self, Given, RenameWay, Wrong};
@@ -168,8 +168,8 @@ impl Atlas {
     /// What a reader says of a row, and why the name cannot be given.
     fn name_row_words(&self, at: usize) -> Text {
         let Some((sheet, item, given)) = self.name_at(at) else { return Text::verbatim("") };
-        let from = names::shown(&item.name).into_owned();
-        let to = names::shown(&given.name).into_owned();
+        let from = format::file_name(&item.name).into_owned();
+        let to = format::file_name(&given.name).into_owned();
         match why(given, sheet) {
             Some(why) => t!("atlas-names-row-wrong", from = from, to = to, why = why),
             None => t!("atlas-names-row", from = from, to = to),
@@ -184,8 +184,8 @@ impl Atlas {
     fn name_row(&self, at: usize) -> Element<AtlasCommand> {
         let Some((sheet, item, given)) = self.name_at(at) else { return row![] };
         let picture = sized(icon::decorative(kinds::icon(item)), ICON);
-        let old = text(Text::data(&names::shown(&item.name))).caption().single_line();
-        let new = Text::data(&names::shown(&given.name));
+        let old = text(Text::data(&format::file_name(&item.name))).caption().single_line();
+        let new = Text::data(&format::file_name(&given.name));
         let why = why(given, sheet);
         let new = match why {
             Some(_) => red(new, TextStyle::body()),

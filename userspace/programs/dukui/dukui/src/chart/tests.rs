@@ -33,7 +33,7 @@ fn model_with<X>(marks: impl Marks<X>, scales: &Scales) -> Model {
     Model::new(&layers, scales)
 }
 
-fn model<X>(marks: impl Marks<X>) -> Model {
+pub(super) fn model<X>(marks: impl Marks<X>) -> Model {
     model_with(marks, &Scales::default())
 }
 

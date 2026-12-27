@@ -24,7 +24,7 @@ use finding::walk::is_far;
 use finding::when::{Date as Named, When};
 use settings_file::files::Kept;
 
-use crate::names::{self, Units};
+use crate::names;
 use crate::order::{Band, Group};
 use crate::places::{Places, Where};
 
@@ -364,11 +364,11 @@ fn named_words(named: Named, today: Date) -> Text {
 
 /// The sizes `sizes` in words.
 #[must_use]
-pub fn size_words(sizes: Sizes, units: Units) -> Text {
+pub fn size_words(sizes: Sizes) -> Text {
     if let Some(band) = SIZES.into_iter().find(|band| self::sizes(*band) == sizes) {
         return Group::Size(band).words();
     }
-    let size = |bytes| names::size(bytes, units);
+    let size = |bytes| format::file_size(bytes);
     match (sizes.least, sizes.most) {
         // What is typed as ">10mb" begins one byte after that.
         (least, u64::MAX) => t!("file-kit-search-over", size = size(least.saturating_sub(1))),
@@ -562,7 +562,7 @@ mod tests {
         let words = |typed: &str| {
             let question = Question::read(typed);
             let changed = question.changed.map(|when| when_words(when, today()));
-            let size = question.size.map(|size| size_words(size, Units::Thousand));
+            let size = question.size.map(size_words);
             let all = [kind_words(&question), changed, size];
             all.iter().flatten().map(said).collect::<Vec<_>>().join(", ")
         };

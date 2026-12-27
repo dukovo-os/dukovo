@@ -198,7 +198,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         extensions say the hours of the clock and the first day of the
         week, as in en-US-u-hc-h12-fw-sun, and for private use an order
         of dates in digits that is not the locale's own: x-mdy, x-dmy
-        or x-ymd.
+        or x-ymd, and kib after it, or x-kib alone, where sizes count in
+        steps of 1,024.
       </description>
       <arg name="locale" type="string"/>
     </event>

@@ -85,6 +85,18 @@ fn a_translation_that_asks_for_more_than_english_is_an_error_and_a_missing_one_a
 }
 
 #[test]
+fn two_messages_with_one_key_are_told_and_are_an_error_where_they_differ() {
+    let words = "save = Save\n# Beside a number\ntiles = tiles\nsave = Keep\ntiles = tiles\n";
+    let folder = project("one-key", BUNDLE, &[("i18n/en-US/main.ftl", words)]);
+    let read = of_project(&folder.0).unwrap();
+    assert_eq!(rules(&read.findings), [("words", Level::Error), ("words", Level::Advice)]);
+    let line = |at: usize| read.findings[at].place.as_ref().unwrap().line;
+    assert_eq!((line(0), line(1)), (4, 5));
+    let told = &read.findings[0].message;
+    assert!(told.contains("`save` is another than the one at i18n/en-US/main.ftl:1"), "{told}");
+}
+
+#[test]
 fn a_permission_the_code_uses_and_bundle_toml_does_not_ask_is_an_error_at_its_line() {
     let main = "fn run(cx: Cx) {\n    cx.notify(Note::new());\n}\n";
     let folder = project("notify", BUNDLE, &[("src/main.rs", main)]);

@@ -35,14 +35,14 @@ pub fn label(column: Column) -> Text {
 #[must_use]
 pub fn cell(item: &Item, column: Column, common: &Common, now: DateTime) -> Option<Text> {
     let facts = item.facts.as_ref();
-    let day = |moment: Moment| names::when(names::instant(moment), now);
+    let day = |moment: Moment| format::when(names::instant(moment), now);
     let trashed = item.trashed.as_deref();
     match column {
-        Column::Name => Some(Text::data(&names::shown(&item.name))),
+        Column::Name => Some(Text::data(&format::file_name(&item.name))),
         Column::Changed => facts.map(|facts| day(facts.modified)),
         Column::Made => facts?.made.map(day),
         Column::Kind => Some(kind(item, common)),
-        Column::Size => size(item, common),
+        Column::Size => size(item),
         Column::Owner => facts.map(|facts| Text::data(&facts.owner_name)),
         Column::Rights => facts.map(|facts| Text::data(&rights(facts))),
         Column::Ending => ending(item),
@@ -76,13 +76,13 @@ pub fn kind(item: &Item, common: &Common) -> Text {
     let leads = item.facts.as_ref().and_then(|facts| facts.leads.as_ref());
     match leads {
         Some(leads) if leads.there == There::Nothing => {
-            t!("atlas-kind-link-gone", to = names::shown(&leads.to).into_owned())
+            t!("atlas-kind-link-gone", to = format::file_name(&leads.to).into_owned())
         }
         Some(leads) => {
             let to = if leads.to.starts_with('/') {
                 common.places().words(&leads.to)
             } else {
-                Text::data(&names::shown(&leads.to))
+                Text::data(&format::file_name(&leads.to))
             };
             t!("atlas-kind-link", to = to)
         }
@@ -117,9 +117,9 @@ pub fn came_from(origin: &Origin, since: DateTime, now: DateTime, common: &Commo
 }
 
 /// The size of `item`; of a folder what was counted so far.
-fn size(item: &Item, common: &Common) -> Option<Text> {
+fn size(item: &Item) -> Option<Text> {
     let bytes = item.size()?;
-    let said = names::size(bytes, common.units());
+    let said = format::file_size(bytes);
     let is_whole = item.inside.as_ref().is_none_or(|inside| inside.whole);
     Some(if is_whole { said } else { t!("atlas-size-so-far", size = said) })
 }
@@ -127,7 +127,7 @@ fn size(item: &Item, common: &Common) -> Option<Text> {
 fn ending(item: &Item) -> Option<Text> {
     let (_, ending) = stem_and_ending(&item.name);
     let ending = ending.trim_start_matches('.');
-    (item.what == What::File && !ending.is_empty()).then(|| Text::data(&names::shown(ending)))
+    (item.what == What::File && !ending.is_empty()).then(|| Text::data(&format::file_name(ending)))
 }
 
 /// The folder that something in the Trash was in, with those it is in from

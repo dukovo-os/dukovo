@@ -23,15 +23,16 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use dukui::format;
 use dukui::prelude::*;
 use dukui::{Attributes, SetsValue};
+use file_kit::asked;
 use file_kit::household::{self, Household};
 use file_kit::menus::Does;
 use file_kit::network::{self, Network};
 use file_kit::places::Places;
 use file_kit::sharing::{self, Found, FromHere};
 use file_kit::work::{Docd, Step, UNDO_FOR, words};
-use file_kit::{asked, names};
 use file_work::ask::Doing;
 use file_work::network::{Ask, KeptList, Say};
 use file_work::plan::{Act, Item};
@@ -364,7 +365,7 @@ impl Shares {
             // `/network/nas/media` is on nas, and `/network/nas:` too.
             let computer = path.split('/').nth(2).unwrap_or(path).trim_end_matches(':');
             let (why, _) = network::words::why(why, computer);
-            let place = names::shown(computer).into_owned();
+            let place = format::file_name(computer).into_owned();
             self.trouble = Some(t!("shared-not-forgotten", computer = place, why = why));
         }
     }

@@ -462,8 +462,8 @@ const fn calls(used: Use) -> &'static [&'static str] {
 }
 
 /// What the person may see that no translation has: literal words the code
-/// shows, and messages that some language does not translate or gives other
-/// arguments than English.
+/// shows, messages that some language does not translate or gives other
+/// arguments than English, and two messages with one key.
 fn words(project: &Project, findings: &mut Vec<Finding>) -> Result<()> {
     for source in sources(&project.folder)? {
         literals(&source, findings);
@@ -482,6 +482,29 @@ fn words(project: &Project, findings: &mut Vec<Finding>) -> Result<()> {
         }
     };
     let place = |message: &project::Message| Place::new(&message.file, message.at.line);
+    let mut first: BTreeMap<(&str, &str), &project::Message> = BTreeMap::new();
+    for message in &messages {
+        let key = (message.language.as_str(), message.id.as_str());
+        let Some(before) = first.get(&key) else {
+            first.insert(key, message);
+            continue;
+        };
+        let (level, but) = if before.written == message.written {
+            (Level::Advice, "says the same as")
+        } else {
+            (Level::Error, "is another than")
+        };
+        let (id, file, line) = (&message.id, before.file.display(), before.at.line);
+        findings.push(
+            Finding::new(
+                level,
+                "words",
+                format!("this `{id}` {but} the one at {file}:{line}, and only one of them shows"),
+            )
+            .at(place(message))
+            .fixed_by("Take one of them away, or give it a key of its own."),
+        );
+    }
     let english: BTreeMap<&str, &project::Message> =
         messages.iter().filter(|m| m.language == "en-US").map(|m| (m.id.as_str(), m)).collect();
     let translated: BTreeSet<&str> =

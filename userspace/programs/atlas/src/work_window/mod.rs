@@ -6,20 +6,18 @@
 //! what can be said to it.
 //!
 //! The window holds nothing of a job but what only it knows: which row is
-//! unfolded, how fast the bytes went by, and what was left out. `row` draws
-//! a job, `details` what folds out under it, `left` what it left out, and
-//! `clashes` is the window that asks about names that are
-//! taken. When nothing happens to a job, `log docd` says what docd made of
+//! unfolded, how fast the bytes went by, and what was left out. `row` tells
+//! the kit's `job_list` of a job, `details` is what folds out under it,
+//! `left` what it left out, and `clashes` is the window that asks about names
+//! that are taken. When nothing happens to a job, `log docd` says what docd made of
 //! it.
 
-mod block;
 pub mod clashes;
 mod command;
 mod details;
 mod left;
 pub mod locked;
 mod row;
-mod speed;
 #[cfg(test)]
 mod tests;
 
@@ -33,10 +31,8 @@ use file_work::ask::{Row, Saying, State};
 
 use crate::common::Common;
 use crate::look;
-use block::Block;
 pub use command::WorkCommand;
 use left::LeftOut;
-use speed::Speed;
 
 /// How large the window opens, in points.
 const SIZE: (f64, f64) = (582.0, 412.0);
@@ -45,12 +41,19 @@ const LEAST: (f64, f64) = (420.0, 260.0);
 /// How often the speed of a running job is measured.
 const MEASURE: Duration = Duration::from_secs(1);
 
+/// The ID of the list of jobs, for the focus.
+const LIST: &str = "atlas.jobs";
+
+/// The most the title says of work that is not over, as the bar of a job
+/// does: it is full only when the work is done.
+const MOST: f64 = 0.99;
+
 /// What only this window knows of a job.
 #[derive(Debug, Default)]
 struct Note {
     /// Whether its details show.
     more: bool,
-    speed: Speed,
+    pace: Pace,
     left: LeftOut,
     /// Whether a second try at what it left out stands for it already.
     tried: bool,
@@ -62,8 +65,6 @@ pub struct WorkWindow {
     docd: Docd,
     /// The numbers of the jobs, the oldest first: the rows.
     jobs: Vec<u64>,
-    /// The row that has, or had last, the keyboard.
-    chosen: Option<u64>,
     notes: HashMap<u64, Note>,
     /// The job whose stop is asked about.
     confirm: Option<u64>,
@@ -106,7 +107,6 @@ impl WorkWindow {
             common,
             docd,
             jobs: Vec::new(),
-            chosen: None,
             notes: HashMap::new(),
             confirm: None,
             trouble: None,
@@ -129,12 +129,15 @@ impl WorkWindow {
         let is_over = self.opened_for.is_some_and(|job| jobs.is_off(job));
         self.saw_work |= is_over || jobs.under_way().next().is_some();
         drop(common);
+        if self.jobs.is_empty() && !rows.is_empty() {
+            // The keyboard goes to the first job.
+            cx.focus(LIST);
+        }
         self.jobs = rows.iter().map(|row| row.doing.id).collect();
         self.notes.retain(|job, _| self.jobs.contains(job));
         for row in &rows {
             self.follow_job(row, cx);
         }
-        self.keep_a_row_chosen(cx);
         let is_kept = self.used || self.common.get().is_work_asked_for();
         if self.jobs.is_empty() && self.saw_work && !is_kept {
             cx.close_window();
@@ -149,7 +152,7 @@ impl WorkWindow {
         let job = row.doing.id;
         let note = self.notes.entry(job).or_default();
         if row.state != State::Running {
-            note.speed.rest();
+            note.pace.rest();
         }
         match row.state {
             State::Ended(_) if row.left > 0 && note.left.is_unasked() => {
@@ -170,26 +173,6 @@ impl WorkWindow {
 
     fn ask_for_password(&self, job: u64, cx: &mut Cx<WorkWindow>) {
         cx.open_window(locked::window(self.common.clone(), self.docd.clone(), job));
-    }
-
-    /// The keyboard is always on some row, if there is one.
-    fn keep_a_row_chosen(&mut self, cx: &mut Cx<WorkWindow>) {
-        if !self.chosen.is_some_and(|job| self.jobs.contains(&job)) {
-            self.chosen = self.jobs.first().copied();
-            if let Some(job) = self.chosen {
-                cx.focus(Block::id(job));
-            }
-        }
-    }
-
-    /// The arrows: from the row of `job` to the next one, or the one before.
-    fn walk(&mut self, job: u64, down: bool, cx: &mut Cx<WorkWindow>) {
-        let Some(at) = self.jobs.iter().position(|&other| other == job) else { return };
-        let next = if down { at.checked_add(1) } else { at.checked_sub(1) };
-        if let Some(&next) = next.and_then(|next| self.jobs.get(next)) {
-            self.chosen = Some(next);
-            cx.focus(Block::id(next));
-        }
     }
 
     fn row_of(&self, job: u64) -> Option<Row> {
@@ -234,13 +217,6 @@ impl WorkWindow {
         self.trouble = Some(words::refused(failure, self.common.get().places()));
     }
 
-    /// Space: pauses the job, or has it go on.
-    fn pause_or_go(&mut self, job: u64, cx: &mut Cx<WorkWindow>) {
-        if let Some(saying) = self.row_of(job).and_then(|row| space(&row)) {
-            self.say(job, saying, cx);
-        }
-    }
-
     /// Delete: takes the row of `job` away. What would lose something is
     /// asked about first.
     fn delete(&mut self, job: u64, cx: &mut Cx<WorkWindow>) {
@@ -265,17 +241,17 @@ impl WorkWindow {
             Some(_) if stop => self.say(job, Saying::Stop, cx),
             Some(_) => {}
         }
-        cx.focus(Block::id(job));
     }
 
     /// Measures how fast each running job goes.
-    fn measure(&mut self, now: DateTime) {
+    fn measure(&mut self, now: Duration) {
         let common = self.common.get();
         for row in common.jobs().rows() {
             if let Some(progress) = &row.progress
                 && row.state == State::Running
             {
-                self.notes.entry(row.doing.id).or_default().speed.sample(now, progress.bytes);
+                let pace = &mut self.notes.entry(row.doing.id).or_default().pace;
+                pace.feed(now, progress.bytes, progress.bytes_of);
             }
         }
     }
@@ -290,7 +266,7 @@ impl WorkWindow {
         let what = short(first, &common);
         match work::jobs::progress(first) {
             Some(done) => {
-                let percent = (f64::from(done).min(row::MOST) * 100.0).floor() as u64;
+                let percent = (f64::from(done).min(MOST) * 100.0).floor() as u64;
                 t!("atlas-work-title", what = what, percent = percent)
             }
             None => what,
@@ -303,8 +279,13 @@ impl WorkWindow {
             let none = text(t!("atlas-work-none"));
             return col![spacer(), none, spacer()].align(Align::Center).width(Length::Fill);
         }
-        let rows = col(self.jobs.iter().map(|&job| self.row(job))).spacing(0.0);
-        scroll(rows).into_element()
+        let common = self.common.get();
+        let unknown = Note::default();
+        let jobs = common.jobs().rows().iter().map(|row| {
+            let job = row.doing.id;
+            (job, row::of(row, self.notes.get(&job).unwrap_or(&unknown), &common))
+        });
+        scroll(job_list(jobs).id(LIST)).into_element()
     }
 
     /// The line at the foot: that closing loses nothing, and the button.
@@ -332,15 +313,6 @@ impl WorkWindow {
                 .on_cancel(WorkCommand::Confirm(false))
                 .cancel_words(t!("atlas-work-keep")),
         )
-    }
-}
-
-/// What Space says to the job of `row`, if it says anything.
-fn space(row: &Row) -> Option<Saying> {
-    match row.state {
-        State::Running => Some(Saying::Pause),
-        State::Paused | State::Held { .. } | State::CutOff => Some(Saying::Go),
-        _ => None,
     }
 }
 
@@ -383,10 +355,7 @@ impl Component for WorkWindow {
         match command {
             WorkCommand::Close => cx.close_window(),
             WorkCommand::Jobs => self.follow(cx),
-            WorkCommand::Tick(now) => self.measure(now),
-            WorkCommand::Choose(job) => self.chosen = Some(job),
-            WorkCommand::Walk(job, down) => self.walk(job, down, cx),
-            WorkCommand::PauseOrGo(job) => self.pause_or_go(job, cx),
+            WorkCommand::Tick => self.measure(cx.steady()),
             WorkCommand::Delete(job) => self.delete(job, cx),
             WorkCommand::Confirm(stop) => self.confirmed(stop, cx),
             WorkCommand::Say(job, saying, _) => self.say(job, saying, cx),
@@ -418,18 +387,7 @@ impl Component for WorkWindow {
         let runs = self.common.get().jobs().rows().iter().any(|row| row.state == State::Running);
         subscriptions![
             subscription::changes(&self.common, WorkCommand::Jobs),
-            runs.then(|| subscription::every(MEASURE, WorkCommand::Tick)),
+            runs.then(|| subscription::every(MEASURE, |_| WorkCommand::Tick)),
         ]
     }
-}
-
-/// A line across the window, between two parts of it.
-fn separator_line<C: Commands>() -> Element<C> {
-    canvas(|painter, cx| {
-        let line = Rect::new(Point::new(0.0, 0.0), Size::new(cx.size().width, 1.0));
-        painter.fill(&line, cx.color(dukui::style::Token::Border));
-    })
-    .into_element()
-    .height(Length::Fixed(1.0))
-    .width(Length::Fill)
 }

@@ -627,7 +627,7 @@ impl<T: Document> Open<T> {
 
     pub(super) fn name(&self) -> Text {
         match &self.saves {
-            Some(Saves { file: Some(file), .. }) => Text::from(file.name()),
+            Some(Saves { file: Some(file), .. }) => file.shown_name(),
             Some(Saves { number, .. }) => untitled(*number),
             None => untitled(1),
         }

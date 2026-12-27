@@ -312,7 +312,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
                 {
                     cx.send(&Shared::<Recent>::of_app(), RecentCmd::Gone(file.keep()));
                 }
-                let name = file.map_or_else(|| message("untitled"), |file| file.name().into());
+                let name = file.map_or_else(|| message("untitled"), |file| file.shown_name());
                 self.shown = Shown::Unread(name, error.reason());
                 return;
             }
@@ -380,7 +380,10 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
             let ending = ending.map_or_else(String::new, |ending| format!(".{ending}"));
             return format!("{}{ending}", as_name(&words));
         }
-        let name = self.doc().map_or_else(String::new, |doc| cx.words(&doc.name()));
+        let name = self
+            .saves(|saves| saves.file.as_ref().map(FileRef::name))
+            .flatten()
+            .unwrap_or_else(|| self.doc().map_or_else(String::new, |doc| cx.words(&doc.name())));
         // A name that a file has says its kind already, but for one that the
         // document cannot go on with.
         let (stem, had) = file_work::names::stem_and_ending(&name);
@@ -536,7 +539,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
         self.closing = None;
         match self.saves(|saves| saves.not_as.clone()).flatten() {
             Some(NotAs::Unfit(file, kind)) => {
-                let kind = short_name(kind).unwrap_or_else(|| file.name().into());
+                let kind = short_name(kind).unwrap_or_else(|| file.shown_name());
                 self.note = Some(Note::Unfit(file, kind));
             }
             Some(NotAs::Failed(why)) => self.not_done("not-saved-as", why),

@@ -4,6 +4,7 @@
 //! [`Pace`]: how fast work goes and how long it has left, from amounts and
 //! the times they were seen at. It reads no clock of its own.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 /// Over about how long the speed is smoothed: a measure counts the more the
@@ -28,10 +29,13 @@ const STILL: f64 = 5.0;
 /// The longest time left that is worth a word: thirty days, in seconds.
 const LONGEST: f64 = 30.0 * 86_400.0;
 
+/// How many measures are kept, for a line of the speed over time.
+const KEPT: usize = 60;
+
 /// How fast work goes and how long it has left. Feed it what is done as it
 /// goes on; the speed is smoothed, and the time left counts down without
 /// jumping.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Pace {
     /// When it was fed last, and what was done then.
     last: Option<(Duration, u64)>,
@@ -42,6 +46,8 @@ pub struct Pace {
     still: f64,
     /// The seconds left as shown, and the amount they were counted to.
     left: Option<(f64, u64)>,
+    /// The speed of each measure as it was, the oldest first.
+    measured: VecDeque<u64>,
 }
 
 impl Pace {
@@ -82,6 +88,10 @@ impl Pace {
                 measured = measured.min(speed * LEAP);
             }
         }
+        self.measured.push_back(measured.round() as u64);
+        if self.measured.len() > KEPT {
+            self.measured.pop_front();
+        }
         self.still = if done == before { self.still + seconds } else { 0.0 };
         let weight = seconds / (seconds + SMOOTHING);
         let speed = self.speed.map_or(measured, |speed| speed + (measured - speed) * weight);
@@ -112,6 +122,12 @@ impl Pace {
     #[must_use]
     pub fn speed(&self) -> Option<u64> {
         self.speed.map(|speed| speed.round() as u64)
+    }
+
+    /// The speed of each of the last sixty measures, not smoothed, the oldest
+    /// first: what a small chart of the speed over time draws.
+    pub fn speeds(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
+        self.measured.iter().copied()
     }
 
     /// How long the work has left, once that can be told: none while it
@@ -168,6 +184,20 @@ mod tests {
         still.feed(at(0), 5, 10);
         still.feed(at(1), 5, 10);
         assert_eq!((still.speed(), still.left()), (Some(0), None));
+    }
+
+    #[test]
+    fn the_last_sixty_measures_are_kept_as_they_were() {
+        let mut pace = Pace::new();
+        pace.feed(at(0), 0, 0);
+        assert_eq!(pace.speeds().len(), 0, "one measure tells no speed");
+        pace.feed(at(2), 200, 0);
+        pace.feed(at(3), 500, 0);
+        assert_eq!(pace.speeds().collect::<Vec<_>>(), [100, 300]);
+        for second in 4..200 {
+            pace.feed(at(second), 500, 0);
+        }
+        assert_eq!(pace.speeds().collect::<Vec<_>>(), [0; 60]);
     }
 
     /// A pace that did 100 a second for ten seconds.

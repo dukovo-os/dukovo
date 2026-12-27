@@ -314,6 +314,27 @@ mod tests {
     }
 
     #[test]
+    fn a_file_goes_and_comes_back_with_a_folder_far_above_it() {
+        let folder = Folder::new();
+        let (trip, away) = (folder.0.join("Trip"), folder.0.join("Trips"));
+        let path = trip.join("2026/June/plans.txt");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "one").unwrap();
+        watching(&FileRef::at(path.clone()), async |mut flow| {
+            for _ in 0..2 {
+                fs::rename(&trip, &away).unwrap();
+                assert_eq!(soon(&mut flow).await, FileChange::Removed);
+                nothing_more(&mut flow).await;
+                fs::rename(&away, &trip).unwrap();
+                assert_eq!(soon(&mut flow).await, FileChange::Changed);
+                nothing_more(&mut flow).await;
+            }
+            fs::write(&path, "two").unwrap();
+            assert_eq!(soon(&mut flow).await, FileChange::Changed);
+        });
+    }
+
+    #[test]
     fn a_file_is_heard_of_in_folders_made_one_by_one_on_the_way_to_it() {
         let folder = Folder::new();
         let path = folder.0.join("app/sync/plans.txt");

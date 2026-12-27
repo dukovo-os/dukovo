@@ -6,7 +6,7 @@
 
 use dukui::Idiom;
 use dukui::Standard;
-use dukui::access::Role;
+use dukui::access::{Action, Role};
 use dukui::style::Scheme;
 use dukui::testing::{Explore, TestApp, Variants};
 use dukui::widget::Direction;
@@ -178,4 +178,22 @@ fn what_is_done_on_any_page_can_be_played_again() {
         plays_to_its_end(page, |app| app.explore(Explore::steps(25)));
     }
     plays_to_its_end(PageName::Lists, |app| app.click(Role::ColumnHeader, "Name"));
+}
+
+#[test]
+fn a_picture_of_the_pager_opens_large_and_zooms() {
+    let mut app = TestApp::showing(Gallery::new(PageName::Containers));
+    app.click(Role::Image, "Hills under a sky");
+    app.press("Ctrl+=");
+    assert_eq!(app.find(Role::Group, "Zoom").value(), "141%");
+    app.press("Escape");
+    app.expect_none(Role::Group, "Zoom");
+}
+
+#[test]
+fn the_part_to_keep_follows_the_keys() {
+    let mut app = TestApp::showing(Gallery::new(PageName::Drawing));
+    app.find(Role::Group, "Part to keep").perform(Action::Focus);
+    app.press("Ctrl+Right");
+    assert_eq!(app.find(Role::Slider, "Left edge").value(), "70");
 }

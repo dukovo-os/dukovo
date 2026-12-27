@@ -79,7 +79,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
     fn title(&self) -> Text {
         let name = match &self.shown {
             Shown::Reading(source) => match source.file() {
-                Some(file) => file.name().into(),
+                Some(file) => file.shown_name(),
                 None => message("untitled"),
             },
             Shown::Open(open) => open.doc.name(),

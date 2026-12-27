@@ -23,14 +23,15 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use dukui::Attributes;
+use dukui::format;
 use dukui::prelude::*;
+use file_kit::Language;
 use file_kit::drives::{self, Drive, Drives};
 use file_kit::index::{self, Status};
 use file_kit::list::{self, Folder, Only, Setup};
 use file_kit::order::Order;
 use file_kit::places::{self, Places};
 use file_kit::work::{Docd, Failure, Jobs, JobsNews, Step, words};
-use file_kit::{Language, names};
 use file_work::ask::{Doing, Row as Job, Saying};
 use file_work::drives::{Ask, Refused};
 use file_work::plan::Act;
@@ -185,7 +186,7 @@ impl Commands for StorageCommand {
         match self {
             StorageCommand::UsesSpace(_) => Some(t!("uses-space")),
             StorageCommand::Eject(name) => {
-                Some(t!("eject-drive", drive = names::shown(name).into_owned()))
+                Some(t!("eject-drive", drive = format::file_name(name).into_owned()))
             }
             StorageCommand::EjectSo(_) => Some(t!("eject-so")),
             StorageCommand::EmptyAndEject(_) => Some(t!("empty-and-eject")),

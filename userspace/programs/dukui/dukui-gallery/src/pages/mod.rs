@@ -19,6 +19,7 @@ pub mod numbers;
 #[path = "../../../dukui/tests/custom_widget/rating.rs"]
 mod rating;
 pub mod reading;
+mod scenery;
 pub mod sliders;
 pub mod source;
 pub mod text;

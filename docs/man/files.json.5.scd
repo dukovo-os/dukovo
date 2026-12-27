@@ -127,7 +127,8 @@ no settings. Atlas keeps them in _~/.local/state/files/_.
 
 *units*
 	How many bytes a kilobyte is where a size is shown: *1000*, as the
-	makers of drives count, or *1024*. *1000* as built.
+	makers of drives count, or *1024*. *1000* as built. Every app built
+	with DukUI follows it.
 
 # THE SIDEBAR
 

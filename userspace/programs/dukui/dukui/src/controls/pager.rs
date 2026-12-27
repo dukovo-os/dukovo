@@ -11,6 +11,13 @@
 //! page shown alone. The page is a value the component keeps: the pager
 //! sends `make(index)` and shows what it is told. When the wrong page shows,
 //! compare the index the view passes with the one `run` was sent.
+//!
+//! On a page with a [`zoomable`](super::zoomable) the picture moves first,
+//! and the page turns where the picture is at its edge. A press on a page of
+//! a pager that `.opens(command)` sends it, to show the page large: in a
+//! [`full_view`] over the window (`full`).
+
+mod full;
 
 use std::any::Any;
 use std::marker::PhantomData;
@@ -24,12 +31,15 @@ use dukui_render::glyph::Antialias;
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
+pub use full::{FullView, full_view};
+
+use super::look::{Shown, Touch};
 use super::turn::{SIDE, Turn, is_press, turn_button};
 use crate::access::{self, Action, Role};
 use crate::command::SetsValue;
 use crate::deferred::{Ask, DeferredKind, DeferredSource};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node};
-use crate::layout::{Point, Size};
+use crate::layout::{Point, Rect, Size};
 use crate::render::Painter;
 use crate::text::Text;
 use crate::widget::{
@@ -37,8 +47,8 @@ use crate::widget::{
     LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase, ScrollDelta, ScrollPhase,
     UpdateCx,
 };
-use crate::window_tree::env::Direction;
-use crate::{Commands, Component, Uses};
+use crate::window_tree::env::{Direction, Env};
+use crate::{Commands, Component, CursorShape, Uses};
 
 /// How wide the strip with a button is, at each side of the page.
 const STRIP: f64 = SIDE + 8.0;
@@ -85,7 +95,8 @@ where
 {
     let make: Rc<dyn Fn(u32) -> Act> =
         Rc::new(move |index| Act::new(Rc::new(make(index)), C::route()));
-    let stack = Stack { index, count, dots: false, make, page: Rc::new(page), _owner: PhantomData };
+    let page = Rc::new(page);
+    let stack = Stack { index, count, dots: false, opens: None, make, page, _owner: PhantomData };
     Pager { stack, made: MadeAt::here() }
 }
 
@@ -96,6 +107,17 @@ impl<C, T> Pager<C, T> {
     #[must_use]
     pub fn dots(mut self, dots: bool) -> Pager<C, T> {
         self.stack.dots = dots;
+        self
+    }
+
+    /// Sends `command` when the person presses the page, or Enter, to show it
+    /// large, as in a [`full_view`].
+    #[must_use]
+    pub fn opens<G: Commands>(mut self, command: G) -> Pager<C, T>
+    where
+        C: Uses<G>,
+    {
+        self.stack.opens = Some(Act::new(Rc::new(command), C::route()));
         self
     }
 }
@@ -118,6 +140,8 @@ struct Stack<C, T> {
     index: u32,
     count: u32,
     dots: bool,
+    /// What a press on the page sends.
+    opens: Option<Act>,
     make: Rc<dyn Fn(u32) -> Act>,
     page: PageMethod<C, T>,
     _owner: PhantomData<fn(&T)>,
@@ -140,6 +164,7 @@ impl<C: 'static, T: Component<Command = C>> DeferredSource for Stack<C, T> {
             index,
             count: self.count,
             dots: self.dots,
+            opens: self.opens.clone(),
             make: Rc::clone(&self.make),
         };
         // Keyed by the index, so that a page's controls keep no state of
@@ -162,6 +187,8 @@ struct PagerKind {
     index: u32,
     count: u32,
     dots: bool,
+    /// What a press on the page sends.
+    opens: Option<Act>,
     make: Rc<dyn Fn(u32) -> Act>,
 }
 
@@ -170,8 +197,11 @@ impl ElementKind for PagerKind {
         "pager"
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(PagerWidget {
+            can_open: self.can_open(cx.env),
+            touch: Touch::default(),
+            page: Rect::default(),
             kind: self.clone(),
             size: Size::default(),
             words: None,
@@ -181,8 +211,20 @@ impl ElementKind for PagerKind {
     }
 }
 
+impl PagerKind {
+    /// Whether a press on the page sends something that can run.
+    fn can_open(&self, env: &Env) -> bool {
+        self.opens.as_ref().is_some_and(|act| Shown::of(env, act).available)
+    }
+}
+
 struct PagerWidget {
     kind: PagerKind,
+    can_open: bool,
+    /// The press on the page that opens it.
+    touch: Touch,
+    /// Where the page is.
+    page: Rect,
     /// The size it was laid out in, which says where the dots are.
     size: Size,
     /// Which page shows, in words, where they stand for the dots.
@@ -260,6 +302,29 @@ impl PagerWidget {
         })
     }
 
+    /// Sends what opens the page for a press on it, for Enter and for the
+    /// screen reader's press.
+    fn open(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        let Some(opens) = self.kind.opens.as_ref().filter(|_| self.can_open) else {
+            return Handled::No;
+        };
+        let corner = self.page.origin - Point::default();
+        let on_page = event.position().map(|at| event.at(at - corner));
+        let Some(touched) = self.touch.event(on_page.as_ref().unwrap_or(event), self.page.size)
+        else {
+            return Handled::No;
+        };
+        if touched.activated {
+            cx.send(opens.clone());
+        }
+        if on_page.is_some() {
+            let over = self.touch.hovered;
+            cx.set_cursor(if over { CursorShape::Pointer } else { CursorShape::Default });
+        }
+        // A press that began beside the page is for what is around it.
+        if touched.activated || self.touch.pressed { Handled::Yes } else { Handled::No }
+    }
+
     fn pointer(&self, cx: &mut EventCx<'_>, pointer: &PointerEvent) -> Handled {
         if pointer.phase() != PointerPhase::Up || pointer.button() != Some(PointerButton::Primary) {
             return Handled::No;
@@ -315,6 +380,7 @@ impl AnyWidget for PagerWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<PagerKind>() else { return };
+        self.can_open = kind.can_open(cx.env);
         let turned = kind.index != self.kind.index;
         let changed = turned || kind.count != self.kind.count || kind.dots != self.kind.dots;
         self.kind = kind.clone();
@@ -350,7 +416,8 @@ impl AnyWidget for PagerWidget {
         self.size = room.fit(Size::new(width, tall + under));
         let over = (self.size.height - under).max(0.0);
         let spare = (over - page.height).max(0.0);
-        cx.place(PAGE, Point::new((self.size.width - page.width) / 2.0, spare / 2.0), page);
+        self.page = Rect::new(Point::new((self.size.width - page.width) / 2.0, spare / 2.0), page);
+        cx.place(PAGE, self.page.origin, page);
         // The button that leads nowhere is not shown.
         let button = Size::new(SIDE, SIDE);
         let from_edge = (STRIP - SIDE) / 2.0;
@@ -395,7 +462,11 @@ impl AnyWidget for PagerWidget {
     }
 
     fn focus(&self) -> Focus {
-        if self.kind.count > 1 { Focus::Stop } else { Focus::None }
+        if self.kind.count > 1 || self.can_open { Focus::Stop } else { Focus::None }
+    }
+
+    fn yields_focus(&self) -> bool {
+        true
     }
 
     fn wants_window(&self) -> bool {
@@ -419,6 +490,9 @@ impl AnyWidget for PagerWidget {
             && is_press(event)
         {
             self.turn_by(cx, if button == ON { 1 } else { -1 });
+            return Handled::Yes;
+        }
+        if self.open(cx, event) == Handled::Yes {
             return Handled::Yes;
         }
         match event {
@@ -445,6 +519,9 @@ impl AnyWidget for PagerWidget {
         }
         if self.kind.index + 1 < self.kind.count {
             node.add_action(Action::Increment);
+        }
+        if self.can_open {
+            node.add_action(Action::Default);
         }
     }
 }

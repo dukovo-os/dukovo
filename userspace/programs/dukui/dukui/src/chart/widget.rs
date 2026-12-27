@@ -23,6 +23,7 @@ use dukui_tokens::Token;
 use super::element::{ChartKind, Item};
 use super::mark::Shape;
 use super::model::{Model, Series};
+use super::motion::Moves;
 use super::paint::Drawing;
 use super::plan::{Plan, plan};
 use super::readout::{Reading, Readout};
@@ -104,6 +105,8 @@ pub(super) struct ChartWidget {
     coming: Option<ChartKind>,
     pub(super) plan: Option<Plan>,
     drawn: Cuts,
+    /// The way to it from what the chart showed before.
+    moves: Moves,
     /// The same of the whole data, for the strip under the plot.
     strip: Cuts,
     /// Where the pointer is while it is over the chart, and what it is over.
@@ -133,12 +136,12 @@ pub(super) struct ChartWidget {
 
 /// The series of a model, cut to a plan.
 #[derive(Default)]
-struct Cuts {
+pub(super) struct Cuts {
     /// What they are cut to, or will be once `asked` is there.
-    to: Option<Cut>,
+    pub(super) to: Option<Cut>,
     /// The model they are of, whose items they name.
-    of: Arc<Model>,
-    drawn: Vec<Drawn>,
+    pub(super) of: Arc<Model>,
+    pub(super) drawn: Vec<Drawn>,
     asked: Option<Ask<(Arc<Model>, Vec<Drawn>)>>,
 }
 
@@ -187,6 +190,7 @@ impl ChartWidget {
             coming: None,
             plan: None,
             drawn: Cuts::default(),
+            moves: Moves::default(),
             strip: Cuts::default(),
             pointer: None,
             over: None,
@@ -261,7 +265,14 @@ impl ChartWidget {
     fn make_drawn(&mut self, env: &Env, scale: f64) {
         let Some(plan) = &self.plan else { return };
         let is_long = Self::is_long(&self.kind);
+        // What the pool cuts stays until it is there, and then just shows.
+        let is_other = !is_long && !Arc::ptr_eq(&self.drawn.of, &self.model);
+        let before = is_other.then(|| std::mem::take(&mut self.drawn));
         self.drawn.make(&self.model, plan.cut(scale), is_long, env);
+        if let Some(before) = before {
+            self.moves.begin(before, &self.drawn, env.reduce_motion);
+        }
+        self.moves.show(&self.drawn);
         match plan.of_strip() {
             Some(strip) => self.strip.make(&self.model, strip.cut(scale), is_long, env),
             None => self.strip = Cuts::default(),
@@ -1004,12 +1015,14 @@ impl AnyWidget for ChartWidget {
             _ => None,
         };
         let to_chart = Transform::translate(Vector::new(bounds.left(), bounds.top()));
+        let moving = self.moves.shown();
         painter.transform(to_chart, |painter| {
             let drawing = Drawing {
                 cx,
                 plan,
                 model: &self.model,
-                drawn: &self.drawn.drawn,
+                drawn: moving.map_or(&self.drawn.drawn, |(drawn, _)| drawn),
+                slices: moving.map_or(&self.model.slices, |(_, slices)| slices),
                 drawn_of: &self.drawn.of,
                 at,
                 item,
@@ -1113,12 +1126,19 @@ impl AnyWidget for ChartWidget {
         let ready = self.asked.as_ref().is_some_and(|(_, ask)| ask.is_ready())
             || self.drawn.is_ready()
             || self.strip.is_ready();
-        ready.then_some(Duration::ZERO)
+        if ready { Some(Duration::ZERO) } else { self.moves.due() }
     }
 
-    fn tick(&mut self, _now: Duration) -> bool {
+    fn tick(&mut self, now: Duration) -> bool {
         let (model, drawn, strip) = (self.take_model(), self.drawn.take(), self.strip.take());
-        model || drawn || strip
+        let moved = self.moves.tick(now);
+        self.moves.show(&self.drawn);
+        model || drawn || strip || moved
+    }
+
+    #[cfg(feature = "testing")]
+    fn settle(&mut self) -> bool {
+        self.moves.settle()
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {

@@ -4,8 +4,9 @@
 //! The sidebar's own things, drives, the Trash as a whole, and the windows
 //! that tell more.
 
+use dukui::format;
 use dukui::prelude::*;
-use file_kit::names::{self, Name};
+use file_kit::names::Name;
 use file_kit::paste::path_of;
 use file_kit::places::Where;
 use file_kit::search::Search;
@@ -211,7 +212,7 @@ impl Atlas {
             return;
         };
         let link = item.path(self.used().path().unwrap_or("/"));
-        let title = t!("atlas-choose-target", name = names::shown(&item.name).into_owned());
+        let title = t!("atlas-choose-target", name = format::file_name(&item.name).into_owned());
         let then =
             move |to: Option<FileRef>| AtlasCommand::PointLink(link, to.as_ref().and_then(path_of));
         let name = split(&leads.to).map_or(&*leads.to, |(_, name)| name);

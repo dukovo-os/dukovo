@@ -49,6 +49,11 @@ beside the window's own work, so a chart of a million does not hold up typing. T
 give a mark of `Rows` may therefore capture nothing: put what they need in the item. A plain
 slice works too, and is for a few items.
 
+When the data changes, each bar, point and slice goes to its new place in a moment, and a line
+bends to its new form. That needs nothing of you, and has each thing in the same place along as
+before: give a chart as many items as it had. Another number of them shows at once, and so do
+readings that come several times a second, and everything for a person who has less motion.
+
 ## What the person does
 
 The pointer over the chart shows the values there, and sends nothing. `.selection(..)` is the

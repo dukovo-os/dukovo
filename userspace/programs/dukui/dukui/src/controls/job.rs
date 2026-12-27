@@ -8,7 +8,8 @@
 //! A job is put together of the kit's own parts: an icon, a sentence whose
 //! names are bold, a bar, a line of figures, and buttons. A job that is over
 //! is one line with what was done. What is not given is not shown. Work that
-//! is not done never shows 100 percent: its bar stops short of the end.
+//! is not done never shows 100 percent: its bar stops short of the end. The
+//! keyboard goes through the jobs of a list by `rows.rs`.
 //!
 //! The screen reader hears the start of a job, each quarter of it at the
 //! most, its end, and at once its failure; `Herald`, which takes no room,
@@ -16,6 +17,7 @@
 //! job: a list's jobs are told apart by their keys.
 
 mod pace;
+mod rows;
 
 use std::any::Any;
 use std::fmt;
@@ -28,7 +30,7 @@ use dukui_render::geometry::Size;
 pub use pace::Pace;
 
 use crate::access::{self, Politeness};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::format::{self, DurationStyle};
 use crate::layout::{Align, Inset, Length, Space};
 use crate::render::Painter;
@@ -39,9 +41,13 @@ use crate::widget::{
 };
 use crate::window_tree::env::Env;
 use crate::{Commands, Uses};
+use rows::Keys;
 
 /// How large the icon of a job under way is.
 const MARK: f64 = 32.0;
+
+/// How large the app's own words for a job's state are, in points.
+const STATUS: f32 = 13.5;
 
 /// The most a bar shows of work that is not done: it is full only at the end.
 const MOST: f64 = 0.99;
@@ -60,6 +66,9 @@ pub enum JobState {
     Asking,
     /// It is done.
     Done,
+    /// It is done but for a part that it left out, as a copy does with a
+    /// file it may not read.
+    Partly,
     /// It ended without being done.
     Failed,
     /// The person stopped it.
@@ -73,9 +82,16 @@ enum Unit {
     Things,
 }
 
+impl JobState {
+    /// Whether the work has come to its end, whichever that is.
+    fn is_over(self) -> bool {
+        matches!(self, JobState::Done | JobState::Partly | JobState::Failed | JobState::Stopped)
+    }
+}
+
 /// One piece of work, as [`job_view`] shows it.
 pub struct Job<C> {
-    icon: String,
+    icon: Option<String>,
     what: Text,
     state: JobState,
     fraction: Option<f64>,
@@ -83,11 +99,21 @@ pub struct Job<C> {
     speed: Option<u64>,
     left: Option<Duration>,
     summary: Option<Text>,
-    pause: Option<Element<C>>,
-    go_on: Option<Element<C>>,
-    stop: Option<Element<C>>,
-    show: Option<Element<C>>,
-    retry: Option<Element<C>>,
+    status: Option<Text>,
+    pause: Option<Button<C>>,
+    go_on: Option<Button<C>>,
+    stop: Option<Button<C>>,
+    show: Option<Button<C>>,
+    retry: Option<Button<C>>,
+    more: Vec<Element<C>>,
+    delete: Option<Act>,
+    below: Option<Element<C>>,
+}
+
+/// A button of a job, and what it sends, for the key that does the same.
+struct Button<C> {
+    shown: Element<C>,
+    act: Act,
 }
 
 /// Gives [`Job`] a method that takes the command of one of its buttons.
@@ -101,7 +127,8 @@ macro_rules! commands_of_a_job {
                 where
                     C: Uses<G>,
                 {
-                    self.$name = Some($make(command).into_element());
+                    let act = Act::new(Rc::new(command.clone()), C::route());
+                    self.$name = Some(Button { shown: $make(command).into_element(), act });
                     self
                 }
             )*
@@ -110,15 +137,18 @@ macro_rules! commands_of_a_job {
 }
 
 commands_of_a_job! {
-    /// The command that pauses it, shown while it runs or waits.
+    /// The command that pauses it, shown while it runs or waits. Space on the
+    /// job in a [`job_list`] sends it too.
     pause => crate::controls::button;
-    /// The command that has it go on, shown while it is paused or asks.
+    /// The command that has it go on, shown while it is paused or asks. Space
+    /// on the job in a [`job_list`] sends it too.
     go_on => crate::controls::button;
     /// The command that stops it, shown until it is over.
     stop => crate::controls::button;
     /// The command that shows what it made or what it is at.
     show => crate::controls::link;
-    /// The command that tries it again, shown when it failed or was stopped.
+    /// The command that tries it again, shown when it is over without all of
+    /// it being done.
     retry => crate::controls::button;
 }
 
@@ -126,8 +156,14 @@ impl<C> Job<C> {
     /// The work `what` says, such as "Writing lake.iso to SANDISK", with the
     /// icon called `icon`. The names a message is filled in with are bold.
     pub fn new(icon: impl Into<String>, what: impl Into<Text>) -> Job<C> {
+        Job { icon: Some(icon.into()), ..Job::plain(what) }
+    }
+
+    /// The work `what` says with no icon, for a list where all work is of one
+    /// kind. How it came out still has its mark.
+    pub fn plain(what: impl Into<Text>) -> Job<C> {
         Job {
-            icon: icon.into(),
+            icon: None,
             what: what.into(),
             state: JobState::default(),
             fraction: None,
@@ -135,11 +171,15 @@ impl<C> Job<C> {
             speed: None,
             left: None,
             summary: None,
+            status: None,
             pause: None,
             go_on: None,
             stop: None,
             show: None,
             retry: None,
+            more: Vec::new(),
+            delete: None,
+            below: None,
         }
     }
 
@@ -191,6 +231,46 @@ impl<C> Job<C> {
         self
     }
 
+    /// How it is in the app's own words, such as "The drive is full. Make
+    /// room and go on", which stand over the bar in place of the kit's word
+    /// for its state.
+    #[must_use]
+    pub fn status(mut self, words: impl Into<Text>) -> Job<C> {
+        self.status = Some(words.into());
+        self
+    }
+
+    /// One more button, for what those of its state do not say, such as "Do
+    /// this first". The one that stops the job stays the last.
+    #[must_use]
+    pub fn button<G: Commands>(mut self, command: G) -> Job<C>
+    where
+        C: Uses<G>,
+    {
+        self.more.push(crate::controls::button(command).into_element());
+        self
+    }
+
+    /// The command that Delete on the job in a [`job_list`] sends. It stops
+    /// nothing by itself: a key is hit by accident, so the command asks
+    /// before it throws work away.
+    #[must_use]
+    pub fn on_delete<G: Commands>(mut self, command: G) -> Job<C>
+    where
+        C: Uses<G>,
+    {
+        self.delete = Some(Act::new(Rc::new(command), C::route()));
+        self
+    }
+
+    /// What shows under the job, such as a [`disclosure`](crate::disclosure)
+    /// with its speed over time, or with the files it left out.
+    #[must_use]
+    pub fn below(mut self, content: impl IntoElement<C>) -> Job<C> {
+        self.below = Some(content.into_element());
+        self
+    }
+
     /// How far the bar is, if that is known.
     fn far(&self) -> Option<f64> {
         let amount = self.amount.filter(|(_, of, _)| *of > 0);
@@ -208,10 +288,10 @@ impl<C> Job<C> {
             JobState::Asking => Some("dukui-job-asking"),
             JobState::Failed => Some("dukui-job-failed"),
             JobState::Stopped => Some("dukui-job-stopped"),
-            JobState::Running | JobState::Done => None,
+            JobState::Running | JobState::Done | JobState::Partly => None,
         };
-        figures.extend(state.map(Text::message));
-        if matches!(self.state, JobState::Done | JobState::Failed | JobState::Stopped) {
+        figures.extend(state.filter(|_| self.status.is_none()).map(Text::message));
+        if self.state.is_over() {
             figures.extend(self.summary.clone());
             return figures;
         }
@@ -245,9 +325,21 @@ impl<C> Job<C> {
             JobState::Waiting | JobState::Running => [self.pause.take(), self.stop.take()],
             JobState::Paused | JobState::Asking => [self.go_on.take(), self.stop.take()],
             JobState::Done => [None, None],
-            JobState::Failed | JobState::Stopped => [self.retry.take(), None],
+            JobState::Partly | JobState::Failed | JobState::Stopped => [self.retry.take(), None],
         };
-        buttons.into_iter().flatten().collect()
+        let [first, stop] = buttons.map(|button| button.map(|button| button.shown));
+        first.into_iter().chain(std::mem::take(&mut self.more)).chain(stop).collect()
+    }
+
+    /// The keys that do what its buttons do.
+    fn keys(&self) -> Keys {
+        let space = match self.state {
+            JobState::Waiting | JobState::Running => &self.pause,
+            JobState::Paused | JobState::Asking => &self.go_on,
+            _ => &None,
+        };
+        let space = space.as_ref().map(|button| button.act.clone());
+        Keys { space, delete: self.delete.clone() }
     }
 }
 
@@ -263,7 +355,14 @@ impl<C> fmt::Debug for Job<C> {
 /// Shows one job: its icon, its sentence, how far it is, and its buttons.
 /// One that is done is a line with what was done.
 #[track_caller]
-pub fn job_view<C: 'static>(mut job: Job<C>) -> Element<C> {
+pub fn job_view<C: 'static>(job: Job<C>) -> Element<C> {
+    let name = job.what.clone();
+    unnamed(job).accessible_name(name)
+}
+
+/// The parts of `job`, for what has its name for the screen reader.
+#[track_caller]
+fn unnamed<C: 'static>(mut job: Job<C>) -> Element<C> {
     let far = job.far();
     let herald = Herald {
         state: job.state,
@@ -272,15 +371,19 @@ pub fn job_view<C: 'static>(mut job: Job<C>) -> Element<C> {
         summary: job.summary.clone(),
     };
     let herald = Element::new(Kind::Widget(Rc::new(herald)), Vec::new(), false);
-    let over = matches!(job.state, JobState::Done | JobState::Failed | JobState::Stopped);
+    let over = job.state.is_over();
     let mark = match job.state {
-        JobState::Done => "dialog-success",
-        JobState::Failed => "dialog-error",
-        _ => &job.icon,
+        JobState::Done => Some("dialog-success"),
+        JobState::Partly => Some("dialog-warning"),
+        JobState::Failed => Some("dialog-error"),
+        _ => job.icon.as_deref(),
     };
     let side = Length::Fixed(if over { 16.0 } else { MARK });
-    let mark = crate::icon::decorative(mark).width(side).height(side);
-    let sentence = crate::text(job.what.clone()).filled_in_strong();
+    let mark = mark.map(|mark| crate::icon::decorative(mark).width(side).height(side));
+    let mut sentence = Some(crate::text(job.what.clone()).filled_in_strong().into_element());
+    // With no icon beside it, the sentence has the whole width: the names of
+    // folders are long, and the buttons are about what is under it.
+    let head = sentence.take_if(|_| job.icon.is_none() && !over);
     let figures = job.figures();
     let figures = (!figures.is_empty()).then(|| {
         let joined = figures.into_iter().rev().reduce(|rest, first| {
@@ -289,11 +392,18 @@ pub fn job_view<C: 'static>(mut job: Job<C>) -> Element<C> {
         let joined = joined.unwrap_or_else(|| Text::verbatim(""));
         crate::text(joined).color(Token::Muted).into_element()
     });
-    let show = job.show.take();
+    let status = job.status.take().map(|words| {
+        let body = crate::TextStyle::body();
+        let style = if over { body } else { body.size(STATUS) };
+        crate::text(words).style(style).color(Token::Instruction)
+    });
+    let show = job.show.take().map(|show| show.shown);
+    let below = job.below.take();
     let buttons = job.buttons().into_iter().enumerate().map(|(at, button)| button.key(at));
     let buttons = crate::row(buttons).spacing(Space::Related);
     let body: Element<C> = if over {
-        let line = [Some(sentence.into_element()), figures].into_iter().flatten();
+        let status = status.map(IntoElement::into_element);
+        let line = [sentence, status, figures].into_iter().flatten();
         let line = line.enumerate().map(|(at, words)| words.key(at));
         crate::wrap(line).spacing(Space::Related).width(Length::Fill)
     } else {
@@ -307,18 +417,21 @@ pub fn job_view<C: 'static>(mut job: Job<C>) -> Element<C> {
             }
             (None, _) => None,
         };
-        let body = crate::col![sentence, bar, figures].spacing(Space::Tight);
+        let body = crate::col![sentence, status, bar, figures].spacing(Space::Tight);
         body.width(Length::Fill)
     };
-    let row = crate::row![mark, body, buttons, show, herald]
-        .spacing(12.0)
-        .align(Align::Center)
-        .padding(Inset::vertical(8.0).horizontal(14.0));
-    row.accessible_name(job.what)
+    let row = crate::row![mark, body, buttons, show, herald].spacing(12.0).align(Align::Center);
+    let job = crate::col![head, row].spacing(Space::Tight);
+    let whole = crate::col![job, below].spacing(Space::Related);
+    whole.padding(Inset::vertical(8.0).horizontal(14.0))
 }
 
 /// Shows jobs one under another, a line between them. Each has a key that no
 /// other has, by which it keeps its place and what was said of it.
+///
+/// Tab goes to a job and on to its buttons, the arrows go from job to job,
+/// and Space pauses the job or has it go on. `cx.focus` of the list's id goes
+/// to its first job.
 #[track_caller]
 pub fn job_list<C: 'static, K>(jobs: impl IntoIterator<Item = (K, Job<C>)>) -> Element<C>
 where
@@ -326,9 +439,10 @@ where
 {
     let rows = jobs.into_iter().enumerate().map(|(at, (key, job))| {
         let line = (at > 0).then(crate::controls::divider);
-        crate::col![line, job_view(job)].spacing(0.0).key(key)
+        let (name, keys) = (job.what.clone(), job.keys());
+        crate::col![line, rows::item(name, keys, unnamed(job))].spacing(0.0).key(key)
     });
-    crate::col(rows).spacing(0.0)
+    rows::group(crate::col(rows).spacing(0.0))
 }
 
 /// What has the reader say how a job goes. It takes no room.
@@ -379,10 +493,12 @@ impl AnyWidget for HeraldWidget {
         let mut new = new.clone();
         let before = &self.0;
         // One that is tried again begins anew.
-        let over = matches!(before.state, JobState::Failed | JobState::Stopped);
+        let over = matches!(before.state, JobState::Partly | JobState::Failed | JobState::Stopped);
         if new.state != before.state {
             match new.state {
-                JobState::Done => cx.announce(new.told(cx.env, "dukui-job-told-done")),
+                JobState::Done | JobState::Partly => {
+                    cx.announce(new.told(cx.env, "dukui-job-told-done"));
+                }
                 JobState::Failed => {
                     let words = new.told(cx.env, "dukui-job-told-failed");
                     cx.announce_as(words, Politeness::Assertive);

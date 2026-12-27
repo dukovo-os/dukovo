@@ -35,6 +35,7 @@ mod choice;
 pub(crate) mod color;
 pub(crate) use choice::combo::{paint_arrow, paint_drop_box};
 pub(crate) use choice::list::paint_tick;
+mod crop;
 mod dates;
 mod disclosure;
 mod divider;
@@ -75,6 +76,7 @@ mod time_ruler;
 mod tip;
 mod toggle;
 pub(crate) mod turn;
+mod zoomable;
 
 #[cfg(test)]
 mod board_tests;
@@ -112,6 +114,7 @@ pub use card::{Card, StatusPage, card, status_page};
 pub(crate) use choice::list::RowKind as ChoiceRow;
 pub use choice::{Choice, Several, choice, choices};
 pub use color::{ColorWell, color_well};
+pub use crop::{CropFrame, crop_frame};
 pub use dates::{
     DateField, DateRangeField, RangeShortcut, TimeField, date_field, date_range_field, time_field,
 };
@@ -142,7 +145,7 @@ pub use meter::{Meter, meter};
 pub use nav::{NavItem, NavPane, nav_group, nav_item, nav_pane, nav_pane_within, nav_section};
 pub use next_keys::{NextKeys, next_keys};
 pub use outcomes::outcomes;
-pub use pager::{Pager, pager};
+pub use pager::{FullView, Pager, full_view, pager};
 pub use pages::{Page, Pages, pages};
 pub use picture::{Fit, Picture, image};
 pub(crate) use picture::{note_row, retry_button};
@@ -163,3 +166,4 @@ pub use text_table::{TextTable, text_table};
 pub use time_ruler::{TimeRuler, time_ruler};
 pub(crate) use toggle::{BOX as CHECK_BOX, paint_check_box};
 pub use toggle::{Toggle, toggle};
+pub use zoomable::{Zoomable, zoomable};

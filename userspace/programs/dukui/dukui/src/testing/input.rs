@@ -300,6 +300,27 @@ impl TestApp {
         self.show();
     }
 
+    /// Turns the wheel by `notches`, down above zero, over the element of
+    /// `role` named `name`, with `modifiers` held: Ctrl zooms what zooms, and
+    /// Shift scrolls sideways.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::click`].
+    pub fn turn_wheel(&mut self, role: Role, name: &str, notches: f64, modifiers: Modifiers) {
+        let at = self.middle_of(role, name);
+        self.turn_wheel_at(at, notches, modifiers);
+    }
+
+    /// Turns the wheel with the pointer at the place `at` of the window.
+    pub(crate) fn turn_wheel_at(&mut self, at: (f64, f64), notches: f64, modifiers: Modifiers) {
+        self.pointer(PointerKind::Move, at, modifiers);
+        let phase = ScrollPhase::Update;
+        let turn = PointerKind::Scroll { x: 0.0, y: notches, precise: false, phase };
+        self.pointer(turn, at, modifiers);
+        self.show();
+    }
+
     /// Presses the chords `keys` and lets each go, as the person does:
     /// `"Delete"`, `"Ctrl+Z"`, `"Ctrl+Shift+Up"`, `"Ctrl++"`, and a
     /// sequence of chords written with a space, `"Ctrl+K Ctrl+C"`. The

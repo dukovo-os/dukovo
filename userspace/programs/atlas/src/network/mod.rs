@@ -15,9 +15,10 @@ use std::sync::Arc;
 
 use dukui::Subscription;
 use dukui::clipboard::ClipboardData;
+use dukui::format;
 use dukui::prelude::*;
 use file_kit::drives::Room;
-use file_kit::names::{self, Name};
+use file_kit::names::Name;
 use file_kit::network::{Network, joined, words};
 use file_kit::places::{NETWORK, Where};
 use file_work::is_in;
@@ -205,7 +206,7 @@ impl Atlas {
         let name = common.places().words(path);
         let computer = common.others().place(path).map_or_default(|place| place.address.server());
         let why = match why {
-            Why::Other(said) => Text::data(&names::shown(said)),
+            Why::Other(said) => Text::data(&format::file_name(said)),
             why => words::why(why, &computer).0,
         };
         match done {

@@ -32,6 +32,20 @@ description = "Turns the pager."
 args = [{ name = "value", type = "u32" }]
 value = "value"
 
+[commands.large]
+flags = ["view"]
+description = "Shows the picture large."
+
+[commands.small]
+flags = ["view"]
+description = "Goes back from the large picture."
+
+[commands.zoom]
+flags = ["view"]
+description = "Zooms the large picture."
+args = [{ name = "value", type = "transform" }]
+value = "value"
+
 [commands.locked-open]
 description = "Shows an unavailable disclosure."
 args = [{ name = "value", type = "bool" }]

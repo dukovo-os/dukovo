@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use dukui_platform::WindowColor;
 use dukui_render::color::Color;
@@ -701,7 +702,7 @@ fn only_the_primary_button_presses_a_control() {
             x: at.x,
             y: at.y,
             modifiers: dukui_platform::Modifiers::default(),
-            time: std::time::Duration::ZERO,
+            time: Duration::ZERO,
         };
         Event::from_platform(&event, 1.0)
     };
@@ -755,7 +756,7 @@ fn space_and_enter_press_the_focused_button() {
             pressed: true,
             repeat: false,
             modifiers: Modifiers::default(),
-            time: std::time::Duration::ZERO,
+            time: Duration::ZERO,
         };
         crate::widget::Event::from_platform_key(&press, crate::widget::KeySet::default())
     };
@@ -1013,14 +1014,30 @@ fn a_ring_is_16_square() {
 }
 
 #[test]
-fn busy_ones_run_a_loop_on_the_render_thread_and_a_fraction_runs_none() {
+fn a_ring_turns_and_stands_for_a_person_who_has_less_motion() {
+    let view = col![progress::ring()];
+    let mut window = shown_in(env(), &view, 40.0, 40.0);
+    let before = pixels(&mut window, 40, 40);
+    assert_eq!(window.widgets_due(), Some(Duration::ZERO));
+    assert!(!window.tick_widgets(Duration::from_secs(1)), "it begins");
+    assert_eq!(pixels(&mut window, 40, 40), before);
+    let next = window.widgets_due().expect("it goes on");
+    assert!(next > Duration::from_secs(1) && next < Duration::from_millis(1200), "{next:?}");
+    assert!(window.tick_widgets(next));
+    assert_ne!(pixels(&mut window, 40, 40), before, "it is a step on");
+    let mut still = env();
+    still.reduce_motion = true;
+    assert_eq!(shown_in(still, &view, 40.0, 40.0).widgets_due(), None);
+    assert_eq!(shown(&col![progress(0.5)]).widgets_due(), None);
+}
+
+#[test]
+fn a_busy_bar_runs_a_loop_on_the_render_thread_and_the_others_run_none() {
     let window = shown(&col![progress(0.5), progress::busy(), progress::ring()]);
     let loops = window.loops();
-    assert_eq!(loops.len(), 2);
+    assert_eq!(loops.len(), 1);
     assert_eq!(loops[0].property, Property::X);
     assert!(loops[0].to > loops[0].from);
-    assert_eq!(loops[1].property, Property::Rotation);
-    assert!((loops[1].to - std::f64::consts::TAU).abs() < 1e-9);
     assert!(loops.iter().all(|motion| !motion.period.is_zero()));
 }
 

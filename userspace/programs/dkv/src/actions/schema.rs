@@ -322,6 +322,13 @@ fn builtin(name: &str) -> Option<Value> {
             }},
         ]}),
         "point" | "vector" => floats(&["x", "y"]),
+        "size" => floats(&["width", "height"]),
+        "rect" => {
+            let mut rect = floats(&["origin", "size"]);
+            rect["properties"]["origin"] = floats(&["x", "y"]);
+            rect["properties"]["size"] = floats(&["width", "height"]);
+            rect
+        }
         "transform" => {
             let mut transform = floats(&["offset", "scale", "rotation"]);
             transform["properties"]["offset"] = floats(&["x", "y"]);

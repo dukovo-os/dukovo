@@ -292,6 +292,14 @@ impl Made {
     }
 }
 
+/// A size of the `size` type, twice as wide as high.
+fn sides(small: u64) -> Made {
+    Made::Map(vec![
+        ("width".to_owned(), Made::F64(small as f64 * 2.0)),
+        ("height".to_owned(), Made::F64(small as f64)),
+    ])
+}
+
 /// An item's head: its major type and its count in the shortest form. No
 /// argument made here is past 64 bits.
 fn head(to: &mut Vec<u8>, major: u8, count: u128) {
@@ -440,6 +448,11 @@ impl Maker<'_> {
             "point" | "vector" => Some(Made::Map(vec![
                 ("x".to_owned(), Made::F64(small as f64)),
                 ("y".to_owned(), Made::F64(self.below(8) as f64)),
+            ])),
+            "size" => Some(sides(small)),
+            "rect" => Some(Made::Map(vec![
+                ("origin".to_owned(), self.builtin("point")?),
+                ("size".to_owned(), sides(small)),
             ])),
             "rich-text" => {
                 let word = WORDS[usize::try_from(small).ok()?];

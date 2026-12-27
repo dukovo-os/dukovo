@@ -179,7 +179,7 @@ pub struct Item {
     /// in the Trash, in a search, among the recent files and among the
     /// folders of others.
     pub key: Name,
-    /// Its name. [`names::shown`](crate::names::shown) makes it safe to
+    /// Its name. [`format::file_name`](crate::format::file_name) makes it safe to
     /// show.
     pub name: Name,
     /// What it is.

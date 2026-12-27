@@ -69,7 +69,12 @@ Use `format` and never build these strings yourself. It follows the person's set
 {{#include ../../../userspace/programs/sdk/examples/src/guides/words.rs:formats}}
 ```
 
-`format::date`, `time`, `relative` and `person_name` cover the rest.
+`format::date`, `time`, `relative`, `currency` and `person_name` cover the rest.
+
+A file has its own: `format::file_name` for a name that anybody may have given,
+which shows a box for a letter that would deceive, `format::file_size` in the
+steps the person chose, `format::when` for its date, and `format::sort_key` for
+its place in a list.
 
 ## Right to left and long words
 

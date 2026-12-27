@@ -6,13 +6,13 @@
 
 use std::sync::Arc;
 
+use dukui::format;
 use dukui::prelude::*;
 use dukui::style::Token;
 use dukui::{FileRef, FolderRequest, SelectionChange, icon};
 use file_kit::earlier::{self, Back, Past, Version, Was};
 use file_kit::kinds::Kind;
 use file_kit::list::{self, Item};
-use file_kit::names;
 use file_kit::paste::path_of;
 use file_kit::work::words;
 use file_work::ask::Doing;
@@ -165,7 +165,7 @@ impl Properties {
     fn version_line(&self, path: &str) -> Element<PropertiesCommand> {
         let Some((when, size)) = self.version_at(path) else { return Element::empty() };
         let kind = self.one().map_or("text-x-generic", |thing| thing.kind.icon());
-        let size = names::size(size, self.common.get().units());
+        let size = format::file_size(size);
         let line = row![
             sized(icon::decorative(kind), ICON),
             text(when).single_line().width(Length::Fill),

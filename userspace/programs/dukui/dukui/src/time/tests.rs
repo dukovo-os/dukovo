@@ -482,6 +482,19 @@ fn the_formats_tag_says_the_clock_the_week_and_the_order_of_a_date() {
 }
 
 #[test]
+fn the_formats_tag_says_in_what_steps_a_size_is_counted() {
+    let of = |formats: &str| {
+        settings::report(formats, ToldMeasurement::Metric, ToldTemperature::Celsius);
+        let told = settings::time_settings();
+        (told.binary_sizes(), told.date_order())
+    };
+    assert_eq!(of("en-US"), (false, None));
+    assert_eq!(of("en-US-u-hc-h12-x-kib"), (true, None));
+    assert_eq!(of("de-DE-u-hc-h23-x-dmy-kib"), (true, Some(DateOrder::Day)));
+    assert_eq!(of("de-DE-x-dmy-other"), (false, Some(DateOrder::Day)));
+}
+
+#[test]
 fn a_tag_is_its_locale_and_the_extensions_after_it() {
     for (tag, parts) in [
         ("en-US-u-hc-h12-x-ymd", ("en-US", "-u-hc-h12-x-ymd")),

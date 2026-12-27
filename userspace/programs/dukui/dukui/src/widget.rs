@@ -227,6 +227,19 @@ pub(crate) trait AnyWidget: Any {
         Focus::None
     }
 
+    /// Whether it takes the keyboard for the controls in it alone, as a job
+    /// of a `job_list` does: a finger's touch beside one of them is theirs.
+    fn leaves_touches(&self) -> bool {
+        false
+    }
+
+    /// Whether it is a stop only where nothing within it is one, as a pager
+    /// of pictures: with controls on its page the keyboard is in them, and
+    /// the keys they leave come up to it.
+    fn yields_focus(&self) -> bool {
+        false
+    }
+
     /// Whether it takes the focus that it is given by name also while it is
     /// no stop, as a list does whose rows are still to come: the keyboard is
     /// in them once they are there.

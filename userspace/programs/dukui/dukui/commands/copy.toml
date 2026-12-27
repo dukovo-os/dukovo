@@ -21,3 +21,14 @@ description = "Moves the copy back by a quarter."
 
 [commands.fail]
 description = "Ends the copy without its being done."
+
+[commands.first]
+description = "Has the copy go before the others."
+
+[commands.ask-to-stop]
+description = "Asks whether to stop the copy."
+
+[commands.more]
+description = "Shows more of the copy."
+args = [{ name = "value", type = "bool" }]
+value = "value"

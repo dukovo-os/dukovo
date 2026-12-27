@@ -26,11 +26,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use dukui::format;
 use dukui::prelude::*;
 use dukui::subscription::{self, Subscription};
 use file_kit::kinds;
 use file_kit::list::{Only, What};
-use file_kit::names::{self, Name};
+use file_kit::names::Name;
 use file_kit::places::Where;
 use file_kit::views::View;
 use file_kit::work::{Failure, Told, WithEnd};
@@ -411,6 +412,6 @@ fn of_number(number: u64) -> Option<Window<Atlas>> {
 /// (.txt)".
 fn kind_words(kind: &Kind) -> Text {
     let endings: Vec<_> = kind.endings.iter().map(|ending| format!(".{ending}")).collect();
-    let name = names::shown(&kind.name).into_owned();
+    let name = format::file_name(&kind.name).into_owned();
     t!("atlas-chooser-kind-endings", name = name, endings = endings.join(", "))
 }

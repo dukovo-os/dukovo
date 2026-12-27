@@ -13,3 +13,8 @@ description = "Takes the stars away."
 description = "Shows an unavailable rating."
 args = [{ name = "value", type = "u8" }]
 value = "value"
+
+[commands.keep]
+description = "Sets the part of the picture to keep."
+args = [{ name = "value", type = "rect" }]
+value = "value"

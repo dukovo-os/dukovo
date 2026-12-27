@@ -689,7 +689,11 @@ pub(crate) fn focusable(node: &Retained) -> Focus {
     if !node.laid.placed {
         return Focus::None;
     }
-    node.state.as_ref().map_or(Focus::None, |widget| widget.focus())
+    let Some(widget) = &node.state else { return Focus::None };
+    match widget.focus() {
+        Focus::Stop if widget.yields_focus() && !items_of(node, &[]).is_empty() => Focus::None,
+        focus => focus,
+    }
 }
 
 fn is_stop(node: &Retained) -> bool {

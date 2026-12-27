@@ -5,11 +5,11 @@
 //! They are two lines high, and the person can pull them up, which shows
 //! more facts.
 
+use dukui::format;
 use dukui::icon;
 use dukui::prelude::*;
 use dukui::{TextStyle, Weight};
 use file_kit::list::{Count, Item};
-use file_kit::names;
 use file_kit::network::words as network;
 use file_kit::order::Column;
 use file_kit::phones;
@@ -36,7 +36,7 @@ pub fn foot(atlas: &Atlas) -> Element<AtlasCommand> {
     let content = match &chosen[..] {
         [] => of_folder(atlas, pane),
         [item] => of_item(atlas, pane.list(), item),
-        several => of_several(atlas, pane, several.len()),
+        several => of_several(pane, several.len()),
     };
     let inside = content.padding(Inset::vertical(6.0).horizontal(14.0));
     ground(Ground::Foot, inside).width(Length::Fill).accessible_name(t!("atlas-details"))
@@ -102,7 +102,7 @@ fn of_item(atlas: &Atlas, list: ListId, item: &Item) -> Element<AtlasCommand> {
         .is_some_and(|list| matches!(list.place(), file_kit::places::Where::Earlier(_)));
     let may = words::may(item).filter(|_| !is_past).map(|may| (t!("atlas-you"), may));
     let on_drive = item.facts.as_ref().filter(|_| item.trashed.is_none()).and_then(|facts| {
-        let size = names::size(facts.on_drive, common.units());
+        let size = format::file_size(facts.on_drive);
         (facts.on_drive > 0).then(|| (t!("atlas-properties-on-drive"), size))
     });
     let facts = Facts {
@@ -122,13 +122,12 @@ fn counted(count: Count) -> Vec<(Text, Text)> {
     ]
 }
 
-fn of_several(atlas: &Atlas, pane: &Pane, count: usize) -> Element<AtlasCommand> {
-    let common = atlas.common.get();
+fn of_several(pane: &Pane, count: usize) -> Element<AtlasCommand> {
     let of = pane.rows().map_or_default(|rows| rows.count_of(pane.chosen().keys().iter()));
     let size = if of.whole {
-        t!("atlas-together", size = names::size(of.bytes, common.units()))
+        t!("atlas-together", size = format::file_size(of.bytes))
     } else {
-        t!("atlas-at-least", size = names::size(of.bytes, common.units()))
+        t!("atlas-at-least", size = format::file_size(of.bytes))
     };
     let facts = Facts { more: counted(of), ..Facts::default() };
     put("edit-copy", t!("atlas-chosen", count = count), size, facts)
@@ -139,18 +138,18 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let (name, icon) = name_of(pane, common.places(), atlas.now);
     if let Some(drive) = common.drive_chosen(pane) {
         let below = drive.note().unwrap_or_else(|| drive.kind());
-        let facts = Facts { first: places::facts(drive, &common), ..Facts::default() };
+        let facts = Facts { first: places::facts(drive), ..Facts::default() };
         return put(drive.icon(), drive.words(), below, facts);
     }
     if let (Where::Computer, Some(phone)) = (pane.place(), common.phone_at(pane)) {
         let icon = common.places().icon(&phone.path);
-        let free = common.room_on(&phone.path).map(|room| places::free(room, &common));
+        let free = common.room_on(&phone.path).map(places::free);
         let (name, kind) = (common.places().words(&phone.path), phones::words::kind(phone));
         let facts = Facts { first: free.into_iter().collect(), ..Facts::default() };
         return put(icon, name, kind, facts);
     }
     if let Some(place) = common.place_chosen(pane) {
-        let free = common.room_on(&place.path).map(|room| places::free(room, &common));
+        let free = common.room_on(&place.path).map(places::free);
         let address = (t!("atlas-network-address"), Text::data(&place.address.to_string()));
         let facts =
             Facts { first: free.into_iter().chain([address]).collect(), ..Facts::default() };
@@ -159,7 +158,7 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         return put(icon, name, stands, facts);
     }
     if let Some(computer) = common.computer_chosen(pane) {
-        let name = Text::data(&names::shown(&computer.name));
+        let name = Text::data(&format::file_name(&computer.name));
         return put(network::icon(computer), name, network::offers(computer), Facts::default());
     }
     let Some(rows) = pane.rows() else {
@@ -171,11 +170,8 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let count = rows.count();
     let below = t!("atlas-line", count = count.folders + count.files);
     let free = rows.room().map(|room| {
-        let free = names::size(room.free, common.units());
-        (
-            t!("atlas-free-label"),
-            t!("atlas-free", free = free, all = names::size(room.total, common.units())),
-        )
+        let free = format::file_size(room.free);
+        (t!("atlas-free-label"), t!("atlas-free", free = free, all = format::file_size(room.total)))
     });
     let plain = pane
         .path()

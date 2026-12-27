@@ -79,6 +79,8 @@ The request *destroy* ends the program's part.
 	_en-US-u-hc-h12-fw-sun_. An order of dates in digits that is not the
 	locale's own follows for private use, as Unicode has no key for it:
 	_-x-mdy_, _-x-dmy_ or _-x-ymd_ (*windowd.json*(5), *TIME AND DATES*).
+	So does _kib_, the last of all, for a person whose sizes count in steps
+	of 1,024 (_units_ in *files.json*(5)): _-x-mdy-kib_, or _-x-kib_ alone.
 
 *units*(uint, uint)
 	The measurement: 0, metric; 1, US customary; 2, UK. The

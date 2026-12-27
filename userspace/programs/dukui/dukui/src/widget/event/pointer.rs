@@ -595,11 +595,22 @@ impl PointerEvent {
 
     /// The same event with the pointer at `position`, and its samples as far
     /// from there as they were.
-    pub(crate) fn at(mut self, position: Point) -> PointerEvent {
-        let before = std::mem::replace(&mut self.position, position);
-        for sample in self.samples_mut() {
-            sample.position = position + (sample.position - before);
+    pub(crate) fn at(self, position: Point) -> PointerEvent {
+        let by = position - self.position;
+        self.placed(|point| Some(point + by))
+    }
+
+    /// The same event with the pointer and its samples where `place` has
+    /// each, and moved as far as it did there: twice as far in an element
+    /// shown at half its size.
+    pub(crate) fn placed(mut self, place: impl Fn(Point) -> Option<Point>) -> PointerEvent {
+        let moved = |to: Point, by: Vector| Some(place(to)? - place(to - by)?);
+        self.movement = moved(self.position, self.movement).unwrap_or(self.movement);
+        for sample in self.coalesced.iter_mut().chain(&mut self.predicted) {
+            sample.movement = moved(sample.position, sample.movement).unwrap_or(sample.movement);
+            sample.position = place(sample.position).unwrap_or(sample.position);
         }
+        self.position = place(self.position).unwrap_or(self.position);
         self
     }
 
@@ -822,6 +833,20 @@ mod tests {
             Point::new(4.0, 5.0),
             Duration::from_millis(3),
         )
+    }
+
+    #[test]
+    fn an_event_and_its_samples_come_in_the_points_of_a_larger_element() {
+        let went = |x, by| PointerSample::new(Point::new(x, 5.0), 3).moved(Vector::new(by, 0.0));
+        let event = mouse(PointerPhase::Move)
+            .with_movement(Vector::new(4.0, 0.0), Vector::new(4.0, 0.0))
+            .with_samples(vec![went(2.0, 2.0), went(4.0, 2.0)], Vec::new())
+            .placed(|at| Some(Point::new(at.x / 2.0 + 10.0, at.y / 2.0)));
+        assert_eq!(event.position(), Point::new(12.0, 2.5));
+        assert_eq!(event.movement(), Vector::new(2.0, 0.0));
+        let along: Vec<f64> = event.coalesced().iter().map(|sample| sample.position().x).collect();
+        assert_eq!(along, [11.0, 12.0]);
+        assert_eq!(event.coalesced()[1].movement(), Vector::new(1.0, 0.0));
     }
 
     #[test]

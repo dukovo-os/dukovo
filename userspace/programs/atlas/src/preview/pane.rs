@@ -79,10 +79,9 @@ fn within(atlas: &Atlas, list: ListId, item: &Arc<Item>, room: Size) -> Element<
     // The other of two folders side by side has a file chosen as well.
     let peek = Some(&atlas.peek)
         .filter(|peek| peek.subject().is_some_and(|subject| Arc::ptr_eq(&subject.item, item)));
-    let units = atlas.common.get().units();
     let whole = peek.and_then(|peek| {
         let text = parts::text_of::<Atlas>(peek, name.clone(), None);
-        text.or_else(|| parts::holds::<Atlas>(peek, name.clone(), atlas.now, units))
+        text.or_else(|| parts::holds::<Atlas>(peek, name.clone(), atlas.now))
     });
     let fills = whole.is_some();
     let shown = match whole {
@@ -119,10 +118,9 @@ fn picture(
 /// What is said under the name: how much a folder holds, or why nothing of
 /// the file is shown.
 fn said(atlas: &Atlas, item: &Item, peek: Option<&Peek>) -> Vec<Element<AtlasCommand>> {
-    let units = atlas.common.get().units();
     let lines = match peek.map(Peek::seen) {
         Some(Seen::Folder { .. }) => {
-            peek.map_or_else(Vec::new, |peek| parts::of_folder(peek, atlas.now, units))
+            peek.map_or_else(Vec::new, |peek| parts::of_folder(peek, atlas.now))
         }
         // A kind that has no preview has its icon and its facts, and no
         // more is to be said each time that it is chosen.

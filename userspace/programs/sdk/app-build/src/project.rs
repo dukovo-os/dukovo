@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use fluent_syntax::ast;
+use fluent_syntax::{ast, serializer};
 use manifest::bundle::launchers::MADE_ID;
 use manifest::bundle::{ICON_EXTENSIONS, VERSION};
 use serde_json::{Map, Value as Json, json};
@@ -655,6 +655,8 @@ pub struct Message {
     pub id: String,
     /// The arguments it and its attributes name.
     pub variables: BTreeSet<String>,
+    /// It with its attributes as it is written, without its comment.
+    pub written: String,
     /// The file it is in, below the app's folder.
     pub file: PathBuf,
     /// Where in the file it begins.
@@ -685,12 +687,19 @@ pub fn messages(folder: &Path) -> Result<Vec<Message>, Wrong> {
                 language: language.clone(),
                 id: message.id.name.to_string(),
                 variables,
+                written: written(message),
                 file: file.clone(),
                 at: At::of(&text, at),
             });
         }
     }
     Ok(found)
+}
+
+/// `message` with its attributes, without its comment.
+fn written(message: &ast::Message<&str>) -> String {
+    let alone = ast::Message { comment: None, ..message.clone() };
+    serializer::serialize(&ast::Resource { body: vec![ast::Entry::Message(alone)] })
 }
 
 /// The text of the Fluent file `file` of the app in `folder`, which is at

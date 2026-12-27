@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fs;
 
 use dukui::FileRef;
-use file_kit::names;
+use dukui::format;
 use file_work::{join, places, split};
 use manifest::bundle::{Manifest, from_json, full_id};
 
@@ -73,11 +73,11 @@ pub fn read(folder: &str) -> Option<Installed> {
     let everyones = split(folder)?.0 == EVERYONES;
     Some(Installed {
         id: full_id(&manifest.id.0, manifest.line.as_ref().map(|line| &*line.0)),
-        name: names::shown(&manifest.name.0).into_owned(),
+        name: format::file_name(&manifest.name.0).into_owned(),
         others: others(&manifest),
         icon: manifest.icon.as_ref().map(|icon| FileRef::at(join(folder, &icon.0))),
         version: manifest.version.0.clone(),
-        publisher: names::shown(&manifest.publisher.name.0).into_owned(),
+        publisher: format::file_name(&manifest.publisher.name.0).into_owned(),
         everyones,
         starts: starts(&manifest),
     })
@@ -91,7 +91,7 @@ fn others(manifest: &Manifest) -> Vec<String> {
     }
     let named = launchers.iter().filter_map(|launcher| launcher.name.as_ref());
     let others = named.map(|name| &*name.0).filter(|name| **name != *manifest.name.0);
-    others.map(|name| names::shown(name).into_owned()).collect()
+    others.map(|name| format::file_name(name).into_owned()).collect()
 }
 
 fn starts(manifest: &Manifest) -> Starts {

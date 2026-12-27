@@ -5,6 +5,7 @@
 
 use dukui::prelude::*;
 
+use super::scenery::hills;
 use super::{beside, shown};
 
 pub struct Containers {
@@ -13,12 +14,26 @@ pub struct Containers {
     open: bool,
     /// The page that the pane of groups has chosen.
     place: Side,
+    /// The picture that the pager shows, whether it is large, and how it is
+    /// zoomed there.
     picture: u32,
+    large: bool,
+    zoom: Transform,
+    pictures: [Image; 3],
 }
 
 impl Default for Containers {
     fn default() -> Containers {
-        Containers { tab: Side::First, path: vec![1], open: false, place: Side::First, picture: 1 }
+        Containers {
+            tab: Side::First,
+            path: vec![1],
+            open: false,
+            place: Side::First,
+            picture: 1,
+            large: false,
+            zoom: Transform::default(),
+            pictures: [0, 1, 2].map(hills),
+        }
     }
 }
 
@@ -37,6 +52,15 @@ pub enum ContainersCommand {
     /// Turns the pager.
     #[command(view)]
     Picture(u32),
+    /// Shows the picture large.
+    #[command(view)]
+    Large,
+    /// Goes back from the large picture.
+    #[command(view)]
+    Small,
+    /// Zooms the large picture.
+    #[command(view)]
+    Zoom(Transform),
     /// Shows an unavailable disclosure.
     LockedOpen(bool),
     /// Shows unavailable tabs.
@@ -60,7 +84,26 @@ pub enum Folder {
 #[allow(clippy::unused_self, reason = "an adaptive layout takes methods of this shape")]
 impl Containers {
     fn picture(&self, index: u32) -> Element<ContainersCommand> {
-        text(t!("containers-page", number = index + 1)).into_element()
+        let held = ImageSource::held(self.pictures[index as usize % 3].clone());
+        image(held, t!("containers-hills")).into_element()
+    }
+
+    fn large_picture(&self, index: u32) -> Element<ContainersCommand> {
+        zoomable(self.picture(index), &self.zoom, ContainersCommand::Zoom).into_element()
+    }
+
+    /// The pictures one at a time, or the one that shows as large as there is
+    /// room.
+    fn pictures(&self) -> Element<ContainersCommand> {
+        let row = pager(self.picture, 3, ContainersCommand::Picture, Containers::picture)
+            .dots(true)
+            .opens(ContainersCommand::Large);
+        let large = self.large.then(|| {
+            let one = ContainersCommand::Picture;
+            let pictures = pager(self.picture, 3, one, Containers::large_picture).dots(true);
+            full_view(pictures, ContainersCommand::Small).describe(t!("containers-hills"))
+        });
+        stack![row, large].height(Length::Fixed(200.0))
     }
 
     fn stacked(&self) -> Element<ContainersCommand> {
@@ -110,12 +153,7 @@ impl Component for Containers {
                     }),
                 ),
             ),
-            shown(
-                t!("caption-pager"),
-                pager(self.picture, 3, ContainersCommand::Picture, Containers::picture)
-                    .dots(true)
-                    .height(Length::Fixed(80.0)),
-            ),
+            shown(t!("caption-pager"), self.pictures(),),
             shown(
                 t!("caption-pages"),
                 pages(&self.path, ContainersCommand::Path, |_: &Containers, depth: &u32| {
@@ -217,7 +255,16 @@ impl Component for Containers {
             ContainersCommand::Path(path) => self.path = path,
             ContainersCommand::Open(open) => self.open = open,
             ContainersCommand::Place(place) => self.place = place,
-            ContainersCommand::Picture(picture) => self.picture = picture,
+            ContainersCommand::Picture(picture) => {
+                self.picture = picture;
+                self.zoom = Transform::default();
+            }
+            ContainersCommand::Large => self.large = true,
+            ContainersCommand::Small => {
+                self.large = false;
+                self.zoom = Transform::default();
+            }
+            ContainersCommand::Zoom(zoom) => self.zoom = zoom,
             ContainersCommand::Crumbs(_)
             | ContainersCommand::LockedOpen(_)
             | ContainersCommand::LockedTab(_)

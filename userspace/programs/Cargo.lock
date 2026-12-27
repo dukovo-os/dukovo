@@ -3192,8 +3192,6 @@ dependencies = [
  "finding",
  "futures-core",
  "icu_casemap",
- "icu_collator",
- "icu_locale_core",
  "icu_normalizer",
  "icu_properties",
  "launchers",
