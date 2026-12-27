@@ -366,15 +366,32 @@ impl SharedPages {
         matches!(self.charge, Charge::Mapping(_))
     }
 
-    /// The seals of the memory file whose pages these are.
+    /// The seals of the memory file whose pages these are, with the write
+    /// seal while it is on trial ([`try_write_seal`](Self::try_write_seal)).
     pub fn seals(&self) -> Seals {
-        Seals(self.seals.load(Ordering::Acquire))
+        Seals(self.seals.load(Ordering::Acquire) & !WRITE_ON_TRIAL)
     }
 
     /// Gives the memory file the seals `seals`, which its caller has
     /// checked and serialised with the file's other changes.
     pub fn set_seals(&self, seals: Seals) {
         self.seals.store(seals.bits(), Ordering::Release);
+    }
+
+    /// Adds the write seal to the memory file's `seals` on trial, while its
+    /// caller looks for mappings that may still write it: nothing can make
+    /// a new one meanwhile. [`set_seals`](Self::set_seals) keeps the seal or
+    /// takes it back.
+    pub fn try_write_seal(&self, seals: Seals) {
+        let bits = seals.union(Seals::WRITE).bits() | WRITE_ON_TRIAL;
+        self.seals.store(bits, Ordering::Release);
+    }
+
+    /// Whether nobody can write them ever again: they are a memory file's
+    /// with the write seal, and not on trial.
+    pub(super) fn never_change(&self) -> bool {
+        let seals = self.seals.load(Ordering::Acquire);
+        seals & Seals::WRITE.bits() != 0 && seals & WRITE_ON_TRIAL == 0
     }
 
     /// Whether a shared mapping of the pages may not be written: the file
@@ -703,6 +720,10 @@ const SHORT_LENDING: usize = 16;
 /// The bit of a space's count of lendings ([`SpaceObject::lend`]) that a
 /// fork waiting for them sets.
 const FORK_WAITS: u64 = 1 << 63;
+
+/// The bit of the seals of a memory file's pages that says that its write
+/// seal may yet be taken back ([`SharedPages::try_write_seal`]).
+const WRITE_ON_TRIAL: u32 = 1 << 31;
 
 /// What [`SpaceObject::pin_pages`] did.
 #[derive(Clone, Copy, PartialEq, Eq)]

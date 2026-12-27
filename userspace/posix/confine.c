@@ -515,8 +515,12 @@ static void *makes_writable_code(void *argument) {
 		void *page = map_both(PAGE);
 		if(page == MAP_FAILED)
 			break;
-		// The page is there: `confine` has not succeeded, or it missed it.
-		CHECK(!atomic_load(&closed));
+		// While the page is there, `confine` does not succeed, or it missed
+		// it. Most of the time goes by here, for it to try.
+		for(int i = 0; i < 50; i++) {
+			CHECK(!atomic_load(&closed));
+			sched_yield();
+		}
 		if(munmap(page, PAGE))
 			break;
 	}

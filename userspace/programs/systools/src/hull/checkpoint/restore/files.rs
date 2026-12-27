@@ -38,6 +38,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use radix_abi::address_space::PAGE_SIZE;
 use radix_abi::capability::Rights;
+use radix_abi::checkpoint::RegionFlags;
+use radix_abi::file::Seals;
 use radix_abi::startup::SLOT_FD_BASE;
 use radix_checkpoint::file::{FileKind, FileRecord, Phase, QueueWatch, Way};
 use radix_checkpoint::ipc::IpcRecord;
@@ -165,7 +167,9 @@ impl<'a> Files<'a> {
     }
 
     /// A memory file no process holds, which `region`, its first mapping,
-    /// maps: its pages written where the mapping has them.
+    /// maps: its pages written where the mapping has them, and sealed
+    /// against writing if it was. Its other seals bind those who open it,
+    /// which nobody can.
     fn unheld_memory_file(
         &self,
         calls: &mut dyn Calls,
@@ -190,6 +194,9 @@ impl<'a> Files<'a> {
             calls.write_file(slot, file_at, pages.as_fd(), extent)?;
         }
         calls.set_size(slot, size)?;
+        if RegionFlags(region.flags).contains(RegionFlags::SEALED) {
+            calls.seal(slot, Seals::WRITE.bits())?;
+        }
         Ok(slot)
     }
 

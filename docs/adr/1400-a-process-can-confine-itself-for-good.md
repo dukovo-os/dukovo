@@ -95,6 +95,9 @@ run later, which every dynamic linker does.
   must not. Memory files are the exception: `confine` sees them.
 - Programs that the kernel's own loader starts at boot run from frames. They
   cannot confine themselves without `keep_code`.
+- A checkpoint says of a mapping of a memory file whether the file is sealed
+  against writing, as a file that only its mappings keep has no record of its
+  own. Hull seals it again. Else the restored process could not start.
 - Spark's command line has `--jit` beside `--firewall`, for the boot test of the
   busy answer.
 - The interface is version 22.

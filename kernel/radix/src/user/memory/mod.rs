@@ -74,7 +74,6 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering
 use radix_abi::address_space::{ANONYMOUS_TOP, PAGE_SIZE};
 use radix_abi::capability::Rights as AbiRights;
 use radix_abi::errors::Kernel;
-use radix_abi::file::Seals;
 use radix_cap::CapError;
 use radix_hal::{MAX_CPUS, MapPageError, PageEdit, Smp, UserAccess, UserMode};
 use radix_ipc::range::user_pages;
@@ -740,7 +739,7 @@ impl SpaceObject {
                     // pages that it has not touched from there.
                     let file = || crate::fs::shm::pages_of(&anon.file.as_ref()?.node);
                     let sealed = match anon.shared.clone().or_else(file) {
-                        Some(pages) => pages.seals().contains(Seals::WRITE),
+                        Some(pages) => pages.never_change(),
                         None => anon.segment.is_none(),
                     };
                     (anon.access, sealed)

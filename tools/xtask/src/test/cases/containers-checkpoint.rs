@@ -4,8 +4,8 @@
 //! A container is checkpointed and restored (Phase 18 step 7c, ADRs 0952 to
 //! 0959). The disks and the Hull steps are those of the case containers-cpu,
 //! on busybox's layer, with one static Linux program of this case, the probe
-//! (`userspace/posix/linux/checkpoint-probe.c`), and one native program of
-//! the image, `checkpoint-guard`.
+//! (`userspace/posix/linux/checkpoint-probe.c`), and two native programs of
+//! the image, `checkpoint-guard` and `checkpoint-confined`.
 //!
 //! The probe makes 35 kinds of state (threads, memory of every kind, pipes,
 //! Unix and TCP and UDP sockets, event files, timers, locks, System V
@@ -27,7 +27,9 @@
 //! its limit, and memory that changes while a restore's calls fill or share
 //! it is left alone); Hull alone (checkpoint, ten seconds away, restore, the
 //! logs' words, memory within 5%, a second checkpoint and restore of the
-//! restored container, the container's end); a paused container
+//! restored container, the container's end); a native program that confined
+//! itself, checkpoint-confined, which is as confined after a restore and runs
+//! the code of its sealed memory files; a paused container
 //! that is checkpointed and left running stays paused; what is refused, each
 //! time with the container still there or not made: a lock or a TCP
 //! connection without the option that carries it, a ping socket, a hull exec
@@ -67,7 +69,7 @@ const RUN_SECONDS: u64 = 1500;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-checkpoint",
-    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 35 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; podman refuses a checkpoint while a published port's stream and a connection to the machine go through the machine's own stacks and the container runs on, podman container checkpoint and restore bring a container back after 10 s, --leave-running, --export and --import twice from one export with the image's owners on the import's files, --pre-checkpoint and --with-previous write fewer pages the second time, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
+    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 35 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; a native program that confined itself and runs code from sealed memory files is confined after a restore as before; podman refuses a checkpoint while a published port's stream and a connection to the machine go through the machine's own stacks and the container runs on, podman container checkpoint and restore bring a container back after 10 s, --leave-running, --export and --import twice from one export with the image's owners on the import's files, --pre-checkpoint and --with-previous write fewer pages the second time, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -276,6 +278,38 @@ for item in threads-exit zombie-exit sysv-undo; do
 	check "hl-$item" "^probe: PASS $item" "$out/hl.r.log"
 done
 down hl
+
+# 1b. A native program that has confined itself (ADR 1400) and runs code from
+# sealed memory files, one of which only its mapping keeps, is confined again.
+# A Dukovo program takes no seccomp filter, so the bundle asks for none, which
+# no_new_privs would.
+confined_round() {
+	run "cf-signal-$2" hull kill cf USR1
+	exits "cf-signal-$2" 0
+	waits "cf-round-$2" 30 grep "^confined: round $2:" "$1"
+	check "cf-round-$2-passed" "^confined: round $2: 0 failed\$" "$1"
+	lacks "cf-round-$2-failures" '^confined: FAIL' "$1"
+}
+fresh cf
+if bundle cf '' '' '{"destination": "/system", "type": "bind", "source": "/system", "options": ["rbind", "ro"]},'; then
+	sed -e 's|"noNewPrivileges": true|"noNewPrivileges": false|' -e 's|"sh", *$|"/system/tests/posix/checkpoint-confined"|' \
+		"$bundles/cf/config.json" > "$bundles/cf/config.edited" && mv "$bundles/cf/config.edited" "$bundles/cf/config.json"
+else
+	fail cf-bundle "no bundle"
+fi
+launch cf
+waits cf-ready 60 grep '^confined: ready$' "$out/cf.log"
+confined_round "$out/cf.log" 1
+hull_dump cf
+exits cf-checkpoint 0
+gone cf
+hull_restore cf
+exits cf-restore 0
+if running cf; then pass cf-restored-running "state says running"; else fail cf-restored-running "$(tail -n 2 "$out/cf.r.log" | tr '\n' ' ')"; fi
+run cf-status sh -c "cat /processes/$(machine_pid cf)/status"
+check cf-still-confined '^confined: yes$' "$out/cf-status.out"
+confined_round "$out/cf.r.log" 2
+down cf
 
 # 2. A paused container checkpointed with --leave-running stays paused.
 probe_bundle pz 'run /state' || fail pz-bundle "no bundle"
@@ -734,6 +768,9 @@ mod tests {
         let guard = include_str!("../../../../../userspace/posix/checkpoint-guard.c");
         assert!(SCRIPT.contains("/system/tests/posix/checkpoint-guard"));
         assert!(guard.contains("guard: every check passed") && guard.contains("guard: FAIL"));
+        let confined = include_str!("../../../../../userspace/posix/checkpoint-confined.c");
+        assert!(SCRIPT.contains("/system/tests/posix/checkpoint-confined"));
+        assert!(confined.contains("confined: ready\\n") && confined.contains("confined: round %d: %d failed"));
         for check in [
             "restore-own",
             "restore-used",
