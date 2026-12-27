@@ -64,7 +64,9 @@ fn small() -> TextStyle {
 }
 
 fn side(content: Element<AppCommand>, sides: Sides) -> Element<AppCommand> {
-    content.width(Length::Fixed(sides.width + 2.0 * AROUND)).padding(Inset::of(TOP, AROUND))
+    content
+        .width(Length::Fixed(sides.width + 2.0 * AROUND))
+        .padding(Inset::vertical(TOP).horizontal(AROUND))
 }
 
 /// The stage and its figure, whose stars light up.
@@ -89,7 +91,7 @@ pub(super) fn start(played: &Played, sides: Sides) -> Element<AppCommand> {
             text(Text::data(counts.name)).style(small()),
             scenes::figure(counts.stage, &counts.lit)
                 .height(Length::Fixed(FIGURE * sides.width / WIDE))
-                .padding(Inset::of(6.0, 8.0)),
+                .padding(Inset::vertical(6.0).horizontal(8.0)),
             text(about).style(small()),
             helped,
         ]
@@ -110,7 +112,7 @@ pub(super) fn end(counts: &Counts, sides: Sides, key: Option<Text>) -> Element<A
     let with_you = (!powers.is_empty()).then(|| {
         col![heading(t!("with-you")), col(powers).spacing(9.0)]
             .spacing(8.0)
-            .padding(Inset::of(0.0, 0.0).top(14.0))
+            .padding(Inset::default().top(14.0))
     });
     side(
         col![
@@ -216,5 +218,5 @@ pub(super) fn folded(counts: &Counts) -> Element<AppCommand> {
         .spacing(14.0)
         .line_spacing(6.0)
         .align(Align::Center)
-        .padding(Inset::of(8.0, 8.0))
+        .padding(8.0)
 }

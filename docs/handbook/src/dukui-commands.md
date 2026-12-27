@@ -37,7 +37,9 @@ message needs a `.confirm` attribute, which is the question.
 `menu_bar!` holds menus, with the File, Edit and Help menus ready made. `command_bar!` is a
 row of commands and of `submenu(..)`s, with those of `.end(..)` at its other end. Those that do
 not fit go into a More menu, the ones at the end first, unless they are `.keep_visible()`. A
-press in the bar leaves the keyboard where the person works. Of the standard commands it takes
+press in the bar leaves the keyboard where the person works. Under the pointer an entry says its
+key, its command's `.tooltip` if there is one and, while it can't run, why; the screen reader
+says the same. Of the standard commands the bar takes
 `item(Standard::Undo)` and `item(Standard::Redo)`, which are dim while there is no step. For
 another, such as Find, give the bar a command of your own that calls `cx.focus` for the control
 and then `cx.run_standard(Standard::Find)`. `.context_menu(..)` gives the menu

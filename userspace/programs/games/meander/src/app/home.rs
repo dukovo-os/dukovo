@@ -41,12 +41,15 @@ pub(super) fn page(_: &Meander) -> Element<AppCommand> {
         let width = (room.width() - 2.0 * round).min(WIDEST);
         let content = col![
             title(),
-            ways(window, width).align_self(Align::Start).padding(Inset::of(0.0, 0.0).bottom(14.0)),
+            ways(window, width).align_self(Align::Start).padding(Inset::default().bottom(14.0)),
             plates(window, width),
         ]
         .spacing(0.0)
         .width(Length::Fixed(width));
-        scroll(content).around(Inset::of(22.0, round)).align(Align::Center).id("home")
+        scroll(content)
+            .around(Inset::vertical(22.0).horizontal(round))
+            .align(Align::Center)
+            .id("home")
     });
     stack![scenes::behind(false), page].into_element()
 }
@@ -127,7 +130,7 @@ fn plates(window: &Meander, width: f64) -> Element<AppCommand> {
 /// A plate as wide as `width`.
 fn plate(content: Element<AppCommand>, width: f64) -> Element<AppCommand> {
     // A plate's own padding is 12 all round.
-    card(content.padding(Inset::of(0.0, 2.0))).over_scene().width(Length::Fixed(width))
+    card(content.padding(Inset::default().horizontal(2.0))).over_scene().width(Length::Fixed(width))
 }
 
 /// What the chosen way to play lets the person choose, and nothing else.

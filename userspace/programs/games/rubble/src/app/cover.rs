@@ -69,10 +69,10 @@ pub(super) fn field(window: &Rubble) -> Element<AppCommand> {
         over.unwrap_or_else(Element::empty)
     });
     let hint = hint(window, played).filter(|_| !played.is_covered());
-    let hint = hint.map(|hint| col![hint].padding(Inset::of(0.0, 0.0).bottom(OVER_PADDLE)));
+    let hint = hint.map(|hint| col![hint].padding(Inset::default().bottom(OVER_PADDLE)));
     let slow = (window.slow == Slow::Told && !played.is_covered()).then(slow);
     let field = field
-        .overlay(powers.padding(Inset::of(0.0, 0.0).top(above)), Anchor::TopStart)
+        .overlay(powers.padding(Inset::default().top(above)), Anchor::TopStart)
         .overlay(hint, Anchor::Bottom)
         .overlay(slow, Anchor::Top)
         .overlay(over(window, played), Anchor::Center);

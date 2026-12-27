@@ -7,7 +7,8 @@
 //! The entries are the data a menu is made of. Each shows as a flat button
 //! with the command's icon and label, in a row that is one stop of Tab's
 //! with the arrow keys moving inside it (`Toolbar` for the screen reader).
-//! A submenu shows as a flat button that opens it, and the entries of
+//! An entry's tip has its key and, while it can't run, the reason. A
+//! submenu shows as a flat button that opens it, and the entries of
 //! `.end(..)` are at the bar's other end.
 //!
 //! When the row does not fit, entries leave from its end one at a time,
@@ -45,7 +46,9 @@ use crate::command::{Commands, Route, label_message};
 use crate::controls::look::{
     LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act, two_stops,
 };
-use crate::controls::menu::{Check, Entry, Mark, MenuArg, MenuSource, Spec, bar_menu_button};
+use crate::controls::menu::{
+    Beside, Check, Entry, Mark, MenuArg, MenuSource, Placed, Spec, bar_menu_button,
+};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
 use crate::log;
@@ -316,17 +319,19 @@ impl Known {
     fn element<C>(&self) -> Element<C> {
         let bare = self.shows.bare;
         match &self.spec {
-            Spec::Command { act, label, check, .. } => {
-                let (act, label, check) = (act.clone(), label.clone(), check.clone());
-                Element::new(
-                    Kind::Widget(Rc::new(ItemKind { act, label, check, bare })),
-                    Vec::new(),
-                    false,
-                )
+            Spec::Command { act, label, check, beside, .. } => {
+                let kind = ItemKind {
+                    act: act.clone(),
+                    label: label.clone(),
+                    keys: beside.clone(),
+                    check: check.clone(),
+                    bare,
+                };
+                Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
             }
             Spec::Standard { standard, .. } => {
                 let act = Act::new(Rc::new(*standard), Route::Own);
-                let kind = ItemKind { act, label: None, check: Check::None, bare };
+                let kind = ItemKind { act, label: None, keys: None, check: Check::None, bare };
                 Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
             }
             Spec::Submenu { label, mark, .. } | Spec::Lazy { label, mark, .. } => {
@@ -858,15 +863,25 @@ fn paint_ground(cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
     painter.fill(&line, cx.color_named("command-bar.border"));
 }
 
-/// One command of the bar, drawn flat.
+/// One command of the bar, drawn flat. Its keys, and why it can't run, are
+/// in its tip (`host::tips`) and on its node.
 #[derive(Clone)]
-struct ItemKind {
+pub(crate) struct ItemKind {
     act: Act,
     /// The label the entry has in place of its command's.
     label: Option<Text>,
+    /// The keys it has in place of its command's.
+    keys: Option<Beside>,
     check: Check,
     /// Its icon stands for its label.
     bare: bool,
+}
+
+impl ItemKind {
+    /// What its tip is about.
+    pub(crate) fn placed(&self) -> Placed<'_> {
+        Placed { act: &self.act, label: self.label.as_ref(), keys: self.keys.as_ref() }
+    }
 }
 
 impl ElementKind for ItemKind {
@@ -881,6 +896,10 @@ impl ElementKind for ItemKind {
     fn standard(&self) -> Option<Standard> {
         let command: &dyn Any = self.act.command.as_any();
         command.downcast_ref().copied()
+    }
+
+    fn shows_label(&self) -> bool {
+        !self.bare
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -925,7 +944,10 @@ impl ItemWidget {
             Some(label) => env.text(label),
             None => env.label(command),
         };
-        self.shortcut = env.spoken_shortcut(command);
+        self.shortcut = match &self.kind.keys {
+            Some(keys) => keys.spoken(env),
+            None => env.spoken_shortcut(command),
+        };
         self.tooltip = env.command_attribute(command, "tooltip");
         self.shown = Shown::of(env, &self.kind.act);
         self.icon = command.attributes().icon.filter(|name| env.icons.get(name).is_some());
@@ -944,6 +966,7 @@ impl AnyWidget for ItemWidget {
             (self.words.clone(), self.shown.available, self.shown.reason.clone(), self.checked());
         let acted = !same_act(&kind.act, &self.kind.act);
         let (icon, bare) = (self.icon, self.kind.bare);
+        let shortcut = self.shortcut.clone();
         self.kind = kind.clone();
         self.read(cx.env);
         if words != self.words || icon != self.icon || bare != self.kind.bare {
@@ -952,7 +975,7 @@ impl AnyWidget for ItemWidget {
         } else if available != self.shown.available || checked != self.checked() {
             cx.repaint();
             cx.accessibility_changed();
-        } else if acted || reason != self.shown.reason {
+        } else if acted || reason != self.shown.reason || shortcut != self.shortcut {
             cx.accessibility_changed();
         }
     }

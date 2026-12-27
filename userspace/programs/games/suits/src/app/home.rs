@@ -46,12 +46,15 @@ pub(super) fn page(window: &Suits) -> Element<AppCommand> {
         let width = (room.width() - 2.0 * round).min(WIDEST);
         let content = col![
             title(),
-            ways(window, width).align_self(Align::Start).padding(Inset::of(0.0, 0.0).bottom(14.0)),
+            ways(window, width).align_self(Align::Start).padding(Inset::default().bottom(14.0)),
             plates(window, width),
         ]
         .spacing(0.0)
         .width(Length::Fixed(width));
-        scroll(content).around(Inset::of(22.0, round)).align(Align::Center).id("home")
+        scroll(content)
+            .around(Inset::vertical(22.0).horizontal(round))
+            .align(Align::Center)
+            .id("home")
     });
     let preferences = window.preferences.get();
     let wears = Wears::of(&preferences, preferences.kind);
@@ -141,7 +144,7 @@ fn plates(window: &Suits, width: f64) -> Element<AppCommand> {
 /// A plate as wide as `width`.
 fn plate(content: Element<AppCommand>, width: f64) -> Element<AppCommand> {
     // A plate's own padding is 12 all round.
-    card(content.padding(Inset::of(0.0, 2.0))).over_scene().width(Length::Fixed(width))
+    card(content.padding(Inset::default().horizontal(2.0))).over_scene().width(Length::Fixed(width))
 }
 
 /// What the chosen solitaire lets the person choose, and nothing else.
@@ -172,7 +175,7 @@ fn choices(window: &Suits) -> Element<AppCommand> {
 fn free_cell(preferences: &Preferences) -> Element<AppCommand> {
     let number = number_field(preferences.deal, PreferencesCommand::Deal);
     let deal = row![number.width(Length::Fixed(NUMBER)), button(PreferencesCommand::AnyDeal)];
-    let deal = deal.spacing(8.0).padding(Inset::of(0.0, 0.0).bottom(6.0));
+    let deal = deal.spacing(8.0).padding(Inset::default().bottom(6.0));
     let label = |words: Text| text(words).into_element();
     let cells = choice(preferences.cells, PreferencesCommand::Cells).segmented().into_element();
     grid([Length::Shrink, Length::Fill])

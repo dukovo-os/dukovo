@@ -12,9 +12,9 @@
 //! content's texts as the button's value ("Calendar, button, 10:42 AM"). The face
 //! is the spec's: at rest, under the pointer and pressed; `.primary()` is
 //! the default button; a command that `command_state` refuses is drawn
-//! dim and does nothing, and its reason is on its node. A button that is
-//! the header of something that shows and hides says which by
-//! `.expanded(open)`.
+//! dim and does nothing, and its reason is on its node and in its tip. A
+//! button that is the header of something that shows and hides says which
+//! by `.expanded(open)`.
 
 use std::any::Any;
 use std::marker::PhantomData;

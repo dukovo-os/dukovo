@@ -1080,10 +1080,10 @@ impl WindowHost {
     /// nothing else changes their answers.
     fn show_view<P: Platform>(&mut self, app: &mut Common<P>) {
         self.show_rebuilt(app);
-        // A list or a scroll `cx.reveal` and `cx.scroll_to` name may be one
-        // only the build of a deferred view after the layout makes: they
-        // wait for that layout, which this asks for.
-        if app.runtime.scrolls_asked(self.root) {
+        // What `cx.focus`, `cx.reveal` and `cx.scroll_to` name may be there
+        // only once a deferred view is built after the layout: they wait for
+        // that layout, which this asks for where the view came out the same.
+        if app.runtime.names_asked(self.root) {
             self.tree.relayout_at(&[]);
         }
         self.edit_rows(app);
@@ -1122,7 +1122,7 @@ impl WindowHost {
         let by_client = app.client_ran > had;
         let bar_changed = self.take_bar(app);
         if bar_changed && by_client {
-            self.guard.bar_changed((app.clock)());
+            self.guard.bar_changed(guard::now(app));
         }
         self.ask_for_chooser(app);
         let dock_changed = bar_changed | self.take_dialogs(app);
@@ -1142,7 +1142,7 @@ impl WindowHost {
             && let Some(view) = &self.view
         {
             let views = app.client_viewed > had;
-            self.guard.changed(&self.tree, view, views, (app.clock)());
+            self.guard.changed(&self.tree, view, views, guard::now(app));
         }
         let Some(shown) = taken.or_else(|| self.app_view()) else { return };
         let view = self.stacked(app, &shown, true);
@@ -1274,6 +1274,8 @@ impl WindowHost {
             self.focus_due.get_or_insert(false);
         }
         if let Some(first) = self.focus_due.take() {
+            #[cfg(feature = "testing")]
+            self.note_lost_focus(app);
             self.place_focus(app, first);
         }
         // Where the focus is now is what the command is about.
@@ -1285,6 +1287,18 @@ impl WindowHost {
         }
         self.picture_named(app);
         self.tell_frame(app);
+    }
+
+    /// Notes for a test the names that `cx.focus` gave and nothing shown
+    /// has, before `place_focus` takes them.
+    #[cfg(feature = "testing")]
+    fn note_lost_focus<P: Platform>(&self, app: &mut Common<P>) {
+        let Some(view) = &self.view else { return };
+        for (instance, name) in app.runtime.focus_asks(self.root) {
+            if keys::named_path(view, self.root, instance, &name, &mut Vec::new()).is_none() {
+                app.runtime.note_lost_focus(instance, &name);
+            }
+        }
     }
 
     /// The window's size in device pixels, if a frame of it can be drawn:
@@ -1412,9 +1426,8 @@ impl WindowHost {
         frame.marks = marked && !damaged.window();
         self.resized = false;
         if self.drawn.is_none() {
-            let now = (app.clock)();
-            self.drawn = Some(now);
-            self.guard.first_drawn(now);
+            self.drawn = Some((app.clock)());
+            self.guard.first_drawn(guard::now(app));
         }
         #[cfg(feature = "testing")]
         self.handing(self.id, &frame);

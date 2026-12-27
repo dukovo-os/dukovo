@@ -633,6 +633,10 @@ macro_rules! shared_calls {
             /// from it, or from anything the output converts into with
             /// `Into`, as a `Carried<T>` field takes a `T`. The future
             /// is `Send + 'static`: what it uses moves into it.
+            ///
+            /// The task is canceled when the component or model that spawned
+            /// it ends and when the app quits, unless it has
+            /// [`latest`](crate::Spawning::latest).
             pub fn spawn<F, V>(
                 &mut self,
                 future: F,
@@ -692,6 +696,11 @@ macro_rules! shared_calls {
             /// call that blocks, a library doing its own input and
             /// output), on the app's blocking pool, and sends its output
             /// back as [`spawn`](Self::spawn) does.
+            ///
+            /// An app that quits waits only for tasks with
+            /// [`latest`](crate::Spawning::latest), so what must not be
+            /// lost, such as a file that `work` writes, has it:
+            /// `cx.spawn_blocking(work, make).latest("save")`.
             pub fn spawn_blocking<W, O, V>(
                 &mut self,
                 work: W,
@@ -1129,7 +1138,9 @@ impl<T: Component> Cx<T> {
     }
 
     /// Moves the keyboard focus to the element named `name` with `.id`,
-    /// in the rebuilt view.
+    /// in the rebuilt view of this component. A part names its own: send it
+    /// a command that calls this. A name that nothing has leaves the focus
+    /// where it is, and fails a test.
     pub fn focus<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {
         self.core.ui.push(UiCall::Focus(ElementKey::new(name)));
     }

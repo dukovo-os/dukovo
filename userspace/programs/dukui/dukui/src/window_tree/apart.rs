@@ -176,7 +176,7 @@ fn side_by_side(nodes: &[&Retained]) -> bool {
 fn written(env: &Env, node: &Retained) -> access::Node {
     let mut written = access::Node::default();
     if let Some(widget) = &node.state {
-        let cx = AccessCx { bounds: node.content, keymap: env.keymap.clone() };
+        let cx = AccessCx { bounds: node.content, keymap: env.keymap.clone(), menu: false };
         widget.accessibility(&cx, &mut written);
     }
     if let Some(name) = &node.modifiers.accessible_name {

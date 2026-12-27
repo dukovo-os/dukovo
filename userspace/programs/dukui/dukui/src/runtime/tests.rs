@@ -1050,8 +1050,15 @@ fn a_model_command_with_nowhere_to_go_is_a_bug() {
 }
 
 #[test]
-#[should_panic(expected = "the app has no model of type")]
+#[should_panic(expected = "add `.model(..)` or `.model_with(..)` for it")]
 fn an_app_without_the_model_says_what_to_add() {
+    let _runtime = Runtime::for_test(NOW);
+    let _ = Shared::<Library>::of_app();
+}
+
+#[test]
+#[should_panic(expected = "give it with `.model_with(|| ..)`")]
+fn a_model_asked_for_before_the_app_runs_says_how_to_hold_one() {
     let _ = Shared::<Library>::of_app();
 }
 

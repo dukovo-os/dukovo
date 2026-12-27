@@ -110,7 +110,7 @@ impl Editor {
                 .content(text(t!("text-new-lines", count = unseen)).single_line())
                 .accessible_name(t!("text-new-lines", count = unseen))
         });
-        let over = col![spacer(), button].align(Align::Center).padding(Inset::of(8.0, 8.0));
+        let over = col![spacer(), button].align(Align::Center).padding(8.0);
         stack![editor, over].height(Length::Fill)
     }
 }

@@ -223,7 +223,7 @@ impl<C> Plate<C> {
         }
         parts.extend(under.map(|under| top(under, spaces.under)));
         let (across, along) = spaces.around;
-        let content = column(parts).padding(Inset::of(across, along));
+        let content = column(parts).padding(Inset::vertical(across).horizontal(along));
         let content = if large { content.width(Length::Fill) } else { content };
         let plate = card(content).over_scene().accessible_name(name).made(made);
         if large { plate.control_size(ControlSize::Scene) } else { plate }
@@ -240,7 +240,7 @@ impl<C> IntoElement<C> for Plate<C> {
         let (widest, large) = (self.widest, self.large);
         let (across, along) = FROM_EDGE;
         layout(AtMost { widest, fills: large }, [self.card().key("plate")])
-            .padding(Inset::of(across, along))
+            .padding(Inset::vertical(across).horizontal(along))
     }
 }
 

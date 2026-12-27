@@ -720,6 +720,7 @@ dependencies = [
  "peniko",
  "png",
  "resvg",
+ "serde",
  "skrifa 0.50.0",
  "tiff",
  "usvg",

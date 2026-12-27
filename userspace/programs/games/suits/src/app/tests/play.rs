@@ -285,6 +285,32 @@ fn a_card_laid_where_it_can_not_lie_goes_back_and_the_strip_says_why() {
     assert_eq!(sitting.app.announcements().len(), said);
 }
 
+/// The keys that `games-play` presses in a boot: a new deal can be played at
+/// once, from the stock at the left end of the row.
+#[test]
+fn a_new_deal_is_played_with_home_and_space() {
+    let mut app = app();
+    app.press("Enter");
+    for _ in 0..50 {
+        if status(&mut app).page == "table" {
+            break;
+        }
+        app.advance(Duration::from_millis(200));
+        app.settle();
+    }
+    app.advance(Duration::from_secs(3));
+    app.press_code(KeyCode::Home);
+    let said = app.announcements().last().cloned().expect("it says where the ring is");
+    assert!(said.text.to_lowercase().contains("stock"), "{said:?}");
+    app.press("Space");
+    assert_eq!(status(&mut app).moves, 1);
+    app.press("Escape");
+    assert_eq!(status(&mut app).page, "home");
+    app.press("Enter");
+    let stands = status(&mut app);
+    assert_eq!((stands.page.as_str(), stands.moves), ("table", 1), "it goes on");
+}
+
 #[test]
 fn escape_puts_back_what_the_pointer_or_the_keyboard_holds() {
     let mut sitting = Sitting::new(samples::FREE_CELL, 40_128);

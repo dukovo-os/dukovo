@@ -334,6 +334,9 @@ fn a_new_game_starts_here_where_the_other_window_has_one() {
     app.expect(Role::Heading, "This game goes on in another window");
     assert_eq!(status(&mut app).page, "home", "none starts under the plate");
     app.click(Role::Button, "New game here");
+    // The other window is asked once the files were looked at, and only then
+    // does this one look again each second.
+    app.settle();
     other.let_go();
     app.advance(Duration::from_millis(1_100));
     app.settle();

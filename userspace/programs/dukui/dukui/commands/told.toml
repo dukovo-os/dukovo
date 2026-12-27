@@ -1,8 +1,0 @@
-format = 1
-prefix = "told"
-
-[internal.stepped]
-args = [{ name = "millis", type = "u64" }, { name = "held", type = "u64" }]
-
-[internal.at]
-args = [{ name = "millis", type = "u64" }]

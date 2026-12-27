@@ -135,12 +135,21 @@ impl<T: Model> Shared<T> {
     /// # Panics
     ///
     /// If the app made none, or outside a running app: the message names
-    /// the type and the call to add to `main`.
+    /// the type and the call to add to `main`. A model that holds another is
+    /// made while the app runs, so `main` gives it with
+    /// [`App::model_with`](crate::App::model_with).
     #[must_use]
     pub fn of_app() -> Shared<T> {
         let Some(cell) = context::app_model(TypeId::of::<T>())
             .and_then(|cell| cell.downcast::<ModelCell<T>>().ok())
         else {
+            assert!(
+                context::is_running(),
+                "the app has no model of type {} yet, as it does not run. A model that holds \
+                 another one is not made for `.model(..)`: give it with `.model_with(|| ..)`, \
+                 after the one it holds, which makes it once the app runs",
+                std::any::type_name::<T>()
+            );
             panic!(
                 "the app has no model of type {0}: add `.model(..)` or `.model_with(..)` for it to `App::new` \
                  in main, or hand the component a `Shared<{0}>` made with `Shared::new`",

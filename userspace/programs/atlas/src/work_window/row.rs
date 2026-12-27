@@ -46,7 +46,8 @@ impl WorkWindow {
                 .spacing(Space::Tight),
             under(row, note, &common),
         ];
-        let content = content.spacing(Space::Related).padding(Inset::of(10.0, 14.0));
+        let content =
+            content.spacing(Space::Related).padding(Inset::vertical(10.0).horizontal(14.0));
         let content = col![content, separator_line()].spacing(0.0);
         Block::holding(job, doing, content)
     }

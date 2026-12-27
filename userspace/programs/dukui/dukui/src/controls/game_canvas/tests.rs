@@ -260,6 +260,52 @@ fn a_dialog_or_another_window_takes_the_focus_and_the_keys_held() {
     assert_eq!(heard_in(&mut app), ["Gained", "KeyD Down", "KeyD Up"]);
 }
 
+/// A game that its loop pauses by P or by Escape, on a page that hears P as
+/// well and goes on from the pause.
+struct Pausing {
+    paused: bool,
+    keys: GameKeys<()>,
+}
+
+impl Component for Pausing {
+    type Command = Arena;
+
+    fn view(&self) -> Element<Arena> {
+        let round = Round { playing: !self.paused, moves: false };
+        let game = game_canvas::<Walk>(round).describe(Text::verbatim("The field"));
+        let game = game.keys(KeyCapture::All).initial_focus();
+        let waits = plate(Text::verbatim("The game waits")).button(button(Arena::Resume));
+        let waits = self.paused.then(|| cover(waits));
+        let state = text(Text::verbatim(if self.paused { "Paused" } else { "Going" }));
+        col![state, game.overlay(waits, Anchor::Center)].on_key_of(&self.keys, (), Arena::Resume)
+    }
+
+    fn run(&mut self, command: Arena, _: &mut Cx<Pausing>) {
+        match command {
+            Arena::Pause => self.paused = true,
+            Arena::Resume => self.paused = false,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_key_held_as_the_loop_pauses_does_not_go_on_from_the_pause() {
+    let keys = GameKeys::new([((), [KeyCode::KeyP])]);
+    let mut app = TestApp::showing(Pausing { paused: false, keys });
+    app.settle();
+    app.hold_code(KeyCode::KeyP);
+    app.settle();
+    app.expect(Role::Label, "Paused");
+    app.repeat_code(KeyCode::KeyP);
+    app.settle();
+    app.expect(Role::Label, "Paused");
+    app.release_code(KeyCode::KeyP);
+    app.press_code(KeyCode::KeyP);
+    app.settle();
+    app.expect(Role::Label, "Going");
+}
+
 #[test]
 fn a_window_server_that_ends_takes_the_focus_and_the_keys_held() {
     let mut app = field(KeyCapture::All, false);

@@ -21,8 +21,8 @@ use crate::image::{ImageFailure, ImageSource, retry_button};
 use crate::testing::{TestApp, Variants};
 use crate::widget::Edge;
 use crate::{
-    Attributes, Commands, Component, Cx, Element, IntoElement, SetsValue, Text, button, col, image,
-    meter, popover_button, text,
+    Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, SetsValue, Text,
+    button, col, command_bar, image, menu, meter, popover_button, text,
 };
 
 thread_local! {
@@ -207,6 +207,81 @@ fn a_label_shows_as_a_tooltip_only_where_the_button_does_not_show_it() {
         app.advance(MS(600));
         assert_eq!(app.surfaces().len(), usize::from(icon_only));
     }
+}
+
+/// A bar of commands and a button, of which Save and Export can't run.
+struct Bar;
+
+impl Component for Bar {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        col![
+            command_bar![
+                menu::item(Act::Save),
+                menu::radio_items_of(1, [(1, Text::verbatim("Write it down"))], |_| Act::Write)
+                    .keys("F2"),
+                menu::item(Act::Menu(true)),
+            ],
+            button(Act::Export),
+        ]
+        .into_element()
+    }
+
+    fn command_state(&self, command: &Act) -> CommandState {
+        match command {
+            Act::Save | Act::Export => {
+                CommandState::unavailable(Text::verbatim("Nothing has changed"))
+            }
+            _ => CommandState::available(),
+        }
+    }
+
+    fn run(&mut self, _command: Act, _cx: &mut Cx<Bar>) {}
+}
+
+/// The keys the reader says of the element of `role` called `name`.
+fn keys_read(app: &mut TestApp, role: Role, name: &str) -> String {
+    let id = app.find(role, name).id();
+    app.tree().node(id).expect("the element is read").hint.clone()
+}
+
+/// The bar's window, with the pointer resting on the element of `role`
+/// called `name`.
+fn resting_on(role: Role, name: &str) -> TestApp {
+    let mut app = TestApp::showing(Bar);
+    app.resize(520, 200);
+    app.hover(role, name);
+    app.advance(MS(800));
+    app
+}
+
+#[test]
+fn an_entry_of_a_bar_says_its_key_and_why_it_can_not_run() {
+    let mut app = resting_on(Role::Button, "Save");
+    app.expect(Role::Label, "Save (Ctrl+S)");
+    app.expect(Role::Label, "Nothing has changed");
+    assert_eq!(app.find(Role::Button, "Save").reason(), "Nothing has changed");
+    assert_eq!(keys_read(&mut app, Role::Button, "Save"), "Control+S");
+}
+
+#[test]
+fn an_entry_says_the_keys_and_the_label_that_the_view_gave_it() {
+    let mut app = resting_on(Role::ToggleButton, "Write it down");
+    app.expect(Role::Label, "Write it down (F2)");
+    assert_eq!(keys_read(&mut app, Role::ToggleButton, "Write it down"), "F2");
+}
+
+#[test]
+fn an_entry_with_no_more_to_say_than_its_label_has_no_tooltip() {
+    assert!(resting_on(Role::Button, "Share").surfaces().is_empty());
+}
+
+#[test]
+fn a_button_that_can_not_run_says_why_under_the_pointer() {
+    let mut app = resting_on(Role::Button, "Export");
+    app.expect(Role::Label, "Export the notes as a file");
+    app.expect(Role::Label, "Nothing has changed");
 }
 
 #[test]
@@ -596,6 +671,11 @@ fn golden(name: &str, window: Window, hover: Option<(Role, &str)>) {
 #[test]
 fn golden_images_of_a_tooltip() {
     golden("tooltip", Window::new(), Some((Role::Button, "Save")));
+}
+
+#[test]
+fn golden_images_of_the_tooltip_of_an_entry_that_can_not_run() {
+    resting_on(Role::Button, "Save").snapshot_in("tooltip-reason", Variants::ALL);
 }
 
 #[test]

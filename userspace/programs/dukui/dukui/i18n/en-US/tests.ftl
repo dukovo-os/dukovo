@@ -83,3 +83,10 @@ write-window-another = Another
 # A command whose words say which lid it is about.
 lidded-close = Close: { $value }
     .title = Close
+
+# A part that offers the commands of the window that holds it
+# (src/part/holder_tests.rs).
+office-tidy = Tidy
+office-lock = Lock
+drawer-pull = Pull
+casket-lift = Lift

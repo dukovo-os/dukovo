@@ -37,8 +37,11 @@ impl Editor {
         self.place = self.file.as_ref().map(FileRef::place);
         self.tell(cx);
         self.look_anew(cx);
-        // The window was there before its document was read.
-        cx.focus(TEXT);
+        // The window was there before its document was read. A page that asks
+        // which part to read stands without a text.
+        if self.has_text() {
+            cx.focus(TEXT);
+        }
     }
 
     /// Opens what was open when the editor was closed, in the first window
@@ -84,7 +87,7 @@ impl Editor {
             self.by_client = None;
             self.look_anew(cx);
         }
-        if was_reading {
+        if was_reading && self.has_text() {
             cx.focus(TEXT);
             if self.part() == Part::End {
                 self.follow(true, cx);

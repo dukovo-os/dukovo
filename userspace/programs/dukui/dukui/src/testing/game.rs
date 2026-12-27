@@ -33,23 +33,29 @@ impl TestApp {
     /// Presses the key at `code` and lets it go, as a game's player does,
     /// and shows what came of it.
     pub fn press_code(&mut self, code: KeyCode) {
-        self.send_code(code, &[true, false]);
+        self.send_code(code, &[true, false], false);
     }
 
     /// Presses the key at `code` and holds it until
     /// [`TestApp::release_code`].
     pub fn hold_code(&mut self, code: KeyCode) {
-        self.send_code(code, &[true]);
+        self.send_code(code, &[true], false);
+    }
+
+    /// Has the key at `code`, which [`TestApp::hold_code`] holds, repeat once.
+    #[cfg(test)]
+    pub(crate) fn repeat_code(&mut self, code: KeyCode) {
+        self.send_code(code, &[true], true);
     }
 
     /// Lets go of the key at `code`, which [`TestApp::hold_code`] holds.
     pub fn release_code(&mut self, code: KeyCode) {
-        self.send_code(code, &[false]);
+        self.send_code(code, &[false], false);
     }
 
     /// Has the platform say that the key at `code` went down (`true`) or up,
-    /// as `presses` has it, while the keys held before stay so.
-    fn send_code(&mut self, code: KeyCode, presses: &[bool]) {
+    /// as `presses` has it, or repeats, while the keys held before stay so.
+    fn send_code(&mut self, code: KeyCode, presses: &[bool], repeat: bool) {
         self.start();
         let time = self.input_time();
         let key = key_at(code, self.layout);
@@ -57,7 +63,7 @@ impl TestApp {
         let window = engine.window();
         let modifiers = held_by(engine.host.shown().keys_down());
         for &pressed in presses {
-            let event = KeyEvent { window, modifiers, time, pressed, ..key.clone() };
+            let event = KeyEvent { window, modifiers, time, pressed, repeat, ..key.clone() };
             engine.host.platform_mut().push(Event::Key(event));
         }
         self.show();

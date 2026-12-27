@@ -249,6 +249,16 @@ pub struct CanvasNode<C> {
     _commands: PhantomData<fn() -> C>,
 }
 
+/// What a part's node has from where its canvas is.
+#[derive(Clone, Copy, PartialEq)]
+struct Around {
+    /// The canvas's corner in the window.
+    origin: Point,
+    /// Whether a context menu is around the canvas, which opens at the part
+    /// that the reader asks for it on.
+    menu: bool,
+}
+
 /// A canvas's part as the widget keeps it.
 #[derive(Clone)]
 struct Part {
@@ -265,9 +275,9 @@ struct Part {
     /// The command each action the part offers sends.
     actions: Vec<(Action, Act)>,
     children: Vec<Part>,
-    /// Its node as it was last written, with the canvas's corner in the
-    /// window then: the same one is given while nothing of it changes.
-    written: RefCell<Option<(Point, Rc<access::Node>)>>,
+    /// Its node as it was last written, with where the canvas was then: the
+    /// same one is given while nothing of it changes.
+    written: RefCell<Option<(Around, Rc<access::Node>)>>,
 }
 
 impl<C> Clone for CanvasNode<C> {
@@ -361,7 +371,10 @@ impl<C> CanvasNode<C> {
     }
 
     /// The commands the reader's actions on it send, one for each action
-    /// (`Action::Increment` and the rest).
+    /// (`Action::Increment` and the rest). Where a `.context_menu(..)` is
+    /// round the canvas, the reader is offered `Action::ShowMenu` without
+    /// one, which opens that menu for the part; a command given here for it
+    /// is sent in its place.
     #[must_use]
     pub fn actions<G: Commands>(
         mut self,
@@ -447,20 +460,19 @@ impl Part {
         });
     }
 
-    /// Writes the part's node and its children's under it into `parent`:
-    /// `origin` is the canvas's top-left corner in the window.
-    fn describe(&self, origin: Point, parent: &mut access::Node) {
-        let place =
-            Rect::new(origin + Vector::new(self.rect.left(), self.rect.top()), self.rect.size);
+    /// Writes the part's node and its children's under it into `parent`.
+    fn describe(&self, around: Around, parent: &mut access::Node) {
+        let corner = around.origin + Vector::new(self.rect.left(), self.rect.top());
+        let place = Rect::new(corner, self.rect.size);
         let mut written = self.written.borrow_mut();
-        let kept = written.take().filter(|(corner, _)| *corner == origin);
+        let kept = written.take().filter(|(was, _)| *was == around);
         let (_, node) =
-            written.insert(kept.unwrap_or_else(|| (origin, Rc::new(self.node(origin)))));
+            written.insert(kept.unwrap_or_else(|| (around, Rc::new(self.node(around)))));
         parent.add_kept_part(self.id, place, Rc::clone(node));
     }
 
     /// The part's node, with its children's under it.
-    fn node(&self, origin: Point) -> access::Node {
+    fn node(&self, around: Around) -> access::Node {
         let mut node = access::Node::default();
         node.set_role(self.role);
         if let Some(name) = &self.name {
@@ -478,10 +490,21 @@ impl Part {
         for (action, _) in &self.actions {
             node.add_action(action.clone());
         }
+        if around.menu {
+            node.add_action(Action::ShowMenu);
+        }
         for child in &self.children {
-            child.describe(origin, &mut node);
+            child.describe(around, &mut node);
         }
         node
+    }
+
+    /// The part among `parts` and their children that the keyboard is on.
+    fn focused(parts: &[Part]) -> Option<&Part> {
+        parts.iter().find_map(|part| {
+            let is_focused = part.states.contains(&State::Focused);
+            Part::focused(&part.children).or(is_focused.then_some(part))
+        })
     }
 
     /// The part named `id` among `parts` and their children.
@@ -963,6 +986,15 @@ impl AnyWidget for CanvasWidget {
         }
     }
 
+    fn part_place(&self, key: Option<u64>) -> Option<Rect> {
+        let nodes = self.parts.nodes.as_ref()?;
+        let part = match key {
+            Some(key) => Part::find(nodes, key),
+            None => Part::focused(nodes),
+        };
+        part.map(|part| part.rect)
+    }
+
     fn accessibility(&self, cx: &AccessCx, node: &mut access::Node) {
         match (&self.parts.nodes, &self.parts.describe) {
             (Some(nodes), described) => {
@@ -970,8 +1002,9 @@ impl AnyWidget for CanvasWidget {
                 if let Some(described) = described {
                     node.set_name(described.clone());
                 }
+                let around = Around { origin: cx.bounds().origin, menu: cx.menu };
                 for part in &**nodes {
-                    part.describe(cx.bounds().origin, node);
+                    part.describe(around, node);
                 }
             }
             (None, Some(described)) => {

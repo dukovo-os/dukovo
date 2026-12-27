@@ -49,7 +49,7 @@ const WHO_MOST: u64 = 64;
 #[derive(Debug)]
 #[must_use = "the turn is let go of when it is dropped"]
 pub struct Turn {
-    // Closing the file frees the lock.
+    // Closing the file frees the lock, in whatever way the program ends.
     lock: File,
     asked: PathBuf,
 }
@@ -114,6 +114,9 @@ impl Turn {
     /// Lets go of the turn and answers the request for it. Everything is to
     /// be on the disk by then: in a window `cx.let_go` waits for that.
     pub fn let_go(self) {
+        // Closed alone, the file stays locked for as long as a program that
+        // another thread starts at this moment has a copy of it.
+        let _ = self.lock.unlock();
         drop(self.lock);
         remove(&self.asked);
     }
@@ -171,6 +174,15 @@ mod tests {
     fn a_turn_that_is_dropped_is_let_go_of() {
         let folder = Folder::new();
         drop(Turn::take(&folder.0, "window").unwrap());
+        assert!(Turn::take(&folder.0, "terminal").is_ok());
+    }
+
+    #[test]
+    fn a_turn_is_let_go_of_at_once_while_a_program_being_started_has_a_copy() {
+        let folder = Folder::new();
+        let window = Turn::take(&folder.0, "window").unwrap();
+        let _copy = window.lock.try_clone().unwrap();
+        window.let_go();
         assert!(Turn::take(&folder.0, "terminal").is_ok());
     }
 

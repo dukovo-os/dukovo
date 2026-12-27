@@ -78,6 +78,12 @@ impl Backdrop {
     fn is_made(&self) -> bool {
         self.made.load(Ordering::Acquire)
     }
+
+    /// Its pixels, which the drawing under way shows.
+    fn show(&mut self) -> Sprite {
+        self.shown = true;
+        self.sprite.clone()
+    }
 }
 
 /// Tells that a backdrop is made when it is dropped, also by a panic: what is
@@ -96,6 +102,9 @@ impl Backdrops {
     /// until then, and the view has to be drawn again as long as one
     /// [`is_making`](Backdrops::is_making). A view's first backdrop, and one
     /// of another size, is drawn at once as without this.
+    ///
+    /// One is made at a time for a view: of a key that changes in every frame
+    /// each shows that is there by then, and those between are never drawn.
     pub fn made_aside(&mut self, run: fn(Box<dyn FnOnce() + Send>)) {
         self.aside = Some(Aside(run));
     }
@@ -106,9 +115,10 @@ impl Backdrops {
         self.kept.iter().any(|kept| kept.shown && !kept.is_made())
     }
 
-    /// Begins another drawing, and drops what the last one did not show.
+    /// Begins another drawing, and drops what the last one did not show, but
+    /// for what is still being made: asked for again it is not begun anew.
     pub(crate) fn begin(&mut self) {
-        self.kept.retain_mut(|backdrop| std::mem::take(&mut backdrop.shown));
+        self.kept.retain_mut(|kept| std::mem::take(&mut kept.shown) || !kept.is_made());
     }
 
     /// The backdrop of `key` for `view` at `scale`, which `draw` draws in the
@@ -124,22 +134,26 @@ impl Backdrops {
         let key = hasher.finish();
         let fits =
             |kept: &Backdrop| kept.view == view && kept.sprite.scale().to_bits() == scale.to_bits();
-        let kept = self.kept.iter().position(|kept| kept.key == key && fits(kept));
-        if let Some(at) = kept {
-            self.kept[at].shown = true;
-            if self.kept[at].is_made() {
-                return self.kept[at].sprite.clone();
-            }
-            if let Some(last) = self.kept.iter_mut().find(|kept| fits(kept) && kept.is_made()) {
-                last.shown = true;
-                return last.sprite.clone();
-            }
-            return self.kept[at].sprite.clone();
+        // Looked for before the others, as another thread may finish it at any
+        // moment: where this finds none, all that are kept are made.
+        let making = self.kept.iter().position(|kept| fits(kept) && !kept.is_made());
+        let asked = self.kept.iter().position(|kept| kept.key == key && fits(kept));
+        if let Some(at) = asked
+            && self.kept[at].is_made()
+        {
+            return self.kept[at].show();
+        }
+        let last = self.kept.iter().rposition(|kept| fits(kept) && kept.is_made());
+        if let Some(making) = making
+            && let Some(at) = last.or(asked)
+        {
+            // Until it is there, the view is drawn again.
+            self.kept[making].shown = true;
+            return self.kept[at].show();
         }
         let to_box = Transform::translate(Vector::new(-view.origin.x, -view.origin.y));
         let sprite = Sprite::draw(view.size, scale, |painter| painter.transform(to_box, draw));
         let made = Arc::new(AtomicBool::new(true));
-        let last = self.kept.iter_mut().find(|kept| fits(kept) && kept.is_made());
         let shown = match (self.aside, last) {
             (Some(Aside(run)), Some(last)) => {
                 made.store(false, Ordering::Relaxed);
@@ -148,8 +162,7 @@ impl Backdrops {
                     own.make(0, &Renderer::new(), &CallingThread);
                     drop(made);
                 }));
-                last.shown = true;
-                last.sprite.clone()
+                self.kept[last].show()
             }
             _ => sprite.clone(),
         };
@@ -232,6 +245,29 @@ mod tests {
         assert!(shows(&mut backdrops, "dusk", wide).is(&night) && backdrops.is_making());
         WAITS.lock().unwrap().clear();
         assert!(!shows(&mut backdrops, "dusk", wide).is(&night) && !backdrops.is_making());
+    }
+
+    #[test]
+    fn of_a_key_that_changes_in_every_frame_one_is_made_at_a_time_and_shows() {
+        static WAITS: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
+        let mut backdrops = Backdrops::default();
+        backdrops.made_aside(|work| WAITS.lock().unwrap().push(work));
+        let view = Rect::new(Point::new(0.0, 0.0), Size::new(60.0, 40.0));
+        let mut shown: Vec<Sprite> = Vec::new();
+        for frame in 0..30_u32 {
+            backdrops.begin();
+            let sky = backdrops.show(frame, (view, 1.0), sky);
+            if shown.last().is_none_or(|last| !last.is(&sky)) {
+                shown.push(sky);
+            }
+            // Each takes as long as a few frames.
+            let mut waits = WAITS.lock().unwrap();
+            assert!(waits.len() <= 1, "{} are made at once", waits.len());
+            if frame % 5 == 4 {
+                waits.drain(..).for_each(|work| work());
+            }
+        }
+        assert!(shown.len() > 3, "the view is at its first {} skies", shown.len());
     }
 
     #[test]

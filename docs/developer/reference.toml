@@ -131,6 +131,8 @@ from = [
     "dukui/dukui/src/restore.rs",
     "dukui/dukui/src/shows.rs",
     "dukui/dukui/src/stored.rs",
+    "dukui/dukui/src/stored/",
+    "dukui/dukui/src/app/",
 ]
 also = ["Stored", "Settings", "library", "allow"]
 
@@ -154,6 +156,13 @@ title = "What is kept between two runs"
 names = [
     "Stored", "Settings", "StoredFile", "StoredStatus", "stored_status", "Restore",
     "data_folder", "cache_folder",
+]
+
+[[group.topic]]
+title = "Kept files that an app reads and writes itself"
+names = [
+    "Folder", "SetAside", "read", "stored::Found", "stored::write", "Turn", "NoTurn",
+    "data_folder_of",
 ]
 
 [[group.topic]]
@@ -502,6 +511,41 @@ title = "Drawing with the graphics card"
 names = ["Vulkan", "FrameImage"]
 
 [[group]]
+title = "Games"
+at = "games"
+words = "A loop of your own on a thread of its own, what it draws and hears, and the parts that keep a game the same on every computer."
+from = [
+    "dukui/dukui/src/game.rs",
+    "dukui/dukui/src/game/",
+    "dukui/dukui/src/game_keys.rs",
+    "dukui/dukui/src/random.rs",
+    "dukui/dukui/src/controls/game_canvas",
+    "dukui/dukui/src/controls/key_field",
+    "dukui/dukui/src/testing/game/",
+    "dukui/dukui-render/src/sprite.rs",
+]
+
+[[group.topic]]
+title = "The loop"
+names = ["game_canvas", "CanvasContent", "RenderFrame", "Next", "Redraw", "GameTheme"]
+
+[[group.topic]]
+title = "Time and chance"
+names = ["FixedStep", "Steps", "gpu::Step", "Random"]
+
+[[group.topic]]
+title = "What the person does"
+names = ["FrameInput", "InputEvent", "KeyCapture", "PointerLock", "GameKeys", "key_field"]
+
+[[group.topic]]
+title = "What moves on the picture"
+names = ["Sprite", "Pose"]
+
+[[group.topic]]
+title = "Testing a loop"
+names = ["TestFrame", "FrameReport", "FrameCost", "FrameCosts"]
+
+[[group]]
 title = "Printing"
 at = "printing"
 words = "Pages that a person prints or saves as a PDF, from a document, a table, a picture, a view or a job of your own."
@@ -543,6 +587,7 @@ title = "Keys, pointers and touch"
 at = "input"
 words = "What a person does with a keyboard, a mouse, a pen, a touch screen and a pad, for a widget that no command covers."
 from = [
+    "dukui/dukui/src/gesture.rs",
     "dukui/dukui/src/keys/",
     "dukui/dukui/src/widget",
     "dukui/dukui-platform/",
@@ -558,6 +603,10 @@ names = [
     "PointerEvent", "PointerPhase", "PointerKind", "PointerButton", "PointerButtons",
     "PointerSample", "PointerId", "CursorShape",
 ]
+
+[[group.topic]]
+title = "What the hand does to an element"
+names = ["pan", "Panned", "long_press", "long_press_at", "LongPress", "Gesture"]
 
 [[group.topic]]
 title = "Pens and tablets"
@@ -734,7 +783,7 @@ also = ["test", "preview", "span"]
 [[group.topic]]
 title = "Opening an app and using it"
 names = [
-    "#[dukui::test]", "TestApp", "Found", "TestWindow", "DialogKind", "Variants",
+    "#[dukui::test]", "TestApp", "testing::Found", "TestWindow", "DialogKind", "Variants",
     "KeyboardLayout", "testing::Modifiers", "layout_of",
 ]
 
@@ -755,7 +804,7 @@ names = [
 [[group.topic]]
 title = "Commands without a window"
 names = [
-    "run", "run_as", "run_at", "Effects", "Step", "SpawnedTask", "Ending", "Answer",
+    "run", "run_as", "run_at", "Effects", "testing::Step", "SpawnedTask", "Ending", "Answer",
     "TestCall", "CallResult", "ChainRecord", "ChainMark",
 ]
 

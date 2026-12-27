@@ -44,12 +44,16 @@ impl Editor {
                 .content(text(t!("text-cross")))
                 .shrink_priority(2),
         ];
-        let header =
-            header.spacing(Space::Related).align(Align::Center).padding(Inset::of(4.0, 12.0));
+        let header = header
+            .spacing(Space::Related)
+            .align(Align::Center)
+            .padding(Inset::vertical(4.0).horizontal(12.0));
         let rows = self.checks.listed().map(|(at, finding)| self.finding_row(at, finding));
         let more = self.checks.more();
         let more = (more > 0).then(|| {
-            text(t!("text-findings-more", count = more)).caption().padding(Inset::of(4.0, 12.0))
+            text(t!("text-findings-more", count = more))
+                .caption()
+                .padding(Inset::vertical(4.0).horizontal(12.0))
         });
         let text_now = self.text();
         let said = self.checks.said_by_program(&text_now);
@@ -72,7 +76,7 @@ impl Editor {
         let row = row.spacing(Space::Related).align(Align::Center).width(Length::Fill);
         let go = button(EditorCommand::GoTo(range)).flat().content(row);
         let go = go.accessible_name(words.clone()).width(Length::Fill);
-        go.padding(Inset::of(2.0, 6.0)).key(("program", at))
+        go.padding(Inset::vertical(2.0).horizontal(6.0)).key(("program", at))
     }
 
     fn finding_row(&self, at: usize, finding: &Finding) -> Element<EditorCommand> {
@@ -106,7 +110,7 @@ impl Editor {
         row![go.width(Length::Fill), mend]
             .spacing(Space::Related)
             .align(Align::Center)
-            .padding(Inset::of(2.0, 6.0))
+            .padding(Inset::vertical(2.0).horizontal(6.0))
             .key(at)
     }
 }

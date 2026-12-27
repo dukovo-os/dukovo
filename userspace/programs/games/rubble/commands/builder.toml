@@ -1,5 +1,6 @@
 format = 1
 prefix = "builder"
+uses = ["rubble"]
 
 [commands.material]
 flags = ["not-scriptable"]
@@ -49,28 +50,6 @@ shortcut = ["F2"]
 [commands.take-name]
 flags = ["not-scriptable"]
 description = "Gives the wall the typed name."
-
-[commands.try-it]
-flags = ["not-scriptable"]
-description = "Tries the wall at once."
-shortcut = ["F5"]
-
-[commands.new-wall]
-flags = ["not-scriptable"]
-description = "Begins another wall."
-
-[commands.copy-wall]
-flags = ["not-scriptable"]
-description = "Goes on with a copy of the wall."
-
-[commands.save-wall]
-flags = ["not-scriptable"]
-description = "Saves the wall as a file."
-shortcut = ["Ctrl+S"]
-
-[commands.go-home]
-flags = ["not-scriptable"]
-description = "Goes back to the home page. The wall is kept."
 
 [internal.press]
 args = [{ name = "cell", type = "native" }, { name = "takes", type = "bool" }]

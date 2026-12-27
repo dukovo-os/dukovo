@@ -1579,7 +1579,8 @@ impl Group {
         }
     }
 
-    /// `Uses` for each group a component's views may show. On a model's
+    /// `Uses` for each group a component's views may show, a model's or
+    /// that of a component that holds this one. On a model's
     /// group, `uses` names the first window's group, which only the
     /// commands folder records.
     fn write_uses(&self) -> TokenStream {
@@ -1591,7 +1592,8 @@ impl Group {
             quote_spanned! {site(&used)=>
                 impl ::dukui::Uses<#used> for #name {
                     fn route() -> ::dukui::__private::Route {
-                        ::dukui::__private::Route::model::<#used>()
+                        use ::dukui::__private::{OfHolder as _, OfModel as _};
+                        (&&::dukui::__private::Used::<#used>::NAMED).route()
                     }
                 }
             }
@@ -1707,6 +1709,10 @@ impl Group {
                         types,
                         undeclared,
                     },
+                    #folder::is_of_a_test(
+                        ::core::module_path!(),
+                        ::core::option_env!("CARGO_TARGET_TMPDIR"),
+                    ),
                 );
             }
         }

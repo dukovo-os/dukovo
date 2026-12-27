@@ -6,6 +6,7 @@ name = "dukui"
 description = "DukUI, Dukovo's UI kit: the crate an app depends on, with its components, models and commands, and the runtime and thread pools that run them"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true

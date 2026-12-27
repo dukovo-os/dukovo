@@ -201,7 +201,7 @@ fn question(atlas: &Atlas, taken: &Taken) -> Element<AtlasCommand> {
         button(says(OnChoosing::Back)).into_element().id(ANOTHER),
     ];
     let content = content.spacing(Space::Related).align(Align::Center);
-    ground(Ground::Asks, content.padding(Inset::of(7.0, 12.0)))
+    ground(Ground::Asks, content.padding(Inset::vertical(7.0).horizontal(12.0)))
 }
 
 /// What the program gets, if it sees nothing else.

@@ -3526,12 +3526,17 @@ _recipe.toml_
 	packing does not check for their libraries (ADR 0900); and
 	*runs_with*, _your-access_ (the default, as command-line tools run)
 	or _sandbox_, for commands that run in the bundle's sandbox with what
-	its permissions give, as the desktop's games do (ADR 0950); its
+	its permissions give; its
 	*short_name* and *arguments_reach_data*, as *manifest.json*(5) has
 	them; and *[bundle.actions]*, with the *description*, *kinds* and
 	*client* that _bundle.toml_ has (see *app*), for an app whose
 	_commands_ and _skills_ folders give the *actions* of its manifest
-	(ADR 1044).
+	(ADR 1044). A bundle made from an app's project in this repository
+	names the project's folder with *app* and says only its *id*, its
+	*name*, its command and what it *links*: the rest comes from the
+	project, as *dukovo pack* takes it (ADR 1320), and the project's
+	_Cargo.toml_ may name no path, no git address and no crate that only
+	this repository has.
 
 _patches/\*.patch_
 	Changes to the source, applied in name order with *patch -p1*. Each

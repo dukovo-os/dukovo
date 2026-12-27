@@ -2621,6 +2621,7 @@ dependencies = [
  "dukui",
  "reqwest",
  "rustls",
+ "serde",
 ]
 
 [[package]]
@@ -3689,20 +3690,6 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "game-kit"
-version = "1.0.0-alpha.1"
-dependencies = [
- "serde",
- "serde_json",
- "sysapi",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "window-frame",
- "window-protocols",
 ]
 
 [[package]]
@@ -5433,15 +5420,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "meander"
-version = "1.0.0"
-dependencies = [
- "game-kit",
- "serde",
- "window-frame",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5557,15 +5535,6 @@ name = "monitoring-test"
 version = "1.0.0-alpha.1"
 dependencies = [
  "rustls",
-]
-
-[[package]]
-name = "mosaic"
-version = "1.0.0"
-dependencies = [
- "game-kit",
- "serde",
- "window-frame",
 ]
 
 [[package]]
@@ -7736,15 +7705,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rubble"
-version = "1.0.0"
-dependencies = [
- "game-kit",
- "serde",
- "window-frame",
-]
-
-[[package]]
 name = "runtime-format"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9211,15 +9171,6 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
-
-[[package]]
-name = "suits"
-version = "1.0.0"
-dependencies = [
- "game-kit",
- "serde",
- "window-frame",
-]
 
 [[package]]
 name = "supplies"
@@ -11269,15 +11220,6 @@ dependencies = [
  "quote",
  "syn 3.0.9",
  "synstructure 0.14.0",
-]
-
-[[package]]
-name = "zappers"
-version = "1.0.0"
-dependencies = [
- "game-kit",
- "serde",
- "window-frame",
 ]
 
 [[package]]

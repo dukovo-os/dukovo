@@ -402,6 +402,8 @@ book-start-over = Start over…
     .title = Empty all statistics of Meander
     .confirm = Start the statistics over? The best scores, the counts and the mazes you reached go.
     .card = Meander empties its statistics: the best scores, the counts and the mazes reached.
+book-holds-mazes = Mazes cleared
+book-holds-games = Games played
 book-query-statistics = The best score of each way to play
 meander-query-status = How the game under way stands
 

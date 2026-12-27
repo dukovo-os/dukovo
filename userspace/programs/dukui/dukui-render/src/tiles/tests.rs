@@ -14,6 +14,8 @@ use crate::glyph::tests::run;
 use crate::glyph::{Antialias, Subpixel};
 use crate::scene::{BlendMode, Bounds, Brush, Fill, Geometry, GroupKind, Scene, Shadow};
 
+pub(super) mod by_chance;
+
 /// `count` threads taking pieces in turn: the calling one and the rest
 /// made for the call.
 struct Threads(usize);

@@ -139,6 +139,7 @@ impl WindowTree {
                 &mut vec![layer, 0],
                 &self.env.keymap,
                 &mut self.numbers,
+                false,
                 &mut nodes,
             );
         }
@@ -153,6 +154,7 @@ impl WindowTree {
                 &mut vec![popup],
                 &self.env.keymap,
                 &mut self.numbers,
+                false,
                 &mut nodes,
             );
         }
@@ -300,7 +302,8 @@ impl WindowTree {
 fn written(node: &Retained) -> Option<crate::access::Node> {
     let mut written = crate::access::Node::default();
     // Nobody here reads its keys.
-    let cx = crate::widget::AccessCx { bounds: node.content, keymap: Keymap::default() };
+    let cx =
+        crate::widget::AccessCx { bounds: node.content, keymap: Keymap::default(), menu: false };
     node.state.as_ref()?.accessibility(&cx, &mut written);
     Some(written)
 }

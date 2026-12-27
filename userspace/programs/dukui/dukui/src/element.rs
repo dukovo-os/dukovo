@@ -1240,8 +1240,9 @@ pub trait IntoElement<C>: Sized {
     ///
     /// The method of an element that draws several things takes the place of
     /// the press as well, `fn menu(&self, press: Option<Point>)`: from the
-    /// element's corner, and `None` when a key or the reader asks, for what
-    /// the keyboard is on.
+    /// element's corner, and `None` when a key asks, for what the keyboard
+    /// is on, or when the reader asks on the whole element. When it asks on
+    /// a part of a canvas, that is the middle of the part.
     #[track_caller]
     fn context_menu<M>(self, menu: impl controls::menu::IntoMenuSource<C, M>) -> Element<C> {
         controls::menu::context_menu_of(self.into_element(), &menu.into_source())

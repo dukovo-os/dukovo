@@ -202,7 +202,7 @@ fn of_computer(computer: &Computer) -> Element<AtlasCommand> {
     let offers = text(words::offers(computer)).caption().max_lines(2);
     let lines = col![name, offers.text_align(TextAlign::Center)].align(Align::Center);
     let cell = col![pictured(words::icon(computer)), lines.spacing(Space::Tight)];
-    cell.spacing(Space::Tight).align(Align::Center).padding(Inset::of(9.0, 4.0))
+    cell.spacing(Space::Tight).align(Align::Center).padding(Inset::vertical(9.0).horizontal(4.0))
 }
 
 fn name(computer: &Computer) -> Text {

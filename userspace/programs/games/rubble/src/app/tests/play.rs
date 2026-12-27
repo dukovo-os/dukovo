@@ -317,13 +317,7 @@ fn a_double_press_on_a_level_plays_it() {
     app.double_click(Role::RadioButton, "Level 9 · Row Houses");
     app.settle();
     app.expect(Role::Label, "Level 5 of 24");
-    // The window is drawn between the two presses, and a test's presses are as
-    // far apart as that takes: on a busy machine they are two single ones.
-    let began = Instant::now();
     app.double_click(Role::RadioButton, "Level 3 · The Lintel");
-    let is_double = began.elapsed() < Duration::from_millis(400);
     app.settle();
-    if is_double {
-        assert_eq!(status(&mut app).wall.as_deref(), Some("Level 3 · The Lintel"));
-    }
+    assert_eq!(status(&mut app).wall.as_deref(), Some("Level 3 · The Lintel"));
 }

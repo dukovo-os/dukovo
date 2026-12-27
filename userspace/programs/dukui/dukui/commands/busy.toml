@@ -1,6 +1,0 @@
-format = 1
-prefix = "busy"
-
-[internal.answered]
-
-[internal.drawn]

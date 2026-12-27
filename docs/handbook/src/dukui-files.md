@@ -146,6 +146,11 @@ returns one for, as for pictures that are looked at one after the other. Argumen
 `.opens_files_at(open)` does as `.opens_files` for an app that shows text, and gives `open` the line
 that `--line N` names, so that another program can lead to a line of a file.
 
+Files that start the app come as soon as its window has started, which can be before a model has
+read what it keeps on the disk: `ready()` holds back scripts and AI clients, and not what the
+person opens. Where the files need that model, keep them in the state and take them once a
+subscription to `changes(&self.shelf, ..)` tells that the model has it.
+
 The app says in its `bundle.toml` which files those are. Then it is one of
 the apps under **Open with** in Atlas, and a person can have it open such
 files always:

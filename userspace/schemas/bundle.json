@@ -37,6 +37,15 @@
       "description": "What an app with windows says of them.",
       "type": "object",
       "properties": {
+        "keywords": {
+          "title": "Keywords",
+          "description": "Other words that find the app in Search: what a person may type who does not know its name.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "terminal": {
           "title": "Terminal",
           "description": "Whether the app can also be used in a terminal, in letters.",

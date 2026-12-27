@@ -59,7 +59,10 @@ pub(super) fn page(window: &Mosaic) -> Element<AppCommand> {
             col![sizes(window, width), start_of(window, width), lists(window, width)].spacing(GAP)
         };
         let content = col![title(), content].spacing(0.0).width(Length::Fixed(width));
-        scroll(content).around(Inset::of(22.0, round)).align(Align::Center).id("home")
+        scroll(content)
+            .around(Inset::vertical(22.0).horizontal(round))
+            .align(Align::Center)
+            .id("home")
     });
     stack![scenes::behind(latest), page].into_element()
 }

@@ -116,7 +116,7 @@ pub(super) fn strip(
     ]
     .spacing(GAP)
     .align(Align::Center)
-    .padding(Inset::of(0.0, 0.0).start(12.0).end(10.0).bottom(2.0))
+    .padding(Inset::default().start(12.0).end(10.0).bottom(2.0))
     .height(Length::Fixed(HIGH))
     .context_menu(Zappers::game_menu)
 }

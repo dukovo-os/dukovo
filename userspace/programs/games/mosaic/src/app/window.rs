@@ -498,6 +498,10 @@ impl Mosaic {
             AppCommand::Spread(frame) => {
                 if let Some(winning) = self.played.as_mut().and_then(|it| it.winning.as_mut()) {
                     winning.go_on(frame.since_last());
+                    // The plate comes with the end of it.
+                    if !winning.is_going() {
+                        cx.focus("onward");
+                    }
                 }
             }
             AppCommand::EndSeen => {
@@ -714,7 +718,10 @@ impl Mosaic {
                 }
             }
             (Page::Board, Some(played)) => match &mut played.winning {
-                Some(winning) if winning.is_going() => winning.finish(),
+                Some(winning) if winning.is_going() => {
+                    winning.finish();
+                    cx.focus("onward");
+                }
                 _ => self.ask_or_start(self.choice(None), cx),
             },
             (Page::Board, None) => {}

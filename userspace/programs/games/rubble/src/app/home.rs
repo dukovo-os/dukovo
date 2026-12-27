@@ -70,11 +70,11 @@ fn still(window: &Rubble, room: Room) -> Element<AppCommand> {
     .spacing(GAP)
     .align(Align::Start)
     .height(Length::Fill);
-    col![title(), choices, buttons(window).padding(Inset::of(0.0, 0.0).top(12.0).bottom(14.0))]
+    col![title(), choices, buttons(window).padding(Inset::default().top(12.0).bottom(14.0))]
         .spacing(0.0)
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(Inset::of(0.0, margin).top(26.0))
+        .padding(Inset::default().horizontal(margin).top(26.0))
 }
 
 /// The page of a small window, with the button right under the title.
@@ -83,7 +83,7 @@ fn scrolling(window: &Rubble, room: Room) -> Element<AppCommand> {
     let width = room.width() - 2.0 * round;
     let content = col![title(), buttons(window), ways(window, false, width), lists(window)];
     let content = content.spacing(GAP).width(Length::Fixed(width));
-    scroll(content).around(Inset::of(round, round)).align(Align::Center).id("home")
+    scroll(content).around(round).align(Align::Center).id("home")
 }
 
 fn title() -> Element<AppCommand> {
@@ -152,6 +152,7 @@ fn levels_from(window: &Rubble, first: u8, width: f64) -> Element<AppCommand> {
         .label(|&level| t!("level-named", level = level, name = words::level_name(level)))
         .drawn(move |&level| level_card(level, width, level == chosen, level <= reached))
         .describe(move |&level| if level <= reached { t!("reached") } else { t!("not-reached") })
+        .on_activate(AppCommand::PlayLevel)
         .spacing(CARD_GAP)
 }
 
@@ -171,13 +172,7 @@ fn level_card(level: u8, width: f64, is_chosen: bool, is_reached: bool) -> Eleme
         .picture(scenes::level(level).height(Length::Fixed((width * PICTURE).round())))
         .width(Length::Fixed(width));
     let card = if is_chosen { card.border(Border::Chosen) } else { card };
-    if !is_reached {
-        return card.opacity(0.57);
-    }
-    // A choice hears one press; the second of two plays the level.
-    let twice = canvas(|_, _| ()).on_gesture(double_tap_at(move |_| AppCommand::PlayLevel(level)));
-    let twice = twice.describe(words::level_name(level));
-    card.overlay(Some(twice.width(Length::Fill).height(Length::Fill)), Anchor::Center)
+    if is_reached { card } else { card.opacity(0.57) }
 }
 
 /// What starts, and what waits.

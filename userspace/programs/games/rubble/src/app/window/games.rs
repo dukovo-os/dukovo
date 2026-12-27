@@ -5,6 +5,7 @@
 //! the start, the pause and the way on, and what the loop says of it.
 
 use super::*;
+use crate::app::builder::BuilderCommand;
 
 impl Rubble {
     /// The game that `way`, or else what is chosen, and the choices start.

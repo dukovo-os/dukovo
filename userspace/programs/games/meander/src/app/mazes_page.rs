@@ -50,7 +50,10 @@ pub(super) fn page(_: &Meander) -> Element<AppCommand> {
         ]
         .spacing(14.0)
         .width(Length::Fixed(width));
-        scroll(content).around(Inset::of(22.0, round)).align(Align::Center).id("mazes")
+        scroll(content)
+            .around(Inset::vertical(22.0).horizontal(round))
+            .align(Align::Center)
+            .id("mazes")
     });
     stack![scenes::behind(true), page].into_element()
 }

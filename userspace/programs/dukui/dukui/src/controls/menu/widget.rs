@@ -35,13 +35,13 @@ use dukui_tokens::Token;
 use super::opener::asks_for_menu;
 use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
 use super::rolls::{STRIP, strips};
-use super::spec::{Ask, Beside, Check, Link, Mark, Spec};
+use super::spec::{Ask, Beside, Check, Link, Mark, Placed, Spec};
 use crate::CommandState;
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, underline};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
+use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
 use crate::i18n::pieces::starts_with;
 use crate::keymap::{self, Shortcut};
@@ -502,9 +502,11 @@ impl ItemKind {
 
 impl ItemKind {
     /// The command of an item that is an icon alone.
-    pub(crate) fn tile(&self) -> Option<&Act> {
+    pub(crate) fn tile(&self) -> Option<Placed<'_>> {
         match &self.spec {
-            Spec::Command { act, check: Check::Tile, .. } => Some(act),
+            Spec::Command { act, label, check: Check::Tile, beside, .. } => {
+                Some(Placed { act, label: label.as_ref(), keys: beside.as_ref() })
+            }
             _ => None,
         }
     }

@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use dukui::prelude::*;
 use dukui::stored::{Folder, SetAside, Turn};
-use dukui::{FileError, StoredFile};
+use dukui::{ActsOn, FileError, StoredFile};
 
 use super::words;
 use crate::kept::{self, Opened, Recorded, Results, UnderWay};
@@ -375,6 +375,13 @@ impl Model for Book {
             return CommandState::unavailable(t!("elsewhere"));
         }
         CommandState::available()
+    }
+
+    fn acts_on(&self, command: &BookCommand, on: &mut ActsOn) {
+        if matches!(command, BookCommand::StartOver) {
+            on.text(t!("book-holds-levels"), format::number(self.results.levels.len()));
+            on.text(t!("book-holds-games"), format::number(self.results.unaided.games));
+        }
     }
 
     fn subscriptions(&self) -> Subscriptions<BookCommand> {

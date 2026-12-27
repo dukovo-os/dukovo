@@ -130,6 +130,18 @@ fn a_frame_costs_what_is_drawn_again_and_the_first_all_of_it() {
 }
 
 #[test]
+fn a_frame_is_drawn_and_measured_at_the_scale_a_test_says() {
+    let mut game = TestFrame::<Square>::new(&true);
+    game.resize(Size::new(40.0, 32.0));
+    game.measure();
+    assert_eq!(game.frames(2, []).costs()[1].redrawn(), 0.0, "it stands");
+    game.set_scale(1.25);
+    let report = game.frames(1, []);
+    assert_eq!(report.costs()[0].redrawn(), 1.0, "all of it at another scale");
+    report.snapshot("game-frame-scaled");
+}
+
+#[test]
 fn the_costs_of_many_frames_are_asked_for_by_the_share_that_stays_within() {
     let costs = (1..=200).map(|number| FrameCost::of_a_test(number, f64::from(number) / 200.0));
     let costs: FrameCosts = costs.collect();

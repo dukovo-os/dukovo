@@ -188,7 +188,10 @@ impl TestApp {
         self.press_button(at, Button::Primary, modifiers);
     }
 
-    /// Clicks the element of `role` named `name` twice.
+    /// Clicks the element of `role` named `name` twice, the second time as
+    /// soon as the first: a double click however slow the machine is. Two
+    /// clicks with [`TestApp::advance`] between them are two single ones once
+    /// it is longer than a double click may take.
     ///
     /// # Panics
     ///
@@ -432,6 +435,18 @@ impl TestApp {
         self.tap_at(at);
     }
 
+    /// Has a finger tap the element of `role` named `name` twice, the second
+    /// time as soon as the first, as [`TestApp::double_click`] clicks it.
+    ///
+    /// # Panics
+    ///
+    /// When no one element of `role` is named `name`.
+    pub fn double_tap(&mut self, role: Role, name: &str) {
+        let at = self.middle_of(role, name);
+        self.tap_at(at);
+        self.tap_at(at);
+    }
+
     /// Has a finger tap the window at `at`, in points. A tap beside a small
     /// control is the nearest control's. A tap where a popup that takes the
     /// pointer is lands on the popup.
@@ -657,9 +672,13 @@ impl TestApp {
         self.settle();
     }
 
-    /// When input comes, on the frames' clock, as the platform stamps it.
-    pub(super) fn input_time(&mut self) -> Duration {
-        Duration::from_nanos(self.engine_mut().now())
+    /// When input comes, on the frames' clock, as the platform stamps it: by
+    /// the test's clock, so that two presses are a double press or not at
+    /// every run alike. Where the frames wait for a screen
+    /// ([`TestApp::frames`]), it comes as they do, by the machine's.
+    pub(super) fn input_time(&self) -> Duration {
+        let engine = self.engine();
+        Duration::from_nanos(if self.real_frames { engine.now() } else { engine.input_time() })
     }
 }
 
