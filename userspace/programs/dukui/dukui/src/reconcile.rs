@@ -71,7 +71,8 @@ pub(crate) struct Retained {
     /// lives, once it has one.
     pub(crate) access_id: Option<u32>,
     /// The numbers of the nodes its widget wrote for its parts, by each
-    /// part's key, which a part keeps while the widget writes it.
+    /// part's key and in the keys' order, which a part keeps while the
+    /// widget writes it.
     pub(crate) part_ids: Vec<(u64, u32)>,
     /// Where it is in the window, in logical pixels on device pixels, as
     /// the layout placed it, before its transform.
@@ -238,20 +239,78 @@ pub(crate) fn reconcile_keeping(
     left: &mut Vec<Left>,
 ) -> (Retained, Kept) {
     let last = last.filter(|last| last.identity == identity(root) && last.key == root.key);
+    let made_from = coming_serial();
     let mut matching = Matching {
         owner,
         focused,
         kept: Kept::default(),
         pool: None,
+        movers: Vec::new(),
         left,
+        ended: Vec::new(),
         #[cfg(feature = "measure")]
         compared: 0,
     };
     // The root has no parent to leave from: a root of another target is
     // dropped.
-    let retained = one(last, root, 0, &mut matching);
+    let mut retained = one(last, root, 0, &mut matching);
+    if !matching.movers.is_empty() {
+        take_movers(&mut retained, root, made_from, &mut matching);
+        for left in std::mem::take(&mut matching.movers) {
+            matching.let_leave(left.parent, left.node);
+        }
+    }
     measure!(crate::measure::compared(matching.compared));
+    if !matching.ended.is_empty() {
+        warn_of_begun_anew(&retained, made_from, &matching);
+    }
     (retained, matching.kept)
+}
+
+/// Warns of each game loop in `node`'s subtree that is made new in this
+/// reconcile (its serial `made_from` or after) while one of its kind and key
+/// ended: its element is at another place of the view, which most apps did
+/// not mean, and with the loop the person's game began anew.
+fn warn_of_begun_anew(node: &Retained, made_from: u64, matching: &Matching<'_>) {
+    let is_like = |(identity, key): &(Identity, Option<ElementKey>)| {
+        *identity == node.identity && *key == node.key
+    };
+    if node.serial >= made_from && matching.ended.iter().any(is_like) {
+        let made = node.made.place().map_or_default(|made| format!(", made at {made},"));
+        log::debug(format_args!(
+            "{}: the {}{made} began anew, and its loop with it, as it is in another place of the \
+             view than before; keep what is around it the same (`.overlay(..)` takes an `Option`), \
+             or give each game a `.key(..)` of its own where it is to begin anew",
+            matching.owner, node.name
+        ));
+    }
+    node.children.iter().for_each(|child| warn_of_begun_anew(child, made_from, matching));
+}
+
+/// Warns, in a debug build, of each element of the window's view `root`
+/// that has the `.transition_id(..)` of one before it: one that goes to
+/// another place may then glide from where the other was.
+pub(crate) fn warn_of_shared_transition_ids(root: &Node) {
+    fn walk<'a>(node: &'a Node, seen: &mut HashMap<&'a ElementKey, &'a Node>) {
+        if let Some(id) = &node.modifiers.transition_id
+            && let Some(first) = seen.insert(id, node)
+        {
+            let made =
+                |node: &Node| node.made.place().map_or_default(|made| format!(" made at {made}"));
+            log::debug(format_args!(
+                "the {}{} and the {}{} have the same `.transition_id({id:?})`, which names one \
+                 element in the whole window; give each its own",
+                first.kind.name(),
+                made(first),
+                node.kind.name(),
+                made(node),
+            ));
+        }
+        node.children.iter().for_each(|child| walk(child, seen));
+    }
+    if cfg!(debug_assertions) {
+        walk(root, &mut HashMap::new());
+    }
 }
 
 /// Where in `view` the element is that takes the place of the widget at
@@ -301,8 +360,13 @@ struct Matching<'a> {
     /// Inside a deferred node's subtree: what its nodes' siblings left,
     /// for a node elsewhere in it with the same `.id` or key.
     pool: Option<Vec<Left>>,
+    /// The nodes that left with a `.transition_id(..)` on them or in them,
+    /// for a node elsewhere in the window with the same one.
+    movers: Vec<Left>,
     /// The nodes that leave with their transition.
     left: &'a mut Vec<Left>,
+    /// The game loops that ended, for a debug build's warning.
+    ended: Vec<(Identity, Option<ElementKey>)>,
     /// The elements compared with the last view's.
     #[cfg(feature = "measure")]
     compared: u64,
@@ -331,17 +395,31 @@ impl Matching<'_> {
         }
     }
 
+    /// `node` gone from its place in the parent numbered `parent`: it may be
+    /// at another one of the window, else it leaves.
+    fn gone(&mut self, parent: u64, node: Retained) {
+        if moves(&node) {
+            self.movers.push(Left { parent, node });
+        } else {
+            self.let_leave(parent, node);
+        }
+    }
+
     /// `node` gone from the view for good: it leaves with its transition
     /// over the parent numbered `parent`, or is dropped.
-    fn gone(&mut self, parent: u64, node: Retained) {
+    fn let_leave(&mut self, parent: u64, node: Retained) {
         self.drop_node(&node);
         if node.modifiers.transition.is_some() {
             self.left.push(Left { parent, node });
         }
     }
 
-    /// Notes the stashed children dropped with `node`.
+    /// Notes the stashed children and the game loops dropped with `node`.
     fn drop_node(&mut self, node: &Retained) {
+        if cfg!(debug_assertions) && node.state.as_ref().is_some_and(|state| state.game().is_some())
+        {
+            self.ended.push((node.identity, node.key.clone()));
+        }
         for stashed in &node.stash {
             self.kept.dropped.push((node.serial, stashed.key.clone()));
             self.drop_node(&stashed.node);
@@ -380,11 +458,68 @@ impl Matching<'_> {
             (pooled.identity, pooled.target) == wanted
                 && self::tag(pooled.id.as_ref(), pooled.key.as_ref()).as_ref() == Some(tag)
         };
-        let pool = self.pool.as_mut()?;
-        if let Some(at) = pool.iter().position(|left| fits(&left.node)) {
-            return Some(pool.remove(at).node);
+        take_from(self.pool.as_mut()?, &fits)
+    }
+
+    /// The node of `node`'s identity and target that left its place with the
+    /// `.transition_id(..)` that `node` has.
+    fn take_mover(&mut self, node: &Node) -> Option<Retained> {
+        let id = node.modifiers.transition_id.as_ref()?;
+        let wanted = (identity(node), target(node));
+        take_from(&mut self.movers, &|mover: &Retained| {
+            (mover.identity, mover.target) == wanted
+                && mover.modifiers.transition_id.as_ref() == Some(id)
+        })
+    }
+}
+
+/// The first node of those that `left`, or of their subtrees, that `fits`,
+/// taken from where it was.
+fn take_from(left: &mut Vec<Left>, fits: &impl Fn(&Retained) -> bool) -> Option<Retained> {
+    if let Some(at) = left.iter().position(|left| fits(&left.node)) {
+        return Some(left.remove(at).node);
+    }
+    left.iter_mut().find_map(|left| take_within(&mut left.node.children, fits))
+}
+
+/// Whether `node` or a node in it has a `.transition_id(..)`.
+fn moves(node: &Retained) -> bool {
+    node.modifiers.transition_id.is_some() || node.children.iter().any(moves)
+}
+
+/// Gives each node of `retained`'s subtree made new in this reconcile (its
+/// serial `made_from` or after) the node with its `.transition_id(..)` that
+/// left another place in the window, with all it kept. It moves from there.
+fn take_movers(
+    retained: &mut Retained,
+    node: &Node,
+    made_from: u64,
+    matching: &mut Matching<'_>,
+) -> bool {
+    let mut taken = false;
+    for (child, element) in retained.children.iter_mut().zip(&node.children) {
+        if child.serial >= made_from
+            && let Some(mut found) = matching.take_mover(element)
+        {
+            glide_from_its_place(&mut found);
+            found.key.clone_from(&element.key);
+            *child = one(Some(found), element, retained.serial, matching);
+            mark_all(child);
+            taken = true;
         }
-        pool.iter_mut().find_map(|left| take_within(&mut left.node.children, &fits))
+        if take_movers(child, element, made_from, matching) {
+            child.dirty.merge(Dirty::ALL);
+        }
+    }
+    taken
+}
+
+/// Has `node`, which a view has in another parent, glide to its new place
+/// from the one it had in the window: see [`NodeMotion::came_from`].
+fn glide_from_its_place(node: &mut Retained) {
+    let from = node.place.origin;
+    if let Some(motion) = node.motion.as_mut().filter(|motion| motion.is_known()) {
+        motion.came_from = Some(from);
     }
 }
 
@@ -477,9 +612,14 @@ fn adopt(
             && let Some(mut found) = matching.take_pooled(element, &tag)
         {
             // Its motion's places are within the parent it left, and mean
-            // nothing in this one: it shows at its new place at once, as a
-            // motion matched between layouts is not DukUI's (Phase 26).
-            found.motion = None;
+            // nothing in this one: it shows at its new place at once, unless
+            // its `.transition_id(..)` has it glide there.
+            let id = &element.modifiers.transition_id;
+            if id.is_some() && *id == found.modifiers.transition_id {
+                glide_from_its_place(&mut found);
+            } else {
+                found.motion = None;
+            }
             *child = one(Some(found), element, retained.serial, matching);
             mark_all(child);
             adopted = true;

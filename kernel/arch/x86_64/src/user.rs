@@ -761,7 +761,7 @@ enum Saved {
 
 /// The running thread's saved user registers, if it has been in user mode.
 fn saved() -> Option<Saved> {
-    let top = percpu::kernel_stack_top();
+    let top = percpu::current().kernel_stack_top();
     match thread::user_entry() {
         UserEntry::Syscall => {
             Some(Saved::Syscall((top - core::mem::size_of::<SyscallFrame>() as u64) as *mut _))
@@ -865,7 +865,8 @@ pub fn user_stack_pointer() -> u64 {
 /// Leaves the kernel for user mode with every register from `regs`; FS
 /// base stays the context's thread pointer.
 pub fn enter_user_registers(regs: &UserRegisters) -> ! {
-    assert!(percpu::has_space(), "entering user mode without an address space");
+    let cpu = percpu::current();
+    assert!(cpu.space.load(Ordering::Relaxed) != 0, "entering user mode without an address space");
     let mut regs = *regs;
     regs.rip = regs.rip.min(USER_TOP);
     regs.rflags = user_flags(regs.rflags);
@@ -882,7 +883,8 @@ pub fn enter_user_registers(regs: &UserRegisters) -> ! {
 /// so that the return handler runs first, and with a full return, which
 /// gives back RCX and R11 too. FS base stays the context's thread pointer.
 pub fn enter_user_restored(regs: &UserRegisters) -> ! {
-    assert!(percpu::has_space(), "entering user mode without an address space");
+    let cpu = percpu::current();
+    assert!(cpu.space.load(Ordering::Relaxed) != 0, "entering user mode without an address space");
     let UserRegisters {
         r8,
         r9,
@@ -919,7 +921,7 @@ pub fn enter_user_restored(regs: &UserRegisters) -> ! {
     // of its kernel stack holds no frame yet; the stub copies `frame`
     // there before it uses that stack again. The kernel stack below is
     // abandoned, as in `enter_user`.
-    unsafe { radix_enter_user_frame(&raw const frame, percpu::kernel_stack_top()) }
+    unsafe { radix_enter_user_frame(&raw const frame, cpu.kernel_stack_top()) }
 }
 
 /// The registers a thread that [`enter_user`] starts has: what a
@@ -1292,7 +1294,7 @@ const NO_PAGE: u64 = u64::MAX;
 /// [`UserFaultKind::Memory`] with the bad page, and the way back to user
 /// mode runs the program's SIGBUS handler, or never comes.
 pub fn machine_check(frame: &TrapFrame, page: Option<u64>) -> ! {
-    let top = percpu::kernel_stack_top();
+    let top = percpu::current().kernel_stack_top();
     let copy = (top - core::mem::size_of::<TrapFrame>() as u64) as *mut TrapFrame;
     // SAFETY: the CPU was in user mode, so nothing of the thread's is on
     // its kernel stack, and the frame goes where an exception's from user
@@ -1459,7 +1461,8 @@ pub fn copy_frames_to_user(dst: u64, phys: u64, len: usize) -> bool {
 /// Leaves for user mode; see the HAL.
 pub fn enter_user(entry: u64, stack_top: u64, arg: u64) -> ! {
     assert!(entry < USER_TOP && stack_top <= USER_TOP, "entering user mode outside the user half");
-    assert!(percpu::has_space(), "entering user mode without an address space");
+    let cpu = percpu::current();
+    assert!(cpu.space.load(Ordering::Relaxed) != 0, "entering user mode without an address space");
     // SAFETY: the running context has an address space loaded (checked
     // above), `entry` and the stack are user addresses, and the stub
     // clears every other register, so the program starts with nothing of

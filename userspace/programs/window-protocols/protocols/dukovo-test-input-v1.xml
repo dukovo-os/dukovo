@@ -46,12 +46,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     asks with the request frames how many the window server drew, how
     many of them were late and how long the longest took.
 
+    Version 7 adds the mouse: with the request mouse a test moves one by
+    counts, as often as a mouse for games reports, for a program that
+    holds the pointer and hears the mouse's own motion.
+
     Each window is known by a number the window server gives it for as
     long as it lives. The numbers are the test input's own: they say
     nothing to any other protocol.
   </description>
 
-  <interface name="dukovo_test_input_v1" version="6">
+  <interface name="dukovo_test_input_v1" version="7">
     <description summary="input and windows, for a test">
       The global a test program binds. A program that binds it more than
       once has each object told of the windows and sends input of its
@@ -64,7 +68,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="bad_axis" value="1"
              summary="a scroll names an axis that is neither"/>
       <entry name="invalid" value="2"
-             summary="a key, a button, the power or the fingers have a number there is none of"/>
+             summary="a key, a button, the power, the fingers or the mouse have a number there is none of"/>
     </enum>
 
     <enum name="axis">
@@ -236,6 +240,18 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         screens since any test last asked, or since the window server
         began.
       </description>
+    </request>
+
+    <request name="mouse" since="7">
+      <description summary="move a mouse">
+        A mouse reports that it moved by dx counts to the right and dy
+        down, at the time the window server reads the request. The
+        pointer goes as far as the person's speed for mice has it, and a
+        program that asked for the mouse's own motion hears the counts. A
+        report of more than 32767 counts either way is the invalid error.
+      </description>
+      <arg name="dx" type="int"/>
+      <arg name="dy" type="int"/>
     </request>
 
     <event name="window">

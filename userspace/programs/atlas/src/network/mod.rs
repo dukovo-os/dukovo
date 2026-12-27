@@ -11,7 +11,6 @@
 //! one asks remote-files, and does not go by this.
 
 use std::collections::BTreeMap;
-use std::mem;
 use std::sync::Arc;
 
 use dukui::Subscription;
@@ -39,16 +38,13 @@ pub struct Others {
     computers: Option<Arc<[Computer]>>,
     /// The room on each place that said it, by its path.
     rooms: BTreeMap<String, Room>,
-    /// Whether remote-files said how the places stand.
-    is_told: bool,
 }
 
 impl Others {
     /// Those that `network` tells of. Nothing is known yet.
     #[must_use]
     pub fn new(network: Network) -> Others {
-        let (places, rooms) = (Arc::default(), BTreeMap::new());
-        Others { network, places, computers: None, rooms, is_told: false }
+        Others { network, places: Arc::default(), computers: None, rooms: BTreeMap::new() }
     }
 
     /// Who tells of them.
@@ -104,27 +100,13 @@ impl Others {
     }
 
     /// Takes in how the places stand. Those that come back are to be asked
-    /// for their room: all that are connected and did not say it, and the
-    /// first time also those that somebody could not reach before Atlas began.
+    /// for their room.
     pub fn stand(&mut self, places: Arc<[Place]>) -> Vec<String> {
-        let is_first = !mem::replace(&mut self.is_told, true);
         self.places = places;
         self.forget_rooms();
-        let is_to_ask = |place: &&Place| match place.state {
-            State::Connected => !self.rooms.contains_key(&place.path),
-            State::Unreachable => is_first,
-            _ => false,
-        };
-        self.places.iter().filter(is_to_ask).map(|place| place.path.clone()).collect()
-    }
-
-    /// The folders of the places whose computers were asked something since
-    /// the person signed in, whether they answered or not. Only asking again
-    /// tells that one went off without a word, or that it is back.
-    pub fn asked(&self) -> Vec<String> {
-        let was_asked =
-            |place: &&Place| matches!(place.state, State::Connected | State::Unreachable);
-        self.places.iter().filter(was_asked).map(|place| place.path.clone()).collect()
+        let connected = self.places.iter().filter(|place| place.state == State::Connected);
+        let unasked = connected.filter(|place| !self.rooms.contains_key(&place.path));
+        unasked.map(|place| place.path.clone()).collect()
     }
 
     /// Takes in which computers share files.

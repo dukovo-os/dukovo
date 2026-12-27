@@ -31,6 +31,7 @@ mod defaults;
 mod desktop;
 mod developers;
 mod display;
+mod documents;
 mod drives;
 mod folders;
 mod keyboard;
@@ -68,6 +69,7 @@ pub const PAGES: &[Page] = &[
     shared::PAGE,
     atlas::PAGE,
     defaults::PAGE,
+    documents::PAGE,
     startup::PAGE,
     added::PAGE,
     search::PAGE,

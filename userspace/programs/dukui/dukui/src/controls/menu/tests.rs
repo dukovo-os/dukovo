@@ -7,7 +7,7 @@
 //! letters and read back through the screen reader's nodes. The golden
 //! images are in `golden`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use super::widget::content;
 use crate::access::{Action, Role};
 use crate::element::{Element, IntoElement};
 use crate::i18n::Translations;
-use crate::layout::{Length, Rect, Size};
+use crate::layout::{Length, Point, Rect, Size};
 use crate::testing::TestApp;
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::{Direction, Env};
@@ -244,6 +244,61 @@ impl Component for Rows {
     }
 
     fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Rows>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+/// A drawing with a menu, that keeps in the cell what it last drew: whether
+/// its menu is open.
+struct Drawing(Rc<Cell<Option<bool>>>);
+
+impl Component for Drawing {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let drew = Rc::clone(&self.0);
+        crate::canvas(move |_, cx| drew.set(Some(cx.menu_is_open())))
+            .redraw_when(&())
+            .context_menu(crate::context_menu![menu::item(NoteCommand::Archive)])
+    }
+
+    fn run(&mut self, _: NoteCommand, _: &mut Cx<Drawing>) {}
+}
+
+/// A drawing of two folders beside a label, each with a menu of its own, that
+/// keeps in the cell where the press was that opened the menu it last drew.
+struct Folders(Rc<Cell<Option<Point>>>);
+
+impl Folders {
+    #[allow(clippy::unused_self)]
+    fn menu(&self, press: Option<Point>) -> menu::Menu<NoteCommand> {
+        let folder = press.map(|at| if at.x < 50.0 { 1 } else { 2 });
+        crate::context_menu![
+            folder.map(|folder| menu::item(NoteCommand::MoveTo(folder))),
+            menu::item(NoteCommand::Archive),
+        ]
+    }
+}
+
+impl Component for Folders {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let drew = Rc::clone(&self.0);
+        let drawing = crate::canvas(move |_, cx| drew.set(cx.menu_press()))
+            .redraw_when(&())
+            .focusable()
+            .describe(Text::verbatim("Folders"))
+            .width(Length::Fixed(100.0))
+            .height(Length::Fixed(60.0));
+        let drawing = drawing.context_menu(Folders::menu).id("folders");
+        row![text(Text::verbatim("Beside them")), drawing]
+    }
+
+    fn run(&mut self, command: NoteCommand, cx: &mut Cx<Folders>) {
+        if command == NoteCommand::EmptyTrash {
+            cx.show_menu("folders");
+        }
         RAN.with_borrow_mut(|ran| ran.push(command));
     }
 }
@@ -736,6 +791,78 @@ fn a_secondary_press_opens_the_elements_context_menu_and_a_standard_item_reaches
 }
 
 #[test]
+fn a_drawing_is_drawn_again_as_its_context_menu_opens_and_closes() {
+    let drew = Rc::default();
+    let mut app = TestApp::showing(Drawing(Rc::clone(&drew)));
+    app.settle();
+    assert_eq!(drew.take(), Some(false));
+    app.right_click_at((20.0, 20.0));
+    app.settle();
+    assert_eq!(drew.take(), Some(true));
+    app.press("Escape");
+    app.settle();
+    assert_eq!(drew.take(), Some(false));
+}
+
+#[test]
+fn a_context_menus_method_and_the_drawing_know_where_in_the_element_the_press_was() {
+    for direction in [Direction::LeftToRight, Direction::RightToLeft] {
+        let pressed = Rc::default();
+        let mut app = TestApp::showing(Folders(Rc::clone(&pressed)));
+        app.set_direction(direction);
+        let [left, top, ..] = app.find(Role::Image, "Folders").place().expect("laid out");
+        for (x, folder, other) in
+            [(20, "Folder One", "Folder Two"), (80, "Folder Two", "Folder One")]
+        {
+            app.right_click_at((f64::from(left + x), f64::from(top + 30)));
+            app.settle();
+            app.expect(Role::MenuItem, folder);
+            app.expect_none(Role::MenuItem, other);
+            let at = pressed.get().expect("the menu is open");
+            assert!((at.x - f64::from(x)).abs() <= 1.0 && (at.y - 30.0).abs() <= 1.0, "{at:?}");
+            app.press("Escape");
+            app.settle();
+            assert_eq!(pressed.get(), None, "the menu is closed");
+        }
+    }
+}
+
+#[test]
+fn a_context_menu_asked_for_by_a_key_or_a_command_has_no_press() {
+    let pressed = Rc::default();
+    let mut app = TestApp::showing(Folders(Rc::clone(&pressed)));
+    // The press before is not taken for the key's.
+    app.right_click(Role::Image, "Folders");
+    app.press("Escape");
+    app.find(Role::Image, "Folders").perform(Action::Focus);
+    for by_key in [true, false] {
+        if by_key {
+            app.press("Shift+F10");
+        } else {
+            app.run(NoteCommand::EmptyTrash);
+        }
+        app.settle();
+        app.expect(Role::MenuItem, "Archive");
+        app.expect_none(Role::MenuItem, "Folder One");
+        app.expect_none(Role::MenuItem, "Folder Two");
+        assert_eq!(pressed.get(), None, "by key: {by_key}");
+        app.press("Escape");
+    }
+}
+
+#[test]
+fn an_open_context_menu_stays_that_of_its_press_when_the_view_changes() {
+    let mut app = TestApp::showing(Folders(Rc::default()));
+    let [left, top, ..] = app.find(Role::Image, "Folders").place().expect("laid out");
+    app.right_click_at((f64::from(left + 20), f64::from(top + 30)));
+    app.expect(Role::MenuItem, "Folder One");
+    app.run(NoteCommand::Share);
+    app.settle();
+    app.click(Role::MenuItem, "Folder One");
+    assert_eq!(ran(), [NoteCommand::Share, NoteCommand::MoveTo(1)]);
+}
+
+#[test]
 fn the_menu_key_and_shift_f10_open_the_context_menu_of_the_focused_element() {
     for menu_key in [true, false] {
         let mut app = app();
@@ -1221,6 +1348,24 @@ fn an_item_shows_the_keys_it_is_given_as_the_app_runs_in_place_of_its_command_s(
 }
 
 #[test]
+fn a_hint_shows_in_place_of_the_keys_and_the_reader_says_it() {
+    let menu = menu::Menu::<Files>::untitled(|entries| {
+        entries.push(menu::item(Files).hint(Text::verbatim("found by itself")));
+    });
+    let mut window = WindowTree::new(Env::for_tests());
+    window.show(&content(&menu.specs, &Link::new(), &Translations::english(), true));
+    window.layout(Size::new(300.0, 100.0));
+    let mut nodes = window.access_nodes();
+    let mut said = Vec::new();
+    while let Some(node) = nodes.pop() {
+        assert_eq!(node.node.shortcut(), None);
+        said.extend(node.node.description().cloned());
+        nodes.extend(node.children);
+    }
+    assert_eq!(said, [Text::verbatim("found by itself")]);
+}
+
+#[test]
 fn a_submenu_s_arrow_is_at_the_end_of_its_row_and_a_line_parts_marks_from_labels() {
     for direction in [Direction::LeftToRight, Direction::RightToLeft] {
         let mut window = drawn_menu(direction);
@@ -1254,4 +1399,40 @@ fn a_submenu_s_arrow_is_at_the_end_of_its_row_and_a_line_parts_marks_from_labels
         let end = rows[2].width() - 8.0;
         assert_ne!(pixel(2, end - 4.0, 12.0), pixel(2, end + 2.0, 12.0), "{direction:?}");
     }
+}
+
+/// A menu whose items show keys a person chose for a game.
+struct Flags;
+
+impl Component for Flags {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        button(NoteCommand::Share).context_menu(crate::context_menu![
+            menu::item(NoteCommand::Archive).game_key(crate::widget::KeyCode::KeyW),
+            menu::item(NoteCommand::MoveTo(2)).game_key(None),
+        ])
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Flags>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn a_game_s_key_shows_as_the_person_s_keyboard_prints_it_and_is_no_shortcut() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Flags);
+    app.set_layout(crate::testing::KeyboardLayout::French);
+    app.press("z");
+    assert!(ran().is_empty(), "the game has the key, not the menu");
+    app.right_click(Role::Button, "Share");
+    app.settle();
+    let tree = app.tree();
+    let nodes = tree.order().into_iter().filter_map(|id| tree.node(id));
+    let hints: Vec<_> =
+        nodes.map(|node| node.hint.clone()).filter(|hint| !hint.is_empty()).collect();
+    assert_eq!(hints, ["Z"]);
+    app.press("z");
+    assert!(ran().is_empty(), "nor does it run the item in the open menu");
 }

@@ -190,10 +190,9 @@ fn is_found(vm: &mut Vm) -> Result<(), String> {
     answers(vm)?;
     vm.type_text(&format!("{SHARING}\n"))?;
     answers(vm)?;
-    // Its folder has what it shares, which nobody deletes from here: with the
-    // question, Enter would be a yes to it.
+    // Its folder has what it shares.
     vm.type_text("media")?;
-    keys(vm, &["shift-delete", "ret"])?;
+    keys(vm, &["ret"])?;
     answers(vm)?;
     keys(vm, &["ctrl-v"])?;
     let pasted = format!("cmp w/by-smb.txt {BY_SMB}/by-smb.txt");

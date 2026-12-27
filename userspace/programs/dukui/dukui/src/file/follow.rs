@@ -125,7 +125,7 @@ fn is_backup(other: &Path, path: &Path) -> bool {
 impl FileRef {
     /// The path calls use: of its own, or below a folder that is itself
     /// found first, with the way down checked.
-    fn current_path(&self) -> Result<PathBuf, FileError> {
+    pub(super) fn current_path(&self) -> Result<PathBuf, FileError> {
         let at = self.state().at.clone();
         match at {
             At::Path(path) => within::reaches(&path).map(|()| path),

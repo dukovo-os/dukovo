@@ -455,6 +455,43 @@ fn fingers_that_go_too_far_or_by_no_number_end_the_connection() {
 }
 
 #[test]
+fn a_mouse_that_reports_often_is_heard_report_by_report() {
+    let (mut world, program, tester) = with_window();
+    let (left, top) = middle((320, 200));
+    let (x, y) = (f64::from(left + 10), f64::from(top + 10));
+    send(&mut world, &tester, move |driver| driver.input().pointer_to(x, y).unwrap()).unwrap();
+    world.heard(&program, |heard| matches!(heard, Heard::Enter(..)));
+    world.ask(&program, window_test::Client::hear_mouse).unwrap();
+    world.told(&program);
+    send(&mut world, &tester, |driver| {
+        for _ in 0..100 {
+            driver.input().mouse(1, 0).unwrap();
+        }
+    })
+    .unwrap();
+    let told = world.told(&program);
+    let counts = |heard: &Heard| match heard {
+        Heard::Mouse { counts, .. } => Some(*counts),
+        _ => None,
+    };
+    assert_eq!(told.iter().filter_map(counts).collect::<Vec<_>>(), [(256, 0); 100]);
+}
+
+#[test]
+fn a_mouse_that_reports_more_than_a_mouse_can_ends_the_connection() {
+    let sends: [Ask; 2] = [
+        |driver| driver.input().mouse(32_768, 0).unwrap(),
+        |driver| driver.input().mouse(0, i32::MIN).unwrap(),
+    ];
+    for send_it in sends {
+        let (mut world, _program, tester) = with_window();
+        let refused = send(&mut world, &tester, send_it);
+        let Err(Error::Refused(why)) = refused else { panic!("not refused: {refused:?}") };
+        assert!(why.contains("a mouse reports"), "{why}");
+    }
+}
+
+#[test]
 fn a_second_driver_is_told_of_the_windows_that_are_there_and_the_first_still_hears() {
     let (mut world, _program, tester) = with_window();
     let other = start(&mut world);

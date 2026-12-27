@@ -134,7 +134,7 @@ fn answer(docd: &UnixStream, programs: &[UnixListener]) -> io::Result<()> {
         Asked::Running(_) => net::send_with_fds(docd, done.as_bytes(), &[]),
         // No row asks for work as root, for which app opens a file, nor shares
         // a folder.
-        Asked::Allow { .. } | Asked::Bundled | Asked::Shared(_) => {
+        Asked::Allow { .. } | Asked::Write { .. } | Asked::Bundled | Asked::Shared(_) => {
             Err(io::ErrorKind::Unsupported.into())
         }
     }

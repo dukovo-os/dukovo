@@ -239,6 +239,18 @@ impl<C: Commands> Effects<C> {
         })
     }
 
+    /// The names of type `N` given to `cx.picture_of`, in order.
+    #[must_use]
+    pub fn pictures_of<N: Clone + 'static>(&self) -> Vec<N> {
+        self.ui
+            .iter()
+            .filter_map(|call| match call {
+                UiCall::Picture(name, _) => name.downcast::<N>().cloned(),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The names of type `N` and the edges given to `cx.scroll_to`, in
     /// order.
     #[must_use]

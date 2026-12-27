@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What Dukovo shows and asks about the app (bundle.toml(5)).
+id = "org.dukovo.meander"
+name = "Meander"
+icon = "icon.svg"
+sdk = "1.0"
+summary = "Lead a snake through a garden at night, alone or for two"
+description = "A snake game in a garden at night. Classic is one garden for as long as you last, in three sizes and at three speeds; Mazes are twenty in four gardens; Today's garden is the same one for everybody; and two can play at one keyboard. It plays in a window, and in a terminal where there is no desktop. The keys can be changed, help with playing can be turned on, and a screen reader hears what happens. A game you leave comes back as it was. It keeps its results and choices in its own folder and needs no network."
+homepage = "https://dukovo.org"
+source = "https://github.com/dukovo-os/dukovo"
+
+[app]
+keywords = ["snake", "maze", "garden", "game"]
+terminal = true

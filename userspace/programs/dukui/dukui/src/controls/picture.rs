@@ -38,7 +38,7 @@ use dukui_render::stroke::StrokeStyle;
 use dukui_text::TextStyle;
 use dukui_tokens::Token;
 
-use super::look::{Touch, button_face, face_ink};
+use super::look::{Emphasis, Touch, button_face, face_ink};
 use crate::access::{self, Action, Role};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::image::{
@@ -820,7 +820,7 @@ impl AnyWidget for RetryButton {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let face = self.touch.face();
-        button_face(cx, painter, bounds, face, false);
+        button_face(cx, painter, bounds, face, Emphasis::Plain);
         if let Some(laid) = &self.label {
             let size = laid.size();
             let origin = Point::new(

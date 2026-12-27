@@ -13,6 +13,7 @@ use file_work::apps::{
 };
 use file_work::plan::Seen;
 use file_work::said::Group;
+use file_work::versions::{Drafted, VersionsUse};
 
 use super::{Docd, Failure, Told};
 
@@ -103,6 +104,49 @@ impl Docd {
         self.0.manage(Manage::TakeBack { app, files: paths }).await.and_then(|answer| done(&answer))
     }
 
+    /// The room that earlier versions of documents take, by the app.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not say.
+    pub async fn versions_use(&self) -> Result<VersionsUse, Failure> {
+        match self.0.manage(Manage::VersionsUse).await? {
+            Answer::VersionsUse(used) => Ok(used),
+            _ => Err(odd()),
+        }
+    }
+
+    /// Removes the earlier versions that the app with the ID `app` kept. The
+    /// documents themselves stay.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not.
+    pub async fn clear_versions(&self, app: String) -> Result<(), Failure> {
+        self.0.manage(Manage::ClearVersions { app }).await.and_then(|answer| done(&answer))
+    }
+
+    /// What was written in the apps and never saved.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not say.
+    pub async fn drafts(&self) -> Result<Vec<Drafted>, Failure> {
+        match self.0.manage(Manage::Drafts).await? {
+            Answer::Drafts(drafts) => Ok(drafts.rows),
+            _ => Err(odd()),
+        }
+    }
+
+    /// Has the app with the ID `app` delete its draft `id`.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not take it.
+    pub async fn drop_draft(&self, app: String, id: String) -> Result<(), Failure> {
+        self.0.manage(Manage::DropDraft { app, id }).await.and_then(|answer| done(&answer))
+    }
+
     /// What goes along with the files at `paths` if they are chosen in the
     /// chooser with the number `chooser`.
     ///
@@ -172,11 +216,15 @@ impl Parts {
             (Some(Answer::Recent(before)), Answer::Recent(more)) => {
                 Answer::Recent(joined(before, more))
             }
+            (Some(Answer::Drafts(before)), Answer::Drafts(more)) => {
+                Answer::Drafts(joined(before, more))
+            }
             (_, answer) => answer,
         };
         let goes_on = match &whole {
             Answer::Held(group) => group.more,
             Answer::Recent(group) => group.more,
+            Answer::Drafts(group) => group.more,
             _ => false,
         };
         if goes_on {

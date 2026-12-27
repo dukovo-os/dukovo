@@ -7,12 +7,8 @@
 //! server that gives the names with what they are has answered those looks
 //! already, and a folder of a thousand files costs one question, not a
 //! thousand and one.
-//!
-//! The kernel looks at each folder on the way to a file, for every file that
-//! a path names. What those looks found is kept as well, or a file would cost
-//! as many questions as there are folders above it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::hash::Hash;
 use std::time::{Duration, Instant};
@@ -21,9 +17,6 @@ use std::time::{Duration, Instant};
 /// The files of a larger folder are asked for one by one.
 const FOLDERS_MAX: usize = 16;
 const FILES_MAX: usize = 1 << 18;
-
-/// How many folders on the way to files are kept, the newest.
-const WAYS_MAX: usize = 32;
 
 /// How long a folder is kept at the most, by who looks at its files one
 /// after the other all the while.
@@ -35,19 +28,10 @@ struct Folder<V> {
     files: HashMap<OsString, V>,
 }
 
-/// What a look at `name` in `folder`, a folder itself, found.
-struct Way<K, V> {
-    folder: K,
-    name: OsString,
-    since: Instant,
-    what: V,
-}
-
 /// What is kept of the files `V` in each folder `K`.
 pub struct Kept<K, V> {
     keeps: Duration,
     folders: HashMap<K, Folder<V>>,
-    ways: VecDeque<Way<K, V>>,
 }
 
 impl<K: Eq + Hash + Clone, V> Kept<K, V> {
@@ -55,7 +39,7 @@ impl<K: Eq + Hash + Clone, V> Kept<K, V> {
     /// for `keeps`.
     #[must_use]
     pub fn new(keeps: Duration) -> Kept<K, V> {
-        Kept { keeps, folders: HashMap::new(), ways: VecDeque::new() }
+        Kept { keeps, folders: HashMap::new() }
     }
 
     fn is_good(&self, folder: &Folder<V>) -> bool {
@@ -98,39 +82,13 @@ impl<K: Eq + Hash + Clone, V> Kept<K, V> {
         Some(found)
     }
 
-    /// Keeps what a look at `name` in `folder` found just now, if that is a
-    /// folder itself. A look at a file is not kept: nothing lies behind it.
-    pub fn put_way(&mut self, folder: K, name: &OsStr, what: V) {
-        self.ways.retain(|way| way.since.elapsed() < self.keeps);
-        self.ways.truncate(WAYS_MAX - 1);
-        self.ways.push_front(Way { folder, name: name.to_owned(), since: Instant::now(), what });
-    }
-
-    /// What a look at `name` in `folder` found, if it was a folder and the
-    /// look is not older than `keeps`, however often it is asked for.
-    #[must_use]
-    pub fn way(&self, folder: &K, name: &OsStr) -> Option<&V> {
-        let way = self.ways.iter().find(|way| way.folder == *folder && way.name == name)?;
-        (way.since.elapsed() < self.keeps).then_some(&way.what)
-    }
-
-    /// Lets go of what a look at `name` in `folder` found: something in that
-    /// folder changed, and its times with it.
-    pub fn drop_way(&mut self, folder: &K, name: &OsStr) {
-        self.ways.retain(|way| way.folder != *folder || way.name != name);
-    }
-
     /// Lets go of what is kept of `name` in the folders that `is_in` picks,
     /// and gives it: `name` was made there, changed or removed. The other
     /// names stay, so that a folder which is emptied one file after the
     /// other is listed once. If a folder does not have `name`, the server
     /// may take it for a name in other letters, and all of the folder goes.
-    /// So do the looks at the folders in it.
     pub fn changed(&mut self, is_in: impl Fn(&K) -> bool, name: &OsStr) -> Option<V> {
-        let (gone, stay) = self.ways.drain(..).partition(|way| is_in(&way.folder));
-        self.ways = stay;
-        let gone: VecDeque<Way<K, V>> = gone;
-        let mut was = gone.into_iter().find(|way| way.name == name).map(|way| way.what);
+        let mut was = None;
         self.folders.retain(|folder, kept| {
             if !is_in(folder) {
                 return true;
@@ -146,7 +104,6 @@ impl<K: Eq + Hash + Clone, V> Kept<K, V> {
     /// Lets go of all.
     pub fn clear(&mut self) {
         self.folders.clear();
-        self.ways.clear();
     }
 }
 
@@ -180,43 +137,6 @@ mod tests {
         assert_eq!(kept.find(&"photos", OsStr::new("a")), Some(&1));
         assert_eq!(kept.changed(|folder| *folder == "music", OsStr::new("B")), None);
         assert_eq!(kept.find(&"music", OsStr::new("b")), None, "`B` may be `b` there");
-    }
-
-    #[test]
-    fn a_folder_on_the_way_is_kept_until_something_in_the_one_above_changes() {
-        let name = OsStr::new;
-        let mut kept = Kept::new(Duration::from_secs(60));
-        kept.put_way("top", name("music"), 1);
-        kept.put_way("top", name("photos"), 2);
-        kept.put_way("music", name("live"), 3);
-        assert_eq!(kept.way(&"top", name("music")), Some(&1));
-        assert_eq!(kept.way(&"top", name("live")), None);
-        assert_eq!(kept.find(&"top", name("music")), None, "it was not listed");
-        assert_eq!(kept.changed(|folder| *folder == "top", name("music")), Some(1));
-        assert_eq!(kept.way(&"top", name("music")), None);
-        assert_eq!(kept.way(&"top", name("photos")), None, "it may be `music` in other letters");
-        assert_eq!(kept.way(&"music", name("live")), Some(&3));
-        kept.put_way("music", name("studio"), 4);
-        kept.drop_way(&"music", name("live"));
-        assert_eq!(kept.way(&"music", name("live")), None);
-        assert_eq!(kept.way(&"music", name("studio")), Some(&4));
-        kept.clear();
-        assert_eq!(kept.way(&"music", name("studio")), None);
-        let mut kept = Kept::new(Duration::ZERO);
-        kept.put_way("top", name("music"), 1);
-        assert_eq!(kept.way(&"top", name("music")), None);
-    }
-
-    #[test]
-    fn the_newest_folders_on_the_way_are_kept() {
-        let mut kept = Kept::new(Duration::from_secs(60));
-        for folder in 0..=WAYS_MAX {
-            kept.put_way(folder, OsStr::new("a"), folder);
-        }
-        assert_eq!(kept.ways.len(), WAYS_MAX);
-        assert_eq!(kept.way(&0, OsStr::new("a")), None);
-        assert_eq!(kept.way(&1, OsStr::new("a")), Some(&1));
-        assert_eq!(kept.way(&WAYS_MAX, OsStr::new("a")), Some(&WAYS_MAX));
     }
 
     #[test]

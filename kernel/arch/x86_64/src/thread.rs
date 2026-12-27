@@ -123,7 +123,7 @@ pub enum UserEntry {
 /// A word of the running context's block.
 #[inline]
 fn current_word(offset: usize) -> &'static AtomicU64 {
-    let block = percpu::running_context();
+    let block = percpu::current().context.load(Ordering::Relaxed);
     assert!(block != 0, "no context runs on this CPU");
     // SAFETY: the block of the context running on this CPU is a mapped
     // page for as long as it runs, `offset` is one of the 8-aligned words
@@ -242,7 +242,7 @@ pub fn take_full_return() -> Option<(u64, u64)> {
 
 /// The running context's extended-state save area.
 pub fn current_area() -> usize {
-    percpu::running_context() + AREA
+    percpu::current().context.load(Ordering::Relaxed) + AREA
 }
 
 core::arch::global_asm!(

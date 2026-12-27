@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The editor of text, settings files and logs (launchers(5), text-editor(1)).
+# It opens every kind of text, unless the person chose another app for one.
+id = "text"
+name = "Text editor"
+summary = "Write text and edit settings files"
+program = "/system/commands/text-editor"
+icon = "icons/text.svg"
+keywords = ["text", "editor", "notes", "write", "json", "toml", "yaml", "markdown", "log"]
+# The data that is text though its type does not begin so.
+opens = [{ types = ["text/plain", "text/*", "application/json", "application/jsonl", "application/json5", "application/x-jsonc", "application/yaml", "application/toml", "application/sql", "application/graphql"], role = "edit" }]
+# What AI clients know it by (actionsd(8)).
+app = "org.dukovo.text"

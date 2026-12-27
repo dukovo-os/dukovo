@@ -6,6 +6,7 @@ name = "dukui-speed"
 description = "Measures what DukUI's apps cost on the machine it runs on: it starts the speed apps under windowd's test input, drives them as a person would, and says what each step took of the processor, of memory and of time"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
@@ -89,6 +90,9 @@ serde_json = "1.0.140"
 window-protocols = { path = "../../window-protocols" }
 # The spread of a row's times, read by the same rule as other toolkits'.
 wire-times = { path = "../wire-times", optional = true }
+
+[target.'cfg(target_os = "radix")'.dependencies]
+dukui-shared = { path = "../dukui-shared" }
 
 [dev-dependencies]
 # Asks bundled(8) for an app's icon, as the desktop does.

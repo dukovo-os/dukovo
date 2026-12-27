@@ -294,7 +294,11 @@ impl WindowHost {
     /// or under a dialog's, over the dialog the focus was in, whose
     /// commands it lists.
     fn palette_surface(&self, open: &Open) -> Overlay {
-        let within = self.surface_of(open.restore.as_ref().map(NodeRef::path));
+        // The widget may be gone with its surface, whose place this one then
+        // has: a palette in whose stead the shortcuts window opens, over a
+        // window with nothing to give the focus back to.
+        let before = open.restore.as_ref().and_then(|before| self.tree.find(before));
+        let within = self.surface_of(before.as_deref());
         let over = within
             .and_then(|root| self.surface_area(root))
             .unwrap_or_else(|| Rect::new(Point::default(), self.window_size()));
@@ -610,7 +614,8 @@ impl WindowHost {
                 }
                 Reached::Own(Own::Undo) => app.runtime.undo_state(Some(self.root), false),
                 Reached::Own(Own::Redo) => app.runtime.undo_state(Some(self.root), true),
-                Reached::Keyed(..) | Reached::Own(_) => CommandState::available(),
+                Reached::Own(own) => self.tabs.state_of(*own),
+                Reached::Keyed(..) => CommandState::available(),
             };
             // Undo and Redo read as the step they would undo or redo.
             let step = match own {

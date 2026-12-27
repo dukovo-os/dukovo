@@ -502,12 +502,14 @@ impl Watch {
                     elevated: *elevated,
                     developed: false,
                     edited: false,
+                    opens: false,
                     acting: None,
                     lit,
                     pressed: None,
                     kept: false,
                     // The test's own program has no launcher.
                     icon: None,
+                    tabs: None,
                 };
                 self.frame(screen, rect, shape, &look)?;
                 self.windows.insert(title.clone(), (*rect, *maximized));
@@ -1032,10 +1034,16 @@ mod tests {
     /// Versions the programs pin for DukUI alone, which draws no word the
     /// host tool compares: dukui-render's glyph cache reads outlines with a
     /// skrifa of its own, the host tool links the same read-fonts for the
-    /// font index (`font-index`), and Parley shapes DukUI's text with a
-    /// harfrust of its own.
-    const DUKUI_ONLY: &[(&str, &str)] =
-        &[("skrifa", "0.50.0"), ("read-fonts", "0.47.0"), ("harfrust", "0.16.2")];
+    /// font index (`font-index`), Parley shapes DukUI's text with a harfrust
+    /// of its own, and krilla cuts fonts down for a PDF with a skrifa of its
+    /// own.
+    const DUKUI_ONLY: &[(&str, &str)] = &[
+        ("skrifa", "0.50.0"),
+        ("read-fonts", "0.47.0"),
+        ("harfrust", "0.16.2"),
+        ("skrifa", "0.42.1"),
+        ("read-fonts", "0.39.2"),
+    ];
 
     #[test]
     fn the_host_and_the_desktop_draw_words_with_the_same_crates() {

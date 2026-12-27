@@ -131,7 +131,7 @@ fn ending(item: &Item) -> Option<Text> {
 }
 
 /// The folder that something in the Trash was in, with those it is in from
-/// the home or the drive on: "Pictures › Walks".
+/// the home or the drive on: "Pictures / Walks".
 fn before(from: &str, common: &Common) -> Text {
     let Some((above, _)) = split(from) else { return none() };
     let steps = common.places().steps(above);
@@ -181,8 +181,8 @@ mod tests {
         let home = Scratch::new();
         let common = home.common();
         let was_in = |path: &str| said(&before(path, &common));
-        assert_eq!(was_in(&home.path("pictures/Walks/duke.jpg")), "Pictures › Walks");
-        assert_eq!(was_in("/volumes/SANDISK/Camera/lake.jpg"), "SANDISK › Camera");
+        assert_eq!(was_in(&home.path("pictures/Walks/duke.jpg")), "Pictures / Walks");
+        assert_eq!(was_in("/volumes/SANDISK/Camera/lake.jpg"), "SANDISK / Camera");
         assert_eq!(was_in(&home.path("list.txt")), said(&common.places().words(&home.path(""))));
         assert_eq!(was_in("no path"), "");
     }

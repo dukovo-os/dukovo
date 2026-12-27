@@ -46,13 +46,16 @@ use startup_image::pe;
 use startup_image::request;
 use system_release::list::{Entry, FORMAT, Kind, Release};
 use update_fuzz::{
-    canary_report, phone, root, root_of_version, snapshot, targets, timestamp, value,
+    canary_report, code, phone, root, root_of_version, snapshot, targets, timestamp, value,
 };
 
 /// The test keys of `tools/test-keys/secure-boot/`, which `ob` signs
 /// test builds with.
 const TEST_KEYS: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tools/test-keys/secure-boot");
+
+/// The levels of Rubble Rebound, walls as `rubble-wall` reads them.
+const RUBBLE_LEVELS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../games/rubble/levels");
 
 /// The example advisory the tests of system-release read.
 const ADVISORY: &str = include_str!("../../../system-release/tests/fixtures/DKSA-2026-0001.json");
@@ -221,15 +224,6 @@ fn picture_seeds(profile: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
             riff_chunk(*b"ANIM", &[0, 0, 0, 0, 0, 0]),
             anmf(0, 0, 4, 4, 50, &vp8l(4, 4, &[red; 16].concat())),
             anmf(2, 2, 2, 2, 70, &vp8l(2, 2, &pixels)),
-        ]),
-    ));
-    // Its frame's faintest pixels stay as they are over a clear canvas.
-    seeds.push((
-        "webp-faint",
-        webp_file(&[
-            vp8x(0x10 | 0x02, 2, 2),
-            riff_chunk(*b"ANIM", &[0, 0, 0, 0, 0, 0]),
-            anmf(0, 0, 2, 2, 50, &vp8l(2, 2, &[[255, 255, 255, 1]; 4].concat())),
         ]),
     ));
     // An animated GIF with each disposal, a frame reaching past the canvas.
@@ -585,6 +579,23 @@ fn startup_image() -> Vec<u8> {
     pe::with_sections(&pe::test_stub(), &sections).expect("the sections are added")
 }
 
+/// The seeds of `rubble-wall`: a level of each place, a wall with lines as
+/// Windows ends them and a name in other scripts, and one with everything
+/// that can be wrong with a wall.
+fn rubble_walls() {
+    for level in ["01-first-arch", "08-keystone", "17-skylight", "24-summit-cross"] {
+        let file = Path::new(RUBBLE_LEVELS).join(format!("{level}.rubble"));
+        put("rubble-wall", level, &std::fs::read(file).expect("the level is read"));
+    }
+    let head = "rubble 1\r\nname: \u{202e}Mur \u{5e7}\u{5d9}\u{5e8} \u{1f9f1}\r\n";
+    let windows = format!("{head}place: Old Town\r\n\r\nccs.........mt..\r\n");
+    put("rubble-wall", "windows-lines", windows.as_bytes());
+    let faulty = "rubble 1\nname: Faulty\nplace: Summit\n\n\
+                  ................\n......iii.......\n......ici.......\n......iii.......\n\
+                  ................\n..cc............\n";
+    put("rubble-wall", "faulty", faulty.as_bytes());
+}
+
 /// A file of the test keys.
 fn test_key(name: &str) -> Vec<u8> {
     std::fs::read(Path::new(TEST_KEYS).join(name)).expect("the test key is read")
@@ -619,7 +630,33 @@ fn key_variables() -> (Vec<u8>, Vec<u8>) {
     (db, dbx)
 }
 
+/// The seeds of the Text editor's checks: a byte that picks the kind of
+/// file and then its text; for a schema, the schema and a zero byte between.
+fn text_seeds() {
+    put("text-checks", "json", b"\x01{\"a\": [1.0, \"b\\u00e9\"], \"c\": {}, \"a\": null,}\n");
+    put("text-checks", "jsonc", b"\x02// c\n{\"a\": /* b */ True \"d\": [1,,]}");
+    put("text-checks", "jsonl", b"\x03{\"a\": 1}\n\n[2\n");
+    put(
+        "text-checks",
+        "toml",
+        b"\x04# c\n[a.b]\nd = 1979-05-27 07:32:00\nl = [ \"x\", {y=1} ]\n[[t]]\n",
+    );
+    put("text-checks", "yaml", b"\x05a: &a [no, 012]\nb: *a\nc: |\n  text\n");
+    put("text-checks", "ini", b"\x06[s]\nk=1\nk: \"2\"\n[t\n");
+    put("text-checks", "text", b"\x00a\xe2\x80\xaeb\xe2\x80\x8d\xc2\xa0c\r\nd\n");
+    put("text-schema", "json", b"\x00{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00{\"a\": 0, \"nmae\": \"wbe\"}");
+    put("text-schema", "toml", b"\x01{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00a = \"x\"\nname = 2026-01-01\n");
+    put("text-schema", "yaml", b"\x02{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00a: 1\nname: web\nb: &b [*b]\n");
+}
+
 fn main() {
+    text_seeds();
+    for (name, seed) in code::messages() {
+        put("code-protocol", name, &seed);
+    }
+    for (name, seed) in code::texts() {
+        put("code-grammars", name, &seed);
+    }
     put("release-list", "empty", &release("0.15.0", Vec::new()).to_bytes());
     let files = vec![
         entry("bin", Kind::Directory, "0755"),
@@ -668,6 +705,8 @@ fn main() {
     for (name, input) in phone::seeds() {
         put("phone-device", name, &input);
     }
+
+    rubble_walls();
 
     put("startup-image", "image", &startup_image());
     put("startup-image", "sbat", SBAT.as_bytes());
@@ -876,9 +915,6 @@ fn main() {
         &seed(&[functions, "n=i9223372036854775807", "count=finf"]),
     );
     put("fluent-args", "broken-file", &seed(&["m = { $count -> [one] x\n  .a = {", "count=i2"]));
-    // An escape cut off by a letter of two bytes, and one of three.
-    let cut = "m = { \"\\u00é\" }\n    .a = { \"\\U01F€\" }\n";
-    put("fluent-args", "cut-escape", cut.as_bytes());
     put("fluent-args", "no-arguments", b"m = Hello\n");
 
     for (name, written) in [
@@ -966,20 +1002,9 @@ fn main() {
     let answer = Openers {
         kind: "text/markdown".into(),
         words: "Markdown document".into(),
-        apps: [opener.clone()].into(),
+        apps: [opener].into(),
     };
     let same = Openers { kind: "text/plain".into(), words: "Text".into(), ..answer.clone() };
-    let other = Opener { name: "Other".into(), ..opener };
-    let again = Openers { apps: [other].into(), ..answer.clone() };
-    let third = Openers { apps: again.apps.clone(), ..same.clone() };
-    // Each is written by itself, for the third's apps to be said in full.
-    let mut twice = Vec::new();
-    for kind in [answer.clone(), again, third] {
-        twice.extend(openers::write(&[kind]));
-        twice.truncate(twice.len() - "end\n".len());
-    }
-    twice.extend(b"end\n");
-    put("file-opens", "answer-twice", &twice);
     put("file-opens", "answer", &openers::write(&[answer, same]));
 
     file_manager();
@@ -1078,14 +1103,6 @@ fn main() {
         (
             "bidi-wrapped",
             &[3, 40, 8, 6, 7, 8, 9, 10, 11, 12, 10, 11, 1, 0, 10, 12, 0, 0, 10, 11, 2, 1][..],
-        ),
-        // A mark, a space and a mark in one cluster, which a line's end parts.
-        (
-            "space-between-marks",
-            &[
-                3, 40, 8, 6, 247, 12, 2, 109, 111, 114, 116, 1, 255, 255, 255, 5, 0, 0, 0, 10, 11,
-                2, 109, 111, 114, 116, 1,
-            ][..],
         ),
         ("emoji-backspace", &[0, 5, 13, 14, 15, 16, 16, 0, 5, 0, 0, 5, 0, 0, 6, 1][..]),
         ("composing", &[4, 2, 0, 0, 0, 4, 2, 21, 21, 0, 0, 3, 1, 21, 0, 4, 0, 0, 0][..]),

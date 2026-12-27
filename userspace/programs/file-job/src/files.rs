@@ -308,6 +308,12 @@ pub trait Files: Sync {
         to: Held<'_, Self>,
         dress: &Dress,
     ) -> io::Result<Vec<NotKept>>;
+    /// Has the file `to` have the owner, all twelve bits of the permissions,
+    /// the access list and every other attribute of `from`, and no more.
+    /// Fails where the drive or the system keeps any of that from it.
+    fn become_like(&self, from: &Self::File, to: &Self::File) -> io::Result<()>;
+    /// Has what is held open on the drive: of a folder, its names.
+    fn sync(&self, held: Held<'_, Self>) -> io::Result<()>;
     /// Has the link `name` be as `dress` says, but for its permissions,
     /// which a link has none of.
     fn dress_link(

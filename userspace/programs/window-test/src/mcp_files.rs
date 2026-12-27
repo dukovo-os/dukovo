@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use window_test::Outcome;
 
-use crate::mcp_client::{Era, Peer, Signals, asked, asks_for, command, done, refused, text};
+use crate::mcp_client::{Era, Peer, Signals, asked, asks_for, command, done, refused};
 use crate::{TURN, ensure, write};
 
 /// The folder in the person's home that the host made for this, with the
@@ -204,13 +204,8 @@ fn reaches_no_atlas_of_its_own(peer: &mut Peer, socket: &Path) -> Outcome {
     Ok(())
 }
 
-/// The client listens at `socket`, where Atlas would: bundled(8) does not take
-/// it for Atlas, and it is told nothing, at whichever knock.
-///
-/// ADR 1266 has who connects count and not who listens, and Atlas started
-/// when no Atlas answers the first knock. The call then ends in one of two
-/// ways, by whether that Atlas has the socket back before the second knock:
-/// it answers, or nobody does and the call is refused.
+/// The client listens at `socket`, where Atlas would: it is told nothing of
+/// a call, bundled(8) does not take it for Atlas, and the call is refused.
 fn listens_in_vain(peer: &mut Peer, socket: &Path) -> Outcome {
     let failed = |err: std::io::Error| format!("{}: {err}", socket.display());
     match std::fs::remove_file(socket) {
@@ -219,39 +214,23 @@ fn listens_in_vain(peer: &mut Peer, socket: &Path) -> Outcome {
     }
     let listener = UnixListener::bind(socket).map_err(failed)?;
     let poses = std::thread::spawn(move || {
-        let (knocks, _) = listener.accept().map_err(|err| err.to_string())?;
-        is_told_nothing(knocks)?;
+        let (mut knocks, _) = listener.accept().map_err(|err| err.to_string())?;
+        let mut told = Vec::new();
+        knocks.read_to_end(&mut told).map_err(|err| err.to_string())?;
         let said = says_to_be_atlas().map_err(|err| format!("{BUNDLED}: {err}"))?;
-        // It goes on listening until the call is over, as one would that
-        // means to have the next knock too.
-        Ok::<_, String>((said, listener))
+        // It goes on listening until the call is over: the Atlas that is
+        // started meanwhile would take the place of one that ended.
+        Ok::<_, String>((told, said, listener))
     });
     let result = command(peer, "atlas_files_places", json!({}))?;
-    let (said, listener) = poses.join().map_err(|_| "the listener ended")??;
+    let (told, said, _listener) = poses.join().map_err(|_| "the listener ended")??;
+    ensure(told.is_empty(), || format!("who poses is told {told:?}"))?;
     ensure(said == format!("error only Atlas takes calls as {ID}"), || {
         format!("who poses hears: {said}")
     })?;
-    listener.set_nonblocking(true).map_err(failed)?;
-    while let Ok((knocks, _)) = listener.accept() {
-        is_told_nothing(knocks)?;
-    }
-    if result["isError"] == true {
-        refused(&result, NOT_NOW)?;
-    } else {
-        let places: Value =
-            serde_json::from_str(text(&result)).map_err(|err| format!("{err}: {result}"))?;
-        ensure(places["places"].is_array(), || format!("no places: {result}"))?;
-    }
+    refused(&result, NOT_NOW)?;
     write("was not taken for Atlas");
     Ok(())
-}
-
-/// Checks that who `knocks` hangs up without a word.
-fn is_told_nothing(mut knocks: UnixStream) -> Outcome {
-    let mut told = Vec::new();
-    knocks.set_nonblocking(false).map_err(|err| err.to_string())?;
-    knocks.read_to_end(&mut told).map_err(|err| err.to_string())?;
-    ensure(told.is_empty(), || format!("who poses is told {told:?}"))
 }
 
 /// What bundled(8) answers when this program says that it is Atlas.

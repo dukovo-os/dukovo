@@ -78,7 +78,7 @@ use crate::window_tree::NodeRef;
 use crate::{Origin, Priority, Text, log};
 
 use super::dock::Held;
-use super::keys::owner_at;
+use super::keys::{node_at, owner_at};
 use super::{Common, WindowHost};
 use pace::{Edging, Rest};
 use place::Over;
@@ -292,6 +292,31 @@ fn dragging_at<'v>(view: &'v Node, path: &[usize]) -> Option<&'v Dragging> {
     node.modifiers.drag.as_deref()
 }
 
+/// Whether the element at `path` of `view` is one the person drags.
+pub(super) fn drags_at(view: &Node, path: &[usize]) -> bool {
+    dragging_at(view, path)
+        .is_some_and(|dragging| dragging.source.is_some() || dragging.reorder.is_some())
+}
+
+/// The path of the element that the wrappers at `path` of `view`, as a context
+/// menu's is, stand for.
+pub(super) fn behind_wrappers(view: &Node, path: &[usize]) -> Vec<usize> {
+    let mut path = path.to_vec();
+    let mut node = node_at(view, &path);
+    while let Some(wrapper) = node.filter(|node| node.wraps()) {
+        path.push(0);
+        node = wrapper.children.first().map(|wrapped| &**wrapped);
+    }
+    path
+}
+
+/// Whether a widget inside the element at `source` of `view` took a press,
+/// the one at `taken_by`. The element behind the wrappers there is not inside
+/// it: its press is the whole element's.
+pub(super) fn is_taken_inside(view: &Node, source: &[usize], taken_by: Option<&[usize]>) -> bool {
+    taken_by.is_some_and(|taken| taken.len() > behind_wrappers(view, source).len())
+}
+
 /// The node at `path` of `view`.
 fn node_of(view: &Rc<Node>, path: &[usize]) -> Option<Rc<Node>> {
     let mut node = view;
@@ -352,19 +377,22 @@ impl WindowHost {
                 standard.is_some_and(|id| twins.contains(&id))
             })
         });
-        let named = |host: &mut Self, path: Vec<usize>| {
-            let name = match host.tree.name_at(&path) {
-                Some(name) => format!("{name:?}"),
-                None => {
-                    let text_size = host.tree.env().text_size;
-                    let corner = host.tree.window_place(&path)?.origin;
-                    let points = |logical: f64| (logical * text_size).round();
-                    format!("the element at {},{}", points(corner.x), points(corner.y))
-                }
-            };
-            Some((host.tree.serial_at(&path)?, name))
+        sources.into_iter().filter_map(|path| self.named_at(&path)).collect()
+    }
+
+    /// The serial of the element at `path`, and what names it, or where it is
+    /// in points, for what an accessibility check says of it.
+    pub(super) fn named_at(&mut self, path: &[usize]) -> Option<(u64, String)> {
+        let name = match self.tree.name_at(path) {
+            Some(name) => format!("{name:?}"),
+            None => {
+                let text_size = self.tree.env().text_size;
+                let corner = self.tree.window_place(path)?.origin;
+                let points = |logical: f64| (logical * text_size).round();
+                format!("the element at {},{}", points(corner.x), points(corner.y))
+            }
         };
-        sources.into_iter().filter_map(|path| named(self, path)).collect()
+        Some((self.tree.serial_at(path)?, name))
     }
 
     /// The press of `button` that `chain` was given in the window, at `at`
@@ -389,7 +417,7 @@ impl WindowHost {
         else {
             return false;
         };
-        if taken_by.is_some_and(|taken| taken.len() > source.len()) {
+        if is_taken_inside(&view, source, taken_by) {
             return false;
         }
         let (Some(noted), Some(local)) =

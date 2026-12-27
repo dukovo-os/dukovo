@@ -32,6 +32,16 @@ and it drifts from them.
   so a program for another computer is read too. What the code uses with no
   record, such as notifications or a listening socket, is read from the
   names of its functions.
+- **What an app offers AI clients needs no step of its own.** The
+  `commands/` folder stays in the source tree, so that a review sees what a
+  change does to the app's interface, and the tests that DukUI's macros
+  write make it. The macros also leave a hash of each declaration in the
+  program. `dukovo run` and `dukovo pack` compare those with the ones the
+  folder was last written from, and have the tests write it when they
+  differ: `run` beside the app, which does not wait for it, and `pack` and
+  `publish` before they make the bundle. In a job nothing is written, and a
+  folder that differs is refused, since what is packed there is what was
+  reviewed. A file whose commands the program does not have is an error.
 - **Code that uses what is not asked for is an error** that prints the
   lines to add. Nothing is added to a manifest behind the developer's
   back.
@@ -39,6 +49,13 @@ and it drifts from them.
   the new one asks for in addition, and refuses a command that is gone or
   takes something else unless the major version goes up. It also refuses
   two commands with one prefix, and advises on a shortcut used twice.
+- **An app with windows may say that it works in a terminal too**
+  (`terminal` of `[app]`), as a game that plays in text over SSH does. One
+  project and one bundle have both faces: the display is then optional,
+  `main` chooses by its words and by `dukui::can_show_windows`, `dukovo run
+  --text` runs the second face, and `dukovo check` starts it with no
+  display, since nobody at a desk would notice that it waits or crashes
+  there.
 - **One maker of manifests.** `dukovo` and `ob app` use the same code
   (`app-build`), which holds the result to manifest.json(5) by the reader
   that installs it, and names each of its errors on the line of
@@ -47,6 +64,8 @@ and it drifts from them.
 
 ## Alternatives
 
+- **A second project for the terminal.** Two versions, two installs and
+  two sets of saved games for what a person knows by one name.
 - **`manifest.json` written by hand,** as the image's own bundles were.
   It is the format of the installer, not of a person: it has no comments,
   and every fact in it that the code knows is a second copy.

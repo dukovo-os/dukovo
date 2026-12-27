@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+== ini a section left open
+[server
+port = 1
+-- mistake: The “]” that closes what starts on line 1 is missing. [Add “]”]
+
+== ini a key twice
+[a]
+k = 1
+k = 2
+-- advice: “k” is already set on line 2.

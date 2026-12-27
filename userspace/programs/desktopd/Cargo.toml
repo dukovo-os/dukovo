@@ -60,6 +60,9 @@ uninstall = { path = "../uninstall" }
 # The window server's list of the windows and how a program is started.
 window-protocols = { path = "../window-protocols" }
 
+[target.'cfg(target_os = "radix")'.dependencies]
+dukui-shared = { path = "../dukui/dukui-shared" }
+
 [dev-dependencies]
 # Apps driven without a window server, with golden pictures of the panels.
 dukui = { path = "../dukui/dukui", features = ["shell", "testing", "unstable-widget-api"] }

@@ -183,7 +183,7 @@ fn ring_place(window: f64, (picture, pointer): (Rect, Point), reads: Direction) 
 
 /// The part `full`, from 0 to 1, of a circle of `radius` around `center`,
 /// from its top the way a clock runs.
-fn arc(center: Point, radius: f64, full: f64) -> Path {
+pub(super) fn arc(center: Point, radius: f64, full: f64) -> Path {
     let angle = full.clamp(0.0, 0.9999) * TAU;
     let mut path = Path::new();
     path.move_to(Point::new(center.x, center.y - radius));
@@ -350,7 +350,7 @@ impl WindowTree {
     }
 
     /// The size the view this shows takes within `limits`.
-    fn natural_size(&mut self, limits: Constraints) -> Size {
+    pub(super) fn natural_size(&mut self, limits: Constraints) -> Size {
         let Some(root) = &mut self.root else { return Size::new(0.0, 0.0) };
         self.pass += 1;
         let pass = Pass { env: &self.env, number: self.pass, motion: &self.motion };
@@ -451,7 +451,7 @@ impl WindowTree {
     }
 
     /// Draws this tree with its corner at `at` of `painter`'s window.
-    fn paint_at(&self, at: Point, painter: &mut Painter<'_>) {
+    pub(super) fn paint_at(&self, at: Point, painter: &mut Painter<'_>) {
         let Some(root) = &self.root else { return };
         painter.transform(Transform::translate(Vector::new(at.x, at.y)), |painter| {
             let walk = paint::PaintWalk {
@@ -459,6 +459,7 @@ impl WindowTree {
                 ring: None,
                 layers: None,
                 elements: None,
+                raised: None,
                 over: None,
                 motion: &self.motion,
                 over_frame: 0.0,

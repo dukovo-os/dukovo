@@ -1,0 +1,52 @@
+format = 1
+prefix = "walls"
+owner = "model"
+uses = ["book"]
+
+[commands.make-wall]
+description = "Makes a wall from the text of a `.rubble` file: \"rubble 1\", \"name: \" and the name, \"place: \" and Quarry, Old Town, Glassworks or Summit, an empty line, and up to 14 rows of 16 letters from the top down: c for clay, s sandstone, t stone, m mossy stone, g glass, i iron and a dot for no brick. A line that is wrong comes back by its number. The query `wall` says what else keeps it from being played."
+args = [{ name = "text", type = "string", description = "The text." }]
+
+[commands.change-wall]
+description = "Gives a wall another text, as `make-wall` takes it."
+args = [{ name = "wall", type = "string", description = "The wall's ID, as the query `walls` gives it." }, { name = "text", type = "string", description = "The text." }]
+
+[commands.remove-wall]
+flags = ["destructive", "always-ask"]
+description = "Takes a wall out. Undo brings it back."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.book-changed]
+
+[internal.built]
+args = [{ name = "id", type = "string" }, { name = "by", type = "native" }]
+
+[internal.were-read]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.written]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.put]
+args = [{ name = "id", type = "string" }, { name = "wall", type = "native" }]
+
+[internal.put-back]
+args = [{ name = "id", type = "string" }, { name = "wall", type = "native" }]
+
+[queries.walls]
+description = "The person's own walls."
+returns = { type = "list", of = "wall-row" }
+
+[queries.wall]
+description = "The wall of this ID as the text of its file, and what is wrong with it."
+args = [{ name = "wall", type = "string" }]
+returns = { type = "option", of = "wall-text" }
+
+[types.wall-row]
+fields = [{ name = "wall", type = "string" }, { name = "name", type = "string" }, { name = "playable", type = "bool" }]
+
+[types.wall-text]
+fields = [{ name = "text", type = "string" }, { name = "faults", type = "list", of = "string" }]

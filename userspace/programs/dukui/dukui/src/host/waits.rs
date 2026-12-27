@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use dukui_platform::Platform;
 
+#[cfg(feature = "testing")]
+use super::AppHost;
 use super::keys::owner_at;
 use super::{Common, WindowHost};
 use crate::access::Politeness;
@@ -27,6 +29,9 @@ use crate::log;
 /// an answer can make a field ask again (a token's look shows a new
 /// query), and a field that keeps asking must not hold the turn.
 const ROUNDS: usize = 4;
+
+/// How often the widgets of a hidden window are told the time, at the most.
+const HIDDEN_STEP: Duration = Duration::from_secs(1);
 
 impl WindowHost {
     /// Answers the fields that wait for suggestions. Returns whether any
@@ -45,6 +50,32 @@ impl WindowHost {
                     self.tree.say(words, Politeness::Polite);
                 }
                 answered = true;
+            }
+        }
+        answered
+    }
+
+    /// Calls the component's method for each editor that asks what the app
+    /// says of a place in its text, and gives the answer to the editor.
+    /// Returns whether any asked, after which the window is laid out again.
+    pub(super) fn answer_about<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
+        let asks = self.tree.about_asks();
+        let answered = !asks.is_empty();
+        for (path, ask) in asks {
+            let owner = self.view.as_ref().map(|view| owner_at(view, self.root, &path));
+            let built = owner.and_then(|owner| {
+                app.runtime.with_component(owner, |component| ask.source.build(component, ask.at))
+            });
+            if matches!(built, Some(None)) {
+                log::bug(format_args!(
+                    "what an editor says of a word is a method of {}, but the editor is in the \
+                     view of another component",
+                    ask.source.owner_type()
+                ));
+            }
+            for said in self.tree.about_give(&path, built.flatten().flatten()) {
+                let words = self.tree.env().text(&said);
+                self.tree.say(words, Politeness::Polite);
             }
         }
         answered
@@ -94,6 +125,10 @@ impl WindowHost {
     /// clock. Returns whether any changed what it shows.
     pub(super) fn tick_widgets<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
         let now = self.age(app);
+        if now < self.widgets_from() {
+            return false;
+        }
+        self.ticked = now;
         let changed = self.tree.tick_widgets(now);
         if changed {
             self.lay_out(app);
@@ -104,6 +139,31 @@ impl WindowHost {
     /// How long until the next widget is due, on the window's clock.
     pub(super) fn widgets_due_in<P: Platform>(&mut self, app: &mut Common<P>) -> Option<Duration> {
         let now = self.age(app);
-        self.tree.widgets_due().map(|due| due.saturating_sub(now))
+        let from = self.widgets_from();
+        self.tree.widgets_due().map(|due| due.max(from).saturating_sub(now))
+    }
+
+    /// When the widgets may next be told the time. Nobody sees a hidden
+    /// window's move, and what it says of itself, as to a screen reader, is
+    /// a second old at the most.
+    fn widgets_from(&self) -> Duration {
+        if self.state.suspended { self.ticked + HIDDEN_STEP } else { Duration::ZERO }
+    }
+}
+
+#[cfg(feature = "testing")]
+impl<P: Platform> AppHost<P> {
+    /// Ends what the widgets of its windows show on their way to what the
+    /// views say. Returns whether any was on its way.
+    pub(crate) fn settle_widgets(&mut self) -> bool {
+        let mut ended = false;
+        for window in &mut self.windows {
+            if window.tree.settle_widgets() {
+                window.enter();
+                window.lay_out(&mut self.app);
+                ended = true;
+            }
+        }
+        ended
     }
 }

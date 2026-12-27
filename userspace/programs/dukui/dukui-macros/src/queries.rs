@@ -21,13 +21,27 @@ use syn::spanned::Spanned;
 use syn::{Attribute, FnArg, ImplItem, ImplItemFn, ItemImpl, LitStr, Pat, ReturnType, Type};
 
 use crate::common::{Context, doc_text, is_kebab, kebab, parse_uses, upper_snake};
+use crate::facts;
 
 pub(crate) fn queries(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    expand(Kind::Query, Context::of_crate(), attr, item)
+    with_record(Kind::Query, attr, item)
 }
 
 pub(crate) fn prompts(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    expand(Kind::Prompt, Context::of_crate(), attr, item)
+    with_record(Kind::Prompt, attr, item)
+}
+
+/// The block expanded, with the record of how it stands ([`facts::offers`]).
+fn with_record(kind: Kind, attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
+    let declared = item.clone();
+    let code = expand(kind, Context::of_crate(), attr, item)?;
+    let block: ItemImpl = syn::parse2(declared.clone())?;
+    let owner = match &*block.self_ty {
+        Type::Path(path) => path.path.segments.last().map(|segment| &segment.ident),
+        _ => None,
+    };
+    let facts = owner.map(|owner| facts::offered(kind.block(), owner, &declared));
+    Ok(quote!(#code #facts))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

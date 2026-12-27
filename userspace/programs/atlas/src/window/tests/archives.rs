@@ -158,22 +158,14 @@ fn the_menu_of_an_archive_begins_with_what_unpacks_it_here() {
 
 #[test]
 fn an_archive_that_would_write_outside_is_told_of_and_can_go() {
-    for below in ["papers/fonts", "papers"] {
-        left_outside(below);
-    }
-}
-
-/// An archive that was unpacked in the folder `below` the home, and made the
-/// folder "fonts" of the papers.
-fn left_outside(below: &str) {
     let home = papers();
     let fonts = home.path("papers/fonts");
-    let (made, into) = (fonts.clone(), home.path(below));
+    let made = fonts.clone();
     let (mut app, docd) = at_papers(&home, move |work| {
         let Act::Unpack(_) = work.act else { return Vec::new() };
         let Answer::Ended(mut end) = done(Some(1), vec![made.clone()]) else { return Vec::new() };
         let outside = |name: &str| LeftOut {
-            path: format!("{into}/{name}"),
+            path: format!("{made}/{name}"),
             to: None,
             why: Why::Archive(Trouble::Outside),
             entry: None,

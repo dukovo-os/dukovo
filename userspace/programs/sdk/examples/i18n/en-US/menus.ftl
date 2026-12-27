@@ -39,3 +39,10 @@ sticky-copies = { $count ->
 sticky-duplicate = Duplicate
 sticky-pin = Pin
 sticky-clear = Clear copies
+
+clipping-copy = Copy
+clipping-delete = Delete
+clipping-file = Put in its folder
+clipping-new = New clipping
+clipping-filed = In its folder
+clipping-gone = Nothing here

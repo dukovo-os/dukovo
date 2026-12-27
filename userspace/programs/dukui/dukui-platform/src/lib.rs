@@ -56,8 +56,11 @@ mod ledger;
 #[cfg(feature = "measure")]
 pub mod measure;
 pub mod placement;
+mod pointer_lock;
 pub mod present;
 pub mod shell;
+mod stale;
+mod tabs;
 pub mod text_input;
 #[cfg(any(target_os = "radix", feature = "wayland"))]
 pub mod wayland;
@@ -75,10 +78,13 @@ pub use drag::{
 pub use event_loop::{Descriptor, EventLoop, Source, Timer, Wait, Waker, Woke};
 pub use global_shortcuts::{Shortcut, Why};
 pub use headless::Headless;
-pub use keys::{Key, KeyEvent, Modifiers, Named};
+pub use keys::{Key, KeyEvent, KeyPrints, Modifiers, Named};
 pub use placement::{Area, Edge, Placement};
+pub use pointer_lock::{PointerHold, PointerMotion};
 pub use present::{Canvas, Commit, Held, Presenter};
 use shell::{Panel, PanelManner, PanelPlace, ShellEvent, ShellRequest};
+pub use stale::Stale;
+pub use tabs::{GROUP_NAME_MOST, TabAct, TabGroup, TabPlace, Tabbing};
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
 };
@@ -88,7 +94,7 @@ pub use window_protocols::look::{Measurement, Temperature};
 
 /// A window of the app's, by the number its platform gave it, which is
 /// not given again while the platform lasts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowId(pub u32);
 
@@ -192,6 +198,9 @@ pub struct Hints {
     pub private: bool,
     /// The window has changes not saved.
     pub edited: bool,
+    /// The title opens something of the app's, which is told of a press on
+    /// it ([`Event::TitlePressed`]) by a window server that knows this.
+    pub opens: bool,
     /// The frame's glass continues behind the app's command bar.
     pub glass: bool,
     /// What the window is for.
@@ -246,6 +255,9 @@ pub struct WindowOptions {
     /// passed on. The window shows by itself where the window server knows
     /// no such name, or does not take one from this program.
     pub over: Option<String>,
+    /// Which windows this toplevel goes with as tabs of one frame. With none
+    /// it is never a tab.
+    pub tabs: Option<TabGroup>,
 }
 
 /// What takes the answer to [`Platform::find_window`]: whether there is a
@@ -572,7 +584,7 @@ pub struct FrameTiming {
 }
 
 /// Says which of the desktop's schemes shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Scheme {
     /// Light things on dark grounds.
@@ -673,6 +685,10 @@ pub enum Event {
     /// The person's look, when the app starts and whenever it changes:
     /// the whole of it each time.
     Look(Look),
+    /// What the person's keyboard layout prints on each key, when the
+    /// app starts and whenever the layout changes: the whole of it each
+    /// time.
+    KeyPrints(KeyPrints),
     /// The window server has the window be `size` (none to leave it to
     /// the app) and `state`, at `scale` pixels to a point: the next
     /// frame is drawn so.
@@ -705,6 +721,24 @@ pub enum Event {
     },
     /// The person asked to close the window.
     Close(WindowId),
+    /// The person pressed the window's title, which opens something as the
+    /// window's [`Hints`] say. A popup may take the keyboard for it.
+    TitlePressed {
+        /// The window.
+        window: WindowId,
+        /// Where the title is, from the window's corner: over its first row.
+        at: Area,
+    },
+    /// The person asked for a new tab after this window's.
+    NewTab(WindowId),
+    /// Where the window is among the tabs of its frame, as it shows for the
+    /// first time and whenever that changes.
+    Tabs {
+        /// The window.
+        window: WindowId,
+        /// Where it is.
+        place: TabPlace,
+    },
     /// The window server placed the popup at `rect`, in its parent's
     /// points: where it is, which its placement may not have said once
     /// the screen's edge flipped or slid it. It comes before the
@@ -747,6 +781,16 @@ pub enum Event {
     },
     /// A pointer's event.
     Pointer(PointerEvent),
+    /// What became of the pointer's hold that the app asked for
+    /// ([`Platform::hold_pointer`]).
+    PointerHold {
+        /// The window that asked.
+        window: WindowId,
+        /// What became of it.
+        hold: PointerHold,
+    },
+    /// How far the mouse went while a window holds the pointer.
+    Motion(PointerMotion),
     /// What is on the clipboard changed, or was first told: its kinds, as
     /// MIME types, and none when it is empty. The bytes are asked for
     /// only when the app pastes ([`Clipboard::receive`]).
@@ -1200,6 +1244,28 @@ pub trait Platform {
         Ok(())
     }
 
+    /// Whether the window server can hold the pointer in a window.
+    fn holds_pointers(&self) -> bool {
+        false
+    }
+
+    /// Holds the pointer where it is in `window`, if it `holds` it, or lets
+    /// it go. What comes of holding it is told as [`Event::PointerHold`],
+    /// and while it is held a mouse's motion comes as [`Event::Motion`]. One
+    /// window of an app holds it at a time: the last that asked. Where the
+    /// window server can't ([`Platform::holds_pointers`]), it does nothing.
+    ///
+    /// The person always has the pointer back when they go to another
+    /// window, open the menu or lock the screen, whatever the app asked.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    fn hold_pointer(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        let _ = (window, holds);
+        Ok(())
+    }
+
     /// Tells the window server where the control with the keyboard and
     /// the text cursor of `window` are, for a magnifier that follows them.
     /// The platform sends them only while the window server asks for
@@ -1290,6 +1356,17 @@ pub trait Platform {
     /// As [`Platform::set_limits`].
     fn share_title_bar(&mut self, _window: WindowId, _share: bool) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("a title bar that is shared"))
+    }
+
+    /// Asks `act` of the tabs of the window's frame. The window server says
+    /// what came of it ([`Event::Tabs`]).
+    ///
+    /// # Errors
+    ///
+    /// When the window is not an open toplevel, or the platform keeps no
+    /// tabs.
+    fn act_on_tabs(&mut self, _window: WindowId, _act: TabAct) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("windows as tabs"))
     }
 
     /// Says what the window draws over its frame from its next frame on.

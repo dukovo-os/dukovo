@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 use settings_file::before::Kept;
 
 mod defaults;
+mod documents;
 mod drives;
 mod search;
 mod shared;
@@ -335,7 +336,7 @@ fn the_pages_as_the_drawings_have_them() {
     stage.app.check_accessibility();
     stage.app.resize(640, 480);
     stage.app.snapshot("super-menu-narrow");
-    stage.app.click(Role::ToggleButton, "Pages");
+    stage.app.click(Role::PopupButton, "Pages");
     stage.app.settle();
     stage.app.snapshot("tree-narrow");
     stage.go("Taskbar");

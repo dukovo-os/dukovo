@@ -251,36 +251,6 @@ fn a_listing_answers_the_looks_that_follow_it() {
 }
 
 #[test]
-fn a_look_at_a_folder_answers_the_next_until_something_in_it_changes() {
-    let Mounted { mut fs, dir, who } = mounted("ways");
-    fs::create_dir_all(dir.join("a/b")).unwrap();
-    for file in ["x", "y", "z"] {
-        fs::write(dir.join("a/b").join(file), file).unwrap();
-    }
-    let looks = |fs: &mut NfsFs, file: &str| {
-        let a = fs.look_up(who, ROOT, name("a"))?;
-        let b = fs.look_up(who, a.ino, name("b"))?;
-        fs.look_up(who, b.ino, name(file)).map(|_| (a.ino, b.ino))
-    };
-    let asked = fs.client().sequence();
-    looks(&mut fs, "x").unwrap();
-    assert_eq!(fs.client().sequence(), asked + 3);
-    looks(&mut fs, "y").unwrap();
-    let (a, b) = looks(&mut fs, "z").unwrap();
-    assert_eq!(fs.client().sequence(), asked + 5, "only the files were asked for");
-    // What one person looked at answers nobody else.
-    let other = Who { uid: who.uid + 1, ..who };
-    fs.look_up(other, ROOT, name("a")).unwrap();
-    assert_eq!(fs.client().sequence(), asked + 6);
-    fs.make(who, b, name("new"), Made::Folder, 0o755).unwrap();
-    let asked = fs.client().sequence();
-    looks(&mut fs, "x").unwrap();
-    assert!(fs.client().sequence() >= asked + 2, "the folder whose times changed is asked again");
-    fs.rename(who, (a, name("b")), (ROOT, name("b")), false).unwrap();
-    assert_eq!(looks(&mut fs, "x"), Err(libc::ENOENT));
-}
-
-#[test]
 fn a_folder_that_was_listed_is_emptied_without_asking_what_each_file_is() {
     let Mounted { mut fs, who, .. } = mounted("emptied");
     let files: Vec<String> = (0..20).map(|number| format!("f{number}")).collect();

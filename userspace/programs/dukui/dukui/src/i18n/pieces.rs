@@ -19,6 +19,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use dukui_actions_protocol::Piece;
 use fluent_bundle::{FluentArgs, FluentValue};
@@ -47,20 +48,20 @@ fn is_mark(c: char) -> bool {
 }
 
 thread_local! {
-    static CURRENT: RefCell<Option<(Rc<Translations>, Rc<Catalog>)>> = const { RefCell::new(None) };
+    static CURRENT: RefCell<Option<(Rc<Translations>, Arc<Catalog>)>> = const { RefCell::new(None) };
 }
 
 /// Takes the translations the windows of this thread's app read, and the
 /// app's messages they were made from.
-pub(crate) fn set_current(translations: Rc<Translations>, catalog: Rc<Catalog>) {
+pub(crate) fn set_current(translations: Rc<Translations>, catalog: Arc<Catalog>) {
     CURRENT.set(Some((translations, catalog)));
 }
 
 /// What [`set_current`] took last, or English with no message of an app's.
-pub(crate) fn current() -> (Rc<Translations>, Rc<Catalog>) {
+pub(crate) fn current() -> (Rc<Translations>, Arc<Catalog>) {
     CURRENT
         .with_borrow(Clone::clone)
-        .unwrap_or_else(|| (Rc::new(Translations::english()), Rc::new(Catalog::new())))
+        .unwrap_or_else(|| (Rc::new(Translations::english()), Arc::new(Catalog::new())))
 }
 
 /// The raw value of a variable, which a select chooses on.
@@ -117,19 +118,6 @@ fn is_isolate(c: char) -> bool {
 /// Whether `name` starts with `word`, which is in lower case, as a person
 /// reads it: case does not count, and neither do the marks around a value.
 pub(crate) fn starts_with(name: &str, word: &str) -> bool {
-    // Most of a million names differ in their first letters, and those need
-    // no table of letters as long as they are ASCII.
-    let mut same = 0;
-    for (name, word) in name.bytes().zip(word.bytes()) {
-        if !name.is_ascii() || !word.is_ascii() {
-            break;
-        }
-        if name.to_ascii_lowercase() != word {
-            return false;
-        }
-        same += 1;
-    }
-    let (name, word) = (&name[same..], &word[same..]);
     let read = name.chars().filter(|c| !is_isolate(*c));
     let mut name = read.flat_map(char::to_lowercase);
     word.chars().all(|letter| name.next() == Some(letter))

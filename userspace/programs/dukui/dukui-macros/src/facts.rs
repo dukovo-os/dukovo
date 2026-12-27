@@ -6,9 +6,10 @@
 //! run loads, so it costs the app nothing but its few bytes on disk.
 //!
 //! Each line is a record with tabs between its parts: `dukui` and its
-//! version, `command` with the package and the command's ID, or `stored`
-//! with a model's name and the version of its form. `app_build::facts`
-//! reads them.
+//! version, `command` with the package and the command's ID, `stored` with a
+//! model's name and the version of its form, or `offers` with the package,
+//! a part of what the app offers AI clients and a hash of how the code
+//! declares it. `app_build::facts` reads them.
 
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
@@ -51,6 +52,32 @@ pub(crate) fn command(package: &str, id: &str) -> Option<String> {
     (package != "dukui").then(|| format!("command\t{package}\t{id}"))
 }
 
+/// The record that says how the package being compiled declares `what`, a
+/// part of what the app offers AI clients: a hash of `declared`, the tokens
+/// that the commands folder is written from. `dukovo` sees by it that the
+/// folder is of an older declaration. None in DukUI itself.
+pub(crate) fn offers(package: &str, what: &str, declared: &TokenStream) -> Option<String> {
+    // FNV-1a: it tells two declarations of one app apart, and nobody gains
+    // by two that are taken for the same.
+    let hash = declared.to_string().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    (package != "dukui").then(|| format!("offers\t{package}\t{what}\t{hash:016x}"))
+}
+
+/// [`section`] with the record of [`offers`] for `what`, which `name` stands
+/// for in the code.
+pub(crate) fn offered(what: &str, name: &syn::Ident, declared: &TokenStream) -> TokenStream {
+    let records: Vec<String> =
+        offers(&package(), &format!("{what} {name}"), declared).into_iter().collect();
+    section(&format!("{what}_{name}"), &records)
+}
+
+/// The package being compiled.
+pub(crate) fn package() -> String {
+    std::env::var("CARGO_PKG_NAME").unwrap_or_default()
+}
+
 /// The record of a model that is stored under `name` in its form `version`.
 pub(crate) fn stored(name: &str, version: u32) -> String {
     format!("stored\t{name}\t{version}")
@@ -81,8 +108,21 @@ mod tests {
     }
 
     #[test]
+    fn another_declaration_of_what_the_app_offers_has_another_record() {
+        let record = |text: &str| {
+            let declared: TokenStream = text.parse().unwrap();
+            offers("notes", "commands note", &declared).unwrap()
+        };
+        let one = record("/// Adds a note.\nNew");
+        assert!(one.starts_with("offers\tnotes\tcommands note\t"), "{one}");
+        assert_eq!(one, record("/// Adds a note.\n  New"));
+        assert_ne!(one, record("/// Adds an empty note.\nNew"));
+    }
+
+    #[test]
     fn nothing_is_written_of_dukuis_own_commands_or_of_nothing() {
         assert_eq!(command("dukui", "edit.undo"), None);
+        assert_eq!(offers("dukui", "commands edit", &TokenStream::new()), None);
         assert!(section("test", &[]).is_empty());
     }
 }

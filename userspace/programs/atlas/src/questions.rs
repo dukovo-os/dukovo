@@ -347,13 +347,9 @@ impl Question {
     pub fn left_outside(end: &End) -> Option<Question> {
         let outside = |left: &&Left| left.why == Why::Archive(Trouble::Outside);
         let first = end.left.iter().find(outside)?;
-        // The archive's own words for it come after the folder that was made
-        // for it, or after the one around it if the archive has one folder.
-        let beneath = |folder: &str| first.path.strip_prefix(folder)?.strip_prefix('/');
-        let name = end
-            .made
-            .iter()
-            .find_map(|made| beneath(made).or_else(|| beneath(file_work::split(made)?.0)));
+        // The archive's own words for it come after the folder.
+        let beneath = |made: &String| first.path.strip_prefix(made)?.strip_prefix('/');
+        let name = end.made.iter().find_map(beneath);
         Some(Question::LeftOutside {
             name: name.unwrap_or(&first.path).to_owned(),
             count: end.left.iter().filter(outside).count(),

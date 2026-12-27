@@ -11,6 +11,9 @@
 
 use core::fmt;
 
+use serde::de::{Deserialize, Deserializer, Error, Visitor};
+use serde::ser::{Serialize, Serializer};
+
 use super::{Color, Space};
 
 /// Says why a text is not a color: which part of it is wrong.
@@ -285,6 +288,33 @@ impl fmt::Display for Color {
     }
 }
 
+/// A color in a file or a message is its text, as [`Color::parse`] reads it.
+impl Serialize for Color {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Color {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Color, D::Error> {
+        struct Text;
+
+        impl Visitor<'_> for Text {
+            type Value = Color;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a color, such as \"#1E90FF\"")
+            }
+
+            fn visit_str<E: Error>(self, text: &str) -> Result<Color, E> {
+                parse(text).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(Text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +327,20 @@ mod tests {
         assert_eq!(parse("#1e90ffff"), Ok(expected));
         assert_eq!(parse("#19f"), Ok(Color::rgb8(0x11, 0x99, 0xff)));
         assert_eq!(parse("#19f8").map(Color::alpha), Ok(f32::from(0x88_u8) / 255.0));
+    }
+
+    #[test]
+    fn a_file_holds_a_color_as_its_text() {
+        use serde::de::IntoDeserializer;
+        use serde::de::value::{Error, StrDeserializer};
+
+        let read = |text: &'static str| {
+            let text: StrDeserializer<'_, Error> = text.into_deserializer();
+            Color::deserialize(text)
+        };
+        assert_eq!(read("#1E90FF"), Ok(Color::rgb8(0x1e, 0x90, 0xff)));
+        let wrong = read("#1E90F").unwrap_err().to_string();
+        assert_eq!(wrong, parse("#1E90F").unwrap_err().to_string());
     }
 
     #[test]

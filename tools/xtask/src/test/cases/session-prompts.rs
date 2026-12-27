@@ -74,7 +74,8 @@ pub(super) fn alice_in_front(vm: &mut Vm) -> Result<u64, String> {
     alice_signs_in(vm)
 }
 
-/// Alice signs in at her tile, which shows: her session's number.
+/// Alice signs in at her tile, which shows: her session's number. The log
+/// has no line for the people who show again after a sign-out.
 pub(super) fn alice_signs_in(vm: &mut Vm) -> Result<u64, String> {
     vm.press(&["ret"])?;
     vm.expect("sessiond: the screens show the panel of alice")?;

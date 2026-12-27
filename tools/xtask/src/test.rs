@@ -640,12 +640,8 @@ const GO_APPS_FILES: u8 = 44;
 const CADDY_FILES: u8 = 45;
 
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
-/// two desktop games alone ([`cases::desktop_games::make_disk`]).
+/// catalog's games alone ([`cases::games_play::make_disk`]).
 const GAMES_FILES: u8 = 63;
-
-/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
-/// desktop's three later games alone ([`cases::desktop_more_games::make_disk`]).
-const MORE_GAMES_FILES: u8 = 64;
 
 /// [`Disk::fat`] for a FAT32 disk that holds the test programs of the
 /// `dukui-window` test, which `ob` builds for it: a window server with test
@@ -670,6 +666,10 @@ const DUKUI_TEXT_FILES: u8 = 69;
 const DUKUI_WIDGETS_FILES: u8 = 70;
 
 /// [`Disk::fat`] for the same programs with the script of the
+/// `dukui-game-canvas` test ([`cases::dukui_game_canvas::make_disk`]).
+const DUKUI_GAME_FILES: u8 = 85;
+
+/// [`Disk::fat`] for the same programs with the script of the
 /// `dukui-reconnect` test ([`cases::dukui_reconnect::make_disk`]).
 const DUKUI_RECONNECT_FILES: u8 = 71;
 
@@ -682,6 +682,10 @@ const DUKUI_TIME_FILES: u8 = 72;
 /// ([`cases::dukui_gallery::make_disk`]).
 const DUKUI_GALLERY_FILES: u8 = 73;
 
+/// [`Disk::fat`] for the same programs with the script of the `window-tabs`
+/// test ([`cases::window_tabs::make_disk`]).
+const WINDOW_TABS_FILES: u8 = 86;
+
 /// [`Disk::fat`] for the bundle of the app of notes of the `dukui-actions`
 /// test ([`cases::dukui_actions::make_disk`]).
 const DUKUI_ACTIONS_FILES: u8 = 74;
@@ -689,6 +693,10 @@ const DUKUI_ACTIONS_FILES: u8 = 74;
 /// [`Disk::fat`] for the bundle of the app `slips` of the `atlas-apps` test
 /// ([`cases::atlas_apps::make_disk`]).
 const ATLAS_APPS_FILES: u8 = 83;
+
+/// [`Disk::fat`] for the bundle of the app `mends` of the `text-system-file`
+/// test ([`cases::text_system_file::make_disk`]).
+const TEXT_SYSTEM_FILES: u8 = 87;
 
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
@@ -711,6 +719,11 @@ const SDK_PUBLISH_FILES: u8 = 81;
 /// and a counter that is slow, with the script of the `sdk-trace` test
 /// ([`cases::sdk_trace::make_disk`]).
 const SDK_TRACE_FILES: u8 = 82;
+
+/// [`Disk::fat`] for the window server, the driver and the SDK's sample
+/// `markdown`, with the script of the `dukui-documents` test
+/// ([`cases::dukui_documents::make_disk`]).
+const DUKUI_DOCUMENTS_FILES: u8 = 84;
 
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
@@ -2283,7 +2296,6 @@ fn needs_packing(case: &Case) -> bool {
                 | LINUX_NODE_FILES
                 | LINUX_SUITE_FILES
                 | LINUX_VIEW_FILES
-                | MORE_GAMES_FILES
                 | OLLAMA_FILES
                 | OPEN_WEBUI_FILES
                 | PHP_FILES
@@ -2306,9 +2318,11 @@ fn needs_dukui_programs(case: &Case) -> bool {
             disk.fat,
             DESKTOP_RESTART_FILES
                 | DESKTOP_YOURS_FILES
+                | DUKUI_DOCUMENTS_FILES
                 | DUKUI_FILES
                 | DUKUI_FRAMES_FILES
                 | DUKUI_GALLERY_FILES
+                | DUKUI_GAME_FILES
                 | DUKUI_INPUT_FILES
                 | DUKUI_RECONNECT_FILES
                 | DUKUI_TEXT_FILES
@@ -2316,6 +2330,7 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_WIDGETS_FILES
                 | SDK_TRACE_FILES
                 | SDK_WATCH_FILES
+                | WINDOW_TABS_FILES
         )
     })
 }
@@ -2418,7 +2433,8 @@ fn shards_of(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<usize> {
 /// them ended sooner in a shard that makes the preparation once more than in
 /// the one that has it, by a time that is a few seconds longer. Where they
 /// take more than an even share of all the tests they are not kept together,
-/// as no other shard would then be as long as theirs.
+/// as no other shard would then be as long as theirs. What the preparation
+/// itself takes does not count: split, they pay for it once more.
 fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
     let share = seconds.iter().sum::<u32>() / parts as u32;
     let mut alone: Vec<usize> = (0..cases.len()).collect();
@@ -2426,7 +2442,7 @@ fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
     for preparation in &PREPARATIONS {
         let (need, others): (Vec<usize>, Vec<usize>) =
             alone.iter().partition(|&&i| (preparation.needed)(cases[i]));
-        let long = preparation.seconds + need.iter().map(|&i| seconds[i]).sum::<u32>();
+        let long: u32 = need.iter().map(|&i| seconds[i]).sum();
         if !need.is_empty() && long <= share {
             shared_out.push(need);
             alone = others;
@@ -4876,7 +4892,7 @@ pub fn lab_updates(ctx: &Ctx, profile: crate::config::Profile) -> Result<PathBuf
     step("Building the test updates, for the lab's update tests");
     let built = Built {
         kernel: kernel::build(ctx, profile)?,
-        programs: userspace::build_for(ctx, profile, true)?,
+        programs: userspace::build_for(ctx, profile, userspace::For::Lab)?,
     };
     let dir = ctx.out.join("lab");
     process::create_dir(&dir)?;
@@ -6335,12 +6351,7 @@ fn make_disks(
             continue;
         }
         if disk.fat == GAMES_FILES {
-            cases::desktop_games::make_disk(ctx, disk, &image.path)?;
-            made.push(image);
-            continue;
-        }
-        if disk.fat == MORE_GAMES_FILES {
-            cases::desktop_more_games::make_disk(ctx, disk, &image.path)?;
+            cases::games_play::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -6459,6 +6470,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == DUKUI_GAME_FILES {
+            cases::dukui_game_canvas::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == DUKUI_RECONNECT_FILES {
             cases::dukui_reconnect::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6484,8 +6500,18 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == TEXT_SYSTEM_FILES {
+            cases::text_system_file::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == DUKUI_GALLERY_FILES {
             cases::dukui_gallery::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == WINDOW_TABS_FILES {
+            cases::window_tabs::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -6496,6 +6522,11 @@ fn make_disks(
         }
         if disk.fat == SDK_TRACE_FILES {
             cases::sdk_trace::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_DOCUMENTS_FILES {
+            cases::dukui_documents::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -7177,9 +7208,9 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 /// bundle, about 72 MiB, is on the disks of the two runs that install it
 /// ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
 /// ([`GO_APPS_FILES`]), the developer tools' on theirs
-/// ([`DEV_TOOLS_FILES`]), the games' on theirs ([`GAMES_FILES`],
-/// [`MORE_GAMES_FILES`]), Ollama's, Hollama's and Open WebUI's on their
-/// tests' ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), the
+/// ([`DEV_TOOLS_FILES`]), the games' on theirs ([`GAMES_FILES`]),
+/// Ollama's, Hollama's and Open WebUI's on their tests'
+/// ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), the
 /// Linux base's and Node.js's on the disks of the tests that run Linux
 /// programs ([`LINUX_VIEW_FILES`], [`LINUX_NODE_FILES`]), and Python
 /// 3.12's on the disk of the `python` test ([`PYTHON_FILES`]), so that the
@@ -7203,17 +7234,8 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
             && !is_go_app_bundle(name)
-            && !is_game_bundle(name)
+            && !cases::games_play::is_game(name)
     })
-}
-
-/// Whether the bundle file `name` is one of the desktop games', which are
-/// on disks of their own ([`GAMES_FILES`], [`MORE_GAMES_FILES`]).
-fn is_game_bundle(name: &str) -> bool {
-    cases::desktop_games::GAMES
-        .iter()
-        .chain(&cases::desktop_more_games::GAMES)
-        .any(|(id, _)| name.starts_with(&format!("{id}-")))
 }
 
 /// Makes a FAT32 disk holding the `.dkv` files of out/bundles whose names
@@ -8071,65 +8093,22 @@ impl Vm {
     /// Presses keys on the PS/2 keyboard through QMP's `send-key`: each
     /// of `combos` is QEMU key codes held together, joined by `-`, such as
     /// `alt-f2` or `shift-a`.
-    ///
-    /// Each waits until the machine has read the ones before
-    /// ([`Vm::keyboard_is_read`]).
     pub fn press(&mut self, combos: &[&str]) -> Result<(), String> {
         let socket = self.qmp.clone().ok_or("no QMP socket")?;
         let mut qmp = Qmp::connect(&socket)?;
-        // What QEMU still takes for the combination before, which it holds
-        // for [`KEY_TAKES`] a key.
-        let mut rest = Duration::ZERO;
-        let mut reads = true;
         for combo in combos {
-            std::thread::sleep(rest);
-            reads = self.keyboard_is_read(&mut qmp, reads)?;
             let keys: Vec<String> = combo
                 .split('-')
                 .map(|key| format!(r#"{{"type":"qcode","data":"{key}"}}"#))
                 .collect();
             qmp.execute(&format!(
-                r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":{}}}}}"#,
-                keys.join(","),
-                KEY_TAKES.as_millis() / 2
+                r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":20}}}}"#,
+                keys.join(",")
             ))?;
             // The next key after this one's release, as a typist would.
-            std::thread::sleep(KEY_TAKES);
-            rest = KEY_TAKES * (keys.len() as u32 - 1);
+            std::thread::sleep(Duration::from_millis(40));
         }
         Ok(())
-    }
-
-    /// Waits until the PS/2 controller has no byte left that the machine has
-    /// not read: for up to [`READS_KEYS`] if `reads`, and else not at all.
-    /// Returns whether it has none.
-    ///
-    /// QEMU keeps 16 bytes for a machine that reads none, eight letters, and
-    /// drops the keys after them. A host that is short of memory can hold a
-    /// virtual CPU up for longer than those take to type. A keyboard on a
-    /// desk loses nothing there, as the machine it is plugged in to stops
-    /// for no host. A wait that is long is told, since a kernel that keeps
-    /// its interrupts masked looks the same.
-    fn keyboard_is_read(&self, qmp: &mut Qmp, reads: bool) -> Result<bool, String> {
-        const STATUS: &str =
-            r#"{"execute":"human-monitor-command","arguments":{"command-line":"i /b 0x64"}}"#;
-        let since = Instant::now();
-        let read = loop {
-            if !byte_waits(&qmp.execute_reply(STATUS)?) {
-                break true;
-            }
-            if !reads || since.elapsed() >= READS_KEYS {
-                break false;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        };
-        let waited = since.elapsed();
-        if waited >= KEYS_WAIT_LONG {
-            let log = self.stderr_log.file_name().unwrap_or_default().to_string_lossy();
-            let name = log.trim_start_matches("boot-").trim_end_matches(".qemu.log");
-            eprintln!("    HELD  {name:<15} it read no key for {} ms", waited.as_millis());
-        }
-        Ok(read)
     }
 
     /// Sends QEMU input events (QMP's InputEvent, as JSON) to the devices
@@ -8494,26 +8473,6 @@ fn returned_string(reply: &str) -> Option<String> {
         }
     }
     None
-}
-
-/// How long QEMU takes for a key of a combination: half of it from its press
-/// to the next one's, and half after its release.
-const KEY_TAKES: Duration = Duration::from_millis(40);
-
-/// How long a key waits for the machine to read the ones before it. Later
-/// ones go to a machine that reads none.
-const READS_KEYS: Duration = Duration::from_secs(2);
-
-/// A wait of the keyboard that the run's output names.
-const KEYS_WAIT_LONG: Duration = Duration::from_millis(200);
-
-/// Whether a byte waits in the PS/2 controller, by `reply`, QEMU's to a read
-/// of its status port: `portb[0x0064] = 0x1c`. A machine without the
-/// controller reads 0xff.
-fn byte_waits(reply: &str) -> bool {
-    let status =
-        reply.split_once("= 0x").and_then(|(_, rest)| u8::from_str_radix(rest.get(..2)?, 16).ok());
-    status.is_some_and(|status| status != 0xff && status & 1 != 0)
 }
 
 /// The QEMU key codes (`send-key`'s qcodes) that type `c` on a US
@@ -14066,16 +14025,6 @@ mod tests {
     }
 
     #[test]
-    fn a_byte_waits_while_the_controller_says_so() {
-        let reply = |status: &str| format!("{{\"return\": \"portb[0x0064] = {status}\\r\\n\"}}\n");
-        assert!(byte_waits(&reply("0x1d")));
-        assert!(byte_waits(&reply("0x3d")), "a mouse's byte is one too");
-        assert!(!byte_waits(&reply("0x1c")));
-        assert!(!byte_waits(&reply("0xff")), "a machine without the controller");
-        assert!(!byte_waits("{\"return\": \"\"}\n"));
-    }
-
-    #[test]
     fn disk_sizes_read_as_the_kernel_logs_them() {
         assert_eq!(disk_size(1440), "1.4 MiB");
         assert_eq!(disk_size(32 * 1024), "32 MiB");
@@ -14330,7 +14279,8 @@ mod tests {
         let mut seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let place = cases.iter().position(|case| case.name == "desktop-yours").unwrap();
         assert!(needs_dukui_programs(cases[place]));
-        for measured in 1..=300 {
+        // Beyond that they take more than an even share, and are shared out.
+        for measured in 1..=200 {
             seconds[place] = measured;
             let shard_of = shards_of(&cases, &seconds, affected::MOST_PARTS);
             let builds = |&(case, _): &(&&Case, usize)| needs_dukui_programs(case);

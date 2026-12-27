@@ -4,6 +4,8 @@
 //! DukUI's random generator, which `cx.new_id` and `cx.random` draw from
 //! (section 8.4): xoshiro256**, seeded from the system's random bytes, or
 //! from a fixed seed in tests so they draw the same on every run.
+//! `dukui::Random` (`random.rs`) is the same generator for an app's own
+//! draws and promises its method, so nothing here may draw differently.
 
 /// xoshiro256** (Blackman and Vigna, 2018).
 #[derive(Clone, Debug, PartialEq, Eq)]

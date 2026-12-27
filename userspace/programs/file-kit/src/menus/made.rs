@@ -16,7 +16,7 @@ use crate::drives::Drive;
 use crate::list::{There, What};
 use crate::network::words;
 use crate::order::{Column, Groups};
-use crate::places::{Where, computer_of};
+use crate::places::Where;
 use crate::wallpaper;
 
 /// The columns that a folder can be sorted by, in the order of the menus.
@@ -305,7 +305,7 @@ impl Around<'_> {
             parts.push(self.part(Does::SelectAll));
             return Menu { name: "earlier-empty-part", row: Vec::new(), parts };
         }
-        parts.extend(self.news());
+        parts.push(self.news());
         parts.extend(self.parts([Does::Paste, Does::PasteLink, Does::Undo]));
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::SelectAll, Does::OpenInTerminal, Does::EarlierVersions]));
@@ -370,13 +370,9 @@ impl Around<'_> {
         Part::More { id: "group", words: t!("file-kit-line-group"), icon: None, parts }
     }
 
-    /// "New", with a folder, the system's templates and the person's own. A
-    /// computer's folder has none: it holds what the computer shares.
+    /// "New", with a folder, the system's templates and the person's own.
     #[must_use]
-    pub fn news(&self) -> Option<Part> {
-        if matches!(self.at, Where::Folder(path) if computer_of(path).is_some()) {
-            return None;
-        }
+    pub fn news(&self) -> Part {
         let (systems, own): (Vec<_>, Vec<_>) =
             self.templates.iter().partition(|template| template.is_systems());
         let made = |from: Vec<&Template>| {
@@ -390,8 +386,7 @@ impl Around<'_> {
             parts.push(Part::Rule);
         }
         parts.push(self.part(Does::OpenTemplates));
-        let words = t!("file-kit-line-new");
-        Some(Part::More { id: "new", words, icon: Some("list-add"), parts })
+        Part::More { id: "new", words: t!("file-kit-line-new"), icon: Some("list-add"), parts }
     }
 
     /// The menu of Computer's empty part.
@@ -674,11 +669,11 @@ impl Around<'_> {
                     parts.extend(self.parts([Does::CopyBeside, Does::MoveBeside]));
                 } else {
                     parts.push(self.shares());
-                    parts.extend(self.news());
+                    parts.push(self.news());
                 }
             }
             Where::Folder(_) => {
-                parts.extend(self.news());
+                parts.push(self.news());
                 parts.extend(self.brings_in());
             }
         }

@@ -351,11 +351,6 @@ impl Rank {
         self.by().group
     }
 
-    /// The row's key.
-    pub(crate) fn into_key(self) -> Name {
-        self.key
-    }
-
     fn cmp_groups(&self, other: &Rank) -> Ordering {
         let (at, other_at) = (&self.by().group_at, &other.by().group_at);
         let is_end = |at: &GroupAt| matches!(at, GroupAt::First | GroupAt::Last);
@@ -408,16 +403,6 @@ impl PartialEq for Rank {
 }
 
 impl Eq for Rank {}
-
-/// Brings the ranks of the `most` rows that stand at the top to the front of
-/// `ranks`, in their order, and leaves the others behind them in none.
-pub(crate) fn sort_top(ranks: &mut [Rank], most: usize) {
-    let top = ranks.len().min(most);
-    if top < ranks.len() {
-        ranks.select_nth_unstable(top);
-    }
-    ranks[..top].sort_unstable();
-}
 
 /// An order as it is on a day, which gives each row its [`Rank`].
 #[derive(Clone, Debug)]
@@ -651,20 +636,6 @@ mod tests {
         assert_eq!(sorted(Order::default(), &twins).len(), 2);
         let ranking = Ranking::new(Order::default(), Language::new("en-US"), at("2026-12-23"));
         assert_ne!(ranking.rank(&twins[0]), ranking.rank(&twins[1]), "each has its place");
-    }
-
-    #[test]
-    fn the_rows_at_the_top_are_sorted_and_no_other_stands_before_them() {
-        let ranking = Ranking::new(Order::default(), Language::new("en-US"), at("2026-12-23"));
-        let items = (0..10).map(|n| item(&(n * 7 % 10).to_string(), What::File));
-        let ranks: Vec<Rank> = items.map(|item| ranking.rank(&item)).collect();
-        for most in [0, 1, 4, 9, 10, 11] {
-            let (mut top, mut all) = (ranks.clone(), ranks.clone());
-            sort_top(&mut top, most);
-            all.sort();
-            let sorted = most.min(ranks.len());
-            assert_eq!(top[..sorted], all[..sorted], "of {most}");
-        }
     }
 
     #[test]

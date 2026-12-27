@@ -190,9 +190,11 @@ fn draw_frame(set: Set<'_>, said: &Said<'_>, placed: &Placed, hot: bool, canvas:
         elevated: false,
         developed: false,
         edited: false,
+        opens: false,
         kept: false,
         lit: LitButtons::on(hot.then_some(layout::Button::Close)),
         pressed: None,
+        tabs: None,
     };
     let sign = |canvas: &mut Canvas<'_>, at| {
         consent::icons::draw(canvas, theme, Icon::Warning, at);

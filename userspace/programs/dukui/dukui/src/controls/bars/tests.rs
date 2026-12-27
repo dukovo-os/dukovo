@@ -59,6 +59,20 @@ fn a_bar_with_a_command_has_a_button_that_sends_it() {
 }
 
 #[test]
+fn a_bar_with_two_commands_has_a_button_for_each_in_their_order() {
+    let view: E = col![
+        info_bar(InfoKind::Warning, Text::verbatim("Large file."))
+            .command(Cmd::Save)
+            .command(Cmd::Pin(true))
+    ]
+    .into_element();
+    let mut window = shown_in(env(), &view, 500.0, 100.0);
+    assert_eq!(click(&mut window, &[0, 0, 0]), vec![Cmd::Save]);
+    assert_eq!(click(&mut window, &[0, 0, 1]), vec![Cmd::Pin(true)]);
+    assert!(place(&window, &[0, 0, 0]).right() < place(&window, &[0, 0, 1]).left());
+}
+
+#[test]
 fn a_bar_without_a_command_has_no_button() {
     let window = shown_in(env(), &bar(InfoKind::Info), 300.0, 100.0);
     assert!(window.node(&[0, 0]).is_none());

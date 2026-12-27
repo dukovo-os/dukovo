@@ -15,12 +15,12 @@ use std::process::Command as Program;
 use app_build::{Context, Error, Result};
 use serde_json::json;
 
-use super::templates::{self, Words};
+use super::templates::{self, SAMPLES, Words};
 use super::{EDITOR, Extras, GITHUB, ID, KIND, Kind, SDK, check_name, id_of, sdk_number};
 use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
 use crate::packages;
-use crate::say::{Say, Tone};
+use crate::say::{self, Say, Tone};
 use crate::work;
 
 /// `dukovo new`.
@@ -31,10 +31,12 @@ pub const NEW: Command = Command {
     brief: "write a project that runs",
     help: "Writes a project in the folder NAME, which builds, runs and passes its test.\n\
            With no --kind it is an app with a window. --from begins with a sample:\n\
-           clock, counter, hello-http, notes, pictures, preferences, tasks or wordcount.",
+           clock, comet, counter, hello-http, markdown, notes, pictures, preferences,\n\
+           tasks or wordcount. `dukovo new --list` says what each is.",
     flags: &[
         KIND,
         flag("from", Some("SAMPLE"), "begin with a copy of a sample"),
+        flag(LIST, None, "say what each kind and each sample is, and write nothing"),
         EDITOR,
         GITHUB,
         ID,
@@ -43,6 +45,9 @@ pub const NEW: Command = Command {
     words: &[],
     run: Some(run),
 };
+
+/// The option that lists what a project can begin as.
+const LIST: &str = "list";
 
 /// What a line of `new` asks for, checked.
 #[derive(Debug)]
@@ -93,6 +98,9 @@ fn files(asked: &Asked) -> Result<Vec<(String, String)>> {
 }
 
 fn run(env: &Env, given: &Given) -> Result<()> {
+    if given.has(LIST) {
+        return list(env.say, given);
+    }
     let asked = asked(given, &packages::chosen(env)?)?;
     let name = &asked.words.name;
     let folder = env.here.join(name);
@@ -103,12 +111,51 @@ fn run(env: &Env, given: &Given) -> Result<()> {
     if asked.kind.has_program() {
         work::toolchain(env, &asked.words.sdk)?;
     }
-    create(&folder, &files)?;
+    create(&folder, &files, templates::pictures(asked.kind, asked.from)?)?;
     if in_repository == Some(false) {
         start_repository(env.say, &folder);
     }
     said(env.say, &asked, &folder, &files);
     Ok(())
+}
+
+/// Says what a project can begin as.
+fn list(say: Say, given: &Given) -> Result<()> {
+    if let Some(word) = given.operands.first() {
+        return Err(Error::new("--list writes no project")
+            .hint(format!("To write it: dukovo new {}", word.escape_debug())));
+    }
+    let kinds = Kind::ALL.map(|kind| (kind.name(), kind.what().to_string()));
+    let samples: Vec<_> = SAMPLES.iter().map(|sample| (sample.name, sample.what())).collect();
+    say.lines(&listed(&kinds, &samples, say.columns()));
+    for (list, entries) in [("kind", &kinds[..]), ("sample", &samples)] {
+        for (name, what) in entries {
+            say.object(&json!({ "kind": "begins-as", "option": list, "name": name, "text": what }));
+        }
+    }
+    Ok(())
+}
+
+/// The lines of [`list`], at most `columns` wide.
+fn listed(kinds: &[(&str, String)], samples: &[(&str, String)], columns: usize) -> String {
+    let longest = kinds.iter().chain(samples).map(|(name, _)| name.len()).max().unwrap_or(0);
+    let mut text = String::new();
+    for (title, entries) in [
+        ("Kinds of project, for dukovo new NAME --kind KIND", kinds),
+        ("Samples to begin with, for dukovo new NAME --from SAMPLE", samples),
+    ] {
+        text.push_str(&format!("{title}\n\n"));
+        for (name, what) in entries {
+            let lines = say::wrap(what, columns.saturating_sub(longest + 4).max(20));
+            for (at, line) in lines.iter().enumerate() {
+                let name = if at == 0 { name } else { "" };
+                text.push_str(&format!("  {name:longest$}  {line}\n"));
+            }
+        }
+        text.push('\n');
+    }
+    text.push_str("`dukovo docs` has a page on which to choose, What to build.");
+    text
 }
 
 /// Refuses a name whose folder holds something, or is a file.
@@ -135,13 +182,16 @@ fn refuse_taken(here: &Path, name: &str) -> Result<()> {
     Err(Error::new(what).hint(hint))
 }
 
-/// Writes `files` into the folder `folder`, which is absent or empty: all of
-/// them, or none. They are written into a folder beside it, which then takes
-/// its name.
-fn create(folder: &Path, files: &[(String, String)]) -> Result<()> {
+/// Writes `files` and `pictures` into the folder `folder`, which is absent or
+/// empty: all of them, or none. They are written into a folder beside it,
+/// which then takes its name.
+fn create(folder: &Path, files: &[(String, String)], pictures: &[(&str, &[u8])]) -> Result<()> {
     let beside = Beside::make(folder)?;
     for (path, text) in files {
         super::write_file(&beside.folder, path, text)?;
+    }
+    for (path, bytes) in pictures {
+        super::write_file(&beside.folder, path, bytes)?;
     }
     // An empty folder of the name goes first, since Windows moves onto none.
     // Removing one that holds something fails, and so does the move.
@@ -221,9 +271,13 @@ const NEXT_COLUMN: usize = 25;
 
 fn ending(say: Say, asked: &Asked, files: &[(String, String)]) -> String {
     let (name, kind) = (&asked.words.name, asked.kind);
+    if kind == Kind::Game && asked.from.is_none() {
+        return game_ending(say, name);
+    }
     let run_line = templates::run_line(kind, asked.from);
     let main = match kind {
-        Kind::App => "the app, and its first test",
+        // A game ends with words of its own, above.
+        Kind::App | Kind::Game => "the app, and its first test",
         Kind::Command => "the command, and its tests",
         Kind::Service => "the service, and its tests",
         Kind::Files => "",
@@ -254,6 +308,24 @@ fn ending(say: Say, asked: &Asked, files: &[(String, String)]) -> String {
     text
 }
 
+/// The lines that end `new --kind game`: how the game is cut, and the one
+/// line that plays it.
+fn game_ending(say: Say, name: &str) -> String {
+    let made = say.tone(Tone::Good, &format!("Made {name}"));
+    let mut text = format!("\n{made}, a game in a window.\n");
+    for (file, what) in [
+        ("src/rules.rs", "what happens, with no window in it"),
+        ("src/world.rs", "draws it, 60 times a second"),
+        ("src/main.rs", "the home page, the strip, the commands"),
+        ("src/tests.rs", "plays 1,000 games in a second"),
+        ("bundle.toml", "needs: Show windows"),
+    ] {
+        text.push_str(&format!("  {file:17}{what}\n"));
+    }
+    text.push_str(&format!("\n  cd {name} && dukovo run --watch"));
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::templates::SAMPLES;
@@ -273,14 +345,15 @@ mod tests {
         let asked = asked(&line(text), &sdk_number(None).unwrap()).unwrap();
         let folder = here.join(&asked.words.name);
         refuse_taken(here, &asked.words.name).unwrap();
-        create(&folder, &files(&asked).unwrap()).unwrap();
+        let pictures = templates::pictures(asked.kind, asked.from).unwrap();
+        create(&folder, &files(&asked).unwrap(), pictures).unwrap();
         folder
     }
 
     #[test]
     fn each_kind_of_project_is_written_whole() {
         let here = scratch("kinds");
-        let folders: Vec<Vec<String>> = ["app", "command", "service", "files"]
+        let folders: Vec<Vec<String>> = ["app", "command", "service", "files", "game"]
             .iter()
             .map(|kind| listing(&written(&here, &format!("new {kind}-one --kind {kind}"))))
             .collect();
@@ -335,6 +408,52 @@ mod tests {
         let said = rustfmt.output().unwrap();
         let _ = fs::remove_dir_all(&here);
         assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stdout));
+    }
+
+    #[test]
+    fn a_game_is_written_with_its_parts_and_its_pictures_and_takes_its_name() {
+        let here = scratch("game");
+        let folder = written(&here, "new my-game --kind game");
+        let files = listing(&folder);
+        let read = |path: &str| fs::read_to_string(folder.join(path)).unwrap();
+        let (main, bundle, words) =
+            (read("src/main.rs"), read("bundle.toml"), read("i18n/en-US/main.ftl"));
+        let pictures = ["tests/golden/sky.png", "tests/golden/sky-in-high-contrast.png"]
+            .map(|path| fs::read(folder.join(path)).unwrap());
+        // What the project is known by. Its rules may speak of comets.
+        let known_by = ["Cargo.toml", "bundle.toml", "commands/kept.toml", "commands/play.toml"]
+            .map(|path| (path, read(path)));
+        let _ = fs::remove_dir_all(&here);
+        for path in ["src/rules.rs", "src/look.rs", "src/world.rs", "src/tests.rs", "icon.svg"] {
+            assert!(files.iter().any(|known| known == path), "{path} is missing: {files:?}");
+        }
+        assert!(pictures.iter().all(|picture| picture.starts_with(b"\x89PNG")));
+        assert!(main.contains("App::new(\"org.example.my-game\")"), "{main}");
+        assert!(bundle.contains("name = \"My Game\""), "{bundle}");
+        assert!(words.starts_with("app-name = My Game\n"), "{words}");
+        for (path, text) in &known_by {
+            assert!(!text.to_lowercase().contains("comet"), "{path}: {text}");
+        }
+        assert!(!files.iter().any(|path| path.contains("comet")), "{files:?}");
+        assert!(!main.contains("struct Comet") && !main.contains("enum Comet"), "{main}");
+    }
+
+    #[test]
+    fn what_a_project_can_begin_as_is_listed_with_a_line_for_each() {
+        let entries = [("app", "A window.".to_string()), ("hello-http", "It answers.".to_string())];
+        let text = listed(&entries[..1], &entries[1..], 80);
+        assert!(text.contains("\n  app         A window.\n"), "{text}");
+        assert!(text.contains("\n  hello-http  It answers.\n"), "{text}");
+        let long = [("app", "A window with buttons and shortcuts of its own.".to_string())];
+        let narrow = listed(&long, &[], 40);
+        assert!(
+            narrow.contains("\n  app  A window with buttons and\n       shortcuts of its own.\n")
+        );
+        let env = crate::project::tests::env(&scratch("list"));
+        run(&env, &line("new --list")).unwrap();
+        let why = run(&env, &line("new notes --list")).unwrap_err();
+        assert!(why.message.contains("writes no project") && !env.here.join("notes").exists());
+        let _ = fs::remove_dir_all(&env.here);
     }
 
     #[test]
@@ -430,7 +549,7 @@ mod tests {
         let here = scratch("half");
         // A file where a folder must be fails the second write.
         let files = [("a".to_string(), "1".to_string()), ("a/b".to_string(), "2".to_string())];
-        let done = create(&here.join("notes"), &files);
+        let done = create(&here.join("notes"), &files, &[]);
         let left = listing(&here);
         let _ = fs::remove_dir_all(&here);
         assert!(done.is_err());
@@ -451,6 +570,16 @@ mod tests {
              notes/i18n/en-US/main.ftl     the words it shows\n  \
              notes/bundle.toml             its name, icon and permissions\n\
              \nNext:  cd notes\n       dukovo run               run it on a Dukovo"
+        );
+        assert_eq!(
+            ends("new comet --kind game"),
+            "\nMade comet, a game in a window.\n  \
+             src/rules.rs     what happens, with no window in it\n  \
+             src/world.rs     draws it, 60 times a second\n  \
+             src/main.rs      the home page, the strip, the commands\n  \
+             src/tests.rs     plays 1,000 games in a second\n  \
+             bundle.toml      needs: Show windows\n\n  \
+             cd comet && dukovo run --watch"
         );
         let text = ends("new fonts --kind files");
         assert!(text.contains("dukovo pack") && !text.contains("dukovo run"), "{text}");

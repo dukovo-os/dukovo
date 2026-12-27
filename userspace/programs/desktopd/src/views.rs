@@ -58,6 +58,8 @@ pub struct Entry {
     pub private: bool,
     /// It does not answer.
     pub stuck: bool,
+    /// What it shows is not saved.
+    pub edited: bool,
     /// It has the keyboard.
     pub active: bool,
     /// Larger the later it had the keyboard.
@@ -93,6 +95,7 @@ fn entry(window: &ShellWindow, screen: ScreenId, apps: &Apps) -> Entry {
         minimized: window.is(state::MINIMIZED),
         private: window.is(state::PRIVATE),
         stuck: window.is(state::STUCK),
+        edited: window.is(state::EDITED),
         active: window.active(),
         used: window.used,
         elsewhere: None,
@@ -181,7 +184,7 @@ pub fn entries(windows: &[ShellWindow], desktops: &[ShellDesktops], apps: &Apps)
 
 /// The windows that Alt+Tab's panel has by `rule` for a person on the screen
 /// `on`, as [`listed`] orders them. A window that is everywhere is on each
-/// desktop.
+/// desktop, and of the tabs of a frame the one that shows stands for all.
 #[must_use]
 pub fn switched(
     windows: &[ShellWindow],
@@ -194,6 +197,7 @@ pub fn switched(
         (here || rule.desktops == Reach::All)
             && (screen == on || rule.screens == Reach::All)
             && (rule.minimized || !window.is(state::MINIMIZED))
+            && !window.is(state::BEHIND)
     })
 }
 
@@ -291,6 +295,10 @@ pub(crate) mod tests {
         assert_eq!(ids(&listed(own, 2)), [3]);
         let shown = Rule { minimized: false, ..built };
         assert_eq!(ids(&listed(shown, 1)), [3, 1]);
+        // A tab behind another is in the overview, and its frame here.
+        windows[2].state = state::BEHIND;
+        assert_eq!(ids(&switched(&windows, &[], &Apps::default(), &built, ScreenId(1))), [1, 4]);
+        assert_eq!(ids(&entries(&windows, &[], &Apps::default())), [3, 1, 4]);
     }
 
     #[test]

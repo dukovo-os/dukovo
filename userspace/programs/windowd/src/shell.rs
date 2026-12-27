@@ -102,7 +102,7 @@ use smithay::{
     delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_shell,
 };
 use sysapi::time::monotonic_ns;
-use window_frame::{Bar, Edge};
+use window_frame::{Bar, Edge, Rect};
 
 use crate::access;
 use crate::activation::Forward;
@@ -132,6 +132,7 @@ use crate::shell_protocol::{self, Desktopd};
 use crate::shm::Files;
 use crate::stamps::Stamps;
 use crate::stuck::Stuck;
+use crate::tabs_protocol;
 use crate::taskbar_protocol;
 use crate::tearing;
 #[cfg(feature = "test-input")]
@@ -198,6 +199,7 @@ pub struct Shell {
     /// Kept for as long as programs may ask for a part of a title bar,
     /// and name their windows.
     _title_bars: GlobalId,
+    _tabs: GlobalId,
     _session: GlobalId,
     /// Kept for as long as programs may say what their windows hold,
     /// and the desktop's screen reader may hear it.
@@ -226,7 +228,7 @@ pub struct Shell {
     #[cfg(feature = "test-input")]
     _test_input: GlobalId,
     /// Where events of windowd's own protocols are sent from.
-    display: DisplayHandle,
+    pub display: DisplayHandle,
     popups: PopupManager,
     /// The popups that have the keyboard and the pointer, with the
     /// surface of the window they are of.
@@ -352,6 +354,7 @@ impl Shell {
             given_keys: GivenKeys::offer(display),
             _constraints: constraints::offer(display),
             _title_bars: titlebar::offer(display),
+            _tabs: tabs_protocol::offer(display),
             _session: places::offer(display),
             _accessibility: access::offer(display),
             _reader: reader::offer(display),
@@ -463,7 +466,8 @@ impl Shell {
     /// program if the program asks and the person's settings let its
     /// application, and windowd's whole otherwise. An elevated
     /// program's is always windowd's whole: what says that the window
-    /// is elevated is drawn where no program draws (ADR 0843). A
+    /// is elevated is drawn where no program draws (ADR 0843). So is that
+    /// of a frame with a bar of tabs. A
     /// program that has that to hear is told, and asked to draw the
     /// window so: with the bar's rows more or fewer of its own, for the
     /// same frame.
@@ -471,8 +475,10 @@ impl Shell {
         let Some(toplevel) = window.toplevel().filter(|toplevel| toplevel.alive()) else { return };
         let theme = *self.windows.theme();
         let tone = Tone::of(self.windows.dress());
+        let lets = !elevated(window)
+            && !self.has_tab_bar(window)
+            && self.title_bars.lets(&app_of(toplevel));
         let mut bar = TitleBar::of(window);
-        let lets = !elevated(window) && self.title_bars.lets(&app_of(toplevel));
         let shared = bar.asked() && lets;
         let wanted = if shared { Bar::Shared } else { Bar::Full };
         if !bar.owes(&theme, wanted, tone) {
@@ -508,9 +514,32 @@ impl Shell {
     /// Keeps `window` above the other windows, or not, as the person
     /// asks, and tells a program that hears it.
     pub fn keep_above(&mut self, window: &Window, above: bool) {
-        TitleBar::of(window).keep_above(&self.display, above);
+        self.keep_frame_above(window, above);
         self.windows.restack();
         self.changed.windows = true;
+    }
+
+    /// Every tab of a frame is kept on top, or none is.
+    fn keep_frame_above(&self, window: &Window, above: bool) {
+        for tab in self.windows.tabs_of(window) {
+            TitleBar::of(tab).keep_above(&self.display, above);
+        }
+    }
+
+    /// Where the title of `window` lies from its corner, if that opens
+    /// something and `at` is on it.
+    pub fn title_pressed(&self, window: &Window, at: Point<f64, Logical>) -> Option<Rect> {
+        let framed = self.windows.framed(window)?;
+        let title = framed.title_at().filter(|title| title.to_f64().contains(at))?;
+        let from = title.loc - framed.geometry_at();
+        Some(Rect::new(from.x, from.y, title.size.w, title.size.h))
+    }
+
+    /// Tells the program of `window` that the person pressed its title, if
+    /// that opens something and `at` is on it.
+    pub fn press_title(&mut self, window: &Window, at: Point<f64, Logical>) {
+        let Some(place) = self.title_pressed(window, at) else { return };
+        TitleBar::of(window).say_pressed(&self.display, SERIAL_COUNTER.next_serial(), place);
     }
 
     /// Has every xdg toplevel have the `suspended` state, or not: the
@@ -650,7 +679,11 @@ impl Shell {
     /// Has `window` be the one the person works in, as [`Shell::focus`]
     /// does, but leaves the keyboard with a panel of the desktop's that
     /// has it: `window` has it once the panel does no more.
-    fn work_in(&mut self, window: Option<&Window>) {
+    pub fn work_in(&mut self, window: Option<&Window>) {
+        // The frame it is a tab of shows it, and not another in its place.
+        if let Some(window) = window {
+            self.turn_to_tab(window);
+        }
         let keys = window.map(|window| self.windows.keys_for(window));
         let window = keys.as_ref();
         let panel = self.panel_with_keys().cloned();
@@ -919,16 +952,20 @@ impl Shell {
             // The program draws its first frame for the screen the
             // window shows on: the one it was on, for a window that is
             // known again, as large and of the shape it was.
-            let bar = TitleBar::of(&self.waiting[at]).told();
+            let window = self.waiting[at].clone();
+            self.settle_bar(&window);
+            let bar = TitleBar::of(&window).told();
             let pointer = self.pointer_at();
-            let on = match self.before(&self.waiting[at]) {
-                Some((place, back)) => {
+            let before = self.before(&window);
+            let place = before.as_ref().map(|(place, _)| place);
+            let as_tab = self.ask_as_tab(&window, &toplevel, place, bar);
+            let on = match (as_tab, before) {
+                (Some(on), _) => on,
+                (None, Some((place, back))) => {
                     let known = Known { place: &place, back };
-                    let has_parent = self.parent_of(&toplevel).is_some();
-                    let shape = Windows::shape_of(&self.waiting[at], has_parent);
-                    self.windows.ask_as_before(&toplevel, known, pointer, shape, bar)
+                    self.windows.ask_as_before(&toplevel, known, pointer, bar)
                 }
-                None => {
+                (None, None) => {
                     let room = self.windows.room(pointer, bar);
                     toplevel.with_pending_state(|state| state.bounds = Some(room));
                     pointer
@@ -960,6 +997,7 @@ impl Shell {
             }
         }
         self.windows.show(window.clone(), self.pointer_at(), known, parent);
+        let in_front = self.show_as_tab(&window, known).unwrap_or(true);
         // A window that is put back where the person is not, or
         // minimized, leaves the keyboard where it is, and so does one
         // that is kept above while the person works in another. One that no
@@ -974,7 +1012,8 @@ impl Shell {
         };
         if behind {
             self.keep_in_front();
-        } else if self.windows.showing(&window)
+        } else if in_front
+            && self.windows.frame_shows(&window)
             && self.windows.takes_keys_as_it_shows(&window, self.active.as_ref())
         {
             // A menu of the desktop's that the person types in, or just
@@ -1048,7 +1087,8 @@ impl Shell {
 
     /// The windows that show on `screen`, each once: on the first of
     /// the screens it is on, or for one that only a view of the desktop's
-    /// shows, on its own.
+    /// shows, on its own. So is a tab that has yet to draw itself as its
+    /// frame is by now, though it does not show.
     fn windows_on<'a>(&'a self, screen: &'a Output) -> impl Iterator<Item = &'a Window> {
         let space = &self.windows.space;
         let first = move |window: &&Window| {
@@ -1057,7 +1097,7 @@ impl Shell {
         let viewed = self.windows.opened().iter().filter(move |framed| {
             framed.screen() == screen.name()
                 && space.element_location(&framed.window).is_none()
-                && self.windows.in_a_view(framed)
+                && (self.windows.in_a_view(framed) || framed.catches_up())
         });
         space.elements().filter(first).chain(viewed.map(|framed| &framed.window))
     }
@@ -1236,6 +1276,8 @@ impl CompositorHandler for Shell {
                 self.windows.reshape(&window);
             }
             if applied.above {
+                let above = TitleBar::of(&window).above();
+                self.keep_frame_above(&window, above);
                 self.windows.restack();
             }
         }
@@ -1282,7 +1324,9 @@ impl XdgShellHandler for Shell {
         let Some(window) = self.window(&surface) else { return };
         // The window it was a dialog of has the keyboard again, if it
         // had it.
+        // Else the tab that shows in its place has.
         let parent = self.windows.parent(&window).cloned();
+        let parent = parent.or_else(|| self.next_tab(&window));
         self.windows.gone(&window);
         if self.active.as_ref() == Some(&window) {
             self.active = None;
@@ -1305,6 +1349,8 @@ impl XdgShellHandler for Shell {
         self.desktopd.owners_changed();
         if let Some(window) = self.window_with(surface.wl_surface()) {
             self.settle_bar(&window);
+            // It may go no longer with the tabs of its frame.
+            self.changed.windows = true;
         }
     }
 

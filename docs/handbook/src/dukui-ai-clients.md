@@ -47,6 +47,11 @@ the same.
 {{#include ../../../userspace/programs/dukui/dukui/examples/groceries.rs:model}}
 ```
 
+Where what `acts_on` adds shows an argument better than its own line would,
+as the lines before and after a change show the passages it replaces,
+`on.instead_of("passages")` leaves that line out. The yes is held to the
+argument all the same.
+
 ## Queries and prompts
 
 Queries answer a client's questions, and prompts offer it a task to start
@@ -114,8 +119,8 @@ computer, and it takes `local` at the app's word.
 
 ## Troubleshooting
 
-- A client does not see a command: it is `internal` or `not_scriptable`, or
-  `commands/` was not written. Run `dukovo test`.
+- A client does not see a command: it is `internal` or `not_scriptable`. One you
+  just added is offered from the next `dukovo run` on.
 - A card shows a number: the ID type has no `Names`. Implement it on the model.
 - A test fails over a mark: the command that changed the thing leaves that use
   out of its `uses`.

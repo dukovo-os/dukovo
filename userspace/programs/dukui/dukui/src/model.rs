@@ -5,7 +5,7 @@
 //! design).
 
 use std::any::{Any, TypeId};
-use std::cell::{Ref, RefCell};
+use std::cell::{Ref, RefCell, RefMut};
 use std::fmt;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -135,12 +135,21 @@ impl<T: Model> Shared<T> {
     /// # Panics
     ///
     /// If the app made none, or outside a running app: the message names
-    /// the type and the call to add to `main`.
+    /// the type and the call to add to `main`. A model that holds another is
+    /// made while the app runs, so `main` gives it with
+    /// [`App::model_with`](crate::App::model_with).
     #[must_use]
     pub fn of_app() -> Shared<T> {
         let Some(cell) = context::app_model(TypeId::of::<T>())
             .and_then(|cell| cell.downcast::<ModelCell<T>>().ok())
         else {
+            assert!(
+                context::is_running(),
+                "the app has no model of type {} yet, as it does not run. A model that holds \
+                 another one is not made for `.model(..)`: give it with `.model_with(|| ..)`, \
+                 after the one it holds, which makes it once the app runs",
+                std::any::type_name::<T>()
+            );
             panic!(
                 "the app has no model of type {0}: add `.model(..)` or `.model_with(..)` for it to `App::new` \
                  in main, or hand the component a `Shared<{0}>` made with `Shared::new`",
@@ -189,12 +198,27 @@ impl<T: Model> Shared<T> {
         self.0.id
     }
 
+    /// The model, for a change outside its own `run`: a document's edit,
+    /// which the runtime is told of apart.
+    ///
+    /// # Panics
+    ///
+    /// While the model is read, or its own `run` is running.
+    pub(crate) fn change(&self) -> RefMut<'_, T> {
+        self.0.state_mut()
+    }
+
     /// Copies the model, for its stored file.
     pub(crate) fn copy(&self) -> T
     where
         T: Clone,
     {
         self.0.state().clone()
+    }
+
+    /// Has the model hold `value`, which its stored file has.
+    pub(crate) fn set(&self, value: T) {
+        *self.0.state_mut() = value;
     }
 
     /// The app's own model, made when the app starts.
@@ -264,7 +288,7 @@ pub(crate) trait AnyModel: 'static {
 }
 
 impl<T: Model> ModelCell<T> {
-    fn state_mut(&self) -> std::cell::RefMut<'_, T> {
+    fn state_mut(&self) -> RefMut<'_, T> {
         self.state.try_borrow_mut().unwrap_or_else(|_| {
             panic!("{} runs a command while it is read", std::any::type_name::<T>())
         })

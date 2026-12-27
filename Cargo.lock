@@ -553,6 +553,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "function-names"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "zstd",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2029,6 +2036,7 @@ dependencies = [
  "display-pattern",
  "dkv",
  "font-index",
+ "function-names",
  "image-webp",
  "launchers",
  "manifest",

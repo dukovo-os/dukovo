@@ -9,12 +9,13 @@
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use super::spec::{Check, Group, Mark, Method, Spec};
+use super::spec::{Beside, Check, Group, Mark, Method, Spec};
 use crate::arg::Choices;
 use crate::command::{Commands, Uses};
 use crate::element::{Act, MadeAt};
 use crate::image::Image;
 use crate::standard::Standard;
+use crate::widget::KeyCode;
 use crate::{Component, Text};
 
 /// Entries as the menu macros collect them: opaque to an app.
@@ -77,12 +78,43 @@ impl<C> Entry<C> {
     /// shortcut shows: for keys that do the same and are not the command's
     /// own, as a list takes Delete for the row that it is on, or as the
     /// desktop's do from anywhere, which are known only as the app runs.
-    /// `Ctrl` alone is for what does the same while it is held, as in a drag.
     #[must_use]
     pub fn keys(mut self, keys: &str) -> Entry<C> {
         for spec in &mut self.specs {
-            if let Spec::Command { keys: shown, .. } = spec {
-                *shown = Some(keys.into());
+            if let Spec::Command { beside, .. } = spec {
+                *beside = Some(Beside::Keys(keys.into()));
+            }
+        }
+        self
+    }
+
+    /// The same item with `words` where its command's shortcut shows, in the
+    /// quieter color: what tells it from the others, such as "found by
+    /// itself" for a choice that the app made. The screen reader says them
+    /// after the label.
+    #[must_use]
+    pub fn hint(mut self, words: impl Into<Text>) -> Entry<C> {
+        let words = words.into();
+        for spec in &mut self.specs {
+            if let Spec::Command { beside, .. } = spec {
+                *beside = Some(Beside::Words(words.clone()));
+            }
+        }
+        self
+    }
+
+    /// The same item with the key of `code` where its command's shortcut
+    /// shows, as the person's keyboard prints it: a key they chose for a
+    /// game, such as `keys.first_key(Action::Flag, 0)` of
+    /// [`GameKeys`](crate::GameKeys). It is shown and read only: the game
+    /// hears the key, and no shortcut is made of it. With `None`, for an
+    /// action that has no key, the item stays as it was.
+    #[must_use]
+    pub fn game_key(mut self, code: impl Into<Option<KeyCode>>) -> Entry<C> {
+        let Some(code) = code.into() else { return self };
+        for spec in &mut self.specs {
+            if let Spec::Command { beside, .. } = spec {
+                *beside = Some(Beside::Key(code));
             }
         }
         self
@@ -264,7 +296,7 @@ impl<C: Uses<G>, G: Commands> MenuCommand<C, OwnCommand> for G {
             act: Act::new(Rc::new(self), C::route()),
             label: None,
             check: Check::None,
-            keys: None,
+            beside: None,
             state: None,
             own: Rc::default(),
         }])
@@ -303,7 +335,7 @@ fn marked<C>(act: Act, check: Check) -> Entry<C> {
         act,
         label: None,
         check,
-        keys: None,
+        beside: None,
         state: None,
         own: Rc::default(),
     }])
@@ -356,7 +388,7 @@ where
             act: Act::new(Rc::new(make(choice)), C::route()),
             label: Some(label),
             check,
-            keys: None,
+            beside: None,
             state: None,
             own: Rc::default(),
         }
@@ -377,7 +409,7 @@ where
         act: Act::new(Rc::new(command), C::route()),
         label: None,
         check: Check::Tile,
-        keys: None,
+        beside: None,
         state: None,
         own: Rc::default(),
     };

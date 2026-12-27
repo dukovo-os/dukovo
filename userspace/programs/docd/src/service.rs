@@ -14,6 +14,7 @@
 mod apps;
 mod asked;
 mod inside;
+mod moves;
 mod reports;
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,7 @@ use crate::jobs::{For, Job, Jobs, Order, Stage, doing};
 use crate::records::{Loaded, Note, Record, Way};
 use crate::sharing::Touched;
 use crate::tasks::{Came, Task};
+use crate::versions::Follow;
 use crate::who::Who;
 
 /// How long a job runs before what it does is written down, so that it can
@@ -297,6 +299,8 @@ pub enum Does {
     /// Looks at the files at these paths, and gives those that are the same
     /// file as they are now.
     Renew(Vec<(String, Seen)>),
+    /// Has the versions of files follow what a job does with these.
+    Follow(Follow),
     /// Says what a sign-out would cut off.
     Running(Option<Running>),
     /// Says which folders the person shares, after a job that can have
@@ -496,6 +500,7 @@ impl Service {
         let Some(job) = self.jobs.get_mut(number) else { return };
         let Some(order) = job.order.clone() else { return };
         self.changed.insert(number);
+        self.does.extend(job.goes(&order).map(Does::Follow));
         if job.administrator {
             job.stage = Stage::Asking;
             let program = job.program;
@@ -649,6 +654,7 @@ impl Service {
     fn take_off(&mut self, number: u64) -> Option<Job> {
         let job = self.jobs.remove(number)?;
         self.changed.remove(&number);
+        self.is_no_move(number);
         if job.shown {
             self.gone = self.gone.max(Some(number));
             self.tell(&Open::Jobs, &Answer::NoRow(number));
@@ -667,6 +673,7 @@ impl Service {
             return None;
         }
         let mut job = self.take_off(number)?;
+        self.does.extend(job.went().map(Does::Follow));
         self.does.extend(job.noted.map(|_| Does::Forget { job: number }));
         let steps = job.order.take().map(|order| Arc::unwrap_or_clone(order).steps);
         let is_for = std::mem::replace(&mut job.is_for, For::New);

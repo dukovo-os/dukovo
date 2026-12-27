@@ -49,8 +49,13 @@ pub enum Does {
     SharesBar(bool),
     /// Takes a picture of it, with its contents.
     Picture,
-    /// Closes it.
+    /// Closes it, with every tab of its frame.
     Close,
+    /// Has it, a tab, have a frame of its own.
+    MoveOut,
+    /// Closes it alone, or every other tab of its frame.
+    CloseTab,
+    CloseOthers,
     /// Moves it to the desktop at this place of its screen.
     ToDesk(usize),
     /// Makes a desktop behind the last of its screen and moves it there.
@@ -196,6 +201,21 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
     }
     let close = with_icon(line("Close", Does::Close, false), Icon::Close);
     lines.extend([gap(), with_keys(close, keys("close", "Alt+F4"))]);
+    lines
+}
+
+/// The lines of the menu of the tab of `window`.
+pub(super) fn tab_lines(shell: &Shell, window: &Window) -> Lines {
+    let alone = shell.windows.tabs_of(window).len() < 2;
+    let only = alone.then(|| "This is the only tab".to_owned());
+    let mut lines = vec![
+        with_keys(line("Move to a new window", Does::MoveOut, alone), only),
+        gap(),
+        with_icon(line("Close", Does::CloseTab, false), Icon::Close),
+    ];
+    if !alone {
+        lines.push(line("Close the others", Does::CloseOthers, false));
+    }
     lines
 }
 

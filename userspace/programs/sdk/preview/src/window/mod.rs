@@ -15,6 +15,7 @@ mod command;
 mod differences;
 mod editor;
 mod files;
+mod game;
 mod list;
 mod live;
 mod none;
@@ -60,6 +61,10 @@ use with::With;
 
 /// The app's ID.
 const ID: &str = "org.dukovo.preview";
+
+/// The icon of the window, where the system shows one of its own.
+#[cfg(not(target_os = "radix"))]
+const ICON: &[u8] = include_bytes!("../../icon.svg");
 
 /// The size the window has at first, in points.
 const FIRST_SIZE: Size = Size { width: 1230.0, height: 690.0 };
@@ -116,7 +121,7 @@ pub fn show(opening: Opening, ends: impl FnOnce() + Send + 'static) -> dukui::Re
     #[cfg(not(target_os = "radix"))]
     {
         let data = opening.data.clone();
-        dukui::native::launch(ID, data, move || app(opening, ends))
+        dukui::native::launch(ID, ICON, data, move || app(opening, ends))
     }
 }
 
@@ -179,6 +184,8 @@ struct Window<S: Starts + 'static = Apps> {
     room: Option<Pixels>,
     /// Whether the picture has the keyboard.
     is_inside: bool,
+    /// Whether the person held the app's game, which has not said so yet.
+    holds_game: bool,
     /// The place in the picture, in its pixels, of the element that the
     /// person asked the menu of, until they go on in the app.
     pointed: Option<(f64, f64)>,
@@ -217,6 +224,7 @@ impl<S: Starts + 'static> Window<S> {
             zoom: None,
             room: None,
             is_inside: false,
+            holds_game: false,
             pointed: None,
             waits: None,
             variants: Variants::default(),

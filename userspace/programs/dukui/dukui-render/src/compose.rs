@@ -17,12 +17,17 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::damage::Damage;
+use crate::damage::{Damage, Spots};
 use crate::geometry::{Point, Transform, Vector};
 use crate::layer::{Change, Layer, LayerId, Pool, Property, Ring, Stir, rows_within, wanted};
+use crate::live::LiveScene;
 use crate::scene::Scene;
 use crate::tiles::{Content, Piece, PixelRect, Pixels, Renderer, TileWorkers};
 use crate::tuning::tuned;
+
+mod under;
+
+use under::Under;
 
 /// The most layers deep one sits in others; one deeper is not drawn.
 const MOST_DEPTH: usize = 16;
@@ -62,6 +67,11 @@ fn ahead(reach: u32, view: u16) -> u32 {
     reach.min(u32::try_from(share).unwrap_or(reach))
 }
 
+/// The fewest pixels of a layer whose moves have the base's own pixels kept:
+/// under a smaller one, such as a switch's knob or a spinner, the base is
+/// soon drawn again.
+const KEEPS_BASE: u64 = 128 * 128;
+
 /// How a frame draws its layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -78,8 +88,10 @@ pub enum Mode {
 /// What sampling a frame found.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sampled {
-    /// The window's pixels the frame changes.
+    /// The window's pixels the frame changes, but for `spots`.
     pub damage: Damage,
+    /// Those that live scenes changed, where one did.
+    pub spots: Option<Spots>,
     /// Whether every motion has arrived, so that no frame is due until the
     /// UI thread sends one.
     pub settled: bool,
@@ -91,6 +103,17 @@ pub struct Sampled {
     /// The content rows each scroll layer wants that its scene lacks, for
     /// the UI thread to record.
     pub wants: Vec<(LayerId, Range<u32>)>,
+}
+
+impl Sampled {
+    /// The pixels the frame changes: rectangles that do not overlap.
+    #[must_use]
+    pub fn rects(&self) -> Vec<PixelRect> {
+        let Some(spots) = &self.spots else { return self.damage.rects().to_vec() };
+        let mut spots = spots.clone();
+        self.damage.rects().iter().for_each(|rect| spots.add(*rect));
+        spots.rects()
+    }
 }
 
 /// Where a layer shows in a frame.
@@ -144,8 +167,16 @@ pub struct Composer {
     reach: u32,
     /// Damage from changes since the last sample.
     pending: Damage,
+    /// What live scenes of the base changed since the last sample.
+    spots: Option<Spots>,
     /// Where each layer showed at the last sample.
     placed: BTreeMap<LayerId, Placed>,
+    /// The base's pixels, while there is a layer that moves over it.
+    under: Option<Under>,
+    /// Whether the base changed since the last sample.
+    base_changed: bool,
+    /// Whether the frame last sampled takes the base from `under`.
+    base_kept: bool,
 }
 
 impl Composer {
@@ -165,7 +196,11 @@ impl Composer {
             pool,
             reach,
             pending: Damage::all(width, height),
+            spots: None,
             placed: BTreeMap::new(),
+            under: None,
+            base_changed: false,
+            base_kept: false,
         }
     }
 
@@ -187,6 +222,8 @@ impl Composer {
     pub fn resize(&mut self, width: u16, height: u16) {
         self.size = (width, height);
         self.pending = Damage::all(width, height);
+        self.spots = None;
+        self.free_under();
         self.pool.bound_to_window(width, height);
     }
 
@@ -198,10 +235,42 @@ impl Composer {
     /// Its base becomes `base`, changed where `changed` says or all over.
     pub fn set_base(&mut self, base: Arc<Scene>, changed: Option<&Damage>) {
         self.base = base;
+        let all = Damage::all(self.size.0, self.size.1);
+        self.base_changes(changed.unwrap_or(&all).rects());
         match changed {
             Some(changed) => self.pending.join(changed),
-            None => self.pending = Damage::all(self.size.0, self.size.1),
+            None => self.pending = all,
         }
+    }
+
+    fn base_changes(&mut self, within: &[PixelRect]) {
+        self.base_changed = true;
+        if let Some(under) = &mut self.under {
+            within.iter().for_each(|rect| under.forget(*rect));
+        }
+    }
+
+    /// Has `live`, which the window's base or a layer has in it, show
+    /// `scene` from the next frame on, which draws what changes by it. Gives
+    /// back what it showed, whose memory the next scene can be recorded in.
+    pub fn show_live(&mut self, live: &LiveScene, scene: Arc<Scene>) -> Arc<Scene> {
+        let last = live.show(scene);
+        let now = live.shown();
+        let change = (&*last, &*now);
+        let (width, height) = self.size;
+        let mut spots = self.spots.take().unwrap_or_else(|| Spots::new(width, height));
+        self.base.mark_live(live, change, &mut spots);
+        if !spots.is_empty() {
+            self.base_changes(&spots.rects());
+        }
+        self.spots = (!spots.is_empty()).then_some(spots);
+        for layer in self.layers.values_mut() {
+            let mut damage = Damage::new();
+            layer.spec.scene.mark_live(live, change, &mut damage);
+            layer.stale.join(&damage);
+            layer.changed.join(&damage);
+        }
+        last
     }
 
     /// Applies a change from the UI thread for the frame presented at
@@ -236,13 +305,13 @@ impl Composer {
                 }
                 self.order.retain(|kept| *kept != id);
             }
-            Change::Animate { layer, property, motion, target, velocity } => {
+            Change::Animate { layer, property, motion, target, velocity, delay } => {
                 // None is no velocity given; a given one that is not finite is no change.
                 let velocity = velocity.map_or(Some(None), |velocity| bounded(velocity).map(Some));
                 if let (Some(layer), Some(target), Some(velocity)) =
                     (self.layers.get_mut(&layer), held(property, target), velocity)
                 {
-                    layer.animate(property, (motion, target, velocity), time);
+                    layer.animate(property, (motion, target, velocity, delay), time);
                 }
             }
             Change::Jump { layer, property, value } => {
@@ -331,10 +400,12 @@ impl Composer {
             layer.changed.clear();
             layer.all_changed = false;
         }
+        self.keep_base(&placed);
         self.placed = placed;
         let damage = damage.within(PixelRect::sized(self.size.0, self.size.1));
         Sampled {
             damage,
+            spots: self.spots.take(),
             settled: stir == Stir::Still,
             scrolls: stir == Stir::Scrolls,
             arrived,
@@ -342,13 +413,43 @@ impl Composer {
         }
     }
 
-    /// Draws the frame last sampled into `target`, over the pixels of
-    /// `damage`, its layers as `mode` says.
+    /// Has the frame that places the layers at `placed` take the base from
+    /// pixels of its own, if a large layer moves by itself while the base
+    /// stays as it is. A scroll's layers cover the base, and what they carry
+    /// with them is small.
+    fn keep_base(&mut self, placed: &BTreeMap<LayerId, Placed>) {
+        let counts = |(id, now): &(&LayerId, &Placed)| {
+            let spec = &self.layers[*id].spec;
+            let (width, height) = spec.size;
+            let alone =
+                spec.parent.is_none() && spec.scrolling.is_none() && spec.constraint.is_none();
+            alone && now.shows() && u64::from(width) * u64::from(height) >= KEEPS_BASE
+        };
+        let mut large = placed.iter().filter(counts).peekable();
+        let over = large.peek().is_some();
+        let moved = large.any(|(id, now)| self.placed.get(id).is_some_and(|was| was != now));
+        let changed = std::mem::take(&mut self.base_changed);
+        self.base_kept = moved && !changed;
+        if !over {
+            self.free_under();
+        }
+    }
+
+    /// Gives the memory of the base's own pixels to the pool.
+    fn free_under(&mut self) {
+        self.base_kept = false;
+        if let Some(under) = self.under.take() {
+            self.pool.give(under.into_picture());
+        }
+    }
+
+    /// Draws the frame last sampled into `target`, over the pixels of the
+    /// rectangles of `damage`, its layers as `mode` says.
     pub fn draw(
         &mut self,
         renderer: &Renderer,
         target: &mut Pixels<'_>,
-        damage: &Damage,
+        damage: &[PixelRect],
         mode: Mode,
         workers: &dyn TileWorkers,
     ) {
@@ -361,13 +462,24 @@ impl Composer {
                 make(layer, placed, mode, tools);
             }
         }
-        let base = Content::Scene { scene: &self.base, at: (0, 0) };
-        let mut stack = vec![Piece { content: base, clip: None, opacity: 1.0 }];
+        let base_kept = self.base_kept && mode == Mode::Layers;
+        if base_kept {
+            let under = self.under.get_or_insert_with(|| Under::new(self.size, &mut self.pool));
+            under.draw(&self.base, damage, renderer, workers);
+        }
+        let base = match self.under.as_ref().filter(|_| base_kept) {
+            Some(under) => under.piece(),
+            None => {
+                let content = Content::Scene { scene: &self.base, at: (0, 0) };
+                Piece { content, clip: None, opacity: 1.0 }
+            }
+        };
+        let mut stack = vec![base];
         let (roots, inside) = self.tree();
         for id in roots {
             self.stack_of(id, &inside, &mut stack);
         }
-        renderer.draw_stack(&stack, target, damage.rects(), workers);
+        renderer.draw_stack(&stack, target, damage, workers);
     }
 
     /// The layers drawn, as a tree: those in no layer that is drawn, in
@@ -455,6 +567,7 @@ impl Composer {
     /// Gives the memory of every layer's pixels to the pool, as a resize
     /// starts: until it ends, layers draw straight from their scenes.
     pub fn flatten(&mut self) {
+        self.free_under();
         for layer in self.layers.values_mut() {
             for picture in layer.take_pixels().into_iter().flatten() {
                 self.pool.give(picture);
@@ -466,6 +579,7 @@ impl Composer {
     /// the system, as a window hidden for 30 seconds does and a window does
     /// when memory is low.
     pub fn trim(&mut self) {
+        self.free_under();
         for layer in self.layers.values_mut() {
             drop(layer.take_pixels());
         }
@@ -473,7 +587,7 @@ impl Composer {
     }
 
     /// Gives back the memory of the layers that did not show at the last
-    /// frame, and the pool's, as a window that shows does when memory is
+    /// frame, of the base's own pixels, and the pool's, as a window that shows does when memory is
     /// low.
     pub fn trim_unseen(&mut self) {
         for (id, layer) in &mut self.layers {
@@ -481,6 +595,7 @@ impl Composer {
                 drop(layer.take_pixels());
             }
         }
+        self.free_under();
         self.pool.free();
     }
 
@@ -488,7 +603,12 @@ impl Composer {
     #[must_use]
     pub fn unseen_bytes(&self) -> usize {
         let unseen = self.layers.iter().filter(|(id, _)| !draws(&self.placed, **id));
-        unseen.map(|(_, layer)| layer.bytes()).sum::<usize>() + self.pool.bytes()
+        let unseen = unseen.map(|(_, layer)| layer.bytes()).sum::<usize>();
+        unseen + self.under_bytes() + self.pool.bytes()
+    }
+
+    fn under_bytes(&self) -> usize {
+        self.under.as_ref().map_or(0, Under::bytes)
     }
 
     /// Readies the pool with one layer's memory of the window's size, as a
@@ -507,7 +627,8 @@ impl Composer {
     /// The bytes its layers' pixels and its pool hold.
     #[must_use]
     pub fn bytes(&self) -> usize {
-        self.layers.values().map(Layer::bytes).sum::<usize>() + self.pool.bytes()
+        let layers = self.layers.values().map(Layer::bytes).sum::<usize>();
+        layers + self.under_bytes() + self.pool.bytes()
     }
 
     /// Whether the layer shows without its pixels, or as a scroll layer

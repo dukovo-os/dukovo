@@ -19,8 +19,7 @@
 //! a connection, a line:
 //!
 //! - `resolve NAME`: a line for each address of `NAME.local`, IPv4 first;
-//!   none if no machine answers within the time the request may take. One
-//!   that gave IPv6 addresses alone has a moment more for an IPv4 one;
+//!   none if no machine answers within the time the request may take;
 //! - `browse SECONDS [TYPE...]`: for that long, a line for each service
 //!   found, of the types named or of every type the network's machines
 //!   say they offer: `service`, its name, type, host, port, addresses
@@ -53,7 +52,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use mdns_sd::{HostnameResolutionEvent, IfKind, ScopedIp, ServiceDaemon};
+use mdns_sd::{HostnameResolutionEvent, IfKind, ServiceDaemon};
 use sysapi::deadline::Deadline;
 use sysapi::poll::{self, PollFd};
 use sysapi::{net, signal};
@@ -77,12 +76,6 @@ const WORKSTATION: &str = "_workstation._tcp.local.";
 /// The longest a browse may take, and a resolve.
 const BROWSE_MAX: Duration = Duration::from_secs(30);
 const RESOLVE_MAX: Duration = Duration::from_secs(5);
-
-/// How long a machine that gave IPv6 addresses alone is waited for to give an
-/// IPv4 one. What is known of a machine runs out record by record, and a
-/// question goes out up to 120 ms after somebody asks. A machine that is
-/// known by one address seems gone to whoever cannot reach that one.
-const IPV4_WAIT: Duration = Duration::from_millis(500);
 
 /// The most connections of one user it answers at once, so that nobody
 /// keeps the others, or the servers that have it offer them, from it.
@@ -356,43 +349,28 @@ fn resolve_here(daemon: &ServiceDaemon, me: &str, name: &str, wait: Duration) ->
     if !name.ends_with(".local.") || name.len() > 255 {
         return Vec::new();
     }
+    let mut found: BTreeSet<(bool, IpAddr)> = BTreeSet::new();
     if name == me {
-        let own = if_addrs::get_if_addrs().unwrap_or_default();
-        let own = own.iter().filter(|interface| !interface.is_loopback());
-        let own: BTreeSet<IpAddr> = own.map(if_addrs::Interface::ip).collect();
-        return own.into_iter().filter(|address| !link_local(address)).collect();
-    }
-    let Ok(events) = daemon.resolve_hostname(&name, Some(millis(wait))) else { return Vec::new() };
-    let found = gathered(wait, |left| match events.recv_timeout(left) {
-        Ok(HostnameResolutionEvent::AddressesFound(_, addresses)) => {
-            Some(addresses.iter().map(ScopedIp::to_ip_addr).collect())
+        for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+            if !interface.is_loopback() {
+                found.insert((interface.ip().is_ipv6(), interface.ip()));
+            }
         }
-        Ok(HostnameResolutionEvent::SearchTimeout(_)) | Err(_) => None,
-        Ok(_) => Some(Vec::new()),
-    });
-    let _ = daemon.stop_resolve_hostname(&name);
-    found
-}
-
-/// The addresses that `next` gives within `wait`, IPv4 first and without
-/// link-local ones: all that are there with the first of IPv4, or
-/// [`IPV4_WAIT`] after the first of IPv6. `next` waits at most as long as it
-/// is told, and gives none at the end.
-fn gathered(wait: Duration, mut next: impl FnMut(Duration) -> Option<Vec<IpAddr>>) -> Vec<IpAddr> {
-    let mut until = Instant::now() + wait;
-    // IPv4 addresses are lower than IPv6 ones.
-    let mut found: BTreeSet<IpAddr> = BTreeSet::new();
-    while !found.first().is_some_and(IpAddr::is_ipv4)
-        && let Some(left) = until.checked_duration_since(Instant::now())
-        && let Some(addresses) = next(left)
-    {
-        let was_empty = found.is_empty();
-        found.extend(addresses.iter().filter(|address| !link_local(address)));
-        if was_empty && !found.is_empty() {
-            until = until.min(Instant::now() + IPV4_WAIT);
+    } else if let Ok(events) = daemon.resolve_hostname(&name, Some(millis(wait))) {
+        let until = Instant::now() + wait;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match events.recv_timeout(left) {
+                Ok(HostnameResolutionEvent::AddressesFound(_, addresses)) => {
+                    found.extend(addresses.iter().map(|a| (a.is_ipv6(), a.to_ip_addr())));
+                    break;
+                }
+                Ok(HostnameResolutionEvent::SearchTimeout(_)) | Err(_) => break,
+                Ok(_) => {}
+            }
         }
+        let _ = daemon.stop_resolve_hostname(&name);
     }
-    found.into_iter().collect()
+    found.into_iter().map(|(_, a)| a).filter(|a| !link_local(a)).collect()
 }
 
 /// Whether `address` is an IPv6 link-local one.
@@ -497,42 +475,6 @@ mod tests {
         assert!(Clients::admit(&clients, 1000).is_some());
         drop(held);
         assert!(clients.lock().is_empty());
-    }
-
-    #[test]
-    fn an_ipv4_address_is_waited_for_after_ipv6_ones() {
-        let address = |text: &str| text.parse::<IpAddr>().unwrap();
-        let (v4, v6) = (address("10.0.2.16"), address("2001:db8::1"));
-        let gathered = |answers: &[&[IpAddr]], wait: Duration| {
-            let mut answers = answers.iter();
-            gathered(wait, |left| {
-                assert!(left <= wait);
-                answers.next().map(|answer| answer.to_vec())
-            })
-        };
-        let long = Duration::from_secs(60);
-        assert_eq!(gathered(&[&[], &[v6], &[], &[v6, v4]], long), [v4, v6]);
-        // A link-local address is no answer.
-        assert_eq!(gathered(&[&[address("fe80::1")], &[v4], &[v6]], long), [v4]);
-        assert_eq!(gathered(&[&[v6]], long), [v6]);
-        assert!(gathered(&[], long).is_empty());
-    }
-
-    #[test]
-    fn a_machine_of_ipv6_alone_is_not_waited_for_long() {
-        let v6: IpAddr = "2001:db8::1".parse().unwrap();
-        let began = Instant::now();
-        let mut answers = 0;
-        let found = gathered(Duration::from_secs(60), |left| {
-            answers += 1;
-            if answers > 1 {
-                assert!(left <= IPV4_WAIT);
-                thread::sleep(left);
-            }
-            Some(vec![v6])
-        });
-        assert_eq!(found, [v6]);
-        assert!(began.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

@@ -238,13 +238,9 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Openers>> {
         }
         let fields: Vec<&str> = line.split('\t').collect();
         if !apps.is_empty() && matches!(fields[0], "kind" | "end") {
-            let (last, before) = kinds.split_last_mut().ok_or_else(|| bad("an app of no kind"))?;
-            // An `as` line names one of these, and could mean either of two.
-            if own.iter().any(|at: &usize| before[*at].kind == last.kind) {
-                return Err(bad("a kind that comes with apps of its own twice"));
-            }
+            let last = kinds.last_mut().ok_or_else(|| bad("an app of no kind"))?;
             last.apps = std::mem::take(&mut apps).into();
-            own.push(before.len());
+            own.push(kinds.len() - 1);
         }
         match fields.as_slice() {
             ["changed"] => {}
@@ -407,7 +403,6 @@ mod tests {
             good.replace("NAME.srt", &["."; RELATED_MAX + 1].join("\t")),
             good.replace("Player", "Play\u{1b}er"),
             format!("nonsense\n{good}"),
-            good.replace("end\n", &good.replace("Player", "Other")),
         ];
         for text in bad {
             assert!(read(&mut text.as_bytes()).is_err(), "{text:?}");

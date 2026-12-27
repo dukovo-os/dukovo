@@ -23,16 +23,20 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
+use std::ops::Range;
 use std::time::Duration;
 
 use dukui::{Edit, EditKind, TextDocument};
 use dukui_render::geometry::Point;
 use dukui_text::edit::{
-    Change, ChangeKind, Changes, Composition, Editing, Intent, Motion, Movement, Selection, Source,
-    Stacked, Unit, graphemes,
+    Block, Change, ChangeKind, Changes, Composition, Editing, Intent, Layouts, Motion, Movement,
+    Selection, Source, Stacked, Unit, graphemes,
 };
 use dukui_text::{Direction, Fonts, Options, Shaper, TextStyle};
 use libfuzzer_sys::fuzz_target;
+
+/// All of a line's width.
+const ACROSS: Range<f64> = 0.0..f64::INFINITY;
 
 /// The pieces text is made of.
 const PIECES: [&str; 26] = [
@@ -201,7 +205,7 @@ fn check_snapped(editing: &Editing, source: &dyn Source, layouts: &mut Stacked) 
     let splice = editing.splice();
     let mut over = layouts.over(source, &splice);
     let mut bounds = vec![source.len()];
-    for (range, laid, _) in over.band(0.0..f64::INFINITY) {
+    for Block { range, laid, .. } in over.band(0.0..f64::INFINITY, ACROSS) {
         bounds.push(range.start);
         bounds.extend(laid.character_ends().into_iter().map(|end| range.start + end));
     }
@@ -212,7 +216,7 @@ fn check_snapped(editing: &Editing, source: &dyn Source, layouts: &mut Stacked) 
     }
     let caret = editing.caret(source, &mut over);
     assert!(caret.origin.x.is_finite() && caret.origin.y.is_finite());
-    for rect in editing.highlights(&mut over, -100.0..1000.0) {
+    for rect in editing.highlights(&mut over, -100.0..1000.0, ACROSS) {
         assert!(rect.origin.x.is_finite() && rect.size.width >= 0.0);
     }
 }

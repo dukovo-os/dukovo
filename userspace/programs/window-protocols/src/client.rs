@@ -15,9 +15,10 @@
 //! machine's power (`dukovo_power_v1`, ADR 1183), saying what a
 //! program's taskbar button shows (`dukovo_taskbar_v1`), having the
 //! screens show their numbers (`dukovo_screens_v1`), showing the window
-//! of another process (`dukovo_find_window_v1`, ADR 1239), and what a
+//! of another process (`dukovo_find_window_v1`, ADR 1239), what a
 //! window needs to know of a drag from another program
-//! (`dukovo_drag_v1`, ADR 1227).
+//! (`dukovo_drag_v1`, ADR 1227), and which windows go together as tabs
+//! (`dukovo_tabs_v1`).
 //! actionsd's side of `dukovo_consent_v1` (ADR 1048) is in
 //! `client/consent.rs`, with an app's of `dukovo_app_actions_v1`,
 //! desktopd's side of `dukovo_shell_v1` (ADR 1202) in `client/shell.rs`,
@@ -56,6 +57,7 @@ mod power;
 mod screens;
 mod session_object;
 mod shell;
+mod tabs;
 mod taskbar;
 mod test_input;
 mod typed;
@@ -75,6 +77,7 @@ pub use shell::{
     SurfaceAcks, SurfaceTold, Target as SceneTarget, Told as ShellTold, Window as ShellWindow,
     Windows as ShellWindows,
 };
+pub use tabs::{Among, Tabs, Told as TabsTold};
 pub use taskbar::Taskbar;
 pub use test_input::{FramesSaid, TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 pub use typed::TypedEnter;
@@ -140,11 +143,28 @@ pub struct ToneSaid {
     pub words: u32,
 }
 
+/// A press on the title of a window whose title opens something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TitlePressed {
+    /// The press, for a popup that takes the keyboard.
+    pub serial: u32,
+    /// Where the title is, from the window's corner: x, y, width, height.
+    pub at: (i32, i32, i32, i32),
+}
+
 /// What the title bar object last heard. An object's events come
 /// wherever the connection is read, so they are kept behind a lock for
 /// the program to look at.
 #[derive(Debug, Default)]
-struct Hears(Mutex<(Option<BarSaid>, Option<ToneSaid>, Option<bool>)>);
+struct Hears(Mutex<Heard>);
+
+#[derive(Debug, Default)]
+struct Heard {
+    bar: Option<BarSaid>,
+    tone: Option<ToneSaid>,
+    above: Option<bool>,
+    pressed: Option<TitlePressed>,
+}
 
 impl ObjectData for Hears {
     fn event(
@@ -166,7 +186,7 @@ impl ObjectData for Hears {
                 ],
             ) => {
                 if let Some(mode) = Mode::of(mode) {
-                    heard.0 = Some(BarSaid { mode, height, left, right });
+                    heard.bar = Some(BarSaid { mode, height, left, right });
                 }
             }
             (
@@ -175,9 +195,19 @@ impl ObjectData for Hears {
             ) => {
                 // A colour is its three lowest bytes.
                 let (ground, words) = (ground & 0xff_ffff, words & 0xff_ffff);
-                heard.1 = Some(ToneSaid { scheme: Scheme::of(scheme), ground, words });
+                heard.tone = Some(ToneSaid { scheme: Scheme::of(scheme), ground, words });
             }
-            (bar::ABOVE, &[Argument::Uint(above)]) => heard.2 = Some(above != 0),
+            (bar::ABOVE, &[Argument::Uint(above)]) => heard.above = Some(above != 0),
+            (
+                bar::TITLE_PRESSED,
+                &[
+                    Argument::Uint(serial),
+                    Argument::Int(x),
+                    Argument::Int(y),
+                    Argument::Int(width),
+                    Argument::Int(height),
+                ],
+            ) => heard.pressed = Some(TitlePressed { serial, at: (x, y, width, height) }),
             _ => {}
         }
         None
@@ -308,15 +338,25 @@ impl TitleBar {
         Ok(TitleBar { backend: backend.clone(), object, hears })
     }
 
+    /// The version of the protocol that both sides speak.
+    pub fn version(&self) -> u32 {
+        version(&self.backend, &self.object)
+    }
+
     /// What the window server last said of the bar.
     pub fn said(&self) -> Option<BarSaid> {
-        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).0
+        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).bar
     }
 
     /// What the window server last said of the bar's tone: nothing,
     /// from one that has the protocol's first version alone.
     pub fn tone(&self) -> Option<ToneSaid> {
-        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).1
+        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).tone
+    }
+
+    /// The press on the title that came since this was last asked.
+    pub fn take_pressed(&self) -> Option<TitlePressed> {
+        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).pressed.take()
     }
 
     /// Names the part of the bar the program draws, from the corner of
@@ -408,7 +448,7 @@ impl TitleBar {
     /// Whether the window server last said the window is kept above:
     /// nothing, from one of an older version.
     pub fn above(&self) -> Option<bool> {
-        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).2
+        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).above
     }
 
     /// Gives the bar back to the window server.

@@ -252,6 +252,9 @@ pub fn apply_to(shell: &mut crate::shell::Shell) {
 const SHIPPED: &str = include_str!("../../../defaults/nukesh/settings.toml");
 
 #[cfg(test)]
+mod known;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

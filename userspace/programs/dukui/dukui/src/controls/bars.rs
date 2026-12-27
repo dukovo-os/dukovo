@@ -22,11 +22,14 @@ mod command_golden;
 mod command_tests;
 #[cfg(test)]
 mod golden;
+#[cfg(all(test, feature = "testing"))]
+mod standard_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use command::ItemKind as BarItem;
 pub use command::{CommandBar, IntoBarEntries, KeepVisible, Kept, command_bar_of};
 pub(crate) use customize::Bars;
-pub(crate) use info::own_info_bar;
 pub use info::{InfoBar, InfoKind, info_bar};
+pub(crate) use info::{own_info_bar, strip};
 pub use status::status_bar_of;

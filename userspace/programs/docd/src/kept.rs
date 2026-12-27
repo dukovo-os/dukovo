@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What docd writes down of the files in the hands of apps, so that an app
-//! that comes back finds them: a file for each app in `handed`, and
-//! `recent.json`, in docd's folder in the person's home.
+//! that comes back finds them: a file for each app in `handed`, one in
+//! `drafts` for what it never saved, and `recent.json`, in docd's folder in
+//! the person's home.
 //!
 //! Only programs outside a sandbox can write there, and those have the
 //! person's files anyway: no folder that is handed to an app shows it
@@ -17,8 +18,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 use file_work::apps::Recent;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::drafts::{self, Drafts};
 use crate::hands::{Hands, Has};
 use crate::recent::Recents;
 use crate::report::report;
@@ -32,6 +35,8 @@ const NAME_MAX: usize = 250;
 pub enum Changed {
     /// The list of this app.
     Hands(AppKey),
+    /// The drafts of this app.
+    Drafts(AppKey),
     /// The files used lately.
     Recent,
     /// Nothing more: docd ends.
@@ -40,10 +45,10 @@ pub enum Changed {
 
 /// The file of an app.
 #[derive(Debug, Serialize, Deserialize)]
-struct Down {
+struct Down<T> {
     app: String,
     key: String,
-    has: Has,
+    has: T,
 }
 
 /// Docd's folder.
@@ -61,6 +66,10 @@ impl Kept {
         self.0.join("handed")
     }
 
+    fn drafts_of_apps(&self) -> PathBuf {
+        self.0.join("drafts")
+    }
+
     fn recent_file(&self) -> PathBuf {
         self.0.join("recent.json")
     }
@@ -68,21 +77,13 @@ impl Kept {
     /// What the apps have. A file that makes no sense counts for nothing.
     #[must_use]
     pub fn hands(&self) -> BTreeMap<AppKey, Has> {
-        let mut hands = BTreeMap::new();
-        for entry in fs::read_dir(self.handed()).into_iter().flatten().flatten() {
-            if entry.path().extension().is_none_or(|ending| ending != "json") {
-                continue;
-            }
-            let down = fs::read(entry.path())
-                .and_then(|text| serde_json::from_slice(&text).map_err(io::Error::from));
-            match down {
-                Ok(Down { app, key, has }) => {
-                    hands.insert(AppKey { id: app, key }, has);
-                }
-                Err(why) => report(&format!("{}: {why}", entry.path().display())),
-            }
-        }
-        hands
+        of_apps(&self.handed())
+    }
+
+    /// What the apps never saved, likewise.
+    #[must_use]
+    pub fn drafts(&self) -> BTreeMap<AppKey, drafts::Has> {
+        of_apps(&self.drafts_of_apps())
     }
 
     /// The files used lately.
@@ -97,6 +98,7 @@ impl Kept {
     pub fn write_down(
         &self,
         hands: &Hands,
+        drafts: &Drafts,
         recents: &Recents,
         changed: &Receiver<Changed>,
         used: impl Fn(),
@@ -106,7 +108,11 @@ impl Kept {
             let all: BTreeSet<Changed> = std::iter::once(first).chain(changed.try_iter()).collect();
             for what in &all {
                 let written = match what {
-                    Changed::Hands(key) => self.write_hands(key, hands),
+                    Changed::Hands(key) => match hands.to_write(key) {
+                        Some(has) => write_of_app(&self.handed(), key, has),
+                        None => Ok(()),
+                    },
+                    Changed::Drafts(key) => self.write_drafts(key, drafts),
                     Changed::Recent => {
                         used();
                         make(&self.0).and_then(|()| write(&self.recent_file(), &recents.to_write()))
@@ -114,18 +120,46 @@ impl Kept {
                     Changed::End => return,
                 };
                 if let Err(why) = written {
-                    report(&format!("the list of files that apps have: {why}"));
+                    report(&format!("the lists of what apps have: {why}"));
                 }
             }
         }
     }
 
-    fn write_hands(&self, key: &AppKey, hands: &Hands) -> io::Result<()> {
-        let Some(has) = hands.to_write(key) else { return Ok(()) };
-        make(&self.handed())?;
-        let down = Down { app: key.id.clone(), key: key.key.clone(), has };
-        write(&self.handed().join(file_name(key)?), &down)
+    fn write_drafts(&self, key: &AppKey, drafts: &Drafts) -> io::Result<()> {
+        if let Some(has) = drafts.to_write(key) {
+            return write_of_app(&self.drafts_of_apps(), key, has);
+        }
+        match fs::remove_file(self.drafts_of_apps().join(file_name(key)?)) {
+            Err(why) if why.kind() != io::ErrorKind::NotFound => Err(why),
+            _ => Ok(()),
+        }
     }
+}
+
+/// What the files in `folder` say, one of each app.
+fn of_apps<T: DeserializeOwned>(folder: &Path) -> BTreeMap<AppKey, T> {
+    let mut apps = BTreeMap::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.path().extension().is_none_or(|ending| ending != "json") {
+            continue;
+        }
+        let down = fs::read(entry.path())
+            .and_then(|text| serde_json::from_slice(&text).map_err(io::Error::from));
+        match down {
+            Ok(Down { app, key, has }) => {
+                apps.insert(AppKey { id: app, key }, has);
+            }
+            Err(why) => report(&format!("{}: {why}", entry.path().display())),
+        }
+    }
+    apps
+}
+
+fn write_of_app<T: Serialize>(folder: &Path, key: &AppKey, has: T) -> io::Result<()> {
+    make(folder)?;
+    let down = Down { app: key.id.clone(), key: key.key.clone(), has };
+    write(&folder.join(file_name(key)?), &down)
 }
 
 fn make(folder: &Path) -> io::Result<()> {
@@ -177,8 +211,10 @@ pub(crate) mod tests {
     use std::sync::mpsc::channel;
 
     use file_work::plan::Moment;
+    use file_work::versions::Draft;
 
     use super::{Changed, Kept, file_name};
+    use crate::drafts::Drafts;
     use crate::hands::{Entry, Hands};
     use crate::recent::Recents;
     use crate::who::{App, AppKey};
@@ -226,10 +262,23 @@ pub(crate) mod tests {
             assert_eq!(hands.hand(&app.key, None, entries), Some(vec![1, 2]));
         }
         recents.used(&["/home/a.txt".into()], None, used);
+        let drafts = Drafts::new(BTreeMap::new(), changed.clone());
+        let draft =
+            Draft { id: "7".into(), title: "One".into(), detail: String::new(), changed: used };
+        for id in ["org.one", "org.two"] {
+            assert!(drafts.set(&key(id), vec![draft.clone()]).is_empty());
+        }
         changed.send(Changed::End).unwrap();
         let told = Cell::new(0);
-        kept.write_down(&hands, &recents, &hears, || told.set(told.get() + 1));
+        kept.write_down(&hands, &drafts, &recents, &hears, || told.set(told.get() + 1));
         assert_eq!(told.get(), 1);
+        assert_eq!(kept.drafts().keys().collect::<Vec<_>>(), [&key("org.one"), &key("org.two")]);
+        // An app that has none any more has no file.
+        assert!(drafts.set(&key("org.two"), Vec::new()).is_empty());
+        changed.send(Changed::End).unwrap();
+        kept.write_down(&hands, &drafts, &recents, &hears, || {});
+        assert_eq!(kept.drafts().get(&key("org.one")), drafts.to_write(&key("org.one")).as_ref());
+        assert_eq!(kept.drafts().len(), 1);
 
         fs::write(kept.handed().join("bad.json"), "{").unwrap();
         let (changed, _hears) = channel();

@@ -20,6 +20,7 @@ use std::hash::Hash;
 use std::marker::PhantomData;
 use std::panic::Location;
 use std::rc::Rc;
+use std::time::Duration;
 
 #[cfg(any(test, feature = "shell"))]
 use dukui_platform::shell::{PanelManner, PanelPlace};
@@ -29,12 +30,16 @@ use crate::command::{AnyCommand, Route};
 use crate::context;
 use crate::controls;
 use crate::document::EditKind;
+use crate::game_keys::GameKeys;
+use crate::gesture::Gesture;
 use crate::holders::Holders;
 use crate::ids::ModelId;
-use crate::key::ElementKey;
+use crate::key::{ElementKey, ModelKey};
 use crate::layout::{Align, Anchor, Gap, Inset, Length, OverlayKind, Point, Transform, Vector};
 use crate::model::{Model, Shared};
-use crate::modifiers::{FullScreen, LayoutData, Modifiers, TitleBar};
+use crate::modifiers::{
+    FullScreen, LayoutData, Modifiers, OnEscape, OnKey, OnSettled, PressOutside, TitleBar,
+};
 use crate::motion::{Motion, Transition};
 use crate::part::PartNode;
 use crate::style::{Border, ControlSize, DataColor, Elevation, Outline, Scheme};
@@ -149,6 +154,12 @@ pub(crate) trait ElementKind: Any {
         None
     }
 
+    /// The standard command of the window's own that it shows and runs, which
+    /// is no offer of the command: Undo or Redo in a command bar.
+    fn standard(&self) -> Option<crate::Standard> {
+        None
+    }
+
     /// Whether it shows the label of its [`command`](ElementKind::command)
     /// where the view gives it no content of its own, so that a tooltip has
     /// no need to.
@@ -228,6 +239,12 @@ impl RunMark {
 impl Act {
     /// `command`, going where `route` says, sent other than by editing a
     /// value.
+    /// The act that sends `command` to the component whose view holds it, of
+    /// whose group it is.
+    pub(crate) fn own<C: Commands>(command: C) -> Act {
+        Act::new(Rc::new(command), <C as Uses<C>>::route())
+    }
+
     pub(crate) fn new(command: Rc<dyn AnyCommand>, route: Route) -> Act {
         Act { command, route, edit: false, run: None }
     }
@@ -324,6 +341,12 @@ impl<C> Element<C> {
         self
     }
 
+    /// The element with `act` offered while it shows.
+    pub(crate) fn offering(mut self, act: Act) -> Element<C> {
+        self.wrapped_mut().offers.push(act);
+        self
+    }
+
     /// The element with `change` made to its modifiers.
     pub(crate) fn modified(mut self, change: impl FnOnce(&mut Modifiers)) -> Element<C> {
         change(Rc::make_mut(&mut self.node_mut().modifiers));
@@ -344,7 +367,7 @@ impl<C> fmt::Debug for Element<C> {
 }
 
 impl Node {
-    fn wraps(&self) -> bool {
+    pub(crate) fn wraps(&self) -> bool {
         matches!(&self.kind, Kind::Widget(kind) if kind.wraps())
     }
 
@@ -472,9 +495,75 @@ pub trait IntoElement<C>: Sized {
     where
         C: Uses<G>,
     {
-        let mut element = self.into_element();
-        element.wrapped_mut().offers.push(Act::new(Rc::new(command), C::route()));
-        element
+        self.into_element().offering(Act::new(Rc::new(command), C::route()))
+    }
+
+    /// Sends `command` when the person presses the pointer's first button
+    /// or a finger beside this element, where nothing takes the press: on a
+    /// shade, a picture or the page's ground, and not on a control or on a
+    /// game's view. It is for a plate that lies over what waits for it:
+    ///
+    /// ```
+    /// use dukui::prelude::*;
+    ///
+    /// fn waiting<C: Commands + Clone>(shade: Element<C>, go_on: C) -> Element<C> {
+    ///     let plate = card(button(go_on.clone()));
+    ///     stack![shade, plate.on_press_outside(go_on)]
+    /// }
+    /// ```
+    ///
+    /// The keyboard and a screen reader have no such press, so a control in
+    /// the element or a shortcut does the same. For what opens from a control
+    /// and closes when the person presses elsewhere there is `.popover(..)`.
+    #[track_caller]
+    fn on_press_outside<G: Commands>(self, command: G) -> Element<C>
+    where
+        C: Uses<G>,
+    {
+        let act = PressOutside(Act::new(Rc::new(command), C::route()));
+        self.into_element().modified(|m| m.press_outside = Some(act))
+    }
+
+    /// Sends `command` when the person presses Escape while this element
+    /// shows: for a part of a window that closes by itself, such as a way
+    /// back over a game's table, before the window's own Escape does its
+    /// work. The element hears no other key. Of several that show, the
+    /// inmost one does, and of two beside each other the later, which lies
+    /// over the other. A menu, a sheet, a popover and a control with the
+    /// keyboard that takes Escape, such as a text field, come before it. One
+    /// whose command cannot run is passed over.
+    #[track_caller]
+    fn on_escape<G: Commands>(self, command: G) -> Element<C>
+    where
+        C: Uses<G>,
+    {
+        let act = OnEscape(Act::new(Rc::new(command), C::route()));
+        self.into_element().modified(|m| m.on_escape = Some(act))
+    }
+
+    /// Sends `command` when the person presses one of the keys they chose for
+    /// `action` while this element shows: for a key of a game that is heard
+    /// where no canvas has the keyboard, such as the one for Pause, which
+    /// goes on again from the plate that lies over the field. Call it once
+    /// for each action.
+    ///
+    /// The key is known by its place on the keyboard, as the game's canvas
+    /// knows it, and comes before a shortcut of the same key. A control with
+    /// the keyboard that takes the key comes first, as a text field does and
+    /// a button does with Space and Enter, and so do a menu, a sheet and a
+    /// popover. With Ctrl, Alt or Super held it is another key. A key that is
+    /// held down sends one command. Which of several elements hears it is as
+    /// for `.on_escape(command)`, and what a cover lies over doesn't.
+    #[track_caller]
+    fn on_key_of<A, G>(self, keys: &GameKeys<A>, action: A, command: G) -> Element<C>
+    where
+        A: Copy + PartialEq,
+        G: Commands,
+        C: Uses<G>,
+    {
+        let act = Act::new(Rc::new(command), C::route());
+        let on_key = OnKey { keys: keys.places(action), act };
+        self.into_element().modified(|m| m.on_keys.push(on_key))
     }
 
     /// Sends the commands of `handle`'s model type held in this element to
@@ -611,6 +700,19 @@ pub trait IntoElement<C>: Sized {
 
     /// Pins `over`, a small element such as a badge, to a corner or an
     /// edge of this one, without changing this one's size.
+    ///
+    /// For something that comes and goes, give an `Option`: `None` pins
+    /// nothing. An element with an overlay is another view than the same one
+    /// without, so where `.overlay` itself comes and goes this one begins
+    /// anew, with its scroll position or its game:
+    ///
+    /// ```
+    /// use dukui::prelude::*;
+    ///
+    /// fn page<C: 'static>(content: Element<C>, note: Option<Text>) -> Element<C> {
+    ///     content.overlay(note.map(text), Anchor::Bottom)
+    /// }
+    /// ```
     #[track_caller]
     fn overlay(self, over: impl IntoElement<C>, anchor: Anchor) -> Element<C> {
         let children = vec![self.into_element(), over.into_element()];
@@ -684,6 +786,91 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.transition = Some(transition))
     }
 
+    /// Names the element in the whole window, by a key no other element of
+    /// the view has as its own: where another view has it in another
+    /// container, as a card on another pile, it stays the same element, with
+    /// its state and the keyboard, and glides from the one place to the other
+    /// above all else, with its `.animate(..)` motion or else
+    /// `Motion::Medium` (section 19.6). It is its `.key(..)` as well, unless
+    /// it has another.
+    /// A debug build's log names two elements of a view that share one.
+    ///
+    /// It is followed where both views have it as an element of the same
+    /// kind; one in a list's row or on a page that is kept is not.
+    #[track_caller]
+    fn transition_id<K: Hash + Eq + fmt::Debug + 'static>(self, key: K) -> Element<C> {
+        let key = ElementKey::new(key);
+        let mut element = self.into_element();
+        element.node_mut().key.get_or_insert_with(|| key.clone());
+        element.modified(|m| m.transition_id = Some(key))
+    }
+
+    /// Sends `command` once the element has come to rest after a view, or the
+    /// person's hand, moved it: when its motion is over, or at once where
+    /// there is none, as while the person reduces motion (section 19.2). The
+    /// first view sends nothing.
+    #[track_caller]
+    fn on_settled<G: Commands>(self, command: G) -> Element<C>
+    where
+        C: Uses<G>,
+    {
+        let act = OnSettled(Act::new(Rc::new(command), C::route()));
+        self.into_element().modified(|m| m.on_settled = Some(act))
+    }
+
+    /// Has the motions that a view starts in this element begin one after
+    /// another, `interval` apart, in the order of the view: cards that are
+    /// dealt, rows that arrive. All of them have begun after 300 milliseconds,
+    /// however many they are, as many come closer together (section 19.2).
+    /// What is on its way already waits for none and goes on at once.
+    #[track_caller]
+    fn stagger(self, interval: Duration) -> Element<C> {
+        self.into_element().modified(|m| m.stagger = Some(interval))
+    }
+
+    /// Has the element answer `gesture`: [`pan`](crate::pan), in which the
+    /// person takes it with the pointer and moves it, or
+    /// [`long_press`](crate::long_press), in which a finger rests on it. It can
+    /// have both, each by a `.gesture(..)` of its own.
+    #[track_caller]
+    fn gesture(self, gesture: impl Gesture<C>) -> Element<C> {
+        gesture.give_to(self.into_element())
+    }
+
+    /// Whether the element is in the person's hand: it is drawn above all
+    /// else in the window, whatever clips it where it stands, with a shadow
+    /// under it, and goes with the pointer while a [`pan`](crate::pan) runs,
+    /// its own or another element's, as the cards below a card do. The pan's
+    /// moves build no view. `.shadow(Elevation::Flat)` leaves the shadow out,
+    /// where one under all that is held does.
+    ///
+    /// Once the view says `false`, or the pan ends, it flies to where the
+    /// view has it, with its `.animate(..)` motion or else a quick spring.
+    /// Leave it in its place in the view while it is held: that is where it
+    /// flies back to.
+    ///
+    /// In a list, a scroll or something moved, turned or faded it stays among
+    /// what is around it.
+    #[track_caller]
+    fn lifted(self, lifted: bool) -> Element<C> {
+        self.into_element().modified(|m| m.lifted = lifted)
+    }
+
+    /// Names the element as a place that something in the hand is put down
+    /// on: a [`pan`](crate::pan) hears `key` while its element covers more of
+    /// this one than of any other, and as it ends there. Only what the
+    /// hand's element is over counts, not the pointer. Where the pan is a
+    /// container's, that is the lifted element under the press. Give it to those
+    /// alone that take what is held, and the others are passed over.
+    #[track_caller]
+    fn landing<K>(self, key: K) -> Element<C>
+    where
+        K: Hash + Eq + fmt::Debug + Send + Sync + 'static,
+    {
+        let key = ModelKey::new(key);
+        self.into_element().modified(|m| m.landing = Some(key))
+    }
+
     /// Moves, sizes and turns the element by `transform`, after its
     /// `.scale` and `.rotate`.
     #[track_caller]
@@ -719,8 +906,14 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.shadow = Some(elevation))
     }
 
-    /// Resolves every token in the element in `scheme`, whatever the
-    /// person's; in the high-contrast scheme it stays high contrast.
+    /// Draws the element and all in it in `scheme`, whatever the person's:
+    /// `.scheme(Scheme::Dark)` round what stands over a photo, a video or a
+    /// night picture, whose words are light there in the light scheme too.
+    /// Controls, the focus ring, glass, and the menus and popovers that open
+    /// from it follow; a dialog is a window of its own and does not, and neither
+    /// does what a panel of the desktop opens over the screen. In high
+    /// contrast it stays high contrast. It draws no ground: that is the
+    /// picture's.
     #[track_caller]
     fn scheme(self, scheme: Scheme) -> Element<C> {
         self.into_element().modified(|m| m.scheme = Some(scheme))
@@ -996,6 +1189,15 @@ pub trait IntoElement<C>: Sized {
         self.into_element().said(|m| m.heading_level = Some(level.max(1)))
     }
 
+    /// Keeps the element on one page where its view is printed
+    /// ([`print::View`](crate::print::View)): a signature with its line, or
+    /// a total with its label. One that is higher than a page is cut all the
+    /// same. In a window it changes nothing.
+    #[track_caller]
+    fn keep_together(self) -> Element<C> {
+        self.into_element().modified(|m| m.keep_together = true)
+    }
+
     /// Sets the element in by `Space::Indent` in a form, as a dependent
     /// option is set in under the one it depends on.
     #[track_caller]
@@ -1035,6 +1237,12 @@ pub trait IntoElement<C>: Sized {
     /// is a method of the component that builds it from the state at that
     /// moment, or a [`Menu`](crate::menu::Menu) the view built; one with no
     /// entries opens nothing, and the press opens the menu around it.
+    ///
+    /// The method of an element that draws several things takes the place of
+    /// the press as well, `fn menu(&self, press: Option<Point>)`: from the
+    /// element's corner, and `None` when a key asks, for what the keyboard
+    /// is on, or when the reader asks on the whole element. When it asks on
+    /// a part of a canvas, that is the middle of the part.
     #[track_caller]
     fn context_menu<M>(self, menu: impl controls::menu::IntoMenuSource<C, M>) -> Element<C> {
         controls::menu::context_menu_of(self.into_element(), &menu.into_source())

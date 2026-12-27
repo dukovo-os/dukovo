@@ -125,6 +125,7 @@ pub(super) fn spoken(entry: &Entry) -> Text {
     let name = t!("window-name", title = Text::data(&entry.title), app = app_name(entry));
     let name = if entry.minimized { t!("window-minimized", name = name) } else { name };
     let name = if entry.private { t!("window-private", name = name) } else { name };
+    let name = if entry.edited { t!("window-edited", name = name) } else { name };
     if entry.stuck { t!("window-stuck", name = name) } else { name }
 }
 

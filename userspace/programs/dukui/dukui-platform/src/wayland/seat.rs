@@ -28,7 +28,8 @@ use xkbcommon::xkb::keysyms as sym;
 
 use super::Told;
 use super::primary::Input;
-use crate::{Event, Key, KeyEvent, Modifiers, Named, WindowId};
+use crate::keys::{PRINTING, print_of};
+use crate::{Event, Key, KeyEvent, KeyPrints, Modifiers, Named, WindowId};
 
 /// The most a layout's text is: xkeyboard-config's largest are a tenth
 /// of this.
@@ -112,6 +113,12 @@ struct Held {
 pub(super) struct Keyboard {
     context: xkb::Context,
     layout: Option<(xkb::Keymap, xkb::State)>,
+    /// The layout among the keymap's that types.
+    group: u32,
+    /// What was last told that the keys print, and of which of the keymap's
+    /// layouts they were read; none for a keymap they were not read of.
+    prints: KeyPrints,
+    printed: Option<u32>,
     rate: u32,
     delay: Duration,
     held: Option<Held>,
@@ -152,6 +159,9 @@ impl Default for Keyboard {
         Keyboard {
             context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
             layout: None,
+            group: 0,
+            prints: KeyPrints::new(),
+            printed: None,
             rate: REPEAT_RATE,
             delay: REPEAT_DELAY,
             held: None,
@@ -191,8 +201,12 @@ impl Keyboard {
         let keymap =
             xkb::Keymap::new_from_string(&self.context, text, xkb::KEYMAP_FORMAT_TEXT_V1, flags)
                 .ok_or_else(|| invalid("the layout does not parse"))?;
-        let state = xkb::State::new(&keymap);
+        let mut state = xkb::State::new(&keymap);
+        // The layout that types stays the one among the new keymap's, until
+        // the window server says otherwise.
+        state.update_mask(0, 0, 0, 0, 0, self.group);
         self.layout = Some((keymap, state));
+        self.printed = None;
         self.held = None;
         Ok(())
     }
@@ -210,9 +224,35 @@ impl Keyboard {
     /// Takes the modifiers and the layout the window server says are
     /// on.
     pub(super) fn modifiers(&mut self, held: u32, latched: u32, locked: u32, layout: u32) {
+        self.group = layout;
         if let Some((_, state)) = &mut self.layout {
             state.update_mask(held, latched, locked, 0, 0, layout);
         }
+    }
+
+    /// What the layout that types prints on each key, if it differs from
+    /// what was last given. It is asked at every modifier, so the keymap is
+    /// read only for a layout it was not read for last.
+    pub(super) fn new_prints(&mut self) -> Option<KeyPrints> {
+        let (keymap, state) = self.layout.as_ref()?;
+        let group = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+        if self.printed.replace(group) == Some(group) {
+            return None;
+        }
+        let prints: KeyPrints = PRINTING
+            .into_iter()
+            .flatten()
+            .filter_map(|code| {
+                let key = xkb::Keycode::new(code + XKB_FROM_EVDEV);
+                let keysym = *keymap.key_get_syms_by_level(key, group, 0).first()?;
+                let character = char::from_u32(xkb::keysym_to_utf32(keysym));
+                Some((code, print_of(keysym.raw(), character)?))
+            })
+            .collect();
+        (prints != self.prints).then(|| {
+            self.prints.clone_from(&prints);
+            prints
+        })
     }
 
     /// The modifiers held and the locks on.
@@ -372,6 +412,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
                 // keyboard keeps the one it had, and with none its keys
                 // do nothing, which no event can say better.
                 let _ = told.keyboard.layout(fd, size);
+                told.tell_prints();
             }
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
                 told.keyboard.repeat_info(rate, delay);
@@ -402,6 +443,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
                 ..
             } => {
                 told.keyboard.modifiers(mods_depressed, mods_latched, mods_locked, group);
+                told.tell_prints();
             }
             _ => {}
         }
@@ -409,6 +451,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
 }
 
 impl Told {
+    /// Tells what the keys print, after the keymap or the layout among its
+    /// ones changed it.
+    fn tell_prints(&mut self) {
+        if let Some(prints) = self.keyboard.new_prints() {
+            self.events.push_back(Event::KeyPrints(prints));
+        }
+    }
+
     /// The window `window` closes, and with it goes the keyboard if it has
     /// it: from a popup to its parent, which it returns, unless the window
     /// server gives it to another program's window. A round trip that begins
@@ -514,6 +564,30 @@ mod tests {
         let connection = Connection::from_socket(ours).unwrap();
         let handle = connection.new_event_queue::<Told>().handle();
         std::array::from_fn(|_| connection.display().sync(&handle, Settles))
+    }
+
+    #[test]
+    fn what_the_keys_print_is_the_layouts_and_is_told_once_per_change() {
+        let mut german = keyboard("de", "");
+        let prints = german.new_prints().expect("a first layout is news");
+        // The key a US keyboard prints Y on, an umlaut, and the dead accent
+        // above the left hand.
+        let at = |code| prints.get(&code).copied();
+        assert_eq!((at(21), at(39), at(41)), (Some('z'), Some('ö'), Some('^')));
+        assert_eq!(at(KEY_SPACE), None);
+        assert_eq!(german.new_prints(), None, "nothing changed");
+        let french = keyboard("fr", "").new_prints().expect("a first layout is news");
+        assert_eq!((french.get(&17), french.get(&16)), (Some(&'z'), Some(&'a')));
+    }
+
+    #[test]
+    fn the_layout_that_types_among_two_decides_what_the_keys_print() {
+        let mut both = keyboard("us,de", "");
+        assert_eq!(both.new_prints().and_then(|prints| prints.get(&21).copied()), Some('y'));
+        both.modifiers(1, 0, 0, 0);
+        assert_eq!(both.new_prints(), None, "Shift is no other layout");
+        both.modifiers(0, 0, 0, 1);
+        assert_eq!(both.new_prints().and_then(|prints| prints.get(&21).copied()), Some('z'));
     }
 
     #[test]

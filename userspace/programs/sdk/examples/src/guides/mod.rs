@@ -13,6 +13,8 @@
 mod accessibility;
 mod coming_from;
 mod commands;
+mod data;
+mod documents;
 mod files;
 mod first_app;
 mod forms;
@@ -20,10 +22,31 @@ mod keys;
 mod layout;
 mod lists;
 mod models;
+mod network;
 mod notifications;
 mod permissions;
+mod printing;
 mod settings;
 mod tasks;
+mod terminal;
 mod testing;
 mod windows;
 mod words;
+
+/// Checks that each block of code of the manual page `page` is in `source`,
+/// line for line. `...` in a block stands for what it leaves out.
+///
+/// # Panics
+///
+/// When the page shows what is not built, or no code at all.
+fn shows_only(page: &str, source: &str) {
+    let lines = |code: &str| code.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+    let source = lines(source);
+    let shown: Vec<&str> = page.split("\n```\n").skip(1).step_by(2).collect();
+    assert!(shown.len() >= 5, "{}", shown.len());
+    for code in shown {
+        for part in code.split("\n...\n") {
+            assert!(source.contains(&lines(part)), "the page shows what is not built:\n{part}");
+        }
+    }
+}

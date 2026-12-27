@@ -10,6 +10,7 @@
 //! `Account` is the app they share: a field of each kind, whose commands
 //! record what the app was sent in `ran`.
 
+mod code;
 mod editor;
 mod line;
 mod number;
@@ -22,7 +23,6 @@ use std::cell::RefCell;
 use dukui_tokens::{Resolved, Token};
 
 use crate::access::Role;
-use crate::controls::look::contrast;
 use crate::testing::{Announcement, TestApp};
 use crate::window_tree::paint::color;
 use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, Secret, SetsValue, Text};
@@ -211,7 +211,7 @@ fn a_placeholder_reads_at_4_5_to_1_against_its_field_in_every_scheme() {
         // A field's ground runs from the one to the other.
         for ground in [Token::Sunken, Token::Background] {
             let ground = color(tokens.color(ground));
-            let ratio = contrast(color(tokens.color(Token::Muted)), ground);
+            let ratio = color(tokens.color(Token::Muted)).contrast(ground);
             assert!(ratio >= 4.5, "{ratio} against {ground:?}");
         }
     }

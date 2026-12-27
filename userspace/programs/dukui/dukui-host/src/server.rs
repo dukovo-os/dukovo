@@ -14,11 +14,12 @@ use std::io;
 use std::mem;
 use std::time::Duration;
 
+use dukui_platform::keys::{PRINTING, us_latin};
 use dukui_platform::present::stride_of;
 use dukui_platform::{
-    Claim, Commit, CursorShape, Event, FrameState, FrameTiming, Hints, KeyEvent, Limits, Look,
-    Offer, Placement, PlatformError, Role, Scheme, Size, TextInputState, Waker, WindowId,
-    WindowOptions, WindowState,
+    Claim, Commit, CursorShape, Event, FrameState, FrameTiming, Hints, Key, KeyEvent, KeyPrints,
+    Limits, Look, Offer, Placement, PlatformError, Role, Scheme, Size, TextInputState, Waker,
+    WindowId, WindowOptions, WindowState,
 };
 use window_frame::{Bar, Colour, Margins, Rect, Shape, Theme, Zoom, theme};
 
@@ -193,6 +194,8 @@ pub(crate) struct Server {
     refresh: Duration,
     /// The window with the keyboard.
     keys: Option<WindowId>,
+    /// What the keys pressed so far print, by their codes.
+    prints: KeyPrints,
     pointer: Pointer,
     reading: bool,
     /// What the UI thread, the render thread and the desk are to hear.
@@ -241,6 +244,7 @@ impl Server {
             seen: true,
             refresh: REFRESH,
             keys: None,
+            prints: KeyPrints::new(),
             pointer: Pointer::default(),
             reading: false,
             events,
@@ -762,6 +766,7 @@ impl Server {
             Input::Pointer { kind, x, y, modifiers } => self.point(kind, (x, y), modifiers),
             Input::Key(key) => {
                 if let Some(window) = self.keys {
+                    self.learn_print(&key);
                     self.events.push(Event::Key(KeyEvent { window, time: now(), ..key }));
                 }
             }
@@ -878,6 +883,26 @@ impl Server {
             at = next;
         }
         Some(at)
+    }
+
+    /// Tells the app what the key of `key` prints, when that is news: no
+    /// system gives a program its whole layout, so each key says it as it is
+    /// pressed, before the app hears of the press. A key not yet pressed has
+    /// the label of a US keyboard's.
+    fn learn_print(&mut self, key: &KeyEvent) {
+        let Key::Character(typed) = &key.key else { return };
+        let mut letters = typed.chars().flat_map(char::to_lowercase);
+        let (Some(print), None) = (letters.next(), letters.next()) else { return };
+        // With Shift a key types its other sign, but a letter its capital.
+        let other = key.modifiers.alt_graph || (key.modifiers.shift && !print.is_alphabetic());
+        if !key.pressed || other || !PRINTING.iter().any(|codes| codes.contains(&key.code)) {
+            return;
+        }
+        let known = self.prints.get(&key.code).copied().or_else(|| us_latin(key.code));
+        if known != Some(print) {
+            self.prints.insert(key.code, print);
+            self.events.push(Event::KeyPrints(self.prints.clone()));
+        }
     }
 
     /// The window that is to have the keyboard.

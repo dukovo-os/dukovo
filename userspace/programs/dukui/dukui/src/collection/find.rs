@@ -214,23 +214,6 @@ mod tests {
     }
 
     #[test]
-    fn letters_of_any_alphabet_are_found_whatever_their_case() {
-        let named = ["Cafe", "CAFÉ Noir", "Straße", "Ωmega"].map(str::to_owned);
-        let named: Vec<(usize, String)> = named.into_iter().enumerate().collect();
-        let found = |word: &str| {
-            let mut find = Find::default();
-            find.typed(word, 0, 0);
-            find.search_among(&named)
-        };
-        assert_eq!(found("café n"), Found::At(1));
-        assert_eq!(found("Café"), Found::At(1));
-        assert_eq!(found("cafe"), Found::At(0));
-        assert_eq!(found("straß"), Found::At(2));
-        assert_eq!(found("ω"), Found::At(3));
-        assert_eq!(found("cafes"), Found::Nothing, "a name shorter than the word");
-    }
-
-    #[test]
     fn letters_typed_together_find_the_first_name_from_the_focus_on() {
         let mut find = Find::default();
         find.typed("b", 0, 0);

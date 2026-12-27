@@ -548,6 +548,8 @@ sandbox (ADR 0225), a process whose root is a view of:
 
 - _/system/commands_, _libraries_, _resources_ and _settings_,
   _/system/live/network_, _/processes_ and _/kernel_, read-only;
+- _/system/live/coded_, where it is given a process that reads the code
+  it shows for its colors (*coded*(8), ADR 1358);
 - _/system/live/notify_, where it sends notifications and cannot read
   them (*notifyd*(8), ADR 1210);
 - _/devices/null_, _zero_, _random_ and _urandom_, and
@@ -569,7 +571,7 @@ out; with *network.listen*, to listen on those ports, out of those you
 may (from 1024 for anyone but an administrator); and without either, no
 network at all, so it cannot make a socket. Its environment is clean:
 *HOME*, *USER*, *LOGNAME*, *PATH*=_/system/commands_, *TERM*, and your
-*LANG*, *LC\_\** and *TZ*, and for a program with a desktop
+*LANG*, *LC\_\**, *TZ* and *NO_COLOR*, and for a program with a desktop
 *WAYLAND_DISPLAY* and *XDG_RUNTIME_DIR* (PERMISSIONS). Its descriptors
 0 to 2 are yours; bundle waits for it and exits with its status.
 

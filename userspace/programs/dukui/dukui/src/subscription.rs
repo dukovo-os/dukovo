@@ -173,7 +173,10 @@ impl<C: Commands> Subscriptions<C> {
 }
 
 impl<C> Subscription<C> {
-    fn new(what: What, make: impl Fn(Delivery) -> Option<C> + 'static) -> Subscription<C> {
+    pub(crate) fn new(
+        what: What,
+        make: impl Fn(Delivery) -> Option<C> + 'static,
+    ) -> Subscription<C> {
         Subscription {
             what,
             key: None,

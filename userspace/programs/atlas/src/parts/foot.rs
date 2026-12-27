@@ -38,7 +38,7 @@ pub fn foot(atlas: &Atlas) -> Element<AtlasCommand> {
         [item] => of_item(atlas, pane.list(), item),
         several => of_several(atlas, pane, several.len()),
     };
-    let inside = content.padding(Inset::of(6.0, 14.0));
+    let inside = content.padding(Inset::vertical(6.0).horizontal(14.0));
     ground(Ground::Foot, inside).width(Length::Fill).accessible_name(t!("atlas-details"))
 }
 
@@ -165,7 +165,7 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let Some(rows) = pane.rows() else {
         return put(icon, name, places::line_of(pane.place(), &common), Facts::default());
     };
-    if !rows.has_rows() {
+    if !rows.phase().has_rows() {
         return put(icon, name, words::none(), Facts::default());
     }
     let count = rows.count();

@@ -20,17 +20,6 @@ pub(super) enum Change {
     Gone(Name),
 }
 
-/// What is known of the folder itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct About {
-    /// What the person may do in it.
-    pub(super) may: May,
-    /// The room on the drive it is on, if that says.
-    pub(super) room: Option<Room>,
-    /// Whether that is another computer's, or a phone's.
-    pub(super) is_far: bool,
-}
-
 /// Something the thread found.
 #[derive(Debug)]
 pub(super) enum Told {
@@ -49,8 +38,8 @@ pub(super) enum Told {
     Inside(Vec<(Name, Inside)>),
     /// The folder is so now.
     Phase(Phase),
-    /// The folder itself is so now.
-    About(About),
+    /// What the person may do in the folder, and the room on its drive.
+    About(May, Option<Room>),
     /// How many facts are there, of how many, while the order waits for
     /// them.
     Facts(usize, usize),

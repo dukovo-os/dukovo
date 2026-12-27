@@ -81,7 +81,7 @@ applies it. An `internal` command is one the app's own code sends.
 
 ## Try it
 
-Run `DUKUI_BLESS=1 dukovo test`, then `dukovo preview`. Click a title, then
+Run `dukovo test`, then `dukovo preview`. Click a title, then
 move with the Up and Down keys.
 
 Next: [3. New and Delete](3-commands.md).

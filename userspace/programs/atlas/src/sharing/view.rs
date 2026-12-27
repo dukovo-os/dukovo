@@ -33,7 +33,7 @@ const NAME: f64 = 220.0;
 
 /// One row of a frame.
 fn boxed(row: impl IntoElement<AtlasCommand>) -> Element<AtlasCommand> {
-    row.padding(Inset::of(8.0, 10.0))
+    row.padding(Inset::vertical(8.0).horizontal(10.0))
 }
 
 /// The name of a folder, as it is shown.
@@ -163,20 +163,15 @@ impl Sharing {
     /// What is said of folders above that are closed to those in the list.
     fn way_there(&self) -> Option<Element<AtlasCommand>> {
         let (mine, others) = self.found.closed(&self.wanted.people);
-        let whom = |folders: &[&Folder]| {
-            if self.found.keeps_all_out(folders, &self.wanted.people) { "all" } else { "some" }
-        };
         let folders =
             |folders: &[&Folder]| dukui::format::list(folders.iter().map(|folder| name_of(folder)));
         let through = (!mine.is_empty()).then(|| {
-            let (count, whom, folders) = (mine.len(), whom(&mine), folders(&mine));
-            let said = t!("atlas-share-closed", folders = folders, count = count, whom = whom);
+            let said = t!("atlas-share-closed", folders = folders(&mine), count = mine.len());
             let let_them = toggle(self.wanted.through, |on| says(OnSharing::Through(on)));
             line("dialog-information", col![text(said), let_them].spacing(Space::Tight), None)
         });
         let shut = (!others.is_empty()).then(|| {
-            let (count, whom, folders) = (others.len(), whom(&others), folders(&others));
-            let said = t!("atlas-share-shut", folders = folders, count = count, whom = whom);
+            let said = t!("atlas-share-shut", folders = folders(&others), count = others.len());
             line("dialog-warning", text(said), None)
         });
         let is_any = through.is_some() || shut.is_some();

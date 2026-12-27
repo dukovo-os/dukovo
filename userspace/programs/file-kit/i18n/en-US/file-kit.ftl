@@ -710,7 +710,6 @@ file-kit-kept-system = This belongs to Dukovo. Changing it by hand could stop th
 file-kit-kept-app = This belongs to an app. It goes when the app is uninstalled
 file-kit-kept-home = This is your home folder
 file-kit-kept-home-folder = Apps look for this folder, so it stays
-file-kit-kept-device = Only the other computer or the phone itself can change this
 
 ## Why docd did not take what it was asked
 

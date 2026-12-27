@@ -19,22 +19,48 @@ use std::rc::Rc;
 
 use dukui_platform::Platform;
 
-use super::keys::{Reachable, Reached, named_path};
+use super::keys::{Own, Reachable, Reached, named_path};
 use super::{Common, WindowHost, surfaces};
-use crate::controls::menu::{Ask, Group, Need, Spec};
+use crate::command::AnyCommand;
+use crate::controls::menu::{Ask, Group, MenuSource, Need, Spec};
 use crate::element::Node;
 use crate::inspector::record::Via;
 use crate::log;
 use crate::standard::Standard;
 use crate::widget::{Event, PopupEvent};
-use crate::{CommandState, Text};
+use crate::{CommandState, Text, context};
 
 /// What the window says of one standard command.
 struct Handled {
     standard: Standard,
     state: CommandState,
     label: Option<String>,
+    /// The submenu that stands in its place, if one does.
+    menu: Option<Rc<dyn MenuSource>>,
 }
+
+impl Handled {
+    fn new(standard: Standard, state: CommandState) -> Handled {
+        Handled { standard, state, label: None, menu: None }
+    }
+}
+
+/// The standard commands of the File menu, in order, with a line before
+/// each group.
+const FILE: [&[Standard]; 5] = [
+    &[Standard::New, Standard::Open, Standard::OpenRecent],
+    &[
+        Standard::Save,
+        Standard::SaveAs,
+        Standard::Import,
+        Standard::Export,
+        Standard::MoveTo,
+        Standard::Revert,
+    ],
+    &[Standard::Print, Standard::Share],
+    &[Standard::NewWindow, Standard::Close],
+    &[Standard::Restart, Standard::Quit],
+];
 
 /// The standard commands of the Edit menu, in order, with a line before
 /// each group.
@@ -54,10 +80,6 @@ const VIEW: [&[Standard]; 2] = [
     &[Standard::ZoomIn, Standard::ZoomOut, Standard::ZoomReset],
     &[Standard::Refresh, Standard::FullScreen, Standard::PictureInPicture],
 ];
-
-/// The File menu's last groups.
-const FILE_END: [&[Standard]; 2] =
-    [&[Standard::NewWindow, Standard::Close], &[Standard::Restart, Standard::Quit]];
 
 impl WindowHost {
     /// Answers the menus that wait for the window. Returns whether any
@@ -119,11 +141,12 @@ impl WindowHost {
 
     /// Where the focus was before the menus took it, in the window or in
     /// the dialog or the popover they opened from: what the standard menus
-    /// are made for, and where a chosen item runs.
+    /// are made for, and where a chosen item runs. The window itself where
+    /// nothing had it.
     fn menu_focus(&self) -> Vec<usize> {
         let Some(focus) = self.tree.focus() else { return Vec::new() };
         match self.surfaces.before_menus(focus) {
-            Some(before) => self.tree.find(before).unwrap_or_default(),
+            Some(before) => before.and_then(|before| self.tree.find(before)).unwrap_or_default(),
             None => focus.to_vec(),
         }
     }
@@ -140,7 +163,7 @@ impl WindowHost {
         let mut found: Vec<Handled> = Vec::new();
         for Reachable { reached, .. } in reachable {
             let entry = match reached {
-                Reached::Standard(standard, state) => Handled { standard, state, label: None },
+                Reached::Standard(standard, state) => Handled::new(standard, state),
                 Reached::Act(path, act) => {
                     let Some(standard) =
                         act.command.attributes().standard.and_then(Standard::from_id)
@@ -148,7 +171,7 @@ impl WindowHost {
                         continue;
                     };
                     let state = app.runtime.act_state(self.root, view, &path, &act);
-                    Handled { standard, state, label: None }
+                    Handled::new(standard, state)
                 }
                 Reached::Keyed(to, command) => {
                     let Some(standard) = command.attributes().standard.and_then(Standard::from_id)
@@ -157,34 +180,43 @@ impl WindowHost {
                     };
                     let state =
                         app.runtime.state_at(to, &*command).unwrap_or_else(CommandState::available);
-                    Handled { standard, state, label: None }
+                    self.of_document(&*command, Handled::new(standard, state))
                 }
                 Reached::Own(own) => {
                     let Some(standard) = Standard::from_id(own.id()) else { continue };
-                    self.own_entry(app, standard)
+                    self.own_entry(app, own, standard)
                 }
             };
-            if found.iter().all(|seen| seen.standard != entry.standard) {
+            let is_first = found.iter().all(|seen| seen.standard != entry.standard);
+            if is_first && !entry.state.is_gone() {
                 found.push(entry);
             }
         }
         found
     }
 
+    /// `entry` as the File menu of a window with a document shows it: in the
+    /// words of `command`, which the window itself runs, with the documents
+    /// opened last in place of Open Recent.
+    fn of_document(&self, command: &dyn AnyCommand, entry: Handled) -> Handled {
+        if !crate::document::is_of_window(command) {
+            return entry;
+        }
+        let menu = context::desk().filter(|_| entry.standard == Standard::OpenRecent);
+        let menu = menu.map(|desk| desk.recent_menu());
+        Handled { label: Some(self.tree.env().label(command)), menu, ..entry }
+    }
+
     /// Undo and Redo, which the window answers itself: they read the
     /// next step's name and can run while there is one.
-    fn own_entry<P: Platform>(&self, app: &Common<P>, standard: Standard) -> Handled {
+    fn own_entry<P: Platform>(&self, app: &Common<P>, own: Own, standard: Standard) -> Handled {
         let redo = standard == Standard::Redo;
         if standard == Standard::Undo || redo {
-            let steps = !self.undo_names(app, redo).is_empty();
-            let state = if steps {
-                CommandState::available()
-            } else {
-                CommandState::unavailable(crate::text::nothing_to_undo(redo))
-            };
-            return Handled { standard, state, label: Some(self.undo_label(app, redo)) };
+            let state = self.undo_state(app, redo);
+            let label = Some(self.undo_label(app, redo));
+            return Handled { label, ..Handled::new(standard, state) };
         }
-        Handled { standard, state: CommandState::available(), label: None }
+        Handled::new(standard, self.tabs.state_of(own))
     }
 
     /// `specs` with the standard commands and menus settled, and each
@@ -227,7 +259,7 @@ impl WindowHost {
                     let (label, items) = (label.clone(), Rc::new(items));
                     out.push(Spec::Submenu { label, mark: mark.clone(), items });
                 }
-                Spec::Command { act, label, check, keys, own, state: None }
+                Spec::Command { act, label, check, beside, own, state: None }
                     if !origin.is_empty() =>
                 {
                     let own = tidy(self.resolve(app, view, origin, handled, own));
@@ -237,7 +269,7 @@ impl WindowHost {
                         label: label.clone(),
                         check: check.clone(),
                         state: Some(state),
-                        keys: keys.clone(),
+                        beside: beside.clone(),
                         own: Rc::new(own),
                     });
                 }
@@ -245,6 +277,13 @@ impl WindowHost {
             }
         }
         out
+    }
+
+    /// Has `standard` run once the focus is where the app put it, for a
+    /// component that asked with `cx.run_standard`.
+    pub(super) fn choose_standard(&mut self, standard: Standard) {
+        self.surfaces.chosen = Some(standard);
+        self.tree.relayout_at(&[]);
     }
 
     /// Runs the standard command a menu item chose, if the menus have
@@ -265,6 +304,33 @@ impl WindowHost {
         }
     }
 
+    /// Runs `standard` where the focus is, as the person's choice of it in a
+    /// menu does.
+    ///
+    /// # Errors
+    ///
+    /// When nothing there handles it, or it cannot run now: why, in the
+    /// window's language.
+    #[cfg(feature = "testing")]
+    pub(super) fn run_standard<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        standard: Standard,
+    ) -> Result<(), String> {
+        let view = self.view.clone().ok_or("the window shows nothing yet")?;
+        let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
+        let handled = self.handled(app, &view, &focus);
+        let of_it = |found: &&Handled| found.standard == standard;
+        let state = &handled.iter().find(of_it).ok_or("nothing here handles it")?.state;
+        if !state.is_available() {
+            let reason = state.reason().map(|reason| self.tree.env().text(reason));
+            return Err(reason.unwrap_or_else(|| "it gave no reason".to_owned()));
+        }
+        self.surfaces.chosen = Some(standard);
+        self.run_chosen_standard(app);
+        Ok(())
+    }
+
     /// Opens the hover card a menu's Show Details item chose, once the
     /// menus have closed and the focus is back, since the card takes the
     /// focus.
@@ -276,6 +342,8 @@ impl WindowHost {
             return;
         }
         if let Some(path) = self.details_chosen.take() {
+            // The word an editor's card is about may still be unasked.
+            self.answer_about(app);
             self.show_details(app, &path);
         }
     }
@@ -340,6 +408,10 @@ pub(super) fn reaches(reached: &Reached, standard: Standard) -> bool {
 /// handles it and the item was asked for by name, grayed with the reason.
 fn standard_item(standard: Standard, handled: &[Handled], asked: bool) -> Spec {
     match handled.iter().find(|found| found.standard == standard) {
+        Some(Handled { menu: Some(source), .. }) => {
+            let (label, source) = (Text::message("dukui-document-open-recent"), Rc::clone(source));
+            Spec::Lazy { label, mark: None, source }
+        }
         Some(found) => Spec::Standard {
             standard,
             state: Some(found.state.clone()),
@@ -381,16 +453,7 @@ fn grouped(groups: &[&[Standard]], handled: &[Handled]) -> Vec<Spec> {
 /// The entries of the standard menu `group`.
 fn group_items(group: Group, handled: &[Handled]) -> Vec<Spec> {
     match group {
-        Group::File => {
-            let own: Vec<Standard> = Standard::all()
-                .iter()
-                .copied()
-                .filter(|standard| standard.group() == crate::StandardGroup::File)
-                .collect();
-            let mut out = handled_of(&own, handled);
-            out.extend(grouped(&FILE_END, handled));
-            out
-        }
+        Group::File => grouped(&FILE, handled),
         Group::Edit => {
             let mut out = grouped(&EDIT[..3], handled);
             let find = handled_of(&FIND, handled);

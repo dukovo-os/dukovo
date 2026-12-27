@@ -23,12 +23,12 @@ use display_pattern::pattern;
 use dukui_platform::clipboard::{Content, Offer};
 use dukui_platform::{
     Area, Button, Commit, CursorShape, Edge, Event, EventLoop, Frame, HintKind, Hints, Key, Limits,
-    Placement, Platform, PlatformError, PointerKind, Rect, Role, Scheme, Size, Spots, Wayland,
-    WindowAnswer, WindowId, WindowOptions, WindowState,
+    Placement, Platform, PlatformError, PointerHold, PointerKind, PointerMotion, Rect, Role,
+    Scheme, Size, Spots, Wayland, WindowAnswer, WindowId, WindowOptions, WindowState,
 };
 use dukui_tokens::{Resolved, Token};
 use input::abi::{
-    KEY_A, KEY_D, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
+    BTN_LEFT, KEY_A, KEY_D, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
     KEY_LEFTSHIFT, KEY_UP,
 };
 use window_frame::Look;
@@ -43,7 +43,6 @@ use super::desks::{SUPER_CTRL, chord};
 use super::desktopd::shows;
 use super::dialogs::dimmed;
 use super::glass::dress;
-use super::kept::{file, world_on};
 use super::screens::set;
 use super::seeing::shows_enlarged;
 use super::typed::program;
@@ -214,11 +213,7 @@ pub(super) fn ask<T: Send + 'static>(
 /// A desktop with an app's window of `SIZE` that shows the pattern of
 /// 7, and has the keyboard and the pointer.
 fn with_window() -> (World, App, WindowId) {
-    with_window_on(World::one_screen())
-}
-
-/// As [`with_window`], on the desktop `world`.
-fn with_window_on(mut world: World) -> (World, App, WindowId) {
+    let mut world = World::one_screen();
     let app = start(&mut world);
     let window = ask(&mut world, &app, |pump| {
         let (window, _) = pump.open("Notes");
@@ -526,6 +521,71 @@ fn a_click_is_told_as_the_pointer_coming_onto_the_window_moving_and_pressing() {
         )
     });
     assert!(told.iter().all(|event| matches!(event, Event::Pointer(_))), "{told:?}");
+}
+
+/// Has `window` hold the pointer, if it `holds` it, and returns what the app
+/// is told it came to.
+fn hold(world: &mut World, app: &App, window: WindowId) -> PointerHold {
+    let told = ask(world, app, move |pump| {
+        assert!(pump.platform.holds_pointers());
+        pump.platform.hold_pointer(window, true).unwrap();
+        pump.until(|event| matches!(event, Event::PointerHold { .. }))
+    });
+    let Some(&Event::PointerHold { window: of, hold }) = told.last() else { panic!("{told:?}") };
+    assert_eq!(of, window);
+    hold
+}
+
+#[test]
+fn a_window_holds_the_pointer_and_is_told_of_the_mouse_until_the_person_goes() {
+    let (mut world, app, window) = with_window();
+    let mouse = |event: &Event| match event {
+        Event::Motion(motion) => Some(*motion),
+        _ => None,
+    };
+    assert_eq!(hold(&mut world, &app, window), PointerHold::Held);
+    let now = world.now();
+    world.desktop.moved(now, 3, -5);
+    let told = ask(&mut world, &app, move |pump| pump.until(|event| mouse(event).is_some()));
+    let motion = told.last().and_then(mouse).unwrap();
+    assert_eq!(motion, PointerMotion { window, by: (3.0, -5.0), raw: (3.0, -5.0), ..motion });
+    assert_eq!(motion.time.as_micros(), u128::from(now / 1000));
+    // The window lets the pointer go: it moves again, and is where it was.
+    ask(&mut world, &app, move |pump| {
+        pump.platform.hold_pointer(window, false).unwrap();
+        pump.send();
+    });
+    world.settle();
+    assert_eq!(world.desktop.pointer_at(), (512.0, 384.0));
+    let now = world.now();
+    world.desktop.moved(now, 1, 1);
+    let told = ask(&mut world, &app, |pump| pump.until(|event| matches!(event, Event::Pointer(_))));
+    assert!(!told.iter().any(|event| mouse(event).is_some()), "{told:?}");
+    // Held again, until the person works in another window: no app keeps the
+    // pointer from them.
+    assert_eq!(hold(&mut world, &app, window), PointerHold::Held);
+    let other = world.program();
+    world.show(&other, (320, 200), 9);
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::PointerHold { hold: PointerHold::LetGo, .. }))
+    });
+    let at = world.desktop.pointer_at();
+    let now = world.now();
+    world.desktop.moved(now, 4, 0);
+    assert_ne!(world.desktop.pointer_at(), at);
+}
+
+#[test]
+fn a_window_is_told_that_a_pointer_put_at_places_is_not_held() {
+    let (mut world, app, window) = with_window();
+    world.point(500, 380);
+    assert_eq!(hold(&mut world, &app, window), PointerHold::Refused);
+    // The person takes a mouse, and the window has the pointer then.
+    let now = world.now();
+    world.desktop.moved(now, 1, 0);
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::PointerHold { hold: PointerHold::Held, .. }))
+    });
 }
 
 #[test]
@@ -1121,22 +1181,10 @@ fn open_attached(
     size: Size,
     seed: u32,
 ) -> (WindowId, Option<Size>) {
-    let options = WindowOptions { title: "Save".into(), size, ..WindowOptions::default() };
-    open_attached_as(world, app, window, options, seed)
-}
-
-/// As [`open_attached`], for a dialog that is opened with `options`.
-fn open_attached_as(
-    world: &mut World,
-    app: &App,
-    window: WindowId,
-    options: WindowOptions,
-    seed: u32,
-) -> (WindowId, Option<Size>) {
     ask(world, app, move |pump| {
         let role = Role::Dialog { parent: window, modal: true };
-        let options = WindowOptions { role, ..options };
-        let size = options.size;
+        let options =
+            WindowOptions { title: "Save".into(), size, role, ..WindowOptions::default() };
         let dialog = pump.platform.open(&options).expect("the desktop takes the dialog");
         let told = pump
             .until(|event| matches!(event, Event::Configure { window, .. } if *window == dialog));
@@ -1154,28 +1202,6 @@ fn an_attached_dialog_is_configured_with_no_size_the_program_chooses_it() {
     let (mut world, app, window) = with_window();
     let (_, asked) = open_attached(&mut world, &app, window, Size { width: 200, height: 100 }, 30);
     assert_eq!(asked, None);
-}
-
-#[test]
-fn an_attached_dialog_with_a_name_is_as_large_each_time_as_it_was() {
-    let (mut world, app, window) =
-        with_window_on(world_on(&file("attached"), &[Some((1024, 768))]));
-    let size = Size { width: 200, height: 100 };
-    let (app_id, name) = (APP_ID.to_owned(), Some("chooser".to_owned()));
-    let named = WindowOptions { app_id, name, size, ..WindowOptions::default() };
-    let (mut dialog, asked) = open_attached_as(&mut world, &app, window, named.clone(), 30);
-    assert_eq!(asked, None);
-    for seed in 31..34 {
-        world.settle();
-        ask(&mut world, &app, move |pump| {
-            pump.platform.close(dialog);
-            pump.send();
-        });
-        world.settle();
-        let again = open_attached_as(&mut world, &app, window, named.clone(), seed);
-        assert_eq!(again.1, Some(size));
-        dialog = again.0;
-    }
 }
 
 #[test]
@@ -1252,6 +1278,102 @@ fn an_app_s_edited_window_shows_the_dot_and_keeps_its_ratio_when_maximized() {
     });
     let Some(Event::Configure { size, .. }) = told.last() else { panic!("{told:?}") };
     assert_eq!(*size, Some(Size { width: 1024, height: 512 }));
+}
+
+/// Lets the time pass in which a second press would make a double click.
+fn after_a_double_click(world: &mut World) {
+    world.kernel.borrow_mut().now += 600_000_000;
+    world.settle();
+}
+
+#[test]
+fn a_press_on_a_title_that_opens_something_is_told_and_its_popup_takes_the_keyboard() {
+    let (mut world, app, window) = with_window();
+    let (layout, corner) = framed((SIZE.width, SIZE.height));
+    let on_title = (corner.0 + layout.title.x + 4, corner.1 + layout.title.h / 2);
+    // Without the hint, a press on the title is the window server's alone.
+    world.click(on_title.0 + 100, on_title.1);
+    ask(&mut world, &app, move |pump| {
+        let hints = Hints { opens: true, ..Hints::default() };
+        pump.platform.set_hints(window, hints).unwrap();
+        pump.send();
+    });
+    world.settle();
+    let look = Look { title: "Notes", opens: true, ..look(true) };
+    world.shows_frame(&layout, corner, &look);
+    // A press that moves the window is none on its title.
+    let titled = |event: &Event| matches!(event, Event::TitlePressed { .. });
+    world.point(on_title.0, on_title.1);
+    world.button(BTN_LEFT, true);
+    world.point(on_title.0 + 40, on_title.1 + 30);
+    world.button(BTN_LEFT, false);
+    world.click(on_title.0 + 40, on_title.1 + 30);
+    after_a_double_click(&mut world);
+    let told = ask(&mut world, &app, move |pump| pump.until(titled));
+    let presses: Vec<&Event> = told.iter().filter(|event| titled(event)).collect();
+    let [Event::TitlePressed { window: of, at }] = presses[..] else { panic!("{told:?}") };
+    let (left, top) = (layout.surface.x, layout.surface.y);
+    assert_eq!((*of, at.x, at.y), (window, layout.title.x - left, layout.title.y - top));
+    assert!(at.width > 20 && at.height == layout.title.h as u32, "{at:?}");
+    // The popup it opens may take the keyboard, though nothing was pressed
+    // in the app's windows.
+    let size = Size { width: 100, height: 60 };
+    let anchor = Area { x: 14, y: 0, width: 1, height: 1 };
+    let (anchor_edge, gravity) = (Edge::BottomLeft, Edge::BottomRight);
+    let placement = Placement { anchor, size, anchor_edge, gravity, ..Placement::default() };
+    let popup = ask(&mut world, &app, move |pump| {
+        let role = Role::Popup { parent: window, placement, grab: true, pointer: true };
+        let popup = pump.platform.open(&WindowOptions { size, role, ..WindowOptions::default() });
+        let popup = popup.expect("the desktop takes the popup");
+        pump.until(|event| matches!(event, Event::Configure { window, .. } if *window == popup));
+        assert!(pump.platform.present(popup, &whole(1, size, &pattern_of(size, 21))).unwrap());
+        pump.send();
+        popup
+    });
+    world.settle();
+    world.tap(KEY_A);
+    ask(&mut world, &app, move |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if key.window == popup));
+    });
+}
+
+#[test]
+fn a_double_click_and_a_press_that_raises_the_window_open_nothing_of_its_title() {
+    let (mut world, app, window) = with_window();
+    let (layout, corner) = framed((SIZE.width, SIZE.height));
+    let on_title = (corner.0 + layout.title.x + 4, corner.1 + layout.title.h / 2);
+    ask(&mut world, &app, move |pump| {
+        let hints = Hints { opens: true, ..Hints::default() };
+        pump.platform.set_hints(window, hints).unwrap();
+        pump.send();
+    });
+    world.settle();
+    let titled = |event: &Event| matches!(event, Event::TitlePressed { .. });
+    let maximized = |to: bool| move |event: &Event| matches!(event, Event::Configure { state, .. } if state.maximized == to);
+    // It is to fill the screen, and then not to. The frame stays where it is
+    // until the app draws so.
+    for to in [true, false] {
+        world.click(on_title.0, on_title.1);
+        world.click(on_title.0, on_title.1);
+        let told = ask(&mut world, &app, move |pump| pump.until(maximized(to)));
+        assert!(!told.iter().any(titled), "{told:?}");
+        world.settle();
+    }
+    // The press of a window under another raises it. The next is on its
+    // title.
+    let program = world.program();
+    world.show(&program, (200, 100), 7);
+    for press in 0..2 {
+        after_a_double_click(&mut world);
+        let told = ask(&mut world, &app, |pump| {
+            pump.send();
+            pump.told.drain(..).collect::<Vec<_>>()
+        });
+        assert!(!told.iter().any(titled), "{press}: {told:?}");
+        world.click(on_title.0, on_title.1);
+    }
+    after_a_double_click(&mut world);
+    ask(&mut world, &app, move |pump| pump.until(titled));
 }
 
 #[test]

@@ -89,7 +89,7 @@ fn buttons_of_a_row_share_it_without_the_one_left_out() {
 
 #[test]
 fn padding_by_side_goes_by_the_way_text_runs() {
-    let inset = Inset::of(2.0, Space::Related).start(20.0).bottom(9.0);
+    let inset = Inset::vertical(2.0).horizontal(Space::Related).start(20.0).bottom(9.0);
     let view: E = col![probe(10.0, 10.0).height(Length::Fill).width(Length::Fill)].padding(inset);
     let inside = |env: Env| place(&shown_in(env, &view, 100.0, 50.0), &[0]);
     assert_eq!(inside(Env::for_tests()), rect(20.0, 2.0, 73.0, 39.0));
@@ -102,9 +102,9 @@ fn padding_by_side_goes_by_the_way_text_runs() {
 #[test]
 fn an_inset_is_written_as_the_call_that_makes_it() {
     let written = |inset: Inset| format!("{inset:?}");
-    assert_eq!(written(Space::Margin.into()), written(Inset::of(Space::Margin, Space::Margin)));
+    assert_eq!(written(Space::Margin.into()), written(Inset::from(Space::Margin)));
     assert_eq!(written(4.0.into()), format!("{:?}", crate::layout::Gap::from(4.0)));
-    assert!(written(Inset::of(4.0, 2.0)).starts_with("Inset {"));
+    assert!(written(Inset::vertical(4.0).horizontal(2.0)).starts_with("Inset {"));
 }
 
 #[test]
@@ -367,6 +367,18 @@ fn a_button_row_orders_its_buttons_by_the_desktop_style() {
     let window = shown_in(meridian, &view(), 200.0, 10.0);
     assert_eq!(place(&window, &[1]), rect(123.0, 0.0, 30.0, 10.0), "Meridian: the default last");
     assert_eq!(place(&window, &[0]), rect(160.0, 0.0, 40.0, 10.0));
+}
+
+#[test]
+fn buttons_that_do_not_fit_in_a_row_stand_one_under_the_other() {
+    let view = || button_row![probe(60.0, 10.0), None::<E>, probe(50.0, 12.0)];
+    let window = shown(&view(), 117.0, 12.0);
+    assert_eq!(place(&window, &[2]), rect(67.0, 0.0, 50.0, 12.0), "a gap of 7 px fits yet");
+    for style in [DesktopStyle::Horizon, DesktopStyle::Meridian] {
+        let window = shown_in(env(|env| env.style = style), &view(), 116.0, 29.0);
+        assert_eq!(place(&window, &[0]), rect(0.0, 0.0, 116.0, 10.0), "the first is on top");
+        assert_eq!(place(&window, &[2]), rect(0.0, 17.0, 116.0, 12.0));
+    }
 }
 
 #[test]

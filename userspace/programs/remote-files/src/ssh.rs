@@ -415,53 +415,41 @@ pub fn connect<K: Keys + Send>(
     let (session, stream, by) = runtime
         .block_on(async { timeout_at(until.into(), connected).await })
         .unwrap_or(Err(Trouble::Failed(Why::NoAnswer)))?;
-    Ok((SshStream { runtime, stream: Some(stream), until, _session: session }, by))
+    Ok((SshStream { runtime, stream, until, _session: session }, by))
 }
 
 /// The stream to a computer's SFTP server. The connection ends with it.
 pub struct SshStream {
     runtime: Handle,
-    /// There until it is let go of.
-    stream: Option<ChannelStream<Msg>>,
+    stream: ChannelStream<Msg>,
     until: Instant,
     _session: client::Handle<Meeting>,
 }
 
-impl Drop for SshStream {
-    fn drop(&mut self) {
-        // russh tells the computer of the end in a task that it starts
-        // here, and panics on a thread that is in no runtime.
-        let _within = self.runtime.enter();
-        drop(self.stream.take());
-    }
-}
-
 impl SshStream {
-    /// Does `work` with the stream, until its time is over.
     fn within<T>(
-        &mut self,
-        work: impl AsyncFnOnce(&mut ChannelStream<Msg>) -> io::Result<T>,
+        runtime: &Handle,
+        until: Instant,
+        work: impl Future<Output = io::Result<T>>,
     ) -> io::Result<T> {
-        let stream = self.stream.as_mut().ok_or(io::ErrorKind::NotConnected)?;
-        let until = self.until.into();
-        let done = self.runtime.block_on(async { timeout_at(until, work(stream)).await });
+        let done = runtime.block_on(async { timeout_at(until.into(), work).await });
         done.unwrap_or(Err(io::ErrorKind::TimedOut.into()))
     }
 }
 
 impl Read for SshStream {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        self.within(async |stream| stream.read(bytes).await)
+        SshStream::within(&self.runtime, self.until, self.stream.read(bytes))
     }
 }
 
 impl Write for SshStream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.within(async |stream| stream.write(bytes).await)
+        SshStream::within(&self.runtime, self.until, self.stream.write(bytes))
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.within(async |stream| stream.flush().await)
+        SshStream::within(&self.runtime, self.until, self.stream.flush())
     }
 }
 

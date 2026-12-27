@@ -85,7 +85,7 @@ pub(crate) enum Told {
     /// It is done.
     Done,
     /// It is not done, and why.
-    Refused(String),
+    Refused(Text),
     /// A document in JSON.
     Document(Vec<u8>),
     /// It asks whether to go on.
@@ -105,7 +105,7 @@ pub(crate) fn next(input: &mut impl BufRead) -> Result<Told, Text> {
         "ok" => Told::Done,
         "error" => {
             let why = rest.chars().filter(|c| !c.is_control()).take(WHY_MOST);
-            Told::Refused(why.collect())
+            Told::Refused(why.collect::<String>().into())
         }
         "question" => Told::Asks,
         "document" | "sheet" => {
@@ -140,7 +140,7 @@ fn ask(socket: &Path, request: &str) -> Result<Vec<u8>, Text> {
     for _ in 0..LINES_MOST {
         match next(&mut input)? {
             Told::Done => return Ok(document),
-            Told::Refused(why) => return Err(why.into()),
+            Told::Refused(why) => return Err(why),
             Told::Document(facts) => document = facts,
             Told::Asks | Told::Else => {}
         }

@@ -1,0 +1,3 @@
+2026-01-02T03:04:05.678Z INFO start
+2026-01-02T03:04:06.001Z WARN 10.0.0.1:80 is slow
+Jan  2 03:04:07 host name[12]: error: no answer

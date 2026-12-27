@@ -13,6 +13,7 @@ use file_work::apps::{
 
 use super::*;
 use crate::documents::Common;
+use crate::drafts::Drafts;
 use crate::handing::Given;
 use crate::hands::{Entry, Hands};
 use crate::opening::Named;
@@ -22,8 +23,8 @@ use crate::tickets::File;
 use crate::who::{App, AppKey};
 
 /// The connections of two apps, and of the program that is the desktop.
-const DRAW: Conn = Conn(11);
-const PLAY: Conn = Conn(12);
+pub(super) const DRAW: Conn = Conn(11);
+pub(super) const PLAY: Conn = Conn(12);
 const DESKTOP: Conn = Conn(13);
 
 const HOME: &str = "/users/dana";
@@ -33,6 +34,7 @@ pub(super) fn common() -> Common {
     let changed = channel().0;
     Common {
         hands: Hands::new(BTreeMap::new(), changed.clone()),
+        drafts: Drafts::new(BTreeMap::new(), changed.clone()),
         recents: Recents::new(Vec::new(), <_>::default(), changed),
         home: HOME.into(),
         state: format!("{HOME}/.local/state/files"),
@@ -40,13 +42,13 @@ pub(super) fn common() -> Common {
     }
 }
 
-fn app(id: &str, run: u64) -> App {
+pub(super) fn app(id: &str, run: u64) -> App {
     App { key: AppKey { id: id.into(), key: "0a".into() }, run, network: false }
 }
 
 /// A world with the two apps, `org.draw` with the home's `work` as its number
 /// 1 and `a.txt` as number 2, to be read, and `org.play` with `b.txt`.
-fn world() -> World {
+pub(super) fn world() -> World {
     let mut world = World::new();
     for (conn, who) in [
         (DRAW, Who::App(app("org.draw", 71).into())),
@@ -65,26 +67,26 @@ fn world() -> World {
     world
 }
 
-fn entry((name, folder, change): (&str, bool, bool)) -> Entry {
+pub(super) fn entry((name, folder, change): (&str, bool, bool)) -> Entry {
     let place = home(name);
     Entry { place, folder, change, along: Vec::new(), used: Moment::default(), copy: false }
 }
 
-fn home(name: &str) -> String {
+pub(super) fn home(name: &str) -> String {
     format!("{HOME}/{name}")
 }
 
 impl World {
-    fn asks_app(&mut self, conn: Conn, id: u32, ask: apps::Ask) {
+    pub(super) fn asks_app(&mut self, conn: Conn, id: u32, ask: apps::Ask) {
         self.hears(Heard::Said { conn, asked: Asked { id, ask: Ask::App(ask) } });
     }
 
-    fn manages(&mut self, conn: Conn, id: u32, ask: Manage) {
+    pub(super) fn manages(&mut self, conn: Conn, id: u32, ask: Manage) {
         self.hears(Heard::Said { conn, asked: Asked { id, ask: Ask::Manage(ask) } });
     }
 
     /// The answers about files in the hands of apps.
-    fn told_app(&mut self, conn: Conn, id: u32) -> Vec<apps::Answer> {
+    pub(super) fn told_app(&mut self, conn: Conn, id: u32) -> Vec<apps::Answer> {
         let answers = self.answers.remove(&(conn, id)).unwrap_or_default();
         let told = |answer| match answer {
             Answer::App(answer) => answer,
@@ -101,7 +103,7 @@ impl World {
     }
 
     /// The tasks there are since a test looked, by who asked.
-    fn tasks(&mut self) -> Vec<(Conn, u32, Task)> {
+    pub(super) fn tasks(&mut self) -> Vec<(Conn, u32, Task)> {
         let does = std::mem::take(&mut self.does).into_iter();
         does.map(|does| match does {
             Does::Task { conn, id, task } => (conn, id, task),
@@ -111,7 +113,7 @@ impl World {
     }
 }
 
-fn refused(why: Not) -> Vec<apps::Answer> {
+pub(super) fn refused(why: Not) -> Vec<apps::Answer> {
     vec![apps::Answer::Refused(why)]
 }
 
@@ -124,7 +126,7 @@ fn choose(window: &str) -> Choose {
 }
 
 /// What names a file that `org.draw` does not have, one way or another.
-const NOT_ITS: [&str; 12] = [
+pub(super) const NOT_ITS: [&str; 12] = [
     "/users/dana/a.txt",
     "/documents/3/b.txt",
     "/documents/1/b.txt",
@@ -517,6 +519,23 @@ fn an_app_trashes_what_it_may_change_and_hears_of_its_own_paths() {
     ];
     assert_eq!(world.told_app(DRAW, 1), [apps::Answer::Left(left)]);
     assert!(world.service.apps.trashes.is_empty());
+}
+
+#[test]
+fn an_app_has_an_administrator_asked_only_about_what_it_may_change() {
+    let mut world = world();
+    let write = |file: &str| apps::Ask::Write { file: file.into(), hash: [7; 32] };
+    for file in NOT_ITS.into_iter().chain(["/documents/2/a.txt"]) {
+        world.asks_app(DRAW, 1, write(file));
+        assert_eq!(world.told_app(DRAW, 1), refused(Not::NotYours), "{file:?}");
+    }
+    world.asks_app(DRAW, 2, write("/documents/1/work/x.toml"));
+    let place = home("work/x.toml");
+    assert_eq!(world.tasks(), [(DRAW, 2, Task::Write { place, was: [7; 32] })]);
+    // A program outside a sandbox has the person's rights, and names a path.
+    world.asks_app(DESKTOP, 3, write("/system/settings/x"));
+    let place = "/system/settings/x".to_owned();
+    assert_eq!(world.tasks(), [(DESKTOP, 3, Task::Write { place, was: [7; 32] })]);
 }
 
 #[test]

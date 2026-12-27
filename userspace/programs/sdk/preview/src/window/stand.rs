@@ -18,10 +18,11 @@ use app_watch::pictures::{Change, Difference, Differs, Place};
 use app_watch::{Level, News, Problem};
 use dukui::image::ImageKind;
 use dukui::prelude::*;
+use dukui_host::game::Game;
 use dukui_host::report::{Finding, Level as Weight, Listed};
 use dukui_host::wire::{Say, Tell};
 use dukui_host::{Input, News as Told, Placed, Room};
-use dukui_platform::{Area, Limits, WindowId};
+use dukui_platform::{Area, Limits, Rect, WindowId};
 
 use super::past::{Past, Was};
 use super::viewing::{View, Viewing};
@@ -105,27 +106,43 @@ impl Runs for Program {
 /// What paints Notes for the programs, each as large as its room.
 struct Painter {
     post: Post<Event>,
-    /// The room of each, and whether it paints already.
-    programs: Mutex<HashMap<u64, (Option<Room>, bool)>>,
+    programs: Mutex<HashMap<u64, Known>>,
 }
+
+/// What is known of a program that paints: its room, and once it does the
+/// title of its window and what it paints.
+#[derive(Default)]
+struct Known {
+    room: Option<Room>,
+    paints: Option<(&'static str, Paints)>,
+}
+
+/// Gives the pixels of a picture as large as a room.
+type Paints = fn(Room) -> Vec<u32>;
 
 impl Painter {
     fn has_room(&self, number: u64, room: Room) {
-        self.change(number, |known| known.0 = Some(room));
+        self.change(number, |known| known.room = Some(room));
     }
 
-    fn begins(&self, number: u64) {
-        self.change(number, |known| known.1 = true);
+    fn begins(&self, number: u64, title: &'static str, paints: Paints) {
+        self.change(number, |known| known.paints = Some((title, paints)));
     }
 
-    fn change(&self, number: u64, change: impl FnOnce(&mut (Option<Room>, bool))) {
+    fn change(&self, number: u64, change: impl FnOnce(&mut Known)) {
         let mut programs = self.programs.lock().unwrap();
         let known = programs.entry(number).or_default();
         change(known);
-        if let (room, true) = known {
-            let room = room.unwrap_or(ROOM_AT_FIRST);
-            let picture = painted(room.width, room.height, &notes(room));
+        if let Some((title, paints)) = known.paints {
+            let room = known.room.unwrap_or(ROOM_AT_FIRST);
+            let picture = painted(room.width, room.height, &paints(room));
             self.post.put(Event::Heard(number, Heard::Painted(picture)));
+            let [x, y, width, height] = place_in(room);
+            let area = Area { x: x.cast_signed(), y: y.cast_signed(), width, height };
+            let title = title.to_owned();
+            let placed = Placed { window: MAIN, parent: None, title, area, keyboard: true };
+            let news = Say::News(Told::Windows(vec![placed]));
+            self.post.put(Event::Heard(number, Heard::Said(news)));
         }
     }
 }
@@ -159,7 +176,7 @@ impl Drop for Files {
 impl Script {
     /// The change of `files` builds well.
     pub fn builds(&self, files: &[&str]) {
-        let saved = SystemTime::now() - Duration::from_millis(1300);
+        let saved = now() - Duration::from_millis(1300);
         let files = files.iter().map(PathBuf::from).collect();
         self.post.put(Event::Previews(News::Building { files, saved }));
         let (programs, warnings) = (vec!["notes-tests".into()], Vec::new());
@@ -175,7 +192,7 @@ impl Script {
     pub fn starts(&self) {
         self.post.put(Event::App(News::Built {
             programs: vec!["notes".into()],
-            saved: SystemTime::now(),
+            saved: now(),
             took: Duration::from_millis(900),
             warnings: Vec::new(),
         }));
@@ -214,8 +231,16 @@ impl Script {
 
     /// The program `number` paints Notes, now and as its room changes.
     pub fn paints(&self, number: u64) {
-        self.painter.begins(number);
+        self.painter.begins(number, "Notes", notes);
         self.titles(number, "Notes");
+    }
+
+    /// The program `number` shows a game in place of Notes, which is as
+    /// `game`.
+    pub fn plays(&self, number: u64, game: Game) {
+        self.painter.begins(number, "Comet", comet);
+        self.titles(number, "Comet");
+        self.says(number, Say::Game(Some(Box::new(game))));
     }
 
     /// The program `number` says `said`.
@@ -226,7 +251,7 @@ impl Script {
     /// The program `number` asks for how it was, which `copy` shows.
     pub fn goes_back(&self, number: u64, copy: u64) {
         self.says(number, Say::Past { file: "steps".into(), step: 118 });
-        self.painter.begins(copy);
+        self.painter.begins(copy, PAST_TITLE, notes);
         self.titles(copy, PAST_TITLE);
         self.says(copy, Say::Played { kept: 118, steps: 118, stopped: None, differs: None });
     }
@@ -253,7 +278,7 @@ impl Script {
     }
 
     fn fails_with(&self, file: &str, problem: Problem) {
-        let saved = SystemTime::now();
+        let saved = now();
         self.post.put(Event::Previews(News::Building { files: vec![file.into()], saved }));
         self.post.put(Event::Previews(News::Failed { problems: vec![problem], saved }));
     }
@@ -325,7 +350,7 @@ impl Script {
         let seen = Seen {
             differing,
             count: 31,
-            compared: Some((SystemTime::now(), Duration::from_millis(4200))),
+            compared: Some((now(), Duration::from_millis(4200))),
             part: false,
         };
         self.post.put(Event::Golden(number, golden::Said::Differ(Ok(seen))));
@@ -341,18 +366,6 @@ impl Script {
     /// The program `number` says what its window holds, one button of which
     /// has no name.
     pub fn reads(&self, number: u64) {
-        let (width, height) = WINDOW;
-        let area = Area { x: 0, y: 0, width, height };
-        self.says(
-            number,
-            Say::News(Told::Windows(vec![Placed {
-                window: MAIN,
-                parent: None,
-                title: "Notes".to_owned(),
-                area,
-                keyboard: true,
-            }])),
-        );
         let node = |role, name: &str| {
             let mut node = Node::new(role);
             if !name.is_empty() {
@@ -411,7 +424,7 @@ pub fn open(log: Log) -> (impl FnOnce() -> Window<Programs>, Script) {
         painter: Arc::clone(&painter),
         _files: Arc::clone(&files),
     };
-    let session = Session::with(opening(None), nowhere, programs);
+    let session = Session::with(opening(None), nowhere, programs).with_clock(now);
     (move || Window::new(session, taken), Script { post, painter, files })
 }
 
@@ -431,9 +444,20 @@ pub fn app(view: View, size: Size, script: fn(&Script)) -> App {
 /// The app whose window is the one that `open` gives, `size` large, which
 /// shows `view`.
 pub fn app_with(view: View, size: Size, open: impl Fn() -> Window<Programs> + 'static) -> App {
+    app_viewing(Viewing { view, ..Viewing::default() }, size, open)
+}
+
+/// The app with the window of a game, `size` large, which marks what a frame
+/// drew again.
+pub fn app_marked(size: Size, script: fn(&Script)) -> App {
+    let viewing = Viewing { view: View::One, redrawn: true, ..Viewing::default() };
+    app_viewing(viewing, size, move || window(script))
+}
+
+fn app_viewing(viewing: Viewing, size: Size, open: impl Fn() -> Window<Programs> + 'static) -> App {
     App::new(ID)
         .model_with(With::default)
-        .model(Viewing { view, ..Viewing::default() })
+        .model(viewing)
         .single_window()
         .window(move || dukui::Window::new(open()).size(size.width, size.height))
 }
@@ -453,6 +477,11 @@ pub fn app_of(view: View, script: fn(&Script)) -> App {
     app(view, FIRST_SIZE, script)
 }
 
+/// The clock on the wall, which stands at 9:41:05 in a morning of UTC.
+fn now() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_006_065)
+}
+
 /// Where a golden picture of Notes differs: its corner and its size, in
 /// pixels.
 const MARK: (u16, u16, u16, u16) = (90, 68, 80, 20);
@@ -463,43 +492,107 @@ pub const PAST_TITLE: &str = "Notes: step 118 of 230";
 /// The window the app's news are of.
 pub const MAIN: WindowId = WindowId(1);
 
-/// Notes on a piece of desktop as large as `room`, in its middle, drawn with
-/// rectangles alone.
+/// The parts of [`comet`] that a frame of it draws again, in points from the
+/// corner of its window: what bursts, the two shots and the ship.
+const REDRAWN: [[u32; 4]; 3] = [[470, 60, 96, 96], [357, 200, 26, 100], [330, 372, 80, 84]];
+
+/// How the game Comet is at a frame of it.
+pub fn comet_at(frame: u64) -> Game {
+    let parts = REDRAWN.map(|[x, y, width, height]| Rect { x, y, width, height }).to_vec();
+    Game {
+        plays: false,
+        speed: 25,
+        frame,
+        first: 412,
+        last: 1840,
+        took: 1130,
+        window: MAIN,
+        parts,
+        share: 0.05,
+        seed: Some("7".to_owned()),
+    }
+}
+
+/// Comet, a game of a ship among the stars, on a piece of desktop as large as
+/// `room`.
+fn comet(room: Room) -> Vec<u32> {
+    drawn(room, |fill| {
+        fill([0, 0, WINDOW.0, WINDOW.1], 0xff08_1424);
+        // Stars are anywhere, and in the same places each time.
+        for star in 0..90 {
+            let (x, y) = (star * 263 % (WINDOW.0 - 4), 34 + star * 151 % (WINDOW.1 - 40));
+            let side = 1 + star % 3;
+            fill([x, y, side, side], if star % 4 == 0 { 0xffd8_b48c } else { 0xff9f_c4ea });
+        }
+        fill([0, 0, WINDOW.0, 30], 0xff24_4a7c);
+        fill([12, 10, 60, 10], 0xffe8_eef7);
+        let [burst, shots, ship] = REDRAWN;
+        for (from, color) in [(20, 0xff5e_4a35), (32, 0xffc9_9a5b), (42, 0xffff_eef4)] {
+            fill([burst[0] + from, burst[1] + from, 96 - 2 * from, 96 - 2 * from], color);
+        }
+        for top in [8, 72] {
+            fill([shots[0] + 10, shots[1] + top, 6, 20], 0xffa9_d4ff);
+        }
+        fill([ship[0] + 34, ship[1] + 8, 12, 60], 0xffe9_e2f8);
+        fill([ship[0] + 10, ship[1] + 44, 60, 12], 0xffb4_aede);
+        fill([ship[0] + 30, ship[1] + 68, 20, 10], 0xff5a_a2f2);
+    })
+}
+
+/// Notes on a piece of desktop as large as `room`.
 fn notes(room: Room) -> Vec<u32> {
+    drawn(room, |fill| {
+        let (across, down) = WINDOW;
+        fill([0, 0, across, down], 0xff10_1a2b);
+        fill([0, 0, across, 30], 0xff24_4a7c);
+        fill([12, 10, 60, 10], 0xffe8_eef7);
+        fill([0, 30, across, 36], 0xff19_2940);
+        fill([0, 66, 200, down - 66], 0xff15_2238);
+        for (words, top) in [120, 90, 140, 70, 110].into_iter().zip((78..).step_by(44)) {
+            if words == 90 {
+                fill([8, top, 184, 36], 0xff2f_7de1);
+            }
+            fill([20, top + 8, words, 8], 0xffe8_eef7);
+            fill([20, top + 22, 60, 6], 0xff93_a4bd);
+        }
+        fill([232, 94, 300, 16], 0xffe8_eef7);
+        for (words, top) in [480, 440, 470, 210].into_iter().zip((134..).step_by(22)) {
+            fill([232, top, words, 8], 0xffb9_c6d9);
+        }
+    })
+}
+
+/// Where a window is in a picture as large as `room`: its corner and its
+/// size, in pixels.
+fn place_in(room: Room) -> [u32; 4] {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "it is a small whole number"
     )]
     let scale = room.scale.round().max(1.0) as u32;
+    let (width, height) = (WINDOW.0 * scale, WINDOW.1 * scale);
+    let corner = |has: u32, needs: u32| has.saturating_sub(needs) / 2;
+    [corner(room.width, width), corner(room.height, height), width, height]
+}
+
+/// Fills a rectangle of a window with a color: its corner and its size, in
+/// points from the corner of the window.
+type Fill<'a> = &'a mut dyn FnMut([u32; 4], u32);
+
+/// A window on a piece of desktop as large as `room`, in its middle, which
+/// `draws` draws with rectangles alone.
+fn drawn(room: Room, draws: impl FnOnce(Fill<'_>)) -> Vec<u32> {
     let (width, height) = (room.width as usize, room.height as usize);
     let mut pixels = vec![0xff12_3a6b; width * height];
-    let (across, down) = WINDOW;
-    let corner = |has: u32, needs: u32| has.saturating_sub(needs * scale) / 2;
-    let (left, top) = (corner(room.width, across), corner(room.height, down));
-    // Each is in points, from the corner of the window.
-    let mut fill = |x: u32, y: u32, across: u32, down: u32, color: u32| {
+    let [left, top, across, _] = place_in(room);
+    let scale = across / WINDOW.0;
+    draws(&mut |[x, y, across, down], color| {
         let place = |corner: u32, points: u32| (corner + points * scale) as usize;
         let columns = place(left, x).min(width)..place(left, x + across).min(width);
         let rows = pixels.chunks_exact_mut(width).take(place(top, y + down)).skip(place(top, y));
         rows.for_each(|row| row[columns.clone()].fill(color));
-    };
-    fill(0, 0, across, down, 0xff10_1a2b);
-    fill(0, 0, across, 30, 0xff24_4a7c);
-    fill(12, 10, 60, 10, 0xffe8_eef7);
-    fill(0, 30, across, 36, 0xff19_2940);
-    fill(0, 66, 200, down - 66, 0xff15_2238);
-    for (words, top) in [120, 90, 140, 70, 110].into_iter().zip((78..).step_by(44)) {
-        if words == 90 {
-            fill(8, top, 184, 36, 0xff2f_7de1);
-        }
-        fill(20, top + 8, words, 8, 0xffe8_eef7);
-        fill(20, top + 22, 60, 6, 0xff93_a4bd);
-    }
-    fill(232, 94, 300, 16, 0xffe8_eef7);
-    for (words, top) in [480, 440, 470, 210].into_iter().zip((134..).step_by(22)) {
-        fill(232, top, words, 8, 0xffb9_c6d9);
-    }
+    });
     pixels
 }
 

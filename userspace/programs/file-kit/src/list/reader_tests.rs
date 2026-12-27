@@ -21,9 +21,11 @@ use tokio::runtime::Runtime;
 
 use super::item::{Inside, Item, May, There, What};
 use super::line::{self, Line};
-use super::news::{About, Change, News, Told};
-use super::{AT_ONCE, Phase, Source};
+use super::news::{Change, News, Told};
+use super::{Phase, Source};
+use crate::drives::Room;
 use crate::kinds::Kind;
+use crate::language::Language;
 use crate::names::Name;
 use crate::order::{Column, Order};
 use crate::scratch::{Scratch, said};
@@ -38,12 +40,12 @@ struct Window {
     news: Pin<Box<dyn Stream<Item = News> + Send>>,
     runtime: Runtime,
     rows: BTreeMap<String, Arc<Item>>,
-    /// The rows each piece of news was about.
-    pieces: Vec<Vec<Name>>,
+    /// How many rows each piece of news had.
+    pieces: Vec<usize>,
     inside: BTreeMap<String, Inside>,
     phases: Vec<Phase>,
     facts: Vec<(usize, usize)>,
-    about: Option<About>,
+    about: Option<(May, Option<Room>)>,
 }
 
 impl Window {
@@ -57,11 +59,8 @@ impl Window {
     }
 
     fn of(source: Source, column: Column, sizes: bool) -> Window {
-        Window::on(Line::for_test(Order::default().sorted_by(column), sizes), source)
-    }
-
-    fn on(line: Line, source: Source) -> Window {
-        let line = Arc::new(line);
+        let order = Order::default().sorted_by(column);
+        let line = Arc::new(Line::new(Language::new("en-US"), order, sizes));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
         let news = Box::pin(line::start(&line, source));
         Window {
@@ -95,11 +94,7 @@ impl Window {
     fn hear(&mut self, told: &Told) {
         match told {
             Told::Rows { changes, .. } => {
-                let key = |change: &Change| match change {
-                    Change::Here(item) => Arc::clone(&item.key),
-                    Change::Gone(key) => Arc::clone(key),
-                };
-                self.pieces.push(changes.iter().map(key).collect());
+                self.pieces.push(changes.len());
                 for change in changes {
                     match change {
                         Change::Here(item) => {
@@ -117,7 +112,7 @@ impl Window {
             }
             Told::Phase(phase) => self.phases.push(phase.clone()),
             Told::Facts(there, of) => self.facts.push((*there, *of)),
-            Told::About(about) => self.about = Some(*about),
+            Told::About(may, room) => self.about = Some((*may, *room)),
             Told::Search(_) => {}
         }
     }
@@ -148,7 +143,7 @@ fn a_small_folder_comes_in_one_piece_with_its_facts() {
     let mut window = Window::open(&folder.path(""));
     window.until_ready();
     assert_eq!(window.names(), [".profile", "notes.txt", "photos"]);
-    assert_eq!(window.pieces.iter().map(Vec::len).collect::<Vec<_>>(), [3]);
+    assert_eq!(window.pieces, [3]);
     assert_eq!(window.size("notes.txt"), Some(12));
     let notes = &window.rows["notes.txt"];
     assert_eq!((notes.what, notes.hidden), (What::File, false));
@@ -156,8 +151,8 @@ fn a_small_folder_comes_in_one_piece_with_its_facts() {
     assert!(notes.facts.as_ref().unwrap().seen.is_some());
     assert!(window.rows[".profile"].hidden);
     assert_eq!(window.rows["photos"].kind, Kind::Folder);
-    let About { may, room, is_far } = window.about.expect("the folder itself was looked at");
-    assert_eq!((may, is_far), (May { open: true, change: true }, false));
+    let (may, room) = window.about.expect("the folder itself was looked at");
+    assert_eq!(may, May { open: true, change: true });
     assert!(room.unwrap().total >= room.unwrap().free);
 }
 
@@ -181,7 +176,7 @@ fn each_change_moves_its_own_row_and_no_other() {
     window.until("a folder in its place", |window| {
         window.rows.get("d").is_some_and(|row| row.what == What::Folder)
     });
-    assert!(window.pieces.iter().all(|rows| rows.len() <= 2), "{:?}", window.pieces);
+    assert!(window.pieces.iter().all(|rows| *rows <= 2), "{:?}", window.pieces);
 }
 
 #[test]
@@ -303,30 +298,6 @@ fn a_large_folder_comes_in_pieces_and_the_order_hears_how_far_it_is() {
     });
     assert_eq!(window.rows.len(), count);
     assert!(window.facts.is_sorted_by_key(|(there, _)| *there), "{:?}", window.facts);
-}
-
-#[test]
-fn a_large_folder_begins_with_the_rows_at_the_top_of_its_order() {
-    let folder = Scratch::new();
-    let count = 4 * AT_ONCE;
-    (0..count).for_each(|number| folder.write(&format!("{number:05}"), ""));
-    let order = Order { down: true, ..Order::default() };
-    let source = Source::Folder(folder.path(""));
-    let mut window = Window::on(Line::for_test(order, false), source);
-    window.until_ready();
-    assert_eq!(window.rows.len(), count);
-    let first = &window.pieces[0];
-    assert!(first.len() <= AT_ONCE, "{}", first.len());
-    assert!(first.iter().rev().is_sorted(), "{first:?}");
-    assert!(window.rows[&*first[0]].facts.is_some());
-
-    // The files that were read before the last of these and are left for
-    // later stand below them.
-    let read = fs::read_dir(folder.path("")).unwrap().map(|entry| entry.unwrap().file_name());
-    let read: Vec<Name> = read.map(|name| name.to_str().unwrap().into()).collect();
-    let last = read.iter().rposition(|name| first.contains(name)).unwrap();
-    let mut left = read[..last].iter().filter(|name| !first.contains(name));
-    assert!(left.all(|name| name < first.last().unwrap()));
 }
 
 #[test]

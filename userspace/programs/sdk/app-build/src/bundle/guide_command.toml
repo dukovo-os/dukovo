@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What the developer site's guides show of a command's bundle.toml.
+
+id = "org.example.wordcount"
+name = "Wordcount"
+icon = "utilities-terminal"
+sdk = "1.0"
+kind = "command"
+
+# ANCHOR: commands
+[commands]
+wordcount = "your-access"
+# ANCHOR_END: commands

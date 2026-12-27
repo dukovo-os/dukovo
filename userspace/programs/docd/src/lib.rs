@@ -10,8 +10,10 @@
 
 pub mod authd;
 pub mod bundled;
+pub mod checks;
 pub mod desk;
 pub mod documents;
+pub mod drafts;
 pub mod finder;
 pub mod guarded;
 pub mod handing;
@@ -27,10 +29,12 @@ pub mod process;
 pub mod recent;
 pub mod records;
 pub mod report;
+pub mod saving;
 pub mod service;
 pub mod sharing;
 pub mod tasks;
 pub mod tickets;
 pub mod trash;
+pub mod versions;
 pub mod way;
 pub mod who;

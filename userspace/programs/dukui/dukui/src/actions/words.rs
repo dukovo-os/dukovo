@@ -82,6 +82,8 @@ pub struct ActsOn {
     lines: Vec<(String, String)>,
     /// How many parts were added.
     parts: usize,
+    /// The arguments that have no line of their own.
+    instead_of: Vec<&'static str>,
     /// Of each part whole, whether or not its line fits the card.
     hash: Sha256,
 }
@@ -89,7 +91,13 @@ pub struct ActsOn {
 #[expect(clippy::needless_pass_by_value, reason = "an app hands each label over, as any text")]
 impl ActsOn {
     pub(crate) fn new() -> ActsOn {
-        ActsOn { words: Words::current(), lines: Vec::new(), parts: 0, hash: Sha256::new() }
+        ActsOn {
+            words: Words::current(),
+            lines: Vec::new(),
+            parts: 0,
+            instead_of: Vec::new(),
+            hash: Sha256::new(),
+        }
     }
 
     /// Whether nothing was added.
@@ -122,6 +130,14 @@ impl ActsOn {
             self.words.format(&Text::message("dukui-card-unreadable"))
         });
         self.add(&label, &json, &[]);
+    }
+
+    /// Has the card leave out the argument named `argument`, because what is
+    /// added shows what comes of it, as the lines before and after a change
+    /// show the passages it replaces. The person's yes is held to it all
+    /// the same.
+    pub fn instead_of(&mut self, argument: &'static str) {
+        self.instead_of.push(argument);
     }
 
     fn add(&mut self, label: &Text, value: &str, besides: &[u8]) {
@@ -652,14 +668,24 @@ impl<'r> Reader<'r> {
             question = detail.into_iter().flatten().map(|p| p.text()).collect::<Vec<_>>().join(" ");
         }
         let mut said = Said::default();
+        let mut unsaid = self.unsaid;
         for argument in arguments.into_iter().filter(|argument| !argument.is_in(&pieced)) {
-            said.add(argument.said);
+            let is_shown = |acts: &ActsOn| acts.instead_of.contains(&&*argument.name);
+            if acts.as_ref().is_some_and(is_shown) {
+                for (label, value) in
+                    argument.said.lines(usize::MAX, &self.words, &mut unsaid).into_iter().flatten()
+                {
+                    unsaid.add(&label);
+                    unsaid.add(&value);
+                }
+            } else {
+                said.add(argument.said);
+            }
         }
         let acted = acts.filter(|acts| acts.parts > 0).map(|acts| {
             said.singles.extend(acts.lines);
             acts.hash.finalize()
         });
-        let mut unsaid = self.unsaid;
         let lines = said.lines(PARTS_MOST, &self.words, &mut unsaid);
         let lines = lines.ok_or_else(|| Text::message("dukui-card-too-much"))?;
         let mut lines: Vec<Line> =

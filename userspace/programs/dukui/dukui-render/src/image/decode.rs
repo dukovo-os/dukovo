@@ -88,6 +88,13 @@ pub struct Header {
 }
 
 impl Header {
+    /// The header of a still picture of `width` by `height` that is drawn
+    /// and comes from no file, as a page is before it is printed.
+    #[must_use]
+    pub fn still(width: u16, height: u16) -> Header {
+        Header { format: Format::Png, width: width.max(1), height: height.max(1), animated: false }
+    }
+
     /// The file's format.
     #[must_use]
     pub fn format(&self) -> Format {

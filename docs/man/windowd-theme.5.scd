@@ -373,6 +373,41 @@ rests on it:
 *shadow-rows*, *shadow*
 	The shadow under it.
 
+# TABS
+
+*[tabs]* is the bar of tabs in the title bar of a frame that several
+windows of a program share (*windowd*(1), *TABS*):
+
+*height*, *radius*, *widest*, *least*, *between*
+	How high a tab is, how round its upper corners, how wide it is at the
+	most, and at the least before arrows lead to those that do not fit,
+	and the room between two.
+
+*room*, *gap*, *icon-side*, *sign*, *stroke-tenths*
+	The room at a tab's sides and between the things in it, the sides of
+	the icon and of the plate behind a cross, the plus and an arrow, and
+	the thickness of their strokes in tenths of a pixel.
+
+*dot*, *edited*
+	How wide the dot of changes not saved is, and its color.
+
+*front*, *front-line*, *top-rows*, *top*
+	The tab that shows: its fill, its line, and how many rows along its
+	top are in a color of their own.
+
+*other*, *line*, *lit*
+	The fill and the line of the other tabs, and the fill of one under the
+	pointer.
+
+*sign-lit*, *sign-pressed*, *sign-line*, *sign-pressed-ink*
+	The plate of a sign under the pointer and of a pressed one, the line of
+	both, and the strokes of a pressed one if the title's color does not
+	read there.
+
+*mark-width*, *mark*, *outline*
+	The line that shows where a dragged tab goes, and the dashes around the
+	window that it makes.
+
 # THE LEVEL
 
 *[level]* is the box shown near the bottom of a screen for a moment when
@@ -430,6 +465,19 @@ written as a dotted key, with a value of the kind it has:
 *button.fill.1* to *button.fill.4*, *button.border*, *button.hover.\**, *button.pressed.\**
 	A button's four colors from top to bottom and its edge, and the
 	same under the pointer and pressed.
+
+*highlight*, *button.prominent.1* to *button.prominent.4*, *button.prominent.border*, *button.prominent.text*
+	What stands out over a scene, such as a game's: the ring around
+	what is chosen in it, and the four colors, the edge and the words
+	of the one button that goes on.
+
+*segment.chosen.1* to *segment.chosen.4*, *segment.chosen.border*, *segment.chosen.text*
+	The four colors, the edge and the words of the chosen part of a
+	choice whose parts stand side by side.
+
+*plate.fill*, *plate.border*, *plate.line*
+	The ground of words over a scene, which shows through it a little,
+	and the outer and the inner line of its edge.
 
 *item.hover.1*, *item.hover.2*, *item.hover.border*, *item.selected.\**
 	A list's item under the pointer and one that is chosen.

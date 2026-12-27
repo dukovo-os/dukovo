@@ -36,7 +36,14 @@ pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
     env.text_size = text_size(look);
     env.reduce_motion = look.reduce_motion;
     env.reduce_transparency = look.reduce_transparency;
+    crate::print::looks_as(&env);
     env
+}
+
+/// Has an app that has no window open yet speak, print and draw pictures as
+/// its first window would.
+pub(super) fn without_windows(look: &Look, shared: &mut Shared) {
+    env(look, 1.0, shared);
 }
 
 /// Puts in place what `look` says of the languages, the formats and the
@@ -44,7 +51,10 @@ pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
 pub(super) fn hold(look: &Look, shared: &mut Shared) {
     shared.set_languages(&look.languages);
     shared.set_formats(&look.formats);
-    settings::report(&look.formats, look.measurement, look.temperature);
+    // As for the formats themselves, the first language says what they don't.
+    let formats = Some(&look.formats).filter(|formats| !formats.is_empty());
+    let formats = formats.or(look.languages.first()).map_or("", String::as_str);
+    settings::report(formats, look.measurement, look.temperature);
     crate::system::set_accessibility(look.reduce_motion, look.reduce_transparency, text_size(look));
 }
 

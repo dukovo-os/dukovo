@@ -1,19 +1,16 @@
-SPDX-FileCopyrightText: the Project Fluent Authors
+SPDX-FileCopyrightText: Zibi Braniecki and the Fluent contributors
 SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 
-A `\u` escape with too few digits is an error that quotes it with the
-character that ended it. One byte was taken for that character, whatever
-its length, so that a letter other than ASCII there was cut in two and the
-parser panicked: one wrong letter in a translation ended the program that
-read it.
-
-This quotes the whole character.
+A `\u` or `\U` in a string that has too few hexadecimal digits is an error
+that quotes the escape and the character after it, of which the parser took
+one byte. A character of more bytes made it panic, on any file with, say,
+"\u0é". This takes the character whole.
 
 diff -ruN a/src/parser/helper.rs b/src/parser/helper.rs
 --- a/src/parser/helper.rs
 +++ b/src/parser/helper.rs
-@@ -48,11 +48,9 @@
+@@ -48,11 +48,11 @@
              }
          }
          if self.ptr - start != length {
@@ -22,9 +19,11 @@ diff -ruN a/src/parser/helper.rs b/src/parser/helper.rs
 -            } else {
 -                self.ptr + 1
 -            };
-+            // The character that ends the sequence is in the error, all of its bytes.
-+            let next = self.source.as_ref()[self.ptr..].chars().next();
-+            let end = self.ptr + next.map_or(0, char::len_utf8);
++            // The character that ends the sequence is part of it, whole.
++            let mut end = (self.ptr + 1).min(self.length);
++            while !self.source.as_ref().is_char_boundary(end) {
++                end += 1;
++            }
              let seq = self.source.slice(start..end).as_ref().to_owned();
              return error!(ErrorKind::InvalidUnicodeEscapeSequence(seq), self.ptr);
          }

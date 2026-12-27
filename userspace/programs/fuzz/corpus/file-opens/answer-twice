@@ -1,7 +1,0 @@
-kind	text/markdown	Markdown document
-opener	org.example.notes/main	0123abcd	edit	window	person	Notes	NAME.srt
-kind	text/markdown	Markdown document
-opener	org.example.notes/main	0123abcd	edit	window	person	Other	NAME.srt
-kind	text/plain	Text
-opener	org.example.notes/main	0123abcd	edit	window	person	Other	NAME.srt
-end

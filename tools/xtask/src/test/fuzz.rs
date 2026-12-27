@@ -12,8 +12,9 @@
 //! the window server's of a card (ADRs 1048 and 1098), the reading and
 //! the changing of the desktop's settings file (ADR 1207), what opens a
 //! file (ADR 1228), and the file manager's settings file, what its programs
-//! read of each other (ADR 1224) and the readers of the insides of files
-//! (ADR 1229), which are in `userspace/programs/fuzz`.
+//! read of each other (ADR 1224), the readers of the insides of files (ADR
+//! 1229), Rubble Rebound's walls, and what reads code for its colors (ADR
+//! 1358), which are in `userspace/programs/fuzz`.
 //!
 //! Each target runs for `--seconds` (60 without it) on the corpus kept in
 //! `.cache/fuzz/<target>/`, which starts from the seeds in git under
@@ -35,7 +36,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 38] = [
+pub const TARGETS: [&str; 43] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -51,6 +52,8 @@ pub const TARGETS: [&str; 38] = [
     "linuxd-netlink",
     "bpf-filter",
     "seccomp-profile",
+    "code-grammars",
+    "code-protocol",
     "color-profile",
     "dukui-image",
     "dukui-clipboard",
@@ -72,8 +75,11 @@ pub const TARGETS: [&str; 38] = [
     "notification-lines",
     "own-launcher",
     "phone-device",
+    "rubble-wall",
     "sftp-replies",
     "ws-discovery",
+    "text-checks",
+    "text-schema",
 ];
 
 /// The fuzz crate, relative to the root of the tree.

@@ -12,6 +12,7 @@
 //!
 //! Whoever asks waits, so no thread that has something else to do does.
 
+use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, PoisonError};
@@ -92,6 +93,26 @@ impl Bundled {
     /// As [`Bundled::openers`]'s.
     pub fn all_openers(&self) -> io::Result<Vec<Openers>> {
         self.ask_with(&openers::all_request(At::Desktop), openers::read)
+    }
+
+    /// The IDs of the apps that the person can run.
+    ///
+    /// # Errors
+    ///
+    /// As [`Bundled::openers`]'s.
+    pub fn apps(&self) -> io::Result<HashSet<String>> {
+        self.ask_with("apps\n", |open| {
+            let mut apps = HashSet::new();
+            loop {
+                let said = one_line(open)?;
+                match said.split('\t').collect::<Vec<_>>()[..] {
+                    ["end"] => return Ok(apps),
+                    ["app", id, ..] if !id.is_empty() => apps.insert(id.to_owned()),
+                    // One that is left out here would be taken for gone.
+                    _ => return Err(odd(&said)),
+                };
+            }
+        })
     }
 
     /// Passes on that the app whose first process is `run` would like to
@@ -192,6 +213,9 @@ mod tests {
                     let said = match line?.as_str() {
                         "run-of\t71" => "changed\nrun\torg.example.draw\tkey\tlaunched\t2.1\n",
                         "run-of\t72" => "run\n",
+                        "apps" => {
+                            "app\torg.one\t1\tkey\tother\t/a\nchanged\napp\torg.two\t2\nend\n"
+                        }
                         _ => "error that is no app\n",
                     };
                     (&theirs).write_all(said.as_bytes())?;
@@ -213,6 +237,19 @@ mod tests {
         assert_eq!(bundled.app_of(&[]).unwrap(), None);
         assert!(bundled.app_of(&[72]).is_err(), "it made no sense");
         assert_eq!(connections.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn the_apps_there_are_are_all_of_them_or_none() {
+        let (bundled, _) = played(usize::MAX);
+        let apps = bundled.apps().unwrap();
+        assert_eq!(apps, ["org.one", "org.two"].map(String::from).into());
+        let refuses = Bundled::by(|| {
+            let (ours, theirs) = UnixStream::pair()?;
+            thread::spawn(move || (&theirs).write_all(b"app\torg.one\t1\nerror it is late\n"));
+            Ok(ours)
+        });
+        assert!(refuses.apps().is_err());
     }
 
     #[test]

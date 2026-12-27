@@ -18,6 +18,7 @@ use std::borrow::Cow;
 use display::loan::Asked;
 use reading::tree::{Node, Role, State, Update};
 use smithay::utils::{Logical, Rectangle};
+use window_frame::Rect;
 use window_frame::menu::Check;
 use window_frame::panel::Mark;
 
@@ -55,6 +56,14 @@ const STATUS: u32 = 5;
 const CARD: u32 = 6;
 const PICK: u32 = 7;
 const PIECES: u32 = 10_000;
+
+/// The bars of tabs that show, each with its tabs after it: so many numbers
+/// are for each.
+const TABS: u32 = 20_000;
+const TABS_EACH: u32 = 1000;
+
+/// What a tab says whose window has changes not saved.
+const NOT_SAVED: &str = "not saved";
 
 /// What the sign-out sheet is called.
 const SIGN_OUT: &str = "Sign out";
@@ -237,6 +246,35 @@ impl Own {
         }
         let card = node(CARD, Role::AlertDialog, reads.about, children);
         self.on_desktop(Node { at: at(reads.area), ..card });
+        self
+    }
+
+    /// And the bars of tabs of the frames of `windows` that show, from the
+    /// front: each a list of tabs named for its window.
+    pub fn with_tabs(mut self, windows: &Windows) -> Own {
+        let bars = windows.stacked().filter_map(|framed| {
+            let laid = framed.layout().tabs?;
+            Some((framed, framed.tab_bar()?, laid))
+        });
+        for (list, (framed, bar, laid)) in (TABS..).step_by(TABS_EACH as usize).zip(bars) {
+            let on = |rect: Rect| {
+                let corner = framed.at();
+                Some([corner.x + rect.x, corner.y + rect.y, rect.w, rect.h])
+            };
+            let mut children = Vec::new();
+            for (place, (id, (title, edited))) in (list + 1..).zip(bar.tabs()).enumerate() {
+                let front = place == laid.row().front;
+                self.nodes.push(Node {
+                    description: edited.then_some(NOT_SAVED).unwrap_or_default().to_owned(),
+                    states: front.then_some(State::Selected).into_iter().collect(),
+                    at: laid.tab(place).and_then(on),
+                    ..node(id, Role::Tab, title, Vec::new())
+                });
+                children.push(id);
+            }
+            let name = format!("Tabs of {}", framed.title_shown());
+            self.on_desktop(node(list, Role::Tabs, &name, children));
+        }
         self
     }
 

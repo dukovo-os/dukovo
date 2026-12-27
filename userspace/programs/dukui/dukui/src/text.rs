@@ -18,11 +18,16 @@
 //! 25.5): one whole sentence that says what went wrong.
 //!
 //! [`contains`] is how a search box matches: as the person's language
-//! folds case and accents.
+//! folds case and accents. [`safe_name`] makes a name that somebody else
+//! wrote one that can be shown beside the app's own words.
 
-use crate::Choices;
 use std::borrow::Cow;
 
+use dukui_text::edit::graphemes;
+use icu_properties::CodePointSetData;
+use icu_properties::props::DefaultIgnorableCodePoint;
+
+use crate::Choices;
 use crate::collate;
 use crate::i18n::Translations;
 use crate::recording::kept::{Own, Unkept};
@@ -125,14 +130,6 @@ impl Text {
             Words::Message { id, english, args } => Parts::Message { id, english: english.0, args },
             Words::Data(words) => Parts::Words(words),
             Words::Verbatim(words) => Parts::Words(words),
-        }
-    }
-
-    /// The person's data itself, which nothing then copies, or else the text.
-    pub(crate) fn into_data(self) -> Result<String, Text> {
-        match self.0 {
-            Words::Data(words) => Ok(words),
-            words => Err(Text(words)),
         }
     }
 
@@ -319,13 +316,13 @@ macro_rules! number_text_args {
 
 number_text_args!(i8, i16, i32, i64, u8, u16, u32, u64, usize, f32, f64);
 
-/// A command field as a message argument, when its type reads as text.
-/// The derive writes `(&Probe(field)).probe()` for each field with both
-/// traits in scope: the method on `Probe` itself wins over the one on a
-/// reference to it, so a field of a [`TextArg`] type gives its argument
-/// and any other type gives none, with no bound the derive would have to
-/// know. The message then lacks that argument, and a translation that
-/// uses it falls back to English.
+/// A command field as a message argument, when it reads as words. The
+/// derive writes `(&&&Probe(field)).probe()` for each field with the three
+/// traits in scope, and the one that asks for the fewest references wins,
+/// with no bound the derive would have to know: a field of a [`TextArg`]
+/// type gives its text, else one of [`Choices`] the label of its value,
+/// and any other type gives none. The message then lacks that argument,
+/// and a translation that uses it falls back to English.
 #[doc(hidden)]
 pub struct Probe<'a, T>(pub &'a T);
 
@@ -336,9 +333,22 @@ pub trait Readable {
     fn probe(&self) -> Option<Arg>;
 }
 
-impl<T: TextArg + Clone> Readable for Probe<'_, T> {
+impl<T: TextArg + Clone> Readable for &&Probe<'_, T> {
     fn probe(&self) -> Option<Arg> {
         Some(self.0.clone().into_arg())
+    }
+}
+
+/// The probe of one of [`Choices`].
+#[doc(hidden)]
+pub trait Named {
+    /// The argument.
+    fn probe(&self) -> Option<Arg>;
+}
+
+impl<T: Choices> Named for &Probe<'_, T> {
+    fn probe(&self) -> Option<Arg> {
+        Some(Arg::Text(self.0.label()))
     }
 }
 
@@ -349,7 +359,7 @@ pub trait Unreadable {
     fn probe(&self) -> Option<Arg>;
 }
 
-impl<T> Unreadable for &Probe<'_, T> {
+impl<T> Unreadable for Probe<'_, T> {
     fn probe(&self) -> Option<Arg> {
         None
     }
@@ -424,6 +434,65 @@ pub fn contains(haystack: &str, needle: &str) -> bool {
     collate::fold(haystack, &language).contains(&collate::fold(needle, &language))
 }
 
+/// The characters that one letter of a [`safe_name`] is made of at most. The
+/// longest emoji, a family of four with their skins' colors, has 11.
+const MOST_IN_A_LETTER: usize = 16;
+
+/// A name that somebody else wrote, such as the title in a file from another
+/// person or what an AI client calls something, as an app can show it beside
+/// its own words and keep it: on one line, with a blank for a tab or for
+/// lines that it broke into, without other control characters, without marks
+/// that can't be seen or that turn the direction of the text around them,
+/// without blanks at its ends, and with at most `letters` characters as a
+/// person counts them, none of them cut in two. None if nothing is left to
+/// see.
+///
+/// A letter under a heap of more marks than any language puts on one ends
+/// the name, as it would be drawn over the lines above and below. The two
+/// joiners stay, which words of some languages and many emoji are written
+/// with.
+///
+/// A field for such a name takes the same count in its `.max_length`.
+///
+/// ```
+/// use dukui::text::safe_name;
+///
+/// assert_eq!(safe_name(" Tower\u{202e}\n ", 40).as_deref(), Some("Tower"));
+/// assert_eq!(safe_name("The tower\r\nat sea", 40).as_deref(), Some("The tower at sea"));
+/// assert_eq!(safe_name("The tower at sea", 9).as_deref(), Some("The tower"));
+/// assert_eq!(safe_name("\u{200b} ", 40), None);
+/// ```
+#[must_use]
+pub fn safe_name(name: &str, letters: usize) -> Option<String> {
+    let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    let is_joiner = |c: char| matches!(c, '\u{200c}' | '\u{200d}');
+    // They choose how the character before them is drawn, as with most emoji.
+    let is_selector = |c: char| matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
+    let is_break = |c: char| matches!(c, '\t'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
+    let is_hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{fff9}'..='\u{fffb}')
+            || (ignorable.contains(c) && !is_joiner(c) && !is_selector(c))
+    };
+    // A break is a blank, but for one after a blank, which parts the words.
+    let mut after_blank = false;
+    let on_a_line = |c: char| {
+        let seen = if is_break(c) { (!after_blank).then_some(' ') } else { Some(c) };
+        after_blank = c.is_whitespace();
+        seen
+    };
+    // A file can hold a name of megabytes, of which only the start counts.
+    let most = letters.saturating_mul(MOST_IN_A_LETTER).saturating_add(1);
+    let seen = name.chars().filter(|&c| is_break(c) || !is_hidden(c)).filter_map(on_a_line);
+    let seen: String = seen.skip_while(|c| c.is_whitespace()).take(most).collect();
+    let ends = graphemes(&seen);
+    let fits = |ends: &&[usize]| seen[ends[0]..ends[1]].chars().count() <= MOST_IN_A_LETTER;
+    let whole = ends.windows(2).take(letters).take_while(fits).last().map_or(0, |ends| ends[1]);
+    let shown = seen[..whole].trim_end();
+    let is_blank = |c: char| c.is_whitespace() || is_joiner(c) || is_selector(c);
+    if shown.chars().all(is_blank) { None } else { Some(shown.to_owned()) }
+}
+
 impl Own for Text {
     fn keep(&self) -> Result<serde_json::Value, Unkept> {
         match &self.0 {
@@ -472,7 +541,39 @@ impl Own for Arg {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arg, Reason, Text};
+    use super::{Arg, Named as _, Probe, Readable as _, Reason, Text, Unreadable as _};
+    use crate::{Choices, CommandArg};
+
+    #[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
+    enum Lid {
+        Sleep,
+        Dim,
+        Nothing,
+    }
+
+    #[derive(crate::Commands)]
+    #[commands(prefix = "lidded")]
+    enum LidCommand {
+        /// Closes the lid.
+        #[command(view)]
+        Close(Lid),
+    }
+
+    #[test]
+    fn an_enum_in_a_command_s_words_reads_as_its_label() {
+        use crate::command::label_message;
+        let said = label_message(&LidCommand::Close(Lid::Dim));
+        assert_eq!(said, Text::message("lidded-close").arg("value", Lid::Dim.label()));
+    }
+
+    #[test]
+    #[expect(clippy::needless_borrow, reason = "the references are what the derive writes")]
+    fn an_argument_is_its_text_or_its_label_or_nothing() {
+        assert!(matches!((&&&Probe(&3u32)).probe(), Some(Arg::Integer(3))));
+        let label = (&&&Probe(&Lid::Sleep)).probe();
+        assert!(matches!(label, Some(Arg::Text(ref text)) if *text == Lid::Sleep.label()));
+        assert!((&&&Probe(&[Lid::Sleep])).probe().is_none());
+    }
 
     #[test]
     fn a_message_is_its_id_and_arguments() {
@@ -560,5 +661,44 @@ mod tests {
         assert!(super::contains("Işık", "ışık"));
         assert!(!super::contains("Işık", "isik"));
         assert!(super::contains("İstanbul", "istanbul"));
+    }
+
+    #[test]
+    fn a_safe_name_keeps_no_mark_that_hides_or_turns() {
+        let safe = |name: &str| super::safe_name(name, 40);
+        let is = |name: &str| Some(name.to_owned());
+        assert_eq!(safe(" My first\tcastle\u{7}\r\n "), is("My first castle"));
+        assert_eq!(safe("a\u{202e}b\u{2066}c\u{200f}d\u{feff}e\u{e0041}f"), is("abcdef"));
+        assert_eq!(safe("a\u{ad}b\u{34f}c\u{3164}d\u{fff9}ef"), is("abcdef"));
+        for broken in ["a\r\nb", "a \n\tb", "a\u{85}b", "a\u{2028}\u{202e}\u{2029}b", "\n\na\u{b}b"]
+        {
+            assert_eq!(safe(broken), is("a b"), "{broken:?}: the words stay two");
+        }
+        assert_eq!(safe("می\u{200c}خواهم"), is("می\u{200c}خواهم"), "words need the joiners");
+        for blank in ["", "  ", "\u{202e}\u{200b}", "\u{200d} \u{200c}", "\u{fe0f}"] {
+            assert_eq!(safe(blank), None, "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn a_safe_name_is_cut_between_letters_as_a_person_counts_them() {
+        let safe = |name: &str, letters| super::safe_name(name, letters);
+        let is = |name: &str| Some(name.to_owned());
+        assert_eq!(safe("Tower at sea", 6), is("Tower"), "no blank at the end");
+        assert_eq!(safe(&"e\u{301}".repeat(9), 3), is(&"e\u{301}".repeat(3)));
+        let family = "👩🏽\u{200d}👩🏽\u{200d}👧🏽\u{200d}👦🏽";
+        assert_eq!(safe(&family.repeat(3), 2), is(&family.repeat(2)));
+        assert_eq!(safe("❤\u{fe0f}❤\u{fe0f}", 1), is("❤\u{fe0f}"));
+        assert_eq!(safe("🇩🇪🇫🇷", 1), is("🇩🇪"));
+        assert_eq!(safe("Tower", 0), None);
+    }
+
+    #[test]
+    fn a_safe_name_is_small_whatever_it_was_cut_from() {
+        let heap = format!("Tow{}er", "\u{300}".repeat(5000));
+        assert_eq!(super::safe_name(&heap, 40).as_deref(), Some("To"));
+        let long = super::safe_name(&"x".repeat(4 << 20), 40).expect("a name");
+        assert_eq!(long.len(), 40);
+        assert_eq!(super::safe_name(&long, 40), Some(long), "a safe name stays as it is");
     }
 }

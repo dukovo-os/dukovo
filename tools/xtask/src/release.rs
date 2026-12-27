@@ -681,7 +681,7 @@ pub(crate) fn build_release(ctx: &Ctx, out: &Path) -> Result<String> {
     pin_root(&root);
     step(&format!("Building the release of this commit, trusting {}", ctx.display(&root)));
     let kernel = kernel::build(ctx, Profile::Release)?;
-    let programs = userspace::build(ctx, Profile::Release)?;
+    let programs = userspace::build_for(ctx, Profile::Release, userspace::For::People)?;
     let tree = ctx.out.join(BUILD_TREE);
     build_in(ctx, &kernel, &programs, &tree, out)
 }

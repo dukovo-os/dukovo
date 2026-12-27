@@ -241,9 +241,9 @@ does! {
     /// Removes an app.
     Uninstall, "uninstall", Some("edit-delete"), [];
     /// Goes to what the link leads to.
-    ShowTarget, "show-target", Some("insert-link"), [];
+    ShowTarget, "show-target", Some("emblem-symbolic-link"), [];
     /// Has the link lead somewhere else.
-    PointElsewhere, "point-elsewhere", Some("insert-link"), [];
+    PointElsewhere, "point-elsewhere", Some("emblem-symbolic-link"), [];
 
     /// Takes what is chosen to be pasted elsewhere.
     Cut, "cut", Some("edit-cut"), ["Ctrl+X"];
@@ -394,7 +394,7 @@ does! {
     /// Moves what was dropped here.
     DropMove, "drop-move", None, [];
     /// Makes links here to what was dropped.
-    DropLink, "drop-link", Some("insert-link"), [];
+    DropLink, "drop-link", Some("emblem-symbolic-link"), [];
     /// Leaves what was dropped where it is.
     NeverMind, "never-mind", None, [];
 }

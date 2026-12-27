@@ -14,10 +14,8 @@
 //! device nodes are not made (EPERM).
 //!
 //! What a listing said of files is kept for a moment (folder-server's
-//! [`Kept`]), and what a look at a folder found, so that each file does not
-//! ask for all the folders above it again. Files are opened on the server
-//! when the kernel opens them, and their handles closed when it releases
-//! them.
+//! [`Kept`]). Files are opened on the server when the kernel opens them,
+//! and their handles closed when it releases them.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -270,16 +268,12 @@ impl SmbFs {
         FileAttr { ino: self.paths.give(folder, name), ..found }
     }
 
-    /// `name` in `folder` changes, and with it the folder's times: a listing
-    /// or a look no longer says what they are.
+    /// `name` in `folder` changes: a listing no longer says what it is.
     fn name_changes(&mut self, folder: u64, name: &OsStr) {
         self.kept.changed(|listed| *listed == folder, name);
-        if let Some((above, name)) = self.paths.place(folder) {
-            self.kept.drop_way(&above, name);
-        }
     }
 
-    /// Node `node` changes, as by [`SmbFs::name_changes`].
+    /// [`SmbFs::name_changes`], for node `node`.
     fn changes(&mut self, node: u64) {
         if let Some((folder, name)) = self.paths.place(node) {
             self.kept.changed(|listed| *listed == folder, name);
@@ -348,16 +342,9 @@ impl Files for SmbFs {
 
     fn look_up(&mut self, _: Who, folder: u64, name: &OsStr) -> Result<FileAttr, Errno> {
         let path = self.child(folder, name)?;
-        let kept = self.kept_file(folder, name);
-        let found = match kept.or_else(|| self.kept.way(&folder, name).copied()) {
+        let found = match self.kept_file(folder, name) {
             Some(kept) => kept,
-            None => {
-                let found = self.stat(&path)?;
-                if found.kind == FileType::Directory {
-                    self.kept.put_way(folder, name, found);
-                }
-                found
-            }
+            None => self.stat(&path)?,
         };
         Ok(self.entry(folder, name, found))
     }

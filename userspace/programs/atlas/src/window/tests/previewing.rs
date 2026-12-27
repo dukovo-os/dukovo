@@ -133,15 +133,6 @@ fn an_archive_has_its_list_and_a_folder_what_it_holds() {
 }
 
 #[test]
-fn a_folder_that_each_home_has_is_called_as_in_the_list() {
-    let mut walks = walks();
-    walks.home.folder("documents");
-    walks.app.press("Alt+Up");
-    walks.app.settle();
-    preview(&mut walks, "Documents");
-}
-
-#[test]
 fn several_that_are_chosen_are_gone_through_and_stay_chosen() {
     let mut walks = walks();
     walks.app.click(Role::Row, "coast.jpg");

@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 use sysapi::net::FDS_MAX;
 
 use super::single::{self, HandedOver, Joined, Service, Serving, Whose};
-use super::{Request, is_for_client, opened};
+use super::{Request, is_for_client, line_of, opened};
 use crate::FileRef;
 use crate::opened::Opened;
 
@@ -115,6 +116,7 @@ fn a_second_launch_hands_over_its_request_and_the_files_it_could_read() {
                 .into_iter(),
         ),
         token: Some("a1".into()),
+        line: Some(12),
         ..Request::default()
     };
     let launch = folder.launch(request.clone());
@@ -335,4 +337,56 @@ fn a_folder_that_others_write_in_is_refused() {
     let link = folder.0.join("link");
     std::os::unix::fs::symlink(&folder.0, &link).unwrap();
     assert!(single::own_folder(&link).is_err());
+}
+
+#[test]
+fn a_line_is_a_number_after_its_word_and_no_file() {
+    let read = |arguments: &[&str]| {
+        let mut arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+        let line = line_of(&mut arguments);
+        (line, arguments.join(" ".as_ref()).into_string().unwrap())
+    };
+    assert_eq!(read(&["--line", "12", "a.txt"]), (Some(12), "a.txt".into()));
+    assert_eq!(read(&["a.txt", "--line", "12"]), (Some(12), "a.txt".into()));
+    assert_eq!(read(&["--line", "x", "a.txt"]), (None, "a.txt".into()));
+    assert_eq!(read(&["--", "--line", "12"]), (None, "-- --line 12".into()));
+    assert_eq!(read(&["--line"]), (None, String::new()));
+}
+
+#[test]
+fn a_launch_that_waits_ends_with_the_windows_it_opened() {
+    let folder = Folder::new();
+    let app = folder.app();
+    let request = Request { waits: true, ..Request::default() };
+    let path = folder.0.clone();
+    let launch = thread::spawn(move || {
+        single::join_and_wait(&path, APP, &request, PATIENCE, || panic!("the app runs"))
+    });
+    let handed = next(&app);
+    assert!(handed.request.waits);
+    let waiting = handed.taken_and_waits();
+    thread::sleep(Duration::from_millis(50));
+    assert!(!launch.is_finished());
+    drop(waiting);
+    launch.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_launch_that_waits_starts_the_app_where_it_does_not_run() {
+    let folder = Folder::new();
+    let request = Request { waits: true, ..Request::default() };
+    let (path, started) = (folder.0.clone(), Arc::new(AtomicU32::new(0)));
+    let starts = Arc::clone(&started);
+    let launch = thread::spawn(move || {
+        single::join_and_wait(&path, APP, &request, PATIENCE, || {
+            starts.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+    });
+    while started.load(Ordering::Relaxed) == 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let app = folder.app();
+    drop(next(&app).taken_and_waits());
+    launch.join().unwrap().unwrap();
 }

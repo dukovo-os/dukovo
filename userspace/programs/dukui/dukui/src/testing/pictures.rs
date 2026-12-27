@@ -19,6 +19,7 @@ use std::ops::BitOr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use accesskit::NodeId;
 use dukui_render::geometry::Rect;
 use dukui_render::golden::{self, Golden, Picture};
 use dukui_render::kept;
@@ -31,7 +32,7 @@ use crate::style::Scheme;
 
 /// The thread counts each image is drawn with beside one thread, which
 /// must draw the same bytes.
-const THREADS: &[usize] = &[2];
+pub(super) const THREADS: &[usize] = &[2];
 
 /// The window's widths for the size classes, in points: compact, regular
 /// and expanded (section 11.7).
@@ -218,8 +219,12 @@ impl TestApp {
     /// # Panics
     ///
     /// When the window draws other pixels than the image, naming both
-    /// files; `DUKUI_BLESS=1` writes the image instead.
+    /// files; `DUKUI_BLESS=1` writes the image instead. And after
+    /// [`TestApp::set_text_size`] or [`TestApp::set_direction`] turned the
+    /// window from the default look, which the picture would not show:
+    /// [`TestApp::snapshot_in`] takes the look it is told.
     pub fn snapshot(&mut self, name: &str) {
+        self.expect_default_look(name);
         self.snapshot_in(name, Variants::DEFAULT);
     }
 
@@ -236,6 +241,20 @@ impl TestApp {
         let mut golden = golden(kept::Kind::Golden);
         self.take(&mut golden, name, variants, None);
         golden.finish();
+    }
+
+    /// Stops a picture of the default look from standing for another look
+    /// that the test set, which a `snapshot` would silently not be of.
+    fn expect_default_look(&self, name: &str) {
+        let text = self.look.text_size;
+        let turned = matches!(self.direction, Some(Direction::RightToLeft));
+        assert!(
+            text == 100 && !turned,
+            "`snapshot(\"{name}\")` draws 100 percent text from left to right, not the {text} \
+             percent{} that this test set: say the look with `snapshot_in(\"{name}\", \
+             Variants::one(..))`",
+            if turned { " right to left" } else { "" }
+        );
     }
 
     /// Takes the images of `variants` named for `name` into `golden`: of
@@ -263,13 +282,13 @@ impl TestApp {
             self.apply_look();
             let filter = variant.filter().and_then(|(kind, _)| Filter::of(kind, 100));
             let (scene, size) = self.scene();
-            let surfaces = self.engine().host.shown().surface_scenes();
+            let surfaces = self.engine().host.shown().hung_scenes();
             let crop = element.map(|id| self.pixels_of(id, &scene));
             golden.check_with(&variant.name(name), THREADS, |renderer, workers| {
                 let picture = golden::draw(&scene, size.0, size.1, renderer, workers);
-                let picture = composed(picture, &surfaces, renderer, workers);
+                let (picture, corner) = composed(picture, &surfaces, renderer, workers);
                 let mut picture = match crop {
-                    Some(rect) => cropped(&picture, rect),
+                    Some(rect) => cropped(&picture, corner, rect),
                     None => picture,
                 };
                 if let Some(filter) = &filter {
@@ -293,37 +312,39 @@ impl TestApp {
         (scene, (f64::from(size.width) / text_size, f64::from(size.height) / text_size))
     }
 
-    /// The pixels of the screen reader's node `id` in `scene`: left, top,
-    /// width and height. The reader's places are in the window's points,
-    /// and the scene has the screen's pixels a point times the text size
-    /// a logical pixel.
-    fn pixels_of(&self, id: u32, scene: &Scene) -> [usize; 4] {
+    /// The pixels of the screen reader's node `id` in `scene`, as the picture
+    /// has them: left, top, width and height. The reader's places are in the
+    /// window's points, and the scene has the screen's pixels a point times
+    /// the text size a logical pixel.
+    fn pixels_of(&self, id: u32, scene: &Scene) -> [i64; 4] {
         let node = self.tree().node(id).expect("the element is in the window");
         let Some(at) = node.at else {
             panic!("{} has no place on screen to take", super::found::described(node));
         };
-        let scale = scene.scale() / self.engine().host.shown().tree().env().text_size;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a place in a window, which is no larger than a picture"
-        )]
-        let pixels = at.map(|logical| (f64::from(logical.max(0)) * scale).round() as usize);
-        pixels
+        let shown = self.engine().host.shown();
+        let text_size = shown.tree().env().text_size;
+        let path = shown.tree().path_of(NodeId(id.into()));
+        let hangs = path.map_or_default(|path| shown.hangs(&path)) * text_size;
+        let [left, top, width, height] = at.map(f64::from);
+        #[expect(clippy::cast_possible_truncation, reason = "a place in a picture")]
+        let pixel = |points: f64| (points * scene.scale() / text_size).round() as i64;
+        [left + hangs.x, top + hangs.y, width, height].map(pixel)
     }
 }
 
-/// `window` with the popups' `surfaces` drawn over it where they are, on
-/// a picture as large as all of them, as the screen shows them together;
-/// what none of them covers is clear. Each surface is in the window's
-/// logical pixels.
+/// `window` with the `surfaces` over it drawn where they are, on a picture
+/// as large as all of them, as the screen shows them together, and the
+/// picture's corner in the window's pixels; what none of them covers is
+/// clear. Each surface is in the window's logical pixels.
 fn composed(
     window: Picture,
     surfaces: &[(Scene, Rect)],
     renderer: &Renderer,
     workers: &dyn TileWorkers,
-) -> Picture {
-    let Some(scale) = surfaces.first().map(|(scene, _)| scene.scale()) else { return window };
+) -> (Picture, (i64, i64)) {
+    let Some(scale) = surfaces.first().map(|(scene, _)| scene.scale()) else {
+        return (window, (0, 0));
+    };
     #[expect(clippy::cast_possible_truncation, reason = "a place in a picture")]
     let pixel = |logical: f64| (logical * scale).round() as i64;
     let drawn: Vec<(Picture, (i64, i64))> = surfaces
@@ -362,16 +383,18 @@ fn composed(
             }
         }
     }
-    Picture { width, height, data }
+    (Picture { width, height, data }, (left, top))
 }
 
-/// The rectangle `[left, top, width, height]` of `picture`, inside it.
-fn cropped(picture: &Picture, [left, top, width, height]: [usize; 4]) -> Picture {
+/// The rectangle `[left, top, width, height]` of the window whose `picture`
+/// begins at `corner`, inside it.
+fn cropped(picture: &Picture, corner: (i64, i64), place: [i64; 4]) -> Picture {
     let (across, down) = (usize::from(picture.width), usize::from(picture.height));
-    let left = left.min(across);
-    let top = top.min(down);
-    let width = width.min(across - left);
-    let height = height.min(down - top);
+    let inside = |at: i64, room: usize| usize::try_from(at).map_or(0, |at| at.min(room));
+    let left = inside(place[0] - corner.0, across);
+    let top = inside(place[1] - corner.1, down);
+    let width = inside(place[2], across - left);
+    let height = inside(place[3], down - top);
     let mut data = Vec::with_capacity(width * height * 4);
     for row in top..top + height {
         let start = (row * across + left) * 4;
@@ -394,6 +417,7 @@ impl Found<'_> {
     /// As [`TestApp::snapshot`], and when the element has no place on
     /// screen.
     pub fn snapshot(&mut self, name: &str) {
+        self.app().expect_default_look(name);
         self.snapshot_in(name, Variants::DEFAULT);
     }
 
@@ -504,10 +528,10 @@ mod tests {
         let data =
             (0..3_u8).flat_map(|row| (0..4_u8).flat_map(move |column| [column, row, 0, 255]));
         let picture = Picture { width: 4, height: 3, data: data.collect() };
-        let part = cropped(&picture, [1, 1, 2, 5]);
+        let part = cropped(&picture, (0, 0), [1, 1, 2, 5]);
         assert_eq!((part.width, part.height), (2, 2));
         assert_eq!(part.data, [1, 1, 0, 255, 2, 1, 0, 255, 1, 2, 0, 255, 2, 2, 0, 255]);
-        let outside = cropped(&picture, [9, 0, 2, 2]);
+        let outside = cropped(&picture, (0, 0), [9, 0, 2, 2]);
         assert_eq!((outside.width, outside.height), (0, 2));
     }
 }

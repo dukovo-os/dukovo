@@ -26,7 +26,7 @@ use file_kit::opening::PREVIEW;
 use file_kit::order::Column;
 use file_kit::paste::{self, on_clipboard};
 use file_kit::pictures::framed;
-use file_kit::places::{Place, Where};
+use file_kit::places::Where;
 use file_kit::views::{self, View};
 use file_kit::{names, wallpaper};
 use file_work::inside::Fact;
@@ -182,25 +182,8 @@ impl Preview {
         }
     }
 
-    /// The place that the folder which shows is, if it is one.
-    fn known(&self) -> Option<Place> {
-        let item = self.item();
-        if item.kind.class() != Class::Folder {
-            return None;
-        }
-        let common = self.common.get();
-        match self.place() {
-            Where::Trash => None,
-            // It is called as it is now.
-            Where::Earlier(was) => common.places().place_in(&was.now(), &item.name),
-            _ => common.places().place(&self.path()).filter(|place| *place != Place::Home),
-        }
-    }
-
-    /// What people call what shows: the words of a place, or else its name.
     fn name(&self) -> Text {
-        let own = || Text::data(&names::shown(&self.item().name));
-        self.known().map_or_else(own, Place::words)
+        Text::data(&names::shown(&self.item().name))
     }
 
     /// Looks into the file that shows.
@@ -467,10 +450,7 @@ impl Preview {
         }
         let picture = match self.peek.picture() {
             Some(cover) => framed(cover, COVER),
-            None => {
-                let icon = self.known().map_or_else(|| kinds::icon(item), Place::icon);
-                sized(icon::decorative(icon), ICON)
-            }
+            None => sized(icon::decorative(kinds::icon(item)), ICON),
         };
         let lines = lines.into_iter().map(quiet).enumerate().map(|(at, line)| line.key(at));
         let about = col![

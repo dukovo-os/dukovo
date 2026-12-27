@@ -32,7 +32,7 @@ mod nodes;
 mod save;
 mod serve;
 
-pub(crate) use self::save::{copy, is_new};
+pub(crate) use self::save::{copy, is_new, write_over};
 pub use self::save::{remove_copy, tidy};
 pub use self::serve::serve;
 
@@ -47,14 +47,16 @@ use file_job::files::{Facts, Files, Held, Kind, reach};
 use file_job::system::System;
 use file_job::why::error;
 use file_work::plan::Moment;
+use file_work::versions::is_store;
 use file_work::{is_in, join, split};
 use folder_server::{Changes, FileAttr, FileType, Listed, TimeOrNow, Who, dated, folder};
 use sysapi::dir::{Dir, c_name};
 use sysapi::fs::Time;
 
 use self::nodes::{Is, Nodes, OnDisk};
+use crate::drafts::Drafts;
 use crate::guarded::Guarded;
-use crate::hands::{Entry, Hands, number};
+use crate::hands::{Changing, Entry, Hands, number};
 use crate::recent::Recents;
 use crate::who::App;
 
@@ -97,6 +99,11 @@ struct Open {
     number: u64,
     write: bool,
     file: File,
+    /// Its path when it was opened, and the last move that docd had made for
+    /// an app then ([`Hands::went_to`]). A file that the app makes beside the
+    /// one it was handed has no path.
+    path: String,
+    since: u64,
 }
 
 /// What is the same for all runs.
@@ -106,6 +113,8 @@ pub struct Common {
     pub hands: Hands,
     /// The files used lately.
     pub recents: Recents,
+    /// What was never saved.
+    pub drafts: Drafts,
     /// The person's home.
     pub home: String,
     /// Docd's own folder in it, which no app is ever shown.
@@ -123,7 +132,7 @@ impl Common {
         if chosen.copy && is_in(path, &chosen.place) {
             return false;
         }
-        if is_in(path, state) {
+        if is_in(path, state) || is_store(path, home) {
             return true;
         }
         // What is at the top of the home with a full stop before its name.
@@ -293,6 +302,22 @@ impl Tree {
         FileAttr { ino, ..dated(folder(person(), mode), time(at)) }
     }
 
+    /// Holds off a move of what the node `ino` is in as long as what it
+    /// gives is held, so that the file is not elsewhere before it is changed.
+    fn changing(&self, ino: u64) -> io::Result<Option<Changing>> {
+        let mut at = ino;
+        loop {
+            match self.nodes.is(at) {
+                Some(Is::Number(number)) => {
+                    return self.common.hands.change(&self.app.key, *number).map(Some);
+                }
+                Some(Is::Real) => at = self.nodes.at(at).ok_or_else(missing)?.0,
+                // The app's own business, or an error that comes next.
+                _ => return Ok(None),
+            }
+        }
+    }
+
     // Looking.
 
     /// What `name` in the folder `parent` is. The kernel has its node once
@@ -332,18 +357,29 @@ impl Tree {
                 let entry = self.entry(*number)?;
                 Ok(Self::folder_attr(ino, entry.change && !entry.folder, entry.used))
             }
-            // One that lost its name, for whoever has it open.
-            Some(Is::Gone) => {
-                let open = self.opens.values().find(|open| open.ino == ino);
-                let open = open.ok_or_else(|| error(libc::ESTALE))?;
-                let change = self.entry(open.number)?.change;
-                Ok(Self::attr_of(ino, &System.facts_of(Held::File(&open.file))?, change))
-            }
+            Some(Is::Gone) => self.attr_of_open(ino),
             _ => {
-                let place = self.place(ino)?.ok_or_else(missing)?;
-                Ok(Self::attr_of(ino, &facts(&place)?, place.entry.change))
+                let is = self.place(ino).and_then(|place| {
+                    let place = place.ok_or_else(missing)?;
+                    Ok((facts(&place)?, place.entry.change))
+                });
+                match is {
+                    // It has another name since.
+                    Err(why) if why.raw_os_error() == Some(libc::ENOENT) => {
+                        self.attr_of_open(ino).map_err(|_| why)
+                    }
+                    is => is.map(|(facts, change)| Self::attr_of(ino, &facts, change)),
+                }
             }
         }
+    }
+
+    /// What the node `ino` is that lost its name, for whoever has it open.
+    fn attr_of_open(&self, ino: u64) -> io::Result<FileAttr> {
+        let open = self.opens.values().find(|open| open.ino == ino);
+        let open = open.ok_or_else(|| error(libc::ESTALE))?;
+        let change = self.entry(open.number)?.change;
+        Ok(Self::attr_of(ino, &System.facts_of(Held::File(&open.file))?, change))
     }
 
     /// Where the link `ino` leads.
@@ -421,8 +457,9 @@ impl Tree {
         if write && !place.entry.change {
             return Err(denied());
         }
+        let since = self.common.hands.last_move();
         let file = open_file(&place.folder, &place.name, write)?;
-        self.opened(Open { ino, number: place.number, write, file })
+        self.opened(Open { ino, number: place.number, write, file, path: place.path, since })
     }
 
     fn opened(&mut self, open: Open) -> io::Result<u64> {
@@ -435,14 +472,35 @@ impl Tree {
     }
 
     /// The open file `number`, if the app still has it in its hands, and may
-    /// change it if it is to `write`.
-    fn is_open(&self, number: u64, write: bool) -> io::Result<&Open> {
+    /// change it if it is to `write`. One that the app had moved is opened
+    /// where it is now: on another drive it is another file.
+    fn is_open(&mut self, number: u64, write: bool) -> io::Result<&Open> {
         let open = self.opens.get(&number).ok_or_else(|| error(libc::EBADF))?;
         let entry = self.entry(open.number)?;
         if write && !open.write {
             return Err(error(libc::EBADF));
         }
-        if write && !entry.change { Err(denied()) } else { Ok(open) }
+        if write && !entry.change {
+            return Err(denied());
+        }
+        let hands = &self.common.hands;
+        let (now, went) = (hands.last_move(), hands.went_to(&open.path, open.since));
+        let open = self.opens.get_mut(&number).ok_or_else(|| error(libc::EBADF))?;
+        let Some(path) = went else { return Ok(open) };
+        let is_its = if entry.folder { is_in(&path, &entry.place) } else { path == entry.place };
+        let again = split(&path).filter(|_| is_its).and_then(|(folder, name)| {
+            let folder = reach(&System, folder).ok()?;
+            open_file(&folder, name, open.write).ok()
+        });
+        match again {
+            Some(file) => (open.file, open.path, open.since) = (file, path, now),
+            // What is written to a file without a name is lost.
+            None if write && System.facts_of(Held::File(&open.file))?.links == 0 => {
+                return Err(error(libc::ESTALE));
+            }
+            None => {}
+        }
+        Ok(open)
     }
 
     /// Reads up to `size` bytes of the open file at `at`.
@@ -450,7 +508,7 @@ impl Tree {
     /// # Errors
     ///
     /// EACCES once the file was taken back, and what reading fails with.
-    pub fn read(&self, number: u64, at: u64, size: usize) -> io::Result<Vec<u8>> {
+    pub fn read(&mut self, number: u64, at: u64, size: usize) -> io::Result<Vec<u8>> {
         let open = self.is_open(number, false)?;
         let mut bytes = vec![0; size.min(READ_MAX)];
         let mut read = 0;
@@ -468,8 +526,11 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// As [`Tree::read`]'s.
-    pub fn write(&self, number: u64, at: u64, bytes: &[u8]) -> io::Result<()> {
+    /// As [`Tree::read`]'s, and EBUSY while the app has it moved to another
+    /// drive.
+    pub fn write(&mut self, number: u64, at: u64, bytes: &[u8]) -> io::Result<()> {
+        let ino = self.opens.get(&number).map_or(0, |open| open.ino);
+        let _changing = self.changing(ino)?;
         System.write(&self.is_open(number, true)?.file, at, bytes)
     }
 
@@ -478,7 +539,7 @@ impl Tree {
     /// # Errors
     ///
     /// As [`Tree::read`]'s.
-    pub fn sync(&self, number: u64) -> io::Result<()> {
+    pub fn sync(&mut self, number: u64) -> io::Result<()> {
         self.is_open(number, false)?.file.sync_all()
     }
 
@@ -509,14 +570,18 @@ impl Tree {
             }
             return self.make_beside(parent, *number, name, mode);
         }
+        let _changing = self.changing(parent)?;
         let place = self.place_to_change(parent, name)?;
+        let since = self.common.hands.last_move();
         let file = System.create(&place.folder, &place.name, mode)?;
         save::is_new(&self.app, &file);
         if beside.is_some() {
             // Not each file that is made in a folder.
-            self.common.recents.used(&[place.path], Some(&self.app.key.id), (self.common.now)());
+            let path = std::slice::from_ref(&place.path);
+            self.common.recents.used(path, Some(&self.app.key.id), (self.common.now)());
         }
-        self.has_made(parent, name, Open { ino: 0, number: place.number, write: true, file })
+        let Place { number, path, .. } = place;
+        self.has_made(parent, name, Open { ino: 0, number, write: true, file, path, since })
     }
 
     /// Makes a file beside the one with `number`, in docd's own folder.
@@ -540,7 +605,8 @@ impl Tree {
         // The app has to open it again though it takes its own rights away.
         let file = System.create(&store, &self.made_last.to_string(), mode | 0o600)?;
         self.made.insert(key, self.made_last);
-        self.has_made(parent, name, Open { ino: 0, number, write: true, file })
+        let path = String::new();
+        self.has_made(parent, name, Open { ino: 0, number, write: true, file, path, since: 0 })
     }
 
     /// Takes that `name` in `parent` was made and is open.
@@ -573,6 +639,7 @@ impl Tree {
     /// EACCES where the app may change nothing, EPERM for the folder itself
     /// that it was handed, and what removing it fails with.
     pub fn remove(&mut self, parent: u64, name: &str, folder: bool) -> io::Result<()> {
+        let _changing = self.changing(parent)?;
         let place = self.place_to_move(parent, name)?;
         if folder {
             if matches!(self.nodes.is(parent), Some(Is::Number(_))) {
@@ -599,6 +666,8 @@ impl Tree {
     /// thing itself, EEXIST for a name that is taken and not to be replaced,
     /// and what renaming fails with.
     pub fn rename(&mut self, from: (u64, &str), to: (u64, &str), replace: bool) -> io::Result<()> {
+        // Both are of one thing in its hands, or it is refused.
+        let _changing = self.changing(to.0)?;
         let source = self.place_to_move(from.0, from.1)?;
         let facts = self::facts(&source)?;
         let is_beside = matches!(self.nodes.is(to.0), Some(Is::Number(_)));
@@ -663,11 +732,14 @@ impl Tree {
 
     /// Has whoever has the node `ino` open have what is at `place` now.
     fn open_again(&mut self, ino: u64, place: &Place) {
+        let since = self.common.hands.last_move();
         for open in self.opens.values_mut().filter(|open| open.ino == ino) {
             // One that cannot be opened keeps what the app wrote, which is
             // no longer anywhere: nothing of the person's is at stake.
             if let Ok(file) = open_file(&place.folder, &place.name, open.write) {
                 open.file = file;
+                open.path.clone_from(&place.path);
+                open.since = since;
             }
         }
     }
@@ -678,10 +750,20 @@ impl Tree {
     ///
     /// EACCES where the app may change nothing, and what it fails with.
     pub fn change(&mut self, ino: u64, change: &Changes) -> io::Result<FileAttr> {
+        let _changing = self.changing(ino)?;
         if self.nodes.is(ino) == Some(&Is::Gone) {
             return self.change_open(ino, change);
         }
-        let place = self.place(ino)?.ok_or_else(never)?;
+        let place = match self.place(ino) {
+            // It has another name since.
+            Err(why)
+                if why.raw_os_error() == Some(libc::ENOENT)
+                    && self.opens.values().any(|open| open.ino == ino) =>
+            {
+                return self.change_open(ino, change);
+            }
+            place => place?.ok_or_else(never)?,
+        };
         if !place.entry.change {
             return Err(denied());
         }
@@ -721,11 +803,11 @@ impl Tree {
     }
 
     /// Changes a file that has lost its name, for whoever has it open.
-    fn change_open(&self, ino: u64, change: &Changes) -> io::Result<FileAttr> {
+    fn change_open(&mut self, ino: u64, change: &Changes) -> io::Result<FileAttr> {
         if let Some(size) = change.size {
             let open = self.opens.iter().find(|(_, open)| open.ino == ino && open.write);
-            let (number, _) = open.ok_or_else(|| error(libc::ESTALE))?;
-            self.is_open(*number, true)?.file.set_len(size)?;
+            let number = *open.ok_or_else(|| error(libc::ESTALE))?.0;
+            self.is_open(number, true)?.file.set_len(size)?;
         }
         if change.mode.is_some() || change.accessed.is_some() || change.modified.is_some() {
             let open = self.opens.values().find(|open| open.ino == ino);

@@ -285,11 +285,8 @@ impl Worker {
     }
 
     /// Serves the PC on `stream` until it goes, logs off, or breaks the
-    /// protocol. It may be silent for any time in between.
+    /// protocol.
     pub fn serve(&mut self, stream: &TcpStream) -> io::Result<()> {
-        // The time limit of the sign-in is the socket's, which the listener
-        // shares with this process.
-        stream.set_read_timeout(None)?;
         let mut reader = BufReader::with_capacity(256 * 1024, stream);
         let mut writer = stream;
         loop {
@@ -826,11 +823,7 @@ pub fn run() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
-    use std::thread;
-
     use super::*;
-    use crate::state::tests::handoff;
 
     #[test]
     fn message_numbers_are_used_once() {
@@ -855,21 +848,6 @@ mod tests {
         }
         assert_eq!(window.low, SEEN_MAX as u64 + 2);
         assert!(!window.take(0, 1));
-    }
-
-    #[test]
-    fn a_pc_may_be_silent_for_longer_than_a_sign_in_may_take() {
-        let limit = Duration::from_millis(50);
-        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
-        let pc = TcpStream::connect(socket.local_addr().unwrap()).unwrap();
-        let (stream, _) = socket.accept().unwrap();
-        stream.set_read_timeout(Some(limit)).unwrap();
-        let silent = thread::spawn(move || {
-            thread::sleep(4 * limit);
-            drop(pc);
-        });
-        Worker::new(handoff()).serve(&stream).unwrap();
-        silent.join().unwrap();
     }
 
     #[test]

@@ -270,6 +270,11 @@ pub(crate) fn own_keys(
         Some(OwnKey { keys, launcher: launcher.to_owned(), task: text("task").map(str::to_owned) })
     };
     let entries = list.iter().take(OWN_MOST).map(|entry| {
+        // A misspelled "task" would start the app without it, unsaid.
+        let names = entry.as_object().into_iter().flat_map(|entry| entry.keys());
+        for name in names.filter(|name| !["keys", "launcher", "task"].contains(&name.as_str())) {
+            reading.complain(key, format_args!("has {name:?}, which is no part of a key"));
+        }
         let own = own(entry);
         if own.is_none() {
             let like = r#"{"keys": "Super+J", "launcher": "terminal"}"#;
@@ -402,6 +407,16 @@ pub fn fixes(fixed: &BTreeSet<String>, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_is_no_part_of_a_key_of_one_s_own_is_said_and_the_key_kept() {
+        let mut reading = Reading::new("personal");
+        let value = json!([{"keys": "Super+J", "launcher": "terminal", "tsak": "new"}]);
+        let own = own_keys(&mut reading, "keys.own", &value).expect("a list");
+        assert_eq!(own[0].as_ref().map(|own| &own.launcher[..]), Some("terminal"));
+        let said = "personal: `keys.own` has \"tsak\", which is no part of a key";
+        assert_eq!(reading.into_wrong(), [said]);
+    }
 
     #[test]
     fn a_key_is_the_person_s_then_the_system_s_then_as_built() {

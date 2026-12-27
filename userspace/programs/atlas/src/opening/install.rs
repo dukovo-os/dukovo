@@ -19,7 +19,7 @@ use dukui::prelude::*;
 use file_kit::names;
 use file_work::plan::{Act, Item as Planned};
 use uninstall::ELEVATE;
-use uninstall::install::{self, May, Offer, Question, Refusal, Trust};
+use uninstall::install::{self, May, Offer, Question, Trust};
 
 use super::OnOpening;
 use crate::commands::AtlasCommand;
@@ -76,7 +76,7 @@ enum Stage {
     /// It is being installed.
     Installs(Box<Offer>),
     /// It cannot be, for this reason.
-    Refused(Refusal),
+    Refused(Text),
     /// The app with this name was not, for this reason.
     Failed(String, Text),
 }
@@ -88,7 +88,7 @@ pub enum OnInstall {
     Looks,
     /// What the file of the sheet with this number is, or why it is nothing
     /// to install.
-    Offered(u64, Result<(Box<Offer>, Option<Question>), Refusal>),
+    Offered(u64, Result<(Box<Offer>, Option<Question>), Text>),
     /// For whom it is to be installed.
     Whose(InstallFor),
     /// Whether the file goes to the Trash afterwards.
@@ -163,26 +163,19 @@ impl Installing {
             }
             Stage::Offers(offer) => Some(self.offers(offer, false, common)),
             Stage::Installs(offer) => Some(self.offers(offer, true, common)),
-            Stage::Refused(why) => {
-                let dialog = task_dialog(t!("atlas-install-refused"))
+            Stage::Refused(why) => Some(
+                task_dialog(t!("atlas-install-refused"))
                     .icon("dialog-error")
+                    .content(why.clone())
                     .button(says(OnInstall::Throw))
                     .on_cancel(says(OnInstall::Leave { close: true }))
-                    .cancel_words(t!("atlas-reply-close"))
-                    .cancel_by_default();
-                Some(match why {
-                    Refusal::Changed(what) => {
-                        dialog.content(t!("atlas-install-refused-changed")).details(what.clone())
-                    }
-                    Refusal::For(why) => dialog.content(why.clone()),
-                })
-            }
+                    .cancel_by_default(),
+            ),
             Stage::Failed(name, why) => Some(
                 task_dialog(t!("atlas-install-failed", name = shown(name)))
                     .icon("dialog-error")
                     .content(why.clone())
-                    .on_cancel(says(OnInstall::Leave { close: true }))
-                    .cancel_words(t!("atlas-reply-close")),
+                    .on_cancel(says(OnInstall::Leave { close: true })),
             ),
         }
     }
@@ -328,7 +321,7 @@ impl Atlas {
                 }
                 sheet.question = question;
                 sheet.stage = match &offer.refusal {
-                    Some(why) => Stage::Refused(why.clone().into()),
+                    Some(why) => Stage::Refused(why.clone()),
                     None => Stage::Offers(offer),
                 };
             }
@@ -350,7 +343,7 @@ impl Atlas {
                     (Stage::Installs(offer), Err(why)) => {
                         sheet.stage = Stage::Failed(offer.name.clone(), why);
                     }
-                    (_, Err(why)) => sheet.stage = Stage::Refused(why.into()),
+                    (_, Err(why)) => sheet.stage = Stage::Refused(why),
                     (_, Ok(())) => self.installed(cx),
                 }
             }

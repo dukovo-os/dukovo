@@ -225,6 +225,9 @@ fn answer(app: &mut TestApp) {
     ) {
         app.cancel_file_chooser();
     }
+    if app.open_dialog() == Some(crate::chain::DialogKind::Print) {
+        app.answer_print(crate::print::PrintOutcome::Canceled);
+    }
 }
 
 fn offer(app: &mut TestApp, command: &str, nth: usize) -> bool {

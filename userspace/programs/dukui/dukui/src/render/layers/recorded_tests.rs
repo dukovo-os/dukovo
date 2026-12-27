@@ -114,7 +114,7 @@ impl Shown {
         let damage = self.composer.sample(0).damage;
         let stride = usize::from(WINDOW.0) * 4;
         let mut target = Pixels::new(&mut self.pixels, WINDOW.0, WINDOW.1, stride).unwrap();
-        self.composer.draw(renderer, &mut target, &damage, mode, &CallingThread);
+        self.composer.draw(renderer, &mut target, damage.rects(), mode, &CallingThread);
         damage
     }
 }

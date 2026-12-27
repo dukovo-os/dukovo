@@ -14,7 +14,7 @@ use dukui_platform::clipboard::Memory;
 use dukui_platform::present::{LARGEST, stride_of};
 use dukui_platform::{
     Canvas, Claim, Clipboard, Commit, CursorShape, DragOut, DropEffect, Event, Frame, Held, Hints,
-    Interest, Limits, Look, Offer, Placement, Platform, PlatformError, Presenter, Size,
+    Interest, Limits, Look, Offer, Placement, Platform, PlatformError, Presenter, Size, Stale,
     TextInputState, Wait, Waker, WindowId, WindowOptions,
 };
 
@@ -322,7 +322,7 @@ impl Presenter for Frames {
             height,
             stride,
             pixels: &mut drawn.pixels,
-            behind: if drawn.fresh { 0..height } else { 0..0 },
+            behind: if drawn.fresh { Stale::all(size) } else { Stale::nothing(size) },
             last: None,
             direct: false,
         }))

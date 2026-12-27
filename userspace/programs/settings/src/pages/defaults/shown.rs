@@ -160,13 +160,6 @@ fn app_id(launcher: &str) -> &str {
     launcher.split_once('/').map_or(launcher, |(id, _)| id)
 }
 
-/// What the app with the ID `id` is called.
-fn called(defaults: &Defaults, id: &str) -> Text {
-    let apps = defaults.store.get().apps();
-    let name = apps.iter().find(|app| app_id(&app.id) == id).map(|app| Text::data(&app.name));
-    name.unwrap_or_else(|| Text::data(id))
-}
-
 /// The name of the file that an app has as `held`.
 fn file(held: &Held) -> Cow<'_, str> {
     names::shown(split(&held.place).map_or(&held.place, |(_, name)| name))
@@ -190,7 +183,8 @@ fn by_app(defaults: &Defaults, table: &Table) -> Option<Element<DefaultsCommand>
         if !seen.contains(&held.app.as_str()) {
             seen.push(&held.app);
             let has = has(defaults, &held.app)?;
-            rows.push(app_row(&called(defaults, &held.app), has).key(held.app.clone()));
+            let called = defaults.store.get().called(&held.app);
+            rows.push(app_row(&called, has).key(held.app.clone()));
         }
     }
     if rows.is_empty() {
@@ -244,7 +238,7 @@ fn question(defaults: &Defaults) -> Option<Dialog<DefaultsCommand>> {
         0 => named,
         more => t!("defaults-files-more", files = named, more = more),
     };
-    let app = called(defaults, id);
+    let app = defaults.store.get().called(id);
     let dialog = task_dialog(t!("defaults-take-back-ask", app = app.clone(), count = held.len()))
         .content(t!("defaults-take-back-note", files = files, app = app))
         .button(DefaultsCommand::TakeBackSo(id.clone()))

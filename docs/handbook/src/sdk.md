@@ -7,7 +7,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 Dukovo's SDK is one command, `dukovo`. It writes your app's project, builds
 it, runs it on a Dukovo, tests, checks and packs it, on Linux, macOS, Windows
-and Dukovo. To write a first app, see
+and Dukovo. Apps are written in Rust, and other languages follow once the kit has
+proved itself there. To write a first app, see
 [Your first DukUI app](first-dukui-app.md).
 
 ## Getting it

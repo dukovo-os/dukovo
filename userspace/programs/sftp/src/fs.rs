@@ -4,8 +4,7 @@
 //! A folder of an SFTP server as folder-server's files.
 //!
 //! The server knows files by path alone, so folder-server's `Paths` numbers
-//! them, and `Kept` answers the looks that follow a listing and those at
-//! the folders on the way to a file.
+//! them, and `Kept` answers the looks that follow a listing.
 //!
 //! Owners and modes: SFTP gives the numbers of accounts on the server,
 //! which say nothing here, so every file is shown as the person's who has
@@ -510,16 +509,11 @@ impl<S: Server> Files for SftpFs<S> {
     }
 
     fn look_up(&mut self, _: Who, folder: u64, name: &OsStr) -> Result<FileAttr, Errno> {
-        let kept = self.kept.find(&folder, name).copied();
-        let attrs = match kept.or_else(|| self.kept.way(&folder, name).copied()) {
-            Some(attrs) => attrs,
+        let attrs = match self.kept.find(&folder, name) {
+            Some(&attrs) => attrs,
             None => {
                 let path = self.path_in(folder, name)?;
-                let attrs = self.lstat(&path)?;
-                if attrs.mode.is_some_and(|mode| mode & libc::S_IFMT == libc::S_IFDIR) {
-                    self.kept.put_way(folder, name, attrs);
-                }
-                attrs
+                self.lstat(&path)?
             }
         };
         Ok(self.given(folder, name, &attrs))

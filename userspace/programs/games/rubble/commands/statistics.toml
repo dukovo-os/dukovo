@@ -1,0 +1,22 @@
+format = 1
+prefix = "statistics"
+uses = ["book"]
+
+[commands.show]
+flags = ["view"]
+description = "Shows a page of the statistics."
+args = [{ name = "value", type = "kind" }]
+value = "value"
+
+[commands.speed]
+flags = ["view"]
+description = "Shows the best list of this speed."
+args = [{ name = "value", type = "speed" }]
+value = "value"
+
+[commands.copy-as-text]
+flags = ["not-scriptable"]
+description = "Copies the page's numbers to the clipboard."
+
+[types.kind]
+variants = ["all", "journey", "levels", "walls"]

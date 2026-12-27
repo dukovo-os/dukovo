@@ -152,6 +152,13 @@ with a title that never ends, and with what went wrong.
 
 	Offer Cut, Copy or Move To on it, with the same effect.
 
+*gestures*
+	The pointer or a finger does something with an element, by a pan or a long
+	press, that nothing the keyboard reaches does.
+
+	Make the element a button, give the canvas that draws it *.on_key*, or
+	have a menu or a shortcut send what a long press does.
+
 *refused*
 	With every permission and the network refused the window shows nothing,
 	not a word, a control or a picture, or the app ends. A person may refuse
@@ -213,10 +220,21 @@ the function calls.
 *commands*
 	A command that the last packed version had is gone or takes less, while
 	the major version is the same: scripts, shortcuts and AI clients that
-	use it would stop. Keep it, or give the app a new major version. A
-	command that the code has and the _commands_ folder lacks is advice:
-	*dukovo test* writes the folder. What else is wrong with a command is
-	told by the rules of *dukui-commands*(5), by their own names.
+	use it would stop. Keep it, or give the app a new major version. What
+	else is wrong with a command is told by the rules of
+	*dukui-commands*(5), by their own names.
+
+*commands-folder*
+	The _commands_ folder, from which the bundle says what scripts and AI
+	clients can do, is not what the code declares. A file whose commands the
+	program does not have would offer what does not work: delete it. A
+	command that the folder lacks is advice, since *dukovo run*, *dukovo
+	test* and *dukovo pack* write it.
+
+*unanswered*
+	A command, a service or a bundle of files has a _commands_ folder.
+	Scripts and AI clients would be offered what it names, and only an app
+	with a window answers them, so every call would fail. Delete the folder.
 
 *unrecorded*
 	A function asks the clock or chance by itself, as with *Instant::now()*
@@ -243,6 +261,25 @@ the function calls.
 	A preview cannot be shown, or the previews do not build. An app made
 	with DukUI that has no preview is told so. (That one is advice.)
 
+*terminal*
+	An app that works in a terminal, which _bundle.toml_ says with
+	*terminal* = _true_ in *[app]*, is built for this computer and started
+	with no display and *--help*, as somebody at a terminal starts it
+	first. It has to print an answer and end with 0 within 20 seconds, without
+	waiting for its input, and open no window. So *main* reads its words
+	before anything else, answers *--help* and returns, and launches a
+	window only where *dukui::can_show_windows* says one can open:
+
+```
+if std::env::args().any(|word| word == "--help") {
+	print_help();
+} else if text || !dukui::can_show_windows() {
+	play_in_text();
+} else {
+	app().launch()?;
+}
+```
+
 *licenses*
 	A crate of the app is under a license that asks for something. (Advice,
 	and no legal advice.) *dukovo pack* writes the licenses of all crates
@@ -254,6 +291,16 @@ the function calls.
 	  their own version of the crate.
 	- A crate came without the text that its license wants carried along.
 	- *dukovo* does not know the license: somebody has to read it.
+
+*own-settings*
+	The _config.toml_ in Cargo's home, _~/.cargo_, changes the release
+	profile or has flags for every system. Cargo puts it over what the
+	project says, so the same code gives another package on a computer that
+	does not have that file, and flags such as *-Ctarget-cpu=native* make a
+	program that other computers cannot run. (Advice.)
+
+	Take the setting out there. If the app needs it, a profile belongs in
+	the project's _Cargo.toml_, and flags in its _.cargo/config.toml_.
 
 *size*
 	The bundle is more than a tenth and a megabyte larger than that of the

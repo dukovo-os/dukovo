@@ -22,6 +22,11 @@ impl FrameTime {
     pub(crate) fn at(nanoseconds: u64) -> FrameTime {
         FrameTime(nanoseconds)
     }
+
+    /// The moment `time` before it.
+    pub(crate) fn before(self, time: Duration) -> FrameTime {
+        FrameTime(self.0.saturating_sub(u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)))
+    }
 }
 
 impl Sub for FrameTime {
