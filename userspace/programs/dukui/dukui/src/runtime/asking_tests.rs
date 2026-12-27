@@ -1438,6 +1438,8 @@ fn what_a_client_s_call_holds_ends_with_the_connection_it_came_over() {
         test.call(act("desk.begin", OPENS, move |_, cx| {
             cx.spawn(async {}, move |()| later());
         }));
+        // Two tasks at once end in either order, and are held in it.
+        assert!(test.settled().is_empty());
     }
     let asks = test.asked();
     test.runtime.service_gone(true);

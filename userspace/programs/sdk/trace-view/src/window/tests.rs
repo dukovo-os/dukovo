@@ -173,6 +173,7 @@ fn the_flame_graph_is_gone_through_with_the_arrows() {
 fn the_table_says_what_the_picture_shows_and_what_is_chosen_there_is_in_both() {
     let mut rig = Rig::notes();
     rig.app.press("Ctrl+2");
+    rig.app.settle();
     let table = rig.app.find_containing(Role::Row, "read notes.db");
     assert!(table.is_selected());
     rig.app.click(Role::Cell, "layout");
