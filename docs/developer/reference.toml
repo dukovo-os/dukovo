@@ -221,6 +221,13 @@ names = [
 ]
 
 [[group.topic]]
+title = "Text of code, and marks in it"
+names = [
+    "code_editor", "Decoration", "Decorations", "Diagnostic", "Diagnostics", "Severity",
+    "GutterMark", "GutterMarks", "Folds", "Indent",
+]
+
+[[group.topic]]
 title = "Values to set"
 names = ["toggle", "choice", "choices", "slider", "stepper", "number_field", "calendar"]
 
