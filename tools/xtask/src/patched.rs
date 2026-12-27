@@ -193,6 +193,8 @@ mod tests {
             "tiny-skia",
             "fluent-syntax",
             "parley",
+            "reedline",
+            "image-webp",
         ] {
             assert!(crates.iter().any(|krate| krate.name == name), "{name}");
         }

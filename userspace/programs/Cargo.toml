@@ -86,8 +86,10 @@ used_underscore_binding = "warn"
 # `./ob crates` before Cargo commands of your own.
 [patch.crates-io]
 fluent-syntax = { path = "patched/fluent-syntax-0.12.0" }
+image-webp = { path = "patched/image-webp-0.2.5" }
 krilla = { path = "patched/krilla-0.8.2" }
 parley = { path = "patched/parley-0.14.0" }
+reedline = { path = "patched/reedline-0.52.1" }
 resvg = { path = "patched/resvg-0.50.0" }
 simplecss = { path = "patched/simplecss-0.2.2" }
 smithay = { path = "patched/smithay-0.7.0" }

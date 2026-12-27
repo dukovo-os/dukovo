@@ -291,6 +291,12 @@ impl Env {
         self.translations.format(text)
     }
 
+    /// The same of a text that nobody else needs, whose data is not copied:
+    /// a search reads a million names.
+    pub(crate) fn text_of(&self, text: Text) -> String {
+        text.into_data().unwrap_or_else(|text| self.text(&text))
+    }
+
     /// The BCP 47 tag of the person's first language, which text that
     /// names none is set in.
     pub(crate) fn language(&self) -> Option<String> {

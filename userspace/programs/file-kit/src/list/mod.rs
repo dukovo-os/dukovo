@@ -132,15 +132,6 @@ pub enum Phase {
     Refused(Failure),
 }
 
-impl Phase {
-    /// Whether its rows are there, or on their way. Else there is something
-    /// to say in their place.
-    #[must_use]
-    pub fn has_rows(&self) -> bool {
-        matches!(self, Phase::Reading | Phase::Waiting | Phase::Ready)
-    }
-}
-
 /// How many rows there are, and what they hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Count {
@@ -355,6 +346,17 @@ impl Folder {
     #[must_use]
     pub fn phase(&self) -> &Phase {
         &self.phase
+    }
+
+    /// Whether its rows are there, or the first of them on their way. Else
+    /// there is something to say in their place.
+    #[must_use]
+    pub fn has_rows(&self) -> bool {
+        match self.phase {
+            Phase::Reading | Phase::Ready => true,
+            Phase::Waiting => !self.keys().is_empty(),
+            _ => false,
+        }
     }
 
     /// What the person may do in the folder itself: look into it, and make,

@@ -9,6 +9,7 @@
 //! that a person just signed in with.
 
 use std::ffi::OsStr;
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -184,7 +185,16 @@ impl Later {
             Err(error) if is_lost(*error) => State::Unreachable,
             _ => State::Connected,
         };
-        self.standing.set(&mut self.standing.lock(), state);
+        let mut inner = self.standing.lock();
+        if let Err(error) = &done
+            && state == State::Unreachable
+            && inner.state != state
+        {
+            let error = io::Error::from_raw_os_error(*error);
+            crate::report(&format!("a place is not reached any more: {error}"));
+        }
+        self.standing.set(&mut inner, state);
+        drop(inner);
         done
     }
 }

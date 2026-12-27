@@ -677,7 +677,7 @@ impl WindowHost {
                         if folded.get(at).is_some_and(|items| items.contains(&index)) {
                             return None;
                         }
-                        source.item_name(component, &snapshot, index).map(|name| env.text(&name))
+                        source.item_name(component, &snapshot, index).map(|name| env.text_of(name))
                     };
                     let taken = || match reads {
                         Reads::Slice => began.elapsed(),
