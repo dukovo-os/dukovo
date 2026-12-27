@@ -7,7 +7,7 @@
 use dukui::menu;
 use dukui::prelude::*;
 use dukui::style::Token;
-use file_kit::list::Count;
+use file_kit::list::{Count, Folder};
 use file_kit::menus::Part;
 use file_kit::names;
 use file_kit::places::{Places, Where, drive_of, network_of};
@@ -100,7 +100,7 @@ fn head(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let (name, _) = name_of(pane, common.places(), atlas.now);
     let name = text(name).category().color(Token::Instruction);
     let line = text(line(atlas, pane)).caption().single_line().width(Length::Fill);
-    let has_rows = pane.rows().is_some_and(|rows| rows.phase().has_rows());
+    let has_rows = pane.rows().is_some_and(Folder::has_rows);
     let sorts = has_rows.then(|| sorts(atlas, pane));
     let below = row![line, sorts].spacing(Space::Related).align(Align::End);
     let head = col![name.into_element().heading_level(1), below].spacing(Space::Tight);
@@ -137,7 +137,7 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
     let Some(rows) = pane.rows() else {
         return special::line_of(pane.place(), &common);
     };
-    if !rows.phase().has_rows() {
+    if !rows.has_rows() {
         return words::none();
     }
     let count = rows.count();

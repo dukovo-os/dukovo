@@ -87,7 +87,7 @@ impl Desktop {
     /// is no place for: `room` is how many places there are. The last one
     /// says how many more there are.
     fn files_in(&self, room: usize) -> (Vec<Name>, usize) {
-        let folder = self.folder.as_ref().filter(|folder| folder.phase().has_rows());
+        let folder = self.folder.as_ref().filter(|folder| folder.has_rows());
         let Some(folder) = folder else { return (Vec::new(), 0) };
         let keys = folder.keys();
         // Under its new name a file shows once the old one is gone, in the

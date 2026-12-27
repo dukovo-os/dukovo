@@ -23,7 +23,7 @@ use crate::drives::Drive;
 use crate::kinds;
 use crate::list::{Item, What};
 use crate::paste::Pasting;
-use crate::places::{NETWORK, PHONES, Places, Where, has_trash};
+use crate::places::{NETWORK, PHONES, Places, Where, computer_of, has_trash};
 use crate::settings::{Favorite, PLACES_MOST};
 use crate::views::View;
 use crate::work::words;
@@ -407,6 +407,10 @@ impl<'a> Around<'a> {
     }
 
     fn shut(&self, folder: &str) -> Option<Text> {
+        if computer_of(folder).is_some() {
+            // It holds what the computer shares, and nothing else.
+            return Some(t!("file-kit-cannot-here"));
+        }
         closed(folder, self.places.home()).map(words::kept)
     }
 

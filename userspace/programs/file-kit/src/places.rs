@@ -402,7 +402,7 @@ impl Places {
             Some((VOLUMES, _)) => "drive-removable-media-usb",
             Some((PHONES, _)) if self.cameras.iter().any(|camera| camera == path) => CAMERA,
             Some((PHONES, _)) => PHONE,
-            _ if network_of(path) == Some(path) => SERVER,
+            _ if network_of(path) == Some(path) || computer_of(path).is_some() => SERVER,
             Some((USERS, _)) => "user-home",
             _ => "folder",
         }
@@ -639,7 +639,11 @@ mod tests {
         for other in ["/network", "/network/nas:", "/network/nas/media", "/networks/nas"] {
             assert_eq!(computer_of(other), None, "{other}");
         }
-        assert_eq!((places.icon(share), places.icon("/network/nas")), (SERVER, "folder"));
+        for (path, icon) in
+            [(share, SERVER), ("/network/nas", SERVER), (&*format!("{share}/a"), "folder")]
+        {
+            assert_eq!(places.icon(path), icon, "{path}");
+        }
         assert!(!places.same_drive(share, "/network/nas/backups"));
         assert!(!has_trash(share));
         let text = r#"{"address":{"kind":"smb","host":"nas","folder":["media"]},"name":"Films"}"#;
