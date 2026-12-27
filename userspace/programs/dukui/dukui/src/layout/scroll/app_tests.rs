@@ -11,9 +11,12 @@ use dukui_platform::PointerKind;
 use crate::access::{Action, Role};
 use crate::collection::list;
 use crate::element::{Element, IntoElement};
-use crate::layout::{Arrangement, Edge, arrange, scroll};
+use crate::layout::{Arrangement, Edge, Length, arrange, scroll};
 use crate::testing::{Direction, Modifiers, TestApp};
-use crate::{Attributes, Commands, Component, Cx, Keys, Text, button, text};
+use crate::{
+    Attributes, Commands, Component, Cx, Keys, SetsValue, Text, button, col, dialog, row, text,
+    text_field,
+};
 
 /// How many lines the pane holds.
 const LINES: usize = 100;
@@ -24,6 +27,13 @@ enum Pane {
     ScrollToMissing,
     Sight(usize),
     Open,
+    Write(String),
+}
+
+impl SetsValue<String> for Pane {
+    fn with_value(self, text: String) -> Pane {
+        Pane::Write(text)
+    }
 }
 
 impl Commands for Pane {
@@ -33,6 +43,7 @@ impl Commands for Pane {
             Pane::ScrollToMissing => "pane.scroll-to-missing",
             Pane::Sight(_) => "pane.sight",
             Pane::Open => "pane.open",
+            Pane::Write(_) => "pane.write",
         }
     }
 
@@ -70,6 +81,7 @@ impl Component for Lines {
                 self.opened = true;
                 cx.scroll_to("pane", Edge::Bottom);
             }
+            Pane::Write(_) => {}
         }
     }
 }
@@ -389,4 +401,100 @@ fn the_thumb_of_a_bar_across_runs_from_where_reading_does() {
             assert!((from(paged) - from(left)) > 200.0, "a page back: {paged} after {left}");
         }
     }
+}
+
+/// A page of lines under a button, beside a narrow column of buttons, with a
+/// field at the foot, and a dialog over all that once it is `asked`.
+struct Beside {
+    asked: bool,
+}
+
+impl Component for Beside {
+    type Command = Pane;
+
+    fn view(&self) -> Element<Pane> {
+        let named = |name: String| {
+            let shown = text(name.clone());
+            button(Pane::Open).content(shown).accessible_name(name)
+        };
+        let lines = (0..LINES).map(|line| text(format!("Line {line}")).into_element());
+        let aside = (0..LINES).map(|line| named(format!("Aside {line}")));
+        let columns = row![
+            scroll(arrange(Arrangement::Col, aside)).width(Length::Fixed(90.0)),
+            scroll(arrange(Arrangement::Col, lines)).width(Length::Fill),
+        ];
+        let field = text_field("", Pane::Write).accessible_name(Text::verbatim("Words"));
+        let page = col![named("Back".into()), columns.height(Length::Fill), field];
+        let asks = || {
+            let words = text(Text::verbatim("Really?"));
+            dialog(words).answer(Text::verbatim("Yes"), Pane::Open)
+        };
+        page.dialog(self.asked.then(asks))
+    }
+
+    fn run(&mut self, _: Pane, _: &mut Cx<Beside>) {
+        self.asked = !self.asked;
+    }
+}
+
+fn beside() -> TestApp {
+    let mut app = TestApp::showing(Beside { asked: false });
+    app.resize(400, 300);
+    app
+}
+
+#[test]
+fn a_key_that_nothing_takes_scrolls_the_largest_page() {
+    let mut app = beside();
+    assert!(app.find(Role::Button, "Back").has_focus());
+    let first = line_top(&mut app, 0);
+    app.press("PageDown");
+    let paged = first - line_top(&mut app, 0);
+    assert!((150..250).contains(&paged), "most of what shows: {paged}");
+    app.press("Down");
+    assert!(first - line_top(&mut app, 0) > paged);
+    app.press("Up PageUp");
+    assert_eq!(line_top(&mut app, 0), first);
+    app.press("End");
+    let last = line_top(&mut app, LINES - 1);
+    assert!((first..300).contains(&last), "the end shows: {last}");
+    app.press("Home");
+    assert_eq!(line_top(&mut app, 0), first);
+    let aside = app.find(Role::Button, "Aside 0").place().expect("it has a place")[1];
+    assert!((aside - first).abs() < 20, "the column beside it stays");
+}
+
+#[test]
+fn a_key_scrolls_what_is_around_the_keyboard_first_and_a_field_keeps_its_own() {
+    let mut app = beside();
+    let (first, aside) = (line_top(&mut app, 0), |app: &mut TestApp| {
+        app.find(Role::Button, "Aside 0").place().expect("it has a place")[1]
+    });
+    let began = aside(&mut app);
+    app.press("Tab PageDown");
+    assert!(aside(&mut app) < began - 100);
+    assert_eq!(line_top(&mut app, 0), first);
+    // At its end it goes no further, and the page does.
+    app.press("End PageDown");
+    assert!(line_top(&mut app, 0) < first);
+
+    app.press("Home");
+    app.click(Role::TextField, "Words");
+    app.press("PageUp PageUp");
+    assert_eq!(line_top(&mut app, 0), first);
+    app.press("End Down");
+    assert_eq!(line_top(&mut app, 0), first);
+    app.press("PageDown");
+    assert!(line_top(&mut app, 0) < first, "a field of one line has no pages");
+}
+
+#[test]
+fn a_key_in_a_dialog_scrolls_nothing_under_it() {
+    let mut app = beside();
+    let first = line_top(&mut app, 0);
+    app.press("space");
+    app.expect(Role::Label, "Really?");
+    app.press("PageDown End");
+    app.click(Role::Button, "Yes");
+    assert_eq!(line_top(&mut app, 0), first);
 }

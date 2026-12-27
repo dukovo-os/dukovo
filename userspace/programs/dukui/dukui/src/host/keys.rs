@@ -64,6 +64,7 @@ use crate::ids::{Address, InstanceId};
 use crate::inspector::record::Via;
 use crate::key::ElementKey;
 use crate::keymap::{self, Keymap, Shortcut};
+use crate::layout::Stride;
 use crate::runtime::{StepName, Undone};
 use crate::standard::Standard;
 use crate::widget::{Event, KeyCode, KeyEvent, KeySet, PopupEvent};
@@ -914,7 +915,8 @@ impl WindowHost {
     }
 
     /// The window's own keys: Tab and Shift+Tab move the focus from stop
-    /// to stop, and the arrows within the group around it.
+    /// to stop, and the arrows within the group around it. What is left of
+    /// the keys that scroll does.
     fn window_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) {
         let held = key.modifiers;
         if held.control || held.alt || held.logo {
@@ -925,6 +927,10 @@ impl WindowHost {
                 && !held.shift
             {
                 self.tree.step_column(named == Named::Right);
+            }
+            let in_text = self.tree.focused_text_input().is_some();
+            if let Some(stride) = Stride::of(&key.key, held.shift, in_text) {
+                self.tree.scroll_by(stride, super::surfaces::FIRST);
             }
             return;
         };
