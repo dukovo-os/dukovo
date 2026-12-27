@@ -13,7 +13,8 @@
 //!
 //! A listing asks what each name is, and keeps that for a moment, for the
 //! person who listed, so that the looks that follow ask the server nothing.
-//! A change drops what is kept of the name it was made to, and all that is
+//! A look at a folder keeps what it found too, or each file would ask for all
+//! the folders above it again. A change drops what is kept of the name it was made to, and all that is
 //! kept if the file has, or may have, other names.
 //!
 //! Each file the kernel opens is opened on the server, by an open-owner
@@ -724,9 +725,17 @@ impl Files for NfsFs {
 
     fn look_up(&mut self, who: Who, folder: u64, name: &OsStr) -> Result<FileAttr, c_int> {
         let dir = self.nodes.fh(folder)?;
-        let (fh, a) = match self.listed.find(&(folder, who.uid, who.gid), name) {
-            Some(listed) => listed.clone(),
-            None => self.ask_name(who, &dir, name)?,
+        let whose = (folder, who.uid, who.gid);
+        let kept = self.listed.find(&whose, name).cloned();
+        let (fh, a) = match kept.or_else(|| self.listed.way(&whose, name).cloned()) {
+            Some(kept) => kept,
+            None => {
+                let found = self.ask_name(who, &dir, name)?;
+                if found.1.kind == kind::DIR {
+                    self.listed.put_way(whose, name, found.clone());
+                }
+                found
+            }
         };
         Ok(self.found(&fh, &a, folder, name))
     }

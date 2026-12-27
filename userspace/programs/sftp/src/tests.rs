@@ -256,6 +256,34 @@ fn what_a_listing_said_answers_the_looks_after_it() {
 }
 
 #[test]
+fn a_look_at_a_folder_answers_the_next_until_something_in_it_changes() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    fs::create_dir(home.on_disk("a")).unwrap();
+    fs::create_dir(home.on_disk("a/b")).unwrap();
+    for file in ["a/b/x", "a/b/y", "a/b/z"] {
+        home.put(file, b"12345");
+    }
+    let looks = |files: &mut SftpFs<Way>, file: &str| {
+        let a = files.look_up(DANA, ROOT, name("a"))?;
+        let b = files.look_up(DANA, a.ino, name("b"))?;
+        files.look_up(DANA, b.ino, name(file)).map(|_| b.ino)
+    };
+    looks(&mut files, "x").unwrap();
+    home.asked();
+    looks(&mut files, "y").unwrap();
+    let b = looks(&mut files, "z").unwrap();
+    assert_eq!(home.asked(), [kind::LSTAT; 2], "only the files were asked for");
+    files.make(DANA, b, name("new"), Made::Folder, 0o755).unwrap();
+    home.asked();
+    looks(&mut files, "x").unwrap();
+    assert_eq!(home.asked().len(), 2, "the folder whose times changed is asked for again");
+    let a = node(&mut files, "a");
+    files.rename(DANA, (a, name("b")), (ROOT, name("b")), false).unwrap();
+    assert_eq!(looks(&mut files, "x"), Err(libc::ENOENT));
+}
+
+#[test]
 fn names_that_can_be_no_file_are_left_out() {
     let more = [&b""[..], b"a/b", b"/etc", b"x\0y", &[b'n'; 2000], b"f\xe9te"];
     let more_names = more.iter().map(|name| name.to_vec()).collect();

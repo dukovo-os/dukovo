@@ -97,12 +97,16 @@ impl Server {
     }
 
     fn files(&self, answer_max: Duration) -> SmbFs {
+        self.files_kept(answer_max, KEEPS)
+    }
+
+    fn files_kept(&self, answer_max: Duration, keeps: Duration) -> SmbFs {
         let account = self.account(smbd::testing::PASSWORD);
         let mut share = Share::connect_and_wait(&account, "Docs", ANSWER_MAX, answer_max).unwrap();
         // Every call that may not be repeated looks first.
         share.stale_after = Duration::ZERO;
         let shown = Shown { uid: WHO.uid, gid: WHO.gid, file_mode: 0o644, dir_mode: 0o755 };
-        SmbFs::new(share, "", shown, false, KEEPS)
+        SmbFs::new(share, "", shown, false, keeps)
     }
 }
 
@@ -153,6 +157,34 @@ fn files_are_made_written_read_listed_and_cut() {
     files.close(handle).unwrap();
     let space = files.space(WHO, ROOT).unwrap();
     assert!(space.blocks >= space.free && space.block >= 512);
+    files.end();
+}
+
+#[test]
+fn a_look_at_a_folder_answers_the_next_until_something_in_it_changes() {
+    let server = Server::new("ways");
+    fs::create_dir_all(server.folder.join("a/b")).unwrap();
+    fs::write(server.folder.join("a/b/f"), b"12345").unwrap();
+    let mut files = server.files_kept(Duration::from_secs(1), Duration::from_secs(60));
+    let a = files.look_up(WHO, ROOT, name("a")).unwrap();
+    let b = files.look_up(WHO, a.ino, name("b")).unwrap();
+    files.look_up(WHO, b.ino, name("f")).unwrap();
+    // No answer of the server's comes from here on.
+    server.relay.silent.store(true, Ordering::SeqCst);
+    assert_eq!(files.look_up(WHO, ROOT, name("a")), Ok(a));
+    assert_eq!(files.look_up(WHO, a.ino, name("b")), Ok(b));
+    assert!(files.look_up(WHO, b.ino, name("f")).is_err(), "a file is asked for each time");
+    server.relay.silent.store(false, Ordering::SeqCst);
+    server.relay.restart();
+    // What this computer does there is seen at once.
+    let was = files.look_up(WHO, a.ino, name("b")).unwrap();
+    thread::sleep(Duration::from_millis(20));
+    files.make(WHO, b.ino, name("new"), Made::Folder, 0o755).unwrap();
+    assert!(files.look_up(WHO, a.ino, name("b")).unwrap().mtime > was.mtime);
+    files.rename(WHO, (a.ino, name("b")), (ROOT, name("c")), false).unwrap();
+    assert_eq!(files.look_up(WHO, a.ino, name("b")), Err(libc::ENOENT));
+    files.remove(WHO, ROOT, name("a"), true).unwrap();
+    assert_eq!(files.look_up(WHO, ROOT, name("a")), Err(libc::ENOENT));
     files.end();
 }
 
