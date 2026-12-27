@@ -671,6 +671,20 @@ impl Pipe {
         self.writers.load(Ordering::Acquire)
     }
 
+    /// Whether a read that finds nothing is at the end: no end writes it
+    /// any more, or it is one way of a socket whose own end was shut for
+    /// reading, perhaps while the read waited.
+    fn read_is_over(&self) -> bool {
+        self.writers() == 0 || (!self.own && self.readers() == 0)
+    }
+
+    /// Whether a write can never go in: no end reads it any more, or it is
+    /// one way of a socket whose own end was shut for writing, perhaps
+    /// while the write waited.
+    fn write_is_over(&self) -> bool {
+        self.readers() == 0 || (!self.own && self.writers() == 0)
+    }
+
     /// A reading end has gone. Once none is left, the files riding on
     /// its bytes, which no one can read now, are closed.
     pub(super) fn close_reader(&self) {
@@ -779,7 +793,7 @@ impl Pipe {
                     }
                     return read.map(|read| (read, files)).map_err(super::status);
                 }
-                if self.writers.load(Ordering::Acquire) == 0 {
+                if self.read_is_over() {
                     return Ok((0, None));
                 }
             }
@@ -787,9 +801,7 @@ impl Pipe {
                 return Err(Kernel::WouldBlock.status(0));
             }
             self.waits.wait_until(self.key(), "pipe read", || {
-                self.len.load(Ordering::Acquire) > 0
-                    || self.writers.load(Ordering::Acquire) == 0
-                    || sched::interrupted()
+                self.len.load(Ordering::Acquire) > 0 || self.read_is_over() || sched::interrupted()
             });
             if sched::interrupted() && self.len.load(Ordering::Acquire) == 0 {
                 return Err(interrupted(Restart::Always));
@@ -854,7 +866,7 @@ impl Pipe {
                     self.changed();
                     return Ok((wanted, size, files));
                 }
-                if self.writers.load(Ordering::Acquire) == 0 {
+                if self.read_is_over() {
                     return Ok((0, 0, None));
                 }
             }
@@ -863,7 +875,7 @@ impl Pipe {
             }
             self.waits.wait_until(self.key(), "pipe read", || {
                 self.records.load(Ordering::Acquire) > 0
-                    || self.writers.load(Ordering::Acquire) == 0
+                    || self.read_is_over()
                     || sched::interrupted()
             });
             if sched::interrupted() && self.records.load(Ordering::Acquire) == 0 {
@@ -924,7 +936,7 @@ impl Pipe {
         self.waits.wait_until(self.key(), "pipe write", || {
             (self.free_bytes(self.len.load(Ordering::Acquire)) >= room
                 && (!self.keeps_records || self.records.load(Ordering::Acquire) < RECORDS_MAX))
-                || self.readers.load(Ordering::Acquire) == 0
+                || self.write_is_over()
                 || sched::interrupted()
         });
         if sched::interrupted() {
@@ -971,7 +983,7 @@ impl Pipe {
         while done < total {
             {
                 let mut buffer = self.buffer.lock();
-                if self.readers.load(Ordering::Acquire) == 0 {
+                if self.write_is_over() {
                     drop(buffer);
                     return broken(done, signal);
                 }
@@ -1029,7 +1041,7 @@ impl Pipe {
             self.waits.wait_until(self.key(), "pipe write", || {
                 self.free_bytes(self.len.load(Ordering::Acquire)) >= room
                     || self.capacity.load(Ordering::Acquire) < room
-                    || self.readers.load(Ordering::Acquire) == 0
+                    || self.write_is_over()
                     || sched::interrupted()
             });
             if sched::interrupted() {
@@ -1087,7 +1099,7 @@ impl Pipe {
         loop {
             {
                 let mut buffer = self.buffer.lock();
-                if self.readers.load(Ordering::Acquire) == 0 {
+                if self.write_is_over() {
                     drop(buffer);
                     return broken(0, false);
                 }
