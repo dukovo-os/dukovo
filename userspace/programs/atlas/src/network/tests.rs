@@ -324,6 +324,7 @@ fn rooms_are_asked_for_once_and_forgotten_with_the_connection() {
     let room = Room { free: 1, total: 2 };
     others.told(path.clone(), Some(room));
     assert!(others.stand(two().into()).is_empty());
+    assert!(others.connected().eq([&*path]), "each time that somebody looks at the page");
     assert_eq!(others.room(&path), Some(room));
     others.stand([place("smb://nas/media", State::Unreachable)].into());
     assert_eq!(others.room(&path), None);

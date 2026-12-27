@@ -322,7 +322,7 @@ pub fn ground(
         .map(|(id, words, sort)| of(id, words, IconsAct::Sort(sort)));
     let app = (!fixed(desktop, "items"))
         .then(|| of("new-app", t!("app-or-program"), IconsAct::AddDialog).into());
-    let made = folder.map_or_else(Vec::new, |folder| match folder.news() {
+    let made = folder.and_then(Around::news).map_or_else(Vec::new, |news| match news {
         Part::More { parts, .. } => entries(&parts, &of_chosen),
         part => entries(&[part], &of_chosen),
     });

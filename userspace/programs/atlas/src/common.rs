@@ -791,6 +791,11 @@ impl Common {
                     self.write(Write::Folder(write), cx);
                 }
                 self.drives.ask_room();
+                // A computer that went off without a word is only found gone
+                // when it is asked something.
+                if at == Where::Network {
+                    ask_for_room(self.others.connected().map(str::to_owned).collect(), cx);
+                }
                 return false;
             }
             CommonCommand::LookedFor(typed) => {

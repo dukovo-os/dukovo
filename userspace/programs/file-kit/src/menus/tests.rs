@@ -145,9 +145,14 @@ fn the_empty_part_offers_what_can_be_made_there_and_says_why_not() {
     // what another computer shares.
     for shut in ["/system/commands", "/network/nas"] {
         let window = Window::in_folder(shut, []);
-        let menu = Around { pasting: Pasting::Files, ..window.around() }.menu();
+        let around = Around { pasting: Pasting::Files, ..window.around() };
         for does in [Does::Paste, Does::NewFolder, Does::PasteLink] {
-            assert!(line(&menu, &does).refusal.is_some(), "{does:?} in {shut}");
+            assert!(around.refusal(&does).is_some(), "{does:?} in {shut}");
+        }
+        let bar = Menu { name: "", row: Vec::new(), parts: around.bar() };
+        let offers_new = shut == "/system/commands";
+        for menu in [bar, around.menu()] {
+            assert_eq!(has(&menu, &Does::NewFolder), offers_new, "{shut}");
         }
     }
 }
