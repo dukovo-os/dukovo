@@ -994,8 +994,7 @@ impl Ui {
                     (Some(asker), Some(app)) if asker != app => {
                         Some(format!("Asked by {asker}, started in {app_shown} by {name}"))
                     }
-                    (Some(_), Some(_)) => Some(format!("Asked by {app_shown}, started by {name}")),
-                    (Some(asker), None) => Some(format!("Asked by {asker}, started by {name}")),
+                    (Some(_), _) => Some(format!("Asked by {app_shown}, started by {name}")),
                     (None, _) => None,
                 };
                 let mut lines = Vec::new();
