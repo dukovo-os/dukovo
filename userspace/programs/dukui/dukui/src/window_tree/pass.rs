@@ -143,6 +143,14 @@ pub(crate) fn measure(
     measure
 }
 
+/// Has `node` lay itself out again also for the room it was asked for before
+/// in this pass, as what it places its children by changed in between.
+pub(crate) fn lay_out_anew(node: &mut Retained) {
+    node.laid.measured.clear();
+    node.dirty.layout = true;
+    node.dirty.paint = true;
+}
+
 /// The size the last measure of `node` in `pass` gave it, if it was
 /// measured in that pass.
 #[cfg_attr(

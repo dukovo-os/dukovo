@@ -65,6 +65,9 @@ const KEY_MOVE: f64 = 0.15;
 /// How far two scales or places may be apart and count as one: less than
 /// anyone sees, and more than sums of fractions lose.
 const SLACK: f64 = 1e-6;
+/// How far from its place a value may have it, in points: more than any
+/// picture goes, and little enough for sums with it to be exact.
+const FARTHEST: f64 = 1e7;
 
 /// Content to zoom and pan, as [`zoomable`] makes it.
 pub struct Zoomable<C> {
@@ -98,11 +101,12 @@ where
     G: Commands + SetsValue<Transform>,
 {
     let route = C::route();
-    let command = value_command(*view, make);
+    let view = usable(*view);
+    let command = value_command(view, make);
     let shown = Act::new(Rc::new(command.clone()), route);
     Zoomable {
         content: content.into_element(),
-        view: *view,
+        view,
         shown,
         send: Rc::new(move |view| Act::new(Rc::new(command.clone().with_value(view)), route)),
         range: RANGE,
@@ -144,8 +148,9 @@ impl<C> IntoElement<C> for Zoomable<C> {
             least > 0.0 && least <= most && most.is_finite(),
             "a zoomable's scales go from {least} to {most}, which is no range above zero"
         );
+        let view = Transform { scale: self.view.scale.clamp(least, most), ..self.view };
         let kind = ZoomableKind {
-            view: self.view,
+            view,
             shown: self.shown,
             send: self.send,
             range: self.range,
@@ -154,7 +159,7 @@ impl<C> IntoElement<C> for Zoomable<C> {
         };
         // In a node of its own, as the content may have a transform too.
         let content = crate::layout::stack([self.content])
-            .transform(self.view)
+            .transform(view)
             .animate(Motion::Medium)
             .modified(|modifiers| modifiers.leaps = true);
         Element::new(Kind::Widget(Rc::new(kind)), vec![content], false)
@@ -189,6 +194,7 @@ impl ElementKind for ZoomableKind {
             kind: self.clone(),
             frame: Size::default(),
             content: Size::default(),
+            placed: Vector::default(),
             grab: None,
             pressed: None,
         })
@@ -217,7 +223,9 @@ impl View {
     fn sized(&self, scale: f64, point: Point) -> Transform {
         let (least, most) = self.range;
         let scale = scale.clamp(least, most);
-        self.held(self.at.zoomed_about(point, scale / self.at.scale, self.frame))
+        let about = self.at.zoomed_about(point, scale / self.at.scale, self.frame);
+        // Not the product of the factors, which drifts from the ends.
+        self.held(Transform { scale, ..about })
     }
 
     /// Moved by `by`, as far as the edges let it.
@@ -272,6 +280,18 @@ impl View {
     }
 }
 
+/// `view` in numbers to reckon with: a saved file or a client's command may
+/// hold any.
+fn usable(view: Transform) -> Transform {
+    let or = |number: f64, else_: f64| if number.is_finite() { number } else { else_ };
+    let place = |offset: f64| or(offset, 0.0).clamp(-FARTHEST, FARTHEST);
+    Transform {
+        offset: Vector::new(place(view.offset.x), place(view.offset.y)),
+        scale: or(view.scale, 1.0),
+        rotation: or(view.rotation, 0.0),
+    }
+}
+
 /// Whether nobody sees a difference between `one` and `other`.
 fn same(one: &Transform, other: &Transform) -> bool {
     let apart = one.offset - other.offset;
@@ -295,6 +315,8 @@ struct ZoomableWidget {
     shown: Shown,
     frame: Size,
     content: Size,
+    /// How far off its place the content was last laid out ([`Self::off`]).
+    placed: Vector,
     grab: Option<Grab>,
     /// The last press, when it was in microseconds and where, for a double
     /// press.
@@ -304,13 +326,22 @@ struct ZoomableWidget {
 impl ZoomableWidget {
     fn view(&self) -> View {
         let ZoomableKind { view, range, .. } = self.kind;
-        View { at: view, frame: self.frame, content: self.content, range }
+        let given = View { at: view, frame: self.frame, content: self.content, range };
+        // As the layout holds it.
+        View { at: given.held(view), ..given }
+    }
+
+    /// How far from the value's place the content is held, so that no empty
+    /// space shows at an edge: the room or the content may be another than
+    /// when the person moved it.
+    fn off(&self) -> Vector {
+        self.view().at.offset - self.kind.view.offset
     }
 
     /// Sends the command for `next` unless it shows already. Returns whether
     /// it did.
     fn go_to(&self, cx: &mut EventCx<'_>, next: Transform) -> bool {
-        if !self.shown.available || same(&next, &self.kind.view) {
+        if !self.shown.available || same(&next, &self.view().at) {
             return false;
         }
         cx.send_edit((self.kind.send)(next));
@@ -441,6 +472,9 @@ impl AnyWidget for ZoomableWidget {
             || kind.range != self.kind.range
             || kind.name != self.kind.name;
         self.kind = kind.clone();
+        if self.off() != self.placed {
+            cx.relayout();
+        }
         self.read(cx.env);
         if changed || available != self.shown.available {
             cx.accessibility_changed();
@@ -460,7 +494,8 @@ impl AnyWidget for ZoomableWidget {
             middle(self.frame.width, self.content.width),
             middle(self.frame.height, self.content.height),
         );
-        cx.place(0, corner, self.content);
+        self.placed = self.off();
+        cx.place(0, corner + self.placed, self.content);
         self.frame
     }
 

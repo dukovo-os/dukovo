@@ -51,6 +51,7 @@ type MakeOf<T, A> = Rc<dyn Fn(A) -> <T as Component>::Command>;
 pub struct PagedList<T: Component, R> {
     source: ByPosition<T, R>,
     scrolling: ScrollOptions,
+    look: Look,
     made: MadeAt,
 }
 
@@ -90,6 +91,7 @@ where
             of_cells: false,
         },
         scrolling: ScrollOptions::default(),
+        look: Look::default(),
         made: MadeAt::here(),
     }
 }
@@ -186,11 +188,19 @@ impl<T: Component, R: 'static> PagedList<T, R> {
         self
     }
 
+    /// Lets rows be wider than the view, which then scrolls sideways too, as a list's `.wide` does:
+    /// the lines of a log. The view is as wide as the widest row that came near it so far.
+    #[must_use]
+    pub fn wide(mut self) -> Self {
+        self.look.wide = true;
+        self
+    }
+
     fn into_parts(self) -> Parts {
         Parts {
             source: Rc::new(self.source),
             scrolling: self.scrolling,
-            look: Look::default(),
+            look: self.look,
             drag: super::drag::Dragger::default(),
             made: self.made,
         }
@@ -202,6 +212,13 @@ impl<T: Component, R: 'static> PagedTable<T, R> {
     #[must_use]
     pub fn anchor(mut self, edge: Edge) -> Self {
         self.list = self.list.anchor(edge);
+        self
+    }
+
+    /// Keeps every column as wide as it asks to be and scrolls sideways, as a table's `.wide` does.
+    #[must_use]
+    pub fn wide(mut self) -> Self {
+        self.list = self.list.wide();
         self
     }
 

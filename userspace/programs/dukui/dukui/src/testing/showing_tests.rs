@@ -90,11 +90,25 @@ fn a_file_that_is_not_shown_says_why() {
 }
 
 #[test]
-fn a_client_shows_a_file_by_the_apps_own_command_alone() {
+fn only_the_person_has_a_file_shown() {
     let docd = StandIn::new(true);
     let picture = docd.serves(&docd.file("lake.jpg", b"a lake"));
     let mut app = album(picture.clone(), Some(docd.service.clone()));
-    app.send_as(Show, Origin::client("Terminal"));
-    app.settle();
+    for by in [Origin::client("Terminal"), Origin::App] {
+        app.send_as(Show, by);
+        app.settle();
+        assert_eq!((app.shown_in_folders(), docd.asked()), (vec![], vec![]));
+    }
+    app.send_as(Show, Origin::Person);
     assert_eq!(app.shown_in_folders(), [FileRef::at(&picture)]);
+}
+
+#[test]
+fn a_note_of_a_file_names_no_other_kind_than_it_has() {
+    let docd = StandIn::new(true);
+    let of_the_app = docd.file("photo\u{202e}gpj.exe", b"no picture");
+    let mut app = album(of_the_app, Some(docd.service.clone()));
+    app.click(Role::Button, "Show in folder");
+    app.settle();
+    app.find_containing(Role::Status, "“photo\u{25a1}gpj.exe” cannot be shown");
 }

@@ -78,7 +78,8 @@ pub enum Ask {
     /// was told. A confined app names one that is in its hands, itself or in
     /// a folder, and is told [`Refused::NotYours`] for any other and
     /// [`Refused::NotAllowed`] for a copy, which is in no folder of the
-    /// person's.
+    /// person's. It is told [`Refused::Busy`] for another file right after
+    /// one, and the desktop shows nothing unless the person is in the app.
     Show {
         /// The file or the folder.
         file: String,
@@ -246,8 +247,8 @@ pub enum Manage {
         files: Vec<String>,
     },
     /// The desktop is there, and starts what is asked for: an
-    /// [`Answer::Start`] or [`Answer::Chooser`] for each, until the request
-    /// is closed, and [`Answer::Recents`] as after [`Manage::Recents`]. The
+    /// [`Answer::Start`], [`Answer::Chooser`] or [`Answer::Show`] for each,
+    /// until the request is closed, and [`Answer::Recents`] as after [`Manage::Recents`]. The
     /// last program that asked this is the desktop.
     Desktop,
     /// The chooser with this number, which the desktop started, is there:
@@ -575,8 +576,16 @@ pub enum Answer {
     Start(Start),
     /// Start the chooser with this number.
     Chooser(u64),
-    /// Have Atlas show what is at this path in the folder around it.
-    Show(String),
+    /// Have Atlas show a file or a folder in the folder around it.
+    Show {
+        /// Its real path.
+        path: String,
+        /// The ID of the confined app that asks. Only while the person works
+        /// in a window of that app is anything shown: Atlas takes the
+        /// keyboard, and what they type elsewhere is not for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+    },
     /// The list of recent files is another than before.
     Recents,
     /// The text is in the file, and [`Ask::Unwrite`] takes this number for
@@ -656,7 +665,8 @@ pub enum Refused {
     NoTicket,
     /// Nothing here can show a window: there is no desktop.
     NoDesktop,
-    /// The window has a chooser already.
+    /// The window has a chooser already, or another file of the app's was
+    /// shown in its folder just before.
     Busy,
     /// More than [`FILES_MAX`] files, or [`KINDS_MAX`] kinds.
     TooMany,

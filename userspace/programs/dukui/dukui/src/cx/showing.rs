@@ -7,6 +7,7 @@
 use super::{Cx, UiCall};
 use crate::component::Component;
 use crate::file::FileRef;
+use crate::log;
 
 impl<T: Component> Cx<T> {
     /// Shows the person `file` where it is, once the batch is done: Atlas
@@ -18,7 +19,17 @@ impl<T: Component> Cx<T> {
     /// the app itself. Where nothing can show the file, as for one that the
     /// app keeps for itself in its sandbox, a note at the foot of the window
     /// says why.
+    ///
+    /// Atlas opens over the person's work, so it is theirs to ask for: a
+    /// timer's command, or an AI client's, shows nothing. An app in a sandbox
+    /// shows one file at a time: another right after it is refused.
     pub fn show_in_folder(&mut self, file: &FileRef) {
-        self.core.ui.push(UiCall::ShowInFolder(file.clone()));
+        if self.core.chain.origin().is_person() {
+            self.core.ui.push(UiCall::ShowInFolder(file.clone()));
+        } else {
+            log::info(format_args!(
+                "cx.show_in_folder shows nothing in a chain that the person did not begin"
+            ));
+        }
     }
 }

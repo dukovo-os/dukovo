@@ -22,6 +22,9 @@ pub enum WorkCommand {
     Jobs,
     /// A second went by while a job ran.
     Tick,
+    /// An arrow took the keyboard from one row to another: the person reads
+    /// here.
+    Read,
     /// Delete on a row.
     Delete(u64),
     /// The answer to the question before a stop: whether to stop.
@@ -66,6 +69,7 @@ impl Commands for WorkCommand {
             WorkCommand::Close => "atlas-work.close",
             WorkCommand::Jobs => "atlas-work.jobs",
             WorkCommand::Tick => "atlas-work.tick",
+            WorkCommand::Read => "atlas-work.read",
             WorkCommand::Delete(_) => "atlas-work.delete",
             WorkCommand::Confirm(_) => "atlas-work.confirm",
             WorkCommand::Say(..) => "atlas-work.say",

@@ -75,6 +75,17 @@ fn the_list_goes_with_the_last_volume() {
 }
 
 #[test]
+fn a_volume_s_name_deceives_nobody_and_is_pulled_out_as_it_is() {
+    let mut stage = stage();
+    let asked = sessiond(&stage, |_| "ok It can be pulled out.\n");
+    open(&mut stage);
+    volumes(&mut stage, &[("TRIP\u{202e}GPJ", Kind::Usb)]);
+    stage.app.window(2);
+    stage.app.click(Role::Button, "Eject TRIP\u{25a1}GPJ");
+    assert_eq!(lines(&asked), ["eject TRIP\u{202e}GPJ"]);
+}
+
+#[test]
 fn a_banner_is_over_the_open_list_and_in_the_corner_without_it() {
     let mut stage = stage();
     came(&mut stage, note(1, "backup", "Backup done", ""));

@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use dukui::clipboard::{ClipboardData, DataKind};
+use dukui::format;
 use dukui::image::Image;
 use dukui::shell::{Bytes, Content, Offer, copied};
 use dukui_render::image::probe;
@@ -143,7 +144,8 @@ impl Contents {
     fn names(&self) -> Option<Vec<String>> {
         let list = self.files.as_ref()?.to_vec();
         let read = ClipboardData::from_mime(DataKind::Files.mimes()[0], list).ok()?;
-        let names: Vec<String> = read.as_files()?.iter().map(|file| line(&file.name())).collect();
+        let names = read.as_files()?.into_iter().map(|file| line(&format::file_name(&file.name())));
+        let names: Vec<String> = names.collect();
         (!names.is_empty()).then_some(names)
     }
 }

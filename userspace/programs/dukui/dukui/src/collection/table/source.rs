@@ -14,6 +14,7 @@ use crate::controls::menu::MenuArg;
 use crate::drag::PlaceAny;
 use crate::element::{Act, Node};
 use crate::key::ElementKey;
+use crate::reconcile::Retained;
 use crate::text::Text;
 
 use super::super::by_position::Needs;
@@ -28,6 +29,7 @@ use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
 use super::super::state::RowLook;
 use super::super::steady::Pictures;
 use super::super::tree::{Branches, Expansion, Place};
+use super::rows::place_again;
 use super::shared::Shared;
 
 /// A list's source whose rows are the rows of a table.
@@ -84,6 +86,27 @@ impl ListSource for Rows {
 
     fn position_if_arrived(&self, snapshot: &Snapshot, key: &ElementKey) -> Option<usize> {
         self.list.position_if_arrived(snapshot, key)
+    }
+
+    fn goes_on(&self, last: &Snapshot, now: &Snapshot) -> bool {
+        self.list.goes_on(last, now)
+    }
+
+    fn rows_width(&self, room: f64) -> Option<f64> {
+        let widths = self.shared.widths_in(&self.shared.arrange(), room);
+        self.shared.is_wide().then(|| widths.into_iter().flatten().sum())
+    }
+
+    fn moved_across(&self, across: f64, room: f64, rows: &mut [Retained]) {
+        if self.shared.is_wide() && self.shared.move_across(across, room) {
+            for row in rows {
+                place_again(row);
+            }
+        }
+    }
+
+    fn stays_across(&self) -> f64 {
+        self.shared.stays()
     }
 
     fn section_key(&self, snapshot: &Snapshot, section: usize) -> Option<ElementKey> {

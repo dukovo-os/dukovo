@@ -46,6 +46,10 @@ use crate::who::{AppKey, Who};
 /// How long the desktop has to show a chooser that it was told to start.
 const STARTS_WITHIN: Duration = Duration::from_secs(10);
 
+/// How long after a file was shown in its folder an app has no other shown:
+/// each opens a window over the person's work.
+pub(super) const SHOWS_EVERY: Duration = Duration::from_secs(2);
+
 /// How many choosers one app has at the most, or one program outside a
 /// sandbox.
 const CHOOSERS_MAX: usize = 8;
@@ -93,6 +97,9 @@ pub(super) struct Apps {
     pub(super) choosers: BTreeMap<u64, Chooser>,
     /// The number of the last one.
     last: u64,
+    /// What each app had shown in its folder within [`SHOWS_EVERY`], and
+    /// when.
+    shown: BTreeMap<AppKey, (String, Duration)>,
     /// The programs that said they are the desktop. The last of them is.
     desktops: Vec<Asker>,
     /// The other windows that show the files used lately.
@@ -131,6 +138,7 @@ impl Apps {
             tickets: Tickets::default(),
             choosers: BTreeMap::new(),
             last: 0,
+            shown: BTreeMap::new(),
             desktops: Vec::new(),
             followers: Vec::new(),
             trashes: BTreeMap::new(),
@@ -190,6 +198,26 @@ impl Apps {
             true if !copy => Ok(place),
             true => Err(Refused::NotAllowed.into()),
             false => Err(Refused::NotYours.into()),
+        }
+    }
+
+    /// Whether `app`, if it is one, has the file at `place` shown in its
+    /// folder at `tick`, or that was just done.
+    fn may_show(
+        &mut self,
+        app: Option<&AppKey>,
+        place: &str,
+        tick: Duration,
+    ) -> Result<bool, Refused> {
+        let Some(app) = app else { return Ok(true) };
+        self.shown.retain(|_, (_, at)| tick.saturating_sub(*at) < SHOWS_EVERY);
+        match self.shown.get(app) {
+            Some((last, _)) if last == place => Ok(false),
+            Some(_) => Err(Refused::Busy),
+            None => {
+                self.shown.insert(app.clone(), (place.to_owned(), tick));
+                Ok(true)
+            }
         }
     }
 
@@ -570,7 +598,13 @@ impl Service {
         if copy {
             return Err(Refused::NotAllowed.into());
         }
-        self.tell_app(desktop, apps::Answer::Show(place));
+        let app = who.app().map(|app| app.key.clone());
+        // A second press while the window is on its way asks for nothing
+        // more.
+        if self.apps.may_show(app.as_ref(), &place, self.now.tick)? {
+            let app = app.map(|app| app.id);
+            self.tell_app(desktop, apps::Answer::Show { path: place, app });
+        }
         self.tell_app(asker, apps::Answer::Ok);
         Ok(())
     }

@@ -63,7 +63,9 @@ and the person can undo it.
 
 An app may have a file or folder in its hands shown to the person in the folder
 around it. docd has the desktop open Atlas there, and tells the app neither where
-that is nor what else is in it.
+that is nor what else is in it. The desktop does so only while the person works
+in a window of that app, and docd passes on one file within two seconds, so that
+no app covers the person's work with windows.
 
 Files on their way from one program to another, by a drag or the clipboard, go
 by a ticket: a word that nobody can guess, good for one use within 30 seconds

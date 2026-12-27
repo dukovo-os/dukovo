@@ -15,6 +15,7 @@ use super::scale::Extent;
 use super::tests::model;
 use super::widget::Cuts;
 use super::{bar_mark, line_mark, point_mark, sector_mark};
+use crate::Text;
 
 const fn ms(time: u64) -> Duration {
     Duration::from_millis(time)
@@ -122,12 +123,16 @@ fn the_same_data_again_leaves_the_way_as_it_is() {
 #[test]
 fn what_has_nothing_to_go_to_shows_at_once() {
     let line = |items: &[(f64, f64)]| cut(model(line_mark(items, |item| *item)), 10.0);
+    let of = |name: &'static str, high: f64| {
+        cut(model(line_mark(&[(1.0, high)], |item| *item).series(Text::verbatim(name))), 10.0)
+    };
     let gap = [(1.0, 1.0), (2.0, f64::NAN), (3.0, 3.0)];
     let cases = [
         ("one more", line(&[(1.0, 1.0)]), line(&[(1.0, 2.0), (2.0, 3.0)])),
         ("other places", line(&[(1.0, 1.0), (2.0, 2.0)]), line(&[(2.0, 2.0), (3.0, 3.0)])),
         ("a gap", line(&[(1.0, 1.0), (2.0, 2.0), (3.0, 3.0)]), line(&gap)),
         ("another mark", bars([1.0, 2.0], 10.0), line(&[(0.0, 1.0), (1.0, 2.0)])),
+        ("another series", of("Rain", 2.0), of("Snow", 3.0)),
         ("other days", bars([1.0, 2.0], 10.0), {
             cut(model(bar_mark(&[("Wed", 1.0), ("Thu", 5.0)], |day| *day)), 10.0)
         }),

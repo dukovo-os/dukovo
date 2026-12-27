@@ -356,6 +356,7 @@ impl Component for WorkWindow {
             WorkCommand::Close => cx.close_window(),
             WorkCommand::Jobs => self.follow(cx),
             WorkCommand::Tick => self.measure(cx.steady()),
+            WorkCommand::Read => {}
             WorkCommand::Delete(job) => self.delete(job, cx),
             WorkCommand::Confirm(stop) => self.confirmed(stop, cx),
             WorkCommand::Say(job, saying, _) => self.say(job, saying, cx),

@@ -27,6 +27,7 @@ use crate::controls::look::{
 };
 use crate::element::{Act, ElementKind};
 use crate::file::{FileKind, FileRef};
+use crate::format;
 use crate::render::Painter;
 use crate::runtime::{Ask, Mode};
 use crate::text::Text;
@@ -88,7 +89,7 @@ impl Holds {
         Some(if found.is_folder {
             message("only-file")
         } else {
-            message("other-kind").arg("name", name)
+            message("other-kind").arg("name", file.shown_name())
         })
     }
 }
@@ -125,7 +126,7 @@ impl ElementKind for FieldKind {
     }
 
     fn tooltip(&self) -> Option<Text> {
-        self.file.as_ref().map(|file| Text::data(&place(file)))
+        self.file.as_ref().map(place)
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -141,9 +142,10 @@ impl ElementKind for FieldKind {
     }
 }
 
-/// Where `file` is for the person, whole.
-fn place(file: &FileRef) -> String {
-    file.place().to_string_lossy().into_owned()
+/// Where `file` is for the person, whole. A folder's name can deceive as a
+/// file's can.
+fn place(file: &FileRef) -> Text {
+    Text::data(&format::file_name(&file.place().to_string_lossy()))
 }
 
 /// What the last layout made.
@@ -173,8 +175,8 @@ impl FieldWidget {
     /// The name as it shows and is read.
     fn name(&self) -> Text {
         match &self.kind.file {
-            Some(file) if self.is_gone => message("gone").arg("name", file.name()),
-            Some(file) => Text::data(&file.name()),
+            Some(file) if self.is_gone => message("gone").arg("name", file.shown_name()),
+            Some(file) => file.shown_name(),
             None => message(match self.kind.holds {
                 Holds::File(_) => "none",
                 Holds::Folder => "no-folder",
@@ -220,7 +222,10 @@ impl FieldWidget {
             },
             FileCmd::Looked(file, found) => {
                 if self.dropped.take_if(|dropped| dropped == file).is_some() {
-                    match self.kind.holds.refusal_of(file, *found) {
+                    // The app may have taken the field back while the disk
+                    // was asked.
+                    let unavailable = self.kind.unavailable.clone();
+                    match unavailable.or_else(|| self.kind.holds.refusal_of(file, *found)) {
                         Some(why) => self.refuse(cx, why),
                         None => self.take(cx, file.clone()),
                     }
@@ -367,7 +372,7 @@ impl AnyWidget for FieldWidget {
         if self.is_gone {
             node.add_to_description([message("gone-why")]);
         }
-        node.add_to_description(self.kind.file.as_ref().map(|file| Text::data(&place(file))));
+        node.add_to_description(self.kind.file.as_ref().map(place));
         if let Some(why) = &self.refusal {
             node.set_state(State::Invalid);
             node.add_to_description([why.clone()]);

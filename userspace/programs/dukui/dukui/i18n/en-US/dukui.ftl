@@ -1046,6 +1046,8 @@ dukui-notice-restore = Restore Windows
 
 # { $site } is the host of a web address, such as "example.org".
 dukui-link-no-app = No app on this computer opens links to { $site }.
+dukui-link-no-settings = Settings cannot be opened from an app yet.
+dukui-link-no-manual = The manual cannot be opened from an app yet.
 
 # { $name } is the name of a file or a folder, and { $reason } a sentence.
 dukui-show-in-folder-failed = “{ $name }” cannot be shown in its folder. { $reason }
@@ -1191,6 +1193,7 @@ dukui-file-too-large = The file is too large.
 dukui-file-damaged = The disk could not read the file.
 dukui-file-newer = A newer version of the app wrote the file, so this one leaves it as it is.
 dukui-file-failed = The file could not be used.
+dukui-file-busy = Another one was asked for just before. Wait a moment, and try again.
 
 # Files that an administrator saves (section 20.6): why one was not, and why
 # the program that reads a file did not check a text.
@@ -2130,6 +2133,7 @@ dukui-job-speed = { $size } a second
 dukui-job-left = about { $time } left
 dukui-job-join = { $first }, { $rest }
 dukui-job-told-done = Done: { $job }
+dukui-job-told-partly = Not all done: { $job }
 dukui-job-told-failed = Failed: { $job }
 
 # A ruler of time.

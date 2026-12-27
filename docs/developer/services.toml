@@ -30,7 +30,7 @@ used-by = "userspace/programs/sdk/examples/src/reference/windows/choosers.rs"
 what = "A file shown in the folder it is in"
 code = ["Cx::show_in_folder"]
 since = "1.0"
-note = "The app shows only what it holds, and names no path."
+note = "The app shows only what it holds, names no path, and does so only for the person's own press."
 page = "../handbook/src/dukui-files.md"
 used-by = "userspace/programs/sdk/examples/src/guides/files.rs"
 

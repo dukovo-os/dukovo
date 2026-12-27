@@ -114,7 +114,12 @@ the file chosen there. A folder is shown the same way, in the folder around it.
 {{#include ../../../userspace/programs/sdk/examples/src/guides/files.rs:show}}
 ```
 
-An app in a sandbox can show what the person handed to it and nothing else. It
+Atlas opens over the person's work, so only the person has it opened: a press,
+a key or a menu shows the file, while a timer's command or an AI client's does
+nothing.
+
+An app in a sandbox can show what the person handed to it and nothing else, one
+file at a time and only while the person works in the app. It
 learns neither where that is nor what lies beside it. A file that the app keeps
 for itself is in no folder of the person's: a note at the foot of the window
 then says that it cannot be shown. In a test, `shown_in_folders()` gives what

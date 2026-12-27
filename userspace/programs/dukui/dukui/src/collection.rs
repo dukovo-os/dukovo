@@ -51,6 +51,7 @@ mod steady;
 mod table;
 mod tree;
 mod visible;
+mod wide;
 mod widget;
 
 #[cfg(all(test, feature = "testing"))]
@@ -87,6 +88,8 @@ mod steady_tests;
 mod tests;
 #[cfg(all(test, feature = "testing"))]
 mod views_tests;
+#[cfg(all(test, feature = "testing"))]
+mod wide_tests;
 
 pub use browser::{BrowserColumn, ColumnBrowser, browser_column, column_browser};
 pub use by_position::{PagedList, PagedTable, paged_list, paged_table};

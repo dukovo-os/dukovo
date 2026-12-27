@@ -50,7 +50,7 @@ pub const CASE: Case = Case {
     media: Media::Usb,
     cmdline: "lockdep",
     cpus: 2,
-    memory: "1G",
+    memory: "1536M",
     reboot: true,
     image: TestImage::Plain,
     cpu_model: None,

@@ -170,11 +170,18 @@ thread_local! {
 struct Copies {
     states: [JobState; 2],
     more: bool,
+    /// Whether it hears of the arrows.
+    follows: bool,
 }
 
 fn copies() -> TestApp {
+    copies_that(false)
+}
+
+/// The two copies in a list that `follows` the arrows.
+fn copies_that(follows: bool) -> TestApp {
     let states = [JobState::Running, JobState::Waiting];
-    let mut app = TestApp::showing(Copies { states, more: false });
+    let mut app = TestApp::showing(Copies { states, more: false, follows });
     app.settle();
     app
 }
@@ -188,6 +195,7 @@ impl Component for Copies {
             let job = job.state(state).fraction(0.3).stop(CopyCommand::Stop);
             let job = job.go_on(CopyCommand::GoOn).retry(CopyCommand::Step);
             let job = job.on_delete(CopyCommand::AskToStop);
+            let job = if self.follows { job.on_arrows(CopyCommand::Show) } else { job };
             let job = match state {
                 JobState::Waiting => {
                     job.status(Text::verbatim("Waits for the one above")).button(CopyCommand::First)
@@ -236,6 +244,18 @@ fn the_arrows_go_from_job_to_job_and_space_and_delete_act_on_the_one_reached() {
 }
 
 #[test]
+fn an_app_hears_that_the_arrows_were_used_and_they_go_on() {
+    let mut app = copies_that(true);
+    app.press("Down");
+    assert!(app.find(Role::Group, "Copying b.iso").has_focus());
+    assert_eq!(sent(), [CopyCommand::Show]);
+    app.press("Tab");
+    app.press("Up");
+    assert!(app.find(Role::Group, "Copying a.iso").has_focus());
+    assert_eq!(sent(), [CopyCommand::Show, CopyCommand::Show], "from a button too");
+}
+
+#[test]
 fn delete_is_the_job_s_also_from_one_of_its_buttons() {
     let mut app = copies();
     app.press("Tab");
@@ -257,12 +277,12 @@ fn a_job_s_own_words_stand_for_the_kit_s_and_its_own_button_acts() {
 }
 
 #[test]
-fn work_done_but_for_a_part_can_be_tried_again_and_is_heard_as_done() {
+fn work_done_but_for_a_part_can_be_tried_again_and_is_heard_as_that() {
     let mut app = copies();
     app.run(CopyCommand::Fail);
     app.expect(Role::Button, "Step");
     app.expect_none(Role::ProgressBar, "never");
-    assert_eq!(said(&mut app).last().expect("the end").0, "Done: Copying a.iso");
+    assert_eq!(said(&mut app).last().expect("the end").0, "Not all done: Copying a.iso");
 }
 
 #[test]

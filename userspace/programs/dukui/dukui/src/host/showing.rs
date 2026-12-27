@@ -67,7 +67,7 @@ impl WindowHost {
     fn say_not_shown<P: Platform>(&self, app: &mut Common<P>, file: &FileRef, why: &NotDone) {
         log::info(format_args!("a file is not shown in its folder: {why}"));
         let text = Text::message("dukui-show-in-folder-failed")
-            .arg("name", file.name())
+            .arg("name", file.shown_name())
             .arg("reason", why.reason());
         app.runtime.show_note(self.root, text);
     }

@@ -98,7 +98,8 @@ impl ListWidget {
         let moved =
             self.coasting.scrolled(self.offset, self.limit, delta, scroll, stretches, snapped);
         self.offset = moved.offset;
-        if !moved.handled {
+        let across = self.scrolled_across(cx, scroll.delta().x);
+        if !moved.handled && !across {
             // At its end, the wheel goes to the scroll around the list.
             return Handled::No;
         }
@@ -127,7 +128,11 @@ impl ListWidget {
             Key::Named(Named::Down) => Some(Step::On(1)),
             Key::Named(Named::PageUp) => Some(Step::Back(page)),
             Key::Named(Named::PageDown) => Some(Step::On(page)),
-            Key::Named(Named::Home) => Some(Step::First),
+            Key::Named(Named::Home) => {
+                // The first row is read from its start.
+                self.push_across(cx, f64::NEG_INFINITY);
+                Some(Step::First)
+            }
             Key::Named(Named::End) => Some(Step::Last),
             _ => None,
         };
@@ -161,10 +166,13 @@ impl ListWidget {
                 }
                 _ => Handled::No,
             },
-            Key::Named(Named::Left | Named::Right) if self.source.tree().is_some() => {
-                self.branch_key(cx, key)
+            Key::Named(Named::Left | Named::Right) => {
+                let handled = match self.source.tree() {
+                    Some(_) => self.branch_key(cx, key),
+                    None => self.fold_key(cx, key),
+                };
+                if handled == Handled::Yes { handled } else { self.across_key(cx, key) }
             }
-            Key::Named(Named::Left | Named::Right) => self.fold_key(cx, key),
             // The number pad's `*` types it, as does Shift+8.
             Key::Character(star)
                 if star == "*" && self.source.tree().is_some() && !held.control =>

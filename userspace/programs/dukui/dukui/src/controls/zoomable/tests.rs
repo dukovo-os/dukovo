@@ -282,6 +282,66 @@ fn a_view_is_held_to_its_edges_and_its_range() {
 }
 
 #[test]
+fn a_view_of_any_numbers_shows_and_can_be_left() {
+    let far = f64::MAX;
+    for (scale, offset, shows) in [
+        (0.0, 0.0, "100%"),
+        (-3.0, 7.0, "100%"),
+        (far, far, "800%"),
+        (f64::NAN, f64::NAN, "100%"),
+        (f64::INFINITY, f64::NEG_INFINITY, "100%"),
+    ] {
+        let view = Transform { offset: Vector::new(offset, offset), scale, rotation: 0.0 };
+        let mut app = shown(Viewer { view, ..Viewer::default() });
+        assert_eq!(zoom(&mut app), shows, "of {scale}");
+        let [x, y, width, height] = squares(&mut app);
+        assert!(x <= 0 && y <= 0 && x + width >= 400 && y + height >= 300, "of {scale}");
+        app.find(Role::Group, "Picture").perform(Action::Focus);
+        app.press("Ctrl+= Ctrl+- Ctrl+0");
+        assert_eq!(zoom(&mut app), "100%", "of {scale}");
+        assert_eq!(squares(&mut app), [0, 0, 400, 300]);
+    }
+}
+
+#[test]
+fn no_empty_space_shows_beside_it_when_its_room_changes() {
+    let offset = Vector::new(-200.0, -150.0);
+    let mut app = shown(Viewer {
+        view: Transform { offset, scale: 2.0, rotation: 0.0 },
+        ..Viewer::default()
+    });
+    assert_eq!(squares(&mut app), [-400, -300, 800, 600]);
+    app.resize(200, 150);
+    assert_eq!(squares(&mut app), [-200, -150, 400, 300], "its corner stays in the corner");
+    app.drag_by((100.0, 75.0), Vector::new(20.0, 0.0));
+    assert_eq!(squares(&mut app), [-180, -150, 400, 300], "and it moves from where it shows");
+    app.resize(400, 300);
+    let [x, y, ..] = squares(&mut app);
+    assert!(x <= 0 && y <= 0, "{x}, {y}");
+}
+
+#[test]
+fn a_thousand_steps_leave_it_where_it_was() {
+    let mut view = View {
+        at: Transform::default(),
+        frame: Size::new(400.0, 300.0),
+        content: Size::new(400.0, 300.0),
+        range: (1.0, 8.0),
+    };
+    for step in 0..1_000 {
+        let point = Point::new(f64::from(step % 400), f64::from(step % 300));
+        view.at = view.sized(view.at.scale * if step % 5 < 3 { 1.3 } else { 0.7 }, point);
+        let held = view.held(view.at);
+        assert_eq!(held, view.at);
+    }
+    view.at = view.sized(8.0, view.middle());
+    assert_eq!(view.at.scale, 8.0);
+    assert!(view.is_closest());
+    view.at = view.sized(1.0, view.middle());
+    assert_eq!(view.at, Transform::default());
+}
+
+#[test]
 fn a_standard_command_that_would_change_nothing_says_why() {
     let view = View {
         at: Transform::default(),

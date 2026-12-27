@@ -1242,7 +1242,7 @@ mod tests {
         s.fake.put("still-full", "");
         let error = s.start(&s.asked()).err().unwrap();
         assert!(error.message.contains("disk is full"), "{error}");
-        assert!(error.hint.unwrap().contains("gives back 5 kB"));
+        assert!(error.hint.unwrap().contains("gives back 5 KB"));
         assert!(stopped_for_room(&s.files).is_some());
         fs::remove_file(s.folder.path().join("still-full")).unwrap();
         s.start(&s.asked()).expect("it goes on once there is room");

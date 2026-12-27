@@ -216,7 +216,9 @@ says, and `.below(..)` holds what folds out, such as a small chart of
 `pace.speeds()`. A job that did all but a part of its work is
 `JobState::Partly`. In a `job_list`, the arrows go from job to job, Space
 pauses one or has it go on, and Delete sends what `.on_delete(..)` was given,
-which asks before it throws work away.
+which asks before it throws work away. What `.on_arrows(..)` was given tells
+that the person goes through the list, for a window that closes by itself
+once the work is done.
 
 ## A ruler of time
 

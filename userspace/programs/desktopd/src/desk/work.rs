@@ -27,6 +27,7 @@ use super::{Desk, DeskCommand, Follows};
 use crate::files::recent::RecentFiles;
 use crate::files::work::Watch;
 use crate::files::{ATLAS, room};
+use crate::log;
 use crate::notes::{Notes, NotesCommand};
 
 /// What reaches the desk of the work on files.
@@ -130,6 +131,16 @@ impl Desk {
         self.list.windows.iter().any(|window| window.active() && is_atlas(window))
     }
 
+    /// Whether the person works in a window of the confined app with the ID
+    /// `app`.
+    fn is_in_front(&self, app: &str) -> bool {
+        let is_its = |window: &ShellWindow| {
+            let launcher = window.launcher.as_deref().and_then(|id| id.split_once('/'));
+            launcher.map_or(&*window.program, |(bundle, _)| bundle) == app
+        };
+        self.list.windows.iter().any(|window| window.active() && is_its(window))
+    }
+
     /// None if the home folder's path is no text, as docd does not work
     /// there either.
     fn file_places(&self) -> Option<Places> {
@@ -201,8 +212,13 @@ impl Desk {
                     DeskCommand::Work(WorkCommand::Started(start, done))
                 });
             }
-            WorkCommand::Starts(Starts::Show(path)) => {
-                if let Some(atlas) = WorkCommand::atlas(&Does::OpenItsFolder, &[path]) {
+            WorkCommand::Starts(Starts::Show { path, app }) => {
+                if let Some(app) = app.filter(|app| !self.is_in_front(app)) {
+                    log::say(&format!(
+                        "{app} asks for a file to be shown in its folder while the person works \
+                         elsewhere: it is not"
+                    ));
+                } else if let Some(atlas) = WorkCommand::atlas(&Does::OpenItsFolder, &[path]) {
                     self.work_command(atlas, cx);
                 }
             }

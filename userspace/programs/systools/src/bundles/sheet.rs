@@ -65,9 +65,9 @@ pub fn shown(text: &str, max: usize) -> String {
     out
 }
 
-/// A size as people read it: bytes, kB, MB or GB, by thousands.
+/// A size as people read it: bytes, KB, MB or GB, by thousands.
 pub fn size(bytes: u64) -> String {
-    const UNITS: [&str; 3] = ["kB", "MB", "GB"];
+    const UNITS: [&str; 3] = ["KB", "MB", "GB"];
     if bytes < 1000 {
         return format!("{bytes} bytes");
     }
@@ -845,7 +845,7 @@ mod tests {
             "  org.example.notes, by Example, Inc.\n",
             &format!("  Signed by key {}\n", key.encoded()),
             "  Warning: this computer does not know this key.",
-            "  3 files, 12.3 kB\n",
+            "  3 files, 12.3 KB\n",
             "    Connect to the internet and to services on this computer (at install)\n",
             "      In its words: \"To sync.\"\n",
             "    Accept connections on these ports: 8080 (at install, optional)\n",
@@ -1247,7 +1247,7 @@ mod tests {
     #[test]
     fn sizes_and_shown_text() {
         assert_eq!(size(999), "999 bytes");
-        assert_eq!(size(1000), "1.0 kB");
+        assert_eq!(size(1000), "1.0 KB");
         assert_eq!(size(2_500_000), "2.5 MB");
         assert_eq!(size(7_000_000_000_000), "7000.0 GB");
         assert_eq!(shown("a\tb\u{7}c", 10), "a b c");

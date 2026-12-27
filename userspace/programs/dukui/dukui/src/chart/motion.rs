@@ -147,7 +147,8 @@ fn can_move(from: &Cuts, to: &Cuts) -> bool {
         && slices.into_iter().all(|(from, to)| from.name == to.name && from.level == to.level)
         && from.drawn.len() == to.drawn.len()
         && series.zip(from.drawn.iter().zip(&to.drawn)).all(|((one, other), (from, to))| {
-            one.shape == other.shape && one.on_end == other.on_end && has_pairs(one.shape, from, to)
+            (one.shape, &one.name, one.on_end) == (other.shape, &other.name, other.on_end)
+                && has_pairs(one.shape, from, to)
         })
 }
 

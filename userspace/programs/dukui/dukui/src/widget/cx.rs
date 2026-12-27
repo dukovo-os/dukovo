@@ -829,9 +829,23 @@ impl PaintCx<'_> {
         selected: bool,
         painter: &mut Painter<'_>,
     ) {
+        let place = self.children[index].place;
+        self.repeat_part_of_item(index, selected, place, painter);
+    }
+
+    /// Paints of child `index` what lies in `part` of the window, as
+    /// [`PaintCx::repeat_child_of_item`] paints all of it.
+    pub(crate) fn repeat_part_of_item(
+        &self,
+        index: usize,
+        selected: bool,
+        part: Rect,
+        painter: &mut Painter<'_>,
+    ) {
         let child = &self.children[index];
         if child.laid.placed {
-            paint_or_repeat(self.walk, child, painter, self.inherited.on_item(selected));
+            let inherited = self.inherited.on_item(selected);
+            paint_or_repeat(self.walk, (child, part), painter, inherited);
         }
     }
 }

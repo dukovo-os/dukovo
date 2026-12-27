@@ -25,8 +25,14 @@ pub enum Starts {
     App(Start),
     /// The chooser with this number.
     Chooser(u64),
-    /// Atlas, with what is at this path chosen in the folder around it.
-    Show(String),
+    /// Atlas, with a file or a folder chosen in the folder around it.
+    Show {
+        /// Its real path.
+        path: String,
+        /// The ID of the confined app that asks, if one does: nothing is
+        /// shown but while the person works in it.
+        app: Option<String>,
+    },
     /// Nothing: the list of [`Docd::recent`] is another than before.
     Recents,
 }

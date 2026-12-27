@@ -11,7 +11,9 @@
 
 use std::borrow::Cow;
 
-use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory};
+use icu_properties::props::{
+    DefaultIgnorableCodePoint, Emoji, GeneralCategory, UnifiedIdeograph,
+};
 use icu_properties::{CodePointMapData, CodePointSetData};
 
 use super::number::size_of;
@@ -61,18 +63,24 @@ fn is_odd(letter: char) -> bool {
 }
 
 /// Whether the character `at` is one that other characters there need: a
-/// joiner between two that are no ASCII, the form of an emoji after one, or
-/// the letters of a flag.
+/// joiner between two that are no ASCII, the form of an emoji or of a Chinese
+/// character after one, or the letters of a flag.
 fn joins(letters: &[char], at: usize) -> bool {
     let wide = |at: Option<usize>| {
         at.and_then(|at| letters.get(at)).is_some_and(|letter| !letter.is_ascii())
     };
+    let before = at.checked_sub(1).map(|before| letters[before]);
     match letters[at] {
         '\u{200c}' | '\u{200d}' => wide(at.checked_sub(1)) && wide(Some(at + 1)),
-        // "©️" and "1️⃣" have it after a character that is no emoji alone.
-        '\u{fe0e}' | '\u{fe0f}' => at
-            .checked_sub(1)
-            .is_some_and(|before| !is_odd(letters[before]) && letters[before] != ' '),
+        // After a letter it would show nothing, and one name could stand for
+        // two files. A digit counts as an emoji for the sake of "1️⃣".
+        '\u{fe0e}' | '\u{fe0f}' => before.is_some_and(|before| {
+            let is_key = letters.get(at + 1) == Some(&'\u{20e3}');
+            CodePointSetData::new::<Emoji>().contains(before) && (!before.is_ascii() || is_key)
+        }),
+        // Names of people and places in Japan are written with them.
+        '\u{e0100}'..='\u{e01ef}' => before
+            .is_some_and(|before| CodePointSetData::new::<UnifiedIdeograph>().contains(before)),
         '\u{e0020}'..='\u{e007f}' => {
             let start = letters[..at]
                 .iter()
@@ -153,7 +161,8 @@ mod tests {
         assert_eq!(file_name("two\nlines\tand a tab"), "two□lines□and a tab");
         assert_eq!(file_name("in\u{200b}visible\u{2800}"), "in□visible□");
         assert_eq!(file_name("a\u{200d}b"), "a□b", "there is nothing to join");
-        assert_eq!(file_name("\u{feff}a\u{fe0f}"), "□a\u{fe0f}");
+        assert_eq!(file_name("\u{feff}a\u{fe0f}"), "□a□");
+        assert_eq!(file_name("1\u{fe0f}.txt é\u{e0100}"), "1□.txt é□");
         assert_eq!(file_name("\u{e0061}"), "□", "a letter of a flag without the flag");
     }
 
@@ -163,6 +172,9 @@ mod tests {
             "plain name (1).txt",
             "Müller – Straße.odt",
             "夏の写真.jpg",
+            // The town of Katsuragi, with the form of its first letter.
+            "葛\u{e0100}城市.txt",
+            "❤\u{fe0f} ©\u{fe0f}.txt",
             "ملف عربي.txt",
             // Persian, with a joiner that keeps two letters apart.
             "می\u{200c}خواهم.txt",

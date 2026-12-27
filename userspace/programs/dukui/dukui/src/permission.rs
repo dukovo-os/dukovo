@@ -4,8 +4,9 @@
 //! The things a person grants an app one by one, such as the camera
 //! (section 20.4 of the design): their state, which
 //! [`system::permission`](crate::system::permission) reads,
-//! [`Cx::request_permission`](crate::Cx::request_permission), and the
-//! Settings pages `cx.open_settings` opens.
+//! [`Cx::request_permission`](crate::Cx::request_permission), and the pages
+//! of Settings and of the manual that `cx.open_settings` and
+//! `cx.open_manual` open (`pages.rs`).
 //!
 //! The question is the system's to ask, so an app cannot fake one. A
 //! request carries the app's reason, which the system shows under its own
@@ -30,7 +31,11 @@ use crate::ids::Address;
 use crate::runtime::Runtime;
 #[cfg(feature = "testing")]
 use crate::system_event::SystemEvent;
-use crate::{Component, Cx, Model, ModelCx, Text, log};
+use crate::{Component, Cx, Model, ModelCx, Text, Url, log};
+
+mod pages;
+
+pub(crate) use pages::unopened;
 
 /// How many requests wait behind the one the person is asked, far past any
 /// app's: one past it is answered with the present state.
@@ -211,6 +216,14 @@ pub struct ReasonedRequest {
 pub enum SettingsPage {
     /// What the app has been granted, at the app's own page.
     Permissions,
+    /// The page that Settings lists by this name: `apps/documents`.
+    Named(&'static str),
+}
+
+impl From<&'static str> for SettingsPage {
+    fn from(name: &'static str) -> SettingsPage {
+        SettingsPage::Named(name)
+    }
 }
 
 /// What knows the state of each permission and asks the person for one.
@@ -264,6 +277,8 @@ pub(crate) fn hold(kind: PermissionKind, state: PermissionState) -> bool {
 pub(crate) enum PermissionCall {
     Request(PermissionAsk),
     Settings(SettingsPage),
+    /// The page of the manual with this name.
+    Manual(String),
 }
 
 /// A request that waits for its answer: who gets it, and how to make it.
@@ -334,12 +349,20 @@ impl Runtime {
         match call {
             PermissionCall::Request(ask) => self.permission_asked(ask),
             PermissionCall::Settings(page) => {
-                log::info(format_args!(
-                    "Settings is not opened at {page:?}: there is no Settings program yet"
-                ));
                 #[cfg(feature = "testing")]
                 self.permissions.opened.push(page);
+                self.open_page(pages::of_settings(page), &format!("{page:?}"));
             }
+            PermissionCall::Manual(page) => self.open_page(pages::of_manual(&page), &page),
+        }
+    }
+
+    /// Opens the page at `address` as a link that the person follows;
+    /// without one, `page` names none.
+    fn open_page(&mut self, address: Option<Url>, page: &str) {
+        match address {
+            Some(address) => self.open_for_control(address),
+            None => log::bug(format_args!("{page:?} is no page's name, and opens none")),
         }
     }
 
@@ -509,10 +532,32 @@ macro_rules! permission_calls {
                 self.core.permission_calls.push(PermissionCall::Request(ask));
             }
 
-            /// Opens Settings at `page`, once the batch is done: the person
-            /// changes their mind there about what they refused.
-            pub fn open_settings(&mut self, page: SettingsPage) {
-                self.core.permission_calls.push(PermissionCall::Settings(page));
+            /// Opens Settings at `page`, once the batch is done:
+            /// [`SettingsPage::Permissions`], where the person changes their
+            /// mind about what they refused, or a page by the name that
+            /// Settings lists it by, `"apps/documents"`.
+            ///
+            /// It opens as a link does, by the system, so an app in a bundle
+            /// may ask for it as well. In a client's or a page's chain
+            /// nothing opens.
+            pub fn open_settings(&mut self, page: impl Into<SettingsPage>) {
+                if self.core.chain.is_outside() {
+                    self.core.chain.note_unopened("settings");
+                } else {
+                    self.core.permission_calls.push(PermissionCall::Settings(page.into()));
+                }
+            }
+
+            /// Opens the page `page` of the manual, once the batch is done.
+            /// It is named as the manual names it, with its section:
+            /// `"service.toml(5)"`. It opens as
+            /// [`open_settings`](Self::open_settings) does.
+            pub fn open_manual(&mut self, page: impl Into<String>) {
+                if self.core.chain.is_outside() {
+                    self.core.chain.note_unopened("manual");
+                } else {
+                    self.core.permission_calls.push(PermissionCall::Manual(page.into()));
+                }
             }
         }
     };

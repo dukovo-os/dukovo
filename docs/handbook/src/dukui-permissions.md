@@ -50,6 +50,22 @@ person's answer begins a new chain of commands.
 A request made in a chain that a client or a web page began asks nothing:
 the command runs at once with the present state.
 
+## Pages of Settings and of the manual
+
+`cx.open_settings(SettingsPage::Permissions)` opens Settings where the person
+changes their mind. It takes the name of another page too, as Settings lists
+it, and `cx.open_manual` opens a page of the manual:
+
+```rust
+cx.open_settings("apps/documents");
+cx.open_manual("service.toml(5)");
+```
+
+The system opens the page, as it opens a link, so your app needs no right to
+start a program. Where nothing opens it, the window says so. In a chain that a
+client or a web page began, no page opens. In a test, `opened_settings()` and
+`opened_links()` tell what was asked for.
+
 ## Outside a test
 
 `dukovo preview` shows the question as a card, and you pick the answer.

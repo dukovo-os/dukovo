@@ -118,6 +118,27 @@ The selection is a `Ranges`: all of ten million rows are one range. `.last_first
 last position on top. To go to a time, ask where the rows come from for the position of the
 nearest row and call `cx.reveal(name, position)` with it, as a `u64`.
 
+## Rows wider than the view
+
+A long line of a log, or a table of many columns, has no room in a small window. `.wide()` on a
+`list`, a `table`, a `paged_list` or a `paged_table` gives each row the width it needs, and the
+rows scroll sideways as one:
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui-gallery/src/pages/lists.rs:wide}}
+```
+
+- The wheel with Shift, a touchpad, the bar below and the Left and Right keys scroll the rows
+  sideways. Left and Right with Ctrl go to their start and their end.
+- The first column of a table stays in view, so each row keeps its name.
+- `cx.reveal(name, key)` and the focus bring a cell into view in both directions.
+- Of a log, give each line as `text(line).mono().single_line()`. Only the letters in view are
+  drawn, so a line may be long. `.keep_direction()` on the list has the lines start at the left
+  in every language.
+- The rows are as wide as the widest that was in view so far, as a list measures no row that
+  nobody saw.
+- In a tree Left and Right close and open an item, so there the other ways scroll.
+
 ## Rows from a thread
 
 A folder of a hundred thousand files, or the programs that run, come from a thread that keeps

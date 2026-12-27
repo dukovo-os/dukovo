@@ -9,6 +9,7 @@ use super::choosing::{copied, place};
 use super::{Help, app, lines, node};
 use crate::access::Role;
 use crate::layout::Vector;
+use crate::testing::Modifiers;
 
 /// A table of `columns` columns that is wider than any page, each named by
 /// its number.
@@ -32,6 +33,10 @@ fn a_table_wider_than_the_page_scrolls_in_its_frame_by_wheel_and_keys() {
     app.press("Tab");
     app.press("Left");
     app.press("Left");
+    assert_eq!(x(&mut app, 0), first);
+    app.turn_wheel(Role::ColumnHeader, "Column 1 of the table", 1.0, Modifiers::SHIFT);
+    assert!(x(&mut app, 0) < first, "Shift turns the wheel sideways");
+    app.turn_wheel(Role::ColumnHeader, "Column 1 of the table", -1.0, Modifiers::SHIFT);
     assert_eq!(x(&mut app, 0), first);
     assert_eq!(place(&mut app, Role::Document, "Help"), page, "the page is no wider");
 }

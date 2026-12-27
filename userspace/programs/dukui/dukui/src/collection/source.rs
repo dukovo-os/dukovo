@@ -25,6 +25,7 @@ use crate::controls::menu::MenuArg;
 use crate::drag::PlaceAny;
 use crate::element::{Act, Element, Node};
 use crate::key::ElementKey;
+use crate::reconcile::Retained;
 use crate::{Keys, Text};
 
 use super::by_position::Needs;
@@ -170,6 +171,27 @@ pub(crate) trait ListSource {
     fn position_since(&self, snapshot: &Snapshot, key: &ElementKey, was: usize) -> Option<usize> {
         let _ = was;
         self.position(snapshot, key)
+    }
+
+    /// How wide the rows of a list that scrolls sideways (`wide.rs`) are in a
+    /// view with `room` across, where that is known without measuring one:
+    /// a table's columns say it.
+    fn rows_width(&self, room: f64) -> Option<f64> {
+        let _ = room;
+        None
+    }
+
+    /// Tells `rows`, the nodes of the rows described, that they are moved
+    /// sideways by `across` in a view `room` wide, for the part of each that
+    /// stays where it is.
+    fn moved_across(&self, across: f64, room: f64, rows: &mut [Retained]) {
+        let _ = (across, room, rows);
+    }
+
+    /// How much of the view the part takes that stays while the rows move
+    /// sideways, from the side that reading starts at.
+    fn stays_across(&self) -> f64 {
+        0.0
     }
 
     /// Whether the items of `now` are those of `last` with some more or

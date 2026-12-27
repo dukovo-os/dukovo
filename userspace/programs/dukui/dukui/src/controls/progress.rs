@@ -5,12 +5,12 @@
 //! that fills as work is done, a bar that sweeps while the end is not
 //! known, and a small ring for a row or a button (section 12).
 //!
-//! A busy bar's shine is a motion for the render thread
-//! (`AnyWidget::loops`), meant to run when the person reduces motion too,
-//! since it shows that work is going on. Nothing moves it yet
-//! (docs/deferred.md), so it is drawn at the start of its round, which is
-//! also what a golden image shows. A ring turns by the window's clock, a
-//! step at a time, and stands for a person who has less motion.
+//! A busy bar's shine and a ring move by the window's clock, a step at a
+//! time, and stand at the start of their round until it first reaches them,
+//! as a golden image shows them. The shine goes on for a person who has less
+//! motion, since it shows that work is going on, and a ring stands. The
+//! shine is a motion for the render thread too (`AnyWidget::loops`), which
+//! moves none of them so far (docs/deferred.md).
 
 use std::any::Any;
 use std::rc::Rc;
@@ -41,6 +41,9 @@ const RING: f64 = 16.0;
 
 /// How long a round of a busy bar's sweep takes.
 const SWEEP: Duration = Duration::from_millis(1400);
+
+/// How long the shine stays where it is before it is drawn farther on.
+const SWEEP_STEP: Duration = Duration::from_millis(33);
 
 /// How many steps a turn has that [`Turning`] draws, and how long each shows.
 const STEPS: u32 = 12;
@@ -107,7 +110,8 @@ impl ElementKind for Bar {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(BarWidget { bar: self.clone(), turning: None, is_still: false })
+        let bar = self.clone();
+        Box::new(BarWidget { bar, turning: None, sweeping: None, is_still: false })
     }
 }
 
@@ -117,6 +121,8 @@ struct BarWidget {
     /// How far a ring has turned; none until the window's clock first
     /// reached it.
     turning: Option<Turning>,
+    /// How far a busy bar's shine has swept; none as for `turning`.
+    sweeping: Option<Sweeping>,
     /// Whether the person has less motion, for whom the ring stands.
     is_still: bool,
 }
@@ -162,7 +168,7 @@ impl AnyWidget for BarWidget {
             }
             Shows::Busy => {
                 paint_track(cx, painter, bounds);
-                let sweep = Bar::sweep(bounds);
+                let sweep = Bar::sweep(bounds, self.sweeping.map_or(0.0, Sweeping::part));
                 painter.clip(&inside(cx, bounds), |painter| paint_shine(cx, painter, sweep));
             }
         }
@@ -170,12 +176,12 @@ impl AnyWidget for BarWidget {
 
     fn loops(&self, bounds: Rect) -> Vec<Loop> {
         match self.bar.0 {
-            // A ring turns by the window's clock.
+            // A ring turns by the window's clock alone.
             Shows::Fraction(..) | Shows::Ring => Vec::new(),
             Shows::Busy => vec![Loop {
-                part: Bar::sweep(bounds),
+                part: Bar::sweep(bounds, 0.0),
                 property: Property::X,
-                from: bounds.left() - Bar::sweep(bounds).width(),
+                from: bounds.left() - Bar::sweep(bounds, 0.0).width(),
                 to: bounds.right(),
                 period: SWEEP,
                 while_reduced: true,
@@ -184,15 +190,24 @@ impl AnyWidget for BarWidget {
     }
 
     fn wants_window(&self) -> bool {
-        self.bar.0 == Shows::Ring
+        matches!(self.bar.0, Shows::Ring | Shows::Busy)
     }
 
     fn due(&self) -> Option<Duration> {
-        let turns = self.bar.0 == Shows::Ring && !self.is_still;
-        turns.then(|| self.turning.map_or(Duration::ZERO, Turning::due))
+        match self.bar.0 {
+            Shows::Busy => Some(self.sweeping.map_or(Duration::ZERO, Sweeping::due)),
+            Shows::Ring if !self.is_still => {
+                Some(self.turning.map_or(Duration::ZERO, Turning::due))
+            }
+            Shows::Ring | Shows::Fraction(..) => None,
+        }
     }
 
     fn tick(&mut self, now: Duration) -> bool {
+        if self.bar.0 == Shows::Busy {
+            let begun = self.sweeping.map_or(now, |sweeping| sweeping.begun);
+            return self.sweeping.replace(Sweeping { begun, now }).is_some();
+        }
         let has_begun = self.turning.is_some();
         self.turning.get_or_insert_with(|| Turning::from(now)).tick(now);
         has_begun
@@ -212,14 +227,38 @@ impl AnyWidget for BarWidget {
 }
 
 impl Bar {
-    /// The shine of a busy bar at the start of its round: 28 percent of the
-    /// bar, from 30 percent of it.
-    fn sweep(bounds: Rect) -> Rect {
+    /// The shine of a busy bar that is `part` of its round on: 28 percent of
+    /// the bar, from 30 percent of it at the start, which goes out at one end
+    /// and comes in at the other.
+    fn sweep(bounds: Rect, part: f64) -> Rect {
         let width = (bounds.width() * 0.28).round();
+        let round = bounds.width() + width;
+        let left = (bounds.width() * 0.3 + width + part * round) % round - width;
         Rect::new(
-            Point::new(bounds.left() + (bounds.width() * 0.3).round(), bounds.top() + 1.0),
+            Point::new(bounds.left() + left.round(), bounds.top() + 1.0),
             Size::new(width, bounds.height() - 2.0),
         )
+    }
+}
+
+/// How far a busy bar's shine has swept.
+#[derive(Clone, Copy, Debug)]
+struct Sweeping {
+    /// When the window's clock first reached the bar.
+    begun: Duration,
+    /// When the shine was last moved.
+    now: Duration,
+}
+
+impl Sweeping {
+    /// The part of its round that the shine is on.
+    fn part(self) -> f64 {
+        let on = self.now.saturating_sub(self.begun).as_secs_f64();
+        on % SWEEP.as_secs_f64() / SWEEP.as_secs_f64()
+    }
+
+    fn due(self) -> Duration {
+        self.now.saturating_add(SWEEP_STEP)
     }
 }
 

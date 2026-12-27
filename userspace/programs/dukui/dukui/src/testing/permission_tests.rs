@@ -88,6 +88,8 @@ enum Scan {
     /// Sends the item's photo, asking for the camera on the way.
     SendItem(u32),
     Settings,
+    /// Opens a page of Settings and one of the manual.
+    Pages,
     Answered(PermissionState),
     Listened(PermissionState),
 }
@@ -99,6 +101,7 @@ impl Commands for Scan {
             Scan::Listen => "scan.listen",
             Scan::SendItem(_) => "scan.send-item",
             Scan::Settings => "scan.settings",
+            Scan::Pages => "scan.pages",
             Scan::Answered(_) => "scan.answered",
             Scan::Listened(_) => "scan.listened",
         }
@@ -143,6 +146,10 @@ impl Component for Scanner {
                 cx.request_permission(camera(), Scan::Answered);
             }
             Scan::Settings => cx.open_settings(SettingsPage::Permissions),
+            Scan::Pages => {
+                cx.open_settings("apps/documents");
+                cx.open_manual("service.toml(5)");
+            }
             Scan::Answered(state) => note("camera", state, &cx.origin().clone()),
             Scan::Listened(state) => note("microphone", state, &cx.origin().clone()),
         }
@@ -289,6 +296,23 @@ fn settings_is_asked_for_at_the_page_named() {
     assert!(test.opened_settings().is_empty());
     test.click(Role::Button, "scan.settings");
     assert_eq!(test.opened_settings(), [SettingsPage::Permissions]);
+    let opened = test.opened_links();
+    let opened: Vec<_> = opened.iter().map(|link| link.url().as_str()).collect();
+    assert_eq!(opened, ["settings://permissions"]);
+}
+
+#[test]
+fn a_page_of_settings_and_one_of_the_manual_open_as_links_do_but_not_for_a_client() {
+    let mut test = scanner();
+    test.run(Scan::Pages);
+    let pages = |test: &mut TestApp| -> Vec<String> {
+        test.opened_links().iter().map(|link| link.url().as_str().to_owned()).collect()
+    };
+    let both = ["settings://apps/documents", "manual://5/service.toml"];
+    assert_eq!(pages(&mut test), both);
+    test.send_as(Scan::Pages, Origin::client("Terminal"));
+    test.settle();
+    assert_eq!(pages(&mut test), both, "a client opens none");
 }
 
 #[test]

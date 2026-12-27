@@ -125,6 +125,7 @@ use dukui_render::geometry;
 use dukui_render::scene::Scene;
 
 use self::guard::{By, Guard};
+use crate::CommandState;
 use crate::app;
 #[cfg(feature = "testing")]
 use crate::chain::DialogKind;
@@ -152,7 +153,6 @@ use crate::window_tree::env::Direction;
 use crate::window_tree::env::{CommandStates, Shared};
 use crate::window_tree::window_mods::WindowMods;
 use crate::window_tree::{NodeRef, WindowTree};
-use crate::{CommandState, Text};
 use plan::Planner;
 use sizes::Sizes;
 
@@ -1138,8 +1138,7 @@ impl WindowHost {
         drop(feedback);
         for link in app.runtime.take_links(self.root) {
             if !app.platform.open_link(link.as_str()) {
-                let text = Text::message("dukui-link-no-app").arg("site", link.host().to_owned());
-                app.runtime.show_note(self.root, text);
+                app.runtime.show_note(self.root, crate::permission::unopened(&link));
             }
         }
         self.show_in_folders(app);

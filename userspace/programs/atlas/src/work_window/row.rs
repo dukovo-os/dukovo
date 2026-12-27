@@ -28,7 +28,8 @@ pub(super) fn of(row: &Row, note: &Note, common: &Common) -> Job<WorkCommand> {
         (_, State::CutOff | State::Ended(_)) | (None, State::Running) => job,
         (far, _) => job.fraction(f64::from(far.unwrap_or(0.0))),
     };
-    let job = buttons(job, row, note).on_delete(WorkCommand::Delete(id));
+    let job =
+        buttons(job, row, note).on_delete(WorkCommand::Delete(id)).on_arrows(WorkCommand::Read);
     let below = [limits(row, common), under(row, note)].into_iter().flatten();
     let below: Vec<_> = below.enumerate().map(|(at, part)| part.key(at)).collect();
     if below.is_empty() { job } else { job.below(col(below).spacing(Space::Related)) }

@@ -1032,6 +1032,27 @@ fn a_ring_turns_and_stands_for_a_person_who_has_less_motion() {
 }
 
 #[test]
+fn a_busy_bar_sweeps_by_the_window_s_clock_also_for_a_person_who_has_less_motion() {
+    let view = col![progress::busy().width(crate::layout::Length::Fixed(100.0))];
+    let mut less = env();
+    less.reduce_motion = true;
+    for env in [env(), less] {
+        let mut window = shown_in(env, &view, 120.0, 30.0);
+        let start = pixels(&mut window, 120, 30);
+        assert_eq!(window.widgets_due(), Some(Duration::ZERO));
+        let begun = Duration::from_secs(1);
+        assert!(!window.tick_widgets(begun), "it begins");
+        assert_eq!(pixels(&mut window, 120, 30), start);
+        let next = window.widgets_due().expect("it goes on");
+        assert!(next > begun && next < begun + Duration::from_millis(50), "{next:?}");
+        assert!(window.tick_widgets(begun + Duration::from_millis(700)));
+        assert_ne!(pixels(&mut window, 120, 30), start, "it is half a round on");
+        assert!(window.tick_widgets(begun + Duration::from_millis(2 * 1400)));
+        assert_eq!(pixels(&mut window, 120, 30), start, "each round is as the first");
+    }
+}
+
+#[test]
 fn a_busy_bar_runs_a_loop_on_the_render_thread_and_the_others_run_none() {
     let window = shown(&col![progress(0.5), progress::busy(), progress::ring()]);
     let loops = window.loops();

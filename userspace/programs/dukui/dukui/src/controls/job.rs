@@ -107,6 +107,7 @@ pub struct Job<C> {
     retry: Option<Button<C>>,
     more: Vec<Element<C>>,
     delete: Option<Act>,
+    arrows: Option<Act>,
     below: Option<Element<C>>,
 }
 
@@ -179,6 +180,7 @@ impl<C> Job<C> {
             retry: None,
             more: Vec::new(),
             delete: None,
+            arrows: None,
             below: None,
         }
     }
@@ -263,6 +265,18 @@ impl<C> Job<C> {
         self
     }
 
+    /// The command that an arrow key on the job in a [`job_list`] sends, beside
+    /// going on to the next job: for a window that closes itself with the
+    /// last of its work, and stays for a person who reads in it.
+    #[must_use]
+    pub fn on_arrows<G: Commands>(mut self, command: G) -> Job<C>
+    where
+        C: Uses<G>,
+    {
+        self.arrows = Some(Act::new(Rc::new(command), C::route()));
+        self
+    }
+
     /// What shows under the job, such as a [`disclosure`](crate::disclosure)
     /// with its speed over time, or with the files it left out.
     #[must_use]
@@ -339,7 +353,7 @@ impl<C> Job<C> {
             _ => &None,
         };
         let space = space.as_ref().map(|button| button.act.clone());
-        Keys { space, delete: self.delete.clone() }
+        Keys { space, delete: self.delete.clone(), arrows: self.arrows.clone() }
     }
 }
 
@@ -496,9 +510,8 @@ impl AnyWidget for HeraldWidget {
         let over = matches!(before.state, JobState::Partly | JobState::Failed | JobState::Stopped);
         if new.state != before.state {
             match new.state {
-                JobState::Done | JobState::Partly => {
-                    cx.announce(new.told(cx.env, "dukui-job-told-done"));
-                }
+                JobState::Done => cx.announce(new.told(cx.env, "dukui-job-told-done")),
+                JobState::Partly => cx.announce(new.told(cx.env, "dukui-job-told-partly")),
                 JobState::Failed => {
                     let words = new.told(cx.env, "dukui-job-told-failed");
                     cx.announce_as(words, Politeness::Assertive);

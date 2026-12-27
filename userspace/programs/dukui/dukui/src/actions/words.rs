@@ -36,6 +36,7 @@ use sha2::{Digest as _, Sha256};
 pub(crate) use tree::{Node, Treed};
 
 use crate::command::{AnyCommand, label_message};
+use crate::format;
 use crate::i18n::Translations;
 use crate::i18n::pieces::{self, Pieced, Raw, Var};
 use crate::ids::{Address, ModelId};
@@ -112,11 +113,12 @@ impl ActsOn {
         self.add(&label, &value, &[]);
     }
 
-    /// Adds a file under `label`, which the card shows by its name. Another
-    /// file of the same name is not the same.
+    /// Adds a file under `label`, which the card shows by its name, as
+    /// [`format::file_name`] has it. Another file of the same name is not the
+    /// same.
     pub fn file(&mut self, label: Text, file: &FileRef) {
         let identity = file.identity_text();
-        self.add(&label, &file.name(), identity.as_bytes());
+        self.add(&label, &format::file_name(&file.name()), identity.as_bytes());
     }
 
     /// Adds any other value under `label`, which the card shows as its

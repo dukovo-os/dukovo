@@ -66,6 +66,8 @@ struct Pattern {
     gap: &'static str,
     /// The country amounts are written for, whose own dollar is "$" alone.
     region: Option<String>,
+    /// Whether "¥" alone is China's yuan there, and not Japan's yen.
+    yuan: bool,
 }
 
 impl Memoizable for Pattern {
@@ -89,7 +91,9 @@ impl Memoizable for Pattern {
             ) => (false, NO_BREAK_SPACE),
             _ => (true, ""),
         };
-        Ok(Pattern { before, gap, region })
+        let elsewhere = matches!(region.as_deref(), Some("TW" | "HK" | "MO"));
+        let yuan = locale.language.as_str() == "zh" && !elsewhere;
+        Ok(Pattern { before, gap, region, yuan })
     }
 }
 
@@ -103,7 +107,9 @@ impl Pattern {
             "USD" => "US$",
             "EUR" => "€",
             "GBP" => "£",
+            "JPY" if self.yuan => "JP¥",
             "JPY" => "¥",
+            "CNY" if self.yuan => "¥",
             "INR" => "₹",
             "KRW" => "₩",
             "ILS" => "₪",
@@ -189,6 +195,15 @@ mod tests {
         assert_eq!(written("pt-BR", "12", Currency::BRL), "BRL 12,00");
         assert_eq!(written("en-GB", "3", Currency::USD), "US$3.00");
         assert_eq!(written("en-US", "3", Currency::CAD), "CAD 3.00");
+    }
+
+    #[test]
+    fn one_sign_never_stands_for_two_currencies() {
+        assert_eq!(written("ja-JP", "12", Currency::JPY), "¥12");
+        assert_eq!(written("ja-JP", "12", Currency::CNY), "CNY 12.00");
+        assert_eq!(written("zh-CN", "12", Currency::JPY), "JP¥12");
+        assert_eq!(written("zh-CN", "12", Currency::CNY), "¥12.00");
+        assert_eq!(written("zh-TW", "12", Currency::JPY), "¥12");
     }
 
     #[test]

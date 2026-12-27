@@ -191,8 +191,12 @@ impl Commands for TaskbarCommand {
             TaskbarCommand::OpenAt(List::Network) => Some(t!("network-status")),
             TaskbarCommand::OpenAt(List::Power) => Some(t!("what-uses-power")),
             TaskbarCommand::CopyAddress(_) => Some(t!("address-copy")),
-            TaskbarCommand::OpenVolume(name) => Some(t!("open-volume", name = Text::data(name))),
-            TaskbarCommand::Eject(name) => Some(t!("eject-volume", name = Text::data(name))),
+            TaskbarCommand::OpenVolume(name) => {
+                Some(t!("open-volume", name = format::file_name(name).into_owned()))
+            }
+            TaskbarCommand::Eject(name) => {
+                Some(t!("eject-volume", name = format::file_name(name).into_owned()))
+            }
             _ => None,
         }
     }

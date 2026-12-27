@@ -31,6 +31,8 @@ const RING: f64 = 2.0;
 pub(super) struct Keys {
     pub(super) space: Option<Act>,
     pub(super) delete: Option<Act>,
+    /// What an arrow sends as well: the group takes the keyboard on.
+    pub(super) arrows: Option<Act>,
 }
 
 /// The group of `jobs`, one under another.
@@ -145,6 +147,10 @@ impl AnyWidget for ItemWidget {
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         let Event::Key(key) = event else { return Handled::No };
+        if key.phase() != KeyPhase::Up && matches!(key.key(), Key::Named(Named::Up | Named::Down)) {
+            self.0.keys.arrows.iter().for_each(|act| cx.send(act.clone()));
+            return Handled::No;
+        }
         let Some(act) = self.act(key).cloned() else { return Handled::No };
         cx.send(act);
         Handled::Yes

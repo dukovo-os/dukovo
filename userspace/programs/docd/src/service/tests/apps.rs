@@ -18,6 +18,7 @@ use crate::handing::Given;
 use crate::hands::{Entry, Hands};
 use crate::opening::Named;
 use crate::recent::Recents;
+use crate::service::apps::SHOWS_EVERY;
 use crate::tasks::{Came, Source, Task};
 use crate::tickets::File;
 use crate::who::{App, AppKey};
@@ -501,10 +502,14 @@ fn an_app_has_a_file_of_its_own_shown_in_the_folder_it_is_in() {
     world.has_desktop();
     // One it may only read, one in a folder it has, and that folder.
     let its = ["/documents/2/a.txt", "/documents/1/work/x.sh", "/documents/1/work"];
+    let shown = |path: String, app: Option<&str>| {
+        [apps::Answer::Show { path, app: app.map(str::to_owned) }]
+    };
     for (id, (file, name)) in (2..).zip(its.into_iter().zip(["a.txt", "work/x.sh", "work"])) {
         world.asks_app(DRAW, id, shows(file));
         assert_eq!(world.told_app(DRAW, id), [apps::Answer::Ok], "and no word of where it is");
-        assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Show(home(name))]);
+        assert_eq!(world.told_app(DESKTOP, 1), shown(home(name), Some("org.draw")));
+        world.pass(SHOWS_EVERY);
     }
     // A copy is in no folder of the person's, but in docd's own.
     let copy = Entry { copy: true, ..entry(("copy.png", false, true)) };
@@ -515,8 +520,29 @@ fn an_app_has_a_file_of_its_own_shown_in_the_folder_it_is_in() {
     // A program outside a sandbox names a path.
     world.asks_app(DESKTOP, 2, shows("/users/dana/b.txt"));
     assert_eq!(world.told_app(DESKTOP, 2), [apps::Answer::Ok]);
-    assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Show("/users/dana/b.txt".into())]);
+    assert_eq!(world.told_app(DESKTOP, 1), shown("/users/dana/b.txt".into(), None));
     assert_eq!(world.does, []);
+}
+
+#[test]
+fn an_app_opens_no_window_after_window_over_the_person_s_work() {
+    let mut world = world();
+    world.has_desktop();
+    let shows = |file: &str| apps::Ask::Show { file: file.into() };
+    for id in 2..1_000 {
+        world.asks_app(DRAW, id, shows("/documents/2/a.txt"));
+        assert_eq!(world.told_app(DRAW, id), [apps::Answer::Ok]);
+    }
+    assert_eq!(world.told_app(DESKTOP, 1).len(), 1, "it is on its way already");
+    world.asks_app(DRAW, 1_000, shows("/documents/1/work"));
+    assert_eq!(world.told_app(DRAW, 1_000), refused(Not::Busy));
+    assert_eq!(world.told_app(DESKTOP, 1), []);
+    // Another app has its own time.
+    world.asks_app(PLAY, 1, shows("/documents/1/b.txt"));
+    assert_eq!(world.told_app(DESKTOP, 1).len(), 1);
+    world.pass(SHOWS_EVERY);
+    world.asks_app(DRAW, 1_001, shows("/documents/1/work"));
+    assert_eq!(world.told_app(DESKTOP, 1).len(), 1);
 }
 
 #[test]

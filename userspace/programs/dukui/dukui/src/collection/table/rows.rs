@@ -8,6 +8,10 @@
 //! A row holds the widths the view's [`Shared`] gives at each layout, so a
 //! column dragged wider changes every row the table shows without the
 //! rows being described again.
+//!
+//! In a table whose rows scroll sideways the cell that names a row stays in
+//! view: the row places it anew as the rows move, over the cells that pass
+//! under it.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -15,12 +19,14 @@ use std::rc::Rc;
 use crate::access::{self, Role};
 use crate::element::{Element, ElementKind, Kind};
 use crate::layout::{Align, Point, Size, Space};
+use crate::reconcile::Retained;
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
+use crate::window_tree::pass::lay_out_anew;
 
-use super::shared::Shared;
+use super::shared::{Shared, Still};
 
 /// A row of a table, whose children are its cells.
 pub(super) struct RowKind {
@@ -47,13 +53,32 @@ impl ElementKind for RowKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(RowWidget { shared: Rc::clone(&self.shared), columns: self.columns.clone() })
+        Box::new(RowWidget {
+            shared: Rc::clone(&self.shared),
+            columns: self.columns.clone(),
+            still: Still::default(),
+        })
     }
 }
 
 pub(super) struct RowWidget {
     shared: Rc<Shared>,
     columns: Vec<usize>,
+    /// The cell that stays in view as the rows move sideways.
+    still: Still,
+}
+
+/// Has the row of a table that `node` holds place its cells again, as the
+/// one that stays in view does when the others move. Returns whether it
+/// holds one.
+pub(super) fn place_again(node: &mut Retained) -> bool {
+    let widget: Option<&dyn Any> = node.state.as_ref().map(|state| state.as_ref() as &dyn Any);
+    let holds =
+        widget.is_some_and(<dyn Any>::is::<RowWidget>) || node.children.iter_mut().any(place_again);
+    if holds {
+        lay_out_anew(node);
+    }
+    holds
 }
 
 impl RowWidget {
@@ -79,15 +104,22 @@ impl AnyWidget for RowWidget {
         let widths = self.shared.widths_in(&self.columns, width);
         let mut cells = Vec::with_capacity(widths.len());
         let mut left = 0.0;
+        let naming = Shared::naming(&self.columns);
+        let row = widths.iter().flatten().sum();
+        self.still = Still::default();
         for (cell, width) in widths.into_iter().enumerate().take(cx.len()) {
             // A column that left the table keeps its cell, which does not
             // show, so it is back as soon as there is room for it.
             let Some(width) = width else { continue };
-            if Some(&self.columns[cell]) == self.columns.iter().min() {
+            let mut at = left;
+            if Some(cell) == naming {
+                at = self.shared.stays_at(left, width);
+                self.still = Still::new(cell, row, (left, at, width), cx.mirrors);
                 // The cell's padding comes before what it holds.
-                self.shared.names_from.set(left + cx.space(Space::Related));
+                let in_view = at - self.shared.across().0.max(0.0);
+                self.shared.names_from.set(in_view + cx.space(Space::Related));
             }
-            cells.push((cell, left, cx.measure(cell, Constraints::width(width))));
+            cells.push((cell, at, cx.measure(cell, Constraints::width(width))));
             left += width;
         }
         let tallest = cells
@@ -101,7 +133,11 @@ impl AnyWidget for RowWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        cx.paint_children(painter);
+        self.still.paint_cells(cx, painter);
+    }
+
+    fn shows_at(&self, child: usize, at: Point) -> bool {
+        self.still.shows_at(child, at)
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

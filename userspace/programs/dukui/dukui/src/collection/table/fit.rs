@@ -34,6 +34,27 @@ impl Wish {
     }
 }
 
+/// How wide a row is where every column of `wishes` has the width it asks for,
+/// and those that share the room have their shares and at least the least that
+/// each needs.
+pub(super) fn all_of(wishes: &[Wish]) -> f64 {
+    let fixed: f64 = wishes.iter().filter_map(Wish::fixed).sum();
+    let sharing = || wishes.iter().filter(|wish| wish.fixed().is_none());
+    let shares: f64 = sharing().map(|wish| f64::from(share_of(&wish.length))).sum();
+    let share = sharing().map(|wish| wish.least / f64::from(share_of(&wish.length)).max(1.0));
+    // With no share given the last of them takes what is left.
+    fixed + share.fold(0.0, f64::max) * shares.max(1.0)
+}
+
+/// How many shares of the room a column takes. One that shrinks has no
+/// content to shrink to here and takes one share.
+fn share_of(length: &Length) -> u32 {
+    match length {
+        Length::Fixed(_) => 0,
+        other => other.shares().unwrap_or(1),
+    }
+}
+
 /// How wide each of `wishes` is in a table with `room` for them; none for
 /// a column that leaves.
 ///
@@ -78,13 +99,8 @@ fn total(widths: impl Iterator<Item = f64>) -> f64 {
 
 /// The widths in logical pixels of columns of `lengths` in a row `room`
 /// wide: a fixed column takes its width, and the columns that share take
-/// what is left in proportion to their shares. A column that shrinks has
-/// no content to shrink to here and takes one share.
+/// what is left in proportion to their shares.
 fn pixel_widths(lengths: &[Length], room: f64) -> Vec<f64> {
-    let share_of = |length: &Length| match length {
-        Length::Fixed(_) => 0,
-        other => other.shares().unwrap_or(1),
-    };
     let fixed: f64 = lengths
         .iter()
         .map(|length| match length {
@@ -165,6 +181,20 @@ mod tests {
         assert_eq!(fit(&[name, leaving(100.0, 1)], 700.0), [Some(500.0), Some(100.0)]);
         assert_eq!(fit(&[name, leaving(100.0, 1)], 300.0), [Some(200.0), Some(100.0)]);
         assert_eq!(fit(&[name, leaving(100.0, 1)], 259.0), [Some(259.0), None]);
+    }
+
+    #[test]
+    fn a_row_with_all_of_its_columns_gives_each_that_shares_at_least_its_least() {
+        let share = |shares, least| Wish { length: Length::Share(shares), least, leaves: None };
+        assert_eq!(all_of(&[fixed(100.0), fixed(50.0)]), 150.0);
+        // The one that needs most of its share says how much a share is.
+        assert_eq!(all_of(&[share(2, 160.0), share(1, 120.0), leaving(60.0, 1)]), 420.0);
+        assert_eq!(
+            fit(&[share(2, 160.0), share(1, 120.0), leaving(60.0, 1)], 420.0),
+            [Some(240.0), Some(120.0), Some(60.0)]
+        );
+        assert_eq!(all_of(&[share(0, 160.0), fixed(40.0)]), 200.0);
+        assert_eq!(all_of(&[]), 0.0);
     }
 
     #[test]

@@ -417,6 +417,14 @@ pub(crate) trait AnyWidget: Any {
         None
     }
 
+    /// Whether its child `child` shows at `at`, from the widget's own
+    /// corner, for a widget whose children lie over one another or go on
+    /// past where it draws them: a point finds nothing in a child that does
+    /// not show there.
+    fn shows_at(&self, _child: usize, _at: crate::layout::Point) -> bool {
+        true
+    }
+
     /// The path, from its children down, of a widget inside it whose place
     /// it needs to handle `event`, which [`EventCx::sought`] then gives: a
     /// list's row's name, past which a press may draw a frame.

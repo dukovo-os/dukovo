@@ -50,9 +50,30 @@ fn an_app_that_cannot_be_started_with_a_file_says_why() {
 #[test]
 fn a_file_is_shown_in_its_folder_by_atlas() {
     let mut stage = Stage::new(&[]);
-    starts(&mut stage, Starts::Show("/users/dana/lake.jpg".into()));
+    starts(&mut stage, Starts::Show { path: "/users/dana/lake.jpg".into(), app: None });
     stage.app.settle();
     // There is no Atlas where the tests run.
     stage.app.window(2);
     stage.app.find_containing(Role::Label, "Atlas could not be started");
+}
+
+#[test]
+fn an_app_that_the_person_is_not_in_shows_no_file() {
+    let shown = |windows: Vec<ShellWindow>| {
+        let mut stage = Stage::new(&[]);
+        stage.windows(windows);
+        let (path, app) = ("/users/dana/lake.jpg".into(), Some("org.draw".into()));
+        let before = stage.app.windows();
+        starts(&mut stage, Starts::Show { path, app });
+        stage.app.settle();
+        // There is no Atlas where the tests run, which a window tells.
+        stage.app.windows() > before
+    };
+    let at_work = |app: &str| with(window(2, app), state::ACTIVE);
+    assert!(shown(vec![at_work("org.draw/main")]));
+    assert!(!shown(vec![window(1, "org.draw/main"), at_work("org.play/main")]));
+    assert!(!shown(vec![window(1, "org.draw/main")]));
+    // A window's own word for its app is not another's.
+    let claims = ShellWindow { program: "org.draw".into(), ..at_work("org.play/main") };
+    assert!(!shown(vec![claims]));
 }

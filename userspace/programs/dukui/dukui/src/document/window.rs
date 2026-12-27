@@ -823,7 +823,7 @@ impl<T: Document, C: Component> Component for DocumentWindow<T, C> {
             }
             Cmd::Exported(file, went) => match went.into_inner() {
                 Ok(()) => {
-                    cx.show_note(message("exported").arg("name", file.name()));
+                    cx.show_note(message("exported").arg("name", file.shown_name()));
                 }
                 Err(error) => self.not_done("not-exported", error.reason()),
             },

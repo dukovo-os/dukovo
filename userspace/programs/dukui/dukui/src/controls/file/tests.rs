@@ -18,6 +18,8 @@ use crate::file::{FileKind, FileRef};
 use crate::layout::Size;
 use crate::testing::{DialogKind, TestApp, TestFolder};
 use crate::widget::Event;
+use crate::window_tree::WindowTree;
+use crate::window_tree::env::Env;
 use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, SetsValue, Text, col};
 
 thread_local! {
@@ -244,6 +246,35 @@ fn a_file_that_is_gone_is_said_and_can_come_back() {
     folder.file("river.jpg", b"");
     app.drop_files(PICTURE, &[folder.path().join("river.jpg")]);
     assert_eq!(app.find(PICTURE.0, PICTURE.1).value(), "river.jpg");
+}
+
+#[test]
+fn a_name_that_turns_text_around_shows_its_true_ending() {
+    let name = "photo\u{202e}gpj.exe";
+    let (mut app, _folder) = showing(|folder| {
+        folder.file(name, b"no picture");
+        Album { picture: Some(at(folder, name)), ..Album::default() }
+    });
+    let field = app.find(PICTURE.0, PICTURE.1);
+    assert_eq!(field.value(), "photo\u{25a1}gpj.exe");
+    assert!(field.description().ends_with("/photo\u{25a1}gpj.exe"));
+}
+
+#[test]
+fn a_drop_on_a_field_that_is_taken_back_meanwhile_is_refused() {
+    let hill = FileRef::at("/home/robin/Pictures/hill.png");
+    let field = |why: Option<Text>| -> Element<Command> {
+        file_field(None, Command::Picture).unavailable(why).into_element()
+    };
+    let mut window = WindowTree::new(Env::for_tests());
+    window.show(&field(None).node);
+    window.layout(Size::new(300.0, 200.0));
+    let dropped = Event::Own(OwnCommand::new(Rc::new(FileCmd::Dropped(vec![hill.clone()]))));
+    window.deliver(&[vec![]], &dropped);
+    window.show(&field(Some(Text::verbatim("Shared"))).node);
+    let found = Found { is_there: true, is_folder: false };
+    let after = window.deliver(&[vec![]], &looked(hill, found));
+    assert!(after.sent.is_empty());
 }
 
 #[test]

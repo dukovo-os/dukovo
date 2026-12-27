@@ -9,7 +9,7 @@ use std::time::Duration;
 use dukui::icon;
 use dukui::prelude::*;
 use dukui::serde::{Deserialize, Serialize};
-use dukui::{Need, Paged, Ranges, Sorts, paged_list};
+use dukui::{Need, Paged, Ranges, Sorts, TableColumn, paged_list};
 
 use super::shown;
 
@@ -145,6 +145,20 @@ fn cell_of(n: u32) -> Element<ListsCommand> {
     col![icon::decorative(file(n).icon), text(file_name(n))]
         .align(Align::Center)
         .padding(Space::Related)
+}
+
+/// A program's name, and how busy it was in each hour of a day: more columns
+/// than a window has room for.
+fn hours() -> Vec<TableColumn<Lists, u32>> {
+    let name = table_column(t!("lists-program"), |_: &Lists, n: &u32| text(program_name(*n)));
+    let hour = |hour: u32| {
+        table_column(t!("lists-hour", hour = hour), move |_: &Lists, n: &u32| {
+            text(t!("lists-percent", load = (hour * 37 + 17) * (n + 3) % 100))
+        })
+        .cell_align(Align::End)
+        .id(hour)
+    };
+    std::iter::once(name).chain((0..24).map(hour)).collect()
 }
 
 /// The columns the table sorts by.
@@ -286,6 +300,16 @@ impl Component for Lists {
                     .accessible_name(t!("lists-programs"))
                     .height(Length::Fixed(144.0)),
                 ],
+            ),
+            shown(
+                t!("caption-wide"),
+                // ANCHOR: wide
+                table(Lists::programs, hours())
+                    .wide()
+                    .row_name(|_: &Lists, n: &u32| program_name(*n))
+                    .accessible_name(t!("lists-hours"))
+                    .height(Length::Fixed(144.0)),
+                // ANCHOR_END: wide
             ),
             shown(
                 t!("caption-log"),

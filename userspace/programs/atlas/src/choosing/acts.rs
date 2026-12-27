@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use dukui::format;
 use dukui::prelude::*;
 use file_kit::list::Item;
 use file_kit::names::Name;
@@ -315,7 +316,10 @@ impl Atlas {
                 // A second press of Enter replaces nothing.
                 cx.focus(super::view::ANOTHER);
             }
-            Found::Link(name) => self.trouble = Some(t!("atlas-chooser-link", name = name)),
+            Found::Link(name) => {
+                let name = format::file_name(&name).into_owned();
+                self.trouble = Some(t!("atlas-chooser-link", name = name));
+            }
             Found::Trouble(why) => self.trouble = Some(t!("atlas-chooser-trouble", why = why)),
         }
     }

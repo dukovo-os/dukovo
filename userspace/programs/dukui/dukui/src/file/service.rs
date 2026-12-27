@@ -69,6 +69,7 @@ impl NotDone {
     /// Why, as the person reads it.
     pub(crate) fn reason(&self) -> Text {
         let kind = match self {
+            NotDone::Refused(Refused::Busy) => return Text::message("dukui-file-busy"),
             NotDone::Refused(Refused::NotYours | Refused::NotAllowed) => FileErrorKind::Denied,
             NotDone::Refused(Refused::Failed(why)) => match why {
                 Why::Denied | Why::ReadOnly | Why::Kept(_) => FileErrorKind::Denied,

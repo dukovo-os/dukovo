@@ -16,6 +16,7 @@ pub mod with;
 
 use std::sync::Arc;
 
+use dukui::format;
 use dukui::prelude::*;
 use file_kit::kinds::{self, Kind};
 use file_kit::list::{self, Item, What};
@@ -89,7 +90,8 @@ impl Atlas {
             OnOpening::Previewed(files) => self.show_preview(None, files, 0, cx),
             OnOpening::Looked(Ok(first)) => self.looked(first, cx),
             OnOpening::Looked(Err((name, why))) => {
-                self.trouble = Some(t!("atlas-not-read", name = name.to_string(), why = why));
+                let name = format::file_name(&name).into_owned();
+                self.trouble = Some(t!("atlas-not-read", name = name, why = why));
             }
             OnOpening::With(said) => self.in_open_with(said, cx),
             OnOpening::Install(said) => self.installing(said, cx),

@@ -40,6 +40,7 @@ use crate::command::{Commands, Route};
 use crate::element::{Act, Element, IntoElement, Kind};
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::Align;
+use crate::style::Outline;
 use crate::widget::Length;
 use crate::{Component, Text};
 
@@ -390,6 +391,16 @@ where
         Table { list: self.list.steady(), ..self }
     }
 
+    /// Keeps every column as wide as it asks to be, also in a view too narrow
+    /// for them all, which then scrolls sideways: none leaves, and one that
+    /// shares the room has its least width at least. The cells that name the
+    /// rows, those of the column declared first, stay in view while the others
+    /// pass under them, unless they take more than half of it.
+    #[must_use]
+    pub fn wide(self) -> Table<T, I, K, S> {
+        Table { list: self.list.wide(), ..self }
+    }
+
     /// Lets the person move rows with Alt+Up and Alt+Down.
     #[must_use]
     pub fn reorder(self, make: impl Fn(Move<K, S>) -> T::Command + 'static) -> Table<T, I, K, S> {
@@ -431,6 +442,8 @@ where
 pub(super) fn element_of<C>(parts: Parts, shared: Rc<Shared>) -> Element<C> {
     let made = parts.made;
     shared.leave_room(parts.look.inset);
+    let wide = parts.look.wide;
+    shared.keep_widths(wide);
     let source: Rc<dyn ListSource> =
         Rc::new(Rows { list: parts.source, shared: Rc::clone(&shared) });
     let rows = Parts { source, ..parts }.element();
@@ -438,5 +451,7 @@ pub(super) fn element_of<C>(parts: Parts, shared: Rc<Shared>) -> Element<C> {
     let cells = headers.map(|column| HeaderKind::element(&shared, column)).collect();
     let head = HeadKind::element(&shared, cells);
     let kind = TableKind { shared };
-    Element::new(Kind::Widget(Rc::new(kind)), vec![head, rows], false).made(made)
+    let table = Element::new(Kind::Widget(Rc::new(kind)), vec![head, rows], false).made(made);
+    // The headers of columns out of view go on past the table.
+    if wide { table.modified(|modifiers| modifiers.clip = Some(Outline::Rect)) } else { table }
 }
