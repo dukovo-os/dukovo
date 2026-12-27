@@ -82,7 +82,7 @@ pub use item::{Access, Facts, Found, FoundIn, InTrash, Inside, Item, Leads, May,
 use line::Line;
 pub use named::{at, beside, in_full};
 pub use news::News;
-use news::Told;
+use news::{About, Told};
 use only::Shows;
 pub use only::{Only, ends};
 pub use page::{Page, hidden_in, is_hidden, page};
@@ -220,8 +220,7 @@ pub struct Folder {
     /// How many of the shown rows have a size that is not known yet.
     uncounted: usize,
     facts: Option<(usize, usize)>,
-    may: May,
-    room: Option<Room>,
+    about: About,
     progress: Progress,
     /// The rows that are being deleted for good, each with its job.
     deleting: HashMap<Name, Option<u64>>,
@@ -307,8 +306,7 @@ impl Folder {
             hidden_count: 0,
             uncounted: 0,
             facts: None,
-            may: May { open: true, change: true },
-            room: None,
+            about: About { may: May { open: true, change: true }, room: None, is_far: false },
             progress: Progress::default(),
             deleting: HashMap::new(),
             left: HashMap::new(),
@@ -346,7 +344,7 @@ impl Folder {
             Told::Only(names) => self.leave_only(names, &mut heard, cx),
             Told::Inside(inside) => self.fill_in(inside, cx),
             Told::Phase(phase) => self.phase = phase.clone(),
-            Told::About(may, room) => (self.may, self.room) = (*may, *room),
+            Told::About(about) => self.about = *about,
             Told::Facts(there, of) => self.facts = (there < of).then_some((*there, *of)),
             Told::Search(progress) => self.progress = progress.clone(),
         }
@@ -363,13 +361,20 @@ impl Folder {
     /// rename and take away what is in it. Everything until it is known.
     #[must_use]
     pub fn may(&self) -> May {
-        self.may
+        self.about.may
     }
 
     /// The room on the drive the folder is on, once that is known.
     #[must_use]
     pub fn room(&self) -> Option<Room> {
-        self.room
+        self.about.room
+    }
+
+    /// Whether the folder is on another computer or on a phone, wherever
+    /// that is attached.
+    #[must_use]
+    pub fn is_far(&self) -> bool {
+        self.about.is_far
     }
 
     /// How far the facts are that the order waits for, from 0 to 1: a thin

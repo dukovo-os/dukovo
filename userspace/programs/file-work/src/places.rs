@@ -25,6 +25,9 @@ pub enum Keeper {
     /// One of the folders a home is made with, which apps look for: it can
     /// be renamed, but not deleted or moved away.
     HomeFolder,
+    /// Another computer or a phone: a place on it, a share or a storage is
+    /// no folder like those in it, and to delete one deletes all it has.
+    Device,
 }
 
 /// The folders a new home has, as authd makes them.
@@ -54,6 +57,9 @@ const SYSTEM: [&str; 6] =
 /// Folders in which each thing is a home, a drive or an app that a program
 /// of the system put there.
 const LOOKED_AFTER: [&str; 3] = ["/users", "/volumes", "/applications"];
+/// The folder with other computers, and the one with phones and cameras.
+const NETWORK: &str = "/network";
+const PHONES: &str = "/phones";
 /// The names in a folder of apps that are bundled(8)'s own.
 const BUNDLED: [&str; 3] = ["add-ons", "commands", "linux"];
 /// What the path of a home starts with, but for one that somebody chose
@@ -75,6 +81,9 @@ pub fn keeper(path: &str, home: &str) -> Option<Keeper> {
     let (folder, name) = crate::split(path)?;
     if folder == home && HOME_FOLDERS.contains(&name) {
         return Some(Keeper::HomeFolder);
+    }
+    if is_of_devices(folder) {
+        return Some(Keeper::Device);
     }
     // The folders at the top, and what stands in those that are looked
     // after.
@@ -118,10 +127,23 @@ pub fn closed(folder: &str, home: &str) -> Option<Keeper> {
     if folder == "/" || LOOKED_AFTER.contains(&folder) {
         return Some(Keeper::System);
     }
+    if is_of_devices(folder) {
+        return Some(Keeper::Device);
+    }
     if folder == crate::join(home_of(folder, home), "applications") {
         return Some(Keeper::App);
     }
     keeper_in(folder, home)
+}
+
+/// Whether each thing in `folder` is a computer or a phone, or all of a
+/// share or a storage of one. What is in `/network/nas:`, which is reached
+/// with SSH or NFS, is files and folders like others.
+fn is_of_devices(folder: &str) -> bool {
+    [NETWORK, PHONES].contains(&folder)
+        || crate::split(folder).is_some_and(|(above, name)| {
+            above == PHONES || above == NETWORK && !name.ends_with(':')
+        })
 }
 
 /// Whether `folder` is where the system's settings are, or in there. A
@@ -218,6 +240,15 @@ mod tests {
             ("/applications/meander", Some(Keeper::App)),
             ("/volumes/SANDISK", Some(Keeper::System)),
             ("/volumes/SANDISK/a", None),
+            ("/network", Some(Keeper::System)),
+            ("/network/nas", Some(Keeper::Device)),
+            ("/network/nas/media", Some(Keeper::Device)),
+            ("/network/nas/media/Films", None),
+            ("/network/nas:", Some(Keeper::Device)),
+            ("/network/nas:/srv", None),
+            ("/phones/Pixel 9", Some(Keeper::Device)),
+            ("/phones/Pixel 9/Internal shared storage", Some(Keeper::Device)),
+            ("/phones/Pixel 9/Internal shared storage/DCIM", None),
             ("/shared", Some(Keeper::System)),
             ("/shared/plans", None),
             ("/shared/everyone", Some(Keeper::System)),
@@ -265,6 +296,13 @@ mod tests {
             ("/shared/everyone", None),
             ("/users/dana", None),
             ("/volumes/SANDISK", None),
+            ("/network", Some(Keeper::Device)),
+            ("/network/nas", Some(Keeper::Device)),
+            ("/network/nas/media", None),
+            ("/network/nas:", None),
+            ("/phones", Some(Keeper::Device)),
+            ("/phones/Pixel 9", Some(Keeper::Device)),
+            ("/phones/Pixel 9/Internal shared storage", None),
         ] {
             assert_eq!(closed(folder, HOME), whose, "{folder}");
         }
@@ -309,8 +347,9 @@ mod tests {
         let homes = [HOME, "/volumes/BIG/homes/dana"];
         let folders = ["/", "/users", "/users/sam", "/users/sam/documents", "/volumes"];
         let more = ["/volumes/BIG", "/volumes/BIG/homes", "/volumes/BI", "/shared", "/system"];
+        let more = more.into_iter().chain(["/network", "/network/nas", "/phones/Pixel 9"]);
         for home in homes {
-            for folder in folders.iter().chain(&more).copied().chain([home]) {
+            for folder in folders.into_iter().chain(more.clone()).chain([home]) {
                 let apart = names_apart(folder, home);
                 let of = |name: &str| keeper(&crate::join(folder, name), home);
                 for name in ["documents", "dana", "sam", "homes", "BIG", "users", "volumes"] {

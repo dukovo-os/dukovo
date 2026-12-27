@@ -36,10 +36,10 @@ use libc::mode_t;
 use sysapi::dir::Dir;
 
 use super::counting::Counter;
-use super::item::{Item, May, What};
+use super::item::{Item, What};
 use super::line::{Errand, Line, Over};
 use super::looking::{self, At, Eye, HIDDEN, identity, may};
-use super::news::{Change, Told};
+use super::news::{About, Change, Told};
 use super::watching::{Changes, Watching};
 use super::{AT_ONCE, Phase, Source, by_docd, by_findd};
 use crate::drives::Room;
@@ -149,7 +149,7 @@ struct Reader<'a> {
     of: usize,
     /// What the window was told last.
     phase: Option<Phase>,
-    about: Option<(May, Option<Room>)>,
+    about: Option<About>,
     /// When the room is looked at next, if something changed since.
     about_at: Option<Instant>,
     /// Whether the window has rows of a thread before this one.
@@ -403,11 +403,15 @@ impl<'a> Reader<'a> {
             path @ "/" => Room::at(Path::new(path)),
             _ => at.dir.statvfs().ok().map(|stats| Room::of(&stats)),
         };
-        let about = (may(&self.path, What::Folder), room.filter(|room| room.total > 0));
+        let about = About {
+            may: may(&self.path, What::Folder),
+            room: room.filter(|room| room.total > 0),
+            is_far: self.eye.is_on_far(&self.path),
+        };
         if self.about.replace(about) == Some(about) {
             return Ok(());
         }
-        self.errand.tell(Told::About(about.0, about.1))
+        self.errand.tell(Told::About(about))
     }
 
     /// Reads the names, and tells of the rows that are new, others than they

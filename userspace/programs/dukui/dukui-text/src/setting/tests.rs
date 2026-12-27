@@ -173,3 +173,20 @@ fn a_text_is_shaped_again_for_other_weights() {
     assert_ne!(set(&[(0..8, Weight::Bold)]), plain);
     assert_eq!(set(&[]), plain);
 }
+
+/// A mark, a space and a mark shape as one cluster, and a line that ends after
+/// the space has it as a word's end that it did not have before.
+#[test]
+fn a_line_ends_after_a_space_that_was_shaped_with_the_marks_beside_it() {
+    let text = "ש👍\u{94d} \u{301}مक\u{94d}";
+    let shaper = Shaper::new(Fonts::for_tests());
+    for direction in [Direction::LeftToRight, Direction::RightToLeft] {
+        let options = Options { direction, ..Options::default() };
+        for width in 1..120 {
+            let laid =
+                shaper.layout(text, &TextStyle::body(), &options, Some(f64::from(width)), 1.0);
+            let ends = laid.character_ends();
+            assert_eq!(ends.last(), Some(&text.len()), "{direction:?} at {width}");
+        }
+    }
+}

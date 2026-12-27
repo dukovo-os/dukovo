@@ -355,7 +355,9 @@ bench = false
 # DukUI builds against the programs' patched copies of these, which
 # `./ob crates` unpacks.
 [patch.crates-io]
+fluent-syntax = { path = "../patched/fluent-syntax-0.12.0" }
 krilla = { path = "../patched/krilla-0.8.2" }
+parley = { path = "../patched/parley-0.14.0" }
 resvg = { path = "../patched/resvg-0.50.0" }
 simplecss = { path = "../patched/simplecss-0.2.2" }
 tiny-skia = { path = "../patched/tiny-skia-0.12.0" }

@@ -708,6 +708,10 @@ fn one_file_tells_for_all_that_are_chosen_what_may_be_done() {
         "/volumes/SANDISK",
         "/shared",
         "/processes/1",
+        "/network/nas",
+        "/network/nas/media",
+        "/network/nas:",
+        "/phones/Pixel 9",
     ];
     for folder in folders {
         let at = Where::Folder(folder.to_owned());

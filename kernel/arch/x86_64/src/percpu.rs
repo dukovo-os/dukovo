@@ -8,9 +8,15 @@
 //! preemption count and `gs:[20]` its interrupt depth, each changed by one
 //! instruction that a migration cannot split. `gs:[24]` is the top of the
 //! running thread's kernel stack; `gs:[40]` is the scheduler's word for the
-//! running thread, which it reads in one instruction to find the running
-//! thread without holding preemption off; `gs:[48]` and `gs:[56]` are the
-//! RCX and R11 a system call that restores every register returns with.
+//! running thread; `gs:[48]` and `gs:[56]` are the RCX and R11 a system call
+//! that restores every register returns with.
+//!
+//! What belongs to the running thread, and not to the CPU, is read in one
+//! instruction too ([`running_word`], [`running_context`],
+//! [`kernel_stack_top`]), so that a thread finds its own without holding
+//! preemption off. [`current`] and a read of the field are two, and only for
+//! code that cannot move to another CPU between them.
+//!
 //! The boot CPU sets GS base first thing in [`crate::entry`], before any
 //! code that asks which CPU it is running on. In user mode GS base is the
 //! program's (zero); the entry paths swap it with `swapgs`.
@@ -330,7 +336,8 @@ pub struct PerCpu {
     /// The stack of the thread running here (start and end), set by the
     /// context switch; both 0 before threads.
     pub thread_stack: [AtomicUsize; 2],
-    /// The address of the running thread's context block, or 0.
+    /// The address of the running thread's context block, or 0. A thread
+    /// that can move reads its own with [`running_context`].
     pub context: AtomicUsize,
     /// The block of the context whose extended state the registers hold,
     /// or 0 (`thread.rs`).
@@ -470,12 +477,6 @@ impl PerCpu {
         &CPUS.entry.0[self.index()]
     }
 
-    /// The top of the running thread's kernel stack, where its user
-    /// registers are saved when it comes in from user mode.
-    pub fn kernel_stack_top(&self) -> u64 {
-        self.kernel_rsp.load(Ordering::Relaxed)
-    }
-
     /// The running thread's stack, if it is not one of [`Stacks`].
     pub fn thread_stack(&self) -> Option<Range<usize>> {
         let [start, end] = &self.thread_stack;
@@ -549,6 +550,56 @@ pub fn running_word() -> usize {
     // 40, which only its own CPU writes.
     unsafe { asm!("mov {}, gs:[40]", out(reg) word, options(nostack, readonly, preserves_flags)) };
     word
+}
+
+/// The address of the running thread's context block, or 0 before threads.
+#[inline(always)]
+pub fn running_context() -> usize {
+    let block: usize;
+    // SAFETY: as in `running_word`, for the `context` field.
+    unsafe {
+        asm!(
+            "mov {}, gs:[{context}]",
+            out(reg) block,
+            context = const core::mem::offset_of!(PerCpu, context),
+            options(nostack, readonly, preserves_flags),
+        );
+    }
+    block
+}
+
+/// The top of the running thread's kernel stack, where its user registers
+/// are saved when it comes in from user mode.
+#[inline(always)]
+pub fn kernel_stack_top() -> u64 {
+    let top: u64;
+    // SAFETY: as in `running_word`, for the `kernel_rsp` field.
+    unsafe {
+        asm!(
+            "mov {}, gs:[{kernel_rsp}]",
+            out(reg) top,
+            kernel_rsp = const KERNEL_RSP_OFFSET,
+            options(nostack, readonly, preserves_flags),
+        );
+    }
+    top
+}
+
+/// Whether a program's address space is loaded: the running thread's own, if
+/// that is a program's.
+#[inline(always)]
+pub fn has_space() -> bool {
+    let space: usize;
+    // SAFETY: as in `running_word`, for the `space` field.
+    unsafe {
+        asm!(
+            "mov {}, gs:[{space}]",
+            out(reg) space,
+            space = const core::mem::offset_of!(PerCpu, space),
+            options(nostack, readonly, preserves_flags),
+        );
+    }
+    space != 0
 }
 
 /// Sets the scheduler's word for the thread running on this CPU.
