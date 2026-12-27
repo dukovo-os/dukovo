@@ -43,7 +43,7 @@ use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, underline};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
-use crate::keymap::{self, Shortcut};
+use crate::keymap;
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
@@ -551,7 +551,7 @@ struct ItemWidget {
     text: Option<Arc<Laid>>,
     /// The keys that the view gave the item, or the first shortcut of its
     /// command.
-    keys: Option<Vec<Shortcut>>,
+    keys: Option<keymap::Keys>,
     hint: Option<Arc<Laid>>,
     translations: Rc<Translations>,
     /// The submenu while it is open.
@@ -579,9 +579,11 @@ impl ItemWidget {
             _ => Shown { available: true, reason: None },
         };
         self.keys = match &self.kind.spec {
-            Spec::Command { keys: Some(keys), .. } => keymap::read(keys),
-            Spec::Command { act, .. } => env.keymap.first(&*act.command),
-            Spec::Standard { standard, .. } => env.keymap.first(standard),
+            Spec::Command { keys: Some(keys), .. } => keymap::Keys::read(keys),
+            Spec::Command { act, .. } => env.keymap.first(&*act.command).map(keymap::Keys::Pressed),
+            Spec::Standard { standard, .. } => {
+                env.keymap.first(standard).map(keymap::Keys::Pressed)
+            }
             _ => None,
         };
         self.translations = Rc::clone(&env.translations);
@@ -697,8 +699,8 @@ impl AnyWidget for ItemWidget {
         let weight = if heading { Weight::Semibold } else { Weight::Regular };
         let label = cx.line(&self.kind.label, &TextStyle::body().weight(weight), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
-        self.hint = self.keys.as_deref().map(|keys| {
-            let hint = cx.line(&keymap::spelled(keys), &TextStyle::caption(), Some(MOST));
+        self.hint = self.keys.as_ref().map(|keys| {
+            let hint = cx.line(&keys.spelled(), &TextStyle::caption(), Some(MOST));
             width += GAP + hint.size().width;
             hint
         });
@@ -999,7 +1001,7 @@ impl AnyWidget for ItemWidget {
         });
         node.set_name(crate::Text::from(self.kind.label.clone()));
         if let Some(keys) = &self.keys {
-            node.set_shortcut(keymap::spoken(keys));
+            node.set_shortcut(keys.spoken());
         }
         if matches!(
             self.kind.spec,
