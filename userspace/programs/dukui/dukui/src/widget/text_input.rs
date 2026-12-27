@@ -16,14 +16,11 @@ use std::fmt;
 use std::mem;
 use std::ops::Range;
 
-use dukui_platform::{SURROUNDING_MOST, around_caret};
+use dukui_platform::around_caret;
 use dukui_text::edit::{Editing, Source};
 
 use crate::Secret;
 use crate::layout::{Point, Rect};
-
-/// The most bytes a letter has.
-const LETTER: usize = 4;
 
 /// Says what a field holds, which decides the on-screen keyboard's layout, what autofill and the
 /// password manager offer, and the defaults of capitals and correction (section 14.6).
@@ -160,13 +157,11 @@ impl TextInputState {
         let selection = editing.selections()[0];
         let head = selection.head.min(source.len());
         let paragraph = source.paragraph(head);
-        // Only what may be told of is read, so that a key typed in a line
-        // of megabytes copies none of it, and only what is told of is kept.
-        let near = source.floor_char(head.saturating_sub(SURROUNDING_MOST)).max(paragraph.start)
-            ..source.floor_char(head + SURROUNDING_MOST + LETTER).min(paragraph.end);
-        let local = |offset: usize| offset.clamp(near.start, near.end) - near.start;
+        let local = |offset: usize| offset.clamp(paragraph.start, paragraph.end) - paragraph.start;
         let cursor = local(selection.anchor)..local(head);
-        let text = source.slice(near.clone());
+        // Only the part the input method is told of is kept, so a key
+        // typed in a long line has the platform compare and keep no more.
+        let text = source.slice(paragraph.clone());
         let (part, cursor) = around_caret(&text, &cursor);
         TextInputState {
             surrounding: text[part].to_owned(),
@@ -305,22 +300,6 @@ mod tests {
         let state = state(&text, caret, caret, Content::Text);
         assert_eq!(state.surrounding.len(), SURROUNDING_MOST);
         assert_eq!(state.cursor, SURROUNDING_MOST / 2..SURROUNDING_MOST / 2);
-    }
-
-    #[test]
-    fn what_is_told_of_a_long_paragraph_is_what_the_whole_of_it_gives() {
-        let text = "日本 ".repeat(5_000);
-        for caret in [0, 7, 1_000, 2_002, 20_006, 33_999, 34_993, 35_000] {
-            for anchor in [0, caret, 34_000] {
-                let state = state(&text, anchor, caret, Content::Text);
-                // The selection is held to whole letters.
-                let whole = |at: usize| text.floor_char_boundary(at);
-                let (part, cursor) =
-                    dukui_platform::around_caret(&text, &(whole(anchor)..whole(caret)));
-                assert_eq!(state.surrounding, text[part], "{caret}");
-                assert_eq!(state.cursor, cursor, "{anchor} to {caret}");
-            }
-        }
     }
 
     #[test]

@@ -15,8 +15,8 @@ use wayland_backend::protocol::{Argument, Message};
 use super::{Global, NotSent, bind_with, request, string, text, version};
 use crate::power::State;
 use crate::test_input::{
-    Axis, FINGERS_SINCE, FRAMES_SINCE, MOUSE_SINCE, POWER_SINCE, TEST_INPUT, TEXT_INPUT_SINCE,
-    TREE_SINCE, event, request as asks,
+    Axis, FINGERS_SINCE, FRAMES_SINCE, POWER_SINCE, TEST_INPUT, TEXT_INPUT_SINCE, TREE_SINCE,
+    event, request as asks,
 };
 
 /// A window the window server told of.
@@ -352,22 +352,6 @@ impl TestInput {
         self.ask(asks::FINGERS, [distance(dx), distance(dy)])
     }
 
-    /// Has a mouse report that it moved by `dx` counts to the right and
-    /// `dy` down. The window server refuses more than
-    /// [`COUNTS_MOST`](crate::test_input::COUNTS_MOST) either way: the
-    /// error `invalid` ends the connection.
-    ///
-    /// # Errors
-    ///
-    /// When the object is gone, or the window server speaks a version
-    /// before the mouse.
-    pub fn mouse(&self, dx: i32, dy: i32) -> Result<(), NotSent> {
-        if version(&self.backend, &self.object) < MOUSE_SINCE {
-            return Err(NotSent::Older);
-        }
-        self.ask(asks::MOUSE, [Argument::Int(dx), Argument::Int(dy)])
-    }
-
     /// Says whether the test wants the windows' trees, which it does until
     /// it says so: while no test does, a window's program does not pay for
     /// describing itself, and [`TestInput::ask_tree`] finds no tree.
@@ -668,7 +652,6 @@ mod tests {
         assert_eq!(input.power(State::default()), Err(NotSent::Older));
         assert_eq!(input.fingers(0.0, 4.0), Err(NotSent::Older));
         assert_eq!(input.ask_frames(), Err(NotSent::Older));
-        assert_eq!(input.mouse(1, 0), Err(NotSent::Older));
     }
 
     #[test]

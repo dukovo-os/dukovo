@@ -6,7 +6,6 @@ name = "dukui-actions-protocol"
 description = "What actionsd(8) and a DukUI app tell each other: a client's calls in, their answers, the words of the cards and the marks a client's changes leave out"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true

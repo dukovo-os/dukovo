@@ -76,20 +76,11 @@ impl Playing {
                     return;
                 }
                 WindowCall::Close(None) => self.close(host, from),
-                WindowCall::Rekey(key) => {
-                    if let Some(window) = self.windows.iter_mut().find(|had| Some(had.root) == from)
-                    {
-                        context::rekey_window(window.public, key.clone());
-                        window.spec.unique = key;
-                    }
-                }
                 // The recording has what the other window did then.
                 WindowCall::Close(Some(_))
                 | WindowCall::Focus { .. }
                 | WindowCall::TakeKeyboard { .. }
-                | WindowCall::Undo
-                | WindowCall::Palette
-                | WindowCall::Standard(_) => {}
+                | WindowCall::Palette => {}
             }
         }
     }
@@ -114,7 +105,7 @@ impl Playing {
         self.windows.push(Shown {
             public: id,
             root,
-            spec: *spec,
+            spec,
             opening: Opening { owner, ..Opening::default() },
         });
     }
@@ -320,7 +311,7 @@ impl<P: Platform> AppHost<P> {
                 let saved = toml::from_str(window).map_err(|_| Misfit::NoWindow)?;
                 let (made, returning) = self.window_again(saved).ok_or(Misfit::NoWindow)?;
                 let returning = Some(returning);
-                return Ok((made, Opening { owner, returning, ..Opening::default() }));
+                return Ok((made, Opening { owner, returning, claim: None }));
             }
         };
         Ok((made, Opening::default()))

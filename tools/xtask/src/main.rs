@@ -53,7 +53,6 @@ mod linux_twins;
 mod look;
 mod manuals;
 mod memtest;
-mod names;
 mod npm;
 mod patched;
 mod performance;
@@ -85,7 +84,6 @@ mod secure_boot;
 mod secure_boot_cloud;
 mod secure_boot_objects;
 mod security;
-mod shared_dukui;
 mod shellbench;
 mod signoff;
 mod site;
@@ -1646,7 +1644,6 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
                 cmdline: args.value("--cmdline")?,
                 microcode: args.value("--microcode")?,
                 disk_check: args.value("--disk-check")?,
-                tests: false,
                 account: None,
                 lab: None,
                 release: None,

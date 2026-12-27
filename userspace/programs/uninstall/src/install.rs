@@ -31,6 +31,11 @@ const TOLD_MOST: usize = 64;
 /// The most permissions that are shown.
 const MAY_MOST: usize = 256;
 
+/// What is in bundled's words for a file with other things in it than its
+/// maker signed.
+const CHANGED: [&str; 4] =
+    ["damaged: ", "since it was signed", " its signed list", "the signature does not match"];
+
 /// What the person says yes to.
 const REQUEST: &str = "install\tme\task\tfacts\n";
 
@@ -109,7 +114,7 @@ impl Offer {
             may: asked.iter().take(MAY_MOST).map(may).collect::<Option<_>>()?,
             installed: words(&facts["installed"]),
             everyone_alone: facts["services_need_everyone"] == true,
-            refusal: words(&facts["refusal"]).map(Text::from),
+            refusal: words(&facts["refusal"]).map(|why| sentence(&why)),
         })
     }
 }
@@ -144,6 +149,44 @@ impl PartialEq for Question {
     }
 }
 
+/// Why an app cannot be installed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refusal {
+    /// There are other things in its file than its maker signed: this, in the
+    /// words of bundled for those who look closer.
+    Changed(Text),
+    /// For this reason, in words for the person.
+    For(Text),
+}
+
+impl Refusal {
+    fn of(why: &str) -> Refusal {
+        if CHANGED.iter().any(|words| why.contains(words)) {
+            Refusal::Changed(why.to_owned().into())
+        } else {
+            Refusal::For(sentence(why))
+        }
+    }
+}
+
+impl From<Text> for Refusal {
+    fn from(why: Text) -> Refusal {
+        Refusal::For(why)
+    }
+}
+
+/// `why`, which bundled says after a name in a terminal, as a sentence that
+/// stands alone. What begins with a path or an ID stays as it is.
+fn sentence(why: &str) -> Text {
+    let word = why.split(' ').next().unwrap_or_default();
+    if word.is_empty() || !word.chars().all(char::is_alphabetic) {
+        return why.to_owned().into();
+    }
+    let (first, rest) = why.split_at(word.chars().next().map_or(0, char::len_utf8));
+    let end = if why.ends_with('.') { "" } else { "." };
+    format!("{}{rest}{end}", first.to_uppercase()).into()
+}
+
 impl Question {
     /// Says yes, and waits until the app is installed.
     ///
@@ -157,7 +200,7 @@ impl Question {
         for _ in 0..TOLD_MOST {
             match next(&mut input)? {
                 Told::Done => return Ok(()),
-                Told::Refused(why) => return Err(why),
+                Told::Refused(why) => return Err(sentence(&why)),
                 Told::Document(_) | Told::Asks | Told::Else => {}
             }
         }
@@ -172,8 +215,8 @@ impl Question {
 ///
 /// # Errors
 ///
-/// Why it cannot be installed, in words for the person.
-pub fn offer(socket: &Path, file: &File) -> Result<(Offer, Option<Question>), Text> {
+/// Why it cannot be installed.
+pub fn offer(socket: &Path, file: &File) -> Result<(Offer, Option<Question>), Refusal> {
     let stream = UnixStream::connect(socket).map_err(away)?;
     let mut asked = Deadline::each(&stream, WAIT).map_err(away)?;
     asked.send_with_fds(REQUEST.as_bytes(), &[file.as_fd()]).map_err(away)?;
@@ -187,12 +230,12 @@ pub fn offer(socket: &Path, file: &File) -> Result<(Offer, Option<Question>), Te
                 return Ok((offer, Some(Question(Arc::new(stream)))));
             }
             (Told::Refused(_), Some(offer)) if offer.refusal.is_some() => return Ok((offer, None)),
-            (Told::Refused(why), _) => return Err(why),
+            (Told::Refused(why), _) => return Err(Refusal::of(&why)),
             // Nothing is agreed to that was not shown.
             (Told::Asks | Told::Done, _) => break,
         }
     }
-    Err(unread())
+    Err(unread().into())
 }
 
 /// Installs the app in the file at `path` for everyone, as an administrator,
@@ -264,7 +307,7 @@ mod tests {
     }
 
     /// What bundled at `socket` says of an app's file.
-    fn asked(socket: &Path) -> Result<(Offer, Option<Question>), Text> {
+    fn asked(socket: &Path) -> Result<(Offer, Option<Question>), Refusal> {
         offer(socket, &File::open("/dev/null").unwrap())
     }
 
@@ -282,7 +325,7 @@ mod tests {
             let why: Vec<_> = shown.may.iter().map(|may| may.why.as_deref()).collect();
             assert_eq!(why, [Some("To look for other players"), None]);
             let done = question.unwrap().agree().map_err(|why| english(&why));
-            assert_eq!(done, if installs { Ok(()) } else { Err("the disk is full".into()) });
+            assert_eq!(done, if installs { Ok(()) } else { Err("The disk is full.".into()) });
             assert_eq!(heard.join().unwrap(), [REQUEST, "yes\n"]);
             std::fs::remove_file(socket).unwrap();
         }
@@ -300,7 +343,7 @@ mod tests {
     fn nothing_is_agreed_to_that_was_not_shown() {
         for before in ["question\n", "ok installed\n"] {
             let (socket, heard) = bundled("unseen", before.into(), "");
-            assert_eq!(asked(&socket).unwrap_err(), unread());
+            assert_eq!(asked(&socket).unwrap_err(), Refusal::For(unread()));
             assert_eq!(heard.join().unwrap()[0], REQUEST);
             std::fs::remove_file(socket).unwrap();
         }
@@ -308,9 +351,10 @@ mod tests {
 
     #[test]
     fn an_app_that_cannot_be_installed_says_why() {
-        let error = "error its signature is wrong\n";
-        let (socket, _heard) = bundled("damaged", error.into(), "");
-        assert_eq!(english(&asked(&socket).unwrap_err()), "its signature is wrong");
+        let error = "error it asks for a newer Dukovo\n";
+        let (socket, _heard) = bundled("newer", error.into(), "");
+        let why = asked(&socket).unwrap_err();
+        assert_eq!(why, Refusal::For("It asks for a newer Dukovo.".to_owned().into()));
         std::fs::remove_file(socket).unwrap();
         // What is known of it is shown with the reason.
         let facts = FACTS.replace(r#""refusal": null"#, r#""refusal": "A newer one is there""#);
@@ -319,6 +363,30 @@ mod tests {
         let (offer, question) = asked(&socket).unwrap();
         assert_eq!((offer.name.as_str(), question), ("Meander", None));
         std::fs::remove_file(socket).unwrap();
+    }
+
+    #[test]
+    fn a_file_with_other_things_in_it_than_its_maker_signed_is_known() {
+        for why in [
+            "bin/meander: damaged: fewer bytes than it says",
+            "bundle.toml: changed since it was signed",
+            "bin/more: not in its signed list: it was added after signing",
+            "files.sha256.minisig: the signature does not match what it signs",
+        ] {
+            assert_eq!(Refusal::of(why), Refusal::Changed(why.to_owned().into()));
+        }
+        // They are the words of the crate that checks it.
+        let checks = [
+            include_str!("../../dkv/src/zip.rs"),
+            include_str!("../../dkv/src/signed.rs"),
+            include_str!("../../dkv/src/minisign.rs"),
+        ];
+        for words in CHANGED {
+            assert!(checks.iter().any(|check| check.contains(words)), "{words}");
+        }
+        // An app's ID begins no sentence.
+        let taken = "org.example.meander is somebody else's";
+        assert_eq!(Refusal::of(taken), Refusal::For(taken.to_owned().into()));
     }
 
     #[test]

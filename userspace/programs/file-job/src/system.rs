@@ -81,7 +81,7 @@ impl Files for System {
     }
 
     fn drive(&self, path: &str) -> Drive {
-        let mut drive = drive_of(&sysapi::mounts::mounts().unwrap_or_default(), path, &block);
+        let mut drive = drive_of(&file_work::mounts::mounts(), path, &block);
         if drive.removable {
             drive.number = std::fs::read_to_string(file_work::drives::PATH)
                 .ok()
@@ -91,14 +91,14 @@ impl Files for System {
     }
 
     fn disks(&self, folders: &[String]) -> BTreeSet<String> {
-        let mounts = sysapi::mounts::mounts().unwrap_or_default();
+        let mounts = file_work::mounts::mounts();
         let disk =
             |path: &String| Some(disk_of(&mount_of(&mounts, path)?.source, &block).to_owned());
         folders.iter().filter_map(disk).collect()
     }
 
     fn tops(&self) -> Vec<String> {
-        let mounts = sysapi::mounts::mounts().unwrap_or_default();
+        let mounts = file_work::mounts::mounts();
         let here = |mount: &Mount| {
             let is_disk = block(disk_of(&mount.source, &block), "size").is_some();
             let top = mount.path.to_str().filter(|_| is_disk && !mount.read_only)?;
@@ -253,25 +253,6 @@ impl Files for System {
         let (accessed, modified) = (time(dress.accessed), time(dress.modified));
         kept(sysapi::fs::set_times_of(to, accessed, modified), NotKept::Times, &mut not_kept)?;
         Ok(not_kept)
-    }
-
-    fn become_like(&self, from: &File, to: &File) -> io::Result<()> {
-        let stat = sysapi::dir::stat(from)?;
-        fchown(to, Some(stat.st_uid), Some(stat.st_gid))?;
-        // A new owner takes the bits away that have a program run as its
-        // owner, and an access list sets the middle ones: in this order all
-        // of it stands in the end.
-        sysapi::fs::copy_xattrs(from, to, |_| true)?;
-        sysapi::fs::set_mode(to, stat.st_mode & 0o7777)?;
-        let list = |file| if_any(sysapi::fs::xattr_of(file, ACCESS));
-        if list(from)? == list(to)? { Ok(()) } else { Err(error(libc::EOPNOTSUPP)) }
-    }
-
-    fn sync(&self, held: Held<'_, System>) -> io::Result<()> {
-        match held {
-            Held::File(file) => file.sync_all(),
-            Held::Folder(folder) => folder.sync(),
-        }
     }
 
     fn dress_link(&self, folder: &Dir, name: &str, dress: &Dress) -> io::Result<Vec<NotKept>> {

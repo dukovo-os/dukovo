@@ -46,7 +46,6 @@ mod drag;
 mod effects;
 mod emoji;
 pub(crate) mod first;
-mod first_click;
 mod guard;
 #[cfg(test)]
 mod guard_list_tests;
@@ -62,9 +61,7 @@ pub(crate) mod keys;
 #[cfg(test)]
 mod list_coast_tests;
 mod lists;
-mod long_press;
-pub(crate) mod look;
-mod loops;
+mod look;
 mod memory;
 mod menus;
 #[cfg(test)]
@@ -74,21 +71,17 @@ mod network;
 mod notices;
 mod notifications;
 mod opening;
-mod other_way;
 mod palette;
-mod pan;
 mod past;
 #[cfg(any(test, feature = "shell"))]
 mod pictures;
 mod plan;
 mod playing;
 mod pointed;
-mod pointer_lock;
 mod popup;
 mod power;
 mod quit_window;
 mod quitting;
-mod recorded;
 mod saving;
 #[cfg(test)]
 mod scroll_tests;
@@ -100,7 +93,6 @@ mod shortcuts;
 mod sizes;
 mod spots;
 mod surfaces;
-mod tabs;
 mod taskbar;
 #[cfg(test)]
 mod tests;
@@ -127,7 +119,7 @@ use self::guard::{By, Guard};
 use crate::app;
 #[cfg(feature = "testing")]
 use crate::chain::DialogKind;
-use crate::command::Route;
+use crate::deferred::{Idiom, SizeClass};
 use crate::element::{Act, Kind, Node};
 #[cfg(feature = "testing")]
 use crate::feedback::Feedback;
@@ -135,7 +127,7 @@ use crate::ids::InstanceId;
 use crate::inspector::Switches;
 use crate::inspector::record::{SystemValue, Via};
 use crate::keep::Here;
-use crate::launch::single::{Serving, Waiting};
+use crate::launch::single::Serving;
 use crate::layout::Point;
 use crate::log;
 #[cfg(feature = "testing")]
@@ -143,9 +135,9 @@ use crate::render::Record;
 use crate::render::{Frame, Layering, Note, RenderThread, Report};
 use crate::runtime::Runtime;
 use crate::runtime::frames::FramePace;
-use crate::system::{self, WindowTraits};
+use crate::system;
 use crate::time::FrameTime;
-use crate::window::{FirstClick, WindowId as PublicId, WindowSpec};
+use crate::window::{WindowId as PublicId, WindowKind, WindowSpec};
 #[cfg(feature = "testing")]
 use crate::window_tree::env::Direction;
 use crate::window_tree::env::{CommandStates, Shared};
@@ -163,8 +155,9 @@ pub(crate) use drag::START as DRAG_START;
 #[cfg(feature = "testing")]
 pub(crate) use input::LONG_PRESS;
 pub(crate) use notices::Answer as NoticeAnswer;
-pub(crate) use opening::{MadeWindow, Opens, OwnWindow, OwnWindows};
-pub(crate) use other_way::Lone;
+#[cfg(any(test, feature = "shell"))]
+pub(crate) use opening::MadeWindow;
+pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
 #[cfg(test)]
 pub(crate) use pointed::Pointed;
 use title_bar::FrameTold;
@@ -270,8 +263,6 @@ pub(crate) struct AppHost<P: Platform> {
     /// What brings the requests of the launches after this one, and the
     /// service.
     serving: Option<Serving>,
-    /// The launches that end once these windows are closed.
-    waiting: Vec<(Vec<PublicId>, Waiting)>,
     /// The service AI clients use the app through.
     service: service::Service,
     /// Who is told of the app's first frame, until it is drawn.
@@ -323,14 +314,8 @@ pub(crate) struct WindowHost {
     full_screen: bool,
     /// Whether it had the keyboard as the last connection ended.
     had_keyboard: bool,
-    /// What the press that gives it the keyboard does.
-    first_click: FirstClick,
-    /// What it knows of the keyboard, for that press.
-    keyboard: first_click::Keyboard,
     /// The window's size class and idiom, which its views and layout read.
-    traits: WindowTraits,
-    /// The windows it shares a frame with.
-    tabs: tabs::Tabs,
+    class: (SizeClass, Idiom),
     /// The window's root component.
     root: InstanceId,
     /// What the window is saved as.
@@ -393,8 +378,6 @@ pub(crate) struct WindowHost {
     /// Whether a screen reader listens to the window's tree.
     reader: bool,
     pointer: input::Pointer,
-    /// The pointer held for a game's view.
-    pointer_lock: pointer_lock::Hold,
     keys: keys::Keys,
     /// The command palette and the shortcuts window, while one is open.
     palette: palette::Palette,
@@ -426,17 +409,12 @@ pub(crate) struct WindowHost {
     pastes: Vec<effects::Paste>,
     /// The drag under way, and the drops waiting for their data.
     drag: drag::Drag,
-    /// The pan under way.
-    pan: pan::Pan,
     /// The bar at the window's foot and the question a `confirm` command
     /// asks.
     dock: dock::Dock,
     /// The focus is placed once the view next lays out: on the first stop
     /// when this is true, as the window first shows.
     focus_due: Option<bool>,
-    /// The window shows nothing that takes the focus, as one does whose file
-    /// is still being read, so the first stop that comes is given it.
-    focus_waits: bool,
     /// The page stacks that showed another page, which move the focus
     /// into it once the view next lays out (`Effect::FocusPage`).
     pages_due: Vec<effects::PageShown>,
@@ -468,8 +446,6 @@ pub(crate) struct WindowHost {
     /// When the window opened, on the app's monotonic clock, from which the
     /// time a widget's event carries is counted.
     started: Duration,
-    /// When its widgets were last told the time, on its own clock.
-    ticked: Duration,
     open: bool,
     /// The reading direction a test sets over the one the person's first
     /// language gives.
@@ -484,12 +460,6 @@ pub(crate) struct WindowHost {
     /// at in place of the frames' clock.
     #[cfg(feature = "testing")]
     motion_clock: Option<u64>,
-    /// The loops of a test's games, which run at that clock.
-    #[cfg(feature = "testing")]
-    test_loops: loops::TestLoops,
-    /// The games' views that went and whose loops have a last frame to
-    /// draw.
-    games_gone: Vec<loops::Gone>,
     /// The frames handed over, each with the window or surface it is of,
     /// while a test keeps them to hand to a render thread of its own.
     #[cfg(test)]
@@ -499,8 +469,8 @@ pub(crate) struct WindowHost {
 impl WindowHost {
     /// Opens the window `public` of `app` showing the component `root`, as
     /// `spec` asks with what `base` gives every window of the app, and
-    /// belonging to `owner` if it is given, `full` screen or not: the first
-    /// frame is drawn once the window server configures it.
+    /// belonging to `owner` if it is given: the first frame is drawn once
+    /// the window server configures it.
     ///
     /// # Errors
     ///
@@ -511,7 +481,6 @@ impl WindowHost {
         root: InstanceId,
         owner: Option<(PublicId, WindowId)>,
         (base, spec): (&WindowOptions, &WindowSpec),
-        full: bool,
     ) -> Result<WindowHost, PlatformError> {
         let started = app.runtime.steady();
         let mut tree = WindowTree::new(look::env(&app.look, 1.0, &mut app.shared));
@@ -537,9 +506,10 @@ impl WindowHost {
             over: spec.over.clone(),
             ..base.clone()
         })?;
-        // F11 and Escape lead out of it.
-        if full && let Err(error) = app.platform.set_full_screen(id, true) {
-            log::info(format_args!("the window could not open full screen: {error}"));
+        // A game's window opens full screen, and F11 or Escape leave it.
+        let full_screen = spec.kind == WindowKind::Game;
+        if full_screen && let Err(error) = app.platform.set_full_screen(id, true) {
+            log::info(format_args!("the game's window could not open full screen: {error}"));
         }
         let owner = owner.map(|(owner, _)| owner);
         let mut host = WindowHost {
@@ -553,12 +523,9 @@ impl WindowHost {
             told_frame: FrameTold::default(),
             sizes,
             panel,
-            full_screen: full,
+            full_screen,
             had_keyboard: false,
-            first_click: spec.first_click,
-            keyboard: first_click::Keyboard::default(),
-            traits: WindowTraits::PLAIN,
-            tabs: tabs::Tabs::of(base.tabs.clone()),
+            class: (SizeClass::Regular, Idiom::Desk),
             lasting: saving::Lasting::default(),
             here: Here::default(),
             tree,
@@ -585,7 +552,6 @@ impl WindowHost {
             title,
             reader: false,
             pointer: input::Pointer::default(),
-            pointer_lock: pointer_lock::Hold::default(),
             keys: keys::Keys::default(),
             palette: palette::Palette::default(),
             tips: tips::Tips::default(),
@@ -600,10 +566,8 @@ impl WindowHost {
             pictures: Vec::new(),
             pastes: Vec::new(),
             drag: drag::Drag::default(),
-            pan: pan::Pan::default(),
             dock: dock::Dock::default(),
             focus_due: None,
-            focus_waits: false,
             pages_due: Vec::new(),
             planner: Planner::default(),
             rate: None,
@@ -617,7 +581,6 @@ impl WindowHost {
             person: None,
             shown: service::Shown::default(),
             started,
-            ticked: Duration::ZERO,
             open: true,
             #[cfg(feature = "testing")]
             direction: None,
@@ -625,9 +588,6 @@ impl WindowHost {
             last_frame: None,
             #[cfg(feature = "testing")]
             motion_clock: None,
-            #[cfg(feature = "testing")]
-            test_loops: loops::TestLoops::default(),
-            games_gone: Vec::new(),
             #[cfg(test)]
             handed: None,
         };
@@ -736,10 +696,6 @@ impl WindowHost {
     pub(crate) fn end_turn<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
         self.rename_slow_clicks(now);
         let tipped = self.tip_now(app);
-        // An editor's word has its card once the app has said what it is.
-        if self.answer_about(app) {
-            self.lay_out(app);
-        }
         self.tick_tips(app, tipped);
         self.tick_drag(app, tipped);
         self.tick_touch(app, tipped);
@@ -753,11 +709,9 @@ impl WindowHost {
         // An element's motion drawn on the UI thread is drawn again at
         // each frame until it arrives.
         self.tree.set_motion_time(self.motion_time(now));
-        self.send_settled(app);
         self.plan_frame(app, now);
         if self.due.is_some_and(|due| due <= now) {
             self.draw(app, now);
-            self.send_settled(app);
             // Laying the frame out puts the focus where a new view asked,
             // and what the focus leaving a widget ends may change the view
             // again.
@@ -775,7 +729,6 @@ impl WindowHost {
         self.describe(app);
         self.tell_text_input(app);
         self.tell_held_keys(app);
-        self.tell_held_pointer(app);
         self.tell_spots(app);
         #[cfg(any(test, feature = "shell"))]
         self.tell_pictures(app);
@@ -850,7 +803,6 @@ impl WindowHost {
                 self.input.get_or_insert(nanos(key.time));
                 if key.pressed {
                     app.runtime.person_input();
-                    self.pointer_lock.person_pressed();
                 }
                 self.key(app, &key);
             }
@@ -861,17 +813,11 @@ impl WindowHost {
                 self.input.get_or_insert(nanos(pointer.time));
                 if matches!(pointer.kind, PointerKind::Button { pressed: true, .. }) {
                     app.runtime.person_input();
-                    self.pointer_lock.person_pressed();
                 }
                 if !self.picks(app, &pointer) {
                     self.pointer(app, &pointer);
                 }
             }
-            Event::Motion(motion) => {
-                self.input.get_or_insert(nanos(motion.time));
-                self.pointer_motion(app, &motion);
-            }
-            Event::PointerHold { hold, .. } => self.pointer_hold(app, hold),
             Event::Timing { timing, .. } => {
                 self.planner.timed(&timing);
                 self.pointer.lead = timing.lead;
@@ -889,7 +835,6 @@ impl WindowHost {
                 self.find_before_press(app, None);
                 self.lay_out(app);
                 app.runtime.arrives_by(Via::Reader);
-                self.reader_opens(app, &request);
                 if !self.list_act(app, &request) {
                     let dispatched = self.tree.perform(&request);
                     self.send(app, &dispatched.sent);
@@ -900,15 +845,12 @@ impl WindowHost {
                 self.text_input(app, event);
             }
             Event::Exported { handle, .. } => self.exported(app, handle),
-            Event::NewTab(_) => app.asks.push(windows::AppAsk::NewTab(self.public)),
-            Event::Tabs { place, .. } => self.tabs.place = place,
             Event::AboutToShow(_) => app.render.note(Note::AboutToShow(self.id)),
             Event::ShowCanceled(_) => app.render.note(Note::ShowCanceled(self.id)),
             Event::Focus { focused: false, .. } => self.keyboard_left(app),
             // The app host takes what no one window owns.
             Event::Connected
             | Event::Look(_)
-            | Event::KeyPrints(_)
             | Event::Clipboard(_)
             | Event::Drag { .. }
             | Event::DragEnded(_)
@@ -927,8 +869,7 @@ impl WindowHost {
             | Event::Presented { .. }
             | Event::Discarded { .. }
             | Event::Free(_)
-            | Event::Placed { .. }
-            | Event::TitlePressed { .. } => {}
+            | Event::Placed { .. } => {}
         }
     }
 
@@ -952,7 +893,7 @@ impl WindowHost {
             if self.turns_until.take().is_some() {
                 self.due = None;
             }
-            self.sync_window_traits(app);
+            self.sync_window_class(app);
         }
         if scale != self.scale {
             self.scale = scale;
@@ -963,7 +904,6 @@ impl WindowHost {
             log::info(format_args!("a window of {width} by {height} pixels cannot be drawn"));
         }
         if state.suspended != self.state.suspended {
-            self.cancel_pan(app);
             app.runtime.set_hidden(self.root, state.suspended);
             self.tree.set_hidden(state.suspended);
         }
@@ -1015,15 +955,11 @@ impl WindowHost {
         }
         env.set_command_states(answers(&self.states));
         let resized = env.text_size != self.tree.env().text_size;
-        if resized {
-            // What is in the hand is no longer under the pointer.
-            self.cancel_pan(app);
-        }
         self.tree.set_env(env);
         if resized {
             self.size_again(app);
         }
-        self.sync_window_traits(app);
+        self.sync_window_class(app);
         // The new environment has no access keys, and the labels they
         // come from may read differently in the person's languages.
         self.keys.access_due = true;
@@ -1054,8 +990,6 @@ impl WindowHost {
 
     /// The person closed the window, or the window it belongs to closed.
     fn close<P: Platform>(&mut self, app: &mut Common<P>) {
-        self.games_leave(app);
-        self.cancel_pan(app);
         app.runtime.note_close(self.root);
         self.end(app);
     }
@@ -1085,10 +1019,10 @@ impl WindowHost {
     /// nothing else changes their answers.
     fn show_view<P: Platform>(&mut self, app: &mut Common<P>) {
         self.show_rebuilt(app);
-        // What `cx.focus`, `cx.reveal` and `cx.scroll_to` name may be there
-        // only once a deferred view is built after the layout: they wait for
-        // that layout, which this asks for where the view came out the same.
-        if app.runtime.names_asked(self.root) {
+        // A list or a scroll `cx.reveal` and `cx.scroll_to` name may be one
+        // only the build of a deferred view after the layout makes: they
+        // wait for that layout, which this asks for.
+        if app.runtime.scrolls_asked(self.root) {
             self.tree.relayout_at(&[]);
         }
         self.edit_rows(app);
@@ -1127,10 +1061,10 @@ impl WindowHost {
         let by_client = app.client_ran > had;
         let bar_changed = self.take_bar(app);
         if bar_changed && by_client {
-            self.guard.bar_changed(guard::now(app));
+            self.guard.bar_changed((app.clock)());
         }
         self.ask_for_chooser(app);
-        let dock_changed = bar_changed | self.take_dialogs(app);
+        let dock_changed = bar_changed | self.take_chooser(app);
         let taken = app.runtime.take_window_view(self.root);
         if taken.is_none() && !ran && !dock_changed {
             return;
@@ -1147,7 +1081,7 @@ impl WindowHost {
             && let Some(view) = &self.view
         {
             let views = app.client_viewed > had;
-            self.guard.changed(&self.tree, view, views, guard::now(app));
+            self.guard.changed(&self.tree, view, views, (app.clock)());
         }
         let Some(shown) = taken.or_else(|| self.app_view()) else { return };
         let view = self.stacked(app, &shown, true);
@@ -1168,10 +1102,8 @@ impl WindowHost {
             self.states = Rc::new(states);
             self.tree.set_command_states(answers(&self.states));
         }
-        let games = self.tree.games();
         self.tree.show(&view);
-        let before = self.view.replace(view);
-        self.games_went(app, games, before);
+        self.view = Some(view);
     }
 
     /// What `command_state` answers now for each command `view` holds.
@@ -1182,19 +1114,11 @@ impl WindowHost {
     ) -> Vec<(Act, CommandState)> {
         let mut held = Vec::new();
         held_commands(view, &mut Vec::new(), &mut held);
-        let mut standards = Vec::new();
-        held_standards(view, &mut standards);
-        let steps = standards.into_iter().map(|standard| {
-            let act = Act::new(Rc::new(standard), Route::Own);
-            (act, self.undo_state(app, standard == crate::Standard::Redo))
-        });
-        let steps: Vec<_> = steps.collect();
         held.into_iter()
             .map(|(path, act)| {
                 let state = app.runtime.act_state(self.root, view, &path, &act);
                 (act, state)
             })
-            .chain(steps)
             .collect()
     }
 
@@ -1236,7 +1160,7 @@ impl WindowHost {
         // place, and whatever stands at its old one is not what the person
         // types into.
         if refilled {
-            self.refocus();
+            self.tree.refocus();
         }
         self.lists_go_on = self.tree.lists_go_on();
         if self.show_named_menus(app) {
@@ -1264,6 +1188,7 @@ impl WindowHost {
         self.give_focus_back();
         self.return_lent_keyboard(app);
         self.behind_dialog(app);
+        self.run_chosen_standard(app);
         self.run_chosen_details(app);
         // What shows may have changed, and access keys go only to the
         // buttons that show.
@@ -1273,37 +1198,15 @@ impl WindowHost {
             self.keys.access_due = false;
             self.assign_access_keys(&view);
         }
-        // What had the focus may be placed no more, as a strip isn't that
-        // became a combo box.
-        if relaid {
-            self.focus_due.get_or_insert(false);
-        }
         if let Some(first) = self.focus_due.take() {
-            #[cfg(feature = "testing")]
-            self.note_lost_focus(app);
             self.place_focus(app, first);
         }
-        // Where the focus is now is what the command is about.
-        self.run_chosen_standard(app);
         // A page's controls take the focus once they are laid out.
         self.focus_pages();
         if let Some(view) = &self.view {
             self.guard.laid_out(&self.tree, view);
         }
-        self.picture_named(app);
         self.tell_frame(app);
-    }
-
-    /// Notes for a test the names that `cx.focus` gave and nothing shown
-    /// has, before `place_focus` takes them.
-    #[cfg(feature = "testing")]
-    fn note_lost_focus<P: Platform>(&self, app: &mut Common<P>) {
-        let Some(view) = &self.view else { return };
-        for (instance, name) in app.runtime.focus_asks(self.root) {
-            if keys::named_path(view, self.root, instance, &name, &mut Vec::new()).is_none() {
-                app.runtime.note_lost_focus(instance, &name);
-            }
-        }
     }
 
     /// The window's size in device pixels, if a frame of it can be drawn:
@@ -1325,7 +1228,6 @@ impl WindowHost {
                 || self.configure.is_some()
                 || self.tree.needs_layout()
                 || self.tree.needs_paint()
-                || self.tree.hand_moved()
                 || self.surfaces_due()
                 || self.lists_go_on
                 || self.motion_runs())
@@ -1370,17 +1272,6 @@ impl WindowHost {
         self.tree.moving()
     }
 
-    /// Records the window's scene. One that a test looks at is drawn anew:
-    /// what is drawn again has none of its words
-    /// (`Scene::words`).
-    fn paint(&mut self) -> Scene {
-        #[cfg(feature = "testing")]
-        if !self.layered {
-            return self.tree.paint_anew();
-        }
-        self.tree.paint()
-    }
-
     /// Builds the window's frame, begun at `start`, and hands it to the
     /// render thread.
     fn draw<P: Platform>(&mut self, app: &mut Common<P>, start: u64) {
@@ -1392,18 +1283,10 @@ impl WindowHost {
         self.tree.set_motion_time(self.motion_time(shows));
         self.lay_out(app);
         let laid_out = (app.clock)();
-        let layered = self.tree.set_layered(self.layered);
-        let lifting = self.tree.set_lifting(self.lifting());
-        if !self.resized
-            && self.configure.is_none()
-            && !(layered || lifting || self.surfaces_due())
-            && let Some(moves) = self.tree.take_hand_moves()
-        {
-            self.draw_hand_moves(app, ((width, height), start, shows), &moves);
-            return;
-        }
         let painting = crate::marks::paint();
-        let scene = Arc::new(self.paint());
+        self.tree.set_layered(self.layered);
+        self.tree.set_lifting(self.lifting());
+        let scene = Arc::new(self.tree.paint());
         // Taken after the paint, which counts where an element left the
         // window's scene for a layer of its own or came back to it.
         let damaged = self.tree.take_damage();
@@ -1428,56 +1311,26 @@ impl WindowHost {
         frame.configured = self.resized_at.take();
         frame.serial = self.layering.frame();
         frame.tells = self.shown.handed(frame.serial);
-        frame.marks = marked && !damaged.window();
+        #[cfg(test)]
+        if let Some(handed) = &mut self.handed {
+            handed.push((self.id, frame.clone()));
+        }
         self.resized = false;
         if self.drawn.is_none() {
-            self.drawn = Some((app.clock)());
-            self.guard.first_drawn(guard::now(app));
+            let now = (app.clock)();
+            self.drawn = Some(now);
+            self.guard.first_drawn(now);
         }
-        #[cfg(feature = "testing")]
-        self.handing(self.id, &frame);
         app.render.put(self.id, frame);
         self.draw_surfaces(app, (start, end), &damaged);
         self.planner.built((start, end), shows);
         if let Some(record) = app.runtime.recorder_mut() {
-            record.framed(self.root, (start, end), laid_out);
+            let marks = marked && !damaged.window();
+            record.framed(self.root, (start, end), laid_out, marks);
         }
         if let Some(damage) = flashes {
             self.flash(damage.as_ref(), end);
         }
-    }
-
-    /// Hands the render thread a frame of `size` pixels, begun at `start` and
-    /// to be shown at `shows`, in which only the layers in the person's hand
-    /// moved, to `moves`: the window and what each layer shows are as they
-    /// were.
-    fn draw_hand_moves<P: Platform>(
-        &mut self,
-        app: &mut Common<P>,
-        (size, start, shows): ((u16, u16), u64, u64),
-        moves: &[(u64, [f64; 2])],
-    ) {
-        let changes = self.layering.hold(moves);
-        let end = (app.clock)();
-        let mut frame = Frame::new(size, self.scale, (start, end));
-        frame.changes = changes;
-        frame.input = self.input.take();
-        frame.serial = self.layering.frame();
-        frame.tells = self.shown.handed(frame.serial);
-        #[cfg(feature = "testing")]
-        self.handing(self.id, &frame);
-        app.render.put(self.id, frame);
-        self.planner.built((start, end), shows);
-    }
-
-    /// Sends what the elements say that have come to rest.
-    fn send_settled<P: Platform>(&mut self, app: &mut Common<P>) {
-        let (sent, view) = (self.tree.take_settled(), self.view.clone());
-        let Some(view) = view.filter(|_| !sent.is_empty()) else { return };
-        for (path, act) in &sent {
-            app.runtime.send_act(self.root, &view, path, act, crate::Origin::App);
-        }
-        self.run_batch(app);
     }
 
     /// Hands the screen reader what changed of the window's tree, while
@@ -1519,11 +1372,6 @@ impl WindowHost {
                     self.scroll_wants(app, layer);
                 }
             }
-            Report::Sent(_, views) => {
-                for view in views {
-                    self.loop_sent(app, view);
-                }
-            }
             Report::Drawn(_, frame) => self.shown.drawn = self.shown.drawn.max(frame),
             Report::Failed(_, why) => {
                 log::info(format_args!("the window's frame could not be drawn: {why}"));
@@ -1535,11 +1383,8 @@ impl WindowHost {
     }
 
     /// Has the pointer show as `shape` over the window, or over the
-    /// surface it is over; while a game's view holds it, as nothing.
+    /// surface it is over.
     fn set_cursor<P: Platform>(&mut self, app: &mut Common<P>, shape: CursorShape) {
-        self.pointer_lock.shape = shape;
-        let held = self.pointer_lock.holder().is_some();
-        let shape = if held { CursorShape::Hidden } else { shape };
         let window = self.pointer_window();
         if self.pointer.cursor.replace((window, shape)) == Some((window, shape)) {
             return;
@@ -1621,18 +1466,6 @@ impl<P: Platform> AppHost<P> {
         self.selected = Some(window.public);
     }
 
-    /// Runs `standard` in the window the test drives, as the person does.
-    ///
-    /// # Errors
-    ///
-    /// When it cannot run there now: why.
-    pub(crate) fn run_standard(&mut self, standard: crate::Standard) -> Result<(), String> {
-        let driven = self.driven();
-        let window = self.windows.get_mut(driven).ok_or("the app has no window open")?;
-        window.enter();
-        window.run_standard(&mut self.app, standard)
-    }
-
     /// The place among the open windows of the one the test drives: the
     /// first, until the test names one, and once the one it named closed.
     fn driven(&self) -> usize {
@@ -1647,13 +1480,6 @@ impl<P: Platform> AppHost<P> {
     pub(crate) fn shown(&self) -> &WindowHost {
         let shown = self.windows.get(self.driven()).or_else(|| self.closed.last());
         shown.expect("the app opened a window")
-    }
-
-    /// When the last motion of the window that the test drives ends, if one
-    /// runs, on frames `step` apart. Those of a window that closed go no
-    /// further.
-    pub(crate) fn motions_end(&self, step: u64) -> Option<u64> {
-        self.windows.get(self.driven())?.tree().motions_end(step)
     }
 
     /// The window the test drives, to set what it keeps for a test.
@@ -1697,7 +1523,6 @@ impl<P: Platform> AppHost<P> {
     /// The person's own dialog open in the driven window.
     pub(crate) fn open_dialog(&self) -> Option<DialogKind> {
         self.open_chooser()
-            .or_else(|| self.open_print())
             .or_else(|| self.shown().emoji.is_open().then_some(DialogKind::EmojiPicker))
     }
 
@@ -1712,13 +1537,6 @@ impl<P: Platform> AppHost<P> {
     pub(crate) fn drags_without_twin(&mut self) -> Vec<(u64, String)> {
         let (window, app) = self.split();
         window.drags_without_twin(app)
-    }
-
-    /// The serial of each element of the driven window whose gesture has no
-    /// other way, what names it, and the gesture.
-    pub(crate) fn gestures_alone(&mut self) -> Vec<(u64, String, Lone)> {
-        let (window, app) = self.split();
-        window.gestures_alone(app)
     }
 
     /// The numbers of the driven window's controls that do the same, those
@@ -1756,12 +1574,7 @@ impl<P: Platform> AppHost<P> {
     /// The driven window's recent frames, as the render thread recorded
     /// them.
     pub(crate) fn timeline(&self) -> Vec<Record> {
-        self.timeline_of(self.shown().id)
-    }
-
-    /// The recent frames of `window`, as [`Host::timeline`].
-    pub(crate) fn timeline_of(&self, window: WindowId) -> Vec<Record> {
-        self.app.render.timeline(window)
+        self.app.render.timeline(self.shown().id)
     }
 
     /// Lays every window out right to left or left to right whatever the
@@ -1873,11 +1686,6 @@ impl WindowHost {
     pub(crate) fn last_built(&self) -> Option<(u64, u64)> {
         self.last_frame.as_ref().map(|(_, built)| *built)
     }
-
-    /// Whether the window is open and the window server shows it.
-    pub(crate) fn is_in_sight(&self) -> bool {
-        self.open && !self.state.suspended
-    }
 }
 
 /// Whether `event` is the person's own use of a window. A key that comes up
@@ -1885,7 +1693,7 @@ impl WindowHost {
 fn is_the_person_s(event: &Event) -> bool {
     match event {
         Event::Key(key) => key.pressed,
-        Event::Pointer(_) | Event::Motion(_) | Event::Act { .. } | Event::TextInput { .. } => true,
+        Event::Pointer(_) | Event::Act { .. } | Event::TextInput { .. } => true,
         _ => false,
     }
 }
@@ -1905,14 +1713,6 @@ fn held_commands(node: &Node, path: &mut Vec<usize>, into: &mut Vec<(Vec<usize>,
         held_commands(child, path, into);
         path.pop();
     }
-}
-
-/// Undo and Redo where `node` or what is in it shows them.
-fn held_standards(node: &Node, into: &mut Vec<crate::Standard>) {
-    if let Kind::Widget(kind) = &node.kind {
-        into.extend(kind.standard());
-    }
-    node.children.iter().for_each(|child| held_standards(child, into));
 }
 
 /// Whether `asked` are the commands of `kept` in the same order, each

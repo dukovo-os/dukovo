@@ -7,7 +7,6 @@ mod buttons;
 mod calendar;
 mod cards;
 mod choices;
-mod code;
 mod fields;
 mod form;
 mod looks;

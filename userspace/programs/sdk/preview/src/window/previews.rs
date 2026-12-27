@@ -8,8 +8,7 @@ use dukui::App;
 use dukui::prelude::*;
 use dukui_host::wire::{Notice, Say};
 
-use super::FIRST_SIZE;
-use super::stand::{Script, app, app_as_it_was, app_marked, app_of, comet_at};
+use super::stand::{Script, app, app_as_it_was, app_of};
 use super::viewing::View;
 
 /// As narrow as beside an editor.
@@ -30,11 +29,6 @@ fn asks(script: &Script) {
     let reason = "You can say a note in place of writing it.".into();
     let permission = "devices.microphone".into();
     script.says(1, Say::Asks { question: 1, permission, reason });
-}
-
-fn held_game(script: &Script) {
-    script.shows();
-    script.plays(1, comet_at(1204));
 }
 
 fn notifies(script: &Script) {
@@ -63,17 +57,6 @@ fn question() -> App {
 #[dukui::preview(name = "A notification")]
 fn notification() -> App {
     app_of(View::One, notifies)
-}
-
-/// A game that is held, with what its frame drew again marked.
-#[dukui::preview(name = "A game")]
-fn game() -> App {
-    app_marked(FIRST_SIZE, held_game)
-}
-
-#[dukui::preview(name = "A game, beside an editor")]
-fn game_narrow() -> App {
-    app_marked(NARROW, held_game)
 }
 
 #[dukui::preview(name = "The app as it was after a step")]

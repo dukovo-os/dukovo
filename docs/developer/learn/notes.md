@@ -35,9 +35,15 @@ Each step starts from the one before it, so keep one project and change it as
 you go. A page shows the parts that change. Files that a step does not mention
 stay as they are.
 
-When the commands of the app change, `dukovo run` and `dukovo test` write their
-record in `commands/notes.toml` again. It is what scripts and AI clients are
-offered, so look at what changed in it and commit it with the code.
+When the commands of the app change, their record in `commands/notes.toml`
+changes too. Write it again from the code with:
+
+```sh
+$ DUKUI_BLESS=1 dukovo test
+```
+
+On Windows, delete `commands/notes.toml` and run `dukovo test`, which writes a
+missing record.
 
 To read a finished app next to your own, make a copy of it with
 `dukovo new notes-finished --from notes` in the folder where you keep your

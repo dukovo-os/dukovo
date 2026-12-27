@@ -15,7 +15,7 @@
 //! is then made the widget's own: measured from its top-left corner as the
 //! layout placed it, before its transforms, whatever its reading direction.
 
-pub(crate) mod key;
+mod key;
 mod pointer;
 
 use std::time::Duration;
@@ -29,7 +29,6 @@ pub use pointer::{
 pub use dukui_text::edit::Composition;
 
 use crate::access::Action;
-use crate::game::PointerLock;
 use crate::layout::{Point, Vector};
 use crate::standard::Standard;
 use crate::widget::Edge;
@@ -46,10 +45,6 @@ pub(crate) fn notch() -> f64 {
 /// Something that happened to a widget.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a pointer's moves are most of the events, and a box would allocate for each"
-)]
 pub enum Event {
     /// A mouse, touch or pen event over it.
     Pointer(PointerEvent),
@@ -100,10 +95,6 @@ pub enum Event {
     /// which goes to the focused widget alone, as the keyboard's events do
     /// (section 16.3).
     Pad(PadEvent),
-    /// The window server holds the pointer for it, or doesn't, or does no
-    /// more. Only a game's view asks for that.
-    #[doc(hidden)]
-    PointerLock(PointerLock),
 }
 
 /// What the person did in the list a widget shows over the window, as a
@@ -206,7 +197,6 @@ impl Event {
             | Event::Standard(_)
             | Event::Popup(_)
             | Event::Pad(_)
-            | Event::PointerLock(_)
             | Event::Focus(_) => None,
         }
     }
@@ -252,7 +242,6 @@ impl Event {
             | Event::Standard(_)
             | Event::Popup(_)
             | Event::Pad(_)
-            | Event::PointerLock(_)
             | Event::Focus(_) => self.clone(),
         }
     }

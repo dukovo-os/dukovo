@@ -28,11 +28,6 @@ fn fields() -> App {
 }
 
 #[dukui::preview]
-fn code() -> App {
-    app(PageName::Code)
-}
-
-#[dukui::preview]
 fn choices() -> App {
     app(PageName::Choices)
 }
@@ -45,11 +40,6 @@ fn sliders() -> App {
 #[dukui::preview]
 fn display() -> App {
     app(PageName::Display)
-}
-
-#[dukui::preview]
-fn numbers() -> App {
-    app(PageName::Numbers)
 }
 
 #[dukui::preview]
@@ -75,9 +65,4 @@ fn bars() -> App {
 #[dukui::preview]
 fn drawing() -> App {
     app(PageName::Drawing)
-}
-
-#[dukui::preview]
-fn games() -> App {
-    app(PageName::Games)
 }

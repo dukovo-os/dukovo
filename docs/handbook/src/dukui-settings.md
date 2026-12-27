@@ -62,13 +62,6 @@ Ctrl+Z after a change of a view option undoes the person's last edit; `undo`
 opts in a setting that is part of the work. Each field is a `bool`, a number,
 a `String` or a type that derives `CommandArg`.
 
-## A command beside the app
-
-A program of the app with no window, such as its command in a terminal, reaches the same file:
-`app::data_folder_of(id)` gives the folder, and `stored::read` and `stored::write` take it. The app
-may run meanwhile: before it writes the file, and when the person comes back to it, it takes what the
-command changed. [What a DukUI app keeps](dukui-stored.md) has such a program.
-
 ## Troubleshooting
 
 - A control cannot be used from a window: the window does not list the group

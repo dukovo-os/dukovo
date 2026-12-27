@@ -6,12 +6,12 @@
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use input::abi::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use window_protocols::client::{NotSent, TestInput, TextInputSaid, WindowsSaid};
 use window_protocols::power::State as PowerState;
-use window_protocols::test_input::{Axis, COUNTS_MOST, FINGERS_MOST};
+use window_protocols::test_input::{Axis, FINGERS_MOST};
 
 use crate::driver::{Driver, Error};
 use crate::keys::{self, Chord};
@@ -36,10 +36,6 @@ const NAME_SAID_MOST: usize = 60;
 /// pixels: more than the 4 that start a drag, so that the first move
 /// begins it.
 const DRAG_STEP: f64 = 8.0;
-
-/// How many times a millisecond a mouse for games reports at the most
-/// today: 8,000 times a second.
-const REPORTS_IN_A_MILLISECOND: u32 = 8;
 
 /// How long the window server has to send a window's tree.
 const TREE_PATIENCE: Duration = Duration::from_secs(10);
@@ -169,15 +165,6 @@ pub enum Command {
         /// Logical pixels down.
         dy: f64,
     },
-    /// Move a mouse that reports 8,000 times a second.
-    Mouse {
-        /// Counts to the right in each report.
-        dx: i32,
-        /// Counts down in each report.
-        dy: i32,
-        /// How many reports.
-        reports: u32,
-    },
     /// Send a line to the command socket of a `dukui-test` window.
     Tell {
         /// The window's name.
@@ -255,9 +242,6 @@ impl Command {
             ["fingers", "up"] => Ok(Command::Fingers { dx: 0.0, dy: 0.0 }),
             ["fingers", dx, dy] => Ok(Command::Fingers { dx: distance(dx)?, dy: distance(dy)? }),
             ["fingers", ..] => Err("`fingers` needs two distances, or `up`".to_owned()),
-            ["mouse", dx, dy] => mouse_command(dx, dy, "1"),
-            ["mouse", dx, dy, reports] => mouse_command(dx, dy, reports),
-            ["mouse", ..] => Err("`mouse` needs the counts right and down".to_owned()),
             ["tell", name, line @ ..] if !line.is_empty() => {
                 Ok(Command::Tell { name: (*name).to_owned(), line: line.join(" ") })
             }
@@ -276,20 +260,6 @@ fn distance(word: &str) -> Result<f64, String> {
     } else {
         Err(format!("`{word}` is not a distance of at most {FINGERS_MOST} pixels either way"))
     }
-}
-
-/// The mouse's motion that the words say.
-fn mouse_command(dx: &str, dy: &str, reports: &str) -> Result<Command, String> {
-    let counts = |word: &str| {
-        let by: i32 = number(word, "a count")?;
-        if (-COUNTS_MOST..=COUNTS_MOST).contains(&by) {
-            Ok(by)
-        } else {
-            Err(format!("`{word}` is more than the {COUNTS_MOST} counts of a report"))
-        }
-    };
-    let reports = number(reports, "how many reports")?;
-    Ok(Command::Mouse { dx: counts(dx)?, dy: counts(dy)?, reports })
 }
 
 /// The power of a machine on `source`, `saving` power or not.
@@ -496,11 +466,6 @@ pub fn run(command: Command, out: &mut impl Write) -> Result<(), String> {
             fingers(&mut connect()?, dx, dy)?;
             writeln!(out, "{}", fingers_line(dx, dy)).map_err(|e| e.to_string())
         }
-        Command::Mouse { dx, dy, reports } => {
-            let took = mouse(&mut connect()?, (dx, dy), reports)?;
-            writeln!(out, "mouse {dx} {dy} {reports} in {} ms", took.as_millis())
-                .map_err(|e| e.to_string())
-        }
     }
 }
 
@@ -609,28 +574,6 @@ pub fn fingers(driver: &mut Driver, dx: f64, dy: f64) -> Result<(), String> {
 /// The line `fingers` says once the window server took the request.
 fn fingers_line(dx: f64, dy: f64) -> String {
     if dx == 0.0 && dy == 0.0 { "fingers up".to_owned() } else { format!("fingers {dx} {dy}") }
-}
-
-/// Moves a mouse `by` counts right and down in each of `reports` reports,
-/// eight in a millisecond, and says how long that took: longer than its
-/// time if the machine is behind.
-///
-/// # Errors
-///
-/// When the window server is gone, its test input is older than version 7
-/// or it refuses the counts.
-pub fn mouse(driver: &mut Driver, by: (i32, i32), reports: u32) -> Result<Duration, String> {
-    let began = Instant::now();
-    for number in 0..reports {
-        driver.input().mouse(by.0, by.1).map_err(|why| Error::of_mouse(why).to_string())?;
-        if (number + 1) % REPORTS_IN_A_MILLISECOND == 0 {
-            driver.flush().map_err(|why| why.to_string())?;
-            let next = Duration::from_millis(((number + 1) / REPORTS_IN_A_MILLISECOND).into());
-            std::thread::sleep(next.saturating_sub(began.elapsed()));
-        }
-    }
-    driver.finish().map_err(|why| why.to_string())?;
-    Ok(began.elapsed())
 }
 
 /// Presses `button` and lets it go, where the pointer is.
@@ -887,23 +830,6 @@ mod tests {
     }
 
     #[test]
-    fn a_mouse_takes_its_counts_and_how_often_it_reports_them() {
-        let mouse = |dx, dy, reports| Command::Mouse { dx, dy, reports };
-        assert_eq!(parsed("mouse 3 -2").unwrap(), mouse(3, -2, 1));
-        assert_eq!(parsed("mouse 1 0 8000").unwrap(), mouse(1, 0, 8000));
-        for (words, why) in [
-            ("mouse 4", "needs the counts"),
-            ("mouse 4 0 1 1", "needs the counts"),
-            ("mouse 1.5 0", "`1.5` is not a number"),
-            ("mouse 0 -32768", "more than the 32767 counts"),
-            ("mouse 1 0 -3", "`-3` is not a number"),
-        ] {
-            let refused = parsed(words).unwrap_err();
-            assert!(refused.contains(why), "{refused}");
-        }
-    }
-
-    #[test]
     fn the_line_of_fingers_says_the_distances_or_that_they_lifted() {
         assert_eq!(fingers_line(-3.5, 24.0), "fingers -3.5 24");
         assert_eq!(fingers_line(0.0, 0.0), "fingers up");
@@ -1015,7 +941,6 @@ mod tests {
         assert!(matches!(Error::from(NotSent::Older), Error::NoTrees));
         assert!(matches!(Error::of_fingers(NotSent::Older), Error::NoFingers));
         assert!(matches!(Error::of_frames(NotSent::Older), Error::NoFrames));
-        assert!(matches!(Error::of_mouse(NotSent::Older), Error::NoMouse));
     }
 
     #[test]

@@ -313,7 +313,6 @@ empty-and-eject = Empty it and eject
 eject-not = Leave it in
 trash-days = Delete for good after
 trash-days-words = recycle bin empty by itself automatically days
-storage-versions = Earlier versions of documents
 trash-days-some = { $days ->
     [one] { $days } day
    *[other] { $days } days
@@ -828,68 +827,6 @@ defaults-take-back-so = Take back
 defaults-leave = Leave them
 defaults-silent = What opens files is not known: { $why }
 defaults-held-silent = Which files the apps can use is not known: { $why }
-
-## Documents
-
-documents = Documents
-documents-words = save autosave versions history backup draft paper letter a4 print
-documents-saving = Saving
-documents-save = Documents save
-documents-by-themselves = By themselves
-documents-when-asked = When I press Save
-documents-when-leaving = Also when I go to another window
-documents-saved-already = They save by themselves
-documents-versions = Earlier versions
-documents-keep = Keep them
-documents-keep-spoken = Keep earlier versions
-documents-keep-fewer = Fewer as they get older
-documents-keep-none = No new ones
-documents-room = Room, at the most
-documents-keeps-none = No new versions are kept
-documents-room-now = Now
-documents-room-none = None yet, and { $most } at the most for each app
-documents-room-taken = { $size }, and { $most } at the most for each app
-# What the screen reader calls the bar beside an app's name.
-documents-share = { $app }, of all earlier versions
-documents-clear = Clear
-documents-clear-of = Clear the earlier versions of { $app }
-documents-clear-ask = Clear the earlier versions of { $app }?
-documents-clear-note =
-    { $count ->
-        [one] One version, { $size }, goes for good. The documents stay as they are.
-       *[other] { $count } versions, { $size }, go for good. The documents stay as they are.
-    }
-documents-clear-leave = Leave them
-documents-never-saved = Never saved
-documents-none-unsaved = What you write and do not save is listed here until you save or delete it.
-# After what it begins with: "Markdown, today", "Paint, December 11".
-documents-draft =
-    { $when ->
-        [today] { $app }, today
-        [yesterday] { $app }, yesterday
-       *[before] { $app }, { $day }
-    }
-# With how much it holds: "Markdown, today, 46 words".
-documents-draft-holds =
-    { $when ->
-        [today] { $app }, today, { $holds }
-        [yesterday] { $app }, yesterday, { $holds }
-       *[before] { $app }, { $day }, { $holds }
-    }
-documents-open = Open
-documents-open-of = Open { $title }
-documents-delete = Delete
-documents-delete-of = Delete { $title }
-documents-delete-ask = Delete { $title }?
-documents-delete-note = It was never saved, so nothing of it is left then.
-documents-delete-leave = Keep it
-documents-no-app = The app is not on this computer any more
-documents-not-opened = The app did not start: { $why }
-documents-paper = Paper
-documents-paper-size = Size
-documents-paper-spoken = Paper size
-documents-letter = Letter
-documents-a4 = A4
 
 ## Startup apps
 

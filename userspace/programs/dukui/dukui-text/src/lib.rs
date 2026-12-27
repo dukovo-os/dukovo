@@ -50,8 +50,7 @@ pub use fonts::{Fonts, IndexProblem};
 pub use laid::{Laid, Line};
 pub use shaper::{Request, Shaper};
 pub use style::{
-    BRAND_FAMILY, Direction, MONO_FAMILY, Numerals, Options, TextAlign, TextStyle, Truncate,
-    UI_FAMILY, Weight,
+    Direction, MONO_FAMILY, Numerals, Options, TextAlign, TextStyle, Truncate, UI_FAMILY, Weight,
 };
 
 #[cfg(test)]

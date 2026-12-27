@@ -169,7 +169,6 @@ where
     let swatches = dukui::choice(now, make)
         .of(colors.iter().map(|(color, _)| *color))
         .label(|color: &u32| color_name(*color))
-        .describe(|_| Text::verbatim(""))
         .drawn(|color| {
             let face = dukui::style::Color::hex(&format!("#{color:06x}"));
             Sample::Swatch(face).drawn(color_name(*color), *color == now)
@@ -313,7 +312,6 @@ impl Pictures {
         dukui::choice(now.clone(), PictureCommand::Choose)
             .of(pictures.iter().map(|(word, ..)| word.clone()))
             .label(words)
-            .describe(|_| Text::verbatim(""))
             .drawn(|word| match its(word) {
                 Some((_, name, path)) => Self::tile(*word == now, name.clone(), path),
                 None => Element::empty(),

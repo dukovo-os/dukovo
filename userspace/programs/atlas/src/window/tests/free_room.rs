@@ -7,7 +7,6 @@
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
 
 use file_kit::drives::{Drives, Room, Source};
 
@@ -68,8 +67,6 @@ fn the_free_room_is_asked_for_again_whenever_somebody_looks_at_the_drives() {
         app.press("alt+enter");
         app.window(1);
         app.press("escape");
-        // The next click is one of its own, not the second of a double click.
-        app.advance(Duration::from_secs(1));
     });
     told_after("the person came back", TestApp::go_and_come_back);
 }

@@ -239,7 +239,7 @@ impl Row {
         ]
         .spacing(Space::Related)
         .align(Align::Center);
-        col![line.padding(Inset::vertical(2.5)), rule()].spacing(0.0)
+        col![line.padding(Inset::of(2.5, 0.0)), rule()].spacing(0.0)
     }
 }
 
@@ -382,13 +382,11 @@ impl Component for EveryKey {
         ]
         .spacing(Space::Related)
         .align(Align::Center);
-        let body = self.columns().padding(Inset::vertical(14.0).horizontal(18.0));
+        let body = self.columns().padding(Inset::of(14.0, 18.0));
         col![
-            ground(Ground::Head, head.padding(Inset::vertical(12.0).horizontal(18.0)))
-                .width(Length::Fill),
+            ground(Ground::Head, head.padding(Inset::of(12.0, 18.0))).width(Length::Fill),
             scroll(body).into_element().height(Length::Fill).width(Length::Fill),
-            ground(Ground::Foot, foot.padding(Inset::vertical(9.0).horizontal(13.0)))
-                .width(Length::Fill),
+            ground(Ground::Foot, foot.padding(Inset::of(9.0, 13.0))).width(Length::Fill),
         ]
         .window_title(title)
     }

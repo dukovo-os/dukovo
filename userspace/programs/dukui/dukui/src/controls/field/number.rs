@@ -162,9 +162,8 @@ impl<C, G: Commands, T: Number + Display> NumberField<C, G, T> {
     }
 
     /// Shows `unit`, what the number counts, at the end of the box, such as
-    /// "tiles" or a percent sign: right after the number with
-    /// `.text_align(TextAlign::End)`, a space between them unless the unit
-    /// is a sign such as "%" or "°". The person types the number alone.
+    /// a percent sign: right after the number with
+    /// `.text_align(TextAlign::End)`. The person types the number alone.
     #[must_use]
     pub fn unit(mut self, unit: impl Into<Text>) -> NumberField<C, G, T> {
         self.unit = Some(unit.into());

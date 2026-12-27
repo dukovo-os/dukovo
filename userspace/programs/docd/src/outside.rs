@@ -41,10 +41,8 @@ use sysapi::{lineage, net};
 
 use crate::authd::{AsRoot, Authd, Line};
 use crate::bundled::Bundled;
-use crate::checks::Checks;
 use crate::desk::Conn;
 use crate::documents::{COPIES, Common, RUNS, remove_copy, tidy};
-use crate::drafts::Drafts;
 use crate::finder::{self, Starts, findd};
 use crate::handing::Handing;
 use crate::hands::Hands;
@@ -56,12 +54,10 @@ use crate::process::{Process, Processes, Start, attend, file_job, thread};
 use crate::recent::Recents;
 use crate::records::{Loaded, Note, Record, Records};
 use crate::report::report;
-use crate::saving::Saves;
 use crate::service::{Does, Heard, Now, Service};
 use crate::sharing::{self, Touched};
 use crate::tasks::Request;
 use crate::trash::Trash;
-use crate::versions::{self, Versions};
 use crate::who::{App, Who};
 
 /// Where docd keeps what it writes down, in the person's home.
@@ -82,9 +78,6 @@ const LAST_WORDS: Duration = Duration::from_secs(10);
 const FIRST_LOOK: Duration = Duration::from_mins(5);
 /// How often it is.
 const LOOKS_EVERY: Duration = Duration::from_hours(24);
-/// How long docd stays at the end for versions that follow their files. Those
-/// of a file on the same drive find it again if it was not enough.
-const FOLLOWS_WITHIN: Duration = Duration::from_secs(4);
 /// How long authd has to come back before it is asked again.
 const ASKS_EVERY: Duration = Duration::from_secs(1);
 /// How much later a file may have been changed that is taken for the same:
@@ -116,8 +109,6 @@ pub struct Given {
     pub desktop: (PathBuf, PathBuf),
     /// Starts the process that finds files.
     pub finds: Starts,
-    /// The earlier versions of the person's files.
-    pub versions: Versions,
 }
 
 /// Finds out which app is at the other end of a connection.
@@ -150,13 +141,6 @@ impl Given {
         let pictures = looks::kept::Kept::new(looks::kept::folder(person.uid));
         let phones = Folder::Phones.socket(person.uid).into();
         let insides = Looks::new(Workers::new(), pictures, trash.settings.clone(), phones);
-        let versions = Versions::new(versions::Given::of(
-            // The paths of its files have no link on the way.
-            Person { home: real(&person.home), ..person.clone() },
-            &state,
-            CLOCK.into(),
-            || now().wall,
-        ));
         let authd = Authd::at(authd);
         let bundled = Arc::new(Bundled::of(authd.clone()));
         let knows = bundled.clone();
@@ -180,7 +164,6 @@ impl Given {
             bundled,
             desktop,
             finds: findd,
-            versions,
         }
     }
 }
@@ -298,7 +281,6 @@ impl Outside {
             bundled,
             desktop,
             finds,
-            versions,
         } = given;
         let (to, events) = mpsc::sync_channel(EVENTS_MAX);
         let (records, cut_off) = match opened(&state.join("jobs")) {
@@ -326,17 +308,14 @@ impl Outside {
         let (common, keeper) = common(&person, &state, desktop, &to)?;
         let marks = u32::from_ne_bytes(sysapi::random::bytes()?);
         let now = now();
-        let saves = Saves::new(authd.clone(), &common.home);
-        let handing = Handing { common, bundled, versions, saves, checks: Checks::default() };
-        let common = handing.common.clone();
         Ok(Outside {
-            service: Service::new(person.clone(), cut_off, common, marks, now),
+            service: Service::new(person.clone(), cut_off, common.clone(), marks, now),
             person,
             trash: Arc::new(trash),
             authd,
             peer,
             apps: Arc::new(apps),
-            handing,
+            handing: Handing { common, bundled },
             keeper,
             beside: Vec::new(),
             finds,
@@ -372,9 +351,6 @@ impl Outside {
         let processes = self.processes.clone();
         thread("spare", move || processes.keep_one())?;
         while self.turn() {}
-        if !self.handing.versions.rest(FOLLOWS_WITHIN) {
-            report("some versions do not know yet where their files went");
-        }
         // Whatever is still to be written down is.
         let Outside { writes, writer, keeper: (changed, keeper), .. } = self;
         drop(writes);
@@ -400,7 +376,6 @@ impl Outside {
             self.looks = tick + LOOKS_EVERY;
             self.look_for_old();
             self.insides.sweep();
-            self.look_at_versions();
         }
         if self.service.next_tick().is_some_and(|next| next <= tick) {
             self.heard.push_back(Heard::Ticked);
@@ -668,7 +643,6 @@ impl Outside {
                 let files = files.into_iter().filter_map(renewed).collect();
                 send(to, Heard::Renewed(files));
             }),
-            Does::Follow(follow) => self.handing.versions.follow(follow),
             Does::Running(running) => {
                 let _ = self.running.send(running);
             }
@@ -721,21 +695,6 @@ impl Outside {
         self.aside(move |to| match trash.old(&System, now().wall.0) {
             Ok(old) => send(to, Heard::Old(old)),
             Err(why) => report(&format!("what is old in the Trash stays there: {why}")),
-        });
-    }
-}
-
-impl Outside {
-    /// Has the versions looked through that are too old, or an app's that is
-    /// gone.
-    fn look_at_versions(&self) {
-        let Handing { bundled, versions, .. } = self.handing.clone();
-        self.aside(move |_| {
-            let apps = bundled.apps();
-            if let Err(why) = &apps {
-                report(&format!("which apps there are is not known: {why}"));
-            }
-            versions.look(apps.ok().as_ref());
         });
     }
 }
@@ -912,11 +871,9 @@ fn common(
     let (changed, changes) = mpsc::channel();
     let hands = Hands::new(kept.hands(), changed.clone());
     let recents = Recents::new(kept.recent(), desktop, changed.clone());
-    let drafts = Drafts::new(kept.drafts(), changed.clone());
     let common = Common {
         hands: hands.clone(),
         recents: recents.clone(),
-        drafts: drafts.clone(),
         home: real(&person.home),
         state: real(state.to_str().ok_or(io::ErrorKind::InvalidInput)?),
         now: || now().wall,
@@ -926,7 +883,7 @@ fn common(
     let _ = std::fs::remove_dir_all(state.join(COPIES));
     let to = to.clone();
     let keeper = thread("kept", move || {
-        kept.write_down(&hands, &drafts, &recents, &changes, || send(&to, Heard::Used));
+        kept.write_down(&hands, &recents, &changes, || send(&to, Heard::Used));
     })?;
     Ok((common, (changed, keeper)))
 }

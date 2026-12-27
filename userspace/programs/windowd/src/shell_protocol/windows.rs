@@ -201,7 +201,6 @@ fn state_of(shell: &Shell, framed: &Framed) -> u32 {
         (hints.edited, state::EDITED),
         (framed.everywhere(), state::EVERYWHERE),
         (framed.fixed(), state::FIXED),
-        (framed.behind(), state::BEHIND),
         (taskbar_protocol::of(&framed.window).attention, state::ATTENTION),
     ];
     bits.into_iter().filter(|(on, _)| *on).fold(fills, |bits, (_, bit)| bits | bit)

@@ -46,7 +46,7 @@ use crate::fixture::release;
 /// The releases the machine can be installed from, with a fixture each
 /// (`./ob fixture release VERSION`): a case of each is made under both
 /// firmware types. The list grows as releases are tagged.
-pub const FIXTURE_RELEASES: [&str; 1] = ["0.15.0"];
+pub const FIXTURE_RELEASES: [&str; 2] = ["0.15.0", "1.0.0-alpha.1"];
 
 /// What a case's name starts with, before the release.
 const PREFIX: &str = "update-from-";
@@ -57,12 +57,12 @@ const BIOS_SUFFIX: &str = "-bios";
 /// The size of the disk that holds the full repository of this build, in
 /// KiB: the slot of a system is a few hundred MiB, and its files take more
 /// on the disk, which counts in whole clusters.
-const FULL_KIB: u64 = 1024 * 1024;
+const FULL_KIB: u64 = 2 * 1024 * 1024;
 
 /// The room after the fixture's partitions on the disk the machine boots,
 /// which the fill grows the root over: a root of [`image::ROOT_BYTES`]
 /// holds two slots, and the second stage builds a third beside them.
-const ROOM: u64 = 1 << 30;
+const ROOM: u64 = 2 << 30;
 
 /// The disk of the full repository, which Spark mounts at
 /// [`UPDATES`].
@@ -274,10 +274,6 @@ pub fn make_full_repository(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case
     }
     let tree = staging.join("slot");
     image::stage_system(ctx, &built.kernel, &built.programs, &tree)?;
-    // As a release has them: an old release's sysupdate must be able to stage
-    // a system that lacks what is in the tests' folders (ADR 1361).
-    let tests = userspace::TESTS_DIR.strip_prefix("system/").expect("it is in the system");
-    remove_files(&tree.join(tests))?;
     let version = test_update_version(UPDATE);
     let about = slots::about::About { version: version.clone(), flags: String::new() };
     let path = tree.join(image::SLOT_STARTUP).join(image::SLOT_ABOUT);
@@ -293,19 +289,6 @@ pub fn make_full_repository(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case
             needed >> 20,
             FULL_KIB >> 10
         );
-    }
-    Ok(())
-}
-
-/// Removes the files in `folder` and in the folders in it, which stay.
-fn remove_files(folder: &Path) -> Result<()> {
-    for entry in std::fs::read_dir(folder).context(|| format!("reading {}", folder.display()))? {
-        let path = entry.context(|| format!("reading {}", folder.display()))?.path();
-        if path.is_dir() && !path.is_symlink() {
-            remove_files(&path)?;
-        } else {
-            std::fs::remove_file(&path).context(|| format!("removing {}", path.display()))?;
-        }
     }
     Ok(())
 }
@@ -735,7 +718,7 @@ mod tests {
         let all: Vec<&Case> = all_cases().collect();
         assert_eq!(releases_of(&all), FIXTURE_RELEASES);
         let both: Vec<&Case> = cases().iter().collect();
-        assert_eq!(releases_of(&both), ["0.15.0"]);
+        assert_eq!(releases_of(&both), FIXTURE_RELEASES);
         let stage = all.iter().copied().find(|case| case.name == "update-stage").unwrap();
         assert!(releases_of(&[stage]).is_empty());
     }

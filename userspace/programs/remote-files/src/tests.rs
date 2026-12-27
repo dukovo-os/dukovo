@@ -528,6 +528,19 @@ fn a_new_ssh_computer_waits_for_the_persons_word_and_is_known_from_then_on() {
     assert_eq!(network.ask(&Ask::Connect(trusted)), Say::Failed(changed));
 }
 
+/// A connection that was lost is let go of on the thread of its place, which
+/// is not the one that the runtime's tasks run on.
+#[test]
+fn an_ssh_connection_ends_on_whatever_thread_lets_go_of_it() {
+    let network = Network::new("ends");
+    let at = Ssh { is_open: true, ..Ssh::new(network.home()) }.serve();
+    assert!(matches!(meet(&network, at, None), Say::Connected(_)));
+    let way = network.places.way(&to_address(&format!("sftp://dana@{at}")).to);
+    let mut opened = network.connector.open(&way, &Given::default()).unwrap();
+    assert!(opened.files.list(owner(), ROOT).is_ok());
+    drop(opened);
+}
+
 #[test]
 fn a_sealed_ssh_key_asks_for_its_passphrase() {
     let network = Network::new("sealed");

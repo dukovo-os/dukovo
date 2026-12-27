@@ -167,7 +167,7 @@ fn reader(bundle: Option<std::path::PathBuf>, picture: &NotificationPicture) -> 
             Source::Asset(name) => asset_reader(bundle, name.clone()),
             Source::Loaded(load) => load.reader(),
             // Pixels are no file.
-            Source::Held(_) | Source::Drawn(_) => Box::new(|| Err(Failure::Unreadable)),
+            Source::Held(_) => Box::new(|| Err(Failure::Unreadable)),
         },
     }
 }

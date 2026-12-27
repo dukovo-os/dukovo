@@ -8,11 +8,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dukui_platform::{
-    Canvas, Commit, FrameTiming, PlatformError, Presenter, Rect, Stale, Waker, WindowId,
-    WindowState,
+    Canvas, Commit, FrameTiming, PlatformError, Presenter, Rect, WindowId, WindowState,
 };
 use dukui_render::compose::{Composer, Mode};
-use dukui_render::damage::told;
+use dukui_render::damage::Damage;
 use dukui_render::scene::Scene;
 use dukui_render::tiles::{CallingThread, Order, PixelRect, Pixels, Renderer, TileWorkers};
 use dukui_render::tuning::tuned;
@@ -24,7 +23,6 @@ use super::thread::Timelines;
 use super::timeline::{Record, Timeline};
 use super::{Arrived, FrameWorkers, Report};
 use crate::TrimLevel;
-use crate::game::loops::{Loops, Refresh};
 use crate::inspector::{Cache, Weight};
 
 /// How long a hidden window keeps its layers, picture and spare buffer.
@@ -35,9 +33,6 @@ const SPARE_WAITS: u64 = 2_000_000_000;
 
 /// How long a third buffer stays after the last frame that needed it.
 const THIRD_WAITS: u64 = 5_000_000_000;
-
-/// How long after a draw that failed a game's loop tries again.
-const TRIES_AGAIN: u64 = 1_000_000_000;
 
 /// The rows of one piece of a copy fanned out over the CPU pool.
 const COPY_ROWS: usize = 64;
@@ -54,19 +49,14 @@ pub(crate) struct Window {
     state: WindowState,
     /// A frame from the UI thread not drawn yet.
     pending: Option<Frame>,
-    /// The loops of the games it shows.
-    loops: Loops,
-    /// Whether a motion still moves or a loop wants another frame, so the
-    /// render thread draws by itself.
+    /// Whether a motion still moves, so the render thread draws by itself.
     moving: bool,
     /// Whether the window server holds every buffer, so drawing waits for
     /// one to be free.
     starved: bool,
-    /// When its last draw failed, if it did: what waits then waits on for the
-    /// UI thread's next frame, so a failure that lasts does not spin. A
-    /// game's loop, for which the UI thread may never draw one, waits
-    /// [`TRIES_AGAIN`].
-    failed: Option<u64>,
+    /// Whether its last draw failed: what waits then waits on for the UI
+    /// thread's next frame, so a failure that lasts does not spin.
+    failed: bool,
     /// Frames committed.
     number: u64,
     /// The refresh the last frame was drawn for.
@@ -120,10 +110,9 @@ impl Window {
             rate: None,
             state: WindowState::default(),
             pending: None,
-            loops: Loops::default(),
             moving: false,
             starved: false,
-            failed: None,
+            failed: false,
             number: 0,
             drawn_for: 0,
             after: 0,
@@ -144,23 +133,10 @@ impl Window {
         }
     }
 
-    /// It, whose thread `waker` wakes for what a loop that rests is told.
-    pub(crate) fn woken_by(mut self, waker: Waker) -> Self {
-        self.loops = Loops::woken_by(waker);
-        self
-    }
-
     /// It, its work timed by `clock`.
     #[cfg(test)]
     pub(crate) fn with_clock(mut self, clock: fn() -> u64) -> Self {
         self.clock = clock;
-        self
-    }
-
-    /// It, whose games are at `bar`.
-    #[cfg(all(test, feature = "preview"))]
-    pub(crate) fn at_bar(mut self, bar: Arc<crate::game::bar::Bar>) -> Self {
-        self.loops.have(bar);
         self
     }
 
@@ -184,7 +160,7 @@ impl Window {
     /// The UI thread's frame, joined to one that waits.
     pub(crate) fn frame(&mut self, frame: Frame) {
         self.pacing.built(frame.built.1.saturating_sub(frame.built.0));
-        self.failed = None;
+        self.failed = false;
         match &mut self.pending {
             Some(older) => older.join(frame),
             None => self.pending = Some(frame),
@@ -239,7 +215,6 @@ impl Window {
         } else if !state.suspended && was.suspended {
             self.hidden_since = None;
             self.hint = None;
-            self.loops.pause();
             if std::mem::take(&mut self.trimmed) {
                 // Its layers were given back: the show draws flat, and they
                 // come again between frames.
@@ -282,7 +257,7 @@ impl Window {
             let (width, height) = composer.size();
             let pixels = Pixels::new(canvas.pixels, width, height, canvas.stride)
                 .ok_or_else(|| unfit(width, height))?;
-            let all = [PixelRect::sized(width, height)];
+            let all = Damage::all(width, height);
             composer.draw(
                 renderer,
                 &mut pixels.with_order(Order::Bgra),
@@ -347,39 +322,6 @@ impl Window {
         }
     }
 
-    /// Has the loops that are to leave draw their last frames, and all of
-    /// them if the thread is `ending`.
-    pub(crate) fn let_loops_go(&mut self, ending: bool, tell: &dyn Fn(Report)) {
-        let refresh = Refresh {
-            shows: 0,
-            pacing: self.pacing,
-            #[cfg(feature = "testing")]
-            in_test: false,
-        };
-        let sent = if ending { self.loops.end(&refresh) } else { self.loops.let_go(&refresh) };
-        if !sent.is_empty() {
-            tell(Report::Sent(self.id, sent));
-        }
-    }
-
-    /// Plans a frame at the soonest refresh it can make from `now` for a loop
-    /// that wants one, where none is planned as soon: one that was told
-    /// something while it rested.
-    pub(crate) fn heed(&mut self, now: u64) {
-        if self.state.suspended || !self.loops.want() {
-            return;
-        }
-        if self.failed.is_some_and(|failed| now < failed + TRIES_AGAIN) {
-            return;
-        }
-        self.failed = None;
-        let after = self.loops.after(&self.pacing).max(self.drawn_for);
-        let next = self.pacing.render_frame(now, after);
-        if !self.moving || self.planned.is_none_or(|(_, shows)| next.1 < shows) {
-            (self.moving, self.planned) = (true, Some(next));
-        }
-    }
-
     /// When it next needs the render thread after `now`: at once to draw
     /// a frame or make layers, at a motion frame's start, or at a hidden
     /// window's next step; none while it waits for the UI thread or a
@@ -390,11 +332,8 @@ impl Window {
             let spare = self.hint.map(|hint| hint + SPARE_WAITS);
             return trim.flatten().into_iter().chain(spare).min();
         }
-        if self.starved {
+        if self.starved || self.failed {
             return None;
-        }
-        if let Some(failed) = self.failed {
-            return self.loops.want().then_some(failed + TRIES_AGAIN);
         }
         if self.pending.is_some() {
             return Some(now);
@@ -425,14 +364,14 @@ impl Window {
             self.hidden(now, presenter, tell);
             return Ok(());
         }
-        if self.starved || self.failed.is_some() {
+        if self.starved || self.failed {
             return Ok(());
         }
         let motion_due = self.moving && self.planned.is_none_or(|(start, _)| start <= now);
         if self.pending.is_some() || motion_due {
             let drawn = self.draw(now, presenter, renderer, tell);
             if drawn.is_err() {
-                self.failed = Some(now);
+                self.failed = true;
                 (self.moving, self.planned, self.layers_due) = (false, None, false);
             }
             return drawn;
@@ -479,7 +418,6 @@ impl Window {
             self.layers_due = false;
             self.hint = None;
             presenter.trim(self.id);
-            self.loops.trim();
             if let Some(composer) = &mut self.composer {
                 composer.trim();
             }
@@ -561,18 +499,6 @@ impl Window {
                 composer.apply(change, shows);
             }
             self.taken = frame.serial;
-            self.loops.framed(frame);
-        }
-        let refresh = Refresh {
-            shows,
-            pacing: self.pacing,
-            #[cfg(feature = "testing")]
-            in_test: false,
-        };
-        let ran = self.loops.run(&refresh, &mut |live, scene| composer.show_live(live, scene));
-        // Told now, as they stand though this frame fails.
-        if !ran.sent.is_empty() {
-            tell(Report::Sent(self.id, ran.sent));
         }
         let sampled = composer.sample(shows);
         let arrived: Vec<Arrived> = sampled
@@ -583,8 +509,7 @@ impl Window {
                 Some(Arrived { layer, property, value })
             })
             .collect();
-        let mut damage = sampled.rects();
-        let mut rects: Vec<Rect> = damage.iter().copied().map(platform_rect).collect();
+        let mut damage = sampled.damage;
         let configure = frame.as_ref().and_then(|frame| frame.configure);
         let committed = !damage.is_empty() || configure.is_some();
         // A frame the UI thread built is recorded though it commits
@@ -595,13 +520,17 @@ impl Window {
             self.number += 1;
         }
         if committed {
-            // What the frame draws itself needs no copy.
-            if !canvas.catch_up(&rects) {
-                // Nothing kept to copy what is behind from: it is drawn.
-                let behind = canvas.behind.rows();
-                let (top, bottom) = (i64::from(behind.start), i64::from(behind.end));
-                damage.push(PixelRect::spanning(0, top, i64::from(size.0), bottom));
-                rects.extend(damage.last().copied().map(platform_rect));
+            // Rows the frame draws across the whole width need no copy; of
+            // other rows it touches it draws only the blocks it damages.
+            if !canvas.catch_up(whole_rows(&damage, size.0)) {
+                // Nothing kept to copy the rows behind from: they are drawn.
+                let behind = canvas.behind.clone();
+                damage.add(PixelRect::spanning(
+                    0,
+                    i64::from(behind.start),
+                    i64::from(size.0),
+                    i64::from(behind.end),
+                ));
             }
             let mode = if self.flat { Mode::Flat } else { Mode::Layers };
             let workers: &dyn TileWorkers =
@@ -611,11 +540,12 @@ impl Window {
                 let pixels = &mut pixels.with_order(Order::Bgra);
                 composer.draw(renderer, pixels, &damage, mode, workers);
             });
-            if damage == [PixelRect::sized(size.0, size.1)] {
-                rects.clear();
+            let whole = damage.rects() == [PixelRect::sized(size.0, size.1)];
+            let rects: Vec<Rect> = if whole {
+                Vec::new()
             } else {
-                rects = told(&damage, size).into_iter().map(platform_rect).collect();
-            }
+                damage.rects().iter().copied().map(platform_rect).collect()
+            };
             let covers = composer.covers();
             let commit = Commit { number: self.number, damage: &rects, configure, scale, covers };
             if let Err(error) = drawn.and_then(|()| presenter.commit(self.id, &commit)) {
@@ -637,18 +567,11 @@ impl Window {
         } else if holds.free == 0 || self.third.is_none() {
             self.third = Some(now);
         }
-        let pixels: u64 = damage.iter().map(PixelRect::area).sum();
-        #[cfg(feature = "preview")]
-        {
-            let parts: Vec<Rect> = damage.iter().copied().map(platform_rect).collect();
-            let whole = u64::from(size.0) * u64::from(size.1);
-            self.loops.drawn(self.id, whole, &parts, took / 1000);
-        }
+        let pixels: u64 = damage.rects().iter().map(PixelRect::area).sum();
         let record = recorded.then(|| Record {
             number: self.number,
             input: frame.as_ref().and_then(|frame| frame.input),
             build: frame.as_ref().map(|frame| frame.built),
-            marks: frame.as_ref().is_some_and(|frame| frame.marks),
             render: now,
             commit: now + took,
             predicted: shows,
@@ -669,17 +592,10 @@ impl Window {
             self.timeline(|timeline| timeline.push(record));
             measure!(self.telling.committed(self.id.0, &record));
         }
-        self.moving = !sampled.settled || ran.wants;
-        // A scroll keeps the display's rate, since lag there is felt, and a
-        // loop its own, which is the game's to choose.
-        let motions = self.rate.filter(|_| !sampled.scrolls);
-        let motions = self.pacing.beat_after(self.drawn_for, motions);
-        let loops = self.loops.after(&self.pacing).max(self.drawn_for);
-        self.after = match (sampled.settled, ran.wants) {
-            (_, false) => motions,
-            (true, true) => loops,
-            (false, true) => motions.min(loops),
-        };
+        self.moving = !sampled.settled;
+        // A scroll keeps the display's rate, since lag there is felt.
+        let most = self.rate.filter(|_| !sampled.scrolls);
+        self.after = self.pacing.beat_after(self.drawn_for, most);
         self.planned = self.moving.then(|| self.pacing.render_frame(now + took, self.after));
         if !arrived.is_empty() {
             tell(Report::Settled { window: self.id, frame: self.taken, arrived });
@@ -732,6 +648,17 @@ fn lock(
     timelines.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The rows that `damage` covers across the whole of a frame `width`
+/// pixels wide, the most of them together: rows a frame draws whole.
+fn whole_rows(damage: &Damage, width: u16) -> std::ops::Range<u32> {
+    damage
+        .rects()
+        .iter()
+        .filter(|rect| rect.x == 0 && rect.width == width)
+        .max_by_key(|rect| rect.height)
+        .map_or(0..0, |rect| u32::from(rect.y)..rect.bottom())
+}
+
 /// The error of a canvas that cannot hold a frame of `width` by `height`.
 fn unfit(width: u16, height: u16) -> PlatformError {
     PlatformError::Io(std::io::Error::new(
@@ -781,6 +708,6 @@ fn copy_shown(canvas: &mut Canvas<'_>, workers: &dyn TileWorkers) {
         // copy past the cache streams on every thread alike.
         writer(bytes).write(to, from);
     });
-    canvas.behind = Stale::default();
+    canvas.behind = 0..0;
     measure!(crate::measure::copied(bytes));
 }

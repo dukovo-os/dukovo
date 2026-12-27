@@ -34,30 +34,20 @@ with the enum and with what the group's owner declares:
 - A missing file is written and the test passes.
 - A file that differs fails, and the report shows each differing line,
   marked as in the file or from the code.
-- *DUKUI_COMMANDS=write cargo test* writes the file from the code. So does
-  *DUKUI_BLESS=1*, which writes the golden images too.
+- *DUKUI_BLESS=1 cargo test* writes the file from the code.
 - With *CI* set (to anything but *false*, *0* or nothing), a missing
-  file is not written: it fails as a difference does. These two still
-  write it.
-- The commands of a test's own component are no part of the app: no file is
-  written for a group in a module whose name is *tests* or ends so, nor in a
-  crate of the _tests_ folder. A file that is there is compared all the same.
+  file is not written: it fails as a difference does. *DUKUI_BLESS=1*
+  still writes it.
 - A file is written whole or not at all, so a test that reads the folder
   while another writes it never sees half a file.
-
-A developer has *dukovo*(1) for this. *dukovo test* writes the files. *dukovo
-run* does so beside the app when the program it built declares something
-else than they hold, and *dukovo pack* and *dukovo publish* before they make
-the bundle, so an app never leaves without a command that its code offers.
-With *CI* set they write nothing, and refuse a folder that differs.
 
 Where a type is written depends on the other files (see *TYPES*), and
 each group's test reads them as it finds them. So when two new groups use
 one type, or a change moves a type from one file to another, the first run
-of *cargo test* that writes the files may leave one that the next run
-reports, and writes when it is run once more. *dukovo* does that by itself.
-When a group is removed, remove its file too: it would still be offered, and
-its types are taken as written there.
+that writes the files may leave one that the next run reports: run
+*DUKUI_BLESS=1 cargo test* once more. When a group is
+removed, remove its file too, since its types are still taken as written
+there.
 
 The same test checks that the group's prefix is not one DukUI keeps
 (*dukui-reserved*(7)), that the owner declares everything it offers, and
@@ -225,8 +215,8 @@ type = "u64"
 
 The built-in types are *bool*, *i8* to *i128*, *u8* to *u128*, *f32*,
 *f64*, *decimal*, *string*, *char*, *duration*, *date*, *time*,
-*date-time*, *time-zone*, *weekday*, *hour-cycle*, *key-code*, *color*,
-*point*, *vector*, *url*, *secret*, *quoted*, *file-ref*, *keys*, *edit*,
+*date-time*, *time-zone*, *weekday*, *hour-cycle*, *color*, *point*,
+*vector*, *url*, *secret*, *quoted*, *file-ref*, *keys*, *edit*,
 *rich-text*, *rich-edit*, *option*, *list*, *tuple* and *native*, and the
 types DukUI's own controls and calls hand a command.
 
@@ -302,8 +292,6 @@ same meaning, such as *"#FFF"* for the color:
 :  Its English name, *"Friday"*
 |  *hour-cycle*
 :  *"H12"* or *"H23"*
-|  *key-code*
-:  The web's name of a key's place, *"KeyW"*
 
 *Text*, which is JSON and the TOML of this folder, holds the same values
 with these differences. So does a stored file for the types that a command
@@ -477,7 +465,7 @@ the build, a *warning* or a *note* does not.
 
 *shortcut-unread*, *shortcut-shared*
 	Error: a shortcut does not read. Warning: commands of two groups have
-	the same one. Escape may be the way out of each.
+	the same one.
 
 *short-name*
 	Error: the last part of the app's ID is not lowercase letters and
@@ -526,9 +514,9 @@ the build, a *warning* or a *note* does not.
 
 *commands-not-recorded*
 	Warning: the app's sources in _src_ derive *Commands*, and _commands_
-	has no file, so the bundle offers none of them. *dukovo test* or *cargo
-	test* in the app's folder writes the files, or *DUKUI_COMMANDS=write
-	cargo test* where *CI* is set; then build again.
+	has no file, so the bundle offers none of them. *cargo test* in the
+	app's folder writes the files, or *DUKUI_BLESS=1 cargo test* where
+	*CI* is set; then build again.
 
 *tests-not-run*
 	Warning: there is no record of a test with this folder.

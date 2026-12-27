@@ -6,7 +6,7 @@
 //! A person lets a client use Atlas as they let it use an app (actionsd(8)):
 //! each look at their files and each change is asked about on a card, until
 //! they say that it need not be. This model has the queries and commands
-//! that are offered, and needs no window. [`Reach`] keeps clients to what a
+//! that are offered, and needs no window. [`reach`] keeps clients to what a
 //! person sees of their own files, [`numbers`] has the numbers by which
 //! they name them, [`looks`] answers, and [`work`] has docd(8) do what they
 //! ask for.
@@ -17,6 +17,7 @@
 
 mod looks;
 mod numbers;
+mod reach;
 #[cfg(test)]
 mod tests;
 mod work;
@@ -30,7 +31,6 @@ use dukui::{ActsOn, Origin};
 use file_kit::drives::Drive;
 use file_kit::names::{Name, shown};
 use file_kit::places::Where;
-use file_kit::reach::Reach;
 use file_kit::work::{Failure, wait_for};
 use file_work::apps::{NotOpenedWhy, Open, Opens};
 use file_work::names::Names as Rules;
@@ -42,6 +42,7 @@ use self::looks::{
 };
 pub use self::numbers::FileId;
 use self::numbers::{Known, Numbers};
+use self::reach::Reach;
 use self::work::{ClientDone, Errand, Worker, refused, why_left};
 use crate::common::Common;
 use crate::pane::Left;

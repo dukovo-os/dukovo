@@ -123,67 +123,52 @@ fn run(
 ) {
     let renderer = Renderer::new();
     let mut windows: BTreeMap<WindowId, Window> = BTreeMap::new();
-    let new = |id| Window::new(id, Arc::clone(timelines)).woken_by(handover.waker());
     loop {
         let waiting = handover.take();
-        for window in windows.values_mut() {
-            window.let_loops_go(waiting.ending, tell);
-        }
         if waiting.ending {
             return;
         }
         let now = sysapi::time::monotonic_ns();
         for note in waiting.notes {
-            noted(&mut windows, &new, note, now, &mut *presenter, &renderer, tell);
+            noted(&mut windows, timelines, note, now, &mut *presenter, &renderer, tell);
         }
         for (id, frame) in waiting.frames {
-            windows.entry(id).or_insert_with(|| new(id)).frame(frame);
+            windows
+                .entry(id)
+                .or_insert_with(|| Window::new(id, Arc::clone(timelines)))
+                .frame(frame);
         }
         for event in presenter.events() {
             heard(&mut windows, &event);
         }
         let now = sysapi::time::monotonic_ns();
-        for window in windows.values_mut() {
-            window.heed(now);
-        }
         for id in in_order(&windows, now) {
             let Some(window) = windows.get_mut(&id) else { continue };
             if window.due(now).is_some_and(|due| due <= now)
                 && let Err(error) = window.work(now, &mut *presenter, &renderer, tell)
             {
                 if matches!(error, PlatformError::Gone) {
-                    server_gone(&mut windows, tell);
+                    tell(Report::Gone);
                     return;
                 }
                 tell(Report::Failed(Some(id), error.to_string()));
             }
         }
         if let Err(error) = wait(&mut event_loop, &mut *presenter, &windows) {
-            if matches!(error, PlatformError::Gone) {
-                server_gone(&mut windows, tell);
+            tell(if matches!(error, PlatformError::Gone) {
+                Report::Gone
             } else {
-                tell(Report::Failed(None, error.to_string()));
-            }
+                Report::Failed(None, error.to_string())
+            });
             return;
         }
     }
 }
 
-/// The window server went, and the thread ends: another starts once there is
-/// one again. The games' loops hand their worlds over first, which go on in
-/// the loops that thread makes.
-fn server_gone(windows: &mut BTreeMap<WindowId, Window>, tell: &dyn Fn(Report)) {
-    for window in windows.values_mut() {
-        window.let_loops_go(true, tell);
-    }
-    tell(Report::Gone);
-}
-
-/// Acts on a note from the UI thread; `new` makes a window it is the first
-/// to name.
+/// Acts on a note from the UI thread.
 fn noted(
     windows: &mut BTreeMap<WindowId, Window>,
-    new: &dyn Fn(WindowId) -> Window,
+    timelines: &Timelines,
     note: Note,
     now: u64,
     presenter: &mut dyn Presenter,
@@ -191,7 +176,7 @@ fn noted(
     tell: &dyn Fn(Report),
 ) {
     let open = |windows: &mut BTreeMap<WindowId, Window>, id: WindowId| {
-        windows.entry(id).or_insert_with(|| new(id));
+        windows.entry(id).or_insert_with(|| Window::new(id, Arc::clone(timelines)));
     };
     match note {
         Note::Timing(id, timing) => {

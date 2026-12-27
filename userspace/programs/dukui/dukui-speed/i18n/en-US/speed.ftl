@@ -41,5 +41,3 @@ redraw-flip = Change Colors
 
 pictures-photo = Photo { $number }
 pictures-waiting = Waiting
-
-busy-field = A game at its busiest

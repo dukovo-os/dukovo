@@ -36,20 +36,18 @@ pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
     });
     let read = kept.iter().map(|Field { ident, key, ty, .. }| {
         quote_spanned! { site(&ty)=>
-            #key => __private::next_in_place(map, &mut self.#ident)?,
+            #key => self.#ident = __private::serde::de::MapAccess::next_value(map)?,
         }
     });
     let stored_as = options.name.as_ref().map_or_else(|| name.to_string(), syn::LitStr::value);
     let facts = facts::section(&format!("stored_{name}"), &[facts::stored(&stored_as, version)]);
-    let sound = options.check.as_ref().map(|check| {
-        quote_spanned! { site(check)=>
-            fn is_sound(&self) -> bool {
-                let check: fn(&Self) -> bool = #check;
-                check(self)
+    let file = options.name.map(|file| {
+        quote! {
+            impl ::dukui::StoredFile for #name {
+                const NAME: &'static str = #file;
             }
         }
     });
-    let file = options.file(name)?;
 
     Ok(quote! {
         const _: () = {
@@ -83,8 +81,6 @@ pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
                     }
                     ::core::result::Result::Ok(true)
                 }
-
-                #sound
 
                 fn older(
                     version: u32,
@@ -159,9 +155,6 @@ struct Options {
     name: Option<syn::LitStr>,
     version: Option<syn::LitInt>,
     migrate: Option<syn::Expr>,
-    check: Option<syn::Expr>,
-    at_most: Option<syn::Expr>,
-    yesterday: Option<syn::Path>,
 }
 
 impl Options {
@@ -188,17 +181,10 @@ impl Options {
                     set(&mut options.version, meta.value()?.parse()?, &meta)
                 } else if path.is_ident("migrate") {
                     set(&mut options.migrate, meta.value()?.parse()?, &meta)
-                } else if path.is_ident("check") {
-                    set(&mut options.check, meta.value()?.parse()?, &meta)
-                } else if path.is_ident("at_most") {
-                    set(&mut options.at_most, meta.value()?.parse()?, &meta)
-                } else if path.is_ident("yesterday") {
-                    set(&mut options.yesterday, path.clone(), &meta)
                 } else {
                     Err(meta.error(
-                        "a stored type takes `name = \"..\"`, `at_most = ..`, `yesterday`, \
-                         `check = ..`, `version = ..` and `migrate = ..` here, and `skip` or \
-                         `default` on a field",
+                        "a stored type takes `name = \"..\"`, `version = ..` and `migrate = ..` \
+                         here, and `skip` or `default` on a field",
                     ))
                 }
             })?;
@@ -213,35 +199,6 @@ impl Options {
             Ok(0) => Err(syn::Error::new_spanned(version, "a stored type's versions begin at 1")),
             parsed => parsed,
         }
-    }
-
-    /// The type's file, if it has one of its own.
-    fn file(&self, name: &syn::Ident) -> syn::Result<Option<TokenStream>> {
-        let Some(file) = &self.name else {
-            let without = |what: &dyn quote::ToTokens, said: &str| {
-                let why = format!(
-                    "`{said}` is about the file of `{name}`, which has none of its own: add \
-                     `name = \"..\"`"
-                );
-                Err(syn::Error::new_spanned(what, why))
-            };
-            return match (&self.at_most, &self.yesterday) {
-                (Some(at_most), _) => without(at_most, "at_most"),
-                (None, Some(yesterday)) => without(yesterday, "yesterday"),
-                (None, None) => Ok(None),
-            };
-        };
-        let at_most = self.at_most.as_ref().map(|most| {
-            quote_spanned! { site(most)=> const AT_MOST: u64 = #most; }
-        });
-        let yesterday = self.yesterday.as_ref().map(|_| quote! { const YESTERDAY: bool = true; });
-        Ok(Some(quote! {
-            impl ::dukui::StoredFile for #name {
-                const NAME: &'static str = #file;
-                #at_most
-                #yesterday
-            }
-        }))
     }
 
     /// The body of `Fields::older`.
@@ -392,7 +349,7 @@ mod tests {
             struct Prefs { show_dates: bool, r#type: u8, #[stored(skip)] open: bool }
         });
         assert!(code.contains(r#"serialize_field(fields,"show-dates",&self.show_dates)?;"#));
-        assert!(code.contains(r#""type"=>__private::next_in_place(map,&mutself.r#type)?"#));
+        assert!(code.contains(r#""type"=>self.r#type="#));
         assert!(code.contains("constCOUNT:usize=2usize;"));
         assert!(!code.contains(r#""open""#));
         assert!(!code.contains("StoredFile"));
@@ -407,25 +364,6 @@ mod tests {
         assert!(code.contains(r#"constNAME:&'staticstr="prefs";"#));
         assert!(code.contains("constVERSION:u32=3u32;"));
         assert!(code.contains("__private::migrate(version,fields,Prefs::from_v2)"));
-    }
-
-    #[test]
-    fn what_the_file_is_held_to_comes_from_the_attribute() {
-        let code = expanded(&syn::parse_quote! {
-            #[stored(name = "results", at_most = 256 << 10, yesterday, check = Results::is_sound)]
-            struct Results { best: Vec<u32> }
-        });
-        assert!(code.contains("constAT_MOST:u64=256<<10;constYESTERDAY:bool=true;"), "{code}");
-        assert!(code.contains("letcheck:fn(&Self)->bool=Results::is_sound;check(self)"), "{code}");
-        for asked in ["at_most", "yesterday"] {
-            let path: syn::Path = syn::parse_str(asked).unwrap();
-            let asked_for: syn::DeriveInput = match asked {
-                "at_most" => syn::parse_quote! { #[stored(#path = 9)] struct Page { at: u8 } },
-                _ => syn::parse_quote! { #[stored(#path)] struct Page { at: u8 } },
-            };
-            let error = error_of(&asked_for);
-            assert!(error.contains(&format!("`{asked}` is about the file of `Page`")), "{error}");
-        }
     }
 
     #[test]

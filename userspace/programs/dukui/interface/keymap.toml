@@ -36,8 +36,8 @@ format = 1
 "edit.select-all" = "Ctrl+A"
 "edit.select-none" = "Ctrl+Shift+A"
 "edit.find" = "Ctrl+F"
-"edit.find-next" = "F3"
-"edit.find-previous" = "Shift+F3"
+"edit.find-next" = ["F3", "Ctrl+G"]
+"edit.find-previous" = ["Shift+F3", "Ctrl+Shift+G"]
 "edit.replace" = "Ctrl+H"
 "edit.rename" = "F2"
 "edit.emoji-and-symbols" = "Ctrl+."
@@ -71,7 +71,7 @@ format = 1
 "format.outdent" = "Ctrl+["
 "format.clear-formatting" = "Ctrl+\\"
 
-"code.go-to-line" = ["Ctrl+G", "Ctrl+L"]
+"code.go-to-line" = "Ctrl+L"
 "code.go-to-definition" = "F12"
 "code.show-completions" = "Ctrl+Space"
 "code.toggle-comment" = "Ctrl+/"
@@ -79,12 +79,6 @@ format = 1
 "code.unfold" = "Ctrl+Alt+]"
 "code.add-cursor-above" = "Ctrl+Alt+Up"
 "code.add-cursor-below" = "Ctrl+Alt+Down"
-"code.move-line-up" = "Ctrl+Shift+Up"
-"code.move-line-down" = "Ctrl+Shift+Down"
-"code.delete-line" = "Ctrl+Shift+K"
-"code.next-problem" = "F8"
-"code.previous-problem" = "Shift+F8"
-"code.show-details" = "Ctrl+F1"
 
 
 # DukUI's own: the command palette (section 20.5).

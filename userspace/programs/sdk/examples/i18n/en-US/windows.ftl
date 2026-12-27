@@ -36,8 +36,3 @@ stamp-title = Stamps
 stamp-lighthouse = Lighthouse, 1961
 stamp-taken = On the letter
 stamp-take = Take
-
-color-chooser-title = Choose a color
-color-chooser-asks = The drawing gets the color you choose.
-color-chooser-use = Use this color
-color-chooser-cancel = Cancel

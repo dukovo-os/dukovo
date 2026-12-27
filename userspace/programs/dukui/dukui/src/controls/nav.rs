@@ -34,13 +34,6 @@
 //! may be taller than its room, so it stands in a `scroll`, which gives it
 //! no height: `nav_pane_within` tells it.
 //!
-//! A pane with no groups below `.control_size(ControlSize::Large)` is the
-//! list of a window's few pages, as a game's Preferences and Statistics
-//! have: high rows with larger icons and room around them, on the ground
-//! of a pane, and the page shown on a plate with the same ember line.
-//! `.beside(page)` makes such a window of a pane and the page it shows
-//! (`pages`).
-//!
 //! When a row reads or draws wrong, compare the nodes of the accessibility
 //! tree with the tests of this module; when a row is not where the keys
 //! say, read `Meta`, which the view made of the items.
@@ -60,14 +53,13 @@ use dukui_render::stroke::{Cap, Join, StrokeStyle};
 use dukui_text::{Laid, TextStyle, Weight};
 use dukui_tokens::Token;
 
-use super::canvas::{CanvasCx, Drawn};
 use super::look::{LookState, Shown, Touch, at_start, from_start, paint_icon, same_act};
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::log;
 use crate::render::Painter;
-use crate::style::{ControlSize, Scheme};
+use crate::style::Scheme;
 use crate::text::Text;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyPhase, LayoutCx,
@@ -110,15 +102,6 @@ const IN_SIGHT: f64 = 2.0 / 3.0;
 const GROUPED_GAP: f64 = 8.0;
 const GROUPED_INSET: f64 = 10.0;
 
-/// In a pane of large rows: the room between its edge and its rows, a
-/// row's height with the room above and below its plate, the size of an
-/// icon, and the room between it and the name.
-const LARGE_PADDING: Size = Size::new(10.0, 8.0);
-const LARGE_ROW: f64 = 36.0;
-const LARGE_AROUND: f64 = 1.5;
-const LARGE_ICON: f64 = 20.0;
-const LARGE_GAP: f64 = 9.0;
-
 /// The width of the line at the start of the row shown, and its color,
 /// which is that of the active window's line on the taskbar.
 const EMBER_WIDTH: f64 = 3.0;
@@ -141,8 +124,6 @@ pub struct NavItem<V> {
     /// It is a heading that opens and closes, which `nav_group` makes.
     group: bool,
     children: Vec<NavItem<V>>,
-    /// What draws the icon, where it is a picture of the app's own.
-    drawn: Option<Drawn>,
 }
 
 /// Makes a row of a navigation pane that shows the icon `icon` of the system's set and `label`, and
@@ -154,7 +135,6 @@ pub fn nav_item<V>(icon: &'static str, label: impl Into<Text>, value: V) -> NavI
         value: Some(value),
         group: false,
         children: Vec::new(),
-        drawn: None,
     }
 }
 
@@ -169,7 +149,6 @@ pub fn nav_section<V>(
         value: None,
         group: false,
         children: items.into_iter().collect(),
-        drawn: None,
     }
 }
 
@@ -186,7 +165,6 @@ pub fn nav_group<V>(
         value: None,
         group: true,
         children: items.into_iter().collect(),
-        drawn: None,
     }
 }
 
@@ -197,76 +175,6 @@ impl<V> NavItem<V> {
     pub fn children(mut self, items: impl IntoIterator<Item = NavItem<V>>) -> NavItem<V> {
         self.children.extend(items);
         self
-    }
-
-    /// Draws `draw` in place of the icon, for rows that are told apart by
-    /// pictures of the app's own, as a game's by their cards. `draw` gets a
-    /// square canvas as large as the icon. As for a canvas's
-    /// `.redraw_when`, it is drawn again when `key` changes.
-    #[must_use]
-    pub fn icon_drawn<K: PartialEq + Clone + 'static>(
-        mut self,
-        key: &K,
-        draw: impl Fn(&mut Painter<'_>, &CanvasCx<'_, '_>) + 'static,
-    ) -> NavItem<V> {
-        self.drawn = Some(Drawn::new(key, draw));
-        self
-    }
-}
-
-/// A navigation pane, as [`nav_pane`] and [`nav_pane_within`] make it.
-pub struct NavPane<C> {
-    pane: Element<C>,
-    /// The command made for the value shown.
-    gate: Act,
-    metas: Rc<Vec<Meta>>,
-    /// The page beside it.
-    page: Option<Element<C>>,
-    /// Where the app's code made it.
-    made: MadeAt,
-}
-
-impl<C> NavPane<C> {
-    /// Makes a window of pages: `page`, the one whose row is marked, stands
-    /// beside the pane. It takes the rest of the window and scrolls where it
-    /// is too long, and another page begins at its top. A window too narrow
-    /// for both has the pages in a list above the page.
-    ///
-    /// ```
-    /// use dukui::SetsValue;
-    /// use dukui::prelude::*;
-    ///
-    /// #[derive(Clone, Copy, PartialEq)]
-    /// enum Page {
-    ///     Sound,
-    ///     Controls,
-    /// }
-    ///
-    /// fn window<C>(open: Page, show: fn(Page) -> C, page: Element<C>) -> Element<C>
-    /// where
-    ///     C: Commands + SetsValue<Page>,
-    /// {
-    ///     let rows = [
-    ///         nav_item("audio-volume-high", Text::verbatim("Sound"), Page::Sound),
-    ///         nav_item("input-gaming", Text::verbatim("Controls"), Page::Controls),
-    ///     ];
-    ///     nav_pane(&open, show, rows).beside(page).into_element()
-    /// }
-    /// ```
-    #[must_use]
-    pub fn beside(mut self, page: impl IntoElement<C>) -> NavPane<C> {
-        self.page = Some(page.into_element());
-        self
-    }
-}
-
-impl<C> IntoElement<C> for NavPane<C> {
-    fn into_element(self) -> Element<C> {
-        let shown = match self.page {
-            None => self.pane,
-            Some(page) => pages::window(self.pane, self.gate, &self.metas, page),
-        };
-        shown.made(self.made)
     }
 }
 
@@ -282,7 +190,7 @@ pub fn nav_pane<C, G, V>(
     value: &V,
     make: impl Fn(V) -> G,
     items: impl IntoIterator<Item = NavItem<V>>,
-) -> NavPane<C>
+) -> Element<C>
 where
     C: Uses<G>,
     G: Commands + SetsValue<V>,
@@ -304,7 +212,7 @@ pub fn nav_pane_within<C, G, V>(
     value: &V,
     make: impl Fn(V) -> G,
     items: impl IntoIterator<Item = NavItem<V>>,
-) -> NavPane<C>
+) -> Element<C>
 where
     C: Uses<G>,
     G: Commands + SetsValue<V>,
@@ -320,7 +228,7 @@ fn pane<C, G, V>(
     value: &V,
     make: impl Fn(V) -> G,
     items: impl IntoIterator<Item = NavItem<V>>,
-) -> NavPane<C>
+) -> Element<C>
 where
     C: Uses<G>,
     G: Commands + SetsValue<V>,
@@ -387,13 +295,10 @@ where
                 .key((meta.key.clone(), *namesake))
         })
         .collect();
-    let metas = Rc::new(metas);
-    let pane =
-        PaneKind { tree, grouped, within, gate: gate.clone(), metas: Rc::clone(&metas), expansion };
+    let pane = PaneKind { tree, grouped, within, gate, metas: Rc::new(metas), expansion };
     let list = Element::new(Kind::Widget(Rc::new(pane)), rows, false);
     let region = RegionKind { grouped, within };
-    let pane = Element::new(Kind::Widget(Rc::new(region)), vec![list], false);
-    NavPane { pane, gate, metas, page: None, made: MadeAt::here() }
+    Element::new(Kind::Widget(Rc::new(region)), vec![list], false)
 }
 
 /// Adds `item` and the rows inside it to `out`, in the order they show,
@@ -420,7 +325,6 @@ fn flatten<V: PartialEq>(
         parent,
         depth,
         icon: item.icon,
-        drawn: item.drawn,
         label: item.label,
         act: item.value.as_ref().map(act_of),
         selected: item.value.as_ref().is_some_and(|own| own == current),
@@ -444,7 +348,6 @@ struct Meta {
     parent: Option<usize>,
     depth: usize,
     icon: Option<&'static str>,
-    drawn: Option<Drawn>,
     label: Text,
     /// What choosing the row sends; none for a header.
     act: Option<Act>,
@@ -508,20 +411,12 @@ impl ElementKind for RegionKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(RegionWidget { kind: *self, large: false })
+        Box::new(RegionWidget { kind: *self })
     }
 }
 
 struct RegionWidget {
     kind: RegionKind,
-    /// Its rows are large.
-    large: bool,
-}
-
-/// Whether the rows of a pane that has groups or not, at `size`, are the
-/// large ones.
-fn is_large(grouped: bool, size: ControlSize) -> bool {
-    !grouped && matches!(size, ControlSize::Large | ControlSize::Scene)
 }
 
 impl AnyWidget for RegionWidget {
@@ -535,12 +430,7 @@ impl AnyWidget for RegionWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        self.large = is_large(self.kind.grouped, cx.control_size());
-        let padding = match self.kind.grouped {
-            true => GROUPED_PADDING,
-            false if self.large => LARGE_PADDING,
-            false => PADDING,
-        };
+        let padding = if self.kind.grouped { GROUPED_PADDING } else { PADDING };
         let inside = Constraints {
             min: Size::new(0.0, 0.0),
             max: Size::new(
@@ -568,8 +458,7 @@ impl AnyWidget for RegionWidget {
         if self.kind.grouped {
             paint_ground(cx, painter, bounds);
         } else {
-            let ground = if self.large { Token::Pane } else { Token::Background };
-            painter.fill(&bounds, cx.color(ground));
+            painter.fill(&bounds, cx.color(Token::Background));
         }
         let left = from_start(bounds, cx.direction(), bounds.width() - 1.0, 1.0);
         let line = Rect::new(Point::new(left, bounds.top()), Size::new(1.0, bounds.height()));
@@ -956,8 +845,6 @@ struct RowWidget {
     icon: Option<&'static str>,
     /// How large the icon is drawn.
     icon_side: f64,
-    /// It is one of the large rows of a pane of pages.
-    large: bool,
 }
 
 impl RowWidget {
@@ -970,7 +857,6 @@ impl RowWidget {
             text: None,
             icon: None,
             icon_side: 0.0,
-            large: false,
         };
         widget.read(env);
         widget
@@ -979,7 +865,9 @@ impl RowWidget {
     fn read(&mut self, env: &Env) {
         self.words = env.text(&self.kind.meta.label);
         self.shown = Shown::of(env, &self.kind.gate);
-        let icon = self.kind.meta.icon.filter(|_| !self.is_bare());
+        // A row on a group's line has no icon.
+        let bare = self.kind.grouped && self.kind.meta.parent.is_some();
+        let icon = self.kind.meta.icon.filter(|_| !bare);
         self.icon = icon.filter(|name| env.icons.get(name).is_some());
     }
 
@@ -990,11 +878,6 @@ impl RowWidget {
     /// Whether it stands beside the groups, in a pane that has any.
     fn is_heading(&self) -> bool {
         self.kind.grouped && self.kind.meta.parent.is_none()
-    }
-
-    /// Whether it is the row shown, in a pane that has the ember line there.
-    fn is_marked(&self) -> bool {
-        self.kind.meta.selected && (self.kind.grouped || self.large)
     }
 
     /// Whether the row is closed.
@@ -1015,8 +898,7 @@ impl RowWidget {
             return ON_LINE + GROUPED_INSET + INDENT * (self.kind.meta.depth - 1) as f64;
         }
         let chevron = if self.kind.tree { CHEVRON } else { 0.0 };
-        let inset = if self.large { GROUPED_INSET } else { INSET };
-        inset + INDENT * self.kind.meta.depth as f64 + chevron
+        INSET + INDENT * self.kind.meta.depth as f64 + chevron
     }
 }
 
@@ -1032,14 +914,10 @@ impl AnyWidget for RowWidget {
             (None, None) => false,
             _ => true,
         };
-        if !Drawn::same(kind.meta.drawn.as_ref(), self.kind.meta.drawn.as_ref()) {
-            cx.repaint();
-        }
         self.kind = kind.clone();
         self.read(cx.env);
-        // The row shown has its name in another weight in a pane with groups
-        // and in one of large rows.
-        let weighed = selected != self.kind.meta.selected && (self.kind.grouped || self.large);
+        // The row shown has its name in another weight in a pane with groups.
+        let weighed = selected != self.kind.meta.selected && self.kind.grouped;
         if words != self.words || icon != self.icon || tree != self.kind.tree || weighed {
             cx.relayout();
             cx.accessibility_changed();
@@ -1052,24 +930,17 @@ impl AnyWidget for RowWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        self.large = is_large(self.kind.grouped, cx.control_size());
-        self.icon_side = match self.kind.grouped {
-            true => cx.icon_size() + 2.0,
-            false if self.large => LARGE_ICON,
-            false => cx.icon_size(),
-        };
-        let side = if self.shows_icon() { self.icon_side } else { 0.0 };
-        let mut height = cx.token_size("control-size.row").max(side);
+        self.icon_side = cx.icon_size() + if self.kind.grouped { 2.0 } else { 0.0 };
+        let mut height =
+            cx.token_size("control-size.row").max(self.icon.map_or(0.0, |_| self.icon_side));
         if self.kind.grouped {
             height = height.max(GROUPED_ROW);
-        } else if self.large && !self.is_header() {
-            height = height.max(LARGE_ROW);
         }
-        let icon = if self.shows_icon() { self.icon_side + self.icon_gap() } else { 0.0 };
+        let icon = self.icon.map_or(0.0, |_| self.icon_side + self.icon_gap());
         let start = self.indent() + icon;
         let end = if self.kind.meta.group { ARROW + 2.0 * INSET } else { INSET };
         let available = room.max.width.is_finite().then(|| (room.max.width - start - end).max(0.0));
-        let marked = self.is_marked();
+        let marked = self.kind.grouped && self.kind.meta.selected;
         let style = if self.is_heading() {
             TextStyle::body().weight(Weight::Bold)
         } else if self.is_header() || marked {
@@ -1079,7 +950,7 @@ impl AnyWidget for RowWidget {
         };
         let laid = cx.line(&self.words, &style, available);
         let width = start + laid.size().width + end;
-        if self.kind.grouped || self.large {
+        if self.kind.grouped {
             // Large text is higher than the least a row has.
             height = height.max(laid.size().height);
         }
@@ -1100,7 +971,7 @@ impl AnyWidget for RowWidget {
             if !self.is_header() {
                 let plate = self.plate(bounds, direction);
                 cx.item(painter, state, plate);
-                if self.is_marked() {
+                if self.kind.grouped && self.kind.meta.selected {
                     paint_ember(cx, painter, plate);
                 }
             }
@@ -1111,13 +982,8 @@ impl AnyWidget for RowWidget {
                 paint_chevron(painter, bounds, direction, self.expansion_closed(), ink);
             }
             let mut start = self.indent();
-            if self.shows_icon() {
-                let place = at_start(bounds, direction, start, self.icon_side);
-                match (&self.kind.meta.drawn, self.icon) {
-                    (Some(drawn), _) => drawn.paint(cx, painter, place),
-                    (None, Some(icon)) => paint_icon(cx, painter, icon, place),
-                    (None, None) => {}
-                }
+            if let Some(icon) = self.icon {
+                paint_icon(cx, painter, icon, at_start(bounds, direction, start, self.icon_side));
                 start += self.icon_side + self.icon_gap();
             }
             let Some(laid) = &self.text else { return };
@@ -1209,33 +1075,13 @@ impl AnyWidget for RowWidget {
 }
 
 impl RowWidget {
-    /// Whether an icon stands before its name.
-    fn shows_icon(&self) -> bool {
-        self.icon.is_some() || (self.kind.meta.drawn.is_some() && !self.is_bare())
-    }
-
-    /// Whether it is on a group's line, where a row has no icon.
-    fn is_bare(&self) -> bool {
-        self.kind.grouped && self.kind.meta.parent.is_some()
-    }
-
     /// The room between its icon and its name.
     fn icon_gap(&self) -> f64 {
-        match self.kind.grouped {
-            true => GROUPED_GAP,
-            false if self.large => LARGE_GAP,
-            false => INSET,
-        }
+        if self.kind.grouped { GROUPED_GAP } else { INSET }
     }
 
-    /// Where its plate is: a row on a group's line leaves the line free, and
-    /// a large row a little room above and below.
+    /// Where its plate is: a row on a group's line leaves the line free.
     fn plate(&self, bounds: Rect, direction: Direction) -> Rect {
-        if self.large {
-            let top = Point::new(bounds.left(), bounds.top() + LARGE_AROUND);
-            let height = bounds.height() - 2.0 * LARGE_AROUND;
-            return Rect::new(top, Size::new(bounds.width(), height));
-        }
         if !self.kind.grouped || self.is_heading() {
             return bounds;
         }
@@ -1312,11 +1158,6 @@ fn paint_chevron_at(
     }
     painter.stroke(&chevron, ink, &StrokeStyle::new(1.5).cap(Cap::Round).join(Join::Round));
 }
-
-mod pages;
-
-#[cfg(all(test, feature = "testing"))]
-mod pages_tests;
 
 #[cfg(all(test, feature = "testing"))]
 mod tests;

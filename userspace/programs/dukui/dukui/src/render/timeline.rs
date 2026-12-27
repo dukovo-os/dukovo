@@ -39,8 +39,6 @@ pub struct Record {
     pub presented: Option<u64>,
     /// Whether it never showed.
     pub discarded: bool,
-    /// Whether it shows nothing new but the inspector's own marks.
-    pub marks: bool,
     /// The pixels it drew.
     pub damage: u64,
     /// The buffers made for it.

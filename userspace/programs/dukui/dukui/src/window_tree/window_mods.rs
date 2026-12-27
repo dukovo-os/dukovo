@@ -25,9 +25,6 @@ use crate::modifiers::Modifiers;
 pub(crate) struct WindowMods {
     pub(crate) title: Option<Text>,
     pub(crate) edited: bool,
-    /// Whether the title opens something, which the window's root is asked
-    /// for.
-    pub(crate) title_opens: bool,
     /// Whether the app keeps the window full screen, and what asking for
     /// the other state sends.
     pub(crate) full_screen: Option<(bool, Act)>,
@@ -116,7 +113,6 @@ pub(crate) fn window_mods(view: &Node, focus: Option<&[usize]>) -> WindowMods {
     WindowMods {
         title: ranked().find_map(|index| modifiers(index).window_title.clone().flatten()),
         edited: met.iter().any(|met| met.node.modifiers.edited == Some(true)),
-        title_opens: met.iter().any(|met| met.node.modifiers.title_opens == Some(true)),
         full_screen: full_screen.map(|(_, said)| (said.full, said.toggle.clone())),
         full_screen_at: full_screen.map(|(index, _)| path_to(&met, index)),
         progress: ranked().find_map(|index| modifiers(index).taskbar_progress.flatten()),
@@ -132,7 +128,6 @@ pub(crate) fn watches_window(view: &Node) -> bool {
     let modifiers = &view.modifiers;
     modifiers.window_title.is_some()
         || modifiers.edited.is_some()
-        || modifiers.title_opens.is_some()
         || modifiers.taskbar_progress.is_some()
         || modifiers.panel_place.is_some()
         || modifiers.panel_manner.is_some()

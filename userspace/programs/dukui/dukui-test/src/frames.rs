@@ -237,7 +237,6 @@ impl FramesWindow {
             motion: Motion::spring(0.6, 0.85),
             target: rest(self.to_right, self.pixels().0),
             velocity: None,
-            delay: 0,
         }
     }
 

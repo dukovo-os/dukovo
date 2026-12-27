@@ -17,11 +17,9 @@ use std::vec::Vec;
 
 use vello_common::paint::{Image, ImageSource};
 
-use super::sides::Sides;
-use super::{Bounds, Brush, Fill, Geometry, Group, GroupKind, Item, Posed, Scene, Shadow};
-use crate::damage::{Damage, Spots};
+use super::{Bounds, Brush, Fill, Geometry, Group, GroupKind, Item, Scene, Shadow};
+use crate::damage::Damage;
 use crate::glyph::Run;
-use crate::live::LiveScene;
 use crate::tiles::PixelRect;
 
 /// How many items may have come and gone at one place for the walk to find
@@ -53,128 +51,10 @@ impl Scene {
         if self.scale.to_bits() != last.scale.to_bits() {
             return None;
         }
-        let mut damage = Damage::new();
-        let mut found = Changes { marks: &mut damage, places: MOST_PLACES, by: (0, 0), down };
+        let mut found = Changes { damage: Damage::new(), places: MOST_PLACES, by: (0, 0), down };
         found.walk(Members::of(last.items()), Members::of(self.items()), None);
-        Some(damage)
+        Some(found.damage)
     }
-
-    /// Marks in `spots` the pixels where it may look different from `last`,
-    /// each thing's own, for a scene of many that move. Returns whether it
-    /// could tell: not when the two were recorded at different scales.
-    #[must_use]
-    pub fn spots_from(&self, last: &Scene, spots: &mut Spots) -> bool {
-        let alike = self.scale.to_bits() == last.scale.to_bits();
-        if alike {
-            let mut found = Changes { marks: spots, places: MOST_PLACES, by: (0, 0), down: 0 };
-            found.walk(Members::of(last.items()), Members::of(self.items()), None);
-        }
-        alike
-    }
-
-    /// Marks the pixels where it looks different once the live scene `live`,
-    /// which showed `was`, shows `is`.
-    pub(crate) fn mark_live(
-        &self,
-        live: &LiveScene,
-        (was, is): (&Scene, &Scene),
-        marks: &mut dyn Marks,
-    ) {
-        if !self.has_live {
-            return;
-        }
-        // The groups that the walk is inside, each with where it ends, how
-        // far what is around it is moved, and what is redrawn whole around it.
-        let mut inside: Vec<(usize, (i32, i32), Option<Bounds>)> = Vec::new();
-        let (mut by, mut whole) = ((0, 0), None);
-        for (index, item) in self.items().iter().enumerate() {
-            while let Some((_, around, whole_around)) = inside.pop_if(|(end, ..)| index > *end) {
-                (by, whole) = (around, whole_around);
-            }
-            match item {
-                Item::Begin(group) => {
-                    inside.push((group.end, by, whole));
-                    match group.kind {
-                        // A pixel that changes in it changes those around it.
-                        GroupKind::Blur { .. } => {
-                            whole = whole.or(Some(group.bounds.shifted(by.0, by.1)));
-                        }
-                        GroupKind::Moved { by: (x, y) } => {
-                            by = (by.0.saturating_add(x), by.1.saturating_add(y));
-                        }
-                        _ => {}
-                    }
-                }
-                Item::Live(placed, bounds) if placed.live.is(live) => {
-                    let alike = was.scale.to_bits() == is.scale.to_bits();
-                    match placed.moved().filter(|_| alike && whole.is_none()) {
-                        Some((x, y)) => {
-                            let within = bounds.shifted(by.0, by.1);
-                            let by = (by.0.saturating_add(x), by.1.saturating_add(y));
-                            let mut found =
-                                Changes { marks: &mut *marks, places: MOST_PLACES, by, down: 0 };
-                            let (was, is) = (Members::of(was.items()), Members::of(is.items()));
-                            found.walk(was, is, Some(within));
-                        }
-                        None => {
-                            let changed = whole.unwrap_or(bounds.shifted(by.0, by.1));
-                            marks.mark(None, Some(changed.into()));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// Where the pixels that changed are kept.
-pub(crate) trait Marks {
-    /// Marks the pixels something was on and those it is on now.
-    fn mark(&mut self, was: Option<Touched<'_>>, is: Option<Touched<'_>>);
-}
-
-/// The pixels something can touch.
-#[derive(Clone, Copy)]
-pub(crate) struct Touched<'i> {
-    bounds: Bounds,
-    /// What tells which of them it doesn't, and how far that is moved.
-    sides: Option<(Sides<'i>, (i32, i32))>,
-}
-
-impl From<Bounds> for Touched<'_> {
-    fn from(bounds: Bounds) -> Self {
-        Touched { bounds, sides: None }
-    }
-}
-
-impl Marks for Damage {
-    fn mark(&mut self, was: Option<Touched<'_>>, is: Option<Touched<'_>>) {
-        match (was.map(|was| was.bounds), is.map(|is| is.bounds)) {
-            // One rectangle where two would overlap, as few are kept.
-            (Some(was), Some(is)) if was.meets(is) => self.add(pixels_of(was.union(is))),
-            (was, is) => was.into_iter().chain(is).for_each(|bounds| self.add(pixels_of(bounds))),
-        }
-    }
-}
-
-impl Marks for Spots {
-    fn mark(&mut self, was: Option<Touched<'_>>, is: Option<Touched<'_>>) {
-        for Touched { bounds, sides } in was.into_iter().chain(is) {
-            match sides {
-                Some((sides, by)) if !bounds.is_empty() => {
-                    sides.bands(bounds, by, |band| self.add(pixels_of(band)));
-                }
-                _ => self.add(pixels_of(bounds)),
-            }
-        }
-    }
-}
-
-/// The pixels of `bounds` that a rectangle can name.
-fn pixels_of(bounds: Bounds) -> PixelRect {
-    let Bounds { x0, y0, x1, y1 } = bounds;
-    PixelRect::spanning(x0.into(), y0.into(), x1.into(), y1.into())
 }
 
 /// An item of a scene, or a group with all it holds, which begins at `at`.
@@ -194,19 +74,6 @@ impl<'s> Member<'s> {
         match self.item() {
             Item::Begin(group) => group.end + 1,
             _ => self.at + 1,
-        }
-    }
-
-    /// Whether it is the same thing as `other`, whatever it draws now: the
-    /// part known by the same number, or the same sprite.
-    fn known(self, other: Member<'_>) -> bool {
-        match (self.item(), other.item()) {
-            (Item::Sprite(one, _), Item::Sprite(other, _)) => one.sprite.is(&other.sprite),
-            (Item::Begin(one), Item::Begin(other)) => match (&one.kind, &other.kind) {
-                (GroupKind::Part { id }, GroupKind::Part { id: other }) => id == other,
-                _ => false,
-            },
-            _ => false,
         }
     }
 
@@ -256,8 +123,8 @@ impl<'s> Iterator for Members<'s> {
 }
 
 /// What a walk has found.
-struct Changes<'m> {
-    marks: &'m mut dyn Marks,
+struct Changes {
+    damage: Damage,
     /// How many more places it looks for.
     places: usize,
     /// How far the groups that the walk is inside move what they hold.
@@ -267,7 +134,7 @@ struct Changes<'m> {
     down: i32,
 }
 
-impl Changes<'_> {
+impl Changes {
     /// Adds the differences between `old` and `new`, which touch no pixel
     /// outside `within`, where the groups around them have moved it, if they
     /// are in a group.
@@ -276,7 +143,6 @@ impl Changes<'_> {
             let (after_old, after_new) = (old, new);
             match (old.next(), new.next()) {
                 (Some(was), Some(is)) if was.alike(is, self.down) => {}
-                (Some(was), Some(is)) if was.known(is) => self.pair(Some(was), Some(is), within),
                 (None, None) => return,
                 _ => {
                     let (old_goes_on, new_goes_on) = self.goes_on(after_old, after_new);
@@ -304,7 +170,7 @@ impl Changes<'_> {
         for passed in 1..LOOK_AHEAD {
             for gone in 0..=passed {
                 if let (Some(one), Some(other)) = (was.get(gone), is.get(passed - gone))
-                    && (one.known(*other) || one.alike(*other, self.down))
+                    && one.alike(*other, self.down)
                 {
                     return (Members { at: one.at, ..old }, Members { at: other.at, ..new });
                 }
@@ -317,48 +183,43 @@ impl Changes<'_> {
     /// groups can match.
     fn differ(&mut self, mut gone: Members<'_>, mut come: Members<'_>, within: Option<Bounds>) {
         loop {
-            let (was, is) = (gone.next(), come.next());
-            if was.is_none() && is.is_none() {
-                return;
+            let pair = (gone.next(), come.next());
+            if let (Some(was), Some(is)) = pair
+                && let (Item::Begin(before), Item::Begin(after)) = (was.item(), is.item())
+                && self.places > 0
+                && keeps_places(&before.kind, &after.kind, self.down)
+            {
+                let (around, down) = (self.by, std::mem::take(&mut self.down));
+                let both = before.bounds.shifted(0, down).union(after.bounds);
+                let both = both.shifted(around.0, around.1);
+                let within = within.map_or(both, |within| within.intersect(both));
+                if let GroupKind::Moved { by: (x, y) } = after.kind {
+                    self.by = (around.0.saturating_add(x), around.1.saturating_add(y));
+                }
+                let old = Members::inside(was.items, was.at, before);
+                self.walk(old, Members::inside(is.items, is.at, after), Some(within));
+                (self.by, self.down) = (around, down);
+                continue;
             }
-            self.pair(was, is, within);
+            let [was, is] = [pair.0, pair.1].map(|member| member.map(|it| it.item().bounds()));
+            let was = was.map(|bounds| bounds.shifted(0, self.down));
+            match (was, is) {
+                (None, None) => return,
+                (Some(was), Some(is)) if was.meets(is) => self.touch(was.union(is), within),
+                (was, is) => {
+                    [was, is].into_iter().flatten().for_each(|bounds| self.touch(bounds, within));
+                }
+            }
         }
     }
 
-    /// Adds the pixels of `was` and of `is`, which differ: of two groups that
-    /// do the same to what they hold, only where that does.
-    fn pair<'i>(
-        &mut self,
-        was: Option<Member<'i>>,
-        is: Option<Member<'i>>,
-        within: Option<Bounds>,
-    ) {
-        if let (Some(was), Some(is)) = (was, is)
-            && let (Item::Begin(before), Item::Begin(after)) = (was.item(), is.item())
-            && self.places > 0
-            && keeps_places(&before.kind, &after.kind, self.down)
-        {
-            let (around, down) = (self.by, std::mem::take(&mut self.down));
-            let both = before.bounds.shifted(0, down).union(after.bounds);
-            let both = both.shifted(around.0, around.1);
-            let within = within.map_or(both, |within| within.intersect(both));
-            if let GroupKind::Moved { by: (x, y) } = after.kind {
-                self.by = (around.0.saturating_add(x), around.1.saturating_add(y));
-            }
-            let old = Members::inside(was.items, was.at, before);
-            self.walk(old, Members::inside(is.items, is.at, after), Some(within));
-            (self.by, self.down) = (around, down);
-            return;
-        }
-        let touched = |item: &'i Item, down: i32| {
-            let by = (self.by.0, self.by.1.saturating_add(down));
-            let bounds = item.bounds().shifted(by.0, by.1);
-            let bounds = within.map_or(bounds, |within| bounds.intersect(within));
-            Touched { bounds, sides: item.sides().map(|sides| (sides, by)) }
-        };
-        let was = was.map(|member| touched(member.item(), self.down));
-        let is = is.map(|member| touched(member.item(), 0));
-        self.marks.mark(was, is);
+    /// Adds the pixels that `bounds` are moved to, as far as they are in
+    /// `within`.
+    fn touch(&mut self, bounds: Bounds, within: Option<Bounds>) {
+        let bounds = bounds.shifted(self.by.0, self.by.1);
+        let touched = within.map_or(bounds, |within| bounds.intersect(within));
+        let Bounds { x0, y0, x1, y1 } = touched;
+        self.damage.add(PixelRect::spanning(x0.into(), y0.into(), x1.into(), y1.into()));
     }
 }
 
@@ -422,15 +283,6 @@ fn same(one: &Item, other: &Item) -> bool {
                 && color.components == other.color.components
                 && *sigma == other.sigma
         }
-        (Item::Sprite(one, _), Item::Sprite(other, _)) => {
-            let Posed { sprite, to_scene, factors, light } = one;
-            sprite.is(&other.sprite)
-                && *to_scene == other.to_scene
-                && *factors == other.factors
-                && *light == other.light
-        }
-        // What it shows is told to the composer, which knows both of its scenes.
-        (Item::Live(one, _), Item::Live(other, _)) => one.same(other),
         (Item::Begin(one), Item::Begin(other)) => same_kind(&one.kind, &other.kind),
         (Item::End, Item::End) => true,
         _ => false,
@@ -452,15 +304,13 @@ fn same_kind(one: &GroupKind, other: &GroupKind) -> bool {
         }
         (GroupKind::Blur { sigma }, GroupKind::Blur { sigma: other }) => sigma == other,
         (GroupKind::Moved { by }, GroupKind::Moved { by: other }) => by == other,
-        (GroupKind::Part { id }, GroupKind::Part { id: other }) => id == other,
         // Each kind is named, so that a new one has to say how it is told
         // apart: one that is never the same is drawn anew in every frame.
         (
             GroupKind::Clip(_)
             | GroupKind::Layer { .. }
             | GroupKind::Blur { .. }
-            | GroupKind::Moved { .. }
-            | GroupKind::Part { .. },
+            | GroupKind::Moved { .. },
             _,
         ) => false,
     }
@@ -503,7 +353,7 @@ fn same_image(one: &Image, other: &Image) -> bool {
 }
 
 fn same_run(one: &Run, other: &Run) -> bool {
-    let Run { font, size, coords, glyphs, one_position, color, antialias, spelled: _ } = one;
+    let Run { font, size, coords, glyphs, one_position, color, antialias } = one;
     *font == other.font
         && *size == other.size
         && *coords == other.coords

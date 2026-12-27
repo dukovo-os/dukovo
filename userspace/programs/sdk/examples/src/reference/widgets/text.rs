@@ -8,7 +8,6 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
-use crate::reference::roles;
 use crate::shown;
 
 struct Recipe {
@@ -57,10 +56,4 @@ fn text_picture() -> App {
 fn the_recipe_is_under_its_heading() {
     let mut app = TestApp::showing(Recipe::default());
     app.expect(Role::Heading, "Lemon sponge");
-}
-
-#[test]
-fn the_recipe_is_read_as_words() {
-    let mut app = TestApp::new(text_picture());
-    roles::hold(&mut app, &[("text", Role::Label, "Sift the flour, then fold it into the eggs.")]);
 }

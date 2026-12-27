@@ -6,9 +6,6 @@ description = "Rates with stars."
 args = [{ name = "value", type = "u8" }]
 value = "value"
 
-[commands.clear]
-description = "Takes the stars away."
-
 [commands.locked]
 description = "Shows an unavailable rating."
 args = [{ name = "value", type = "u8" }]

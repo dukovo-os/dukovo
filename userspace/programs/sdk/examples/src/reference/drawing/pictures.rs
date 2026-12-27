@@ -8,7 +8,6 @@ use dukui::image::{Alpha, ImageError, decorative, retry_button};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
-use crate::reference::roles;
 use crate::shown;
 
 struct Album {
@@ -92,10 +91,4 @@ fn image_picture() -> App {
 fn the_cover_is_named_for_the_reader() {
     let mut app = TestApp::showing(album());
     app.expect(Role::Image, "Cover of the album");
-}
-
-#[test]
-fn the_pictures_are_read_as_images() {
-    let mut app = TestApp::new(image_picture());
-    roles::hold(&mut app, &[("image", Role::Image, "Cover of the album")]);
 }

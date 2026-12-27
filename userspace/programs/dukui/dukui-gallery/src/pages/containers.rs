@@ -118,26 +118,6 @@ impl Component for Containers {
                 .height(Length::Fixed(120.0)),
             ),
             shown(
-                t!("caption-window-of-pages"),
-                nav_pane(
-                    &self.place,
-                    ContainersCommand::Place,
-                    [
-                        nav_item("folder", t!("side-first"), Side::First),
-                        nav_item("folder", t!("side-second"), Side::Second),
-                    ],
-                )
-                .beside(col![
-                    text(match self.place {
-                        Side::First => t!("side-first"),
-                        Side::Second => t!("side-second"),
-                    })
-                    .title(),
-                    text(t!("containers-pages")),
-                ])
-                .height(Length::Fixed(110.0)),
-            ),
-            shown(
                 t!("caption-split"),
                 split![
                     text(t!("side-first")).min_width(100.0),

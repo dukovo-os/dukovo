@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What needs the developer's terminal: the questions of signing in, the
-//! shell on a machine and a program run there with this terminal.
+//! What needs the developer's terminal: the questions of signing in and the
+//! shell on a machine.
 //!
 //! A question is written to standard error, as `ssh` writes its own, and is
 //! asked only of a person at the terminal: `--yes` does not answer for one
@@ -17,8 +17,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use russh::ChannelMsg;
 use tokio::sync::mpsc;
 
-use crate::machine::quoted;
-use crate::machine::ssh::{Ask, Client, killed, status};
+use crate::machine::ssh::{Ask, Client};
 
 /// The longest passphrase or password typed.
 const SECRET_MAX: usize = 1024;
@@ -130,42 +129,18 @@ pub fn shell(client: &Client) -> Result<i32> {
     if !std::io::stdin().is_terminal() {
         return Err(Error::new("a shell needs a terminal"));
     }
-    session(client, None, true)
-}
-
-/// Runs `words` on the machine of `client` with this program's standard
-/// input, output and error, and gives its exit code. With `pty` it has a
-/// terminal there, the size of this one, and every key is passed on as it is
-/// typed; without, its output and error stay apart.
-///
-/// # Errors
-///
-/// If it cannot be started, or the connection is lost.
-pub fn run(client: &Client, words: &[String], pty: bool) -> Result<i32> {
-    session(client, Some(quoted(words)), pty)
-}
-
-/// A shell on the machine of `client`, or the command line `line`.
-fn session(client: &Client, line: Option<String>, pty: bool) -> Result<i32> {
     let size = || crossterm::terminal::size().unwrap_or((80, 24));
     let kind = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string());
     client.block_on(async {
         let mut channel = client.channel().await?;
         let (mut columns, mut rows) = size();
-        if pty {
-            channel
-                .request_pty(true, &kind, columns.into(), rows.into(), 0, 0, &[])
-                .await
-                .context(|| client.lost())?;
-        }
-        match line {
-            Some(line) => channel.exec(true, line).await,
-            None => channel.request_shell(true).await,
-        }
-        .context(|| client.lost())?;
-        let raw = pty.then(Raw::enter).transpose();
-        let _raw = raw.context(|| "setting up the terminal".to_string())?;
-        let mut input = typed(pty);
+        channel
+            .request_pty(true, &kind, columns.into(), rows.into(), 0, 0, &[])
+            .await
+            .context(|| client.lost())?;
+        channel.request_shell(true).await.context(|| client.lost())?;
+        let _raw = Raw::enter().context(|| "setting up the terminal".to_string())?;
+        let mut input = typed();
         let mut resize = tokio::time::interval(RESIZE_EVERY);
         let mut output = std::io::stdout();
         let mut code = None;
@@ -174,46 +149,33 @@ fn session(client: &Client, line: Option<String>, pty: bool) -> Result<i32> {
             tokio::select! {
                 message = channel.wait() => match message {
                     None | Some(ChannelMsg::Close) => break,
-                    Some(ChannelMsg::Data { data }) => {
+                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                         output
                             .write_all(&data)
                             .and_then(|()| output.flush())
                             .context(|| "writing to the terminal".to_string())?;
                     }
-                    // With a terminal there, the two come as one.
-                    Some(ChannelMsg::ExtendedData { data, .. }) => {
-                        std::io::stderr()
-                            .write_all(&data)
-                            .context(|| "writing to the terminal".to_string())?;
-                    }
                     Some(ChannelMsg::ExitStatus { exit_status }) => {
-                        code = Some(status(exit_status));
+                        code = Some(i32::try_from(exit_status).unwrap_or(255));
                     }
-                    Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
-                        code = Some(killed(&signal_name));
-                    }
-                    Some(ChannelMsg::Failure) => {
-                        return Err(Error::new("the machine gives no terminal, or refuses the program"));
-                    }
+                    Some(ChannelMsg::ExitSignal { .. }) => code = Some(255),
                     Some(_) => {}
                 },
-                // A key pressed as the program ends finds no one there. What
-                // the machine still says tells how it ended, or that the
-                // connection is lost.
-                bytes = input.recv(), if typing => {
-                    typing = match bytes {
-                        Some(bytes) => channel.data_bytes(bytes).await.is_ok(),
-                        None => {
-                            let _ = channel.eof().await;
-                            false
-                        }
-                    };
-                }
-                _ = resize.tick(), if pty => {
+                bytes = input.recv(), if typing => match bytes {
+                    Some(bytes) => channel.data_bytes(bytes).await.context(|| client.lost())?,
+                    None => {
+                        typing = false;
+                        channel.eof().await.context(|| client.lost())?;
+                    }
+                },
+                _ = resize.tick() => {
                     let now = size();
                     if now != (columns, rows) {
                         (columns, rows) = now;
-                        let _ = channel.window_change(columns.into(), rows.into(), 0, 0).await;
+                        channel
+                            .window_change(columns.into(), rows.into(), 0, 0)
+                            .await
+                            .context(|| client.lost())?;
                     }
                 }
             }
@@ -222,14 +184,13 @@ fn session(client: &Client, line: Option<String>, pty: bool) -> Result<i32> {
     })
 }
 
-/// What is typed, as the bytes a terminal sends; with no `console`, what
-/// standard input holds.
-fn typed(console: bool) -> mpsc::Receiver<Vec<u8>> {
+/// What is typed, as the bytes a terminal sends.
+fn typed() -> mpsc::Receiver<Vec<u8>> {
     let (sender, receiver) = mpsc::channel(16);
     // A read of standard input cannot be stopped, so it has a thread of its
     // own, which ends with the program.
     std::thread::spawn(move || {
-        if cfg!(windows) && console {
+        if cfg!(windows) {
             read_events(&sender);
         } else {
             read_bytes(&sender);

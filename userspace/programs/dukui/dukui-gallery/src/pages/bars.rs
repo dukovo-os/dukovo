@@ -59,15 +59,12 @@ impl Component for Bars {
                 .on_cancel(BarsCommand::Cancel)
         });
         col![
-            menu_bar![
-                menu![
-                    t!("bars-file"),
-                    menu::item(BarsCommand::Add),
-                    menu::item(BarsCommand::Ask),
-                    menu::item(BarsCommand::Locked)
-                ],
-                menu::window![],
-            ],
+            menu_bar![menu![
+                t!("bars-file"),
+                menu::item(BarsCommand::Add),
+                menu::item(BarsCommand::Ask),
+                menu::item(BarsCommand::Locked)
+            ]],
             text(t!("caption-menu-bar")).caption(),
             shown(
                 t!("caption-command"),

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-mod parts;
 mod props;
 
 use std::ops::Range;
@@ -12,16 +11,13 @@ use dukui_render::geometry::{Point, Rect};
 use icu_segmenter::GraphemeClusterSegmenter;
 
 use super::{
-    Block, Change, ChangeKind, Changes, Composition, Editing, Intent, Layouts, Motion, Movement,
+    Change, ChangeKind, Changes, Composition, Editing, Intent, Layouts, Motion, Movement,
     Selection, Source, Stacked, Unit, word_starts,
 };
 use crate::{Direction, Fonts, Laid, Options, Shaper, TextStyle};
 
 /// A body line's height.
 const LINE: f64 = 19.0;
-
-/// All of a line's width.
-const ACROSS: Range<f64> = 0.0..f64::INFINITY;
 
 /// A text being edited, laid out a paragraph to a line or for a width,
 /// with each change made to it.
@@ -70,13 +66,13 @@ impl Ed {
     /// it.
     fn laid(&mut self, offset: usize) -> Arc<Laid> {
         let splice = self.editing.splice();
-        self.layouts.over(&self.text, &splice).block(offset, false).laid
+        let paragraph = self.text.paragraph(offset);
+        self.layouts.over(&self.text, &splice).laid(paragraph).0
     }
 
     fn highlights(&mut self, within: Range<f64>) -> Vec<Rect> {
         let splice = self.editing.splice();
-        let layouts = &mut self.layouts.over(&self.text, &splice);
-        self.editing.highlights(layouts, within, ACROSS)
+        self.editing.highlights(&mut self.layouts.over(&self.text, &splice), within)
     }
 
     fn press(&mut self, motion: Motion) -> usize {
@@ -591,28 +587,12 @@ fn a_key_in_a_paragraph_of_a_megabyte_segments_only_the_text_around_it() {
 struct Blank(Arc<Laid>);
 
 impl Layouts for Blank {
-    fn block(&mut self, _: usize, _: bool) -> Block {
-        Block::whole(0..0, Arc::clone(&self.0), 0, 0.0)
+    fn laid(&mut self, _: Range<usize>) -> (Arc<Laid>, f64) {
+        (Arc::clone(&self.0), 0.0)
     }
 
-    fn block_at(&mut self, _: Point) -> Block {
-        self.block(0, false)
-    }
-
-    fn beside(&mut self, _: &Block, _: bool, _: f64) -> Option<Block> {
-        None
-    }
-
-    fn after(&mut self, _: &Block) -> Option<Block> {
-        None
-    }
-
-    fn before(&mut self, _: &Block) -> Option<Block> {
-        None
-    }
-
-    fn band(&mut self, _: Range<f64>, _: Range<f64>) -> Vec<Block> {
-        vec![self.block(0, false)]
+    fn paragraph_at(&mut self, _: f64) -> Range<usize> {
+        0..0
     }
 }
 
@@ -655,7 +635,7 @@ fn a_key_in_a_box_as_tall_as_its_text_lays_out_only_the_paragraph_it_is_in() {
     let shaper = Shaper::new(Fonts::for_tests());
     let mut layouts = Stacked::new(shaper, TextStyle::body(), Options::default(), None, 1.0);
     let splice = Editing::default().splice();
-    assert_eq!(layouts.over(&text, &splice).band(0.0..f64::INFINITY, ACROSS).len(), 5_001);
+    assert_eq!(layouts.over(&text, &splice).band(0.0..f64::INFINITY).len(), 5_001);
     for _ in 0..3 {
         let before = layouts.laid_out();
         let changes = Changes {
@@ -665,7 +645,7 @@ fn a_key_in_a_box_as_tall_as_its_text_lays_out_only_the_paragraph_it_is_in() {
         };
         changes.apply(&mut text);
         layouts.changed(&text, &changes);
-        assert_eq!(layouts.over(&text, &splice).band(0.0..f64::INFINITY, ACROSS).len(), 5_001);
+        assert_eq!(layouts.over(&text, &splice).band(0.0..f64::INFINITY).len(), 5_001);
         assert_eq!(layouts.laid_out() - before, 1);
     }
 }

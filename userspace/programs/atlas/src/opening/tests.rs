@@ -270,8 +270,8 @@ fn meander(refusal: &str) -> String {
     )
 }
 
-/// A bundled that offers what `facts` say, and does what it is told. It
-/// gives the answer.
+/// A bundled that offers what `facts` say, or refuses the file if they are
+/// an error, and does what it is told. It gives the answer.
 fn bundled(home: &Scratch, facts: String) -> (PathBuf, Receiver<String>) {
     let socket = PathBuf::from(home.path("bundled"));
     let listener = UnixListener::bind(&socket).unwrap();
@@ -285,7 +285,9 @@ fn bundled(home: &Scratch, facts: String) -> (PathBuf, Receiver<String>) {
             if !line.starts_with("install") {
                 continue;
             }
+            let refuses = facts.starts_with("error ");
             let offer = format!("document {}\n{facts}question\n", facts.len());
+            let offer = if refuses { facts.clone() } else { offer };
             (&stream).write_all(offer.as_bytes()).unwrap();
             line.clear();
             input.read_line(&mut line).unwrap();
@@ -362,6 +364,20 @@ fn an_app_that_cannot_be_installed_says_why() {
     app.expect(Role::Heading, "This app cannot be installed");
     app.expect(Role::Label, "Its signature does not match what is inside.");
     app.press("enter");
+    app.expect_none(Role::Heading, "This app cannot be installed");
+}
+
+#[test]
+fn a_damaged_file_says_so_in_plain_words_and_where_for_who_looks_closer() {
+    let home = home();
+    let docd = opens_nothing(&home, a_bundle);
+    let why = "bin/meander: damaged: fewer bytes than it says";
+    let (mut app, _told) = sheet(&home, &docd, format!("error {why}\n"));
+    app.find_containing(Role::Label, "It was damaged on the way, or changed by someone.");
+    assert_eq!(app.find(Role::Button, "Show details").description(), "");
+    app.click(Role::Button, "Show details");
+    assert_eq!(app.find(Role::Button, "Hide details").description(), why);
+    app.click(Role::Button, "Close");
     app.expect_none(Role::Heading, "This app cannot be installed");
 }
 

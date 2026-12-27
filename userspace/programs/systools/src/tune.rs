@@ -851,9 +851,6 @@ fn tell_virtual_machine(chosen: bool) {
 }
 
 #[cfg(test)]
-mod known;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 

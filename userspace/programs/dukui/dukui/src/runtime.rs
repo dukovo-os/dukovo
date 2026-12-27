@@ -44,8 +44,6 @@ pub(crate) use chooser::{Ask, Chosen, Mode};
 use marks::{Changes, Ended, ModelMarks};
 pub(crate) use noting::Asking;
 use noting::Sending;
-pub(crate) use print::Ask as PrintAsk;
-use stored::StoredModel;
 
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -59,13 +57,15 @@ use dukui_platform::shell::ShellRequest;
 use crate::ActsOn;
 use crate::app::Folders;
 use crate::bar::{BASE, BarAsk};
-use crate::chain::{self, Chain, ChainAge, DialogKind, Mark, Refusal, Terms, WorkOf, age_now};
+use crate::chain::{
+    self, Chain, ChainAge, DialogKind, Mark, Refusal, SavedMark, Terms, WorkOf, age_now,
+};
 use crate::clipboard::{self, Exchange};
 use crate::command::{AnyCommand, ErasedKeyed, Returns, Route, uses};
 use crate::component::AnyComponent;
-use crate::context::{self, DocumentEdit, Reads};
-use crate::cx::picture::Take;
+use crate::context::{self, Reads};
 use crate::cx::{CxCore, TaskSeam, Then, UiCall};
+use crate::deferred::{Idiom, SizeClass};
 use crate::document::EditKind;
 use crate::element::{Act, Kind, Memos, ModelRoute, Node, RunMark};
 use crate::emoji::{Pick, Remembered};
@@ -77,7 +77,7 @@ use crate::holders::Holders;
 use crate::ids::{Address, InstanceId, ModelId, StepId};
 use crate::inspector::record::{Because, Place, Recorder, SystemValue, Via};
 use crate::keep::{self, Here};
-use crate::key::{ElementKey, ModelKey};
+use crate::key::{ElementKey, KeyName, ModelKey};
 use crate::layout::{Edge, Point};
 use crate::log;
 use crate::model::{AnyModel, Model, Shared};
@@ -88,9 +88,10 @@ use crate::power::{self, Power};
 use crate::reconcile::{Retained, reconcile};
 use crate::recording::past::Holder;
 use crate::rng::Rng;
-use crate::stored::store::Store;
+use crate::stored::StoredFile;
+use crate::stored::encode::Tree;
+use crate::stored::store::{FileId, Notice, Store};
 use crate::subscription::{Change, Delivery, ErasedSubscription, SubscriptionIdentity, What};
-use crate::system::WindowTraits;
 use crate::system_event::SystemEvent;
 use crate::task::tasks::{self, Asked, Outcome, Spawner, Tasks};
 use crate::task::{KeyMode, TaskId};
@@ -138,7 +139,7 @@ pub(crate) struct Runtime {
     ui: Vec<(InstanceId, UiCall)>,
     /// The `cx.focus` calls that named an element, by the root of the
     /// window they are for, which its host takes after the views show.
-    focus_asks: Vec<FocusAsk>,
+    focus_asks: Vec<(InstanceId, InstanceId, ElementKey)>,
     /// The `cx.reveal` calls that named a list, by the root of the window
     /// they are for, with the list's name and the row's key, which its
     /// host takes after the views show.
@@ -154,9 +155,6 @@ pub(crate) struct Runtime {
     /// The menus `cx.show_menu` asked for, each as the window's root, the
     /// component that asked and the name of the element.
     menu_asks: Vec<(InstanceId, InstanceId, ElementKey, Option<Point>)>,
-    /// The elements `cx.picture_of` named, each as the window's root, the
-    /// component that asked and the name, with where what it draws goes.
-    picture_asks: Vec<(InstanceId, InstanceId, ElementKey, Take)>,
     /// The `cx.announce` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     announcements: Vec<(InstanceId, Text)>,
@@ -179,7 +177,6 @@ pub(crate) struct Runtime {
     /// window of the app.
     emoji: Remembered,
     choosers: chooser::Choosers,
-    prints: print::Prints,
     /// The sounds and haptics the commands asked for, in order, which the
     /// window host takes after the views show.
     feedback: Vec<Feedback>,
@@ -204,8 +201,6 @@ pub(crate) struct Runtime {
     /// spawned that hold it open.
     step: StepId,
     opening: usize,
-    /// The documents those commands changed.
-    step_documents: Vec<StepDocument>,
     /// The work held until the person answers, and what the actions service
     /// is told.
     asking: asking::Asking,
@@ -216,7 +211,7 @@ pub(crate) struct Runtime {
     /// The files the app keeps between runs.
     store: Store,
     /// The file of each stored model.
-    stored_models: HashMap<ModelId, StoredModel>,
+    stored_models: HashMap<ModelId, FileId>,
     /// The stored models whose marks changed since they were handed to the
     /// store.
     marked: HashSet<ModelId>,
@@ -238,13 +233,6 @@ pub(crate) struct Runtime {
     shell_asks: Vec<(ShellRequest, bool)>,
     /// What the app asks about the windows of other programs.
     window_asks: Vec<WindowAsk>,
-    /// What a test has not yet answered of what docd would be asked, where
-    /// the app runs in one.
-    #[cfg(feature = "testing")]
-    pub(crate) asks_for_test: Option<Vec<administrator::Asks>>,
-    /// What the files that a test's administrator let be saved held before.
-    #[cfg(feature = "testing")]
-    pub(crate) saved_for_test: crate::testing::Before,
     /// The notifications the app has posted.
     pub(crate) notifications: notifications::Notifications,
     /// The sign-in that waits for its answer.
@@ -264,9 +252,6 @@ pub(crate) struct Runtime {
     /// Every address opened outside the app, for a test.
     #[cfg(feature = "testing")]
     opened_links: Vec<OpenedLink>,
-    /// What each `cx.focus` that found nothing named, for a test.
-    #[cfg(feature = "testing")]
-    lost_focus: Vec<String>,
 }
 
 /// A window's root component.
@@ -276,23 +261,13 @@ struct Root {
     /// One of the window's components was viewed since the window's view
     /// was last taken.
     viewed: bool,
-    /// What the window is to its views, which read it.
-    traits: WindowTraits,
+    /// The window's size class and idiom, which its views read.
+    class: (SizeClass, Idiom),
     /// What the window keeps of its views' arrangement, which they read.
     here: Here,
     /// The window is hidden, but its views are built in the next batch,
     /// for what they say of the window (section 7.3).
     peek: bool,
-}
-
-/// A name that `cx.focus` gave, for the window's host to find.
-struct FocusAsk {
-    window: InstanceId,
-    instance: InstanceId,
-    name: ElementKey,
-    /// The view the component showed then, for a test.
-    #[cfg(feature = "testing")]
-    view: Option<Rc<Node>>,
 }
 
 /// A component's life: a window's root or a part.
@@ -304,8 +279,6 @@ struct Instance {
     reach: Option<Reach>,
     on_command: Option<OnCommand>,
     type_name: &'static str,
-    /// The type of its group of commands.
-    group: TypeId,
     needs_view: bool,
     /// What the last view read of models. Parts are not noted for a view.
     reads: Reads,
@@ -341,7 +314,6 @@ impl Instance {
         window: InstanceId,
         depth: usize,
         type_name: &'static str,
-        group: TypeId,
     ) -> Instance {
         Instance {
             parent,
@@ -350,7 +322,6 @@ impl Instance {
             reach: None,
             on_command: None,
             type_name,
-            group,
             needs_view: true,
             reads: Reads::default(),
             retained: None,
@@ -453,8 +424,6 @@ struct Replay {
     by: Option<String>,
     /// The ages of the step it ran.
     ages: (ChainAge, ChainAge),
-    /// The documents it changed.
-    documents: Vec<StepDocument>,
 }
 
 /// The control a command came from as the person edited its value, whose
@@ -607,17 +576,11 @@ pub(crate) struct UndoStep {
     /// The ages of the chains as its commands began and as the last of its
     /// inverses was recorded: what those hold is of between.
     ages: (ChainAge, ChainAge),
-    /// The documents it changed, which other windows may hold too.
-    documents: Vec<StepDocument>,
 }
 
-/// A document that a step changed, with the model's command that puts back
-/// what was there before, if another window than its own changed it.
-type StepDocument = (ModelId, Option<Box<dyn AnyCommand>>);
-
 impl UndoStep {
-    /// Whether it is of the window whose root is `root`: a step made while
-    /// no window was open is of every window.
+    /// Whether it is in the history of the window whose root is `root`:
+    /// a step made while no window was open is in every window's.
     fn in_window(&self, root: Option<InstanceId>) -> bool {
         root.is_none() || self.window.is_none() || self.window == root
     }
@@ -642,35 +605,6 @@ impl UndoStep {
             run: None,
             bar: None,
             ages: self.ages,
-            documents: Vec::new(),
-        }
-    }
-
-    /// `gone` ended, and its inverses with it. What they would have taken
-    /// back of a document that is still open is taken back whole instead,
-    /// after the inverses that are left.
-    fn forget(&mut self, gone: Address) {
-        let inverses = self.inverses.len();
-        self.inverses.retain(|(to, _)| *to != gone);
-        self.documents.retain(|(document, _)| Address::Model(*document) != gone);
-        if self.inverses.len() < inverses {
-            for (document, before) in &mut self.documents {
-                let before = before.take().map(|before| (Address::Model(*document), before));
-                self.inverses.splice(0..0, before);
-            }
-        }
-    }
-
-    /// Notes that it changed `documents` too. A step that no window made is
-    /// of the first one's own window.
-    fn changed(&mut self, documents: Vec<StepDocument>) {
-        for (document, before) in documents {
-            if self.window.is_none() {
-                self.window = context::document_window(document);
-            }
-            if !self.documents.iter().any(|(known, _)| *known == document) {
-                self.documents.push((document, before));
-            }
         }
     }
 }
@@ -757,7 +691,6 @@ impl Runtime {
             edit_asks: Vec::new(),
             scroll_asks: Vec::new(),
             menu_asks: Vec::new(),
-            picture_asks: Vec::new(),
             announcements: Vec::new(),
             bars: Vec::new(),
             recorded: Vec::new(),
@@ -765,7 +698,6 @@ impl Runtime {
             window_calls: Vec::new(),
             emoji: Remembered::default(),
             choosers: chooser::Choosers::default(),
-            prints: print::Prints::default(),
             feedback: Vec::new(),
             clock,
             now,
@@ -780,7 +712,6 @@ impl Runtime {
             tasks,
             step: StepId::new(),
             opening: 0,
-            step_documents: Vec::new(),
             asking: asking::Asking::default(),
             clipboard: Exchange::lacking(),
             shortcuts: Shortcuts::default(),
@@ -794,10 +725,6 @@ impl Runtime {
             links: Vec::new(),
             shell_asks: Vec::new(),
             window_asks: Vec::new(),
-            #[cfg(feature = "testing")]
-            asks_for_test: None,
-            #[cfg(feature = "testing")]
-            saved_for_test: Vec::new(),
             notifications: notifications::Notifications::default(),
             signing_in: None,
             recorder: None,
@@ -808,8 +735,6 @@ impl Runtime {
             chains: Vec::new(),
             #[cfg(feature = "testing")]
             opened_links: Vec::new(),
-            #[cfg(feature = "testing")]
-            lost_focus: Vec::new(),
         }
     }
 
@@ -817,12 +742,6 @@ impl Runtime {
     /// platform the app's window is on.
     pub(crate) fn attach_clipboard(&mut self, port: Arc<dyn dukui_platform::Clipboard>) {
         self.clipboard.attach(port);
-    }
-
-    /// A generator of random numbers beside the runtime's own, which begins
-    /// where that one is.
-    pub(crate) fn split_rng(&mut self) -> Rng {
-        Rng::seeded(self.rng.next_u64())
     }
 
     /// Has files that the person hands over, here or to another program, go
@@ -962,6 +881,44 @@ impl Runtime {
         shared
     }
 
+    /// Reads the app's one model of the type `M` from its file, or makes it
+    /// from its default, and keeps the file as the model changes.
+    pub(crate) fn add_stored_model<M: Model + StoredFile>(&mut self) {
+        self.note_stored(M::NAME);
+        let disk = self.store.disk(M::NAME);
+        // A type whose value cannot be encoded says so at its first write.
+        let tree = |value: &M| Tree::of(value).unwrap_or(Tree::List(Vec::new()));
+        let loaded = self.store.load(M::NAME, &disk, tree);
+        if let Some(name) = loaded.set_aside {
+            self.store.tell(Notice::SetAside(name));
+        }
+        let model = self.add_app_model(loaded.value.unwrap_or_default());
+        let id = model.id();
+        let file = self.store.keep(disk, TypeId::of::<M>(), move || {
+            let copy = model.copy();
+            Box::new(move || Tree::that_reads_back(&copy))
+        });
+        self.stored_models.insert(id, file);
+        self.show_stored_statuses();
+        let foreign =
+            loaded.foreign.then(|| SavedMark::of_another_program(M::NAME, Some(self.now)));
+        let Some(entry) = self.models.get_mut(&id) else { return };
+        let numbered = loaded.marks.iter().all(SavedMark::has_number);
+        for mark in loaded.marks.into_iter().chain(foreign) {
+            let (key, mark) = mark.into_mark();
+            match key {
+                Some(key) => entry.marks.mark_key(KeyName::of_any_type(key), mark),
+                None => entry.marks.mark_whole(mark),
+            }
+        }
+        self.marked.insert(id);
+        self.asking.marks_changed();
+        if !numbered {
+            // The file keeps the numbers they were just given.
+            self.store.changed(file);
+        }
+    }
+
     /// Starts the app's models, in the order they were made.
     pub(crate) fn start_app_models(&mut self) {
         for index in 0..self.app_models.len() {
@@ -970,6 +927,34 @@ impl Runtime {
         }
         // The models their constructors and their `start`s made.
         self.take_lives();
+    }
+
+    /// Starts the writes of stored files whose time has come by `now` on
+    /// the frames' clock, and has views read how each went.
+    pub(crate) fn turn_stored(&mut self, now: u64) {
+        for model in std::mem::take(&mut self.marked) {
+            if let Some(file) = self.stored_models.get(&model)
+                && let Some(entry) = self.models.get(&model)
+            {
+                self.store.set_marks(*file, entry.marks.saved());
+            }
+        }
+        self.store.turn(now);
+        self.show_stored_statuses();
+    }
+
+    fn show_stored_statuses(&mut self) {
+        let mut rebuild = false;
+        for (model, status) in self.store.statuses() {
+            rebuild |= context::set_stored_status(model, status);
+        }
+        if rebuild {
+            self.rebuild_every_view(SystemValue::Stored);
+        }
+    }
+
+    pub(crate) fn store(&mut self) -> &mut Store {
+        &mut self.store
     }
 
     /// Has what `make` makes carry `marks`: the windows and models a
@@ -995,14 +980,13 @@ impl Runtime {
             component: Box::new(component),
             hidden: false,
             viewed: false,
-            traits: WindowTraits::PLAIN,
+            class: (SizeClass::Regular, Idiom::Desk),
             here: Here::default(),
             peek: false,
         };
         self.roots.insert(id, root);
         self.note_window::<C>(id);
-        let instance =
-            Instance::new(None, id, 0, std::any::type_name::<C>(), TypeId::of::<C::Command>());
+        let instance = Instance::new(None, id, 0, std::any::type_name::<C>());
         // Those a window comes back with keep the numbers they had.
         let marks: Vec<Mark> = self.making.iter().map(|mark| mark.clone().numbered()).collect();
         if !marks.is_empty() {
@@ -1027,7 +1011,6 @@ impl Runtime {
             said.for_each(|(window, _)| *window = there);
         }
         drop(self.take_chooser(root));
-        self.close_print(root);
         // Ending its components purges their inverses first, so a step
         // that changed a model and a component keeps the model's part.
         self.end_instance(root);
@@ -1037,21 +1020,19 @@ impl Runtime {
             if step.window == Some(root)
                 && step.inverses.iter().all(|(to, _)| matches!(to, Address::Model(_)))
             {
-                let of_document = step.documents.first();
-                let own = of_document.and_then(|(model, _)| context::document_window(*model));
-                step.window = own.or(last);
+                step.window = last;
             }
         }
     }
 
-    /// The window whose root is `root` has these `traits`: when that changed
-    /// and a view has read some of it, its views are built again.
-    pub(crate) fn set_window_traits(&mut self, root: InstanceId, traits: WindowTraits) {
+    /// The window whose root is `root` is of `class` and `idiom`: when they
+    /// changed and a view has read either, its views are built again.
+    pub(crate) fn set_window_class(&mut self, root: InstanceId, class: SizeClass, idiom: Idiom) {
         let Some(found) = self.roots.get_mut(&root) else { return };
-        if std::mem::replace(&mut found.traits, traits) == traits {
+        if std::mem::replace(&mut found.class, (class, idiom)) == (class, idiom) {
             return;
         }
-        self.note_traits(root, traits);
+        self.note_class(root, class, idiom);
         if !crate::system::window_class_read() {
             return;
         }
@@ -1132,33 +1113,24 @@ impl Runtime {
             return None;
         }
         let view = self.instances.get(&root)?.view.as_ref()?;
-        Some(self.with_parts(view, root))
+        Some(self.with_parts(view))
     }
 
-    /// `node`, of the view of `holder`, with the views of the parts in it, and
-    /// in the dialogs and the popovers it shows, put in their places.
-    fn with_parts(&self, node: &Rc<Node>, holder: InstanceId) -> Rc<Node> {
+    /// `node` with the views of the parts in it, and in the dialogs and the
+    /// popovers it shows, put in their places.
+    fn with_parts(&self, node: &Rc<Node>) -> Rc<Node> {
         let same = |new: &[Rc<Node>], old: &mut dyn Iterator<Item = &Rc<Node>>| {
             new.iter().zip(old).all(|(new, old)| Rc::ptr_eq(new, old))
         };
         let surfaces: Vec<Rc<Node>> =
-            node.surfaces().map(|content| self.with_parts(content, holder)).collect();
+            node.surfaces().map(|content| self.with_parts(content)).collect();
         let same_surfaces = same(&surfaces, &mut node.surfaces());
         let children: Vec<Rc<Node>> = match &node.kind {
             Kind::Part(part) => {
                 let shown = self.instances.get(&part.id).and_then(|found| found.view.as_ref());
-                let view = shown.map(|view| self.with_parts(view, part.id));
-                let view = match node.children.first() {
-                    Some(message) => {
-                        let message = self.with_parts(message, holder);
-                        view.map(|view| under_bar(view, message, holder))
-                    }
-                    None if node.modifiers.still => view.map(without_bar),
-                    None => view,
-                };
-                view.into_iter().collect()
+                shown.map(|view| self.with_parts(view)).into_iter().collect()
             }
-            _ => node.children.iter().map(|child| self.with_parts(child, holder)).collect(),
+            _ => node.children.iter().map(|child| self.with_parts(child)).collect(),
         };
         let is_part = matches!(node.kind, Kind::Part(_));
         if !is_part && same_surfaces && same(&children, &mut node.children.iter()) {
@@ -1377,37 +1349,11 @@ impl Runtime {
     /// The elements `cx.focus` named in the window whose root is `root`,
     /// the last last: each by the component whose view names it.
     pub(crate) fn take_focus_asks(&mut self, root: InstanceId) -> Vec<(InstanceId, ElementKey)> {
-        let (asked, kept) =
-            std::mem::take(&mut self.focus_asks).into_iter().partition(|ask| ask.window == root);
+        let (asked, kept) = std::mem::take(&mut self.focus_asks)
+            .into_iter()
+            .partition(|(window, ..)| *window == root);
         self.focus_asks = kept;
-        asked.into_iter().map(|ask| (ask.instance, ask.name)).collect()
-    }
-
-    /// The same, which stay asked for, without those whose component was
-    /// viewed again since: what they named may have gone with a command
-    /// that came before the frame.
-    #[cfg(feature = "testing")]
-    pub(crate) fn focus_asks(&self, root: InstanceId) -> Vec<(InstanceId, ElementKey)> {
-        let stands = |ask: &&FocusAsk| {
-            let view = self.instances.get(&ask.instance).and_then(|found| found.view.as_ref());
-            ask.window == root && ask.view.as_ref().map(Rc::as_ptr) == view.map(Rc::as_ptr)
-        };
-        let asks = self.focus_asks.iter().filter(stands);
-        asks.map(|ask| (ask.instance, ask.name.clone())).collect()
-    }
-
-    /// Notes that nothing shown has the `name` that `cx.focus` of the
-    /// component `instance` gave.
-    #[cfg(feature = "testing")]
-    pub(crate) fn note_lost_focus(&mut self, instance: InstanceId, name: &ElementKey) {
-        let of = self.type_name(Address::Instance(instance));
-        self.lost_focus.push(format!("cx.focus({name:?}) in {of}"));
-    }
-
-    /// What was noted so since this was last asked.
-    #[cfg(feature = "testing")]
-    pub(crate) fn take_lost_focus(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.lost_focus)
+        asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
     }
 
     /// What the models and the windows' components asked of the app's
@@ -1538,15 +1484,12 @@ impl Runtime {
         self.type_name(Address::Instance(instance))
     }
 
-    /// Whether a `cx.focus`, a `cx.reveal`, a `cx.scroll_to`, a
-    /// `cx.show_menu` or a `cx.picture_of` waits for the next layout of the
-    /// window whose root is `root`.
-    pub(crate) fn names_asked(&self, root: InstanceId) -> bool {
-        self.focus_asks.iter().any(|ask| ask.window == root)
-            || self.reveal_asks.iter().any(|(window, ..)| *window == root)
+    /// Whether a `cx.reveal`, a `cx.scroll_to` or a `cx.show_menu` waits
+    /// for the next layout of the window whose root is `root`.
+    pub(crate) fn scrolls_asked(&self, root: InstanceId) -> bool {
+        self.reveal_asks.iter().any(|(window, ..)| *window == root)
             || self.scroll_asks.iter().any(|(window, ..)| *window == root)
             || self.menu_asks.iter().any(|(window, ..)| *window == root)
-            || self.picture_asks.iter().any(|(window, ..)| *window == root)
     }
 
     /// The elements whose menus `cx.show_menu` and `cx.show_drop_menu` asked
@@ -1562,20 +1505,6 @@ impl Runtime {
             .partition(|(window, ..)| *window == root);
         self.menu_asks = kept;
         asked.into_iter().map(|(_, instance, name, at)| (instance, name, at)).collect()
-    }
-
-    /// The elements `cx.picture_of` named in the window whose root is `root`:
-    /// each by the component whose view names it, with where what it draws
-    /// goes.
-    pub(crate) fn take_picture_asks(
-        &mut self,
-        root: InstanceId,
-    ) -> Vec<(InstanceId, ElementKey, Take)> {
-        let (asked, kept) = std::mem::take(&mut self.picture_asks)
-            .into_iter()
-            .partition(|(window, ..)| *window == root);
-        self.picture_asks = kept;
-        asked.into_iter().map(|(_, instance, name, take)| (instance, name, take)).collect()
     }
 
     /// The scrolls and lists `cx.scroll_to` named in the window whose root
@@ -1689,7 +1618,7 @@ impl Runtime {
         let at = self
             .history
             .iter()
-            .rposition(|step| !step.inverses.is_empty() && self.is_in(step, Some(root)))?;
+            .rposition(|step| !step.inverses.is_empty() && step.in_window(Some(root)))?;
         Some(self.history[at].id)
     }
 
@@ -1782,7 +1711,7 @@ impl Runtime {
         stack
             .iter()
             .rev()
-            .filter(move |step| !step.inverses.is_empty() && self.is_in(step, root))
+            .filter(|step| !step.inverses.is_empty() && step.in_window(root))
             .filter_map(|step| {
                 let (lead, edit) = (step.lead.as_deref()?, step.edit);
                 Some(StepName { lead, edit, by: step.by.as_deref() })
@@ -1813,24 +1742,10 @@ impl Runtime {
     fn next_step(&self, root: Option<InstanceId>, redo: bool) -> Option<(usize, Inverses)> {
         let stack = if redo { &self.redo } else { &self.history };
         let at =
-            stack.iter().rposition(|step| !step.inverses.is_empty() && self.is_in(step, root))?;
+            stack.iter().rposition(|step| !step.inverses.is_empty() && step.in_window(root))?;
         let inverses =
             stack[at].inverses.iter().map(|(to, command)| (*to, command.clone_command())).collect();
         Some((at, inverses))
-    }
-
-    /// Whether `step` is in the history of the window whose root is `root`:
-    /// a document has one history, which every window that holds it shows.
-    fn is_in(&self, step: &UndoStep, root: Option<InstanceId>) -> bool {
-        let holds = |document: ModelId, root| {
-            let reads =
-                |found: &Instance| found.window == root && found.reads.models.contains(&document);
-            context::document_window(document) == Some(root) || self.instances.values().any(reads)
-        };
-        step.in_window(root)
-            || root.is_some_and(|root| {
-                step.documents.iter().any(|(document, _)| holds(*document, root))
-            })
     }
 
     fn replay(&mut self, root: Option<InstanceId>, redo: bool) -> Undone {
@@ -1872,9 +1787,7 @@ impl Runtime {
             .collect();
         if let Some(first) = group.first_mut() {
             let (lead, edit, by) = (step.lead, step.edit, step.by);
-            // What is left of it takes back less than all of it.
-            let documents = step.documents.into_iter().map(|(model, _)| (model, None)).collect();
-            first.replay = Some(Replay { redo, lead, edit, by, ages: step.ages, documents });
+            first.replay = Some(Replay { redo, lead, edit, by, ages: step.ages });
         }
         self.input.push_back(group);
         Undone::Ran
@@ -2047,7 +1960,6 @@ impl Runtime {
         // reaches its window, whose step goes on after it.
         let around = std::mem::replace(&mut self.step, joins.unwrap_or_else(StepId::new));
         let opening = std::mem::take(&mut self.opening);
-        let documents = std::mem::take(&mut self.step_documents);
         let mut step = Vec::new();
         while !self.play_is_over()
             && let Some(mut item) = queue.pop_front()
@@ -2070,7 +1982,6 @@ impl Runtime {
         }
         self.step = around;
         self.opening = opening;
-        self.step_documents = documents;
     }
 
     /// Queues what tasks handed back, each command a group of its own, and
@@ -2109,9 +2020,7 @@ impl Runtime {
         }
         if !outcome.stored.is_empty() {
             for (file, written) in outcome.stored {
-                if let Some(news) = self.store.wrote(file, written) {
-                    self.stored_elsewhere(file, news);
-                }
+                self.store.wrote(file, written);
             }
             self.show_stored_statuses();
         }
@@ -2257,7 +2166,6 @@ impl Runtime {
         // history, and it changes nothing there until one records:
         // `release_step` drops it if none does.
         let opening = std::mem::take(&mut self.opening);
-        let documents = std::mem::take(&mut self.step_documents);
         let changes_nothing =
             matches!(step.as_slice(), [(to, inverse)] if *to == lead.0 && inverse.same(&*lead.1));
         if step.is_empty() && opening == 0 {
@@ -2295,7 +2203,7 @@ impl Runtime {
             _ => (RunOf::Value(lead.1.clone_command()), None),
         };
         let run = (merges && !inverses.is_empty()).then(|| Run { to: lead.0, of, at: self.began });
-        let mut made = UndoStep {
+        self.push_step(UndoStep {
             id: self.step,
             window,
             inverses,
@@ -2306,10 +2214,7 @@ impl Runtime {
             run,
             bar: None,
             ages: self.step_ages(),
-            documents: Vec::new(),
-        };
-        made.changed(documents);
-        self.push_step(made);
+        });
     }
 
     /// The ages of a step the batch under way has recorded.
@@ -2442,7 +2347,6 @@ impl Runtime {
                     run: None,
                     bar: None,
                     ages: replay.ages,
-                    documents: replay.documents,
                 };
                 let stack = if replay.redo { &mut self.redo } else { &mut self.history };
                 stack.push_back(rest);
@@ -2452,11 +2356,10 @@ impl Runtime {
         // Tasks the inverses spawned keep the step, empty, for their
         // results, as `record` does.
         let opening = std::mem::take(&mut self.opening);
-        let documents = std::mem::take(&mut self.step_documents);
         if step.is_empty() && opening == 0 {
             return;
         }
-        let mut made = UndoStep {
+        let made = UndoStep {
             id: self.step,
             window,
             inverses: step,
@@ -2467,9 +2370,7 @@ impl Runtime {
             run: None,
             bar: None,
             ages: self.step_ages(),
-            documents: Vec::new(),
         };
-        made.changed(documents);
         if replay.redo {
             self.push_step(made);
         } else {
@@ -2489,13 +2390,11 @@ impl Runtime {
         inverses: Inverses,
         lead: Option<(Address, Box<dyn AnyCommand>)>,
     ) {
-        let documents = std::mem::take(&mut self.step_documents);
         if let Some(at) = self.cut_short.iter().position(|cut| cut.step.id == id) {
             if !inverses.is_empty() {
                 let CutShort { step, redo } = self.cut_short.remove(at);
                 let ages = (step.ages.0, age_now());
-                let mut step = UndoStep { inverses, ages, ..step };
-                step.changed(documents);
+                let step = UndoStep { inverses, ages, ..step };
                 if redo {
                     self.redo.push_back(step);
                 } else {
@@ -2509,7 +2408,6 @@ impl Runtime {
         if let Some(found) = self.history.iter_mut().find(|step| step.id == id) {
             let first = found.inverses.is_empty() && !inverses.is_empty();
             found.inverses.extend(inverses);
-            found.changed(documents);
             found.ages.1 = age_now();
             if first {
                 let (window, bar) = (found.window, found.bar.take());
@@ -2521,10 +2419,8 @@ impl Runtime {
         }
         if let Some(found) = self.redo.iter_mut().find(|step| step.id == id) {
             found.inverses.extend(inverses);
-            found.changed(documents);
             found.ages.1 = age_now();
         } else if let Some(lead) = lead {
-            self.step_documents = documents;
             self.record(window, inverses, lead, None);
         } else if !inverses.is_empty() {
             log::debug(format_args!(
@@ -2542,7 +2438,6 @@ impl Runtime {
             life: self.tasks.life(me),
         };
         let mut core = CxCore::new(me, chain, self.now, self.rng.clone(), seam);
-        core.steady = self.began;
         core.clipboard.recent_input = self.clipboard.recent_input(self.began);
         core
     }
@@ -2781,8 +2676,7 @@ impl Runtime {
         let label = command.message();
         self.making = chain.leaves(id, self.now);
         let recording = self.record_began(to, &*command);
-        let Some((core, reads, edits)) = self.call_run(to, id, command, &chain, priority, reported)
-        else {
+        let Some((core, reads)) = self.call_run(to, id, command, &chain, priority, reported) else {
             if let Some(record) = &mut self.recorder {
                 record.passed();
             }
@@ -2823,7 +2717,6 @@ impl Runtime {
             links,
             shell_asks,
             window_asks,
-            administrator_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -2841,7 +2734,6 @@ impl Runtime {
         self.shortcuts.propose(proposals);
         self.take_shell_asks(&chain, shell_asks);
         self.take_window_asks(&chain, window_asks);
-        self.take_administrator_asks(administrator_asks);
         chain.note_reads(&reads);
         chain.note_target(to);
         self.hand_on(&chain, handing);
@@ -2880,16 +2772,7 @@ impl Runtime {
             None if view && !inverses.is_empty() => log::debug(format_args!(
                 "{id} is a view command, which records no undo; its inverses are dropped"
             )),
-            None => {
-                // A document's own command that replaces it.
-                if let Address::Model(model) = to
-                    && !inverses.is_empty()
-                    && context::document_window(model).is_some()
-                {
-                    self.step_documents.push((model, None));
-                }
-                step.extend(inverses.into_iter().map(|inverse| (to, inverse)));
-            }
+            None => step.extend(inverses.into_iter().map(|inverse| (to, inverse))),
             Some(reason) if then.is_none() => log::info(format_args!("{id} failed: {reason:?}")),
             Some(_) => {}
         }
@@ -2938,14 +2821,6 @@ impl Runtime {
             via: Via::Sent(id),
             ..Queued::new(to, command, Arc::clone(&chain))
         };
-        // The documents it changed hear of it before anything else does.
-        for DocumentEdit { model, tell, before } in edits {
-            // It hears of a change of a command that failed too.
-            queue.push_back(Queued { reports: true, ..next(Address::Model(model), tell) });
-            if !view {
-                self.step_documents.push((model, before));
-            }
-        }
         for outgoing in outgoing {
             let then = outgoing.then.map(|then| (to, then));
             queue.push_back(Queued { then, ..next(outgoing.to, outgoing.command) });
@@ -2994,9 +2869,6 @@ impl Runtime {
             }
             queue.push_back(next(Address::Instance(holder), answer));
         }
-        for used in ui.iter().filter_map(UiCall::uses) {
-            chain.note_use(work, used);
-        }
         self.after_run(to, ui, keeps_view);
         self.making.clear();
         if let Some(ran) = recorded {
@@ -3015,14 +2887,13 @@ impl Runtime {
         chain: &Arc<Chain>,
         priority: Option<Priority>,
         reports: bool,
-    ) -> Option<(CxCore, Reads, Vec<DocumentEdit>)> {
+    ) -> Option<(CxCore, Reads)> {
         let of = self.type_name(to);
         let _named = NamedPanic { of, running: Some(id) };
         let _marked = crate::marks::command(of, id, chain.origin().is_person());
         let mut core = self.core(to, Arc::clone(chain), priority).running(&*command);
         core.clipboard.reports = reports;
         context::start_reads();
-        context::start_edits(self.window_of(to));
         let core = context::running_in(chain, id, || match to {
             Address::Instance(instance) => {
                 reach(&mut self.roots, &self.instances, instance, |component| {
@@ -3031,8 +2902,8 @@ impl Runtime {
             }
             Address::Model(model) => self.model(model).map(|model| model.run(command, core)),
         });
-        let (reads, edits) = (context::stop_reads(), context::stop_edits());
-        core.map(|core| (core, reads, edits))
+        let reads = context::stop_reads();
+        core.map(|core| (core, reads))
     }
 
     /// Takes a command's spawns and cancels, in the order asked.
@@ -3127,8 +2998,8 @@ impl Runtime {
         if !touched_all && touched.is_empty() && entry.reports_touched {
             return;
         }
-        if let Some(stored) = self.stored_models.get(&model) {
-            self.store.changed(stored.file);
+        if let Some(file) = self.stored_models.get(&model) {
+            self.store.changed(*file);
         }
         self.outdate_subscriptions(Address::Model(model));
         self.called.changed(Address::Model(model));
@@ -3338,7 +3209,6 @@ impl Runtime {
             links,
             shell_asks,
             window_asks,
-            administrator_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -3353,7 +3223,6 @@ impl Runtime {
         self.shortcuts.propose(shortcuts);
         self.take_shell_asks(&chain, shell_asks);
         self.take_window_asks(&chain, window_asks);
-        self.take_administrator_asks(administrator_asks);
         self.feedback.extend(feedback);
         for link in links {
             self.open_link(me, &chain, WorkOf::start(), link);
@@ -3506,7 +3375,7 @@ impl Runtime {
 
     fn purge(&mut self, gone: Address) {
         for step in self.history.iter_mut().chain(&mut self.redo) {
-            step.forget(gone);
+            step.inverses.retain(|(to, _)| *to != gone);
         }
         self.history.retain(|step| !step.inverses.is_empty() || step.open > 0);
         self.redo.retain(|step| !step.inverses.is_empty() || step.open > 0);
@@ -3578,7 +3447,7 @@ impl Runtime {
         let (type_name, depth, window) = (found.type_name, found.depth, found.window);
         let began = self.recorder.is_some().then(Instant::now);
         if let Some(root) = self.roots.get(&window) {
-            crate::system::enter_window(root.traits);
+            crate::system::enter_window(root.class.0, root.class.1);
             keep::enter(&root.here);
         }
         context::set_memos(Some(std::mem::take(&mut found.memos)));
@@ -3632,10 +3501,10 @@ impl Runtime {
                 continue;
             }
             shown.push((part.id, place));
-            let PartNode { id: part_id, type_name: part_type, group, reach, on_command } = part;
+            let PartNode { id: part_id, type_name: part_type, reach, on_command } = part;
             let found = self.instances.entry(part_id).or_insert_with(|| {
                 new_parts.push(part_id);
-                Instance::new(Some(id), window, depth + 1, part_type, group)
+                Instance::new(Some(id), window, depth + 1, part_type)
             });
             found.parent = Some(id);
             found.window = window;
@@ -3670,9 +3539,7 @@ impl Runtime {
 
     /// Where a command a view holds goes: a component's own command to the
     /// component; a model's to the app's one model of its type, or else
-    /// to the one the nearest `.model(&handle)` names; one of the window's
-    /// root component to that; a holder's to the nearest component around
-    /// it that has such commands.
+    /// to the one the nearest `.model(&handle)` names.
     fn route(
         &self,
         act: &Act,
@@ -3695,34 +3562,6 @@ impl Runtime {
                     act.command.id()
                 ));
                 None
-            }
-            Route::Window { group } => {
-                let root = self.instances.get(&id)?.window;
-                self.runs(root, group).then_some(Address::Instance(root))
-            }
-            Route::Holder { group, name } => {
-                let holder = |at: InstanceId| self.instances.get(&at)?.parent;
-                let mut holders = std::iter::successors(holder(id), |at| holder(*at)).peekable();
-                if holders.peek().is_none() {
-                    log::debug(format_args!(
-                        "{} in the view of {type_name} goes to a component that holds it, and \
-                         nothing does: it is shown by itself, and what offers the command does \
-                         nothing",
-                        act.command.id()
-                    ));
-                    return None;
-                }
-                let found = holders.find(|at| {
-                    self.instances.get(at).is_some_and(|instance| instance.group == group)
-                });
-                if found.is_none() {
-                    log::bug(format_args!(
-                        "{} in the view of {type_name} goes to a component with the commands \
-                         {name}, but none of those that hold it has them; it is not offered",
-                        act.command.id()
-                    ));
-                }
-                found.map(Address::Instance)
             }
         }
     }
@@ -3833,25 +3672,10 @@ impl Runtime {
                 self.chooser_answered(instance, files, folder);
                 continue;
             }
-            if let UiCall::Print(ask) = call {
-                let window = found.window;
-                self.open_print(window, *ask);
-                continue;
-            }
-            if let UiCall::PrintDone(outcome) = call {
-                self.print_answered(instance, outcome);
-                continue;
-            }
             let Some(name) = call.name() else { continue };
             if found.names.contains(name) || found.defers {
                 match call {
-                    UiCall::Focus(name) => self.focus_asks.push(FocusAsk {
-                        window: found.window,
-                        instance,
-                        name,
-                        #[cfg(feature = "testing")]
-                        view: found.view.clone(),
-                    }),
+                    UiCall::Focus(name) => self.focus_asks.push((found.window, instance, name)),
                     UiCall::Reveal { list, key, to_top } => {
                         self.reveal_asks.push((found.window, instance, list, (key, to_top)));
                     }
@@ -3864,14 +3688,9 @@ impl Runtime {
                     UiCall::ShowMenu(name, at) => {
                         self.menu_asks.push((found.window, instance, name, at));
                     }
-                    UiCall::Picture(name, take) => {
-                        self.picture_asks.push((found.window, instance, name, take));
-                    }
                     UiCall::Announce(_)
                     | UiCall::Choose(_)
                     | UiCall::Chosen(..)
-                    | UiCall::Print(_)
-                    | UiCall::PrintDone(_)
                     | UiCall::PickEmoji(_)
                     | UiCall::Bar(_)
                     | UiCall::Window(_) => {}
@@ -3890,12 +3709,9 @@ impl Runtime {
                 UiCall::ScrollTo { name, edge: None } => format!("scroll_into_sight({name:?})"),
                 UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
                 UiCall::ShowMenu(name, _) => format!("show_menu({name:?})"),
-                UiCall::Picture(name, _) => format!("picture_of({name:?})"),
                 UiCall::Announce(_)
                 | UiCall::Choose(_)
                 | UiCall::Chosen(..)
-                | UiCall::Print(_)
-                | UiCall::PrintDone(_)
                 | UiCall::PickEmoji(_)
                 | UiCall::Bar(_)
                 | UiCall::Window(_) => {
@@ -3903,10 +3719,6 @@ impl Runtime {
                 }
             };
             log::debug(format_args!("cx.{what} in {} names nothing in its view", found.type_name));
-            #[cfg(feature = "testing")]
-            if let UiCall::Focus(name) = &call {
-                self.note_lost_focus(instance, name);
-            }
         }
     }
 }
@@ -4051,26 +3863,12 @@ impl Runtime {
         self.roots.get(&root).is_some_and(|window| window.component.group() == group)
     }
 
-    /// The window's component that runs the commands of `group`, in the
-    /// window whose root is `root`: the root itself, or in the window of a
-    /// document the app's own component, which the root holds.
-    fn runner(&self, root: InstanceId, group: TypeId) -> Option<InstanceId> {
-        if self.runs(root, group) {
-            return Some(root);
-        }
-        context::desk()?.runner(self.roots.get(&root)?.component.as_any(), group)
-    }
-
-    /// The component that runs the commands of `group` in the window the
-    /// person used last of those that have one, or of those never used in
-    /// the oldest.
-    pub(crate) fn runner_in_use(&self, group: TypeId) -> Option<InstanceId> {
-        let mut used = self.used.iter().rev().filter_map(|root| self.runner(*root, group));
-        used.next().or_else(|| {
-            let mut roots: Vec<InstanceId> = self.roots.keys().copied().collect();
-            roots.sort_unstable();
-            roots.into_iter().find_map(|root| self.runner(root, group))
-        })
+    /// The window whose component runs the commands of `group`: the one the
+    /// person used last, or of those never used the oldest.
+    pub(crate) fn window_running(&self, group: TypeId) -> Option<InstanceId> {
+        let runs = |root: &&InstanceId| self.runs(**root, group);
+        let used = self.used.iter().rev().find(runs);
+        used.or_else(|| self.roots.keys().filter(runs).min()).copied()
     }
 
     /// The app's one model that runs the commands of `group`.
@@ -4080,11 +3878,11 @@ impl Runtime {
     }
 
     /// Where a command of the group `group` that a test runs goes, as
-    /// section 23.2's `run` sends it: the window's component when the group
-    /// is its own, or else the app's one model of that group.
+    /// section 23.2's `run` sends it: the window's root component when the
+    /// group is its own, or else the app's one model of that group.
     #[cfg(feature = "testing")]
     pub(crate) fn owner_of(&self, root: InstanceId, group: TypeId) -> Option<Address> {
-        let window = self.runner(root, group).map(Address::Instance);
+        let window = self.runs(root, group).then_some(Address::Instance(root));
         window.or_else(|| self.model_running(group))
     }
 
@@ -4204,7 +4002,6 @@ impl Runtime {
     }
 }
 
-pub(crate) mod administrator;
 #[cfg(test)]
 mod asking_tests;
 #[cfg(test)]
@@ -4215,17 +4012,12 @@ mod marks_tests;
 pub(crate) mod notifications;
 mod noting;
 mod playing;
-mod print;
 #[cfg(test)]
 mod reach_tests;
 mod recording;
 
 use recording::keep_reason;
 mod sign_in;
-mod stored;
-mod under_bar;
-
-use under_bar::{under_bar, without_bar};
 mod subscriptions;
 pub(crate) mod takers;
 #[cfg(test)]

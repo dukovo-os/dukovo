@@ -219,14 +219,6 @@ pub struct BundleRecipe {
     /// manifest's `description`: what it leaves out, say.
     #[serde(default)]
     pub description: Option<String>,
-    /// The folder of the app it packs, for one that is a project of its own
-    /// in this repository, made with the SDK (bundle.toml(5), ADR 1320).
-    /// Its manifest, its icon and its files come from there, as `dukovo
-    /// pack` takes them; build.sh installs the program, and the recipe says
-    /// no more of the bundle than its ID, its name, its command and what it
-    /// links ([`crate::bundles::project`]).
-    #[serde(default)]
-    pub app: Option<String>,
     /// The commands it gives, each a program `bin/<command>` that runs
     /// as `runs_with` says.
     pub commands: Vec<String>,
@@ -989,9 +981,6 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
             return Err(Error::new(format!(
                 "{what}: a bundle's runtime is \"linux\", or none for Dukovo's programs"
             )));
-        }
-        if let Some(problem) = crate::bundles::project::problem(&ctx.root, recipe) {
-            return Err(Error::new(format!("{what}: {problem}")));
         }
         // The manifest's reader checks the rest of each when the bundle
         // is packed.
@@ -1881,17 +1870,7 @@ exec '{clang}' "$@"
     /// which the name stands for; the caller's `CARGO_ENCODED_RUSTFLAGS`
     /// follow its own flags.
     fn cargo_script(&self, ctx: &Ctx) -> Result<String> {
-        self.cargo_script_of(ctx, None, &ctx.root.join(crate::userspace::STD_TARGET_FOLDER))
-    }
-
-    /// Writes at `path` Cargo for Radix as [`Toolchain::cargo`] is, which
-    /// has rustc take the target's description from the folder `targets`.
-    ///
-    /// # Errors
-    ///
-    /// If the file cannot be written.
-    pub fn write_cargo_with(&self, ctx: &Ctx, targets: &Path, path: &Path) -> Result<()> {
-        write_script(path, &self.cargo_script_of(ctx, None, targets)?)
+        self.cargo_script_of(ctx, None)
     }
 
     /// Writes at `path` Cargo for Radix as [`Toolchain::cargo`] is, which
@@ -1902,16 +1881,10 @@ exec '{clang}' "$@"
     ///
     /// If the file cannot be written.
     pub fn write_cargo_of(&self, ctx: &Ctx, crates: &[String], path: &Path) -> Result<()> {
-        let targets = ctx.root.join(crate::userspace::STD_TARGET_FOLDER);
-        write_script(path, &self.cargo_script_of(ctx, Some(crates), &targets)?)
+        write_script(path, &self.cargo_script_of(ctx, Some(crates))?)
     }
 
-    fn cargo_script_of(
-        &self,
-        ctx: &Ctx,
-        only: Option<&[String]>,
-        targets: &Path,
-    ) -> Result<String> {
+    fn cargo_script_of(&self, ctx: &Ctx, only: Option<&[String]>) -> Result<String> {
         // Empty for the toolchain's own wrapper, whose text the ports'
         // stamps count.
         let only = only.map_or_else(String::new, |crates| {
@@ -2012,9 +1985,7 @@ export CARGO_ENCODED_RUSTFLAGS='--sysroot={rust}'"$us"-Zunstable-options{remaps}
 export CARGO_TARGET_X86_64_UNKNOWN_RADIX_LINKER='{cc}'
 export CC_x86_64_unknown_radix='{cc}'
 export AR_x86_64_unknown_radix='{ar}'
-# tree-sitter's own endian.h knows the systems that have one by name, and
-# asks this of the others (ADR 1358).
-export CFLAGS_x86_64_unknown_radix='-O2 -DHAVE_ENDIAN_H'
+export CFLAGS_x86_64_unknown_radix=-O2
 export CARGO_FUTURE_INCOMPAT_REPORT_FREQUENCY=never
 exec cargo "$command" "$@"
 "#,
@@ -2025,7 +1996,7 @@ exec cargo "$command" "$@"
             remaps = crate::repro::rustc_flags(ctx)
                 .iter()
                 .fold(String::new(), |all, flag| format!("{all}\"$us\"'{flag}'")),
-            targets = targets.display(),
+            targets = ctx.root.join(crate::userspace::STD_TARGET_FOLDER).display(),
             name = crate::userspace::STD_TARGET_NAME,
             rust = self.rust().display(),
             cc = self.cc().display(),
@@ -2687,8 +2658,7 @@ fn hash_tree(root: &Path, tree: &[String], hasher: &mut DefaultHasher) -> Result
 /// The crates of this repository that a port built from the tree linked
 /// (`crates.txt`, a `cargo tree --format '{p}|{l}'` listing) and that lie
 /// in none of the folders its recipe's `tree` names: a change to one of
-/// them would not build the port again. A crate that `ob` patched counts as
-/// in the folder of the patches it was made with.
+/// them would not build the port again.
 fn outside_tree(ctx: &Ctx, tree: &[String], crates: &str) -> Vec<String> {
     let mut outside = BTreeSet::new();
     for line in crates.lines() {
@@ -2705,8 +2675,6 @@ fn outside_tree(ctx: &Ctx, tree: &[String], crates: &str) -> Vec<String> {
         if real.starts_with(&ctx.out) || real.starts_with(&ctx.target) {
             continue;
         }
-        let patched = crate::patched::SETS.iter().find(|set| inside.starts_with(set.dir));
-        let inside = patched.map_or(inside, |set| Path::new(set.patches));
         if !tree.iter().any(|folder| inside.starts_with(folder)) {
             outside.insert(inside.display().to_string());
         }
@@ -4893,24 +4861,13 @@ mod tests {
             outside_tree(&ctx, &tree(&["programs/x", "kernel"]), &crates),
             ["programs/near"]
         );
-        // A crate ob patched comes with the folder of its patches.
-        let set = &crate::patched::PROGRAMS;
-        let patched = format!("{}/usvg-0.50.0", set.dir);
-        std::fs::create_dir_all(root.join(&patched)).unwrap();
-        let crates = format!("usvg v0.50.0 ({})|MIT\n", at(&patched));
-        assert_eq!(outside_tree(&ctx, &tree(&["programs"]), &crates), [set.patches]);
-        assert!(outside_tree(&ctx, &tree(&[set.patches]), &crates).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    /// The folder of the project that `recipe` packs.
-    fn project(recipe: &Recipe) -> Option<&str> {
-        recipe.bundle.as_ref()?.app.as_deref()
     }
 
     /// Each bundle built from this repository's tree (ADR 0860) and its
     /// program say one version: the bundle's is the recipe's, and the
-    /// program's `--version` its crate's.
+    /// program's `--version` its crate's, the crate of the bundle's name
+    /// in the programs' workspace.
     #[test]
     fn each_bundle_from_the_tree_and_its_crate_have_one_version() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -4922,9 +4879,12 @@ mod tests {
                 continue;
             }
             let recipe: Recipe = toml::from_str(&read(&recipe_file)).unwrap();
-            let Some(program) = project(&recipe) else { continue };
+            let program = format!("userspace/programs/{}", recipe.name);
+            if !recipe.source.tree.contains(&program) {
+                continue;
+            }
             let manifest: toml::Table =
-                toml::from_str(&read(&root.join(program).join("Cargo.toml"))).unwrap();
+                toml::from_str(&read(&root.join(&program).join("Cargo.toml"))).unwrap();
             let version = manifest["package"]["version"].as_str();
             assert_eq!(version, Some(recipe.version.as_str()), "the versions of {}", recipe.name);
             checked.push(recipe.name);
@@ -4965,13 +4925,12 @@ mod tests {
                 continue;
             };
             let recipe: Recipe = toml::from_str(&text).unwrap();
-            if project(&recipe).is_none() {
+            let program = format!("userspace/programs/{}", recipe.name);
+            if !recipe.source.tree.contains(&program) {
                 continue;
             }
-            // A project names DukUI by its version, and the tree's is what
-            // it is built with here.
             let mut crates = BTreeSet::new();
-            linked(&root.join("userspace/programs/dukui/dukui"), &mut crates);
+            linked(&root.join(&program), &mut crates);
             let unnamed: Vec<_> = crates
                 .iter()
                 .map(|folder| folder.strip_prefix(&root).unwrap())
@@ -5511,9 +5470,7 @@ mod tests {
         // and a filter is all that sets the two apart.
         let ctx = test_ctx(&root);
         let whole = toolchain.cargo_script(&ctx).unwrap();
-        let filtered = toolchain
-            .cargo_script_of(&ctx, Some(&only), &ctx.root.join(crate::userspace::STD_TARGET_FOLDER))
-            .unwrap();
+        let filtered = toolchain.cargo_script_of(&ctx, Some(&only)).unwrap();
         assert!(!whole.contains("*) continue"), "{whole}");
         assert_eq!(filtered.lines().count(), whole.lines().count() + 4);
     }

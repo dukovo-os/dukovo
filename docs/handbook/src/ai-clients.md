@@ -60,8 +60,7 @@ Some things stay with you:
   A folder that you hide is kept from clients too.
 - Files on other computers and on phones.
 - What is written in a file. Only the app that opens it can give that to a
-  client, if it offers it, and the card then names that app. The [Text
-  editor](text-editor.md#ai-clients) does so for the texts you have open.
+  client, if it offers it, and the card then names that app.
 - Emptying the Trash, deleting for good, sharing, and who may use a file.
 
 No file is replaced: where a name is taken, the new one gets a number behind it.

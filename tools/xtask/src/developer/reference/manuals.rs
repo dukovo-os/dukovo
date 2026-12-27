@@ -18,15 +18,13 @@ use crate::{Context, Ctx, Error, Result, docs};
 pub const PATH: &str = "reference/manual/index";
 
 /// The manual pages, in the order a project meets them.
-const PAGES: [(&str, &str); 8] = [
+const PAGES: [(&str, &str); 6] = [
     ("dukovo", "1"),
     ("dukovo-check", "7"),
     ("dukovo-sdk", "7"),
     ("bundle.toml", "5"),
     ("manifest.json", "5"),
     ("dukui-commands", "5"),
-    ("dukui-documents", "7"),
-    ("dukui-print", "7"),
 ];
 
 /// Reads the pages, and gives them with the group's entry in the tree.

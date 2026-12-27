@@ -17,9 +17,7 @@
 //! stay windowd's.
 
 use crate::canvas::Rect;
-use crate::tabs::{Laid, Row, TabPart};
 use crate::theme::Theme;
-use crate::zoom::Zoom;
 
 /// How a window lies on its screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,8 +114,6 @@ impl Edge {
 pub enum Part {
     /// The title bar, where the window is moved by.
     Title,
-    /// A part of its bar of tabs ([`Layout::with_tabs`]).
-    Tab(TabPart),
     /// A button.
     Button(Button),
     /// An edge or a corner, or the room around it that takes hold of
@@ -196,9 +192,6 @@ pub struct Layout {
     pub icon: Rect,
     /// Where the title may be written.
     pub title: Rect,
-    /// The tabs that are in the place of the icon and the title of a window
-    /// that shares its frame.
-    pub tabs: Option<Laid>,
     /// The buttons, in [`Button::ALL`]'s order.
     pub buttons: [Rect; 3],
     grab: i32,
@@ -272,7 +265,6 @@ impl Layout {
             glass: None,
             icon: Rect::default(),
             title: Rect::default(),
-            tabs: None,
             buttons: [Rect::default(); 3],
             grab: 0,
             corner: 0,
@@ -345,7 +337,6 @@ impl Layout {
             glass: None,
             icon,
             title,
-            tabs: None,
             buttons,
             grab: theme.grab,
             corner: theme.corner,
@@ -389,25 +380,6 @@ impl Layout {
         let rows = rows.clamp(0, (self.content.h - 1).max(0));
         let glass = Rect { h: rows, ..self.content };
         Layout { glass: (self.shape.framed() && !glass.is_empty()).then_some(glass), ..self }
-    }
-
-    /// The layout with the tabs of `row` in the title bar, from where the
-    /// icon is to the strip the window is moved by. Only a bar that is
-    /// windowd's whole has room for them.
-    #[must_use]
-    pub fn with_tabs(self, theme: &Theme, row: Option<Row>) -> Layout {
-        let row = row.filter(|_| self.shape.framed() && self.bar == Bar::Full);
-        let from = self.icon.x;
-        let to = (self.title.right() - theme.drag_strip).max(from);
-        let room = Rect::new(from, 0, to - from, self.title.h);
-        Layout { tabs: row.map(|row| Laid::of(theme, row, room)), ..self }
-    }
-
-    /// The layout with the tabs of `points`, the same frame's layout in
-    /// points, at the same places in the pixels of a screen at `zoom`.
-    #[must_use]
-    pub fn with_tabs_of(self, points: &Layout, zoom: Zoom) -> Layout {
-        Layout { tabs: points.tabs.map(|laid| laid.zoomed(zoom)), ..self }
     }
 
     /// The content below the rows the frame goes on under: what the
@@ -541,9 +513,6 @@ impl Layout {
         }
         if self.region.is_some_and(|region| region.contains(x, y)) || self.content.contains(x, y) {
             return Part::Content;
-        }
-        if let Some(part) = self.tabs.and_then(|tabs| tabs.part_at(x, y)) {
-            return Part::Tab(part);
         }
         Part::Title
     }

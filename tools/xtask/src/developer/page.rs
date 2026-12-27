@@ -53,8 +53,7 @@ pub struct Dress<'a> {
     pub pictures: &'a BTreeMap<String, Picture>,
     /// Which files of a picture are beside the page.
     pub sharpness: Sharpness,
-    /// The address of each public name of the SDK, from the top: its page,
-    /// with the place on it of a member.
+    /// The page of each public name of the SDK, from the top.
     pub items: &'a BTreeMap<String, String>,
     /// The page itself, which no link in it needs to lead to.
     pub path: &'a str,
@@ -105,13 +104,7 @@ pub fn show(text: &str, dress: &Dress, link: &dyn Fn(&str) -> String) -> Result<
     let mut pieces = pieces(events, dress)?.into_iter().peekable();
     while let Some(piece) = pieces.next() {
         match piece {
-            Piece::Plain(events) => {
-                let events = events.into_iter().map(|event| match event {
-                    Event::Code(code) => Event::InlineHtml(inline_code(&code).into()),
-                    event => event,
-                });
-                html::push_html(&mut body, events);
-            }
+            Piece::Plain(events) => html::push_html(&mut body, events.into_iter()),
             Piece::Code(files) => {
                 boxes += 1;
                 let code = code_box(&files, boxes);
@@ -167,9 +160,8 @@ fn pieces<'a>(events: Vec<Event<'a>>, dress: &Dress) -> Result<Vec<Piece<'a>>> {
     let mut plain: Vec<Event> = Vec::new();
     let mut linked: Vec<String> = Vec::new();
     let mut table = Table::default();
-    // Names stay as they are inside a heading, a link and a list's title.
+    // Names stay as they are inside a heading and a link.
     let mut quiet = 0;
-    let mut members: Vec<String> = Vec::new();
     let mut events = events.into_iter().peekable();
     while let Some(event) = events.next() {
         match event {
@@ -204,30 +196,11 @@ fn pieces<'a>(events: Vec<Event<'a>>, dress: &Dress) -> Result<Vec<Piece<'a>>> {
                     return Err(Error::new("a picture stands in a paragraph of its own"));
                 }
             }
-            Event::Start(Tag::Item)
-                if matches!(events.peek(), Some(Event::Start(Tag::Image { .. }))) =>
-            {
-                plain.push(event);
-                plain.push(card_picture(&mut events, dress)?);
-            }
-            Event::Start(Tag::DefinitionListTitle) => {
-                quiet += 1;
-                let id = match events.peek() {
-                    Some(Event::Code(term)) => member_id(member_of(term)),
-                    _ => String::new(),
-                };
-                if id.is_empty() || members.contains(&id) {
-                    plain.push(event);
-                } else {
-                    plain.push(Event::Html(CowStr::from(format!("<dt id=\"{id}\">"))));
-                    members.push(id);
-                }
-            }
             Event::Start(Tag::Heading { .. } | Tag::Link { .. }) => {
                 quiet += 1;
                 plain.push(event);
             }
-            Event::End(TagEnd::Heading(_) | TagEnd::Link | TagEnd::DefinitionListTitle) => {
+            Event::End(TagEnd::Heading(_) | TagEnd::Link) => {
                 quiet -= 1;
                 plain.push(event);
             }
@@ -245,43 +218,6 @@ fn flush<'a>(plain: &mut Vec<Event<'a>>, pieces: &mut Vec<Piece<'a>>) {
     if !plain.is_empty() {
         pieces.push(Piece::Plain(std::mem::take(plain)));
     }
-}
-
-/// The picture that begins an item of a list, which makes the item a card.
-fn card_picture<'a>(
-    events: &mut impl Iterator<Item = Event<'a>>,
-    dress: &Dress,
-) -> Result<Event<'a>> {
-    let (mut address, mut words) = (String::new(), String::new());
-    for event in events {
-        match event {
-            Event::Start(Tag::Image { dest_url, .. }) => address = dest_url.to_string(),
-            Event::End(TagEnd::Image) => break,
-            Event::Text(text) | Event::Code(text) => words.push_str(&text),
-            _ => {}
-        }
-    }
-    let html = picture_html(picture(&address, dress)?, dress, &words);
-    Ok(Event::InlineHtml(CowStr::from(html)))
-}
-
-/// Where the member called `name` stands on its page.
-pub fn member_id(name: &str) -> String {
-    if name.is_empty() { String::new() } else { format!("member.{name}") }
-}
-
-/// The member that the title of a list's entry is about: `primary` for
-/// `.primary()`, `key` for `fn key<K>(self, key: K)`, `new` for `Url::new(..)`
-/// and `Share` for `Share(u16)`.
-fn member_of(term: &str) -> &str {
-    let mut term = term.trim_start_matches('.');
-    for word in ["const ", "async ", "fn ", "type "] {
-        term = term.strip_prefix(word).unwrap_or(term);
-    }
-    let term = term.split(['(', '<', ' ']).next().unwrap_or(term).trim_end_matches(':');
-    let name = term.rsplit("::").next().unwrap_or(term);
-    let is_name = name.chars().all(|letter| letter.is_alphanumeric() || letter == '_');
-    if is_name { name } else { "" }
 }
 
 /// Reads a code block to its end.
@@ -378,7 +314,15 @@ impl Image {
         } else {
             (None, self.words.as_str())
         };
-        let picture = picture(&self.address, dress)?;
+        let Some(name) = self.address.strip_prefix(PICTURE) else {
+            return Err(Error::new(format!(
+                "{} is no picture of a preview; write `{PICTURE}FILE#FUNCTION`",
+                self.address
+            )));
+        };
+        let picture = dress.pictures.get(name).ok_or_else(|| {
+            Error::new(format!("there is no picture of {name}; is it a `#[dukui::preview]`?"))
+        })?;
         let caption = match side {
             Some(Side::Right) => format!("<b class=\"right\">Right</b> {}", escape(&self.caption)),
             Some(Side::Wrong) => format!("<b class=\"wrong\">Wrong</b> {}", escape(&self.caption)),
@@ -391,17 +335,6 @@ impl Image {
         );
         Ok(Piece::Picture { html, side })
     }
-}
-
-/// The picture that a page of `dress` shows at `address`.
-fn picture<'a>(address: &str, dress: &'a Dress) -> Result<&'a Picture> {
-    let name = address.strip_prefix(PICTURE).ok_or_else(|| {
-        let what = "is no picture of a preview; write";
-        Error::new(format!("{address} {what} `{PICTURE}FILE#FUNCTION`"))
-    })?;
-    dress.pictures.get(name).ok_or_else(|| {
-        Error::new(format!("there is no picture of {name}; is it a `#[dukui::preview]`?"))
-    })
 }
 
 /// A picture in both looks, of which the page's style shows one.
@@ -426,43 +359,16 @@ fn picture_html(picture: &Picture, dress: &Dress, words: &str) -> String {
 
 /// A name of the SDK in the text leads to its page, the first time.
 fn item_link<'a>(name: &str, dress: &Dress, linked: &mut Vec<String>) -> Option<Event<'a>> {
-    let address = item_address(name, dress.items)?;
-    if address == dress.path || linked.iter().any(|known| known == address) {
+    let path = dress.items.get(name)?;
+    if path == dress.path || linked.contains(path) {
         return None;
     }
-    linked.push(address.to_string());
-    let (path, place) = split_place(address);
+    linked.push(path.clone());
     Some(Event::InlineHtml(CowStr::from(format!(
-        "<a href=\"{}{path}.html{place}\">{}</a>",
+        "<a href=\"{}{path}.html\"><code>{}</code></a>",
         dress.top,
-        inline_code(name)
+        escape(name)
     ))))
-}
-
-/// The most letters of code in a sentence that a line, also a phone's, keeps
-/// together.
-const UNBROKEN: usize = 28;
-
-/// Code within a sentence. A line may end only in long code: `--fix` is one
-/// word.
-fn inline_code(code: &str) -> String {
-    let class = if code.chars().count() > UNBROKEN { " class=\"long\"" } else { "" };
-    format!("<code{class}>{}</code>", escape(code))
-}
-
-/// The address of a name as the text of a page writes it: `button`,
-/// `Url::parse(..)`, or `cx.notify`, where `cx` stands for the type that
-/// every page calls so.
-pub fn item_address<'a>(name: &str, items: &'a BTreeMap<String, String>) -> Option<&'a str> {
-    let called = name.split('(').next().unwrap_or(name);
-    let of_cx = called.strip_prefix("cx.").map(|method| format!("Cx::{method}"));
-    let found = items.get(name).or_else(|| items.get(called));
-    found.or_else(|| items.get(&of_cx?)).map(String::as_str)
-}
-
-/// An address without its place on the page, and that place with its `#`.
-pub fn split_place(address: &str) -> (&str, &str) {
-    address.split_at(address.find('#').unwrap_or(address.len()))
 }
 
 /// The state of a table while it is shown.
@@ -596,14 +502,6 @@ mod tests {
         assert!(page(BESIDE).starts_with("<div class=\"beside\">"));
         let below = page(BESIDE + 1);
         assert!(!below.contains("beside") && below.contains("<figure>"), "{below}");
-    }
-
-    #[test]
-    fn a_line_ends_within_code_only_where_that_is_long() {
-        let long = "a".repeat(UNBROKEN + 1);
-        let page = shown(&format!("Type `<b> --fix` or `{long}`.\n")).unwrap();
-        assert!(page.body.contains("<code>&lt;b&gt; --fix</code>"), "{}", page.body);
-        assert!(page.body.contains(&format!("<code class=\"long\">{long}</code>")));
     }
 
     #[test]

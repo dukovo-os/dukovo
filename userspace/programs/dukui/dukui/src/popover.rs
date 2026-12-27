@@ -62,9 +62,6 @@ pub(crate) struct Popover {
     pub(crate) grab: bool,
     /// The color of its edge.
     pub(crate) edge: Token,
-    /// The part of the element it is against, from the element's corner, for
-    /// the sheet of a window's title.
-    pub(crate) at: Option<Rect>,
 }
 
 impl Popover {
@@ -72,7 +69,7 @@ impl Popover {
     /// the keyboard and whose dismissal sends `dismiss`.
     pub(crate) fn new(content: Rc<Node>, dismiss: Act) -> Popover {
         let (placement, edge) = (Edge::Bottom, Token::Control);
-        Popover { content, dismiss, placement, arrow: true, grab: true, edge, at: None }
+        Popover { content, dismiss, placement, arrow: true, grab: true, edge }
     }
 
     /// The popover of `content` while `open` is true, whose dismissal
@@ -95,7 +92,6 @@ impl PartialEq for Popover {
             && self.arrow == other.arrow
             && self.grab == other.grab
             && self.edge == other.edge
-            && self.at == other.at
     }
 }
 
@@ -107,7 +103,6 @@ impl fmt::Debug for Popover {
             .field("arrow", &self.arrow)
             .field("grab", &self.grab)
             .field("edge", &self.edge)
-            .field("at", &self.at)
             .finish_non_exhaustive()
     }
 }
@@ -138,14 +133,14 @@ impl fmt::Debug for HoverCard {
     }
 }
 
-/// A button with a popover, as `popover_button(open, make, content)`
+/// A toggle button with a popover, as `popover_button(open, make, content)`
 /// makes it.
 pub struct PopoverButton<C, G> {
     toggle: Toggle<C, G>,
     popover: Option<Popover>,
 }
 
-/// Shows a button with a popover that is up while `open` is true. A press flips it, and the
+/// Shows a toggle button with a popover that is up while `open` is true. A press flips it, and the
 /// dismissal of the popover sends `make(false)`.
 ///
 /// A component passes its method as `|| self.content()`.
@@ -159,7 +154,7 @@ where
     C: Uses<G>,
     G: Commands + SetsValue<bool>,
 {
-    let toggle = toggle(open, &make).opener();
+    let toggle = toggle(open, &make).as_button();
     PopoverButton { toggle, popover: Popover::shown(open, make, content) }
 }
 
@@ -188,9 +183,6 @@ pub(crate) enum Ground {
     /// A popover's: the menu's ground, with an arrow on the side that
     /// faces the element when it has one, and its edge in `edge`.
     Panel { toward: Option<Edge>, edge: Token },
-    /// That of the sheet of a window's title: the popover's, as wide as its
-    /// content, which keeps its own room to the edge.
-    Sheet,
 }
 
 /// `content` in a bubble on `ground`.
@@ -204,7 +196,7 @@ pub(crate) fn is_panel(content: &Node) -> bool {
     let Kind::Widget(kind) = &content.kind else { return false };
     let kind: &dyn Any = kind.as_ref();
     kind.downcast_ref::<Bubble>()
-        .is_some_and(|bubble| matches!(bubble.ground, Ground::Panel { .. } | Ground::Sheet))
+        .is_some_and(|bubble| matches!(bubble.ground, Ground::Panel { .. }))
 }
 
 /// `anchor` grown by `gap` on the sides a popup that prefers `edge` is
@@ -285,7 +277,6 @@ impl BubbleWidget {
     fn room(&self) -> (f64, f64) {
         match self.bubble.ground {
             Ground::Tip => TIP_ROOM,
-            Ground::Sheet => (0.0, 0.0),
             _ => PANEL_ROOM,
         }
     }
@@ -308,10 +299,7 @@ impl AnyWidget for BubbleWidget {
         if cx.len() == 0 {
             return room.fit(Size::new(extra_x, extra_y));
         }
-        let widest = match self.bubble.ground {
-            Ground::Sheet => room.max.width,
-            _ => room.max.width.min(WIDEST),
-        };
+        let widest = room.max.width.min(WIDEST);
         let inner = Size::new((widest - extra_x).max(0.0), (room.max.height - extra_y).max(0.0));
         let child = cx.measure(0, Constraints::loose(inner));
         cx.place(0, Point::new(across + left, down + top), child);
@@ -341,11 +329,7 @@ impl AnyWidget for BubbleWidget {
                 painter.fill(&shape, fill);
                 painter.stroke(&edge, cx.color(Token::Control), &line);
             }
-            Ground::Panel { .. } | Ground::Sheet => {
-                let color = match self.bubble.ground {
-                    Ground::Panel { edge, .. } => edge,
-                    _ => Token::Control,
-                };
+            Ground::Panel { edge: color, .. } => {
                 let (ground, color) = (cx.color(Token::Pane), cx.color(color));
                 painter.fill(&shape, ground);
                 painter.stroke(&edge, color, &line);
@@ -383,7 +367,7 @@ impl AnyWidget for BubbleWidget {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(match self.bubble.ground {
-            Ground::Panel { .. } | Ground::Sheet => Role::Dialog,
+            Ground::Panel { .. } => Role::Dialog,
             Ground::Tip | Ground::Card => Role::Tooltip,
         });
     }

@@ -36,13 +36,13 @@ use dukui_text::edit::{Changes, Selection, graphemes};
 use dukui_text::{Laid, TextAlign, TextStyle};
 use dukui_tokens::Token;
 
-use super::super::look::{DIMMED, Shown, control_height, from_start, paint_cross, same_act};
+use super::super::look::{Shown, control_height, from_start, paint_cross, same_act};
 use super::draft::DraftSteps;
 use super::frame::{
     AREA_LINES, DRAFT_PAD, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, free_before, ink,
     paint_box, text_box,
 };
-use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Plain, Rules, on_one_line};
+use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules, on_one_line};
 use super::number::Numbers;
 use super::suggestions::{
     Keyed, Offered, Suggesting, Suggestion, SuggestionSource, SuggestionsAsk, source,
@@ -736,8 +736,6 @@ pub(super) struct LineWidget<V: Value> {
     size: Size,
     placeholder: Option<Arc<Laid>>,
     unit: Option<Arc<Laid>>,
-    /// The room of a space between the text and the unit after it.
-    unit_gap: f64,
     notes: Notes,
     /// The button of the field that is held down.
     held: Option<Part>,
@@ -789,7 +787,6 @@ impl<V: Value> LineWidget<V> {
             size: Size::default(),
             placeholder: None,
             unit: None,
-            unit_gap: 0.0,
             notes: Notes::default(),
             held: None,
             language: env.language(),
@@ -989,7 +986,7 @@ impl<V: Value> LineWidget<V> {
             Look::Combo => (PAD_X, ARROW_BUTTON),
             Look::Line | Look::Area | Look::Number => (PAD_X, PAD_X),
         };
-        (start, end + self.unit.as_ref().map_or(0.0, |unit| self.unit_gap + unit.size().width))
+        (start, end + self.unit.as_ref().map_or(0.0, |unit| unit.size().width))
     }
 
     /// The box of the text in the field, in the direction the region reads.
@@ -1173,15 +1170,8 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             size = Size::new(across, line + 2.0 * DRAFT_PAD);
         }
         let width = size.width;
-        self.unit_gap = 0.0;
         self.unit = self.kind.unit.as_ref().map(|unit| {
             let unit = cx.env().text(unit);
-            if spaced(&unit) {
-                // A space alone measures nothing, so it is taken from between
-                // two letters.
-                let wide = |words| cx.line(words, &TextStyle::body(), None).size().width;
-                self.unit_gap = wide("n n") - wide("nn");
-            }
             cx.line(&unit, &TextStyle::body(), None)
         });
         let notes = self.note_texts(cx.env());
@@ -1220,7 +1210,10 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         let bounds = cx.bounds();
         let direction = cx.direction();
         let outer = Rect::new(bounds.origin, self.size);
-        let dim = if self.shown.available { 1.0 } else { DIMMED };
+        let dim = match (self.shown.available, cx.high_contrast()) {
+            (true, _) | (false, true) => 1.0,
+            (false, false) => 0.55,
+        };
         painter.opacity(dim, |painter| {
             // A number field's own refusal is drawn as an error is.
             let invalid = self.kind.error.is_some() || self.refusal.is_some();
@@ -1245,15 +1238,15 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                     painter,
                     outer,
                     ink(cx, self.shown.available),
-                    &Plain,
+                    &[],
                     self.focused,
                 ),
             }
             if let Some(unit) = &self.unit {
                 let view = self.input.view();
                 let left = match direction {
-                    Direction::LeftToRight => view.right() + self.unit_gap,
-                    Direction::RightToLeft => view.left() - self.unit_gap - unit.size().width,
+                    Direction::LeftToRight => view.right(),
+                    Direction::RightToLeft => view.left() - unit.size().width,
                 };
                 let at = Point::new(outer.left() + left, outer.top() + view.top());
                 unit.paint(painter, at, ink(cx, self.shown.available), Antialias::Gray);
@@ -1729,12 +1722,4 @@ impl<V: Value> LineWidget<V> {
             painter.stroke(&chevron, ink, &style);
         }
     }
-}
-
-/// Whether a space stands between a number and `unit`: a word or a symbol
-/// such as "tiles" or "km" is set off, a sign such as "%" or "°" stands
-/// against its number.
-fn spaced(unit: &str) -> bool {
-    unit != "°"
-        && !unit.starts_with(|c: char| c.is_whitespace() || matches!(c, '%' | '‰' | '′' | '″'))
 }

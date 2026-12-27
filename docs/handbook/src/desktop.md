@@ -111,27 +111,6 @@ it as it was, and every key of the desktop works meanwhile. A program
 that holds the pointer, as a game does to turn its view, gives it up
 when you go to another window by the keys.
 
-## Windows as tabs
-
-A program with several windows can show them as tabs of one frame. The bar
-of tabs is in the title bar, with an orange dot on a tab whose changes are
-not saved. Everything you do to the frame, as moving, snapping or minimizing
-it, is done to all its tabs. On the taskbar and in the overview each tab is a
-window of its own, while Alt+Tab goes from frame to frame.
-
-| To | Do this |
-| --- | --- |
-| Go to a tab | Click it, or press Ctrl+Tab for the next and Ctrl+Shift+Tab for the one before. |
-| Close a tab | Click its cross, or click the tab with the middle button. The frame's own close button closes them all. |
-| Put the tabs in another order | Drag a tab along the bar. A line shows where it goes. |
-| Have a tab in a window of its own | Drag it off the bar, or click it with the right button and choose "Move to a new window". |
-| Put a tab into another window | Drag it onto the bar of a window of the same program. |
-| Put a window's only tab into another | Drag it by its tab, where the window shows one, onto the other's bar. Dragged elsewhere, it moves the window. |
-| Leave a tab where it was while you drag it | Press Esc. |
-
-Only windows of the same program go together, and a private window only
-goes with private ones.
-
 ## Side by side
 
 A window snaps to the left or the right half of its screen, or to the
@@ -298,6 +277,11 @@ you plug in while it runs works at once. A mouse moved slowly moves the
 pointer pixel by pixel; moved fast, it carries the pointer up to two
 and a half times as far, so that a wide screen is crossed in one
 stroke.
+
+A page that is longer than its window scrolls with the keys, too: Page
+Up, Page Down and Space go a page, the arrows a few lines, and Home and
+End to an end. In a list all but Space move the choice, and in a text
+the cursor.
 
 ## Settings
 
@@ -689,94 +673,48 @@ the terminal answers a program.
 
 The catalog has five games for the desktop, each a bundle of its own
 ([Bundles and permissions](bundles.md)). Each asks to show windows and
-for nothing else: it has no network and no files but those in its own
-folder and those you hand it.
+for nothing else: it has no network and no files but its own folder.
 
 ```
 $ bundle install meander
 $ desktop meander
 ```
 
-Each follows the desktop's look, light, dark or high contrast. When a
-game's window loses the keyboard or the computer sleeps, Meander, Rubble
-Rebound and Zenith Zappers pause, and go on from their card; in Mine
-Mosaic and Suit Yourself only the clock stands, and everything stays in
-sight. Each keeps its results, its preferences and the game under way in
-its own folder, which none of your other programs reaches ([What an app
-keeps](bundles.md#what-an-app-keeps)). Each tells the screen reader ([The
-screen reader and braille](#the-screen-reader-and-braille)) what happens.
+Each follows the desktop's look, light, dark or high contrast. A game
+pauses by itself when its window loses the keyboard, is minimized, or the
+window server is started again, and goes on from its card. Each keeps its
+best scores and the choices of its menu in its own folder, which none of
+your other programs reaches ([What an app
+keeps](bundles.md#what-an-app-keeps)). Each tells
+the screen reader ([The screen reader and
+braille](#the-screen-reader-and-braille)) what happens, and reads its
+menu as groups of choices.
 
 <!-- guide: org.dukovo.meander -->
 
 ### Meander
 
-*Meander* is a snake game in a garden at night: the snake grows with each
-berry, a flower opens where it ate, and the game ends when it hits a wall or
-a body.
-
-- **Classic** is one garden for as long as you last, in three sizes, with
-  walls or edges that wrap around, at three speeds. After every fifth berry a
-  golden one comes for a short while, worth more the sooner you reach it.
-- **Mazes** are twenty, in four gardens: hedges; water with bridges; gates and
-  one-way turnstiles; and night, where you see only what lies near a light.
-- **Today's garden** is the same for everybody, and **two players** play at
-  one keyboard.
-
-The arrow keys, W A S D and the number pad turn the snake, a press in the
-garden turns it toward the pointer, Space pauses, L says where the berry is,
-and F1 shows how to play. The keys can be changed, and help with playing,
-such as a slower game, can be turned on; such a game is listed apart from the
-best ones. A game you leave comes back as it was.
-
-`meander --text` plays in a terminal, also on a console or over SSH, and
-`meander` does the same by itself where no window can open. It has the same
-choices, results and game under way; a game is in one place at a time.
-`meander --plain` plays in lines, for a screen reader.
+*Meander* is a snake game: the snake grows with each piece of food and
+the game ends when it hits a wall or itself. Classic has a speed, walls
+or edges that wrap around, and three sizes of board; Mazes is a run
+through ten mazes. The arrow keys, W A S D and the number pad turn the
+snake. meander(6) has every key, the rules and the files.
 
 <!-- guide: org.dukovo.rubble -->
 
 ### Rubble Rebound
 
-*Rubble Rebound* is a brick-breaker in which the walls stand on something. A
-brick holds while others join it to the top, a side or iron; break what holds,
-and the whole piece comes down. Powers drop out of bricks: a wider paddle, a
-slower ball, three balls, a ball that sticks, or another life.
-
-- **The journey** is 24 levels in four places, Quarry, Old Town, Glassworks and
-  Summit. Any level you have reached can be started by itself.
-- **Your walls** are ones you build, open or are given. The builder says what
-  is wrong while you draw, and tries the wall at once.
-- A wall is a small text file ending in `.rubble`. Save one as a file and hand
-  it on; open one, or drop it on the window, to have it among yours.
-
-Move the paddle with the mouse, a finger, the arrow keys or A and D, and send
-the ball with a press or Space. P pauses and F1 shows how to play. The keys can
-be changed, and help with playing, such as a slower ball or a solid ground, can
-be turned on; such a game is listed apart from the best ones. A game you leave
-comes back as it was. rubble(6) has every key and the files.
+*Rubble Rebound* is a brick-breaker: a paddle, a ball and twenty levels
+of bricks, played with the mouse, the arrow keys or A and D, with Space
+to launch the ball. rubble(6) has every key, the rules and the files.
 
 <!-- guide: org.dukovo.zappers -->
 
 ### Zenith Zappers
 
-*Zenith Zappers* is a shooter under the night sky: drones hang in the shape of
-a constellation and dive at your ship, which moves freely in the lower part of
-the field. Shooting diving drones fills the **Zap**, a bolt that leaps from
-drone to drone.
-
-- **Twenty stages**, each cleared one joining the stars of its figure in your
-  sky, in gold when no ship was lost. Any stage you have reached can be played
-  by itself.
-- **Four bosses** stand on every fifth stage, and a new game starts after the
-  last one you beat.
-- After the twentieth stage comes **Endless**, harder each round.
-
-Steer with the mouse or with the arrow keys or W A S D. Hold Space or the left
-button to fire; X or the right button sends the Zap. On a touch screen the ship
-goes with one finger, and a second sends the Zap. P pauses and F1 shows how to
-play. The keys can be changed, and help with playing, such as a slower game or
-a ship that fires by itself, can be turned on; such a game is listed apart from
-the best ones. A game you leave comes back as it was. zappers(6) has every key
+*Zenith Zappers* is a shooter: a ship at the bottom, twenty stages of
+drones that dive at it and four bosses, played with the mouse, the arrow
+keys or A and D, with Space to fire. zappers(6) has every key, the rules
 and the files.
 
 <!-- guide: org.dukovo.mosaic -->
@@ -784,40 +722,17 @@ and the files.
 ### Mine Mosaic
 
 *Mine Mosaic* finds the mines on a board of tiles by the numbers the open
-tiles show, and each board you clear turns out to be one of twenty-four
-pictures.
-
-- Boards are small, medium, large or your own size. **Never a guess**, the
-  first choice, lays a board that can be cleared by reasoning alone; **Any
-  board** lays the mines by chance.
-- After a loss, **Why?** shows the safe tile you could have known and how, or
-  says that it was bad luck. "Go on anyway" plays on without a time.
-- **Today's board** is the same for everybody, and a missed day can be made up
-  for a week. Your pictures can be saved.
-
-A press opens a tile and a right press flags it; flag mode swaps the two, for
-one button or a finger. The whole game plays by keys and with a screen reader,
-and F1 shows how. A board you leave comes back as it was.
+tiles show; its No-guess boards, the default, can always be cleared by
+reasoning alone. mosaic(6) has every key, the rules and the files.
 
 <!-- guide: org.dukovo.suits -->
 
 ### Suit Yourself
 
 *Suit Yourself* is five games of solitaire, Klondike, Spider, FreeCell,
-TriPeaks and Pyramid, with one deck, four cloths and four card backs, and two
-or four colors of suits.
-
-- **Each of the five keeps its own game under way**, and there is a deal of
-  the day.
-- Klondike can deal only games that **can be won**, which is the first choice.
-- The **way back** is a line of the whole game under the table: go to any
-  moment of it, or undo one move at a time.
-- When no move is left that changes anything, it says that the game can't be
-  won and offers the last moment to win from. **Hint** shows a move. A game in
-  which you took such help is listed apart.
-
-Drag a card, press it once to send it to its best place, or move it by keys;
-a screen reader names every card. F1 shows how each solitaire is played.
+TriPeaks and Pyramid, with undo, hints and statistics, and Klondike deals
+that can always be won unless that is turned off. It keeps the game under
+way in its folder too. suits(6) has every key, the rules and the files.
 
 ## Apps
 

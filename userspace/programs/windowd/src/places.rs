@@ -57,7 +57,6 @@ use window_protocols::session::{MANAGER, NAME_MOST, manager};
 use crate::session_protocol;
 use crate::shell::{Shell, app_of};
 use crate::windows::desks::{self, Desks, Row};
-use crate::windows::tabs::sets::Saved;
 use crate::windows::zones::{Fills, Level, Place as Column, Side, Splits, Zone};
 
 /// The file the table is kept in, from the person's home folder.
@@ -118,8 +117,6 @@ pub struct Place {
     pub minimized: bool,
     /// The number of the group of windows it was in, 0 for none.
     pub group: u32,
-    /// Which tab of a frame it was, if it shared one.
-    pub tab: Option<Saved>,
     /// Whether the person kept it on top, and had it on all desktops.
     pub above: bool,
     pub everywhere: bool,
@@ -223,12 +220,6 @@ impl Places {
     /// numbers above it are not used yet.
     pub fn highest_group(&self) -> u32 {
         self.table.kept.iter().map(|(_, place)| place.group).max().unwrap_or(0)
-    }
-
-    /// The largest number of a frame's set of tabs the table has, 0 with none.
-    pub fn highest_set(&self) -> u32 {
-        let sets = self.table.kept.iter().filter_map(|(_, place)| place.tab);
-        sets.map(|tab| tab.set).max().unwrap_or(0)
     }
 
     /// Where the window of `key` last was.
@@ -419,9 +410,6 @@ fn text_of(table: &Table, open: impl Fn(&Key) -> bool) -> String {
             "fills": fills_name(place.fills),
             "minimized": place.minimized,
             "group": place.group,
-            "tab": place.tab.map(|tab| {
-                json!({ "set": tab.set, "place": tab.place, "front": tab.front })
-            }),
             "on_top": place.above,
             "all_desktops": place.everywhere,
             "open": open(key),
@@ -506,13 +494,6 @@ fn splits_of(entry: &Value) -> Option<((String, usize), Splits)> {
     Some(((screen.to_owned(), count_of(entry, "desktop")?), splits))
 }
 
-/// The tab a window's entry of the file says it was.
-fn tab_of(entry: &Value) -> Option<Saved> {
-    let number = |name: &str| u32::try_from(entry.get(name)?.as_u64()?).ok();
-    let front = entry.get("front")?.as_bool()?;
-    Some(Saved { set: number("set")?, place: number("place")?, front })
-}
-
 /// One window's entry of the file: its key, where it was, and whether
 /// it was open. An entry of a windowd that kept no such mark was not.
 fn entry_of(entry: &Value) -> Option<(Key, Place, bool)> {
@@ -545,11 +526,6 @@ fn entry_of(entry: &Value) -> Option<(Key, Place, bool)> {
         group: match entry.get("group") {
             Some(group) => u32::try_from(group.as_u64()?).ok()?,
             None => 0,
-        },
-        // Nor one that had no tabs.
-        tab: match entry.get("tab") {
-            Some(Value::Null) | None => None,
-            Some(tab) => Some(tab_of(tab)?),
         },
         above: flag("on_top")?,
         everywhere: flag("all_desktops")?,
@@ -662,20 +638,18 @@ mod tests {
             fills,
             minimized: false,
             group: 0,
-            tab: None,
             above: false,
             everywhere: false,
         }
     }
 
     #[test]
-    fn a_window_s_group_its_tab_and_the_columns_are_kept_and_an_older_file_has_none() {
+    fn a_window_s_group_and_the_columns_are_kept_and_an_older_file_has_neither() {
         let mut desks = Desks::default();
         let columns = Splits::default().with_columns([16384, 49152]).unwrap();
         desks.splits.insert(("One".to_owned(), 0), columns);
         let third = Fills::Zone(Zone::Third(Column::Middle));
-        let tab = Some(Saved { set: 2, place: 1, front: true });
-        let grouped = Place { group: 3, tab, ..place((0, 0), third) };
+        let grouped = Place { group: 3, ..place((0, 0), third) };
         let kept = vec![(key("main"), grouped)];
         let table = Table { kept, desks, ..Table::default() };
         let read = table_of(&text_of(&table, |_| false)).unwrap();
@@ -687,7 +661,7 @@ mod tests {
             "splits": [{"screen": "One", "desktop": 0, "across": 20000, "left": 32768,
             "right": 32768}]}"#;
         let read = table_of(older).unwrap();
-        assert_eq!((read.kept[0].1.group, read.kept[0].1.tab), (0, None));
+        assert_eq!(read.kept[0].1.group, 0);
         let splits = read.desks.splits[&("One".to_owned(), 0)];
         assert_eq!(splits.columns(), Splits::default().columns());
     }

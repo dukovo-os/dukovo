@@ -115,8 +115,7 @@ main ul, main ol { padding-left: 22px; }
 main li { margin: 4px 0; }
 main li > p { margin: 4px 0; }
 main blockquote { margin-left: 0; padding: 1px 16px; border-left: 3px solid var(--mark); background: var(--card); border-radius: 0 6px 6px 0; }
-:not(pre) > code { font-size: .92em; white-space: nowrap; }
-:not(pre) > code.long { white-space: normal; overflow-wrap: anywhere; }
+:not(pre) > code { font-size: .92em; overflow-wrap: anywhere; }
 dt code { color: var(--link); }
 dt { margin-top: 8px; }
 dd { margin: 0; }
@@ -169,21 +168,7 @@ td code { color: var(--link); }
 .wide tr:has(em) :is(td, td code) { color: var(--dim); }
 .wide em { font-style: normal; }
 
-/* Cards: the lines of a page that lists its tree, and the items of a list
-   that begin with a picture. The link of a card fills it. */
-.index main ul, ul:has(> li > img) { display: grid; gap: 14px; max-width: none; margin: 14px 0; padding: 0; list-style: none; }
-.index main ul { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
-ul:has(> li > img) { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
-.index main li, li:has(> img) { position: relative; margin: 0; padding: 12px 15px 13px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); color: var(--muted); font-size: 13px; line-height: 1.5; }
-.index main li:hover, li:has(> img):hover { border-color: var(--mark); }
-.index main li > a:first-of-type, li > img ~ a:first-of-type { font-weight: 600; font-size: 14px; }
-.index main li > a:first-of-type::after, li > img ~ a:first-of-type::after { content: ""; position: absolute; inset: 0; }
-li > img { width: 100%; height: 118px; object-fit: contain; object-position: center; margin-bottom: 9px; border-radius: 6px; }
-/* A whole window of a sample needs more room than one control. */
-ul:has(> li > img:is([src*="/samples/"], [src*="/notes/"])) { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
-li > img:is([src*="/samples/"], [src*="/notes/"]) { height: auto; aspect-ratio: 5 / 4; object-fit: cover; object-position: top; }
-
-.next { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px; margin-top: 34px; padding-top: 14px; border-top: 1px solid var(--line); max-width: none; }
+.next { margin-top: 34px; padding-top: 14px; border-top: 1px solid var(--line); max-width: none; }
 .at-foot { display: none; }
 footer { max-width: 1360px; margin: 0 auto; padding: 16px 34px 26px; color: var(--muted); font-size: 12px; }
 
@@ -199,15 +184,11 @@ footer { max-width: 1360px; margin: 0 auto; padding: 16px 34px 26px; color: var(
 .hero p a { border: 1px solid light-dark(#a9bdd4, rgb(150 190 240 / .4)); border-radius: 6px; padding: 8px 16px; font-weight: 600; line-height: 1.5; color: var(--ink); }
 .hero p a:first-child { background: linear-gradient(#3f84c9, #2a69b0); border-color: #1d4e86; color: #fff; }
 .hero p a:hover { text-decoration: none; filter: brightness(1.08); }
-.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; padding-top: 30px; }
+.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; padding-top: 30px; }
 .cards section { border: 1px solid var(--line); border-radius: 9px; background: var(--card); padding: 15px 17px; }
 .cards img { width: 30px; height: 30px; display: block; }
 .cards h2 { font-size: 16px; margin: 8px 0 5px; }
 .cards p { margin: 0; line-height: 1.55; color: var(--muted); }
-.ways { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px 18px; margin-top: 30px; padding: 12px 0 34px; border-top: 1px solid var(--line); }
-.ways h2 { font-size: 15px; margin: 12px 0 6px; }
-.ways ul { margin: 0; padding: 0; list-style: none; }
-.ways li { margin: 6px 0; line-height: 1.45; }
 .news { display: flex; flex-wrap: wrap; gap: 8px 26px; padding: 22px 0; font-size: 13.5px; }
 .news h2 { font: 600 13.5px/1.65 "Noto Sans", system-ui, sans-serif; color: var(--ink); margin: 0; }
 .news ul { display: contents; list-style: none; }
@@ -219,7 +200,7 @@ footer { max-width: 1360px; margin: 0 auto; padding: 16px 34px 26px; color: var(
   .at-foot a { margin-right: 16px; }
   .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; }
   .front main { padding: 30px 34px 0; }
-  .cards, .ways { grid-template-columns: repeat(2, 1fr); }
+  .cards { grid-template-columns: repeat(2, 1fr); }
   .bar > div, .bar nav { gap: 18px; }
   .home span span { display: none; }
 }
@@ -255,7 +236,6 @@ footer { max-width: 1360px; margin: 0 auto; padding: 16px 34px 26px; color: var(
   .hero h1 { font-size: 28px; }
   .hero pre { font-size: 12.5px; }
   .cards { grid-template-columns: minmax(0, 1fr); gap: 12px; padding-top: 22px; }
-  .ways { grid-template-columns: minmax(0, 1fr); }
 
   /* Each row of a table becomes a card, whose lines name their column. */
   table, tbody, tr, td { display: block; width: auto; }

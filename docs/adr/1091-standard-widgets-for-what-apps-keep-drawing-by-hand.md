@@ -113,7 +113,7 @@ widgets whose behavior follows from their section of the design.
   neither the fonts nor the theme.
   Input becomes commands, never changes of state: `.on_pointer(f)`,
   `.on_key(f)` and `.on_pad(f)` take a function of the event that answers a
-  command or none, and `.on_gesture(..)` adds the pen's gestures and a double
+  command or none, and `.gesture(..)` adds the pen's gestures and a double
   tap. A key reaches a focused canvas before any shortcut, and a key it
   answers no command for is left to the shortcuts and the window; a
   pointer event it answers none for goes on up, so hover and scrolling

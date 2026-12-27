@@ -12,13 +12,13 @@
 //! files holds no more than its thread, its memory, random numbers and the
 //! socket to docd: no folder, no network and no way to start a program.
 //!
-//! open(1) opens the text in the preview where that is asked for, and a copy
-//! of what it shows is what is in the file. The folder is packed into a ZIP
-//! file with the sheet and unpacked again from the menu, and both folders have
-//! the same in them. The text is changed after a snapshot was made, and the
-//! page with its versions puts back the one from before. Last, a search in the
-//! Super menu finds the text by a word that is in it alone, and Enter opens it
-//! in the Text editor, the system's own app for texts.
+//! open(1) opens the text in the preview, the system's own app for texts, and
+//! a copy of what it shows is what is in the file. The folder is packed into a
+//! ZIP file with the sheet and unpacked again from the menu, and both folders
+//! have the same in them. The text is changed after a snapshot was made, and
+//! the page with its versions puts back the one from before. Last, a search in
+//! the Super menu finds the text by a word that is in it alone, and Enter
+//! opens it in the preview as well.
 
 use super::super::*;
 use super::atlas_files::{comes_up, goes_to, keys, on_the_disk, opens_atlas, to_the_terminal};
@@ -34,7 +34,7 @@ const DISKS: &[Disk] =
 /// The test.
 pub const CASE: Case = Case {
     name: "atlas-inside",
-    about: "the insides of files in Atlas (ADR 1229): docd keeps a small picture of each of the system's wallpapers for alice alone, as file-worker made them, and the two workers that wait hold their thread, their memory, random numbers and one socket each and nothing else; the preview shows what is in a text; a folder packed with the sheet and unpacked from the menu is the same; a changed text's version from the last snapshot is put back; the Super menu finds a file by a word in it, and opens it in the Text editor",
+    about: "the insides of files in Atlas (ADR 1229): docd keeps a small picture of each of the system's wallpapers for alice alone, as file-worker made them, and the two workers that wait hold their thread, their memory, random numbers and one socket each and nothing else; the preview, in which the system has texts open, shows what is in one; a folder packed with the sheet and unpacked from the menu is the same; a changed text's version from the last snapshot is put back; the Super menu finds a file by a word in it, and opens it there",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -85,9 +85,8 @@ fn looks_inside(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect("700 alice")?;
 
     to_the_terminal(vm)?;
-    comes_up(vm, |vm| vm.type_text(&format!("clear; open --with preview {TEXT}\n")))?;
-    // Its text is behind its first button, and Escape closes it.
-    is_read(vm, &["tab", "ctrl-a", "ctrl-c", "esc"])?;
+    comes_up(vm, |vm| vm.type_text(&format!("clear; open {TEXT}\n")))?;
+    is_read(vm)?;
     packs(vm)?;
     puts_back(vm)?;
     is_found(vm)?;
@@ -111,10 +110,10 @@ fn asks_for(vm: &mut Vm, what: &str, path: &str) -> Result<(), String> {
     comes_up(vm, |vm| vm.type_text(&format!("clear; atlas 'atlas://do/{what}?{path}'\n")))
 }
 
-/// The window in front shows the text: what `copies` takes from there is what
-/// the file holds. The keys close it too, and the terminal is in front.
-fn is_read(vm: &mut Vm, copies: &[&str]) -> Result<(), String> {
-    keys(vm, copies)?;
+/// The preview shows the text: what is copied there is what the file holds.
+/// The preview closes, and the terminal is in front.
+fn is_read(vm: &mut Vm) -> Result<(), String> {
+    keys(vm, &["tab", "ctrl-a", "ctrl-c", "esc"])?;
     vm.type_text("cat >seen\n")?;
     keys(vm, &["ctrl-shift-v", "ctrl-d"])?;
     vm.type_text(&format!("cmp seen {TEXT}; logger seen $?\n"))?;
@@ -164,5 +163,5 @@ fn is_found(vm: &mut Vm) -> Result<(), String> {
     vm.type_text("zeppelin")?;
     std::thread::sleep(Duration::from_secs(3));
     comes_up(vm, |vm| vm.press(&["ret"]))?;
-    is_read(vm, &["ctrl-a", "ctrl-c", "ctrl-w"])
+    is_read(vm)
 }

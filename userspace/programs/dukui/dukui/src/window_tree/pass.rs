@@ -378,9 +378,6 @@ pub(crate) fn settle(
         let unscrolled = Vector::new(if mirrors { -scrolled.x } else { scrolled.x }, scrolled.y);
         settle(book, child, (window, origin - unscrolled), scale, direction);
     }
-    if let Some(interval) = modifiers.stagger {
-        book.stagger(node, interval);
-    }
 }
 
 /// Where the widget of `node`, which is at `outer`, lays out and draws:

@@ -10,7 +10,6 @@
 use dukui::access::{Node, Role};
 use dukui::layout::{Point, Size};
 use dukui::render::Painter;
-use dukui::style::Color;
 use dukui::style::{Scheme, Token};
 use dukui::widget::{
     AccessCx, BuildCx, Constraints, Direction, Event, EventCx, Handled, LayoutCx, PaintCx,
@@ -24,9 +23,6 @@ use crate::taskbar::ink::Ink;
 /// How wide the shadow around the words is blurred.
 const HALO: f64 = 3.0;
 
-/// The color of what is said of something not saved.
-const AMBER: Color = Color::rgb8(0xff, 0xd9, 0xa8);
-
 /// What the words are drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Drawn {
@@ -36,8 +32,6 @@ enum Drawn {
     White,
     /// White, with a wide dark halo besides.
     Halo,
-    /// Light amber, with a dark shadow under it.
-    Amber,
     /// The color of a theme's token, for words on a sheet.
     Theme(Token),
 }
@@ -60,12 +54,6 @@ pub struct Words {
 #[must_use]
 pub fn words(words: impl Into<Text>) -> Words {
     Words::of(words.into(), TextStyle::body(), Drawn::White)
-}
-
-/// `words` smaller and in amber, on a frame, for what is not saved.
-#[must_use]
-pub fn unsaved(words: impl Into<Text>) -> Words {
-    Words::of(words.into(), TextStyle::caption().size(11.5), Drawn::Amber)
 }
 
 /// `words` as a link looks, for something to press on a sheet.
@@ -183,7 +171,6 @@ impl Written {
         }
         let (ink, shadow) = match self.words.ink {
             Drawn::Dark => (Ink::Dark.color(), white(0.5)),
-            Drawn::Amber => (AMBER, black(0.6)),
             _ => (Ink::Light.color(), black(0.6)),
         };
         cx.draw_text(painter, laid, Point::new(at.x, at.y + 1.0), shadow);

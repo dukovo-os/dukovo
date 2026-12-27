@@ -107,7 +107,6 @@ impl Chain {
             DialogKind::FolderChooser => "choose folder",
             DialogKind::EmojiPicker => "pick emoji",
             DialogKind::SignIn => "sign in",
-            DialogKind::Print => "print",
         });
     }
 

@@ -355,30 +355,10 @@ impl<'a> Reader<'a> {
         text.rfind(char::is_whitespace).map_or(at, |space| from + space)
     }
 
-    /// Whether `offset` is between two characters of ASCII, which are never
-    /// parts of one but in a line break of two: most places in code are, and
-    /// no paragraph is read to find that out. Replace All asks it of ten
-    /// thousand places at once.
-    fn between_ascii(&self, offset: usize) -> bool {
-        if offset == 0 || offset >= self.len {
-            return false;
-        }
-        let around = offset - 1..offset + 1;
-        let whole = |at: usize| self.source.floor_char(at) == at;
-        if ![around.start, offset, around.end].into_iter().all(whole) {
-            return false;
-        }
-        let two = self.source.slice(around);
-        two.is_ascii() && two != "\r\n"
-    }
-
     /// `offset` within the source and on a grapheme boundary: at or before
     /// it, and never inside a line break.
     pub(crate) fn snap(&mut self, offset: usize) -> usize {
         let mut offset = offset.min(self.len);
-        if self.between_ascii(offset) {
-            return offset;
-        }
         let mut range = self.source.paragraph(offset);
         if range.is_empty()
             && offset > 0

@@ -41,7 +41,6 @@ impl Component for Chores {
                 .id("task"),
             count_line(self.open.len()),
             row![button(ChoreCommand::Add).primary(), button(ChoreCommand::Finish)],
-            much_to_do(self.open.len()),
         ]
         .padding(Space::Margin)
     }
@@ -88,19 +87,6 @@ fn count_line<C>(open: usize) -> impl IntoElement<C> {
 }
 // ANCHOR_END: IntoElement
 
-// ANCHOR: Element
-/// Each arm shows something of another type, so each makes it an `Element`.
-fn much_to_do<C>(open: usize) -> Element<C> {
-    match open {
-        0..5 => Element::empty(),
-        5..10 => text(t!("chore-many")).caption().into_element(),
-        _ => {
-            row![icon("dialog-warning", t!("chore-warning")), text(t!("chore-many"))].into_element()
-        }
-    }
-}
-// ANCHOR_END: Element
-
 #[dukui::preview]
 fn component_picture() -> App {
     shown(Chores::default, 320.0, 200.0)
@@ -117,15 +103,4 @@ fn a_typed_task_can_be_finished() {
     app.expect(Role::Label, "No tasks to do");
     app.press("Ctrl+Z");
     app.expect(Role::Label, "1 task to do");
-}
-
-#[test]
-fn many_tasks_are_remarked_on() {
-    let mut app = TestApp::showing(Chores::default());
-    app.click(Role::TextField, "New task");
-    for _ in 0..5 {
-        app.type_text("Water the plants");
-        app.press("Enter");
-    }
-    app.expect(Role::Label, "That is a lot for one day.");
 }

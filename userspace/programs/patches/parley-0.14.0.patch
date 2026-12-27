@@ -1,0 +1,60 @@
+SPDX-FileCopyrightText: the Parley Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+A combining mark, a space and one more mark can shape as one cluster,
+which is a word separator only by its first character. A line that ended
+after the space was shaped again without the rest, which made the space a
+cluster of its own. It hung over the line's end and was taken off a count
+that had never had it, so that the count went below zero: a program built
+with overflow checks panicked, and one without had four billion places to
+stretch in a justified line.
+
+This counts the word separators of a line that was shaped again from what
+it then is, by the rule that finds those that hang.
+
+diff -ruN a/src/layout/line_break.rs b/src/layout/line_break.rs
+--- a/src/layout/line_break.rs
++++ b/src/layout/line_break.rs
+@@ -2144,9 +2144,15 @@
+         &lines.line_items[start_item_idx..end_item_idx],
+         overflow,
+     );
++    let line_items = &lines.line_items[start_item_idx..end_item_idx];
++    let num_word_separators = if line_items.iter().any(|item| item.reshaped_run.is_some()) {
++        count_word_separators(layout, line_items)
++    } else {
++        state.num_word_separators
++    };
+     // The word separators counted as the line was built include the line's hanging whitespace, and
+     // hanging whitespace is not stretched by justification.
+-    let num_justification_opportunities = state.num_word_separators - hanging_opportunities;
++    let num_justification_opportunities = num_word_separators - hanging_opportunities;
+ 
+     // Reorder the items within the line (if required). Reordering is required if the line contains
+     // a mix of bidi levels (a mix of LTR and RTL text)
+@@ -2259,6 +2265,24 @@
+     }
+ }
+ 
++/// Returns the number of word separators on the line made up of `line_items`.
++///
++/// A line that ends inside a shaped cluster is reshaped, and a space that was not the first
++/// character of that cluster is then an atom of its own, which was not counted as the line was
++/// built.
++#[cold]
++fn count_word_separators<B: Brush>(layout: &Layout<B>, line_items: &[LineItemData]) -> u32 {
++    let mut count = 0;
++    for line_item in line_items {
++        for atom in line_item.slice(&layout.data).atoms_start() {
++            let continues_grapheme = line_item.split_off_by_l1 && atom.grapheme_continues_before();
++            let whitespace = atom.shaped_clusters()[0].whitespace();
++            count += u32::from(!continues_grapheme && is_word_separator(whitespace));
++        }
++    }
++    count
++}
++
+ /// Returns the advance of the whitespace hanging past the end of the line made up of `line_items`,
+ /// the index one past its logically last character that's eligible for justification (see
+ /// [`Justification::justification_end_char`]), and the number of justification opportunities

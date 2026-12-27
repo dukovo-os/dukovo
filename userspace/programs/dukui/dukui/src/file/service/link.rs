@@ -7,34 +7,20 @@ use std::fs::File;
 use std::io;
 use std::net::Shutdown;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use file_work::apps::{Ask, Beside, Line};
+use file_work::apps::{Ask, Line, Reply};
 use file_work::ask::{Answered, Asked, Hello, VERSION};
 pub(super) use file_work::wire::BESIDE_MAX;
 use file_work::wire::{Reader, send};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use super::{NotDone, unknown};
-
-/// `bytes` in a memory file that nobody changes any more.
-pub(in crate::file) fn sealed(bytes: &[u8]) -> io::Result<File> {
-    sysapi::memory::MemoryFile::sealed_with([bytes]).map(File::from)
-}
 
 /// The user this program runs as.
 pub(super) fn euid() -> Option<u32> {
     Some(sysapi::process::euid())
-}
-
-/// Whether the person may write to the file at `path`: by its rights, or since
-/// it is theirs, whatever those say. One that is not there may be.
-pub(super) fn is_theirs(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else { return true };
-    metadata.uid() == sysapi::process::euid() || sysapi::fs::access(path, libc::W_OK)
 }
 
 /// A question that docd was asked, until it answered.
@@ -63,10 +49,7 @@ impl Asking {
 
     /// What docd answers next, with the files whose descriptors came beside
     /// it.
-    pub(super) fn answer<R>(&mut self) -> Result<(R, Vec<File>), NotDone>
-    where
-        R: Beside + DeserializeOwned,
-    {
+    pub(super) fn answer(&mut self) -> Result<(Reply, Vec<File>), NotDone> {
         loop {
             while let Some(line) = self.reader.line()? {
                 if !self.greeted {
@@ -77,10 +60,14 @@ impl Asking {
                     self.greeted = true;
                     continue;
                 }
-                let answered: Answered<Line<R>> =
+                let answered: Answered<Line<Reply>> =
                     serde_json::from_slice(line).map_err(io::Error::from)?;
                 let Line::App(answer) = answered.answer;
-                let beside = self.reader.beside(answer.beside())?;
+                let count = match &answer {
+                    Reply::Handed(files) => files.descriptors(),
+                    Reply::Refused(_) | Reply::Ticket(_) => 0,
+                };
+                let beside = self.reader.beside(count)?;
                 return Ok((answer, beside.into_iter().map(File::from).collect()));
             }
             if !self.reader.receive(&self.link)? {

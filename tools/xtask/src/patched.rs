@@ -183,7 +183,6 @@ mod tests {
         let text = include_str!("../../../userspace/programs/patches/crates.toml");
         let crates = parse(text, PROGRAMS.dir).unwrap();
         for name in [
-            "krilla",
             "smithay",
             "vello_common",
             "vello_cpu",
@@ -191,6 +190,10 @@ mod tests {
             "resvg",
             "simplecss",
             "tiny-skia",
+            "fluent-syntax",
+            "parley",
+            "reedline",
+            "image-webp",
         ] {
             assert!(crates.iter().any(|krate| krate.name == name), "{name}");
         }
@@ -198,8 +201,9 @@ mod tests {
             assert_eq!(krate.sha256.len(), 64, "{}", krate.name);
             assert!(krate.sha256.bytes().all(|b| b.is_ascii_hexdigit()), "{}", krate.name);
             // Each is under a license the workspace's own allows.
-            let known = ["Apache-2.0 OR MIT", "MIT OR Apache-2.0", "MIT", "BSD-3-Clause"];
-            assert!(known.contains(&krate.license.as_str()), "{}", krate.name);
+            // The text is the crate's own, which `ob image` compares.
+            let allowed = ["Apache-2.0 OR MIT", "MIT OR Apache-2.0", "MIT", "BSD-3-Clause"];
+            assert!(allowed.contains(&krate.license.as_str()), "{}", krate.name);
         }
     }
 

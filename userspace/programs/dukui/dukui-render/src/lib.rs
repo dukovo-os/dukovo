@@ -29,7 +29,6 @@ macro_rules! measure {
     };
 }
 
-pub mod backdrop;
 pub mod color;
 pub mod compose;
 pub mod damage;
@@ -44,15 +43,12 @@ pub mod icon;
 pub mod image;
 pub mod kept;
 pub mod layer;
-pub mod live;
 #[cfg(feature = "measure")]
 pub mod measure;
 pub mod motion;
 pub mod painter;
-pub mod paper;
 pub mod picture;
 pub mod scene;
-pub mod sprite;
 pub mod stroke;
 pub mod tiles;
 pub mod tuning;

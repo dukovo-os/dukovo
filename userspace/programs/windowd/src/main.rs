@@ -106,8 +106,6 @@ mod socket;
 mod stamps;
 mod starts;
 mod stuck;
-mod tabs;
-mod tabs_protocol;
 mod taskbar_protocol;
 mod tearing;
 mod terminal;

@@ -20,7 +20,6 @@ use file_work::apps::Answer;
 use file_work::ask::{self, Answered, Asked, Hello, VERSION};
 use file_work::said::Group;
 use file_work::wire::{Reader, send};
-use file_work::write::{Mistake, NoSave, Saving};
 
 use super::link::line;
 use super::{Handed, Offered, Refused, Service, apps};
@@ -53,12 +52,6 @@ struct Known {
     chosen: Option<Choice>,
     /// How many choosers closed before the person was done.
     closed: usize,
-    /// How the files it hands over can be saved.
-    saves: Saving,
-    /// The texts that came to be written or checked.
-    texts: Vec<Vec<u8>>,
-    /// Why no text is written, if none is.
-    keeps: Option<NoSave>,
     ended: bool,
 }
 
@@ -95,18 +88,6 @@ impl StandIn {
         let path = self.folder.0.join(name);
         fs::write(&path, bytes).expect("a file");
         path
-    }
-
-    /// Has the files that it hands over be saved as `saves` says, and no text
-    /// written if it says why.
-    pub(crate) fn saves(&self, saves: Saving, keeps: Option<NoSave>) {
-        let mut known = self.shared.known();
-        (known.saves, known.keeps) = (saves, keeps);
-    }
-
-    /// The texts that came to be written or checked.
-    pub(crate) fn texts(&self) -> Vec<Vec<u8>> {
-        self.shared.known().texts.clone()
     }
 
     /// Where the app finds the person's file at `path` that they opened with
@@ -155,21 +136,17 @@ fn row(served: &Path, path: &Path, change: bool) -> (Handed, Option<File>) {
         change,
         copy: false,
         descriptor: file.is_some(),
-        owner: None,
-        saves: Saving::Freely,
     };
     (handed, file)
 }
 
-impl Shared {
-    /// What a program is told of files, each saved as the test says.
-    fn told(&self, rows: Vec<(Handed, Option<File>)>) -> Said {
-        let (mut rows, files): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-        rows.iter_mut().for_each(|row| row.saves = self.known().saves.clone());
-        let files = files.into_iter().flatten().collect();
-        (Answer::Handed(Group { rows, more: false }), files)
-    }
+fn told(rows: Vec<(Handed, Option<File>)>) -> Said {
+    let (rows, files): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let files = files.into_iter().flatten().collect();
+    (Answer::Handed(Group { rows, more: false }), files)
+}
 
+impl Shared {
     fn known(&self) -> MutexGuard<'_, Known> {
         self.known.lock().expect("no test panics as it holds this")
     }
@@ -185,7 +162,7 @@ impl Shared {
                 let made = |file: &&Offered| matches!(file, Offered::Made(_));
                 reader.beside(offer.files.iter().filter(made).count())?
             }
-            asks => reader.beside(asks.beside())?,
+            _ => Vec::new(),
         };
         self.known().asked.push(asks.clone());
         let (answer, files) = match asks {
@@ -202,20 +179,12 @@ impl Shared {
                     let served = PathBuf::from(served);
                     Ok(row(&served, &fs::canonicalize(&served)?, false))
                 };
-                self.told(files.into_iter().map(again).collect::<io::Result<_>>()?)
+                told(files.into_iter().map(again).collect::<io::Result<_>>()?)
             }
             apps::Ask::Choose(_) => match self.chosen(link)? {
                 Ok(files) => self.handed(&files, true)?,
                 Err(why) => (Answer::Refused(why), vec![]),
             },
-            apps::Ask::Write { file, .. } => (self.written(beside, Some(&file))?, vec![]),
-            apps::Ask::Unwrite { .. } => (self.written(beside, None)?, vec![]),
-            apps::Ask::Check(_) => {
-                self.keep_text(beside)?;
-                let words = "it has no such key".to_owned();
-                let mistake = Mistake { line: Some(3), column: None, words };
-                (Answer::Checked(vec![mistake]), vec![])
-            }
             other => panic!("asked {other:?}"),
         };
         let mut lines = line(&Hello { version: VERSION })?;
@@ -252,35 +221,10 @@ impl Shared {
         Ok(Answer::Ticket(ticket))
     }
 
-    /// Keeps the text that came, and gives it.
-    fn keep_text(&self, beside: Vec<OwnedFd>) -> io::Result<Vec<u8>> {
-        let mut text = Vec::new();
-        for file in beside {
-            assert!(sysapi::memory::is_sealed(file.as_fd()));
-            let mut file = File::from(file);
-            io::Seek::rewind(&mut file)?;
-            file.read_to_end(&mut text)?;
-        }
-        self.known().texts.push(text.clone());
-        Ok(text)
-    }
-
-    /// Writes the text that came as the `file`, unless it is to keep that.
-    fn written(&self, beside: Vec<OwnedFd>, file: Option<&str>) -> io::Result<Answer> {
-        let text = self.keep_text(beside)?;
-        if let Some(why) = self.known().keeps.clone() {
-            return Ok(Answer::NotWritten(why));
-        }
-        if let Some(file) = file {
-            fs::write(file, text)?;
-        }
-        Ok(Answer::Written(self.known().texts.len() as u64))
-    }
-
     /// The files at `paths`, in the program's hands.
     fn handed(&self, paths: &[PathBuf], change: bool) -> io::Result<Said> {
         let handed = |path: &PathBuf| Ok(row(&self.serves(path)?, path, change));
-        Ok(self.told(paths.iter().map(handed).collect::<io::Result<_>>()?))
+        Ok(told(paths.iter().map(handed).collect::<io::Result<_>>()?))
     }
 
     /// Where a program finds the file at `path` from now on.

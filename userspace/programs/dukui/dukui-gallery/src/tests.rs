@@ -5,13 +5,12 @@
 //! line, and a page keeping its state.
 
 use dukui::Idiom;
-use dukui::Standard;
 use dukui::access::Role;
 use dukui::style::Scheme;
 use dukui::testing::{Explore, TestApp, Variants};
 use dukui::widget::Direction;
 
-use super::window::{Gallery, app};
+use super::window::Gallery;
 use super::*;
 
 fn words(arguments: &[&str]) -> Start {
@@ -58,94 +57,12 @@ fn every_view_of_files_looks_as_pictured() {
 }
 
 #[test]
-fn a_scene_waits_under_its_cover_as_pictured() {
-    let mut app = TestApp::showing(Gallery::new(PageName::Numbers));
-    app.resize(800, 900);
-    app.click(Role::Button, "Rest");
-    assert!(app.find(Role::Button, "Walk on").has_focus());
-    app.snapshot("numbers-cover");
-    app.press("Enter");
-    app.expect(Role::Heading, "You are at the top");
-    app.click(Role::Button, "Rest");
-    app.press("Escape");
-    app.expect(Role::Heading, "You are at the top");
-}
-
-// ANCHOR: tabs
-#[test]
-fn another_gallery_opens_as_a_tab_and_moves_out() {
-    let mut app = TestApp::new(app(PageName::Bars));
-    app.click(Role::MenuItem, "Window");
-    app.click(Role::MenuItem, "New Tab");
-    assert_eq!(app.window(0).tabs(), [0, 1]);
-    app.window(1);
-    app.run_standard(Standard::MoveTabToNewWindow);
-    assert_eq!(app.window(1).tabs(), [1]);
-}
-// ANCHOR_END: tabs
-
-#[test]
 fn a_page_keeps_its_state() {
     let mut app = TestApp::showing(Gallery::new(PageName::Buttons));
     app.click(Role::Button, "Home");
     app.click(Role::ListItem, "Text");
     app.click(Role::ListItem, "Buttons");
     app.expect(Role::Label, "Pressed 1 times");
-}
-
-#[test]
-fn the_mistake_in_the_code_is_found_and_corrected() {
-    let mut app = TestApp::showing(Gallery::new(PageName::Code));
-    let code = |app: &mut TestApp| app.find(Role::TextField, "Source code").value();
-    app.click(Role::TextField, "Source code");
-    app.press("Ctrl+Home");
-    app.press("F8");
-    app.advance(std::time::Duration::from_secs(1));
-    app.click(Role::Button, "Change it to “laps”");
-    assert!(code(&mut app).contains("rest(laps);"));
-    app.advance(std::time::Duration::from_secs(1));
-    app.press("Ctrl+F");
-    app.type_text("greyhound");
-    app.expect(Role::Label, "1 of 1");
-    app.press("Escape");
-    app.type_text("whippet");
-    assert_eq!(code(&mut app).lines().next(), Some("// Counts the laps of a whippet."));
-}
-
-#[test]
-fn a_ball_that_no_paddle_meets_ends_the_game() {
-    let mut app = TestApp::showing(Gallery::new(PageName::Games));
-    let court =
-        |met: &str| format!("A court with a ball and a paddle. The paddle met the ball {met}.");
-    app.click(Role::CheckBox, "Play");
-    app.advance_frames(90);
-    app.expect(Role::Image, &court("1 time"));
-    app.advance_frames(400);
-    app.expect(Role::Image, &court("0 times"));
-    app.expect(Role::CheckBox, "Play");
-}
-
-#[test]
-fn a_card_goes_to_the_table_by_the_pointer_and_by_a_click() {
-    let mut app = TestApp::showing(Gallery::new(PageName::Games));
-    app.settle();
-    let place = |app: &mut TestApp, card: &str| app.find(Role::Button, card).place().unwrap();
-    let hand = place(&mut app, "Card 1");
-    app.click(Role::Button, "Card 1");
-    app.settle();
-    let table = place(&mut app, "Card 1");
-    assert!(table[1] < hand[1]);
-
-    let [x, y, ..] = place(&mut app, "Card 4").map(f64::from);
-    let up = f64::from(hand[1] - table[1]);
-    app.press_at((x + 20.0, y + 20.0));
-    app.drag_to((x + 20.0, y + 10.0));
-    app.drag_to((x + 20.0, y + 20.0 - up));
-    app.release_at((x + 20.0, y + 20.0 - up));
-    app.settle();
-    assert_eq!(place(&mut app, "Card 4")[1], table[1]);
-    assert_eq!(place(&mut app, "Card 5")[1], hand[1], "the others stay");
-    app.expect(Role::Label, "Points on the table: 500");
 }
 
 /// Does `what` on `page`, whose recording must play to its end in another

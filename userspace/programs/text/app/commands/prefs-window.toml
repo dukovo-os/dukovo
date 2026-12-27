@@ -1,8 +1,0 @@
-format = 1
-prefix = "prefs-window"
-owner = "component"
-uses = ["text-prefs"]
-
-[commands.put-back]
-flags = ["not-scriptable"]
-description = "Sets every choice as it is when the editor is new."

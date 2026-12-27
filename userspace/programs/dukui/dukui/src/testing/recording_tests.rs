@@ -422,20 +422,6 @@ fn windows_of_the_last_run_and_stored_models_are_as_they_were() {
 }
 
 #[test]
-fn what_another_program_wrote_in_a_stored_file_is_there_again() {
-    let mut app = TestApp::new(ledger());
-    app.run(DeskCommand::Add);
-    let mut kept = app.stored::<Ledger>();
-    kept.entries[0].what = "from a terminal".to_owned();
-    crate::stored::write(&app.data_folder(), &kept).unwrap();
-    app.go_and_come_back();
-    app.run(DeskCommand::Add);
-    kept = app.stored::<Ledger>();
-    assert_eq!((kept.entries.len(), &*kept.entries[0].what), (2, "from a terminal"));
-    assert_eq!(plays_as_it_was(app).stored::<Ledger>(), kept);
-}
-
-#[test]
 fn a_task_that_had_not_ended_starts_once_the_recording_has() {
     let mut app = TestApp::new(ledger());
     app.run(DeskCommand::Load { fails: false });

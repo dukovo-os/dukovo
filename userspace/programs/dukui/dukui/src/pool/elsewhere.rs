@@ -23,6 +23,6 @@ pub(super) fn allowed() -> Option<usize> {
     None
 }
 
-pub(crate) fn thread_cpu() -> Option<Duration> {
+pub(super) fn thread_cpu() -> Option<Duration> {
     None
 }

@@ -225,13 +225,6 @@ fn read_bytes(path: &Path, bytes: Vec<u8>, brief: bool) -> Result<Checked, Stop>
         return Err(Stop::Broken(format!("{shown}: its name: {err}")));
     }
     let over = read_over(path, &text, brief)?;
-    read_text(path, text, over, brief)
-}
-
-/// The service file at `path`, which says `text`, with its override `over`.
-fn read_text(path: &Path, text: String, over: Option<Over>, brief: bool) -> Result<Checked, Stop> {
-    let shown = path.display();
-    let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("");
     match service::from_toml_over(&text, over.as_ref().map(|over| &over.read)) {
         // What Spark checks against the service's own name too: that it
         // does not name itself, that certd names no certificates, that
@@ -433,50 +426,16 @@ fn notes(path: &Path) -> String {
     said
 }
 
-/// The longest text that `service check --input` takes: far more than a
-/// service file ever is.
-const INPUT_MAX: u64 = 20 << 20;
-
-/// `service check --input NAME`: says what is wrong with the text on the
-/// standard input as the file of the service NAME, for a program that has it
-/// checked before it is there. It is read by a process that has nothing but
-/// it ([`sysapi::alone`]), so neither an override nor Spark has a part.
-fn check_input(name: &str) -> Result<i32, Fail> {
-    service::check_name(name).map_err(|err| usage(format!("service check: {err}")))?;
-    let path = PathBuf::from(format!("{name}.toml"));
-    let mistakes = |text: &[u8]| {
-        let Ok(text) = String::from_utf8(text.to_vec()) else {
-            return vec![format!("{}: it is not UTF-8 text", path.display())];
-        };
-        match read_text(&path, text, None, true) {
-            Ok(_) => Vec::new(),
-            Err(Stop::Broken(report)) => vec![report],
-            Err(Stop::Failed(failed)) => vec![format!("{}: {}", path.display(), failed.message)],
-        }
-    };
-    sysapi::alone::check(INPUT_MAX, mistakes)
-        .map_err(|err| util::failed(&"the standard input", err))?;
-    Ok(0)
-}
-
 /// `service check [--brief] [NAME | FILE]...`: checks each file, or every
 /// one in [`DIR`]; says where each that does not read is wrong and how
 /// to mend it, or with `--brief` in one line, and for each that reads,
 /// what putting it to use would do; fails if one does not read.
 pub fn check(operands: &[String]) -> Result<i32, Fail> {
-    if let [option, name] = operands
-        && option == "--input"
-    {
-        return check_input(name);
-    }
     let mut brief = false;
     let mut files = Vec::new();
     for operand in operands {
         match operand.as_str() {
             "--brief" => brief = true,
-            "--input" => {
-                return Err(usage("Usage: service check --input NAME < FILE".into()));
-            }
             other if other.starts_with('-') => {
                 return Err(usage(format!("service check: unknown option `{other}'")));
             }

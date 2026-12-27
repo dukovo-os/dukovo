@@ -84,7 +84,6 @@ impl Windows {
             framed.screen == screen
                 && framed.desk == desk
                 && !framed.minimized
-                && !framed.behind
                 && !framed.full
                 && framed.parent.is_none()
         };

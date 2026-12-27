@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use app_build::{Context, Error, Result};
 
 use crate::machine::list::{self, Entry};
-use crate::machine::{Machine, Stop, Stream, ssh};
+use crate::machine::{Machine, Stop, Stream};
 
 /// How long a command has to end once Ctrl+C was pressed.
 const STOP_TIME: Duration = Duration::from_secs(10);
@@ -201,19 +201,6 @@ impl Machine for Here {
 
     fn interrupted(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
-    }
-
-    fn terminal(&self, words: &[String]) -> Result<i32> {
-        let Some((program, arguments)) = words.split_first() else { return Ok(0) };
-        // Held while the program runs, so that the terminal's Ctrl+C is the
-        // program's to take and does not end this one before it.
-        let _heard = ssh::ctrl_c();
-        let ended = Command::new(program)
-            .args(arguments)
-            .current_dir(&self.home)
-            .status()
-            .context(|| format!("running {program}"))?;
-        Ok(exit_code(ended))
     }
 
     fn read(&self, path: &str, most: u64) -> Result<Vec<u8>> {

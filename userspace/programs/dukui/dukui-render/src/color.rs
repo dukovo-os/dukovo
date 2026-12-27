@@ -13,8 +13,6 @@
 mod convert;
 mod text;
 
-use std::hash::{Hash, Hasher};
-
 use convert::{Space, Vec3};
 pub use text::ColorError;
 
@@ -74,18 +72,6 @@ pub struct Color {
     space: Space,
     channels: [f32; 3],
     alpha: f32,
-}
-
-/// So that a color can be part of a backdrop's key. Colors that are equal
-/// hash alike.
-impl Hash for Color {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        // Adding 0 makes one zero of the two there are.
-        let bits = |part: f32| (part + 0.0).to_bits();
-        self.space.hash(state);
-        self.channels.map(bits).hash(state);
-        bits(self.alpha).hash(state);
-    }
 }
 
 impl Color {
@@ -177,41 +163,6 @@ impl Color {
     pub fn srgb_channels(self) -> [f32; 3] {
         let [red, green, blue, _] = self.to_standard();
         [red, green, blue]
-    }
-
-    /// How far apart in lightness this color and `other` are to the eye:
-    /// WCAG 2.2's contrast ratio, from 1 for two that are alike to 21 for
-    /// black and white, whichever comes first. Words are read from 4.5 on,
-    /// large words and the parts of a picture that tell something from 3 on,
-    /// which a test can hold an app's own colors to:
-    ///
-    /// ```
-    /// use dukui_render::color::Color;
-    ///
-    /// let (grass, berry) = (Color::hex("#1F3B24"), Color::hex("#F06A5D"));
-    /// assert!(berry.contrast(grass) >= 3.0);
-    /// ```
-    ///
-    /// The opacity of neither counts: for a color that lets another through,
-    /// ask of the [`Color::mix`] that shows.
-    #[must_use]
-    pub fn contrast(self, other: Self) -> f64 {
-        let (one, other) = (self.brightness(), other.brightness());
-        (one.max(other) + 0.05) / (one.min(other) + 0.05)
-    }
-
-    /// WCAG 2.2's relative luminance, 0 for black to 1 for white.
-    fn brightness(self) -> f64 {
-        let linear = |channel: f32| {
-            let channel = f64::from(channel);
-            if channel <= 0.04045 {
-                channel / 12.92
-            } else {
-                libm::pow((channel + 0.055) / 1.055, 2.4)
-            }
-        };
-        let [red, green, blue] = self.srgb_channels().map(linear);
-        0.2126 * red + 0.7152 * green + 0.0722 * blue
     }
 
     /// The mix of two colors in Oklab, `t` of the way from `a` to `b`.
@@ -370,17 +321,6 @@ mod tests {
         );
         let [_, a, b] = lab(in_srgb);
         assert!(libm::hypot(a, b) < 0.03, "sRGB's midpoint is the gray the Oklab mix avoids");
-    }
-
-    #[test]
-    fn contrast_goes_from_one_to_twenty_one_and_leaves_opacity_out() {
-        let (black, white) = (Color::rgb8(0, 0, 0), Color::rgb8(255, 255, 255));
-        assert!((black.contrast(white) - 21.0).abs() < 1e-9);
-        assert_eq!(white.contrast(black), black.contrast(white));
-        assert_eq!(white.contrast(white.with_alpha(0.1)), 1.0);
-        // WCAG's own example of a gray that is just read on white.
-        let ratio = Color::rgb8(0x76, 0x76, 0x76).contrast(white);
-        assert!((ratio - 4.54).abs() < 0.01, "{ratio}");
     }
 
     #[test]

@@ -6,7 +6,6 @@ name = "dukui-render"
 description = "DukUI's pixels: the scene and its display lists, colors and their spaces, strokes, effects, pictures with their profiles, the glyph cache and the renderer that draws them in tiles on the CPU"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
@@ -61,8 +60,6 @@ fax = "0.2.7"
 # SVG pictures, drawn without text, fonts or the raster pictures an SVG
 # may embed.
 resvg = { version = "0.50.0", default-features = false }
-# A color in an app's own file is its text.
-serde = { version = "1.0.229", default-features = false, features = ["std"] }
 
 [features]
 # Counts what this crate does, for DukUI's measuring builds.

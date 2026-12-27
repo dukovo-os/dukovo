@@ -30,7 +30,6 @@ use serde_json::{Value, json};
 use crate::Env;
 use crate::check::{self, Weight};
 use crate::cli::{Command, Given, Group, flag};
-use crate::offers;
 use crate::outside;
 use crate::packages::{self, Part};
 use crate::publish::page;
@@ -226,19 +225,10 @@ pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
     let folder = work::app_folder(env)?;
     let mut read = check::of_project(&folder)?;
     stop_on_errors(env, &read.findings, purpose)?;
-    let unread = || Error::new("the project cannot be read");
-    let project = read.project.as_ref().ok_or_else(unread)?;
+    let Some(project) = &read.project else {
+        return Err(Error::new("the project cannot be read"));
+    };
     let built = build(env, project, profile)?;
-    // What the app offers goes into its manifest from a folder, which is
-    // brought up to date with the code before.
-    if purpose == For::Pack
-        && let (Some(program), Some(ready)) = (&built.program, &built.ready)
-        && offers::before_packing(env, project, program, ready)?
-    {
-        read = check::of_project(&folder)?;
-        stop_on_errors(env, &read.findings, purpose)?;
-    }
-    let project = read.project.as_ref().ok_or_else(unread)?;
     // A run is there to look at the app, and does not wait for this.
     let mut looked = check::Looked::default();
     if purpose == For::Pack {
@@ -337,11 +327,7 @@ fn make_folder(
         return Err(Error::new("the project cannot be read"));
     };
     let (found, before) = built.look(env, read)?;
-    let mut findings = [read.findings.clone(), found].concat();
-    if purpose == For::Run {
-        // It is written while the app runs.
-        findings.retain(|finding| !check::is_of_folder(finding));
-    }
+    let findings = [read.findings.clone(), found].concat();
     stop_on_errors(env, &findings, purpose)?;
     let new: Vec<_> = findings.iter().filter(|finding| !said.contains(finding)).cloned().collect();
     check::print(env, &new);

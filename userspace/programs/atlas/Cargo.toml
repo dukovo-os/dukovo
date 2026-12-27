@@ -41,9 +41,6 @@ sysapi = { path = "../sysapi" }
 # The question that uninstalls an app, which the Super menu asks too.
 uninstall = { path = "../uninstall" }
 
-[target.'cfg(target_os = "radix")'.dependencies]
-dukui-shared = { path = "../dukui/dukui-shared" }
-
 [dev-dependencies]
 # Windows driven without a window server, with golden pictures.
 dukui = { path = "../dukui/dukui", features = ["shell", "testing", "unstable-widget-api"] }

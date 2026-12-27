@@ -1,6 +1,0 @@
-// Settings.
-{
-  /* how wide */
-  "width": 80, // in columns
-  "colors": { "back": "#fff" }
-}

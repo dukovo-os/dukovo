@@ -29,7 +29,7 @@ pub(super) fn waits(_kind: FileType) -> bool {
     false
 }
 
-pub(crate) fn read_at(file: &File, part: &mut [u8], at: u64) -> io::Result<usize> {
+pub(super) fn read_at(file: &File, part: &mut [u8], at: u64) -> io::Result<usize> {
     file.seek_read(part, at)
 }
 
@@ -43,10 +43,6 @@ pub(super) fn write_all_at(file: &File, mut part: &[u8], mut at: u64) -> io::Res
         at += written as u64;
     }
     Ok(())
-}
-
-pub(super) fn path_of(_file: &File) -> io::Result<PathBuf> {
-    Err(io::ErrorKind::Unsupported.into())
 }
 
 pub(super) fn path_from(bytes: Vec<u8>) -> Option<PathBuf> {

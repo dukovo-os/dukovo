@@ -264,9 +264,6 @@ fn whole(
 }
 
 #[cfg(test)]
-mod known;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 

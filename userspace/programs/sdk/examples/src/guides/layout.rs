@@ -4,7 +4,6 @@
 //! The recipe window of the guide to layout.
 
 use dukui::access::Role;
-use dukui::layout::Room;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
@@ -118,14 +117,6 @@ impl Component for Now {
 }
 // ANCHOR_END: adaptive
 
-// ANCHOR: tiles
-/// The side of a tile where `columns` of them fill the room.
-fn side(room: Room, columns: u32) -> f64 {
-    let scale = room.scale();
-    (room.width() / f64::from(columns) * scale).floor() / scale
-}
-// ANCHOR_END: tiles
-
 // ANCHOR: text
 fn styles<C: 'static>() -> Element<C> {
     col![
@@ -185,10 +176,4 @@ fn text_picture() -> App {
 fn the_recipe_shows_for_how_many_it_is() {
     let mut app = TestApp::showing(recipe());
     app.expect(Role::Label, "For 4 people");
-}
-
-#[test]
-fn tiles_are_whole_pixels_wide_and_fit_the_room() {
-    assert_eq!(side(Room::new(Size::new(100.0, 80.0)), 3), 33.0);
-    assert_eq!(side(Room::new(Size::new(120.0, 80.0)), 3), 40.0);
 }

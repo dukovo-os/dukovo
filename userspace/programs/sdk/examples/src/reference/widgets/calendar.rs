@@ -7,7 +7,6 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
-use crate::reference::roles;
 use crate::shown;
 
 struct Agenda {
@@ -55,10 +54,4 @@ fn calendar_picture() -> App {
 fn the_screen_reader_finds_the_month() {
     let mut app = TestApp::showing(Agenda::default());
     app.expect(Role::Grid, "June 2026");
-}
-
-#[test]
-fn a_month_is_read_as_a_grid() {
-    let mut app = TestApp::new(calendar_picture());
-    roles::hold(&mut app, &[("calendar", Role::Grid, "June 2026")]);
 }

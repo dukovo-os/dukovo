@@ -79,6 +79,12 @@ protocols, and whoever answers may not be who one thinks.
 - NFS servers that take only ports below 1024 turn the person away: the
   server cannot have such a port. An administrator's `nfs mount`
   reaches them, and the message says so.
+- `/processes/mounts` lists what is in the tree, and so neither `/network` nor
+  `/phones`. A program that has to know which drive a file is on, as one that
+  moves it does, asks `file_work::mounts`, which has both.
+- A share, and a phone's storage, looks like a folder and is all that somebody
+  gave. Atlas, docd and authd rename, move and delete none of them, and put
+  nothing beside them, as with the system's own places (ADR 1235).
 - What the person's own programs do with the folder is theirs to do: a
   program of theirs can read what they are connected to, as it can their
   home.

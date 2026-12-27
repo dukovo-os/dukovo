@@ -6,7 +6,6 @@ name = "dukui-tool"
 description = "dukui, the developer's command: `dukui new` writes a first app, `dukui run` builds it for Dukovo, bundles it and opens it"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true

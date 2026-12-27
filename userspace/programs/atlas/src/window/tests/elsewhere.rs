@@ -56,13 +56,3 @@ fn an_open_window_has_the_first_view_again_when_the_views_are_forgotten_elsewher
     app.press("a");
     assert_eq!(app.focused().map(|row| row.text()).as_deref(), Some("anna.txt"));
 }
-
-#[test]
-#[should_panic(expected = "window.merge-all-windows does not run: nothing here handles it")]
-fn two_windows_of_atlas_are_no_tabs_of_one_frame() {
-    let home = home();
-    let mut app = atlas(&home, "documents");
-    app.press("ctrl+n");
-    assert_eq!(app.windows(), 2);
-    app.run_standard(dukui::Standard::MergeAllWindows);
-}

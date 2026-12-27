@@ -199,12 +199,10 @@ impl Atlas {
         ]
         .spacing(Space::Related)
         .align(Align::Center);
-        let Some(why) = why else {
-            return names.min_height(ROW).padding(Inset::default().horizontal(8.0));
-        };
+        let Some(why) = why else { return names.min_height(ROW).padding(Inset::of(0.0, 8.0)) };
         // The reason has the width of the whole row, close under its names.
         let under = row![row![].width(Length::Fixed(ICON)), red(why, TextStyle::caption())]
             .spacing(Space::Related);
-        col![names, under].spacing(Space::Tight).padding(Inset::vertical(6.0).horizontal(8.0))
+        col![names, under].spacing(Space::Tight).padding(Inset::of(6.0, 8.0))
     }
 }

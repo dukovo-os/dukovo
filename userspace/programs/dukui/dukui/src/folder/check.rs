@@ -34,12 +34,11 @@ const RESERVED: &str = include_str!("../../../interface/reserved.toml");
 /// What the process's environment says to the check.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Environment {
-    /// `DUKUI_BLESS=1`, or `DUKUI_COMMANDS=write`, which writes these files
-    /// alone and no golden image: write the file from the code.
+    /// `DUKUI_BLESS=1`: write the file from the code.
     pub bless: bool,
     /// `CI` is set (to anything but `false`, `0` or nothing): a missing
     /// file fails as a different one does, instead of being written.
-    /// `bless` still writes it.
+    /// `DUKUI_BLESS=1` still writes it.
     pub ci: bool,
 }
 
@@ -48,8 +47,7 @@ impl Environment {
     #[must_use]
     pub fn of_process() -> Environment {
         Environment {
-            bless: std::env::var_os("DUKUI_BLESS").is_some_and(|value| value == "1")
-                || std::env::var_os("DUKUI_COMMANDS").is_some_and(|value| value == "write"),
+            bless: std::env::var_os("DUKUI_BLESS").is_some_and(|value| value == "1"),
             ci: std::env::var_os("CI").is_some_and(|value| {
                 !["", "0", "false"].contains(&value.to_string_lossy().as_ref())
             }),
@@ -66,37 +64,10 @@ impl Environment {
 /// `CI`, was written by a newer DukUI, names a prefix DukUI keeps, or
 /// when the group's owner leaves something undeclared or lacks a Fluent
 /// message.
-///
-/// A group that is `of_a_test` ([`is_of_a_test`]) is no part of the app, so
-/// its file is not missed and none is written. One that is there is checked.
-pub fn check_group(manifest_dir: &str, group: &GroupSchema, of_a_test: bool) {
-    let folder = Path::new(manifest_dir);
-    let environment = Environment::of_process();
-    let checked = if of_a_test && !file_of(folder, group).exists() {
-        verify_group(folder, group)
-    } else {
-        verify(folder, group, environment)
-    };
-    if let Err(report) = checked {
+pub fn check_group(manifest_dir: &str, group: &GroupSchema) {
+    if let Err(report) = verify(Path::new(manifest_dir), group, Environment::of_process()) {
         panic!("{report}");
     }
-}
-
-/// Whether a group derived in `module` is a test's own: in a module for
-/// tests by its name, `tests` or one that ends in `_tests`, or in a crate
-/// of the folder `tests`, for which alone Cargo names a folder `for_tests`
-/// as it builds it.
-#[must_use]
-pub fn is_of_a_test(module: &str, for_tests: Option<&str>) -> bool {
-    let is_for_tests = |name: &str| {
-        name == "test" || name == "tests" || name.ends_with("_test") || name.ends_with("_tests")
-    };
-    for_tests.is_some() || module.split("::").any(is_for_tests)
-}
-
-/// Where the file of `group` is.
-fn file_of(manifest_dir: &Path, group: &GroupSchema) -> PathBuf {
-    manifest_dir.join(FOLDER).join(format!("{}.toml", group.prefix))
 }
 
 fn verify(
@@ -104,8 +75,9 @@ fn verify(
     group: &GroupSchema,
     environment: Environment,
 ) -> Result<(), String> {
+    refuse_reserved(&group.prefix)?;
     let folder = manifest_dir.join(FOLDER);
-    let path = file_of(manifest_dir, group);
+    let path = folder.join(format!("{}.toml", group.prefix));
     let name = format!("{FOLDER}/{}.toml", group.prefix);
     let existing = match fs::read_to_string(&path) {
         Ok(text) => Some(text),
@@ -115,23 +87,6 @@ fn verify(
     if let Some(text) = &existing {
         refuse_newer_format(&name, text)?;
     }
-    verify_group(manifest_dir, group)?;
-    let expected = render(group, &other_files(&folder, &path));
-    match existing {
-        Some(text) if text == expected => Ok(()),
-        None if !environment.ci => write(&folder, &path, &name, &expected),
-        _ if environment.bless => write(&folder, &path, &name, &expected),
-        Some(text) => Err(difference(&name, &text, &expected)),
-        None => Err(format!(
-            "{name} is missing, and a missing file is not written when CI is set.\n{}",
-            difference(&name, "", &expected)
-        )),
-    }
-}
-
-/// Checks what is to say of `group` without its file.
-fn verify_group(manifest_dir: &Path, group: &GroupSchema) -> Result<(), String> {
-    refuse_reserved(&group.prefix)?;
     let mut problems: Vec<String> = group
         .undeclared
         .iter()
@@ -147,7 +102,20 @@ fn verify_group(manifest_dir: &Path, group: &GroupSchema) -> Result<(), String> 
     problems.extend(shared_names(group));
     problems.extend(key_problems(group));
     problems.extend(fluent_problems(manifest_dir, group));
-    if problems.is_empty() { Ok(()) } else { Err(problems.join("\n")) }
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    let expected = render(group, &other_files(&folder, &path));
+    match existing {
+        Some(text) if text == expected => Ok(()),
+        None if !environment.ci => write(&folder, &path, &name, &expected),
+        _ if environment.bless => write(&folder, &path, &name, &expected),
+        Some(text) => Err(difference(&name, &text, &expected)),
+        None => Err(format!(
+            "{name} is missing, and a missing file is not written when CI is set.\n{}",
+            difference(&name, "", &expected)
+        )),
+    }
 }
 
 /// A command and a query, or a query and a prompt, of one name: a client
@@ -303,10 +271,7 @@ fn difference(name: &str, file: &str, code: &str) -> String {
             j += 1;
         }
     }
-    report.push_str(
-        "Run `dukovo test` to write the file from the code, or `DUKUI_BLESS=1 cargo test` where \
-         there is no `dukovo`.",
-    );
+    report.push_str("Run `DUKUI_BLESS=1 cargo test` to write the file from the code.");
     report
 }
 
@@ -521,7 +486,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{Environment, check_group, is_of_a_test, verify, verify_group};
+    use super::{Environment, verify};
     use crate::folder::write::tests::{NOTE_FILE, arg, command, note_group};
     use crate::folder::{Bind, CommandSchema, GroupSchema, PromptSchema, TypeRef};
 
@@ -572,27 +537,6 @@ mod tests {
             // The folder is in the temporary directory, so a failure to remove it is harmless.
             fs::remove_dir_all(&self.0).ok();
         }
-    }
-
-    #[test]
-    fn a_group_of_a_test_leaves_no_file_and_is_checked_all_the_same() {
-        let dir = Scratch::new("of-a-test").with_messages();
-        let folder = dir.path().to_str().expect("the path is text");
-        check_group(folder, &note_group(), true);
-        assert!(!dir.path().join("commands").exists());
-        let kept = GroupSchema { prefix: "media".into(), ..note_group() };
-        assert!(verify_group(dir.path(), &kept).is_err(), "its prefix is DukUI's");
-        dir.put("commands/note.toml", "format = 1\nprefix = \"note\"\n");
-        let stale = std::panic::catch_unwind(|| check_group(folder, &note_group(), true));
-        assert!(stale.is_err(), "a file that is there is held to the code");
-    }
-
-    #[test]
-    fn a_group_is_a_test_s_by_its_module_or_by_the_folder_tests() {
-        assert!(is_of_a_test("suits::app::tests::pages", None));
-        assert!(is_of_a_test("dukui::host::guard_tests", None));
-        assert!(is_of_a_test("counter", Some("/target/tmp")));
-        assert!(!is_of_a_test("contests::latest", None));
     }
 
     #[test]

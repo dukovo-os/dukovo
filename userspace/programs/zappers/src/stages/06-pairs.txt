@@ -1,0 +1,8 @@
+Pairs
+P........P
+DDDDDDDDDD
+.KKKKKKKK.
+
+swoop plain 00 09 10 11 12 13 14
+fall mirror 15 16 17 18 19 21 22
+arch plain 23 24 25 26 27 28

@@ -10,7 +10,6 @@
 
 use std::sync::Arc;
 
-use super::stored::Instead;
 use super::{EditBy, Queued, Runtime};
 use crate::chain::Chain;
 use crate::command::AnyCommand;
@@ -22,7 +21,7 @@ use crate::recording::kept::{Own, Unfit};
 use crate::recording::past::{CHECKED, Past};
 use crate::recording::play::{GoesOn, Misfit, Player};
 use crate::rng::Rng;
-use crate::system::{WindowTraits, time_settings};
+use crate::system::time_settings;
 use crate::task::tasks::Outcome;
 use crate::{DateTime, Origin, log};
 
@@ -234,7 +233,6 @@ impl Runtime {
         self.edit_asks.clear();
         self.scroll_asks.clear();
         self.menu_asks.clear();
-        self.picture_asks.clear();
         self.announcements.clear();
         self.bars.clear();
         self.feedback.clear();
@@ -302,24 +300,15 @@ impl Runtime {
                 let root = self.root_of(*window)?;
                 self.set_hidden(root, *hidden);
             }
-            Input::Class { window, size, idiom, full_screen } => {
+            Input::Class { window, size, idiom } => {
                 let root = self.root_of(*window)?;
-                let (size, idiom, full_screen) = (*size, *idiom, *full_screen);
-                let traits = WindowTraits { class: size, idiom, full_screen };
-                self.set_window_traits(root, traits);
+                self.set_window_class(root, *size, *idiom);
             }
             Input::Use(window) => {
                 let root = self.root_of(*window)?;
                 self.window_used(root);
             }
             Input::EndRun => self.end_run(),
-            Input::Stored { model, holds } => {
-                if let (Address::Model(model), Ok(table)) =
-                    (self.found(model, None)?, holds.parse())
-                {
-                    self.take_stored(model, Instead::Recorded(table));
-                }
-            }
             Input::Picked(window) => {
                 let root = self.root_of(*window)?;
                 self.emoji_asks.retain(|(window, _)| *window != root);

@@ -95,8 +95,6 @@ struct LinkWidget {
     shown: Shown,
     touch: Touch,
     text: Option<Arc<Laid>>,
-    /// How far under the link's top edge its words begin.
-    top: f64,
 }
 
 impl LinkWidget {
@@ -108,7 +106,6 @@ impl LinkWidget {
             shown: Shown { available: true, reason: None },
             touch: Touch::default(),
             text: None,
-            top: 0.0,
         };
         widget.read(env);
         widget
@@ -152,14 +149,8 @@ impl AnyWidget for LinkWidget {
         let available = room.max.width.is_finite().then_some(room.max.width);
         let laid = cx.line(&self.words, &TextStyle::body(), available);
         let width = laid.size().width;
-        let size = room.fit(Size::new(width, height));
-        self.top = ((size.height - laid.size().height) / 2.0).round();
         self.text = Some(laid);
-        size
-    }
-
-    fn baseline(&self) -> Option<f64> {
-        self.text.as_ref().map(|laid| self.top + laid.first_baseline())
+        room.fit(Size::new(width, height))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
@@ -168,7 +159,7 @@ impl AnyWidget for LinkWidget {
         let is_pointed_at = self.is_pointed_at();
         let color = cx.ink(if is_pointed_at { Token::LinkHover } else { Token::Link });
         let x = from_start(bounds, cx.direction(), 0.0, size.width);
-        let top = bounds.top() + self.top;
+        let top = bounds.top() + ((bounds.height() - size.height) / 2.0).round();
         painter.opacity(if self.shown.available { 1.0 } else { 0.6 }, |painter| {
             laid.paint(painter, Point::new(x, top), color, Antialias::Gray);
             if is_pointed_at {

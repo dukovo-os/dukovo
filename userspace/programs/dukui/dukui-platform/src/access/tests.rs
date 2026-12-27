@@ -120,7 +120,6 @@ fn every_role_of_version_2_has_its_accesskit_role() {
         (Kit::Tooltip, Role::Tooltip),
         (Kit::Canvas, Role::Canvas),
         (Kit::EmbeddedObject, Role::GpuView),
-        (Kit::Splitter, Role::Separator),
         (Kit::Marquee, Role::Unknown),
     ];
     for (kit, role) in roles {

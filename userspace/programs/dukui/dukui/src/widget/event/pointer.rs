@@ -11,12 +11,9 @@
 
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-
 use dukui_platform::Modifiers;
 
 use crate::layout::{Point, Size, Vector};
-use crate::window_tree::env::Direction;
 
 /// Tells which pointer an event is about: each finger on a touch screen is its own, from the touch
 /// to the lift.
@@ -34,7 +31,7 @@ impl PointerId {
 }
 
 /// Names the kind of device a pointer is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PointerKind {
     /// A mouse.
@@ -48,7 +45,7 @@ pub enum PointerKind {
 }
 
 /// Says what a pointer did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PointerPhase {
     /// It came onto the window.
@@ -70,7 +67,7 @@ pub enum PointerPhase {
 }
 
 /// Names a button of a mouse, a touchpad or a pen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PointerButton {
     /// The primary button, usually the left; a touch or a pen's tip.
@@ -284,8 +281,6 @@ pub struct PointerEvent {
     scroll: Option<ScrollDelta>,
     coalesced: Vec<PointerSample>,
     predicted: Vec<PointerSample>,
-    size: Size,
-    direction: Direction,
 }
 
 impl PointerEvent {
@@ -320,8 +315,6 @@ impl PointerEvent {
             scroll: None,
             coalesced: Vec::new(),
             predicted: Vec::new(),
-            size: Size::default(),
-            direction: Direction::default(),
         }
     }
 
@@ -462,20 +455,6 @@ impl PointerEvent {
         self.position
     }
 
-    /// The size of the widget that gets the event, such as a canvas: its
-    /// `position` is from `(0, 0)` to this while the pointer is over it.
-    #[must_use]
-    pub fn size(&self) -> Size {
-        self.size
-    }
-
-    /// Which way the text around that widget runs, for one whose places
-    /// begin at the right in a right-to-left language.
-    #[must_use]
-    pub fn direction(&self) -> Direction {
-        self.direction
-    }
-
     /// The button that went down or up, for [`PointerPhase::Down`] and
     /// [`PointerPhase::Up`] of a button.
     #[must_use]
@@ -593,39 +572,15 @@ impl PointerEvent {
         &self.predicted
     }
 
-    /// The same event with the pointer at `position`, and its samples as far
-    /// from there as they were.
+    /// The same event with the pointer at `position`.
     pub(crate) fn at(mut self, position: Point) -> PointerEvent {
-        let before = std::mem::replace(&mut self.position, position);
-        for sample in self.samples_mut() {
-            sample.position = position + (sample.position - before);
-        }
-        self
-    }
-
-    /// Says that it is for a widget of `size`, whose text runs in `direction`.
-    pub(crate) fn is_for(&mut self, size: Size, direction: Direction) {
-        (self.size, self.direction) = (size, direction);
-    }
-
-    fn samples_mut(&mut self) -> impl Iterator<Item = &mut PointerSample> {
-        self.coalesced.iter_mut().chain(&mut self.predicted)
-    }
-
-    /// The same event at `time`, for a test whose clock is another.
-    #[cfg(feature = "testing")]
-    pub(crate) fn stamped(mut self, time: Duration) -> PointerEvent {
-        let time = u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
-        let before = std::mem::replace(&mut self.time, time);
-        for sample in self.samples_mut() {
-            sample.time = sample.time.wrapping_sub(before).wrapping_add(time);
-        }
+        self.position = position;
         self
     }
 }
 
 /// Where in a scroll the fingers are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScrollPhase {
     /// The fingers touched down and began to move.
@@ -740,12 +695,6 @@ impl ScrollDelta {
     pub(crate) fn at(mut self, position: Point) -> ScrollDelta {
         self.position = position;
         self
-    }
-
-    /// The same scroll at `time`, for a test whose clock is another.
-    #[cfg(feature = "testing")]
-    pub(crate) fn stamped(self, time: Duration) -> ScrollDelta {
-        ScrollDelta { time, ..self }
     }
 }
 
@@ -915,22 +864,6 @@ mod tests {
         assert_eq!(event.position(), Point::new(1.0, 1.0));
         assert_eq!(event.phase(), PointerPhase::Down);
         assert_eq!(event.time(), 3_000);
-    }
-
-    #[test]
-    fn the_samples_of_an_event_are_where_the_widget_has_it() {
-        let sample = |x, y| PointerSample::new(Point::new(x, y), 3_000);
-        let event = PointerEvent::builder(
-            PointerKind::Mouse,
-            PointerPhase::Move,
-            Point::new(50.0, 40.0),
-            Duration::from_micros(3_000),
-        );
-        let event = event
-            .with_samples(vec![sample(48.0, 41.0), sample(50.0, 40.0)], vec![sample(53.0, 38.0)]);
-        let event = event.at(Point::new(10.0, 5.0));
-        assert_eq!(event.coalesced(), [sample(8.0, 6.0), sample(10.0, 5.0)]);
-        assert_eq!(event.predicted(), [sample(13.0, 3.0)]);
     }
 
     #[test]

@@ -7,8 +7,8 @@
 use dukui::prelude::*;
 
 use crate::pages::{
-    bars, buttons, choices, containers, display, drawing, fields, files, games, lists, numbers,
-    sliders, source, text, welcome,
+    bars, buttons, choices, containers, display, drawing, fields, files, lists, sliders, text,
+    welcome,
 };
 
 /// The pages, in the sidebar's order.
@@ -18,36 +18,30 @@ pub enum PageName {
     Buttons,
     Text,
     Fields,
-    Code,
     Choices,
     Sliders,
     Display,
-    Numbers,
     Lists,
     Files,
     Containers,
     Bars,
     Drawing,
-    Games,
 }
 
 impl PageName {
-    pub const ALL: [PageName; 15] = [
+    pub const ALL: [PageName; 12] = [
         PageName::Welcome,
         PageName::Buttons,
         PageName::Text,
         PageName::Fields,
-        PageName::Code,
         PageName::Choices,
         PageName::Sliders,
         PageName::Display,
-        PageName::Numbers,
         PageName::Lists,
         PageName::Files,
         PageName::Containers,
         PageName::Bars,
         PageName::Drawing,
-        PageName::Games,
     ];
 
     /// The name `--page` takes.
@@ -57,17 +51,14 @@ impl PageName {
             PageName::Buttons => "buttons",
             PageName::Text => "text",
             PageName::Fields => "fields",
-            PageName::Code => "code",
             PageName::Choices => "choices",
             PageName::Sliders => "sliders",
             PageName::Display => "display",
-            PageName::Numbers => "numbers",
             PageName::Lists => "lists",
             PageName::Files => "files",
             PageName::Containers => "containers",
             PageName::Bars => "bars",
             PageName::Drawing => "drawing",
-            PageName::Games => "games",
         }
     }
 
@@ -77,17 +68,14 @@ impl PageName {
             PageName::Buttons => "input-mouse",
             PageName::Text => "font-x-generic",
             PageName::Fields => "edit-rename",
-            PageName::Code => "text-x-c++src",
             PageName::Choices => "dialog-question",
             PageName::Sliders => "preferences-system",
             PageName::Display => "image-x-generic",
-            PageName::Numbers => "office-calendar",
             PageName::Lists => "view-list-details",
             PageName::Files => "folder",
             PageName::Containers => "preview-pane",
             PageName::Bars => "views",
             PageName::Drawing => "paint",
-            PageName::Games => "input-gaming",
         }
     }
 
@@ -101,17 +89,14 @@ impl PageName {
             PageName::Buttons => t!("page-name-buttons"),
             PageName::Text => t!("page-name-text"),
             PageName::Fields => t!("page-name-fields"),
-            PageName::Code => t!("page-name-code"),
             PageName::Choices => t!("page-name-choices"),
             PageName::Sliders => t!("page-name-sliders"),
             PageName::Display => t!("page-name-display"),
-            PageName::Numbers => t!("page-name-numbers"),
             PageName::Lists => t!("page-name-lists"),
             PageName::Files => t!("page-name-files"),
             PageName::Containers => t!("page-name-containers"),
             PageName::Bars => t!("page-name-bars"),
             PageName::Drawing => t!("page-name-drawing"),
-            PageName::Games => t!("page-name-games"),
         }
     }
 }
@@ -129,29 +114,22 @@ pub struct Gallery {
     buttons: Part<buttons::Buttons>,
     text: Part<text::Text>,
     fields: Part<fields::Fields>,
-    source: Part<source::Source>,
     choices: Part<choices::Choices>,
     sliders: Part<sliders::Sliders>,
     display: Part<display::Display>,
-    numbers: Part<numbers::Numbers>,
     lists: Part<lists::Lists>,
     files: Part<files::Files>,
     containers: Part<containers::Containers>,
     bars: Part<bars::Bars>,
     drawing: Part<drawing::Drawing>,
-    games: Part<games::Games>,
 }
 
 /// The gallery, opened at `page` in a window as wide as a page beside the
-/// pages' names needs with text at twice its size. Each window after the
-/// first is a tab, so that two pages are looked at in turn.
-// ANCHOR: app
+/// pages' names needs with text at twice its size.
 pub fn app(page: PageName) -> App {
-    App::new("org.dukovo.DukuiGallery").window(move || {
-        Window::new(Gallery::new(page)).size(1040.0, 680.0).tabbing(Tabbing::Preferred)
-    })
+    App::new("org.dukovo.DukuiGallery")
+        .window(move || Window::new(Gallery::new(page)).size(1040.0, 680.0))
 }
-// ANCHOR_END: app
 
 impl Gallery {
     pub fn new(page: PageName) -> Gallery {
@@ -161,17 +139,14 @@ impl Gallery {
             buttons: Part::new(buttons::Buttons::default()),
             text: Part::new(text::Text::default()),
             fields: Part::new(fields::Fields::default()),
-            source: Part::new(source::Source::default()),
             choices: Part::new(choices::Choices::default()),
             sliders: Part::new(sliders::Sliders::default()),
             display: Part::new(display::Display::default()),
-            numbers: Part::new(numbers::Numbers::default()),
             lists: Part::new(lists::Lists::default()),
             files: Part::new(files::Files::default()),
             containers: Part::new(containers::Containers::default()),
             bars: Part::new(bars::Bars::default()),
             drawing: Part::new(drawing::Drawing::default()),
-            games: Part::new(games::Games::default()),
         }
     }
 
@@ -181,17 +156,14 @@ impl Gallery {
             PageName::Buttons => part!(self.buttons).into(),
             PageName::Text => part!(self.text).into(),
             PageName::Fields => part!(self.fields).into(),
-            PageName::Code => part!(self.source).into(),
             PageName::Choices => part!(self.choices).into(),
             PageName::Sliders => part!(self.sliders).into(),
             PageName::Display => part!(self.display).into(),
-            PageName::Numbers => part!(self.numbers).into(),
             PageName::Lists => part!(self.lists).into(),
             PageName::Files => part!(self.files).into(),
             PageName::Containers => part!(self.containers).into(),
             PageName::Bars => part!(self.bars).into(),
             PageName::Drawing => part!(self.drawing).into(),
-            PageName::Games => part!(self.games).into(),
         }
     }
 }
@@ -208,9 +180,9 @@ impl Component for Gallery {
             GalleryCommand::Go,
             [
                 item(PageName::Welcome),
-                section(t!("section-controls"), &PageName::ALL[1..7]),
-                section(t!("section-content"), &PageName::ALL[7..12]),
-                section(t!("section-more"), &PageName::ALL[12..]),
+                section(t!("section-controls"), &PageName::ALL[1..6]),
+                section(t!("section-content"), &PageName::ALL[6..10]),
+                section(t!("section-more"), &PageName::ALL[10..]),
             ],
         );
         let body = col![text(self.page.title()).heading(), self.shown()].padding(Space::Margin);

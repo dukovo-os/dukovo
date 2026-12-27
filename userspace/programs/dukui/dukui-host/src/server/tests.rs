@@ -590,25 +590,6 @@ fn a_press_brings_a_window_forward_and_one_kept_above_stays_in_front() {
     assert_eq!((rig.0.stack(), rig.0.keys), (vec![first, second], Some(first)));
 }
 
-/// A window that ignores its first click knows by this order which press
-/// that is.
-#[test]
-fn a_window_brought_forward_has_the_keyboard_before_it_hears_of_the_press() {
-    let mut rig = Rig::dressed();
-    let first = rig.window();
-    rig.window();
-    let corner = rig.0.corner(first);
-    rig.told();
-    rig.click((corner.0 + 12, corner.1 + 70));
-    let told = rig.told();
-    let keys =
-        told.iter().position(|event| *event == Event::Focus { window: first, focused: true });
-    let press = told.iter().position(|event| {
-        matches!(event, Event::Pointer(PointerEvent { kind: PointerKind::Button { .. }, .. }))
-    });
-    assert!(keys.is_some() && press.is_some() && keys < press, "{told:?}");
-}
-
 #[test]
 fn a_window_nobody_asked_for_opens_behind_and_takes_no_keys() {
     let mut rig = Rig::dressed();
@@ -656,37 +637,6 @@ fn keys_and_typed_text_go_to_the_window_with_the_keyboard_alone() {
     assert!(!configured(&told, window).unwrap().1.active);
     rig.0.input(Input::Key(key));
     assert_eq!(rig.told(), [], "the picture has no keyboard");
-}
-
-#[test]
-fn a_key_tells_what_it_prints_before_its_press_and_once() {
-    let mut rig = Rig::dressed();
-    rig.window();
-    let mut told = |code: u32, typed: &str, modifiers: Modifiers| {
-        rig.told();
-        rig.0.input(Input::Key(KeyEvent {
-            window: WindowId(0),
-            key: dukui_platform::Key::Character(typed.into()),
-            code,
-            text: None,
-            latin: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-            time: Duration::ZERO,
-        }));
-        match rig.told().swap_remove(0) {
-            Event::KeyPrints(prints) => prints.into_iter().collect::<Vec<_>>(),
-            _ => Vec::new(),
-        }
-    };
-    let (none, shift) = (Modifiers::default(), Modifiers { shift: true, ..Modifiers::default() });
-    assert_eq!(told(30, "a", none), [], "as on a US keyboard");
-    assert_eq!(told(17, "Z", shift), [(17, 'z')]);
-    assert_eq!(told(17, "z", none), []);
-    assert_eq!(told(3, "2", shift), [], "a sign typed with Shift is not what the key is");
-    assert_eq!(told(3, "é", none), [(3, 'é'), (17, 'z')]);
-    assert_eq!(told(79, "1", none), [], "the number pad's keys are named");
 }
 
 #[test]

@@ -27,15 +27,6 @@ impl HandedOver {
     }
 }
 
-/// A launch that waits, of which there is none.
-pub(crate) struct Waiting(Infallible);
-
-impl HandedOver {
-    pub(crate) fn taken_and_waits(self) -> Waiting {
-        match self.never {}
-    }
-}
-
 impl Serving {
     pub(crate) fn wake_with(&self, _waker: Waker) {
         match self.0 {}

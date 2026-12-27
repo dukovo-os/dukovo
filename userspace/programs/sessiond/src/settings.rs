@@ -294,8 +294,6 @@ fn set<T>(setting: &mut T, value: T) -> bool {
 }
 
 #[cfg(test)]
-mod known;
-#[cfg(test)]
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 

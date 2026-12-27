@@ -40,13 +40,10 @@ pub struct Viewing {
     /// Whether what they are shown with is.
     #[setting(shortcut = "Shift+F9")]
     pub panel: bool,
-    /// Whether what a game's frame drew again is marked in the picture.
-    #[setting()]
-    pub redrawn: bool,
 }
 
 impl Default for Viewing {
     fn default() -> Viewing {
-        Viewing { view: View::default(), list: true, panel: true, redrawn: false }
+        Viewing { view: View::default(), list: true, panel: true }
     }
 }

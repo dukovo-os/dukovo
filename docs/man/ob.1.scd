@@ -333,9 +333,7 @@ _target/userspace/_).
 	El Torito starts under either firmware, and which carries the same
 	release in its _release_ directory, on a disc labelled
 	*DUKOVO_LIVE* (ADR 0433). *dukovo-boot*(7) lists what the image
-	contains. The programs that test the system are not among it, and
-	_/system/tests_ is empty (ADR 1361), but with *--lab* and
-	*--disk-check*; *run* and *test boot* have them.
+	contains.
 
 	Both start Dukovo's boot manager under UEFI, which *ob* builds from
 	_boot/_ (ADR 0960), and GRUB 2.12 under a BIOS, which *ob* builds
@@ -777,11 +775,8 @@ _target/userspace/_).
 	file of a card that asks the person), *desktop-json* (the desktop's
 	settings file, read and changed one key at a time), *launchers* (the
 	apps in the desktop's menus, as bundles name them and as
-	*bundled*(8) lists them), *own-launcher* (a person's own launcher,
-	as its file and as the command it starts), *rubble-wall* (a wall
-	of the game Rubble Rebound, as people send each other),
-	*text-checks* (the Text editor's checks and tidying of a file) and
-	*text-schema* (a JSON Schema held against a file).
+	*bundled*(8) lists them) and *own-launcher* (a person's own launcher,
+	as its file and as the command it starts).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads
@@ -3528,17 +3523,12 @@ _recipe.toml_
 	packing does not check for their libraries (ADR 0900); and
 	*runs_with*, _your-access_ (the default, as command-line tools run)
 	or _sandbox_, for commands that run in the bundle's sandbox with what
-	its permissions give; its
+	its permissions give, as the desktop's games do (ADR 0950); its
 	*short_name* and *arguments_reach_data*, as *manifest.json*(5) has
 	them; and *[bundle.actions]*, with the *description*, *kinds* and
 	*client* that _bundle.toml_ has (see *app*), for an app whose
 	_commands_ and _skills_ folders give the *actions* of its manifest
-	(ADR 1044). A bundle made from an app's project in this repository
-	names the project's folder with *app* and says only its *id*, its
-	*name*, its command and what it *links*: the rest comes from the
-	project, as *dukovo pack* takes it (ADR 1320), and the project's
-	_Cargo.toml_ may name no path, no git address and no crate that only
-	this repository has.
+	(ADR 1044).
 
 _patches/\*.patch_
 	Changes to the source, applied in name order with *patch -p1*. Each

@@ -260,8 +260,7 @@ impl Component for NotesWindow {
                     || text(t!("note-pick-one")).caption().center().into_element(),
                     editor,
                 ),
-            ]
-            .min_width(220.0),
+            ],
         ];
         col![self.menus(open), panes.height(Length::Fill)]
             .window_title(open.map(|note| t!("note-window-title", title = title_of(note))))

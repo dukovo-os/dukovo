@@ -1,8 +1,0 @@
-# What Dukovo shows and asks about the game (bundle.toml(5)).
-id = "org.example.comet"
-name = "Comet"
-icon = "icon.svg"
-sdk = "1.0"
-
-# A game needs no permission: showing its own window is every app's.
-[permissions]

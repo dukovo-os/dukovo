@@ -8,7 +8,6 @@ use smithay::desktop::Window;
 
 use super::Does;
 use super::lines::named_app;
-use crate::manager;
 use crate::screen_picture;
 use crate::settings::Choice as Kept;
 use crate::shell::Shell;
@@ -99,12 +98,6 @@ pub fn act(shell: &mut Shell, window: &Window, does: Does) {
             shell.windows.move_to_desk(window, &screen, desk);
             shell.pass_on();
         }
-        Does::MoveOut => {
-            shell.move_tab_out(window, None);
-            shell.focus(Some(window));
-        }
-        Does::CloseTab => manager::close(shell, window),
-        Does::CloseOthers => shell.close_other_tabs(window),
         Does::Move | Does::Size | Does::Close => {}
     }
     shell.changed.windows = true;

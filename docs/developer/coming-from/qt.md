@@ -32,8 +32,6 @@ Written for Qt 6.12, with QML and Qt Quick Controls.
 | `Timer` | `every`, `at` in `subscriptions` | Declared from state, not started |
 | `Settings`, `QSettings` | `#[derive(Stored, Settings)]` | A typed struct, saved as TOML |
 | `FileDialog`, `QFile` | `FileRef`, `cx.choose_file(..)` | The answer comes back as a command |
-| `QSaveFile`, your own File menu | `App::documents`, `Document` | A window, a menu and saving for each file |
-| `QPrinter`, `QPdfWriter` | `cx.print(..)`, `pdf::write` | A view prints as it is, or your own pages |
 | `qsTr`, Qt Linguist | Fluent files, `t!` | Messages have IDs, not source text |
 | `Accessible.name` | `.accessible_name(..)` | A button is named by its command |
 | QML hot reloading | `#[dukui::preview]`, `dukovo preview` | Builds again as you save |

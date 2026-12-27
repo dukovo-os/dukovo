@@ -26,7 +26,7 @@ use dukui_tokens::Token;
 use reading::tree::{Node, State, Tree};
 
 use super::TestApp;
-use crate::controls::look::LEAST_CONTRAST;
+use crate::controls::look::{LEAST_CONTRAST, contrast};
 use crate::host::WindowHost;
 use crate::inspector::check::{Culprit, Finding, Rule, called, is_control, named};
 use crate::inspector::read::as_read;
@@ -590,7 +590,7 @@ impl Looks {
             .into_iter()
             .map(|(pair, count)| {
                 let [ink, ground] = pair.map(|pixel| self.over(pixel));
-                (Look { ink, ground, ratio: ink.contrast(ground) }, count)
+                (Look { ink, ground, ratio: contrast(ink, ground) }, count)
             })
             .collect();
         looks.sort_by(|(one, _), (other, _)| one.ratio.total_cmp(&other.ratio));
@@ -650,7 +650,7 @@ fn nearest(ink: Color, ground: Color, least: f64) -> Option<Color> {
     let towards = |end: Color| {
         #[expect(clippy::cast_precision_loss, reason = "a small whole number")]
         let mixed = |step: u32| rounded(Color::mix(ink, end, step as f32 / STEPS as f32));
-        let enough = |step: &u32| mixed(*step).contrast(ground) >= least;
+        let enough = |step: &u32| contrast(mixed(*step), ground) >= least;
         // Toward black or white the contrast can fall before it grows, so
         // every step is looked at.
         (0..=STEPS).find(enough).map(mixed)

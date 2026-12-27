@@ -8,7 +8,6 @@ use dukui::prelude::*;
 use dukui::testing::TestApp;
 use dukui::{CommandBar, IntoBarEntries};
 
-use crate::reference::roles;
 use crate::shown;
 
 #[derive(Default)]
@@ -114,15 +113,4 @@ fn the_bars_report_and_act() {
     app.expect(Role::Label, "No unread mail");
     app.click(Role::Button, "Try again");
     app.expect_none(Role::Button, "Try again");
-}
-
-#[test]
-fn the_bars_are_read_as_what_they_are() {
-    let mut app = TestApp::new(command_bar_picture());
-    let elements = [
-        ("command_bar!", Role::Toolbar, ""),
-        ("info_bar", Role::Status, "The mail server cannot be reached."),
-        ("status_bar!", Role::StatusBar, ""),
-    ];
-    roles::hold(&mut app, &elements);
 }

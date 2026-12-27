@@ -7,7 +7,6 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
-use crate::reference::roles;
 use crate::shown;
 
 #[derive(Default)]
@@ -53,10 +52,4 @@ fn pane_picture() -> App {
 fn both_panes_show() {
     let mut app = TestApp::showing(Mail);
     app.expect(Role::Label, "Inbox");
-}
-
-#[test]
-fn the_line_between_panes_is_read() {
-    let mut app = TestApp::new(split_picture());
-    roles::hold(&mut app, &[("split!", Role::Separator, "Resize panes")]);
 }

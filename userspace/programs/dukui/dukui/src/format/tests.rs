@@ -113,22 +113,6 @@ fn a_clock_reads_the_same_in_a_language_that_does_not_translate_it() {
 }
 
 #[test]
-fn a_clock_is_one_piece_from_the_left_in_a_text_from_the_right() {
-    for seconds in [251, 3600 + 251] {
-        let shown = duration(Duration::from_secs(seconds), DurationStyle::Clock).in_english();
-        let mut depth = 0;
-        for (at, letter) in shown.char_indices() {
-            match letter {
-                '\u{2068}' => depth += 1,
-                '\u{2069}' => depth -= 1,
-                _ => assert!(depth > 0, "{shown:?} has {letter:?} at {at} outside the marks"),
-            }
-        }
-        assert_eq!(depth, 0, "{shown:?}");
-    }
-}
-
-#[test]
 fn a_translation_may_change_the_clock_s_separator() {
     let mut catalog = Catalog::new();
     catalog.add("fi", "dukui-duration-clock-minutes = { $minutes }.{ $seconds }\n");

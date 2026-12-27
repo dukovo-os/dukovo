@@ -138,9 +138,6 @@ fn check_server(server: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod known;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -114,47 +114,6 @@ fn labelled<C>(label: Text) -> Element<C> {
     text(label).into_element().modified(|modifiers| modifiers.labels_next = true)
 }
 
-/// A row of a form for what is no control: `shown` with `label` in the
-/// form's column of labels, as for words that say what can't be chosen.
-///
-/// ```
-/// # use dukui::prelude::*;
-/// # fn view(size: Text) -> Element<()> {
-/// form![labeled(Text::verbatim("Size"), text(size))]
-/// # }
-/// ```
-#[track_caller]
-pub fn labeled<C>(label: Text, shown: impl IntoElement<C>) -> Element<C> {
-    let kind = FormKind { parts: vec![Part::Label, Part::Control] };
-    let children = vec![text(label).into_element(), shown.into_element()];
-    Element::new(Kind::Widget(Rc::new(kind)), children, false)
-}
-
-/// A row of a form with two controls: `control`, with its label in the
-/// form's column as any other has, and `beside` next to it, as a field has
-/// a button that fills it. The label is `control`'s; `beside` says its own.
-///
-/// ```
-/// # use dukui::prelude::*;
-/// # fn view(number: Element<()>, any: Element<()>) -> Element<()> {
-/// form![form_row(number, any)]
-/// # }
-/// ```
-#[track_caller]
-pub fn form_row<C>(control: impl IntoElement<C>, beside: impl IntoElement<C>) -> Element<C> {
-    let control = control.into_element();
-    let label = match &control.node.kind {
-        Kind::Widget(kind) => label_of(&control.node, &**kind),
-        _ => None,
-    };
-    let both: Element<C> = crate::row![control, beside.into_element()].into_element();
-    let (parts, children) = match label {
-        Some(label) => (vec![Part::Label, Part::Control], vec![labelled(label), both]),
-        None => (vec![Part::Alone], vec![both]),
-    };
-    Element::new(Kind::Widget(Rc::new(FormKind { parts })), children, false)
-}
-
 /// A form of `items`, as `form![..]` makes it.
 #[doc(hidden)]
 #[track_caller]

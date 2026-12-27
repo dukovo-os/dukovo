@@ -69,9 +69,6 @@ pub(crate) struct FrameKind {
     /// The path of the default button from the frame's own children, where
     /// the focus lands when the dialog has no text field.
     pub(crate) default: Option<Vec<usize>>,
-    /// Whether the content has the frame's whole surface and leaves its own
-    /// room, as one of panes side by side does.
-    pub(crate) to_edges: bool,
 }
 
 /// The frame around `content`, which lays itself out.
@@ -146,11 +143,6 @@ impl AnyWidget for Frame {
         if let Some(width) = self.kind.width {
             return lay_out_over(cx, room, width);
         }
-        if self.kind.to_edges {
-            let content = cx.measure(0, room);
-            cx.place(0, Point::new(0.0, 0.0), content);
-            return content;
-        }
         let inner = Constraints::loose(Size::new(
             (room.max.width - 2.0 * SIDE).max(0.0),
             (room.max.height - TOP - BOTTOM).max(0.0),
@@ -173,10 +165,6 @@ impl AnyWidget for Frame {
         let light = cx.scheme() == Scheme::Light;
         painter.clip(&bounds, |painter| {
             painter.fill(&RoundedRect::new(tall, radius), cx.color(Token::Background));
-            if self.kind.to_edges {
-                let sheet = RoundedRect::new(tall, radius);
-                painter.clip(&sheet, |painter| cx.paint_children(painter));
-            }
             if high {
                 let edge = RoundedRect::new(tall.inset(1.0), radius);
                 painter.stroke(&edge, cx.color(Token::Text), &StrokeStyle::new(2.0));
@@ -204,9 +192,7 @@ impl AnyWidget for Frame {
             Size::new(GRIP.0, GRIP.1),
         );
         painter.fill(&RoundedRect::new(grip, GRIP.1 / 2.0), cx.color(Token::Border));
-        if !self.kind.to_edges {
-            cx.paint_children(painter);
-        }
+        cx.paint_children(painter);
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {

@@ -75,12 +75,10 @@ fn a_clock_is_drawn_again_when_the_window_server_tells_of_other_formats() {
     let mut app = TestApp::showing(Clock);
     app.expect(Role::Label, "21:41");
     app.expect(Role::Label, "12/9/26");
-    app.expect(Role::Label, "Week from 2026-12-06");
-    app.set_languages(&["en-US"], "en-US-u-hc-h12-fw-mon");
+    app.expect(Role::Label, "Week from 2026-12-07");
+    app.set_languages(&["en-US"], "en-US-u-hc-h12-fw-sun");
     app.expect(Role::Label, "9:41\u{202f}PM");
-    app.expect(Role::Label, "Week from 2026-12-07");
-    app.set_languages(&["de-DE"], "");
-    app.expect(Role::Label, "Week from 2026-12-07");
+    app.expect(Role::Label, "Week from 2026-12-06");
     app.set_languages(&["en-US"], "en-US-u-hc-h23-fw-sun-x-ymd");
     app.expect(Role::Label, "21:41");
     app.expect(Role::Label, "2026-12-09");

@@ -10,8 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use heck::{ToKebabCase, ToShoutySnakeCase};
-use proc_macro2::{Span, TokenStream};
-use quote::quote;
+use proc_macro2::Span;
 use serde::Deserialize;
 use syn::spanned::Spanned;
 
@@ -32,31 +31,6 @@ pub(crate) struct Context {
     pub messages: Result<Messages, String>,
     /// The library's name, when the crate's root calls `dukui::library!`.
     pub library: Option<String>,
-}
-
-/// What a derive makes of a type whose words may be missing. The code is
-/// there without them, so that the compiler tells of the words alone and
-/// not of everything that needs the type's traits besides.
-#[derive(Debug)]
-pub(crate) struct Derived {
-    pub code: TokenStream,
-    /// What is wrong with its words, all of it.
-    pub faults: Vec<syn::Error>,
-}
-
-impl Derived {
-    /// The code with its faults as the compiler tells them.
-    pub fn told(self) -> TokenStream {
-        let Derived { code, faults } = self;
-        let faults = faults.iter().map(syn::Error::to_compile_error);
-        quote!(#code #(#faults)*)
-    }
-
-    /// The code, or the first fault.
-    #[cfg(test)]
-    pub fn whole(self) -> syn::Result<TokenStream> {
-        self.faults.into_iter().next().map_or(Ok(self.code), Err)
-    }
 }
 
 impl Context {
@@ -447,7 +421,7 @@ mod tests {
 
     #[test]
     fn the_icon_index_parses_and_names_the_set() {
-        assert_eq!(icon_names().len(), 198);
+        assert_eq!(icon_names().len(), 193);
         assert!(icon_names().contains("go-previous"));
         assert!(icon_names().iter().all(|name| is_kebab(name) || name.contains('+')));
     }

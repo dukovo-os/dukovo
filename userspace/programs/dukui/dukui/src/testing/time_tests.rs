@@ -13,7 +13,7 @@ use crate::access::Role;
 use crate::element::{Element, IntoElement};
 use crate::system;
 use crate::time::TimeZone;
-use crate::{Attributes, Commands, Component, Cx, Text, button, col, meter, text};
+use crate::{Attributes, Commands, Component, Cx, Text, button, col, text};
 
 #[derive(Clone, Debug, PartialEq)]
 enum DayCommand {
@@ -138,37 +138,6 @@ fn an_idle_window_asks_to_be_woken_at_the_end_of_the_persons_day() {
     app.advance(wake);
     app.expect(Role::Label, "Today 2026-12-13");
     assert_eq!(app.engine_mut().host.wake_in(), Duration::from_hours(24));
-}
-
-/// A power that lasts eight seconds.
-struct Shield;
-
-impl Component for Shield {
-    type Command = DayCommand;
-
-    fn view(&self) -> Element<DayCommand> {
-        meter(1.0, 0.0..=1.0)
-            .runs_out(Duration::from_secs(8))
-            .accessible_name(Text::verbatim("Shield"))
-            .into_element()
-    }
-
-    fn run(&mut self, _: DayCommand, _: &mut Cx<Shield>) {}
-}
-
-#[test]
-fn a_hidden_window_is_woken_once_a_second_for_what_moves_in_it() {
-    let mut app = TestApp::showing(Shield);
-    assert_eq!(app.find(Role::Meter, "Shield").value(), "8 seconds left");
-    app.advance(Duration::from_millis(10));
-    assert!(app.engine_mut().host.wake_in() < Duration::from_millis(100));
-    app.window(0).hide();
-    app.advance(Duration::from_millis(20));
-    let wake = app.engine_mut().host.wake_in();
-    assert!(wake > Duration::from_millis(900) && wake <= Duration::from_secs(1), "{wake:?}");
-    app.advance(Duration::from_secs(3));
-    app.window(0).show();
-    assert_eq!(app.find(Role::Meter, "Shield").value(), "5 seconds left");
 }
 
 #[test]

@@ -28,14 +28,12 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dukui_platform::Waker;
 
 use super::animation::Redraw;
-use super::{
-    Animation, Drawer, Frames, Header, Image, ImageError, ImageSource, Limits, Source, probe,
-};
+use super::{Animation, Frames, Header, Image, ImageError, ImageSource, Limits, Source, probe};
 use crate::Priority;
 use crate::log;
 use crate::pool::{self, JobId};
@@ -136,7 +134,6 @@ pub(crate) enum Lookup {
 enum Key {
     Asset(Arc<str>),
     Loaded(String),
-    Drawn(String),
 }
 
 /// A piece of work: the header alone, the picture within a box, or the
@@ -187,9 +184,6 @@ struct Reply {
     image: Option<Result<Image, Failure>>,
     frames: Option<Frames>,
 }
-
-/// What a job does to answer.
-type Work = Box<dyn FnOnce() -> Answer + Send>;
 
 /// A picture's file read on a pool thread.
 pub(crate) type Reader = Box<dyn FnOnce() -> Result<Vec<u8>, Failure> + Send>;
@@ -255,9 +249,6 @@ pub(crate) struct Pictures {
     sender: mpsc::Sender<(Want, Answer)>,
     /// Wakes the window's loop when a picture arrives.
     waker: RefCell<Option<Waker>>,
-    /// For a view that no window shows, which is drawn once: until when a
-    /// picture is read and decoded by the lookup that asks for it.
-    at_once: Option<Instant>,
 }
 
 impl std::fmt::Debug for Pictures {
@@ -271,21 +262,7 @@ impl Pictures {
     pub(crate) fn new(bundle: Option<PathBuf>, budget: usize) -> Pictures {
         let (sender, answers) = mpsc::channel();
         let state = State { budget, ..State::default() };
-        Pictures {
-            bundle,
-            state: RefCell::new(state),
-            answers,
-            sender,
-            waker: RefCell::new(None),
-            at_once: None,
-        }
-    }
-
-    /// The same for a view that is drawn once, on a thread that may wait:
-    /// every picture is there at the lookup that asks for it, until `until`.
-    /// From then on none is read, and a placeholder stands for each.
-    pub(crate) fn at_once(self, until: Instant) -> Pictures {
-        Pictures { at_once: Some(until), ..self }
+        Pictures { bundle, state: RefCell::new(state), answers, sender, waker: RefCell::new(None) }
     }
 
     /// The same pictures with nothing read yet, whose files are others now.
@@ -335,17 +312,10 @@ impl Pictures {
         serial: u64,
     ) -> Option<Result<Header, Failure>> {
         let key = key(source)?;
-        if let Source::Drawn(picture) = source.source() {
-            let (width, height) = picture.size();
-            return Some(Ok(Header::still(width, height)));
-        }
         if let Some(header) = self.state.borrow_mut().remember(&key, serial) {
             return Some(header);
         }
-        let want = Want { key: key.clone(), within: None, frames: false };
-        if self.request(source, want, serial, Nearness::Near) {
-            return self.state.borrow_mut().remember(&key, serial);
-        }
+        self.request(source, Want { key, within: None, frames: false }, serial, Nearness::Near);
         None
     }
 
@@ -407,10 +377,7 @@ impl Pictures {
                 (None, _) => None,
             }
         };
-        let want = Want { key, within: Some(within), frames: false };
-        if self.request(source, want, serial, nearness) {
-            return self.image(source, within, serial, nearness);
-        }
+        self.request(source, Want { key, within: Some(within), frames: false }, serial, nearness);
         Lookup::Waiting(found)
     }
 
@@ -431,9 +398,7 @@ impl Pictures {
         if let Some((frames, _)) = self.state.borrow_mut().frames.remove(&want) {
             return Some(frames);
         }
-        if self.request(source, want.clone(), serial, nearness) {
-            return self.state.borrow_mut().frames.remove(&want).map(|(frames, _)| frames);
-        }
+        self.request(source, want, serial, nearness);
         None
     }
 
@@ -684,9 +649,8 @@ impl Pictures {
     }
 
     /// Queues `want` for `serial`, or adds `serial` to it, raising it to
-    /// `nearness`. Returns whether the answer is there already, as it is
-    /// where pictures are read at once.
-    fn request(&self, source: &ImageSource, want: Want, serial: u64, nearness: Nearness) -> bool {
+    /// `nearness`.
+    fn request(&self, source: &ImageSource, want: Want, serial: u64, nearness: Nearness) {
         let priority = nearness.priority();
         let mut state = self.state.borrow_mut();
         // A header read before need not be probed again.
@@ -702,31 +666,15 @@ impl Pictures {
             {
                 pending.priority = priority;
             }
-            return false;
+            return;
         }
-        let (within, animated) = (want.within, want.frames);
-        let read =
-            |read: Reader| -> Work { Box::new(move || decode(read, within, animated, known)) };
-        let work = match source.source() {
-            Source::Held(_) => return false,
-            Source::Asset(name) => read(asset_reader(self.bundle.clone(), Arc::clone(name))),
-            Source::Loaded(load) => read(load.reader()),
-            Source::Drawn(picture) => {
-                let ((width, height), draw) = (picture.size(), picture.drawer());
-                Box::new(move || drawn(Header::still(width, height), within, draw))
-            }
+        let read = match source.source() {
+            Source::Held(_) => return,
+            Source::Asset(name) => asset_reader(self.bundle.clone(), Arc::clone(name)),
+            Source::Loaded(load) => load.reader(),
         };
-        if let Some(until) = self.at_once {
-            if Instant::now() >= until {
-                return false;
-            }
-            // The channel lives as long as these pictures, so it takes it.
-            let _ = self.sender.send((want, work()));
-            drop(state);
-            self.arrived();
-            return true;
-        }
-        let (sender, waker) = (self.sender.clone(), self.waker.borrow().clone());
+        let (sender, waker, within, animated) =
+            (self.sender.clone(), self.waker.borrow().clone(), want.within, want.frames);
         let answer_for = want.clone();
         let stage = Arc::new(AtomicU8::new(QUEUED));
         let started = Arc::clone(&stage);
@@ -736,7 +684,7 @@ impl Pictures {
             if start.is_err() {
                 return;
             }
-            let answer = work();
+            let answer = decode(read, within, animated, known);
             // An app that ended meanwhile has no one to hear it.
             let _ = sender.send((answer_for, answer));
             if let Some(waker) = waker {
@@ -745,7 +693,6 @@ impl Pictures {
         };
         let job = pool::pools().cpu.push(priority, (), false, Box::new(job));
         state.pending.insert(want, Pending { job, priority, serials: vec![serial], stage });
-        false
     }
 }
 
@@ -860,23 +807,11 @@ fn key(source: &ImageSource) -> Option<Key> {
         Source::Held(_) => None,
         Source::Asset(name) => Some(Key::Asset(Arc::clone(name))),
         Source::Loaded(load) => Some(Key::Loaded(load.key().to_owned())),
-        Source::Drawn(draw) => Some(Key::Drawn(draw.key().to_owned())),
     }
 }
 
 fn shown(entry: &Entry) -> Shown {
     Shown { image: entry.image.clone(), _lease: Rc::clone(&entry.lease) }
-}
-
-/// Draws a picture that no file holds, for a job.
-fn drawn(header: Header, within: Option<(u16, u16)>, draw: Drawer) -> Answer {
-    let image = within.map(|(width, height)| {
-        let (width, height) = header.size_within(width, height);
-        let image = draw(width, height);
-        image.prepare();
-        Ok(image)
-    });
-    Ok(Reply { header, image, frames: None })
 }
 
 /// Reads and decodes a picture on a pool thread: its header, unless it is

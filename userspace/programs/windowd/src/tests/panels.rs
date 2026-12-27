@@ -23,7 +23,6 @@ mod seen;
 mod spoken;
 mod swiped;
 mod switched;
-mod tabs;
 mod thumbnails;
 mod wheel;
 mod work_area;

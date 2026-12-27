@@ -11,10 +11,6 @@
 //! ([`crate::toolchain::make`]). It starts Rust's own, which is beside it,
 //! with the crates the app takes and with the arguments as they were typed.
 //!
-//! `cargo add` of a crate that Dukovo changes writes the version it changes
-//! where none is asked for. Cargo alone would write the newest there is,
-//! which may be one that a build for Dukovo cannot take.
-//!
 //! Rust's Cargo is told that this one is Cargo, so what it starts, as
 //! `cargo clippy` does a program of its own, comes back here for the crates.
 
@@ -50,26 +46,6 @@ const TAKES_NONE: [&str; 11] = [
 /// Cargo's options before a subcommand that have a word behind them.
 const WITH_A_WORD: [&str; 5] = ["--color", "--config", "--manifest-path", "-C", "-Z"];
 
-/// The options of `cargo add` that have a word behind them, besides those.
-const OF_ADD_WITH_A_WORD: [&str; 14] = [
-    "-F",
-    "-p",
-    "--branch",
-    "--features",
-    "--git",
-    "--lockfile-path",
-    "--package",
-    "--path",
-    "--registry",
-    "--rename",
-    "--rev",
-    "--tag",
-    "--target",
-    "--target-dir",
-];
-/// The options that say where a crate that is added is from.
-const FROM_ELSEWHERE: [&str; 3] = ["--git", "--path", "--registry"];
-
 /// Whether `program`, the name this program was started by, is Cargo's.
 #[must_use]
 pub fn is_cargo(program: &OsStr) -> bool {
@@ -97,46 +73,16 @@ fn command(me: &Path, arguments: &[OsString]) -> Command {
         cargo
     };
     let mut cmd = cargo();
-    if std::env::var_os(GIVEN).is_some() || !takes_crates(arguments) {
-        cmd.args(arguments);
-        return cmd;
+    if std::env::var_os(GIVEN).is_none() && takes_crates(arguments) {
+        cmd.args(patches::configs(&crates(me, arguments, &cargo)));
     }
-    let toolchain = me.parent().and_then(Path::parent).unwrap_or(Path::new(""));
-    // What is wrong with the SDK is said by `dukovo`, and the app may need
-    // nothing of it.
-    let Ok(kit) = package_of(toolchain).and_then(|package| Kit::open(&package)) else {
-        cmd.args(arguments);
-        return cmd;
-    };
-    cmd.args(patches::configs(&crates(&kit, arguments, &cargo)));
-    cmd.args(with_versions(arguments, &kit.changed()));
+    cmd.args(arguments);
     cmd
-}
-
-/// `arguments` with the version of each crate of `changed` that they have
-/// Cargo add and name no version of.
-fn with_versions(arguments: &[OsString], changed: &[Patch]) -> Vec<OsString> {
-    let from_elsewhere = of_cargo(arguments).filter_map(|word| word.to_str()).any(|word| {
-        let option = word.split_once('=').map_or(word, |(option, _)| option);
-        FROM_ELSEWHERE.contains(&option)
-    });
-    if from_elsewhere || subcommand(arguments).is_none_or(|word| word != "add") {
-        return arguments.to_vec();
-    }
-    let mut is_value = false;
-    let mut version = |word: &OsString| {
-        let with_a_word = WITH_A_WORD.iter().chain(&OF_ADD_WITH_A_WORD);
-        let was_value =
-            std::mem::replace(&mut is_value, with_a_word.into_iter().any(|option| word == option));
-        let name = word.to_str().filter(|_| !was_value)?;
-        patches::best(changed, name).map(|version| OsString::from(format!("{name}@{version}")))
-    };
-    arguments.iter().map(|word| version(word).unwrap_or_else(|| word.clone())).collect()
 }
 
 /// The SDK's crates for the workspace at hand; none where there is no
 /// workspace, which Cargo says itself.
-fn crates(kit: &Kit, arguments: &[OsString], cargo: &dyn Fn() -> Command) -> Vec<Patch> {
+fn crates(me: &Path, arguments: &[OsString], cargo: &dyn Fn() -> Command) -> Vec<Patch> {
     let cargo = |subcommand: &str| {
         let mut cmd = cargo();
         cmd.arg(subcommand);
@@ -148,34 +94,28 @@ fn crates(kit: &Kit, arguments: &[OsString], cargo: &dyn Fn() -> Command) -> Vec
         }
         cmd
     };
-    let Ok(workspace) = Workspace::of(cargo("metadata")) else {
+    let toolchain = me.parent().and_then(Path::parent).unwrap_or(Path::new(""));
+    let kit = package_of(toolchain).and_then(|package| Kit::open(&package));
+    let (Ok(kit), Ok(workspace)) = (kit, Workspace::of(cargo("metadata"))) else {
         return Vec::new();
     };
     let settles = !has(arguments, "--locked") && !has(arguments, "--frozen");
-    given::given(kit, &workspace.folder, settles, cargo)
+    given::given(&kit, &workspace.folder, settles, cargo)
 }
 
 /// Whether Cargo looks for the crates of an app when it is given
 /// `arguments`.
 fn takes_crates(arguments: &[OsString]) -> bool {
-    subcommand(arguments).is_some_and(|word| {
-        let takes_none = TAKES_NONE.iter().any(|subcommand| word == subcommand);
-        !takes_none && !has(arguments, "--no-deps")
-    })
-}
-
-/// The subcommand that `arguments` name: the first that is neither an option
-/// nor the word behind one.
-fn subcommand(arguments: &[OsString]) -> Option<&OsString> {
     let mut words = arguments.iter();
     while let Some(word) = words.next() {
         if WITH_A_WORD.iter().any(|option| word == option) {
             words.next();
         } else if !word.to_string_lossy().starts_with('-') {
-            return Some(word);
+            let takes_none = TAKES_NONE.iter().any(|subcommand| word == subcommand);
+            return !takes_none && !has(arguments, "--no-deps");
         }
     }
-    None
+    false
 }
 
 /// Those of `arguments` that are Cargo's, and not of a program it runs.
@@ -260,29 +200,6 @@ mod tests {
             "metadata --no-deps --format-version 1",
         ] {
             assert!(!takes_crates(&words(line)), "{line}");
-        }
-    }
-
-    #[test]
-    fn a_crate_that_dukovo_changes_is_added_at_its_version() {
-        let patch = |name: &str, version: &str| Patch {
-            name: name.to_string(),
-            version: version.to_string(),
-            dir: None,
-        };
-        let changed = [patch("tokio", "1.54.1"), patch("nix", "0.30.1"), patch("nix", "0.31.3")];
-        for (line, added) in [
-            ("add tokio serde", "add tokio@1.54.1 serde"),
-            ("add nix --features tokio -F nix", "add nix@0.31.3 --features tokio -F nix"),
-            ("--color always add --dev tokio", "--color always add --dev tokio@1.54.1"),
-            // What is said is left as it is.
-            ("add tokio@1.50", "add tokio@1.50"),
-            ("add tokio --path ../tokio", "add tokio --path ../tokio"),
-            ("add tokio --git=https://example.org/t", "add tokio --git=https://example.org/t"),
-            ("remove tokio", "remove tokio"),
-            ("test tokio", "test tokio"),
-        ] {
-            assert_eq!(with_versions(&words(line), &changed), words(added), "{line}");
         }
     }
 

@@ -1,0 +1,10 @@
+Crown
+P.P.PP.P.P
+KKKKKKKKKK
+.DDD..DDD.
+..DDDDDD..
+
+spiral mirror 00 02 04 05 07 09 10
+weave plain 11 12 13 14 15 16 17
+crest mirror 18 19 21 22 23 26 27
+swoop plain 28 32 33 34 35 36 37

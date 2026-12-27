@@ -30,7 +30,6 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::ops::Range;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::vec::Vec;
@@ -49,7 +48,6 @@ use vello_common::paint::PaintType;
 use vello_common::pixmap::Pixmap;
 use vello_cpu::{RenderContext, RenderSettings, Resources};
 
-use crate::paper::{Letters, Spelled};
 use crate::scene::Bounds;
 use crate::tuning::tuned;
 
@@ -185,24 +183,6 @@ impl Font {
         })
     }
 
-    /// The file it is in, and which face of it, for a page that holds the
-    /// glyphs it draws.
-    #[must_use]
-    pub fn file(&self) -> (Arc<dyn AsRef<[u8]> + Send + Sync>, u32) {
-        (Arc::clone(&self.inner.data), self.inner.index)
-    }
-
-    /// A number no other font of the process has.
-    #[must_use]
-    pub fn number(&self) -> u64 {
-        self.inner.id
-    }
-
-    /// Whether `glyph` is painted in colors of its own.
-    pub(crate) fn in_colors(&self, glyph: u32) -> bool {
-        matches!(self.paint(glyph), Paint::Color { .. })
-    }
-
     /// The face, which `new` checked parses.
     fn face(&self) -> FontRef<'_> {
         FontRef::from_index((*self.inner.data).as_ref(), self.inner.index)
@@ -229,6 +209,12 @@ impl Font {
         };
         self.inner.paints.write().unwrap_or_else(PoisonError::into_inner).insert(glyph, paint);
         paint
+    }
+
+    /// Whether `glyph` is drawn in color.
+    #[cfg(test)]
+    fn paints_in_color(&self, glyph: u32) -> bool {
+        matches!(self.paint(glyph), Paint::Color { .. })
     }
 
     /// The box a glyph is drawn in at `size` pixels an em, around the
@@ -307,7 +293,6 @@ pub struct GlyphRun {
     pub(crate) coords: Arc<[i16]>,
     pub(crate) glyphs: Vec<Glyph>,
     pub(crate) one_position: bool,
-    pub(crate) letters: Option<Box<Letters>>,
 }
 
 impl GlyphRun {
@@ -315,7 +300,7 @@ impl GlyphRun {
     /// variation.
     #[must_use]
     pub fn new(font: Font, size: f32, glyphs: Vec<Glyph>) -> Self {
-        Self { font, size, coords: Arc::from([]), glyphs, one_position: false, letters: None }
+        Self { font, size, coords: Arc::from([]), glyphs, one_position: false }
     }
 
     /// At the variation whose normalized coordinates, as F2Dot14 bits, are
@@ -323,17 +308,6 @@ impl GlyphRun {
     #[must_use]
     pub fn with_coords(mut self, coords: impl Into<Arc<[i16]>>) -> Self {
         self.coords = coords.into();
-        self
-    }
-
-    /// The text the glyphs are of, and the bytes of it that each stands for,
-    /// which a page keeps ([`Painter::for_paper`]): glyphs that are one
-    /// letter together have the same.
-    ///
-    /// [`Painter::for_paper`]: crate::painter::Painter::for_paper
-    #[must_use]
-    pub fn standing_for(mut self, text: Arc<str>, of: impl Into<Arc<[Range<usize>]>>) -> Self {
-        self.letters = Some(Box::new(Letters { text, of: of.into() }));
         self
     }
 
@@ -351,32 +325,24 @@ impl GlyphRun {
     /// piece with the key of its glyphs, in the run's order.
     #[must_use]
     pub fn cut_by<K: PartialEq>(&self, key: impl Fn(&Glyph) -> K) -> Vec<(K, GlyphRun)> {
-        let mut pieces: Vec<(K, Range<usize>)> = Vec::new();
-        for (at, glyph) in self.glyphs.iter().enumerate() {
+        let mut pieces: Vec<(K, GlyphRun)> = Vec::new();
+        for glyph in &self.glyphs {
             let its = key(glyph);
             match pieces.last_mut() {
-                Some((last, piece)) if *last == its => piece.end = at + 1,
-                _ => pieces.push((its, at..at + 1)),
+                Some((last, piece)) if *last == its => piece.glyphs.push(*glyph),
+                _ => {
+                    let piece = GlyphRun {
+                        font: self.font.clone(),
+                        size: self.size,
+                        coords: Arc::clone(&self.coords),
+                        glyphs: vec![*glyph],
+                        one_position: self.one_position,
+                    };
+                    pieces.push((its, piece));
+                }
             }
         }
-        pieces.into_iter().map(|(key, piece)| (key, self.piece(piece))).collect()
-    }
-
-    /// The glyphs `at` as a run of their own, with the letters they stand
-    /// for.
-    fn piece(&self, at: Range<usize>) -> GlyphRun {
-        let letters = self.letters.as_deref().and_then(|letters| {
-            let of = letters.of.get(at.clone())?.into();
-            Some(Box::new(Letters { text: Arc::clone(&letters.text), of }))
-        });
-        GlyphRun {
-            font: self.font.clone(),
-            size: self.size,
-            coords: Arc::clone(&self.coords),
-            glyphs: self.glyphs[at].to_vec(),
-            one_position: self.one_position,
-            letters,
-        }
+        pieces
     }
 }
 
@@ -390,8 +356,6 @@ pub(crate) struct Run {
     pub(crate) one_position: bool,
     pub(crate) color: AlphaColor<Srgb>,
     pub(crate) antialias: Antialias,
-    /// The run as it was given, in a scene for paper.
-    pub(crate) spelled: Option<Arc<Spelled>>,
 }
 
 impl Run {

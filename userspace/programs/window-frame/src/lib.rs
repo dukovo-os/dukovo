@@ -23,7 +23,6 @@
 //! - [`letters`] writes the words: in the desktop's fonts, or in the
 //!   consoles' letters where those are not installed.
 //! - [`draw`] is the frame itself.
-//! - [`tabs`] is the bar of tabs of a frame that several windows share.
 //! - [`developed`] is what marks the windows of an app in the making.
 //! - [`menu`] is the look of a window's menu.
 //! - [`panel`] is the boxes windowd shows over the windows: its menu
@@ -66,7 +65,6 @@ pub mod panel;
 pub mod picker;
 pub mod pill;
 pub mod stuck;
-pub mod tabs;
 pub mod theme;
 pub mod tiles;
 pub mod tip;

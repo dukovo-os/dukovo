@@ -1,7 +1,0 @@
-# SPDX-FileCopyrightText: 2026 The Dukovo contributors
-# SPDX-License-Identifier: Apache-2.0 OR MIT
-
-# What AI clients hear of the Text editor beside its actions, which are in
-# commands/ (actionsd(8), ADR 1266).
-description = "The documents that are open in the person's Text editor: reads them, finds words and mistakes in them, replaces passages, puts text in, tidies up, opens a new one with a text, and saves one once the person says yes. It opens no file by its path, and has nothing of a file that is hidden, the system's or holds secrets."
-kinds = ["documents"]

@@ -13,7 +13,6 @@ mod atlas;
 mod counter;
 mod desktop;
 mod editor;
-mod game;
 mod hung;
 mod many;
 mod motion;
@@ -126,7 +125,7 @@ pub struct Row {
 /// Every row, in the order they are played.
 pub fn all() -> impl Iterator<Item = &'static Row> {
     let first = [counter::ROWS, notes::ROWS, editor::ROWS, window::ROWS, pictures::ROWS];
-    let more = [motion::ROWS, game::ROWS, many::ROWS, hung::ROWS, redraw::ROWS, pools::ROWS];
+    let more = [motion::ROWS, many::ROWS, hung::ROWS, redraw::ROWS, pools::ROWS];
     let last = [desktop::ROWS, atlas::ROWS, atlas::photos::ROWS, atlas::search::ROWS];
     first.into_iter().chain(more).chain(last).flatten()
 }

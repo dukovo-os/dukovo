@@ -26,15 +26,14 @@
 //! above the others, each the window's from its next commit. The
 //! person's choice of Keep on top is kept here too, so a window with no
 //! object has it as well. From version 4 it says how many rows below the
-//! bar the frame goes on under, for a header of glass (ADR 1238), and
-//! from version 5 that its title opens something (ADR 1250).
+//! bar the frame goes on under, for a header of glass (ADR 1238).
 //!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
 use std::cell::{RefCell, RefMut};
 use std::collections::VecDeque;
-use std::os::fd::{OwnedFd, RawFd};
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 use smithay::desktop::Window;
@@ -90,11 +89,8 @@ impl Tone {
 pub struct Hints {
     /// No other program is shown the window.
     pub private: bool,
-    /// The title and the close button have the dot of unsaved changes.
+    /// The close button has the dot of unsaved changes.
     pub edited: bool,
-    /// The title opens something of the program's, which hears of a press
-    /// on it.
-    pub opens: bool,
     /// The program would have the frame's glass go on behind its command
     /// bar. From version 4 it says how far ([`TitleBar::glass`]), and
     /// the frame is drawn from that.
@@ -240,16 +236,6 @@ impl TitleBar {
         send(display, object, bar::ABOVE, &[u32::from(self.above)]);
     }
 
-    /// Tells the program of a press on the window's title, which is at
-    /// `at` from the corner of the window's geometry.
-    pub fn say_pressed(&self, display: &DisplayHandle, serial: Serial, at: Rect) {
-        let Some(object) = self.object.as_ref().filter(|_| self.hints.opens) else { return };
-        let serial = Argument::Uint(serial.into());
-        let place = [at.x, at.y, at.w, at.h].map(Argument::Int);
-        let args = std::iter::once(serial).chain(place).collect();
-        say(display, Message { sender_id: object.clone(), opcode: bar::TITLE_PRESSED, args });
-    }
-
     /// Whether the window's program asks to share the bar.
     pub fn asked(&self) -> bool {
         self.object.is_some() && !self.keeps_full
@@ -340,11 +326,8 @@ impl TitleBar {
 /// Sends the event `opcode` with `args` from `object`.
 fn send(display: &DisplayHandle, object: &ObjectId, opcode: u16, args: &[u32]) {
     let args = args.iter().copied().map(Argument::Uint).collect();
-    say(display, Message { sender_id: object.clone(), opcode, args });
-}
-
-/// Sends `event`. An object whose program is gone hears nothing.
-fn say(display: &DisplayHandle, event: Message<ObjectId, RawFd>) {
+    let event = Message { sender_id: object.clone(), opcode, args };
+    // An object whose program is gone hears nothing.
     let _ = display.backend_handle().send_event(event);
 }
 
@@ -465,10 +448,7 @@ impl ObjectData<Shell> for Object {
                 TitleBar::of(&window).named = (!named.is_empty()).then_some(named);
             }
             (bar::SET_HINTS, &[Argument::Uint(flags), Argument::Uint(kind)]) => {
-                let version = handle.object_info(request.sender_id.clone());
-                let version = version.map_or(1, |info| info.version);
-                let opens = if version >= bar::OPENS_SINCE { bar::OPENS } else { 0 };
-                let known = bar::PRIVATE | bar::EDITED | bar::GLASS | opens;
+                let known = bar::PRIVATE | bar::EDITED | bar::GLASS;
                 let kind = Kind::of(kind).filter(|_| flags & !known == 0);
                 let Some(kind) = kind else {
                     let said = c"a flag or a kind that is not named".to_owned();
@@ -478,7 +458,6 @@ impl ObjectData<Shell> for Object {
                 TitleBar::of(&window).named_hints = Hints {
                     private: flags & bar::PRIVATE != 0,
                     edited: flags & bar::EDITED != 0,
-                    opens: flags & bar::OPENS != 0,
                     glass: flags & bar::GLASS != 0,
                     kind,
                 };

@@ -40,7 +40,7 @@ use crate::pack::Again;
 use crate::played::Played;
 use crate::problems::{self, below};
 use crate::say::{self, Held, Say, Tone, shown_path};
-use crate::{Env, offers, pack, permissions, times, work};
+use crate::{Env, pack, permissions, times, work};
 
 /// The events that wait to be shown at the most. Whoever has one more waits,
 /// as an app does that writes faster than it is read.
@@ -104,15 +104,10 @@ pub fn run(
         });
     }
     let mut again = Again::new(project.clone(), &bundle.sdk);
-    let mut behind = None;
     let mut stage = |program: &Path| {
         // One run of the app at a time writes and sends the folder.
         let making = making(env, &Bundle::read(folder)?.id)?;
-        // The folder of commands it writes is a change of the app as well,
-        // which brings the app here again.
-        drop(behind.take());
         let staged = again.stage(env, program)?;
-        behind = offers::behind(env, &staged, "")?;
         pack::sign(&staged.folder, key.secret(), times::now())?;
         let asked = permissions::asked(&permissions::read_bundle(folder)?);
         let bundle = staged.project.bundle.clone();

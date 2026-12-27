@@ -32,12 +32,12 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// seconds after its last frame.
 const DROPPED: Duration = Duration::from_secs(35);
 
-/// The fewest frames that what moves draws in [`SPAN`]: half of a screen's
+/// The fewest frames a mark that moves draws in [`SPAN`]: half of a screen's
 /// 60 a second.
 const MOVING: usize = 300;
 
-/// The ways of a row in which something moves by itself.
-pub(super) const MOVES: &[Way] = &[Way::Counted, Way::Timed, Way::Frames];
+/// The ways of a row in which a mark moves by itself.
+const MOVES: &[Way] = &[Way::Counted, Way::Timed, Way::Frames];
 
 pub(super) const ROWS: &[Row] = &[
     Row {
@@ -96,7 +96,7 @@ fn in_dialog(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Str
 
 /// The cost of a second of the motion that runs, or its frames' times, or
 /// its frames.
-pub(super) fn moving(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
+fn moving(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     std::thread::sleep(SETTLE);
     if way == Way::Counted {
         let seconds = u32::try_from(SPAN.as_secs()).map_err(|why| why.to_string())?;
@@ -131,7 +131,7 @@ fn time(
     meanwhile(stage)?;
     let frames = told(stage)?;
     if frames.len() < MOVING {
-        return Err(format!("nothing moves: {} frames in {SPAN:?}", frames.len()));
+        return Err(format!("the mark does not move: {} frames in {SPAN:?}", frames.len()));
     }
     if way == Way::Frames {
         frames.iter().for_each(|frame| report.say_frame(frame));

@@ -116,7 +116,7 @@ where
                 act: act.clone(),
                 label: Some(place.name()),
                 check: Check::None,
-                beside: None,
+                keys: None,
                 state: None,
                 own: Rc::default(),
             });

@@ -395,10 +395,3 @@ fn a_document_can_move_between_threads() {
     send::<TextDocument>();
     send::<Edit>();
 }
-
-#[test]
-fn a_line_is_found_by_an_offset_and_its_start_by_its_number() {
-    let document = TextDocument::from("one\nd\u{fc}o\n");
-    assert_eq!([0, 3, 4, 9].map(|offset| document.line_of(offset)), [0, 0, 1, 2]);
-    assert_eq!([0, 1, 2, 3, 900].map(|line| document.line_start(line)), [0, 4, 9, 9, 9]);
-}

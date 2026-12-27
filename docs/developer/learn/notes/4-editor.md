@@ -66,7 +66,7 @@ The messages get a label for the field's command:
 
 ## Try it
 
-Run `dukovo test`, then `dukovo run`. Press Ctrl+N and type
+Run `DUKUI_BLESS=1 dukovo test`, then `dukovo run`. Press Ctrl+N and type
 "Shopping", Enter, "milk". The row in the list takes the first line as you type.
 
 Next: [5. Undo](5-undo.md).

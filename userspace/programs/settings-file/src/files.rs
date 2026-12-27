@@ -653,9 +653,6 @@ impl Files {
 }
 
 #[cfg(test)]
-mod known;
-
-#[cfg(test)]
 mod tests {
     use serde_json::json;
 

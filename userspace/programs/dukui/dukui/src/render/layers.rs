@@ -22,10 +22,6 @@
 //! motion the render thread starts from what it shows. When every motion
 //! of the layer has arrived ([`Layering::element_arrived`]) the window
 //! paints the element flat again and the layer goes in the same frame.
-//!
-//! The layer of an element in the person's hand goes where the hand is, at
-//! once ([`ElementLayer::held`]). A frame in which only the hand moved holds
-//! nothing but its layers' places ([`Layering::hold`]).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -155,10 +151,6 @@ pub(crate) struct ElementLayer {
     /// Its X and Y in the window, opacity, scale and rotation in radians,
     /// as [`LIFTED`] orders them.
     pub(crate) lifts: [Lift; 5],
-    /// Whether the person holds it: its X and Y are where the hand has it.
-    pub(crate) held: bool,
-    /// How many nanoseconds its motions wait before they start.
-    pub(crate) delay: u64,
 }
 
 /// One property of an element layer.
@@ -182,12 +174,7 @@ struct Told {
     /// Which of them run a motion whose arrival the render thread has
     /// not told yet.
     owed: [bool; 5],
-    /// Whether it followed the hand.
-    held: bool,
 }
-
-/// How many of [`LIFTED`] the hand moves: the X and the Y.
-const HELD: usize = 2;
 
 /// The layers one list was given.
 #[derive(Clone, Debug)]
@@ -315,7 +302,6 @@ impl Layering {
                 motion,
                 target,
                 velocity: Some(velocity),
-                delay: 0,
             });
         }
         // A shift leaves the motion that was told before as the latest one.
@@ -339,7 +325,6 @@ impl Layering {
                     motion,
                     target,
                     velocity: None,
-                    delay: 0,
                 });
             }
             Scrolled::Jumped(value) => {
@@ -355,7 +340,6 @@ impl Layering {
                     motion,
                     target,
                     velocity: Some(velocity),
-                    delay: 0,
                 });
             }
             Scrolled::Stopped => changes.push(Change::Animate {
@@ -364,7 +348,6 @@ impl Layering {
                 motion: Motion::Coast(dukui_render::motion::Coast::new(1.0)),
                 target: 0.0,
                 velocity: Some(0.0),
-                delay: 0,
             }),
         }
         order.push(list);
@@ -394,7 +377,6 @@ impl Layering {
                 spec: None,
                 targets: [(None, 0); 5],
                 owed: [false; 5],
-                held: false,
             },
         };
         let layer = told.layer;
@@ -411,35 +393,20 @@ impl Layering {
             changes.push(Change::Set { layer, spec: spec.clone(), changed });
             told.spec = Some(spec);
         }
-        let let_go = std::mem::replace(&mut told.held, element.held) && !element.held;
-        let delay = element.delay;
         for (index, (property, lift)) in LIFTED.into_iter().zip(element.lifts).enumerate() {
             let (target, _) = told.targets[index];
-            // What the hand let go flies from where the window has it, at the
-            // hand's speed, which the render thread was not told.
-            let first = target.is_none() || (let_go && index < HELD);
+            let first = target.is_none();
             if !first && target == Some(lift.rest) {
                 continue;
             }
             match lift.moving {
-                _ if element.held && index < HELD => {
-                    changes.push(Change::Jump { layer, property, value: lift.rest });
-                    told.owed[index] = false;
-                }
                 Some((motion, value, velocity)) => {
                     let velocity = first.then(|| {
                         changes.push(Change::Jump { layer, property, value });
                         velocity
                     });
                     let target = lift.rest;
-                    changes.push(Change::Animate {
-                        layer,
-                        property,
-                        motion,
-                        target,
-                        velocity,
-                        delay,
-                    });
+                    changes.push(Change::Animate { layer, property, motion, target, velocity });
                     told.owed[index] = true;
                 }
                 None if first => changes.push(Change::Jump { layer, property, value: lift.rest }),
@@ -455,7 +422,6 @@ impl Layering {
                         motion,
                         target,
                         velocity: None,
-                        delay: 0,
                     });
                     told.owed[index] = true;
                 }
@@ -464,25 +430,6 @@ impl Layering {
         }
         self.lifted.insert(element.serial, told);
         layer
-    }
-
-    /// The changes of a frame in which nothing but the hand moved: each
-    /// element's layer that follows it, by the serial of its node, goes to
-    /// this X and Y in the window's device pixels.
-    pub(crate) fn hold(&mut self, places: &[(u64, [f64; HELD])]) -> Vec<Change> {
-        self.frame += 1;
-        let mut changes = Vec::with_capacity(HELD * places.len());
-        for (serial, place) in places {
-            let Some(told) = self.lifted.get_mut(serial) else { continue };
-            for (index, value) in place.iter().copied().enumerate() {
-                if told.targets[index].0 != Some(value) {
-                    let (layer, property) = (told.layer, LIFTED[index]);
-                    changes.push(Change::Jump { layer, property, value });
-                    told.targets[index] = (Some(value), self.frame);
-                }
-            }
-        }
-        changes
     }
 
     /// The node of the element whose layer `layer` is, once every motion
@@ -904,48 +851,7 @@ mod tests {
             size: (20, 10),
             anchor: (10.0, 5.0),
             lifts: [Lift { rest: 40.0, moving }, still(8.0), still(1.0), still(1.0), still(0.0)],
-            held: false,
-            delay: 0,
         }
-    }
-
-    /// The changes of X and Y among `changes`: each jump's place, and each
-    /// motion's target and the velocity it was given.
-    fn places(changes: &[Change]) -> Vec<(Property, f64, Option<f64>)> {
-        let of = |change: &Change| match change {
-            Change::Jump { property, value, .. } => Some((*property, *value, None)),
-            Change::Animate { property, target, velocity, .. } => {
-                Some((*property, *target, *velocity))
-            }
-            _ => None,
-        };
-        let moves = |(property, ..): &(Property, f64, Option<f64>)| {
-            matches!(property, Property::X | Property::Y)
-        };
-        changes.iter().filter_map(of).filter(moves).collect()
-    }
-
-    #[test]
-    fn a_held_element_jumps_after_the_hand_and_flies_from_there_at_its_speed() {
-        let mut layering = Layering::default();
-        let content = scene();
-        let in_hand = |x: f64| {
-            let mut layer = element(3, 0, &content, None);
-            (layer.held, layer.lifts[0].rest) = (true, x);
-            vec![layer]
-        };
-        layering.changes(Vec::new(), in_hand(40.0));
-        let moved = layering.hold(&[(3, [52.0, 8.0]), (9, [1.0, 1.0])]);
-        assert_eq!(places(&moved), [(Property::X, 52.0, None)], "its Y is what it was");
-        assert!(layering.changes(Vec::new(), in_hand(52.0)).is_empty(), "the paint knows it");
-        let mut home = element(3, 0, &content, Some((52.0, -300.0)));
-        home.delay = 7;
-        let let_go = layering.changes(Vec::new(), vec![home]);
-        let flight = [(Property::X, 52.0, None), (Property::X, 40.0, Some(-300.0))];
-        assert_eq!(places(&let_go)[..2], flight);
-        assert!(let_go.iter().any(|change| matches!(change, Change::Animate { delay: 7, .. })));
-        let frame = layering.frame();
-        assert_eq!(layering.element_arrived(LayerId(1), Property::X, frame), Some(3));
     }
 
     #[test]

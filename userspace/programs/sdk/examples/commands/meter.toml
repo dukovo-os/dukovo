@@ -1,9 +1,0 @@
-format = 1
-prefix = "meter"
-
-[commands.soften]
-description = "Makes the whole sound half as loud."
-
-[internal.put-back]
-args = [{ name = "value", type = "list", of = "u8" }]
-value = "value"

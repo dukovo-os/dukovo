@@ -16,7 +16,7 @@ use crate::element::Element;
 use crate::layout::spacer;
 use crate::{
     App, Attributes, Commands, Component, Cx, FileErrorKind, Model, ModelCommands, ModelCx, Shared,
-    Stored, StoredStatus, Text, app, button, col, stored, text,
+    Stored, StoredStatus, Text, app, button, col, text,
 };
 
 thread_local! {
@@ -302,33 +302,6 @@ fn a_damaged_file_is_told_with_its_new_name() {
     app.expect_none(Role::Status, told);
 }
 
-/// Has another program of the app write its own value over the file.
-fn write_elsewhere(app: &TestApp, prefs: &Prefs) {
-    stored::write(&app.data_folder(), prefs).unwrap();
-}
-
-#[test]
-fn what_another_program_of_the_app_wrote_is_there_when_the_person_comes_back() {
-    let mut app = TestApp::new(prefs_app());
-    app.click(Role::Button, "Size 14");
-    assert_eq!(app.stored::<Prefs>(), Prefs { size: 14 });
-    write_elsewhere(&app, &Prefs { size: 20 });
-    app.expect(Role::Label, "The size is 14");
-    app.go_and_come_back();
-    app.expect(Role::Label, "The size is 20");
-    assert!(marked(&mut app).is_empty(), "the app's own program leaves no mark");
-    assert_eq!(app.stored::<Prefs>(), Prefs { size: 20 });
-}
-
-#[test]
-fn a_file_that_another_program_makes_is_taken_whole() {
-    let mut app = TestApp::new(prefs_app());
-    app.expect(Role::Label, "The size is 12");
-    write_elsewhere(&app, &Prefs { size: 20 });
-    app.go_and_come_back();
-    app.expect(Role::Label, "The size is 20");
-}
-
 #[test]
 fn a_notice_takes_its_own_room_under_the_view() {
     let mut app = TestApp::new(prefs_app());
@@ -361,74 +334,4 @@ fn a_folder_asked_for_before_the_app_runs_says_what_to_do() {
 #[should_panic(expected = "the app has a model of type")]
 fn a_model_is_made_or_stored_not_both() {
     let _ = App::new("org.dukovo.test").model(Prefs::default()).stored::<Prefs>();
-}
-
-/// A component that writes a file of its own with `cx.write_stored`, and
-/// shows how that went.
-#[derive(Default)]
-struct Own {
-    went: Option<Result<(), FileErrorKind>>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum OwnCommand {
-    Write,
-    Went(Result<(), FileErrorKind>),
-}
-
-impl Commands for OwnCommand {
-    fn id(&self) -> &'static str {
-        match self {
-            OwnCommand::Write => "own.write",
-            OwnCommand::Went(_) => "own.went",
-        }
-    }
-
-    fn attributes(&self) -> Attributes {
-        Attributes::new()
-    }
-
-    fn message(&self) -> Option<Text> {
-        Some(Text::verbatim("Write"))
-    }
-}
-
-impl Component for Own {
-    type Command = OwnCommand;
-
-    fn view(&self) -> Element<OwnCommand> {
-        let went = match self.went {
-            None => "Not written",
-            Some(Ok(())) => "Written",
-            Some(Err(FileErrorKind::Full)) => "Full",
-            Some(Err(_)) => "Failed",
-        };
-        col![button(OwnCommand::Write), text(Text::verbatim(went))]
-    }
-
-    fn run(&mut self, command: OwnCommand, cx: &mut Cx<Own>) {
-        match command {
-            OwnCommand::Write => {
-                cx.write_stored(app::data_folder(), Prefs { size: 14 }, |went| {
-                    OwnCommand::Went(went.map_err(|error| error.kind()))
-                });
-            }
-            OwnCommand::Went(went) => self.went = Some(went),
-        }
-    }
-}
-
-#[test]
-fn a_full_disk_in_a_test_fails_cx_write_stored_too() {
-    let mut app = TestApp::showing(Own::default());
-    app.fail_stored_writes(FileErrorKind::Full);
-    app.click(Role::Button, "Write");
-    app.settle();
-    app.expect(Role::Label, "Full");
-    assert_eq!(app.stored::<Prefs>(), Prefs::default(), "nothing is written");
-    app.fail_stored_writes(None);
-    app.click(Role::Button, "Write");
-    app.settle();
-    app.expect(Role::Label, "Written");
-    assert_eq!(app.stored::<Prefs>(), Prefs { size: 14 });
 }

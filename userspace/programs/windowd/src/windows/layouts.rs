@@ -184,8 +184,7 @@ impl Windows {
         let work =
             self.screens().iter().find(|(other, _)| other == name).map(|on| self.work_of(on))?;
         let here = |framed: &&Framed| framed.screen == *name && framed.desk == desk;
-        let shows = |framed: &Framed| !framed.minimized && !framed.behind && !framed.full;
-        let taken = |framed: &Framed| framed.zone.filter(|_| shows(framed));
+        let taken = |framed: &Framed| framed.zone.filter(|_| !framed.minimized && !framed.full);
         let zones: Vec<Zone> = self.framed.iter().filter(here).filter_map(taken).collect();
         let splits = self.splits_of(name, desk);
         let layout = match layout {

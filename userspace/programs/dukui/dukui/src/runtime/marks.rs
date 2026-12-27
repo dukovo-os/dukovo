@@ -447,8 +447,8 @@ impl Runtime {
     /// file of a stored one keeps them.
     pub(super) fn marks_changed(&mut self, model: ModelId) {
         self.asking.marks_changed();
-        if let Some(stored) = self.stored_models.get(&model) {
-            self.store.changed(stored.file);
+        if let Some(file) = self.stored_models.get(&model) {
+            self.store.changed(*file);
             self.marked.insert(model);
         }
     }

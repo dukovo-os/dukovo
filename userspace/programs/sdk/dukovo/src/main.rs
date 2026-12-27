@@ -30,7 +30,6 @@ mod home;
 mod key;
 mod machine;
 mod mcp;
-mod offers;
 mod outside;
 mod pack;
 mod packages;

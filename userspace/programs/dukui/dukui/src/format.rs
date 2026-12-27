@@ -24,8 +24,8 @@ use crate::Text;
 
 pub(crate) use date::DATETIME;
 pub use date::{
-    DateStyle, Width, date, full_month_day, long_month_day, month, month_day, month_year, time,
-    time_with_seconds, weekday,
+    DateStyle, Width, date, long_month_day, month, month_day, month_year, time, time_with_seconds,
+    weekday,
 };
 pub(crate) use list::LIST;
 pub use list::list;
@@ -38,14 +38,11 @@ pub use relative::relative;
 const SECONDS_IN_MINUTE: u64 = 60;
 const SECONDS_IN_HOUR: u64 = 3600;
 
-// A clock is written from the left in every language. The marks U+2068 and
-// U+2069 around the whole keep its parts in this order where the text around
-// it runs from the right.
 const CLOCK_MINUTES: &str = "dukui-duration-clock-minutes = \
-    \u{2068}{ $minutes }:{ NUMBER($seconds, minimumIntegerDigits: 2) }\u{2069}\n";
+    { $minutes }:{ NUMBER($seconds, minimumIntegerDigits: 2) }\n";
 const CLOCK_HOURS: &str = "dukui-duration-clock-hours = \
-    \u{2068}{ NUMBER($hours, useGrouping: \"false\") }:{ NUMBER($minutes, minimumIntegerDigits: 2) }:\
-    { NUMBER($seconds, minimumIntegerDigits: 2) }\u{2069}\n";
+    { NUMBER($hours, useGrouping: \"false\") }:{ NUMBER($minutes, minimumIntegerDigits: 2) }:\
+    { NUMBER($seconds, minimumIntegerDigits: 2) }\n";
 const HOURS: &str = "dukui-duration-hours = { $count ->\n    [one] { $count } hour\n   \
     *[other] { $count } hours\n}\n";
 const MINUTES: &str = "dukui-duration-minutes = { $count ->\n    [one] { $count } minute\n   \

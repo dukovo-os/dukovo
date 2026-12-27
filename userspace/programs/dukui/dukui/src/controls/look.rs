@@ -27,11 +27,6 @@ use crate::widget::{
 use crate::window_tree::drawings::Stamp;
 use crate::window_tree::env::{Direction, Env};
 
-/// How opaque a field, a slider or a calendar is while its command cannot
-/// run. In high contrast as well: its quiet ink is the color of its text, so
-/// nothing else tells what cannot be used from what can.
-pub(crate) const DIMMED: f32 = 0.55;
-
 /// How a button's face looks: the spec's four looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Face {
@@ -41,20 +36,6 @@ pub(crate) enum Face {
     Hover,
     /// Pressed, or a toggle button that is on: a held button.
     Pressed,
-    /// A part of a segmented choice that is chosen.
-    Chosen,
-}
-
-/// How much a button stands out.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Emphasis {
-    /// Like the others.
-    #[default]
-    Plain,
-    /// The default button, with the hover blue around it.
-    Primary,
-    /// The one that goes on, over a scene, in the theme's highlight.
-    Prominent,
 }
 
 impl Face {
@@ -72,10 +53,6 @@ impl Face {
                 ["button.pressed.1", "button.pressed.2", "button.pressed.3", "button.pressed.4"],
                 "button.pressed.border",
             ),
-            Face::Chosen => (
-                ["segment.chosen.1", "segment.chosen.2", "segment.chosen.3", "segment.chosen.4"],
-                "segment.chosen.border",
-            ),
         }
     }
 }
@@ -88,14 +65,13 @@ impl Face {
 }
 
 /// The height of a standard control at `size`: the theme's, and a sixth
-/// less, a quarter more or two thirds more for `Small`, `Large` and `Scene`.
+/// less or a quarter more for `Small` and `Large`.
 pub(crate) fn control_height(tokens: &Resolved, size: ControlSize) -> f64 {
     let height = token_size(tokens, "control-size.height");
     match size {
         ControlSize::Small => (height * 5.0 / 6.0).round(),
         ControlSize::Regular => height,
         ControlSize::Large => (height * 1.25).round(),
-        ControlSize::Scene => (height * 5.0 / 3.0).round(),
     }
 }
 
@@ -126,10 +102,6 @@ impl PaintCx<'_> {
     }
 }
 
-/// The fill of a prominent button.
-const PROMINENT: [&str; 4] =
-    ["button.prominent.1", "button.prominent.2", "button.prominent.3", "button.prominent.4"];
-
 /// A vertical gradient over `rect` through the four stops of a button's
 /// fill: the light top half and the darker bottom half meet at the middle.
 pub(crate) fn four_stops(rect: &Rect, colors: [Color; 4]) -> Gradient {
@@ -151,57 +123,34 @@ pub(crate) fn two_stops(rect: &Rect, top: Color, bottom: Color) -> Gradient {
 
 /// Draws a button's face in `rect`: its fill, its border, the light along
 /// its inner edge and, when it is held, the shade inside its top.
-/// A default button has the hover blue for its border and a glow around it;
-/// a prominent one has a fill of its own, which is lighter under the pointer
-/// and darker when it is held. In high contrast the fill is one color and the
-/// border a line.
+/// `primary` is the default button, whose border is the hover blue with a
+/// glow around it. In high contrast the fill is one color and the border a
+/// line.
 pub(crate) fn button_face(
     cx: &PaintCx<'_>,
     painter: &mut Painter<'_>,
     rect: Rect,
     face: Face,
-    emphasis: Emphasis,
+    primary: bool,
 ) {
     let radius = cx.token_size("corner.button");
-    let (fills, border) = match emphasis {
-        Emphasis::Prominent => (PROMINENT, "button.prominent.border"),
-        Emphasis::Primary => (face.tokens().0, "button.hover.border"),
-        Emphasis::Plain => face.tokens(),
-    };
+    let (fills, border) = face.tokens();
     let outline = RoundedRect::new(rect, radius);
-    let glow = match emphasis {
-        Emphasis::Plain => None,
-        Emphasis::Primary => Some((dukui_tokens::Token::Accent, 4.0)),
-        Emphasis::Prominent => Some((dukui_tokens::Token::Highlight, 14.0)),
-    };
-    if let Some((color, blur)) =
-        glow.filter(|_| emphasis == Emphasis::Primary || !cx.high_contrast())
-    {
-        let glow = cx.color(color).with_alpha(0.45);
-        painter.shadow(&outline, &Shadow::new(Vector::new(0.0, 0.0), blur, glow));
+    if primary {
+        let glow = cx.color(dukui_tokens::Token::Accent).with_alpha(0.45);
+        painter.shadow(&outline, &Shadow::new(Vector::new(0.0, 0.0), 4.0, glow));
     }
     if cx.high_contrast() {
         painter.fill(&outline, cx.color_named(fills[0]));
     } else {
         let colors = fills.map(|name| cx.color_named(name));
         painter.fill(&outline, four_stops(&rect, colors));
-        if emphasis == Emphasis::Prominent {
-            let shade = match face {
-                Face::Rest | Face::Chosen => None,
-                Face::Hover => Some(Color::rgb8(255, 255, 255).with_alpha(0.22)),
-                Face::Pressed => Some(Color::rgb8(0, 0, 0).with_alpha(0.14)),
-            };
-            shade.into_iter().for_each(|shade| painter.fill(&outline, shade));
-        }
         painter.clip(&outline, |painter| {
-            if matches!(face, Face::Pressed | Face::Chosen) {
+            if face == Face::Pressed {
                 let shade = Rect::new(rect.origin, Size::new(rect.width(), 2.0));
                 painter.fill(&shade, Color::rgb8(0, 0, 0).with_alpha(0.25));
             } else {
-                let light = match (cx.scheme(), emphasis) {
-                    (Scheme::Light, _) | (_, Emphasis::Prominent) => 0.55,
-                    _ => 0.08,
-                };
+                let light = if cx.scheme() == Scheme::Light { 0.55 } else { 0.08 };
                 let edge = RoundedRect::new(rect.inset(1.5), (radius - 1.0).max(0.0));
                 painter.stroke(
                     &edge,
@@ -213,15 +162,15 @@ pub(crate) fn button_face(
     }
     let line = 1.0 + f64::from(cx.high_contrast());
     let edge = RoundedRect::new(rect.inset(line / 2.0), radius);
+    let border = if primary { "button.hover.border" } else { border };
     painter.stroke(&edge, cx.color_named(border), &StrokeStyle::new(line));
 }
 
 /// The color of a button's own words on the `face` that [`button_face`]
-/// drew: fainter when the button is not `available`, black on the pressed
-/// face of high contrast, which is yellow, and what reads on a chosen part.
+/// drew: fainter when the button is not `available`, and black on the
+/// pressed face of high contrast, which is yellow.
 pub(crate) fn face_ink(cx: &PaintCx<'_>, face: Face, available: bool) -> Color {
     cx.color(match face {
-        Face::Chosen => return cx.color_named("segment.chosen.text"),
         Face::Pressed if cx.high_contrast() => dukui_tokens::Token::OnAccent,
         _ if available => dukui_tokens::Token::Text,
         _ => dukui_tokens::Token::Muted,
@@ -340,12 +289,6 @@ pub(crate) fn data_color(color: Color, ground: Color) -> Color {
     apart(color, ground, 3.0)
 }
 
-/// The one of `inks` that stands out more from `ground`, for words on a fill
-/// that is light in one theme and dark in another.
-pub(crate) fn clearer_on(ground: Color, [one, other]: [Color; 2]) -> Color {
-    if one.contrast(ground) >= other.contrast(ground) { one } else { other }
-}
-
 /// `color` as words on `ground` need it, which is [`apart`] by
 /// [`LEAST_CONTRAST`]. A frame asks for the same few colors again and again,
 /// so the last ones are kept.
@@ -371,15 +314,34 @@ pub(crate) fn readable(color: Color, ground: Color) -> Color {
 /// `ground` needs and its hue kept: lighter on a dark ground, darker on a
 /// light one.
 pub(crate) fn apart(color: Color, ground: Color, least: f64) -> Color {
-    let (white, black) = (Color::rgb8(255, 255, 255), Color::rgb8(0, 0, 0));
-    let towards = if white.contrast(ground) > black.contrast(ground) { white } else { black };
+    let under = luminance(ground);
+    let towards = if under < 0.18 { Color::rgb8(255, 255, 255) } else { Color::rgb8(0, 0, 0) };
     let mut share = 0.0_f32;
     let mut shifted = color;
-    while shifted.contrast(ground) < least && share < 1.0 {
+    while ratio(luminance(shifted), under) < least && share < 1.0 {
         share += 0.04;
         shifted = Color::mix(color, towards, share);
     }
     shifted.with_alpha(color.alpha())
+}
+
+fn luminance(color: Color) -> f64 {
+    let [red, green, blue] = color.srgb_channels().map(f64::from);
+    let linear = |channel: f64| {
+        if channel <= 0.04045 { channel / 12.92 } else { ((channel + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+}
+
+/// WCAG 2.2's contrast ratio of two colors.
+pub(crate) fn contrast(one: Color, other: Color) -> f64 {
+    ratio(luminance(one), luminance(other))
+}
+
+/// The contrast of two luminances.
+fn ratio(one: f64, other: f64) -> f64 {
+    let (lighter, darker) = if one > other { (one, other) } else { (other, one) };
+    (lighter + 0.05) / (darker + 0.05)
 }
 
 /// Whether two held commands are the same command going the same way.
@@ -502,7 +464,6 @@ pub(crate) fn shortcut_parts(shortcut: &str) -> Option<Vec<ShortcutPart>> {
     // `Ctrl++` presses the `+` key.
     let (modifiers, key) = match shortcut.strip_suffix("++") {
         Some(modifiers) => (modifiers, "+"),
-        None if shortcut == "+" => ("", "+"),
         None => shortcut.rsplit_once('+').unwrap_or(("", shortcut.as_str())),
     };
     let mut parts = Vec::new();
@@ -668,13 +629,8 @@ impl PaintCx<'_> {
     pub fn control(&self, painter: &mut Painter<'_>, look: Look, state: LookState, rect: Rect) {
         let dim = if state.disabled { 0.6 } else { 1.0 };
         painter.opacity(dim, |painter| match look {
-            Look::Button | Look::Toggle => {
-                button_face(self, painter, rect, state.face(), Emphasis::Plain);
-            }
-            Look::PrimaryButton => {
-                let emphasis = if state.disabled { Emphasis::Plain } else { Emphasis::Primary };
-                button_face(self, painter, rect, state.face(), emphasis);
-            }
+            Look::Button | Look::Toggle => button_face(self, painter, rect, state.face(), false),
+            Look::PrimaryButton => button_face(self, painter, rect, state.face(), !state.disabled),
             Look::Chip => {
                 let outline = RoundedRect::new(rect, rect.height() / 2.0);
                 let ground = if state.selected || state.pressed {

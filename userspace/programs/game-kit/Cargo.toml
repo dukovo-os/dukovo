@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "game-kit"
+description = "What Dukovo's games share: a window on the desktop, keys by their place, best scores kept in the game's own folder, and seeded random numbers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
+sysapi = { path = "../sysapi" }
+wayland-backend = { version = "0.3.17", features = ["log"] }
+wayland-client = "0.31.14"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
+window-frame = { path = "../window-frame" }
+window-protocols = { path = "../window-protocols" }
+
+[lints]
+workspace = true

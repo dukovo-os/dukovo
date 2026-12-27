@@ -8,17 +8,18 @@
 //! document reads and lays out only the paragraphs it touches.
 
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dukui_render::geometry::Point;
 
-use super::{ACROSS, LINE, boundaries};
+use super::{LINE, boundaries};
 use crate::edit::segment::SEGMENTED;
 use crate::edit::{
-    Block, Change, ChangeKind, Changes, Composition, Editing, Intent, Layouts, Motion, Movement,
+    Change, ChangeKind, Changes, Composition, Editing, Intent, Layouts, Motion, Movement,
     Selection, Source, Splice, Stacked, Unit, map, map_selections,
 };
-use crate::{Direction, Fonts, Options, Shaper, TextStyle};
+use crate::{Direction, Fonts, Laid, Options, Shaper, TextStyle};
 
 /// splitmix64: a small generator, the same on every machine for a seed.
 struct Rng(u64);
@@ -176,7 +177,7 @@ fn assert_on_boundaries(editing: &Editing, text: &str, layouts: &mut Stacked, in
         }
     }
     let _ = probe.caret(&text, layouts);
-    let _ = probe.highlights(layouts, -100.0..1000.0, ACROSS);
+    let _ = probe.highlights(layouts, -100.0..1000.0);
 }
 
 /// Checks that the layouts `kept` across changes give each paragraph of
@@ -188,12 +189,10 @@ fn assert_as_fresh(kept: &mut Stacked, fresh: &mut Stacked, text: &str, splice: 
     let mut at = 0;
     loop {
         let paragraph = text.paragraph(at);
-        let block = kept.block(at, false);
-        let wanted = fresh.block(at, false);
-        assert_eq!(block.range, paragraph);
-        let of = |block: &Block| (block.laid.text().to_owned(), block.at);
-        assert_eq!(of(&block), of(&wanted), "{paragraph:?} of {text:?}");
-        assert_eq!(kept.block_at(Point::new(0.0, block.at.y + 0.5)).range, paragraph);
+        let (laid, top) = kept.laid(paragraph.clone());
+        let (wanted, wanted_top) = fresh.laid(paragraph.clone());
+        assert_eq!((laid.text(), top), (wanted.text(), wanted_top), "{paragraph:?} of {text:?}");
+        assert_eq!(kept.paragraph_at(top + 0.5), paragraph);
         let gap = text.break_at(paragraph.end);
         if gap == 0 {
             break;
@@ -320,44 +319,23 @@ fn moved(starts: &mut Vec<usize>, changes: &Changes) {
     }
 }
 
-impl Long<'_> {
-    fn line(&mut self, index: usize) -> Block {
+impl Layouts for Long<'_> {
+    fn laid(&mut self, paragraph: Range<usize>) -> (Arc<Laid>, f64) {
         self.asked += 1;
-        let range = self.text.paragraph(self.starts[index]);
+        let index = self.index(paragraph.start);
         let laid = self.shaper.layout(
-            &self.text[range.clone()],
+            &self.text[paragraph],
             &TextStyle::body(),
             &Options::default(),
             None,
             1.0,
         );
-        Block::whole(range, laid, index, index as f64 * LINE)
-    }
-}
-
-impl Layouts for Long<'_> {
-    fn block(&mut self, offset: usize, _: bool) -> Block {
-        self.line(self.index(offset))
+        (laid, index as f64 * LINE)
     }
 
-    fn block_at(&mut self, at: Point) -> Block {
-        self.line(((at.y / LINE).max(0.0) as usize).min(self.starts.len() - 1))
-    }
-
-    fn beside(&mut self, block: &Block, down: bool, _: f64) -> Option<Block> {
-        if down { self.after(block) } else { self.before(block) }
-    }
-
-    fn after(&mut self, block: &Block) -> Option<Block> {
-        (block.paragraph + 1 < self.starts.len()).then(|| self.line(block.paragraph + 1))
-    }
-
-    fn before(&mut self, block: &Block) -> Option<Block> {
-        block.paragraph.checked_sub(1).map(|index| self.line(index))
-    }
-
-    fn band(&mut self, down: Range<f64>, _: Range<f64>) -> Vec<Block> {
-        vec![self.block_at(Point::new(0.0, down.start))]
+    fn paragraph_at(&mut self, y: f64) -> Range<usize> {
+        let index = ((y / LINE).max(0.0) as usize).min(self.starts.len() - 1);
+        self.text.paragraph(self.starts[index])
     }
 }
 

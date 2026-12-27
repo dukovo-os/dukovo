@@ -1,0 +1,11 @@
+Spires
+PPSPPPPSPP
+KSKKKKKKSK
+DKDDDDDDKD
+.DDDDDDDD.
+
+fall mirror 00 01 02 03 04 05 06 07
+arch plain 08 09 10 11 12 13 14 15
+spiral mirror 16 17 18 19 20 21 22 23
+weave plain 24 25 26 27 28 29 31 32
+crest mirror 33 34 35 36 37 38

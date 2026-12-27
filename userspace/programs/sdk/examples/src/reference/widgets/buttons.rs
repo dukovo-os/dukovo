@@ -7,7 +7,6 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
-use crate::reference::roles;
 use crate::shown;
 
 #[derive(Default)]
@@ -63,10 +62,4 @@ fn a_new_note_can_be_deleted() {
     assert!(!app.find(Role::Button, "Delete").is_enabled());
     app.click(Role::Button, "New note");
     assert!(app.find(Role::Button, "Delete").is_enabled());
-}
-
-#[test]
-fn the_buttons_are_read_as_buttons() {
-    let mut app = TestApp::new(button_picture());
-    roles::hold(&mut app, &[("button", Role::Button, "New note")]);
 }

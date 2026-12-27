@@ -45,9 +45,6 @@ pub struct Entry {
     pub under: Vec<(String, String)>,
 }
 
-/// The page before or after another, with its title and its address.
-type Neighbor<'a> = Option<(&'a str, &'a str)>;
-
 impl Tree {
     /// Every page of the tree in the order it is read.
     pub fn in_order(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -56,15 +53,6 @@ impl Tree {
             let under = entry.under.iter().map(|(title, path)| (title.as_str(), path.as_str()));
             std::iter::once(own).chain(under)
         })
-    }
-
-    /// The pages before and after `path`, as (title, page).
-    pub fn beside(&self, path: &str) -> (Neighbor<'_>, Neighbor<'_>) {
-        let all: Vec<(&str, &str)> = self.in_order().collect();
-        match all.iter().position(|(_, at)| *at == path) {
-            Some(at) => (at.checked_sub(1).map(|at| all[at]), all.get(at + 1).copied()),
-            None => (None, None),
-        }
     }
 }
 
@@ -77,8 +65,6 @@ pub enum Look {
     Wide,
     /// A page in its tree.
     Page,
-    /// The page that lists its tree.
-    Index,
 }
 
 /// What every page of a release shares.
@@ -108,8 +94,8 @@ pub struct Sheet<'a> {
     /// that its example is.
     pub source: Option<&'a str>,
     pub example: Option<&'a str>,
-    /// The pages to read before this one and after it, as (title, page).
-    pub beside: (Neighbor<'a>, Neighbor<'a>),
+    /// The page to read after this one, as (title, page).
+    pub next: Option<(&'a str, &'a str)>,
     /// Whether the page is there as Markdown too.
     pub markdown: bool,
 }
@@ -125,7 +111,6 @@ pub fn page(frame: &Frame, sheet: &Sheet) -> String {
     let class = match sheet.look {
         Look::Front => " class=\"front\"",
         Look::Wide => " class=\"wide\"",
-        Look::Index => " class=\"index\"",
         Look::Page => "",
     };
     let site = format!("{top}{}", frame.up);
@@ -145,17 +130,14 @@ pub fn page(frame: &Frame, sheet: &Sheet) -> String {
         out.push_str(&format!("<h1>{}</h1>\n", escape(sheet.title)));
     }
     out.push_str(sheet.body);
-    if sheet.beside != (None, None) {
-        let link = |words: &str, page: Option<(&str, &str)>| {
-            page.map_or_else(String::new, |(title, path)| {
-                format!("<span>{words}: <a href=\"{top}{path}.html\">{}</a></span>", escape(title))
-            })
-        };
-        let (before, after) = (link("Before", sheet.beside.0), link("Next", sheet.beside.1));
-        out.push_str(&format!("<p class=\"next\">{before}{after}</p>\n"));
+    if let Some((title, path)) = sheet.next {
+        out.push_str(&format!(
+            "<p class=\"next\">Next: <a href=\"{top}{path}.html\">{}</a></p>\n",
+            escape(title)
+        ));
     }
     let own = own_links(sheet);
-    if matches!(sheet.look, Look::Page | Look::Index) {
+    if sheet.look == Look::Page {
         out.push_str(&format!("<p class=\"at-foot\">{own}</p>\n</main>\n"));
         out.push_str(&beyond(sheet.headings, &own));
     } else {
@@ -284,14 +266,12 @@ fn beyond(headings: &[(String, String)], own: &str) -> String {
 }
 
 /// The front page's body: what stands before its first heading beside the
-/// picture, a card with its icon for each of the first headings, columns of
-/// links for the rest, and the news in a line.
+/// picture, a card with its icon for each heading, and the news in a line.
 pub fn front(body: &str, icons: &[String]) -> String {
     let mut parts = body.split("<h2");
     let hero = parts.next().unwrap_or_default();
     let (words, picture) = hero.split_at(hero.find("<figure>").unwrap_or(hero.len()));
     let mut cards = String::new();
-    let mut ways = String::new();
     let mut news = String::new();
     let mut icons = icons.iter();
     for part in parts {
@@ -299,20 +279,13 @@ pub fn front(body: &str, icons: &[String]) -> String {
             news = format!("<section class=\"news\"><h2{part}</section>\n");
             continue;
         }
-        match icons.next() {
-            Some(icon) => cards.push_str(&format!(
-                "<section><img src=\"site/icons/{icon}.svg\" width=\"30\" height=\"30\" alt=\"\">\
-                 <h2{part}</section>\n"
-            )),
-            None => ways.push_str(&format!("<section><h2{part}</section>\n")),
-        }
-    }
-    if !ways.is_empty() {
-        ways = format!("<div class=\"ways\">\n{ways}</div>\n");
+        let icon = icons.next().map_or_else(String::new, |icon| {
+            format!("<img src=\"site/icons/{icon}.svg\" width=\"30\" height=\"30\" alt=\"\">")
+        });
+        cards.push_str(&format!("<section>{icon}<h2{part}</section>\n"));
     }
     format!(
-        "<div class=\"hero\"><div>{words}</div>{picture}</div>\n<div class=\"cards\">\n{cards}</div>\n\
-         {ways}{news}"
+        "<div class=\"hero\"><div>{words}</div>{picture}</div>\n<div class=\"cards\">\n{cards}</div>\n{news}"
     )
 }
 
@@ -339,7 +312,7 @@ pub fn versions(sdks: &[String]) -> String {
         headings: &[],
         source: None,
         example: None,
-        beside: (None, None),
+        next: None,
         markdown: false,
     };
     page(&Frame { sdk: newest, up: "", tabs: &[] }, &sheet)
@@ -362,7 +335,7 @@ mod tests {
             headings: &[],
             source: Some("docs/a.md"),
             example: None,
-            beside: (Some(("Forms", "guides/forms")), Some(("Layout", "guides/layout"))),
+            next: Some(("Layout", "guides/layout")),
             markdown: true,
         }
     }
@@ -376,7 +349,6 @@ mod tests {
         assert!(html.contains("href=\"../site/site.css\""));
         assert!(html.contains("src=\"../../versions.js\""));
         assert!(html.contains("href=\"../guides/commands.html\" aria-current=\"true\">Guides<"));
-        assert!(html.contains("Before: <a href=\"../guides/forms.html\">Forms</a>"));
         assert!(html.contains("Next: <a href=\"../guides/layout.html\">Layout</a>"));
         assert!(html.contains("/edit/main/docs/a.md"));
         assert!(!html.contains(" style="));
@@ -396,9 +368,6 @@ mod tests {
         assert!(!html.contains("b under"));
         let order: Vec<&str> = tree.in_order().map(|(_, path)| path).collect();
         assert_eq!(order, ["guides/lists", "guides/lists/under", "b", "b/under"]);
-        let (before, after) = tree.beside("guides/lists/under");
-        assert_eq!((before.unwrap().1, after.unwrap().1), ("guides/lists", "b"));
-        assert_eq!(tree.beside("guides/lists").0, None);
     }
 
     #[test]
@@ -406,8 +375,6 @@ mod tests {
         let body =
             "<p>a</p><figure>f</figure><h2 id=\"one\">One</h2><p>1</p><h2 id=\"news\">News</h2>n";
         let html = front(body, &["shield".to_string()]);
-        assert!(!html.contains("ways"));
-        assert!(front(body, &[]).contains("<div class=\"ways\">\n<section><h2 id=\"one\">"));
         assert!(
             html.starts_with("<div class=\"hero\"><div><p>a</p></div><figure>f</figure></div>")
         );

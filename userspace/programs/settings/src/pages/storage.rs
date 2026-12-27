@@ -39,7 +39,7 @@ use file_work::said::{Ended, How};
 use super::search::again;
 use super::{Group, Page};
 use crate::key::Key::Files;
-use crate::rows::{Row, choice, heading, link, own};
+use crate::rows::{Row, choice, heading, own};
 use crate::start::{self, Shows};
 use crate::store::Store;
 use kept::Kept;
@@ -75,7 +75,6 @@ fn rows() -> Vec<Row> {
         .words(t!("trash-days-words")),
         heading(t!("earlier")),
         own("copies", [], |store| copies::Copies::new(&store)).words(t!("earlier-words")),
-        link(None, t!("storage-versions"), "documents"),
     ]
 }
 

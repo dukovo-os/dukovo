@@ -89,7 +89,7 @@ impl TestApp {
         self.engine_mut().host.draw_flat(true);
         let (scene, size) = self.scene();
         let host = &self.engine().host;
-        let surfaces = host.shown().hung_scenes();
+        let surfaces = host.shown().surface_scenes();
         let title = host.platform().title(host.shown().window()).unwrap_or_default().to_owned();
         let renderer = Renderer::new();
         let window = golden::draw(&scene, size.0, size.1, &renderer, &CallingThread);

@@ -6,30 +6,19 @@
 pub mod bars;
 pub mod buttons;
 pub mod choices;
-
 pub mod containers;
 pub mod display;
 pub mod drawing;
 pub mod fields;
 pub mod files;
-pub mod games;
 pub mod lists;
-pub mod numbers;
 #[path = "../../../dukui/tests/custom_widget/rating.rs"]
 mod rating;
 pub mod sliders;
-pub mod source;
 pub mod text;
 pub mod welcome;
 
-use dukui::image::{Alpha, Image};
 use dukui::prelude::*;
-
-/// A small picture made here, so that the gallery ships no file.
-pub fn gradient() -> Image {
-    let pixels = (0..=255u8).flat_map(|red| [red, 0x66, 0x99, 0xff]).cycle().take(256 * 144 * 4);
-    Image::new(256, 144, pixels.collect(), Alpha::Straight).expect("4 bytes for each pixel")
-}
 
 /// A widget, or a few, with a short caption under it.
 pub fn shown<C: 'static>(caption: Text, widget: impl IntoElement<C>) -> Element<C> {

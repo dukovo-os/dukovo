@@ -22,10 +22,5 @@ serde_json = "1.0.140"
 # file and the watch.
 sysapi = { path = "../sysapi" }
 
-[dev-dependencies]
-# The Text editor's schemas of desktop.json and files.json, held to the
-# readers here.
-text-checks = { path = "../text/checks", features = ["testing"] }
-
 [lints]
 workspace = true
