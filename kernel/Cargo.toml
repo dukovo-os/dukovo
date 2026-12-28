@@ -188,3 +188,11 @@ lto = "fat"
 codegen-units = 1
 # Keep symbols so later phases can print symbolized backtraces.
 debug = true
+
+# The kernel of `ob`'s `--debug`: the release kernel with every assertion,
+# overflow check and the lock checker on. The dev profile cannot give one
+# that starts: its stack frames are many times a thread's stack (ADR 1345).
+[profile.checked]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true

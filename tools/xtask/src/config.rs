@@ -143,9 +143,10 @@ pub enum Arch {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Profile {
-    /// Unoptimised, fast to compile.
+    /// Unoptimized programs, fast to compile, and a kernel with its
+    /// assertions, overflow checks and lock checker on.
     Debug,
-    /// Optimised.
+    /// Optimized.
     #[default]
     Release,
 }

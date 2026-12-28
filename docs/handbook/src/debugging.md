@@ -210,9 +210,11 @@ gdb -x out/qemu/radix.gdb     # terminal 2
 
 GDB stops at `radix_arch_entry`, the kernel's first Rust function, with the
 kernel's symbols loaded. From there `break`, `next`, `step`, `bt` and
-`print` work as usual; `--debug` builds the kernel without optimisation so
-stepping follows the source. `--gdb` boots the kernel with `nokaslr`, so
-it runs at the addresses its symbols name.
+`print` work as usual. `--debug` turns on the kernel's assertions, overflow
+checks and lock checker. Such a kernel is optimized like the release one, so
+stepping can jump between lines and some variables have no value to print.
+`--gdb` boots the kernel with `nokaslr`, so it runs at the addresses its
+symbols name.
 
 ## Trace points
 
