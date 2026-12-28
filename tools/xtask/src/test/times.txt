@@ -407,6 +407,8 @@ update-first-start-kills 175
 update-first-start-kills-bios 150
 update-from-0.15.0 1500
 update-from-0.15.0-bios 1500
+update-from-1.0.0-alpha.1 1500
+update-from-1.0.0-alpha.1-bios 1500
 update-hang 101
 update-network-down 87
 update-offline 67

@@ -8,7 +8,7 @@
 //! *update-from-VERSION-bios*, so that GRUB's *core.img* in the BIOS boot
 //! partition is the old release's too. The machine boots a copy-on-write
 //! overlay of a sparse copy of the release's fixture (*ob fixture release
-//! VERSION*), the disk that release's own tree made, with a GiB of room
+//! VERSION*), the disk that release's own tree made, with 2 GiB of room
 //! after its partitions; the fixture is never written, and the keys it
 //! trusts are this checkout's, adopted before anything is signed when it
 //! has none.
@@ -46,7 +46,7 @@ use crate::fixture::release;
 /// The releases the machine can be installed from, with a fixture each
 /// (`./ob fixture release VERSION`): a case of each is made under both
 /// firmware types. The list grows as releases are tagged.
-pub const FIXTURE_RELEASES: [&str; 1] = ["0.15.0"];
+pub const FIXTURE_RELEASES: [&str; 2] = ["0.15.0", "1.0.0-alpha.1"];
 
 /// What a case's name starts with, before the release.
 const PREFIX: &str = "update-from-";
@@ -57,12 +57,12 @@ const BIOS_SUFFIX: &str = "-bios";
 /// The size of the disk that holds the full repository of this build, in
 /// KiB: the slot of a system is a few hundred MiB, and its files take more
 /// on the disk, which counts in whole clusters.
-const FULL_KIB: u64 = 1024 * 1024;
+const FULL_KIB: u64 = 2 * 1024 * 1024;
 
 /// The room after the fixture's partitions on the disk the machine boots,
 /// which the fill grows the root over: a root of [`image::ROOT_BYTES`]
 /// holds two slots, and the second stage builds a third beside them.
-const ROOM: u64 = 1 << 30;
+const ROOM: u64 = 2 << 30;
 
 /// The disk of the full repository, which Spark mounts at
 /// [`UPDATES`].
@@ -735,7 +735,7 @@ mod tests {
         let all: Vec<&Case> = all_cases().collect();
         assert_eq!(releases_of(&all), FIXTURE_RELEASES);
         let both: Vec<&Case> = cases().iter().collect();
-        assert_eq!(releases_of(&both), ["0.15.0"]);
+        assert_eq!(releases_of(&both), FIXTURE_RELEASES);
         let stage = all.iter().copied().find(|case| case.name == "update-stage").unwrap();
         assert!(releases_of(&[stage]).is_empty());
     }
@@ -846,16 +846,19 @@ mod tests {
     #[test]
     fn the_update_matrix_restores_each_fixture_before_ob_runs() {
         let workflow = include_str!("../../../../.github/workflows/update-matrix.yml");
-        for release in FIXTURE_RELEASES {
-            let key = format!("fixture-{release}-v1");
-            assert!(workflow.contains(&key), "update-matrix.yml has no cache {key}");
-            for path in [
-                format!("target/fixtures/{release}/installed.img"),
-                format!("target/fixtures/{release}/release-keys"),
+        let releases = FIXTURE_RELEASES.map(|release| format!("\"{release}\"")).join(", ");
+        let made = format!("        release: [{releases}]\n");
+        assert!(workflow.contains(&made), "update-matrix.yml makes other fixtures than {made}");
+        let (fixtures, run) = workflow.split_once("\n  run:\n").unwrap();
+        for (job, release) in [(fixtures, "matrix.release"), (run, "steps.kind.outputs.fixture")] {
+            for needle in [
+                format!("target/fixtures/${{{{ {release} }}}}/installed.img"),
+                format!("target/fixtures/${{{{ {release} }}}}/release-keys"),
+                format!("key: fixture-${{{{ {release} }}}}-v1"),
             ] {
-                assert!(workflow.contains(&path), "update-matrix.yml caches no {path}");
+                assert!(job.contains(&needle), "update-matrix.yml has no {needle}");
             }
-            assert!(workflow.contains(&format!("./ob fixture release {release}")));
         }
+        assert!(fixtures.contains("./ob fixture release \"$RELEASE\""));
     }
 }
