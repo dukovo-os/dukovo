@@ -119,9 +119,9 @@ const DELETED: u8 = 2;
 const POLLED_MAX: usize = 3;
 
 /// What a watch costs the account of the process that adds it: itself,
-/// its counts and its place in a `Polled`. Its places in the registry and on
+/// its counts and its places in the `Polled`s. Its places in the registry and on
 /// the ring stay when it goes, so those are charged apart ([`grow`]).
-const WATCH_BYTES: u64 = (size_of::<Watch>() + 3 * size_of::<usize>()) as u64;
+const WATCH_BYTES: u64 = (size_of::<Watch>() + (2 + POLLED_MAX) * size_of::<usize>()) as u64;
 
 /// How many queues may stand one above the other, each watching the next,
 /// as many as Linux allows.
@@ -266,11 +266,10 @@ impl Ready {
         self.height.store(height, Ordering::Relaxed);
     }
 
-    /// The watch that `after` others on the ring are before, which stays
-    /// there.
-    fn at(&self, after: usize) -> Option<WatchRef> {
+    /// The first watch on the ring, which stays there.
+    fn first(&self) -> Option<WatchRef> {
         let ring = self.ring.lock_irq();
-        if after < ring.len { ring.slots[ring.wrap(ring.head + after)].clone() } else { None }
+        if ring.len == 0 { None } else { ring.slots[ring.head].clone() }
     }
 
     /// Takes the first watch off the ring.
@@ -566,8 +565,8 @@ struct Registry {
     /// How many watches may be on the ring at once: those held, and those
     /// deleted while on it, until a look takes them off.
     on_ring_max: usize,
-    /// How many of the watches held are of other queues.
-    queues: usize,
+    /// Those of the watches held that are of other queues.
+    queues: Vec<WatchRef, Kmalloc>,
 }
 
 /// Makes `table` have room for `wanted` items at the least, twice as many as
@@ -659,6 +658,15 @@ impl Registry {
         Ok(())
     }
 
+    /// Notes that `watch`, new, is of another queue, until it is deleted.
+    fn hold_queue(&mut self, user: &UserRef, watch: &WatchRef) -> Result<()> {
+        let (paid, wanted) = (self.queues.capacity(), self.queues.len() + 1);
+        grow(&mut self.queues, paid, wanted, user, &mut self.charges)?;
+        // Room was made just above.
+        let _ = self.queues.push_within_capacity(watch.clone());
+        Ok(())
+    }
+
     /// Holds `watch`, in room [`Registry::make_room`] made; returns the
     /// watch it takes the place of.
     fn put(&mut self, watch: WatchRef) -> Option<WatchRef> {
@@ -702,8 +710,10 @@ impl Registry {
             self.on_ring_max -= 1;
         }
         if let Watched::Queue(_) = watch.watched {
-            self.queues -= 1;
-            if self.queues == 0 {
+            if let Some(at) = self.queues.iter().position(|held| WatchRef::ptr_eq(held, watch)) {
+                self.queues.swap_remove(at);
+            }
+            if self.queues.is_empty() {
                 watch.ready.height.store(0, Ordering::Relaxed);
             }
         }
@@ -803,7 +813,7 @@ impl EventQueue {
             charges: Vec::new_in(kmalloc()),
             users: Vec::new_in(kmalloc()),
             on_ring_max: 0,
-            queues: 0,
+            queues: Vec::new_in(kmalloc()),
         };
         let ready = Arc::try_new_in(ready, kmalloc()).ok()?;
         Arc::try_new_in(EventQueue { registry: Mutex::new(registry), ready }, kmalloc()).ok()
@@ -840,7 +850,7 @@ impl EventQueue {
         // At most those that are on the ring now: one put there later tells
         // whoever asks.
         for _ in 0..self.ready.queued.load(Ordering::Acquire) {
-            let Some(first) = self.ready.at(0) else { break };
+            let Some(first) = self.ready.first() else { break };
             if !first.is_deleted() && registry.is_ready(&first) {
                 return true;
             }
@@ -862,14 +872,14 @@ impl EventQueue {
         // Its own first: a change that finds only a lower one noted would
         // end here, with that note gone.
         self.ready.peeked.store(true, Ordering::SeqCst);
-        if registry.queues == 0 {
+        if registry.queues.is_empty() {
             return;
         }
-        for after in 0..self.ready.queued.load(Ordering::Acquire) {
-            let Some(watch) = self.ready.at(after) else { break };
-            // One that was deleted may stand above this queue by now.
-            if let Watched::Queue(inner) = &watch.watched
-                && !watch.is_deleted()
+        // One that goes on the ring after this finds the note.
+        barrier::full();
+        for watch in &registry.queues {
+            if watch.marks.load(Ordering::SeqCst) & QUEUED != 0
+                && let Watched::Queue(inner) = &watch.watched
                 && let Some(inner) = inner.upgrade()
             {
                 let registry = inner.registry();
@@ -1090,10 +1100,9 @@ impl EventQueue {
             }
         };
         let attached = match &object {
-            Object::EventQueue(inner) => {
-                registry.queues += 1;
-                nest(&self.ready, &watch, inner, &object)
-            }
+            Object::EventQueue(inner) => registry
+                .hold_queue(user, &watch)
+                .and_then(|()| nest(&self.ready, &watch, inner, &object)),
             _ => attach(&watch, &object),
         };
         if let Err(status) = attached {

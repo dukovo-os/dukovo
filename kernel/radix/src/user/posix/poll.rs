@@ -275,7 +275,7 @@ impl Polled {
     }
 
     /// Gives back most of the room for its watches, if they were many and
-    /// few are left: nobody pays for room that no watch is in.
+    /// few are left: nobody is charged for room that no watch is in.
     fn give_room_back(&self) {
         let is_wide = |held: &Vec<WatchRef, Kmalloc>| {
             held.capacity() > 64 && held.len() < held.capacity() / 4

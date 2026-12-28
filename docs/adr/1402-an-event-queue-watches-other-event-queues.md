@@ -54,7 +54,8 @@ for nothing, and a queue that watches one would do the same.
   those only where someone has looked.
 - **A queue pays for its tables.** The registry and the ring stay as large as they
   were when watches go, so their growth is charged to the process whose watch
-  asked for it, until the queue goes.
+  asked for it, until the queue goes. They double, so of two processes that share
+  a queue, one may pay for room that the other goes on to use.
 - **A queue that closes lets go of the queues that watch it.** The watch of a
   closed queue stays with what it watched until that has another watch added.
   Were that a queue too, closed queues would hang on each other in a chain, and
