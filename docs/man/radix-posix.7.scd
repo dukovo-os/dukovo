@@ -303,6 +303,13 @@ BSDs, so the copy shares its offset, never has more access than it
 (EACCES), and *O_TRUNC* does nothing. A descriptor not open has no name
 (ENOENT). _/devices/fd_ itself cannot be listed.
 
+An absolute path goes on from the name of a directory's descriptor, for
+every call that takes a path: _/devices/fd/5/data_ is what
+*openat*(5, "data") finds. A process that has let go of its root
+(*confine*, radix-process(2)) gives such a path to a library that opens
+files by name; it finds nothing by any other (ENOENT). *realpath* gives
+the path back by the same name (ADR 1403).
+
 *statvfs* and *fstatvfs* say the filesystem's block size and blocks,
 and how many files and directories it can hold: a tmpfs one for every
 two pages of memory, as on Linux, and the boot filesystem the ones it

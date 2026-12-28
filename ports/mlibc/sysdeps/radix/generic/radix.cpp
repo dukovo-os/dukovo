@@ -389,6 +389,51 @@ int from_root(int dirfd, const char *path, size_t len, Path *out) {
 	return out->len ? 0 : ENAMETOOLONG;
 }
 
+int named_descriptor(const char *path, size_t len, size_t *end) {
+	// The bytes of the path from `at` on start with `word`. (The dynamic
+	// linker, which has this code too, has no memcmp.)
+	auto starts = [&](size_t at, const char *word) {
+		size_t n = strlen(word);
+		if(len < at + n)
+			return false;
+		for(size_t i = 0; i < n; i++) {
+			if(path[at + i] != word[i])
+				return false;
+		}
+		return true;
+	};
+	size_t at;
+	if(starts(0, "devices/"))
+		at = 8;
+	else if(starts(0, "dev/"))
+		at = 4;
+	else
+		return -1;
+	static const char *const STANDARD[] = {"stdin", "stdout", "stderr"};
+	for(int i = 0; i < 3; i++) {
+		*end = at + strlen(STANDARD[i]);
+		if(len == *end && starts(at, STANDARD[i]))
+			return i;
+	}
+	if(!starts(at, "fd/"))
+		return -1;
+	at += 3;
+	// Only the number as it is written: no sign, and no leading zero.
+	int fd = 0;
+	size_t digit = at;
+	for(; digit < len && path[digit] != '/'; digit++) {
+		if(path[digit] < '0' || path[digit] > '9')
+			return -1;
+		fd = fd * 10 + (path[digit] - '0');
+		if(fd >= MAX_FDS)
+			return -1;
+	}
+	if(digit == at || (path[at] == '0' && digit > at + 1))
+		return -1;
+	*end = digit;
+	return fd;
+}
+
 int resolve(int dirfd, const char *path, Path *out) {
 	if(!path)
 		return EFAULT;
@@ -437,6 +482,16 @@ int resolve(int dirfd, const char *path, Path *out) {
 	while(*rest == '/')
 		rest++;
 	out->len = total - static_cast<size_t>(rest - path);
+	// A name of a descriptor with more after it goes on beneath the
+	// directory that it is. One of `cd /devices` is not looked for.
+	size_t end = 0;
+	if(int fd = path[0] == '/' ? named_descriptor(rest, out->len, &end) : -1;
+			fd >= 0 && rest[end] == '/') {
+		rest += end;
+		while(*rest == '/')
+			rest++;
+		return resolve(fd, *rest ? rest : ".", out);
+	}
 	out->text = out->len ? rest : ".";
 	if(!out->len)
 		out->len = 1;
@@ -693,6 +748,19 @@ size_t dir_path(int fd, char *out) {
 	size_t len = strlen(dir_paths[n].text);
 	memcpy(out, dir_paths[n].text, len + 1);
 	return len;
+}
+
+int path_errno(int e, int dirfd, const char *path, const Path &resolved) {
+	if(e == EBADF && (path[0] == '/' || dirfd == AT_FDCWD))
+		return ENOENT;
+	if(e == EOPNOTSUPP && resolved.dir != SLOT_ROOT) {
+		// The kernel's answer to a directory's method on something else,
+		// which a filesystem gives too for what it does not have.
+		struct radix_file_status status;
+		if(radix_directory_stat(resolved.dir, ".", 1, 0, &status, sizeof(status)))
+			return ENOTDIR;
+	}
+	return e;
 }
 
 namespace {

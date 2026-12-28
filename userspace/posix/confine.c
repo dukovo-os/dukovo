@@ -3,8 +3,9 @@
 
 // A process that confines itself (radix-process(2)'s `confine`, ADR 1400):
 // every method it is refused, in the first thread and in another; what a C
-// library and its program still need, which works; numbers of other
-// processes, which it cannot tell from nobody's; memory that it cannot make
+// library and its program still need, which works, with a directory it was
+// handed and no root too; numbers of other processes, which it cannot tell
+// from nobody's; memory that it cannot make
 // executable, whether asked to its face, in a race, through a second way to
 // write what runs or by growing what runs; what the two flags keep; a
 // terminal, by which it signals nobody; that nothing loosens it; and that
@@ -15,6 +16,7 @@
 #endif
 
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -25,6 +27,7 @@
 #include <sys/resource.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <termios.h>
 #include <radix/address_space.h>
@@ -679,6 +682,32 @@ static void from_outside(void) {
 	CHECK(close(ends[0]) == 0 && close(ends[1]) == 0);
 }
 
+// A process that has let go of its root finds a file in a directory that it
+// was handed, by a path from the directory's descriptor, and by no other.
+static void handed_directory(void) {
+	CHECK(mkdir("/tmp/handed", 0755) == 0);
+	pid_t pid = check_fork();
+	if(pid == 0) {
+		int dir = open("/tmp/handed", O_RDONLY | O_DIRECTORY);
+		CHECK(dir >= 0 && radix_capability_delete(RADIX_STARTUP_SLOT_ROOT) == 0);
+		confine(0);
+		char path[64], real[PATH_MAX];
+		snprintf(path, sizeof(path), "/devices/fd/%d/kept", dir);
+		FILE *file = fopen(path, "w");
+		CHECK(file && fputs("kept", file) >= 0 && fclose(file) == 0);
+		struct stat st;
+		CHECK(stat(path, &st) == 0 && st.st_size == 4);
+		CHECK(realpath(path, real) && !strcmp(real, path));
+		CHECK_ERROR(stat("/tmp/handed/kept", &st), ENOENT);
+		CHECK_ERROR(access("/", F_OK), ENOENT);
+		CHECK_ERROR(open("kept", O_RDONLY), ENOENT);
+		CHECK_ERROR(rename(path, "/tmp/kept"), ENOENT);
+		check_exit_child();
+	}
+	CHECK_CHILD(pid);
+	CHECK(unlink("/tmp/handed/kept") == 0 && rmdir("/tmp/handed") == 0);
+}
+
 int main(void) {
 	check_start("confine");
 	somebody = getpid();
@@ -686,6 +715,7 @@ int main(void) {
 	RUN(every_thread);
 	RUN(another_process);
 	RUN(what_is_left);
+	RUN(handed_directory);
 	RUN(numbers);
 	RUN(code);
 	RUN(another_way_to_write);

@@ -460,55 +460,13 @@ int dup_from(int fd, int min_fd, bool close_on_exec, int *newfd) {
 	return 0;
 }
 
-// The descriptor a name in /devices/fd stands for (ADR 0084): fd/N for
-// descriptor N, and stdin, stdout and stderr for 0, 1 and 2, as Linux and
-// the BSDs have them in /dev, where scripts and the shell's process
-// substitution (`diff <(a) <(b)`) find them. /dev is a link to /devices
-// (ADR 0113), and the names are the same in both. No filesystem holds a
-// process's descriptors, so the C library gives these names itself.
-// Returns -1 for any other path.
+// The descriptor that `path` is the name of (radix::named_descriptor), or
+// -1.
 int named_fd(const radix::Path &path) {
-	if(path.dir != radix::SLOT_ROOT)
-		return -1;
-	// The bytes of the path from `at` on start with `word`. (The dynamic
-	// linker, which has this code too, has no strncmp.)
-	auto starts = [&](size_t at, const char *word) {
-		size_t n = strlen(word);
-		if(path.len < at + n)
-			return false;
-		for(size_t i = 0; i < n; i++) {
-			if(path.text[at + i] != word[i])
-				return false;
-		}
-		return true;
-	};
-	size_t at;
-	if(starts(0, "devices/"))
-		at = 8;
-	else if(starts(0, "dev/"))
-		at = 4;
-	else
-		return -1;
-	static const char *const STANDARD[] = {"stdin", "stdout", "stderr"};
-	for(int i = 0; i < 3; i++) {
-		if(path.len == at + strlen(STANDARD[i]) && starts(at, STANDARD[i]))
-			return i;
-	}
-	if(path.len <= at + 3 || !starts(at, "fd/"))
-		return -1;
-	// Only the number as it is written: no sign, and no leading zero.
-	const char *digits = path.text + at + 3;
-	if(digits[0] == '0' && digits[1])
-		return -1;
-	int fd = 0;
-	for(const char *p = digits; *p; p++) {
-		if(*p < '0' || *p > '9')
-			return -1;
-		fd = fd * 10 + (*p - '0');
-		if(fd >= radix::MAX_FDS)
-			return -1;
-	}
-	return fd;
+	size_t end = 0;
+	int fd = path.dir == radix::SLOT_ROOT
+			? radix::named_descriptor(path.text, path.len, &end) : -1;
+	return fd >= 0 && end == path.len ? fd : -1;
 }
 
 // What the descriptor `from`, which a name in /devices/fd stands for, is:
@@ -1287,6 +1245,16 @@ int Sysdeps<Chdir>::operator()(const char *path) {
 	radix::Path resolved;
 	if(int e = radix::resolve(AT_FDCWD, path, &resolved); e)
 		return e;
+	radix::Path beneath_root;
+	const radix::Path *to = &resolved;
+	if(resolved.dir != radix::SLOT_ROOT) {
+		// By the name of a directory descriptor, whose path the program
+		// is to have as its own: as fchdir does.
+		int from = static_cast<int>(resolved.dir - radix::FD_BASE);
+		if(int e = radix::from_root(from, resolved.text, resolved.len, &beneath_root); e)
+			return e == EXDEV ? ENOSYS : e;
+		to = &beneath_root;
+	}
 	// One call (radix-directory(2)'s `enter`, ADR 0800): a directory the
 	// caller may search, as on Linux (ADR 0214), and where it really is,
 	// links followed, so that getcwd says so and `..` from it leads where
@@ -1295,7 +1263,7 @@ int Sysdeps<Chdir>::operator()(const char *path) {
 	// room for the NUL.
 	char absolute[radix::PATH_MAX_BYTES];
 	struct radix_directory_enter_results r;
-	if(uint64_t status = radix_directory_enter(resolved.dir, resolved.text, resolved.len,
+	if(uint64_t status = radix_directory_enter(to->dir, to->text, to->len,
 			absolute + 1, sizeof(absolute) - 2, &r); status)
 		return radix::to_errno(status);
 	absolute[0] = '/';
@@ -1362,19 +1330,44 @@ int Sysdeps<Realpath>::operator()(const char *path, char *out, size_t size) {
 		return e;
 	if(size < 2)
 		return ERANGE;
-	// The kernel's answer is beneath the root: after a `/`, with room for
-	// the NUL.
+	// A descriptor's name leads to no other.
+	if(int from = named_fd(resolved); from >= 0) {
+		struct stat st;
+		if(int e = stat_named(from, &st); e)
+			return e;
+		if(resolved.len + 2 > size)
+			return ENAMETOOLONG;
+		out[0] = '/';
+		memcpy(out + 1, resolved.text, resolved.len + 1);
+		return 0;
+	}
+	// The kernel's answer is beneath the root, or beneath the directory
+	// descriptor whose name `path` starts with: after a `/`, or after that
+	// name, with room for the NUL.
+	size_t start = 0;
+	if(resolved.dir != radix::SLOT_ROOT) {
+		while(path[start] == '/')
+			start++;
+		size_t end = 0;
+		radix::named_descriptor(path + start, strlen(path + start), &end);
+		if(end + 3 > size)
+			return ENAMETOOLONG;
+		memcpy(out + 1, path + start, end);
+		start = end + 1;
+	}
+	out[0] = '/';
+	out[start] = '/';
+	size_t room = size - start - 2;
 	struct radix_directory_real_path_results r;
 	if(uint64_t status = radix_directory_real_path(resolved.dir, resolved.text, resolved.len,
-			out + 1, size - 2, &r); status)
+			out + start + 1, room, &r); status)
 		return radix::to_errno(status);
-	if(r.len > size - 2)
+	if(r.len > room)
 		return ENAMETOOLONG;
-	out[0] = '/';
-	if(r.len == 1 && out[1] == '.')
-		out[1] = 0;
+	if(r.len == 1 && out[start + 1] == '.')
+		out[start ? start : 1] = 0;
 	else
-		out[r.len + 1] = 0;
+		out[start + r.len + 1] = 0;
 	return 0;
 }
 

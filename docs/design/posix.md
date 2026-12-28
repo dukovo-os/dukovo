@@ -315,7 +315,10 @@ with EXDEV and `fchdir` with ENOSYS.
 `/devices/stderr`, and the same names in `/dev`, are the C library's
 (ADRs 0084 and 0113): `open`, `stat` and `access` match the resolved
 path and work on the descriptor, as `dup` and `fstat` do, since no
-filesystem differs from one process to the next.
+filesystem differs from one process to the next. A path that goes on from
+such a name (`/devices/fd/5/data`) is resolved beneath the directory that
+the descriptor holds, which is how a process without a root gives a library
+a path (ADR 1403).
 
 ## Pipes
 

@@ -1,0 +1,50 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# 1403. A path goes on from the name of a directory's descriptor
+
+- Status: Accepted
+- Date: 2026-12-28
+
+## Context
+
+A process that shuts itself in lets go of its root directory and keeps the
+directories it was handed, as descriptors (ADR 1400). `openat` and its kin
+work beneath those. A library that wants a path does not: SQLite, a disk cache
+and most others open files by name.
+
+The web engine's network process is one: it holds the folder of its cookies
+and that of its cache, and nothing else of the file system. Linux's engine
+has a second process open files for it, by a list of paths. That process is
+as strong as the one it stands beside, and each file costs a round trip.
+
+`/devices/fd/N` names a descriptor already (ADR 0084). On Linux a path goes on
+from such a name, as it leads to a directory like any other.
+
+## Decision
+
+- **`/devices/fd/N/rest`, and the same in `/dev`, is `rest` beneath the
+  directory of descriptor N**, for every call of the C library that takes a
+  path. It is what `openat(N, "rest")` finds: `..` and links lead no further
+  than they do there.
+- The path has to be absolute as it is given. A name that is found by way of
+  a link or the working directory is not looked for, as in ADR 0084.
+- `realpath` gives such a path back by the same name, as a process without a
+  root has no other for the file. `chdir` makes the directory's own path the
+  working directory, as `fchdir` does, and fails with ENOSYS where that does.
+- **A path that starts from no descriptor of the caller's never fails with
+  EBADF.** Without a root, or beneath a descriptor that is not open, there is
+  no such file: ENOENT, which libraries expect of a path. What is beneath a
+  descriptor of no directory fails with ENOTDIR, by its name and by `openat`
+  alike, where it failed with EOPNOTSUPP.
+
+## Consequences
+
+- A process with no root gives any library a path to a directory that it was
+  handed. No kernel change and no process beside it is needed.
+- A path is good for as long as the descriptor is open, and for this process
+  alone: another one has its own number for the directory, or none.
+- `userspace/posix/files.c` covers the paths, and `confine.c` a process with
+  no root.
