@@ -66,7 +66,7 @@ pub const PACK: Command = Command {
            on a Mac too.",
     flags: &[
         flag("out", Some("FILE"), "where the file goes, instead of target/dukovo/"),
-        flag("reproducible", None, "the same file on every system, for a slower app"),
+        flag("reproducible", None, "the same file on every system; the app is a little slower"),
     ],
     words: &[],
     run: Some(pack),

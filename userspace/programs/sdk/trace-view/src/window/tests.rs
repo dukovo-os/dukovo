@@ -96,7 +96,7 @@ fn the_window_begins_at_the_first_late_frame_and_says_what_made_it_late() {
     rig.says("Two frames were lost here");
     rig.says("read notes.db");
     rig.says("19.2 ms of this frame");
-    rig.says("2 × file.read, 401.4 kB");
+    rig.says("2 × file.read, 401.4 KB");
     rig.app.expect(Role::Link, "src/library.rs:131");
     rig.app.find_containing(Role::Label, "A file was read in “run”, which holds up the window.");
     rig.app.expect(Role::Link, "Tasks, in the guide");
@@ -110,7 +110,7 @@ fn a_press_on_a_bar_tells_of_it_and_one_beside_all_of_nothing() {
     let mut rig = Rig::notes();
     rig.press_at("Files", 2_137.0);
     rig.says("file.read");
-    rig.says("217.1 kB");
+    rig.says("217.1 KB");
     rig.app.expect(Role::Link, "src/store.rs:44");
     // It lies in the chosen frame, which stays.
     rig.says("Chosen: 31 ms, one frame");
@@ -162,9 +162,9 @@ fn the_flame_graph_is_gone_through_with_the_arrows() {
     assert!(rig.app.find(Role::Group, "Flame graph").has_focus());
     rig.app.press("Down");
     rig.says("file.read");
-    rig.says("217.1 kB");
+    rig.says("217.1 KB");
     rig.app.press("Right");
-    rig.says("184.3 kB");
+    rig.says("184.3 KB");
     rig.app.press("Up Up");
     rig.says("Library: Sort");
 }
@@ -392,7 +392,7 @@ fn time_runs_from_left_to_right_where_lines_run_to_the_left() {
     let [left, top, width, height] = row.place().expect("the lane shows").map(f64::from);
     let x = left + 137.0 / 300.0 * (width - lanes::NAMES);
     rig.app.drag_by((x, top + height / 2.0), Vector::new(0.0, 0.0));
-    rig.says("217.1 kB");
+    rig.says("217.1 KB");
 }
 
 #[test]

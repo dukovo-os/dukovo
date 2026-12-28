@@ -40,13 +40,13 @@ window = 112_303_719
 [rows.desktop_rest]
 why = "The desktop has the person's files on it, with their menus, small pictures and drags; a minute in which nothing changed draws nothing. Its program is larger by what every app has for documents, their earlier versions and printing"
 [rows.desktop_rest.counted]
-desktop = 3_124_450
-machine = 6_952_446
+desktop = 3_176_958
+machine = 7_115_094
 private = 25_552
 private_used = 29_248
 program = 12_988
 program_used = 13_948
-window = 3_529_371
+window = 3_670_709
 windows = 4_216
 windows_used = 4_216
 
