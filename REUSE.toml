@@ -373,9 +373,17 @@ SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
 # The system's default user and group lists (ADR 0090) and the console
-# greeting (consoled(8)), whose formats have no comments.
+# greeting (consoled(8)), whose formats have no comments, and those of
+# earlier releases.
 [[annotations]]
-path = ["userspace/defaults/group", "userspace/defaults/issue", "userspace/defaults/passwd"]
+path = [
+    "userspace/defaults/group",
+    "userspace/defaults/issue",
+    "userspace/defaults/passwd",
+    "userspace/earlier-settings/*/group",
+    "userspace/earlier-settings/*/issue",
+    "userspace/earlier-settings/*/passwd",
+]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
