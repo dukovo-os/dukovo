@@ -291,7 +291,9 @@ the settings say, and the window's menu does not offer the choice.
 The windows of an app that runs from its developer's folder, whose ID ends
 in _.dev_ (*bundle*(1), DEVELOPING, ADR 1244), have a wrench in the place of
 the icon, and *(developing)* behind the title that the program gives them,
-in the frame and wherever the desktop shows the title. A title too long for
+in the frame and wherever the desktop shows the title. Those of a package
+that somebody else made, whose ID ends in _.dev-package_, have *(package)*
+there. A title too long for
 its place is cut before that word.
 
 # APPS' SOCKETS
@@ -1695,7 +1697,10 @@ Version 2 adds the window's accessibility tree. The request *tree* names
 a window by the number the test input gave it, and windowd answers with
 the events *tree_part*, which carry the tree as JSON in pieces of 2048
 bytes at the most, and then *tree*, which says whether the window has a
-tree and where the top left corner of its geometry is on the desktop.
+tree and where the top left corner of its geometry is on the desktop. To a
+test that bound version 7 one event, *tree_file*, gives the tree in a file
+in place of the pieces: windowd cuts off a program whose connection is full
+of what it has yet to read, and a large tree in pieces fills it.
 The tree is an update that holds all of it (*dukovo-accessibility*(7),
 *AN UPDATE*): windowd puts the updates the window's program sent
 together, the first with the whole tree and each later one with the
@@ -1728,6 +1733,10 @@ axis source finger, as a touchpad's two fingers do; a distance of 0 on
 both lifts them, which tells each axis that scrolled to stop. windowd
 does not go on scrolling for a program too old to hear the stop, as it
 does after a touchpad.
+
+Version 6 adds the screens' frames: the request *frames* asks how many were
+drawn since a test last asked, how many of them came late and how long the
+longest took to draw.
 
 While a test is bound, windowd asks the program of every window it
 describes for its tree, as it does while a reader listens, and stops

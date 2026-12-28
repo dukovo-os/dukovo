@@ -27,6 +27,11 @@ fn bundle_of(id: &str, key: PublicKey, entries: &str) -> Arc<Declared> {
     Arc::new(Declared::of(id, key, &manifest(id, entries), file_types::system()))
 }
 
+/// The same as `bundle`, run from its developer's folder.
+fn in_folder(bundle: &Arc<Declared>) -> Arc<Declared> {
+    Arc::new(Declared::clone(bundle).runs_from_folder())
+}
+
 /// A bundle with one launcher that opens `types`.
 fn bundle(id: &str, types: &str) -> Arc<Declared> {
     bundle_of(
@@ -401,6 +406,39 @@ fn a_wish_names_links_first_then_what_the_person_chose_another_app_for() {
     let choice = |launcher| apps.choice(("image/png", launcher), &mine, &Choices::default());
     assert_eq!(choice("org.example.b/main").unwrap().in_place_of, a);
     assert_eq!(choice("org.example.a/main").unwrap().in_place_of, None);
+}
+
+#[test]
+fn an_app_that_runs_from_a_folder_opens_a_file_only_when_it_is_asked_to() {
+    let all = r#""image/png", "image/webp""#;
+    let trying = bundle("org.example.a.dev", all);
+    let any = bundle("org.example.z", r#""image/*""#);
+    let bundles = [any, in_folder(&trying)];
+    // It is behind every other app, also where the kind itself is its own.
+    assert_eq!(
+        on_desktop(&bundles, "image/png"),
+        ["org.example.z/main First", "org.example.a.dev/main"]
+    );
+    assert_eq!(on_desktop(&bundles[1..], "image/png"), ["org.example.a.dev/main"]);
+
+    let system = system();
+    let apps = Apps::new(file_types::system(), &system, &bundles);
+    let none = Choices::default();
+    let asked = apps.openers(("image/png", None), At::Desktop, &none, &none).unwrap();
+    assert_eq!(asked.apps[1].name, "org.example.a.dev (developing)");
+    let why = apps.choice(("image/png", "org.example.a.dev/main"), &none, &none).unwrap_err();
+    assert!(why.contains("only an installed app"), "{why}");
+    assert_eq!(apps.wishes(("org.example.a.dev", &key(1)), &none, &none), []);
+
+    // Nor does it by a choice for the app it is a build of, whose ID it may
+    // have on a test machine.
+    let release = bundle("org.example.a", all);
+    let choices = chosen(std::slice::from_ref(&release), "org.example.a/main", &["image/png"]);
+    let by_choice = |bundles: &[Arc<Declared>]| {
+        opened(bundles, ("image/png", "a.png"), At::Desktop, &choices, &none)
+    };
+    assert_eq!(by_choice(std::slice::from_ref(&release)), ["org.example.a/main Person"]);
+    assert_eq!(by_choice(&[in_folder(&release)]), ["org.example.a/main"]);
 }
 
 #[test]

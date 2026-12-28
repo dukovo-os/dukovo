@@ -797,6 +797,7 @@ atlas-with-may-not = May not understand this file
 atlas-with-always = Always open .{ $ending } files with it
 atlas-with-always-kind = Always open files of this kind with it
 atlas-with-not-made = Only an app that is made for these files can always open them.
+atlas-with-developed = An app that you are developing opens a kind of files by itself only once it is installed.
 atlas-with-choose = Choose an app first.
 atlas-with-open = Open
 atlas-with-not-kept = The app does not open these files by itself yet: { $why }.

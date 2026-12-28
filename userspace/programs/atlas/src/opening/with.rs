@@ -6,7 +6,8 @@
 //! that kind from then on (ADR 0760).
 //!
 //! An app that does not name the kind can be tried with a file, and never
-//! opens the kind by itself.
+//! opens the kind by itself. Nor does one that runs from a folder (ADR
+//! 1244), whatever it names.
 
 use std::sync::Arc;
 
@@ -15,6 +16,7 @@ use file_kit::kinds::Kind;
 use file_kit::names::{self, Name};
 use file_types::system;
 use file_work::apps::With;
+use launchers::is_developed;
 use launchers::openers::{Opener, ask};
 
 use super::OnOpening;
@@ -155,13 +157,20 @@ impl OpenWith {
         self.apps[..self.made].iter().any(|made| made.launcher == app.launcher)
     }
 
+    /// Whether `app` can open the kind by itself from then on.
+    fn can_always(&self, app: &Opener) -> bool {
+        self.is_made(app) && !is_developed(&app.launcher)
+    }
+
     /// Whether the app that is chosen can open the kind by itself from then
     /// on, and why not.
     fn always_state(&self) -> CommandState {
-        if self.app().is_some_and(|app| self.is_made(app)) {
-            CommandState::available()
-        } else {
-            CommandState::unavailable(t!("atlas-with-not-made"))
+        match self.app() {
+            Some(app) if self.can_always(app) => CommandState::available(),
+            Some(app) if is_developed(&app.launcher) => {
+                CommandState::unavailable(t!("atlas-with-developed"))
+            }
+            _ => CommandState::unavailable(t!("atlas-with-not-made")),
         }
     }
 
@@ -324,7 +333,7 @@ impl Atlas {
         let Some(sheet) = self.open_with_sheet() else { return };
         let Some(app) = sheet.app() else { return };
         let launcher = app.launcher.clone();
-        let always = sheet.always && sheet.is_made(app);
+        let always = sheet.always && sheet.can_always(app);
         if let Some(kind) = sheet.kind.filter(|_| always) {
             let launcher = launcher.clone();
             let socket = Arc::clone(self.common.get().bundled());

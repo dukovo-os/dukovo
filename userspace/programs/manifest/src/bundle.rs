@@ -1441,10 +1441,73 @@ pub const DEVELOPED: &str = ".dev";
 /// installed one.
 pub const DEVELOPING: &str = " (developing)";
 
-/// Whether the full ID `full` is of an app that runs from its developer's
-/// folder.
+/// What an app that runs from a folder is to the person who runs it, which
+/// the end of its ID says (ADR 1244). Two apps of two IDs share neither data
+/// nor permissions, so the person's own build and a package that somebody
+/// else signed have an ending each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FromFolder {
+    /// The build of its developer, who runs it.
+    Build,
+    /// A package that somebody else signed, or nobody, which a developer
+    /// tries.
+    Package,
+}
+
+impl FromFolder {
+    /// What the ID ends in, behind the ID in the manifest. No bundle that is
+    /// installed has such an ID.
+    #[must_use]
+    pub const fn ending(self) -> &'static str {
+        match self {
+            FromFolder::Build => DEVELOPED,
+            FromFolder::Package => ".dev-package",
+        }
+    }
+
+    /// What stands behind the app's name wherever a person meets it.
+    #[must_use]
+    pub const fn mark(self) -> &'static str {
+        match self {
+            FromFolder::Build => DEVELOPING,
+            FromFolder::Package => " (package)",
+        }
+    }
+
+    /// The ID in the manifest of the app of the ID `id`, which has no line,
+    /// and what the app is; none for one that does not run from a folder.
+    #[must_use]
+    pub fn split(id: &str) -> Option<(&str, FromFolder)> {
+        [FromFolder::Build, FromFolder::Package]
+            .into_iter()
+            .find_map(|what| Some((id.strip_suffix(what.ending())?, what)))
+    }
+
+    /// What the app of the full ID `full` is; none for one that does not run
+    /// from a folder.
+    #[must_use]
+    pub fn of(full: &str) -> Option<FromFolder> {
+        let id = full.split_once('@').map_or(full, |(id, _)| id);
+        FromFolder::split(id).map(|(_, what)| what)
+    }
+}
+
+/// Whether the full ID `full` is of an app that runs from a folder.
 pub fn is_developed(full: &str) -> bool {
-    full.split_once('@').map_or(full, |(id, _)| id).ends_with(DEVELOPED)
+    FromFolder::of(full).is_some()
+}
+
+/// What the app of the full ID `full` is called, in `most` bytes, where
+/// nothing but its ID is known: the last part of the ID in its manifest, as
+/// `notes` of `org.example.notes`, or that whole ID if the part is empty,
+/// with the mark of an app that runs from a folder.
+#[must_use]
+pub fn name_by_id(full: &str, most: usize) -> String {
+    let id = full.split_once('@').map_or(full, |(id, _)| id);
+    let (id, mark) = FromFolder::split(id).map_or((id, ""), |(id, what)| (id, what.mark()));
+    let name = id.rsplit('.').next().filter(|last| !last.is_empty()).unwrap_or(id);
+    let room = name.floor_char_boundary(most.saturating_sub(mark.len()));
+    format!("{}{mark}", &name[..room])
 }
 
 /// What a project's file asks for of the lines `lines`.

@@ -12,6 +12,8 @@
 
 mod said;
 
+use std::path::PathBuf;
+use std::process::Child;
 use std::sync::Arc;
 
 use dukui::Attributes;
@@ -20,13 +22,14 @@ use dukui::dialog::{Dialog, dialog, task_dialog};
 use dukui::format::{self, DateStyle};
 use dukui::icon::decorative;
 use dukui::prelude::*;
-use launchers::DEVELOPING;
+use launchers::mark_of;
 
 use super::power::{heading, labeled};
 use super::{Group, Page};
 use crate::computer::{self, Outcome};
 use crate::look::Ground;
 use crate::rows::{Row, own};
+use crate::start::{self, Shows};
 use crate::store::Store;
 use said::{Developed, Key, Machine, Machines, SDK, Said, Sources, hear, short};
 
@@ -109,6 +112,10 @@ enum DevelopersCommand {
     Close,
     /// Asks whether the computer with this key is removed.
     RemoveMachine(String),
+    /// Opens the folder of the app of this ID in Atlas.
+    ShowFolder(String),
+    /// Atlas started, or why it did not.
+    Shown(Result<Carried<Child>, String>),
     /// Asks whether the app of this ID is removed.
     RemoveApp(String),
     /// Whether apps run from folders on this computer.
@@ -136,6 +143,8 @@ impl Commands for DevelopersCommand {
             DevelopersCommand::RemoveIt => "developers.remove-it",
             DevelopersCommand::Close => "developers.close",
             DevelopersCommand::RemoveMachine(_) => "developers.remove-machine",
+            DevelopersCommand::ShowFolder(_) => "developers.show-folder",
+            DevelopersCommand::Shown(_) => "developers.shown",
             DevelopersCommand::RemoveApp(_) => "developers.remove-app",
             DevelopersCommand::Allow(_) => "developers.allow",
             DevelopersCommand::CopySdk => "developers.copy-sdk",
@@ -149,6 +158,7 @@ impl Commands for DevelopersCommand {
             | DevelopersCommand::CopyChosen(_)
             | DevelopersCommand::KeyChosen(_)
             | DevelopersCommand::Close
+            | DevelopersCommand::Shown(_)
             | DevelopersCommand::Changed(_) => Attributes::new().internal(),
             // What a script could do to a key or an app, bundle(1) does.
             _ => Attributes::new().not_scriptable(),
@@ -166,6 +176,7 @@ impl Commands for DevelopersCommand {
             DevelopersCommand::SaveIt => t!("dev-save-it"),
             DevelopersCommand::UseIt => t!("dev-use-it"),
             DevelopersCommand::RemoveIt => t!("dev-remove-it"),
+            DevelopersCommand::ShowFolder(_) => t!("dev-show-folder"),
             DevelopersCommand::RemoveMachine(_) | DevelopersCommand::RemoveApp(_) => {
                 t!("dev-remove")
             }
@@ -212,7 +223,9 @@ enum Asks {
 struct Developers {
     sources: Sources,
     /// elevate(8).
-    elevate: std::path::PathBuf,
+    elevate: PathBuf,
+    /// The folder of the system's launchers.
+    launchers: PathBuf,
     /// What the computer said last.
     heard: Option<Arc<Said>>,
     /// How many changes were asked for, of which an answer from before the
@@ -288,10 +301,16 @@ fn app_line(app: &Developed) -> Element<DevelopersCommand> {
     if app.network {
         about = and(about, t!("dev-network"));
     }
+    let show = app.there.then(|| {
+        button(DevelopersCommand::ShowFolder(app.id.clone()))
+            .accessible_name(t!("dev-show-folder-named", name = Text::data(&app.name)))
+            .into_element()
+    });
     let remove = button(DevelopersCommand::RemoveApp(app.id.clone()))
         .accessible_name(t!("dev-remove-named", name = Text::data(&app.name)));
+    let presses = show.into_iter().chain([remove.into_element()]).collect();
     let name = text(Text::data(&app.name)).into_element();
-    line(app_icon::developed(icon, PICTURE), name, about, vec![remove.into_element()])
+    line(app_icon::developed(icon, PICTURE), name, about, presses)
 }
 
 /// The row of another computer.
@@ -352,6 +371,7 @@ impl Developers {
         Developers {
             sources: Sources::of(store.computer(), store.bundled(), store.home()),
             elevate: store.computer().elevate.clone(),
+            launchers: store.launchers().to_owned(),
             heard: None,
             changes: 0,
             asks: None,
@@ -373,6 +393,12 @@ impl Developers {
     /// The person's key, if they have one.
     fn own(&self) -> Option<&Key> {
         self.heard.as_ref()?.key.as_ref().ok()?.as_ref()
+    }
+
+    /// The app in the making of the ID `id`.
+    fn app(&self, id: &str) -> Option<&Developed> {
+        let apps = self.heard.as_ref()?.apps.as_ref().ok()?;
+        apps.developed.iter().find(|app| app.id == id)
     }
 
     /// Whether apps run from folders on this computer, if it said so.
@@ -559,7 +585,7 @@ impl Developers {
                     t!("dev-folder-gone-full", folder = Text::data(&app.folder))
                 };
                 // The installed app of this name stays.
-                let name = format!("{}{DEVELOPING}", app.name);
+                let name = format!("{}{}", app.name, mark_of(&app.id));
                 question(
                     t!("dev-remove-question", name = Text::data(&name)),
                     t!("dev-lines", first = goes, then = stays),
@@ -586,6 +612,8 @@ impl Component for Developers {
             DevelopersCommand::Heard(_)
             | DevelopersCommand::Changed(_)
             | DevelopersCommand::Close
+            | DevelopersCommand::ShowFolder(_)
+            | DevelopersCommand::Shown(_)
             | DevelopersCommand::CopyKey
             | DevelopersCommand::CopySdk => CommandState::available(),
             _ if self.doing.is_some() => CommandState::unavailable(t!("asking")),
@@ -664,11 +692,19 @@ impl Component for Developers {
                 }
             }
             DevelopersCommand::RemoveApp(id) => {
-                let apps = self.heard.as_ref().and_then(|said| said.apps.as_ref().ok());
-                let mut apps = apps.into_iter().flat_map(|apps| &apps.developed);
-                if let Some(app) = apps.find(|its| its.id == id).cloned() {
+                if let Some(app) = self.app(&id).cloned() {
                     self.ask(Asks::App(app));
                 }
+            }
+            DevelopersCommand::ShowFolder(id) => {
+                let Some(folder) = self.app(&id).map(|app| app.path.clone()) else { return };
+                let launchers = self.launchers.clone();
+                let show = move || start::atlas(&launchers, Shows::Files, &folder);
+                cx.spawn_blocking(show, DevelopersCommand::Shown);
+            }
+            DevelopersCommand::Shown(Ok(atlas)) => start::follow(atlas, cx),
+            DevelopersCommand::Shown(Err(why)) => {
+                cx.show_note(t!("atlas-not-opened", why = why));
             }
             DevelopersCommand::Allow(on) => {
                 if self.allowed().is_none_or(|allowed| allowed == on) {

@@ -96,9 +96,21 @@ next `await`. For files of more than some hundred megabytes, write each piece to
 
 ## A server on this computer or in the house
 
-A test server on your own computer is at `10.0.2.2` from inside the test machine.
-Addresses of the local network need no other permission. An app that others connect to
-asks for `network.listen` with its ports, as [the service](../learn/service.md) does.
+`network.outbound` reaches the internet and the computer that the app runs on. The
+other devices of the local network, such as a printer or a television, take
+`network.local`, which the person is asked for when the app first wants it.
+
+A test server on your own computer is at `10.0.2.2` from inside the test machine. That
+is an address of the machine's local network, so it takes `network.local` too. If only
+your test server needs it, take it out again before you publish:
+
+```console
+$ dukovo permissions add network.local --why "Reaches my test server."
+$ dukovo permissions remove network.local
+```
+
+An app that others connect to asks for `network.listen` with its ports, as
+[the service](../learn/service.md) does.
 
 ## In a test
 

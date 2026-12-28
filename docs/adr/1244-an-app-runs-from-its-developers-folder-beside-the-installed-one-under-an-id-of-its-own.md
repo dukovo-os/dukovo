@@ -46,6 +46,20 @@ program they run with their own access can change it at any time.
   installed app has. An ID that ends in `.dev` is refused by `bundle new`,
   `bundle check`, an install and a catalog's index, and an app that asks
   for the data of its own release with `files.app-data` is refused.
+- **A package that somebody else made has another ending, `.dev-package`,**
+  and `dukovo run FILE.dkv` runs one so: unpacked, signed again with the
+  developer's key, which stands for "this person runs it" and not for who
+  made it. It never has what the person's own build of that ID keeps. Each
+  `bundle develop --package` begins with no data, no `/tmp`, no add-ons, no
+  answers and none of the files that a package was handed before (ADR 1225):
+  a package starts with nothing that another left. So bundled forgets the one
+  before it, ends it and removes what it left, and only then is there another
+  to start; where something cannot be removed there is none. From then on only
+  the package with that very list starts from the folder: one that is put in
+  its place is another, which `bundle develop --package` runs. Its keyring entries (ADR 0396) have the
+  hash of its list behind the ID, so another package finds none of them. The
+  question for a permission says that somebody else made it, and no such
+  package runs under the ID of its release.
 - **`--release-id` keeps the real ID, on a test machine alone**: a system
   whose image has `/system/resources/test-machine`, as no release has.
   It is how a move of data from one version to the next is tried.
@@ -81,8 +95,12 @@ program they run with their own access can change it at any time.
   `developed`. `bundle remove ID` ends what runs of it, takes its data,
   its answers and the record, and leaves the folder. An app whose folder
   is gone stays listed as gone until it is removed and is not offered to
-  start. No command is linked for it, and no update, hold, rollback or
-  default ever reaches it.
+  start. No command is linked for it, and no update, hold or rollback ever
+  reaches it.
+- **It is offered for the files and links it opens, and opens none by
+  itself** (ADR 0760): "Open with" and `open --with` have it after every
+  installed app, with its mark. It is refused as anybody's choice, since
+  another build may be there the next time.
 - **Its services run in the terminal,** by name with `--command`, for the
   person alone and until Ctrl+C. Spark hears nothing of them.
 - **A managed account asks as for an install** (ADR 1113), at each
@@ -120,7 +138,7 @@ program they run with their own access can change it at any time.
 - A build runs a moment after it is made. A start reads every file of the
   folder twice, which takes a time in line with the size of the app.
 - An app that finds its own ID in its environment or by its data folder's
-  name sees one that ends in `.dev`.
+  name sees one that ends in `.dev` or `.dev-package`.
 - A person runs at most 64 apps from folders.
 - bundled opens folders of people's at its own access. It does so without
   the registry's lock, so a file system that never answers stops the
