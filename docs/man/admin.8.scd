@@ -700,7 +700,7 @@ _/system/live/admind/mcp_
 	The console's socket for the AI clients that connect over SSH, which
 	*admin mcp* _name_ connects to (*admind*(8)).
 
-_/system/state/admind/store.db_
+_/system/state/admind/store-2.db_
 	The console's store, mode 0600, which holds the journal and the
 	earlier versions of the settings files. *admin put-back* opens it
 	read-only. It waits up to 5 seconds for a write of *admind*(8) to end.

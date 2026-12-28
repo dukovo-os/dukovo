@@ -96,7 +96,7 @@ const ASK_LINES: &[&str] = &[
 
 /// Where Spark reads the release's service files, and the machine's own
 /// copies, which it keeps over the release's.
-pub(super) const GRAPHICAL_LINES: &[&str] = &[
+pub const GRAPHICAL_LINES: &[&str] = &[
     "d=/system/resources/default-settings/spark/services",
     "s=/system/settings/spark/services",
     "mkdir -p $s",
@@ -114,7 +114,7 @@ pub(super) const GRAPHICAL_LINES: &[&str] = &[
 /// line at a time so that no typed command is long, and waits until the
 /// file has them all. Each line is typed inside single quotes, so none
 /// may hold one.
-pub(super) fn write_script(vm: &mut Vm, file: &str, lines: &[&str]) -> Result<(), String> {
+pub fn write_script(vm: &mut Vm, file: &str, lines: &[&str]) -> Result<(), String> {
     if let Some(line) = lines.iter().find(|line| line.contains('\'')) {
         return Err(format!("{file}'s line has a single quote, which cannot be typed: {line}"));
     }
@@ -214,7 +214,7 @@ fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
 /// number, the process number of the session's keeper. The line carries
 /// the number before the name, so it is read from the log before the
 /// place that the wait reached.
-pub(super) fn opened(vm: &mut Vm, name: &str) -> Result<u64, String> {
+pub fn opened(vm: &mut Vm, name: &str) -> Result<u64, String> {
     vm.expect(&format!(" of {name} opened"))?;
     let log = vm.log();
     let before = log.get(..vm.cursor).unwrap_or_default();

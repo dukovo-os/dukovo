@@ -1140,7 +1140,7 @@ out-of-memory class stays its domain's until the next boot. A file added
 since boot is read when its service is first started.
 
 A file that does not read never takes a service down. Spark keeps a copy
-of each file that read in _/system/state/spark/good_, and when a file
+of each file that read in _/system/state/spark/last-good_, and when a file
 does not read, it logs which line is wrong and why, once, and goes on
 with that copy, at boot too:
 
@@ -1170,6 +1170,15 @@ memory = "512M"
 
 Spark keeps a good copy of it beside the file's, and a file and override
 that do not read together run the last good copy of both.
+
+# AFTER AN UPDATE
+
+A new release may need other settings for its own services, a right more
+for one. At its first start, a service file that nobody edited becomes the
+release's, and in an edited one, or its override, the changes stay and the
+rest says what the release says (*spark*(8), *SETTINGS AFTER AN UPDATE*).
+_name_*.toml.before* is then what the file was, and _name_*.toml.default*
+what the release ships. Neither is read as a service.
 
 # FILES OF BEFORE PHASE 13
 
@@ -1237,7 +1246,7 @@ _/system/resources/default-settings/spark/services_
 _/system/settings/spark/services/settings.d/name.toml_
 	A service's override file.
 
-_/system/state/spark/good/name.toml_
+_/system/state/spark/last-good/name.toml_
 	The last copy of each that read, with its override in
 	_settings.d_ beside it.
 

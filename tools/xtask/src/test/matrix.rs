@@ -236,8 +236,10 @@ mod tests {
         );
         assert_eq!(runs[5], "./ob test boot --case update-from-0.15.0 --retry");
         assert_eq!(runs[6], "./ob test boot --case update-from-0.15.0-bios --retry");
-        assert_eq!(runs[7], "./ob test tuf");
-        assert_eq!(runs[8], "./ob test fuzz --target release-list --seconds 600");
+        assert_eq!(runs[7], "./ob test boot --case update-from-1.0.0-alpha.1 --retry");
+        assert_eq!(runs[8], "./ob test boot --case update-from-1.0.0-alpha.1-bios --retry");
+        assert_eq!(runs[9], "./ob test tuf");
+        assert_eq!(runs[10], "./ob test fuzz --target release-list --seconds 600");
         assert!(jobs(false).iter().all(|job| job.env.is_empty()));
     }
 
@@ -291,7 +293,8 @@ mod tests {
                         upgrade::case_name(release, bios)
                     );
                     let job = jobs.iter().find(|job| job.run == run).unwrap();
-                    assert_eq!(job.name, format!("upgrade-0-15-0-{firmware}"));
+                    let release = release.replace('.', "-");
+                    assert_eq!(job.name, format!("upgrade-{release}-{firmware}"));
                     assert!(job.env.is_empty());
                 }
             }

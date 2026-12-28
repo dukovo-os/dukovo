@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0454. Settings follow the two-version rule, and come back only after a fallback
 
-- Status: Accepted
+- Status: Accepted; a release brings the default settings up to date at its first start since [1362](1362-an-update-brings-the-settings-up-to-date.md)
 - Date: 2026-11-11
 
 ## Context
