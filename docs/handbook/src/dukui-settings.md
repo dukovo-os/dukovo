@@ -60,6 +60,37 @@ yours runs when the person changes one.
 `.preferences(..)` on the `App` opens such a window from the Edit menu, with
 Ctrl+Comma.
 
+## A page in Settings
+
+People look for a choice in Settings. A few lines in `bundle.toml` put a page of the app there,
+under Apps > Installed apps, and in what its search finds:
+
+```toml
+[[settings]]
+id = "general"
+title = "General"
+keys = ["# Reading", "wrap-lines", "font-size"]
+search = ["line length"]
+```
+
+`keys` are the fields in kebab case, and text after `#` is a heading. Ranges, choices, labels and
+defaults come from the code and the Fluent files, in every language the app has, and `dukovo` puts
+them into the signed manifest. The app draws nothing there and need not run. A `.detail` of a
+field's message is the line below its row.
+
+What fits no row, such as an account to sign in to, is a button: name a command without arguments
+by its ID, such as `account.sign-in`, and the button opens the app. It does not run the command
+yet.
+
+A row is a `bool`, an integer of up to 32 bits, a number with a `range`, a `String` or an enum of
+plain variants. A model with `#[stored(check = ..)]` has no page, as Settings cannot know what the
+check refuses: give the fields ranges and types that say it. `bundle.toml`(5) has every key.
+
+What a person changes there is in the app's file at once, and a running app hears it as any change
+of the model: views show it, and `changes(&prefs, ..)` runs with `cx.origin()` as the person. An app
+that does not run finds it as it starts. A number in the file that is outside its `range`, as after
+an update that takes less, is the default again, with a line in the app's log.
+
 ## A page that has grown
 
 | Settings | Lay them out as |
@@ -91,8 +122,8 @@ a `String` or a type that derives `CommandArg`.
 
 A program of the app with no window, such as its command in a terminal, reaches the same file:
 `app::data_folder_of(id)` gives the folder, and `stored::read` and `stored::write` take it. The app
-may run meanwhile: before it writes the file, and when the person comes back to it, it takes what the
-command changed. [What a DukUI app keeps](dukui-stored.md) has such a program.
+may run meanwhile: it takes what the command changed as soon as the file is written.
+[What a DukUI app keeps](dukui-stored.md) has such a program.
 
 ## Three faults people make
 

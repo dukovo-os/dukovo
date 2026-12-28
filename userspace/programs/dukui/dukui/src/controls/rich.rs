@@ -34,6 +34,8 @@ use std::rc::Rc;
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use dukui_tokens::Token;
 
+use crate::controls::picture::image;
+use crate::image::ImageSource;
 use crate::rich::{BlockId, Find, Heading, Link, RichText};
 use crate::widget::{AnyWidget, BuildCx};
 use crate::{Commands, Text, Uses};
@@ -92,6 +94,7 @@ pub fn rich_text<C>(text: &RichText) -> RichTextView<C> {
         find: Find::default(),
         anchor: None,
         shown: Rc::new([]),
+        web: Rc::new([]),
         remote: RemotePictures::default(),
         code_colors: None,
         on_link: None,
@@ -203,13 +206,25 @@ impl<C> RichTextView<C> {
 impl<C> IntoElement<C> for RichTextView<C> {
     fn into_element(self) -> Element<C> {
         let mut kind = self.kind;
-        let (shown, children): (Vec<_>, Vec<_>) = self
+        let (shown, mut children): (Vec<_>, Vec<_>) = self
             .pictures
             .iter()
             .flat_map(|pictures| pictures.of(&kind.text))
             .map(|(block, picture)| (block, picture.into_element()))
             .unzip();
         kind.shown = shown.into();
+        if kind.remote == RemotePictures::Ask {
+            // Each is asked for once the widget measures it, which it does
+            // when the person said so and not before.
+            let (web, pictures): (Vec<_>, Vec<_>) = remote::loadable(&kind.text)
+                .map(|(block, words, source)| {
+                    let shows = image(source.clone(), Text::data(words)).into_element();
+                    ((block, source), shows)
+                })
+                .unzip();
+            kind.web = web.into();
+            children.extend(pictures);
+        }
         Element::new(Kind::Widget(Rc::new(kind)), children, false).made(self.made)
     }
 }
@@ -230,6 +245,9 @@ struct RichKind {
     anchor: Option<Rc<str>>,
     /// The blocks whose pictures are the element's children, in their order.
     shown: Rc<[usize]>,
+    /// The blocks whose pictures are on the web and load when the person
+    /// asks, which are the children after those.
+    web: Rc<[(usize, ImageSource)]>,
     remote: RemotePictures,
     code_colors: Option<PartsOfCode>,
     on_link: Option<OnLink>,

@@ -187,11 +187,36 @@ pub struct GroupSchema {
     pub queries: Vec<QuerySchema>,
     /// Its owner's prompts.
     pub prompts: Vec<PromptSchema>,
+    /// The file its owner is kept in, when that is a model of settings.
+    pub stored: Option<StoredSchema>,
     /// The types its commands, queries and prompts use.
     pub types: Types,
     /// What its owner offers but does not declare, each as the call to
     /// add to `declare` (section 9.14): the test fails on any.
     pub undeclared: Vec<String>,
+}
+
+/// A model of settings and the file it is kept in, which an app's own pages
+/// in Settings are made from (ADR 1273).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredSchema {
+    /// The file's name, without `.toml`.
+    pub name: &'static str,
+    /// The version of the file's form.
+    pub version: u32,
+    /// Whether the app holds its values to `#[stored(check = ..)]`.
+    pub checked: bool,
+    /// What each setting is until the person changes it, by its key, as the
+    /// file has it.
+    pub defaults: Vec<(String, String)>,
+}
+
+/// A stored model whose fields are settings, which `#[derive(Settings)]`
+/// says of one that names its file.
+#[doc(hidden)]
+pub trait SettingsFile: crate::StoredFile {
+    /// Whether it has a `check` of its own.
+    const CHECKED: bool;
 }
 
 /// One command of a group's file.
@@ -483,5 +508,43 @@ pub trait Untyped {
 impl<T> Untyped for &Probe<T> {
     fn folder_type(&self, _types: &mut Types) -> TypeRef {
         TypeRef::Native
+    }
+}
+
+/// Answers for a model of settings that has a file.
+#[doc(hidden)]
+pub trait KeptSettings {
+    /// What the folder says of the file.
+    fn stored(&self) -> Option<StoredSchema>;
+}
+
+impl<T: SettingsFile> KeptSettings for Probe<T> {
+    fn stored(&self) -> Option<StoredSchema> {
+        let table = |value: &T| Tree::of(value).ok().and_then(Tree::into_table).unwrap_or_default();
+        // A file that lacks a key and one that is not there give a field of
+        // `#[stored(default)]` two values: such a setting is not said.
+        let (missing, first) = (table(&T::start()), table(&T::default()));
+        let defaults = first.into_iter().filter(|(key, value)| {
+            key != crate::stored::VERSION_KEY && missing.get(key) == Some(value)
+        });
+        Some(StoredSchema {
+            name: T::NAME,
+            version: T::VERSION,
+            checked: T::CHECKED,
+            defaults: defaults.map(|(key, value)| (key, value.to_string())).collect(),
+        })
+    }
+}
+
+/// Answers nothing for any other owner.
+#[doc(hidden)]
+pub trait KeepsNoSettings {
+    /// Nothing.
+    fn stored(&self) -> Option<StoredSchema>;
+}
+
+impl<T> KeepsNoSettings for &Probe<T> {
+    fn stored(&self) -> Option<StoredSchema> {
+        None
     }
 }

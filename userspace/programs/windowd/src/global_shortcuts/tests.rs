@@ -9,8 +9,8 @@ use std::io::Read;
 use std::os::unix::net::UnixStream;
 
 use input::abi::{
-    BTN_LEFT, KEY_A, KEY_DELETE, KEY_ESC, KEY_F13, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_M,
-    KEY_N, KEY_SPACE, KEY_T,
+    BTN_LEFT, KEY_A, KEY_DELETE, KEY_ESC, KEY_F13, KEY_L, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT,
+    KEY_M, KEY_N, KEY_SPACE, KEY_T,
 };
 use smithay::reexports::wayland_server::Display;
 use smithay::reexports::wayland_server::backend::{DisconnectReason, ObjectId};
@@ -232,28 +232,30 @@ fn allowed(bundle: &str, command: &str, key: &str) -> (Rig, Program, ObjectId) {
 }
 
 #[test]
-fn a_key_that_windowd_keeps_is_refused_at_once_and_nothing_is_kept() {
-    let mut rig = Rig::new();
-    let (mut program, id) = rig.app("org.example.notes");
-    let keys = [
-        ("ctrl-alt-del", "Ctrl+Alt+Delete"),
-        ("terminal", "Ctrl+Alt+T"),
-        ("lock", "Super+L"),
-        ("console", "Ctrl+Alt+F3"),
-        ("switch", "Alt+Tab"),
-        ("desktop", "Super+D"),
-        ("reader", "Ctrl+Insert"),
-    ];
-    for (command, key) in keys {
-        rig.propose(&id, command, key);
+fn a_key_that_windowd_keeps_is_never_had_and_the_card_asks_for_another() {
+    let keys = ["Ctrl+Alt+Delete", "Ctrl+Alt+T", "Super+L", "Alt+Tab", "Super+D", "Ctrl+Insert"];
+    for key in keys {
+        let mut rig = Rig::new();
+        rig.shortcuts.set_session(false, true);
+        let (mut program, id) = rig.app("org.example.notes");
+        rig.propose(&id, "quick", key);
+        rig.settle();
+        rig.flush();
+        // The app hears nothing of why, and has no key.
+        assert_eq!(program.heard(), vec![], "{key}");
+        assert!(rig.takes_key(), "{key}");
+        assert_eq!(rig.front().step.choices(), [Choice::Refuse], "{key}");
+        assert!(rig.front().note.as_ref().is_some_and(|note| note.contains("kept")), "{key}");
+        // Escape has no first question to go back to, and a key that
+        // cannot be had is not taken.
+        assert!(rig.key(&held(false, false, false, false), KEY_ESC));
+        assert!(rig.key(&held(false, false, false, true), KEY_L));
+        assert_eq!(rig.front().step, Step::Instead, "{key}");
+        assert!(rig.key(&ctrl_alt(), KEY_N));
+        rig.click(Choice::Allow);
+        rig.flush();
+        assert_eq!(program.heard(), vec![changed("quick", "Ctrl+Alt+N")], "{key}");
     }
-    rig.flush();
-    let expected: Vec<Heard> =
-        keys.iter().map(|(command, _)| refused(command, Reason::Kept)).collect();
-    assert_eq!(program.heard(), expected);
-    rig.settle();
-    assert!(rig.cards.over().is_none());
-    assert!(rig.shortcuts.take_chose().is_empty());
 }
 
 #[test]
@@ -295,11 +297,10 @@ fn a_key_that_is_held_by_another_app_is_refused() {
     let (mut mail, mail_id) = rig.app("org.example.mail");
     rig.propose(&mail_id, "compose", "ctrl + alt + n");
     rig.propose(&mail_id, "inbox", "Ctrl+Alt+M");
-    rig.flush();
-    assert_eq!(mail.heard(), vec![refused("compose", Reason::Taken)]);
-    // The other key is not held: the person is asked.
     rig.settle();
-    assert!(rig.cards.over().is_some());
+    rig.flush();
+    assert_eq!(mail.heard(), vec![]);
+    assert!(rig.front().note.as_ref().is_some_and(|note| note.contains("another program")));
 }
 
 #[test]
@@ -350,8 +351,10 @@ fn a_key_the_person_chose_for_an_app_not_running_is_taken_for_another() {
     again.propose(&other_id, "jot", "Ctrl+Alt+N");
     again.settle();
     again.flush();
-    assert_eq!(other.heard(), vec![refused("jot", Reason::Taken)]);
-    assert!(again.cards.over().is_none());
+    assert_eq!(other.heard(), vec![]);
+    again.click(Choice::Refuse);
+    again.flush();
+    assert_eq!(other.heard(), vec![refused("jot", Reason::Declined)]);
 }
 
 #[test]

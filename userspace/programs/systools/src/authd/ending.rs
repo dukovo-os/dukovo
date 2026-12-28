@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use accounts::request::{Answer, StartedFor};
 
-use super::screens::failed;
+use super::screens::{Within, failed};
 use super::{Authd, END_PASSES, Files, Peer, people, run_notes};
 use crate::proc::{self, Process};
 
@@ -220,8 +220,13 @@ impl System for Machine<'_> {
         let mut command = vec![KILL, "-KILL"];
         command.extend(numbers.iter().map(String::as_str));
         let command = (&*command, StartedFor::Person);
-        let started = self.authd.start_in_screen(self.files, self.number, self.user, command, None);
-        started.map(|_| ())
+        let (files, number, user) = (self.files, self.number, self.user);
+        self.authd.start_in_screen(files, number, user, command, Within::OwnDomain)?;
+        // From there it reaches nothing that runs apart from it.
+        if self.authd.people.has_apart(user.uid) {
+            self.authd.start_in_screen(files, number, user, command, Within::Apart)?;
+        }
+        Ok(())
     }
 
     fn pause(&mut self) {

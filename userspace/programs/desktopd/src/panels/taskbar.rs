@@ -19,7 +19,7 @@ mod outline;
 
 use std::collections::HashSet;
 use std::net::IpAddr;
-use std::sync::{MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
@@ -28,6 +28,7 @@ use dukui::shell::{
     ShellKey, ShellKeyKind, ShellRequest,
 };
 use dukui::{Attributes, CommandState, Commands, WindowId};
+use file_work::apps::Which;
 use settings_file::desktop::{self, Edge};
 
 use self::area::NAMED_FOR;
@@ -36,7 +37,7 @@ use super::previews::{self, Buttons};
 use super::super_menu::{self, At};
 use super::{
     Dragged, FILES, acts, banners, captures, center, copies, dropped_on_app, edit, lay, lines,
-    lists, notice, own_picture, views,
+    lists, notice, own_picture, views, which,
 };
 use crate::desk::{Desk, DeskCommand, PreviewCommand, Said};
 use crate::desktop_files::DesktopFiles;
@@ -234,6 +235,8 @@ pub(super) struct Taskbar {
     now: DateTime,
     /// What the notice over it says, while one is there.
     said: Option<Said>,
+    /// The link whose app the card asks for that it opened.
+    which: Option<Arc<Which>>,
     held: Option<Held>,
     /// Where it lies, and how much of the screen it takes there, as it was
     /// looked at last.
@@ -284,6 +287,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
         screen,
         now: system::now(),
         said: None,
+        which: None,
         held: None,
         lies: (measures.edge, measures.thick()),
         reserve: 0,
@@ -530,6 +534,21 @@ impl Taskbar {
         if let Some(said) = said {
             notice::open(said, self.screen, &self.desk, cx);
         }
+    }
+
+    /// Asks which app opens a link, if this is the main screen's and the desk
+    /// has one to ask about.
+    fn ask_which(&mut self, cx: &mut Cx<Taskbar>) {
+        let which = {
+            let desk = self.desk.get();
+            desk.which().filter(|_| desk.main_screen() == Some(self.screen)).cloned()
+        };
+        let is_asked =
+            |asks: &Arc<Which>| self.which.as_ref().is_some_and(|asked| Arc::ptr_eq(asked, asks));
+        if let Some(which) = which.as_ref().filter(|which| !is_asked(which)) {
+            which::open(Arc::clone(which), self.screen, &self.desk, cx);
+        }
+        self.which = which;
     }
 
     /// Opens the panel of previews that opened over this taskbar, and goes
@@ -829,6 +848,7 @@ impl Component for Taskbar {
             TaskbarCommand::Tick(now) => self.now = now,
             TaskbarCommand::Look => {
                 self.say(cx);
+                self.ask_which(cx);
                 self.follow(cx);
                 self.follow_previews(cx);
                 self.show_banners(cx);

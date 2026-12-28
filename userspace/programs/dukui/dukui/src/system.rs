@@ -147,12 +147,18 @@ pub(crate) struct WindowTraits {
     pub(crate) class: SizeClass,
     pub(crate) idiom: Idiom,
     pub(crate) full_screen: bool,
+    /// The logical pixels covered at the window's foot.
+    pub(crate) covered: u32,
 }
 
 impl WindowTraits {
     /// A window before its first layout says what it is.
-    pub(crate) const PLAIN: WindowTraits =
-        WindowTraits { class: SizeClass::Regular, idiom: Idiom::Desk, full_screen: false };
+    pub(crate) const PLAIN: WindowTraits = WindowTraits {
+        class: SizeClass::Regular,
+        idiom: Idiom::Desk,
+        full_screen: false,
+        covered: 0,
+    };
 }
 
 /// The person's accessibility settings that an app's own drawing or timers
@@ -222,6 +228,33 @@ pub fn accessibility() -> Accessibility {
 pub fn size_class() -> SizeClass {
     READ.with(|read| read.set(true));
     WINDOW.with(|window| window.get().class)
+}
+
+/// What of the window the component shows in is covered, as by the keyboard
+/// on the screen. A view that reads it is built again when it changes.
+///
+/// The content of a window is laid out in the room that is left, so only a
+/// view that draws beyond its room, or says something of the keyboard, reads
+/// this.
+#[must_use]
+pub fn insets() -> Insets {
+    READ.with(|read| read.set(true));
+    Insets { bottom: f64::from(WINDOW.with(|window| window.get().covered)) }
+}
+
+/// How many logical pixels are covered at the edges of a window. Only its
+/// foot is covered by anything.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Insets {
+    bottom: f64,
+}
+
+impl Insets {
+    /// The logical pixels covered at the window's foot.
+    #[must_use]
+    pub fn bottom(&self) -> f64 {
+        self.bottom
+    }
 }
 
 /// Whether the window the component shows in is full screen, where no frame is

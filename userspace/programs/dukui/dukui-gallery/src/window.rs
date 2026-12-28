@@ -290,7 +290,7 @@ impl Component for Gallery {
             // As narrow as the tabs on a page may be, each with its room.
             scroll(body.padding(Space::Margin)).id(page.slug()).min_width(240.0)
         ]
-        .into()
+        .window_title(t!("app-name"))
     }
 
     fn run(&mut self, command: GalleryCommand, _cx: &mut Cx<Gallery>) {

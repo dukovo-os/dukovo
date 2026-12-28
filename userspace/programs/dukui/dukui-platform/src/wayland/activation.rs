@@ -15,6 +15,8 @@
 //!
 //! Without the global the window server shows a window where it likes.
 
+use std::sync::mpsc::{self, Receiver, Sender};
+
 use wayland_client::protocol::wl_surface;
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
@@ -45,26 +47,60 @@ impl Told {
             Claim::Person => Some(self.primary.last_input().unwrap_or(0)),
             Claim::Nobody => None,
         };
-        let token = activation.get_activation_token(handle, id);
+        self.asks_for_token(activation, serial, Wants::Window(id), handle);
+        true
+    }
+
+    /// Asks for a token of the person's last press, for another program, as
+    /// [`crate::Platform::press_token`] says.
+    pub(super) fn press_token(&self, handle: &QueueHandle<Told>) -> Option<Receiver<String>> {
+        let activation = self.activation.as_ref()?;
+        let (gives, given) = mpsc::channel();
+        let serial = Some(self.primary.last_input().unwrap_or(0));
+        self.asks_for_token(activation, serial, Wants::Another(gives), handle);
+        Some(given)
+    }
+
+    fn asks_for_token(
+        &self,
+        activation: &xdg_activation_v1::XdgActivationV1,
+        serial: Option<u32>,
+        wants: Wants,
+        handle: &QueueHandle<Told>,
+    ) {
+        let token = activation.get_activation_token(handle, wants);
         if let Some((serial, seat)) = serial.zip(self.seat.as_ref()) {
             token.set_serial(serial, seat);
         }
         token.commit();
-        true
     }
 }
 
-impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, WindowId> for Told {
+/// Whom a token is for that was asked for.
+#[derive(Debug)]
+pub(super) enum Wants {
+    /// This window of the app's, which it brings forward.
+    Window(WindowId),
+    /// Another program: it goes along with what that is asked to open.
+    Another(Sender<String>),
+}
+
+impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, Wants> for Told {
     fn event(
         told: &mut Told,
         object: &xdg_activation_token_v1::XdgActivationTokenV1,
         event: xdg_activation_token_v1::Event,
-        window: &WindowId,
+        wants: &Wants,
         _connection: &Connection,
         _handle: &QueueHandle<Told>,
     ) {
         let xdg_activation_token_v1::Event::Done { token } = event else { return };
         object.destroy();
+        let window = match wants {
+            Wants::Window(window) => window,
+            // Who asked may have given up waiting.
+            Wants::Another(gives) => return drop(gives.send(token)),
+        };
         // A window closed since comes forward no more.
         if let Some((activation, window)) = told.activation.as_ref().zip(told.windows.get(window)) {
             activation.activate(token, &window.surface);

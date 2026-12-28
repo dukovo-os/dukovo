@@ -15,6 +15,8 @@ settings - set how the desktop looks and works
 
 *settings* *wallpaper* _screen_-_number_
 
+*settings* *installed-apps* _app_
+
 *settings* *--list* | *--search-list*
 
 # DESCRIPTION
@@ -26,6 +28,8 @@ the tree on the left, and the page that is chosen is on the right.
 It opens on the page you used last, or on _page_, by its ID. There is
 one window: started again with a page while it is open, the window that
 is there goes to that page and comes to the front.
+A _page_ of small letters, digits and *-* that there is not opens the first
+page, *taskbar*, with a line that says there is no such page.
 
 It is a program of the system, _/system/commands/settings_, and is
 updated with it. The desktop knows its window as the app
@@ -286,6 +290,20 @@ with no row.
 	above it, with a box at each that can be taken out. Lines that you took
 	out of the desktop's own menus stay out when the page is put back.
 
+*installed-apps*
+	The apps that you installed, by name. The page of one has its icon, its
+	name and its version, and its own settings where it has any: rows that
+	Settings draws from what the app's signed manifest says, so an app
+	draws nothing here. A page of an app that is called as one of this
+	window's own has the app's name instead. A change shows at once.
+	*bundled*(8) writes it into the app's file, and the app hears it while
+	it runs or finds it as it starts. A number or a text that the app would
+	not take is not written, and what the app changes in its own window
+	shows here a few seconds later. A search finds the settings of the apps
+	too, each with the name of its app. A Settings that something else than
+	the desktop started, such as a terminal, gets no app's settings, and says
+	so.
+
 *default-apps*
 	Which app opens what by itself. The boxes at the top are for all that
 	you do with web pages, mail, pictures, music, videos, text or
@@ -345,8 +363,13 @@ with no row.
 	of it stays on the computer (*findd*(8), *files.json*(5)).
 
 *date-and-time*
-	The time zone, and whether the clock is set over the network, which
-	ask for an administrator's password; then the hours of the clock, the
+	The time zone, and whether the clock is set over the network, for
+	everyone here. *Change these settings...* has the system ask for an
+	administrator's password once, and unlocks them until *Lock now* is
+	pressed, another page shows, the window closes, the session locks, or
+	nothing was changed for five minutes. A Settings that a terminal or
+	an app started has each change asked about, and so has a time that is
+	set by hand. Then the hours of the clock, the
 	order of a date and the day the week starts on, and whether the clock
 	on the taskbar shows the date and the seconds. A zone is found by a
 	city, a country or its name, with or without accents.
@@ -368,6 +391,10 @@ _~/.config/desktop.json_, _~/.config/windowd.json_, _~/.config/files.json_
 
 _/system/settings/desktop.json_, _/system/settings/windowd.json_, _/system/settings/files.json_
 	The system's, which yours are laid over, with the keys that are fixed.
+
+_/system/resources/settings/leases/_
+	What each page may change of the whole computer once it is unlocked
+	(*authd*(8)).
 
 _/system/resources/settings/search.json_
 	What *--search-list* prints, as the system was built.

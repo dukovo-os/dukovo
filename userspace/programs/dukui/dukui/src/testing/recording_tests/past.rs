@@ -171,6 +171,16 @@ fn what_a_step_changed_is_told_field_by_field() {
 }
 
 #[test]
+#[cfg(not(any(target_os = "macos", windows)))]
+fn a_model_is_told_of_however_long_other_programs_have_the_processor() {
+    WAITS.set(Duration::from_millis(10));
+    let (mut app, _) = inspected();
+    app.click(Role::Cell, "what: \"Taxi\"");
+    look(&mut app);
+    let _ = app.find_containing(Role::Label, "Ledger.entries");
+}
+
+#[test]
 fn a_test_is_made_of_what_came_up_to_the_step() {
     let (mut app, told) = inspected();
     for _ in 0..5 {

@@ -305,6 +305,7 @@ impl Component for Kept {
                     name: app.name,
                     terminal: false,
                     files: Vec::new(),
+                    asked: None,
                 };
                 cx.spawn_blocking(move || opening::start(&start), KeptCommand::Opened);
             }

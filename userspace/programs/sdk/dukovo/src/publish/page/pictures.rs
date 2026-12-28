@@ -39,7 +39,7 @@ pub struct Picture {
 }
 
 /// The width and height a PNG says it has.
-fn size_of(png: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn size_of(png: &[u8]) -> Option<(u32, u32)> {
     let rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")?;
     let number = |at: usize| Some(u32::from_be_bytes(rest.get(at..at + 4)?.try_into().ok()?));
     let (width, height) = (number(0)?, number(4)?);

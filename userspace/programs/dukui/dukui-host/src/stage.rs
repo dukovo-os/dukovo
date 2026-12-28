@@ -8,8 +8,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::PipeReader;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use dukui_platform::capture::pretend::{Asked, Captures, End, Source};
+use dukui_platform::capture::{Link, Reason, Told, Wants};
 use dukui_platform::clipboard::Memory;
 use dukui_platform::present::{LARGEST, stride_of};
 use dukui_platform::{
@@ -21,11 +23,24 @@ use dukui_platform::{
 use crate::desk::{Desk, Dress, Input, Shared};
 use crate::server::Server;
 
+/// How long one frame of a capture shows: the preview is a debug build, which
+/// has other things to draw.
+const SHOWS: Duration = Duration::from_millis(100);
+
+/// How many captures an app has at once, each of which has two frames of
+/// memory.
+const CAPTURES_MOST: usize = 8;
+
 /// A window server inside the app's process, which the app's UI thread has
 /// as its platform. Its [`Stage::desk`] is for whoever shows it.
 pub struct Stage {
     shared: Arc<Shared>,
     clipboard: Arc<Copies>,
+    captures: Captures,
+    /// What the app is to be told of its captures.
+    told: Vec<Event>,
+    /// When their next frames show.
+    next: Option<Instant>,
     /// The render thread has the presenter.
     taken: bool,
 }
@@ -46,7 +61,19 @@ impl Stage {
             copied: Mutex::default(),
             shared: Arc::clone(&shared),
         };
-        Stage { shared, clipboard: Arc::new(clipboard), taken: false }
+        Stage {
+            shared,
+            clipboard: Arc::new(clipboard),
+            captures: Captures::default(),
+            told: Vec::new(),
+            next: None,
+            taken: false,
+        }
+    }
+
+    fn tell_of_captures(&mut self, told: Vec<(u32, Told)>) {
+        self.told.extend(told.into_iter().map(|(id, told)| Event::Capture { id, told }));
+        self.next = (self.captures.running() > 0).then(|| Instant::now() + SHOWS);
     }
 
     /// The handle for whoever shows the stage.
@@ -124,7 +151,7 @@ impl Clipboard for Copies {
 
 impl Platform for Stage {
     fn prepare(&mut self) -> Result<Interest, PlatformError> {
-        let any = self.shared.with(|server| server.has_events());
+        let any = !self.told.is_empty() || self.shared.with(|server| server.has_events());
         Ok(if any { Interest::Nothing } else { Interest::Read })
     }
 
@@ -138,7 +165,7 @@ impl Platform for Stage {
 
     fn deadline(&self) -> Option<Instant> {
         // The developer's system repeats a key that is held.
-        None
+        self.next
     }
 
     fn ready(&mut self, _readable: bool, _writable: bool) -> Result<(), PlatformError> {
@@ -146,7 +173,35 @@ impl Platform for Stage {
     }
 
     fn events(&mut self) -> Vec<Event> {
-        self.shared.with(Server::take_events)
+        if self.next.is_some_and(|next| next <= Instant::now()) {
+            let told = self.captures.go_on(sysapi::time::monotonic_ns(), true);
+            self.tell_of_captures(told);
+        }
+        let mut events = self.shared.with(Server::take_events);
+        events.append(&mut self.told);
+        events
+    }
+
+    /// There is no screen here, nor another window to pick: the app gets a
+    /// pattern that moves in place of the first kind it asks for. What it
+    /// captured in the preview before this one is gone.
+    fn capture(&mut self, id: u32, wants: &Wants) -> Result<Arc<dyn Link>, PlatformError> {
+        let end = Arc::<End>::default();
+        let asked = Asked { id, wants: wants.clone(), end: Arc::clone(&end) };
+        let now = sysapi::time::monotonic_ns();
+        let kind = match wants {
+            Wants::Pick(asks) => asks.sources.first().copied(),
+            Wants::Again { .. } => None,
+        };
+        let told = match kind {
+            _ if self.captures.running() >= CAPTURES_MOST => {
+                vec![(id, Told::Ended(Reason::NotNow))]
+            }
+            Some(kind) => self.captures.begin(asked, Source::new(kind, "Preview"), now),
+            None => self.captures.again(asked, now),
+        };
+        self.tell_of_captures(told);
+        Ok(end)
     }
 
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError> {
@@ -377,3 +432,6 @@ impl Presenter for Frames {
         self.drawn.remove(&window);
     }
 }
+
+#[cfg(test)]
+mod tests;

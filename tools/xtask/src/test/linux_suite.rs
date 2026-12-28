@@ -172,9 +172,11 @@ cp -R "$volume/@LTP@" "$work/@LTP@"
 cp "$volume/@RUNNER@" "$volume/@SECCOMP@" "$work/"
 chmod 755 "$work/@RUNNER@" "$work/@SECCOMP@" "$work"/@LTP@/testcases/bin/*
 cd "$work"
-# Each five minutes, every thread and what it waits for.
+# Each five minutes, every thread and what it waits for. The file is there
+# from the start: a short run can end before the other shell opens it.
+: > "$work/out/@THREADS@"
 (while sleep 300; do echo "== threads at $(date)"; ps -eLo pid,lwp,stat,wchan,args; done) \
-	> "$work/out/@THREADS@" 2>&1 &
+	>> "$work/out/@THREADS@" 2>&1 &
 watch=$!
 linux run -- "$work/@SECCOMP@" @SEED@ @FILTERS@ > "$work/out/@SECCOMP_RESULTS@" 2>&1
 echo "seccomp-diff status $?"

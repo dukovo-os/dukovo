@@ -12,10 +12,11 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Command as Process, Stdio};
+use std::process::Command as Process;
 
 use accounts::request::Answer;
 use dukui::Attributes;
+use dukui::command::uses;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::subscription::every;
@@ -28,6 +29,7 @@ use crate::computer::{self, Computer, Outcome, has_battery};
 use crate::key::Key::{self, Windows};
 use crate::look::{Face, press, title};
 use crate::rows::{Row, own};
+use crate::start::Starter;
 use crate::store::{Changes, Store, StoreCommand};
 
 const LOCK_AFTER: Key = Windows("session.lock_after");
@@ -276,6 +278,7 @@ impl Commands for PowerCommand {
             | PowerCommand::Mode(_)
             | PowerCommand::Used(_)
             | PowerCommand::Tick => Attributes::new().internal(),
+            PowerCommand::Set(..) => Attributes::new().uses(&[uses::SYSTEM_ELEVATE]),
             _ => Attributes::new(),
         }
     }
@@ -330,15 +333,10 @@ struct Power {
 }
 
 /// Has a terminal show what uses power, and keep it until a key.
-fn uses(terminal: &Path) -> Result<(), Text> {
+fn uses(starter: &Starter, terminal: &Path) -> Result<(), Text> {
     let mut process = Process::new(terminal);
     process.args(["--stay", "power", "usage"]);
-    process.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let failed = |why: std::io::Error| t!("computer-silent", why = why.to_string());
-    let mut child = process.spawn().map_err(failed)?;
-    // Waited for, so that no ended process stays behind.
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    starter.begin(process).map_err(|why| t!("computer-silent", why = why))
 }
 
 /// Asks the computer what it has.
@@ -677,8 +675,11 @@ impl Component for Power {
                 }
             }
             PowerCommand::Uses => {
-                let terminal = self.store.get().computer().terminal.clone();
-                cx.spawn_blocking(move || uses(&terminal), PowerCommand::Used);
+                let store = self.store.get();
+                let computer = store.computer();
+                let (starter, terminal) = (computer.starter.clone(), computer.terminal.clone());
+                drop(store);
+                cx.spawn_blocking(move || uses(&starter, &terminal), PowerCommand::Used);
             }
             PowerCommand::Used(done) => {
                 if let Err(why) = done {

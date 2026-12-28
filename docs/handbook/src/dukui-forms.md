@@ -86,9 +86,23 @@ keys already, and the command that takes them from there.
 ## Passwords
 
 `password_field` holds a `Secret`. Its text is not copied from the field, a screen reader does
-not read it, and `Debug` prints `Secret(..)`, so it stays out of logs. A command that carries
-a `Secret` is internal, so give the field its name with `.accessible_name`. Call
-`expose_secret()` only to pass the text straight to what checks it.
+not read it, and `Debug` prints `Secret(..)`, so it stays out of logs. The command that carries it
+has a label like any other, which names the field, and `command_state` can say why nothing may
+be typed:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/forms.rs:secret}}
+```
+
+With other arguments the label may say what the secret is for: `Passphrase { disk: String,
+#[value] passphrase: Secret }` reads `Passphrase for { $disk }`.
+
+The derive sees the `Secret` and keeps the command to the person. No script, client or page can
+send it: an AI client that tries hears that the person has to type it in the window. The command
+palette leaves it out, a recording holds an empty `Secret`, no message can use it, and `cx.undo`
+refuses a command that carries one. Hold the secret in a field of its own, not in an `Option`:
+`Secret::default()` is the empty one. Call `expose_secret()` only to pass the text straight to
+what checks it, then put an empty `Secret` in its place, which wipes the text.
 
 ## Checks and errors
 

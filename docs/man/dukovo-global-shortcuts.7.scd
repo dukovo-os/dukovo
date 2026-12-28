@@ -89,7 +89,7 @@ person answered as it is.
 
 A key is given only if it has Ctrl, Alt or Super with it: any other key
 is typed with, and would take what the person types in every program.
-The window server refuses a key it keeps, as *refused* with reason 2:
+These keys are the window server's and are never an app's:
 
 - every chord of its own: the keys that switch consoles, end the
   session, lock the screen and start a terminal (Ctrl+Alt+F1 to
@@ -103,8 +103,12 @@ The window server refuses a key it keeps, as *refused* with reason 2:
   the person took from the desktop can be had;
 - the keys of the screen reader (*reader*(1)).
 
-A key that another app holds is refused with reason 3: the first app to
-have a key keeps it while its program is connected and proposes it.
+A key that another app holds cannot be had: the first app to have a key
+keeps it while its program is connected and proposes it.
+
+For a key the window server keeps and for one another app holds, the
+person is asked on a card to press another. The program hears nothing
+until they do: *changed* with their key, or *refused* with reason 4.
 
 # THE PERSON'S ANSWER
 

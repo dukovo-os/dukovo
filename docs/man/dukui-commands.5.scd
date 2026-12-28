@@ -49,6 +49,8 @@ A developer has *dukovo*(1) for this. *dukovo test* writes the files. *dukovo
 run* does so beside the app when the program it built declares something
 else than they hold, and *dukovo pack* and *dukovo publish* before they make
 the bundle, so an app never leaves without a command that its code offers.
+What a setting is at first no derive sees, so an app with pages in Settings has
+its folder compared again for each new program that is packed.
 With *CI* set they write nothing, and refuse a folder that differs.
 
 Where a type is written depends on the other files (see *TYPES*), and
@@ -68,8 +70,8 @@ exist (see *FLUENT MESSAGES*).
 
 A file is written in this order, and the same bytes every time: *format*,
 *prefix*, *owner* and *uses*; the *[commands.<id>]* tables in the order
-of the enum; then *[internal.<id>]*, *[queries.<id>]*, *[prompts.<id>]*
-and *[types.<id>]*, the types sorted by ID. Within a table the keys come
+of the enum; then *[internal.<id>]*, *[queries.<id>]*, *[prompts.<id>]*,
+*[stored.<name>]* and *[types.<id>]*, the types sorted by ID. Within a table the keys come
 in a fixed order: *standard*, *icon*, *flags*, *description*, *args*,
 *value*, *returns*, *uses*, *shortcut*, *global-shortcut*, *gamepad*,
 *bind*, *range*, *id*, *message*, *card-leaves-out*. *args* is one array of
@@ -213,9 +215,17 @@ type = "u64"
 	*fields* a record. _<id>_ is the type's name in kebab case with an
 	acronym as one word, so *NoteId* and *NoteID* are both *note-id*.
 
-*[widgets.<name>]*, *[stored.<name>]*
-	A widget and a stored model. They go in the file of the group whose
-	model they read or are.
+*[stored.<name>]*
+	The model of the group, when it is one of settings that the app keeps in
+	_<name>.toml_: the *version* of the file's form, *checked = true* when the
+	code holds the values to a rule of its own beside their types and ranges,
+	and *defaults*, a table of what each setting is until the person changes
+	it, as the file has it. The app's pages in Settings are made from it
+	(*bundle.toml*(5), PAGES IN SETTINGS). A field that a file without it and
+	a missing file give two values is left out.
+
+*[widgets.<name>]*
+	A widget. It goes in the file of the group whose model it reads.
 
 *c*, *cpp*, *c-init*, *c-include*, *cpp-include*
 	Hints for the C and C++ generators, which read the folder. Other
@@ -241,6 +251,11 @@ of a file, a page's title. It is for what a command returns, alone or in a
 record, and never for an argument. An AI client is handed such words apart from
 the answer, as data (see *actionsd*(8)), so an app gives each text that did not
 come from the person or from the app itself this type.
+
+*secret* is a password or a key, which only the person gives, by typing it. A
+command with an argument of this type is *not-scriptable* whether or not the
+app says so, no message uses the argument, and a client that calls the command
+is told to ask the person to type it.
 
 *native* is any value of the app's own language that never leaves the
 app: an internal command's argument whose type is not wholly built in or

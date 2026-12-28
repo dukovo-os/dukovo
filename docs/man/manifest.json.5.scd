@@ -367,10 +367,16 @@ below), and *plugins* (1.10).
 	*apps* = [_"id"_, ...]
 		For *files.app-data*: the IDs of the other bundles.
 
-*data* = { *settings*, *data*, *cache* }
+*data* = { *settings*, *data*, *cache*, *skip_in_backup* }
 	Which of its folders it keeps, each *true* or *false*: settings and
 	data, which backups keep, and a cache, which is never backed up or
 	snapshotted.
+
+	*skip_in_backup*, from manifest version 2, lists at most 32 folders
+	below the data folder that can be made again, such as _"index"_ or
+	_"made/thumbnails"_, so that backups leave them out. Each is a
+	relative path without _.._, and never the data folder itself. No
+	backup reads it yet.
 
 *arguments_reach_data* = *true* | *false*
 	Whether the arguments one of its programs is run with can make it run
@@ -457,7 +463,8 @@ below), and *plugins* (1.10).
 	each bundle as a catalog does.
 
 *entries* = { *launchers* = [...], *opens* = [...], *types* = [...],
-*fonts* = {...} }
+*fonts* = {...}, *settings* = [...], *file_actions* = [...], *start* = {...},
+*search* = {...}, *notices* = [...], *shortcuts* = [...] }
 	How its apps show on the desktop, from manifest version 2, a preview
 	until Dukovo 1.0.0 (ADR 1203). Each of at most 16 *launchers* has an
 	*id*, unique in the bundle, a *program* of *programs*, and if wanted
@@ -466,10 +473,99 @@ below), and *plugins* (1.10).
 	*display* and names none has one made from its first program.
 	*opens* and *types* say what they open (OPENING FILES AND LINKS), and
 	*fonts* that the bundle brings fonts for every program (FONTS).
+	*settings* are its pages in Settings (SETTINGS PAGES). The last five
+	are what it adds to the system (WHAT AN APP ADDS).
 
-*translations* = { _"language"_: { *name*, *summary*, *description*, *why* } }
+*translations* = { _"language"_: { *name*, *summary*, *description*, *why*,
+*settings*, *entries* } }
 	Its texts in other languages, by BCP 47 tag such as *"de"* or
-	*"pt-BR"*; *why* gives the reason for each permission it asks for.
+	*"pt-BR"*; *why* gives the reason for each permission it asks for,
+	and *settings* the words of its settings pages (SETTINGS PAGES).
+	*entries* there has the names of *file_actions.ID*, *notices.ID*
+	and *shortcuts.COMMAND* (WHAT AN APP ADDS).
+
+# WHAT AN APP ADDS
+
+Each of these stands in the signed manifest, is known before the install and is
+gone with the app; an app adds nothing while it runs (ADR 1291). An app's links of
+a scheme of its own are items of *entries.opens*. *bundle sheet* and *bundle info* say them, all but the
+notices. Nothing acts on these five yet.
+
+*file_actions*, at most 4, are lines in the menu of files: *id*, *name*,
+*types* (1 to 32 types or groups such as _image/\*_), and if wanted the
+*launcher* it starts (else the first) and *arguments* before the files.
+
+*start* = { *launcher*, *arguments* } says that the app can start when the
+person signs in. It is off until the person says so.
+
+*search* = { *word*, *query* }: the app answers in the search when the person
+types _word_ (at least two characters) first, by its query _query_.
+
+*notices*, at most 32, are kinds of notices with *id* and *name*, so that each
+can be turned off.
+
+*shortcuts*, at most 8, are keys that work everywhere once the person allows
+them: the *command*'s ID, its *name* and *keys*, _Ctrl_, _Alt_ or _Super_, if wanted
+_Shift_, and a letter, a digit, _F1_ to _F24_, _Space_ or _Print_, such as
+_Ctrl+Alt+N_.
+
+# SETTINGS PAGES
+
+*entries.settings* holds an app's own pages in Settings as facts (ADR 1273), at
+most 8 pages with 200 rows together, headings among them. The app draws nothing
+there. The build of a DukUI app writes them from its code (*bundle.toml*(5),
+PAGES IN SETTINGS).
+
+A page has an *id*, a *title* of at most 40 characters, if wanted an *icon* (the
+name of a system icon) and *search* (at most 20 other words it is found by), a
+*model* (the app keeps its values in _MODEL.toml_ in its data folder), the
+*version* of that file's form (1 when left out) and *rows*. The file has it as
+_stored-version_ from 2 on. A file of another version is the app's to bring
+forward, and nothing is written into it. Every ID and *model* is one word of lowercase letters, digits and _-_,
+at most 32, so that none names a path. A title that is the name of one of the
+system's pages of safety, such as _Firewall_ or _Permissions_, is refused.
+
+With *decimals* the four numbers of a number count tenths, hundredths and so
+on, and the file has a number with a point; without, a whole one. None is
+further from 0 than 9007199254740991, so that each is exact. A text has no rule
+but its length: what an app reads with rules of its own is a button's. Each row has a *kind* and an *id*, unique in its page. A setting's *id* is its
+key in the file, and one key of one model stands on one row only. No key is
+_stored-version_ or begins with _dukui-_, which the file has for itself. A row with a
+*label* (at most 100 characters) may have a *detail*, a line under it.
+
+[[ *kind*
+:- *its other fields*
+|  _heading_
+:  *title*
+|  _switch_
+:  *label*, *default* (*true* or *false*)
+|  _number_
+:  *label*, *min*, *max*, *step*, *default*, *decimals* (0 to 6)
+|  _choice_
+:  *label*, *choices* (1 to 50 of *id* and *label*), *default* (the ID of one)
+|  _text_
+:  *label*, *max* (characters, 1 to 500), *default* (one line)
+|  _button_
+:  *label*, *command* (the ID of the command the app is opened at)
+
+```
+"entries": { "settings": [ {
+  "id": "general", "title": "General", "model": "prefs",
+  "rows": [
+    { "kind": "switch", "id": "wrap-lines", "label": "Wrap lines", "default": true },
+    { "kind": "number", "id": "font-size", "label": "Text size",
+      "min": 8, "max": 72, "step": 1, "default": 12 }
+  ]
+} ] },
+"translations": { "de": { "settings": {
+  "general": "Allgemein", "general.wrap-lines": "Zeilen umbrechen"
+} } }
+```
+
+In *translations.LANGUAGE.settings* a page's title is _PAGE_, its other words
+_PAGE:search_ (one line, with commas between them), a heading's title
+and a row's label _PAGE.ROW_, a detail _PAGE.ROW:detail_ and a choice
+_PAGE.ROW.CHOICE_. A name that names no text is refused.
 
 # FONTS
 
@@ -519,7 +615,10 @@ Each of at most 32 items has either *types*, with a *role*, or *schemes*:
 *schemes* = [_"scheme"_, ...]
 	The schemes of links, such as _mailto_, at most 16. _http_ and _https_
 	are one. The schemes that name files or hold what a page runs, and
-	the system's own, are nobody's.
+	the system's own, _settings_ and _manual_ among them, are nobody's.
+	An app is given a link of its scheme as an argument, at most 8192
+	bytes with no line end, space or mark that turns the direction of
+	text. It asks and does not act: any page can hold one.
 
 *launcher* = _"id"_
 	The launcher that opens them, if there are several.

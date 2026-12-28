@@ -23,6 +23,8 @@ crossterm = { version = "0.29.0", default-features = false, features = ["events"
 dev-pages = { path = "../dev-pages" }
 # The signing and packing of a .dkv file, and the developer key's form.
 dkv = { path = "../../dkv" }
+# The names and lines that `dukovo pack` keeps for crash reports, packed.
+function-names = { path = "../../function-names" }
 # Where the tests of an app leave what differs, and which test uses the app
 # at random.
 dukui-render = { path = "../../dukui/dukui-render" }
@@ -73,6 +75,8 @@ toml_edit = { version = "0.25.17", default-features = false, features = ["parse"
 # What a trace of an app says (`trace`).
 trace-model = { path = "../trace-model" }
 tuf = { path = "../../tuf" }
+# The fetch of a previewed app's pictures from the web.
+web-picture = { path = "../../web-picture" }
 # BCP 47 language tags, as DukUI names the folders of translations.
 unic-langid = "0.9"
 # Takes a password and a key's text out of memory once they are used.

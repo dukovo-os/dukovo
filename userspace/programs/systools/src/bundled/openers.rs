@@ -8,8 +8,10 @@
 //! administrator chose for everyone in [`EVERYONES`]. **No program chooses
 //! for a person.** bundled takes a choice from Atlas and from Settings,
 //! where the person made it, and only from one that they started
-//! themselves ([`programs::is_the_persons`]). For anyone else it asks the
-//! person at the trusted prompt or the secure screen.
+//! themselves ([`programs::is_the_persons`]), and one of links from the
+//! desktop too, whose card asks which app opens them
+//! ([`programs::is_the_desktop`]). For anyone else it asks the person at the
+//! trusted prompt or the secure screen.
 //!
 //! An app can ask to open its kinds by itself ([`wish`]), once: whatever the
 //! person says, it is not asked again.
@@ -394,7 +396,12 @@ pub(super) fn choose(
     let to_open = kinds.iter().map(|kind| apps.choice((kind, launcher), &mine, &everyones));
     let to_open: Vec<ToOpen<'_>> = to_open.collect::<Result<_, _>>()?;
     let app = to_open.first().ok_or("there is no kind to choose it for")?.app;
-    if !everyone && asker != 0 && !programs::is_the_persons(stream, asker) {
+    let is_theirs = || {
+        let are_links = to_open.iter().all(|to_open| !to_open.kind.contains('/'));
+        programs::is_the_persons(stream, asker)
+            || are_links && programs::is_the_desktop(stream, asker)
+    };
+    if !everyone && asker != 0 && !is_theirs() {
         let at = asked_at(stream, asker);
         let text = question(app, &to_open);
         yes(at.as_ref(), asker, &text)?;

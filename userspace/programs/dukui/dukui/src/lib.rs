@@ -48,6 +48,7 @@ mod about;
 pub mod access;
 mod access_keys;
 mod actions;
+mod administrator;
 pub mod app;
 mod arg;
 mod bar;
@@ -181,7 +182,7 @@ pub mod __private {
     pub use crate::command::{
         Asked, BridgeArg, CommandField, Keyed, KeyedMake, Number, OfHolder, OfModel, Route, Used,
         clone_field, debug_field, eq_field, fill_value, float_range, in_range, no_args,
-        no_value_field,
+        no_value_field, typed_by_the_person,
     };
     pub use crate::controls::{command_bar_of, form, section, status_bar_of};
     pub use crate::encoding::{In, Out, Value, read_newtype};
@@ -204,6 +205,9 @@ pub mod __private {
 }
 
 pub use actions::ActsOn;
+pub use administrator::{
+    AdministratorPlan, AdministratorsWork, NotAdministered, ServiceAct, UnlockedPage,
+};
 pub use app::App;
 pub use arg::{Choices, CommandArg};
 pub use capture::{CaptureRequest, CaptureStream, capture_view};

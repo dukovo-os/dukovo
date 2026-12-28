@@ -79,7 +79,6 @@ pub enum FieldsCommand {
     /// Sets the words searched for.
     Query(String),
     /// Sets the password.
-    #[command(internal)]
     Password(Secret),
     /// Sets the number.
     Count(u32),
@@ -190,11 +189,7 @@ impl Component for Fields {
                 search_field(&self.query, FieldsCommand::Query),
                 search_field(&self.query, FieldsCommand::Locked),
             ),
-            shown(
-                t!("caption-secret"),
-                password_field(&self.password, FieldsCommand::Password)
-                    .accessible_name(t!("fields-secret")),
-            ),
+            shown(t!("caption-secret"), password_field(&self.password, FieldsCommand::Password),),
             beside(
                 t!("caption-number"),
                 number_field(self.count, FieldsCommand::Count).unit(t!("fields-unit")),

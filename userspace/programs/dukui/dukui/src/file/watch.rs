@@ -15,8 +15,9 @@
 //! [`Notices`] wakes.
 
 use std::ffi::OsString;
+use std::fs;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
@@ -166,6 +167,39 @@ impl Watching {
 pub(crate) fn changes(look: Look) -> Flow {
     let first = async move { Watching { look, notices: Notices::new() }.next().await };
     Box::pin(Changes { next: Box::pin(first) })
+}
+
+/// Calls `hears` each time the file at `path` may have changed, until it says
+/// that nobody hears any more. What it was is for the caller to compare. It
+/// ends at once where the system gives no notices.
+pub(crate) async fn each_notice(path: PathBuf, hears: impl Fn() -> bool) {
+    let Some(mut notices) = Notices::new() else { return };
+    loop {
+        let looked = path.clone();
+        let (ready, back) = on_pool(move || {
+            let mut ready = false;
+            // Listened to again until nothing moved between the two.
+            for _ in 0..TRIES {
+                let metadata = fs::metadata(&looked).ok();
+                let identity = metadata.map(|metadata| Seen::of(&metadata).identity);
+                ready = notices.listen(looked.clone(), identity);
+                if ready {
+                    break;
+                }
+            }
+            (ready, notices)
+        })
+        .await;
+        notices = back;
+        if !hears() {
+            return;
+        }
+        if ready {
+            notices.wait().await;
+        } else {
+            sleep(LOOK_EVERY).await;
+        }
+    }
 }
 
 struct Changes {

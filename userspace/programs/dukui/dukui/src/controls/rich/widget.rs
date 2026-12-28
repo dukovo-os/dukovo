@@ -22,13 +22,14 @@ use super::changed::Same;
 use super::input::{Drag, Stop};
 use super::page::{Format, Frame, Page};
 use super::paper::next_number;
-use super::remote::{CANNOT, LOAD, Offer, has_remote, is_answered};
+use super::remote::{AGAIN, LOAD, LOADING, NEVER, Offer, is_answered, may_pass, remotes};
 use super::tips::Rest;
 use super::{Measure, RemotePictures, RichKind};
 use crate::access;
 use crate::controls::field::Clicks;
 use crate::controls::look::text_options;
 use crate::element::{Act, ElementKind, Node};
+use crate::image::ImageFailure;
 use crate::keep::{Kept, RowPlace};
 use crate::layout::{Bar, TRACK};
 use crate::render::Painter;
@@ -39,7 +40,7 @@ use crate::widget::{
     PointerButton, PointerEvent, PointerPhase, ScrollDelta, UpdateCx,
 };
 use crate::window_tree::env::Direction;
-use crate::{CommandState, Text};
+use crate::{CommandState, Reason, Text};
 
 /// How many characters a line has at the most, as wide as a zero.
 const CHARACTERS: f64 = 75.0;
@@ -91,10 +92,10 @@ pub(crate) struct RichWidget {
     pub(super) pressed: Option<Stop>,
     /// The link that the keyboard is on.
     pub(super) stop: Option<Stop>,
-    /// Whether the text has pictures on the web that the person may ask for,
-    /// and has asked for.
-    has_remote: bool,
+    /// Whether the person asked for the text's pictures on the web, and just
+    /// now for those that failed.
     pub(super) asked: bool,
+    pub(super) again: bool,
     /// Where its words show on the page, for the ring around them.
     pub(super) ring: Vec<Rect>,
     pub(super) focused: bool,
@@ -129,7 +130,6 @@ impl RichWidget {
         RichWidget {
             number: next_number(),
             page: Page::new(&kind.text, kind.on_link.clone()),
-            has_remote: kind.remote == RemotePictures::Ask && has_remote(&kind.text),
             kind,
             size: Size::default(),
             direction: Direction::LeftToRight,
@@ -146,6 +146,7 @@ impl RichWidget {
             pressed: None,
             stop: None,
             asked: false,
+            again: false,
             ring: Vec::new(),
             focused: false,
             goal,
@@ -412,15 +413,55 @@ impl RichWidget {
     pub(super) fn moved(&self, cx: &mut EventCx<'_>) {
         cx.repaint();
         cx.accessibility_changed();
-        if !self.kind.shown.is_empty() || self.in_sight.is_some() {
+        let has_pictures = !self.kind.shown.is_empty() || !self.kind.web.is_empty();
+        if has_pictures || self.in_sight.is_some() {
             cx.relayout();
         }
+    }
+
+    /// The pictures from the web that came, by the child and the block of
+    /// each, and what stands under the descriptions of the others.
+    fn web_pictures(&mut self, cx: &LayoutCx<'_>) -> (Vec<(usize, usize)>, HashMap<usize, Offer>) {
+        if self.kind.remote != RemotePictures::Ask {
+            return (Vec::new(), HashMap::new());
+        }
+        let says = |message: Text, is_button| Offer { words: cx.words(&message).into(), is_button };
+        let never = remotes(&self.kind.text).map(|(block, ..)| (block, NEVER));
+        let mut offers: HashMap<usize, Offer> =
+            never.map(|(block, never)| (block, says(Text::message(never), false))).collect();
+        let mut came = Vec::new();
+        let again = std::mem::take(&mut self.again);
+        let first = self.kind.shown.len();
+        for (index, (block, source)) in (first..).zip(self.kind.web.iter()) {
+            let pictures = &cx.env().pictures;
+            if again {
+                pictures.retry(source);
+            }
+            // Nothing is asked for before the person says so.
+            let header = self.asked.then(|| pictures.header(source, cx.serial()));
+            let offer = match header {
+                None => says(Text::message(LOAD), true),
+                Some(None) => says(Text::message(LOADING), false),
+                Some(Some(Err(failure))) if may_pass(failure) => says(Text::message(AGAIN), true),
+                Some(Some(Err(failure))) => {
+                    says(ImageFailure::new(source.clone(), failure).reason(), false)
+                }
+                Some(Some(Ok(_))) => {
+                    offers.remove(block);
+                    came.push((index, *block));
+                    continue;
+                }
+            };
+            offers.insert(*block, offer);
+        }
+        (came, offers)
     }
 
     /// Puts the pictures in view where their pieces are. The others get no
     /// place and do not show.
     fn place_pictures(&self, cx: &mut LayoutCx<'_>) {
-        for (index, block) in self.kind.shown.iter().enumerate() {
+        let web = self.kind.web.iter().map(|(block, _)| block);
+        for (index, block) in self.kind.shown.iter().chain(web).enumerate() {
             let Some(piece) = self.page.first_of(*block) else { continue };
             let (Some(set), true) = (self.page.laid(piece), self.shown.contains(&piece)) else {
                 continue;
@@ -514,9 +555,7 @@ impl AnyWidget for RichWidget {
         if kind.name != self.kind.name {
             cx.accessibility_changed();
         }
-        let has_remote = kind.remote == RemotePictures::Ask && has_remote(&kind.text);
-        if has_remote != self.has_remote {
-            self.has_remote = has_remote;
+        if kind.remote != self.kind.remote {
             cx.relayout();
             cx.accessibility_changed();
         }
@@ -534,21 +573,20 @@ impl AnyWidget for RichWidget {
         self.scrolls = room.max_height().is_finite();
         let bar = if self.scrolls { TRACK } else { 0.0 };
         let width = (room.max_width() - bar).min(measure).max(1.0).floor();
+        let (web, offers) = self.web_pictures(cx);
         self.page.format(Format {
             shaper: cx.shaper().clone(),
             width,
             scale: cx.scale(),
             options,
             names: Rc::new(NOTES.map(|name| cx.words(&Text::message(name)))),
-            offer: self.has_remote.then(|| Offer {
-                words: cx.words(&Text::message(if self.asked { CANNOT } else { LOAD })).into(),
-                is_button: !self.asked,
-            }),
+            offers: Rc::new(offers),
         });
         let mut sizes = HashMap::new();
-        for (index, block) in self.kind.shown.iter().enumerate() {
-            let room = Size::new(self.page.room_of(*block).1, TALLEST);
-            sizes.insert(*block, cx.measure(index, Constraints::loose(room)));
+        let own = self.kind.shown.iter().copied().enumerate();
+        for (index, block) in own.chain(web) {
+            let room = Size::new(self.page.room_of(block).1, TALLEST);
+            sizes.insert(block, cx.measure(index, Constraints::loose(room)));
         }
         self.page.show_pictures(sizes);
         let takes_all = self.scrolls || self.kind.measure == Measure::Center;

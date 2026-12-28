@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use dukui::command::uses;
 use dukui::format;
 use dukui::prelude::*;
 use dukui::{Attributes, SetsValue};
@@ -42,7 +43,6 @@ use super::wallpaper::path_of;
 use super::{Group, Page};
 use crate::computer::{self, Outcome};
 use crate::rows::own;
-use crate::start;
 use crate::store::Store;
 use password::{Asking, Field};
 
@@ -158,6 +158,8 @@ impl Commands for SharedCommand {
             | SharedCommand::Forgot(..)
             | SharedCommand::Typed(..)
             | SharedCommand::WasSet(_) => Attributes::new().internal(),
+            // Taking a folder off the network asks an administrator.
+            SharedCommand::End(_) => Attributes::new().uses(&[uses::SYSTEM_ELEVATE]),
             _ => Attributes::new(),
         }
     }
@@ -271,7 +273,8 @@ impl Shares {
     /// Has Atlas do what `link` says.
     fn atlas(&self, link: String, cx: &mut Cx<Shares>) {
         let launchers = self.store.get().launchers().to_owned();
-        cx.spawn_blocking(move || start::atlas_at(&launchers, &link), SharedCommand::Opened);
+        let starter = self.store.get().computer().starter.clone();
+        cx.spawn_blocking(move || starter.atlas_at(&launchers, &link), SharedCommand::Opened);
     }
 
     /// Has Atlas show how the folder at `path` is shared.

@@ -303,10 +303,11 @@ impl Runtime {
                 let root = self.root_of(*window)?;
                 self.set_hidden(root, *hidden);
             }
-            Input::Class { window, size, idiom, full_screen } => {
+            Input::Class { window, size, idiom, full_screen, covered } => {
                 let root = self.root_of(*window)?;
                 let (size, idiom, full_screen) = (*size, *idiom, *full_screen);
-                let traits = WindowTraits { class: size, idiom, full_screen };
+                let covered = *covered;
+                let traits = WindowTraits { class: size, idiom, full_screen, covered };
                 self.set_window_traits(root, traits);
             }
             Input::Use(window) => {
@@ -314,11 +315,11 @@ impl Runtime {
                 self.window_used(root);
             }
             Input::EndRun => self.end_run(),
-            Input::Stored { model, holds } => {
+            Input::Stored { model, holds, by_person } => {
                 if let (Address::Model(model), Ok(table)) =
                     (self.found(model, None)?, holds.parse())
                 {
-                    self.take_stored(model, Instead::Recorded(table));
+                    self.take_stored(model, Instead::Recorded(table), *by_person);
                 }
             }
             Input::Picked(window) => {

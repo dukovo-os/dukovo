@@ -18,13 +18,14 @@
 //! for a client of an interface such as S3's (backup(8), ADR 0465) or an
 //! ACME authority's (cert(8), ADR 0513), which signs each request and reads
 //! every status and header itself. [`exchange_to`] is the same, at
-//! addresses its caller resolved and checked: alertd's push to a browser
-//! (ADR 0566) refuses a private one.
+//! addresses its caller resolved and checked and until a moment it names, for
+//! a server that a stranger chose: alertd's push to a browser (ADR 0566) and
+//! DukUI's pictures from the web refuse a private address.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::url::Url;
 use base64::Engine;
@@ -94,10 +95,50 @@ impl From<io::Error> for Error {
     }
 }
 
+/// A TCP connection each of whose reads and writes ends after [`TIMEOUT`],
+/// and all of them at `until` where there is one: a server that sends a byte
+/// now and then is within the first for as long as it likes.
+struct Timed {
+    stream: TcpStream,
+    until: Option<Instant>,
+}
+
+/// How long a step may take that begins now, which ends at `until`.
+fn time_left(until: Option<Instant>) -> io::Result<Duration> {
+    let Some(until) = until else { return Ok(TIMEOUT) };
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "the server took too long"));
+    }
+    Ok(left.min(TIMEOUT))
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.until.is_some() {
+            self.stream.set_read_timeout(Some(time_left(self.until)?))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.until.is_some() {
+            self.stream.set_write_timeout(Some(time_left(self.until)?))?;
+        }
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 /// A connection, plain or over TLS.
 enum Connection {
-    Plain(TcpStream),
-    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+    Plain(Timed),
+    Tls(Box<StreamOwned<ClientConnection, Timed>>),
 }
 
 impl Read for Connection {
@@ -370,16 +411,22 @@ pub fn bare_host(url: &Url) -> &str {
     url.host().trim_start_matches('[').trim_end_matches(']')
 }
 
-/// Connects to `url`'s host, over TLS for https: at one of `addresses`
-/// when given, which the caller resolved and checked, else at those the
-/// resolver gives now.
-fn connect_to(url: &Url, addresses: Option<&[SocketAddr]>) -> Result<Connection, Error> {
+/// The addresses that a caller resolved from an address' host and checked,
+/// and until when all of an exchange with one of them may take.
+type Checked<'a> = (&'a [SocketAddr], Instant);
+
+/// Connects to `url`'s host, over TLS for https: at one of the addresses of
+/// `checked` when given, else at those the resolver gives now.
+fn connect_to(url: &Url, checked: Option<Checked<'_>>) -> Result<Connection, Error> {
     let tls = is_tls(url)?;
-    let resolved: Vec<SocketAddr> = match addresses {
-        Some(addresses) => addresses.to_vec(),
-        None => (bare_host(url), port_of(url)).to_socket_addrs()?.collect(),
+    let tcp = match checked {
+        Some((addresses, until)) => tcp(url.host(), addresses, Some(until))?,
+        None => {
+            let resolved: Vec<SocketAddr> =
+                (bare_host(url), port_of(url)).to_socket_addrs()?.collect();
+            tcp(url.host(), &resolved, None)?
+        }
     };
-    let tcp = tcp(url.host(), &resolved)?;
     if tls { secure(url, tcp) } else { Ok(Connection::Plain(tcp)) }
 }
 
@@ -393,12 +440,12 @@ fn is_tls(url: &Url) -> Result<bool, Error> {
 }
 
 /// A connection to the first of `addresses`, those of `host`, that takes
-/// one.
-fn tcp(host: &str, addresses: &[SocketAddr]) -> Result<TcpStream, Error> {
+/// one, which ends at `until`.
+fn tcp(host: &str, addresses: &[SocketAddr], until: Option<Instant>) -> Result<Timed, Error> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{host} has no address"));
     let mut tcp = None;
     for address in addresses {
-        match TcpStream::connect_timeout(address, TIMEOUT) {
+        match TcpStream::connect_timeout(address, time_left(until)?) {
             Ok(stream) => {
                 tcp = Some(stream);
                 break;
@@ -406,16 +453,16 @@ fn tcp(host: &str, addresses: &[SocketAddr]) -> Result<TcpStream, Error> {
             Err(err) => last = err,
         }
     }
-    let tcp = tcp.ok_or(last)?;
-    tcp.set_read_timeout(Some(TIMEOUT))?;
-    tcp.set_write_timeout(Some(TIMEOUT))?;
-    let _ = tcp.set_nodelay(true);
-    Ok(tcp)
+    let stream = tcp.ok_or(last)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    let _ = stream.set_nodelay(true);
+    Ok(Timed { stream, until })
 }
 
 /// TLS with `url`'s host over `tcp`, whose certificate is checked against
 /// the host's name.
-fn secure(url: &Url, tcp: TcpStream) -> Result<Connection, Error> {
+fn secure(url: &Url, tcp: Timed) -> Result<Connection, Error> {
     let name = ServerName::try_from(bare_host(url).to_string())
         .map_err(|_| Error::Url(format!("{} is not a server name", url.host())))?;
     let connection = ClientConnection::new(tls_config(), name).map_err(io::Error::other)?;
@@ -480,14 +527,14 @@ impl Proxy {
     }
 
     /// A connection to the proxy.
-    fn connect(&self) -> Result<TcpStream, Error> {
+    fn connect(&self) -> Result<Timed, Error> {
         let addresses: Vec<SocketAddr> =
             (self.host.as_str(), self.port).to_socket_addrs()?.collect();
-        tcp(&self.host, &addresses)
+        tcp(&self.host, &addresses, None)
     }
 
     /// A tunnel through the proxy to `url`'s host.
-    fn tunnel(&self, url: &Url) -> Result<TcpStream, Error> {
+    fn tunnel(&self, url: &Url) -> Result<Timed, Error> {
         let to = format!("{}:{}", url.host(), port_of(url));
         let mut request = format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n");
         if let Some(authorization) = &self.authorization {
@@ -657,26 +704,27 @@ pub fn exchange(
 /// [`exchange`], connecting only to one of `addresses`, which the caller
 /// resolved from `url`'s host and checked, so that no second lookup can
 /// lead the request elsewhere; TLS still checks the certificate against
-/// the host's name.
+/// the host's name. The connection, the answer's head and its body, however
+/// slowly it is read, end at `until`.
 ///
 /// # Errors
 ///
-/// As [`exchange`].
+/// As [`exchange`], and at `until`.
 pub fn exchange_to(
     method: &str,
     url: &Url,
-    addresses: &[SocketAddr],
+    (addresses, until): (&[SocketAddr], Instant),
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> Result<Answer, Error> {
-    exchange_at(method, url, Some(addresses), headers, body)
+    exchange_at(method, url, Some((addresses, until)), headers, body)
 }
 
-/// [`exchange`] at `addresses` when given.
+/// [`exchange`] at the addresses of `checked` when given.
 fn exchange_at(
     method: &str,
     url: &Url,
-    addresses: Option<&[SocketAddr]>,
+    checked: Option<Checked<'_>>,
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> Result<Answer, Error> {
@@ -697,7 +745,7 @@ fn exchange_at(
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
-    let mut connection = connect_to(url, addresses)?;
+    let mut connection = connect_to(url, checked)?;
     connection.write_all(head.as_bytes())?;
     connection.write_all(body)?;
     connection.flush()?;
@@ -1020,6 +1068,35 @@ mod tests {
         // A header that would start another is refused before any
         // connection is made.
         assert!(matches!(exchange("GET", &url, &[("a", "b\r\nEvil: 1")], b""), Err(Error::Url(_))));
+    }
+
+    #[test]
+    fn a_server_that_drips_its_head_or_its_body_is_left_at_the_time_it_was_given() {
+        for start in ["HTTP/1.1 200 OK\r\nX-Slow: ", "HTTP/1.1 200 OK\r\n\r\n"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.write_all(start.as_bytes()).unwrap();
+                // Until the other end is gone.
+                while stream.write_all(b"a").is_ok() {
+                    thread::sleep(Duration::from_millis(20));
+                }
+            });
+            let url = Url::parse(&format!("http://{address}/a")).unwrap();
+            let began = Instant::now();
+            let until = began + Duration::from_millis(300);
+            let got = exchange_to("GET", &url, (&[address], until), &[], &[])
+                .map_err(io::Error::other)
+                .and_then(|answer| io::copy(&mut { answer.body }, &mut io::sink()));
+            assert!(got.is_err(), "{start:?}");
+            assert!(began.elapsed() < TIMEOUT / 3, "{start:?}");
+            server.join().unwrap();
+        }
+        // Nothing is begun after it.
+        let url = Url::parse("http://127.0.0.1:9/a").unwrap();
+        let past = (&["127.0.0.1:9".parse().unwrap()][..], Instant::now());
+        assert!(exchange_to("GET", &url, past, &[], &[]).is_err());
     }
 
     #[test]

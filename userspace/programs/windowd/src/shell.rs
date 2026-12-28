@@ -125,11 +125,13 @@ use crate::numbers::{self, Numbers};
 use crate::permissions::{self, Permissions};
 use crate::places::{self, Key, Places};
 use crate::power::{self, Power};
+use crate::presses::Acts;
 use crate::reader::{self, Reader};
 use crate::screen_picture;
 use crate::session_protocol::Sessions;
 use crate::settings::{Choice, TitleBars};
 use crate::shake::Shaken;
+use crate::shell_protocol::serials::Spent;
 use crate::shell_protocol::{self, Desktopd};
 use crate::shm::Files;
 use crate::stamps::Stamps;
@@ -245,6 +247,8 @@ pub struct Shell {
     waiting: Vec<Window>,
     /// The window the person works in: the one with the keyboard.
     active: Option<Window>,
+    /// Where on the desktop the keyboard on the screen is, while it shows.
+    keyboard_cover: Option<Rectangle<i32, Logical>>,
     /// The one seat: every keyboard and pointer of the machine.
     pub seat: Seat<Shell>,
     /// The windows a program has drawn, and the screens.
@@ -319,6 +323,12 @@ pub struct Shell {
     pub typed: Typed,
     /// What finds the window that a process shows itself in.
     pub finder: Finder,
+    /// What the person did by no event, as with the screen reader, that led
+    /// to an administrator's work already.
+    pub led_to_work: Spent,
+    /// In which windows they did what may lead to one, and what ended the
+    /// leases of the pages in them.
+    pub acts: Acts,
     /// Which programs answer windowd.
     pub answers: Answers,
     /// The programs the person ended because they did not answer, until the
@@ -405,12 +415,15 @@ impl Shell {
             captures: Captures::new(display),
             typed: Typed::new(display),
             finder: Finder::default(),
+            led_to_work: Spent::default(),
+            acts: Acts::default(),
             display: display.clone(),
             popups: PopupManager::default(),
             grabbed: None,
             suspended: false,
             waiting: Vec::new(),
             active: None,
+            keyboard_cover: None,
             seat,
             windows: Windows::default(),
             asked: Vec::new(),
@@ -467,6 +480,15 @@ impl Shell {
     pub fn window_with(&self, surface: &WlSurface) -> Option<Window> {
         let waits = |window: &&Window| window.wl_surface().is_some_and(|its| *its == *surface);
         self.windows.of_surface(surface).or_else(|| self.waiting.iter().find(waits)).cloned()
+    }
+
+    /// The window that what `surface` shows is in: its own, that which it is a
+    /// part of, or the one whose menu or list it is.
+    pub fn window_around(&self, surface: &WlSurface) -> Option<Window> {
+        let root = root_of(surface);
+        let above = self.popups.find_popup(&root);
+        let root = above.map_or(Some(root), |popup| find_popup_root_surface(&popup).ok())?;
+        self.window_with(&root)
     }
 
     /// The window `toplevel` is the protocol's object of, drawn or not
@@ -536,6 +558,32 @@ impl Shell {
     fn keep_frame_above(&self, window: &Window, above: bool) {
         for tab in self.windows.tabs_of(window) {
             TitleBar::of(tab).keep_above(&self.display, above);
+        }
+    }
+
+    /// The keyboard on the screen lies over `cover` of the desktop, or does
+    /// not show. Nothing a program sends comes here.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the keyboard on the screen calls it"))]
+    pub fn set_keyboard_cover(&mut self, cover: Option<Rectangle<i32, Logical>>) {
+        self.keyboard_cover = cover;
+        self.windows.set_keyboard(cover);
+        self.changed.windows = true;
+    }
+
+    /// Tells each window what of it the keyboard on the screen covers. Only
+    /// the window the person works in is told of any: what another hears
+    /// would tell its program where on the screen it is.
+    fn say_covered(&self) {
+        for window in self.windows.all() {
+            let framed =
+                self.windows.framed(window).filter(|_| self.active.as_ref() == Some(window));
+            let covered = self.keyboard_cover.zip(framed).and_then(|(cover, framed)| {
+                let own = Rectangle::new(framed.geometry_at(), window.geometry().size);
+                let over = own.intersection(cover).filter(|over| !over.is_empty())?;
+                let from = over.loc - own.loc;
+                Some([from.x, from.y, over.size.w, over.size.h])
+            });
+            TitleBar::of(window).say_covered(&self.display, covered.unwrap_or_default());
         }
     }
 
@@ -841,7 +889,9 @@ impl Shell {
     /// it, goes: as the positioner asks, flipped, slid or resized as
     /// it lets, to lie in the work area of the screen most of its window
     /// is on, or of its panel's. The place is from its parent's corner, as the program reckons it. A
-    /// popup of a window that has not shown yet goes as asked.
+    /// popup of a window that has not shown yet goes as asked. One of the
+    /// window the person works in is clear of the keyboard on the screen; that
+    /// of another would tell its program where the keyboard is.
     fn place_popup(
         &self,
         popup: &PopupSurface,
@@ -859,7 +909,10 @@ impl Shell {
             // One of a full-screen window may lie over the panels, as
             // its window does.
             let full = framed.fills() == Fills::Screen;
-            let area = if full { on.1 } else { self.windows.work_of(&on) };
+            let mut area = if full { on.1 } else { self.windows.work_of(&on) };
+            if self.active.as_ref() == Some(window) {
+                area = self.windows.clear_of_keyboard(area);
+            }
             Some((framed.geometry_at(), area))
         });
         let Some((corner, mut area)) = held else { return positioner.get_geometry() };
@@ -1066,6 +1119,7 @@ impl Shell {
         self.windows.refresh();
         self.refresh_panels();
         self.settle_popups();
+        self.say_covered();
         if self.active.as_ref().is_some_and(|active| self.windows.framed(active).is_none()) {
             self.active = None;
         }

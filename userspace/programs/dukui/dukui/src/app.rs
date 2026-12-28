@@ -283,9 +283,10 @@ impl App {
     ///
     /// Another program of the app may write the file meanwhile, such as a
     /// command in a terminal with [`stored::write`](crate::stored::write).
-    /// The model takes what is new in it before its next write and when the
-    /// person comes back to the app; a field that both changed stays as it
-    /// is here.
+    /// The model takes what is new in it as soon as the system says that the
+    /// file changed; a field that both changed stays as it is here. What the
+    /// person changed on the app's page in Settings comes this way too, in a
+    /// chain of the person's.
     ///
     /// # Panics
     ///

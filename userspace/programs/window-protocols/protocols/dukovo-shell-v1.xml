@@ -353,6 +353,24 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="serial" type="uint"/>
     </request>
 
+    <request name="open_for">
+      <description summary="say how what another program asks for opens">
+        The desktop is about to start the launcher `launcher` itself, with a
+        file or a link that a program has it open: the app in a sandbox with
+        the ID `app`, or with none a program outside a sandbox. `press` is
+        the activation token that came with it (xdg-activation-v1), of at
+        most 256 bytes, or nothing. It counts when it was made by a program of that app in
+        answer to the person's input there and is still good, and once. The
+        answer is `opens_for` with the same token. Where the press does not
+        count, the next window of an app in a sandbox that names no token
+        opens behind the person's work.
+      </description>
+      <arg name="token" type="uint"/>
+      <arg name="launcher" type="string"/>
+      <arg name="app" type="string"/>
+      <arg name="press" type="string"/>
+    </request>
+
     <event name="ping">
       <description summary="ask whether the desktop runs">
         The desktop answers with `pong` at once. One that has not
@@ -418,6 +436,18 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="y" type="int"/>
       <arg name="width" type="uint"/>
       <arg name="height" type="uint"/>
+    </event>
+
+    <event name="opens_for">
+      <description summary="how what a program asked for opens">
+        The answer to `open_for`. `pressed` is 1 where the press counted.
+        `activation` is an activation token for the program that is started,
+        which brings its window in front for a press and behind the person's
+        work without one.
+      </description>
+      <arg name="token" type="uint"/>
+      <arg name="pressed" type="uint"/>
+      <arg name="activation" type="string"/>
     </event>
   </interface>
 

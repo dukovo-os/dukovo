@@ -33,6 +33,14 @@
 //! the person's input led to the start and they pressed nothing since but
 //! in that program, and shows behind otherwise.
 //!
+//! What desktopd starts itself is what an app in a sandbox had opened, a file
+//! or a link, with the token of the press that led to it. desktopd asks first
+//! what that token is worth ([`Shell::opens_for`]): it has to be one that a
+//! program of that very app was given, or another could sell its presses. The
+//! token is spent with the answer, and the started program is given another
+//! that is worth the same. A program that names none is held to the answer by
+//! its bundle ([`Started::expect`](crate::shell_protocol::started::Started::expect)).
+//!
 //! When a window does not come forward, `WAYLAND_DEBUG=1` in its program
 //! shows the token's `set_serial`, if there was one, and the `activate`;
 //! a token the window server does not know is ignored.
@@ -41,12 +49,13 @@
 //! [`Inputs::carries`]: crate::clipboard::input::Inputs::carries
 
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use smithay::delegate_xdg_activation;
 use smithay::desktop::Window;
 use smithay::reexports::wayland_server::Resource;
-use smithay::reexports::wayland_server::backend::ClientId;
+use smithay::reexports::wayland_server::backend::{ClientData, ClientId, Handle};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::xdg_activation::{
@@ -81,6 +90,15 @@ impl Made {
     fn lasts(self, now_ns: u64) -> bool {
         now_ns.saturating_sub(self.at_ns) <= LASTS_NS
     }
+}
+
+/// How what desktopd starts for another program opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opens {
+    /// Whether a press of the person's in that program led to it.
+    pub pressed: bool,
+    /// The token for the program that is started.
+    pub token: String,
 }
 
 /// The token last named for a window that is not drawn yet, with the
@@ -140,12 +158,14 @@ impl Shell {
     }
 
     /// Where the first window of `program` opens at `now_ns`, which was
-    /// started as `first` says.
+    /// started as `first` says. One that ran already is started for once
+    /// more, and the person may have pressed something in it since: the window
+    /// is theirs then, whatever it was started for.
     fn opens(&self, first: First, program: &ClientId, now_ns: u64) -> Forward {
         let lasts = now_ns.saturating_sub(first.at_ns) <= LASTS_NS;
         let pressed = self.clipboard.inputs.pressed_since(first.at_ns);
-        let at_work_elsewhere = pressed.is_some_and(|pressed| pressed != program);
-        if first.by_person && lasts && !at_work_elsewhere {
+        let at_work_in_it = pressed == Some(program);
+        if at_work_in_it || first.by_person && lasts && pressed.is_none() {
             Forward::First
         } else {
             Forward::Behind
@@ -167,13 +187,54 @@ impl Shell {
         }
     }
 
+    /// How the launcher `launcher` opens at `now_ns`, which desktopd is about
+    /// to start for the bundle `app`, or for a program outside a sandbox
+    /// without one, by the token `press`. The token is spent by that, whatever
+    /// it was worth.
+    pub fn opens_for(
+        &mut self,
+        handle: &Handle,
+        launcher: &str,
+        app: Option<&str>,
+        press: &str,
+        now_ns: u64,
+    ) -> Opens {
+        let press = XdgActivationToken::from(press.to_owned());
+        let given = self.activation.data_for_token(&press).cloned();
+        self.activation.remove_token(&press);
+        let is_its = |program: &ClientId| {
+            let data: Option<Arc<dyn ClientData>> = handle.get_client_data(program.clone()).ok();
+            let peer = data.as_deref().and_then(|data| data.downcast_ref::<Peer>());
+            peer.is_some_and(|peer| match (&peer.who.kind, app) {
+                (Kind::App(its), Some(app)) => its.id == app,
+                (Kind::Own, None) => true,
+                _ => false,
+            })
+        };
+        let given = given.filter(|data| data.client_id.as_ref().is_some_and(is_its));
+        let pressed =
+            given.as_ref().is_some_and(|data| self.brings(data, None, now_ns) == Forward::First);
+        // A press in the program that asked, after this, is no work elsewhere:
+        // a second click of the same finger.
+        let data = XdgActivationTokenData {
+            client_id: given.and_then(|data| data.client_id),
+            ..XdgActivationTokenData::default()
+        };
+        data.user_data.insert_if_missing(|| Made { at_ns: now_ns, answers: pressed });
+        self.make_room(data.client_id.as_ref(), now_ns);
+        let token = String::from(self.activation.create_external_token(data).0.clone());
+        let first = First { by_person: pressed, at_ns: now_ns };
+        self.desktopd.owners.started.expect(launcher, &token, first);
+        Opens { pressed, token }
+    }
+
     /// Forgets the tokens that are good no longer, and the oldest of
-    /// `program` until there is room for one more.
-    fn make_room(&mut self, program: &ClientId, now_ns: u64) {
+    /// `program`, or with none those that are of no program, until there is
+    /// room for one more.
+    fn make_room(&mut self, program: Option<&ClientId>, now_ns: u64) {
         let made = |data: &XdgActivationTokenData| data.user_data.get::<Made>().copied();
         self.activation.retain_tokens(|_, data| made(data).is_some_and(|made| made.lasts(now_ns)));
-        let own =
-            self.activation.tokens().filter(|(_, data)| data.client_id.as_ref() == Some(program));
+        let own = self.activation.tokens().filter(|(_, data)| data.client_id.as_ref() == program);
         let mut own: Vec<_> =
             own.map(|(token, data)| (made(data).map(|made| made.at_ns), token.clone())).collect();
         own.sort_unstable_by_key(|(at_ns, _)| *at_ns);
@@ -198,7 +259,7 @@ impl XdgActivationHandler for Shell {
             event.is_some_and(stayed) || inputs.brought_at(program, at_ns).is_some_and(stayed)
         });
         data.user_data.insert_if_missing(|| Made { at_ns, answers });
-        self.make_room(program, at_ns);
+        self.make_room(Some(program), at_ns);
         true
     }
 
@@ -211,6 +272,8 @@ impl XdgActivationHandler for Shell {
         self.activation.remove_token(&token);
         let Some(window) = self.window_with(&surface) else { return };
         let by = surface.client().map(|client| client.id());
+        // The start that the token was for has come to its window.
+        self.desktopd.owners.started.came(&token);
         if self.windows.framed(&window).is_none() {
             let named = window.user_data().get_or_insert(Named::default);
             named.0.replace(Some((data, by)));
@@ -226,7 +289,9 @@ impl Shell {
     /// it as no key or button event.
     pub fn brought_to(&mut self, surface: &WlSurface) {
         if let Some(program) = surface.client() {
-            self.clipboard.inputs.brought(&program.id(), monotonic_ns());
+            let now_ns = monotonic_ns();
+            self.clipboard.inputs.brought(&program.id(), now_ns);
+            self.acted_in(surface, now_ns);
         }
     }
 

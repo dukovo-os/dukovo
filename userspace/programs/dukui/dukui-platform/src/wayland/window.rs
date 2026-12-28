@@ -100,6 +100,8 @@ pub(super) struct Window {
     /// Whether windowd last said it keeps the window above, and what was
     /// last taken of that.
     pub(super) above_said: Option<bool>,
+    /// What windowd last said covers the window.
+    covered: (i32, i32, i32, i32),
     above: bool,
     /// Its accessible object, where windowd asks what windows hold.
     pub(super) access: Option<Access>,
@@ -336,6 +338,7 @@ impl Told {
             title_bar,
             tabs,
             above_said: None,
+            covered: (0, 0, 0, 0),
             above: false,
             access,
             exported: None,
@@ -758,6 +761,20 @@ impl Told {
             .collect();
         for (id, _) in heard {
             self.configured(id, None, None);
+        }
+    }
+
+    /// Takes what windowd said covers each window, and tells of a window
+    /// whose cover that changes.
+    pub(super) fn hear_covered(&mut self) {
+        for (id, window) in &mut self.windows {
+            let said = window.title_bar.as_ref().and_then(TitleBar::covered);
+            let Some(said) = said.filter(|said| *said != window.covered) else { continue };
+            window.covered = said;
+            let (x, y, width, height) = said;
+            let side = |length: i32| u32::try_from(length).unwrap_or_default();
+            let area = Area { x, y, width: side(width), height: side(height) };
+            self.events.push_back(Event::Covered { window: *id, area });
         }
     }
 

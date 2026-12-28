@@ -754,6 +754,20 @@ impl ScrollWidget {
         true
     }
 
+    pub(crate) fn offset(&self) -> Vector {
+        self.offset
+    }
+
+    /// Puts the scroll where it was at `offset`, which the next layout
+    /// holds to what there is to scroll.
+    pub(crate) fn put_back(&mut self, offset: Vector) {
+        self.coasting.rested();
+        self.coasting.shifted(offset.y - self.offset.y);
+        self.returning = None;
+        self.glide = None;
+        self.offset = offset;
+    }
+
     /// The render thread that moved the scroll is gone: the scroll stays
     /// where it is, which the next is told.
     pub(crate) fn unmoved(&mut self) {

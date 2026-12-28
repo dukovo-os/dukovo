@@ -26,6 +26,14 @@ pub const TERMINAL: &str = "terminal";
 /// be connected to the desktop at a time.
 const STARTED_MOST: usize = crate::clients::CLIENTS_MAX;
 
+/// How long what desktopd starts itself is waited for: a program that is
+/// slower than that was not started, or never opened a window for it.
+const EXPECTED_NS: u64 = 120_000_000_000;
+
+/// The most starts of desktopd's own that are waited for, the last ones: a
+/// program that has others started does so once a second.
+const EXPECTED_MOST: usize = 64;
+
 /// How the first window of a program that was started is to open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct First {
@@ -46,10 +54,21 @@ struct Program {
     quiet: bool,
 }
 
+/// A bundle's app that desktopd starts itself, with what another program had
+/// opened. Its process is not known.
+#[derive(Debug)]
+struct Expected {
+    launcher: String,
+    /// The token that it is given, which it may name or not.
+    token: String,
+    first: First,
+}
+
 /// The programs that were started, in the order they were.
 #[derive(Debug)]
 pub struct Started {
     programs: VecDeque<Program>,
+    expected: VecDeque<Expected>,
     /// Whether a process still runs.
     runs: fn(u64) -> bool,
 }
@@ -58,7 +77,7 @@ impl Default for Started {
     fn default() -> Started {
         // The processes of the tests are made up.
         let runs = if cfg!(test) { |_| true } else { typed::runs };
-        Started { programs: VecDeque::new(), runs }
+        Started { programs: VecDeque::new(), expected: VecDeque::new(), runs }
     }
 }
 
@@ -76,6 +95,26 @@ impl Started {
         }
         let quiet = first.is_some_and(|first| !first.by_person);
         self.programs.push_back(Program { process, launcher: launcher.to_owned(), first, quiet });
+    }
+
+    /// desktopd is about to start `launcher` with the token `token`. The next
+    /// window of an app in a sandbox that names no token opens as `first`
+    /// says. The system's own programs name the one they are given.
+    pub fn expect(&mut self, launcher: &str, token: &str, first: First) {
+        self.expected.retain(|one| first.at_ns.saturating_sub(one.first.at_ns) <= EXPECTED_NS);
+        if !launcher.contains('/') {
+            return;
+        }
+        if self.expected.len() == EXPECTED_MOST {
+            self.expected.pop_front();
+        }
+        let (launcher, token) = (launcher.to_owned(), token.to_owned());
+        self.expected.push_back(Expected { launcher, token, first });
+    }
+
+    /// The program that was given `token` named it for a window.
+    pub fn came(&mut self, token: &str) {
+        self.expected.retain(|expected| expected.token != token);
     }
 
     /// The process `process` is a terminal that the system started, and its
@@ -122,7 +161,12 @@ impl Started {
             Some(bundle) => is_of(&program.launcher, bundle) && program.first.is_some(),
             None => program.process == process,
         };
-        self.programs.iter_mut().find(its)?.first.take()
+        if let Some(program) = self.programs.iter_mut().find(its) {
+            return program.first.take();
+        }
+        let bundle = bundle?;
+        let at = self.expected.iter().position(|one| is_of(&one.launcher, bundle))?;
+        self.expected.remove(at).map(|expected| expected.first)
     }
 
     /// Has `runs` say whether a program still runs.
@@ -212,6 +256,28 @@ mod tests {
         assert_eq!(started.first_of(90, Some(NOTES)), first(2));
         assert_eq!(started.first_of(90, Some(NOTES)), first(3));
         assert_eq!(started.first_of(90, Some(NOTES)), None);
+    }
+
+    #[test]
+    fn a_window_of_what_desktopd_starts_opens_as_was_said_once_or_as_the_token_it_names() {
+        let mut started = Started::default();
+        let first = |at_ns| First { by_person: false, at_ns };
+        started.expect("org.example.notes/main", "a1", first(1));
+        started.expect("org.example.notes/main", "a2", first(2));
+        started.expect("settings", "a3", first(3));
+        assert_eq!(started.first_of(90, None), None, "a program of the system's names its token");
+        assert_eq!(started.first_of(90, Some("org.example.other")), None);
+        started.came("a1");
+        assert_eq!(started.first_of(90, Some(NOTES)), Some(first(2)));
+        assert_eq!(started.first_of(90, Some(NOTES)), None);
+        started.expect("org.example.notes/main", "a4", first(4));
+        started.expect("settings", "a5", first(5 + EXPECTED_NS));
+        assert_eq!(started.first_of(90, Some(NOTES)), None, "it never came");
+        for at_ns in 0..=EXPECTED_MOST as u64 {
+            started.expect("org.example.notes/main", "", first(at_ns));
+        }
+        assert_eq!(started.first_of(90, Some(NOTES)), Some(first(1)));
+        assert_eq!(started.expected.len(), EXPECTED_MOST - 1);
     }
 
     #[test]

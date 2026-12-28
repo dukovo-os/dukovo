@@ -466,6 +466,27 @@ closes the connection, but for a session (below):
 	Open the asker's keyring with their password, which waits after a
 	wrong one as a sign-in does, or close it now.
 
+*administrator* _ask_
+	Has an administrator's work done once they allowed it on the trusted
+	prompt, or says what became of such work (AN ADMINISTRATOR'S WORK).
+	Only for a program of the system whose launcher says so.
+
+*presses*
+	Says that this is the window server of a screen session, which authd
+	may ask what the person did: only a *windowd* that the session started
+	may. After the *ok* the connection stays open, and authd writes a line
+	on it for each question, *press* _ID_ _PROCESS_ _SERIAL_.
+
+*pressed* _id_ *yes* _window_|*no*
+	The answer to one of them, from the same process. The window is a number
+	that the window server gives no other window, or 0 for one that it cannot
+	name.
+
+*left* _window_|*all*
+	The same process says that a window closed which it numbered so, or,
+	with *all*, that the session locked: the pages that are unlocked in it
+	are locked (AN ADMINISTRATOR'S WORK).
+
 *files* _ask_
 	What the file service of a person asks (FILE SERVICES), a line of
 	JSON. Only a *docd* that authd started may.
@@ -581,7 +602,8 @@ closes the connection, but for a session (below):
 	number, with the word *terminal* after the number of a terminal, and
 	the start is in the audit log. Refused
 	as *screen-terminal* is, and for a launcher or a task there is not.
-	Only *sessiond* may ask.
+	Only *sessiond* may ask, and a program of the session that runs in
+	a domain of its own (AN ADMINISTRATOR'S WORK).
 
 *screen-run* _N_ *shown*|*quiet* *window*|*terminal* *person*|*administrator* _folder_ _words_
 	Starts a command that the person typed on the desktop, or one of the
@@ -602,7 +624,8 @@ closes the connection, but for a session (below):
 	why it does not start within 10 seconds, as in a folder on a share that
 	does not answer, counts as started. The start is in the audit
 	log with the program's name and without its arguments, which can hold a
-	secret. Refused as *screen-terminal* is. Only *sessiond* may ask.
+	secret. Refused as *screen-terminal* is. Only those may ask that may
+	ask for *screen-program*.
 
 *end-program* _N_ _process_
 	Ends the program that _process_ is of, in session _N_: its window
@@ -955,6 +978,86 @@ audit log as a job is:
 
 ```
 alice allowed a job with files (password typed): process 812 does "Change a file of the system's settings?" (sshd_config, 1 line changed, 1 added; ...), for process 640
+```
+
+# AN ADMINISTRATOR'S WORK
+
+A program of the system asks for other work that needs an administrator with
+*administrator* and a line of JSON (ADR 1272): _{"do": {"plan": PLAN, "led": LED}}_
+to have a plan done, or _"look"_ for the plans it had done. Which program asks is what the
+kernel says of the connection's process, and which kinds of plans it may ask for
+its launcher says, in the sealed image (*launchers*(5), *administrator*). Every
+other program is refused, whatever it asks.
+
+A plan is of one kind. _settings_ names at most 4 settings of the whole computer,
+each with the value it gets, and _services_ one service and whether it starts,
+stops, restarts, or starts with the computer:
+
+```
+{"version": 1, "do": {"settings": [{"key": "time.zone", "value": "Europe/Berlin"}]}}
+{"version": 1, "do": {"service": {"name": "sshd", "act": "restart"}}}
+```
+
+The settings are *time.zone*, *time.automatic*, *keyboard.layout*,
+*power.screen-off*, *power.sleep*, *power.lid-close*, each of these three with
+*-on-battery* too, *power.power-button*, *power.battery-critical-does*,
+*reader.voice*, *reader.rate*, *developers.allow*, *copies.daily* and
+*copies.weekly*. A setting that is none of them, or a value that it does not
+take, is refused before anybody is asked.
+
+_LED_ says what led to it. _{"press": SERIAL}_ is what the person did in a window
+of the program, by the serial of its event, or 0 for an act of their screen
+reader's. authd asks the window server of the screen session whether that is so,
+and hears yes once for each act, within a second of it. With a no, or no answer
+within 2 seconds, nobody is asked. _{"client": NAME}_ is the call of an AI client,
+which the prompt names. It is refused for a person who elevates without a
+password, as nobody would be asked, and from a program that authd did not start,
+as whatever did may have it say so.
+
+authd keeps the plan and writes the words of the prompt from it; nothing the
+program says stands there. On the yes it gives that plan, in a memory file that
+nobody can change, to a child, *authd --do-plan*, which runs the system's own
+commands for it one after another, up to the first that fails. The program is
+answered when it is done, with _{"came": "done"}_ or with how many parts were done
+and why the next was not. The work goes on when that program ends, and a window
+that is opened again finds it by _"look"_, for 10 minutes after its end. A person
+has one prompt and at most 4 such plans at once. The audit log has the words of
+the prompt, and what came of it:
+
+```
+alice allowed a change of settings (password typed): process 815 does "Change a setting of this computer?" (Time zone: Europe/Berlin; “Settings” asks for it; This changes how Dukovo works for everyone here.), for process 640
+alice's change of settings, process 815, is done
+```
+
+One yes can stand for all that the person changes on a page of Settings. With
+_{"unlock": {"page": PAGE, "led": LED}}_ a program asks to have a page unlocked,
+which is on a list in the sealed image, _/system/resources/settings/leases/PAGE.toml_:
+the page's _name_, and the _settings_ that it may change. The prompt names them all.
+On the yes the program is answered _"unlocked"_ and the connection stays open: it is
+the lease of the page, which authd keeps in its memory alone. Until it ends, a plan is
+done without a question if
+
+- the person's press that led to it, by the word of the window server, was in the
+  window that the page was unlocked in, and that window lay open to them,
+- the same process asks for it, and
+- each of its settings is on the page's list.
+
+Any other plan is asked about as ever, and so is an AI client's call. The lease ends
+as the program closes the connection, five minutes after the last change, as the
+window closes, as the session locks, as the window server ends and as the program has
+another page unlocked. That clock does not follow the computer's, which such a page
+can set, and goes on while the computer sleeps.
+
+Only a program that authd started, by the ID of its launcher, gets a lease. It
+runs in a domain of its own, *people/=system-*_name_, and in a POSIX session of its
+own, so that no other program of the person's can signal it, and what it has started
+goes through *screen-program* and *screen-run*, beside the person's others. One that
+a terminal or an app started is refused, and has each change asked about.
+
+```
+alice unlocked the page date-and-time (password typed) for settings, process 640
+alice allowed a change of settings (the page date-and-time is unlocked): process 822 does "Change a setting of this computer?" (Time zone: Europe/Berlin; ...), for process 640
+the page date-and-time of settings, process 640, is locked again: nothing was changed for five minutes
 ```
 
 # DRIVES
@@ -2069,13 +2172,13 @@ environment.
 Work as an administrator is asked for with
 
 ```
-screen-files 15 412 alice first ?Copy “hosts” into the system's settings?\t-hosts, 1 KB\t/from Downloads to /system/settings\t!This changes how Dukovo works for everyone here.
+screen-plan 15 412 alice first ?Copy “hosts” into the system's settings?\t-hosts, 1 KB\t/from Downloads to /system/settings\t!This changes how Dukovo works for everyone here.
 ```
 
 the prompt's number, the screen session, whose password it is, *first* or
 *again* after a wrong one, and authd's words with a tab before each but the
-first: the question after *?*, the files after *-*, the places after */* and
-what else it means after *!*. A locked drive's key is asked for with
+first: the question after *?*, what it is about after *-*, the places after
+*/* and what else it means after *!*. A locked drive's key is asked for with
 
 ```
 screen-drive 16 412 alice first either keeps BACKUP\t465 GB, locked with BitLocker.
@@ -2344,6 +2447,10 @@ _/users/.app-data/.before-NUMBER_
 
 _/system/settings/password-policy_
 	The password policy, when it is on (THE PASSWORD POLICY).
+
+_/system/resources/settings/leases/_
+	The pages of Settings that an administrator can unlock, and what each
+	may change (AN ADMINISTRATOR'S WORK).
 
 _/system/resources/passwords/common_
 	The passwords people use most.

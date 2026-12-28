@@ -1005,6 +1005,24 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.tooltip = Some(text))
     }
 
+    /// The page that says what this part of a window does, as the manual
+    /// names it: `"backup(8)"`. F1 and Help in the menus open it in place of
+    /// the window's own ([`Window::help`](crate::Window::help)): the page of
+    /// the part with the keyboard's focus, or of the first that shows, as of
+    /// the page beside a [`nav_pane`](crate::nav_pane).
+    ///
+    /// ```
+    /// # use dukui::prelude::*;
+    /// # fn page<C: 'static>() -> Element<C> {
+    /// col![text("Backups"), text("The last one was today.")].help("backup(8)")
+    /// # }
+    /// ```
+    #[track_caller]
+    fn help(self, page: impl Into<Rc<str>>) -> Element<C> {
+        let page = page.into();
+        self.into_element().modified(|m| m.help = Some(page))
+    }
+
     /// Shows a small panel anchored to the element while `open` is true,
     /// built by `content` only then, and sends `make(false)` when the
     /// person dismisses it with Escape or a press outside. `.placement`,

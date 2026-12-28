@@ -19,7 +19,7 @@ use file_kit::views::Views;
 
 use crate::look::{Face, press};
 use crate::rows::labeled;
-use crate::start::{self, Shows};
+use crate::start::{Shows, Starter};
 use crate::store::Store;
 
 /// What is done here.
@@ -84,9 +84,9 @@ impl Forgets {
 
 /// Opens `folder` in Atlas, and makes it first if the person has no templates
 /// yet.
-fn open(launchers: &Path, folder: &Path) -> Result<(), String> {
+fn open(starter: &Starter, launchers: &Path, folder: &Path) -> Result<(), String> {
     fs::create_dir_all(folder).map_err(|why| why.to_string())?;
-    start::atlas(launchers, Shows::Files, folder)
+    starter.atlas(launchers, Shows::Files, folder)
 }
 
 impl Component for Forgets {
@@ -120,7 +120,9 @@ impl Component for Forgets {
                 let folder = PathBuf::from(templates::folder(&self.places()));
                 let launchers = self.store.get().launchers().to_owned();
                 self.trouble = None;
-                cx.spawn_blocking(move || open(&launchers, &folder), ViewsCommand::Opened);
+                let starter = self.store.get().computer().starter.clone();
+                let open = move || open(&starter, &launchers, &folder);
+                cx.spawn_blocking(open, ViewsCommand::Opened);
             }
             ViewsCommand::Opened(Ok(())) => {}
             ViewsCommand::Opened(Err(why)) => {

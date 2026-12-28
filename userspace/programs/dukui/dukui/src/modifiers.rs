@@ -161,6 +161,8 @@ pub(crate) struct Modifiers {
     pub(crate) labels_next: bool,
     /// What `.tooltip(..)` says.
     pub(crate) tooltip: Option<Text>,
+    /// The page of Help that says what the element does (`.help(..)`).
+    pub(crate) help: Option<Rc<str>>,
     /// The panel `.popover(..)` shows while it is open.
     pub(crate) popover: Option<crate::popover::Popover>,
     /// The card `.hover_card(..)` shows when the pointer rests.

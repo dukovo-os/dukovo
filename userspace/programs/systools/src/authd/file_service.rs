@@ -41,7 +41,8 @@ pub(super) mod words;
 mod work;
 mod write;
 
-pub(super) use work::{CHECK_OPTION, Work, canceled, check_and_run, too_late};
+pub(super) use words::{FOR_EVERYONE, NAME_MAX, clean, quoted};
+pub(super) use work::{CHECK_OPTION, check_and_run};
 pub(super) use write::{WRITE_OPTION, check_and_write};
 
 /// The folder of the folders with the sockets, [`allow::folder`].

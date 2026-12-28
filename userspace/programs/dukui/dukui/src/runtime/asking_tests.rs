@@ -755,7 +755,8 @@ fn an_address_in_a_client_s_chain_opens_once_the_person_saw_it() {
     assert!(test.runtime.take_links(test.root).is_empty());
     assert_eq!(test.yes(&ask), ["heard Ok(())"]);
     let opened = test.runtime.take_links(test.root);
-    assert_eq!(opened.iter().map(Url::as_str).collect::<Vec<_>>(), [ADDRESS]);
+    let address = Url::parse(ADDRESS).unwrap();
+    assert_eq!(opened, [(address, Origin::client("Terminal"))], "it leaves as the client's");
 
     test.call(opens());
     let ask = test.card();
@@ -826,7 +827,7 @@ fn a_yes_to_an_address_after_marks_is_to_that_one_alone() {
     const OTHER: &str = "https://evil.example/?q=what-it-read";
     let opened = |test: &mut Test| {
         let links = test.runtime.take_links(test.root);
-        links.iter().map(|link| link.as_str().to_owned()).collect::<Vec<_>>()
+        links.iter().map(|(link, _)| link.as_str().to_owned()).collect::<Vec<_>>()
     };
     test.call(act("desk.begin", OPENS, |_, cx| {
         cx.run_apart(act("desk.open", OPENS, |_, cx| {

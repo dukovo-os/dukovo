@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use file_types::system;
 use file_work::apps::{Start, With};
+use file_work::links::{ACTIVATION_TOKEN, SENT_BY};
 use launchers::Launcher;
 use launchers::openers::{Opener, Openers, ask};
 
@@ -184,6 +185,27 @@ pub fn start(start: &Start) -> Result<(), String> {
     leave(command(start)?).map_err(|why| why.to_string())
 }
 
+/// Starts the app of `start` for the program that asked for it: its window
+/// comes where the window server judged that `token` brings it, and docd tells
+/// it who sent it its link.
+///
+/// # Errors
+///
+/// Why it could not be started.
+pub fn start_for(start: &Start, token: &str) -> Result<(), String> {
+    leave(command_for(start, token)?).map_err(|why| why.to_string())
+}
+
+/// The command of [`start_for`].
+fn command_for(start: &Start, token: &str) -> Result<Command, String> {
+    let mut command = command(start)?;
+    command.env(ACTIVATION_TOKEN, token);
+    if let Some(sent) = start.asked.as_ref().and_then(|by| by.sent.as_deref()) {
+        command.env(SENT_BY, sent);
+    }
+    Ok(command)
+}
+
 /// Starts `program`, which then runs on by itself.
 ///
 /// # Errors
@@ -200,6 +222,7 @@ pub fn leave(mut program: Command) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use file_work::apps::Asker;
     use launchers::openers::Step;
 
     use super::*;
@@ -278,6 +301,7 @@ mod tests {
                 name: "A".into(),
                 terminal,
                 files: vec!["/documents/1/a".into()],
+                asked: None,
             })
         };
         let words = |command: Command| {
@@ -293,5 +317,27 @@ mod tests {
         );
         assert_eq!(words(start("org.pen", Some("main"), true).unwrap())[..2], [TERMINAL, BUNDLE]);
         assert!(start("org-none", None, false).is_err());
+    }
+
+    #[test]
+    fn an_app_that_another_has_started_is_told_its_token_and_the_number_of_its_link() {
+        let mut start = Start {
+            with: With::of("org.mail/main"),
+            name: "Mail".into(),
+            terminal: false,
+            files: vec!["mailto:ana@example.org".into()],
+            asked: Some(Asker { sent: Some("0a".into()), press: Some("not".into()), app: None }),
+        };
+        let told = |start: &Start| {
+            let command = command_for(start, "a1").unwrap();
+            let told = command
+                .get_envs()
+                .map(|(name, value)| (name.to_owned(), value.unwrap().to_owned()));
+            told.collect::<Vec<_>>()
+        };
+        let token = (ACTIVATION_TOKEN.into(), "a1".into());
+        assert_eq!(told(&start), [(SENT_BY.into(), "0a".into()), token.clone()]);
+        start.asked = Some(Asker::default());
+        assert_eq!(told(&start), [token], "a file has none");
     }
 }

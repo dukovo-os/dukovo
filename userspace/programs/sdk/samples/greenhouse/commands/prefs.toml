@@ -12,3 +12,7 @@ range = "15..=45"
 description = "Whether the chart shows the limit."
 args = [{ name = "value", type = "bool" }]
 value = "value"
+
+[stored.prefs]
+version = 1
+defaults = { limit = 30, show-limit = true }

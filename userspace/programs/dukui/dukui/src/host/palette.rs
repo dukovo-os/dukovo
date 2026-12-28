@@ -663,7 +663,7 @@ impl WindowHost {
                 let keys = if same { entry.keys.clone() } else { Vec::new() };
                 let reached = Reached::Act(path.clone(), act);
                 let offered = Offered { words, waits: are_many && !same };
-                reachable.push((Reachable { keys, reached }, Some(offered)));
+                reachable.push((Reachable { keys, given: false, reached }, Some(offered)));
             }
         }
         reachable
@@ -718,7 +718,7 @@ impl WindowHost {
         let english = Translations::new(&["en-US"], &app.shared.catalog);
         let mut seen: Vec<Box<dyn AnyCommand>> = Vec::new();
         let mut entries = Vec::new();
-        for (Reachable { keys, reached }, value) in self.listed_reachable(app, view, mode) {
+        for (Reachable { keys, reached, .. }, value) in self.listed_reachable(app, view, mode) {
             let own = match &reached {
                 Reached::Own(own) => Some(*own),
                 Reached::Standard(..) | Reached::Act(..) | Reached::Keyed(..) => None,
@@ -732,6 +732,10 @@ impl WindowHost {
                 (Reached::Own(_), None) => continue,
             };
             if command.attributes().internal || command.message().is_none() {
+                continue;
+            }
+            // What is typed in its field is sent from there alone.
+            if mode == Mode::Commands && command.attributes().secret {
                 continue;
             }
             if seen.iter().any(|kept| kept.same(command)) {

@@ -15,6 +15,7 @@ use std::rc::Rc;
 use dukui_platform::Look;
 use dukui_tokens::Resolved;
 
+use crate::keymap::Keymap;
 use crate::log;
 use crate::style::Scheme;
 use crate::time::settings;
@@ -32,6 +33,10 @@ pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
         }
     }
     env.scale = scale;
+    let keys: Vec<(&str, Vec<&str>)> = (look.app_keys.iter())
+        .map(|(id, keys)| (id.as_str(), keys.iter().map(String::as_str).collect()))
+        .collect();
+    env.keymap = Keymap::with_bindings(keys.iter().map(|(id, keys)| (*id, keys.as_slice())));
     env.window_color = look.window_color;
     env.text_size = text_size(look);
     env.reduce_motion = look.reduce_motion;

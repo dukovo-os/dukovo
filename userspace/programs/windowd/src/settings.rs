@@ -1323,6 +1323,9 @@ impl Settings {
                     "keys.changed" => {
                         self.desktop_keys.lay_changed(&mut reading, &key, value);
                     }
+                    "keys.apps" => {
+                        self.desktop_keys.lay_apps(&mut reading, &key, value);
+                    }
                     "keys.own" => {
                         self.desktop_keys.lay_own(&mut reading, &key, value);
                     }

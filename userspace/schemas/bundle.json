@@ -2037,7 +2037,13 @@
           "type": "boolean"
         },
         "data": {"title": "Data", "description": "Whether it keeps data.", "type": "boolean"},
-        "cache": {"title": "Cache", "description": "Whether it keeps a cache.", "type": "boolean"}
+        "cache": {"title": "Cache", "description": "Whether it keeps a cache.", "type": "boolean"},
+        "skip_in_backup": {
+          "title": "Skip in backup",
+          "description": "Folders of its data that can be made again.",
+          "type": "array",
+          "items": {"type": "string"}
+        }
       },
       "additionalProperties": false
     },
@@ -2179,6 +2185,49 @@
       "title": "Types",
       "description": "The kinds of files the app brings that the system does not know."
     },
+    "settings": {
+      "title": "Settings",
+      "description": "The app's own pages in Settings.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title"],
+        "properties": {
+          "id": {"title": "ID", "description": "The page's ID, one word.", "type": "string"},
+          "title": {"title": "Title", "description": "The page's title, in English.", "type": "string"},
+          "icon": {"title": "Icon", "description": "The name of an icon of the system's set.", "type": "string"},
+          "model": {
+            "title": "Model",
+            "description": "The name of the file of the settings the page shows, which an app with one need not say.",
+            "type": "string"
+          },
+          "keys": {
+            "title": "Keys",
+            "description": "The page's rows in order: a setting's key, a heading after #, or the ID of a command that a button opens the app at.",
+            "type": "array",
+            "items": {"type": "string"}
+          },
+          "steps": {
+            "title": "Steps",
+            "description": "What one press changes a number by, where that is not 1.",
+            "type": "object",
+            "additionalProperties": {"type": "number"}
+          },
+          "search": {
+            "title": "Search",
+            "description": "Other words the page is found by.",
+            "type": "array",
+            "items": {"type": "string"}
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "file_actions": {"title": "File actions", "description": "Lines the app adds to the menu of files."},
+    "start": {"title": "Start", "description": "That the app can start when the person signs in."},
+    "search": {"title": "Search", "description": "That the app answers in the search."},
+    "notices": {"title": "Notices", "description": "The app's kinds of notices."},
+    "shortcuts": {"title": "Shortcuts", "description": "The keys the app asks to have everywhere."},
     "actions": {
       "title": "Actions",
       "description": "What the app offers AI clients that no command says.",

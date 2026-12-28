@@ -30,8 +30,8 @@ const FRAMES: usize = 256;
 /// How many types are named of the components a batch left alone.
 const RESTED: usize = 4;
 
-/// The longest a stored model may take to be written down after each of its
-/// commands: more would be felt in the app.
+/// The longest the app's thread may work to write a stored model down after
+/// each of its commands: more would be felt in the app.
 const STATE_TAKES: Duration = Duration::from_millis(4);
 
 /// How long the text of a command may be, in bytes.

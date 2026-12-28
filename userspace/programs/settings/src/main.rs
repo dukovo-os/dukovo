@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use settings::key::Files;
 use settings::pages::Page;
 
-const USAGE: &str = "usage: settings [PAGE [ID|new]]\n       settings --list";
+const USAGE: &str = "usage: settings [PAGE [ID|new|APP]]\n       settings --list";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -27,10 +27,22 @@ enum Asks {
 /// The pages that have things of their own, one of which can be named.
 const NAMING: [&str; 2] = ["added-by-you", "wallpaper"];
 
+/// The page that can be opened at an app.
+const OF_APPS: &str = "installed-apps";
+
 /// Whether `word` can name such a thing: it is formed as the name of a
 /// launcher's file.
 fn names_one(word: &str) -> bool {
     launchers::check_id(&format!("own/{word}")).is_ok()
+}
+
+/// Whether `word` is formed as the name of a page, or as two with a `/`
+/// between them, for a page in a page.
+fn names_a_page(word: &str) -> bool {
+    let is_of = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    word.splitn(2, '/').all(|name| {
+        name.len() <= 64 && !name.starts_with('-') && !name.is_empty() && name.chars().all(is_of)
+    })
 }
 
 /// # Errors
@@ -42,11 +54,16 @@ fn asks(words: &[String]) -> Result<Asks, String> {
         [word] if word == "--list" => Ok(Asks::List),
         [word] if word == "--search-list" => Ok(Asks::SearchList),
         [word] if word.starts_with('-') => Err(format!("there is no option {word}")),
-        [page] if Page::named(page).is_some() => Ok(Asks::Window),
+        // A word that names no page opens the first one, which says so: an
+        // app may ask for a page of a later release.
+        [page] if Page::named(page).is_some() || names_a_page(page) => Ok(Asks::Window),
         [page] => Err(format!("there is no page {page:?}: settings --list has them")),
         // A launcher of the person's own, by the name of its file, or `new`
         // for an empty row; or a desktop, by its screen and its number.
         [page, its] if NAMING.contains(&&**page) && names_one(its) => Ok(Asks::Window),
+        [page, app] if page == OF_APPS && manifest::bundle::check_full_id(app).is_ok() => {
+            Ok(Asks::Window)
+        }
         _ => Err("it opens on one page".to_owned()),
     }
 }
@@ -57,9 +74,11 @@ fn open() -> ExitCode {
         eprintln!("settings: you have no home folder, where your settings are");
         return ExitCode::FAILURE;
     };
+    let files = Files::of_the_system(&home);
+    files.computer.starter.leave_session();
     // DukUI reads the page from the command line, here and for a window that
     // is open already.
-    match settings::app(Files::of_the_system(&home), true).launch() {
+    match settings::app(files, true).launch() {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("settings: {why}");
@@ -97,12 +116,19 @@ mod tests {
         assert_eq!(given(&["added-by-you", "backup-photos"]), Some(Asks::Window));
         assert_eq!(given(&["added-by-you", "new"]), Some(Asks::Window));
         assert_eq!(given(&["wallpaper", "virtio0-0-2"]), Some(Asks::Window));
+        assert_eq!(given(&["installed-apps", "org.example.water"]), Some(Asks::Window));
+        assert_eq!(given(&["nothing"]), Some(Asks::Window));
+        assert_eq!(given(&["apps/documents"]), Some(Asks::Window));
         for wrong in [
-            &["nothing"][..],
-            &["--page"],
+            &["--page"][..],
+            &["No Page"],
             &["taskbar", "super-menu"],
             &[""],
+            &["apps/"],
+            &["apps/a/b"],
+            &["apps/--list"],
             &["added-by-you", "../x"],
+            &["installed-apps", "../x"],
             &["added-by-you", "a", "b"],
         ] {
             assert_eq!(given(wrong), None, "{wrong:?}");

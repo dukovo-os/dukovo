@@ -182,6 +182,7 @@ pub const KEYS: &[(&str, Takes)] = &[
     ("keyboard.mouse_keys_ramp_ms", whole(1500, (0, 5000), 100)),
     ("keys.changed", Takes::Else),
     ("keys.own", Takes::Else),
+    ("keys.apps", Takes::Else),
     (
         "notifications.position",
         Takes::Word(&["top-right", "top-left", "bottom-right", "bottom-left"]),
@@ -346,6 +347,7 @@ impl Windows {
                 let is_laid = match *name {
                     "keys.changed" => self.keys.lay_changed(reading, name, value),
                     "keys.own" => self.keys.lay_own(reading, name, value),
+                    "keys.apps" => self.keys.lay_apps(reading, name, value),
                     _ => true,
                 };
                 if !is_laid {

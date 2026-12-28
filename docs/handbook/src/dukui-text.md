@@ -55,7 +55,7 @@ in view. In a `scroll(..)` it is as tall as all of its text.
 | `.measure(..)` | How wide the lines are: at most 75 characters, at the start side or in the middle, or as wide as the room |
 | `.on_link(make)` | The command for a link, where the app opens it itself |
 | `.pictures(from)` | Where the pictures are: `Pictures::in_assets("help")` or `Pictures::in_folder(path)` |
-| `.remote_pictures(RemotePictures::Ask)` | A button that loads the pictures of this text that are on the web |
+| `.remote_pictures(RemotePictures::Ask)` | A button that loads the pictures of this text that are on the web: the first 100 at `https` addresses. Nothing is fetched before it is pressed |
 | `.code_colors(parts)` | The colors of code, as `CodeColors` of `dukui-code` gives them |
 | `.find(&find)` | The places a `Find` found, and the chosen one brought into sight |
 | `.scroll_to(anchor)` | The heading to show at the top, as for a page that opens at one |

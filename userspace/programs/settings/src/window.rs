@@ -15,7 +15,7 @@ use settings_file::before::{self, Kept};
 use crate::key::Key;
 use crate::last::{Last, Remember};
 use crate::look::{Face, Ground, Step, press, title};
-use crate::pages::{Group, PAGES, Page, PutBack, Undoes};
+use crate::pages::{Group, PAGES, Page, PutBack, Undoes, installed};
 use crate::rows::{Owns, Row};
 use crate::search::{Found, found};
 use crate::store::{Store, StoreCommand};
@@ -64,6 +64,8 @@ pub enum WindowCommand {
     Go(&'static str),
     /// Goes to a page, and to the row of this name there.
     Find(&'static str, Option<&'static str>),
+    /// Goes to an app's own settings, as a search found them.
+    FindIts(String),
     /// Goes to the page looked at before.
     Back,
     /// Goes to the page that Back left.
@@ -98,6 +100,8 @@ pub enum WindowCommand {
     /// The program was started again, for the page with this ID and what of
     /// the page's own was named with it.
     Opened(Option<&'static str>, Option<String>),
+    /// The program was started for a page that there is not, of this name.
+    NoPage(String),
 }
 
 impl Commands for WindowCommand {
@@ -106,6 +110,7 @@ impl Commands for WindowCommand {
             WindowCommand::Store(command) => command.id(),
             WindowCommand::Go(_) => "settings.go",
             WindowCommand::Find(..) => "settings.find",
+            WindowCommand::FindIts(_) => "settings.find-its",
             WindowCommand::Back => "settings.back",
             WindowCommand::Forward => "settings.forward",
             WindowCommand::Search => "settings.search",
@@ -122,6 +127,7 @@ impl Commands for WindowCommand {
             WindowCommand::Unlit => "settings.unlit",
             WindowCommand::Changed => "settings.changed",
             WindowCommand::Opened(..) => "settings.opened",
+            WindowCommand::NoPage(_) => "settings.no-page",
         }
     }
 
@@ -133,6 +139,7 @@ impl Commands for WindowCommand {
             WindowCommand::Forward => its.standard("navigate.forward").shortcuts(&["Alt+Right"]),
             WindowCommand::Search => its.standard("edit.find").shortcuts(&["Ctrl+F"]),
             WindowCommand::Opened(..)
+            | WindowCommand::NoPage(_)
             | WindowCommand::Unlit
             | WindowCommand::Changed
             | WindowCommand::Elsewhere(_)
@@ -144,7 +151,9 @@ impl Commands for WindowCommand {
     fn message(&self) -> Option<Text> {
         Some(match self {
             WindowCommand::Store(command) => return command.message(),
-            WindowCommand::Go(_) | WindowCommand::Find(..) => t!("go-to-page"),
+            WindowCommand::Go(_) | WindowCommand::Find(..) | WindowCommand::FindIts(_) => {
+                t!("go-to-page")
+            }
             WindowCommand::Back => t!("back"),
             WindowCommand::Forward => t!("forward"),
             WindowCommand::Search | WindowCommand::Asked(_) => t!("search"),
@@ -221,6 +230,8 @@ pub struct Frame {
     undoes: Option<Undoes>,
     /// Why another program did not put back all of what it keeps.
     refused: Option<Text>,
+    /// The name of a page that was asked for and that there is not.
+    missing: Option<String>,
     /// How many resets the reader was told of.
     said: u64,
     owns: Owns,
@@ -320,6 +331,7 @@ impl Frame {
             asks: None,
             undoes: None,
             refused: None,
+            missing: None,
             said: 0,
             owns,
         };
@@ -336,8 +348,10 @@ impl Frame {
         self.tree = false;
         self.lit = None;
         self.asks = None;
+        self.missing = None;
         let Some(page) = Page::named(id).filter(|page| page.id != self.page.id) else { return };
         self.page = page;
+        self.owns.leave();
         (self.undoes, self.refused) = (None, None);
         cx.send(&self.store, StoreCommand::Settle);
         cx.send(&self.last, Remember::WentTo(id));
@@ -439,8 +453,9 @@ impl Frame {
     }
 
     fn suggestions(frame: &Frame, asked: &str) -> Vec<Suggestion<WindowCommand>> {
-        let suggest = |Found { page, row, title, icon }| {
-            Suggestion::new(title).icon(icon).command(WindowCommand::Find(page, row))
+        let suggest = |found: Found| {
+            let command = found.command();
+            Suggestion::new(found.title).icon(found.icon).command(command)
         };
         let found = found(asked, &frame.store.get());
         if found.is_empty() && !asked.trim().is_empty() {
@@ -528,7 +543,11 @@ impl Frame {
                 .command(WindowCommand::Store(StoreCommand::Dismiss))
         });
         let put_back = !self.page.keys().is_empty() || self.page.elsewhere.is_some();
-        col![trouble, page, self.foot(&store, put_back)].spacing(0.0)
+        let missing = self
+            .missing
+            .as_ref()
+            .map(|name| info_bar(InfoKind::Info, t!("no-such-page", page = Text::data(name))));
+        col![missing, trouble, page, self.foot(&store, put_back)].spacing(0.0)
     }
 
     fn row(&self, row: &Row, store: &Store) -> Element<WindowCommand> {
@@ -633,6 +652,10 @@ impl Component for Frame {
             }
             WindowCommand::Go(id) => self.go(id, cx),
             WindowCommand::Find(id, row) => self.find(id, row, cx),
+            WindowCommand::FindIts(its) => {
+                self.find(installed::ID, None, cx);
+                cx.send(&self.store, StoreCommand::Point(Some(its)));
+            }
             WindowCommand::Back => {
                 if let Some(id) = self.back.pop() {
                     self.forward.push(self.page.id);
@@ -661,7 +684,7 @@ impl Component for Frame {
             WindowCommand::First => {
                 let first = found(&self.asked, &self.store.get()).into_iter().next();
                 if let Some(first) = first {
-                    self.find(first.page, first.row, cx);
+                    self.run(first.command(), cx);
                 } else if !self.asked.trim().is_empty() {
                     cx.announce(t!("search-none"));
                 }
@@ -696,6 +719,12 @@ impl Component for Frame {
                     self.said = put_backs;
                     cx.announce(t!("put-back"));
                 }
+            }
+            WindowCommand::NoPage(name) => {
+                self.go(FIRST, cx);
+                let name: String = name.chars().take(64).collect();
+                cx.announce(t!("no-such-page", page = Text::data(&name)));
+                self.missing = Some(name);
             }
             WindowCommand::Opened(id, its) => {
                 if let Some(id) = id {

@@ -70,6 +70,9 @@ struct Offered {
     declared: String,
     /// Whether the folder has each command of the code.
     has_all: bool,
+    /// The line of the note that names the very program that was built, for
+    /// an app with pages in Settings about to be packed.
+    program: Option<String>,
 }
 
 impl Offered {
@@ -92,14 +95,31 @@ impl Offered {
             note: builds.join(NOTE),
             declared: digest(format!("{dukui}\n{}", parts.concat()).as_bytes()),
             has_all: commands.all(|(_, id)| known.contains(id)),
+            program: None,
         }))
+    }
+
+    /// The same for an app of `project` that is about to be packed as
+    /// `program`. What a setting is at first is in the folder too, and comes
+    /// from an `impl Default`, which no derive sees: only the tests of the
+    /// very program say it.
+    fn packed_as(mut self, project: &Project, program: &Path) -> Result<Offered> {
+        if !project.bundle.settings.is_empty() {
+            let bytes =
+                std::fs::read(program).context(|| format!("reading {}", program.display()))?;
+            self.program = Some(format!("{}\n", digest(&bytes)));
+        }
+        Ok(self)
     }
 
     fn state(&self) -> Result<State> {
         let Ok(note) = std::fs::read_to_string(&self.note) else {
             return Ok(if self.has_all { State::Unsure } else { State::Old });
         };
-        Ok(if note == self.noted(State::Right)? {
+        let right = note
+            .strip_prefix(&self.noted(State::Right)?)
+            .is_some_and(|program| self.program.as_ref().is_none_or(|own| own == program));
+        Ok(if right {
             State::Right
         } else if note == self.noted(State::Taken)? {
             State::Taken
@@ -116,7 +136,8 @@ impl Offered {
 
     /// Writes down that the folder is `state` as it is.
     fn keep(&self, state: State) -> Result<()> {
-        std::fs::write(&self.note, self.noted(state)?)
+        let program = self.program.as_deref().unwrap_or_default();
+        std::fs::write(&self.note, self.noted(state)? + program)
             .context(|| format!("writing {}", self.note.display()))
     }
 }
@@ -212,6 +233,7 @@ pub fn before_packing(env: &Env, project: &Project, program: &Path, ready: &Read
     let Some(offered) = Offered::of(project, &builds, &facts::read(program)?)? else {
         return Ok(false);
     };
+    let offered = offered.packed_as(project, program)?;
     if offered.state()? == State::Right {
         return Ok(false);
     }
@@ -394,7 +416,26 @@ mod tests {
             note: folder.0.join(NOTE),
             declared: declared.into(),
             has_all,
+            program: None,
         }
+    }
+
+    #[test]
+    fn what_settings_are_at_first_is_asked_again_for_each_program_that_is_packed() {
+        let folder = Scratch::new("offers-settings");
+        folder.write("commands/prefs.toml", "one");
+        let app = offered(&folder, "code", true);
+        let packed = |program: &str| Offered {
+            program: Some(format!("{program}\n")),
+            ..offered(&folder, "code", true)
+        };
+        app.keep(State::Right).unwrap();
+        assert_eq!(packed("a").state().unwrap(), State::Old);
+        packed("a").keep(State::Right).unwrap();
+        assert_eq!(packed("a").state().unwrap(), State::Right);
+        assert_eq!(packed("b").state().unwrap(), State::Old);
+        // A run beside the app does not wait for that.
+        assert_eq!(app.state().unwrap(), State::Right);
     }
 
     #[test]

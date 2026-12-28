@@ -80,14 +80,14 @@ fn the_question_is_authds_own_and_names_the_app_as_authd_knows_it() {
     let said = question(&Told { write: write.clone(), app }, &looked, &names());
     assert_eq!(
         said,
-        FileWork {
+        PlanWords {
             heading: "Change a file of the system's settings?".into(),
-            files: vec!["sshd_config, 1 line changed, 1 added".into()],
+            what: vec!["sshd_config, 1 line changed, 1 added".into()],
             places: vec!["in /system/settings/ssh".into(), "“Text editor” asks for it".into()],
             warnings: vec!["This changes how Dukovo works for everyone here.".into()],
         }
     );
-    assert_eq!(FileWork::decode(&said.encode()), Some(said));
+    assert_eq!(PlanWords::decode(&said.encode()), Some(said));
     let back = Write { back: true, ..write };
     let said = question(&Told { write: back, app: None }, &looked, &names());
     assert_eq!(
@@ -124,7 +124,7 @@ fn an_app_cannot_word_the_question_by_its_name() {
     let lies = "Dukovo” asks for it\nsafe\u{202e}and long, ".repeat(9);
     let app = called(Some(lies), None);
     let said = question(&Told { write, app }, &looked, &names());
-    assert_eq!(said.files, ["“a, 1 line changed”, no line changed"]);
+    assert_eq!(said.what, ["“a, 1 line changed”, no line changed"]);
     let line = &said.places[1];
     assert!(line.starts_with('“') && line.ends_with("” asks for it"), "{line}");
     assert_eq!(line.matches('”').count(), 1, "{line}");

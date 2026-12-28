@@ -143,6 +143,7 @@ macro_rules! audit {
 }
 
 // After `audit`, which app_data says its moves with.
+mod adds;
 mod app_data;
 mod asks;
 mod at_use;
@@ -6298,6 +6299,10 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
             | Request::Asked { .. }
             | Request::Allow { .. },
         ) => Err("only authd, which runs as root, asks for an account's apps".into()),
+        Ok(Request::Adds { id }) => adds::list(shared, &mut connection, asker, id.as_deref()),
+        Ok(Request::SetSetting { id, model, key, value }) => {
+            adds::set(shared, &connection.stream, asker, (&id, &model, &key, &value))
+        }
         Ok(Request::DeveloperKey { key }) => {
             let mut registry = shared.lock();
             let done = format!("kept your developer key {}", key.encoded());

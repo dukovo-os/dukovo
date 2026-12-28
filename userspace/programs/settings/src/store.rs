@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use dukui::prelude::*;
 use dukui::{Attributes, ModelCommands, Sender};
+use launchers::adds::Adds;
 use launchers::own::{self, Own};
 use launchers::{DEVELOPING, Launcher};
 use serde_json::{Value, json};
@@ -148,6 +149,9 @@ pub enum StoreCommand {
     Point(Option<String>),
     /// bundled listed the apps that are installed, or did not answer.
     Listed(Option<Vec<Launcher>>),
+    /// bundled said what the installed apps add to the system, or did not
+    /// answer.
+    Adds(Vec<Adds>),
     /// There is no going back to before the last reset.
     Settle,
     /// The person read why something was not written.
@@ -181,6 +185,7 @@ impl Commands for StoreCommand {
             StoreCommand::RemoveOwn(_) => "store.remove-own",
             StoreCommand::Point(_) => "store.point",
             StoreCommand::Listed(_) => "store.listed",
+            StoreCommand::Adds(_) => "store.adds",
             StoreCommand::Settle => "store.settle",
             StoreCommand::Dismiss => "store.dismiss",
             StoreCommand::Begin => "store.begin",
@@ -351,6 +356,8 @@ pub struct Store {
     /// The launchers of the system's folder.
     system_apps: Vec<Launcher>,
     bundles: Vec<Launcher>,
+    /// What the installed apps add to the system.
+    adds: Vec<Adds>,
     /// The names of the screens that are plugged in, once a page asked.
     plugged: Option<Vec<String>>,
     /// Whether bundled answered, once it was asked.
@@ -358,6 +365,9 @@ pub struct Store {
     times: Vec<(String, u64)>,
     /// What the page that opened is to go to, until it did.
     show: Option<String>,
+    /// How often it was said what is to show, for one that is asked for
+    /// again.
+    pointed: u64,
     /// Lets the thread that waits on the files wait again.
     looked: Option<mpsc::Sender<Waited>>,
     /// What the computer has to point with, as it was when the window
@@ -402,10 +412,12 @@ impl Store {
             own: Vec::new(),
             system_apps: Vec::new(),
             bundles: Vec::new(),
+            adds: Vec::new(),
             plugged: None,
             answered: None,
             times: Vec::new(),
             show: None,
+            pointed: 0,
             looked: None,
             machine: Machine::of(&files.computer.inputs).with_backlight(&files.computer.backlight),
             area_icons: files.computer.area_icons(),
@@ -552,6 +564,21 @@ impl Store {
         self.show.as_deref()
     }
 
+    /// How often it was said what is to show.
+    pub(crate) fn pointed(&self) -> u64 {
+        self.pointed
+    }
+
+    /// The launchers of the installed apps.
+    pub(crate) fn bundles(&self) -> &[Launcher] {
+        &self.bundles
+    }
+
+    /// What the installed apps add to the system.
+    pub(crate) fn adds(&self) -> &[Adds] {
+        &self.adds
+    }
+
     /// bundled's socket.
     #[must_use]
     pub fn bundled(&self) -> &std::path::Path {
@@ -682,7 +709,14 @@ impl Store {
     /// Asks bundled for the installed apps, once.
     fn list_bundles(&self, cx: &mut ModelCx<Store>) {
         let (socket, home) = (self.files.bundled.clone(), self.files.home.clone());
+        let asks = socket.clone();
         cx.spawn_blocking(move || listed(&socket, &home).ok(), StoreCommand::Listed);
+        // One that does not say it has no apps with settings, as an older
+        // one, whose page says why once it is open.
+        cx.spawn_blocking(
+            move || crate::pages::installed::all(&asks).unwrap_or_default(),
+            StoreCommand::Adds,
+        );
     }
 
     fn fails(&mut self, why: &str) {
@@ -1015,10 +1049,17 @@ impl Model for Store {
                 let done = own::remove(&self.files.launchers.0, &file);
                 self.change_own(done);
             }
-            StoreCommand::Point(to) => self.show = to,
+            StoreCommand::Point(to) => {
+                self.show = to;
+                self.pointed += 1;
+            }
             StoreCommand::Listed(bundles) => {
                 self.answered = Some(bundles.is_some());
                 self.bundles = bundles.unwrap_or_default();
+                self.stamp += 1;
+            }
+            StoreCommand::Adds(adds) => {
+                self.adds = adds;
                 self.stamp += 1;
             }
             StoreCommand::Settle => self.before = None,

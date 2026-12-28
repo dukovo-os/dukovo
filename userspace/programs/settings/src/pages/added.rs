@@ -34,7 +34,6 @@ use crate::change::Edit;
 use crate::key::Key::{self, Desktop};
 use crate::look::Ground;
 use crate::rows::{Row, note, own};
-use crate::start;
 use crate::store::{Store, StoreCommand};
 
 /// The most startup apps, as the desktop starts them.
@@ -588,6 +587,7 @@ impl List {
         let Ok(command) = draft.command(&home) else { return };
         let folder = if command.folder.is_empty() { home } else { PathBuf::from(&command.folder) };
         let terminal = draft.terminal;
+        let starter = self.store.get().computer().starter.clone();
         cx.spawn_blocking(
             move || {
                 let mut words = command.words.into_iter();
@@ -600,7 +600,7 @@ impl List {
                     Process::new(program)
                 };
                 process.args(words).current_dir(folder);
-                start::begin(process)
+                starter.begin(process)
             },
             ListCommand::Tried,
         );

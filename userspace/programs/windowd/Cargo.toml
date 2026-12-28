@@ -21,6 +21,8 @@ test-input = []
 [dependencies]
 # The notifications windowd shows while no desktop does, and sends.
 notifications = { path = "../notifications" }
+# What authd(8) asks of the person's presses, on its own socket (ADR 1272).
+accounts = { path = "../accounts" }
 # Sticky keys and slow keys by the consoles' rules, and the consoles'
 # accessibility.toml(5) for what a person has not set here (ADR 0889).
 aids = { path = "../aids" }

@@ -41,6 +41,7 @@ use crate::{outside, work};
 mod allowed;
 mod licenses;
 mod own_settings;
+mod page;
 mod previews;
 mod takes;
 mod terminal;
@@ -283,6 +284,7 @@ pub fn of_project(folder: &Path) -> Result<Read> {
         }
     };
     let findings = &mut read.findings;
+    page::look(folder, findings)?;
     if project.cargo.is_some() && project.bundle.version.is_some() {
         let spot = spot_in(&text, Path::new(bundle::FILE), project.bundle.at("version"));
         let what = "the version is Cargo.toml's, and this line is not read";

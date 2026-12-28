@@ -24,6 +24,7 @@ use super::minisign::PublicKey;
 use super::registry::{Place, Source};
 use crate::admind::store::versions::sha256;
 use dkv::flaws::Severity;
+use launchers::adds;
 use launchers::openers::{self, At};
 
 /// Where bundled answers.
@@ -242,6 +243,13 @@ pub enum Request {
     /// Whether people run apps from their folders on this computer. An
     /// administrator's.
     DevelopAllow { on: bool },
+    /// What each app the asker runs adds to the system, or the app `id`
+    /// with what its settings are: the launchers crate says how
+    /// ([`launchers::adds`]).
+    Adds { id: Option<String> },
+    /// Writes the setting `key` of `model` of the app `id`, which Settings
+    /// alone asks for. `value` is held to the row of the app's manifest.
+    SetSetting { id: String, model: String, key: String, value: String },
 }
 
 /// How an app that authd starts came to be started.
@@ -623,6 +631,10 @@ impl Request {
             Request::DevelopAllow { on } => {
                 format!("develop-allow\t{}\n", if *on { "on" } else { "off" })
             }
+            Request::Adds { id } => adds::request(id.as_deref()),
+            Request::SetSetting { id, model, key, value } => {
+                format!("{}\t{id}\t{model}\t{key}\t{value}\n", adds::SET)
+            }
             Request::Launchers { uid, follow } => launchers::request(*uid, *follow),
             Request::LauncherIcon { id, file } => launchers::icon_request(id, file),
         }
@@ -685,6 +697,12 @@ impl Request {
             }),
             ["catalogs"] => Ok(Request::Catalogs),
             ["add-ons"] => Ok(Request::AddOns),
+            [adds::ASK] => Ok(Request::Adds { id: None }),
+            [adds::ASK, id] => Ok(Request::Adds { id: Some(checked_id(id)?) }),
+            [adds::SET, words @ ..] => {
+                let [id, model, key, value] = adds::set_words(words)?.map(str::to_owned);
+                Ok(Request::SetSetting { id, model, key, value })
+            }
             ["lines", name] => Ok(Request::Lines { name: checked_name(name)? }),
             ["default", name, line, place] => Ok(Request::Default {
                 name: checked_name(name)?,
@@ -1874,6 +1892,14 @@ mod tests {
                 yes: true,
             },
             Request::Rollback { id: "org.example.notes".into(), everyone: false },
+            Request::Adds { id: None },
+            Request::Adds { id: Some("org.example.notes".into()) },
+            Request::SetSetting {
+                id: "org.example.notes".into(),
+                model: "prefs".into(),
+                key: "font-name".into(),
+                value: "\"Noto\\tSans\"".into(),
+            },
             Request::Forget { id: "org.example.notes".into(), everyone: true },
             Request::Forget { id: "org.example.notes".into(), everyone: false },
             Request::Hold {

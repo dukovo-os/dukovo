@@ -29,7 +29,7 @@ writes a toolkit, or a program that draws its window itself.
 # THE PROTOCOL
 
 The protocol's file, with every event, is _dukovo-look-v1.xml_ of the
-window protocols. The program binds *dukovo_look_v1*, version 1, 2 or 3. The
+window protocols. The program binds *dukovo_look_v1*, version 1 to 4. The
 window server sends every event below when the program binds, and
 again whenever its value changes, each batch ending with *done*. A
 program applies what it heard at *done* and not before, so one change
@@ -109,6 +109,15 @@ The request *destroy* ends the program's part.
 	reads in both directions: 0 the way the arrow points, 1 through
 	the text's order (_look.cursor_). A program that binds an earlier
 	version hears neither event.
+
+*app_keys*(fd, size)
+	Version 4, and sent to the programs of an app alone: the keys the
+	person gave to the commands of that app (_keys.apps_ in
+	*windowd.json*(5)), in a memory file of at most 65536 bytes. Each
+	line is a command's ID and then each of its keys after a tab, and a
+	command with none after it has no key. A command without a line
+	has the keys it is built with. Each event replaces the one before.
+	No key of the desktop's is in it.
 
 The window server sends no event a program has not bound the protocol
 to hear, and a program that sends *destroy* hears nothing more.

@@ -143,6 +143,7 @@ pub(super) enum Own {
     Redo,
     Palette,
     ShowShortcuts,
+    Help,
     Quit,
     NewWindow,
     Preferences,
@@ -159,11 +160,12 @@ pub(super) enum Own {
 }
 
 impl Own {
-    const ALL: [(Own, &'static str); 16] = [
+    const ALL: [(Own, &'static str); 17] = [
         (Own::Undo, "edit.undo"),
         (Own::Redo, "edit.redo"),
         (Own::Palette, keymap::PALETTE),
         (Own::ShowShortcuts, "app.show-shortcuts"),
+        (Own::Help, "app.help"),
         (Own::Quit, "app.quit"),
         (Own::NewWindow, "app.new-window"),
         (Own::Preferences, "app.preferences"),
@@ -187,6 +189,8 @@ impl Own {
 /// A command a key may reach, with every sequence that reaches it.
 pub(super) struct Reachable {
     pub(super) keys: Vec<Vec<Shortcut>>,
+    /// Whether the person chose the keys.
+    pub(super) given: bool,
     pub(super) reached: Reached,
 }
 
@@ -694,7 +698,13 @@ impl WindowHost {
     /// a sequence's first chord. Returns whether the key was taken.
     fn shortcut<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) -> bool {
         let Some(view) = self.view.clone() else { return false };
-        let reachable = self.reachable(app, &view);
+        let mut reachable = self.reachable(app, &view);
+        // A key that the person gave a command is that one's, however near
+        // another is that the app gave the same. What is typed into keeps the
+        // keys that edit it.
+        let first =
+            |found: &Reachable| found.given || matches!(found.reached, Reached::Standard(..));
+        reachable.sort_by_key(|found| !first(found));
         let Some(begun) = self.keys.pending.take() else {
             // The Paste key is every key that pastes, whatever the person
             // bound to that.
@@ -805,6 +815,7 @@ impl WindowHost {
             .into_iter()
             .map(|(standard, state)| Reachable {
                 keys: keymap.style_keys(standard.id()),
+                given: keymap.is_given(standard.id(), None),
                 reached: Reached::Standard(standard, state),
             })
             .collect();
@@ -834,6 +845,7 @@ impl WindowHost {
         }
         reachable.extend(held.iter().map(|(path, act)| Reachable {
             keys: command_keys(keymap, &*act.command, act.command.attributes().shortcuts),
+            given: is_given(keymap, &*act.command),
             reached: Reached::Act(path.clone(), act.clone()),
         }));
         // In a surface that holds the keys, the components and models
@@ -846,13 +858,15 @@ impl WindowHost {
         for (to, keyed) in keyed {
             let reached = match keyed.make {
                 ErasedMake::Whole(command) => {
-                    let keys = if keyed.keys == command.attributes().shortcuts {
-                        command_keys(keymap, &*command, keyed.keys)
+                    let (keys, given) = if keyed.keys == command.attributes().shortcuts {
+                        let keys = command_keys(keymap, &*command, keyed.keys);
+                        (keys, is_given(keymap, &*command))
                     } else {
-                        written(keyed.keys)
+                        (written(keyed.keys), false)
                     };
                     reachable.push(Reachable {
                         keys,
+                        given,
                         reached: Reached::Keyed(to, command.clone_command()),
                     });
                     continue;
@@ -865,7 +879,7 @@ impl WindowHost {
                 }
             };
             if let Some(reached) = reached {
-                reachable.push(Reachable { keys: written(keyed.keys), reached });
+                reachable.push(Reachable { keys: written(keyed.keys), given: false, reached });
             }
         }
         let dialog = scope.is_some_and(|scope| self.surfaces.is_dialog(scope));
@@ -882,6 +896,7 @@ impl WindowHost {
                 Own::Undo | Own::Redo | Own::Close if self.panel.is_some() => scope.is_none(),
                 _ if self.panel.is_some() => false,
                 Own::Palette | Own::ShowShortcuts => scope.is_none() || dialog,
+                Own::Help => (scope.is_none() || dialog) && self.help_page().is_some(),
                 Own::NewWindow => scope.is_none() && app.new_window,
                 Own::Preferences => scope.is_none() && app.preferences,
                 Own::Restart => scope.is_none() && app.notices.installed(),
@@ -894,8 +909,8 @@ impl WindowHost {
                 }
             };
             if reaches {
-                reachable
-                    .push(Reachable { keys: keymap.style_keys(id), reached: Reached::Own(own) });
+                let (keys, given) = (keymap.style_keys(id), keymap.is_given(id, None));
+                reachable.push(Reachable { keys, given, reached: Reached::Own(own) });
             }
         }
         reachable
@@ -939,6 +954,7 @@ impl WindowHost {
             Reached::Own(Own::Redo) => self.replay(app, true),
             Reached::Own(Own::Palette) => self.open_palette(app),
             Reached::Own(Own::ShowShortcuts) => self.show_shortcuts(app),
+            Reached::Own(Own::Help) => self.open_help(app),
             Reached::Own(Own::Quit) => app.asks.push(AppAsk::Quit),
             Reached::Own(Own::NewWindow) => app.asks.push(AppAsk::NewWindow),
             Reached::Own(Own::Preferences) => app.asks.push(AppAsk::Preferences),
@@ -1225,6 +1241,11 @@ pub(crate) fn is_modifier(key: &Key) -> bool {
                 | Named::CapsLock
         )
     )
+}
+
+/// Whether the person chose the keys of `command`.
+fn is_given(keymap: &Keymap, command: &dyn AnyCommand) -> bool {
+    keymap.is_given(command.id(), command.attributes().standard)
 }
 
 /// The keys that reach `command`, whose own shortcuts are `own`.

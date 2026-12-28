@@ -55,6 +55,7 @@ use manifest::bundle::launchers::check_launcher_id;
 use radix_abi::process::LoginKind;
 
 use super::run_notes::{self, Note};
+use super::screens::Within;
 use super::{Authd, Files, Peer, ai_store, guest, people, screens};
 use crate::bundles::protocol::{self, Started};
 use crate::signin::{self, Runner, Shows};
@@ -162,6 +163,11 @@ impl Authd {
         if people::is_of_screen(&asker.domain_path) {
             return Err("no app is started beside the window server and the desktop".into());
         }
+        if people::is_apart(&asker.domain_path) {
+            return Err("no app is started beside a program that may have an administrator's \
+                        work done"
+                .into());
+        }
         let shows = shows(self)?;
         let app = App {
             id,
@@ -246,7 +252,8 @@ impl Authd {
             command.extend(task.iter().flat_map(|task| ["--task", task]));
         }
         command.push(id);
-        match self.start_in_screen(files, number, user, (&command, StartedFor::Person), None) {
+        let command = (&*command, StartedFor::Person);
+        match self.start_in_screen(files, number, user, command, Within::OwnDomain) {
             Ok(process) => {
                 audit!(
                     "{} started {id} in a terminal in screen session {number}: process {process}",

@@ -62,6 +62,7 @@ use std::mem;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
@@ -463,7 +464,10 @@ impl Link {
             let said = object.said();
             told.looked = said.batches;
             let tokens = tokens_or_built_in(object.tokens());
-            told.events.push_back(Event::Look(look_of(&said, tokens)));
+            let mut look = look_of(&said, tokens);
+            // A file that does not read leaves the app its own keys.
+            look.app_keys = keys_of(&object.app_keys().ok().flatten().unwrap_or_default());
+            told.events.push_back(Event::Look(look));
         }
         if let Some(session) = &told.session {
             told.events.extend(session.told().into_iter().map(session_event));
@@ -510,6 +514,7 @@ impl Link {
             told.events.extend(object.told().into_iter().map(power_event));
         }
         told.hear_above();
+        told.hear_covered();
         told.hear_tabs();
         told.hear_title_presses();
         told.hear_readers();
@@ -632,6 +637,18 @@ fn power_event(told: PowerTold) -> Event {
     }
 }
 
+/// The keys of the file `bytes`: a line for each command, its ID and each of
+/// its keys after a tab (dukovo-look(7)).
+fn keys_of(bytes: &[u8]) -> Vec<(String, Vec<String>)> {
+    let Ok(text) = std::str::from_utf8(bytes) else { return Vec::new() };
+    let line = |line: &str| {
+        let mut parts = line.split('\t');
+        let command = parts.next().filter(|command| !command.is_empty())?;
+        Some((command.to_owned(), parts.map(str::to_owned).collect()))
+    };
+    text.lines().filter_map(line).collect()
+}
+
 /// The look as the app has it, with the table of tokens that came with
 /// it.
 fn look_of(said: &window_protocols::client::LookSaid, tokens: Vec<u8>) -> Look {
@@ -662,6 +679,7 @@ fn look_of(said: &window_protocols::client::LookSaid, tokens: Vec<u8>) -> Look {
             .iter()
             .map(|(output, order)| (output.protocol_id(), subpixel_of(*order)))
             .collect(),
+        app_keys: Vec::new(),
     }
 }
 
@@ -767,6 +785,10 @@ impl Platform for Wayland {
             session.verify_person(id, &surface, reason, within_ms).map_err(access::not_sent)?;
             link.flush().map(drop)
         })
+    }
+
+    fn person_serial(&mut self) -> u32 {
+        self.link.as_ref().map_or(0, |link| link.told.person_serial())
     }
 
     fn ask_permission(&mut self, permission: &str, reason: &str) -> Result<(), PlatformError> {
@@ -926,6 +948,15 @@ impl Platform for Wayland {
 
     fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
         self.ask(|link| link.told.fill(window, full))
+    }
+
+    fn press_token(&mut self) -> Option<Receiver<String>> {
+        let mut given = None;
+        let asked = self.ask(|link| {
+            given = link.told.press_token(&link.queue.handle());
+            Ok(())
+        });
+        asked.ok().and(given)
     }
 
     fn activate(&mut self, window: WindowId, claim: Claim) -> Result<(), PlatformError> {

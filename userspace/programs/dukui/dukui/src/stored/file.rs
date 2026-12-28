@@ -8,6 +8,8 @@ use std::path::Path;
 use super::StoredFile;
 use super::disk::Disk;
 use super::encode::Tree;
+use super::held;
+use super::store::OWN;
 use crate::chain::SavedMark;
 use crate::time::Date;
 use crate::{FileError, FileErrorKind, log, system};
@@ -86,6 +88,10 @@ pub(crate) fn write_on<T: StoredFile>(
         log::info(format_args!("{}.toml was not written: {why}", T::NAME));
         FileError::of(FileErrorKind::Other)
     })?;
+    // Only the app's data folder has one, where its models are and where
+    // Settings changes them.
+    let has_lock = folder.join(OWN).is_dir();
+    let _held = if has_lock { held::hold(folder)? } else { None };
     let disk = Disk::of::<T>(folder);
     let loaded = disk.load_replaced(tree_of::<T>);
     if let Some(error) = disk.why_left_alone() {

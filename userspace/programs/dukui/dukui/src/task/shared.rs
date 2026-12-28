@@ -84,6 +84,8 @@ pub(crate) enum Event {
     Chosen(Chosen),
     /// The write of one of the app's stored files ended, or a look at it.
     Stored { file: FileId, written: Result<Written, FileError> },
+    /// Another program may have written one of the app's stored files.
+    StoredTouched,
 }
 
 /// What a sender's sends take from the command it was made in.

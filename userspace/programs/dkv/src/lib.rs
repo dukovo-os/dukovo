@@ -18,6 +18,7 @@ pub mod developer;
 pub mod dpkg;
 pub mod flaws;
 pub mod fonts;
+pub mod label;
 pub mod minisign;
 pub mod packages;
 pub mod portable;
@@ -35,3 +36,6 @@ pub const MANIFEST: &str = "manifest.json";
 
 /// A packed bundle's extension.
 pub const EXTENSION: &str = "dkv";
+
+/// The extension of a packed bundle's label ([`label`]).
+pub const LABEL_EXTENSION: &str = "label";

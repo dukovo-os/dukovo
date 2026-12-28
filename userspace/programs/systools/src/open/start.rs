@@ -54,7 +54,7 @@ impl Starts {
 
     /// The app that docd handed files to.
     pub(super) fn handed(start: Start) -> Starts {
-        let Start { with, name, terminal, files } = start;
+        let Start { with, name, terminal, files, asked: _ } = start;
         Starts { name, what: What::App(with), terminal, things: files }
     }
 
@@ -135,6 +135,7 @@ mod tests {
             name: "Notes".into(),
             terminal: false,
             files: vec!["/documents/3/a b.txt".into()],
+            asked: None,
         };
         assert_eq!(
             Starts::handed(start).words().unwrap(),

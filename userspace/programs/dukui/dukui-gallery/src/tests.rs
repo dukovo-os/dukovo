@@ -32,6 +32,12 @@ fn page_opens_at_a_known_name_only() {
 
 /// Each page with the couch idiom's larger controls, as a finger needs.
 #[test]
+fn the_window_is_titled_with_the_gallerys_name() {
+    let mut app = TestApp::new(app(PageName::Welcome));
+    assert_eq!(app.window(0).title(), "DukUI Gallery");
+}
+
+#[test]
 fn every_page_is_accessible() {
     for page in PageName::ALL {
         let mut app = TestApp::new(app(page));
@@ -273,6 +279,16 @@ fn a_text_to_read_goes_to_a_heading_and_finds_words() {
     app.expect(Role::Label, "1 of 7");
     app.click(Role::Button, "Next");
     app.expect(Role::Label, "2 of 7");
+}
+
+#[test]
+fn a_letter_asks_before_its_picture_is_fetched() {
+    let mut app = TestApp::new(app(PageName::Reading));
+    app.settle();
+    assert_eq!(app.take_asked_web_pictures(), Vec::<String>::new());
+    app.click(Role::Button, "Load Pictures from the Web");
+    app.settle();
+    assert_eq!(app.take_asked_web_pictures().len(), 1);
 }
 
 #[test]

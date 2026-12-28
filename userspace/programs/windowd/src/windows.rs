@@ -1011,6 +1011,8 @@ pub struct Windows {
     pub space: Space<Window>,
     /// Every window a program has drawn, minimized ones too.
     framed: Vec<Framed>,
+    /// Where on the desktop the keyboard on the screen is, while it shows.
+    keyboard: Option<Rectangle<i32, Logical>>,
     /// How many windows have shown, for the step of the next.
     shown: i32,
     /// Counts the times a window was given the keyboard.
@@ -2079,6 +2081,11 @@ impl Windows {
         for orphan in self.orphaned(window, parent.as_ref()) {
             self.committed(&orphan);
         }
+    }
+
+    /// Every window there is, shown or not.
+    pub fn all(&self) -> impl Iterator<Item = &Window> {
+        self.framed.iter().map(|framed| &framed.window)
     }
 
     /// Lets go of the windows whose programs are gone, and has their

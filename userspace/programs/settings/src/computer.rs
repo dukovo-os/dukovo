@@ -22,6 +22,8 @@ use file_kit::network::Network;
 use settings_file::desktop::AreaIcon;
 use settings_file::region::formats_of_session;
 
+use crate::start::Starter;
+
 /// The most bytes of a program's answer that are read. The longest is the
 /// list of the installed apps, with half a kilobyte for each.
 const HEARD_MOST: u64 = 1024 * 1024;
@@ -101,6 +103,8 @@ pub struct Computer {
     pub household: household::Files,
     /// The places on other computers.
     pub network: Network,
+    /// Who starts the programs that a page starts.
+    pub starter: Starter,
 }
 
 impl Computer {
@@ -139,6 +143,7 @@ impl Computer {
             share: "/system/commands/share".into(),
             household: household::Files::of(person),
             network: Network::of(person, &home.to_string_lossy(), &own),
+            starter: Starter::of_this_process(Path::new(accounts::SOCKET)),
         }
     }
 
@@ -197,6 +202,7 @@ impl Computer {
                 served: at("shares.toml"),
             },
             network: Network::in_folder(&folder.join("machine")),
+            starter: Starter::default(),
         }
     }
 }

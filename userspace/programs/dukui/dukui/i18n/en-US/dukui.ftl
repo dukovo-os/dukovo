@@ -1054,6 +1054,7 @@ dukui-notice-restore = Restore Windows
 # { $site } is the host of a web address, such as "example.org".
 dukui-link-no-app = No app on this computer opens links to { $site }.
 dukui-link-no-settings = Settings cannot be opened from an app yet.
+dukui-help-none = There is no help page for this window yet.
 dukui-link-no-manual = The manual cannot be opened from an app yet.
 # { $page } is what was asked for, such as "useradd" where "useradd(8)" is one.
 dukui-link-no-page = The manual has no page “{ $page }”.
@@ -1186,6 +1187,10 @@ dukui-image-unknown = The file is not a picture in a format this system reads.
 dukui-image-extra-codecs = The picture's format needs the extra codecs, which are not installed.
 dukui-image-damaged = The picture's file is damaged.
 dukui-image-too-large = The picture is larger than pictures may be.
+dukui-image-address = The picture's address is not one that is fetched.
+dukui-image-local = The picture's address leads to this computer or the network around it.
+dukui-image-permission = This app may not use the network.
+dukui-image-unreachable = The picture could not be fetched from the web.
 dukui-image-retry = Try Again
 dukui-image-play = Play
 dukui-image-pause = Pause
@@ -1221,6 +1226,17 @@ dukui-save-never-special = This is not a file with text.
 dukui-save-never-too-large = The file is too large to be saved as an administrator.
 dukui-check-busy = The system is checking another file. Try again in a moment.
 dukui-check-failed = The text could not be checked.
+
+# An administrator's work (section 4.3 of the design of the tools): why it was
+# not done.
+dukui-administrator-canceled = Nothing was changed.
+dukui-administrator-not-now = The system could not ask you just now. Try again.
+dukui-administrator-person-only = An AI client cannot change this. Change it here yourself.
+dukui-administrator-none = Only an administrator can change this.
+dukui-administrator-not-allowed = This app cannot change this.
+dukui-administrator-gone = The system did not answer, so this may not have changed.
+dukui-administrator-failed = This was not changed: { $why }
+dukui-administrator-partly = Only a part of this was changed: { $why }
 
 # What the reader says of a drag (section 16.4).
 dukui-drag-started = { $count ->
@@ -2168,7 +2184,9 @@ dukui-rich-table = { $rows } rows, { $columns } columns
 # The button under the description of a picture that is on the web, and what
 # stands in its place when it was pressed.
 dukui-rich-load-pictures = Load Pictures from the Web
-dukui-rich-pictures-unavailable = Pictures from the web can't be shown yet.
+dukui-rich-pictures-loading = Loading pictures
+dukui-rich-picture-again = It didn't load. Try Again
+dukui-rich-picture-never = This picture isn't loaded: a text gets only its first 100 pictures, and only from secure (https) addresses.
 
 # A field that holds a file or a folder. "Choose…" opens the system's
 # chooser. What is missing is a file that a document or a setting names.

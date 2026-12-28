@@ -32,6 +32,7 @@ mod super_menu;
 mod switcher;
 mod taskbar;
 mod views;
+mod which;
 
 use dukui::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
 use dukui::prelude::*;

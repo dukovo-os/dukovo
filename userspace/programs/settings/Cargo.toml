@@ -56,6 +56,9 @@ sysapi = { path = "../sysapi" }
 wayland-client = "0.31.14"
 window-protocols = { path = "../window-protocols" }
 
+# What an app's settings are, by its signed manifest.
+manifest = { path = "../manifest", features = ["bundle"] }
+
 [dev-dependencies]
 # The window driven without a window server, with golden pictures of it.
 dukui = { path = "../dukui/dukui", features = ["testing", "unstable-widget-api"] }
@@ -64,8 +67,6 @@ acl = { path = "../acl" }
 # A docd that says what a test wants, and a findd.
 file-work = { path = "../file-work", features = ["testing"] }
 finding = { path = "../finding", features = ["testing"] }
-# The file of the folders that are shared on the network.
-manifest = { path = "../manifest" }
 
 [lints]
 workspace = true

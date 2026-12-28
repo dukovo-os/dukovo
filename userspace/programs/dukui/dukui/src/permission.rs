@@ -40,7 +40,7 @@ use crate::{Component, Cx, Model, ModelCx, Text, log};
 
 mod pages;
 
-pub(crate) use pages::unopened;
+pub(crate) use pages::{help_address, page_of, unopened};
 
 /// How many requests wait behind the one the person is asked, far past any
 /// app's: one past it is answered with the present state.
@@ -737,7 +737,7 @@ macro_rules! permission_calls {
             /// Opens Settings at `page`, once the batch is done:
             /// [`SettingsPage::Permissions`], where the person changes their
             /// mind about what they refused, or a page by the name that
-            /// Settings lists it by, `"apps/documents"`.
+            /// Settings lists it by, `"date-and-time"`.
             ///
             /// It opens as a link does, by the system, so an app in a bundle
             /// may ask for it as well. In a client's or a page's chain

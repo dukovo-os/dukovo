@@ -18,6 +18,9 @@ use std::time::Duration;
 pub enum Told {
     /// The client may not use this app or action, or there is none.
     NoSuchAction,
+    /// The action takes a password, a file or a like thing, which only the
+    /// person gives: no tool is offered for it.
+    OnlyThePerson,
     /// `call` named an action whose own tool the client has listed.
     HasItsOwnTool {
         /// The tool.
@@ -85,6 +88,11 @@ impl fmt::Display for Told {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Told::NoSuchAction => "No app or action by that name for this client; see `apps`.",
+            // DukUI says the same of one that reaches the app.
+            Told::OnlyThePerson => {
+                "Only the person gives what this takes, such as a password. Ask them to type it \
+                 in the app's window."
+            }
             Told::HasItsOwnTool { tool } => {
                 return write!(f, "This action has its own tool, `{tool}`; call that.");
             }

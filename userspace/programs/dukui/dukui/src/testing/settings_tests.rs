@@ -12,7 +12,7 @@ use crate::access::Role;
 use crate::element::Element;
 use crate::{
     App, Commands, Component, Cx, Model, Settings, Shared, Stored, Window, button, col, stepper,
-    toggle,
+    stored, toggle,
 };
 
 #[derive(Stored, Settings, Clone, Debug, Default, PartialEq)]
@@ -105,6 +105,29 @@ fn a_value_outside_the_range_is_not_available() {
     let effects = run(&mut prefs, WritePrefsCommand::FontSize(20));
     assert_eq!(prefs.font_size, 20);
     assert!(effects.undo_step().is_empty());
+}
+
+/// As an update that takes less leaves it, or another program.
+#[test]
+fn a_stored_value_outside_the_range_is_the_default_and_the_others_stay() {
+    let mut prefs = WritePrefs { font_size: 99, wide_page: true, ..WritePrefs::default() };
+    assert_eq!(prefs.__hold_to_ranges(), ["font-size"]);
+    assert_eq!(prefs, WritePrefs { wide_page: true, ..WritePrefs::default() });
+
+    let mut app = TestApp::new(write_app());
+    let file = "font-size = 99\nwrap-lines = true\n";
+    fs::write(app.data_folder().join("write-prefs.toml"), file).unwrap();
+    let size = |app: &mut TestApp| app.find(Role::SpinButton, "Font size").value();
+    assert_eq!(size(&mut app), "0");
+    assert!(app.find(Role::CheckBox, "Wrap lines").is_checked());
+    // One that comes while the app runs is no other.
+    for (font_size, shown) in [(20, "20"), (80, "0")] {
+        let prefs = WritePrefs { font_size, ..WritePrefs::default() };
+        stored::write(&app.data_folder(), &prefs).unwrap();
+        app.go_and_come_back();
+        assert_eq!(size(&mut app), shown);
+        assert!(!app.find(Role::CheckBox, "Wrap lines").is_checked());
+    }
 }
 
 #[test]

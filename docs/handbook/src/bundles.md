@@ -462,6 +462,14 @@ A bundle's manifest names how its apps show on the desktop in
 bundle that shows windows and names none still has one, made from its
 first program. launchers(5) has the keys.
 
+`entries` also says what an app adds to the system, all of it in the signed
+manifest so that it is known before the install: lines in the menu of files,
+a start at sign-in, answers in the search, kinds of notices and keys that
+work everywhere (`bundle.toml`(5)), and its pages in Settings as rows of
+facts (manifest.json(5)). Settings draws those pages under Apps > Installed
+apps and has bundled write what the person changes (`bundled`(8)). Nothing
+acts on the others yet.
+
 A bundle no catalog lists can still update by itself: name a feed in
 its manifest's `update`, with the key it is rooted in, and sign the feed
 with `bundle feed FOLDER FILE.dkv` each time you publish, and at least

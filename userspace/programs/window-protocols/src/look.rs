@@ -24,6 +24,9 @@ pub const SUBPIXEL_SINCE: u32 = 2;
 /// and how the cursor moves.
 pub const ACCESS_SINCE: u32 = 3;
 
+/// The version that tells an app the person's keys for its commands.
+pub const APP_KEYS_SINCE: u32 = 4;
+
 const fn event(name: &'static str, signature: &'static [ArgumentType]) -> MessageDesc {
     MessageDesc {
         name,
@@ -38,7 +41,7 @@ const fn event(name: &'static str, signature: &'static [ArgumentType]) -> Messag
 /// `dukovo_look_v1`: the global every program may bind.
 pub static LOOK: Interface = Interface {
     name: "dukovo_look_v1",
-    version: 3,
+    version: 4,
     requests: &[MessageDesc {
         name: "destroy",
         signature: &[],
@@ -86,6 +89,14 @@ pub static LOOK: Interface = Interface {
             child_interface: None,
             arg_interfaces: &[],
         },
+        MessageDesc {
+            name: "app_keys",
+            signature: &[ArgumentType::Fd, ArgumentType::Uint],
+            since: APP_KEYS_SINCE,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
     ],
     c_ptr: None,
 };
@@ -122,6 +133,8 @@ pub mod object {
     pub const READING_TIME: u16 = 12;
     /// The event `cursor_movement`, of version 3: 1 for logical.
     pub const CURSOR_MOVEMENT: u16 = 13;
+    /// The event `app_keys`, of version 4: the file, then its size.
+    pub const APP_KEYS: u16 = 14;
 }
 
 /// The bits of the `reduce` event.
@@ -305,6 +318,7 @@ mod tests {
             (object::UNITS, "units"),
             (object::DONE, "done"),
             (object::SUBPIXEL, "subpixel"),
+            (object::APP_KEYS, "app_keys"),
         ];
         assert_eq!(LOOK.events.len(), events.len());
         for (number, name) in events {

@@ -403,6 +403,7 @@ mod tests {
             pages: Vec::new(),
             links: None,
             app: None,
+            administrator: Vec::new(),
         };
         let apps = Apps::join(&[launcher("a.b/main")], &[system], &[], &Language::new("en"));
         // Neither file is there, so what could not be drawn is what was tried.

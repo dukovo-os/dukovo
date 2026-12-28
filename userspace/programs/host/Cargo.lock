@@ -2453,6 +2453,7 @@ dependencies = [
  "dukui-platform",
  "dukui-render",
  "fluent-syntax 0.12.0",
+ "function-names",
  "futures-core",
  "getrandom 0.4.3",
  "gimli",
@@ -2478,6 +2479,7 @@ dependencies = [
  "trace-model",
  "tuf",
  "unic-langid",
+ "web-picture",
  "zeroize",
 ]
 
@@ -2544,6 +2546,7 @@ dependencies = [
  "dukui-text",
  "dukui-tokens",
  "encoding_rs",
+ "file-inside",
  "file-work",
  "fixed_decimal",
  "fluent-bundle 0.16.0",
@@ -10599,6 +10602,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-picture"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "tuf",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10726,6 +10736,7 @@ dependencies = [
 name = "windowd"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accounts",
  "aids",
  "consent",
  "desktop-keys",

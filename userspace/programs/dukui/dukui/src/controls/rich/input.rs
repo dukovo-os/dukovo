@@ -17,7 +17,7 @@ use dukui_render::geometry::{Point, Rect, Size, Vector};
 use dukui_text::edit::{Intent, Motion, Selection, Source, Unit};
 
 use super::page::{LINE, Page, What};
-use super::remote::{CANNOT, is_remote};
+use super::remote::{LOADING, Offer};
 use super::widget::RichWidget;
 use crate::access::Action;
 use crate::clipboard::ClipboardData;
@@ -165,10 +165,12 @@ impl Page {
 
     /// Whether `piece` is a picture on the web that the person may ask for.
     fn offers(&self, piece: usize) -> bool {
-        let offer = self.format.as_ref().and_then(|format| format.offer.as_ref());
-        let kind = self.text.blocks()[self.pieces[piece].block as usize].kind();
-        offer.is_some_and(|offer| offer.is_button)
-            && matches!(kind, BlockKind::Picture(picture) if is_remote(picture.address()))
+        self.offer(self.pieces[piece].block as usize).is_some_and(|offer| offer.is_button)
+    }
+
+    /// What stands under the description of the picture `block`.
+    pub(super) fn offer(&self, block: usize) -> Option<&Offer> {
+        self.format.as_ref()?.offers.get(&block)
     }
 
     /// The block that the stretch `leaf` is in.
@@ -630,8 +632,8 @@ impl RichWidget {
                 cx.announce(Text::message("dukui-field-copied"));
             }
             Does::Load => {
-                self.asked = true;
-                cx.announce(Text::message(CANNOT));
+                (self.asked, self.again) = (true, true);
+                cx.announce(Text::message(LOADING));
                 cx.relayout();
                 cx.accessibility_changed();
             }

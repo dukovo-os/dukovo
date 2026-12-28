@@ -137,6 +137,16 @@ pub enum ShellEvent {
     /// What became of the scene of a screen. One that is told
     /// [`SceneTold::Left`] or [`SceneTold::Closed`] is over.
     Scene(ScreenId, SceneTold),
+    /// How what another program asked for opens, for a
+    /// [`ShellRequest::OpenFor`].
+    OpensFor {
+        /// What the request named it by.
+        token: u32,
+        /// Whether a press of the person's in that program led to it.
+        pressed: bool,
+        /// The activation token for the program that is started.
+        activation: String,
+    },
     /// What became of a [`ShellRequest::Launch`] or a [`ShellRequest::Run`].
     Launched {
         /// The request's token.
@@ -299,6 +309,20 @@ pub enum ShellRequest {
         folder: Option<PathBuf>,
         /// As whom.
         how: How,
+    },
+    /// Asks how an app opens that the desktop is about to start itself, with
+    /// a file or a link that another program has it open:
+    /// [`ShellEvent::OpensFor`] answers.
+    OpenFor {
+        /// What [`ShellEvent::OpensFor`] names it by.
+        token: u32,
+        /// The launcher's ID.
+        launcher: String,
+        /// The ID of the app in a sandbox that asked for it, or none for a
+        /// program outside one.
+        app: Option<String>,
+        /// The activation token that came with it, if one did.
+        press: Option<String>,
     },
     /// Starts a command of the person's own.
     Run {

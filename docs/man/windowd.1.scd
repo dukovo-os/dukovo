@@ -525,6 +525,20 @@ content begins below them. A header drawn see-through there is one piece with
 the bar and the sides, whether the bar is shared or not. A window that fills
 its screen has no frame, and nothing lies under it.
 
+# WHAT THE KEYBOARD ON THE SCREEN COVERS
+
+While a keyboard on the screen shows, windowd tells the window that the
+person works in which part of it the keyboard lies over (the _covered_ event
+of _dukovo_title_bar_v1_ version 6), in the window's own coordinates, and that
+nothing covers it once the keyboard leaves or another window is worked in. No
+other window is told of anything: what it covered would tell a program where
+its window is. No program can say what is covered. DukUI lays its window out
+in the room that is left and scrolls what the person types into above the
+keyboard. A popup that the window opens meanwhile lies clear of the keyboard,
+as its program lets it be moved, and a dialog that is fastened to a window
+goes above it and comes back. Both stay where they are when the keyboard leaves
+fewer than 96 rows. No program of the system draws a keyboard yet.
+
 # TABS
 
 Several windows of a program can share a frame (*dukovo_tabs_v1*, ADR
@@ -1965,6 +1979,25 @@ that the sign-in's picture stays until there is a desktop to show. It speaks to
 *sessiond* tells the window server when the session is locked and
 unlocked (*LOCKED*), that the session is to sign out, and what was on in
 the accessibility menu of the sign-in.
+
+# WHAT THE PERSON DID, FOR AUTHD
+
+A program of the system that asks *authd*(8) for an administrator's work names
+the press that led to it, by the serial of its event. authd asks windowd whether
+that is so, over a connection of their own (*authd*(8), *presses*). windowd says
+yes for a key or button event that it sent that program in the last second, and
+for what the person did there with the screen reader, once for each act. A program
+cannot say it for itself, and no protocol offers it.
+
+With the yes goes a number for the window that the act was in. An administrator can
+unlock a page of Settings for that window alone, and windowd tells authd as it closes
+and as the session locks, which lock the page. The number is 0, which unlocks nothing
+and is good for no change of a page, where the window did not lie open to the person:
+for a click where another window lay over the pointer, for a key where a window of
+another program lay over any part of it, and for what was done before the session
+locked.
+When windowd cannot tell authd so, it ends the connection, and authd locks every
+page of the session.
 
 # LOCKED
 

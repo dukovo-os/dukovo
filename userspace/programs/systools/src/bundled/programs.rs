@@ -38,21 +38,19 @@ use launchers::System;
 use crate::bundles::folder::Dir;
 use crate::bundles::protocol::{Answer, AppFrom, Offering, app_socket};
 use crate::bundles::{MANIFEST, signed};
-use crate::started_by::{self, Is};
+use crate::started_by::{self, Is, STARTERS};
 use crate::{signin, util};
 
 /// Where the image has what each program offers, a folder by its ID.
 const OFFERED: &str = "/system/resources/actions/apps";
 
-/// The programs in which the person acts, and so the ones that may stand
-/// between authd and a program that speaks for them. That a program offers
-/// something to AI clients does not put it here: a terminal starts whatever
-/// is typed or piped into it.
-const STARTERS: [&str; 2] = ["/system/commands/atlas", "/system/commands/settings"];
-
 /// How long a program that was knocked at has to connect. It does so beside
 /// its own work, so one that takes longer is stuck, or is no such program.
 const CONNECTS_WITHIN: Duration = Duration::from_secs(5);
+
+/// The desktop's own program, and the window server that starts it.
+const DESKTOP: &str = "/system/commands/desktopd";
+const WINDOWD: &str = "/system/commands/windowd";
 
 /// A program of the system that AI clients use.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +105,12 @@ impl Default for Programs {
 pub(super) fn is_the_persons(stream: &UnixStream, uid: u32) -> bool {
     let is = |program| started_by::who(stream, uid, program, &STARTERS);
     STARTERS.iter().any(|program| is(program).is_ok_and(|is| is == Is::Theirs))
+}
+
+/// Whether the program at the other end of `stream` is the desktop of the
+/// person `uid`, as their window server started it.
+pub(super) fn is_the_desktop(stream: &UnixStream, uid: u32) -> bool {
+    started_by::who(stream, uid, DESKTOP, &[WINDOWD]).is_ok_and(|is| is == Is::Theirs)
 }
 
 impl Programs {

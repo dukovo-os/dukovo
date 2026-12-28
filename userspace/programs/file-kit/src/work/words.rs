@@ -427,7 +427,9 @@ fn not_allowed(refused: &Refused) -> Text {
         Refused::Kept { keeper, .. } => kept(*keeper),
         Refused::Changed => why(&Why::Changed),
         Refused::TooLong => t!("file-kit-refused-too-much"),
-        Refused::Unclear(_) => t!("file-kit-refused-unclear"),
+        Refused::Unclear(_) | Refused::NotAllowed | Refused::NoPress | Refused::PersonOnly => {
+            t!("file-kit-refused-unclear")
+        }
         Refused::Failed(words) => t!("file-kit-why-other", words = words.clone()),
     }
 }

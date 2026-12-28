@@ -52,6 +52,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use file_work::administrator::APART;
 use sysapi::signal::{self, Caught};
 
 use crate::args::Args;
@@ -632,9 +633,11 @@ fn panic_section(dump: &[u8]) -> Vec<String> {
 
 /// Whether `domain` is the path of the domain of the person numbered
 /// `user`, named `name`: authd names it for them, or for their number when
-/// the name is too long for a domain (ADR 0630).
+/// the name is too long for a domain (ADR 0630). The system's programs that
+/// may ask for an administrator's work run in one beside it (ADR 1272).
 fn is_persons_domain(domain: &str, user: u32, name: &str) -> bool {
-    domain.strip_prefix("people/").is_some_and(|own| own == name || own == user.to_string())
+    let own = domain.strip_prefix(APART).or_else(|| domain.strip_prefix("people/"));
+    own.is_some_and(|own| own == name || own == user.to_string())
 }
 
 /// The names of Spark's services; none when Spark does not answer.
@@ -778,6 +781,9 @@ mod tests {
         assert!(is_persons_domain("people/alice", 1000, "alice"));
         assert!(is_persons_domain("people/1000", 1000, "a-name-longer-than-a-domain-may-be"));
         assert!(!is_persons_domain("services/authd", 1000, "alice"));
+        assert!(is_persons_domain("people/=system-alice", 1000, "alice"));
+        assert!(!is_persons_domain("people/=system-bob", 1000, "alice"));
+        assert!(!is_persons_domain("people/=screen-alice", 1000, "alice"));
         assert!(!is_persons_domain("people/alice/linux-7", 1000, "alice"));
         assert!(!is_persons_domain("people/bob/alice", 1000, "alice"));
     }

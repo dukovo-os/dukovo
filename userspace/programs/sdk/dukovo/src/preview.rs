@@ -19,7 +19,7 @@ use app_build::bundle::{Bundle, Kind};
 use app_build::{Context, Error, Result};
 use app_watch::previews::{self, Program, Question, Stop};
 use app_watch::{News, Opening, Problem, Project, Wanted, build_once, variants};
-use dukui_host::report::{Listed, RESOURCES, Seen, stem};
+use dukui_host::report::{Listed, RESOURCES, Seen, WEB_PICTURE, stem};
 use serde_json::json;
 
 use crate::cli::{Command, Given, Group, flag};
@@ -50,8 +50,14 @@ pub const PREVIEW: Command = Command {
            the window.\n\
            \n\
            With --png, no window opens: each preview, or the one named NAME, is written\n\
-           into FOLDER as a picture for each theme, language and size.",
-    flags: &[flag("png", Some("FOLDER"), "write pictures, and open no window")],
+           into FOLDER as a picture for each theme, language and size.\n\
+           \n\
+           With --page, the app's page from its folder page/ is shown in the browser\n\
+           as the Store shows it, in light and dark.",
+    flags: &[
+        flag("png", Some("FOLDER"), "write pictures, and open no window"),
+        flag("page", None, "show the app's page in the Store"),
+    ],
     words: &[],
     run: Some(preview),
 };
@@ -62,6 +68,12 @@ fn preview(env: &Env, given: &Given) -> Result<()> {
         [name] => Some(name.as_str()),
         [_, more, ..] => return Err(Error::new(format!("`{more}` is one word too many"))),
     };
+    if given.has("page") {
+        if name.is_some() || given.value("png").is_some() {
+            return Err(Error::new("--page shows the whole page, and takes nothing else"));
+        }
+        return crate::publish::page::store::show(env);
+    }
     let (project, resources) = app(env)?;
     if let Some(folder) = given.value("png") {
         return write_all(env, &project, &resources, name, &env.here.join(folder));
@@ -132,8 +144,18 @@ fn show(program: &Path, opening: &Opening) -> Result<()> {
 fn window_of(program: &Path, resources: &Path) -> Process {
     let mut window = Process::new(program);
     window.stdin(Stdio::piped()).env(RESOURCES, resources);
+    fetches_pictures(&mut window);
     app_watch::in_a_group(&mut window);
     window
+}
+
+/// Names this program as the one that fetches the pictures from the web of
+/// the app that `window` shows.
+pub(crate) fn fetches_pictures(window: &mut Process) {
+    // Without it the app says in its log why a picture does not show.
+    if let Ok(own) = std::env::current_exe() {
+        window.env(WEB_PICTURE, own);
+    }
 }
 
 /// Writes the pictures of the previews of `project` that are called `name`,

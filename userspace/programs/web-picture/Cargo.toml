@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "web-picture"
+description = "Fetches one picture from the web for an app, so that no app carries the code for TLS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The system's fetch, over rustls.
+tuf = { path = "../tuf" }
+
+[lints]
+workspace = true

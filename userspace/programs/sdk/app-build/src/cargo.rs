@@ -162,7 +162,9 @@ impl Profile {
                 "strip=\"none\"",
                 "package.\"*\".debug=false",
             ],
-            Profile::Release => &[],
+            // The lines of its code, which `dukovo pack` keeps as symbols
+            // and takes out of the program that it ships.
+            Profile::Release => &["debug=\"line-tables-only\"", "strip=\"none\""],
         }
     }
 

@@ -89,6 +89,7 @@ mod places;
 mod plates;
 mod pointer;
 mod power;
+mod presses;
 mod reader;
 mod scene;
 mod scenes;
@@ -446,6 +447,8 @@ fn serve_on(
         app_list: None,
         // bundled takes the link of a screen session's window server alone.
         permissions: screen.is_some().then(permissions::link::Link::new),
+        // authd too.
+        presses: screen.is_some().then(presses::Link::new),
         says_shown: None,
         up,
         screen,

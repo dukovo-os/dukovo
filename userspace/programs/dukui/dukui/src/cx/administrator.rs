@@ -3,19 +3,28 @@
 
 //! The calls that save a file of the system's by an administrator's yes, take
 //! that back, and have a text checked by the program that reads it (ADR
-//! 1351).
+//! 1351), and those that have other work of an administrator's done (ADR
+//! 1272).
+
+#[cfg(feature = "testing")]
+use std::sync::Arc;
 
 use file_work::write::Hash;
 use tokio::sync::oneshot;
 
 use super::{Cx, CxCore};
-use crate::Commands;
+use crate::administrator::not_allowed;
+use crate::chain::WorkOf;
+use crate::command::uses;
 use crate::component::Component;
 use crate::file::service::Open;
 use crate::file::{FileCheck, FileMistake, FileRef, NotChecked, NotSaved, SavedAsAdministrator};
 use crate::log;
-use crate::runtime::administrator::{Asks, Waits};
+use crate::runtime::administrator::{Asks, By, Waits};
 use crate::task::{Spawning, TaskRecord};
+use crate::{
+    AdministratorPlan, AdministratorsWork, Commands, NotAdministered, Origin, UnlockedPage,
+};
 
 impl<T: Component> Cx<T> {
     /// Has the system ask an administrator to let `bytes` be what `file`
@@ -53,6 +62,156 @@ impl<T: Component> Cx<T> {
         make: impl FnOnce(Result<SavedAsAdministrator, NotSaved>) -> T::Command + 'static,
     ) -> Spawning<'_, T::Command> {
         self.core.undo_as_administrator(saved, make)
+    }
+
+    /// Has the system ask an administrator to let `plan` be done, and sends
+    /// the command `make` builds once it is, or with why it is not. Only a
+    /// program of the system's whose launcher in the image names such work
+    /// has it asked for; any other hears [`NotAdministered::NotAllowed`].
+    ///
+    /// The question is the system's own, made of the plan. It opens for what
+    /// the person did in the app just now, once for each press: a command
+    /// that a timer or `start` sent hears [`NotAdministered::NotNow`]. A web
+    /// page has nobody asked. For an AI client, the command names
+    /// [`uses::SYSTEM_ELEVATE`](crate::command::uses::SYSTEM_ELEVATE) in its
+    /// `uses`, so the client's call is asked about each time, and then the
+    /// question names the client.
+    ///
+    /// A task that is canceled takes the question away. Work that was
+    /// allowed goes on without the app, and a window that opens later finds
+    /// it by [`Cx::administrators_work`].
+    ///
+    /// ```
+    /// use dukui::prelude::*;
+    /// use dukui::command::uses;
+    /// use dukui::{AdministratorPlan, NotAdministered};
+    ///
+    /// struct Clock {
+    ///     says: Text,
+    /// }
+    ///
+    /// #[derive(Commands)]
+    /// enum ClockCommand {
+    ///     /// Has the computer use the time of Berlin.
+    ///     #[command(uses(uses::SYSTEM_ELEVATE))]
+    ///     Berlin,
+    ///     #[command(internal)]
+    ///     Came(Result<(), NotAdministered>),
+    /// }
+    ///
+    /// impl Component for Clock {
+    ///     type Command = ClockCommand;
+    ///
+    ///     fn view(&self) -> Element<ClockCommand> {
+    ///         col![text(self.says.clone()), button(ClockCommand::Berlin)].into_element()
+    ///     }
+    ///
+    ///     fn run(&mut self, command: ClockCommand, cx: &mut Cx<Self>) {
+    ///         match command {
+    ///             ClockCommand::Berlin => {
+    ///                 let plan = AdministratorPlan::setting("time.zone", "Europe/Berlin");
+    ///                 cx.as_administrator(plan, ClockCommand::Came);
+    ///             }
+    ///             ClockCommand::Came(Ok(())) => self.says = Text::data("Done"),
+    ///             ClockCommand::Came(Err(why)) => self.says = why.reason(),
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn as_administrator(
+        &mut self,
+        plan: AdministratorPlan,
+        make: impl FnOnce(Result<(), NotAdministered>) -> T::Command + 'static,
+    ) -> Spawning<'_, T::Command> {
+        self.core.as_administrator(plan, make)
+    }
+
+    /// Has the system ask an administrator to let the app change what the
+    /// system's image lists for its page `page`, and sends the command `make`
+    /// builds: with the page once it is unlocked, or with why it is not. Only
+    /// Settings has such pages.
+    ///
+    /// From then on [`Cx::as_administrator`] does each plan for what the
+    /// person did in this window, and that names nothing off the list, with no
+    /// question. The app calls it as before: any other plan is asked about as
+    /// ever, and so is what an AI client called. The page is locked again as
+    /// the app drops the [`UnlockedPage`], five minutes after the last change,
+    /// as the session locks, and as the window closes.
+    ///
+    /// The question opens for a press as that of a plan does. No page is
+    /// unlocked for a web page or an AI client, so the command that asks is
+    /// `not_scriptable`. `NotAllowed` is also the answer
+    /// for an app that the desktop did not start, as from a terminal: the page
+    /// then has each change asked about.
+    ///
+    /// ```
+    /// use dukui::prelude::*;
+    /// use dukui::command::uses;
+    /// use dukui::{NotAdministered, UnlockedPage};
+    ///
+    /// #[derive(Default)]
+    /// struct Clock {
+    ///     page: Option<UnlockedPage>,
+    ///     says: Option<Text>,
+    /// }
+    ///
+    /// #[derive(Commands)]
+    /// enum ClockCommand {
+    ///     /// Has an administrator unlock the page.
+    ///     #[command(uses(uses::SYSTEM_ELEVATE), not_scriptable)]
+    ///     Unlock,
+    ///     /// Locks the page.
+    ///     Lock,
+    ///     #[command(internal)]
+    ///     Unlocked(Carried<Result<UnlockedPage, NotAdministered>>),
+    /// }
+    ///
+    /// impl Component for Clock {
+    ///     type Command = ClockCommand;
+    ///
+    ///     fn view(&self) -> Element<ClockCommand> {
+    ///         let is_open = self.page.is_some();
+    ///         let lock = if is_open { ClockCommand::Lock } else { ClockCommand::Unlock };
+    ///         col![button(lock), self.says.clone().map(text)].into_element()
+    ///     }
+    ///
+    ///     fn run(&mut self, command: ClockCommand, cx: &mut Cx<Self>) {
+    ///         match command {
+    ///             ClockCommand::Unlock => {
+    ///                 cx.unlock_page("date-and-time", |page| {
+    ///                     ClockCommand::Unlocked(Carried::new(page))
+    ///                 });
+    ///             }
+    ///             ClockCommand::Unlocked(page) => match page.into_inner() {
+    ///                 Ok(page) => {
+    ///                     cx.spawn(page.locked(), |()| ClockCommand::Lock).latest("unlocked");
+    ///                     self.page = Some(page);
+    ///                 }
+    ///                 Err(why) => self.says = Some(why.reason()),
+    ///             },
+    ///             ClockCommand::Lock => self.page = None,
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn unlock_page(
+        &mut self,
+        page: impl Into<String>,
+        make: impl FnOnce(Result<UnlockedPage, NotAdministered>) -> T::Command + 'static,
+    ) -> Spawning<'_, T::Command> {
+        self.core.unlock_page(page.into(), make)
+    }
+
+    /// Finds the plans of this app that an administrator allowed and that
+    /// are done now, or were in the last ten minutes, the oldest first, and
+    /// sends the command `make` builds from them. It asks the person
+    /// nothing: a window calls it in `start` to show work that a window
+    /// before it began.
+    pub fn administrators_work(
+        &mut self,
+        make: impl FnOnce(Result<Vec<AdministratorsWork>, NotAdministered>) -> T::Command + 'static,
+    ) -> Spawning<'_, T::Command> {
+        self.core.asks(|waits| Asks::Work { waits }, NotAdministered::Gone, make)
     }
 
     /// Has the program that reads such a file say what is wrong with `bytes`,
@@ -104,6 +263,86 @@ impl CxCore {
         self.asks(move |waits| Asks::Check { check, bytes, waits }, NotChecked::Failed, make)
     }
 
+    /// [`Cx::as_administrator`].
+    pub(crate) fn as_administrator<C: Commands>(
+        &mut self,
+        plan: AdministratorPlan,
+        make: impl FnOnce(Result<(), NotAdministered>) -> C + 'static,
+    ) -> Spawning<'_, C> {
+        match self.by_whom() {
+            Ok(by) => {
+                self.asks(move |waits| Asks::Plan { plan, by, waits }, NotAdministered::Gone, make)
+            }
+            Err(not) => {
+                let answer = Err::<(), _>(not);
+                self.spawn(TaskRecord::future(move |_| async { answer }, make, false))
+            }
+        }
+    }
+
+    /// [`Cx::unlock_page`].
+    pub(crate) fn unlock_page<C: Commands>(
+        &mut self,
+        page: String,
+        make: impl FnOnce(Result<UnlockedPage, NotAdministered>) -> C + 'static,
+    ) -> Spawning<'_, C> {
+        let by = match self.by_whom() {
+            Ok(By::Client(name)) => {
+                log::info(format_args!(
+                    "{} is of a call of {name}'s, and a page is unlocked for the person alone",
+                    self.what()
+                ));
+                Err(NotAdministered::PersonOnly)
+            }
+            by => by,
+        };
+        match by {
+            Ok(by) => {
+                let ask = move |waits| Asks::Unlock { page, by, waits };
+                self.asks(ask, NotAdministered::Gone, make)
+            }
+            Err(not) => {
+                let answer = Err::<UnlockedPage, _>(not);
+                self.spawn(TaskRecord::future(move |_| async { answer }, make, false))
+            }
+        }
+    }
+
+    /// Who has an administrator's work asked for in this chain.
+    ///
+    /// # Errors
+    ///
+    /// Why nobody is asked: a web page's chain asks nobody, a client's only
+    /// where its first command says that it does, and the app's own has no
+    /// act of the person's.
+    fn by_whom(&self) -> Result<By, NotAdministered> {
+        let chain = &self.chain;
+        let origin = chain.origin();
+        if let Origin::Client(name) = origin {
+            let work = WorkOf::start();
+            return match chain.use_refusal(work, uses::SYSTEM_ELEVATE) {
+                None => Ok(By::Client(name.name().to_owned())),
+                Some(refusal) => {
+                    chain.note_refused(self.what(), refusal);
+                    Err(not_allowed(&refusal))
+                }
+            };
+        }
+        if chain.leaves_marks() {
+            let why = format_args!("{} is of a chain of {origin:?}'s", self.what());
+            return Err(not_allowed(&why));
+        }
+        if !origin.is_person() {
+            log::info(format_args!(
+                "{} asked for an administrator's work with no act of the person's",
+                self.what()
+            ));
+            return Err(NotAdministered::NotNow);
+        }
+        // The window that sends it knows the serial.
+        Ok(By::Person(0))
+    }
+
     /// Asks what the person alone is asked, or answers that they are not.
     fn ask_administrator<C: Commands>(
         &mut self,
@@ -132,11 +371,24 @@ impl CxCore {
     ) -> Spawning<'_, C> {
         let (tell, told) = oneshot::channel();
         let open = Open::default();
-        self.administrator_asks.push(ask(Waits { tell, link: open.link() }));
+        #[cfg(feature = "testing")]
+        let task = Arc::new(());
+        self.administrator_asks.push(ask(Waits {
+            tell,
+            link: open.link(),
+            #[cfg(feature = "testing")]
+            task: Arc::downgrade(&task),
+        }));
         let answer = async move {
             // It closes the question if the task is canceled.
             let _open = open;
             told.await.unwrap_or(Err(failed))
+        };
+        // The app's thread keeps this until the task ends or is canceled.
+        #[cfg(feature = "testing")]
+        let make = move |said| {
+            drop(task);
+            make(said)
         };
         self.spawn(TaskRecord::future(move |_| answer, make, false))
     }

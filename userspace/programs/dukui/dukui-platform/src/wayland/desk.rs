@@ -477,6 +477,10 @@ impl Told {
                 let serial = if *how == How::Quiet { 0 } else { serial };
                 shell.run(*token, run, serial)
             }
+            ShellRequest::OpenFor { token, launcher, app, press } => {
+                let [app, press] = [app, press].map(|text| text.as_deref().unwrap_or_default());
+                shell.open_for(*token, launcher, app, press)
+            }
             ShellRequest::Say(words) => shell.say(words, false),
             ShellRequest::SayNow(words) => shell.say(words, true),
             ShellRequest::Notifications => area.get_notifications(),
@@ -522,6 +526,9 @@ impl Told {
                 ShellTold::Launched(token) => ShellEvent::Launched { token, refused: None },
                 ShellTold::NotLaunched { token, why } => {
                     ShellEvent::Launched { token, refused: Some(why) }
+                }
+                ShellTold::OpensFor { token, pressed, activation } => {
+                    ShellEvent::OpensFor { token, pressed, activation }
                 }
                 ShellTold::Copy(copy) => ShellEvent::Copy(copy),
                 ShellTold::Pasted(outcome) => ShellEvent::Pasted(outcome),

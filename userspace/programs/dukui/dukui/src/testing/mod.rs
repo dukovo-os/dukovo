@@ -45,6 +45,8 @@ mod across_tests;
 mod administrator;
 #[cfg(test)]
 mod administrator_tests;
+#[cfg(test)]
+mod administrators_work_tests;
 mod app;
 #[cfg(test)]
 mod app_host_tests;
@@ -81,6 +83,10 @@ mod found;
 mod global_shortcuts;
 #[cfg(test)]
 mod glue_tests;
+#[cfg(test)]
+mod help_tests;
+#[cfg(test)]
+mod insets_tests;
 #[cfg(test)]
 mod inspector_tests;
 // The test programs' own, which `dukui-test` draws through: no app's
@@ -155,6 +161,8 @@ mod region_tests;
 mod restarted;
 #[cfg(test)]
 mod restore_tests;
+#[cfg(test)]
+mod secret_tests;
 mod server;
 mod service;
 #[cfg(test)]

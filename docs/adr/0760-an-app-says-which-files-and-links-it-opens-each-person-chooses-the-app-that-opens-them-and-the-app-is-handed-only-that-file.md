@@ -146,8 +146,17 @@ nano, so a .txt opens in nano only when the person chose it; at a console
 with no desktop, only such programs count. A choice of an app that is
 gone, or that no longer declares T, is passed over. The answer depends
 only on what is installed and what was chosen,
-so `open --explain` can say which step chose the app. A link takes the
-same steps by its scheme.
+so `open --explain` can say which step chose the app.
+
+A link takes the same steps by its scheme, but for step 4: whoever has a
+person's links learns where they go, so no app has them for having been
+there first. An app gets links by that step only if it is the one app
+that declares the scheme and nothing was ever chosen for it. Else no app
+opens them by itself, and the desktop asks on a card which one does, by
+the apps' names and IDs: once, as the answer is the person's choice of
+step 1, and again when the app that was chosen is gone. Nothing is chosen
+on the card at first, as an app can send a link at the moment the person
+presses something else.
 
 ### Choosing
 
@@ -165,7 +174,8 @@ same steps by its scheme.
   the types named. Yes records the person's choice. No is kept with the
   app's grants, and that app is not asked about again, in any version.
 - **No program records a choice.** bundled records one only from the
-  system's own Open with and Settings, which it knows by the sealed
+  system's own Open with and Settings, and for links from the desktop's
+  card, which it knows by the sealed
   program in `/system` that the asking process runs, read from
   `/processes` as it finds an asker's terminal (ADR 0224), from a trusted
   prompt, or from `open --default`

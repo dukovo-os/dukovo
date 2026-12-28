@@ -210,6 +210,37 @@ fn links_go_by_their_scheme() {
 }
 
 #[test]
+fn an_app_that_is_installed_takes_no_links_from_another() {
+    let web = |id: &str, n| {
+        let entries = r#"{"launchers": [{"id": "main", "program": "app"}],
+            "opens": [{"schemes": ["https"]}, {"types": ["image/png"], "role": "view"}]}"#;
+        bundle_of(id, key(n), entries)
+    };
+    let (one, two) = (web("org.example.one", 1), web("org.example.two", 2));
+    let none = Choices::default();
+    let https = |bundles: &[Arc<Declared>], mine: &Choices, everyones: &Choices| {
+        opened(bundles, ("https", "a"), At::Desktop, mine, everyones)
+    };
+    let both = [one.clone(), two.clone()];
+    // Neither of two has the links by itself, though one was there first,
+    // which is enough for a kind of files.
+    assert_eq!(https(&both, &none, &none), ["org.example.one/main", "org.example.two/main"]);
+    assert_eq!(on_desktop(&both, "image/png")[0], "org.example.one/main First");
+    // What was chosen has them, by whomever.
+    let choices = chosen(&both, "org.example.two/main", &["https"]);
+    let of_two = ["org.example.two/main Person", "org.example.one/main"];
+    assert_eq!(https(&both, &choices, &none), of_two);
+    assert_eq!(https(&both, &none, &choices)[0], "org.example.two/main Everyone");
+    // Once it is gone, the one that is left does not have them for that.
+    let left = [one];
+    assert_eq!(https(&left, &choices, &none), ["org.example.one/main"]);
+    assert_eq!(https(&left, &none, &choices), ["org.example.one/main"]);
+    assert_eq!(https(&left, &none, &none), ["org.example.one/main First"]);
+    // One with the same ID and another key is not the one that was chosen.
+    assert_eq!(https(&[web("org.example.two", 3)], &choices, &none), ["org.example.two/main"]);
+}
+
+#[test]
 fn nothing_opens_what_acts_though_an_app_declares_it() {
     let bundles = [bundle(
         "org.example.a",

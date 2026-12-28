@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use dukui::command::uses;
 use dukui::prelude::*;
 use dukui::subscription::every;
 use dukui::{Attributes, TextAlign};
@@ -348,6 +349,7 @@ impl Commands for ReaderCommand {
             | ReaderCommand::Seen(..)
             | ReaderCommand::Turned(..)
             | ReaderCommand::Saved(..) => Attributes::new().internal(),
+            ReaderCommand::Save => Attributes::new().uses(&[uses::SYSTEM_ELEVATE]),
             _ => Attributes::new(),
         }
     }

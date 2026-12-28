@@ -76,7 +76,7 @@ fn title(app: &mut TestApp) -> String {
 fn in_preview(open: &Open) -> Answer {
     let with = With::of(PREVIEW);
     let files = open.files.clone();
-    let start = Start { with, name: "Preview".into(), terminal: false, files };
+    let start = Start { with, name: "Preview".into(), terminal: false, files, asked: None };
     Answer::App(apps::Answer::Opens(Opens { starts: vec![start], left: Vec::new() }))
 }
 

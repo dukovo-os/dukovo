@@ -395,6 +395,23 @@ fn numbers_that_the_protocol_does_not_name_end_the_connection() {
 }
 
 #[test]
+fn a_program_that_keeps_every_capture_it_was_refused_is_let_go() {
+    let sharing = &mut Sharing::new();
+    // Nothing the person did leads to these, so each ends at once.
+    for turn in 0..100 {
+        let capture = sharing.picks_with(&any(), 0);
+        assert_eq!(reason(&sharing.told(&capture)), Some(Reason::NotNow), "{turn}");
+        capture.stop().unwrap();
+    }
+    sharing.settle();
+    let kept: Vec<Capture> = (0..64).map(|_| sharing.picks_with(&any(), 0)).collect();
+    assert_eq!(reason(&sharing.told(&kept[63])), Some(Reason::NotNow));
+    let _one_more = sharing.captures.pick(&any(), 0).unwrap();
+    let Meeting { world, program, .. } = &mut sharing.meeting;
+    assert!(world.ask(program, |client| client.caught_up().is_err()));
+}
+
+#[test]
 fn a_token_streams_the_same_again_once_and_for_no_other_app() {
     let mut sharing = Sharing::new();
     let guess = sharing.restores(&"0".repeat(64));

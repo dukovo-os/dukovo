@@ -69,6 +69,8 @@ pub(crate) struct Outcome {
     pub(crate) flowed: Vec<(TaskId, Flowed)>,
     /// The writes of stored files that ended.
     pub(crate) stored: Vec<(FileId, Result<Written, FileError>)>,
+    /// Whether the app's stored files are to be looked at.
+    pub(crate) touched: bool,
     /// What the person chose in the desktop's choosers.
     pub(crate) chosen: Vec<Chosen>,
     /// The tasks of clients' calls that the app stopped, each by the chain
@@ -840,6 +842,7 @@ impl Tasks {
                     out.asks.push(Ask { chain, work, identifier, answer });
                 }
                 Event::Stored { file, written } => out.stored.push((file, written)),
+                Event::StoredTouched => out.touched = true,
                 Event::Chosen(chosen) => out.chosen.push(chosen),
             }
         }

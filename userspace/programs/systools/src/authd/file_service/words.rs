@@ -17,7 +17,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::mem::discriminant;
 use std::rc::Rc;
 
-use accounts::request::{FILE_WORK_FILES, FILE_WORK_MAX, FileWork};
+use accounts::request::{PLAN_WHAT_MOST, PLAN_WORDS_MAX, PlanWords};
 use file_job::files::Kind;
 use file_work::places::{self, HOME_FOLDERS};
 use file_work::plan::{Act, May, Plan, Rights, Whom};
@@ -28,7 +28,7 @@ use manifest::unseen::shown_as_is;
 const SETTINGS: &str = "/system/settings";
 
 /// The warning about a change to the system.
-pub(super) const FOR_EVERYONE: &str = "This changes how Dukovo works for everyone here.";
+pub(in super::super) const FOR_EVERYONE: &str = "This changes how Dukovo works for everyone here.";
 
 /// The most characters of a name, and of a path, in the words.
 pub(in super::super) const NAME_MAX: usize = 40;
@@ -131,7 +131,7 @@ pub(super) struct Names {
 }
 
 /// The words for the job `plan`, which is about `things`.
-pub(super) fn words(things: &[Thing], plan: &Plan, names: &Names) -> FileWork {
+pub(super) fn words(things: &[Thing], plan: &Plan, names: &Names) -> PlanWords {
     // Of a job that goes on, what is no longer there went the first time.
     let left = |thing: &&Thing| !plan.going_on || thing.kind.is_some() || thing.is_made();
     let mut left: Vec<&Thing> = things.iter().filter(left).collect();
@@ -146,12 +146,12 @@ pub(super) fn words(things: &[Thing], plan: &Plan, names: &Names) -> FileWork {
         // An undo may do several things.
         things.iter().all(|thing| discriminant(&*thing.act) == discriminant(*act))
     });
-    FileWork {
+    PlanWords {
         heading: match act {
             Some(act) => heading(act, &things, names),
             None => format!("Undo what was done with {}?", counted(&things)),
         },
-        files: files(&things, act.is_none()),
+        what: files(&things, act.is_none()),
         places: places(act, &things, plan, names),
         warnings: warnings(&things, plan),
     }
@@ -201,7 +201,7 @@ fn heading(act: &Act, things: &[&Thing], names: &Names) -> String {
 /// The lines that name the things, or the first of them; with what is done
 /// with each when that is `mixed`.
 fn files(things: &[&Thing], mixed: bool) -> Vec<String> {
-    let listed = if things.len() > FILE_WORK_FILES { FILE_WORK_FILES - 1 } else { things.len() };
+    let listed = if things.len() > PLAN_WHAT_MOST { PLAN_WHAT_MOST - 1 } else { things.len() };
     let line = |thing: &&Thing| {
         let mut line = listed_name(thing.name());
         if let Some(new) = thing.new_name() {
@@ -414,7 +414,7 @@ fn rights_words(rights: &Rights, folders: bool, names: &Names) -> Option<String>
         let more = format!("And {} more changes.", said.len() - i);
         // Room for that is kept until the last fits.
         let room = if i + 1 == said.len() { 0 } else { more.chars().count() + 1 };
-        if line.chars().count() + words.chars().count() + 2 + room > FILE_WORK_MAX {
+        if line.chars().count() + words.chars().count() + 2 + room > PLAN_WORDS_MAX {
             line = format!("{line} {more}");
             break;
         }

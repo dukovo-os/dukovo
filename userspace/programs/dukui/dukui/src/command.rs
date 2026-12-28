@@ -23,7 +23,7 @@ use std::marker::PhantomData;
 use std::ops::{Bound, RangeBounds, RangeInclusive};
 use std::rc::Rc;
 
-use serde::{Deserializer, Serializer, ser};
+use serde::{Deserializer, Serializer, de, ser};
 
 use crate::Text;
 use crate::actions::{Node, Treed};
@@ -672,13 +672,24 @@ pub fn eq_field<T: CommandField>(left: &T, right: &T) -> bool {
     left == right
 }
 
-/// The answer of [`Commands::write_args`] for an internal command.
+/// The answer of [`Commands::write_args`] for an internal command, and for
+/// one that carries a [`Secret`](crate::Secret).
 #[doc(hidden)]
 pub fn no_args<C: Commands, T, E: ser::Error>(command: &C) -> Result<T, E> {
-    Err(E::custom(format_args!(
-        "`{}` is internal, so it has no form outside the app",
-        command.id()
-    )))
+    let why = if command.attributes().secret { "carries a secret" } else { "is internal" };
+    Err(E::custom(format_args!("`{}` {why}, so it has no form outside the app", command.id())))
+}
+
+/// The answer of [`Commands::read_args`] for a command that carries a
+/// [`Secret`](crate::Secret), whatever it was given: a client that names the
+/// command learns whose part it is, and nothing of what is in the window.
+/// actionsd says the same of a command that it does not hand on.
+#[doc(hidden)]
+pub fn typed_by_the_person<T, E: de::Error>() -> Result<T, E> {
+    Err(E::custom(
+        "Only the person gives what this takes, such as a password. Ask them to type it in the \
+         app's window.",
+    ))
 }
 
 /// The debug build's panic, or the release build's log line, for
@@ -800,6 +811,10 @@ pub struct Attributes {
     pub long: bool,
     /// A person can run it, but no script or client ever can.
     pub not_scriptable: bool,
+    /// It carries a [`Secret`](crate::Secret), which only the person gives,
+    /// by typing it: no script or client can run it, no undo step holds it,
+    /// and the command palette does not list it.
+    pub secret: bool,
     /// It loses data; a client's call of it is asked about every time.
     pub destructive: bool,
     /// DukUI asks the person before running it.
@@ -900,6 +915,7 @@ impl Attributes {
             local: false,
             long: false,
             not_scriptable: false,
+            secret: false,
             destructive: false,
             confirm: false,
             always_ask: false,
@@ -948,6 +964,14 @@ impl Attributes {
     #[must_use]
     pub const fn not_scriptable(mut self) -> Attributes {
         self.not_scriptable = true;
+        self
+    }
+
+    /// It carries a [`Secret`](crate::Secret), as `#[derive(Commands)]` sees
+    /// by its fields.
+    #[must_use]
+    pub const fn secret(mut self) -> Attributes {
+        self.secret = true;
         self
     }
 

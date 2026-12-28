@@ -6,9 +6,11 @@
 //! keyboard, and every other shows its window behind theirs.
 
 use input::abi::{KEY_F4, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_TAB};
+use window_protocols::client::ShellTold;
 use window_test::{Heard, Open};
 
-use super::who::quiet_app;
+use super::desktopd::Desktopd;
+use super::who::{app, quiet_app};
 use super::*;
 use crate::clipboard::input::PASTE_WINDOW;
 
@@ -252,4 +254,97 @@ fn a_program_with_many_tokens_loses_its_oldest() {
     assert!(world.works_in(&front));
     world.comes_forward(&back, last);
     assert!(world.works_in(&back));
+}
+
+const DRAW: &str = "org.example.draw";
+const NOTES: &str = "org.example.notes";
+
+/// Draw at work, with another app's window behind its own, and a desktopd.
+fn at_work() -> (World, Desktopd, [Program; 2]) {
+    let mut world = World::one_screen();
+    let desktopd = Desktopd::on(&mut world);
+    let other = world.program_as(app("org.example.other"));
+    let draw = world.program_as(app(DRAW));
+    world.show(&other, SIZE, 1);
+    world.show(&draw, SIZE, 2);
+    desktopd.told(&mut world);
+    (world, desktopd, [draw, other])
+}
+
+/// Whether Notes opens for a press, which desktopd is about to start for
+/// Draw by `press`, and the token that Notes is given.
+fn asked_for_draw(world: &mut World, desktopd: &Desktopd, press: &str) -> (bool, String) {
+    desktopd.shell.open_for(7, "org.example.notes/main", DRAW, press).unwrap();
+    let told = desktopd.told(world);
+    match &told[..] {
+        [ShellTold::OpensFor { token: 7, pressed, activation }] => (*pressed, activation.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn what_an_app_has_opened_by_a_press_in_it_comes_in_front() {
+    let (mut world, desktopd, [draw, _other]) = at_work();
+    let press = world.token_of_a_key(&draw);
+    let (pressed, token) = asked_for_draw(&mut world, &desktopd, &press);
+    assert!(pressed && token != press);
+    let notes = world.program_as(app(NOTES));
+    world.opens_with(&notes, token, 3);
+    assert!(world.works_in(&notes) && !world.works_in(&draw));
+    world.types_into(&notes);
+}
+
+#[test]
+fn what_an_app_has_opened_without_a_fresh_press_of_its_own_opens_behind() {
+    let (mut world, desktopd, [draw, other]) = at_work();
+    let used = world.token_of_a_key(&draw);
+    assert!(asked_for_draw(&mut world, &desktopd, &used).0);
+    let of_nothing = world.ask(&draw, |client| client.token(None).unwrap());
+    // The other app may have been given it by a press in its own window.
+    let of_another = {
+        let answer = world.token_of_a_key(&draw);
+        world.comes_forward(&other, answer);
+        let token = world.token_of_a_key(&other);
+        let answer = world.token_of_a_key(&other);
+        world.comes_forward(&draw, answer);
+        token
+    };
+    world.tap(KEY_LEFTSHIFT);
+    let old = world.ask(&draw, |client| client.input_serial());
+    std::thread::sleep(PASTE_WINDOW + Duration::from_millis(50));
+    let old = world.ask(&draw, move |client| client.token(old).unwrap());
+    let presses = [
+        ("none", String::new()),
+        ("made up", "press".to_owned()),
+        ("of no press", of_nothing),
+        ("used", used),
+        ("of another app", of_another),
+        ("old", old),
+    ];
+    let mut opened = Vec::new();
+    for (index, (what, press)) in presses.into_iter().enumerate() {
+        let (pressed, token) = asked_for_draw(&mut world, &desktopd, &press);
+        assert!(!pressed, "{what}");
+        let notes = world.program_as(app(NOTES));
+        // It names the token it was given, or keeps that to itself.
+        if index % 2 == 0 {
+            world.opens_with(&notes, token, 3);
+        } else {
+            world.show(&notes, SIZE, 3);
+        }
+        assert!(world.works_in(&draw) && !world.works_in(&notes), "{what}");
+        opened.push(notes);
+    }
+}
+
+#[test]
+fn a_program_outside_a_sandbox_brings_nothing_forward_by_the_press_of_an_app() {
+    let (mut world, desktopd, [draw, _other]) = at_work();
+    let press = world.token_of_a_key(&draw);
+    desktopd.shell.open_for(8, "org.example.notes/main", "", &press).unwrap();
+    let told = desktopd.told(&mut world);
+    assert!(
+        matches!(&told[..], [ShellTold::OpensFor { token: 8, pressed: false, .. }]),
+        "{told:?}"
+    );
 }

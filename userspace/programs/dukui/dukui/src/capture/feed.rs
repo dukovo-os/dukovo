@@ -61,7 +61,8 @@ struct Held {
     pointer: Option<(i32, i32)>,
     /// The frames that came last, each with its number from 1 on.
     frames: VecDeque<(u64, Arc<Shot>)>,
-    /// How many frames came.
+    /// How many frames came, with those that were not read: what the next
+    /// changed is told against them.
     count: u64,
     /// The newest that a reader took, and the newest that a preview showed.
     read: u64,
@@ -123,15 +124,13 @@ impl Feed {
         let (mut waiting, mut passed) = (Vec::new(), Vec::new());
         {
             let mut held = self.held();
-            let (mut changed, pointer) = (std::mem::take(&mut held.changed), held.pointer.take());
+            let (changed, pointer) = (std::mem::take(&mut held.changed), held.pointer.take());
+            held.count += 1;
             let sound = is_sound(&frame);
             match held.memory.clone().filter(|_| sound && held.ended.is_none()) {
                 Some(memory) => {
-                    if changed.len() > AREAS_MOST {
-                        changed.clear();
-                    }
+                    let changed = Some(changed).filter(|changed| changed.len() <= AREAS_MOST);
                     let link = Arc::clone(&self.link);
-                    held.count += 1;
                     let number = held.count;
                     let shot = Shot { frame, memory, changed, pointer, link };
                     held.frames.push_back((number, Arc::new(shot)));
@@ -208,7 +207,8 @@ impl Feed {
 fn is_sound(frame: &Frame) -> bool {
     let (width, height) = frame.size;
     let sides = 1..=SIDE_MOST;
-    sides.contains(&width) && sides.contains(&height) && frame.stride >= width * 4
+    let rows = width.saturating_mul(4)..=SIDE_MOST * 4;
+    sides.contains(&width) && sides.contains(&height) && rows.contains(&frame.stride)
 }
 
 /// The frames of a [`CaptureStream`](super::CaptureStream), for one reader.
@@ -291,8 +291,9 @@ impl fmt::Debug for CaptureFrames {
 struct Shot {
     frame: Frame,
     memory: SharedMemory,
-    /// Empty where all of it changed.
-    changed: Vec<CaptureArea>,
+    /// Empty where only the pointer moved, and none where more areas changed
+    /// than are kept.
+    changed: Option<Vec<CaptureArea>>,
     pointer: Option<(i32, i32)>,
     link: Arc<dyn Link>,
 }
@@ -307,8 +308,9 @@ impl Drop for Shot {
 /// sRGB.
 ///
 /// The window server draws into it again once it is dropped, and an app has
-/// two at the most: read it and let it go. It stays as it is also after its
-/// stream was dropped or has ended.
+/// two at the most: read it and let it go. An app that keeps one is given no
+/// newer one, so what is to stay goes into an [`image`](CaptureFrame::image).
+/// The frame stays as it is also after its stream was dropped or has ended.
 pub struct CaptureFrame {
     shot: Arc<Shot>,
     /// Whether the reader did not have the frame before.
@@ -330,14 +332,15 @@ impl CaptureFrame {
         Duration::from_nanos(self.shot.frame.time_ns)
     }
 
-    /// What changed since the frame that its reader had before.
+    /// What changed since the frame that its reader had before: nothing where
+    /// only the [`pointer`](CaptureFrame::pointer) moved beside it.
     #[must_use]
     pub fn changed(&self) -> Vec<CaptureArea> {
-        if self.whole || self.shot.changed.is_empty() {
+        let told = self.shot.changed.as_ref().filter(|_| !self.whole);
+        told.cloned().unwrap_or_else(|| {
             let (width, height) = self.size();
-            return vec![CaptureArea { x: 0, y: 0, width, height }];
-        }
-        self.shot.changed.clone()
+            vec![CaptureArea { x: 0, y: 0, width, height }]
+        })
     }
 
     /// Where the pointer is in it, in its pixels, for a request with

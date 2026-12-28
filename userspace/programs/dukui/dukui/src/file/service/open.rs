@@ -22,13 +22,7 @@ pub(crate) struct OpenLink(Arc<Mutex<Link>>);
 enum Link {
     #[default]
     Awaited,
-    There(
-        #[cfg_attr(
-            any(target_os = "linux", target_os = "radix"),
-            expect(dead_code, reason = "it is held to be dropped")
-        )]
-        Closer,
-    ),
+    There(Closer),
     /// Nobody waits any more.
     Closed,
 }
@@ -61,5 +55,19 @@ impl OpenLink {
         }
         *link = Link::There(closer);
         true
+    }
+
+    /// Has the question stay open from now on, whoever waits, since it was
+    /// answered with something that lasts: what closes it, none if nobody
+    /// waits for the answer any more.
+    pub(crate) fn lasts(&self) -> Option<Closer> {
+        let mut link = locked(&self.0);
+        if !matches!(*link, Link::There(_)) {
+            return None;
+        }
+        match std::mem::take(&mut *link) {
+            Link::There(closer) => Some(closer),
+            Link::Awaited | Link::Closed => None,
+        }
     }
 }

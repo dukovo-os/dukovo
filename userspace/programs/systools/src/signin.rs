@@ -1200,6 +1200,8 @@ pub struct InScreen<'a> {
     pub null: BorrowedFd<'a>,
     /// The slot of the domain it runs in, if there is one.
     pub domain: Option<u32>,
+    /// Whether it may make domains below that one.
+    pub divides: bool,
     /// Its path and its arguments.
     pub command: &'a [&'a str],
     /// Whom it is started for: it is told of a client, and of nobody else.
@@ -1222,7 +1224,7 @@ pub fn start_in_screen(
     groups: &[u32],
     runs: &InScreen<'_>,
 ) -> Result<u64, String> {
-    let InScreen { number, null, domain, command, whom, folder } = *runs;
+    let InScreen { number, null, domain, divides, command, whom, folder } = *runs;
     let (path, arguments) = command.split_first().ok_or("there is no command to start")?;
     // It is run by its file name, as a shell runs a command.
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -1231,7 +1233,7 @@ pub fn start_in_screen(
     let mut env = screen_environment(user, number);
     env.extend((whom == StartedFor::Client).then(|| STARTED_FOR_CLIENT.to_owned()));
     let command = (*path, &*args, Some(folder));
-    in_screen(names, user, groups, (number, env), domain, command, &standard(null))
+    in_screen(names, user, groups, (number, env), (domain, divides), command, &standard(null))
 }
 
 /// `null` as a program's 0, 1 and 2.
@@ -1276,7 +1278,8 @@ pub fn run_in_screen(
     let descriptors = [input, output, error, (says, RUN_SAYS)];
     // `login --run` enters the command's folder itself.
     let place = (number, screen_environment(user, number));
-    in_screen(names, user, groups, place, domain, (FIRST_PROGRAM, &args, None), &descriptors)
+    let command = (FIRST_PROGRAM, &*args, None);
+    in_screen(names, user, groups, place, (domain, true), command, &descriptors)
 }
 
 /// Starts `command`, a path of the system's, the program's arguments, its
@@ -1288,7 +1291,7 @@ fn in_screen(
     user: &User,
     groups: &[u32],
     (number, env): (u64, Vec<String>),
-    domain: Option<u32>,
+    (domain, divides): (Option<u32>, bool),
     (path, args, folder): (&str, &[&[u8]], Option<&str>),
     descriptors: &[(BorrowedFd<'_>, u32)],
 ) -> Result<u64, String> {
@@ -1303,7 +1306,7 @@ fn in_screen(
         jit: true,
         shares: None,
         domain,
-        divides: true,
+        divides,
         login: Login::Join(number),
     };
     let folder = folder.map(str::to_owned);

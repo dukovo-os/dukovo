@@ -69,6 +69,12 @@ fn notes() -> App {
         "required": ["document"], "additionalProperties": false,
         "$defs": {"document-id": {"type": "string"}},
     });
+    // Two that no client is offered: one takes what only the person gives.
+    let locks = json!({"passphrase": {"not": {}}});
+    let mut lock = action("note.lock", "command", "change", &locks);
+    lock["scriptable"] = false.into();
+    let mut shred = action("note.shred", "command", "change", &json!({}));
+    shred["scriptable"] = false.into();
     let mut summarize = action("note.summarize", "prompt", "read", &note());
     summarize["input_schema"]["required"] = json!(["note"]);
     app(
@@ -84,6 +90,8 @@ fn notes() -> App {
             export,
             select,
             source,
+            lock,
+            shred,
             summarize,
         ],
     )
@@ -399,6 +407,27 @@ fn a_call_takes_a_tools_name_or_an_id_until_the_client_has_listed_the_tool() {
         client.refused("call", call),
         "This action has its own tool, `notes_note_set_pinned`; call that."
     );
+}
+
+#[test]
+fn a_command_that_takes_a_secret_is_listed_nowhere_and_told_to_be_the_persons() {
+    let mut client = Client::new("secret");
+    let persons = Told::OnlyThePerson.to_string();
+    for given in [json!({}), json!({"passphrase": "hunter2"})] {
+        let call = json!({"app": "notes", "action": "note.lock", "arguments": given});
+        assert_eq!(client.refused("call", call), persons);
+    }
+    let none = Told::NoSuchAction.to_string();
+    for (app, action) in [("notes", "note.shred"), ("notes", "note.none"), ("other", "note.lock")] {
+        assert_eq!(client.refused("call", json!({"app": app, "action": action})), none);
+    }
+    let list = client.answered("tools/list", json!({}));
+    let names = names(&list["result"], "tools");
+    assert!(!names.iter().any(|name| name.contains("lock") || name.contains("shred")), "{names:?}");
+    client.ask("tools/call", json!({"name": "apps", "arguments": {"app": "notes"}}));
+    let offered = client.line();
+    let text = offered["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("note.set-pinned") && !text.contains("note.lock"), "{text}");
 }
 
 #[test]

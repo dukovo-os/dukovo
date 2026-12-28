@@ -75,6 +75,78 @@ the state with a catch-all arm, for states that a later release adds.
 A person can take a permission back while your app uses it. The state is `Denied` then,
 so stop what you were doing when `SystemEvent::Permission` tells of it.
 
+## An administrator's work
+
+A program that comes with Dukovo can have the system change something for everyone
+here. It says what, as a plan, and Dukovo asks the person on a screen of its own.
+The question is made of the plan, so it cannot say one thing and do another, and the
+program never learns the password.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/system/administrator.rs:AdministratorPlan}}
+```
+
+- `AdministratorPlan::setting(key, value)` sets one of the settings that authd(8) lists, and
+  `and_setting` up to three more by the same yes. `AdministratorPlan::service(name, act)`
+  starts or stops a service.
+- `cx.as_administrator(plan, make)` asks, and sends the command that `make` builds once the
+  work is done. Call it from the command of a button: the question opens once for each
+  press, and within a second of it. A timer and a web page have nobody asked.
+- Name `uses::SYSTEM_ELEVATE` in the command's `uses`. When an AI client calls the command,
+  the person is asked about the call each time, and Dukovo's question names the client.
+- `NotAdministered` says why nothing changed, and `why.reason()` is the sentence for the
+  person.
+
+| Answer | What it says |
+| --- | --- |
+| `Ok(())` | They said yes, and all of it is done |
+| `Canceled` | They said no, or did not answer |
+| `NotNow` | Nobody was asked: there was no press, or another question is open |
+| `PersonOnly` | An AI client called for it, and only the person can have it done |
+| `NotAdministrator` | The person is none, and was not asked |
+| `NotAllowed` | The program may not ask. The log says why |
+| `Gone` | The system went before it answered |
+| `Failed(why)`, `Partly(why)` | They said yes, and nothing or only the first part changed |
+
+The work goes on when the window closes. `cx.administrators_work` finds it again, for ten
+minutes after its end:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/system/administrator.rs:AdministratorsWork}}
+```
+
+Which programs may ask is written in the sealed image, in their launcher
+(launchers(5)). An app that you publish cannot: it hears `NotAllowed`.
+
+In a test, `app.administrator_question()` is the plan with the client's name, if one asked, and
+`app.answer_plan(..)` answers it. `app.set_administrators_work(..)` is what a window finds.
+
+### One yes for a page
+
+A page of Settings that changes several things for everyone opens locked, and one question
+unlocks it:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/system/administrator.rs:UnlockedPage}}
+```
+
+- `cx.unlock_page(page, make)` asks for the page that is so called in the sealed image, in
+  _/system/resources/settings/leases/PAGE.toml_: its name, and the settings it may change. The
+  question names them all.
+- From then on `cx.as_administrator` does what the person changes in that window without a
+  question. Call it as before. What an AI client calls, and what is not on the page's list, is
+  asked about as ever.
+- Mark the command that unlocks the page `not_scriptable`: no page is unlocked for an AI
+  client.
+- Keep the `UnlockedPage` with what you keep of the page. Dropping it locks the page, so drop
+  it as the person leaves. The system locks the page five minutes after the last change, as the
+  session locks and as the window closes. `page.locked()` waits for that.
+- `NotAllowed` also stands for a program that a terminal or another app started. Show the page
+  as if it were unlocked: each change has its question.
+
+In a test, the question is `AdministratorQuestion::Page`, `app.answer_page(..)` answers it, and
+`app.lock_page()` locks the page as the system does.
+
 ## What a command uses
 
 Name the permission in the command's `uses`, as `Share` does. A command that
@@ -90,11 +162,11 @@ changes their mind. It takes the name of another page too, as Settings lists
 it, and `cx.open_manual` opens a page of the manual:
 
 ```rust
-cx.open_settings("apps/documents");
+cx.open_settings("date-and-time");
 cx.open_manual("service.toml(5)");
 ```
 
-The system opens the page, as it opens a link, so your app needs no right to
+A page of the manual opens in a terminal. The system opens either, as it opens a link, so your app needs no right to
 start a program. Where nothing opens it, the window says so. In a chain that a
 client or a web page began, no page opens. In a test, `opened_settings()` and
 `opened_links()` tell what was asked for.

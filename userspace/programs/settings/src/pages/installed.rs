@@ -1,0 +1,601 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Installed apps: each app of the person's, what it adds to the system, and
+//! its own settings (ADR 1273).
+//!
+//! An app draws nothing here. Its pages are lists of rows in its signed
+//! manifest, which bundled(8) reads out, and the rows are drawn as this
+//! window's own are: under the app's name and icon, below "Installed apps",
+//! so that no page of an app's can be taken for one of the system's. One
+//! that is called as a page of the system has the app's name for its title.
+//!
+//! What a setting is, bundled says too, and it writes what the person
+//! chooses into the app's file (ADR 1273). A change shows at once and is
+//! written after those before it; while one is written, the next of the same
+//! setting waits and only the last goes on. The app changes its settings as
+//! well, so bundled is asked again every few seconds while a page shows.
+
+mod asks;
+mod drawn;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use dukui::prelude::*;
+use dukui::subscription::{at, every};
+use dukui::{Attributes, SetsValue};
+use launchers::Launcher;
+use launchers::adds::Adds;
+use manifest::bundle::settings::value::SettingValue;
+use manifest::bundle::settings::{SettingsPage, SettingsRow};
+
+use super::{Group, PAGES, Page};
+use crate::rows::{Leaves, Row, note, own_that_leaves};
+use crate::store::Store;
+use asks::Asked;
+pub(crate) use asks::all;
+use drawn::counted;
+
+/// The page's ID, by which a search leads to an app's.
+pub(crate) const ID: &str = "installed-apps";
+
+pub(super) const PAGE: Page = Page {
+    id: ID,
+    group: Group::Apps,
+    title: || t!("installed-apps"),
+    words: || t!("installed-apps-words"),
+    rows,
+    ..Page::PLAIN
+};
+
+fn rows() -> Vec<Row> {
+    vec![
+        note(t!("installed-note")),
+        own_that_leaves(ID, [], Installed::new).words(t!("installed-apps")),
+    ]
+}
+
+/// How often bundled is asked again while an app's settings show.
+const OFTEN: Duration = Duration::from_secs(3);
+
+/// How long a person has stopped typing before a text is written.
+const QUIET: Duration = Duration::from_millis(600);
+
+/// The most apps whose own pictures are asked for: the rest have the plain
+/// one, for each is a megabyte at the most to be read and drawn.
+const PICTURES_MOST: usize = 128;
+
+/// A setting of the app that shows: its model and its key.
+type Place = (String, String);
+
+/// The apps' own pictures, by their IDs, and none for one that has none. Two
+/// answers are never taken for the same.
+#[derive(Clone, Debug)]
+struct Pictures(Vec<(String, Option<Image>)>);
+
+impl PartialEq for Pictures {
+    fn eq(&self, _: &Pictures) -> bool {
+        false
+    }
+}
+
+/// The change that is being written. The thread that writes holds it
+/// meanwhile, so that whoever writes the next waits for it, and takes over one
+/// that was not begun.
+type Doing = Arc<Mutex<Option<(Place, SettingValue)>>>;
+
+/// What is done on the page.
+#[derive(Clone, Debug, PartialEq)]
+enum InstalledCommand {
+    /// The settings of the window changed: a search may lead somewhere.
+    Look,
+    /// Goes to the list of the apps.
+    List,
+    /// Goes to the app of this ID.
+    Open(String),
+    /// Goes to a page of the app that shows.
+    Page(String),
+    /// bundled said what the app is, or not, after this many changes.
+    Heard(u64, Box<Result<Adds, String>>),
+    /// It is time to ask it again.
+    Again,
+    /// The pictures of these apps, or none of one that has none.
+    Pictures(Pictures),
+    /// A setting is to be this.
+    Set(Place, SettingValue),
+    /// A number with so many decimal places is to be this, counted in the
+    /// last of them.
+    Count(Place, u8, i64),
+    /// The person types this into a setting.
+    Typed(Place, String),
+    /// They stopped typing.
+    Rests,
+    /// A setting was written, or not, and why.
+    Wrote(Result<(), String>),
+    /// Opens the app that shows.
+    Start,
+    /// Why the app did not start.
+    Started(Result<(), String>),
+}
+
+impl Commands for InstalledCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            InstalledCommand::Look => "installed.look",
+            InstalledCommand::List => "installed.list",
+            InstalledCommand::Open(_) => "installed.open",
+            InstalledCommand::Page(_) => "installed.page",
+            InstalledCommand::Heard(..) => "installed.heard",
+            InstalledCommand::Again => "installed.again",
+            InstalledCommand::Pictures(_) => "installed.pictures",
+            InstalledCommand::Set(..) => "installed.set",
+            InstalledCommand::Count(..) => "installed.count",
+            InstalledCommand::Typed(..) => "installed.typed",
+            InstalledCommand::Rests => "installed.rests",
+            InstalledCommand::Wrote(_) => "installed.wrote",
+            InstalledCommand::Start => "installed.start",
+            InstalledCommand::Started(_) => "installed.started",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            InstalledCommand::List
+            | InstalledCommand::Open(_)
+            | InstalledCommand::Page(_)
+            | InstalledCommand::Set(..)
+            | InstalledCommand::Count(..)
+            | InstalledCommand::Typed(..)
+            | InstalledCommand::Start => Attributes::new(),
+            _ => Attributes::new().internal(),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(match self {
+            InstalledCommand::List => t!("installed-apps"),
+            // The setting's name stands beside its control.
+            InstalledCommand::Set(..)
+            | InstalledCommand::Count(..)
+            | InstalledCommand::Typed(..) => Text::verbatim(""),
+            InstalledCommand::Start => t!("installed-open-app"),
+            _ => return None,
+        })
+    }
+}
+
+impl SetsValue<bool> for InstalledCommand {
+    fn with_value(self, on: bool) -> InstalledCommand {
+        match self {
+            InstalledCommand::Set(place, _) => {
+                InstalledCommand::Set(place, SettingValue::Switch(on))
+            }
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<f64> for InstalledCommand {
+    fn with_value(self, number: f64) -> InstalledCommand {
+        match self {
+            InstalledCommand::Count(place, decimals, _) => {
+                InstalledCommand::Count(place, decimals, counted(number, decimals))
+            }
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<String> for InstalledCommand {
+    fn with_value(self, text: String) -> InstalledCommand {
+        match self {
+            InstalledCommand::Set(place, _) => {
+                InstalledCommand::Set(place, SettingValue::Choice(text))
+            }
+            InstalledCommand::Typed(place, _) => InstalledCommand::Typed(place, text),
+            other => other,
+        }
+    }
+}
+
+/// Where the person is on the page.
+#[derive(Clone, Debug, PartialEq)]
+enum At {
+    List,
+    App(String),
+    /// A page of an app's: the app's ID and the page's.
+    Page(String, String),
+}
+
+/// What the person types and has not stopped to.
+#[derive(Clone, Debug, PartialEq)]
+struct Typing {
+    place: Place,
+    text: String,
+    until: DateTime,
+}
+
+struct Installed {
+    store: Shared<Store>,
+    asked: Asked,
+    at: At,
+    /// The app that shows, as bundled said last, with its values.
+    app: Option<Adds>,
+    /// What the person changed and is not written yet, which shows already.
+    changed: BTreeMap<Place, SettingValue>,
+    /// Whether a change is being written, and which.
+    writing: bool,
+    doing: Doing,
+    typing: Option<Typing>,
+    /// How many changes were made and written: what bundled said before the
+    /// last one is out of date.
+    changes: u64,
+    why: Option<Text>,
+    /// The apps' own pictures, by their IDs, as far as they were asked for.
+    pictures: HashMap<String, Option<Image>>,
+    /// The row that the keyboard goes to once the page shows.
+    row: Option<String>,
+    /// How often something was pointed at when this looked last: a search
+    /// leads somewhere once.
+    led: u64,
+}
+
+/// `name` as two titles are compared: in whatever case, with one space
+/// between its words.
+fn plain(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// What the page `page` of the app called `app` shows as its title: the app's
+/// name for one that is called as a page or a group of this window's own.
+pub(crate) fn title_of(page: &SettingsPage, app: &str) -> String {
+    let title = plain(&page.title.0);
+    let pages = PAGES.iter().map(|page| (page.title)());
+    let mut ours = pages.chain(Group::ALL.map(Group::title)).chain([t!("settings")]);
+    let taken = ours.any(|name| plain(&name.in_english()) == title);
+    if taken { app.to_owned() } else { page.title.0.clone() }
+}
+
+/// The languages that the person reads, the first before the others.
+pub(crate) fn languages() -> Vec<String> {
+    vec![dukui::system::locale().to_string()]
+}
+
+/// The pages of `adds` as the person reads them.
+pub(crate) fn pages_of(adds: &Adds) -> Vec<SettingsPage> {
+    let languages = languages();
+    adds.pages(&languages.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// The ID of the app that the launcher `launcher` is one of.
+fn app_id(launcher: &Launcher) -> &str {
+    launcher.id.split_once('/').map_or(&*launcher.id, |(app, _)| app)
+}
+
+fn held(doing: &Doing) -> MutexGuard<'_, Option<(Place, SettingValue)>> {
+    doing.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Writes the change `doing` of the app `id`, if nobody has yet.
+fn does(asked: &Asked, id: &str, doing: &Doing) -> Result<(), String> {
+    let mut doing = held(doing);
+    doing.take().map_or(Ok(()), |(place, value)| asked.set(id, &place, &value))
+}
+
+impl Installed {
+    fn new(store: Shared<Store>) -> Installed {
+        let asked = Asked::of(&store.get());
+        Installed {
+            store,
+            asked,
+            at: At::List,
+            app: None,
+            changed: BTreeMap::new(),
+            writing: false,
+            doing: Doing::default(),
+            typing: None,
+            changes: 0,
+            why: None,
+            pictures: HashMap::new(),
+            row: None,
+            led: 0,
+        }
+    }
+
+    /// The ID of the app that shows, if one does.
+    fn open(&self) -> Option<&str> {
+        match &self.at {
+            At::List => None,
+            At::App(id) | At::Page(id, _) => Some(id),
+        }
+    }
+
+    /// Goes to `at`, and asks what the app there is.
+    fn go(&mut self, to: At, cx: &mut Cx<Installed>) {
+        self.rests(cx);
+        self.row = None;
+        let other = match &to {
+            At::List => true,
+            At::App(id) | At::Page(id, _) => self.open() != Some(id),
+        };
+        if other {
+            (self.app, self.why) = (None, None);
+        }
+        self.at = to;
+        self.ask(cx);
+    }
+
+    /// Asks bundled what the app that shows is.
+    fn ask(&self, cx: &mut Cx<Installed>) {
+        let Some(id) = self.open().map(str::to_owned) else { return };
+        let (asked, changes) = (self.asked.clone(), self.changes);
+        cx.spawn_blocking(
+            move || Box::new(asked.app(&id)),
+            move |heard| InstalledCommand::Heard(changes, heard),
+        );
+    }
+
+    /// What the setting at `place`, a row `row`, is as it shows.
+    fn value(&self, place: &Place, row: &SettingsRow) -> Option<SettingValue> {
+        let stored = || {
+            let its = self.app.as_ref()?.values.get(&place.0)?.get(&place.1)?;
+            Some(its.clone())
+        };
+        self.changed.get(place).cloned().or_else(stored).or_else(|| row.default_value())
+    }
+
+    /// The row of the setting at `place`.
+    fn row_of(&self, place: &Place) -> Option<&SettingsRow> {
+        let pages = self.app.as_ref()?.entries.settings.iter();
+        let mut rows = pages.filter(|page| page.model == place.0).flat_map(|page| &page.rows);
+        rows.find(|row| row.is_stored() && *row.id() == place.1)
+    }
+
+    /// Has the setting at `place` be `value`, if its row takes it.
+    fn set(&mut self, place: Place, value: SettingValue, cx: &mut Cx<Installed>) {
+        let Some(row) = self.row_of(&place) else { return };
+        if row.takes(&value).is_err() || self.value(&place, row).as_ref() == Some(&value) {
+            return;
+        }
+        self.changed.insert(place, value);
+        self.changes += 1;
+        self.why = None;
+        self.write(cx);
+    }
+
+    /// Writes the next change, if none is being written.
+    fn write(&mut self, cx: &mut Cx<Installed>) {
+        let Some(id) = self.open().map(str::to_owned) else { return };
+        if self.writing {
+            return;
+        }
+        let Some((place, value)) = self.changed.iter().next() else { return };
+        let (asked, place, value) = (self.asked.clone(), place.clone(), value.clone());
+        // It shows by what is kept of it until bundled says it again.
+        self.changed.remove(&place);
+        self.keep(&place, &value);
+        self.writing = true;
+        *held(&self.doing) = Some((place, value));
+        let doing = Arc::clone(&self.doing);
+        cx.spawn_blocking(move || does(&asked, &id, &doing), InstalledCommand::Wrote);
+    }
+
+    /// Takes `value` for what bundled said of the setting at `place`.
+    fn keep(&mut self, place: &Place, value: &SettingValue) {
+        if let Some(app) = &mut self.app {
+            let its = app.values.entry(place.0.clone()).or_default();
+            its.insert(place.1.clone(), value.clone());
+        }
+    }
+
+    /// The person stopped typing, or goes on elsewhere: the text is written.
+    fn rests(&mut self, cx: &mut Cx<Installed>) {
+        if let Some(Typing { place, text, .. }) = self.typing.take() {
+            self.set(place, SettingValue::Text(text), cx);
+        }
+    }
+
+    /// Writes what is still to be written, on a thread that outlives the
+    /// page.
+    fn flush(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        let id = self.open()?.to_owned();
+        if let Some(Typing { place, text, .. }) = self.typing.take() {
+            let text = SettingValue::Text(text);
+            if self.row_of(&place).is_some_and(|row| row.takes(&text).is_ok()) {
+                self.keep(&place, &text);
+                self.changed.insert(place, text);
+            }
+        }
+        let changed = std::mem::take(&mut self.changed);
+        if changed.is_empty() && !std::mem::take(&mut self.writing) {
+            return None;
+        }
+        let (asked, doing) = (self.asked.clone(), Arc::clone(&self.doing));
+        Some(std::thread::spawn(move || {
+            let fails = |why| eprintln!("settings: a setting of {id} is not saved: {why}");
+            does(&asked, &id, &doing).unwrap_or_else(fails);
+            for (place, value) in changed {
+                asked.set(&id, &place, &value).unwrap_or_else(fails);
+            }
+        }))
+    }
+
+    /// Asks for the pictures of the apps that have none yet.
+    fn look(&mut self, cx: &mut Cx<Installed>) {
+        let store = self.store.get();
+        let mut asks = Vec::new();
+        for launcher in store.bundles().iter().filter(|launcher| launcher.listed) {
+            let id = app_id(launcher);
+            if self.pictures.len() < PICTURES_MOST && !self.pictures.contains_key(id) {
+                self.pictures.insert(id.to_owned(), None);
+                asks.push((id.to_owned(), launcher.id.clone(), launcher.icon.clone()));
+            }
+        }
+        drop(store);
+        if !asks.is_empty() {
+            let asked = self.asked.clone();
+            cx.spawn_blocking(move || Pictures(asked.pictures(asks)), InstalledCommand::Pictures);
+        }
+    }
+
+    /// Has the keyboard go to the row that was asked for, once it shows.
+    fn go_to_row(&mut self, cx: &mut Cx<Installed>) {
+        let (Some(app), At::Page(_, page)) = (&self.app, &self.at) else { return };
+        let Some(row) = self.row.take() else { return };
+        let mut pages = app.entries.settings.iter().filter(|its| its.id == *page);
+        if pages.any(|page| page.rows.iter().any(|its| *its.id() == row)) {
+            cx.scroll_into_sight(drawn::RowOf(row.clone()));
+            cx.focus(drawn::RowOf(row));
+        }
+    }
+
+    /// Goes where a search or the command line leads: `APP`, `APP/PAGE`, or
+    /// `APP/PAGE/ROW`, whose control the keyboard goes to.
+    fn lead(&mut self, cx: &mut Cx<Installed>) {
+        let store = self.store.get();
+        let (to, led) = (store.show().map(str::to_owned), store.pointed());
+        drop(store);
+        if led == self.led {
+            return;
+        }
+        self.led = led;
+        let Some(to) = to else { return };
+        let mut parts = to.splitn(3, '/');
+        let id = parts.next().unwrap_or_default().to_owned();
+        if manifest::bundle::check_full_id(&id).is_err() {
+            return;
+        }
+        let page = parts.next().map(str::to_owned);
+        self.go(page.map_or_else(|| At::App(id.clone()), |page| At::Page(id.clone(), page)), cx);
+        self.row = parts.next().map(str::to_owned);
+        self.go_to_row(cx);
+    }
+}
+
+impl Component for Installed {
+    type Command = InstalledCommand;
+
+    fn start(&self, cx: &mut Cx<Installed>) {
+        cx.run_next(InstalledCommand::Look);
+    }
+
+    fn view(&self) -> Element<InstalledCommand> {
+        self.drawn()
+    }
+
+    fn command_state(&self, command: &InstalledCommand) -> CommandState {
+        let fixed = self.app.as_ref().and_then(|app| app.fixed.as_ref());
+        let changes = matches!(
+            command,
+            InstalledCommand::Set(..) | InstalledCommand::Count(..) | InstalledCommand::Typed(..)
+        );
+        if changes && fixed.is_some() {
+            CommandState::unavailable(t!("installed-fixed"))
+        } else {
+            CommandState::available()
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<InstalledCommand> {
+        let asks = self.open().is_some();
+        subscriptions![
+            changes(&self.store, InstalledCommand::Look),
+            asks.then(|| every(OFTEN, |_| InstalledCommand::Again)),
+            self.typing.as_ref().map(|typing| at(typing.until, |_| InstalledCommand::Rests)),
+        ]
+    }
+
+    fn run(&mut self, command: InstalledCommand, cx: &mut Cx<Installed>) {
+        match command {
+            InstalledCommand::Look => {
+                self.look(cx);
+                self.lead(cx);
+            }
+            InstalledCommand::Pictures(Pictures(its)) => self.pictures.extend(its),
+            InstalledCommand::List => self.go(At::List, cx),
+            InstalledCommand::Open(id) => {
+                let name = self.name_of(&id);
+                self.go(At::App(id), cx);
+                cx.announce(Text::data(&name));
+            }
+            InstalledCommand::Page(page) => {
+                if let Some(id) = self.open().map(str::to_owned) {
+                    self.go(At::Page(id, page), cx);
+                }
+            }
+            InstalledCommand::Heard(changes, heard) => {
+                // One that was asked before a change says what was before it.
+                if changes != self.changes || self.writing {
+                    return;
+                }
+                match *heard {
+                    Ok(app) if Some(&*app.id) == self.open() => {
+                        self.app = Some(app);
+                        self.go_to_row(cx);
+                    }
+                    Ok(_) => {}
+                    Err(why) => self.why = Some(t!("installed-unread", why = Text::data(&why))),
+                }
+            }
+            InstalledCommand::Again => self.ask(cx),
+            InstalledCommand::Set(place, value) => self.set(place, value, cx),
+            InstalledCommand::Count(place, _, number) => {
+                self.set(place, SettingValue::Number(number), cx);
+            }
+            InstalledCommand::Typed(place, text) => {
+                let Some(SettingsRow::Text { max, .. }) = self.row_of(&place) else { return };
+                // A line that was pasted may be longer, or have a tab.
+                let text = text.chars().filter(|c| !c.is_control()).take(*max as usize).collect();
+                if self.typing.as_ref().is_some_and(|typing| typing.place != place) {
+                    self.rests(cx);
+                }
+                self.changes += 1;
+                self.typing = Some(Typing { place, text, until: cx.now().plus(QUIET) });
+            }
+            InstalledCommand::Rests => self.rests(cx),
+            InstalledCommand::Wrote(done) => {
+                self.writing = false;
+                self.changes += 1;
+                if let Err(why) = done {
+                    self.why = Some(t!("not-saved", why = Text::data(&why)));
+                    cx.announce(t!("not-saved", why = Text::data(&why)));
+                }
+                if self.changed.is_empty() {
+                    self.ask(cx);
+                } else {
+                    self.write(cx);
+                }
+            }
+            InstalledCommand::Start => {
+                if let Some(id) = self.open().map(str::to_owned) {
+                    let asked = self.asked.clone();
+                    cx.spawn_blocking(move || asked.start(&id), InstalledCommand::Started);
+                }
+            }
+            InstalledCommand::Started(done) => {
+                if let Err(why) = done {
+                    self.why = Some(t!("installed-not-started", why = Text::data(&why)));
+                }
+            }
+        }
+    }
+}
+
+impl Leaves for Installed {
+    fn leaves(&mut self) {
+        // The thread ends by itself.
+        drop(self.flush());
+    }
+}
+
+impl Drop for Installed {
+    /// Writes what is still on its way, as the window is closed right after a
+    /// change.
+    fn drop(&mut self) {
+        if let Some(thread) = self.flush() {
+            let _ = thread.join();
+        }
+    }
+}

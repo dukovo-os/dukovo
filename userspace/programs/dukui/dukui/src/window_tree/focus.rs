@@ -28,6 +28,7 @@
 //! disabled is no stop.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::reconcile::{Retained, coming_serial};
 #[cfg(any(test, feature = "shell"))]
@@ -427,6 +428,20 @@ impl WindowTree {
             }
         });
         marked
+    }
+
+    /// The page of Help that a part of the window names: the innermost one
+    /// around the focus, else the first that shows.
+    pub(crate) fn help_page(&self) -> Option<Rc<str>> {
+        let focused = self.focus().unwrap_or_default();
+        let around = (0..=focused.len()).rev().filter_map(|depth| self.retained(&focused[..depth]));
+        around.filter_map(|node| node.modifiers.help.clone()).next().or_else(|| {
+            let mut first = None;
+            walk(self.root.as_ref()?, &mut Vec::new(), &mut |node, _| {
+                first = first.take().or_else(|| node.modifiers.help.clone());
+            });
+            first
+        })
     }
 
     /// Notes that the focus is at `path`, and which nodes are on the way.

@@ -12,8 +12,10 @@
 //! **Which keys.** [`Chord::refusal`] refuses what is typed with and
 //! what windowd or the desktop keeps (the desktop's table of keys as the
 //! person has it, the secure key, the screen reader's), and a key another
-//! app holds is refused too. Each is answered `refused` at once, and
-//! nothing is kept of it.
+//! app holds is not had either. What is typed with is answered `refused`
+//! at once, and nothing is kept of it. For a key the desktop keeps or
+//! another has, the card asks the person for another, and the app hears
+//! nothing until they answer.
 //!
 //! **Whose.** The person's answers are kept for a bundle's ID, which
 //! the runner of its sandbox vouched for when the app connected
@@ -163,6 +165,9 @@ enum Step {
     Ask,
     /// The person is asked to press the key they want.
     Press,
+    /// The key that was wanted cannot be had: the person is asked to press
+    /// another.
+    Instead,
 }
 
 /// What a button of the card does.
@@ -196,6 +201,8 @@ impl Step {
         match self {
             Step::Ask => &[Choice::Allow, Choice::ChangeKey, Choice::Refuse],
             Step::Press => &[Choice::Back, Choice::Refuse],
+            // There is no key to go back to.
+            Step::Instead => &[Choice::Refuse],
         }
     }
 }
@@ -242,6 +249,11 @@ impl Asked {
                     Part::Quiet(Words::new().say("Escape goes back.")),
                 ]
             }
+            Step::Instead => {
+                let asks = Words::new().name(&self.app);
+                let wants = " wants a shortcut that works in every window, for “";
+                vec![Part::Sentence(asks.say(wants).name(&self.label).say("”."))]
+            }
         };
         parts.extend(
             self.note
@@ -255,7 +267,7 @@ impl Asked {
             parts,
             buttons: choices.iter().map(|choice| choice.button()).collect(),
             default: choices.len() - 1,
-            takes_key: self.step == Step::Press,
+            takes_key: self.step != Step::Ask,
         }
     }
 }
@@ -541,9 +553,16 @@ impl Shortcuts {
             }
             Chosen::Nothing => {}
         }
-        if let Some(reason) = self.why_not(bundle, command, proposed.chord) {
-            return self.refuse(id, command, reason);
-        }
+        // A key that the desktop keeps or that another has is for the person
+        // to give another in place of. One that types is the app's mistake.
+        let why = self.why_not(bundle, command, proposed.chord);
+        let (step, note) = match why {
+            None => (Step::Ask, None),
+            Some(reason @ (Reason::Kept | Reason::Taken)) => {
+                (Step::Instead, Some(note(reason, &proposed.written)))
+            }
+            Some(reason) => return self.refuse(id, command, reason),
+        };
         // An app's cards wait no deeper than the commands it may propose
         // for, however many objects it binds: more is refused as the
         // person's refusal, the one reason that says nothing of the key,
@@ -563,8 +582,8 @@ impl Shortcuts {
             label: label.to_owned(),
             proposed: proposed.written.clone(),
             key: proposed,
-            step: Step::Ask,
-            note: None,
+            step,
+            note,
         });
     }
 
@@ -762,7 +781,7 @@ impl Shortcuts {
                     // Another app was given the key while the card waited.
                     // The next card asks for another.
                     let note = Some(note(reason, &asked.key.written));
-                    let (step, place) = (Step::Press, Place::Next);
+                    let (step, place) = (Step::Instead, Place::Next);
                     let (card, shown) = (None, false);
                     self.asking.push(Asked { card, shown, place, step, note, ..asked });
                 } else {
@@ -810,7 +829,9 @@ impl Shortcuts {
         };
         let bare = !(held.ctrl || held.alt || held.shift || held.logo);
         if code == KEY_ESC && bare {
-            self.go(dress, cards, at, Step::Ask, None);
+            if self.asking[at].step == Step::Press {
+                self.go(dress, cards, at, Step::Ask, None);
+            }
             return true;
         }
         let asked = &self.asking[at];
@@ -825,7 +846,8 @@ impl Shortcuts {
                 }
             },
         };
-        self.go(dress, cards, at, Step::Press, Some(wrong));
+        let step = self.asking[at].step;
+        self.go(dress, cards, at, step, Some(wrong));
         true
     }
 }

@@ -60,6 +60,8 @@ struct Sent {
     program: ClientId,
     /// When a key or a button went down for the program last.
     pressed_at: Option<u64>,
+    /// When the press was that led to an administrator's work last.
+    led_at: Option<u64>,
     /// The serials of the key and button events the program was sent in
     /// the last [`PASTE_WINDOW`], with the time of each.
     serials: Vec<(u32, u64)>,
@@ -91,7 +93,12 @@ impl Inputs {
     pub fn sent(&mut self, program: &ClientId, serial: u32, pressed: bool, now_ns: u64) {
         let at =
             self.programs.iter().position(|sent| sent.program == *program).unwrap_or_else(|| {
-                let sent = Sent { program: program.clone(), pressed_at: None, serials: Vec::new() };
+                let sent = Sent {
+                    program: program.clone(),
+                    pressed_at: None,
+                    led_at: None,
+                    serials: Vec::new(),
+                };
                 self.programs.push(sent);
                 self.programs.len() - 1
             });
@@ -145,6 +152,21 @@ impl Inputs {
     pub fn brought_at(&self, program: &ClientId, now_ns: u64) -> Option<u64> {
         let act = self.acts.iter().find(|(other, _)| other == program);
         act.map(|&(_, at)| at).filter(|&at| within(at, now_ns))
+    }
+
+    /// Whether `program` was sent the key or button event `serial` in the
+    /// last [`PASTE_WINDOW`] before `now_ns`, and the press it belongs to led
+    /// to no administrator's work yet. The press is spent with the answer: a
+    /// press and its release have a serial each, and are one act.
+    pub fn take_press(&mut self, program: &ClientId, serial: u32, now_ns: u64) -> bool {
+        let sent = self.programs.iter_mut().find(|sent| sent.program == *program);
+        let Some(sent) = sent else { return false };
+        let carried = sent.serials.iter().any(|(was, at)| *was == serial && within(*at, now_ns));
+        if !carried || sent.pressed_at.is_none() || sent.pressed_at == sent.led_at {
+            return false;
+        }
+        sent.led_at = sent.pressed_at;
+        true
     }
 
     /// The wheel, or fingers that scroll, went a step on over a surface of

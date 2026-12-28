@@ -18,6 +18,9 @@ pub mod held;
 /// `identity` names, have at the most.
 pub const ID_MOST: usize = 256;
 
+/// The most bytes of an activation token that a program gave the desktop.
+pub const PRESS_MOST: usize = 256;
+
 /// How many bytes the folder a program starts in has at the most.
 pub const FOLDER_MOST: usize = 1024;
 
@@ -139,6 +142,7 @@ pub static MANAGER: Interface = Interface {
         message("read_copy", &[Uint, Uint, Fd]),
         about("offer_copy", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_DATA_SOURCE]),
         about("paste", &[Object(AllowNull::No), Uint], None, &[&WL_DATA_SOURCE]),
+        message("open_for", &[Uint, Str(AllowNull::No), Str(AllowNull::No), Str(AllowNull::No)]),
     ],
     events: &[
         message("ping", &[Uint]),
@@ -148,6 +152,7 @@ pub static MANAGER: Interface = Interface {
         message("copy", &[Uint, Uint, Str(AllowNull::No), Uint]),
         message("pasted", &[Uint]),
         message("caret", &[Int, Int, Uint, Uint]),
+        message("opens_for", &[Uint, Uint, Str(AllowNull::No)]),
     ],
     c_ptr: None,
 };
@@ -333,6 +338,8 @@ pub mod manager {
     pub const OFFER_COPY: u16 = 13;
     /// The request `paste`: source, serial.
     pub const PASTE: u16 = 14;
+    /// The request `open_for`: token, launcher, app, press.
+    pub const OPEN_FOR: u16 = 15;
     /// The event `ping`: serial.
     pub const PING: u16 = 0;
     /// The event `session`: state.
@@ -347,6 +354,8 @@ pub mod manager {
     pub const PASTED: u16 = 5;
     /// The event `caret`: x, y, width, height.
     pub const CARET: u16 = 6;
+    /// The event `opens_for`: token, pressed, activation.
+    pub const OPENS_FOR: u16 = 7;
     /// The error `role`.
     pub const ROLE: u32 = 0;
     /// The error `already`.
@@ -1181,6 +1190,7 @@ mod tests {
         assert_eq!(MANAGER.requests[usize::from(manager::READ_COPY)].name, "read_copy");
         assert_eq!(MANAGER.requests[usize::from(manager::OFFER_COPY)].name, "offer_copy");
         assert_eq!(MANAGER.requests[usize::from(manager::PASTE)].name, "paste");
+        assert_eq!(MANAGER.requests[usize::from(manager::OPEN_FOR)].name, "open_for");
         assert_eq!(MANAGER.events[usize::from(manager::PING)].name, "ping");
         assert_eq!(MANAGER.events[usize::from(manager::SESSION)].name, "session");
         assert_eq!(MANAGER.events[usize::from(manager::LAUNCHED)].name, "launched");
@@ -1188,6 +1198,7 @@ mod tests {
         assert_eq!(MANAGER.events[usize::from(manager::COPY)].name, "copy");
         assert_eq!(MANAGER.events[usize::from(manager::PASTED)].name, "pasted");
         assert_eq!(MANAGER.events[usize::from(manager::CARET)].name, "caret");
+        assert_eq!(MANAGER.events[usize::from(manager::OPENS_FOR)].name, "opens_for");
         assert_eq!(SURFACE.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_SIZE)].name, "set_size");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_ANCHOR)].name, "set_anchor");

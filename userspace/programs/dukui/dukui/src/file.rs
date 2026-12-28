@@ -76,6 +76,7 @@ pub(crate) use stamp::{KeptStamp, NotReplaced, STAGED, Stamp};
 pub(crate) use system::read_at;
 pub use token::FileToken;
 pub use watch::FileChange;
+pub(crate) use watch::each_notice;
 
 /// Limits how much `read` takes into memory. A larger file is read in parts,
 /// through [`FileRef::open`].

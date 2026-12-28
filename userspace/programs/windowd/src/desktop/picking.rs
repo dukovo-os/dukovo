@@ -35,7 +35,7 @@ where
     /// and takes the card back of one that does not any more: its app gave it
     /// up, or may not capture, or the session locked.
     pub(super) fn settle_picker(&mut self, now_ns: u64) {
-        let Shell { windows, cards, captures, permissions, .. } = &mut self.shell;
+        let Shell { windows, cards, captures, permissions, desktopd, .. } = &mut self.shell;
         let dress = windows.dress().clone();
         let picking = captures.picking();
         let waits = |object: &ObjectId| picking.is_some_and(|picking| picking.object == object);
@@ -56,7 +56,8 @@ where
         }
         if let Some(picking) = picking {
             let name = permissions.name_of(picking.process).unwrap_or(picking.bundle);
-            self.picker = Some(Picker::ask(now_ns, cards, windows, (picking, name)));
+            self.picker =
+                Some(Picker::ask(now_ns, cards, (windows, &desktopd.owners), (picking, name)));
         }
     }
 

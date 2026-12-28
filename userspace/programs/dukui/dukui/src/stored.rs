@@ -67,6 +67,7 @@ pub(crate) mod disk;
 pub(crate) mod encode;
 mod file;
 mod folder;
+pub(crate) mod held;
 pub(crate) mod store;
 #[cfg(test)]
 mod tests;

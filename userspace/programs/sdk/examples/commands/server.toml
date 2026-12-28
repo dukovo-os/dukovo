@@ -1,0 +1,14 @@
+format = 1
+prefix = "server"
+
+[commands.restart]
+description = "Starts the server again."
+uses = ["system.elevate"]
+
+[internal.came]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.found]
+args = [{ name = "value", type = "native" }]
+value = "value"

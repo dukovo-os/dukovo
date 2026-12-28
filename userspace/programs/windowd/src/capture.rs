@@ -29,7 +29,8 @@
 //! **An app that takes no frames costs nothing**: none is drawn while it has
 //! every one there is room for ([`Captures::take_stale`]).
 
-use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
@@ -66,6 +67,11 @@ use tokens::Tokens;
 /// How many captures an app has at a time: a call that shares two windows
 /// and shows the person small pictures of both.
 const STREAMS_OF_APP: usize = 4;
+
+/// How many captures a program has that it has not destroyed, also those that
+/// ended or that it never got: each is an object that windowd keeps for it.
+/// Many times what an app has at a time, as it may destroy one late.
+const OBJECTS_MOST: usize = 64;
 
 /// How many captures there are at a time. Each may have a frame drawn for
 /// it as often as the screen shows one.
@@ -224,6 +230,8 @@ pub struct Captures {
     all: Vec<Capture>,
     tokens: Tokens,
     acts: Acts,
+    /// How many objects of captures each program has.
+    objects: HashMap<ClientId, usize>,
     /// What the log says already, of which process.
     said: BTreeSet<(u64, Why)>,
     /// Whether the session is locked or not in front.
@@ -242,6 +250,7 @@ impl Captures {
             all: Vec::new(),
             tokens: Tokens::default(),
             acts: Acts::default(),
+            objects: HashMap::new(),
             said: BTreeSet::new(),
             away: false,
             leaves: None,
@@ -295,6 +304,23 @@ impl Captures {
             pressed = yes.is_some_and(|at| self.acts.is_unused(&bundle, at));
         }
         pressed.then_some(bundle).ok_or(Why::NoPress)
+    }
+
+    /// Counts one more object of `program`, if it may have another.
+    fn made(&mut self, program: ClientId) -> bool {
+        let count = self.objects.entry(program).or_default();
+        *count += 1;
+        *count <= OBJECTS_MOST
+    }
+
+    /// An object of `program` is gone.
+    fn unmade(&mut self, program: ClientId) {
+        if let Entry::Occupied(mut count) = self.objects.entry(program) {
+            *count.get_mut() -= 1;
+            if *count.get() == 0 {
+                count.remove();
+            }
+        }
     }
 
     /// The capture `object` of `who` gets nothing, which the log says once.
@@ -677,6 +703,11 @@ impl ObjectData<Shell> for Offer {
         if request.opcode == object::DESTROY {
             return None;
         }
+        if !shell.captures.made(client.clone()) {
+            let said = c"the program has as many captures as it may";
+            handle.post_error(request.sender_id, object::TOO_MANY, said.to_owned());
+            return Some(Arc::new(OfOne));
+        }
         match read(request.opcode, &request.args) {
             Ok(Asked { object, asks, token, serial }) => {
                 let who = Who::of(handle, client);
@@ -718,9 +749,10 @@ impl ObjectData<Shell> for OfOne {
         self: Arc<Self>,
         _handle: &Handle,
         shell: &mut Shell,
-        _client: ClientId,
+        client: ClientId,
         id: ObjectId,
     ) {
+        shell.captures.unmade(client);
         shell.captures.gone(&id);
     }
 }

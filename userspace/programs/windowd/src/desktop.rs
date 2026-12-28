@@ -32,6 +32,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use accounts::request::PressAsked;
 use aids::Did;
 use display::Holder;
 use display::abi::DisplayEvent;
@@ -97,6 +98,7 @@ use crate::permissions::Permissions;
 use crate::picture::On;
 use crate::places::Places;
 use crate::pointer::{Pointers, Shape, Shown};
+use crate::presses;
 use crate::reader::{self, own::Own};
 use crate::scene::{Behind, Mark, MarkParts, Scene};
 use crate::screen_link::{LevelKind, Says};
@@ -680,7 +682,13 @@ where
         &mut self.shell.permissions
     }
 
-    /// The same, with what the person did.
+    /// Whether the person did what authd asks about in `asked`, at most a
+    /// second before `now_ns`. It is spent with the answer.
+    pub fn person_did(&mut self, asked: PressAsked, now_ns: u64) -> Option<u64> {
+        self.shell.person_did(asked, now_ns)
+    }
+
+    /// What apps may while they run, with what the person did.
     #[cfg(test)]
     pub fn permissions_and_inputs(
         &mut self,
@@ -716,6 +724,7 @@ where
             self.end_drives(now_ns);
         }
         if locked {
+            self.shell.end_leases();
             self.manager.buttons_let_go(&mut self.shell, |_| false);
             self.manager.put_away_sheet(&mut self.shell);
         }
@@ -1237,6 +1246,16 @@ where
 
     /// sessiond says what powers the machine and how much it is to use,
     /// which the programs that ask are told.
+    /// The keyboard on the screen lies over `cover` of the desktop, or does
+    /// not show.
+    #[cfg(test)]
+    pub fn set_keyboard_cover(
+        &mut self,
+        cover: Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>>,
+    ) {
+        self.shell.set_keyboard_cover(cover);
+    }
+
     pub fn power(&mut self, state: State) {
         self.shell.power.set(state);
         if !state.on_battery {
@@ -2595,10 +2614,20 @@ where
     /// A key or button event with `serial` goes to the program of
     /// `surface`: the clipboard answers to it when that program pastes
     /// or copies (section 16.5).
-    fn sent_input(&mut self, surface: Option<&WlSurface>, serial: u32, pressed: bool) {
-        if let Some(client) = surface.and_then(Resource::client) {
-            self.shell.clipboard.inputs.sent(&client.id(), serial, pressed, monotonic_ns());
+    fn sent_input(&mut self, surface: Option<&WlSurface>, serial: u32, sent: presses::Sent<'_>) {
+        if let Some(surface) = surface
+            && let Some(client) = surface.client()
+        {
+            let now_ns = monotonic_ns();
+            let (presses::Sent::Key { pressed } | presses::Sent::Button { pressed, .. }) = sent;
+            self.shell.clipboard.inputs.sent(&client.id(), serial, pressed, now_ns);
+            self.shell.sent_in(surface, serial, sent, now_ns);
         }
+    }
+
+    /// What ended the leases of pages since this was asked last (ADR 1272).
+    pub fn take_ended(&mut self) -> Vec<presses::Ended> {
+        self.shell.acts.take_ended(&self.shell.windows)
     }
 
     /// A key of the window manager's asked `ask`, with the pointer at
@@ -2676,6 +2705,8 @@ where
             return;
         }
         let under = self.under_at(at);
+        // Before the press brings its window to the front.
+        let over = presses::uppermost(&self.shell.windows, at);
         if pressed {
             self.press_ends_switch();
             self.press_on_panels(&under);
@@ -2699,7 +2730,9 @@ where
             self.pressed_for(on.as_ref(), time_ns);
             on.iter().for_each(|on| self.shell.given_keys.pressed_in(on));
         }
-        self.sent_input(pointer.current_focus().as_ref(), serial.into(), pressed);
+        let focus = pointer.current_focus();
+        let sent = presses::Sent::Button { pressed, over: over.as_ref() };
+        self.sent_input(focus.as_ref(), serial.into(), sent);
         pointer.button(&mut self.shell, &event);
         pointer.frame(&mut self.shell);
         self.shell.changed.windows = true;

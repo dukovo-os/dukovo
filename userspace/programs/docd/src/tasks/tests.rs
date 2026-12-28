@@ -179,7 +179,7 @@ impl World {
     fn opens(&self, who: &Who, files: &[&str], with: Option<&str>) -> Opens {
         let files = files.iter().map(|file| Named { named: (*file).into(), file: self.file(file) });
         let with = with.map(|app| With { app: app.into(), launcher: None });
-        let task = Task::Open { files: files.collect(), with, read_only: false, desktop: false };
+        let task = Task::Open { files: files.collect(), with, read_only: false, desktop: None };
         let (_, mut answers, _) = self.does(who, task, Vec::new());
         match answers.remove(0) {
             Answer::Opens(opens) => opens,
@@ -403,7 +403,7 @@ fn each_file_goes_to_the_app_that_opens_it() {
         files: vec![Named { named: "c".into(), file: world.file("c.txt") }],
         with: Some(With { app: "org.none".into(), launcher: None }),
         read_only: false,
-        desktop: false,
+        desktop: None,
     };
     assert_eq!(world.does(&PERSON, task, Vec::new()).1, [Answer::Refused(Refused::NoApp)]);
 }
@@ -416,7 +416,7 @@ fn an_app_may_change_a_file_it_opens_if_it_edits_it_and_the_person_lets_it() {
     let changes = |read_only: bool, change: bool, name: &str| {
         let file = tickets::File { change, ..world.file(name) };
         let files = vec![Named { named: "x".into(), file }];
-        let task = Task::Open { files, with: None, read_only, desktop: false };
+        let task = Task::Open { files, with: None, read_only, desktop: None };
         let (_, answers, _) = world.does(&PERSON, task, Vec::new());
         let [Answer::Opens(opens)] = &answers[..] else { panic!("{answers:?}") };
         let path = &opens.starts[0].files[0];

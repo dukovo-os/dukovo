@@ -309,6 +309,12 @@ if std::env::args().any(|word| word == "--help") {
 	- A crate came without the text that its license wants carried along.
 	- *dukovo* does not know the license: somebody has to read it.
 
+*page*
+	The folder _page/_, from which the Store shows the app (*dukovo*(1),
+	*preview --page*): what is missing, too large or not shown there. Pictures
+	in a text, HTML and links that are not _https_ are errors; a page without
+	pictures, words to find it by or notes on what is new is advice.
+
 *own-settings*
 	The _config.toml_ in Cargo's home, _~/.cargo_, changes the release
 	profile or has flags for every system. Cargo puts it over what the

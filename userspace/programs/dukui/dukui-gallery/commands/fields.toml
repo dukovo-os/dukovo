@@ -12,6 +12,12 @@ description = "Sets the words searched for."
 args = [{ name = "value", type = "string" }]
 value = "value"
 
+[commands.password]
+flags = ["not-scriptable"]
+description = "Sets the password."
+args = [{ name = "value", type = "secret" }]
+value = "value"
+
 [commands.count]
 description = "Sets the number."
 args = [{ name = "value", type = "u32" }]
@@ -125,10 +131,6 @@ value = "value"
 [commands.locked-font]
 description = "Shows an unavailable font."
 args = [{ name = "value", type = "font-family" }]
-value = "value"
-
-[internal.password]
-args = [{ name = "value", type = "native" }]
 value = "value"
 
 [internal.notes]

@@ -30,6 +30,13 @@ pub trait Model: Sized + 'static {
     /// The only place the model changes.
     fn run(&mut self, command: Self::Command, cx: &mut ModelCx<Self>);
 
+    /// Puts each setting that is outside its range back to its default, and
+    /// gives their names: `#[derive(Settings)]` writes it for a stored type.
+    #[doc(hidden)]
+    fn __hold_to_ranges(&mut self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     /// Whether a command can run now. Every command is available unless
     /// this says otherwise.
     fn command_state(&self, command: &Self::Command) -> CommandState {

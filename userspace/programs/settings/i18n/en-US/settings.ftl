@@ -268,6 +268,12 @@ computer-unread = The computer's answer could not be read.
 computer-refused = The computer did not make the change.
 not-changed = This was not changed. { $why }
 asking = A change is being made
+unlock-page = Change these settings...
+lock-page = Lock now
+page-locked = Locked. These settings are everyone's on this computer.
+page-unlocked = Unlocked for this page. It locks again when you leave it, or five minutes after the last change.
+page-is-locked = Press "Change these settings..." first
+page-asks-each = The system asks an administrator about each change.
 never = Never
 
 ## Storage
@@ -891,6 +897,21 @@ documents-paper-spoken = Paper size
 documents-letter = Letter
 documents-a4 = A4
 
+## Installed apps, and their own settings
+
+installed-apps = Installed apps
+installed-apps-words = programs applications software app settings preferences options
+installed-note = The apps you installed. Settings that an app has of its own are on its page.
+installed-none = No app is installed.
+installed-version = Version { $version }
+installed-open-app = Open
+installed-settings = Its own settings
+installed-no-settings = This app has no settings here. It may have some in its own window.
+installed-fixed = Its settings cannot be changed here now. Open the app, or open Settings from the desktop.
+installed-unread = What the app says of itself could not be read: { $why }
+installed-not-started = The app did not start: { $why }
+found-of-app = { $what } - { $app }
+
 ## Startup apps
 
 startup-apps = Startup apps
@@ -1294,3 +1315,4 @@ hours-24 = 24 hours, 21:41
 dates = Dates
 week-starts = The week starts on
 follow-country = These follow the country of your time zone until you change them. Every app uses them.
+no-such-page = Settings has no page “{ $page }”.

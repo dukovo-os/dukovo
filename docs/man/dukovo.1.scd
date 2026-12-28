@@ -74,6 +74,18 @@ app's name, version and SDK.
 	written into _folder_ as a picture for each theme, language and size,
 	such as _editor-long_titles-dark.png_.
 
+	With *--page* no window opens: the app's page as the Store shows it is
+	written to _target/dukovo/store.html_ and opened in the browser, each
+	language in light and in dark. It comes from the folder _page/_ beside
+	_bundle.toml_: _page.toml_, with _categories_ (one or two of internet,
+	office, media, games, developer and tools) and _words_ to find the app
+	by; _en/about.md_ and _en/new.md_, what the app is and what is new, with
+	the same in the folder of each other language, such as _de/_; and
+	_pictures/NAME-light.png_ with _NAME-dark.png_, at most 8 pairs, each
+	side from 400 to 4096 pixels and each file 2 MiB at most. The texts are
+	Markdown without pictures or HTML, and their links are _https_ addresses.
+	*check* says what is missing or too large.
+
 *run* [*--watch*] [*--text*] [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
 	Builds the app and runs it from its folder on the test machine, which
 	starts while Cargo builds, or on the one *--on* names: a computer
@@ -254,7 +266,16 @@ app's name, version and SDK.
 	Looks for what *check* does, builds the app for release and writes the
 	signed _.dkv_, the same bytes on every system. If the code offers scripts
 	and AI clients something else than the _commands_ folder says, it writes
-	the folder first, or refuses where the *CI* variable is set. For an app that is
+	the folder first, or refuses where the *CI* variable is set.
+
+	Beside the _.dkv_ it writes two files of the same name. _NAME.label_ is
+	the package without its files: the manifest, the list of files with
+	their hashes, your signature, and where each file lies in the _.dkv_. A
+	store reads it to show what the app asks for before it fetches the rest.
+	_NAME.symbols_ holds the names of the program's functions and the lines
+	of its code, by which an address in a crash report is read. The program
+	in the package has no lines; keep the symbols of each version you hand
+	out. Neither file is part of the _.dkv_. For an app that is
 	published with a page, the pictures of its previews marked
 	*#[dukui::preview(page)]* are beside it, in _target/dukovo/page/_.
 

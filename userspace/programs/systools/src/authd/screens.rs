@@ -349,6 +349,35 @@ fn command_of(
     Ok(terminal.into_iter().chain(elevate).chain(command).collect())
 }
 
+/// Where a program that authd starts in a screen session runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Within<'a> {
+    /// In its person's domain, and in their home folder.
+    OwnDomain,
+    /// In that domain, and in this folder if they may enter it.
+    Folder(&'a str),
+    /// In the domain of [`People::apart`], where nothing else of theirs can
+    /// signal it.
+    Apart,
+}
+
+/// Where the program of `launcher` runs for `whom`, in `folder` if one was
+/// chosen: apart, where the launcher lets it ask for an administrator's work
+/// (ADR 1272). That holds for the program itself, not for what elevate(8) or a
+/// terminal runs, and not for the guest's, who is never an administrator.
+fn runs_in<'a>(
+    launcher: &System,
+    whom: StartedFor,
+    is_guest: bool,
+    folder: Option<&'a str>,
+) -> Within<'a> {
+    let itself = whom != StartedFor::Administrator && !launcher.launcher.terminal;
+    if itself && !is_guest && !launcher.administrator.is_empty() {
+        return Within::Apart;
+    }
+    folder.map_or(Within::OwnDomain, Within::Folder)
+}
+
 /// The audit line of a command of `person`'s own that started in screen
 /// session `number`, in the terminal and as the administrator as `how` says.
 /// It names the program and none of its arguments, which may be secrets.
@@ -1084,6 +1113,34 @@ impl Authd {
         if !is_sessiond(files, peer) {
             return Err(not_sessiond());
         }
+        self.person_of_screen(files, number)
+    }
+
+    /// The person of screen session `number`, in which `peer` has something
+    /// started: sessiond, or a program of the system's that runs apart from
+    /// the person's ([`People::apart`]). What such a one started itself would
+    /// run beside it, and could signal it (ADR 1272).
+    fn starting_screen(&mut self, files: &Files, number: u64, peer: Peer) -> Result<User, Answer> {
+        if !is_sessiond(files, peer) && !self.runs_apart(files, number, peer) {
+            return Err(not_sessiond());
+        }
+        self.person_of_screen(files, number)
+    }
+
+    /// Whether `peer` is of screen session `number` and runs in the domain of
+    /// [`People::apart`] of its person, where nothing runs but what authd
+    /// started there and the commands of the system's that it runs.
+    fn runs_apart(&self, files: &Files, number: u64, peer: Peer) -> bool {
+        let user = files.users.entries().find(|user| user.uid == peer.user);
+        let its = proc::process(peer.process).map(|process| process.domain_path);
+        self.screens.of_login(peer.login, peer.user) == Some(number)
+            && user.zip(its.ok()).is_some_and(|(user, its)| {
+                its == format!("people/{}", people::apart_domain_name(user))
+            })
+    }
+
+    /// The person of screen session `number`, which runs.
+    fn person_of_screen(&mut self, files: &Files, number: u64) -> Result<User, Answer> {
         let Some(screen) = self.screens.by_number(number) else {
             return Err(failed(&format!("there is no screen session {number}")));
         };
@@ -1130,7 +1187,7 @@ impl Authd {
         let shows = if log { signin::ACTIONS_LOG } else { &[] };
         let command = [&[signin::TERMINAL], shows].concat();
         let command = (&*command, StartedFor::Person);
-        let process = self.start_in_screen(files, number, user, command, None)?;
+        let process = self.start_in_screen(files, number, user, command, Within::OwnDomain)?;
         audit!("{} started a terminal in screen session {number}: process {process}", user.name);
         Ok(process)
     }
@@ -1151,21 +1208,24 @@ impl Authd {
         whom: StartedFor,
         peer: Peer,
     ) -> Answer {
-        let user = match self.running_screen(files, number, peer) {
+        let user = match self.starting_screen(files, number, peer) {
             Ok(user) => user,
             Err(refusal) => return refusal,
         };
         if !folder.is_none_or(is_folder) {
             return failed("a program starts in an absolute path of at most 1024 bytes");
         }
-        let command = launchers::system_launcher(Path::new(launchers::DIR), name)
-            .and_then(|l| command_of(&l, task, whom == StartedFor::Administrator));
-        let command = match command {
+        let launcher = launchers::system_launcher(Path::new(launchers::DIR), name);
+        let command = launcher.and_then(|launcher| {
+            let command = command_of(&launcher, task, whom == StartedFor::Administrator)?;
+            Ok((command, runs_in(&launcher, whom, files.is_guest(&user), folder)))
+        });
+        let (command, within) = match command {
             Ok(command) => command,
             Err(why) => return failed(&why),
         };
         let command: Vec<&str> = command.iter().map(String::as_str).collect();
-        match self.start_in_screen(files, number, &user, (&command, whom), folder) {
+        match self.start_in_screen(files, number, &user, (&command, whom), within) {
             Ok(process) => {
                 let whose = match whom {
                     StartedFor::Person => "",
@@ -1185,24 +1245,29 @@ impl Authd {
     }
 
     /// Starts `command`, a path of the system's and its arguments, for `whom`
-    /// in `user`'s screen session `number`: its process number. It starts in
-    /// `folder`, if one is named that they may enter, and else in their home
-    /// folder.
+    /// in `user`'s screen session `number`, where `within` says: its process
+    /// number.
     pub(super) fn start_in_screen(
         &mut self,
         files: &Files,
         number: u64,
         user: &User,
         (command, whom): (&[&str], StartedFor),
-        folder: Option<&str>,
+        within: Within<'_>,
     ) -> Result<u64, String> {
         let names = self.names.ok_or("authd holds no names capability to start programs with")?;
         let null = fs::File::open("/devices/null")
             .map_err(|err| format!("cannot open /devices/null: {err}"))?;
         let groups = guest::other_groups(files, user);
-        let domain = self.people.of(user);
+        let (domain, folder) = match within {
+            Within::Apart => (Some(self.people.apart(user)?), None),
+            Within::Folder(folder) => (self.people.of(user), Some(folder)),
+            Within::OwnDomain => (self.people.of(user), None),
+        };
+        let divides = within != Within::Apart;
         let folder = folder.unwrap_or(&user.home);
-        let runs = signin::InScreen { number, null: null.as_fd(), domain, command, whom, folder };
+        let null = null.as_fd();
+        let runs = signin::InScreen { number, null, domain, divides, command, whom, folder };
         let process = signin::start_in_screen(names, user, &groups, &runs)?;
         if command.first() == Some(&signin::TERMINAL)
             && let Some(screen) = self.screens.by_number(number)
@@ -1231,7 +1296,7 @@ impl Authd {
         peer: Peer,
         now: Instant,
     ) -> Answer {
-        let user = match self.running_screen(files, number, peer) {
+        let user = match self.starting_screen(files, number, peer) {
             Ok(user) => user,
             Err(refusal) => return refusal,
         };
@@ -1753,6 +1818,30 @@ mod tests {
         assert_eq!(command("logs", None, false).unwrap(), format!("{terminal} {log}"));
         assert_eq!(command("logs", None, true).unwrap(), format!("{terminal} {elevate} {log}"));
         assert_eq!(command("logs", Some("week"), false).unwrap_err(), "logs has no task week");
+    }
+
+    #[test]
+    fn a_program_runs_apart_only_if_its_launcher_lets_it_ask_for_an_administrators_work() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+        let within = |name: &str, whom, is_guest| {
+            let launcher = launchers::system_launcher(&folder, name).unwrap();
+            runs_in(&launcher, whom, is_guest, None)
+        };
+        for whom in [StartedFor::Person, StartedFor::Client] {
+            assert_eq!(within("settings", whom, false), Within::Apart);
+            // What the person's own programs are started from.
+            assert_eq!(within("atlas", whom, false), Within::OwnDomain);
+            assert_eq!(within("terminal", whom, false), Within::OwnDomain);
+        }
+        // elevate(8) is what runs then, and the guest administers nothing.
+        assert_eq!(within("settings", StartedFor::Administrator, false), Within::OwnDomain);
+        assert_eq!(within("settings", StartedFor::Person, true), Within::OwnDomain);
+        for system in launchers::system(&folder).0.iter().filter(|l| !l.administrator.is_empty()) {
+            assert!(!system.launcher.terminal, "{}", system.launcher.id);
+        }
+        let atlas = launchers::system_launcher(&folder, "atlas").unwrap();
+        let there = runs_in(&atlas, StartedFor::Person, false, Some("/data"));
+        assert_eq!(there, Within::Folder("/data"));
     }
 
     #[test]

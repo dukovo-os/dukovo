@@ -266,7 +266,7 @@ fn a_stream_that_the_app_drops_ends_the_capture_and_what_waits_for_it() {
     app.settle();
     app.click(Role::Button, "Drop");
     assert_eq!(heard(&mut app), ["(320, 200) in 256000", "ended: Dropped"]);
-    assert!(app.captures_asked()[0].is_stopped());
+    assert!(app.captures_asked()[0].end.is_stopped());
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn a_screenshot_is_one_picture_of_what_the_person_picks_or_marks() {
         app.answer_capture(choice);
         assert_eq!(heard(&mut app), [says]);
     }
-    assert!(app.captures_asked()[0].is_stopped(), "nothing goes on after the one picture");
+    assert!(app.captures_asked()[0].end.is_stopped(), "nothing goes on after the one picture");
 }
 
 #[test]
@@ -364,9 +364,9 @@ fn the_window_server_is_asked_for_what_the_request_says() {
 fn a_window_that_closes_takes_its_picker_with_it() {
     let mut app = allowed();
     app.click(Role::Button, "Share");
-    assert!(!app.captures_asked()[0].is_stopped());
+    assert!(!app.captures_asked()[0].end.is_stopped());
     app.window(0).close();
-    assert!(app.captures_asked()[0].is_stopped());
+    assert!(app.captures_asked()[0].end.is_stopped());
 }
 
 #[test]

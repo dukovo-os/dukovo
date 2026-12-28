@@ -61,6 +61,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub(super) use file_work::links::ACTIVATION_TOKEN;
+use file_work::links::{SENT_BY, is_sent};
 use manifest::bundle::{
     AddOns, Arch, BUNDLE_LINES, Manifest, Need, Request as Asked, RunsWith, Runtime, Wish,
 };
@@ -177,17 +179,10 @@ const RUNNER_TMPS: &str = "/app-tmp";
 /// XDG_RUNTIME_DIR.
 const RUNTIME: &str = "runtime";
 
-/// The variable in which a program that starts another gives it the token
-/// its window comes forward by (`xdg-activation-v1`, ADR 1040).
-pub(super) const ACTIVATION_TOKEN: &str = "XDG_ACTIVATION_TOKEN";
-
 /// What the environment of an app says that was started for a call of an AI
 /// client's which takes no window: DukUI opens none until the person asks
 /// for one.
 pub(crate) const STARTED_FOR_CLIENT: &str = "DUKUI_STARTED_FOR=client";
-
-/// The most characters of an activation token that is passed on.
-const TOKEN_MOST: usize = 256;
 
 /// What of a bundle a run starts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1034,9 +1029,15 @@ pub(super) fn passes_on((name, value): &(String, String)) -> bool {
 /// looks like one: the window server alone judges what it is worth.
 pub(super) fn activation_token(caller: &[(String, String)]) -> Option<&str> {
     let (_, token) = caller.iter().find(|(name, _)| name == ACTIVATION_TOKEN)?;
-    let sound = (1..=TOKEN_MOST).contains(&token.len())
-        && token.bytes().all(|byte| byte.is_ascii_graphic());
-    sound.then_some(token)
+    file_work::links::is_token(token).then_some(token)
+}
+
+/// What tells an app by whom its link was sent: the number in `caller` that
+/// docd(8) gave the desktop for it, if it looks like one. docd alone says what
+/// it stands for, and only to the app that the link went to.
+fn sent_by(caller: &[(String, String)]) -> Option<String> {
+    let (_, sent) = caller.iter().find(|(name, _)| name == SENT_BY)?;
+    is_sent(sent).then(|| format!("{SENT_BY}={sent}"))
 }
 
 /// What an app's environment says of its first window: the token in `caller`
@@ -1380,7 +1381,8 @@ fn start(
     let mut caller = caller_environment();
     let mut ended = start_once(found, said, &choice, args, (&caller, hearing))?;
     let again = choice.again();
-    caller.retain(|(name, _)| name != ACTIVATION_TOKEN);
+    // Neither of the two is for more than the first run.
+    caller.retain(|(name, _)| name != ACTIVATION_TOKEN && name != SENT_BY);
     loop {
         match ended {
             Ended::With(code) => return Ok(code),
@@ -1533,6 +1535,7 @@ fn start_chosen(
             env.push(format!("XDG_RUNTIME_DIR=/tmp/{RUNTIME}"));
         }
         env.extend(first_window(&by.caller, by.windowless));
+        env.extend(sent_by(&by.caller));
     }
     env.extend(
         by.developed.filter(|developed| developed.trace.is_next()).map(|_| tracing::setting()),
@@ -2338,6 +2341,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
+    use file_work::links::TOKEN_MAX;
+
     use super::*;
     use crate::bundles::grants::Said;
 
@@ -2381,10 +2386,21 @@ mod tests {
             activation_token(&caller).map(String::from)
         };
         assert_eq!(token("a1_B2-c3"), Some("a1_B2-c3".into()));
-        for wrong in ["", "two words", "a\nLD_PRELOAD=x", &"a".repeat(TOKEN_MOST + 1)] {
+        for wrong in ["", "two words", "a\nLD_PRELOAD=x", &"a".repeat(TOKEN_MAX + 1)] {
             assert_eq!(token(wrong), None, "{wrong:?}");
         }
         assert_eq!(activation_token(&[]), None);
+    }
+
+    #[test]
+    fn the_number_of_who_sent_a_link_is_passed_on_and_anything_else_is_not() {
+        let sent = |value: &str| sent_by(&[(SENT_BY.into(), value.into())]);
+        let number = "0123456789abcdef0123456789abcdef";
+        assert_eq!(sent(number), Some(format!("DUKUI_SENT_BY={number}")));
+        for wrong in ["", "person", "0123456789abcdef0123456789abcde\n", &number.repeat(2)] {
+            assert_eq!(sent(wrong), None, "{wrong:?}");
+        }
+        assert_eq!(sent_by(&[]), None);
     }
 
     #[test]

@@ -50,10 +50,10 @@ const BETWEEN: f64 = 12.0;
 /// A box that opens a list, and a slider's own row: its track with the
 /// words at its ends.
 pub(crate) const COMBO: f64 = 240.0;
-const TRACK: f64 = 404.0;
+pub(crate) const TRACK: f64 = 404.0;
 
 /// The field of a slider's number.
-const NUMBER: f64 = 58.0;
+pub(crate) const NUMBER: f64 = 58.0;
 
 /// The least a box to tick is high, so that a finger hits it.
 pub(crate) const TARGET: f64 = 24.0;
@@ -162,6 +162,8 @@ struct Own {
     part: TypeId,
     make: Makes,
     show: fn(&Owns) -> Option<Element<WindowCommand>>,
+    /// Tells it that its page is left, if it is to hear of it.
+    leaves: Option<fn(&mut Owns)>,
 }
 
 fn row(kind: Kind) -> Row {
@@ -309,7 +311,33 @@ pub fn own<P: Component>(
             let its = owns.of::<P>()?;
             Some(part(its, |frame: &mut Frame| frame.owns_mut().of_mut::<P>()).into_element())
         },
+        leaves: None,
     }))
+}
+
+/// Something that a page draws itself and that keeps what goes as the person
+/// leaves the page, such as an administrator's yes.
+pub trait Leaves: Component {
+    /// The person goes to another page.
+    fn leaves(&mut self);
+}
+
+/// An [`own`] element that hears when the person leaves its page.
+#[must_use]
+pub fn own_that_leaves<P: Leaves>(
+    name: &'static str,
+    keys: impl IntoIterator<Item = Key>,
+    make: fn(Shared<Store>) -> P,
+) -> Row {
+    let mut row = own(name, keys, make);
+    if let Kind::Own(own) = &mut row.kind {
+        own.leaves = Some(|owns| {
+            if let Some(its) = owns.of_mut::<P>() {
+                its.leaves();
+            }
+        });
+    }
+    row
 }
 
 impl Row {
@@ -472,24 +500,39 @@ impl Row {
 /// What the rows of the pages draw themselves, one of each type, which stays
 /// while other pages show.
 #[derive(Default)]
-pub(crate) struct Owns(HashMap<TypeId, Box<dyn Any>>);
+pub(crate) struct Owns {
+    each: HashMap<TypeId, Box<dyn Any>>,
+    /// What tells those of them that hear of it that their page is left.
+    leaves: Vec<fn(&mut Owns)>,
+}
 
 impl Owns {
     /// Those of `rows`, which change `store`.
     pub(crate) fn of_rows(rows: impl IntoIterator<Item = Row>, store: &Shared<Store>) -> Owns {
-        let owns = rows.into_iter().filter_map(|row| match row.kind {
-            Kind::Own(own) => Some((own.part, (own.make)(store))),
-            _ => None,
-        });
-        Owns(owns.collect())
+        let mut owns = Owns::default();
+        for row in rows {
+            if let Kind::Own(own) = row.kind {
+                owns.each.insert(own.part, (own.make)(store));
+                owns.leaves.extend(own.leaves);
+            }
+        }
+        owns
+    }
+
+    /// The person goes to another page. Each is told, since those of a page
+    /// that does not show have nothing left to let go of.
+    pub(crate) fn leave(&mut self) {
+        for leaves in self.leaves.clone() {
+            leaves(self);
+        }
     }
 
     fn of<P: Component>(&self) -> Option<&Part<P>> {
-        self.0.get(&TypeId::of::<P>())?.downcast_ref()
+        self.each.get(&TypeId::of::<P>())?.downcast_ref()
     }
 
     fn of_mut<P: Component>(&mut self) -> Option<&mut Part<P>> {
-        self.0.get_mut(&TypeId::of::<P>())?.downcast_mut()
+        self.each.get_mut(&TypeId::of::<P>())?.downcast_mut()
     }
 }
 

@@ -190,7 +190,7 @@ fn what_is_too_big_is_refused_by_its_size_before_it_is_read() {
     let manifest = manifest();
     let one = |path: &str, size: u64| {
         let files = [(path, size, false)];
-        layout(&manifest, files).first().map(|flaw| flaw.why.clone()).unwrap_or_default()
+        layout(&manifest, files).first().map_or_default(|flaw| flaw.why.clone())
     };
     assert_eq!(one("fonts/A.ttf", gather::FILE_BYTES_MAX), "");
     assert!(one("fonts/A.ttf", gather::FILE_BYTES_MAX + 1).contains("64 MiB"));

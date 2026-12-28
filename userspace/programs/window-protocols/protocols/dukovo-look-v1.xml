@@ -34,9 +34,11 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     Version 3 adds how long the person wants what goes away by itself
     to stay, and how the cursor moves through text that reads in both
     directions.
+    Version 4 adds the keys the person gave to the commands of the
+    app that binds it.
   </description>
 
-  <interface name="dukovo_look_v1" version="3">
+  <interface name="dukovo_look_v1" version="4">
     <description summary="the person's look">
       The global every program of the desktop may bind.
     </description>
@@ -253,6 +255,19 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         points, 1 through the text's order.
       </description>
       <arg name="logical" type="uint"/>
+    </event>
+    <event name="app_keys" since="4">
+      <description summary="the person's keys for this app's commands">
+        Sent only to the programs of an app, with the keys of that app's
+        commands and no other's. The file is a memory file as that of the
+        tokens, at most 65536 bytes of UTF-8: a line for each command,
+        its ID and then each of its keys, with a tab before each. A
+        command with no key after it has none. A command that is not
+        listed has the keys it is built with. Each event replaces what
+        was told before.
+      </description>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
     </event>
   </interface>
 </protocol>

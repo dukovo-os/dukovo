@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 
 use super::{
     ArgSchema, Bind, CommandSchema, FORMAT, Field, GroupSchema, Owner, PromptSchema, QuerySchema,
-    Shape, TypeRef, Types, Variant,
+    Shape, StoredSchema, TypeRef, Types, Variant,
 };
 
 /// Another file of the folder, as far as the choice of where a type is
@@ -139,6 +139,9 @@ pub fn render(group: &GroupSchema, others: &[OtherFile]) -> String {
     for prompt in &group.prompts {
         table(&mut lines, &format!("prompts.{}", prompt.name), prompt_entries(prompt));
     }
+    if let Some(stored) = &group.stored {
+        table(&mut lines, &format!("stored.{}", stored.name), stored_entries(stored));
+    }
     for (id, shape) in group.types.iter() {
         let written_earlier =
             others.iter().any(|other| other.prefix < group.prefix && other.used.contains(id));
@@ -256,6 +259,17 @@ fn query_entries(query: &QuerySchema) -> Entries {
     if !query.uses.is_empty() {
         entries.push(("uses", string_array(query.uses.iter().copied())));
     }
+    entries
+}
+
+fn stored_entries(stored: &StoredSchema) -> Entries {
+    let defaults: Vec<(&str, String)> =
+        stored.defaults.iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
+    let mut entries = vec![("version", stored.version.to_string())];
+    if stored.checked {
+        entries.push(("checked", "true".to_owned()));
+    }
+    entries.push(("defaults", inline_table(&defaults)));
     entries
 }
 
@@ -484,6 +498,7 @@ pub(crate) mod tests {
                     flags: vec!["sensitive"],
                 },
             ],
+            stored: None,
             prompts: vec![PromptSchema {
                 name: "summarize-note".into(),
                 description: "Asks for a short summary of one note and the tasks it holds.".into(),

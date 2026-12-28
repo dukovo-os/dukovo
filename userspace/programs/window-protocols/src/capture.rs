@@ -224,6 +224,8 @@ pub mod object {
     pub const BAD_VALUE: u32 = 0;
     /// The error `bad_token`.
     pub const BAD_TOKEN: u32 = 1;
+    /// The error `too_many`.
+    pub const TOO_MANY: u32 = 2;
 }
 
 /// The numbers of a stream's requests and events, and of its color space.
@@ -261,6 +263,7 @@ mod tests {
         let asks = [
             ("error.bad_value", object::BAD_VALUE),
             ("error.bad_token", object::BAD_TOKEN),
+            ("error.too_many", object::TOO_MANY),
             ("sources.screen", Kind::Screen as u32),
             ("sources.window", Kind::Window as u32),
             ("sources.area", Kind::Area as u32),

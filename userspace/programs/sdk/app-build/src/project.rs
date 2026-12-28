@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use dkv::actions::kept::{self, Kept};
 use fluent_syntax::{ast, serializer};
 use manifest::bundle::launchers::MADE_ID;
 use manifest::bundle::{ICON_EXTENSIONS, VERSION};
@@ -23,6 +24,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::bundle::{self, At, Bundle, Kind, Permission, in_words, place_of, places_of};
 use crate::error::read;
+use crate::settings::{Maker, Messages, Said};
 use crate::{Context, Error, Result};
 
 /// Where a bundle keeps its icon, without the file's extension.
@@ -34,6 +36,13 @@ const FLUENT_MAX: u64 = 1 << 20;
 const CARGO: &str = "Cargo.toml";
 /// The folder of the app's Fluent files.
 const I18N: &str = "i18n";
+
+/// The language of the texts that the manifest has outside of its
+/// `translations`.
+const ENGLISH: &str = "en-US";
+/// The key of the keys an app asks to have everywhere, which its code says
+/// too.
+const SHORTCUTS: &str = "shortcuts";
 
 /// What is wrong with a project, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,7 +124,7 @@ pub struct CargoFile {
 }
 
 /// An app's project.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     /// Its folder.
     pub folder: PathBuf,
@@ -371,7 +380,8 @@ impl Project {
         });
         out.members("permissions", permissions.collect());
         if bundle.kind != Kind::Files {
-            let data = bundle.data.clone().unwrap_or_else(|| [("settings".into(), true)].into());
+            let data =
+                bundle.data.clone().unwrap_or_else(|| [("settings".into(), json!(true))].into());
             out.keyed("data", &json!(data));
         }
         if bundle.arguments_reach_data {
@@ -402,7 +412,37 @@ impl Project {
             let origin = Origin::Bundle("fonts".into());
             ("fonts".to_owned(), json!({ "folder": folder }), origin)
         });
-        let entries: Vec<_> = launcher.into_iter().chain(opening).chain(fonts).collect();
+        let words = languages(&self.folder)?;
+        let kept = self.kept()?;
+        let no_words = Messages::new();
+        let maker = Maker {
+            kept: &kept,
+            english: words.get(ENGLISH).unwrap_or(&no_words),
+            at: &|path| bundle.at(path),
+        };
+        let mut made = maker.pages(&bundle.settings)?;
+        let pages = std::mem::take(&mut made.pages);
+        let pages = (!pages.is_empty())
+            .then(|| ("settings".to_owned(), json!(pages), Origin::Bundle("settings".into())));
+        let written = bundle.adds.iter().find(|(key, _)| *key == SHORTCUTS).map(|(_, value)| value);
+        let (keys, keys_said) = maker.shortcuts(written);
+        let keys = (!keys.is_empty())
+            .then(|| (SHORTCUTS.to_owned(), json!(keys), Origin::Bundle(SHORTCUTS.into())));
+        let mut said = made.said;
+        said.extend(keys_said);
+        said.extend(self.names_said());
+        let adds =
+            bundle.adds.iter().filter(|(key, _)| *key != SHORTCUTS).map(|(key, value)| {
+                ((*key).to_owned(), value.clone(), Origin::Bundle((*key).into()))
+            });
+        let entries: Vec<_> = launcher
+            .into_iter()
+            .chain(opening)
+            .chain(pages)
+            .chain(adds)
+            .chain(keys)
+            .chain(fonts)
+            .collect();
         if !entries.is_empty() {
             out.members("entries", entries);
         }
@@ -417,7 +457,7 @@ impl Project {
             let update = json!({ "feed": publish.address, "key": publish.key });
             out.field("update", &update, Some(Origin::Bundle("publish".into())));
         }
-        let translations = translations(&self.folder, &self.asked())?;
+        let translations = translations(&words, &self.asked(), &said);
         if !translations.is_empty() {
             let languages = translations.into_iter().map(|(language, texts)| {
                 let origin = Origin::Words(language.clone());
@@ -426,6 +466,33 @@ impl Project {
             out.members("translations", languages.collect());
         }
         Ok(())
+    }
+
+    /// What the code says of the app's settings and commands. A folder that
+    /// does not read is told of with what the app offers AI clients, unless
+    /// a page needs it here.
+    fn kept(&self) -> Result<Kept, Wrong> {
+        match kept::kept(&self.folder) {
+            Ok(kept) => Ok(kept),
+            Err(_) if self.bundle.settings.is_empty() => Ok(Kept::default()),
+            Err(why) => Err(Wrong::new(bundle::FILE, why).at(self.bundle.at("settings"))),
+        }
+    }
+
+    /// Which messages say the names of what the app adds to the system in
+    /// other languages: `file-action-ID` and `notice-ID`.
+    fn names_said(&self) -> Vec<Said> {
+        let tables = [("file_actions", "file-action"), ("notices", "notice")];
+        let named = tables.into_iter().flat_map(|(key, message)| {
+            let list = self.bundle.adds.iter().find(|(name, _)| *name == key);
+            let list = list.and_then(|(_, list)| list.as_array()).into_iter().flatten();
+            list.filter_map(move |one| {
+                let id = one["id"].as_str()?;
+                let by = vec![format!("{message}-{id}")];
+                Some(Said { table: "entries", name: format!("{key}.{id}"), by })
+            })
+        });
+        named.collect()
     }
 
     /// The names of the permissions the manifest asks for.
@@ -559,13 +626,18 @@ fn one_line(text: &str) -> String {
     text.lines().next().unwrap_or_default().trim().to_string()
 }
 
-/// The texts of the manifest in each language of the app's `i18n/` but
-/// English: the messages `app-name`, `app-summary`, `app-description` and,
-/// for each permission, `permission-` with its name, its dots as hyphens.
-fn translations(folder: &Path, asked: &[&str]) -> Result<Map<String, Json>, Wrong> {
+/// The texts of the manifest in each of `languages` but English: the
+/// messages `app-name`, `app-summary`, `app-description` and, for each
+/// permission, `permission-` with its name, its dots as hyphens, and what
+/// `said` says of the rest.
+fn translations(
+    languages: &BTreeMap<String, Messages>,
+    asked: &[&str],
+    said: &[Said],
+) -> Map<String, Json> {
     let mut translations = Map::new();
-    for (language, messages) in languages(folder)? {
-        if language == "en-US" {
+    for (language, messages) in languages {
+        if language == ENGLISH {
             continue;
         }
         let mut texts = Map::new();
@@ -586,38 +658,52 @@ fn translations(folder: &Path, asked: &[&str]) -> Result<Map<String, Json>, Wron
         if !why.is_empty() {
             texts.insert("why".into(), Json::Object(why));
         }
+        for Said { table, name, by } in said {
+            if let Some(text) = by.iter().find_map(|id| messages.get(id)) {
+                texts.entry(*table).or_insert_with(|| json!({}))[name] = json!(text);
+            }
+        }
         if !texts.is_empty() {
-            translations.insert(language, Json::Object(texts));
+            translations.insert(language.clone(), Json::Object(texts));
         }
     }
-    Ok(translations)
+    translations
 }
 
-/// The messages of each language of the app in `folder`, by their IDs, each
-/// that is plain text with no argument.
-fn languages(folder: &Path) -> Result<BTreeMap<String, BTreeMap<String, String>>, Wrong> {
+/// The messages of each language of the app in `folder`, by their IDs, and
+/// their attributes, by the ID, a dot and the attribute's name, each that is
+/// plain text with no argument.
+fn languages(folder: &Path) -> Result<BTreeMap<String, Messages>, Wrong> {
     let mut languages = BTreeMap::new();
     for (language, file) in fluent_files(folder).map_err(|error| Wrong::new(I18N, error.message))? {
-        let messages: &mut BTreeMap<String, String> = languages.entry(language).or_default();
+        let messages: &mut Messages = languages.entry(language).or_default();
         let text = fluent_text(folder, &file)?;
         let resource = fluent(&file, &text)?;
         for entry in &resource.body {
             let ast::Entry::Message(message) = entry else { continue };
-            let Some(pattern) = &message.value else { continue };
-            let text: Option<String> = pattern
-                .elements
-                .iter()
-                .map(|element| match element {
-                    ast::PatternElement::TextElement { value } => Some(*value),
-                    ast::PatternElement::Placeable { .. } => None,
-                })
-                .collect();
-            if let Some(text) = text {
-                messages.insert(message.id.name.to_string(), text);
+            let id = message.id.name;
+            let own = message.value.iter().map(|value| (id.to_string(), value));
+            let attributes =
+                message.attributes.iter().map(|a| (format!("{id}.{}", a.id.name), &a.value));
+            for (name, pattern) in own.chain(attributes) {
+                if let Some(text) = plain(pattern) {
+                    messages.insert(name, text);
+                }
             }
         }
     }
     Ok(languages)
+}
+
+/// The text of `pattern`, if it is one without an argument.
+fn plain(pattern: &ast::Pattern<&str>) -> Option<String> {
+    let elements = pattern.elements.iter();
+    elements
+        .map(|element| match element {
+            ast::PatternElement::TextElement { value } => Some(*value),
+            ast::PatternElement::Placeable { .. } => None,
+        })
+        .collect()
 }
 
 /// The Fluent files of the app in `folder`, each with its language and by
@@ -967,6 +1053,155 @@ pub(crate) mod tests {
         assert_eq!(listen.ports.len(), 1);
         let notes = manifest.permissions.get("notifications").unwrap();
         assert_eq!(notes.need, manifest::bundle::Need::Optional);
+    }
+
+    #[test]
+    fn what_it_adds_to_the_system_goes_among_its_entries() {
+        let folder = scratch("adds");
+        let project = counter(
+            &folder.0,
+            "[start]\narguments = [\"--hidden\"]\n[[notices]]\nid = \"done\"\nname = \"Done\"\n",
+        )
+        .unwrap();
+        let entries = parsed(&project).entries.expect("entries");
+        assert_eq!(entries.start.expect("a start").arguments[0].0, "--hidden");
+        assert_eq!(entries.notices[0].id.0, "done");
+    }
+
+    /// The counter with settings as its code would have them in `commands/`,
+    /// words in English and German, and `more` in its `bundle.toml`.
+    fn with_settings(folder: &Path, more: &str) -> Result<Project> {
+        let write = |path: &str, text: &str| {
+            let path = folder.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "commands/prefs.toml",
+            "format = 1\nprefix = \"prefs\"\nowner = \"model\"\n\n\
+             [commands.wrap]\nargs = [{ name = \"value\", type = \"bool\" }]\n\n\
+             [commands.goal]\nargs = [{ name = \"value\", type = \"u8\" }]\nrange = \"1..=20\"\n\n\
+             [commands.zoom]\nargs = [{ name = \"value\", type = \"f32\" }]\nrange = \"0.5..=4.0\"\n\n\
+             [commands.order]\nargs = [{ name = \"value\", type = \"by\" }]\n\n\
+             [commands.name]\nargs = [{ name = \"value\", type = \"string\" }]\n\n\
+             [commands.nameless]\nargs = [{ name = \"value\", type = \"bool\" }]\n\n\
+             [commands.seen]\nargs = [{ name = \"value\", type = \"u64\" }]\n\n\
+             [commands.start-again]\nglobal-shortcut = \"Ctrl+Alt+R\"\n\n\
+             [stored.prefs]\nversion = 3\ndefaults = { goal = 8, name = \"\", nameless = false, \
+             order = \"day\", seen = \"0\", wrap = true, zoom = 1.0 }\n\n\
+             [types.by]\nvariants = [\"day\", \"count\"]\n",
+        );
+        write(
+            "i18n/en-US/main.ftl",
+            "prefs-wrap = Wrap lines\n    .detail = Long ones go on below\n\
+             prefs-goal = { $value } glasses\n    .title = Glasses in a day\n\
+             prefs-zoom = Size\nprefs-order = Order\nprefs-name = Your name\nprefs-seen = Seen\n\
+             prefs-start-again = Start again\nby-day = By day\nby-count = By count\n",
+        );
+        write(
+            "i18n/de/main.ftl",
+            "settings-general = Allgemein\n    .search = Umbruch, Größe\n\
+             settings-general-how-it-looks = Aussehen\nprefs-wrap = Zeilen umbrechen\n\
+             by-count = Nach Anzahl\nprefs-start-again = Neu beginnen\nnotice-done = Fertig\n",
+        );
+        counter(folder, more)
+    }
+
+    const PAGE: &str = "[[settings]]\nid = \"general\"\ntitle = \"General\"\n\
+         keys = [\"wrap\", \"# How it looks\", \"zoom\", \"order\", \"goal\", \"name\", \
+         \"prefs.start-again\"]\nsteps = { zoom = 0.25 }\n";
+
+    #[test]
+    fn a_page_of_settings_has_its_facts_from_the_code_and_its_words_from_every_language() {
+        use manifest::bundle::settings::SettingsRow;
+
+        let folder = scratch("settings");
+        let more = format!("{PAGE}[[notices]]\nid = \"done\"\nname = \"Done\"\n");
+        let manifest = parsed(&with_settings(&folder.0, &more).unwrap());
+        let entries = manifest.entries.as_ref().expect("entries");
+        let [page] = entries.settings.as_slice() else { panic!("{:?}", entries.settings) };
+        assert_eq!((page.model.0.as_str(), page.version), ("prefs", 3));
+        let SettingsRow::Switch { label, detail, default: true, .. } = &page.rows[0] else {
+            panic!("{:?}", page.rows[0])
+        };
+        assert_eq!(
+            (label.0.as_str(), detail.as_ref().unwrap().0.as_str()),
+            ("Wrap lines", "Long ones go on below")
+        );
+        assert!(matches!(&page.rows[1], SettingsRow::Heading { id, title }
+            if id.0 == "heading-how-it-looks" && title.0 == "How it looks"));
+        assert!(matches!(
+            page.rows[2],
+            SettingsRow::Number { min: 50, max: 400, step: 25, decimals: 2, default: 100, .. }
+        ));
+        assert!(matches!(&page.rows[3], SettingsRow::Choice { choices, default, .. }
+            if choices[1].label.0 == "By count" && default.0 == "day"));
+        assert!(matches!(&page.rows[4], SettingsRow::Number { label, min: 1, max: 20, step: 1,
+            decimals: 0, default: 8, .. } if label.0 == "Glasses in a day"));
+        assert!(matches!(page.rows[5], SettingsRow::Text { max: 200, .. }));
+        assert!(matches!(&page.rows[6], SettingsRow::Button { command, .. }
+            if command.0 == "prefs.start-again"));
+        // A key that works everywhere is asked for by the code alone.
+        let shortcut = &entries.shortcuts[0];
+        assert_eq!(
+            (shortcut.keys.0.as_str(), shortcut.name.0.as_str()),
+            ("Ctrl+Alt+R", "Start again")
+        );
+
+        let (_, german) = &manifest.translations.0[0];
+        let said = |name: &str| german.settings.get(name).map(|line| line.0.as_str());
+        assert_eq!(said("general"), Some("Allgemein"));
+        assert_eq!(said("general:search"), Some("Umbruch, Größe"));
+        assert_eq!(said("general.heading-how-it-looks"), Some("Aussehen"));
+        assert_eq!(said("general.wrap"), Some("Zeilen umbrechen"));
+        assert_eq!(said("general.order.count"), Some("Nach Anzahl"));
+        assert_eq!(said("general.order"), None, "what is not translated is said in English");
+        let named = |name: &str| german.entries.get(name).map(|line| line.0.as_str());
+        assert_eq!(named("notices.done"), Some("Fertig"));
+        assert_eq!(named("shortcuts.prefs.start-again"), Some("Neu beginnen"));
+    }
+
+    #[test]
+    fn what_cannot_stand_on_a_page_is_refused_where_bundle_toml_asks_for_it() {
+        let folder = scratch("settings-wrong");
+        let page = |keys: &str| {
+            format!("[[settings]]\nid = \"general\"\ntitle = \"General\"\nkeys = [{keys}]\n")
+        };
+        for (more, words) in [
+            (page("\"wrpa\""), "prefs has no setting wrpa. It has goal"),
+            (page("\"seen\""), "64 bits"),
+            (page("\"nameless\""), "no text of i18n/en-US says what nameless is called"),
+            (page("\"prefs.zoom\""), "has arguments"),
+            (page("\"prefs.open\""), "no command prefs.open"),
+            (page("\"wrap\"") + "steps = { goal = 2 }\n", "no row goal"),
+            (page("\"wrap\"") + "steps = { wrap = 2 }\n", "only a number has a step"),
+            (page("\"goal\"") + "steps = { goal = 0.5 }\n", "a whole number"),
+            (page("\"wrap\"") + "model = \"look\"\n", "no settings kept as look, but prefs"),
+            (page("\"wrap\", \"wrap\""), "two rows wrap"),
+            (page("\"wrap\"").replace("General", "Firewall"), "a page of the system"),
+        ] {
+            let error = with_settings(&folder.0, &more).unwrap().manifest(&defaults()).unwrap_err();
+            assert!(error.message.contains(words), "{words}: {}", error.message);
+            assert!(error.message.contains("bundle.toml:"), "{}", error.message);
+        }
+        // The app's own check could refuse what Settings writes.
+        let file = folder.0.join("commands/prefs.toml");
+        with_settings(&folder.0, &page("\"wrap\"")).unwrap();
+        let checked = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, checked.replace("version = 3", "version = 3\nchecked = true"))
+            .unwrap();
+        let project = Project::read(&folder.0).unwrap();
+        let error = project.manifest(&defaults()).unwrap_err();
+        assert!(error.message.contains("#[stored(check = ..)]"), "{}", error.message);
+    }
+
+    #[test]
+    fn the_folders_that_backups_skip_go_into_the_manifest_s_data() {
+        let folder = scratch("skipped");
+        let table = "[data]\ndata = true\nskip_in_backup = [\"index\"]\n";
+        let project = counter(&folder.0, table).unwrap();
+        let data = parsed(&project).data;
+        assert!(data.data && data.skip_in_backup[0].0 == "index");
     }
 
     #[test]

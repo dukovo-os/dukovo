@@ -4,9 +4,9 @@
 //! The page of a text to read: a page of a guide with its headings beside
 //! it, and a field that finds words in it.
 
-use dukui::Measure;
 use dukui::prelude::*;
 use dukui::rich::{Find, Link, RichText, StyledText};
+use dukui::{Measure, RemotePictures};
 
 use crate::code::LookCommand;
 
@@ -56,9 +56,19 @@ open ~/Documents/walks/lake.gpx
 More walks are on [the club's page](https://walks.example/).
 ";
 
+/// A letter that somebody else wrote, with a picture on the web.
+const LETTER: &str = "\
+Hello Ada,
+
+this is the sign for the door:
+
+![A mountain in a circle](https://raw.githubusercontent.com/dukovo-os/dukovo/main/userspace/admin/icons/app-192.png)
+";
+
 // ANCHOR: reading
 pub struct Reading {
     guide: RichText,
+    letter: RichText,
     /// The heading that the person reads under.
     at: Option<String>,
     looked_for: String,
@@ -91,6 +101,7 @@ impl Default for Reading {
     fn default() -> Reading {
         Reading {
             guide: RichText::from_markdown(GUIDE),
+            letter: RichText::from_markdown(LETTER),
             at: None,
             looked_for: String::new(),
             find: Find::default(),
@@ -118,7 +129,13 @@ impl Component for Reading {
         let both = row![self.beside(), guide.width(Length::Fill)]
             .align(Align::Start)
             .height(Length::Fixed(480.0));
-        shown(t!("caption-reading"), both)
+        // Whoever wrote the letter learns that it is read when its picture is
+        // fetched, so the person is asked first.
+        let letter = rich_text(&self.letter)
+            .remote_pictures(RemotePictures::Ask)
+            .accessible_name(t!("reading-letter"))
+            .width(Length::Fixed(320.0));
+        col![shown(t!("caption-reading"), both), shown(t!("caption-letter"), letter)]
     }
 
     fn run(&mut self, command: ReadingCommand, cx: &mut Cx<Reading>) {

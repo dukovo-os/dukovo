@@ -399,6 +399,8 @@ bundle-folder-move userspace/programs/systools/src/sysupdate/ userspace/bundled/
 bundle-folder-names ports/uutils-coreutils/ userspace/programs/dkv/ userspace/programs/manifest/
 bundle-folder-names userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
 bundle-folder-names userspace/programs/systools/src/bundles/
+bundle-fonts userspace/programs/font-index/ userspace/programs/dkv/src/fonts.rs userspace/programs/systools/src/bundled/fonts.rs
+bundle-fonts userspace/programs/systools/src/bundles/run.rs userspace/programs/terminal/ tools/xtask/src/test/cases/bundle-fonts.rs
 bundle-grants tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/
 bundle-grants userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
 bundle-grants userspace/programs/systools/src/bundles/
@@ -1632,6 +1634,11 @@ session-reader userspace/programs/desktop-reader/ userspace/programs/reading/ us
 session-reader ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml userspace/programs/audio/ userspace/programs/systools/src/reader.rs kernel/radix/src/audio/
 session-reader ports/brltty/ userspace/defaults/spark/services/brailled.toml userspace/programs/systools/src/braille.rs
 session-reader tools/xtask/src/test/cases/braille.rs tools/xtask/src/test/cases/desktop-braille.rs tools/xtask/src/test/cases/desktop-reader.rs tools/xtask/src/test/cases/session-sign-in.rs
+settings-unlocked userspace/programs/settings/ userspace/leases/ userspace/launchers/settings.toml
+settings-unlocked userspace/programs/file-work/src/administrator.rs userspace/programs/accounts/src/request.rs
+settings-unlocked userspace/programs/systools/src/authd/ userspace/programs/systools/src/authd.rs
+settings-unlocked userspace/programs/windowd/src/presses.rs userspace/programs/sessiond/
+settings-unlocked userspace/programs/dukui/dukui/src/administrator.rs
 signin ports/tmux/ userspace/defaults/group userspace/defaults/passwd userspace/posix/authd.h
 signin userspace/posix/signintest.c userspace/programs/accounts/ userspace/programs/consoled/
 signin userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/

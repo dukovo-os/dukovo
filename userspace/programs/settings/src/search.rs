@@ -20,11 +20,14 @@
 
 use dukui::text::contains;
 use dukui::{Text, t};
+use launchers::adds::Adds;
+use manifest::bundle::settings::SettingsRow;
 use serde_json::json;
 
-use crate::pages::{PAGES, Page};
+use crate::pages::{Group, PAGES, Page, installed};
 use crate::rows::Row;
 use crate::store::Store;
+use crate::window::WindowCommand;
 
 /// The most characters of a search that are looked at. A person types far
 /// fewer; what is pasted may be longer.
@@ -37,6 +40,9 @@ pub(crate) struct Found {
     pub(crate) page: &'static str,
     /// Its row there, for one.
     pub(crate) row: Option<&'static str>,
+    /// What of an app's it is: the app's ID, its page and its row, with a
+    /// `/` between them.
+    pub(crate) its: Option<String>,
     /// What shows of it.
     pub(crate) title: String,
     /// The icon of the page's group.
@@ -113,13 +119,61 @@ pub(crate) fn found(asked: &str, store: &Store) -> Vec<Found> {
             }
         }
     }
+    all.extend(store.adds().iter().flat_map(|app| found_of(app, &asked)));
     all.sort_by_key(|(near, _)| *near);
     all.into_iter().map(|(_, found)| found).collect()
 }
 
+/// What `asked` finds of the settings of `app`: its pages and their rows, each
+/// with the app's name beside it, so that none is taken for one of the
+/// system's.
+fn found_of(app: &Adds, asked: &[&str]) -> Vec<(Near, Found)> {
+    let name = Text::data(&app.name);
+    let mut all = Vec::new();
+    let mut add = |what: &str, words: &[&str], its: String| {
+        let what = Text::data(what);
+        let words: Vec<Text> = words.iter().map(|word| Text::data(word)).collect();
+        // The app's name counts too: "notes font" finds the font of Notes.
+        let words: Vec<Text> = words.into_iter().chain([name.clone()]).collect();
+        let Some(near) = near(asked, &what, &words) else { return };
+        let title = read(&t!("found-of-app", what = what, app = name.clone()));
+        let (page, icon) = (installed::ID, Group::Apps.icon());
+        all.push((near, Found { page, row: None, its: Some(its), title, icon }));
+    };
+    for page in installed::pages_of(app) {
+        let title = installed::title_of(&page, &app.name);
+        let words: Vec<&str> = page.search.iter().map(|word| &*word.0).collect();
+        let at = format!("{}/{}", app.id, page.id);
+        add(&title, &[&[title.as_str()], &words[..]].concat(), at.clone());
+        for row in &page.rows {
+            let (label, detail) = match row {
+                SettingsRow::Heading { .. } => continue,
+                SettingsRow::Switch { label, detail, .. }
+                | SettingsRow::Number { label, detail, .. }
+                | SettingsRow::Choice { label, detail, .. }
+                | SettingsRow::Text { label, detail, .. }
+                | SettingsRow::Button { label, detail, .. } => (label, detail),
+            };
+            let detail = detail.as_ref().map_or("", |detail| &*detail.0);
+            add(&label.0, &[&*label.0, detail], format!("{at}/{}", row.id()));
+        }
+    }
+    all
+}
+
+impl Found {
+    /// What goes there.
+    pub(crate) fn command(&self) -> WindowCommand {
+        match &self.its {
+            Some(its) => WindowCommand::FindIts(its.clone()),
+            None => WindowCommand::Find(self.page, self.row),
+        }
+    }
+}
+
 /// What shows as `title` of `page`.
 fn found_in(page: &Page, title: &Text) -> Found {
-    Found { page: page.id, row: None, title: read(title), icon: page.group.icon() }
+    Found { page: page.id, row: None, its: None, title: read(title), icon: page.group.icon() }
 }
 
 /// The list for the desktop's search, as `search.json` has it.

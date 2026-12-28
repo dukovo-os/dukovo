@@ -33,8 +33,19 @@ they bring, is `#[command(internal)]`.
 
 ### "... has no form outside the app"
 
-The same, for a type that must not have one, such as `Secret`. A command that carries a
-password is `#[command(internal)]`.
+The same, for a type that must not have one. A `Secret` inside another type is one: give it a
+field of its own in the command, and only the person can fill it. A file or an edit goes in an
+`#[command(internal)]`.
+
+### "`..` holds a `Secret` inside another type"
+
+A password field fills a field of type `Secret`. An empty one, `Secret::default()`, says that
+nothing was typed, so no `Option` is needed around it.
+
+### "`..` carries a secret, so no undo step takes it"
+
+The window keeps its undo steps, and a password would stay in them long after it was used.
+Undo with a command that carries none, and ask the person again for what they typed.
 
 ### "... is not `Clone`, `Debug` and `PartialEq`, which a command's fields are"
 

@@ -69,9 +69,58 @@ pub enum Ask {
     },
     /// Opens files, at most [`OPEN_AT_ONCE`], with the apps the person has
     /// for them: answered with [`Answer::Left`] once the desktop was told.
+    /// The desktop starts nothing for a confined app unless the person is in
+    /// it. The app is told [`Refused::Busy`] right after another such
+    /// request or a link.
     Open {
         /// The files.
         files: Vec<String>,
+        /// The activation token of the press that led to it, which only the
+        /// window server judges: without a good one the windows open behind
+        /// the person's work.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        press: Option<String>,
+    },
+    /// Has the app that opens its scheme opened with a link, or told of it
+    /// while it runs: answered with [`Answer::Ok`] once the desktop was
+    /// told, and with [`Refused::NoApp`] when none opens it. The link is one
+    /// of [`crate::links::sendable`], or the answer is
+    /// [`Refused::NotAllowed`]. A confined app is told [`Refused::Busy`]
+    /// for a second link within a second, and the desktop starts nothing
+    /// unless the person is in that app. The app that opens it asks
+    /// [`Ask::SentBy`] who sent it.
+    Link {
+        /// The link.
+        link: String,
+        /// As for [`Ask::Open`]. One that comes with a client counts for
+        /// nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        press: Option<String>,
+        /// The AI client or the web page in whose chain the app sends it, as
+        /// the app names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<String>,
+    },
+    /// Who sent the link that an app was started with: answered once with
+    /// [`Answer::SentBy`], and only to the app that it went to. The number
+    /// is in [`SENT_BY`](crate::links::SENT_BY) of its environment. Any
+    /// other is told [`Refused::NoTicket`], and has to take the link for one
+    /// that the person did not send.
+    SentBy {
+        /// The number.
+        sent: String,
+    },
+    /// Has the person shown a page of Settings or of the manual: answered
+    /// with [`Answer::Ok`] once the desktop was told, and with
+    /// [`Refused::NotAllowed`] for what names no page. A confined app is
+    /// told [`Refused::Busy`] for a second page or link within a second,
+    /// and the desktop starts nothing unless the person is in that app.
+    Page {
+        /// The page.
+        page: Page,
+        /// As for [`Ask::Open`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        press: Option<String>,
     },
     /// Has Atlas show the person a file or a folder where it is, chosen in
     /// the folder around it: answered with [`Answer::Ok`] once the desktop
@@ -83,6 +132,9 @@ pub enum Ask {
     Show {
         /// The file or the folder.
         file: String,
+        /// As for [`Ask::Open`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        press: Option<String>,
     },
     /// Moves files it may change to the Trash: answered with
     /// [`Answer::Left`].
@@ -251,6 +303,18 @@ pub enum Manage {
     /// until the request is closed, and [`Answer::Recents`] as after [`Manage::Recents`]. The
     /// last program that asked this is the desktop.
     Desktop,
+    /// The window server found that a press of the person's in the app that
+    /// sent the link led to it: the desktop says so before it starts the app
+    /// that opens the link, and nothing is taken for a press otherwise.
+    /// Answered with [`Answer::Ok`].
+    Pressed {
+        /// The link's number, [`Asker::sent`].
+        sent: String,
+        /// The app that the person chose for it, where [`Answer::Which`]
+        /// asked them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<With>,
+    },
     /// The chooser with this number, which the desktop started, is there:
     /// answered with [`Answer::Choosing`]. The person chose nothing if the
     /// request is closed before [`Manage::Chosen`].
@@ -399,6 +463,8 @@ pub enum DocumentReply {
     Dropped(Vec<String>),
     /// As [`Answer::Settings`].
     Settings(Settings),
+    /// As [`Answer::SentBy`].
+    SentBy(Sender),
 }
 
 /// What [`Ask::Write`], [`Ask::Unwrite`] and [`Ask::Check`] are answered
@@ -526,6 +592,56 @@ pub struct Open {
     pub read_only: bool,
 }
 
+/// A page of the system's own to be shown, which is no link: no app sends
+/// another an address of `settings:` or `manual:`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Page {
+    /// A page of Settings, by the word it lists it by, or by two with a `/`
+    /// between them for a page in a page.
+    Settings(String),
+    /// A page of the manual.
+    Manual {
+        /// Its name.
+        name: String,
+        /// Its section.
+        section: String,
+    },
+}
+
+/// The most bytes of each word of a [`Page`].
+const PAGE_MAX: usize = 64;
+
+impl Page {
+    /// The program of the system's that shows the page and what it is
+    /// started with, if the words can name a page: none of them can be taken
+    /// for an option or a path.
+    #[must_use]
+    pub fn shown_by(&self) -> Option<(&'static str, Vec<String>)> {
+        let word = |text: &str, more: &str| {
+            text.len() <= PAGE_MAX
+                && text.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                && text.chars().all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+        };
+        match self {
+            Page::Settings(page) => {
+                let is_small = !page.bytes().any(|b| b.is_ascii_uppercase());
+                let mut words = page.splitn(2, '/');
+                (is_small && words.all(|text| word(text, "-")))
+                    .then(|| ("settings", vec![page.clone()]))
+            }
+            Page::Manual { name, section } => {
+                (word(name, "-._+@:") && word(section, "-.")).then(|| {
+                    // The terminal stays, so that what man says where there
+                    // is no such page can be read.
+                    let words = ["--stay", "man", section, name].map(str::to_owned);
+                    ("terminal", words.to_vec())
+                })
+            }
+        }
+    }
+}
+
 /// An app, and which of its launchers if it has several.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct With {
@@ -574,18 +690,19 @@ pub enum Answer {
     Along(Vec<Along>),
     /// Start this app.
     Start(Start),
+    /// Ask the person which app opens links of this kind, and start that.
+    Which(Which),
     /// Start the chooser with this number.
     Chooser(u64),
     /// Have Atlas show a file or a folder in the folder around it.
     Show {
         /// Its real path.
         path: String,
-        /// The ID of the confined app that asks. Only while the person works
-        /// in a window of that app is anything shown: Atlas takes the
-        /// keyboard, and what they type elsewhere is not for it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        app: Option<String>,
+        /// Who asks for it.
+        by: Asker,
     },
+    /// Who sent a link.
+    SentBy(Sender),
     /// The list of recent files is another than before.
     Recents,
     /// The text is in the file, and [`Ask::Unwrite`] takes this number for
@@ -770,8 +887,63 @@ pub struct Start {
     /// Whether it runs in a terminal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal: bool,
-    /// The files, as the app finds them.
+    /// The files, as the app finds them, or a link.
     pub files: Vec<String>,
+    /// Who asked for this, where the desktop is told to start it. None where
+    /// the program that asked starts it itself, for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Asker>,
+}
+
+/// The most apps of a [`Which`]: as many as a question can name. Default
+/// apps in Settings has them all.
+pub const WHICH_MAX: usize = 8;
+
+/// A link that no app opens by itself, though some could.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Which {
+    /// The scheme by which the choice is kept: `https` for `http` too.
+    pub kind: String,
+    /// The link.
+    pub link: String,
+    /// The apps, the first installed first, and what each is called.
+    pub apps: Vec<(With, String)>,
+    /// Who asked for it.
+    pub asked: Asker,
+}
+
+/// Who has the desktop start an app or show a file, and by what.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asker {
+    /// The ID of the confined app that asks, or none for a program outside a
+    /// sandbox. Nothing is done for an app unless the person works in a
+    /// window of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// The activation token that came with it, which may be anything: the
+    /// window server says whether it is of a press in that app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press: Option<String>,
+    /// The number by which the app that a link goes to asks who sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<String>,
+}
+
+/// Who sent a link.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sender {
+    /// The ID of the confined app that sent it, or none for a program outside
+    /// a sandbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// The AI client or the web page that had it sent, as the app that sent
+    /// it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// Whether the window server found a press of the person's in the app
+    /// that sent it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pressed: bool,
 }
 
 /// A file that no app is started for.
@@ -1024,6 +1196,10 @@ mod tests {
                 r#"{"drafts":{"drafts":[{"id":"u3","title":"Untitled 3","changed":[5,0]}]}}"#,
             ),
             (Ask::Settings, r#""settings""#),
+            (
+                Ask::Page { page: super::Page::Settings("sound".into()), press: None },
+                r#"{"page":{"page":{"settings":"sound"}}}"#,
+            ),
         ] {
             assert_eq!(serde_json::to_string(&asks).unwrap(), said);
             assert_eq!(serde_json::from_str::<Ask>(said).unwrap(), asks);
@@ -1098,5 +1274,37 @@ mod tests {
         // What a docd says that knows of no owners.
         let handed: Handed = serde_json::from_str(r#"{"path":"/a"}"#).unwrap();
         assert_eq!(handed.owner, None);
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::Page;
+
+    fn manual(name: &str, section: &str) -> Option<(&'static str, Vec<String>)> {
+        Page::Manual { name: name.into(), section: section.into() }.shown_by()
+    }
+
+    #[test]
+    fn a_page_s_words_are_no_option_no_path_and_no_more_than_a_name() {
+        let long = "a".repeat(65);
+        let wrong = ["", "--list", "-x", "../x", "a b", "a\n", "_a", "Sound", long.as_str()];
+        let within = ["/", "/a", "a/", "a/-x", "a/..", "a//b", "a/b/c", "a/B", "--list/a"];
+        for word in wrong.iter().chain(&within) {
+            assert_eq!(Page::Settings((*word).into()).shown_by(), None, "{word:?}");
+        }
+        for name in ["", "-l", "--help", "../passwd", "/etc/passwd", "a b", "a;b", "$(x)", &long] {
+            assert_eq!(manual(name, "8"), None, "{name:?}");
+        }
+        for section in ["", "-K", "8 x", "../8", long.as_str()] {
+            assert_eq!(manual("ls", section), None, "{section:?}");
+        }
+        let shown = Page::Settings("date-and-time".into()).shown_by();
+        assert_eq!(shown, Some(("settings", vec!["date-and-time".into()])));
+        // A page in a page, as DukUI's `cx.open_settings` names one.
+        let shown = Page::Settings("apps/documents".into()).shown_by();
+        assert_eq!(shown, Some(("settings", vec!["apps/documents".into()])));
+        let words = manual("File::Find", "3pm").map(|(_, words)| words.join(" "));
+        assert_eq!(words.as_deref(), Some("--stay man 3pm File::Find"));
     }
 }

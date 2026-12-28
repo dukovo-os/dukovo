@@ -44,6 +44,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::mem;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -51,6 +52,7 @@ use reading::tree::{Say, Tree, Update};
 use window_protocols::accessibility::Action;
 
 use crate::access::{Listener, WHOLE_MOST};
+use crate::capture::pretend::Asked;
 use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
@@ -69,7 +71,6 @@ mod pointer_lock;
 mod popups;
 mod tabs;
 
-pub use capture::Capturing;
 pub use drag::Brought;
 
 /// A frame the platform was handed, as the screen would have it.
@@ -324,13 +325,17 @@ pub struct Headless {
     unsaved: Vec<(u32, WindowId)>,
     verifications: Vec<(u32, WindowId, String, u32)>,
     /// The captures of the screen the app asked for.
-    captures: Vec<Capturing>,
+    captures: Vec<Asked>,
     /// The serials of the sign-outs the app said it was done with.
     signed_out: Vec<u32>,
     /// How often the app asked for the service that answers AI clients.
     services_wanted: usize,
     /// The addresses the app handed to the system to open.
     links_opened: Vec<String>,
+    /// How many tokens of a press the app asked for.
+    press_tokens: u32,
+    /// Whether it opens no link, as a window server that knows no browser.
+    opens_no_links: bool,
     /// The other programs' processes that have a window, and those whose
     /// window the app showed the person.
     windowed: BTreeSet<u64>,
@@ -398,6 +403,8 @@ impl Headless {
             signed_out: Vec::new(),
             services_wanted: 0,
             links_opened: Vec::new(),
+            press_tokens: 0,
+            opens_no_links: false,
             windowed: BTreeSet::new(),
             windows_shown: Vec::new(),
             server: Server::Up,
@@ -482,6 +489,12 @@ impl Headless {
     /// The processes whose window the app showed the person, in order.
     pub fn windows_shown(&self) -> &[u64] {
         &self.windows_shown
+    }
+
+    /// Has it take no link from here on, so that what asks the system
+    /// elsewhere can be tried.
+    pub fn open_no_links(&mut self) {
+        self.opens_no_links = true;
     }
 
     /// The addresses the app handed to the system to open, in order.
@@ -1037,8 +1050,19 @@ impl Platform for Headless {
     }
 
     fn open_link(&mut self, url: &str) -> bool {
+        if self.opens_no_links {
+            return false;
+        }
         self.links_opened.push(url.to_owned());
         true
+    }
+
+    /// It is `press-1`, then `press-2`: a window server would judge them.
+    fn press_token(&mut self) -> Option<Receiver<String>> {
+        let (gives, given) = mpsc::channel();
+        self.press_tokens += 1;
+        let _ = gives.send(format!("press-{}", self.press_tokens));
+        Some(given)
     }
 
     fn set_name(&mut self, window: WindowId, name: &str) -> Result<(), PlatformError> {

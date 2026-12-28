@@ -41,7 +41,7 @@ use super::search::again;
 use super::{Group, Page};
 use crate::key::Key::Files;
 use crate::rows::{Row, choice, heading, link, own};
-use crate::start::{self, Shows};
+use crate::start::Shows;
 use crate::store::Store;
 use kept::Kept;
 
@@ -366,7 +366,8 @@ impl Storage {
     /// Opens what uses the space of the drive at `path`.
     fn uses_space(&self, path: String, cx: &mut Cx<Storage>) {
         let launchers = self.store.get().launchers().to_owned();
-        let open = move || start::atlas(&launchers, Shows::BySize, Path::new(&path));
+        let starter = self.store.get().computer().starter.clone();
+        let open = move || starter.atlas(&launchers, Shows::BySize, Path::new(&path));
         cx.spawn_blocking(open, StorageCommand::Opened);
     }
 }

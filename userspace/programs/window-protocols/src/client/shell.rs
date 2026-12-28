@@ -25,8 +25,9 @@ pub use crate::shell::held::{
 use crate::shell::{
     Backdrop, Belongs, CAPTURING_MOST, CopyState, DESTROY, FOLDER_MOST, How, ICON_SIDE_MOST,
     ID_MOST, Key, Keyboard, LEFT_OUT_MOST, Layer, Layout, MANAGER, MOVE_MOST_MS, NAME_MOST,
-    PICTURES_MOST, Pasted, Phase, Progress, SAID_MOST, SceneKind, ScreenId, Shot, TITLE_MOST,
-    WHOLE, WINDOWS_MOST, When, area, keys, manager, scene, session, surface, window, windows,
+    PICTURES_MOST, PRESS_MOST, Pasted, Phase, Progress, SAID_MOST, SceneKind, ScreenId, Shot,
+    TITLE_MOST, WHOLE, WINDOWS_MOST, When, area, keys, manager, scene, session, surface, window,
+    windows,
 };
 
 /// An argument of a request.
@@ -101,6 +102,15 @@ pub enum Told {
     Pasted(Pasted),
     /// Where the person types, before the key that opens the copies.
     Caret(Option<Caret>),
+    /// How what a program asked for with [`Shell::open_for`] opens.
+    OpensFor {
+        /// The request's token.
+        token: u32,
+        /// Whether a press of the person's in that program led to it.
+        pressed: bool,
+        /// The activation token for the program that is started.
+        activation: String,
+    },
 }
 
 impl Hears for Told {
@@ -117,6 +127,14 @@ impl Hears for Told {
             (manager::NOT_LAUNCHED, [Argument::Uint(token), Argument::Str(Some(words))]) => {
                 Some(Told::NotLaunched { token: *token, why: string(words) })
             }
+            (
+                manager::OPENS_FOR,
+                [Argument::Uint(token), Argument::Uint(pressed), Argument::Str(Some(activation))],
+            ) => Some(Told::OpensFor {
+                token: *token,
+                pressed: *pressed != 0,
+                activation: string(activation),
+            }),
             (
                 manager::COPY,
                 [
@@ -330,6 +348,29 @@ impl Shell {
             Argument::Uint(serial),
         ];
         self.send(manager::LAUNCH, args)
+    }
+
+    /// Asks how the launcher `launcher` opens, which the desktop starts for
+    /// the confined app `app`, or for a program outside a sandbox if that is
+    /// empty, by the activation token `press`, if one came.
+    /// [`Told::OpensFor`] with `token` answers.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when an ID is over [`ID_MOST`] bytes or the token
+    /// over [`PRESS_MOST`], and [`NotSent::Gone`] when the connection is gone.
+    pub fn open_for(
+        &self,
+        token: u32,
+        launcher: &str,
+        app: &str,
+        press: &str,
+    ) -> Result<(), NotSent> {
+        if launcher.len().max(app.len()) > ID_MOST || press.len() > PRESS_MOST {
+            return Err(NotSent::TooLong);
+        }
+        let args = [Argument::Uint(token), text(launcher), text(app), text(press)];
+        self.send(manager::OPEN_FOR, args)
     }
 
     /// Has `run`, a command of the person's own, started for the person's

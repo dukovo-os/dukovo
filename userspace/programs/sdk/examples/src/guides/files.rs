@@ -52,6 +52,8 @@ struct Diary {
     files: Vec<FileRef>,
     links: Vec<Url>,
     photo: Option<FileRef>,
+    /// The `https` address of the writer's face, where the diary has one.
+    face: Option<String>,
     problem: Option<FileError>,
 }
 
@@ -83,6 +85,10 @@ impl Component for Diary {
         let photo =
             self.photo.as_ref().map(|file| image(ImageSource::file(file), t!("diary-photo")));
         // ANCHOR_END: image
+        // ANCHOR: web
+        let face =
+            self.face.as_deref().map(|address| image(ImageSource::url(address), Text::data("Ada")));
+        // ANCHOR_END: web
         col![
             row![
                 button(DiaryCommand::Open),
@@ -92,6 +98,7 @@ impl Component for Diary {
             col(pages),
             col(links),
             photo,
+            face,
             self.problem_bar(),
         ]
         .padding(Space::Margin)
@@ -108,13 +115,14 @@ impl Component for Diary {
                     cx.spawn(add_line(page, "Arrived.".into()), DiaryCommand::Noted);
                 }
             }
-            DiaryCommand::Noted(result) => self.problem = result.err(),
             // ANCHOR: show
             DiaryCommand::Show => {
                 if let Some(page) = self.files.first() {
                     cx.show_in_folder(page);
                 }
-            } // ANCHOR_END: show
+            }
+            // ANCHOR_END: show
+            DiaryCommand::Noted(result) => self.problem = result.err(),
         }
     }
 }

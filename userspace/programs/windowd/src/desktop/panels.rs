@@ -23,6 +23,7 @@ use crate::copies::sources::Sources;
 use crate::copies::{Asked, Of};
 use crate::keys;
 use crate::link::Link;
+use crate::presses::Sent;
 use crate::reader;
 use crate::scene::Live;
 use crate::scene::desk::at_rest;
@@ -193,7 +194,7 @@ where
             self.pressed_for(focus.as_ref(), time_ns);
             self.shell.typed.pressed(code, again, focus.as_ref(), serial.into());
         }
-        self.sent_input(focus.as_ref(), serial.into(), pressed);
+        self.sent_input(focus.as_ref(), serial.into(), Sent::Key { pressed });
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         keyboard.input_forward(&mut self.shell, xkb, state, serial, ms(time_ns), modifies);
     }

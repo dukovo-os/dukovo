@@ -59,7 +59,11 @@ pub fn app(files: Files, follows: bool) -> App {
         .single_window()
         .on_open(|opened| {
             let its = opened.files().get(1).map(dukui::prelude::FileRef::name);
-            WindowCommand::Opened(page_of(&opened), its)
+            let page = page_of(&opened);
+            match opened.files().first() {
+                Some(named) if page.is_none() => WindowCommand::NoPage(named.name()),
+                _ => WindowCommand::Opened(page, its),
+            }
         })
 }
 

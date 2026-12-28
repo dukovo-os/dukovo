@@ -108,6 +108,7 @@ fn index(apps: &[Launcher]) -> Index {
             pages: Vec::new(),
             links: None,
             app: None,
+            administrator: Vec::new(),
         })
         .collect();
     Index::new(&Apps::join(apps, &system, &[], &language), &language)

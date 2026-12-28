@@ -25,7 +25,7 @@ use dukui_text::edit::{Block as Lines, Layouts, Source};
 use dukui_text::{Direction, Laid, Options, Parts, Shaper, TextAlign, TextStyle, Weight};
 
 use super::OnLink;
-use super::remote::{Offer, is_remote};
+use super::remote::Offer;
 use crate::collection::Heights;
 use crate::layout::{Bar, TRACK};
 use crate::rich::{BlockKind, FoundPlace, Link, ListMark, NoteKind, RichText, StyledText, Table};
@@ -241,8 +241,9 @@ pub(super) struct Format {
     pub(super) options: Options,
     /// What each kind of note is called.
     pub(super) names: Rc<[String; 5]>,
-    /// What the text says of its pictures that are on the web.
-    pub(super) offer: Option<Offer>,
+    /// What stands under the descriptions of pictures that are on the web, by
+    /// their blocks.
+    pub(super) offers: Rc<HashMap<usize, Offer>>,
 }
 
 impl Format {
@@ -251,7 +252,7 @@ impl Format {
             && self.scale == other.scale
             && self.options == other.options
             && self.names == other.names
-            && self.offer == other.offer
+            && self.offers == other.offers
     }
 }
 
@@ -775,7 +776,7 @@ impl Page {
                         let shown = laid(told, &body, &format.options, Some(width - 2.0 * PAD));
                         let under = PAD + shown.size().height;
                         mark = Some(plain(shown, Point::new(left + PAD, top + PAD)));
-                        match format.offer.as_ref().filter(|_| is_remote(picture.address())) {
+                        match format.offers.get(&block) {
                             None => under + PAD,
                             Some(said) => {
                                 let edge = if said.is_button { AROUND } else { Size::default() };

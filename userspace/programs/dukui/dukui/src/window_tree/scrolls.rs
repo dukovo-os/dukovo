@@ -8,6 +8,8 @@
 
 use std::any::Any;
 
+use dukui_render::geometry::Vector;
+
 use crate::layout::{Edge, ScrollWidget};
 use crate::reconcile::Retained;
 
@@ -47,6 +49,19 @@ impl WindowTree {
             if let Some(scroll) = node_at_mut(root, path).and_then(as_scroll) {
                 visit(path, scroll);
             }
+        }
+    }
+
+    /// Where the scroll at `path` is, if the node there is one.
+    pub(super) fn scroll_offset(&mut self, path: &[usize]) -> Option<Vector> {
+        self.scroll_mut(path).map(|scroll| scroll.offset())
+    }
+
+    /// Has the scroll at `path` be at `offset` again.
+    pub(super) fn put_scroll_back(&mut self, path: &[usize], offset: Vector) {
+        if let Some(scroll) = self.scroll_mut(path) {
+            scroll.put_back(offset);
+            self.relayout_at(path);
         }
     }
 

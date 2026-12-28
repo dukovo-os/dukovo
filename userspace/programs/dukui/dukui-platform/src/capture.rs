@@ -14,6 +14,8 @@ use std::fmt::{self, Debug};
 use std::io;
 use std::sync::Arc;
 
+pub mod pretend;
+
 pub use window_protocols::capture::{Asks, How, Kind, Pointer, RATE_MOST, Reason, is_token};
 
 /// What an app wants captured.

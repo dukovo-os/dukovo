@@ -28,10 +28,12 @@ use crate::say::size_in_words;
 use crate::{key, outside, times};
 
 mod pictures;
+pub mod store;
 mod taken;
 mod words;
 
 pub use pictures::PICTURES;
+pub(crate) use pictures::size_of;
 pub use taken::take;
 pub use words::escaped;
 

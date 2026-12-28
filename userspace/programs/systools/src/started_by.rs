@@ -24,6 +24,12 @@ fn file(path: &str) -> Option<FileId> {
     fs::metadata(path).ok().map(|metadata| FileId::of(&metadata))
 }
 
+/// The programs in which the person acts, and so the ones that may stand
+/// between authd and a program that speaks for them. That a program offers
+/// something to AI clients does not put it here: a terminal starts whatever
+/// is typed or piped into it.
+pub const STARTERS: [&str; 2] = ["/system/commands/atlas", "/system/commands/settings"];
+
 /// Who a process is, for the person `uid`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Is {

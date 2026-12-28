@@ -14,7 +14,7 @@ shop-looking = Looking for shops near you…
 shop-not-asked = Your location is not shared.
 shop-no = Location is off for this app.
 
-account-password-field = Password
+account-password = Password
 account-sign-in = Sign in
 account-done = You are signed in
 
@@ -37,3 +37,12 @@ film-picture-why = To take a picture of what you pick.
 film-preview = What is recorded
 film-done = Recorded: { $new } new pixels
 film-cut-short = The recording ended early.
+
+# The SSH server's page.
+server-restart = Restart the server
+server-restarted = The server runs again.
+server-goes-on = The server is starting again.
+
+# The page of the clock, which opens locked.
+clock-unlock = Change these settings…
+clock-lock = Lock

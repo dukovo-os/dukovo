@@ -70,6 +70,7 @@ pub mod wayland;
 use std::fmt;
 use std::io;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 pub use access::{AsRead, PIECE_MOST, WHOLE_MOST, as_read};
@@ -670,6 +671,10 @@ pub struct Look {
     /// The latest subpixel order told for each output, by the protocol
     /// ID of the app's `wl_output` for it. [`Look::subpixel`] reads it.
     pub subpixels: Vec<(u32, Subpixel)>,
+    /// The keys the person gave to this app's commands, by the command's
+    /// ID: every key that reaches it, or none. A command that is not here
+    /// has the keys it is built with.
+    pub app_keys: Vec<(String, Vec<String>)>,
 }
 
 impl Look {
@@ -747,6 +752,15 @@ pub enum Event {
         window: WindowId,
         /// Where the title is, from the window's corner: over its first row.
         at: Area,
+    },
+    /// The keyboard on the screen lies over `area` of the window, in its
+    /// points, and within it. An area with no width or height is that
+    /// nothing covers the window.
+    Covered {
+        /// The window.
+        window: WindowId,
+        /// What is covered.
+        area: Area,
     },
     /// The person asked for a new tab after this window's.
     NewTab(WindowId),
@@ -1073,6 +1087,13 @@ pub trait Platform {
         Err(PlatformError::Gone)
     }
 
+    /// The serial of the last thing the person did in the app, by which the
+    /// window server knows that an administrator's work is asked for by them:
+    /// 0 for an act that reached it as no event, or none at all.
+    fn person_serial(&mut self) -> u32 {
+        0
+    }
+
     /// Has the window server ask the person for `permission`, by its name in
     /// the manifest, for `reason`, after the last thing they did in the app.
     /// What became of it comes as [`Event::Permission`], once for each
@@ -1194,6 +1215,15 @@ pub trait Platform {
     fn open_link(&mut self, url: &str) -> bool {
         let _ = url;
         false
+    }
+
+    /// Asks the window server for a token of what the person pressed in the
+    /// app within the last second, for the program that opens what the app
+    /// asks to have opened. The token comes while the loop runs, so the
+    /// receiver is read on another thread. None where the window server gives
+    /// none. It alone judges what a token is worth.
+    fn press_token(&mut self) -> Option<Receiver<String>> {
+        None
     }
 
     /// Asks the window server for a window of `size` points. The server

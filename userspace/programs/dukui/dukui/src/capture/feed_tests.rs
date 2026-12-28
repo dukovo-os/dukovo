@@ -174,7 +174,9 @@ fn a_frame_is_read_without_the_gaps_also_after_the_end() {
 #[test]
 fn a_frame_that_cannot_be_is_given_back_unread() {
     let (feed, end) = feed();
-    for (size, stride) in [((0, 2), 12), ((2, 0), 12), ((2, 2), 7), ((20_000, 2), 80_000)] {
+    for (size, stride) in
+        [((0, 2), 12), ((2, 0), 12), ((2, 2), 7), ((20_000, 2), 80_000), ((2, 2), u32::MAX)]
+    {
         feed.hear(Told::Frame(Frame { number: 7, offset: 0, size, stride, time_ns: 0 }));
         assert_eq!(back(&end), [7], "{size:?} {stride}");
         assert!(feed.newest().is_none());
@@ -191,4 +193,31 @@ fn a_frame_after_the_end_goes_back_at_once() {
     feed.hear(Told::Ended(Reason::Gone));
     feed.hear(frame(1));
     assert_eq!(back(&end), [1]);
+}
+
+#[test]
+fn a_frame_in_which_only_the_pointer_moved_has_no_change() {
+    let (feed, _end) = feed();
+    let mut frames = CaptureFrames::new(Arc::clone(&feed));
+    feed.hear(Told::Changed([0, 0, 2, 2]));
+    feed.hear(frame(1));
+    drop(there(&mut frames));
+    feed.hear(Told::Pointer(Some((1, 0))));
+    feed.hear(frame(2));
+    let moved = there(&mut frames);
+    assert_eq!((moved.changed(), moved.pointer()), (vec![], Some((1, 0))));
+}
+
+#[test]
+fn after_a_frame_that_was_not_read_all_of_the_next_is_new() {
+    let (feed, _end) = feed();
+    let mut frames = CaptureFrames::new(Arc::clone(&feed));
+    feed.hear(frame(1));
+    drop(there(&mut frames));
+    feed.hear(Told::Changed([0, 0, 1, 1]));
+    feed.hear(Told::Frame(Frame { number: 2, offset: 0, size: (2, 2), stride: 0, time_ns: 0 }));
+    feed.hear(Told::Changed([1, 1, 1, 1]));
+    feed.hear(frame(3));
+    let whole = CaptureArea { x: 0, y: 0, width: 2, height: 2 };
+    assert_eq!(there(&mut frames).changed(), [whole], "what the lost one changed is told once");
 }

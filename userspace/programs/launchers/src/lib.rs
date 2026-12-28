@@ -32,6 +32,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod adds;
 pub mod openers;
 pub mod own;
 pub mod run;

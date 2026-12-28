@@ -449,6 +449,40 @@ everyone's launcher _ID_, which only recvmsg(2) receives. _FILE_ is the
 icon the list gives that launcher, and no other file, and it is reached
 without following a link.
 
+# WHAT APPS ADD, AND THEIR SETTINGS
+
+*settings* answers with what each bundle the asker can run adds to the
+system, as its signed manifest has it (*manifest.json*(5), ENTRIES): for each,
+a line *document* _BYTES_ and as many bytes of JSON, then *ok*. A document has
+the bundle's _id_, _name_ and _version_, its _entries_, and the _translations_ of
+their words. A bundle that adds nothing Settings shows is not listed. A list
+holds at most 512 documents of at most 1 MiB, and 16 MiB together.
+
+*settings* _ID_ answers with the document of that bundle alone, which says
+too what its settings are: _values_, by model and key, for each row that is
+stored, or _fixed_, why nobody can change them now. A value that the row of
+the installed version does not take, as one that an older version wrote, is
+left out and counts as the row's default, with a line in the log. So is one that
+the file does not have.
+
+*set-setting* _ID_ _MODEL_ _KEY_ _VALUE_ writes one value into the bundle's file
+_MODEL_*.toml* in its data folder: *true* or *false* for a switch, a whole number
+counted in the last of the row's places, a choice's ID, and a text as a
+string of JSON.
+
+bundled gives values to Settings alone and takes them from it alone: as
+*authd*(8) started it, where no other program of the person's can signal it.
+Nothing it says is believed. The row comes from the manifest of the version
+that is installed as the value is written, and the value must be one it takes;
+_MODEL_ and _KEY_ are one word each, and one that no page names is refused. The
+file is reached beneath the data folder without following a link, and what is
+no file of the person's is refused. The new file takes the old one's name
+whole, under the lock _.dukui/stored.lock_ that the app holds as it writes, and
+names the keys that were set in its extended attribute _user.dukui.set_ until the
+app writes the file again: DukUI hears by it that the person made the change. It
+is refused while the file has another form (_stored-version_) than the installed
+version's: the app brings it forward as it starts.
+
 # WHAT OPENS FILES AND LINKS
 
 *openers* _AT_ _KIND_ _NAME_ answers with the asker's apps that open _KIND_, a
@@ -476,7 +510,10 @@ that chose it:
 - *everyone*, an administrator's choice for everyone;
 - *system*, a program of the system's that opens it;
 - *first*, of the apps that open it, the one installed first. No app that is
-  installed later takes a kind over.
+  installed later takes a kind over. Links go to a bundle by this step only
+  if it is the one bundle that opens them and nothing was chosen for them,
+  also when what was chosen is gone: whoever has a person's links learns where
+  they go. Else no app has them by itself.
 
 An app that opens the kind itself comes before one that opens what it is a
 kind of, in each step. On the desktop, a program that runs in a terminal
@@ -488,7 +525,9 @@ kinds, all of them or none, and *unchoose* *me*|*everyone* _KIND_... takes it
 back. An administrator chooses for everyone.
 No program chooses for a person: bundled takes the word of *atlas*(1) and of
 Settings, where the person chose, if *authd*(8) started them, by the program
-that the kernel says is at the other end. For anyone else, *open*(1) among
+that the kernel says is at the other end. For links it takes the word of
+*desktopd*(8) too, whose card asks the person, if the window server of their
+session started it. For anyone else, *open*(1) among
 them, it asks the person on the console's bottom line or the secure screen,
 as it asks about a permission. Each choice is a security event of the audit
 log.

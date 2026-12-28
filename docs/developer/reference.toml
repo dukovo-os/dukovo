@@ -787,6 +787,10 @@ title = "Permissions"
 names = ["permission", "PermissionKind", "PermissionRequest", "ReasonedRequest", "PermissionState", "VerifyRequest", "Verified"]
 
 [[group.topic]]
+title = "An administrator's work"
+names = ["AdministratorPlan", "ServiceAct", "NotAdministered", "AdministratorsWork", "UnlockedPage"]
+
+[[group.topic]]
 title = "Capturing the screen"
 names = [
     "CaptureRequest", "CaptureSources", "CaptureCursor", "CaptureStream", "CaptureFrames",
@@ -806,7 +810,7 @@ names = ["accessibility", "locale", "SettingsPage"]
 
 [[group.topic]]
 title = "The window's size"
-names = ["size_class", "SizeClass", "window_is_open"]
+names = ["size_class", "SizeClass", "insets", "Insets", "window_is_open"]
 
 [[group.topic]]
 title = "Links, secrets and signing in"

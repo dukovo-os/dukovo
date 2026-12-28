@@ -430,6 +430,10 @@ fn written<'a>(request: &Request, handles: &'a [Option<Arc<File>>]) -> (Vec<u8>,
     if let Some(token) = &request.token {
         field(b"T", token.as_bytes());
     }
+    // The app asks docd itself what the number says.
+    if let Some(sent) = &request.sent {
+        field(b"S", sent.as_bytes());
+    }
     for (file, handle) in request.opened.files.iter().zip(handles) {
         let kind = match handle.as_deref().filter(|_| sent.len() < FDS_MAX) {
             Some(handle) => {
@@ -472,9 +476,12 @@ fn read(bytes: &[u8], descriptors: Vec<OwnedFd>) -> Option<Request> {
         let text = || std::str::from_utf8(value).ok();
         match kind {
             b'T' => request.token = Some(text()?.to_owned()),
+            b'S' => request.sent = Some(text()?.to_owned()),
             b'H' => files.push(FileRef::passed(path(), File::from(descriptors.next()?))),
             b'F' => files.push(FileRef::chosen(path())),
-            b'L' => links.push(text()?.parse().ok()?),
+            b'L' if file_work::links::arriving(text()?).is_some() => {
+                links.push(text()?.parse().ok()?);
+            }
             b'Q' if value.is_empty() => request.quiet = true,
             b'N' => request.line = Some(text()?.parse().ok()?),
             b'W' if value.is_empty() => request.waits = true,

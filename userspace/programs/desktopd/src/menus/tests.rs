@@ -40,6 +40,7 @@ fn apps() -> Apps {
         pages: Vec::new(),
         links: None,
         app: None,
+        administrator: Vec::new(),
     };
     let tasks = (0..9).map(|n| Task { id: format!("t{n}"), name: format!("Task {n}") }).collect();
     let own = Launcher { tasks, ..launcher("a/x", "Alpha") };
@@ -657,6 +658,7 @@ fn systems(ids: &[&str]) -> Apps {
         pages: Vec::new(),
         links: None,
         app: None,
+        administrator: Vec::new(),
     };
     let systems: Vec<System> = ids.iter().map(|id| system(id)).collect();
     Apps::join(&[], &systems, &[], &Language::new("en"))
@@ -868,6 +870,7 @@ fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
         pages: Vec::new(),
         links: None,
         app: None,
+        administrator: Vec::new(),
     };
     let apps = Apps::join(&[], &[system], &[], &Language::new("en"));
     let desktop = Desktop::default();
@@ -912,6 +915,7 @@ fn atlas_has_its_own_list_and_never_runs_as_the_administrator() {
         pages: vec![],
         links: None,
         app: None,
+        administrator: Vec::new(),
         task_arguments: BTreeMap::new(),
     };
     let apps = Apps::join(&[], &[atlas], &[], &Language::new("en"));

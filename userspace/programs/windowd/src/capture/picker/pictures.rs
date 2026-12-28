@@ -18,9 +18,9 @@ fn the_card_that_the_person_picks_with_is_as_its_picture() {
     let both = [Kind::Screen, Kind::Window];
     let tiles = vec![
         tile("The whole screen", "All that shows on it"),
-        tile("Holiday pictures", "org.dukovo.atlas"),
-        Tile { off: Some("Closed"), ..tile("Notes", "org.lantern.notes") },
-        tile("A letter with a name that is longer than its tile", "org.lantern.writer"),
+        tile("Holiday pictures", "Atlas"),
+        Tile { off: Some("Closed"), ..tile("Notes", "Notes (org.lantern.notes)") },
+        tile("A letter with a name that is longer than its tile", "Writer"),
     ];
     let area = [Kind::Area];
     let part = vec![tile("A part of the screen", "You mark it next")];

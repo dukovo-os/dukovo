@@ -24,9 +24,10 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use launchers::run::Command;
+use smithay::reexports::wayland_server::backend::Handle;
 use smithay::reexports::wayland_server::backend::protocol::Argument;
 use sysapi::time::monotonic_ns;
-use window_protocols::shell::{FOLDER_MOST, How, ID_MOST, manager, session};
+use window_protocols::shell::{FOLDER_MOST, How, ID_MOST, PRESS_MOST, manager, session};
 
 use super::serials::{STARTS_MOST, Use};
 use super::started::{First, TERMINAL};
@@ -323,6 +324,35 @@ pub fn ask(shell: &mut Shell, asked: Asked<'_>) -> Result<(), Fault> {
     let command = None;
     let start = Start { token, launcher, task, folder, how, terminal, by_person, command };
     launches.queue.push(start);
+    Ok(())
+}
+
+/// What desktopd asks with `open_for`.
+#[derive(Clone, Copy, Debug)]
+pub struct AskedFor<'a> {
+    /// desktopd's number for it, which the answer carries.
+    pub token: u32,
+    /// The launcher that it is about to start itself.
+    pub launcher: &'a CString,
+    /// The ID of the bundle that asked for it, or nothing.
+    pub app: &'a CString,
+    /// The activation token that came with it, or nothing.
+    pub press: &'a CString,
+}
+
+/// Says how what desktopd starts for another program opens.
+pub fn ask_for(shell: &mut Shell, handle: &Handle, asked: AskedFor<'_>) -> Result<(), Fault> {
+    let (launcher, app) = (text_of(asked.launcher, ID_MOST)?, text_of(asked.app, ID_MOST)?);
+    let press = text_of(asked.press, PRESS_MOST)?;
+    let app = Some(app).filter(|app| !app.is_empty());
+    let opens = shell.opens_for(handle, launcher, app, press, monotonic_ns());
+    let token = CString::new(opens.token).unwrap_or_default();
+    let args = [
+        Argument::Uint(asked.token),
+        Argument::Uint(u32::from(opens.pressed)),
+        Argument::Str(Some(Box::new(token))),
+    ];
+    shell.desktopd.tell(manager::OPENS_FOR, args);
     Ok(())
 }
 

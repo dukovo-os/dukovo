@@ -567,10 +567,24 @@ work-whole = { $done } of { $of } files are there and whole.
 work-go-on = Go on
 work-leave-it = Leave it
 work-app-not-started = { $app } could not be started: { $why }
+work-app-not-chosen = { $app } was not chosen, and the link is not open: { $why }
 disk-almost-full = Main disk has { $free } left
 disk-almost-full-trash = The Trash uses { $size }.
 see-what-uses-space = See what uses space
 eject-gone = The drive could not be ejected.
+
+## The card that asks which app opens links
+
+which-title = Open links
+which-web = Open links to web pages with
+which-mail = Write mail from links with
+# $scheme is the first word of such links, such as "magnet".
+which-links = Open links that begin with { $scheme }: with
+# $name is what the app calls itself, and $id its ID, which no other app has.
+which-app = { $name } ({ $id })
+which-later = You can change this in Settings, under Default apps.
+which-choose = Choose an app first.
+which-open = Open
 
 ## What starts at a sign-in
 

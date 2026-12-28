@@ -200,7 +200,8 @@ impl Atlas {
     /// Opens the link `link` with `app`.
     pub(crate) fn follow_link(&mut self, link: String, app: Opener) {
         let Opener { launcher, name, terminal, .. } = app;
-        let start = Start { with: With::of(&launcher), name, terminal, files: vec![link] };
+        let start =
+            Start { with: With::of(&launcher), name, terminal, files: vec![link], asked: None };
         self.trouble = programs::open(&start).err();
     }
 }

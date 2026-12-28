@@ -130,6 +130,9 @@ const REQUIRED: &[&str] = &[
 /// plugins bring.
 pub const RESERVED: &[&str] = &["display", "plugins"];
 
+/// The most characters of a [`Line`].
+const LINE_MAX: usize = 200;
+
 /// The kinds of picture a bundle's icon may be, by its file's extension.
 pub const ICON_EXTENSIONS: &[&str] = &["svg", "png"];
 
@@ -317,6 +320,18 @@ impl Manifest {
         full_id(&self.id.0, self.line.as_ref().map(|l| l.0.as_str()))
     }
 
+    /// The bounds of `data.skip_in_backup`; each path's own form is
+    /// [`BundlePath`]'s.
+    fn skipped_problems(&self, fail: &mut impl FnMut(&[Step<'_>], String)) {
+        let path = [Step::Key("data"), Step::Key("skip_in_backup")];
+        let skipped = &self.data.skip_in_backup;
+        if skipped.len() > SKIPPED_MAX {
+            fail(&path, format!("skip_in_backup names at most {SKIPPED_MAX} folders"));
+        } else if !skipped.is_empty() && !self.data.data && !self.data.settings {
+            fail(&path, "skip_in_backup names folders of data that the app keeps: none".into());
+        }
+    }
+
     /// The checks that need more than one field: each problem, with the
     /// line of the field it is about. The permissions named in `failed`
     /// were asked for, but wrongly, which is said already.
@@ -356,6 +371,20 @@ impl Manifest {
         self.launcher_problems(&mut fail);
         self.opens_problems(&mut fail);
         self.fonts_problems(&mut fail);
+        self.settings_problems(&mut fail);
+        self.adds_problems(&mut fail);
+        self.skipped_problems(&mut fail);
+        if self.manifest_version < ACTIONS_VERSION
+            && locate(text, &[Key("data"), Key("skip_in_backup")]).is_some()
+        {
+            fail(
+                &[Key("data"), Key("skip_in_backup")],
+                format!(
+                    "skip_in_backup comes with manifest version {ACTIONS_VERSION}: make \
+                     manifest_version {ACTIONS_VERSION}"
+                ),
+            );
+        }
         if self.runtime == Runtime::Linux && !self.services.is_empty() {
             fail(
                 &[Key("services")],
@@ -1074,7 +1103,7 @@ text!(
     Line,
     "One line of text, at most 200 characters",
     @pattern "^[^\\n\\r]{1,200}$",
-    |text| check_line(text, 200)
+    |text| check_line(text, LINE_MAX)
 );
 
 text!(
@@ -1264,7 +1293,10 @@ fn check_line(text: &str, max: usize) -> Result<(), String> {
     } else if text.chars().any(char::is_control) {
         Err(format!("`{}` is one line, without control characters", text.escape_debug()))
     } else if text.chars().count() > max {
-        Err(format!("`{text}` is longer than {max} characters"))
+        // Only the start, so that a text of a megabyte is not printed whole.
+        let start: String = text.chars().take(max.min(60)).collect();
+        let cut = if start.len() < text.len() { "..." } else { "" };
+        Err(format!("`{start}{cut}` is longer than {max} characters"))
     } else {
         Ok(())
     }
@@ -1743,9 +1775,11 @@ macro_rules! words {
 
 // After the two macros above, which it defines its fields' types with.
 pub mod actions;
+pub mod adds;
 pub mod fonts;
 pub mod launchers;
 pub mod opens;
+pub mod settings;
 pub mod skill;
 pub mod tested;
 
@@ -2624,7 +2658,7 @@ fn request(name: &str, takes: Takes, raw: RawRequest) -> Result<Request, String>
 }
 
 /// What a bundle keeps in its data folder.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Data {
@@ -2637,7 +2671,14 @@ pub struct Data {
     /// A cache, never backed up or snapshotted.
     #[serde(default)]
     pub cache: bool,
+    /// Folders below the data folder that can be made again, which backups
+    /// leave out, at most [`SKIPPED_MAX`].
+    #[serde(default)]
+    pub skip_in_backup: Vec<BundlePath>,
 }
+
+/// The most folders `data.skip_in_backup` names.
+pub const SKIPPED_MAX: usize = 32;
 
 /// A socket or an interface a bundle offers.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -2829,6 +2870,14 @@ pub struct Translation {
     /// Why it asks for each permission.
     #[serde(default)]
     pub why: Map<String, Line>,
+    /// The words of its settings pages: `PAGE`, `PAGE:search`, `PAGE.ROW`,
+    /// `PAGE.ROW:detail` and `PAGE.ROW.CHOICE`.
+    #[serde(default)]
+    pub settings: Map<String, Line>,
+    /// The names of what it adds to the system: `file_actions.ID`,
+    /// `notices.ID` and `shortcuts.COMMAND`.
+    #[serde(default)]
+    pub entries: Map<String, Line>,
 }
 
 /// The shape of a manifest, for its JSON Schema: every field, those that

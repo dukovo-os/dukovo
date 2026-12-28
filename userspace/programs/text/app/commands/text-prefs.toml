@@ -63,6 +63,10 @@ description = "Whether brackets and quotes close by themselves."
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
+[stored.prefs]
+version = 1
+defaults = { brings-back = true, checks = true, ends-with-break = false, explains = true, lines = "normal", opens-in = "tab", pairs = true, prose = "code", size = 13, trims = false }
+
 [types.letters]
 variants = ["code", "window"]
 

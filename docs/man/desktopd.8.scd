@@ -67,7 +67,9 @@ Of *docd*(8), on _/system/live/authd/files/NUMBER/files_: all that is done to
 files, as on the desktop and in the Trash; how far that work is, for Atlas's
 button; and which files each app had last. docd asks it to show Atlas's chooser
 for an app and to start what a file opens with: a window in the person's
-session is the desktop's to open.
+session is the desktop's to open. For a link that no app has, desktopd asks on
+a card which app opens such links, one card at a time, and has *bundled*(8)
+keep the answer.
 
 Of *bundled*(8), on _/system/live/bundled/socket_: the launchers of the
 person's bundles and of everyone's, followed as they change; their icons;

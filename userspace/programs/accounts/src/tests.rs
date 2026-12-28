@@ -5,10 +5,10 @@ use super::group::Members;
 use super::lifecycle::{Day, Expiry, LifecycleChange};
 use super::managed::{AiActions, Allows, Installs, Places, RulesChange, Window};
 use super::request::{
-    Answer, BlockedEntry, CONTINUE, Choice, DriveLock, FILE_WORK_FILES, FILE_WORK_MAX, FileWork,
-    HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted, INSTALL_FIELD_MAX, InstallCheck,
-    JOB_TEXT_MAX, KeepRunning, Kind, Launched, Mode, Opens, PROMPT_SHOWN_MAX, Prompt, Prompted,
-    Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun, StartedFor, ended,
+    Answer, BlockedEntry, CONTINUE, Choice, DriveLock, HelpEnded, HelpEvent, HelpKept, HelpProof,
+    HelpStarted, INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind, Launched, Mode,
+    Opens, PLAN_WHAT_MOST, PLAN_WORDS_MAX, PROMPT_SHOWN_MAX, PlanWords, Prompt, Prompted, Question,
+    REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun, StartedFor, ended,
     ended_status, signal, stopped, stopped_signal,
 };
 use super::*;
@@ -469,6 +469,13 @@ fn requests_go_and_come_back() {
             language: Vec::new(),
             command: Vec::new(),
         },
+        Request::Administrator { asked: r#""look""#.into(), password: None },
+        Request::Presses,
+        Request::Pressed { id: 7, window: Some(0) },
+        Request::Pressed { id: 7, window: Some(u64::MAX) },
+        Request::Pressed { id: u64::MAX, window: None },
+        Request::Left { window: Some(3) },
+        Request::Left { window: None },
         Request::Files { asked: r#"{"allow":{"program":412}}"#.into(), password: None },
         Request::Drives { asked: r#"{"eject":{"name":"A\nB c"}}"#.into(), typed: None },
         Request::Unlock { password: Some(b"s3cret".to_vec()), ask: false },
@@ -1381,32 +1388,32 @@ fn prompt_lines() {
             text: "Give Notes".into(),
         })
     );
-    let files = Prompt::ScreenFiles {
+    let files = Prompt::ScreenPlan {
         id: 14,
         session: 412,
         name: "ana".into(),
         again: false,
-        work: FileWork {
+        work: PlanWords {
             heading: "Delete 5 files for good?".into(),
-            files: vec!["a\tb\n!c, 3 KB".into(), "and 4 more".into()],
+            what: vec!["a\tb\n!c, 3 KB".into(), "and 4 more".into()],
             places: vec!["in /shared/plans".into()],
             warnings: vec!["Think.".into()],
         },
     };
-    let line = "screen-files 14 412 ana first ?Delete 5 files for good?\t-a?b?!c, 3 KB\t-and 4 more\
+    let line = "screen-plan 14 412 ana first ?Delete 5 files for good?\t-a?b?!c, 3 KB\t-and 4 more\
                 \t/in /shared/plans\t!Think.\n";
     assert_eq!(files.encode(), line);
     assert_eq!(Prompt::decode(line).unwrap().encode(), line);
-    let long = FileWork {
-        heading: "a".repeat(FILE_WORK_MAX + 1),
-        files: vec!["b".into(); FILE_WORK_FILES + 1],
-        ..FileWork::default()
+    let long = PlanWords {
+        heading: "a".repeat(PLAN_WORDS_MAX + 1),
+        what: vec!["b".into(); PLAN_WHAT_MOST + 1],
+        ..PlanWords::default()
     };
     let name = "ana".to_owned();
-    let long = Prompt::ScreenFiles { id: 15, session: 412, name, again: true, work: long };
-    assert!(long.encode().starts_with("screen-files 15 412 ana again ?a"));
-    let Some(Prompt::ScreenFiles { work, .. }) = Prompt::decode(&long.encode()) else { panic!() };
-    assert_eq!((work.heading.len(), work.files.len()), (FILE_WORK_MAX, FILE_WORK_FILES));
+    let long = Prompt::ScreenPlan { id: 15, session: 412, name, again: true, work: long };
+    assert!(long.encode().starts_with("screen-plan 15 412 ana again ?a"));
+    let Some(Prompt::ScreenPlan { work, .. }) = Prompt::decode(&long.encode()) else { panic!() };
+    assert_eq!((work.heading.len(), work.what.len()), (PLAN_WORDS_MAX, PLAN_WHAT_MOST));
     let drive = Prompt::ScreenDrive {
         id: 16,
         session: 412,
@@ -1426,13 +1433,13 @@ fn prompt_lines() {
         "screen-drive 16 412 ana again either keeps \t465 GB",
         "screen-drive 16 412 ana again either yes Old\t465 GB",
         "screen-drive 16 412 ana again any - Old\t465 GB",
-        "screen-files 1 4 ana",
-        "screen-files 1 4 ana ?a",
-        "screen-files 1 4 ana first ?",
-        "screen-files 1 4 ana first -a",
-        "screen-files 1 4 ana first ?a\tb",
-        "screen-files 1 4 ana first ?a\t",
-        "screen-files 1 4 ana first ?a\t-1\t-2\t-3\t-4\t-5",
+        "screen-plan 1 4 ana",
+        "screen-plan 1 4 ana ?a",
+        "screen-plan 1 4 ana first ?",
+        "screen-plan 1 4 ana first -a",
+        "screen-plan 1 4 ana first ?a\tb",
+        "screen-plan 1 4 ana first ?a\t",
+        "screen-plan 1 4 ana first ?a\t-1\t-2\t-3\t-4\t-5",
         "ask",
         "ask 1 pts/1",
         "ask x pts/1 a b",
@@ -2164,4 +2171,19 @@ fn a_password_typed_at_a_prompt_goes_with_its_request() {
         panic!("{prompted:?}");
     };
     assert!(password.is_empty());
+}
+
+#[test]
+fn a_question_about_a_press_is_read_only_as_it_is_written() {
+    let asked = crate::request::PressAsked { id: 7, process: 640, serial: 31 };
+    let line = asked.encode();
+    assert_eq!(line, "press 7 640 31\n");
+    assert!(line.len() <= crate::request::PressAsked::LINE_MAX);
+    assert_eq!(crate::request::PressAsked::decode(line.trim_end()), Some(asked));
+    for wrong in ["", "press", "press 7 640", "press 7 640 31 1", "press 7 640 -1", "ok"] {
+        assert_eq!(crate::request::PressAsked::decode(wrong), None, "{wrong}");
+    }
+    for wrong in [&b"pressed\x007\0maybe\0"[..], b"pressed\0x\0yes\0", b"presses\0now\0"] {
+        assert!(Request::decode(wrong).is_err(), "{wrong:?}");
+    }
 }

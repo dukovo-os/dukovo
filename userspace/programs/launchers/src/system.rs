@@ -4,8 +4,9 @@
 //! The system's own launchers, a file `NAME.toml` each in [`DIR`]
 //! (launchers(5)): the keys of a launcher in a manifest, with `program` a
 //! command of the system's, `listed`, `opens`, whose items are those of a
-//! manifest's `entries.opens`, and `app`, the ID of a program that AI
-//! clients use.
+//! manifest's `entries.opens`, `app`, the ID of a program that AI clients
+//! use, and `administrator`, the work of an administrator that a program may
+//! ask for.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -33,6 +34,9 @@ pub const FILE_MAX: u64 = 32 * 1024;
 /// The most pages of a launcher.
 const PAGES_MAX: usize = 64;
 
+/// The most kinds of an administrator's work that one program asks for.
+const KINDS_MAX: usize = 8;
+
 /// A launcher of the system's and what it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct System {
@@ -53,6 +57,10 @@ pub struct System {
     /// The ID that its program gives itself as an app, for one that AI
     /// clients may use (ADR 1266).
     pub app: Option<String>,
+    /// The kinds of an administrator's work that its program may ask authd(8)
+    /// for, by their words (ADR 1272). No program that a person or an app
+    /// adds has any: only this file, in the sealed image, says it.
+    pub administrator: Vec<String>,
 }
 
 impl System {
@@ -174,6 +182,10 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<(System, Vec<Opens>), 
         Some(toml::Value::String(id)) if check_id(&id).is_ok() => Some(id),
         Some(_) => return Err("app is the ID of its program, such as org.dukovo.atlas".into()),
     };
+    let administrator = match table.remove("administrator") {
+        None => Vec::new(),
+        Some(kinds) => kinds_of(kinds).ok_or("administrator is a list of at most 8 words")?,
+    };
     let opens = table.remove("opens").map(toml::Value::try_into::<Vec<Opens>>).transpose();
     let opens = opens.map_err(|e| format!("opens: {e}"))?.unwrap_or_default();
     for item in &opens {
@@ -226,8 +238,19 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<(System, Vec<Opens>), 
         pages,
         links,
         app,
+        administrator,
     };
     Ok((system, opens))
+}
+
+/// The kinds of work that the key `administrator` lists, each once and named
+/// as a launcher is.
+fn kinds_of(listed: toml::Value) -> Option<Vec<String>> {
+    let kinds: Vec<String> = listed.try_into().ok()?;
+    let sound = |(at, kind): (usize, &String)| {
+        check_launcher_id(kind).is_ok() && !kinds[..at].contains(kind)
+    };
+    (kinds.len() <= KINDS_MAX && kinds.iter().enumerate().all(sound)).then_some(kinds)
 }
 
 /// The pages that the key of that name lists, each named as a launcher is.
@@ -413,6 +436,21 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
             let text = format!("{LOGS}links = {wrong}\n");
             assert!(parse("logs", &text, Path::new(DIR)).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_program_asks_for_an_administrators_work_only_as_its_launcher_lists_it() {
+        let of = |key: &str| {
+            let read = parse("logs", &format!("{LOGS}{key}\n"), Path::new(DIR));
+            read.map(|(logs, _)| logs.administrator)
+        };
+        assert_eq!(of(""), Ok(Vec::new()));
+        assert_eq!(of("administrator = [\"services\"]"), Ok(vec!["services".into()]));
+        let many: Vec<String> = (0..=KINDS_MAX).map(|n| format!("k{n}")).collect();
+        for wrong in ["true", "\"services\"", "[1]", "[\"a b\"]", "[\"a\", \"a\"]"] {
+            assert!(of(&format!("administrator = {wrong}")).is_err(), "{wrong}");
+        }
+        assert!(of(&format!("administrator = {many:?}")).is_err());
     }
 
     #[test]

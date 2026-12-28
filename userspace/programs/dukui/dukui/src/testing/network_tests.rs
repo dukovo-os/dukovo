@@ -7,6 +7,7 @@
 use super::{TestApp, TestNetwork};
 use crate::access::Role;
 use crate::element::{Element, IntoElement};
+use crate::prelude::{ImageSource, Reason as _, image};
 use crate::{
     Attributes, Commands, Component, Cx, Subscriptions, SystemEvent, Text, button, col,
     subscriptions, system, text,
@@ -113,4 +114,61 @@ fn what_was_written_without_a_network_is_sent_as_it_returns() {
     app.expect(Role::Label, "Waiting 2, sent 0");
     app.set_network(TestNetwork::online());
     app.expect(Role::Label, "Waiting 0, sent 2");
+}
+
+/// A GIF of 8 by 8 pixels, all red.
+fn red_gif() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let red = [255, 0, 0, 0, 0, 0];
+    let mut encoder = gif::Encoder::new(&mut bytes, 8, 8, &red).unwrap();
+    let frame = gif::Frame {
+        width: 8,
+        height: 8,
+        buffer: std::borrow::Cow::Owned(vec![0; 64]),
+        ..gif::Frame::default()
+    };
+    encoder.write_frame(&frame).unwrap();
+    drop(encoder);
+    bytes
+}
+
+#[derive(Clone)]
+struct Album {
+    addresses: Vec<&'static str>,
+}
+
+impl Component for Album {
+    type Command = LetterCommand;
+
+    fn view(&self) -> Element<LetterCommand> {
+        let pictures = self.addresses.iter().map(|address| {
+            image(ImageSource::url(address), Text::data(address))
+                .failed(|failure| text(failure.reason()))
+                .into_element()
+        });
+        col(pictures.collect::<Vec<_>>()).into_element()
+    }
+
+    fn run(&mut self, _command: LetterCommand, _cx: &mut Cx<Album>) {}
+}
+
+#[test]
+fn a_picture_from_the_web_shows_the_bytes_a_test_gives_and_no_other() {
+    let album = Album {
+        addresses: vec![
+            "https://example.org/red.gif",
+            "https://example.org/gone.gif",
+            "http://example.org/plain.gif",
+            "https://example.org/page.gif",
+        ],
+    };
+    let mut app = TestApp::showing(album);
+    app.set_web_picture("https://example.org/red.gif", red_gif());
+    app.set_web_picture("http://example.org/plain.gif", red_gif());
+    app.set_web_picture("https://example.org/page.gif", b"<svg/>".to_vec());
+    app.settle();
+    app.expect(Role::Image, "https://example.org/red.gif");
+    app.expect(Role::Label, "The picture could not be fetched from the web.");
+    app.expect(Role::Label, "The picture's address is not one that is fetched.");
+    app.expect(Role::Label, "The file is not a picture in a format this system reads.");
 }

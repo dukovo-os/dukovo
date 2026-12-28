@@ -21,7 +21,7 @@ use dukui::shell::{
 use dukui::{Attributes, Declare, ModelCommands, Sender};
 use file_kit::list::Item;
 use file_kit::work::{Docd, Jobs};
-use file_work::apps::With;
+use file_work::apps::{Which, With};
 use launchers::{Launcher, System};
 use settings_file::Change;
 use settings_file::desktop::{BarScreens, BarWindows, Desktop, Edge};
@@ -829,6 +829,12 @@ impl Desk {
         self.said.as_ref().filter(|said| !covered || matches!(said, Said::Refused(_)))
     }
 
+    /// The link that the person is asked an app for.
+    #[must_use]
+    pub fn which(&self) -> Option<&Arc<Which>> {
+        self.work.which()
+    }
+
     /// What came of removing `bundle`, once it is known.
     #[must_use]
     pub fn removal(&self, bundle: &str) -> Option<&Result<(), Text>> {
@@ -1168,6 +1174,9 @@ impl Desk {
             ShellEvent::Caret(caret) => self.copies.caret = caret,
             // The notifications' model and the taskbar have these.
             ShellEvent::Notifications(_) | ShellEvent::Acting { .. } | ShellEvent::Captures(_) => {}
+            ShellEvent::OpensFor { token, pressed, activation } => {
+                self.opens_for(token, pressed, activation, cx);
+            }
             ShellEvent::Launched { token, refused } => {
                 if self.ran(token, refused.as_deref(), cx) {
                     return;

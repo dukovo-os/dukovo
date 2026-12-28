@@ -331,7 +331,7 @@ fn a_look_tells_what_another_program_wrote_and_nothing_else() {
     assert_eq!(look(&disk), None);
 
     write(&disk_in(&folder), &Prefs { size: 15 });
-    let news = News { before: table(14), loaded: loaded(table(15)) };
+    let news = News { before: table(14), loaded: loaded(table(15)), by_person: false };
     assert_eq!(look(&disk), Some(news));
     assert_eq!(look(&disk), None, "it is told once");
     // What it said is what the next change is told by.

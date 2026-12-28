@@ -98,6 +98,9 @@ use env::{CommandStates, Env, Inherited};
 use motion::MotionBook;
 use pass::Pass;
 
+/// The height that a window keeps for its content whatever covers it.
+const LEAST_ROOM: f64 = 96.0;
+
 /// A window's widgets.
 pub(crate) struct WindowTree {
     env: Env,
@@ -109,6 +112,15 @@ pub(crate) struct WindowTree {
     view: Option<Rc<Node>>,
     /// The window's size in logical pixels at the last layout.
     size: Size,
+    /// The logical pixels at the window's foot that are covered, which the
+    /// content gets no room in.
+    covered: f64,
+    /// Whether what has the keyboard is to be scrolled above the cover at
+    /// the next layout.
+    lift_due: bool,
+    /// The scrolls moved for the cover, each by its path, where it was and
+    /// where it went.
+    lifted: Vec<(Vec<usize>, Vector, Vector)>,
     /// The number of the last layout pass.
     pass: u64,
     /// The keyboard's focus.
@@ -279,6 +291,9 @@ impl WindowTree {
             paths: paths::Paths::default(),
             view: None,
             size: Size::default(),
+            covered: 0.0,
+            lift_due: false,
+            lifted: Vec::new(),
             pass: 0,
             focus: focus::Held::default(),
             hover: Vec::new(),
@@ -509,7 +524,10 @@ impl WindowTree {
     /// Lays the window out at `size` logical pixels. Returns whether it
     /// was laid out anew, as after a change or at another size, which may
     /// show other nodes.
-    pub(crate) fn layout(&mut self, size: Size) -> bool {
+    pub(crate) fn layout(&mut self, window: Size) -> bool {
+        // Some room stays whatever is said to be covered.
+        let least = window.height.min(LEAST_ROOM);
+        let size = Size::new(window.width, (window.height - self.covered).max(least));
         let Some(root) = &mut self.root else { return false };
         if !root.dirty.layout && size == self.size {
             return false;
@@ -652,7 +670,9 @@ impl WindowTree {
         // A point past the edges: a window whose size is no whole number of
         // pixels is shown in the next whole one, whose last pixel is covered.
         if !self.clear {
-            let all = window.outset(1.0);
+            let mut all = window.outset(1.0);
+            // The ground goes on under what covers the window's foot.
+            all.size.height += self.covered;
             let top = if self.over_frame > 0.0 { self.over_frame } else { all.top() };
             let ground = Rect::from_points(
                 Point::new(all.left(), top.min(all.bottom())),
@@ -2071,5 +2091,49 @@ fn clear(node: &mut Retained, bit: fn(&mut Dirty)) {
     bit(&mut node.dirty);
     for child in &mut node.children {
         clear(child, bit);
+    }
+}
+
+impl WindowTree {
+    /// Has the last `covered` logical pixels of the window be covered: the
+    /// next layout has the room above them. What a scroll was moved by for a
+    /// cover that goes is moved back, unless the person scrolled it since.
+    pub(crate) fn set_covered(&mut self, covered: f64) {
+        if covered == self.covered {
+            return;
+        }
+        self.lift_due = covered > self.covered;
+        self.covered = covered;
+        if covered == 0.0 {
+            for (path, before, after) in std::mem::take(&mut self.lifted) {
+                if self.scroll_offset(&path) == Some(after) {
+                    self.put_scroll_back(&path, before);
+                }
+            }
+        }
+    }
+
+    /// Scrolls what has the keyboard into the room left above a cover that
+    /// has just grown.
+    pub(crate) fn lift_focus(&mut self) {
+        if !std::mem::take(&mut self.lift_due) {
+            return;
+        }
+        let Some(path) = self.focus_path() else { return };
+        let before: Vec<_> = (0..path.len())
+            .filter_map(|depth| {
+                let around = path[..depth].to_vec();
+                self.scroll_offset(&around).map(|offset| (around, offset))
+            })
+            .collect();
+        self.reveal(&path);
+        for (path, from) in before {
+            let Some(to) = self.scroll_offset(&path).filter(|to| *to != from) else { continue };
+            // A cover that grows again keeps where the scroll was first.
+            match self.lifted.iter_mut().find(|(known, ..)| *known == path) {
+                Some(known) => known.2 = to,
+                None => self.lifted.push((path, from, to)),
+            }
+        }
     }
 }

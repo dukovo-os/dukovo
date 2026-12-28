@@ -181,6 +181,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/systools", "systools"),
     ("system/commands/terminal", "terminal"),
     ("system/commands/text-editor", "text-editor"),
+    ("system/commands/web-picture", "web-picture"),
     ("system/commands/windowd", "windowd"),
     ("system/tests/posix/code-test", "code-test"),
     ("system/tests/posix/display-test", "display-test"),
@@ -432,6 +433,12 @@ pub const SHELL_CASES_DIR: &str = "system/tests/shell";
 /// that are no bundle's. Both editions have the desktop and these.
 pub const LAUNCHERS: &str = "userspace/launchers";
 pub const LAUNCHERS_DIR: &str = "system/resources/launchers";
+
+/// What each page of Settings may change of the whole computer while an
+/// administrator has unlocked it (ADR 1272), and where in the boot archive it
+/// goes: the sealed image, where authd reads it.
+pub const LEASES: &str = "userspace/leases";
+pub const LEASES_DIR: &str = "system/resources/settings/leases";
 
 /// The desktop's own pictures, SVG drawings, and where in the boot archive
 /// they go: where desktopd looks for a wallpaper named in desktop.json(5).
@@ -890,6 +897,7 @@ pub const HOST_TESTED: &[&str] = &[
     "trace-told",
     "tuf",
     "uninstall",
+    "web-picture",
     "window-frame",
     "window-parts",
     "window-protocols",
@@ -1132,6 +1140,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, DEFAULTS, DEFAULTS_DIR, &[], &mut files)?;
     install_tree(ctx, FEATURES, FEATURES_DIR, &[], &mut files)?;
     install_tree(ctx, LAUNCHERS, LAUNCHERS_DIR, &[], &mut files)?;
+    install_tree(ctx, LEASES, LEASES_DIR, &[], &mut files)?;
     install_tree(ctx, WALLPAPERS, WALLPAPERS_DIR, &[], &mut files)?;
     install_tree(ctx, TEMPLATES, TEMPLATES_DIR, &[], &mut files)?;
     let search = ctx.out.join("sysroot").join(SETTINGS_SEARCH_PATH);
@@ -2311,6 +2320,25 @@ mod tests {
                 (package["name"].as_str().unwrap().to_string(), needs)
             })
             .collect()
+    }
+
+    #[test]
+    fn an_app_links_no_tls_for_the_pictures_from_the_web() {
+        for lock in [
+            include_str!("../../../userspace/programs/Cargo.lock"),
+            include_str!("../../../userspace/programs/host/Cargo.lock"),
+        ] {
+            let needs = needs_of_the_programs(lock);
+            let mut reached = BTreeSet::new();
+            let mut left = vec!["dukui".to_owned()];
+            while let Some(name) = left.pop() {
+                if reached.insert(name.clone()) {
+                    left.extend(needs.get(&name).into_iter().flatten().cloned());
+                }
+            }
+            assert!(reached.contains("file-inside"), "the walk is broken: {reached:?}");
+            assert!(!reached.contains("ring") && !reached.contains("rustls"), "{reached:?}");
+        }
     }
 
     /// The programs have a lock file for Radix and one for the host's tests

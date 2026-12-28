@@ -10,6 +10,12 @@
 //! [`Choices`]. A file goes by its kind in the system's list (types(5)), or
 //! by one that an app brings where the list knows neither the kind nor the
 //! name's ending.
+//!
+//! **Links are nobody's by being there first.** Files go to the first
+//! installed app that opens their kind. Links go to what the person or an
+//! administrator chose, or to a program of the image; where neither is, only
+//! to a bundle that alone opens them and stands in for none that was chosen.
+//! Else no app has them by itself, and the desktop asks the person.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -359,10 +365,27 @@ impl<'a> Apps<'a> {
                 }
                 Some(apps.find(edits).unwrap_or(first))
             };
+            // Whoever is given a link learns where the person goes, so no
+            // bundle has them by being there first: only the one that opens
+            // them, where nothing was chosen before.
+            let is_settled = || {
+                if kind.contains('/') {
+                    return true;
+                }
+                let was_chosen = |choices: &Choices| choices.chosen.contains_key(&**kind);
+                let opens = |app: &&&App| {
+                    app.key.is_some()
+                        && (at == At::Console || !app.terminal)
+                        && app.opens.contains_key(&**kind)
+                };
+                !was_chosen(mine)
+                    && !was_chosen(everyones)
+                    && shown.iter().filter(opens).count() == 1
+            };
             chosen(mine, Step::Person)
                 .or_else(|| chosen(everyones, Step::Everyone))
                 .or_else(|| declares(true, Step::System))
-                .or_else(|| declares(false, Step::First))
+                .or_else(|| declares(false, Step::First).filter(|_| is_settled()))
         });
         let mut apps: Vec<Opener> = Vec::new();
         if let Some((app, handles, step)) = first {

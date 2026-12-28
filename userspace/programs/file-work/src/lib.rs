@@ -9,12 +9,14 @@
 //! plan that authd(8) checked. So a [`plan`], what is [`said`] while it
 //! runs, how a [`trash`] folder is laid out, what there is to say of
 //! earlier [`versions`], how files are named when a name is taken ([`names`]) and which [`places`] nobody changes by hand
-//! are written once, here, and so is how the words go along a socket, with
+//! are written once, here, and so is what programs of the system have an
+//! [`administrator`] allow, and how the words go along a socket, with
 //! descriptors beside them ([`wire`]). This crate opens no file and draws
 //! nothing.
 
 #![forbid(unsafe_code)]
 
+pub mod administrator;
 pub mod allow;
 pub mod apps;
 pub mod archive;
@@ -23,6 +25,7 @@ pub mod drives;
 pub mod inside;
 pub mod ledger;
 pub mod lines;
+pub mod links;
 pub mod names;
 pub mod network;
 pub mod phones;

@@ -17,7 +17,10 @@ use file_job::files::{Files, reach};
 use file_job::system::System;
 use file_job::why::why;
 use file_types::{ANYTHING, Kind, Look, Opening};
-use file_work::apps::{self, Along, NotOpened, NotOpenedWhy, Openers, Opens, Refused, Start, With};
+use file_work::apps::{
+    self, Along, Asker, NotOpened, NotOpenedWhy, Openers, Opens, Refused, Start, WHICH_MAX, Which,
+    With,
+};
 use file_work::names::stem_and_ending;
 use file_work::places::keeper;
 use file_work::said::Why;
@@ -66,6 +69,34 @@ fn is_confined(opener: &Opener) -> bool {
     opener.launcher.contains('/')
 }
 
+/// Where a link goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkGoes {
+    /// To this app.
+    To(Start),
+    /// To one of several, or to one in place of another that is gone.
+    ToOneOf(Which),
+}
+
+/// Where `link` goes that `found` says who opens, if anything does. An app of
+/// terminals is one of several only where the person names it.
+fn way_of(found: &launchers::openers::Openers, link: String, asked: Asker) -> Option<LinkGoes> {
+    if let Some(opener) = found.first() {
+        return Some(LinkGoes::To(Start {
+            with: With::of(&opener.launcher),
+            name: opener.name.clone(),
+            terminal: opener.terminal,
+            files: vec![link],
+            asked: Some(asked),
+        }));
+    }
+    let could = found.apps.iter().filter(|opener| !opener.terminal).take(WHICH_MAX);
+    let apps: Vec<_> =
+        could.map(|opener| (With::of(&opener.launcher), opener.name.clone())).collect();
+    let kind = found.kind.clone();
+    (!apps.is_empty()).then_some(LinkGoes::ToOneOf(Which { kind, link, apps, asked }))
+}
+
 /// The files that go to one app.
 struct Goes {
     opener: Opener,
@@ -80,6 +111,21 @@ impl Handing {
         let kind = look.opened_as();
         // The name says what a file is, and not that it is read as text.
         self.bundled.openers(kind, (kind == type_of(look)).then_some(name))
+    }
+
+    /// Where `link`, of `scheme`, goes for who asked for it: to the app that
+    /// opens such links by itself, or to one of those that could, which the
+    /// person is to say.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NoApp`] when none opens them.
+    pub fn link(&self, link: String, scheme: &str, asked: Asker) -> Result<LinkGoes, Refused> {
+        // Whoever opens `https` opens `http`.
+        let kind = if scheme == "http" { "https" } else { scheme };
+        let found = self.bundled.openers(kind, None);
+        let found = found.map_err(|error| Refused::Failed(why(&error)))?;
+        way_of(&found, link, asked).ok_or(Refused::NoApp)
     }
 
     /// Which apps open the file at `place`.
@@ -157,6 +203,7 @@ impl Handing {
                 name: opener.name,
                 terminal: opener.terminal,
                 files: given.iter().map(Given::path).collect(),
+                asked: None,
             });
         }
         Ok(opens)
@@ -302,4 +349,51 @@ impl Handing {
 fn key_of(opener: &Opener) -> Option<AppKey> {
     let id = With::of(&opener.launcher).app;
     is_confined(opener).then(|| AppKey { id, key: opener.key.clone().unwrap_or_default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use launchers::openers::Step;
+
+    use super::*;
+
+    const LINK: &str = "http://example.org/";
+
+    fn could(launcher: &str, terminal: bool, step: Option<Step>) -> Opener {
+        Opener {
+            launcher: launcher.into(),
+            key: Some("RWQkey".into()),
+            name: "Web".into(),
+            change: false,
+            terminal,
+            step,
+            related: Vec::new(),
+        }
+    }
+
+    fn goes_of(apps: Vec<Opener>) -> Option<LinkGoes> {
+        let kind = "https".to_owned();
+        let found = launchers::openers::Openers { kind, words: String::new(), apps: apps.into() };
+        way_of(&found, LINK.into(), Asker::default())
+    }
+
+    #[test]
+    fn a_link_goes_to_the_app_that_has_it_and_else_the_person_is_asked() {
+        let has = could("org.one/main", false, Some(Step::Person));
+        let Some(LinkGoes::To(start)) = goes_of(vec![has, could("org.two/main", false, None)])
+        else {
+            panic!()
+        };
+        assert_eq!((start.with, start.files), (With::of("org.one/main"), vec![LINK.to_owned()]));
+        // One that is left in place of another is asked about as well.
+        for apps in 1..20 {
+            let all = (0..apps).map(|n| could(&format!("org.a{n}/main"), false, None));
+            let Some(LinkGoes::ToOneOf(which)) = goes_of(all.collect()) else { panic!() };
+            assert_eq!((which.kind.as_str(), which.link.as_str()), ("https", LINK));
+            assert_eq!(which.apps.len(), apps.min(WHICH_MAX));
+            assert_eq!(which.apps[0].0, With::of("org.a0/main"));
+        }
+        assert_eq!(goes_of(vec![could("org.text/main", true, None)]), None);
+        assert_eq!(goes_of(Vec::new()), None);
+    }
 }

@@ -15,7 +15,9 @@ file-worker - read what is inside one file
 
 file-worker reads the inside of a file for programs that may reach others too
 (ADR 1229). *docd*(8) asks it for small pictures and previews, *findd*(8) for the
-words in a document, and *file-job*(8) for what is in an archive. It is not
+words in a document, and *file-job*(8) for what is in an archive. DukUI, in an
+app that shows a picture from the web, asks it to decode what *web-picture*(8)
+fetched: a PNG, JPEG, GIF or WebP file, at most 8 MiB. It is not
 started by hand: its standard input is a socket, on which the question comes
 with the open file beside it, and the answer goes back the same way.
 

@@ -176,6 +176,8 @@ pub struct TestApp {
     pub(super) asked: Option<Request>,
     /// The keys of the streams the test drives, until the app starts.
     pub(super) streams: Vec<crate::key::ElementKey>,
+    /// The administrator's work there is, until the app starts.
+    pub(super) work: Vec<crate::AdministratorsWork>,
     pub(super) engine: Option<Engine>,
     /// The test's clock, which `cx.now()` reads.
     pub(super) clock: Rc<Cell<DateTime>>,
@@ -272,6 +274,7 @@ impl TestApp {
             goes_on: GoesOn::InTest,
             asked: None,
             streams: Vec::new(),
+            work: Vec::new(),
             engine: None,
             data: TestFolder::new(Rc::clone(&clock)),
             versions: Arc::new(TestVersions::new(clock.get())),
@@ -442,13 +445,17 @@ impl TestApp {
             if engine.host.runtime().has_input() {
                 continue;
             }
+            engine.host.runtime_mut().lock_dropped_page();
             // A task that waits for the test's administrator has done its part.
             let waits = engine.host.runtime().asks_awaited();
-            let tasks = engine.host.tasks_left().saturating_sub(idle + waits);
+            let left = engine.host.tasks_left();
+            let tasks = left.saturating_sub(idle + waits);
             if tasks == 0 && engine.host.runtime().has_arrivals() {
                 continue;
             }
-            if tasks == 0 {
+            // One that was canceled and waited for the page to be locked lets
+            // go of that on another thread.
+            if tasks == 0 && (waits <= left || Instant::now() >= deadline) {
                 if self.pass_to_call() || self.restore_captures() {
                     continue;
                 }
@@ -735,6 +742,17 @@ impl TestApp {
         self.apply_look();
     }
 
+    /// Has the person give the command `command`, by its ID, the keys
+    /// `keys` in place of the ones it has, or none for an empty list, as
+    /// Settings does (dukovo-look(7)). A key the desktop has never comes:
+    /// the window server passes it over.
+    pub fn set_command_keys(&mut self, command: &str, keys: &[&str]) {
+        self.look.app_keys.retain(|(id, _)| id != command);
+        let keys = keys.iter().map(|key| (*key).to_owned()).collect();
+        self.look.app_keys.push((command.to_owned(), keys));
+        self.apply_look();
+    }
+
     /// Has the person use the machine as `idiom`: the couch shows text at
     /// 175 percent.
     pub fn set_idiom(&mut self, idiom: crate::Idiom) {
@@ -754,6 +772,23 @@ impl TestApp {
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = (width, height);
         self.apply_look();
+    }
+
+    /// Has the keyboard on the screen cover `height` points at the foot of
+    /// the window, or leave it with 0, as the window server says it.
+    pub fn set_keyboard_inset(&mut self, height: u32) {
+        let (width, full) = self.size;
+        let engine = self.engine_mut();
+        let window = engine.window();
+        let height = height.min(full);
+        let area = if height == 0 {
+            Area::default()
+        } else {
+            let y = i32::try_from(full - height).unwrap_or(i32::MAX);
+            Area { x: 0, y, width, height }
+        };
+        engine.host.platform_mut().push(Event::Covered { window, area });
+        self.settle();
     }
 
     /// Has the screen the window is on be `width` by `height` points, with
@@ -1079,6 +1114,7 @@ impl TestApp {
         }
         runtime.use_test_permissions();
         runtime.asks_for_test = Some(Vec::new());
+        runtime.work_for_test = std::mem::take(&mut self.work);
         runtime.look_by_hand();
         for key in self.streams.drain(..) {
             runtime.stand_in(key);

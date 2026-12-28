@@ -11,7 +11,6 @@ use dukui_render::geometry::{Point, Rect, Size, Vector};
 
 use super::input::Does;
 use super::page::{COLUMNS, What, Words};
-use super::remote::LOAD;
 use super::widget::RichWidget;
 use crate::Text;
 use crate::access::{self, Action, Role, State, TextRun};
@@ -188,6 +187,11 @@ impl RichWidget {
             BlockKind::Picture(picture) => {
                 node.set_role(Role::Image);
                 node.set_name(Text::data(picture.description()));
+                // On a button the words are the button's own.
+                let offer = self.page.offer(block).filter(|offer| !offer.is_button);
+                if let Some(offer) = offer {
+                    node.set_description(Text::data(&offer.words));
+                }
             }
             BlockKind::Break => node.set_role(Role::Separator),
             kind => {
@@ -244,7 +248,9 @@ impl RichWidget {
                 }
                 Does::Load => {
                     link.set_role(Role::Button);
-                    link.set_name(Text::message(LOAD));
+                    if let Some(offer) = self.page.offer(self.page.block_of(leaf)) {
+                        link.set_name(Text::data(&offer.words));
+                    }
                 }
             }
             link.add_action(Action::Default);

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use accounts::request::{FILE_WORK_FILES, FILE_WORK_LINES, FILE_WORK_MAX, FileWork};
+use accounts::request::{PLAN_LINES_MOST, PLAN_WHAT_MOST, PLAN_WORDS_MAX, PlanWords};
 use accounts::screens::ScreenEvent;
 use file_job::files::Kind;
 use file_job::start::{self, Asked};
@@ -89,7 +89,7 @@ fn thing(act: &Act, path: &str, to: Option<&str>) -> Thing {
 }
 
 /// The words for a new job that is about `things`.
-fn words_of(things: &[Thing]) -> FileWork {
+fn words_of(things: &[Thing]) -> PlanWords {
     words(things, &plan((*things[0].act).clone()), &names())
 }
 
@@ -102,9 +102,9 @@ fn the_prompt_says_what_goes_from_where_to_where() {
     let both = [copied("fonts.conf", 3000), copied("local.conf", 1000)];
     assert_eq!(
         words_of(&both),
-        FileWork {
+        PlanWords {
             heading: "Copy 2 files into the system's settings?".into(),
-            files: vec!["fonts.conf, 3 KB".into(), "local.conf, 1 KB".into()],
+            what: vec!["fonts.conf, 3 KB".into(), "local.conf, 1 KB".into()],
             places: vec!["from Downloads to /system/settings/fonts".into()],
             warnings: vec!["This changes how Dukovo works for everyone here.".into()],
         }
@@ -148,7 +148,7 @@ fn what_matters_most_is_listed_first_and_the_rest_is_counted() {
     things.push(thing(&Act::Move, "/system/settings/hosts", Some("/shared/x/hosts")));
     let said = words_of(&things);
     assert_eq!(
-        said.files,
+        said.what,
         ["hosts, 3 KB", "key, 3 KB", "good as bad, 3 KB", "and 20 more"].map(str::to_owned)
     );
     assert_eq!(said.places, ["from /system/settings and 2 more folders to /shared/x"]);
@@ -165,7 +165,7 @@ fn what_matters_most_is_listed_first_and_the_rest_is_counted() {
 #[test]
 fn a_name_does_not_say_more_than_a_name_in_a_line() {
     let line =
-        |act: &Act, path: &str, to: Option<&str>| words_of(&[thing(act, path, to)]).files.remove(0);
+        |act: &Act, path: &str, to: Option<&str>| words_of(&[thing(act, path, to)]).what.remove(0);
     for (name, listed) in [
         ("notes.txt", "notes.txt, 3 KB"),
         ("Old laptop", "Old laptop, 3 KB"),
@@ -183,7 +183,7 @@ fn a_name_does_not_say_more_than_a_name_in_a_line() {
         kind: Some(Kind::File),
         ..thing(&Act::MakeFile, "/users/dana/key", Some("/shared/new.txt"))
     };
-    assert_eq!(words_of(&[made]).files, ["new.txt, a copy of key, 3 KB"]);
+    assert_eq!(words_of(&[made]).what, ["new.txt, a copy of key, 3 KB"]);
 }
 
 #[test]
@@ -231,14 +231,14 @@ fn a_job_that_goes_on_is_told_as_such_without_what_is_done() {
     on.going_on = true;
     let said = words(&things, &on, &names());
     assert!(said.heading.starts_with("Move 2 files "), "{said:?}");
-    assert_eq!(said.files.len(), 2);
+    assert_eq!(said.what.len(), 2);
     assert_eq!(said.places[1], "to finish what was cut off before");
     let same = "One name is in use there. What has it stays if it is the same, and otherwise may \
                 be replaced.";
     assert_eq!(said.warnings, [same]);
     // When all of it went, that is still what is asked about.
     let said = words(&things[..1], &on, &names());
-    assert_eq!(said.files, ["gone, not there"]);
+    assert_eq!(said.what, ["gone, not there"]);
     let mut on = plan(Act::Undo);
     on.going_on = true;
     let said = words(&things, &on, &names());
@@ -262,9 +262,9 @@ fn no_name_passes_for_the_words_around_it() {
         let text = format!("{said:?}");
         assert!(!text.contains(['\u{202e}', '\u{200b}']), "{text}");
         assert!(said.places[0].starts_with("from /shared to “/shared/x to "), "{said:?}");
-        let all = [&[said.heading.clone()][..], &said.files, &said.places].concat();
+        let all = [&[said.heading.clone()][..], &said.what, &said.places].concat();
         assert!(all.iter().all(|line| !line.contains(char::is_control)), "{all:?}");
-        assert_eq!(FileWork::decode(&said.encode()), Some(said));
+        assert_eq!(PlanWords::decode(&said.encode()), Some(said));
     }
     let long = format!("/shared/{}.conf", "n".repeat(200));
     let said = words_of(&[thing(&Act::Delete, &long, None)]);
@@ -356,15 +356,15 @@ fn four_hundred_plans_each_get_whole_and_honest_words() {
         let why = format!("round {round}: {things:?}\n{said:?}");
         assert!(said.heading.ends_with('?'), "{why}");
         assert!(count == 1 || said.heading.contains(&format!(" {count} ")), "{why}");
-        let named = said.files.iter().filter(|line| !line.starts_with("and ")).count();
+        let named = said.what.iter().filter(|line| !line.starts_with("and ")).count();
         let more =
-            said.files.last().and_then(|line| line.strip_prefix("and ")?.strip_suffix(" more"));
+            said.what.last().and_then(|line| line.strip_prefix("and ")?.strip_suffix(" more"));
         assert_eq!(named + more.map_or(0, |more| more.parse().unwrap()), count, "{why}");
-        assert!(said.files.len() <= FILE_WORK_FILES, "{why}");
-        assert!(said.places.len().max(said.warnings.len()) <= FILE_WORK_LINES, "{why}");
+        assert!(said.what.len() <= PLAN_WHAT_MOST, "{why}");
+        assert!(said.places.len().max(said.warnings.len()) <= PLAN_LINES_MOST, "{why}");
         let lines =
-            [&[said.heading.clone()][..], &said.files, &said.places, &said.warnings].concat();
-        assert!(lines.iter().all(|line| line.chars().count() <= FILE_WORK_MAX), "{why}");
+            [&[said.heading.clone()][..], &said.what, &said.places, &said.warnings].concat();
+        assert!(lines.iter().all(|line| line.chars().count() <= PLAN_WORDS_MAX), "{why}");
         // What is the system's, and what is closed, is never passed over.
         let touches = things.iter().any(|thing| {
             let stays = matches!(act, Act::Copy | Act::Link);
@@ -382,7 +382,7 @@ fn four_hundred_plans_each_get_whole_and_honest_words() {
         assert_eq!(warned("in use there"), things.iter().any(|t| t.taken), "{why}");
         assert_eq!(warned("bring"), act == Act::Delete, "{why}");
         assert_eq!(warned("Everyone here"), matches!(act, Act::Rights(_)), "{why}");
-        assert_eq!(FileWork::decode(&said.encode()).as_ref(), Some(&said), "{why}");
+        assert_eq!(PlanWords::decode(&said.encode()).as_ref(), Some(&said), "{why}");
     }
 }
 
@@ -647,7 +647,7 @@ fn authd_says_itself_which_files_a_plan_means() {
     assert!(matches!(plan.steps[1], Step::Gone { mode: 0o755, .. }));
     let said = words(&things, &plan.plan, &names());
     assert_eq!(said.heading, "Undo what was done with 2 items?");
-    assert!(said.files.contains(&"missing, is made again, empty".to_owned()), "{said:?}");
+    assert!(said.what.contains(&"missing, is made again, empty".to_owned()), "{said:?}");
 
     // What a file that was moved on had before is known by its old path.
     let had = |path: &str, seen: Seen| {

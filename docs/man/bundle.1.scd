@@ -1050,7 +1050,8 @@ given and without the files and links, which the app opens again by
 itself. This holds for an app that shows windows (*display*); any other
 program's 213 is its own status. An activation token in
 _XDG_ACTIVATION_TOKEN_, which lets the app's window come to the front, is
-passed on to the first run alone.
+passed on to the first run alone, and so is _DUKUI_SENT_BY_, the number by
+which the app asks who sent the link it opens (*docd*(8)).
 
 # SOCKETS
 

@@ -123,8 +123,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dukui_platform::{
-    CursorShape, Event, EventLoop, Hints, Key, Look, Named, Platform, PlatformError, PointerKind,
-    Role, Size, WindowId, WindowOptions, WindowState,
+    Area, CursorShape, Event, EventLoop, Hints, Key, Look, Named, Platform, PlatformError,
+    PointerKind, Role, Size, WindowId, WindowOptions, WindowState,
 };
 use dukui_render::damage::Damage;
 use dukui_render::geometry;
@@ -334,10 +334,14 @@ pub(crate) struct WindowHost {
     had_keyboard: bool,
     /// What the press that gives it the keyboard does.
     first_click: FirstClick,
+    /// The page of Help that says what the window does.
+    help: Option<String>,
     /// What it knows of the keyboard, for that press.
     keyboard: first_click::Keyboard,
     /// The window's size class and idiom, which its views and layout read.
     traits: WindowTraits,
+    /// What the window server last said covers the window, in its points.
+    covered: Area,
     /// The windows it shares a frame with.
     tabs: tabs::Tabs,
     /// The window's root component.
@@ -440,6 +444,7 @@ pub(crate) struct WindowHost {
     looks: Vec<effects::Look>,
     /// The files that docd is asked to show in their folders.
     showing: Vec<showing::Showing>,
+    opening: Vec<showing::Opening>,
     /// The serial of the widget that waits for a color from the screen.
     color_asked: Option<u64>,
     /// The drag under way, and the drops waiting for their data.
@@ -574,8 +579,10 @@ impl WindowHost {
             full_screen: full,
             had_keyboard: false,
             first_click: spec.first_click,
+            help: spec.help.clone(),
             keyboard: first_click::Keyboard::default(),
             traits: WindowTraits::PLAIN,
+            covered: Area::default(),
             tabs: tabs::Tabs::of(base.tabs.clone()),
             lasting: saving::Lasting::default(),
             here: Here::default(),
@@ -620,6 +627,7 @@ impl WindowHost {
             pastes: Vec::new(),
             looks: Vec::new(),
             showing: Vec::new(),
+            opening: Vec::new(),
             color_asked: None,
             drag: drag::Drag::default(),
             pan: pan::Pan::default(),
@@ -955,7 +963,8 @@ impl WindowHost {
             | Event::Discarded { .. }
             | Event::Free(_)
             | Event::Placed { .. }
-            | Event::TitlePressed { .. } => {}
+            | Event::TitlePressed { .. }
+            | Event::Covered { .. } => {}
         }
     }
 
@@ -1132,6 +1141,9 @@ impl WindowHost {
         self.send_verify_asks(app);
         self.send_capture_asks(app);
         self.ask_permission(app);
+        if app.runtime.has_plans() {
+            app.runtime.send_plans(app.platform.person_serial());
+        }
         self.deliver_chosen(app);
     }
 
@@ -1157,10 +1169,8 @@ impl WindowHost {
         app.feedback.extend(feedback);
         #[cfg(not(feature = "testing"))]
         drop(feedback);
-        for link in app.runtime.take_links(self.root) {
-            if !app.platform.open_link(link.as_str()) {
-                app.runtime.show_note(self.root, crate::permission::unopened(&link));
-            }
+        for (link, by) in app.runtime.take_links(self.root) {
+            self.open_outside(app, link, &by);
         }
         self.show_in_folders(app);
         self.say_announced(app);
@@ -1244,6 +1254,7 @@ impl WindowHost {
         let text_size = self.tree.env().text_size;
         let logical = |points: u32| f64::from(points) / text_size;
         let size = geometry::Size::new(logical(self.size.width), logical(self.size.height));
+        self.tree.set_covered(logical(windows::covered_at_foot(self.covered, self.size.height)));
         self.find_in_lists(app);
         self.engage_lists();
         self.tree.step_lists();
@@ -1257,6 +1268,7 @@ impl WindowHost {
         self.reveal_rows(app);
         self.scroll_named(app);
         self.tree.reveal_parts();
+        self.tree.lift_focus();
         // Lists scrolled to rows they lack are filled and laid out again,
         // and the commands they send run, before the frame shows.
         let mut refilled = false;

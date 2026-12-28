@@ -64,7 +64,10 @@ password.
 
 - A stored file has one writer, and needs no lock of its own.
 - A link followed in one app opens in another in front, since the first
-  passes on the token of the press.
+  passes on the token of the press. An app in a sandbox passes it to docd(8),
+  and the desktop asks the window server what it is worth before it starts
+  the other app (`open_for`): only a token that was given to that very app
+  counts, so that no app opens windows in front with the press in another.
 - A program can still open a new window in front by naming no token, as
   any Wayland program can. Taking that away waits until every toolkit in
   the catalog names one.

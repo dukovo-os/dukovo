@@ -91,6 +91,19 @@ impl Launchers {
         own.or_else(|| self.bundles.iter().find(|launcher| launcher.id == id))
     }
 
+    /// What a person is told that the launcher `id` is: its name, with the ID
+    /// of its bundle where the name could be taken for another's. A bundle
+    /// chooses its name, and nobody its ID. A letter of another alphabet can
+    /// look like one of ours, so a name that has any comes with the ID too.
+    pub fn told(&self, id: &str) -> Option<String> {
+        let name = &self.get(id)?.name;
+        let Some((bundle, _)) = id.split_once('/') else { return Some(name.clone()) };
+        let own = self.system.iter().map(|system| &system.launcher);
+        let mut others = own.chain(&self.bundles).filter(|other| !is_of(&other.id, bundle));
+        let is_alone = name.is_ascii() && others.all(|other| looks(&other.name) != looks(name));
+        Some(if is_alone { name.clone() } else { format!("{name} ({bundle})") })
+    }
+
     /// The command and the arguments that start the system's own launcher
     /// `id`, or its task `task`, if there is such a one: in a terminal, for
     /// one that runs in a terminal.
@@ -113,6 +126,20 @@ impl Launchers {
         let its = named(last).or_else(|| named(MAIN)).or_else(|| own().next());
         its.map_or_else(|| format!("{bundle}/{MAIN}"), |launcher| launcher.id.clone())
     }
+}
+
+/// What a glance sees of `name`: two that it sees the same of can be taken
+/// for one another.
+fn looks(name: &str) -> String {
+    let seen = name.chars().filter(char::is_ascii_alphanumeric).map(|c| match c {
+        '0' | 'O' => 'o',
+        '1' | 'I' | 'L' => 'l',
+        c => match c.to_ascii_lowercase() {
+            'i' => 'l',
+            c => c,
+        },
+    });
+    seen.collect::<String>().replace("rn", "m").replace("vv", "w")
 }
 
 /// What windows are told apart by: what was started, and the launchers.
@@ -173,6 +200,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use launchers::Task;
@@ -204,6 +232,42 @@ mod tests {
         let mut owners = Owners::default();
         owners.launchers.set_bundles(bundles.iter().map(|id| launcher(id)).collect());
         owners
+    }
+
+    #[test]
+    fn a_name_that_could_be_taken_for_another_s_comes_with_its_id() {
+        let called = |id: &str, name: &str| Launcher { name: name.to_owned(), ..launcher(id) };
+        let atlas = System {
+            launcher: called("atlas", "Atlas"),
+            program: "/system/commands/atlas".to_owned(),
+            arguments: Vec::new(),
+            task_arguments: BTreeMap::new(),
+            pages: Vec::new(),
+            links: None,
+            app: None,
+            administrator: Vec::new(),
+        };
+        let mut launchers = Launchers::default();
+        launchers.set_system(vec![atlas]);
+        launchers.set_bundles(vec![
+            called("org.notes/main", "Notes"),
+            called("org.notes/new", "Notes"),
+            called("org.fake/main", "At1as"),
+            called("org.fake/other", "at las"),
+            called("org.far/main", "Аtlas"),
+            called("org.one/main", "Modern"),
+            called("org.two/main", "Modem"),
+        ]);
+        let told = |id: &str| launchers.told(id).unwrap();
+        assert_eq!(told("atlas"), "Atlas");
+        // Two launchers of one bundle's are not told apart by its ID.
+        assert_eq!(told("org.notes/main"), "Notes");
+        assert_eq!(told("org.fake/main"), "At1as (org.fake)");
+        assert_eq!(told("org.fake/other"), "at las (org.fake)");
+        assert_eq!(told("org.far/main"), "Аtlas (org.far)");
+        assert_eq!(told("org.one/main"), "Modern (org.one)");
+        assert_eq!(told("org.two/main"), "Modem (org.two)");
+        assert_eq!(launchers.told("org.gone/main"), None);
     }
 
     #[test]

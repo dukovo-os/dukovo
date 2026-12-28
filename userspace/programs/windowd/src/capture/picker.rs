@@ -20,6 +20,7 @@ use smithay::output::Output;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::shell::xdg::ToplevelSurface;
 use window_frame::consent::Icon;
 use window_protocols::capture::{How, Kind};
 
@@ -29,7 +30,7 @@ use crate::copies::Of;
 use crate::look::Dress;
 use crate::scene::Live;
 use crate::scene::leave_out::{For, leaves};
-use crate::shell::app_of;
+use crate::shell_protocol::belongs::{Belongs, Owners};
 use crate::windows::Windows;
 
 /// How many windows are offered at the most, those that the person used last:
@@ -98,7 +99,7 @@ pub struct Picker {
 
 /// What there is of `windows` for an app that wants `kinds`, and whether any
 /// window is not among it as no picture for others has it.
-fn offered(windows: &Windows, kinds: &[Kind]) -> (Vec<(Offered, Tile)>, bool) {
+fn offered(windows: &Windows, owners: &Owners, kinds: &[Kind]) -> (Vec<(Offered, Tile)>, bool) {
     let mut all = Vec::new();
     let mut add = |offered, name: String, says: String| {
         all.push((offered, Tile { name, says, off: None }));
@@ -122,8 +123,7 @@ fn offered(windows: &Windows, kinds: &[Kind]) -> (Vec<(Offered, Tile)>, bool) {
             let title = framed.title();
             let name = if title.is_empty() { UNTITLED } else { title };
             // A title is its program's to choose, and could be another's.
-            let app = framed.window.toplevel().map_or_default(app_of);
-            let says = if app.is_empty() { "A window".to_owned() } else { app };
+            let says = framed.window.toplevel().map_or_default(|top| whose(owners, top));
             add(Offered::Window(framed.window.clone()), name.to_owned(), says);
         }
     }
@@ -131,6 +131,19 @@ fn offered(windows: &Windows, kinds: &[Kind]) -> (Vec<(Offered, Tile)>, bool) {
         add(Offered::Area, "A part of the screen".to_owned(), "You mark it next".to_owned());
     }
     (all, hidden)
+}
+
+/// Whose the window `toplevel` is: what its app is called. Of a program that
+/// is no app, what it calls itself proves nothing and says so.
+fn whose(owners: &Owners, toplevel: &ToplevelSurface) -> String {
+    match owners.of_window(toplevel.wl_surface()) {
+        Belongs::Launcher(id) => {
+            let bundle = || id.split_once('/').map_or(&*id, |(bundle, _)| bundle).to_owned();
+            owners.launchers.told(&id).unwrap_or_else(bundle)
+        }
+        Belongs::Program { application, .. } if application.is_empty() => "A program".to_owned(),
+        Belongs::Program { application, .. } => format!("A program: {application}"),
+    }
 }
 
 /// What the card says of the app `name` with the ID `bundle` that wants one
@@ -181,11 +194,11 @@ impl Picker {
     pub fn ask(
         now_ns: u64,
         cards: &mut Cards,
-        windows: &Windows,
+        (windows, owners): (&Windows, &Owners),
         (picking, name): (Picking<'_>, &str),
     ) -> Picker {
         let Picking { object, bundle, asks, .. } = picking;
-        let (all, hidden) = offered(windows, &asks.sources);
+        let (all, hidden) = offered(windows, owners, &asks.sources);
         let (offered, tiles) = all.into_iter().unzip();
         let mut sheet = sheet((name, bundle), (&asks.sources, asks.how), tiles);
         if hidden {

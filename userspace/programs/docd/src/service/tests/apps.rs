@@ -7,8 +7,8 @@
 use std::sync::mpsc::channel;
 
 use file_work::apps::{
-    self, Choose, Choosing, FILES_MAX, How, Kind, Manage, NotOpened, NotOpenedWhy, OPEN_AT_ONCE,
-    Offer, Offered, Opens, Refused as Not, Start, With,
+    self, Asker as By, Choose, Choosing, FILES_MAX, How, Kind, Manage, NotOpened, NotOpenedWhy,
+    OPEN_AT_ONCE, Offer, Offered, Opens, Refused as Not, Sender, Start, Which, With,
 };
 
 use super::*;
@@ -16,9 +16,9 @@ use crate::documents::Common;
 use crate::drafts::Drafts;
 use crate::handing::Given;
 use crate::hands::{Entry, Hands};
-use crate::opening::Named;
+use crate::opening::{LinkGoes, Named};
 use crate::recent::Recents;
-use crate::service::apps::SHOWS_EVERY;
+use crate::service::apps::{LINKS_EVERY, SHOWS_EVERY};
 use crate::tasks::{Came, Source, Task};
 use crate::tickets::File;
 use crate::who::{App, AppKey};
@@ -29,6 +29,11 @@ pub(super) const PLAY: Conn = Conn(12);
 const DESKTOP: Conn = Conn(13);
 
 const HOME: &str = "/users/dana";
+
+/// org.draw, as the desktop is told that it asks, with the token `press`.
+fn by_draw(press: Option<&str>) -> By {
+    By { app: Some("org.draw".into()), press: press.map(str::to_owned), sent: None }
+}
 
 pub(super) fn common() -> Common {
     // Nothing is written down.
@@ -151,9 +156,9 @@ fn an_app_names_only_what_is_in_its_hands() {
         let all = || files(&["/documents/2/a.txt", path]);
         let offer = Offer { files: vec![Offered::At(path.into())], change: true };
         for ask in [
-            apps::Ask::Show { file: path.into() },
+            apps::Ask::Show { file: path.into(), press: None },
             apps::Ask::Again { files: all() },
-            apps::Ask::Open { files: all() },
+            apps::Ask::Open { files: all(), press: None },
             apps::Ask::Offer(offer),
             apps::Ask::Choose(Choose { folder: Some(path.into()), ..choose("w") }),
         ] {
@@ -458,10 +463,10 @@ fn a_name_to_save_under_is_shown_whole_and_as_it_reads() {
 fn an_app_opens_its_files_with_others_by_the_desktop() {
     let mut world = world();
     let two = || files(&["/documents/2/a.txt", "/documents/1/work/x.sh"]);
-    world.asks_app(DRAW, 1, apps::Ask::Open { files: two() });
+    world.asks_app(DRAW, 1, apps::Ask::Open { files: two(), press: None });
     assert_eq!(world.told_app(DRAW, 1), refused(Not::NoDesktop));
     world.has_desktop();
-    world.asks_app(DRAW, 2, apps::Ask::Open { files: two() });
+    world.asks_app(DRAW, 2, apps::Ask::Open { files: two(), press: Some("a1".into()) });
     let named = |named: &str, name: &str, change| Named {
         named: named.into(),
         file: File { place: home(name), change, copy: false },
@@ -470,13 +475,15 @@ fn an_app_opens_its_files_with_others_by_the_desktop() {
         named("/documents/2/a.txt", "a.txt", false),
         named("/documents/1/work/x.sh", "work/x.sh", true),
     ];
-    let task = Task::Open { files: files_named, with: None, read_only: false, desktop: true };
+    let desktop = Some(by_draw(Some("a1")));
+    let task = Task::Open { files: files_named, with: None, read_only: false, desktop };
     assert_eq!(world.tasks(), [(DRAW, 2, task)]);
     let start = Start {
         with: With { app: "org.text".into(), launcher: None },
         name: "Text".into(),
         terminal: false,
         files: files(&["/documents/1/a.txt"]),
+        asked: Some(by_draw(Some("a1"))),
     };
     let left = NotOpened {
         file: "/documents/1/work/x.sh".into(),
@@ -489,21 +496,28 @@ fn an_app_opens_its_files_with_others_by_the_desktop() {
     assert_eq!(world.told_app(DRAW, 2), [apps::Answer::Left(vec![(left.file, Not::NotAllowed)])]);
     assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Start(start)]);
     let many = vec!["/documents/2/a.txt".to_owned(); OPEN_AT_ONCE + 1];
-    world.asks_app(DRAW, 3, apps::Ask::Open { files: many });
+    world.asks_app(DRAW, 3, apps::Ask::Open { files: many, press: None });
     assert_eq!(world.told_app(DRAW, 3), refused(Not::TooMany));
+    for id in 4..1_000 {
+        world.asks_app(DRAW, id, apps::Ask::Open { files: two(), press: None });
+        assert_eq!(world.told_app(DRAW, id), refused(Not::Busy), "each starts an app");
+    }
+    world.pass(LINKS_EVERY);
+    world.asks_app(DRAW, 1_000, apps::Ask::Open { files: two(), press: None });
+    assert_eq!(world.tasks().len(), 1);
 }
 
 #[test]
 fn an_app_has_a_file_of_its_own_shown_in_the_folder_it_is_in() {
     let mut world = world();
-    let shows = |file: &str| apps::Ask::Show { file: file.into() };
+    let shows = |file: &str| apps::Ask::Show { file: file.into(), press: None };
     world.asks_app(DRAW, 1, shows("/documents/2/a.txt"));
     assert_eq!(world.told_app(DRAW, 1), refused(Not::NoDesktop));
     world.has_desktop();
     // One it may only read, one in a folder it has, and that folder.
     let its = ["/documents/2/a.txt", "/documents/1/work/x.sh", "/documents/1/work"];
     let shown = |path: String, app: Option<&str>| {
-        [apps::Answer::Show { path, app: app.map(str::to_owned) }]
+        [apps::Answer::Show { path, by: By { app: app.map(str::to_owned), ..By::default() } }]
     };
     for (id, (file, name)) in (2..).zip(its.into_iter().zip(["a.txt", "work/x.sh", "work"])) {
         world.asks_app(DRAW, id, shows(file));
@@ -528,7 +542,7 @@ fn an_app_has_a_file_of_its_own_shown_in_the_folder_it_is_in() {
 fn an_app_opens_no_window_after_window_over_the_person_s_work() {
     let mut world = world();
     world.has_desktop();
-    let shows = |file: &str| apps::Ask::Show { file: file.into() };
+    let shows = |file: &str| apps::Ask::Show { file: file.into(), press: None };
     for id in 2..1_000 {
         world.asks_app(DRAW, id, shows("/documents/2/a.txt"));
         assert_eq!(world.told_app(DRAW, id), [apps::Answer::Ok]);
@@ -649,4 +663,171 @@ fn each_window_that_shows_the_files_used_last_hears_of_others_until_it_shows_the
     assert_eq!(world.told_app(ONE, 1), []);
     assert_eq!(world.told_app(TWO, 1), [apps::Answer::Recents]);
     assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Recents]);
+}
+
+#[test]
+fn an_app_sends_no_link_of_the_systems_no_broken_one_and_one_a_second() {
+    let mut world = world();
+    let link = |link: &str| apps::Ask::Link { link: link.into(), press: None, client: None };
+    world.has_desktop();
+    let long = format!("mailto:{}", "a".repeat(1 << 20));
+    let refused_ones =
+        [long.as_str(), "settings://network", "manual://ls", "file:///etc", "javascript:x", "a:\n"];
+    for (id, address) in (1..).zip(refused_ones) {
+        world.asks_app(DRAW, id, link(address));
+        assert_eq!(world.told_app(DRAW, id), refused(Not::NotAllowed));
+    }
+    assert_eq!(world.does, []);
+    world.asks_app(DRAW, 20, link("http://example.org/"));
+    let tasks = world.tasks();
+    let [(DRAW, 20, Task::Link { link: goes, scheme, asked })] = &tasks[..] else {
+        panic!("{tasks:?}")
+    };
+    assert_eq!((goes.as_str(), scheme.as_str()), ("http://example.org/", "http"));
+    assert_eq!((asked.app.as_deref(), asked.press.as_deref()), (Some("org.draw"), None));
+    for id in 21..1_000 {
+        world.asks_app(DRAW, id, link("mailto:ana@example.org"));
+        assert_eq!(world.told_app(DRAW, id), refused(Not::Busy));
+    }
+    world.pass(LINKS_EVERY);
+    world.asks_app(DRAW, 1_000, link("mailto:ana@example.org"));
+    assert_eq!(world.tasks().len(), 1);
+    let start = Start {
+        with: With { app: "org.mail".into(), launcher: None },
+        name: "Mail".into(),
+        terminal: false,
+        files: vec!["mailto:ana@example.org".into()],
+        asked: Some(by_draw(None)),
+    };
+    world.hears(Heard::Came {
+        conn: DRAW,
+        id: 1_000,
+        came: Came::Link(Ok(LinkGoes::To(start.clone()))),
+    });
+    assert_eq!(world.told_app(DRAW, 1_000), [apps::Answer::Ok]);
+    assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Start(start)]);
+    world.pass(LINKS_EVERY);
+    world.asks_app(DRAW, 1_001, link("gopher://example.org/"));
+    world.hears(Heard::Came { conn: DRAW, id: 1_001, came: Came::Link(Err(Not::NoApp)) });
+    assert_eq!(world.told_app(DRAW, 1_001), refused(Not::NoApp));
+}
+
+#[test]
+fn the_desktop_asks_where_a_link_goes_that_no_app_has_and_that_app_hears_who_sent_it() {
+    let mut world = world();
+    world.has_desktop();
+    let link = "https://example.org/".to_owned();
+    let ask = apps::Ask::Link { link: link.clone(), press: None, client: None };
+    world.asks_app(DRAW, 1, ask);
+    let tasks = world.tasks();
+    let [(DRAW, 1, Task::Link { asked, .. })] = &tasks[..] else { panic!("{tasks:?}") };
+    let sent = asked.sent.clone().expect("a number");
+    let apps = vec![(With::of("org.play/main"), "Play".into())];
+    let which = Which { kind: "https".into(), link, apps, asked: asked.clone() };
+    let came = Came::Link(Ok(LinkGoes::ToOneOf(which.clone())));
+    world.hears(Heard::Came { conn: DRAW, id: 1, came });
+    // The app that sent it does not learn that the person is asked.
+    assert_eq!(world.told_app(DRAW, 1), [apps::Answer::Ok]);
+    assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Which(which)]);
+    // No app says for the person where it goes, and nobody hears who sent it
+    // before the person said that.
+    let to = |to: &str| Manage::Pressed { sent: sent.clone(), to: Some(With::of(to)) };
+    world.manages(DRAW, 2, to("org.draw/main"));
+    assert_eq!(world.told_app(DRAW, 2), refused(Not::NotAllowed));
+    world.asks_app(PLAY, 1, apps::Ask::SentBy { sent: sent.clone() });
+    assert_eq!(world.told_app(PLAY, 1), refused(Not::NoTicket));
+    world.manages(DESKTOP, 2, to("org.play/main"));
+    assert_eq!(world.told_app(DESKTOP, 2), [apps::Answer::Ok]);
+    world.asks_app(PLAY, 2, apps::Ask::SentBy { sent });
+    let sender = apps::Sender { app: Some("org.draw".into()), client: None, pressed: true };
+    assert_eq!(world.told_app(PLAY, 2), [apps::Answer::SentBy(sender)]);
+}
+
+#[test]
+fn the_app_that_a_link_goes_to_hears_who_sent_it_and_no_app_can_say_it_for_itself() {
+    let mut world = world();
+    world.has_desktop();
+    // A link of org.draw's that org.play opens: who sent it, as org.play is
+    // told, once the desktop said that a press led to it, if it did.
+    let mut sends = |id: u32, press: Option<&str>, client: Option<&str>, pressed: bool| {
+        let [press, client] = [press, client].map(|text| text.map(str::to_owned));
+        world.pass(LINKS_EVERY);
+        world.asks_app(DRAW, id, apps::Ask::Link { link: "play:a".into(), press, client });
+        let tasks = world.tasks();
+        let [(DRAW, _, Task::Link { link, asked, .. })] = &tasks[..] else { panic!("{tasks:?}") };
+        let sent = asked.sent.clone().expect("a number");
+        let start = Start {
+            with: With::of("org.play/main"),
+            name: "Play".into(),
+            terminal: false,
+            files: vec![link.clone()],
+            asked: Some(asked.clone()),
+        };
+        let came = Came::Link(Ok(LinkGoes::To(start.clone())));
+        world.hears(Heard::Came { conn: DRAW, id, came });
+        assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Start(start)]);
+        // Neither the sender nor an app that the link is not for.
+        world.asks_app(DRAW, id + 1, apps::Ask::SentBy { sent: sent.clone() });
+        assert_eq!(world.told_app(DRAW, id + 1), refused(Not::NoTicket));
+        world.manages(DRAW, id + 2, Manage::Pressed { sent: sent.clone(), to: None });
+        assert_eq!(world.told_app(DRAW, id + 2), refused(Not::NotAllowed));
+        if pressed {
+            world.manages(DESKTOP, id, Manage::Pressed { sent: sent.clone(), to: None });
+            assert_eq!(world.told_app(DESKTOP, id), [apps::Answer::Ok]);
+        }
+        let press = asked.press.clone();
+        world.asks_app(PLAY, id, apps::Ask::SentBy { sent: sent.clone() });
+        let told = world.told_app(PLAY, id);
+        world.asks_app(PLAY, id + 1, apps::Ask::SentBy { sent });
+        assert_eq!(world.told_app(PLAY, id + 1), refused(Not::NoTicket), "it is told once");
+        let [apps::Answer::SentBy(sender)] = &told[..] else { panic!("{told:?}") };
+        (press, sender.clone())
+    };
+    let by = |client: Option<&str>, pressed| Sender {
+        app: Some("org.draw".into()),
+        client: client.map(str::to_owned),
+        pressed,
+    };
+    assert_eq!(sends(10, Some("a1"), None, true), (Some("a1".into()), by(None, true)));
+    assert_eq!(sends(20, Some("a1"), None, false), (Some("a1".into()), by(None, false)));
+    // What is no token goes no further, and none goes along with a client.
+    assert_eq!(sends(30, Some("a b"), None, false), (None, by(None, false)));
+    let told = sends(40, Some("a1"), Some("Note\u{202e}taker"), true);
+    assert_eq!(told, (None, by(Some("Notetaker"), false)));
+    let long = "a".repeat(10_000);
+    let (_, sender) = sends(50, None, Some(&long), false);
+    assert_eq!(sender.client.map(|name| name.len()), Some(100));
+}
+
+#[test]
+fn an_app_has_a_page_shown_by_its_words_alone_and_one_a_second() {
+    let mut world = world();
+    let settings = |page: &str| apps::Ask::Page {
+        page: apps::Page::Settings(page.into()),
+        press: Some("a1".into()),
+    };
+    world.asks_app(DRAW, 1, settings("sound"));
+    assert_eq!(world.told_app(DRAW, 1), refused(Not::NoDesktop));
+    world.has_desktop();
+    for (id, page) in (2..).zip(["--list", "a/../b", "", "Sound"]) {
+        world.asks_app(DRAW, id, settings(page));
+        assert_eq!(world.told_app(DRAW, id), refused(Not::NotAllowed));
+    }
+    world.asks_app(DRAW, 10, settings("sound"));
+    assert_eq!(world.told_app(DRAW, 10), [apps::Answer::Ok]);
+    let start = Start {
+        with: With { app: "settings".into(), launcher: None },
+        name: "settings".into(),
+        terminal: false,
+        files: vec!["sound".into()],
+        // The desktop starts it only while the person is in the app, and in
+        // front with the press alone.
+        asked: Some(By { app: Some("org.draw".into()), press: Some("a1".into()), sent: None }),
+    };
+    assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Start(start)]);
+    let ls = apps::Page::Manual { name: "ls".into(), section: "1".into() };
+    world.asks_app(DRAW, 11, apps::Ask::Page { page: ls, press: None });
+    assert_eq!(world.told_app(DRAW, 11), refused(Not::Busy));
+    assert_eq!(world.told_app(DESKTOP, 1), []);
+    assert_eq!(world.does, []);
 }

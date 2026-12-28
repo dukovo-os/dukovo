@@ -631,8 +631,11 @@ impl<P: Platform> AppHost<P> {
     /// Opens the addresses asked for while no window was open, as an app that
     /// runs for a client alone has none.
     fn open_links_of_no_window(&mut self) {
-        for link in self.app.runtime.take_links(None) {
-            if !self.app.platform.open_link(link.as_str()) {
+        for (link, by) in self.app.runtime.take_links(None) {
+            // No window is there to tell the person if nothing opens it.
+            if !self.app.platform.open_link(link.as_str())
+                && self.app.ask_to_open(&link, &by).is_none()
+            {
                 log::info(format_args!("no app opens web links, and {} stays closed", link.host()));
             }
         }
@@ -650,6 +653,15 @@ impl<P: Platform> AppHost<P> {
 
     /// The person pressed the title of `window`, which is at `at`: the
     /// document that it shows says more of itself there.
+    fn covered_changed(&mut self, window: WindowId, area: Area) {
+        let Some(index) = self.index_showing(window) else { return };
+        // A dialog or a popup has its own corner: what is covered of it says
+        // nothing of the window it belongs to.
+        if self.windows[index].id == window {
+            self.windows[index].cover(&mut self.app, area);
+        }
+    }
+
     fn title_pressed(&mut self, window: WindowId, at: Area) {
         let Some(desk) = context::desk() else { return };
         let Some(shown) = self.windows.iter().find(|shown| shown.id == window) else { return };
@@ -679,6 +691,7 @@ impl<P: Platform> AppHost<P> {
                 self.tell_look();
             }
             Event::TitlePressed { window, at } => self.title_pressed(window, at),
+            Event::Covered { window, area } => self.covered_changed(window, area),
             Event::KeyPrints(prints) => {
                 if crate::widget::hold_key_prints(&prints) {
                     // A view may show a key's label.
@@ -1242,6 +1255,15 @@ impl WindowHost {
         }
     }
 
+    /// The keyboard on the screen lies over `area` of the window now: what
+    /// reads `system::insets()` is built again, and the next layout gives
+    /// the content the room that is left.
+    pub(super) fn cover<P: Platform>(&mut self, app: &mut Common<P>, area: Area) {
+        self.covered = area;
+        self.sync_window_traits(app);
+        self.run_batch(app);
+    }
+
     /// The person or windowd took the window in or out of full screen:
     /// an app that keeps the state with `.full_screen` is sent its
     /// command, so that its state follows.
@@ -1382,6 +1404,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
         Event::Configure { window, .. }
         | Event::Room { window, .. }
         | Event::TitlePressed { window, .. }
+        | Event::Covered { window, .. }
         | Event::Placed { window, .. }
         | Event::Dismissed { window }
         | Event::Focus { window, .. }
@@ -1426,4 +1449,13 @@ fn window_of(event: &Event) -> Option<WindowId> {
 /// Nanoseconds of `time`, as many as a `u64` holds.
 pub(super) fn nanos(time: Duration) -> u64 {
     u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// How many points of a window `height` points high `area` covers at its foot.
+/// An area that does not reach the foot covers none of it: a keyboard that
+/// floats hides what the person can move it off.
+pub(super) fn covered_at_foot(area: Area, height: u32) -> u32 {
+    let top = u32::try_from(area.y).unwrap_or_default();
+    let reaches = area.width > 0 && top.saturating_add(area.height) >= height;
+    if reaches && area.height > 0 { height.saturating_sub(top) } else { 0 }
 }

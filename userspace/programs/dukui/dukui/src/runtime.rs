@@ -238,8 +238,9 @@ pub(crate) struct Runtime {
     /// The permissions, and the requests that wait for the person.
     pub(crate) permissions: Permissions,
     /// The addresses to open outside the app, each with the window that
-    /// tells the person when nothing opens it, if one was open.
-    links: Vec<(Option<InstanceId>, Url)>,
+    /// tells the person when nothing opens it, if one was open, and who began
+    /// the chain that opens it.
+    links: Vec<(Option<InstanceId>, (Url, Origin))>,
     /// The files to show in their folders, each with the window that tells
     /// the person when one cannot be.
     folder_asks: Vec<(InstanceId, FileRef)>,
@@ -248,6 +249,9 @@ pub(crate) struct Runtime {
     shell_asks: Vec<(ShellRequest, bool)>,
     /// What the app asks about the windows of other programs.
     window_asks: Vec<WindowAsk>,
+    /// The plans to have done as an administrator, until the window sends
+    /// them after the person's last act.
+    plans_asked: Vec<administrator::Asks>,
     /// What a test has not yet answered of what docd would be asked, where
     /// the app runs in one.
     #[cfg(feature = "testing")]
@@ -255,6 +259,12 @@ pub(crate) struct Runtime {
     /// What the files that a test's administrator let be saved held before.
     #[cfg(feature = "testing")]
     pub(crate) saved_for_test: crate::testing::Before,
+    /// The administrator's work that a test says there is.
+    #[cfg(feature = "testing")]
+    pub(crate) work_for_test: Vec<crate::AdministratorsWork>,
+    /// The page that the test unlocked.
+    #[cfg(feature = "testing")]
+    pub(crate) unlocked_for_test: Option<crate::administrator::Lives>,
     /// The notifications the app has posted.
     pub(crate) notifications: notifications::Notifications,
     /// The sign-in that waits for its answer.
@@ -810,10 +820,15 @@ impl Runtime {
             folder_asks: Vec::new(),
             shell_asks: Vec::new(),
             window_asks: Vec::new(),
+            plans_asked: Vec::new(),
             #[cfg(feature = "testing")]
             asks_for_test: None,
             #[cfg(feature = "testing")]
             saved_for_test: Vec::new(),
+            #[cfg(feature = "testing")]
+            work_for_test: Vec::new(),
+            #[cfg(feature = "testing")]
+            unlocked_for_test: None,
             notifications: notifications::Notifications::default(),
             signing_in: None,
             recorder: None,
@@ -1612,13 +1627,13 @@ impl Runtime {
 
     /// The addresses to open outside the app that the window whose root is
     /// `root` answers for, or with none those no window does, in the order
-    /// asked.
-    pub(crate) fn take_links(&mut self, root: impl Into<Option<InstanceId>>) -> Vec<Url> {
+    /// asked, each with who began the chain that opens it.
+    pub(crate) fn take_links(&mut self, root: impl Into<Option<InstanceId>>) -> Vec<(Url, Origin)> {
         let root = root.into();
         let (asked, kept) =
             std::mem::take(&mut self.links).into_iter().partition(|(window, _)| *window == root);
         self.links = kept;
-        asked.into_iter().map(|(_, url)| url).collect()
+        asked.into_iter().map(|(_, link)| link).collect()
     }
 
     /// The files to show in their folders that the window whose root is
@@ -1687,11 +1702,10 @@ impl Runtime {
     /// Opens an address that may go.
     fn opens(&mut self, link: asking::Link) {
         let asking::Link { to, chain, url, .. } = link;
+        let origin = chain.origin().clone();
         #[cfg(feature = "testing")]
-        self.opened_links.push(OpenedLink { url: url.clone(), origin: chain.origin().clone() });
-        #[cfg(not(feature = "testing"))]
-        let _ = chain;
-        self.links.push((self.window_of(to).or(self.used.last().copied()), url));
+        self.opened_links.push(OpenedLink { url: url.clone(), origin: origin.clone() });
+        self.links.push((self.window_of(to).or(self.used.last().copied()), (url, origin)));
     }
 
     /// Opens `url` outside the app, as the person asked who followed a link
@@ -1699,7 +1713,7 @@ impl Runtime {
     pub(crate) fn open_for_control(&mut self, url: Url) {
         #[cfg(feature = "testing")]
         self.opened_links.push(OpenedLink { url: url.clone(), origin: Origin::Person });
-        self.links.push((self.last_used(), url));
+        self.links.push((self.last_used(), (url, Origin::Person)));
     }
 
     /// The root of the window that the person used last.
@@ -2157,6 +2171,9 @@ impl Runtime {
         }
         for step in outcome.released {
             self.release_step(step);
+        }
+        if outcome.touched {
+            self.store.look();
         }
         if !outcome.stored.is_empty() {
             for (file, written) in outcome.stored {
@@ -2893,7 +2910,7 @@ impl Runtime {
         self.shortcuts.propose(proposals);
         self.take_shell_asks(&chain, shell_asks);
         self.take_window_asks(&chain, window_asks);
-        self.take_administrator_asks(administrator_asks);
+        self.take_administrator_asks(&chain, work, administrator_asks);
         chain.note_reads(&reads);
         chain.note_target(to);
         self.hand_on(&chain, handing);
@@ -3408,7 +3425,7 @@ impl Runtime {
         self.shortcuts.propose(shortcuts);
         self.take_shell_asks(&chain, shell_asks);
         self.take_window_asks(&chain, window_asks);
-        self.take_administrator_asks(administrator_asks);
+        self.take_administrator_asks(&chain, WorkOf::start(), administrator_asks);
         self.feedback.extend(feedback);
         for link in links {
             self.open_link(me, &chain, WorkOf::start(), link);

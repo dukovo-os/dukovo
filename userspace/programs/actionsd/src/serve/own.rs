@@ -437,8 +437,19 @@ impl Desk {
             Some((app, action, _)) => {
                 return self.start(view, key, (app, action), given, can, retry);
             }
-            None => paced(view).err().unwrap_or(Told::NoSuchAction),
+            None => paced(view).err().unwrap_or(not_offered(view, prefix, action)),
         };
         self.answer(view, key, Ok(Reply::Tool(result::told(&refused))));
     }
+}
+
+/// What a client is told that calls the action `id` of the app it calls
+/// `prefix`, of which no tool is offered. Of a command that takes what only
+/// the person gives it hears whose part that is, if it was given the app;
+/// of any other, nothing.
+fn not_offered(view: &View<'_>, prefix: &str, id: &str) -> Told {
+    let action = view.reach_prefix(prefix).and_then(|(app, _)| app.action(id));
+    let the_persons =
+        |action: &Action| !action.scriptable && action.input_schema.takes_the_persons();
+    if action.is_some_and(the_persons) { Told::OnlyThePerson } else { Told::NoSuchAction }
 }

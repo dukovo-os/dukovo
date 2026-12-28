@@ -43,6 +43,7 @@ use toml::{Table, Value};
 use super::StoredFile;
 use super::decode::{self, Unread};
 use super::encode::{Tree, Unknown};
+use super::held;
 use crate::chain::{SavedMark, saved_marks};
 use crate::file::Seen;
 use crate::time::Date;
@@ -138,6 +139,8 @@ pub(crate) struct News {
     pub(crate) before: Table,
     /// What it holds instead.
     pub(crate) loaded: Loaded<Table>,
+    /// Whether the person made it, in the system's Settings.
+    pub(crate) by_person: bool,
 }
 
 /// The bytes of a file, read as a `T`.
@@ -434,8 +437,14 @@ impl Disk {
         log::debug(format_args!("{} is read again: another program wrote it", self.name()));
         let before = std::mem::take(&mut last.held);
         let loaded = self.read(&mut last, &encode);
-        let table = |value: T| encode(&value).into_table().unwrap_or_default();
-        Some(News { before, loaded: loaded.map(table) })
+        let loaded = loaded.map(|_| last.held.clone());
+        let by_person = !loaded.foreign
+            && loaded.value.as_ref().is_some_and(|theirs| {
+                let set = held::set_in_settings(&self.path);
+                let mut keys = theirs.keys().chain(before.keys());
+                keys.all(|key| before.get(key) == theirs.get(key) || set.contains(key))
+            });
+        Some(News { before, loaded, by_person })
     }
 
     /// The file as text, for a recording to have what the app began with.

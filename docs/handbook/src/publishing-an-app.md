@@ -128,6 +128,23 @@ dukovo test
 dukovo pack
 ```
 
+`dukovo pack` writes three files: the `.dkv`, which people install; its
+`.label`, which is the package without its files, for a store to read first;
+and its `.symbols`, by which you read a crash report's addresses. Keep the
+symbols of every version you hand out. They are in no package.
+
+A store shows your app from the folder `page/`: `page.toml` with its
+categories and the words to find it by, `en/about.md` and `en/new.md` (and the
+same for each other language), and `pictures/NAME-light.png` with
+`NAME-dark.png`. `dukovo check` says what is missing or too large, and
+`dukovo preview --page` shows the page in light and dark. dukovo(1) has the
+bounds.
+
+```toml
+categories = ["office"]
+words = ["notes", "memo"]
+```
+
 `dukovo report` prints what the three found as Markdown when `DUKOVO_REPORT`
 named a folder for them. To publish, a second job gets the key in
 `DUKOVO_KEY`, its password in `DUKOVO_KEY_PASSWORD`, and the first one's

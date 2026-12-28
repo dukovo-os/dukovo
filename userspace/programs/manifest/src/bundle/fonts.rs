@@ -38,7 +38,7 @@ impl Manifest {
         if entries.fonts.is_none() {
             return;
         }
-        let more: [(&[Step<'_>], bool); 13] = [
+        let more: [(&[Step<'_>], bool); 19] = [
             (&[Key("programs")], !self.programs.is_empty()),
             (&[Key("commands")], !self.commands.is_empty()),
             (&[Key("services")], !self.services.is_empty()),
@@ -53,6 +53,12 @@ impl Manifest {
             (&[Key("entries"), Key("launchers")], !entries.launchers.is_empty()),
             (&[Key("entries"), Key("opens")], !entries.opens.is_empty()),
             (&[Key("entries"), Key("types")], !entries.types.is_empty()),
+            (&[Key("entries"), Key("settings")], !entries.settings.is_empty()),
+            (&[Key("entries"), Key("file_actions")], !entries.file_actions.is_empty()),
+            (&[Key("entries"), Key("start")], entries.start.is_some()),
+            (&[Key("entries"), Key("search")], entries.search.is_some()),
+            (&[Key("entries"), Key("notices")], !entries.notices.is_empty()),
+            (&[Key("entries"), Key("shortcuts")], !entries.shortcuts.is_empty()),
         ];
         for (path, _) in more.iter().filter(|(_, there)| *there) {
             let Some(Key(name)) = path.last() else { continue };

@@ -729,6 +729,10 @@ const SDK_TRACE_FILES: u8 = 82;
 /// ([`cases::dukui_documents::make_disk`]).
 const DUKUI_DOCUMENTS_FILES: u8 = 84;
 
+/// [`Disk::fat`] for the folder of a bundle with one font, for the
+/// `bundle-fonts` test ([`cases::bundle_fonts::make_disk`]).
+const BUNDLE_FONTS_FILES: u8 = 89;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -6536,6 +6540,11 @@ fn make_disks(
         }
         if disk.fat == DUKUI_DOCUMENTS_FILES {
             cases::dukui_documents::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == BUNDLE_FONTS_FILES {
+            cases::bundle_fonts::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

@@ -303,6 +303,7 @@ mod tests {
             pages: Vec::new(),
             links: None,
             app: None,
+            administrator: Vec::new(),
         }
     }
 

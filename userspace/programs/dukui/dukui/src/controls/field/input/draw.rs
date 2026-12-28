@@ -95,6 +95,8 @@ impl Input {
             for rect in &self.highlights {
                 painter.fill(&Rect::new(corner(rect.origin), rect.size), selection);
             }
+            // The selection's own color in high contrast is as light as the ink.
+            let inverts = cx.high_contrast() && dress.selection().is_none();
             for block in self.seen() {
                 let corner = corner(block.at);
                 let mut colors: Vec<(Range<usize>, Color)> = dress
@@ -102,7 +104,7 @@ impl Input {
                     .into_iter()
                     .map(|(range, color)| (block.local(range.start)..block.local(range.end), color))
                     .collect();
-                if cx.high_contrast() && dress.selection().is_none() {
+                if inverts {
                     self.cover_selected(&mut colors, block, cx.color(Token::OnAccent));
                 }
                 if colors.is_empty() {
@@ -117,15 +119,28 @@ impl Input {
             }
             if focused {
                 let caret = self.caret_in_control();
-                let line = Rect::new(at(caret.origin), Size::new(CARET, caret.size.height));
-                painter.fill(&line, ink);
+                let mut line = Rect::new(caret.origin, Size::new(CARET, caret.size.height));
+                let mut ink = ink;
+                if inverts && self.is_highlighted(line.center()) {
+                    // As the letters there, and a little in, so that the
+                    // selection shows at both its sides.
+                    ink = cx.color(Token::OnAccent);
+                    line.origin.x += CARET;
+                }
+                painter.fill(&Rect::new(at(line.origin), line.size), ink);
             }
         });
     }
 
+    /// Whether the selection shows at `point` of the control.
+    fn is_highlighted(&self, point: Point) -> bool {
+        let origin = self.text_origin();
+        let point = Point::new(point.x - origin.x, point.y - origin.y);
+        self.highlights.iter().any(|rect| rect.contains(point))
+    }
+
     /// Gives the selected letters of `block` in `colors` the color `ink`, but
-    /// for those that a dress hides: the selection's own color in high contrast
-    /// is as light as the letters are.
+    /// for those that a dress hides.
     fn cover_selected(&self, colors: &mut Vec<(Range<usize>, Color)>, block: &Block, ink: Color) {
         let hidden: Vec<_> =
             colors.iter().filter(|(_, color)| color.alpha() <= 0.0).cloned().collect();

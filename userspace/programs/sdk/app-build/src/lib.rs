@@ -32,6 +32,7 @@ pub mod lock;
 pub mod patches;
 pub mod project;
 pub mod recorded;
+mod settings;
 pub mod stage;
 pub mod toolchain;
 

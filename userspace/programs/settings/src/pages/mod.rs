@@ -34,8 +34,10 @@ mod display;
 mod documents;
 mod drives;
 mod folders;
+pub(crate) mod installed;
 mod keyboard;
 mod layouts;
+mod lock;
 mod mouse;
 mod notifications;
 mod power;
@@ -68,6 +70,7 @@ pub const PAGES: &[Page] = &[
     drives::PAGE,
     shared::PAGE,
     atlas::PAGE,
+    installed::PAGE,
     defaults::PAGE,
     documents::PAGE,
     startup::PAGE,

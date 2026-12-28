@@ -89,6 +89,14 @@ file of the system's. No text may hold a control character.
 	such as _org.dukovo.atlas_, for one that AI clients may use. What it
 	offers them is in the image (*actionsd*(8)).
 
+*administrator* = [_"kind"_, ...]
+	Only in a system file: the kinds of an administrator's work that its
+	program may have *authd*(8) ask the person for, at most 8: _settings_,
+	settings of the whole computer, and _services_, which start and stop.
+	The kernel says which program asks, so none can pass for another, and
+	one with no such key is refused. The desktop starts its program in a
+	domain of its own, where no other program of the person's can signal it.
+
 *listed* = _true_ | _false_
 	Only in a system file: *false* for one the menus do not list, which
 	only what names it starts.

@@ -291,7 +291,41 @@ pub fn write(facts: &Facts<'_>) -> String {
             let _ = writeln!(o, "  New in this version: a service.");
         }
     }
+    let added = added_lines(m);
+    if !added.is_empty() {
+        let _ = writeln!(o, "  What it adds:");
+        for line in added {
+            let _ = writeln!(o, "    {line}");
+        }
+    }
     o
+}
+
+/// What `m` adds to the system that a person learns before installing it
+/// (ADR 1291), a line each. The manifest's reader has bounded the counts
+/// and refused what does not show in each text.
+fn added_lines(m: &Manifest) -> Vec<String> {
+    let Some(entries) = &m.entries else { return Vec::new() };
+    let mut lines: Vec<String> = entries
+        .file_actions
+        .iter()
+        .map(|action| {
+            let types: Vec<&str> = action.types.iter().map(|t| t.0.as_str()).collect();
+            let types = shown(&types.join(", "), 100);
+            format!("A line in the menu of files ({types}): \"{}\"", action.name)
+        })
+        .collect();
+    if entries.start.is_some() {
+        lines.push("Can start when you sign in, if you allow it".into());
+    }
+    if let Some(search) = &entries.search {
+        lines.push(format!("Can answer in search, after the word \"{}\"", search.word));
+    }
+    let keys: Vec<&str> = entries.shortcuts.iter().map(|s| s.keys.0.as_str()).collect();
+    if !keys.is_empty() {
+        lines.push(format!("Keys that work everywhere, if you allow them: {}", keys.join(", ")));
+    }
+    lines
 }
 
 /// Where an installed bundle is and what is known of how it got there,
@@ -787,6 +821,28 @@ mod tests {
     use super::*;
     use crate::bundles::minisign::SecretKey;
     use dkv::flaws::Severity;
+
+    #[test]
+    fn what_an_app_adds_to_the_system_is_said_before_the_install() {
+        let text = manifest::bundle::template("org.example.wc", "Words", "Example", "MIT");
+        let mut manifest = manifest::bundle::from_json(&text).unwrap();
+        assert!(added_lines(&manifest).is_empty());
+        let entries = "\"permissions\": {\"display\": {\"need\": \"required\"}},\n  \"entries\": {\
+            \"file_actions\": [{\"id\": \"count\", \"name\": \"Count words\", \"types\": [\"text/*\"]}],\
+            \"start\": {}, \"search\": {\"word\": \"wc\", \"query\": \"text.count\"},\
+            \"shortcuts\": [{\"command\": \"text.count\", \"name\": \"Count\", \"keys\": \"Ctrl+Alt+C\"}]}";
+        let text = text.replace("\"permissions\": {}", entries);
+        manifest = manifest::bundle::from_json(&text).unwrap();
+        assert_eq!(
+            added_lines(&manifest),
+            [
+                "A line in the menu of files (text/*): \"Count words\"",
+                "Can start when you sign in, if you allow it",
+                "Can answer in search, after the word \"wc\"",
+                "Keys that work everywhere, if you allow them: Ctrl+Alt+C",
+            ]
+        );
+    }
 
     #[test]
     fn a_terminal_app_is_said_to_work_without_windows() {

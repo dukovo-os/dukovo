@@ -750,6 +750,26 @@
             "type": "string"
           }
         },
+        "apps": {
+          "title": "Keys of apps' commands",
+          "description": "Other keys for what an app can do, by the app's bundle ID and then the command's ID.",
+          "type": "object",
+          "additionalProperties": {
+            "title": "An app's commands",
+            "description": "The keys of each command ID.",
+            "type": "object",
+            "additionalProperties": {
+              "title": "Keys",
+              "description": "Every key the command is reached by, or an empty list for none. A key the desktop has is passed over.",
+              "type": "array",
+              "maxItems": 4,
+              "items": {
+                "type": "string",
+                "maxLength": 64
+              }
+            }
+          }
+        },
         "own": {
           "title": "Keys of your own",
           "description": "At most 64 keys that open an app.",
@@ -934,6 +954,7 @@
           "keys",
           "keys.changed",
           "keys.own",
+          "keys.apps",
           "global_shortcuts",
           "picture_folder",
           "picture_pointer"

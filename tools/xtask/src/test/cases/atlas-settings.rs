@@ -128,7 +128,7 @@ fn step(vm: &mut Vm, key: &str) -> Result<String, String> {
 
 /// Presses `key` until it comes to what the screen reader calls `words`, and
 /// gives all that is said of it.
-fn comes_to(vm: &mut Vm, key: &str, words: &str) -> Result<String, String> {
+pub(super) fn comes_to(vm: &mut Vm, key: &str, words: &str) -> Result<String, String> {
     for _ in 0..STEPS_MOST {
         let line = step(vm, key)?;
         if line.contains(words) {
@@ -139,7 +139,7 @@ fn comes_to(vm: &mut Vm, key: &str, words: &str) -> Result<String, String> {
 }
 
 /// Goes to the button `words` with Tab and presses it.
-fn presses(vm: &mut Vm, words: &str) -> Result<(), String> {
+pub(super) fn presses(vm: &mut Vm, words: &str) -> Result<(), String> {
     comes_to(vm, "tab", &format!("{words}, button"))?;
     vm.press(&["spc"])
 }
@@ -152,7 +152,7 @@ fn count(vm: &mut Vm) -> Result<usize, String> {
 
 /// Has Settings, which is in front, find `words`, and waits until the
 /// keyboard is on what the page has there.
-fn finds(vm: &mut Vm, words: &str) -> Result<(), String> {
+pub(super) fn finds(vm: &mut Vm, words: &str) -> Result<(), String> {
     keys(vm, &["ctrl-f"])?;
     vm.type_text(words)?;
     std::thread::sleep(SHOWS);

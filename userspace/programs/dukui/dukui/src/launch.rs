@@ -16,16 +16,18 @@ pub(crate) mod single;
 mod tests;
 
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 use dukui_platform::Claim;
 
+use file_work::apps::Sender;
+pub(crate) use file_work::links::ACTIVATION_TOKEN;
+use file_work::links::SENT_BY;
+
+use crate::file::service::Service;
 use crate::file::uri::path_of;
 use crate::opened::Opened;
 use crate::{FileRef, Origin, Url};
-
-/// The environment variable in which a program that starts another gives
-/// it the token its window comes forward by (`xdg-activation-v1`).
-pub(crate) const ACTIVATION_TOKEN: &str = "XDG_ACTIVATION_TOKEN";
 
 /// The environment variable that says for whom the app is started when it
 /// is not for the person: `client`, from the runner of authd(8), for an AI
@@ -44,9 +46,12 @@ pub(crate) struct Request {
     pub(crate) opened: Opened,
     /// The token of the program that started the app.
     pub(crate) token: Option<String>,
-    /// Who asked: the person, or the client or page in whose chain another
-    /// app followed a link.
+    /// Who asked: the person, the client in whose chain another app opened a
+    /// link, or [`Origin::App`] for an app that opened one by itself.
     pub(crate) by: Origin,
+    /// The number by which docd says who sent the link, until it was asked
+    /// ([`Request::told`]).
+    pub(crate) sent: Option<String>,
     /// It is for a client, which needs the app to run and no window of it.
     pub(crate) quiet: bool,
     /// The line that the files are to show, for an app that takes one
@@ -62,6 +67,7 @@ impl Default for Request {
             opened: Opened::default(),
             token: None,
             by: Origin::Person,
+            sent: None,
             quiet: false,
             line: None,
             waits: false,
@@ -72,27 +78,53 @@ impl Default for Request {
 impl Request {
     /// What this process was started with, whose app `takes_line` or not.
     /// Called while the process has one thread, for it takes [`STARTED_FOR`]
-    /// out of the environment.
+    /// and [`SENT_BY`] out of the environment.
     pub(crate) fn of_this_process(takes_line: bool) -> Request {
         let token = std::env::var(ACTIVATION_TOKEN).ok().filter(|token| !token.is_empty());
         let quiet = is_for_client(std::env::var_os(STARTED_FOR).as_deref());
+        // One that is no text is none of docd's, and the link not the
+        // person's.
+        let sent = std::env::var_os(SENT_BY).map(|sent| sent.to_string_lossy().into_owned());
         #[cfg(any(target_os = "linux", target_os = "radix"))]
-        if let Err(error) = sysapi::process::remove_env(STARTED_FOR.as_ref()) {
-            // What the app starts then opens no window either, if it is
-            // made with DukUI.
-            crate::log::debug(format_args!("{STARTED_FOR} stays in the environment: {error}"));
+        for name in [STARTED_FOR, SENT_BY] {
+            if let Err(error) = sysapi::process::remove_env(name.as_ref()) {
+                // What the app starts then opens no window either, or takes
+                // a link for another's, if it is made with DukUI.
+                crate::log::debug(format_args!("{name} stays in the environment: {error}"));
+            }
         }
         let mut arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
         let line = if takes_line { line_of(&mut arguments) } else { None };
         let opened = opened(arguments.into_iter());
-        Request { opened, token, by: Origin::Person, quiet, line, waits: false }
+        Request { opened, token, by: Origin::Person, sent, quiet, line, waits: false }
     }
 
     /// This request, for the process that opens its files: with where each
     /// is for the person, and whether the app may change it
-    /// ([`FileRef::told`]).
+    /// ([`FileRef::told`]), and with who sent its link, which docd alone says
+    /// ([`Request::sent_by`]).
     pub(crate) fn told(mut self) -> Request {
         self.opened.files = FileRef::told(std::mem::take(&mut self.opened.files));
+        let Some(sent) = self.sent.take() else { return self };
+        let sender = Service::of_the_person().map(|docd| docd.sender(sent));
+        self.sent_by(sender.and_then(|sender| {
+            let none = |why| crate::log::info(format_args!("who sent a link is not known: {why}"));
+            sender.map_err(none).ok()
+        }))
+    }
+
+    /// This request, whose link `sender` sent, as docd says. It is the
+    /// person's only where the window server found a press of theirs in the
+    /// app that sent it. Where docd does not know the sender, any program may
+    /// have written the number.
+    fn sent_by(mut self, sender: Option<Sender>) -> Request {
+        let Sender { app, client, pressed } = sender.unwrap_or_default();
+        self.by = match client {
+            Some(client) => Origin::client(&client),
+            None if pressed => Origin::Person,
+            None => Origin::App,
+        };
+        self.opened.sender = app;
         self
     }
 
@@ -123,6 +155,15 @@ fn line_of(arguments: &mut Vec<OsString>) -> Option<u32> {
     both.nth(1)?.to_str()?.parse().ok().filter(|line| *line > 0)
 }
 
+/// Whether `text` reads as a link and is one that no app is given: too long,
+/// with characters that a person would not see, or of a scheme that holds
+/// code.
+pub(crate) fn is_refused_link(text: &str) -> bool {
+    // What is longer than a link may be is no file's name either.
+    let too_long = text.len() > file_work::links::LINK_MAX && text.contains(':');
+    too_long || text.parse::<Url>().is_ok() && file_work::links::arriving(text).is_none()
+}
+
 /// The files and links of a command line's arguments. A name with a file
 /// is that file, whatever it looks like; any other that reads as an address
 /// is a link; and the rest are files that are not there, which the app
@@ -134,6 +175,10 @@ pub(crate) fn opened(arguments: impl Iterator<Item = OsString>) -> Opened {
     for argument in arguments {
         if !only_names && argument.as_encoded_bytes().starts_with(b"-") {
             only_names = argument == "--";
+            continue;
+        }
+        // A link that no app is given opens nothing, and names no file.
+        if argument.to_str().is_some_and(is_refused_link) && !Path::new(&argument).exists() {
             continue;
         }
         let named = argument.to_str().and_then(path_of);

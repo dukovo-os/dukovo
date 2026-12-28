@@ -198,6 +198,7 @@ static const char *const ELSEWHERE[][2] = {
 		{"trash", "the atlas-files boot test's: it asks docd, whose one Trash and one undo it shares with Atlas"},
 		{"file-job", "the atlas-files boot test's: one piece of work on files, which docd starts and tells what to do"},
 		{"file-worker", "the atlas-find boot test's: it reads the inside of one file, which docd, findd and file-job hand it through a socket"},
+		{"web-picture", "the pictures boot test's: it fetches one picture from the web for an app, which needs a server outside the machine"},
 		{"coded", "the code-service boot test's service: it gives each app that asks a process that reads the code the app shows"},
 		{"code-parser", "the code-service boot test's: it reads the code of one app for its colors, and coded starts it with a socket"},
 		{"findd", "the atlas-find boot test's: it keeps the index of a person's files, which docd starts and nobody starts by hand"},

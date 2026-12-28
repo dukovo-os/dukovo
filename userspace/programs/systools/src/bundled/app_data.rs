@@ -917,7 +917,7 @@ fn snapshot(path: &str, name: &str) -> Result<Dir, String> {
 }
 
 /// The user bundled runs as: root, but in the tests.
-fn root() -> u32 {
+pub(super) fn root() -> u32 {
     sysapi::process::euid()
 }
 

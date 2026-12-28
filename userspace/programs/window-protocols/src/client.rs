@@ -169,6 +169,7 @@ struct Heard {
     tone: Option<ToneSaid>,
     above: Option<bool>,
     pressed: Option<TitlePressed>,
+    covered: Option<(i32, i32, i32, i32)>,
 }
 
 impl ObjectData for Hears {
@@ -213,6 +214,10 @@ impl ObjectData for Hears {
                     Argument::Int(height),
                 ],
             ) => heard.pressed = Some(TitlePressed { serial, at: (x, y, width, height) }),
+            (
+                bar::COVERED,
+                &[Argument::Int(x), Argument::Int(y), Argument::Int(width), Argument::Int(height)],
+            ) => heard.covered = Some((x, y, width, height)),
             _ => {}
         }
         None
@@ -362,6 +367,12 @@ impl TitleBar {
     /// The press on the title that came since this was last asked.
     pub fn take_pressed(&self) -> Option<TitlePressed> {
         self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).pressed.take()
+    }
+
+    /// What the window server last said covers the window, from its
+    /// corner: nothing, from one that never said.
+    pub fn covered(&self) -> Option<(i32, i32, i32, i32)> {
+        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).covered
     }
 
     /// Names the part of the bar the program draws, from the corner of
@@ -1063,6 +1074,8 @@ pub struct LookSaid {
     pub tokens_size: Option<u32>,
     /// The last order said for each `wl_output`, by the object's ID.
     pub subpixels: Vec<(ObjectId, Subpixel)>,
+    /// How many bytes the file of the app's keys has, if one came.
+    pub app_keys_size: Option<u32>,
     /// How many batches of events ended in `done`.
     pub batches: u32,
 }
@@ -1084,6 +1097,7 @@ impl Default for LookSaid {
             temperature: Temperature::Celsius,
             tokens_size: None,
             subpixels: Vec::new(),
+            app_keys_size: None,
             batches: 0,
         }
     }
@@ -1105,6 +1119,7 @@ enum Change {
     Formats(String),
     Units(Measurement, Temperature),
     Subpixel(ObjectId, Subpixel),
+    AppKeys(OwnedFd, u32),
 }
 
 /// What the look object heard, behind a lock for the program to look
@@ -1117,6 +1132,7 @@ struct Sees(Mutex<Seen>);
 struct Seen {
     said: LookSaid,
     file: Option<OwnedFd>,
+    keys: Option<OwnedFd>,
     batch: Vec<Change>,
 }
 
@@ -1128,6 +1144,10 @@ impl Seen {
                 Change::Tokens(file, size) => {
                     self.said.tokens_size = Some(size);
                     self.file = Some(file);
+                }
+                Change::AppKeys(file, size) => {
+                    self.said.app_keys_size = Some(size);
+                    self.keys = Some(file);
                 }
                 Change::Scheme(scheme) => self.said.scheme = scheme,
                 Change::WindowColor(color) => self.said.window_color = color,
@@ -1166,6 +1186,13 @@ impl ObjectData for Sees {
                 let size = *size;
                 match event.args.swap_remove(0) {
                     Argument::Fd(file) => Some(Change::Tokens(file, size)),
+                    _ => None,
+                }
+            }
+            (look::object::APP_KEYS, [_, Argument::Uint(size)]) if *size <= TOKENS_MOST => {
+                let size = *size;
+                match event.args.swap_remove(0) {
+                    Argument::Fd(file) => Some(Change::AppKeys(file, size)),
                     _ => None,
                 }
             }
@@ -1286,6 +1313,25 @@ impl Look {
     pub fn tokens(&self) -> io::Result<Option<Vec<u8>>> {
         let seen = self.sees.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (Some(file), Some(size)) = (&seen.file, seen.said.tokens_size) else {
+            return Ok(None);
+        };
+        let file = File::from(file.try_clone()?);
+        let mut bytes = vec![0; size as usize];
+        file.read_exact_at(&mut bytes, 0)?;
+        Ok(Some(bytes))
+    }
+
+    /// The file of the app's keys the window server last sent, as of the
+    /// last `done`, in the form dukovo-look(7) describes. `None` before one
+    /// came.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, or has fewer bytes than the event
+    /// said.
+    pub fn app_keys(&self) -> io::Result<Option<Vec<u8>>> {
+        let seen = self.sees.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (Some(file), Some(size)) = (&seen.keys, seen.said.app_keys_size) else {
             return Ok(None);
         };
         let file = File::from(file.try_clone()?);

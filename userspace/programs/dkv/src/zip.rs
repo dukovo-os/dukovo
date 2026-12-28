@@ -63,6 +63,10 @@ const DOS_DATE: u16 = 1 << 5 | 1;
 pub const RATIO: u64 = 100;
 /// The least an archive may always unpack to, whatever its size.
 const RATIO_FLOOR: u64 = 16 << 20;
+/// The most the files of an archive of `size` bytes may take once unpacked.
+pub fn most_unpacked(size: u64) -> u64 {
+    size.saturating_mul(RATIO).max(RATIO_FLOOR)
+}
 /// The most files an archive may hold: a large app's tree of small files
 /// fits, and its directory's entries stay a bounded amount of memory.
 pub const ENTRIES_MAX: usize = 1 << 20;
@@ -594,6 +598,13 @@ pub struct Entry {
     data: u64,
 }
 
+impl Entry {
+    /// Where its bytes start in the archive.
+    pub fn place(&self) -> u64 {
+        self.data
+    }
+}
+
 /// Where an archive's bytes come from: a file, or bytes in memory.
 pub trait Source {
     /// How many bytes it holds.
@@ -724,7 +735,7 @@ impl<'a, S: Source + ?Sized> Archive<'a, S> {
         archive.check_locals(directory.offset)?;
         archive.check_names()?;
         let total = archive.entries.iter().try_fold(0u64, |total, e| total.checked_add(e.size));
-        let most = size.saturating_mul(RATIO).max(RATIO_FLOOR);
+        let most = most_unpacked(size);
         match total {
             Some(total) if total <= most => Ok(archive),
             _ => Err(format!(

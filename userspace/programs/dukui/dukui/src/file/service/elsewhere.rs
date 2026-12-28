@@ -10,7 +10,7 @@ use std::path::Path;
 
 use file_work::apps::Ask;
 
-use super::NotDone;
+use super::{NotDone, OpenLink};
 
 /// The most files beside a question.
 pub(super) const BESIDE_MAX: usize = 0;
@@ -45,6 +45,25 @@ impl Asking {
 
     pub(super) fn answer<R>(&mut self) -> Result<(R, Vec<File>), NotDone> {
         match *self {}
+    }
+}
+
+/// authd(8), which nobody can ask either.
+pub(crate) fn asks_authd(_: &[u8], _: &OpenLink) -> io::Result<String> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// What lasts, which authd is not there to allow.
+#[derive(Debug)]
+pub(crate) enum Lasting {}
+
+pub(crate) fn asks_lasting(_: &[u8], _: &OpenLink) -> io::Result<(String, Lasting)> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+impl Lasting {
+    pub(crate) fn wait(self) {
+        match self {}
     }
 }
 

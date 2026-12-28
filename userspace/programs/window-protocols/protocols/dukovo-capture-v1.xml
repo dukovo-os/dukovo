@@ -38,6 +38,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="an argument is none that the protocol names"/>
       <entry name="bad_token" value="1"
              summary="a token is none that the window server makes"/>
+      <entry name="too_many" value="2"
+             summary="the program has 64 captures that it has not destroyed"/>
     </enum>
 
     <enum name="sources" bitfield="true">

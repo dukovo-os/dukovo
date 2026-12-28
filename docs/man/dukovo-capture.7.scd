@@ -36,7 +36,8 @@ An app gets a picker only if all of this is so:
 
 windowd asks the person with a card in front of every window. It says which
 app asks, with its ID, and has a live picture of each screen and each window
-with its name and the app that it is of. Windows that are never in a frame are
+with its name and the app that it is of, by its name, and by its ID too where
+two names could be taken for one. Windows that are never in a frame are
 not there. Nothing is picked at first, and *Share it* is off until something
 is. A part of a screen is marked afterwards, on the screen as it stands, by a
 drag or with the arrow keys, Shift and Enter.

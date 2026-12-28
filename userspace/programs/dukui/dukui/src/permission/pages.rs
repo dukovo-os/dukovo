@@ -7,6 +7,8 @@
 //! start one. When no page opens, the log says whether the system has a
 //! program for such links.
 
+use file_work::apps;
+
 use super::SettingsPage;
 use crate::{Text, Url};
 
@@ -36,6 +38,22 @@ pub(super) fn of_manual(page: &str) -> Option<Url> {
     let (name, section) = page.strip_suffix(')')?.rsplit_once('(')?;
     let is_page = page.len() <= NAME_MOST && is_name(name) && is_plain(section);
     Url::parse(&format!("manual://{section}/{name}")).ok().filter(|_| is_page)
+}
+
+/// The address of the page of Help `page`: for now a page of the manual,
+/// named with its section. `None` for a topic, which no program shows yet.
+pub(crate) fn help_address(page: &str) -> Option<Url> {
+    of_manual(page)
+}
+
+/// The page that `link` is the address of, as docd is asked for it; `None`
+/// for a link that is an app's to open.
+pub(crate) fn page_of(link: &str) -> Option<apps::Page> {
+    if let Some(name) = link.strip_prefix("settings://") {
+        return Some(apps::Page::Settings(name.to_owned()));
+    }
+    let (section, name) = link.strip_prefix("manual://")?.split_once('/')?;
+    Some(apps::Page::Manual { name: name.to_owned(), section: section.to_owned() })
 }
 
 /// What the person is told when nothing opens `link`.

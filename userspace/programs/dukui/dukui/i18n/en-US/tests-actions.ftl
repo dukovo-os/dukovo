@@ -149,3 +149,19 @@ stage-settings = Open settings
 stage-manual = Open the manual
 stage-recording = Show the recording
 stage-settings-and-count = Open settings and count
+
+# The vault of src/testing/secret_tests.rs, whose passphrase no client gives.
+
+vault-type = Passphrase for { $disk }
+    .title = Passphrase
+vault-unlock = Unlock { $disk }
+    .title = Unlock
+    .undo = Unlock { $disk }
+vault-lock = Lock
+vault-close = Close the disk
+
+# The samples of the documentation of Secret, as_administrator and unlock_page.
+disk-passphrase = Passphrase
+clock-berlin = Use the time of Berlin
+clock-unlock = Change these settings…
+clock-lock = Lock

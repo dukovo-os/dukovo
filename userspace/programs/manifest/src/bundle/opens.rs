@@ -49,8 +49,20 @@ pub const GROUPS: &[&str] = &["audio", "font", "image", "message", "model", "tex
 
 /// The schemes no app opens: those that name a file or hold what a page
 /// runs, and the system's own.
-pub const SCHEMES_KEPT: &[&str] =
-    &["about", "atlas", "blob", "data", "dukovo", "file", "javascript", "skill", "ui", "vbscript"];
+pub const SCHEMES_KEPT: &[&str] = &[
+    "about",
+    "atlas",
+    "blob",
+    "data",
+    "dukovo",
+    "file",
+    "javascript",
+    "manual",
+    "settings",
+    "skill",
+    "ui",
+    "vbscript",
+];
 
 /// What stands for the name of the file that is opened, in `related`.
 pub const RELATED_NAME: &str = "NAME.";

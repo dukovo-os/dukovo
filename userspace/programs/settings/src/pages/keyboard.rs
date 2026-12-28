@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use dukui::Attributes;
+use dukui::command::uses;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::subscription::every;
@@ -118,7 +119,7 @@ impl Commands for LayoutCommand {
     fn attributes(&self) -> Attributes {
         match self {
             LayoutCommand::Chosen(..) | LayoutCommand::Look => Attributes::new().internal(),
-            LayoutCommand::Choose(_) => Attributes::new(),
+            LayoutCommand::Choose(_) => Attributes::new().uses(&[uses::SYSTEM_ELEVATE]),
         }
     }
 

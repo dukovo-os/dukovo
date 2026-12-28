@@ -9,7 +9,8 @@
 //! together before who asked hears of it.
 
 use file_work::apps::{
-    Along, Answer, Choosing, Held, Manage, Open, Openers, Opens, Recent, Refused, Start,
+    Along, Answer, Asker, Choosing, Held, Manage, Open, Openers, Opens, Recent, Refused, Start,
+    Which, With,
 };
 use file_work::plan::Seen;
 use file_work::said::Group;
@@ -23,15 +24,16 @@ use super::{Docd, Failure, Told};
 pub enum Starts {
     /// An app, with files that are in its hands.
     App(Start),
+    /// The app that the person says opens this link.
+    Which(Which),
     /// The chooser with this number.
     Chooser(u64),
     /// Atlas, with a file or a folder chosen in the folder around it.
     Show {
         /// Its real path.
         path: String,
-        /// The ID of the confined app that asks, if one does: nothing is
-        /// shown but while the person works in it.
-        app: Option<String>,
+        /// Who asks.
+        by: Asker,
     },
     /// Nothing: the list of [`Docd::recent`] is another than before.
     Recents,
@@ -100,6 +102,16 @@ impl Docd {
             Answer::Held(held) => Ok(held.rows),
             _ => Err(odd()),
         }
+    }
+
+    /// A press of the person's led to the link of the number `sent`
+    /// ([`Asker::sent`]).
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not take it.
+    pub async fn pressed(&self, sent: String, to: Option<With>) -> Result<(), Failure> {
+        self.0.manage(Manage::Pressed { sent, to }).await.and_then(|answer| done(&answer))
     }
 
     /// Takes the files at `paths` back from the app with the ID `app`, or

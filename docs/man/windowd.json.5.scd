@@ -922,6 +922,18 @@ settings below.
 	if it is to start that. *desktopd*(8) starts it, as a button of the
 	taskbar does. While that does not run the keys do nothing.
 
+*keys.apps*
+	Other keys for what an app can do: an object from the app's bundle
+	ID to an object from a command's ID to the list of at most four keys
+	that reach it, in place of those the app has, or an empty list for
+	none. A key is written as *Ctrl+Shift+K*, or as two chords with a
+	space between them. The window server passes over, and says in its
+	log, a key that the desktop has (the table below with _keys.changed_
+	and _keys.own_ laid over it), one with Super alone among Ctrl, Alt
+	and Super, and one that types. A command none of whose keys can be
+	had keeps the app's. An app is told of its own commands alone
+	(*dukovo-look*(7)).
+
 The IDs, with the keys as built; *desktop*(1) says what each does:
 
 ```

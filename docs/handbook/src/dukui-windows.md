@@ -101,6 +101,25 @@ In a test, `app.window(n).tabs()` gives the windows that share a frame, and
 {{#include ../../../userspace/programs/dukui/dukui-gallery/src/tests.rs:tabs}}
 ```
 
+## Help
+
+Name the page that says what a window does, and F1 and Help in the menus open
+it:
+
+```rust
+Window::new(Backups::new()).help("backup(8)")
+```
+
+A part of a window has a page of its own with the same call, as each page
+beside a navigation pane does: `printers_page().help("lp(1)")`. The part with
+the keyboard's focus counts first, then the first part that shows, then the
+window.
+
+The page is one of the manual, named with its section. A topic of Help without
+a section, such as `"backups"`, is taken too, and until Help is there the window
+says that there is no page. A component that handles `Standard::Help` itself
+keeps F1.
+
 ## What is kept and comes back
 
 DukUI keeps each window's place, and, with it, the scroll of named lists, the cursor

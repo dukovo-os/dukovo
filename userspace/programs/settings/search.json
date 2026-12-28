@@ -109,6 +109,12 @@
   },
   {
     "group": "Apps",
+    "id": "installed-apps",
+    "title": "Installed apps",
+    "words": "programs applications software app settings preferences options Installed apps"
+  },
+  {
+    "group": "Apps",
     "id": "default-apps",
     "title": "Default apps",
     "words": "open with file associations file types always browser viewer editor By kind of file By app Web pages Mail Pictures Music Videos Text Archives"

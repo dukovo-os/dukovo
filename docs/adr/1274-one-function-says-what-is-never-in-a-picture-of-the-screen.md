@@ -63,8 +63,9 @@ What an app is given goes through one protocol, `dukovo_capture_v1`
 - **The picker is one of windowd's cards** (ADR 1048), with a live picture and
   a name for each screen and window. So it is answered by the person's own hands
   alone and has the cards' time. It picks nothing for the person: the yes is
-  off until they did. A window's title is its program's to choose, so the ID of
-  its app stands below it.
+  off until they did. A window's title is its program's to choose, so the name
+  of its app stands below it, with the ID where the name could be taken for
+  another app's.
 - **A sign shows on every screen while an app streams**, with the app's name,
   what it sees and Stop. windowd draws it itself in front of every window, so no
   app hides it, and a window that fills the screen is not shown straight from

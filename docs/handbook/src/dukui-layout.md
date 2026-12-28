@@ -71,6 +71,14 @@ and `system::size_class()` gives the window's class.
 `system::is_full_screen()` says whether the window has the whole screen; the
 view is built again when it goes there or comes back.
 
+While the keyboard on the screen lies over the foot of a window, the content is
+laid out in the room above it, and what the person types into is
+scrolled into that room and back again when the keyboard goes. A dialog goes
+above the keyboard and comes back, and a menu or a list that opens meanwhile opens clear of it. A
+view does nothing for this. One that wants to know reads `system::insets().bottom()`, the
+logical pixels covered. In a test, `app.set_keyboard_inset(300)` covers as much
+and `app.set_keyboard_inset(0)` leaves it.
+
 Where a page picks its columns by its room and scrolls, put `scroll` inside of
 `responsive`: a closure that makes the columns for the `Room` it is handed gives them
 back in a `scroll`.

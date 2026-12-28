@@ -147,7 +147,9 @@ What makes an app keep its place:
 A previewed app has a data folder of its own and a home with a few sample
 files, which are removed with it. Its permissions are asked for with the real
 card, and you pick the answer. A notification shows over the app with
-"Preview" on it. What needs more of a Dukovo, such as the keyring, search or
+"Preview" on it. An app that [captures the screen](dukui-capture.md) gets a
+pattern that moves in place of the first thing it asks for, with no picker and
+at ten frames a second at the most. What needs more of a Dukovo, such as the keyring, search or
 another app, answers as on a Dukovo that has none: try that with
 `dukovo run`.
 

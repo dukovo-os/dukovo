@@ -104,10 +104,12 @@ have the turn: what was read before may be old. `Folder` does both in that
 order, and a preview shows the window of a folder that another program has with
 `Folder::held_by("terminal")`.
 
-A model of `App::stored` needs no turn. DukUI looks before each write, and when
-the person comes back to the app, whether another program wrote the file, and
-takes what is new in it. Of a field that both changed, the app's own value
-stays. After `Turn::take`, `cx.read_stored_again()` has it look at once.
+A model of `App::stored` needs no turn. DukUI looks as soon as the system says
+that the file changed, before each write, and when the person comes back to the
+app, and takes what is new in it. What the person changed in Settings is one
+such change ([Settings pages](dukui-settings.md)). Of a field that both changed,
+the app's own value stays. After `Turn::take`, `cx.read_stored_again()` has it
+look at once.
 
 ## Tests
 

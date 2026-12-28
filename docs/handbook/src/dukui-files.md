@@ -166,6 +166,15 @@ returns one for, as for pictures that are looked at one after the other. Argumen
 `.opens_files_at(open)` does as `.opens_files` for an app that shows text, and gives `open` the line
 that `--line N` names, so that another program can lead to a line of a file.
 
+A link does not say on its own who sent it, and any page or message can hold one. So the command
+of `.on_open` runs with the origin of who had it opened, which `cx.origin()` tells. It is
+`Origin::Person` when a press of the person's led to it, in another app, on the desktop or in a
+terminal; `Origin::Client` when an AI client had another app open it; and `Origin::App` when
+another app opened it by itself, and its window then opens behind the person's work. `Opened::sender()`
+names that app. The system says all of this, and the app that sends the link cannot. Show what a
+link asks for, and let the person decide before anything is deleted, sent or paid. A test sends one
+with `app.open_link(address, origin)` or `app.open_link_from(app, address, origin)`.
+
 Files that start the app come as soon as its window has started, which can be before a model has
 read what it keeps on the disk: `ready()` holds back scripts and AI clients, and not what the
 person opens. Where the files need that model, keep them in the state and take them once a
@@ -190,6 +199,12 @@ With neither, it opens a new window, or brings forward the one window of a `.sin
 `.launch_and_wait()` instead of `.launch()` returns only once the windows of its files are closed,
 wherever they opened: an editor calls it for a `--wait` of its own, and can then be the `EDITOR` of
 Git.
+
+A link is at most 8192 bytes and has no line end, space or invisible character, and none holds
+code, as `javascript:` does: what breaks this reaches no app. `cx.open_url` hands the address to
+the system, which starts the app whose manifest names its scheme, while the person is in your app
+and at most once a second. The system's own schemes, `settings:`, `manual:` and `file:` among them,
+no app sends another.
 
 In a test, `app.open_files([&file])` and `app.open_link(address, Origin::Person)` play the person,
 and start the app where nothing did before. `app.launch_again()` is a launch with neither.
@@ -219,6 +234,37 @@ Every `image` takes one.
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/files.rs:image}}
 ```
+
+`ImageSource::url(address)` shows a picture from the web. DukUI fetches it, so
+an app writes no request for an avatar or a cover:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/files.rs:web}}
+```
+
+- The app's manifest asks for `network.outbound`. Without it the picture's
+  place says that the app may not use the network, and the log names the
+  permission.
+- Only `https`, and only addresses on the internet: a name that leads to the
+  computer or to the person's own network is refused, at each redirect too.
+- PNG, JPEG, GIF and WebP, 8 MiB at most, decoded at 2048 pixels a side at
+  most. A picture that moves shows its first frame.
+- It is fetched once, when a view first shows it, and kept in the app's cache
+  of pictures in memory. Nothing is kept on the disk. Where a page has more
+  pictures than the cache holds, those on screen are kept no larger than about
+  twice the place they show in.
+- Six are fetched at once, and each has a minute to come.
+- No cookie and no referrer is sent. The server still learns the address of the
+  person's network and when the picture was fetched, and by an address made for
+  one reader (`cover.png?reader=ada`) who that is. An app that shows what others
+  wrote asks the person first, as `rich_text` does with
+  `.remote_pictures(RemotePictures::Ask)`.
+
+Give a failed picture its own element with `.failed(..)`, and
+`retry_button` in it to fetch again. In a test no picture reaches a network:
+`app.set_web_picture(address, bytes)` gives the bytes, and
+`app.take_asked_web_pictures()` says which addresses the app asked for, so that
+a test can hold that there are none before the person said yes.
 
 ## Errors
 

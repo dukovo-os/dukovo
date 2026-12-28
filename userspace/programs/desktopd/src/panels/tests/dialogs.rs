@@ -120,7 +120,7 @@ fn uninstalling_asks_what_becomes_of_the_data() {
 }
 
 /// Closes the driven dialog by `close`: its button of that name, or the key.
-fn close_by(stage: &mut Stage, close: &str) {
+pub(super) fn close_by(stage: &mut Stage, close: &str) {
     if close == "Escape" {
         stage.app.press(close);
     } else {

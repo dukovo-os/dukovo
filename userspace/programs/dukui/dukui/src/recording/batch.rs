@@ -288,6 +288,8 @@ pub(crate) enum Input {
         idiom: Idiom,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         full_screen: bool,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        covered: u32,
     },
     /// The person used a window.
     Use(usize),
@@ -346,6 +348,9 @@ pub(crate) enum Input {
     Stored {
         model: Name,
         holds: String,
+        /// Whether Settings wrote it for the person.
+        #[serde(default, skip_serializing_if = "is_false")]
+        by_person: bool,
     },
     /// The person undid a step, or did it again.
     Undo {

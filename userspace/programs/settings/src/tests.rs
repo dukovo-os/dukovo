@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use dukui::access::{Action, Role};
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::{Scheme, Vector};
-use dukui::testing::{Direction, Ending, TestApp, Variants};
+use dukui::testing::{AdministratorQuestion, Direction, Ending, TestApp, Variants};
+use dukui::{AdministratorPlan, NotAdministered};
 use launchers::Launcher;
 use launchers::own::Own;
 use launchers::run::Command;
@@ -32,6 +33,7 @@ use settings_file::before::Kept;
 mod defaults;
 mod documents;
 mod drives;
+mod installed;
 mod search;
 mod shared;
 mod storage;
@@ -417,12 +419,17 @@ fn started_again_with_a_page_the_one_window_goes_to_it() {
     stage.app.settle();
     assert!(stage.is_on("Super menu"));
     assert_eq!(stage.app.windows(), 1);
-    // What is no page leaves the window where it is, and forward.
-    let other = stage.app.test_folder().file("notes", "");
+    // A page that there is not is answered with the first page and a line.
+    let other = stage.app.test_folder().file("backups", "");
     stage.app.open_files([&other]);
-    stage.app.launch_again();
-    assert!(stage.is_on("Super menu"));
+    stage.app.settle();
+    assert!(stage.is_on("Taskbar"));
+    stage.app.expect(Role::Status, "Settings has no page “backups”.");
     assert_eq!(stage.app.windows(), 1);
+    stage.app.open_files([&page]);
+    stage.app.settle();
+    assert!(stage.is_on("Super menu"));
+    stage.app.expect_none(Role::Status, "Settings has no page “backups”.");
 }
 
 #[test]
@@ -1373,25 +1380,139 @@ fn a_time_is_set_in_seconds_and_written_in_milliseconds() {
     assert_eq!(has, Some(json!(600)));
 }
 
+/// What an unlocked page says of itself.
+const UNLOCKED: &str = "Unlocked for this page. It locks again when you leave it, or five minutes \
+                        after the last change.";
+
+/// Presses the button that unlocks the page, and has the system say `answer`.
+fn unlock(stage: &mut Stage, answer: Result<(), NotAdministered>) {
+    stage.app.click(Role::Button, "Change these settings...");
+    let asks = AdministratorQuestion::Page("date-and-time".into());
+    assert_eq!(stage.app.administrator_question(), Some(asks));
+    stage.app.answer_page(answer);
+    stage.app.settle();
+}
+
+/// The setting of the computer's that the app has the system make.
+fn sets(stage: &mut Stage) -> Option<AdministratorPlan> {
+    match stage.app.administrator_question()? {
+        AdministratorQuestion::Plan { plan, client: None } => Some(plan),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
-fn the_date_page_finds_a_zone_and_sets_it_as_an_administrator() {
+fn the_date_page_finds_a_zone_and_sets_it_once_an_administrator_unlocked_the_page() {
     let mut stage = on_a_laptop("Date and time", "exit 0");
     stage.app.click(Role::SearchField, "Time zone");
     stage.app.type_text("mountain");
     stage.app.settle();
     stage.app.snapshot("date-and-time");
     stage.app.check_accessibility();
+    let denver =
+        |stage: &mut Stage| stage.app.find(Role::Link, "Denver, United States").is_enabled();
+    assert!(!denver(&mut stage), "the page opens locked");
+    unlock(&mut stage, Ok(()));
+    stage.app.snapshot("date-and-time-unlocked");
+    stage.app.check_accessibility();
+    let looks = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight)
+        .union(Variants::one(Scheme::Light, 100, Direction::RightToLeft))
+        .union(Variants::one(Scheme::Dark, 200, Direction::LeftToRight));
+    stage.app.snapshot_in("date-and-time-unlocked-looks", looks);
+    assert!(denver(&mut stage));
     stage.app.click(Role::Link, "Denver, United States");
-    stage.app.settle();
-    assert_eq!(asked(&stage), "timedatectl set-timezone America/Denver\n");
+    let zone = AdministratorPlan::setting("time.zone", "America/Denver");
+    assert_eq!(sets(&mut stage), Some(zone));
+    stage.app.answer_plan(Ok(()));
+    stage.app.click(Role::CheckBox, "Set the clock over the network");
+    let network = AdministratorPlan::setting("time.automatic", "false");
+    assert_eq!(sets(&mut stage), Some(network));
+    stage.app.answer_plan(Ok(()));
+    assert_eq!(asked(&stage), "", "elevate is not called");
 }
 
 #[test]
-fn the_clock_is_taken_off_the_network_and_the_hours_are_the_person_s_own() {
+fn an_unlocked_page_is_locked_by_its_button_by_the_system_and_as_the_person_leaves_it() {
+    let network = |stage: &mut Stage| {
+        stage.app.find(Role::CheckBox, "Set the clock over the network").is_enabled()
+    };
     let mut stage = on_a_laptop("Date and time", "exit 0");
-    stage.app.click(Role::CheckBox, "Set the clock over the network");
+    unlock(&mut stage, Ok(()));
+    assert!(stage.app.is_page_unlocked() && network(&mut stage));
+    stage.app.expect(Role::Status, UNLOCKED);
+    assert!(stage.said().iter().any(|said| said == UNLOCKED), "{:?}", stage.said());
+    stage.app.click(Role::Button, "Lock now");
     stage.app.settle();
-    assert_eq!(asked(&stage), "timedatectl set-ntp false\n");
+    assert!(!stage.app.is_page_unlocked() && !network(&mut stage));
+
+    unlock(&mut stage, Ok(()));
+    stage.app.lock_page();
+    assert!(!network(&mut stage));
+    assert!(stage.said().iter().any(|said| said.starts_with("Locked.")));
+
+    unlock(&mut stage, Ok(()));
+    stage.go("Keyboard");
+    assert!(!stage.app.is_page_unlocked());
+    stage.go("Date and time");
+    assert!(!network(&mut stage));
+
+    // One that is answered on another page unlocks nothing.
+    stage.app.click(Role::Button, "Change these settings...");
+    stage.go("Keyboard");
+    stage.app.answer_page(Ok(()));
+    assert!(!stage.app.is_page_unlocked());
+    stage.go("Date and time");
+    assert!(!network(&mut stage));
+}
+
+#[test]
+fn a_page_is_unlocked_changed_and_locked_by_keys_alone() {
+    let mut stage = on_a_laptop("Date and time", "exit 0");
+    let tab_to = |stage: &mut Stage, name: &str| {
+        let comes = |_| {
+            stage.app.press("Tab");
+            stage.focused() == name
+        };
+        assert!((0..60).any(comes), "Tab comes to no {name}");
+    };
+    tab_to(&mut stage, "Change these settings...");
+    stage.app.press("Space");
+    stage.app.answer_page(Ok(()));
+    stage.app.settle();
+    // The person is still at the place where they pressed.
+    assert_eq!(stage.focused(), "Lock now");
+    tab_to(&mut stage, "Set the clock over the network");
+    stage.app.press("Space");
+    assert!(sets(&mut stage).is_some());
+    stage.app.answer_plan(Ok(()));
+    tab_to(&mut stage, "Lock now");
+    stage.app.press("Space");
+    stage.app.settle();
+    assert!(!stage.app.is_page_unlocked());
+    assert_eq!(stage.focused(), "Change these settings...");
+}
+
+#[test]
+fn a_page_that_the_system_does_not_unlock_stays_locked_or_asks_about_each_change() {
+    let mut stage = on_a_laptop("Date and time", "exit 0");
+    unlock(&mut stage, Err(NotAdministered::Canceled));
+    stage.app.expect(Role::Button, "Change these settings...");
+    unlock(&mut stage, Err(NotAdministered::NotAdministrator));
+    assert!(stage.said().iter().any(|said| said.starts_with("This was not changed.")));
+    // One that a terminal started.
+    unlock(&mut stage, Err(NotAdministered::NotAllowed));
+    let each = "The system asks an administrator about each change.";
+    stage.app.expect(Role::Label, each);
+    assert!(stage.said().iter().any(|said| said == each), "{:?}", stage.said());
+    stage.app.click(Role::CheckBox, "Set the clock over the network");
+    assert_eq!(sets(&mut stage), Some(AdministratorPlan::setting("time.automatic", "false")));
+    stage.app.answer_plan(Err(NotAdministered::Canceled));
+    assert!(stage.app.find(Role::CheckBox, "Set the clock over the network").is_checked());
+}
+
+#[test]
+fn the_hours_are_the_person_s_own() {
+    let mut stage = on_a_laptop("Date and time", "exit 0");
     stage.app.click(Role::RadioButton, "24 hours, 21:41");
     stage.app.settle();
     assert_eq!(stage.folder.has(Key::Windows("region.hours")), Some(json!("24")));
@@ -1980,10 +2101,12 @@ fn a_refused_change_of_the_computer_s_is_announced_and_in_sight() {
 
     let mut stage = on_a_laptop("Date and time", REFUSES);
     stage.app.resize(1040, 480);
+    unlock(&mut stage, Ok(()));
     stage.app.click(Role::CheckBox, "Set the clock over the network");
+    stage.app.answer_plan(Err(NotAdministered::Failed("timedatectl: no clock".into())));
     stage.app.settle();
-    assert!(stage.said().iter().any(|its| its == said));
-    assert!(in_sight(&mut stage, "not an administrator"));
+    assert!(stage.said().iter().any(|its| its.contains("no clock")));
+    assert!(in_sight(&mut stage, "no clock"));
 }
 
 #[test]
@@ -2020,10 +2143,6 @@ fn how_the_person_reads_it_follows_the_country_of_a_zone_that_is_changed() {
     fs::write(machine.zoneinfo.join("iso3166.tab"), "US\tUnited States\nDE\tGermany\n").unwrap();
     let zones = "US\t+3\tAmerica/Denver\nDE\t+5\tEurope/Berlin\n";
     fs::write(machine.zoneinfo.join("zone.tab"), zones).unwrap();
-    // The prompt is answered, and the computer is in Berlin.
-    let at = machine.localtime.display();
-    let moves = format!("ln -sfn /usr/share/zoneinfo/Europe/Berlin '{at}'");
-    program(&machine.elevate, &moves);
     let mut app = TestApp::new(app(folder.files(), false));
     app.resize(1040, 690);
     app.settle();
@@ -2033,7 +2152,11 @@ fn how_the_person_reads_it_follows_the_country_of_a_zone_that_is_changed() {
     stage.app.click(Role::SearchField, "Time zone");
     stage.app.type_text("berlin");
     stage.app.settle();
+    unlock(&mut stage, Ok(()));
     stage.app.click(Role::Link, "Berlin, Germany");
+    fs::remove_file(&machine.localtime).unwrap();
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/Europe/Berlin", &machine.localtime).unwrap();
+    stage.app.answer_plan(Ok(()));
     stage.app.settle();
     assert!(stage.app.find(Role::RadioButton, "24 hours, 21:41").is_checked());
 }

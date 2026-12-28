@@ -137,6 +137,18 @@ pub(crate) struct TaskSeam {
 }
 
 impl CxCore {
+    /// Records `inverse` in the step, unless it carries a secret.
+    fn undo_with(&mut self, inverse: Box<dyn AnyCommand>) {
+        if inverse.attributes().secret {
+            return crate::log::bug(format_args!(
+                "{} carries a secret, so no undo step takes it. Undo with a command that carries \
+                 none, and ask the person again for what they typed.",
+                inverse.id()
+            ));
+        }
+        self.undo.push(inverse);
+    }
+
     pub(crate) fn new(
         me: Address,
         chain: Arc<Chain>,
@@ -464,8 +476,15 @@ macro_rules! shared_calls {
             /// Records `inverse`, the command that undoes this one's
             /// change. Everything one command and the commands it sends
             /// record is one undo step; a command that fails records none.
+            ///
+            /// # Panics
+            ///
+            /// In a debug build, if `inverse` carries a
+            /// [`Secret`](crate::Secret), which the window's history would
+            /// hold long after it was used. A release build logs it and
+            /// records nothing.
             pub fn undo(&mut self, inverse: T::Command) {
-                self.core.undo.push(Box::new(inverse));
+                self.core.undo_with(Box::new(inverse));
             }
 
             /// Answers whoever sent this command, which is marked
@@ -810,9 +829,10 @@ macro_rules! shared_calls {
             }
 
             /// Has the app's stored models take what another program wrote in
-            /// their files. DukUI looks by itself before it writes one and
-            /// when the person comes back to the app, so this is for a time
-            /// that only the app knows of: it took a
+            /// their files. DukUI looks by itself as soon as the system says
+            /// that one changed, before it writes one and when the person
+            /// comes back to the app, so this is for a time that only the app
+            /// knows of: it took a
             /// [`Turn`](crate::stored::Turn).
             pub fn read_stored_again(&mut self) {
                 context::look_at_stored();
