@@ -558,9 +558,15 @@ interface process = 0x000a version 21 {
     /// started, the process starts. The process keeps its name
     /// (radix-names(2)). Needs the control right, the read right on the
     /// file, and execute permission on it for the name it acts for, and
-    /// on its interpreter for that of SLOT_ROOT (denied), which the
-    /// bypass right gives only if one of the file's execute bits is set
-    /// (radix-directory(2)).
+    /// both permissions on its interpreter for the name of SLOT_ROOT
+    /// (denied); the bypass right gives execute permission only if one of
+    /// the file's execute bits is set (radix-directory(2)). Through a user
+    /// map, the process that runs the program is asked, with its
+    /// credentials, not the one that made it. A process in the user map
+    /// that the file was reached through runs a Linux program that it may
+    /// not read, from a capability without the read right, and with such an
+    /// interpreter, if the person who made the map may read it and the
+    /// caller does not have no_new_privs (ADR 1346).
     method exec = 12 (file: slot, block: in bytes) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 no_memory, bad_address, gone, is_directory, io, corrupt, not_executable,

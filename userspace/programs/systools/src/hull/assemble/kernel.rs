@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
 use radix_abi::directory::{self, FileKind, MakeViewFlags, OpenFlags};
-use radix_abi::errors::Kernel as KernelError;
+use radix_abi::errors::{File as FileError, Kernel as KernelError};
 use radix_abi::network;
 use radix_abi::network_space::{self, SpaceProtocol};
 use radix_abi::process::{self, ExecFilterFlags, LimitKind, NamespaceKind, PipeFlags};
@@ -37,7 +37,7 @@ use radix_abi::resource_domain::{self, OomClass};
 use radix_abi::{Status, number_space, startup};
 use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
-use super::{Failed, GIVEN, READ_ONLY, Spaces, System};
+use super::{Failed, GIVEN, NotRun, READ_ONLY, Spaces, System};
 use crate::hull::network::Prefixes;
 use crate::hull::places::{self, Link, PlaceSpec, Route, SegmentSpec};
 use crate::hull::plan::{CpuCap, Protocol, Publish};
@@ -103,6 +103,12 @@ pub(crate) fn failed(what: &str) -> impl Fn(Status) -> Failed + '_ {
 /// controls this process.
 const WITHOUT_WAITING: OpenFlags =
     OpenFlags(OpenFlags::NON_BLOCKING.bits() | OpenFlags::NO_TERMINAL.bits());
+
+/// Whether `status` says that a file's mode does not let the caller do
+/// what it asked.
+fn is_denied(status: Status) -> bool {
+    FileError::from_status(status) == Some(FileError::Denied)
+}
 
 /// Why a program does not run, as runc words it: "permission denied".
 fn runcs_words(error: &io::Error) -> Failed {
@@ -580,12 +586,19 @@ impl System for Kernel {
     fn open_program(&mut self, from: u32, path: &str) -> Result<Option<u32>, Failed> {
         // The container's programs may have put anything at the name.
         let mut kind = None;
-        let opened = new_descriptor(|to| {
-            let opened =
-                directory::open(&SYS, from, relative(path), WITHOUT_WAITING, READ_ONLY, to, 0)?;
-            kind = Some(opened.kind);
-            Ok(())
-        });
+        let mut open = |rights| {
+            new_descriptor(|to| {
+                let opened =
+                    directory::open(&SYS, from, relative(path), WITHOUT_WAITING, rights, to, 0)?;
+                kind = Some(opened.kind);
+                Ok(())
+            })
+        };
+        // One this process may not read, as one of mode 4111 is, is opened
+        // with no right to its contents: the kernel decides at the exec, by
+        // the credentials of the process that runs it (ADR 1346).
+        let opened = open(READ_ONLY)
+            .or_else(|status| if is_denied(status) { open(Rights::NONE) } else { Err(status) });
         let file = match opened {
             Ok(fd) => File::from(fd),
             Err(status) => {
@@ -751,14 +764,17 @@ impl System for Kernel {
         program: u32,
         block: &[u8],
         umask: Option<u32>,
-    ) -> Result<(), Failed> {
+    ) -> Result<(), NotRun> {
         let run = || process::exec(&SYS, child, program, block);
         // The child takes the mask this process has as it starts.
         let started = match umask {
             Some(mask) => sysapi::process::with_umask(mask, run),
             None => run(),
         };
-        started.map_err(|status| runcs_words(&io_error(status)))
+        started.map_err(|status| NotRun {
+            denied: is_denied(status),
+            why: runcs_words(&io_error(status)),
+        })
     }
 
     fn stop(&mut self, domain: u32) {

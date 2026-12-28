@@ -1177,10 +1177,60 @@ fn a_socket_is_never_opened_whether_or_not_its_filesystem_is_asked() {
         vfs.make_socket(&K, &root, &socket, binding, Access::default_for(Kind::Socket)).unwrap();
         assert_eq!(vfs.open(&K, &root, &socket, OpenFlags::default()).err(), Some(Error::NoDevice));
         write(&vfs, &root, &format!("{dir}f"), b"x").unwrap();
-        let (at, kind, _) =
-            vfs.open_file(&K, &root, &format!("{dir}f"), OpenFlags::default()).unwrap();
+        let reads = OpenFlags { want: want::READ, ..OpenFlags::default() };
+        let (at, kind, _) = vfs.open_file(&K, &root, &format!("{dir}f"), reads).unwrap();
         assert_eq!((at.node.kind(), kind), (Kind::File, Kind::File));
     }
+}
+
+#[test]
+fn an_open_that_asks_for_nothing_names_a_file_or_a_directory_alone() {
+    let vfs = vfs();
+    let root = vfs.root();
+    let unasked = OpenFlags::default();
+    // Whatever the mode, as nothing of it is used.
+    let access = |mode| Access { owner: 0, group: 0, mode };
+    let make = OpenFlags { create: Some(access(0)), ..create() };
+    vfs.open(&K, &root, "f", make).unwrap();
+    vfs.make_directory(&K, &root, "d", access(0)).unwrap();
+    for name in ["f", "d"] {
+        assert!(vfs.open(&ALICE, &root, name, unasked).is_ok(), "{name}");
+    }
+    for kind in [Kind::Pipe, Kind::CharDevice, Kind::BlockDevice] {
+        let name = format!("{kind:?}");
+        let device = crate::device_number(1, 3);
+        vfs.make_node(&K, &root, &name, kind, device, access(0o666)).unwrap();
+        assert_eq!(vfs.open(&ALICE, &root, &name, unasked).err(), Some(Error::Denied), "{name}");
+        let reads = OpenFlags { want: want::READ, ..unasked };
+        assert!(vfs.open(&ALICE, &root, &name, reads).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn an_open_that_asks_for_nothing_has_the_node_do_nothing() {
+    /// A file whose open fails, as one that the kernel writes at each open
+    /// may.
+    struct Fails(NodeRef);
+    impl Node for Fails {
+        fn stat(&self) -> crate::Stat {
+            self.0.stat()
+        }
+        fn open(&self, _want: u16) -> Result<Option<NodeRef>> {
+            Err(Error::Io)
+        }
+        fn as_any(&self) -> &dyn core::any::Any {
+            self
+        }
+    }
+    let files = vfs();
+    write(&files, &files.root(), "f", b"x").unwrap();
+    let file = files.resolve(&K, &files.root(), "f").unwrap().node;
+    let dir = FixedDir::new(1).unwrap();
+    dir.add("f", mem::arc(Fails(file)).unwrap()).unwrap();
+    let vfs = Vfs::new(SyntheticFs::make(FsKind::Dev, dir).unwrap(), "dev").unwrap();
+    let reads = OpenFlags { want: want::READ, ..OpenFlags::default() };
+    assert_eq!(vfs.open(&K, &vfs.root(), "f", reads).err(), Some(Error::Io));
+    assert!(vfs.open(&K, &vfs.root(), "f", OpenFlags::default()).is_ok());
 }
 
 #[test]
@@ -1743,23 +1793,28 @@ fn generated_files_are_snapshots() {
     let fs = SyntheticFs::make(FsKind::Proc, dir.clone()).unwrap();
     let vfs = Vfs::new(fs, "proc").unwrap();
     let root = vfs.root();
-    let file = vfs.open(&K, &root, "counter", OpenFlags::default()).unwrap();
+    let file = vfs
+        .open(&K, &root, "counter", OpenFlags { want: want::READ, ..OpenFlags::default() })
+        .unwrap();
     let mut first = [0u8; 9];
     file.node.read(0, &mut SliceMut(&mut first[..])).unwrap();
     let mut again = [0u8; 9];
     file.node.read(0, &mut SliceMut(&mut again[..])).unwrap();
     assert_eq!(first, again, "one handle sees one snapshot");
     assert_eq!(file.node.stat().size, 5009);
-    let other = vfs.open(&K, &root, "counter", OpenFlags::default()).unwrap();
+    let other = vfs
+        .open(&K, &root, "counter", OpenFlags { want: want::READ, ..OpenFlags::default() })
+        .unwrap();
     let mut second = [0u8; 9];
     other.node.read(0, &mut SliceMut(&mut second[..])).unwrap();
     assert_ne!(first, second);
     assert_eq!(vfs.open(&K, &root, "new", create()).err(), Some(Error::ReadOnly));
-    let zero = vfs.open(&K, &root, "zero", OpenFlags::default()).unwrap();
+    let reads = OpenFlags { want: want::READ, ..OpenFlags::default() };
+    let zero = vfs.open(&K, &root, "zero", reads).unwrap();
     let mut out = [9u8; 300];
     assert_eq!(zero.node.read(0, &mut SliceMut(&mut out[..])).unwrap(), 300);
     assert!(out.iter().all(|&b| b == 0));
-    let null = vfs.open(&K, &root, "null", OpenFlags::default()).unwrap();
+    let null = vfs.open(&K, &root, "null", reads).unwrap();
     assert_eq!(null.node.read(0, &mut SliceMut(&mut out[..])).unwrap(), 0);
     assert_eq!(null.node.write(0, &Slice(&out)).unwrap(), 300);
     assert_eq!(names(&vfs, &root).len(), 3);
@@ -3542,7 +3597,8 @@ fn a_view_takes_only_its_own_names_places() {
     let null = crate::device_number(1, 3);
     let device = Access::default_for(Kind::CharDevice);
     vfs.make_node(&K, &root, "null", Kind::CharDevice, null, device).unwrap();
-    let node = vfs.open(&K, &root, "null", OpenFlags::default()).unwrap();
+    let reads = OpenFlags { want: want::READ, ..OpenFlags::default() };
+    let node = vfs.open(&K, &root, "null", reads).unwrap();
     vfs.attach(&view, "devices/null", &node, &ALICE, RW).unwrap();
     let stat = vfs.stat(&ALICE, &view, "devices/null").unwrap();
     assert_eq!((stat.kind, stat.device), (Kind::CharDevice, null));

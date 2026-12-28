@@ -45,7 +45,7 @@ use crate::sched::{ThreadRef, wait};
 use crate::user::host::Names;
 use crate::user::memberships::Memberships;
 use crate::user::methods::Answer;
-use crate::user::posix::exec::{self, Strings};
+use crate::user::posix::exec::{self, Strings, ToRun};
 use crate::user::posix::fork::fork_returning;
 use crate::user::process::{ProcessObject, ProcessRef, Start};
 use crate::user::{UserRef, error};
@@ -304,8 +304,9 @@ fn wait_for_exec(me: &ThreadRef, child: &ProcessObject) {
 /// `execve` and `execveat`: runs the program at the path at `address`
 /// (from `dirfd`), with the arguments and environment the arrays at `argv`
 /// and `envp` point to, as Dukovo's C library's `execve` does: opens it
-/// to read, closed by the exec, and calls the process's `exec` with a
-/// block the kernel builds. Returns only on a failure.
+/// to read, closed by the exec, or finds one the caller may not read
+/// ([`files::find_unread`]), and calls the process's `exec` with a block
+/// the kernel builds. Returns only on a failure.
 pub fn execve(
     me: &ThreadRef,
     user: &UserRef,
@@ -321,23 +322,28 @@ pub fn execve(
     }
     let path = paths::read(address)?;
     let block = block(user, &path, argv, envp)?;
-    let (slot, opened) = if path.is_empty() && at_flags & u64::from(flags::AT_EMPTY_PATH) != 0 {
+    let (program, opened) = if path.is_empty() && at_flags & u64::from(flags::AT_EMPTY_PATH) != 0 {
         // `fexecve`: the descriptor itself, which the exec leaves open
         // unless it closes on exec.
-        (paths::slot_of(dirfd)?, false)
+        (ToRun::Slot(paths::slot_of(dirfd)?), None)
     } else {
         let no_follow = at_flags & u64::from(flags::AT_SYMLINK_NOFOLLOW) != 0;
         let open_flags = flags::O_CLOEXEC | if no_follow { flags::O_NOFOLLOW } else { 0 };
-        (files::open_path(me, user, dirfd, &path, open_flags)?, true)
+        match files::open_path(me, user, dirfd, &path, open_flags) {
+            Err(Error::Native(status)) if status == crate::fs::status(radix_vfs::Error::Denied) => {
+                (ToRun::Unread(files::find_unread(user, dirfd, &path, !no_follow)?), None)
+            }
+            opened => opened.map(|slot| (ToRun::Slot(slot), Some(slot)))?,
+        }
     };
-    let ran =
-        exec::exec_from(user, &user.process, SLOT_PROCESS, abi::EXEC, slot, Strings::Given(block));
+    let block = Strings::Given(block);
+    let ran = exec::exec_from(user, &user.process, SLOT_PROCESS, abi::EXEC, program, block);
     match ran {
         Ok(Answer::Exit(code)) => Ok(Done::Exit(code)),
         // Its own process's exec answers only so.
         Ok(_) => fail(errno::EIO),
         Err(status) => {
-            if opened {
+            if let Some(slot) = opened {
                 files::delete(me, user, slot);
             }
             match errno::from_status(status) {
