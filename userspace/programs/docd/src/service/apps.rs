@@ -283,7 +283,10 @@ impl Service {
                     return Err(Refused::NoDesktop.into());
                 }
                 let files = self.apps.named(who, files)?;
-                self.task(asker, Task::Open { files, with: None, read_only: false, desktop: true })
+                self.task(
+                    asker,
+                    Task::Open { files, with: None, read_only: false, desktop: true, by: None },
+                )
             }
             Ask::Trash { files } => self.trash(asker, who, files),
             Ask::Held => {
@@ -363,10 +366,10 @@ impl Service {
             }
         };
         match ask {
-            Manage::Open(apps::Open { files, with, read_only }) => {
+            Manage::Open(apps::Open { files, with, read_only, by }) => {
                 are_plain(&files)?;
                 let files = self.apps.named(&Who::Person(0), files)?;
-                self.task(asker, Task::Open { files, with, read_only, desktop: false })
+                self.task(asker, Task::Open { files, with, read_only, desktop: false, by })
             }
             Manage::Openers { file } => {
                 are_plain(std::slice::from_ref(&file))?;
@@ -379,8 +382,12 @@ impl Service {
             }
             Manage::TakeBack { app, files } => {
                 are_plain(&files)?;
-                self.apps.common.hands.take_back(&app, &files);
-                self.tell_app(asker, apps::Answer::Ok);
+                self.open(asker.0, asker.1, Open::Looks)?;
+                // They are out of its hands at once. The answer says that
+                // they stay so.
+                let hands = &self.apps.common.hands;
+                hands.take_back(&app, &files);
+                hands.tell_written(&app, asker);
                 Ok(())
             }
             Manage::Recent { since } => self.task(asker, Task::Recent(since)),
@@ -457,8 +464,13 @@ impl Service {
         let asker = (conn, id);
         let answer = match came {
             Came::Made(Ok(files)) => self.give_ticket(asker, files),
-            Came::Opens(Ok(opens)) => self.start_apps(opens),
+            Came::Opens(Ok(opens)) => {
+                let by = self.desks.get(&conn).and_then(|desk| desk.who.app());
+                let by = by.map(|app| app.key.id.clone());
+                self.start_apps(opens, by.as_ref())
+            }
             Came::Moves(moves) => return self.may_move(asker, moves),
+            Came::TakenBack(Ok(())) => apps::Answer::Ok,
             Came::Checked { chooser, files: Ok(files) } => self.hand_chosen(asker, chooser, files),
             Came::Trash { named, left } => {
                 // The work waits under the same number.
@@ -472,6 +484,7 @@ impl Service {
             }
             Came::Made(Err(why))
             | Came::Opens(Err(why))
+            | Came::TakenBack(Err(why))
             | Came::Checked { files: Err(why), .. } => apps::Answer::Refused(why),
         };
         self.tell_app(asker, answer);
@@ -547,18 +560,20 @@ impl Service {
         }
     }
 
-    /// Has the desktop start the apps, and says what was not opened.
-    fn start_apps(&mut self, opens: Opens) -> apps::Answer {
+    /// Has the desktop start the apps for the app `by`, if it is one that
+    /// asks, and says what was not opened.
+    fn start_apps(&mut self, opens: Opens, by: Option<&String>) -> apps::Answer {
         let Some(&desktop) = self.apps.desktops.last() else {
             return apps::Answer::Refused(Refused::NoDesktop);
         };
         for start in opens.starts {
-            self.tell_app(desktop, apps::Answer::Start(start));
+            self.tell_app(desktop, apps::Answer::Start { start, by: by.cloned() });
         }
         let left = opens.left.into_iter().map(|left| {
             let why = match left.why {
                 NotOpenedWhy::NoApp(_) => Refused::NoApp,
                 NotOpenedWhy::Acts(_) => Refused::NotAllowed,
+                NotOpenedWhy::Asks => Refused::NotYours,
                 NotOpenedWhy::Failed(why) => Refused::Failed(why),
             };
             (left.file, why)

@@ -275,7 +275,7 @@ fn hand(files: Vec<String>, with: Option<With>, opened: &mut Opened) {
     if files.is_empty() {
         return;
     }
-    let opens = match handed(Open { files, with, read_only: false }) {
+    let opens = match handed(Open { files, with, read_only: false, by: None }) {
         Ok(opens) => opens,
         Err(why) => return opened.failed(&why),
     };
@@ -287,6 +287,10 @@ fn hand(files: Vec<String>, with: Option<With>, opened: &mut Opened) {
                 let name = split(&file).map(|(_, name)| name);
                 let openers = one(&kind, name, At::Desktop);
                 openers.map(|openers| opened.not(&file, &said::no_app(&openers)))
+            }
+            NotOpenedWhy::Asks => {
+                opened.not(&file, "only you give an app its files");
+                Ok(())
             }
             NotOpenedWhy::Failed(why) => {
                 opened.not(&file, service::why(&why));

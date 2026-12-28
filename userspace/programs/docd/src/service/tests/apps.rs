@@ -20,7 +20,7 @@ use crate::opening::Named;
 use crate::recent::Recents;
 use crate::tasks::{Came, Source, Task};
 use crate::tickets::File;
-use crate::who::{App, AppKey};
+use crate::who::App;
 
 /// The connections of two apps, and of the program that is the desktop.
 pub(super) const DRAW: Conn = Conn(11);
@@ -201,6 +201,7 @@ fn an_app_manages_nothing_and_has_no_jobs() {
             files: files(&["/documents/2/a.txt"]),
             with: None,
             read_only: false,
+            by: None,
         })),
         Ask::Jobs,
         Ask::Back,
@@ -235,6 +236,8 @@ fn an_app_is_told_of_its_own_files_alone_and_can_let_go_of_them() {
     world.asks_app(DRAW, 3, apps::Ask::Held);
     assert_eq!(paths(&mut world, DRAW, 3), ["/documents/1/work"]);
     world.manages(ONE, 1, Manage::TakeBack { app: "org.draw".into(), files: Vec::new() });
+    assert_eq!(world.told_app(ONE, 1), [], "it is not on the disk yet");
+    world.hears(Heard::Came { conn: ONE, id: 1, came: Came::TakenBack(Ok(())) });
     assert_eq!(world.told_app(ONE, 1), [apps::Answer::Ok]);
     world.manages(ONE, 2, Manage::Held { app: None });
     assert_eq!(paths(&mut world, ONE, 2), ["/documents/1/b.txt"]);
@@ -492,7 +495,8 @@ fn an_app_opens_its_files_with_others_by_the_desktop() {
         named("/documents/2/a.txt", "a.txt", false),
         named("/documents/1/work/x.sh", "work/x.sh", true),
     ];
-    let task = Task::Open { files: files_named, with: None, read_only: false, desktop: true };
+    let task =
+        Task::Open { files: files_named, with: None, read_only: false, desktop: true, by: None };
     assert_eq!(world.tasks(), [(DRAW, 2, task)]);
     let start = Start {
         with: With { app: "org.text".into(), launcher: None },
@@ -509,7 +513,10 @@ fn an_app_opens_its_files_with_others_by_the_desktop() {
     // Nothing that runs is opened for an app, which is told no more than
     // that.
     assert_eq!(world.told_app(DRAW, 2), [apps::Answer::Left(vec![(left.file, Not::NotAllowed)])]);
-    assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Start(start)]);
+    // The desktop is told which app asks: it starts nothing for one that the
+    // person does not work in.
+    let by = Some("org.draw".to_owned());
+    assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Start { start, by }]);
     let many = vec!["/documents/2/a.txt".to_owned(); OPEN_AT_ONCE + 1];
     world.asks_app(DRAW, 3, apps::Ask::Open { files: many });
     assert_eq!(world.told_app(DRAW, 3), refused(Not::TooMany));
@@ -543,6 +550,84 @@ fn an_app_trashes_what_it_may_change_and_hears_of_its_own_paths() {
     ];
     assert_eq!(world.told_app(DRAW, 1), [apps::Answer::Left(left)]);
     assert!(world.service.apps.trashes.is_empty());
+}
+
+#[test]
+fn nothing_is_put_where_the_app_that_it_is_done_for_has_files() {
+    let mut world = world();
+    let mut id = 100;
+    let mut asks = |act: &Act, items: &[Item], app: Option<&str>| {
+        let app = app.map(|id| AppKey { id: id.into(), key: "0a".into() });
+        let client = Some(Client { name: "Helper".into(), app });
+        let items = Items { items: items.to_vec(), more: false };
+        id += 1;
+        let work = Work { act: act.clone(), items, check: false, ledger: None, client };
+        world.asks(ONE, id, Ask::Do(work));
+        let is_begun = !std::mem::take(&mut world.does).is_empty();
+        for job in world.service.jobs.iter().map(|job| job.doing.id).collect::<Vec<_>>() {
+            world.service.drop_job(job);
+        }
+        match &world.answers(ONE, id)[..] {
+            [] if is_begun => None,
+            [Answer::Refused(Refusal::Handed(path))] if !is_begun => Some(path.clone()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let pack = Pack { format: Format::Zip, locked: false, password: None, throw: false };
+    let thrown = home(".local/share/Trash/files/x");
+    let from = home("x.txt");
+    let going = |from: &str, to: &str| Item { free: true, ..Item::going(from, home(to)) };
+    for (act, from) in [
+        (Act::Rename, &*from),
+        (Act::Copy, &from),
+        (Act::Move, &from),
+        (Act::Link, &from),
+        (Act::MakeFolder, ""),
+        (Act::MakeFile, ""),
+        (Act::Pack(pack), &from),
+        (Act::Unpack(Unpack::default()), &from),
+        (Act::PutBack, &thrown),
+    ] {
+        let is_rename = act == Act::Rename;
+        let into = [going(from, "work/x.txt")];
+        let own = [going(from, "a.txt")];
+        let free = [going(from, "x2.txt")];
+        if !is_rename {
+            assert_eq!(asks(&act, &into, Some("org.draw")), Some(home("work/x.txt")), "{act:?}");
+        }
+        assert_eq!(asks(&act, &own, Some("org.draw")), Some(home("a.txt")), "{act:?}");
+        assert_eq!(asks(&act, &free, Some("org.draw")), None, "{act:?}");
+        // What another app has, and what a client has done that is none, is
+        // asked about like any other work.
+        assert_eq!(asks(&act, &own, Some("org.play")), None, "{act:?}");
+        assert_eq!(asks(&act, &own, None), None, "{act:?}");
+    }
+    // Each of the items counts, and one that does not say where it goes.
+    let some = [going(&from, "x2.txt"), going(&home("y.txt"), "work/y.txt")];
+    assert_eq!(asks(&Act::Copy, &some, Some("org.draw")), Some(home("work/y.txt")));
+    assert_eq!(asks(&Act::PutBack, &[Item::new(&thrown)], Some("org.draw")), Some(thrown.clone()));
+    assert_eq!(asks(&Act::Trash, &[Item::new(home("work/y"))], Some("org.draw")), None);
+}
+
+#[test]
+fn the_items_that_come_later_are_held_to_the_same() {
+    let mut world = world();
+    let app = Some(AppKey { id: "org.draw".into(), key: "0a".into() });
+    let items = |name: &str, more| Items { items: vec![Item::going("/x", home(name))], more };
+    world.asks(
+        ONE,
+        1,
+        Ask::Do(Work {
+            act: Act::Copy,
+            items: items("x", true),
+            check: false,
+            ledger: None,
+            client: Some(Client { name: "Helper".into(), app }),
+        }),
+    );
+    world.asks(ONE, 1, Ask::Items(items("work/x", false)));
+    assert_eq!(world.answers(ONE, 1), [Answer::Refused(Refusal::Handed(home("work/x")))]);
+    assert_eq!(world.does, []);
 }
 
 #[test]

@@ -32,8 +32,10 @@ mod nodes;
 mod save;
 mod serve;
 
+#[cfg(test)]
+pub(crate) use self::save::saving;
 pub(crate) use self::save::{copy, is_new, write_over};
-pub use self::save::{remove_copy, tidy};
+pub use self::save::{remove_copies, remove_copy, tidy};
 pub use self::serve::serve;
 
 use std::collections::{BTreeMap, HashMap};
@@ -779,7 +781,7 @@ impl Tree {
             open_file(&place.folder, &place.name, true)?.set_len(size)?;
         }
         if let Some(mode) = change.mode {
-            // A link has none, and the kernel changes the one it leads to.
+            // A link has none of its own, and what it leads to is not meant.
             if facts.kind == Kind::Link {
                 return Err(error(libc::EOPNOTSUPP));
             }
@@ -837,10 +839,7 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        // What could not be put back is tried again by the next docd.
-        if save::put_back(&self.store) {
-            let _ = fs::remove_dir_all(&self.store);
-        }
+        save::end(&self.store);
         for copy in self.common.hands.ended(self.app.run) {
             save::remove_copy(&copy);
         }

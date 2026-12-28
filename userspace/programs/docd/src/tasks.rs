@@ -79,6 +79,8 @@ pub enum Task {
         /// Whether the desktop starts the apps ([`Came::Opens`]), since the
         /// program that asked cannot.
         desktop: bool,
+        /// The app that a program outside a sandbox asks for.
+        by: Option<AppKey>,
     },
     /// Looks which files of an app can go to the Trash ([`Came::Trash`]).
     Trash {
@@ -174,6 +176,8 @@ pub enum Came {
         /// The files' paths.
         files: Result<Vec<String>, Refused>,
     },
+    /// Whether what was taken back from an app is written down.
+    TakenBack(Result<(), Refused>),
     /// What goes to the Trash.
     Trash {
         /// Each real path, and what the app calls it.
@@ -223,11 +227,12 @@ impl Handing {
                 let beside = std::mem::take(&mut request.beside);
                 return Some(Came::Made(self.make(sources, beside, &request.who)));
             }
-            Task::Open { files, with, read_only, desktop } => {
+            Task::Open { files, with, read_only, desktop, by } => {
                 // An app has said where a file is by what is in its hands,
-                // and no link leads further.
-                let files = if app.is_none() { really(files) } else { self.anew(files) };
-                let by = app.map(|app| &app.key);
+                // and a program for an app by what it looked at: no link
+                // leads further.
+                let by = app.map(|app| &app.key).or(by.as_ref());
+                let files = if by.is_none() { really(files) } else { self.anew(files) };
                 let opens =
                     files.and_then(|files| self.opened(files, with.as_ref(), read_only, by));
                 if desktop {
@@ -507,7 +512,10 @@ impl Handing {
         let failed = |error| Refused::Failed(why(&error));
         let begun = self.bundled.app_of(&[process]).map_err(failed).and_then(|app| {
             let (app, connection) = app.zip(connection).ok_or(Refused::Unknown)?;
-            let store = Path::new(&self.common.state).join(RUNS).join(app.run.to_string());
+            // What a docd before left of the same run is in another folder, and
+            // may still be tidied up.
+            let store = format!("{}-{:08x}", app.run, System.random());
+            let store = Path::new(&self.common.state).join(RUNS).join(store);
             // Numbers that no docd before gave a file.
             let after = u64::from(before) << 40;
             let tree = Tree::new(self.common.clone(), app.clone(), store, after).map_err(failed)?;

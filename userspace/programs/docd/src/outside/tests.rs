@@ -149,7 +149,9 @@ impl Computer {
 
     fn ends(&mut self) {
         // Whoever connects from now on waits for the next docd.
-        fs::remove_file(self.folder.join("files")).unwrap();
+        for socket in ["files", "apps"] {
+            fs::remove_file(self.folder.join(socket)).unwrap();
+        }
         self.authd.send(Tell::End).unwrap();
         self.docd.take().unwrap().join().unwrap().unwrap();
     }
@@ -616,14 +618,78 @@ fn a_file_goes_from_one_program_into_the_hands_of_another_and_is_theirs_the_next
 
     computer.ends();
     drop((person, one));
+    fs::create_dir(computer.folder.join("state/copies/copy-0a")).unwrap();
     computer.start();
-    // What it was handed is still its own, and the copy went.
+    // What it was handed is still its own, the copy too, since it may still
+    // run and have that open. What no app has goes.
+    let again = Ask::App(apps::Ask::Again { files: vec!["/documents/1/copy.txt".into()] });
+    let (answer, beside) = computer.connect_app().asks_with(again, &[]);
+    assert!(matches!(answer, Answer::App(apps::Answer::Handed(_))), "{answer:?}");
+    let [file] = <[OwnedFd; 1]>::try_from(beside).unwrap();
+    assert_eq!(io::read_to_string(File::from(file)).unwrap(), "text");
+    assert!(!computer.folder.join("state/copies/copy-0a").exists());
     let held = Ask::Manage(Manage::Held { app: Some("org.one".into()) });
     let (answer, _) = computer.connect().asks_with(held, &[]);
     let Answer::App(apps::Answer::Held(group)) = answer else { panic!("{answer:?}") };
     let paths: Vec<&str> = group.rows.iter().map(|row| row.path.as_str()).collect();
     assert_eq!(paths, ["/documents/2/a.txt"]);
-    assert!(!computer.folder.join("state/copies").exists());
+    computer.ends();
+}
+
+#[test]
+fn docd_serves_while_what_was_half_saved_is_put_back() {
+    let mut computer = Computer::new("half");
+    let half = computer.home("half.txt");
+    computer.connect();
+    computer.ends();
+    let run = computer.folder.join("state/runs/9");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("old-1"), "what it held").unwrap();
+    fs::write(run.join("over-1"), &half).unwrap();
+    fs::write(&half, "half").unwrap();
+    // As a folder on another computer does that is away, this keeps docd from
+    // putting it back.
+    let away = crate::documents::saving();
+    computer.start();
+    assert_eq!(computer.connect().trash(), []);
+    assert_eq!(fs::read(&half).unwrap(), b"half");
+    drop(away);
+    let until = Instant::now() + Duration::from_secs(10);
+    while run.exists() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fs::read(&half).unwrap(), b"what it held");
+    computer.ends();
+}
+
+#[test]
+fn an_app_s_files_are_taken_back_once_that_is_on_the_disk() {
+    let mut computer = Computer::new("take-back");
+    fs::write(computer.home("a.txt"), "text").unwrap();
+    let (mut person, mut one) = (computer.connect(), computer.connect_app());
+    let offer = Offer { files: vec![Offered::At(computer.home("a.txt"))], change: true };
+    let (answer, _) = person.asks_with(Ask::App(apps::Ask::Offer(offer)), &[]);
+    let Answer::App(apps::Answer::Ticket(ticket)) = answer else { panic!("{answer:?}") };
+    one.asks_with(Ask::App(apps::Ask::Take { ticket, change: true }), &[]);
+    let take_back = || Ask::Manage(Manage::TakeBack { app: "org.one".into(), files: Vec::new() });
+    let handed = computer.folder.join("state/handed");
+    let file = handed.join("0a_org.one.json");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !file.exists() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Nothing can be written where a folder has the name of the new file.
+    fs::create_dir(handed.join("0a_org.one.new")).unwrap();
+    let (answer, _) = person.asks_with(take_back(), &[]);
+    assert!(
+        matches!(answer, Answer::App(apps::Answer::Refused(apps::Refused::Failed(_)))),
+        "{answer:?}"
+    );
+    fs::remove_dir(handed.join("0a_org.one.new")).unwrap();
+    // It is still to be written, though the app has nothing any more.
+    let (answer, _) = person.asks_with(take_back(), &[]);
+    assert_eq!(answer, Answer::App(apps::Answer::Ok));
+    assert!(!fs::read_to_string(&file).unwrap().contains("a.txt"));
     computer.ends();
 }
 

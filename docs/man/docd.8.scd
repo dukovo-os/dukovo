@@ -44,15 +44,28 @@ It finds such a file at _/documents/7/NAME_, where 7 is a number that is that
 app's alone, and reads and saves it there as any other file (ADR 1225). A new
 version of a file is put in place of the old one whole, with the old one's
 rights and where it came from. An app that may only read gets an error when it
-writes. A folder that was handed over is there with all in it, but for links
+writes. What an app makes beside such a file under another name is docd's to
+keep until the app ends and goes with it: to save under another name, an app
+asks for a place by the chooser. A folder that was handed over is there with all in it, but for links
 that lead out of it and for what programs keep in the person's home, such as
 _~/.ssh_. What the desktop runs or goes by, such as its settings, can be read
 there but not changed.
 
 What an app has in its hands it keeps, over restarts too, until the person takes
 it back in *settings*(1), on the page *Default apps*. That works at once,
-but for what the app has open to read. At most 1,000 files and folders are kept
+but for what the app has open to read, and Settings says that it is done once it
+is on the disk too. At most 1,000 files and folders are kept
 for each app, and the one that was used longest ago goes first.
+
+An app can have its files opened with other apps, by the desktop, while the
+person works in one of its windows. For an app in the back nothing is opened.
+
+What an app does through another program, as an AI client does through Atlas
+(*actionsd*(8)), is held to what is in its own hands. It has a file opened with
+itself only if it has that file already, and to change it only if it may change
+it. Work for it that would put something into a folder or in the place of a file
+that it has is refused whole. Work for an AI client, whether it is an app or
+not, ends when the program that asked for it does.
 
 An app that shows a file can ask docd to follow it, and hears when it may have
 changed, whichever program did it, and when it was taken back. The kernel tells
@@ -152,8 +165,8 @@ beside it, and what is on a drive that is not plugged in stays listed.
 
 docd keeps the last 100 acts while the person is signed in. An undo takes back
 the last one: copies go to the Trash, what was moved, renamed or thrown away
-goes back, rights are set as they were. What was changed since stays, and
-docd says which. Undoing what an administrator allowed asks for an
+goes back, rights are set as they were. What was changed since stays, also a
+folder with something in it that was, and docd says which. Undoing what an administrator allowed asks for an
 administrator again.
 
 # THE TRASH
@@ -164,7 +177,9 @@ top. What was in _/shared_ goes into _.Trash-NUMBER_ there, which *authd*(8)
 makes for each person, so that a file stays its owner's. Once a day docd deletes what has been there for as many days as
 *trash.days* of *files.json*(5) says, 30 as built. The days count from when
 docd first saw a file there, at its daily look or when the Trash was opened,
-and only by a clock that *timed*(8) has set.
+and only by a clock that *timed*(8) keeps: while the clock is set in another way,
+or timed does not run, no day counts and nothing is deleted. Nor is anything
+while there is a mistake in one of the files that *files.json*(5) is read from.
 
 # AFTER A CRASH
 
@@ -172,6 +187,11 @@ A job that runs for more than 5 seconds is written down, with how far it is.
 Where one was cut off, by a crash, a power cut or a sign-out, the person is
 offered to go on with it at the next sign-in. Going on finds what is done
 already. Leaving it takes away what was only half copied.
+
+A file of an app's that had to be written in place, and was half written, gets
+back what it held, unless somebody has changed it since. On a drive that is not
+there that waits until docd starts with the drive in place, and the log says
+where what it held is kept.
 
 # FILES
 
@@ -183,6 +203,14 @@ _~/.local/state/files/trash.json_
 
 _~/.local/state/files/handed_
 	What each app has in its hands.
+
+_~/.local/state/files/runs/_
+	For each app that runs, what it writes until that is saved, and what the
+	files held that are written in place.
+
+_~/.local/state/files/copies/_
+	Files that have no place of their own, as a picture that was dragged out
+	of a page, for the apps they were handed to. They go when the app ends.
 
 _~/.local/state/files/recent.json_
 	The files used last.

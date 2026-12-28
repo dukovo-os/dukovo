@@ -23,6 +23,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::jobs::Order;
+use crate::report::report;
 
 /// The first line of a record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,8 +64,11 @@ pub enum Note {
     Named {
         /// The item.
         path: String,
-        /// What its copy is called.
+        /// What its copy is called, or the archive that it is in.
         to: String,
+        /// The sum of an item that was packed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sum: Option<u64>,
     },
     /// It did this.
     Did(Vec<Step>),
@@ -127,15 +131,16 @@ impl Records {
     /// What writing it fails with. Then there is none.
     pub fn begin(&self, job: u64, record: &Record, order: &Order) -> io::Result<()> {
         let mut new = OpenOptions::new();
-        new.write(true).create(true).truncate(true).mode(0o600);
-        let written = new.open(self.path(job)).and_then(|file| {
+        // One that is there could not be read, and may yet be.
+        let file = new.write(true).create_new(true).mode(0o600).open(self.path(job))?;
+        let write = |file: File| {
             let mut to = BufWriter::new(file);
             lines::write(&mut to, record)?;
             write_order(&mut to, order)?;
             to.into_inner()?.sync_all()?;
             File::open(&self.folder)?.sync_all()
-        });
-        written.inspect_err(|_| self.forget(job))
+        };
+        write(file).inspect_err(|_: &io::Error| self.forget(job))
     }
 
     /// Adds to the record of a job.
@@ -168,8 +173,9 @@ impl Records {
         let _ = fs::remove_file(self.path(job));
     }
 
-    /// Every job that has a record, with how far it was. What is no record
-    /// is taken away.
+    /// Every job that has a record, with how far it was. What was cut short as
+    /// it was begun is taken away. One that the disk does not give stays for
+    /// the next time.
     ///
     /// # Errors
     ///
@@ -181,17 +187,35 @@ impl Records {
             let Some(job) = name.to_str().and_then(|name| name.parse().ok()) else { continue };
             match self.summary(job) {
                 Ok(record) => all.push((job, record)),
-                Err(_) => self.forget(job),
+                Err(why) if why.kind() == io::ErrorKind::InvalidData => self.forget(job),
+                Err(why) => report(&format!("the record of job {job}: {why}")),
             }
         }
         all.sort_unstable_by_key(|(job, _)| *job);
         Ok(all)
     }
 
+    /// The highest number that a record has, one that cannot be read too: no
+    /// new job is to get it.
+    ///
+    /// # Errors
+    ///
+    /// What reading the folder fails with.
+    pub fn last(&self) -> io::Result<u64> {
+        let mut last = 0;
+        for entry in fs::read_dir(&self.folder)? {
+            let job = entry?.file_name().to_str().and_then(|name| name.parse().ok());
+            last = last.max(job.unwrap_or(0));
+        }
+        Ok(last)
+    }
+
     fn summary(&self, job: u64) -> io::Result<Record> {
         let mut from = Whole::open(&self.path(job))?;
         let mut record: Record = from.first()?;
-        check(&from.first()?)?;
+        // Of a plan of another version the person hears too: it left files
+        // half copied, though this docd cannot go on with it.
+        let _: serde_json::Value = from.first()?;
         // A plan may have a million items, and only that it is whole counts
         // here.
         while from.line()?.ok_or_else(cut_short)? != b"\"begin\"\n" {}
@@ -211,10 +235,11 @@ impl Records {
     /// record.
     pub fn load(&self, job: u64) -> io::Result<Loaded> {
         let mut from = Whole::open(&self.path(job))?;
-        let _: Record = from.first()?;
+        let record: Record = from.first()?;
         let plan: Plan = from.first()?;
         check(&plan)?;
-        let mut order = Order { plan, items: Vec::new(), steps: Vec::new(), client: None };
+        let client = record.doing.client;
+        let mut order = Order { plan, items: Vec::new(), steps: Vec::new(), client };
         order.plan.going_on = true;
         loop {
             match from.read()?.ok_or_else(cut_short)? {
@@ -228,12 +253,7 @@ impl Records {
         while let Some(note) = from.read()? {
             match note {
                 Note::At(_) => {}
-                Note::Named { path, to } => {
-                    let named = |item: &&mut Item| item.free && item.path == path;
-                    if let Some(item) = order.items.iter_mut().find(named) {
-                        (item.to, item.free) = (Some(to), false);
-                    }
-                }
+                Note::Named { path, to, sum } => order.named(&path, &to, sum),
                 Note::Did(did) => steps.extend(did),
             }
         }
@@ -355,7 +375,7 @@ mod tests {
         let records = Records::open(&folder.0).unwrap();
         let order = order(5_000);
         records.begin(3, &record(&order), &order).unwrap();
-        let named = Note::Named { path: "/a/1".into(), to: "/b/1 (2)".into() };
+        let named = Note::Named { path: "/a/1".into(), to: "/b/1 (2)".into(), sum: None };
         records.add(3, &named).unwrap();
         records.add(3, &Note::Did(vec![made("/b/0")])).unwrap();
         let at = Progress { done: 7, of: 5_000, ..Progress::default() };
@@ -377,6 +397,39 @@ mod tests {
         records.forget(3);
         assert_eq!(records.all().unwrap(), []);
         assert!(records.add(3, &named).is_err());
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_to_its_end_stays() {
+        let folder = Folder::new("others");
+        let records = Records::open(&folder.0).unwrap();
+        let mut order = order(3);
+        order.plan.version += 1;
+        records.begin(5, &record(&order), &order).unwrap();
+        // The person sees it cut off, though this docd cannot go on with it.
+        assert_eq!(records.all().unwrap(), [(5, record(&order))]);
+        assert!(records.load(5).is_err());
+        // One that the disk does not give counts for nothing this time.
+        fs::create_dir(folder.0.join("6")).unwrap();
+        assert_eq!(records.all().unwrap().len(), 1);
+        assert!(folder.0.join("5").exists() && folder.0.join("6").exists());
+        // Nor is it written over.
+        fs::write(folder.0.join("7"), "kept").unwrap();
+        assert!(records.begin(7, &record(&order), &order).is_err());
+        assert_eq!(fs::read(folder.0.join("7")).unwrap(), b"kept");
+        assert_eq!(records.last().unwrap(), 7);
+    }
+
+    #[test]
+    fn a_job_that_goes_on_says_for_which_client_it_is() {
+        let folder = Folder::new("client");
+        let records = Records::open(&folder.0).unwrap();
+        for client in [None, Some("Helper".to_owned())] {
+            let order = Order { client: client.clone(), ..order(1) };
+            records.begin(6, &record(&order), &order).unwrap();
+            assert_eq!(records.load(6).unwrap().order.client, client);
+            records.forget(6);
+        }
     }
 
     #[test]

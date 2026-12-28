@@ -173,7 +173,8 @@ impl World {
     fn opens(&self, who: &Who, files: &[&str], with: Option<&str>) -> Opens {
         let files = files.iter().map(|file| Named { named: (*file).into(), file: self.file(file) });
         let with = with.map(|app| With { app: app.into(), launcher: None });
-        let task = Task::Open { files: files.collect(), with, read_only: false, desktop: false };
+        let task =
+            Task::Open { files: files.collect(), with, read_only: false, desktop: false, by: None };
         let (_, mut answers, _) = self.does(who, task, Vec::new());
         match answers.remove(0) {
             Answer::Opens(opens) => opens,
@@ -344,7 +345,7 @@ fn a_file_that_an_app_makes_for_a_drag_is_a_copy_of_its_own() {
     let (came, ..) = world.does(&view, make(&["none"]), Vec::new());
     assert!(matches!(came, Some(Came::Made(Err(Refused::NotYours)))));
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "nothing is left of these");
-    tidy(std::path::Path::new(&folder));
+    tidy(std::path::Path::new(&folder))();
 }
 
 #[test]
@@ -398,6 +399,7 @@ fn each_file_goes_to_the_app_that_opens_it() {
         with: Some(With { app: "org.none".into(), launcher: None }),
         read_only: false,
         desktop: false,
+        by: None,
     };
     assert_eq!(world.does(&PERSON, task, Vec::new()).1, [Answer::Refused(Refused::NoApp)]);
 }
@@ -410,7 +412,7 @@ fn an_app_may_change_a_file_it_opens_if_it_edits_it_and_the_person_lets_it() {
     let changes = |read_only: bool, change: bool, name: &str| {
         let file = tickets::File { change, ..world.file(name) };
         let files = vec![Named { named: "x".into(), file }];
-        let task = Task::Open { files, with: None, read_only, desktop: false };
+        let task = Task::Open { files, with: None, read_only, desktop: false, by: None };
         let (_, answers, _) = world.does(&PERSON, task, Vec::new());
         let [Answer::Opens(opens)] = &answers[..] else { panic!("{answers:?}") };
         let path = &opens.starts[0].files[0];
@@ -481,6 +483,56 @@ fn an_app_gets_no_folder_and_nothing_else_by_opening_its_own_file() {
     let folder = tickets::File { place: world.path("film"), change: true, copy: false };
     world.does(&app("org.draw"), Task::Give(vec![folder]), Vec::new());
     assert_eq!(opens("org.cut")[0].files[0].matches('/').count(), 4, "the folder came along");
+}
+
+#[test]
+fn what_a_program_opens_for_an_app_is_held_to_what_the_app_has() {
+    let world = World::new("opens-for");
+    for name in ["film/a.mp4", "film/a.srt", "film/b.mp4"] {
+        world.write(name, "x");
+    }
+    world.write("a.png", b"\x89PNG\r\n\x1a\n");
+    let key = |id: &str| AppKey { id: id.into(), key: "0a".into() };
+    let opens = |by: &str, name: &str, with: Option<&str>| {
+        let files = vec![Named { named: name.into(), file: world.file(name) }];
+        let with = with.map(|app| With { app: app.into(), launcher: None });
+        let by = Some(key(by));
+        let task = Task::Open { files, with, read_only: false, desktop: false, by };
+        let (_, mut answers, _) = world.does(&PERSON, task, Vec::new());
+        let Answer::Opens(opens) = answers.remove(0) else { panic!() };
+        opens
+    };
+    // It gets nothing that it does not have.
+    for (by, name, with) in [
+        ("org.play", "film/a.mp4", None),
+        ("org.cut", "film/a.mp4", Some("org.cut")),
+        ("org.view", "a.png", None),
+    ] {
+        let opens = opens(by, name, with);
+        assert_eq!(opens.left, [NotOpened { file: name.into(), why: NotOpenedWhy::Asks }]);
+        assert!(opens.starts.is_empty());
+        assert!(world.handing.common.hands.held(|app| *app == key(by)).is_empty(), "{by}");
+    }
+    // Another app gets the file, and nothing with it.
+    let path = opens("org.draw", "film/a.mp4", Some("org.cut")).starts[0].files[0].clone();
+    let found = world.handing.common.hands.find(&key("org.cut"), &path).unwrap();
+    assert!(!found.entry.folder && found.entry.change, "{found:?}");
+    // What it may only read it does not get to change.
+    let entry = Entry {
+        place: world.path("a.png"),
+        folder: false,
+        change: false,
+        along: Vec::new(),
+        used: NOW,
+        copy: false,
+    };
+    assert!(world.handing.common.hands.hand(&key("org.view"), None, vec![entry]).is_some());
+    assert_eq!(opens("org.view", "a.png", None).starts[0].files, ["/documents/1/a.png"]);
+    assert!(!world.handing.common.hands.has(&key("org.view"), &world.path("a.png"), true));
+    // No link leads further than the program that asks said.
+    symlink(world.path("film/b.mp4"), world.path("film/c.mp4")).unwrap();
+    let left = &opens("org.draw", "film/c.mp4", None).left[0].why;
+    assert_eq!(*left, NotOpenedWhy::Failed(Why::Missing));
 }
 
 #[test]

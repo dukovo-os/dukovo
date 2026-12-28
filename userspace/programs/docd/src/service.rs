@@ -44,6 +44,9 @@ use crate::who::Who;
 const RECORD_AFTER: Duration = Duration::from_secs(5);
 /// How often it is written down how far it is.
 const NOTE_EVERY: Duration = Duration::from_secs(10);
+/// How long after a record could not be written that is tried again: a full
+/// disk has room again when somebody makes some.
+const TRIES_EVERY: Duration = Duration::from_mins(1);
 /// How long an undo waits until what the last one put back was looked at: a
 /// drive that does not answer holds nobody up.
 const RENEW_WITHIN: Duration = Duration::from_secs(2);
@@ -153,6 +156,13 @@ pub enum Heard {
         job: u64,
         /// What it was to do; none when that cannot be read.
         loaded: Option<Box<Loaded>>,
+    },
+    /// What came of [`Does::Record`].
+    Recorded {
+        /// The job.
+        job: u64,
+        /// Whether its record is on the disk.
+        written: bool,
     },
     /// What has been in the Trash for too long.
     Old(Vec<Item>),
@@ -355,24 +365,27 @@ pub struct Service {
     does: Vec<Does>,
 }
 
+/// What the records say of the jobs from before.
+#[derive(Clone, Debug, Default)]
+pub struct Before {
+    /// Those that were cut off, in the order of their numbers.
+    pub cut_off: Vec<(u64, Record)>,
+    /// The highest number that one had.
+    pub last: u64,
+}
+
 impl Service {
-    /// The service of `person`, with the jobs that were cut off before, and
-    /// what apps have in `common`. `marks` is a number by chance.
+    /// The service of `person`, with what is known from `before`, and what
+    /// apps have in `common`. `marks` is a number by chance.
     #[must_use]
-    pub fn new(
-        person: Person,
-        records: Vec<(u64, Record)>,
-        common: Common,
-        marks: u32,
-        now: Now,
-    ) -> Service {
+    pub fn new(person: Person, before: Before, common: Common, marks: u32, now: Now) -> Service {
         let mut service = Service {
             person,
             marks,
             now,
             desks: BTreeMap::new(),
             jobs: Jobs::default(),
-            last: 0,
+            last: before.last,
             history: History::default(),
             apps: Apps::new(common),
             gone: None,
@@ -385,8 +398,7 @@ impl Service {
             ended: false,
             does: Vec::new(),
         };
-        for (number, record) in records {
-            service.last = service.last.max(number);
+        for (number, record) in before.cut_off {
             service.jobs.add(service.cut_off(number, record));
         }
         service
@@ -409,7 +421,8 @@ impl Service {
             noted: Some(self.now.tick),
             stage: Stage::CutOff,
             shown: true,
-            progress: Some(record.progress),
+            progress: Some(record.progress.clone()),
+            far: Some(record.progress),
             ..Job::new(doing, is_for, nothing, (record.began, self.now.tick))
         }
     }
@@ -436,6 +449,7 @@ impl Service {
                 self.renews = None;
             }
             Heard::Loaded { job, loaded } => self.loaded(job, loaded.map(|loaded| *loaded)),
+            Heard::Recorded { job, written } => self.recorded(job, written),
             Heard::Old(items) => {
                 if !items.is_empty() {
                     let order = self.items(Act::Delete, items);
@@ -542,13 +556,26 @@ impl Service {
         let ending = self.ending.is_some();
         for job in self.jobs.iter_mut() {
             let Some(next) = next_note(job) else { continue };
-            if job.noted.is_none() && (ending || next <= tick) {
+            if job.noted.is_none() && (ending && job.tries <= tick || next <= tick) {
                 self.does.extend(write_down(job, tick));
             } else if next <= tick {
-                job.noted = Some(tick);
+                (job.noted, job.far) = (Some(tick), job.progress.clone());
                 let note = Note::At(job.progress.clone().unwrap_or_default());
                 self.does.push(Does::Note { job: job.doing.id, note });
             }
+        }
+    }
+
+    /// Takes whether the record of a job is on the disk. What docd knows of
+    /// the job itself stays until then, since a job that dies goes on by one
+    /// of the two.
+    fn recorded(&mut self, number: u64, written: bool) {
+        let Some(job) = self.jobs.get_mut(number) else { return };
+        if !written {
+            (job.noted, job.tries) = (None, self.now.tick + TRIES_EVERY);
+        } else if matches!(job.stage, Stage::Alive | Stage::CutOff) {
+            // It may be long, and is read back when it is needed again.
+            (job.order, job.named) = (None, Vec::new());
         }
     }
 
@@ -679,8 +706,10 @@ impl Service {
     fn drop_job(&mut self, number: u64) -> Option<Job> {
         let job = self.jobs.get_mut(number)?;
         if job.goes_on {
-            (job.stage, job.order) = (Stage::CutOff, None);
-            job.steps = Vec::new();
+            job.stage = Stage::CutOff;
+            if job.noted.is_some() {
+                (job.order, job.steps) = (None, Vec::new());
+            }
             self.changed.insert(number);
             return None;
         }
@@ -727,14 +756,18 @@ impl Service {
     }
 }
 
-/// When something is to be written down of a job next.
+/// When something is to be written down of a job next. One that waits is as
+/// far as it was.
 fn next_note(job: &Job) -> Option<Duration> {
     if !job.is_open() || !job.is_seen() || job.stopping {
         return None;
     }
     match job.noted {
-        None => Some(job.began.1 + RECORD_AFTER),
-        Some(noted) => (job.stage == Stage::Alive).then_some(noted + NOTE_EVERY),
+        None => Some((job.began.1 + RECORD_AFTER).max(job.tries)),
+        Some(noted) => {
+            let went_on = job.stage == Stage::Alive && job.progress != job.far;
+            went_on.then_some(noted + NOTE_EVERY)
+        }
     }
 }
 
@@ -742,17 +775,13 @@ fn next_note(job: &Job) -> Option<Duration> {
 fn write_down(job: &mut Job, tick: Duration) -> Vec<Does> {
     let number = job.doing.id;
     let Some(order) = job.order.clone() else { return Vec::new() };
-    job.noted = Some(tick);
+    (job.noted, job.far) = (Some(tick), job.progress.clone());
     let mut does = vec![Does::Record { job: number, record: Box::new(job.record()), order }];
-    let named = std::mem::take(&mut job.named).into_iter();
-    let mut notes: Vec<Note> = named.map(|(path, to)| Note::Named { path, to }).collect();
+    let named = job.named.iter().cloned();
+    let mut notes: Vec<Note> = named.map(|(path, to, sum)| Note::Named { path, to, sum }).collect();
     if !job.steps.is_empty() {
         notes.push(Note::Did(job.steps.clone()));
     }
     does.extend(notes.into_iter().map(|note| Does::Note { job: number, note }));
-    if matches!(job.stage, Stage::Alive | Stage::CutOff) {
-        // It may be long, and is read back when it is needed again.
-        job.order = None;
-    }
     does
 }

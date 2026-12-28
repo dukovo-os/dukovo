@@ -13,18 +13,22 @@
 //! Only where nothing can be made beside the old file, or where the new one
 //! would belong to somebody else than the old one did, is it written in
 //! place. Docd's own folder has what it held until all of the new is on the
-//! disk, so that a full disk or a power cut halfway costs nobody the file.
+//! disk or all of the old is back there, so that a full disk, a power cut or
+//! a drive that is pulled out halfway costs nobody the file.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
+use std::time::{Duration, SystemTime};
 
 use file_job::files::{Dress, Facts, Files, Held, Kind, ListsFrom, reach};
 use file_job::system::System;
 use file_job::why::{error, is_unsupported};
 use file_types::marks::mark_saved;
+use file_work::plan::Seen;
 use file_work::said::NotKept;
 use file_work::{names, split};
 
@@ -42,13 +46,26 @@ const MARK: u32 = 0x646f_6364;
 const PARTS: &str = "part-";
 
 /// What a file there is called that has what a file held that is written in
-/// place, and the one with the same number that says which file that is.
+/// place, and those with the same number that say which file that is, and as
+/// what a write that failed left it.
 const OLD: &str = "old-";
 const OVER: &str = "over-";
+const LEFT: &str = "left-";
 
 /// How long after docd began to write a file in place that file can still be
-/// what it wrote. One that was changed later is somebody else's work.
+/// what it wrote, where nobody noted how it was left: after a power cut, or
+/// on a drive that was taken away. One that was changed later is somebody
+/// else's work.
 const WRITES_FOR: Duration = Duration::from_hours(1);
+
+/// Held by who saves a file, and alone by who puts one back, which would else
+/// write over what is saved in that moment.
+static TURN: RwLock<()> = RwLock::new(());
+
+/// Keeps every file as it is but for what is saved, until this goes.
+pub(crate) fn saving() -> RwLockReadGuard<'static, ()> {
+    TURN.read().unwrap_or_else(PoisonError::into_inner)
+}
 
 impl Tree {
     /// Has what the app made at `made`, which has `facts`, be the file at
@@ -65,6 +82,7 @@ impl Tree {
         replace: bool,
     ) -> io::Result<()> {
         let from = open_file(&made.folder, &made.name, false)?;
+        let _turn = saving();
         let old = System.facts(&target.folder, &target.name)?;
         match &old {
             Some(old) if old.kind != Kind::File => return Err(error(libc::EISDIR)),
@@ -92,6 +110,13 @@ impl Tree {
     }
 
     fn is_saved(&self, target: &Place) {
+        // It is whole, whatever an earlier run left of it.
+        let runs = self.store.parent().and_then(|runs| fs::read_dir(runs).ok());
+        for run in runs.into_iter().flatten().flatten() {
+            let run = run.path();
+            let of = halves(&run).filter(|(_, path)| *path == target.path);
+            of.for_each(|(number, _)| forget(&run, &number));
+        }
         let now = (self.common.now)();
         let _ = self.common.hands.use_again(&self.app, target.number, now);
         self.common.recents.used(std::slice::from_ref(&target.path), Some(&self.app.key.id), now);
@@ -100,10 +125,20 @@ impl Tree {
     /// Writes `from` over what `target` holds.
     fn write_in_place(&self, from: &File, size: u64, target: &Place) -> io::Result<()> {
         let to = open_file(&target.folder, &target.name, true)?;
-        // One that an error left half written is still to be put back.
+        // One that an error left half written is still to be put back, unless
+        // somebody mended it since.
         let before = halves(&self.store).find(|(_, path)| *path == target.path);
+        let before = before.filter(|(number, _)| {
+            is_as_left(&self.store, number, &to).unwrap_or(true) || {
+                forget(&self.store, number);
+                false
+            }
+        });
         let number = match before {
-            Some((number, _)) => Some(number),
+            Some((number, _)) => {
+                writes_again(&self.store, &number)?;
+                Some(number)
+            }
             // What the person may write and not read cannot be kept.
             None => {
                 let old = open_file(&target.folder, &target.name, false).ok();
@@ -111,10 +146,13 @@ impl Tree {
             }
         };
         let written = write_over(from, &to, size).and_then(|()| to.sync_all());
-        if written.is_err() {
-            put_back(&self.store);
-        } else if let Some(number) = number {
-            forget(&self.store, &number);
+        if let Some(number) = number {
+            if written.is_ok() {
+                forget(&self.store, &number);
+            } else {
+                note_left(&self.store, &number, &to);
+                put_back(&self.store, true);
+            }
         }
         written
     }
@@ -154,10 +192,11 @@ impl Tree {
         let (folder, _) = split(&target.path).ok_or_else(|| error(libc::EINVAL))?;
         fs::write(&known, file_work::join(folder, &part))?;
         let put = self.put(from, facts, target, old, &part);
-        if put.is_err() {
-            let _ = System.remove(&target.folder, &part);
+        // One that cannot be removed, as when the drive was taken away, is
+        // found by what is known of it, as after a crash.
+        if put.is_ok() || is_gone(System.remove(&target.folder, &part)) {
+            let _ = fs::remove_file(&known);
         }
-        let _ = fs::remove_file(&known);
         put
     }
 
@@ -264,6 +303,19 @@ pub fn remove_copy(place: &str) {
     }
 }
 
+/// Removes what is in the folder `copies` of the copies that docd makes, but
+/// for the ones at `kept`, which apps have.
+pub fn remove_copies(copies: &Path, kept: &[String]) {
+    let kept: BTreeSet<&str> =
+        kept.iter().filter_map(|place| Some(split(split(place)?.0)?.1)).collect();
+    for folder in fs::read_dir(copies).into_iter().flatten().flatten() {
+        if folder.file_name().to_str().is_none_or(|name| !kept.contains(name)) {
+            // The next docd tries again.
+            let _ = fs::remove_dir_all(folder.path());
+        }
+    }
+}
+
 /// The files that are written in place, by what the folder of a run at `run`
 /// says: the number of each, and its path.
 fn halves(run: &Path) -> impl Iterator<Item = (String, String)> {
@@ -277,32 +329,65 @@ fn halves(run: &Path) -> impl Iterator<Item = (String, String)> {
 /// Lets go of what a file held that is written now.
 fn forget(run: &Path, number: &str) {
     // First what says that there is something to put back.
-    for kept in [OVER, OLD] {
+    for kept in [OVER, OLD, LEFT] {
         let _ = fs::remove_file(run.join(format!("{kept}{number}")));
     }
 }
 
+/// Has the file that is kept by `number` count as docd's from now on, as when
+/// it was first written: how the last write left it says nothing of one that
+/// is cut off in the next.
+pub(super) fn writes_again(run: &Path, number: &str) -> io::Result<()> {
+    // Its path stays as it is, since no moment may be without one.
+    let over = File::options().write(true).open(run.join(format!("{OVER}{number}")))?;
+    over.set_modified(SystemTime::now())?;
+    over.sync_all()?;
+    match fs::remove_file(run.join(format!("{LEFT}{number}"))) {
+        Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
+        _ => {}
+    }
+    File::open(run)?.sync_all()
+}
+
+/// Notes how a write that failed left `file`, which is kept by `number`.
+fn note_left(run: &Path, number: &str, file: &File) {
+    // Without a note the file counts as docd's for as long as after a crash.
+    let _ = System
+        .facts_of(Held::File(file))
+        .and_then(|facts| Ok(serde_json::to_vec(&facts.seen)?))
+        .and_then(|seen| fs::write(run.join(format!("{LEFT}{number}")), seen));
+}
+
+/// Whether nobody changed `file`, which is kept by `number`, since docd wrote
+/// to it.
+fn is_as_left(run: &Path, number: &str, file: &File) -> io::Result<bool> {
+    let now = System.facts_of(Held::File(file))?.seen;
+    let left = fs::read(run.join(format!("{LEFT}{number}")));
+    let left: Option<Seen> = left.ok().and_then(|left| serde_json::from_slice(&left).ok());
+    let Some(left) = left else {
+        let begun = run.join(format!("{OVER}{number}")).metadata()?.modified()?;
+        return Ok(file.metadata()?.modified()? <= begun + WRITES_FOR);
+    };
+    let is_same = now.size == left.size && now.modified == left.modified;
+    // A drive that was taken away may have less of what was written than the
+    // system had. Its times are then those of an earlier moment.
+    Ok(is_same || now.modified.max(now.changed) <= left.modified.max(left.changed))
+}
+
 /// Has each file that is half written in place hold again what it held
 /// before, which the folder of a run at `run` has. False when that has to be
-/// tried again.
-pub(super) fn put_back(run: &Path) -> bool {
+/// tried again. `saves` says whether who asks is [`saving`].
+pub(super) fn put_back(run: &Path, saves: bool) -> bool {
     let mut are_back = true;
     for (number, path) in halves(run) {
-        let put = || -> io::Result<()> {
-            let (folder, name) = split(&path).ok_or_else(|| error(libc::EINVAL))?;
-            let begun = run.join(format!("{OVER}{number}")).metadata()?.modified()?;
-            let to = open_file(&reach(&System, folder)?, name, true)?;
-            if to.metadata()?.modified()? > begun + WRITES_FOR {
-                return Ok(());
-            }
-            let old = File::open(run.join(format!("{OLD}{number}")))?;
-            write_over(&old, &to, old.metadata()?.len())?;
-            to.sync_all()
-        };
-        match put() {
+        match put_one_back(run, &number, &path, saves) {
             Ok(()) => forget(run, &number),
             Err(why) => {
-                report(&format!("a file that could not be saved is half written: {why}"));
+                let old = run.join(format!("{OLD}{number}"));
+                report(&format!(
+                    "{path} is half written, and what it held is in {}: {why}",
+                    old.display()
+                ));
                 are_back = false;
             }
         }
@@ -310,26 +395,68 @@ pub(super) fn put_back(run: &Path) -> bool {
     are_back
 }
 
-/// Removes what runs that ended with an earlier docd left in `runs`, and the
-/// parts they were copying, and puts back what they were writing.
-pub fn tidy(runs: &Path) {
-    for run in fs::read_dir(runs).into_iter().flatten().flatten() {
-        put_back(&run.path());
-        for file in fs::read_dir(run.path()).into_iter().flatten().flatten() {
-            let is_part = file.file_name().to_str().is_some_and(|name| name.starts_with(PARTS));
-            if is_part && let Ok(path) = fs::read_to_string(file.path()) {
-                remove_part(&path);
-            }
+fn put_one_back(run: &Path, number: &str, path: &str, saves: bool) -> io::Result<()> {
+    // Without a path docd ended before it had noted one, and so before it
+    // wrote.
+    let Some((folder, name)) = split(path) else { return Ok(()) };
+    // The drive may keep whoever waits for it waiting, so no turn is held.
+    let to = open_file(&reach(&System, folder)?, name, true)?;
+    let _turn = (!saves).then(|| TURN.write().unwrap_or_else(PoisonError::into_inner));
+    let is_saved = !run.join(format!("{OVER}{number}")).exists();
+    if is_saved || !is_as_left(run, number, &to)? {
+        return Ok(());
+    }
+    let old = File::open(run.join(format!("{OLD}{number}")))?;
+    writes_again(run, number)?;
+    let written = write_over(&old, &to, old.metadata()?.len()).and_then(|()| to.sync_all());
+    written.inspect_err(|_| note_left(run, number, &to))
+}
+
+/// Ends what is in the folder of a run at `run`: puts back what was half
+/// written, and removes the parts that were copied, and the folder. What
+/// cannot be done, as for a drive that is not there, stays with what says so,
+/// for the next docd to try again.
+pub(super) fn end(run: &Path) {
+    let mut is_over = put_back(run, false);
+    for file in fs::read_dir(run).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let name = name.to_str().unwrap_or_default();
+        let stays = if name.starts_with(PARTS) {
+            let part = fs::read_to_string(file.path());
+            !part.is_ok_and(|path| is_part_gone(&path))
+        } else {
+            let of = [OVER, OLD, LEFT].iter().find_map(|kept| name.strip_prefix(kept));
+            of.is_some_and(|number| run.join(format!("{OVER}{number}")).exists())
+        };
+        if stays {
+            is_over = false;
+        } else {
+            let _ = fs::remove_file(file.path());
         }
-        let _ = fs::remove_dir_all(run.path());
+    }
+    if is_over {
+        let _ = fs::remove_dir_all(run);
     }
 }
 
-fn remove_part(path: &str) {
-    if let Some((folder, name)) = split(path)
-        && names::is_part_of(name, MARK)
-        && let Ok(folder) = reach(&System, folder)
-    {
-        let _ = folder.unlink(name);
-    }
+/// Gives what ends all that is left in `runs` now, of runs that ended with an
+/// earlier docd. That may wait for a drive or another computer that does not
+/// answer, so nothing else waits for it.
+pub fn tidy(runs: &Path) -> impl FnOnce() + use<> {
+    let runs = fs::read_dir(runs).into_iter().flatten().flatten();
+    let runs: Vec<PathBuf> = runs.map(|run| run.path()).collect();
+    move || runs.iter().for_each(|run| end(run))
+}
+
+/// Removes the part at `path`. False when that has to be tried again.
+fn is_part_gone(path: &str) -> bool {
+    let Some((folder, name)) = split(path).filter(|(_, name)| names::is_part_of(name, MARK)) else {
+        return true;
+    };
+    reach(&System, folder).is_ok_and(|folder| is_gone(folder.unlink(name)))
+}
+
+/// Whether a file is not there any more, as `removed` says.
+fn is_gone(removed: io::Result<()>) -> bool {
+    removed.map_or_else(|why| why.kind() == io::ErrorKind::NotFound, |()| true)
 }
