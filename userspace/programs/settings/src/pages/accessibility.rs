@@ -100,7 +100,10 @@ fn seeing() -> Vec<Row> {
                 (filter == "inverted").then(|| t!("no-strength"))
             }),
         ticks([(Windows("magnifier.on"), t!("magnify"))]).label(t!("magnifier")),
-        own("magnifier", [FOLLOW], Magnifier::new).words(t!("magnifier")),
+        own("magnifier", [FOLLOW], Magnifier::new)
+            .words(t!("magnifier"))
+            .words(t!("follow-focus"))
+            .words(t!("follow-caret")),
         slider(Windows("magnifier.percent"), t!("magnify-percent")),
         choice(
             Windows("magnifier.shape"),

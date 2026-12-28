@@ -212,6 +212,7 @@ impl<P: Platform> AppHost<P> {
             serving: None,
             waiting: Vec::new(),
             service: Service::default(),
+            wanted: Vec::new(),
             first: None,
             inspecting: None,
             beside: None,
@@ -532,6 +533,7 @@ impl<P: Platform> AppHost<P> {
         self.peek_hidden(woke);
         self.turn_memory(woke);
         self.run_first_batch();
+        self.run_wanted();
         self.settle_windows();
         context::set_ending(false);
         self.hold_frames();

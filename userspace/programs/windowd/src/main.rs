@@ -413,6 +413,7 @@ fn serve_on(
     }
     if screen.is_some() {
         desktop.serve_a_screen_session();
+        desktop.await_makers();
         desktop.session_is_new(!again);
         match session::login() {
             Ok(login) => desktop.set_login(login),

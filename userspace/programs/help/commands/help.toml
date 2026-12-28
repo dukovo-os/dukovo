@@ -1,5 +1,6 @@
 format = 1
 prefix = "help"
+owner = "component"
 
 [commands.open-page]
 flags = ["view"]
@@ -43,6 +44,24 @@ value = "value"
 [internal.read]
 args = [{ name = "value", type = "string" }]
 value = "value"
+
+[queries.find-pages]
+flags = ["local"]
+description = "The pages of Help for a question or for words, the best first."
+args = [{ name = "words", type = "string" }]
+returns = { type = "list", of = "found-page" }
+
+[queries.page-text]
+flags = ["local"]
+description = "The text of a page of Help by its name, such as `backup(8)`, 400 lines at a time."
+args = [{ name = "page", type = "string" }, { name = "from", type = "option", of = "u32" }]
+returns = "page-text"
+
+[types.found-page]
+fields = [{ name = "page", type = "string" }, { name = "title", type = "string" }, { name = "about", type = "string" }]
+
+[types.page-text]
+fields = [{ name = "title", type = "string" }, { name = "text", type = "string" }, { name = "next", type = "option", of = "u32" }]
 
 [types.section]
 variants = ["start", "desktop", "files", "apps", "network", "backups", "privacy", "accessibility", "commands", "reference"]

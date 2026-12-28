@@ -13,12 +13,18 @@ help - find how to do things, and read the handbook and the manual in a window
 
 # DESCRIPTION
 
-Help shows the handbook, the manual pages of Dukovo and short answers to
-things people want to do, all for the version that is installed, with no
-network. The search field looks through all of them at once. An answer may
-have a button, *Do it*, which opens the page of Settings it speaks of.
+Help shows the handbook, the manual pages of every command and short answers
+to things people want to do, all for the version that is installed, with no
+network. An answer may have a button, *Do it*, which opens the page of Settings
+it speaks of.
 
-*F1* in a window opens Help at the window's own page.
+The search field takes a question as well as words, and has the best answer
+first. A word that is mistyped finds what it is near.
+
+*F1* in a window opens Help at the window's own page. In Settings that is the
+answer for the page that shows, where there is one.
+
+Where its pages cannot be read, the window says why and what to do.
 
 *--page=*_name_
 	Opens the page _name_: a manual page with its section, as
@@ -48,7 +54,9 @@ _/system/resources/help/pages.help_
 # FOR AI CLIENTS
 
 A client that you let in can search, list a topic, open a page and go back
-and forward. It opens no page of Settings.
+and forward in the window. *help.find-pages* gives it the names and titles of the
+pages for a question, and *help.page-text* the text of one, 400 lines at a time,
+as Markdown. It opens no page of Settings.
 
 # SEE ALSO
 

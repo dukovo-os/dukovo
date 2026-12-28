@@ -589,7 +589,8 @@ impl Row {
             Kind::Faces { of, .. } => of.iter().map(|(_, words, _)| words.clone()).collect(),
             _ => Vec::new(),
         };
-        self.label.iter().cloned().chain(its).chain(self.words.iter().cloned()).collect()
+        let shown = self.label.iter().chain(&self.spoken).cloned();
+        shown.chain(its).chain(self.words.iter().cloned()).collect()
     }
 
     /// Whether the row can be drawn: a slider needs to know its values.

@@ -22,6 +22,7 @@ use dukui::prelude::*;
 use dukui::subscription::every;
 use dukui::time::Weekday;
 use launchers::adds::Adds;
+use manifest::bundle::id_said;
 use notifications::{
     App as Chosen, Change, Client, Group as Sender, History, Minute, Request, Schedule, Settings,
     Show, Switch, Told, Why,
@@ -74,7 +75,11 @@ fn rows() -> Vec<Row> {
             .words(t!("quiet-full-screen"))
             .words(t!("keep-notifications"))
             .words(t!("sender-apps"))
-            .words(t!("quick-tiles")),
+            .words(t!("quick-tiles"))
+            .words(t!("tile-quiet-spoken"))
+            .words(t!("night-light"))
+            .words(t!("dark-theme"))
+            .words(t!("accessibility")),
     ]
 }
 
@@ -358,8 +363,8 @@ fn face(sender: &Sender, apps: &[App]) -> (Text, &'static str) {
     match sender {
         Sender::System => (t!("sender-system"), "computer"),
         Sender::App(bundle) => {
-            let its = |app: &&App| app.id.split_once('/').is_some_and(|(its, _)| its == bundle);
-            let none = || (Text::data(bundle), "application-x-executable");
+            let its = |app: &&App| app.said.split_once('/').is_some_and(|(its, _)| its == bundle);
+            let none = || (Text::data(id_said(bundle)), "application-x-executable");
             apps.iter().find(its).map_or_else(none, of)
         }
         Sender::Program(name) => {
@@ -544,7 +549,7 @@ impl Notified {
         let apps = store.apps();
         let kinds_of = |sender: &Sender| {
             let Sender::App(id) = sender else { return Vec::new() };
-            store.adds().iter().find(|adds| adds.id == *id).map_or_else(Vec::new, kinds)
+            store.adds().iter().find(|adds| adds.said_id() == *id).map_or_else(Vec::new, kinds)
         };
         let senders = settings.apps.iter().take(SENDERS_MOST);
         let rows: Vec<_> = senders

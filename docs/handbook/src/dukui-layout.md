@@ -108,6 +108,24 @@ combo box above the page stands for the list.
 {{#include ../../../userspace/programs/dukui/dukui/examples/walks.rs:pages}}
 ```
 
+A tool with a head and a long page, as Help is, is made of these parts:
+
+- Its head is a `row!` with `.extend_glass()`, so it stands on the glass of the
+  window's frame: `button(command).ball()` for Back and Forward,
+  `address_bar(icon, &path, make)` for where the person is, and a `search_field`
+  with `.magnifier_at_end()`.
+
+  ```rust
+  {{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/navigation.rs:address_bar}}
+  ```
+
+- Below it, `nav_pane(..).beside_filling(page)` gives the page all the room beside
+  the pane, and the page scrolls itself. A `rich_text`, a list or a table with
+  `.height(Length::Fill)` lays out only what is in view there. In a `.beside(page)`
+  it has no height to fill.
+- `.apart()` on a row leaves room above it, for groups that need no title, and
+  `.count(254, words)` shows a number at its end.
+
 A page that scrolls and stands by itself has the same room at its sides with
 `scroll(page).around(Inset::page())`. `divider()` draws the line between a page and
 the buttons under it.

@@ -99,6 +99,9 @@ pub struct Kept {
     /// The same with a frame around each place that differs. There is none
     /// where no picture was before.
     pub differs: PathBuf,
+    /// For a picture of which the project keeps the checksum alone
+    /// ([`crate::sums`]), a file with the name of the one it is in.
+    pub sum: PathBuf,
 }
 
 /// What the name of [`Kept::now`] ends in.
@@ -106,6 +109,8 @@ const NOW: &str = ".png";
 /// What the name of [`Kept::differs`] ends in. No preview has a point in its
 /// name.
 const DIFFERS: &str = ".differs.png";
+/// What the name of [`Kept::sum`] ends in.
+const SUM: &str = ".sum";
 
 impl Kept {
     /// Where the picture `name` is kept in `folder`.
@@ -114,6 +119,7 @@ impl Kept {
         Kept {
             now: folder.join(format!("{name}{NOW}")),
             differs: folder.join(format!("{name}{DIFFERS}")),
+            sum: folder.join(format!("{name}{SUM}")),
         }
     }
 
@@ -130,7 +136,7 @@ impl Kept {
     ///
     /// When a file is there and stays.
     pub fn remove(&self) -> io::Result<()> {
-        for file in [&self.now, &self.differs] {
+        for file in [&self.now, &self.differs, &self.sum] {
             match fs::remove_file(file) {
                 Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
                 _ => {}

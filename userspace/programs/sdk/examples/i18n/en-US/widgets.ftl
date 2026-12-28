@@ -77,6 +77,7 @@ booking-guests = Guests
 sign-in-sign-in = Sign in
 booking-notes-name = Notes
 bookcase-folder = Folder
+aisle-address = Go to folder
 contents-open = Open recipe
 contents-soups = Soups
 recipe-minestrone = Minestrone

@@ -19,8 +19,8 @@ const NAME_MOST: usize = 200;
 const TOLD: usize = 60;
 
 /// The address of the page `page` of Settings, if it names one.
-pub(super) fn of_settings(page: SettingsPage) -> Option<Url> {
-    let name = match &page {
+pub(super) fn of_settings(page: &SettingsPage) -> Option<Url> {
+    let name = match page {
         SettingsPage::Permissions => "permissions",
         SettingsPage::Named(name) => name,
     };
@@ -99,7 +99,7 @@ mod tests {
     use crate::{Text, Url};
 
     fn settings(name: &'static str) -> Option<String> {
-        of_settings(name.into()).map(|url| url.as_str().to_owned())
+        of_settings(&name.into()).map(|url| url.as_str().to_owned())
     }
 
     fn manual(name: &str) -> Option<String> {
@@ -112,7 +112,7 @@ mod tests {
         assert_eq!(settings("apps/documents").as_deref(), Some("settings://apps/documents"));
         let app = "settings://apps/installed/org.example.water@2/general";
         assert_eq!(settings(&app["settings://".len()..]).as_deref(), Some(app));
-        let permissions = of_settings(SettingsPage::Permissions);
+        let permissions = of_settings(&SettingsPage::Permissions);
         assert_eq!(permissions.map(|url| url.host().to_owned()).as_deref(), Some("permissions"));
         assert_eq!(manual("service.toml(5)").as_deref(), Some("manual://5/service.toml"));
         assert_eq!(manual("useradd(8)").as_deref(), Some("manual://8/useradd"));
@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn a_name_made_at_run_time_is_held_to_the_same_rule() {
-        let made = |name: &str| of_settings(name.to_owned().into());
+        let made = |name: &str| of_settings(&name.to_owned().into());
         assert_eq!(
             made("storage").map(|url| url.as_str().to_owned()).as_deref(),
             Some("settings://storage")

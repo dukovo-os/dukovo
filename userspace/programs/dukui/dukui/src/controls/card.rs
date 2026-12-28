@@ -19,6 +19,9 @@
 //! when the person wants less transparency. `.picture(element)` puts a
 //! picture at the card's top, up to its edges; its content stands under it.
 //!
+//! With `.framed()` it lies flat on its page with a line in the accent color
+//! around it, as the one offer of a page that is read.
+//!
 //! A status page is for a whole page or pane, such as a folder with
 //! nothing in it, a search that found nothing or a lost connection: an
 //! icon, a heading, a description and its commands' buttons, centered in
@@ -77,6 +80,7 @@ pub struct Card<C> {
     picture: Option<Rc<Node>>,
     act: Option<Act>,
     over_scene: bool,
+    framed: bool,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: std::marker::PhantomData<fn() -> C>,
@@ -94,6 +98,7 @@ pub fn card<C>(content: impl IntoElement<C>) -> Card<C> {
         picture: None,
         act: None,
         over_scene: false,
+        framed: false,
         made: MadeAt::here(),
         _commands: std::marker::PhantomData,
     }
@@ -127,19 +132,32 @@ impl<C> Card<C> {
         self.over_scene = true;
         self
     }
+
+    /// Lies flat on its page, with a line in the accent color around it: for
+    /// what a page of text offers the person to do, such as the button that
+    /// does what the page explains. A page has one at the most, or it stands
+    /// out no more.
+    #[must_use]
+    pub fn framed(mut self) -> Card<C> {
+        self.framed = true;
+        self
+    }
 }
 
 impl<C> IntoElement<C> for Card<C> {
     fn into_element(self) -> Element<C> {
         let made = self.made;
-        let ground = if self.over_scene { Ground::Plate } else { Ground::Pane };
-        let corner = if self.over_scene { Corner::Window } else { Corner::Balloon };
+        let (ground, corner, elevation) = match (self.over_scene, self.framed) {
+            (true, _) => (Ground::Plate, Corner::Window, Elevation::Raised),
+            (false, true) => (Ground::Framed, Corner::Balloon, Elevation::Flat),
+            (false, false) => (Ground::Pane, Corner::Balloon, Elevation::Raised),
+        };
         let kind = PanelKind { act: self.act, ground };
         let children = [Some(self.content), self.picture];
         let children = children.into_iter().flatten().map(Element::from_rc).collect();
         Element::new(Kind::Widget(Rc::new(kind)), children, false)
             .made(made)
-            .shadow(Elevation::Raised)
+            .shadow(elevation)
             .clip(Outline::Rounded(corner))
     }
 }
@@ -271,6 +289,8 @@ enum Ground {
     None,
     /// The pane color: a card.
     Pane,
+    /// The same with a line in the accent color: a framed card.
+    Framed,
     /// The theme's plate: a card over a scene.
     Plate,
 }
@@ -323,14 +343,15 @@ impl Panel {
         let ground = cx.color(if cx.high_contrast() { Token::Background } else { Token::Pane });
         let ground = Color::mix(ground, cx.color(Token::Text), self.tint());
         painter.fill(&RoundedRect::new(bounds, radius), ground);
-        Panel::paint_pane_edge(cx, painter);
+        self.paint_pane_edge(cx, painter);
     }
 
-    fn paint_pane_edge(cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+    fn paint_pane_edge(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
         let (bounds, radius) = (cx.edges(), cx.token_size("corner.balloon"));
         let edge = RoundedRect::new(bounds.inset(0.5), radius);
         let line = if cx.high_contrast() { 2.0 } else { 1.0 };
-        painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(line));
+        let color = if self.kind.ground == Ground::Framed { Token::Accent } else { Token::Border };
+        painter.stroke(&edge, cx.color(color), &StrokeStyle::new(line));
     }
 
     fn paint_plate(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
@@ -397,15 +418,15 @@ impl AnyWidget for Panel {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         match self.kind.ground {
             Ground::None => {}
-            Ground::Pane => self.paint_pane(cx, painter),
+            Ground::Pane | Ground::Framed => self.paint_pane(cx, painter),
             Ground::Plate => self.paint_plate(cx, painter),
         }
         cx.paint_children(painter);
         // A picture goes up to the card's edges, and over the line there.
         match self.kind.ground {
-            Ground::Pane if self.pictured => Panel::paint_pane_edge(cx, painter),
+            Ground::Pane | Ground::Framed if self.pictured => self.paint_pane_edge(cx, painter),
             Ground::Plate if self.pictured => Panel::paint_plate_edge(cx, painter),
-            Ground::None | Ground::Pane | Ground::Plate => {}
+            Ground::None | Ground::Pane | Ground::Framed | Ground::Plate => {}
         }
     }
 

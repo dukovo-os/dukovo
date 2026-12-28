@@ -14,12 +14,10 @@
 //! A picture that says nothing new to a person, such as one that is there
 //! at another scale, is kept as the checksum of its pixels alone
 //! ([`Golden::check_sum_with`]): it catches as much, and the repository
-//! keeps a line in place of a file at each change ([`sums`]).
+//! keeps a line in place of a file at each change ([`crate::sums`]).
 //!
 //! The harness is for DukUI's tests and for apps' own: it needs the
 //! `testing` feature, which draws at the scalar SIMD level.
-
-mod sums;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -27,11 +25,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use vello_common::fearless_simd::Level;
 
-pub use self::sums::write_sum;
 use crate::kept::{ALL, KEEP, Kept, PICTURES, shown};
 use crate::picture::Differs;
 pub use crate::picture::{Picture, save};
 use crate::scene::Scene;
+use crate::sums;
+pub use crate::sums::write_sum;
 use crate::tiles::{CallingThread, Pixels, Renderer, TileWorkers};
 
 /// `count` threads taking tiles in turn.
@@ -260,6 +259,8 @@ impl Golden {
             sums::compared(&self.folder, file, name, &one).map(|said| {
                 forget(&kept);
                 write(&one, &kept.now);
+                std::fs::write(&kept.sum, file)
+                    .unwrap_or_else(|why| panic!("{}: {why}", kept.sum.display()));
                 format!("{said}\n  now      {}", shown(&kept.now).display())
             })
         };
@@ -500,10 +501,12 @@ mod tests {
         let now = folders.1.join("row@2x.png");
         assert!(run(false, 1, false).starts_with("row@2x: there is no checksum of it yet\n"));
         assert_eq!(Picture::read(&now).unwrap(), panel(1));
+        let sum = folders.1.join("row@2x.sum");
+        assert_eq!(fs::read_to_string(&sum).unwrap(), "row", "where its checksum goes");
 
         assert_eq!(run(true, 1, false), "");
         assert_eq!(run(false, 1, false), "");
-        assert!(!now.exists(), "it is as it was");
+        assert!(!now.exists() && !sum.exists(), "it is as it was");
         let said = run(false, 2, false);
         assert!(said.starts_with("row@2x: some of its 2 by 1 pixels are others\n"), "{said}");
         assert!(said.contains("DUKUI_PICTURES=all"), "{said}");

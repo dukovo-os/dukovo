@@ -97,6 +97,33 @@ fn only_settings_reads_and_writes_what_an_app_stores() {
 }
 
 #[test]
+fn only_settings_has_an_app_run_a_command_and_only_one_that_a_button_names_now() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let shared = Shared::empty();
+    let press = |page: &str, row: &str, command: &str| {
+        let [id, page, row, command] = [WATER, page, row, command].map(str::to_owned);
+        Pressed { id, page, row, command, serial: 31 }
+    };
+    let sign_in = press("general", "sign-in", "prefs.sign-in");
+    let why = super::press(&shared, &ours, root(), &sign_in).unwrap_err();
+    assert!(why.starts_with("only Settings"), "{why}");
+    drop(theirs);
+
+    let has = |pressed: &Pressed| has_button(&page(), pressed);
+    assert_eq!(has(&sign_in), Ok(()));
+    for (pressed, why) in [
+        (press("general", "sign-in", "prefs.sign-out"), "an update gave it another command"),
+        (press("general", "sign-out", "prefs.sign-in"), "an update took it away"),
+        (press("other", "sign-in", "prefs.sign-in"), "another page"),
+        (press("general", "bar", "prefs.sign-in"), "a setting is no button"),
+        (press("general", "bar", "prefs.bar"), "nor its command"),
+        (press("general", "look", ""), "a heading"),
+    ] {
+        assert!(has(&pressed).is_err(), "{why}");
+    }
+}
+
+#[test]
 fn a_change_is_for_a_setting_that_a_page_shows_and_a_value_that_it_takes() {
     let apps = Apps::new("rows");
     for (key, line) in [

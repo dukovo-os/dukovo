@@ -22,26 +22,35 @@ use help_pack::Pack;
 /// The pages of the system.
 const PAGES: &str = "/system/resources/help/pages.help";
 
-/// The window over the pages of `pack`, at the page `page`.
-fn app(pack: Rc<Pack>, page: Option<String>) -> App {
-    App::new("org.dukovo.help").window(move || {
-        Window::new(reader::Help::new(pack.clone(), page.as_deref()))
-            .size(960.0, 640.0)
-            .min_size(480.0, 360.0)
-    })
+/// The window over the pages of `pack`, at the page `page`, or one that says
+/// why there are none.
+fn app(pack: Result<Rc<Pack>, String>, page: Option<String>) -> App {
+    let app = App::new("org.dukovo.help");
+    match pack {
+        Ok(pack) => app.window(move || {
+            Window::new(reader::Help::new(pack.clone(), page.as_deref()))
+                .size(960.0, 640.0)
+                .min_size(480.0, 360.0)
+        }),
+        Err(why) => app.window(move || {
+            Window::new(reader::Unreadable { why: why.clone() })
+                .size(480.0, 360.0)
+                .min_size(320.0, 240.0)
+        }),
+    }
+}
+
+/// The pages in the file `path`, or why they cannot be read.
+fn pages(path: &Path) -> Result<Rc<Pack>, String> {
+    let bytes = std::fs::read(path).map_err(|why| why.to_string())?;
+    Pack::read(bytes).map(Rc::new).map_err(|why| why.to_string())
 }
 
 fn main() -> ExitCode {
-    let pack = std::fs::read(Path::new(PAGES))
-        .map_err(|why| why.to_string())
-        .and_then(|bytes| Pack::read(bytes).map_err(|why| why.to_string()));
-    let pack = match pack {
-        Ok(pack) => Rc::new(pack),
-        Err(why) => {
-            eprintln!("help: reading {PAGES}: {why}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let pack = pages(Path::new(PAGES));
+    if let Err(why) = &pack {
+        eprintln!("help: reading {PAGES}: {why}");
+    }
     let page = std::env::args().find_map(|word| word.strip_prefix("--page=").map(str::to_owned));
     match app(pack, page).launch() {
         Ok(()) => ExitCode::SUCCESS,

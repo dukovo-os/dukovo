@@ -961,6 +961,11 @@ In a screen session the key of an app that does not run starts the app
 (*A SCREEN SESSION*). The press waits for the app to propose the command
 again, for 30 seconds at the most, and is told to it then.
 
+A button on an app's page in *settings*(1) has the app run a command in the
+same way (*dukovo-global-shortcuts*(7), *A BUTTON IN SETTINGS*). *bundled*(8)
+asks windowd on the connection it has for permissions, and windowd says whether
+the person pressed it in that window of Settings just then.
+
 # PICTURES OF THE SCREEN
 
 windowd takes the pictures of the screen itself (ADR 1211). The person

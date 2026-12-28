@@ -7,6 +7,7 @@ use super::super::runs::tests::run_that_asks;
 use super::*;
 use crate::bundles::minisign::SecretKey;
 use crate::bundles::protocol::started_line;
+use crate::bundles::registry::Installed;
 
 const UID: u32 = 1000;
 const MEETING: &str = "org.lantern.meeting";
@@ -253,6 +254,39 @@ fn another_version_and_another_publisher_s_app_of_the_name_have_none_of_an_answe
 }
 
 #[test]
+fn a_window_server_hears_which_apps_are_of_a_later_maker_and_only_when_that_changes() {
+    let shared = Shared::empty();
+    let key = |n: u8| SecretKey::generate(&[n; 40]).unwrap().public();
+    let install = |uid: u32, n: u8| {
+        let (id, version, list) = (MEETING.into(), "1.0".into(), "ab".repeat(32));
+        let place = Place::User(uid);
+        let one = Installed { place, id, version, key: key(n), list, when: u64::from(n) };
+        shared.lock().record(one, None);
+        makers_changed(&shared, place);
+    };
+    let (mut ours, mut theirs) = (Server::of(&shared, UID), Server::of(&shared, UID + 1));
+    for server in [&mut ours, &mut theirs] {
+        server.link.tell_makers(&shared);
+        assert_eq!(server.hears(), [Told::Makers], "as the link opens");
+    }
+    install(UID, 1);
+    assert_eq!(ours.hears(), [], "the first maker");
+    install(UID + 1, 2);
+    let later = Told::Maker { id: MEETING.into(), maker: 1 };
+    assert_eq!(theirs.hears(), [later.clone(), Told::Makers]);
+    assert_eq!(ours.hears(), []);
+    makers_changed(&shared, Place::Everyone);
+    assert_eq!(theirs.hears(), [], "nothing changed");
+    // The ID goes to the other key for the first person too.
+    shared.lock().unbind(Place::User(UID), MEETING);
+    install(UID, 2);
+    assert_eq!(ours.hears(), [later, Told::Makers]);
+    shared.lock().unbind(Place::User(UID), MEETING);
+    install(UID, 1);
+    assert_eq!(ours.hears(), [Told::Makers], "the first came back");
+}
+
+#[test]
 fn an_app_in_the_making_keeps_no_answer_beyond_its_run() {
     let shared = Shared::empty();
     let id = "org.lantern.meeting.dev";
@@ -338,4 +372,87 @@ fn a_link_ends_with_a_line_that_is_none_of_its_own_and_what_holds_once_with_it()
     let (one_more, _) = UnixStream::pair().unwrap();
     assert!(link(&shared, UID, &one_more).is_err());
     assert!(link(&shared, UID + 1, &one_more).is_ok());
+}
+
+/// Says `ran` of each press that `server` is asked about, until its link
+/// ends, and gives what it was asked.
+fn answers(shared: &Shared, server: Server, ran: bool) -> Vec<Told> {
+    let Server { link, mut hears } = server;
+    let mut asked = Vec::new();
+    let mut line = String::new();
+    while hears.read_line(&mut line).is_ok_and(|read| read > 0) {
+        let told = Told::read(line.trim_end_matches('\n')).unwrap();
+        line.clear();
+        if let Told::Press { number, .. } = &told {
+            // One that was not asked changes nothing.
+            link.hear(shared, Ask::Ran { number: number + 1, ran: true });
+            link.hear(shared, Ask::Ran { number: *number, ran });
+        }
+        asked.push(told);
+    }
+    asked
+}
+
+fn pressed() -> Pressed {
+    Pressed {
+        id: "org.example.water".into(),
+        page: "general".into(),
+        row: "log".into(),
+        command: "log.open".into(),
+        serial: 31,
+    }
+}
+
+#[test]
+fn a_button_runs_its_command_only_where_a_window_server_of_the_person_saw_the_press() {
+    let shared = Shared::empty();
+    assert!(shared.links.press(UID, PROCESS, &pressed()).is_err(), "there is no desktop");
+    let end = |uid| {
+        let links: Vec<Arc<Link>> = locked(&shared.links.0).clone();
+        for link in links.iter().filter(|link| link.uid == uid) {
+            let _ = locked(&link.writer).shutdown(std::net::Shutdown::Both);
+        }
+        locked(&shared.links.0).retain(|link| link.uid != uid);
+    };
+    for (says, ran) in [([false, false], false), ([false, true], true)] {
+        let servers = says.map(|ran| (Server::of(&shared, UID), ran));
+        let mut other = Server::of(&shared, UID + 1);
+        std::thread::scope(|scope| {
+            let shared = &shared;
+            let asked =
+                servers.map(|(server, ran)| scope.spawn(move || answers(shared, server, ran)));
+            assert_eq!(shared.links.press(UID, PROCESS, &pressed()).is_ok(), ran);
+            end(UID);
+            for asked in asked {
+                let press = Told::Press {
+                    number: 1,
+                    process: PROCESS,
+                    serial: 31,
+                    id: pressed().id,
+                    command: pressed().command,
+                };
+                assert_eq!(asked.join().unwrap(), [press]);
+            }
+        });
+        assert_eq!(other.hears(), [], "another person's hears nothing");
+        end(UID + 1);
+    }
+}
+
+#[test]
+fn a_window_server_is_asked_about_a_few_presses_at_once_and_one_that_ends_says_no() {
+    let shared = Shared::empty();
+    let mut server = Server::of(&shared, UID);
+    let (says, said) = mpsc::channel();
+    let link = Arc::clone(&server.link);
+    let ask = |_| link.ask_press(PROCESS, &pressed(), &says);
+    let asked: Vec<Option<u64>> = (0..1000).map(ask).collect();
+    assert_eq!(asked.iter().flatten().count(), PRESSES_MAX);
+    assert_eq!(server.hears().len(), PRESSES_MAX);
+    drop(says);
+    // As its link ends, nobody waits for it any more.
+    locked(&link.presses).waits.clear();
+    let begun = Instant::now();
+    assert!(!any_yes(&said, Duration::from_secs(60)));
+    assert!(begun.elapsed() < Duration::from_secs(30));
 }

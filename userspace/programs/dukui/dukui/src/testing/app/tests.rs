@@ -15,6 +15,7 @@ use dukui_platform::CursorShape;
 use dukui_render::golden::{self, Golden};
 use dukui_render::kept::Kind;
 
+use super::super::pictures::Keeps;
 use super::*;
 use crate::access::{Action, Role};
 use crate::command::Route;
@@ -559,7 +560,13 @@ fn a_snapshot_matches_the_image_it_kept() {
     let mut app = TestApp::showing(Tally::default());
     app.set_scheme(Scheme::Light);
     let mut golden = Golden::new(&first, &second);
-    app.take(&mut golden, "tally", Variants::DEFAULT | Variants::SIZE_CLASSES, None);
+    app.take(
+        &mut golden,
+        "tally",
+        Variants::DEFAULT | Variants::SIZE_CLASSES,
+        None,
+        Keeps::Pictures,
+    );
     let message = panic_of(|| golden.finish());
     assert_eq!(
         names_of(&message),
@@ -572,14 +579,20 @@ fn a_snapshot_matches_the_image_it_kept() {
     assert_eq!(app.look.scheme, Scheme::Light, "the test's own look is back");
     assert_eq!(app.window(0).size(), (640, 480), "the test's own size is back");
     let mut again = Golden::new(&second, folder.join("third"));
-    app.take(&mut again, "tally", Variants::DEFAULT | Variants::SIZE_CLASSES, None);
+    app.take(
+        &mut again,
+        "tally",
+        Variants::DEFAULT | Variants::SIZE_CLASSES,
+        None,
+        Keeps::Pictures,
+    );
     again.finish();
     let add = app.find(Role::Button, "Add").id();
     let mut element = Golden::new(&first, &second);
-    app.take(&mut element, "add", Variants::DEFAULT, Some(add));
+    app.take(&mut element, "add", Variants::DEFAULT, Some(add), Keeps::Pictures);
     let _ = catch_unwind(AssertUnwindSafe(|| element.finish()));
     let mut kept = Golden::new(&second, folder.join("third"));
-    app.take(&mut kept, "add", Variants::DEFAULT, Some(add));
+    app.take(&mut kept, "add", Variants::DEFAULT, Some(add), Keeps::Pictures);
     kept.finish();
     let _ = std::fs::remove_dir_all(&folder);
 }
@@ -605,7 +618,13 @@ fn variants_taken_together_take_what_each_takes_alone() {
     }
     let mut app = TestApp::showing(Tally::default());
     let mut golden = Golden::new(&images, &kept);
-    app.take(&mut golden, "tally", Variants::SIZE_CLASSES | Variants::COLOR_FILTERS, None);
+    app.take(
+        &mut golden,
+        "tally",
+        Variants::SIZE_CLASSES | Variants::COLOR_FILTERS,
+        None,
+        Keeps::Pictures,
+    );
     let message = panic_of(|| golden.finish());
     let failed = ["tally-compact", "tally-regular", "tally-expanded"];
     assert_eq!(names_of(&message), failed, "{message}");

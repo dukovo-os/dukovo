@@ -3,13 +3,13 @@
     "group": "System",
     "id": "display",
     "title": "Display",
-    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens Your screens resolution size of everything scale turn rotate main screen arrange identify number Comfort Brightness Night light warm blue light evening tint Warmth"
+    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens Your screens resolution size of everything scale turn rotate main screen arrange identify number Comfort Brightness Night light warm blue light evening tint Warmer colors from Warmer colors begin Warmer colors end Warmth"
   },
   {
     "group": "System",
     "id": "notifications",
     "title": "Notifications",
-    "words": "banner alert bell quiet focus do not disturb quick settings tiles Do not disturb On a schedule While a window fills the screen Keep notifications Apps Quick settings"
+    "words": "banner alert bell quiet focus do not disturb quick settings tiles Do not disturb On a schedule While a window fills the screen Keep notifications Apps Quick settings Do not disturb, in the quick settings Night light Dark theme Accessibility"
   },
   {
     "group": "System",
@@ -21,7 +21,7 @@
     "group": "System",
     "id": "power",
     "title": "Power and lock",
-    "words": "sleep suspend screen off blank battery lid password Lock the screen Power mode What uses power... turn the screen off sleep lid power button battery"
+    "words": "sleep suspend screen off blank battery lid password Lock the screen Lock whenever it sleeps Power mode What uses power... turn the screen off sleep lid power button battery"
   },
   {
     "group": "System",
@@ -39,7 +39,7 @@
     "group": "Personalize",
     "id": "wallpaper",
     "title": "Wallpaper",
-    "words": "background picture desktop Picture Picture photo color image How it fits Fill the screen Show all of it Stretch Center Tile Follow the light and the dark theme monitor every screen Slide show Slide show change rotate folder"
+    "words": "background picture desktop Picture Picture photo color image How it fits Fill the screen Show all of it Stretch Center Tile Follow the light and the dark theme monitor every screen One picture across all screens Slide show Slide show change rotate folder Change the picture"
   },
   {
     "group": "Personalize",
@@ -57,7 +57,7 @@
     "group": "Personalize",
     "id": "taskbar",
     "title": "Taskbar",
-    "words": "panel dock bar bottom of the screen Place and look Screen edge Bottom Left Right Top Size Transparency Lock the taskbar Hide it until I need it Show it on Every screen The main screen On other screens That screen's windows Every screen's windows Buttons Titles Never, one button for each app While there is room Always Desktops button Once there are two desktops Always Never Previews Show the windows of an app when I rest on its button Size Small Medium Large Wait Show a window in its place when I rest on its preview Notification area Icons tray hide show network volume battery hidden arrow Clock Show the date Show seconds Battery Show how full it is"
+    "words": "panel dock bar bottom of the screen Place and look Screen edge Bottom Left Right Top Size Transparency Lock the taskbar Hide it until I need it Show it on Every screen The main screen On other screens That screen's windows Every screen's windows Buttons Titles Never, one button for each app While there is room Always Desktops button Once there are two desktops Always Never Previews Show the windows of an app when I rest on its button Size Size of previews Small Medium Large Wait Show a window in its place when I rest on its preview Notification area Icons tray hide show network volume battery hidden arrow Clock Show the date Show seconds Battery Show how full it is"
   },
   {
     "group": "Personalize",
@@ -69,7 +69,7 @@
     "group": "Personalize",
     "id": "layouts",
     "title": "Window layouts",
-    "words": "snap tile arrange windows alt tab switcher overview side by side Snapping Show the layouts at the top while I drag a window Show the layouts when I rest on the maximize button Offer my other windows for the free places Keep windows that lie side by side together Shake a window to minimize the others Switching windows Windows of This desktop Every desktop On Every screen The screen I am on Show minimized windows too Every window side by side Show minimized windows too Show their titles"
+    "words": "snap tile arrange windows alt tab switcher overview side by side Snapping Show the layouts at the top while I drag a window Show the layouts when I rest on the maximize button Offer my other windows for the free places Keep windows that lie side by side together Shake a window to minimize the others Switching windows Windows of This desktop Every desktop On Every screen The screen I am on Show minimized windows too Every window side by side Show minimized windows too, side by side Show minimized windows too Show their titles"
   },
   {
     "group": "Devices",
@@ -105,7 +105,7 @@
     "group": "Apps",
     "id": "atlas",
     "title": "Atlas",
-    "words": "file manager file explorer finder files folders nautilus dolphin Opening A new window shows start home this pc Folders from other programs In a new tab In a new window open links in a tab or a window Open things with Two presses One press single click double click Show the row of tabs with one tab too Ask before moving to the Trash recycle bin delete confirm tab bar Folders Start in Extra large icons Large icons Medium icons Small icons List Details Tiles Content Columns default view icons list details tiles columns Use one view for every folder Folders first Show endings of names Show hidden files file name extensions file types dot files Sizes of folders On this computer's drives Always Never Show small pictures On this computer's drives Always Never thumbnails preview photos icons network Boxes to tick on items With a touch screen Always Never item check boxes select Sizes count in 1,000s (MB) 1,024s (MiB) kilobytes megabytes gigabytes binary decimal Forget every folder's own view reset folders templates new file Sidebar and menus Sidebar and menus favorites quick access navigation pane right click context menu"
+    "words": "file manager file explorer finder files folders nautilus dolphin Opening A new window shows start home this pc Folders from other programs In a new tab In a new window open links in a tab or a window Open things with Two presses One press single click double click Show the row of tabs with one tab too Ask before moving to the Trash recycle bin delete confirm tab bar Folders Start in Extra large icons Large icons Medium icons Small icons List Details Tiles Content Columns default view icons list details tiles columns Use one view for every folder Folders first Show endings of names Show hidden files file name extensions file types dot files Sizes of folders On this computer's drives Always Never Show small pictures On this computer's drives Always Never thumbnails preview photos icons network Boxes to tick on items With a touch screen Always Never item check boxes select Sizes count in 1,000s (MB) 1,024s (MiB) kilobytes megabytes gigabytes binary decimal Forget every folder's own view reset folders templates new file Sidebar and menus Sidebar and menus favorites quick access navigation pane right click context menu New folders of Home join the sidebar Menu of"
   },
   {
     "group": "Apps",
@@ -123,7 +123,7 @@
     "group": "Apps",
     "id": "documents",
     "title": "Documents",
-    "words": "save autosave versions history backup draft paper letter a4 print Saving Documents save By themselves When I press Save Also when I go to another window Earlier versions Keep them Fewer as they get older No new ones Room, at the most Now Never saved Paper Size Letter A4 Paper size"
+    "words": "save autosave versions history backup draft paper letter a4 print Saving Documents save By themselves When I press Save Also when I go to another window Earlier versions Keep them Keep earlier versions Fewer as they get older No new ones Room, at the most Now Never saved Paper Size Paper size Letter A4 Paper size"
   },
   {
     "group": "Apps",
@@ -147,12 +147,12 @@
     "group": "Settings",
     "id": "date-and-time",
     "title": "Date and time",
-    "words": "clock calendar time zone 12 24 hour Time zone city country region Hours dates week first day format On the taskbar Show the date Show seconds"
+    "words": "clock calendar time zone 12 24 hour Time zone city country region Set the clock over the network Date and time by hand Set the clock Hours 12 hours, 9:41 PM 24 hours, 21:41 Dates The week starts on dates week first day format On the taskbar Show the date Show seconds"
   },
   {
     "group": "Settings",
     "id": "accessibility",
     "title": "Accessibility",
-    "words": "a11y vision hearing disability ease of access Seeing Bars and words Normal Larger Largest High contrast Less transparency Less motion More time to read messages that go away Arrow keys follow the order of mixed-direction text Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Screen reader Read the screen aloud Mark what is being read speech voice speak narrator Keys Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"
+    "words": "a11y vision hearing disability ease of access Seeing Bars and words Normal Larger Largest High contrast Less transparency Less motion More time to read messages that go away Arrow keys follow the order of mixed-direction text Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier The keyboard's place The text cursor Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Screen reader Read the screen aloud Mark what is being read speech voice speak narrator Keys Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"
   }
 ]

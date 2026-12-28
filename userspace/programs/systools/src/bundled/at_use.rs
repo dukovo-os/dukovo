@@ -33,8 +33,11 @@
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
+use launchers::adds::Pressed;
 use manifest::bundle::permissions::at_use::{self, Ask, Kind, Said as Answered, State, Told};
 use manifest::bundle::permissions::{self, Tier};
 
@@ -42,6 +45,7 @@ use super::runs::{self, Held};
 use super::{Shared, account, now, record, save_grants, write_whole};
 use crate::bundles::grants::{Grant, Said};
 use crate::bundles::protocol::Started;
+use crate::bundles::registry::Place;
 use crate::bundles::uses::{self, Uses};
 use crate::started_by::{self, Is};
 use crate::util;
@@ -60,6 +64,14 @@ const LINKS_MAX: usize = 64;
 /// person.
 const FOLLOWS_MAX: usize = runs::WATCHERS_MAX;
 
+/// How long a window server has to say whether the person pressed a button. It
+/// says so at once.
+const PRESS_WAIT: Duration = Duration::from_secs(3);
+
+/// The most presses that one window server is asked about at once. A person
+/// makes one at a time.
+const PRESSES_MAX: usize = 4;
+
 /// The window servers that follow their apps' permissions.
 #[derive(Default)]
 pub(super) struct Links(Mutex<Vec<Arc<Link>>>);
@@ -73,6 +85,20 @@ pub(super) struct Link {
     writer: Mutex<UnixStream>,
     /// The processes it wants to hear of.
     follows: Mutex<Vec<u64>>,
+    /// The presses it was asked about and has not answered.
+    presses: Mutex<Presses>,
+    /// The apps of a later maker that it was told of last, held while they are
+    /// looked up and said. Taken before the registry and before `writer`.
+    makers: Mutex<Option<Vec<(String, u32)>>>,
+}
+
+/// The presses that a window server was asked about, each with who waits for
+/// its answer.
+#[derive(Default)]
+struct Presses {
+    /// The number given last.
+    last: u64,
+    waits: Vec<(u64, Sender<bool>)>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -109,9 +135,57 @@ fn link(shared: &Shared, uid: u32, stream: &UnixStream) -> Result<Arc<Link>, Str
     if theirs >= LINKS_OF_ONE_MAX || links.len() >= LINKS_MAX {
         return Err("too many window servers follow permissions".into());
     }
-    let link = Arc::new(Link { uid, writer: Mutex::new(writer), follows: Mutex::default() });
+    let writer = Mutex::new(writer);
+    let (follows, presses, makers) = (Mutex::default(), Mutex::default(), Mutex::default());
+    let link = Arc::new(Link { uid, writer, follows, presses, makers });
     links.push(Arc::clone(&link));
     Ok(link)
+}
+
+impl Links {
+    /// Has the window server in which the person pressed `pressed`, in a window
+    /// of the process `settings` of `uid`'s, tell the app of it or have it
+    /// started. Only the one whose window that is says yes, and it says so once
+    /// for each press.
+    ///
+    /// # Errors
+    ///
+    /// Why the app runs nothing, for the person.
+    pub(super) fn press(&self, uid: u32, settings: u64, pressed: &Pressed) -> Result<(), String> {
+        let links: Vec<Arc<Link>> =
+            locked(&self.0).iter().filter(|link| link.uid == uid).cloned().collect();
+        if links.is_empty() {
+            return Err("no desktop says what you pressed".into());
+        }
+        let (says, said) = mpsc::channel();
+        let asked: Vec<(&Arc<Link>, u64)> = links
+            .iter()
+            .filter_map(|link| Some((link, link.ask_press(settings, pressed, &says)?)))
+            .collect();
+        drop(says);
+        let ran = any_yes(&said, PRESS_WAIT);
+        for (link, number) in asked {
+            locked(&link.presses).waits.retain(|(waits, _)| *waits != number);
+        }
+        if ran {
+            Ok(())
+        } else {
+            Err("the desktop saw no press of yours for it: press it again".into())
+        }
+    }
+}
+
+/// Whether one of those that answer on `said` says yes within `wait`. It ends
+/// as the last of them did, or is gone.
+fn any_yes(said: &Receiver<bool>, wait: Duration) -> bool {
+    let until = Instant::now() + wait;
+    loop {
+        match said.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(_) => return false,
+        }
+    }
 }
 
 /// Where `kind` stands for the run `held` of `uid`'s.
@@ -140,6 +214,16 @@ pub(super) fn changed(shared: &Shared, uid: u32, id: Option<&str>) {
         for process in follows {
             link.tell(shared, process, id);
         }
+    }
+}
+
+/// Tells the window servers of whom a change in `place` reaches which of
+/// their apps are of a later maker of their ID.
+pub(super) fn makers_changed(shared: &Shared, place: Place) {
+    let reaches = |link: &&Arc<Link>| place == Place::Everyone || place == Place::User(link.uid);
+    let links: Vec<Arc<Link>> = locked(&shared.links.0).iter().filter(reaches).cloned().collect();
+    for link in links {
+        link.tell_makers(shared);
     }
 }
 
@@ -186,6 +270,7 @@ impl Link {
     /// it ends, or says what is none of its lines. `said` came with the line
     /// that opened the link.
     pub(super) fn run(self: &Arc<Link>, shared: &Shared, stream: UnixStream, said: Vec<u8>) {
+        self.tell_makers(shared);
         let mut lines = BufReader::new(io::Cursor::new(said).chain(runs::Waits(stream)));
         loop {
             let mut line = Vec::new();
@@ -200,6 +285,7 @@ impl Link {
             self.hear(shared, ask);
         }
         locked(&shared.links.0).retain(|other| !Arc::ptr_eq(other, self));
+        locked(&self.presses).waits.clear();
         let _ = locked(&self.writer).shutdown(std::net::Shutdown::Both);
         // Nobody would say that the session locks any more.
         end_once(shared, self.uid);
@@ -224,7 +310,40 @@ impl Link {
                 }
             }
             Ask::Locked => end_once(shared, self.uid),
+            Ask::Ran { number, ran } => {
+                let waits = &mut locked(&self.presses).waits;
+                if let Some(at) = waits.iter().position(|(waits, _)| *waits == number) {
+                    // One that waits no more hears nothing.
+                    let _ = waits.remove(at).1.send(ran);
+                }
+            }
         }
+    }
+
+    /// Asks the server about `pressed` in a window of the process `process`,
+    /// which `says` is to have the answer of. Returns the question's number, or
+    /// none if it cannot be asked.
+    fn ask_press(&self, process: u64, pressed: &Pressed, says: &Sender<bool>) -> Option<u64> {
+        let number = {
+            let mut presses = locked(&self.presses);
+            if presses.waits.len() >= PRESSES_MAX {
+                return None;
+            }
+            presses.last += 1;
+            let number = presses.last;
+            presses.waits.push((number, says.clone()));
+            number
+        };
+        let (id, command) = (pressed.id.clone(), pressed.command.clone());
+        let press = Told::Press { number, process, serial: pressed.serial, id, command };
+        let writer = locked(&self.writer);
+        if runs::send(&writer, press.line().as_bytes(), &[]).is_err() {
+            // Part of a line may have gone, so nothing more can be said.
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+            locked(&self.presses).waits.retain(|(waits, _)| *waits != number);
+            return None;
+        }
+        Some(number)
     }
 
     /// Has the server hear of `process` from now on. Those that ended make
@@ -243,6 +362,29 @@ impl Link {
             }
         }
         locked(&self.follows).push(process);
+    }
+
+    /// Says which apps are of a later maker of their ID, unless the server has
+    /// heard just that. Two that come at once say it one after the other, each
+    /// as it is then.
+    fn tell_makers(&self, shared: &Shared) {
+        let mut told = locked(&self.makers);
+        let later: Vec<(String, u32)> = {
+            let registry = shared.lock();
+            let later = registry.later_makers(self.uid).into_iter();
+            later.map(|(id, maker)| (id.to_owned(), maker)).collect()
+        };
+        if told.as_ref() == Some(&later) {
+            return;
+        }
+        let apps = later.iter().map(|(id, maker)| Told::Maker { id: id.clone(), maker: *maker });
+        let lines: String = apps.chain([Told::Makers]).map(|told| told.line()).collect();
+        let writer = locked(&self.writer);
+        if runs::send(&writer, lines.as_bytes(), &[]).is_err() {
+            // Part of a line may have gone, so nothing more can be said.
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+        }
+        *told = Some(later);
     }
 
     /// Says which app `process` is, if it is one.

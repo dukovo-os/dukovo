@@ -58,6 +58,9 @@ pub(crate) enum Asks {
     Unlock { page: String, by: By, waits: Waits<UnlockedPage, NotAdministered> },
     /// Which plans are done, or were in the last minutes.
     Work { waits: Waits<Vec<AdministratorsWork>, NotAdministered> },
+    /// The serial of what the person did last, which the window that sends it
+    /// fills in.
+    Press { serial: u32, waits: Waits<u32, ()> },
 }
 
 /// What led to a plan.
@@ -93,6 +96,7 @@ impl Asks {
             Asks::Plan { waits, .. } => waits.is_awaited(),
             Asks::Unlock { waits, .. } => waits.is_awaited(),
             Asks::Work { waits } => waits.is_awaited(),
+            Asks::Press { waits, .. } => waits.is_awaited(),
         }
     }
 
@@ -130,6 +134,7 @@ impl Asks {
                 }
             }
             Asks::Work { waits } => waits.answer(crate::administrator::work),
+            Asks::Press { serial, waits } => waits.answer(|_| Ok(serial)),
         }
     }
 }
@@ -165,7 +170,9 @@ impl Runtime {
         if self.plays() {
             return;
         }
-        let is_plan = |ask: &mut Asks| matches!(ask, Asks::Plan { .. } | Asks::Unlock { .. });
+        let is_plan = |ask: &mut Asks| {
+            matches!(ask, Asks::Plan { .. } | Asks::Unlock { .. } | Asks::Press { .. })
+        };
         self.plans_asked.extend(asks.extract_if(.., is_plan));
         self.puts(asks);
     }
@@ -180,7 +187,8 @@ impl Runtime {
         let mut asks = std::mem::take(&mut self.plans_asked);
         for ask in &mut asks {
             if let Asks::Plan { by: By::Person(led), .. }
-            | Asks::Unlock { by: By::Person(led), .. } = ask
+            | Asks::Unlock { by: By::Person(led), .. }
+            | Asks::Press { serial: led, .. } = ask
             {
                 *led = serial;
             }
@@ -196,6 +204,7 @@ impl Runtime {
                 match ask {
                     // It asks nobody anything.
                     Asks::Work { waits } => waits.answer(|_| Ok(self.work_for_test.clone())),
+                    ask @ Asks::Press { .. } => ask.done(),
                     ask => waiting.push(ask),
                 }
             }

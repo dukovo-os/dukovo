@@ -250,6 +250,12 @@ fn with_developed(
         let theirs = declared(&one.app, manifest, false);
         all.extend(theirs.map(|l| Launcher { developed: Some(from.clone()), ..l }));
     }
+    let registry = shared.lock();
+    for launcher in &mut all {
+        let bundle = launcher.id.split_once('/').map_or(&*launcher.id, |(bundle, _)| bundle);
+        launcher.maker = registry.maker_for(uid, bundle);
+    }
+    drop(registry);
     all.sort_by(|a, b| a.id.cmp(&b.id));
     all
 }
@@ -295,6 +301,7 @@ fn declared(
         update_waits,
         everyones: app.place == Place::Everyone,
         publisher: publisher.clone(),
+        maker: 0,
         version: app.version.clone(),
         developed: None,
     })

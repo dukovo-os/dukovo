@@ -1221,7 +1221,10 @@ fn install_in(
     // trust said each binding to another key moves to this one. What the
     // old publisher's feed withdrew is not said of the new one's versions.
     let rebound = match trust {
-        Trust::NewKey { .. } => registry.rebind(place, &id, &checked.key, when),
+        Trust::NewKey { old, .. } => {
+            registry.same_maker(&id, &old, &checked.key);
+            registry.rebind(place, &id, &checked.key, when)
+        }
         Trust::Takes { .. } => {
             registry.forget_feed_withdrawals(place, &id);
             registry.rebind(place, &id, &checked.key, when)
@@ -2692,7 +2695,7 @@ fn installed_manifest(
 /// What people call the app `id` that the account `uid` runs, its own
 /// before everyone's, for root's programs that read the registry.
 pub(crate) fn app_name(uid: u32, id: &str) -> Option<String> {
-    let mut texts: [String; 11] = Default::default();
+    let mut texts: [String; 12] = Default::default();
     for (text, name) in texts.iter_mut().zip(registry::FILES) {
         *text = read_state(name).ok()?;
     }
@@ -6307,6 +6310,9 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
         Ok(Request::SetSetting { id, model, key, value }) => {
             adds::set(shared, &connection.stream, asker, (&id, &model, &key, &value))
         }
+        Ok(Request::PressButton(pressed)) => {
+            adds::press(shared, &connection.stream, asker, &pressed)
+        }
         Ok(Request::DeveloperKey { key }) => {
             let mut registry = shared.lock();
             let done = format!("kept your developer key {}", key.encoded());
@@ -6535,7 +6541,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         .mode(0o700)
         .create(registry::STATE)
         .map_err(|e| util::failed(&registry::STATE, e))?;
-    let mut texts: [String; 11] = Default::default();
+    let mut texts: [String; 12] = Default::default();
     for (text, name) in texts.iter_mut().zip(registry::FILES) {
         *text = read_state(name).map_err(|e| util::failed(&state(name), e))?;
     }

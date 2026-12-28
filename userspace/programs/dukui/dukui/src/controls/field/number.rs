@@ -472,6 +472,7 @@ impl LineKind<String> {
             unit: None,
             suggestions: None,
             tab_completes: false,
+            lens_at_end: false,
             pattern: None,
         }
     }

@@ -340,6 +340,7 @@ impl Script {
             before: file(&format!("{variant}-before.png"), &was),
             now: file(&format!("{variant}-now.png"), &is),
             differs: Some(file(&format!("{variant}-differs.png"), &is)),
+            sum: None,
             change: Change::Differs(Differs { places: vec![place], sizes: None, percent: 0.4 }),
         };
         self.compares(number, vec![one("high-contrast-100-ltr"), one("light-100-ltr")]);

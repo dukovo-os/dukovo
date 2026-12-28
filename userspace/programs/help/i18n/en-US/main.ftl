@@ -23,3 +23,10 @@ help-answers = Things you may want to do
 help-no-back = There is no page to go back to.
 help-no-forward = There is no page to go on to.
 help-no-page = There is no page called { $name }.
+help-start-more = Or ask in your own words in the field above. Every page is on this computer, also without a network.
+help-pages = { $count ->
+    [one] 1 page
+   *[other] { $count } pages
+}
+help-unreadable = Help's pages cannot be read
+help-unreadable-more = { $why }. They come with the system: install the newest update, or start the version before, which the boot menu offers. The terminal shows the pages of commands: man backup.

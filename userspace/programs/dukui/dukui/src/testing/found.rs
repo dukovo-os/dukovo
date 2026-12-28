@@ -342,6 +342,18 @@ impl TestApp {
         !search_in(self.tree(), scope, Search { role, name: Match::Whole(name) }).is_empty()
     }
 
+    /// The names of every element of `role` in the window, in the reading
+    /// order, as a person reads them: for a test that holds all of them to a
+    /// rule, such as that a search finds each. An element with no name gives
+    /// an empty one.
+    pub fn names(&mut self, role: Role) -> Vec<String> {
+        self.show();
+        let scope = Scope { node: self.window_node(), itself: true, named: "in the window" };
+        let tree = self.tree();
+        let found = search_in(tree, scope, Search { role, name: Match::Containing("") });
+        found.iter().filter_map(|id| Some(as_read(&tree.node(*id)?.name))).collect()
+    }
+
     /// The one element of `role` named `name`, whose `find`, `expect` and
     /// the rest search only inside it.
     ///

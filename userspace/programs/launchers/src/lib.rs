@@ -45,6 +45,7 @@ use std::path::Path;
 use manifest::bundle::launchers::{
     ID_MAX, KEYWORD_MAX, KEYWORDS_MAX, NAME_MAX, SUMMARY_MAX, TASKS_MAX, check_launcher_id,
 };
+use manifest::bundle::{id_said, said_of};
 
 /// What stands behind the name of an app that runs from its developer's
 /// folder.
@@ -112,6 +113,9 @@ pub struct Launcher {
     /// Who publishes its bundle, for "App details"; empty for the
     /// system's.
     pub publisher: String,
+    /// The number of its maker among those that the bundle's ID had on this
+    /// computer, from 0 ([`Launcher::said_id`]).
+    pub maker: u32,
     /// Its bundle's version; empty for the system's.
     pub version: String,
     /// Where its developer runs it from, for one that is not installed
@@ -127,6 +131,38 @@ pub struct Developed {
     /// The hash of the list of its files, which another build changes: the
     /// app's icon may be another then, under the same version and name.
     pub build: String,
+}
+
+impl Launcher {
+    /// The name by which the settings keep what the person said of it, such as
+    /// that it starts at sign-in: its ID, and for the app of a later maker that
+    /// maker's number in it ([`said_of`], ADR 1291).
+    #[must_use]
+    pub fn said_id(&self) -> String {
+        match self.id.split_once('/') {
+            Some((bundle, launcher)) => format!("{}/{launcher}", said_of(bundle, self.maker)),
+            None => self.id.clone(),
+        }
+    }
+
+    /// The name by which what the person said of its bundle is kept, if it is
+    /// a bundle's.
+    #[must_use]
+    pub fn said_bundle(&self) -> Option<String> {
+        let (bundle, _) = self.id.split_once('/').filter(|(its, _)| *its != own::OWN)?;
+        Some(said_of(bundle, self.maker))
+    }
+}
+
+/// The launcher ID in `said`, a name of [`Launcher::said_id`]. That another
+/// maker's app has the ID now it does not tell: compare the name with that of
+/// the launcher for what an app may.
+#[must_use]
+pub fn id_in(said: &str) -> String {
+    match said.split_once('/') {
+        Some((bundle, launcher)) => format!("{}/{launcher}", id_said(bundle)),
+        None => said.to_owned(),
+    }
 }
 
 /// Whether the launcher ID `id` is of an app that runs from its developer's
@@ -214,6 +250,9 @@ pub fn write(launchers: &[Launcher]) -> Vec<u8> {
         ];
         out += &fields.join("\t");
         out.push('\n');
+        if l.maker != 0 {
+            out += &format!("maker\t{}\n", l.maker);
+        }
         if let Some(Developed { folder, build }) = &l.developed {
             // A path cut short would name another folder. The line without
             // one still says that the app is being developed.
@@ -287,6 +326,12 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Option<Vec<Launcher>>> {
                 }
                 launchers.push(launcher(rest)?);
             }
+            ["maker", number] => {
+                let last = launchers.last_mut().filter(|l| l.maker == 0);
+                let last = last.ok_or_else(|| bad("a maker no launcher takes"))?;
+                let number = number.parse().ok().filter(|number| *number != 0);
+                last.maker = number.ok_or_else(|| bad("a maker that is no later one"))?;
+            }
             ["folder", folder, build] => {
                 let last = launchers.last_mut().filter(|l| l.developed.is_none());
                 let last = last.ok_or_else(|| bad("a folder no launcher takes"))?;
@@ -345,6 +390,7 @@ fn launcher(fields: &[&str]) -> io::Result<Launcher> {
         update_waits: either(update, "update", "current")?,
         everyones: either(whose, "everyone", "me")?,
         publisher: text(publisher, PUBLISHER_MAX)?,
+        maker: 0,
         version: text(version, VERSION_MAX)?,
         developed: None,
     })
@@ -353,6 +399,36 @@ fn launcher(fields: &[&str]) -> io::Result<Launcher> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_said_of_an_app_goes_by_its_id_and_its_later_maker() {
+        let of = |id: &str, maker| Launcher { id: id.into(), maker, ..Launcher::default() };
+        let names = |l: &Launcher| {
+            assert_eq!(id_in(&l.said_id()), l.id);
+            (l.said_id(), l.said_bundle())
+        };
+        let chat = |bundle: &str| (format!("{bundle}/main"), Some(bundle.to_owned()));
+        assert_eq!(names(&of("org.example.chat/main", 0)), chat("org.example.chat"));
+        assert_eq!(names(&of("org.example.chat/main", 1)), chat("org.example.chat~2"));
+        assert_eq!(names(&of("org.example.node@22/main", 2)), chat("org.example.node@22~3"));
+        for alone in ["terminal", "own/build"] {
+            assert_eq!(names(&of(alone, 0)), (alone.to_owned(), None));
+        }
+    }
+
+    #[test]
+    fn a_later_maker_is_said_once_and_the_first_not_at_all() {
+        let later = Launcher { maker: 3, ..mosaic() };
+        let said = write(&[later.clone(), mosaic()]);
+        assert_eq!(read(&mut &*said).unwrap().unwrap(), [later, mosaic()]);
+        let text = String::from_utf8(said).unwrap();
+        assert_eq!(text.matches("maker\t").count(), 1);
+        for wrong in ["maker\t0\n", "maker\tx\n", "maker\t3\nmaker\t4\n"] {
+            let wrong = text.replace("maker\t3\n", wrong);
+            assert!(read(&mut wrong.as_bytes()).is_err(), "{wrong}");
+        }
+        assert!(read(&mut "maker\t3\nend\n".as_bytes()).is_err());
+    }
 
     fn mosaic() -> Launcher {
         Launcher {
@@ -367,6 +443,7 @@ mod tests {
             update_waits: true,
             everyones: false,
             publisher: "Dukovo catalog".into(),
+            maker: 0,
             version: "1.0.0".into(),
             developed: None,
         }

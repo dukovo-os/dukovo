@@ -16,6 +16,9 @@
 //! button that is the header of something that shows and hides says which
 //! by `.expanded(open)`.
 //!
+//! `.ball()` is a round button of glass with its command's icon: Back and
+//! Forward in the head of a window (`ball`).
+//!
 //! A command marked `destructive`, or `.destructive()`, has a red border on
 //! a soft red ground. `.hold(..)` runs the command only after a press that
 //! long (`hold`).
@@ -70,6 +73,7 @@ const PROMINENT_WORDS: f32 = 15.5;
 /// words on it at 4.5:1 in every scheme.
 const HELD_STRENGTH: f32 = 0.45;
 
+mod ball;
 mod hold;
 mod work;
 
@@ -83,6 +87,7 @@ pub struct Button<C, G> {
     emphasis: Emphasis,
     flat: bool,
     icon_only: bool,
+    ball: bool,
     badge: Option<u32>,
     badge_label: Option<Text>,
     expanded: Option<bool>,
@@ -104,6 +109,7 @@ pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
         emphasis: Emphasis::Plain,
         flat: false,
         icon_only: false,
+        ball: false,
         badge: None,
         badge_label: None,
         expanded: None,
@@ -152,6 +158,17 @@ impl<C, G: Commands> Button<C, G> {
     #[must_use]
     pub fn icon_only(mut self) -> Button<C, G> {
         self.icon_only = true;
+        self
+    }
+
+    /// A round button of glass that shows its command's icon alone, for Back
+    /// and Forward in the head of a window, before the
+    /// [`address_bar`](crate::address_bar). It takes no words, no badge and
+    /// no content.
+    #[must_use]
+    pub fn ball(mut self) -> Button<C, G> {
+        self.icon_only = true;
+        self.ball = true;
         self
     }
 
@@ -262,6 +279,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
             emphasis: self.emphasis,
             flat: self.flat,
             icon_only: self.icon_only,
+            ball: self.ball,
             badge: self.badge.filter(|count| *count > 0),
             badge_label: self.badge_label,
             expanded: self.expanded,
@@ -269,13 +287,15 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
             work: self.work,
             stop: self.stop,
         };
+        let is_ball = self.ball;
         let children = self.content.into_iter().map(Element::from_rc).collect();
         // The element offers the command that stops, so the window knows
         // whether it can run.
         let stops = kind.stops().cloned();
         let mut element = Element::new(Kind::Widget(Rc::new(kind)), children, false).made(made);
         element.wrapped_mut().offers.extend(stops);
-        element
+        // The ring around a ball is round, which the ball draws.
+        if is_ball { element.own_focus_ring() } else { element }
     }
 }
 
@@ -287,6 +307,7 @@ pub(crate) struct ButtonKind {
     emphasis: Emphasis,
     flat: bool,
     icon_only: bool,
+    ball: bool,
     /// The count its badge shows, which is never 0.
     badge: Option<u32>,
     badge_label: Option<Text>,
@@ -547,11 +568,12 @@ impl AnyWidget for ButtonWidget {
         let (label, available, reason) =
             (self.label.clone(), self.shown.available, self.shown.reason.clone());
         let changed = !same_act(&kind.act, &self.kind.act)
-            || (kind.emphasis, kind.flat, kind.icon_only, kind.badge, &kind.badge_label)
+            || (kind.emphasis, kind.flat, kind.icon_only, kind.ball, kind.badge, &kind.badge_label)
                 != (
                     self.kind.emphasis,
                     self.kind.flat,
                     self.kind.icon_only,
+                    self.kind.ball,
                     self.kind.badge,
                     &self.kind.badge_label,
                 );
@@ -624,6 +646,12 @@ impl AnyWidget for ButtonWidget {
             cx.place(0, Point::new(start + lead, top), content);
             return size;
         }
+        if self.kind.ball {
+            self.text = None;
+            let side = height + ball::WIDER;
+            self.icon_side = ball::ICON * side / ball::SIDE;
+            return room.fit(Size::new(side, side));
+        }
         if self.kind.icon_only {
             self.text = None;
             self.icon_side = cx.icon_size();
@@ -643,6 +671,12 @@ impl AnyWidget for ButtonWidget {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
+        if self.kind.ball {
+            let icon = self.kind.act.command.attributes().menu_icon();
+            let icon = icon.map(|icon| (icon, in_the_middle(bounds, self.icon_side)));
+            ball::paint(cx, painter, bounds, self.shown.available.then(|| self.face()), icon);
+            return;
+        }
         let dim = if self.shown.available { 1.0 } else { 0.6 };
         painter.opacity(dim, |painter| {
             let face = self.face();

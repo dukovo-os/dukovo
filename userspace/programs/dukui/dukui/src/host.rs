@@ -48,6 +48,7 @@ mod effects;
 mod emoji;
 pub(crate) mod first;
 mod first_click;
+mod from_settings;
 mod guard;
 #[cfg(test)]
 mod guard_list_tests;
@@ -283,6 +284,9 @@ pub(crate) struct AppHost<P: Platform> {
     waiting: Vec<(Vec<PublicId>, Waiting)>,
     /// The service AI clients use the app through.
     service: service::Service,
+    /// The commands from the app's page in Settings that wait for who takes
+    /// them.
+    wanted: Vec<from_settings::Wanted>,
     /// Who is told of the app's first frame, until it is drawn.
     first: Option<first::First>,
     /// The inspector, while it is open.

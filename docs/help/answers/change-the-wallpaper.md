@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 topic: desktop
 do-it: settings://wallpaper
+icon: image-x-generic
 says: Choose another picture for the desktop.
+asks: background picture photo desktop screen image
 
 # Change the wallpaper
 

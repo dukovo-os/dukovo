@@ -907,7 +907,6 @@ installed-version = Version { $version }
 installed-of = { $name } { $version }
 installed-by-since = { $maker } · installed { $day }
 installed-since = Installed { $day }
-installed-open-app = Open
 # What an app adds to the system, on its page. The person has a say in each.
 installed-also = Also
 installed-notices-banner = With a banner
@@ -923,7 +922,7 @@ installed-settings = Its own settings
 installed-no-settings = This app has no settings here. It may have some in its own window.
 installed-fixed = Its settings cannot be changed here now. Open the app, or open Settings from the desktop.
 installed-unread = What the app says of itself could not be read: { $why }
-installed-not-started = The app did not start: { $why }
+installed-not-run = The app does not do it: { $why }
 found-of-app = { $what } - { $app }
 
 ## Startup apps

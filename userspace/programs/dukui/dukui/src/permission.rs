@@ -447,7 +447,7 @@ impl Runtime {
             PermissionCall::Settings(page) => {
                 #[cfg(feature = "testing")]
                 self.permissions.opened.push(page.clone());
-                match pages::of_settings(page.clone()) {
+                match pages::of_settings(&page) {
                     Some(address) => self.open_for_control(address),
                     None => log::bug(format_args!("Settings has no page {page:?}: none opens")),
                 }

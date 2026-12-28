@@ -77,6 +77,7 @@ impl Component for Buttons {
                         button(ButtonsCommand::Press),
                         button(ButtonsCommand::Save).primary(),
                         button(ButtonsCommand::Home).icon_only(),
+                        button(ButtonsCommand::Save).ball(),
                         button(ButtonsCommand::Inbox).badge(3),
                     ],
                     unavailable(wrap![

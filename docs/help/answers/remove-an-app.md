@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 topic: apps
 do-it: settings://installed-apps
+icon: software-store
 says: See the apps that are installed, and uninstall one.
+asks: uninstall delete program application rid
 
 # Remove an app
 

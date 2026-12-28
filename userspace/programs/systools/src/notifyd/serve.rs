@@ -458,7 +458,10 @@ impl Notifyd {
             match Answer::read(&mut line.as_slice()) {
                 Ok(Some(Answer::Run(run))) => {
                     // An app's lines (ADR 0387) are one app.
-                    let id = run.id.split_once('@').map_or(run.id.as_str(), |(id, _)| id).into();
+                    let id = run.id.split_once('@').map_or(run.id.as_str(), |(id, _)| id);
+                    // What the person said of an app of another maker with its
+                    // ID is not said of it (ADR 1291).
+                    let id = manifest::bundle::said_of(id, run.maker);
                     return self.named(i, Some(App { id, may_be_critical: run.critical }), clock);
                 }
                 Ok(Some(Answer::Error(_))) => naming.left = naming.left.saturating_sub(1),

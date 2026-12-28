@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 topic: files
 do-it: settings://storage
+icon: drive-harddisk
 says: See how full each drive is.
+asks: full space storage clean delete large low
 
 # Free room on a drive
 

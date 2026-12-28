@@ -732,7 +732,7 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # Help's windows (userspace/programs/help), and its commands, which the
 # derive writes.
 [[annotations]]
-path = ["userspace/programs/help/tests/golden/*.png", "userspace/programs/help/commands/help.toml"]
+path = ["userspace/programs/help/tests/golden/*.png", "userspace/programs/help/tests/golden/*.sums", "userspace/programs/help/commands/help.toml"]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

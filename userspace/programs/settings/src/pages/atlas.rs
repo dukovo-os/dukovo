@@ -108,7 +108,9 @@ fn rows() -> Vec<Row> {
         heading(t!("atlas-lists")),
         own("lists", lists::KEYS, lists::Lists::new)
             .words(t!("atlas-lists"))
-            .words(t!("lists-words")),
+            .words(t!("lists-words"))
+            .words(t!("sidebar-join"))
+            .words(t!("menu-of")),
     ]);
     rows
 }

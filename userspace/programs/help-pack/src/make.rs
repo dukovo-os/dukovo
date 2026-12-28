@@ -10,16 +10,20 @@
 //! ```text
 //! topic: files
 //! do-it: settings://storage
+//! icon: drive-harddisk
 //! says: See what fills the disk.
+//! asks: full space clean
 //!
 //! # Free room on the disk
 //! ```
+//!
+//! `asks` has words that people ask with and the answer does not say.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use crate::{DoIt, Index, Kind, MAGIC, Page, Topic, scd, words};
+use crate::{DoIt, Index, Kind, MAGIC, Page, Topic, html, scd, words};
 
 /// Where the pages lie.
 pub struct Sources<'a> {
@@ -29,11 +33,13 @@ pub struct Sources<'a> {
     pub man: &'a Path,
     /// The answers, `ID.md`.
     pub answers: &'a Path,
+    /// The man pages of the programs that are not the system's own, as
+    /// mandoc(1) writes them in HTML: `NAME.SECTION.html`.
+    pub programs: Option<&'a Path>,
 }
 
 /// The chapters of the handbook that have a topic of their own.
 const TOPICS: &[(Topic, &[&str])] = &[
-    (Topic::Start, &["introduction"]),
     (Topic::Desktop, &["desktop", "help", "screens", "input", "sound", "laptops", "text-editor"]),
     (Topic::Files, &["files", "your-files", "edit-a-system-file", "settings-files"]),
     (
@@ -71,18 +77,36 @@ pub fn pack(from: &Sources<'_>) -> io::Result<Vec<u8>> {
         let title = title(&text).ok_or_else(|| no(name, "has no title"))?;
         made.add(name, &title, "", Kind::Chapter, topic, None, &text)?;
     }
+    let mut manuals = BTreeMap::new();
     for file in files(from.man, "scd")? {
-        let stem = file.file_stem().and_then(|stem| stem.to_str());
-        let Some((name, section)) = stem.and_then(|stem| stem.rsplit_once('.')) else {
-            continue;
-        };
-        let id = format!("{name}({section})");
-        let body = scd::markdown(&read(&file)?);
-        let summary = summary_of(&body);
-        let text = format!("# {name}({section})\n\n{body}");
-        made.add(&id, &id, &summary, Kind::Manual, Topic::Commands, None, &text)?;
+        manual(&mut manuals, &file, scd::markdown(&read(&file)?))?;
+    }
+    for file in from.programs.map(|folder| files(folder, "html")).transpose()?.unwrap_or_default() {
+        manual(&mut manuals, &file, html::markdown(&read(&file)?))?;
+    }
+    for (id, body) in manuals.values() {
+        let text = format!("# {id}\n\n{body}");
+        made.add(id, id, &summary_of(body), Kind::Manual, Topic::Commands, None, &text)?;
     }
     made.finish()
+}
+
+/// Adds the page in `file`, whose Markdown is `body`, to `manuals`, which
+/// are in the order of their names, in capitals or not.
+fn manual(
+    manuals: &mut BTreeMap<(String, String), (String, String)>,
+    file: &Path,
+    body: String,
+) -> io::Result<()> {
+    let stem = file.file_stem().and_then(|stem| stem.to_str());
+    let Some((name, section)) = stem.and_then(|stem| stem.rsplit_once('.')) else {
+        return Err(no(&file.display().to_string(), "has no section in its name"));
+    };
+    let id = format!("{name}({section})");
+    if manuals.insert((id.to_lowercase(), id.clone()), (id.clone(), body)).is_some() {
+        return Err(no(&id, "is the name of two pages"));
+    }
+    Ok(())
 }
 
 fn answer(made: &mut Made, file: &Path) -> io::Result<()> {
@@ -97,10 +121,19 @@ fn answer(made: &mut Made, file: &Path) -> io::Result<()> {
     let topic = said("topic")
         .and_then(|topic| serde_json::from_value::<Topic>(serde_json::Value::String(topic)).ok());
     let topic = topic.ok_or_else(|| no(id, "names no topic"))?;
-    let do_it = said("do-it").map(|link| DoIt { link, says: said("says").unwrap_or_default() });
+    let do_it = said("do-it").map(|link| {
+        let [icon, says] =
+            ["icon", "says"].map(|key| said(key).ok_or_else(|| no(id, "lacks a line")));
+        Ok::<_, io::Error>(DoIt { link, icon: icon?, says: says? })
+    });
     let title = title(&body).ok_or_else(|| no(id, "has no title"))?;
-    made.add(id, &title, "", Kind::Answer, topic, do_it, &body)
+    made.add(id, &title, "", Kind::Answer, topic, do_it.transpose()?, &body)?;
+    made.also(&said("asks").unwrap_or_default());
+    Ok(())
 }
+
+/// How much a word of an answer's `asks` says about it.
+const ASKED: u16 = 60;
 
 #[derive(Default)]
 struct Made {
@@ -141,6 +174,9 @@ impl Made {
         for (word, count) in body {
             *weights.entry(word).or_default() += count;
         }
+        for word in words(do_it.as_ref().map_or("", |do_it| &do_it.says)) {
+            *weights.entry(word).or_default() += 8;
+        }
         for word in words(summary) {
             *weights.entry(word).or_default() += 12;
         }
@@ -166,6 +202,20 @@ impl Made {
             len: text.len(),
         });
         Ok(())
+    }
+
+    /// Has the last page found by the words `asks` too, as if they stood in
+    /// its title.
+    fn also(&mut self, asks: &str) {
+        let Some(number) = self.index.pages.len().checked_sub(1) else { return };
+        let number = u32::try_from(number).unwrap_or(u32::MAX);
+        for word in words(asks) {
+            let pages = self.index.words.entry(word).or_default();
+            match pages.iter_mut().find(|(page, _)| *page == number) {
+                Some((_, weight)) => *weight = (*weight).max(ASKED),
+                None => pages.push((number, ASKED)),
+            }
+        }
     }
 
     fn finish(self) -> io::Result<Vec<u8>> {
@@ -209,7 +259,9 @@ fn plain(line: &str) -> String {
 /// What the NAME section says after the name.
 fn summary_of(body: &str) -> String {
     let of_name = body.split("## NAME").nth(1).and_then(|rest| rest.trim().split("\n\n").next());
-    let said = of_name.and_then(|name| name.split_once(" - ")).map(|(_, said)| said);
+    let said = of_name
+        .and_then(|name| name.split_once(" - ").or_else(|| name.split_once(" \u{2014} ")))
+        .map(|(_, said)| said);
     plain(said.unwrap_or_default())
         .replace('\\', "")
         .split_whitespace()

@@ -13,8 +13,8 @@ use manifest::bundle::settings::value::{SettingValue, shown};
 use manifest::bundle::settings::{SettingsPage, SettingsRow};
 
 use super::{
-    At, Facts, Installed, InstalledCommand, Place, Typing, app_id, called, launcher_of, pages_of,
-    title_of,
+    At, ButtonOf, Facts, Installed, InstalledCommand, Place, Typing, app_id, called, launcher_of,
+    pages_of, title_of,
 };
 use crate::look::{Face, Ground, press};
 use crate::pages::power::heading;
@@ -196,13 +196,16 @@ impl Installed {
             (SettingsRow::Heading { title, .. }, _) => {
                 return heading(Text::data(&title.0), false);
             }
-            (SettingsRow::Button { label, detail, .. }, _) => {
+            (SettingsRow::Button { id, label, detail, command }, _) => {
                 let words = Text::data(&label.0);
-                let open = button(InstalledCommand::Start)
+                let [page, row] = [&page.id, id].map(|id| id.0.clone());
+                let (command, label) = (command.0.clone(), label.0.clone());
+                let its = ButtonOf { page, row, command, label };
+                let press = button(InstalledCommand::Press(its))
                     .content(text(words.clone()).single_line())
                     .accessible_name(words)
                     .id(name());
-                return with_detail(None, detail.as_ref().map(|d| &*d.0), row![open]);
+                return with_detail(None, detail.as_ref().map(|d| &*d.0), row![press]);
             }
             (SettingsRow::Switch { label, detail, .. }, Some(SettingValue::Switch(on))) => {
                 let control = toggle(on, move |on| set(SettingValue::Switch(on))).switch();

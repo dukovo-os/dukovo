@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 topic: network
 do-it: settings://shared-folders
+icon: folder-publicshare
 says: Share a folder, and see all that you share.
+asks: windows network computer other smb public sharing
 
 # Share a folder
 

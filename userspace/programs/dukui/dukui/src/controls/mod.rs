@@ -104,7 +104,7 @@ pub use bars::{
     CommandBar, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, command_bar_of, info_bar,
     status_bar_of,
 };
-pub use breadcrumb::{Crumb, breadcrumb};
+pub use breadcrumb::{Crumb, address_bar, breadcrumb};
 pub use button::{Button, button};
 pub use calendar::{Calendar, Week, calendar, week};
 pub use canvas::{

@@ -140,6 +140,8 @@ struct App {
     critical: bool,
     /// It may reach the network ([`reaches_network`]).
     network: bool,
+    /// The number of its maker ([`Registry::maker_for`]).
+    maker: u32,
     /// Its name, as a question about it shows it.
     name: String,
     /// What its manifest lets it ask for while it runs (ADR 1270).
@@ -400,6 +402,8 @@ fn follow(
     (uid, id, how): (u32, &str, Started),
     stream: &UnixStream,
 ) -> Result<Run, String> {
+    // The window server knows of whom the app is before it can ask for a key.
+    at_use::makers_changed(shared, Place::User(uid));
     // Before any lock, as reading a person's folder may take long.
     let developed = develop::again(shared, uid, id, Files::Read)?;
     // The locks in the order that stopping a version takes them.
@@ -438,6 +442,7 @@ fn follow(
         version: installed.version.clone(),
         critical: manifest.permissions.get("notifications.critical").is_some(),
         network: reaches_network(&manifest, &said),
+        maker: registry.maker_for(uid, id),
         name: shown_name(&manifest),
         at_use: Kind::ALL
             .into_iter()
@@ -703,6 +708,7 @@ fn answer<'scope>(
 /// The caller holds no lock of the registry's.
 pub(super) fn changed(shared: &Shared, place: Place) {
     menus::changed(shared, place);
+    at_use::makers_changed(shared, place);
     let told: Vec<Arc<Account>> = shared
         .accounts()
         .iter()
@@ -871,8 +877,8 @@ fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
     let run = watchers.iter().filter(|w| w.uid == uid).find_map(|w| {
         let app = w.app.as_ref().filter(|app| app.process == Some(process))?;
         let (id, version) = (w.id.clone(), app.version.clone());
-        let App { key, how, critical, network, .. } = *app;
-        Some(RunOf { id, key, how, version, critical, network })
+        let App { key, how, critical, network, maker, .. } = *app;
+        Some(RunOf { id, key, how, version, critical, network, maker })
     });
     run.ok_or_else(|| format!("process {process} is no app that authd started"))
 }
@@ -991,6 +997,7 @@ pub(super) mod tests {
             network: false,
             name: "Meeting".into(),
             at_use: at_use.to_vec(),
+            maker: 0,
             here: Vec::new(),
             handed,
         };

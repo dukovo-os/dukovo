@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 topic: accessibility
 do-it: settings://display
+icon: font-x-generic
 says: Set how large things are on each screen.
+asks: bigger size zoom scale small read see font letters scaling
 
 # Make text and icons larger
 

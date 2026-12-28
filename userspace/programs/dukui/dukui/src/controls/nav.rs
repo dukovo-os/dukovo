@@ -39,7 +39,12 @@
 //! have: high rows with larger icons and room around them, on the ground
 //! of a pane, and the page shown on a plate with the same ember line.
 //! `.beside(page)` makes such a window of a pane and the page it shows
-//! (`pages`).
+//! (`pages`). `.beside_filling(page)` does the same for a page that scrolls
+//! itself, with the pane that the system's tools have: rows between the
+//! two sizes, on the ground of a pane with groups.
+//!
+//! In any pane, `.count(..)` puts a number at the end of a row, and
+//! `.apart()` leaves room over it, where rows of another kind begin.
 //!
 //! When a row reads or draws wrong, compare the nodes of the accessibility
 //! tree with the tests of this module; when a row is not where the keys
@@ -60,6 +65,7 @@ use dukui_render::stroke::{Cap, Join, StrokeStyle};
 use dukui_text::{Laid, TextStyle, Weight};
 use dukui_tokens::Token;
 
+use super::badge;
 use super::canvas::{CanvasCx, Drawn};
 use super::look::{LookState, Shown, Touch, at_start, from_start, paint_icon, same_act};
 use crate::access::{self, Action, Role, State};
@@ -119,6 +125,20 @@ const LARGE_AROUND: f64 = 1.5;
 const LARGE_ICON: f64 = 20.0;
 const LARGE_GAP: f64 = 9.0;
 
+/// In the pane of a tool: the room between its edge and its rows, and a
+/// row's height with the room above and below its plate. Its icon has the
+/// size of any icon beside words, as far from the edge and from the name as
+/// a large one.
+const TOOL_PADDING: Size = Size::new(8.0, 10.0);
+const TOOL_ROW: f64 = 30.0;
+const TOOL_AROUND: f64 = 1.0;
+
+/// Room over a row that `.apart()` sets off.
+const APART: f64 = 9.0;
+
+/// Room between a name and the count behind it.
+const COUNT_GAP: f64 = 8.0;
+
 /// The width of the line at the start of the row shown, and its color,
 /// which is that of the active window's line on the taskbar.
 const EMBER_WIDTH: f64 = 3.0;
@@ -145,20 +165,32 @@ pub struct NavItem<V> {
     drawn: Option<Drawn>,
     /// What is shown lies deeper than its own page.
     deeper: bool,
+    /// Room is left over it.
+    apart: bool,
+    /// The number at its end, and what the reader says for it.
+    count: Option<(u32, Text)>,
+}
+
+impl<V> NavItem<V> {
+    fn new(icon: Option<&'static str>, label: Text, value: Option<V>) -> NavItem<V> {
+        NavItem {
+            icon,
+            label,
+            value,
+            group: false,
+            children: Vec::new(),
+            drawn: None,
+            deeper: false,
+            apart: false,
+            count: None,
+        }
+    }
 }
 
 /// Makes a row of a navigation pane that shows the icon `icon` of the system's set and `label`, and
 /// is chosen when the pane's value is `value`.
 pub fn nav_item<V>(icon: &'static str, label: impl Into<Text>, value: V) -> NavItem<V> {
-    NavItem {
-        icon: Some(icon),
-        label: label.into(),
-        value: Some(value),
-        group: false,
-        children: Vec::new(),
-        drawn: None,
-        deeper: false,
-    }
+    NavItem::new(Some(icon), label.into(), Some(value))
 }
 
 /// Makes a header named `title` over the rows `items`, which are indented under it.
@@ -166,15 +198,7 @@ pub fn nav_section<V>(
     title: impl Into<Text>,
     items: impl IntoIterator<Item = NavItem<V>>,
 ) -> NavItem<V> {
-    NavItem {
-        icon: None,
-        label: title.into(),
-        value: None,
-        group: false,
-        children: items.into_iter().collect(),
-        drawn: None,
-        deeper: false,
-    }
+    NavItem::new(None, title.into(), None).children(items)
 }
 
 /// A group named `title` with the icon `icon`, whose rows `items` stand
@@ -184,15 +208,7 @@ pub fn nav_group<V>(
     title: impl Into<Text>,
     items: impl IntoIterator<Item = NavItem<V>>,
 ) -> NavItem<V> {
-    NavItem {
-        icon: Some(icon),
-        label: title.into(),
-        value: None,
-        group: true,
-        children: items.into_iter().collect(),
-        drawn: None,
-        deeper: false,
-    }
+    NavItem { group: true, ..NavItem::new(Some(icon), title.into(), None) }.children(items)
 }
 
 impl<V> NavItem<V> {
@@ -226,16 +242,34 @@ impl<V> NavItem<V> {
         self.deeper = is_deeper;
         self
     }
+
+    /// Shows `count` at the end of the row, such as how many pages there are
+    /// or how many messages are new, and has the screen reader say `words`
+    /// for it: "254 pages".
+    #[must_use]
+    pub fn count(mut self, count: u32, words: impl Into<Text>) -> NavItem<V> {
+        self.count = Some((count, words.into()));
+        self
+    }
+
+    /// Leaves room over the row, where rows of another kind begin that need
+    /// no title.
+    #[must_use]
+    pub fn apart(mut self) -> NavItem<V> {
+        self.apart = true;
+        self
+    }
 }
 
 /// A navigation pane, as [`nav_pane`] and [`nav_pane_within`] make it.
 pub struct NavPane<C> {
-    pane: Element<C>,
     /// The command made for the value shown.
     gate: Act,
     metas: Rc<Vec<Meta>>,
-    /// The page beside it.
-    page: Option<Element<C>>,
+    /// The height of the pane in a scroll, which its parent does not say.
+    within: Option<f64>,
+    /// The page beside it, and whether the page fills its room itself.
+    page: Option<(Element<C>, bool)>,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -269,16 +303,96 @@ impl<C> NavPane<C> {
     /// ```
     #[must_use]
     pub fn beside(mut self, page: impl IntoElement<C>) -> NavPane<C> {
-        self.page = Some(page.into_element());
+        self.page = Some((page.into_element(), false));
         self
+    }
+
+    /// Makes the window of a tool: like [`NavPane::beside`], but `page` gets
+    /// all the room beside the pane, up to its edges, and scrolls itself. So
+    /// a long text ([`rich_text`](crate::rich_text)), a list or a table
+    /// takes `.height(Length::Fill)` and lays out only what is in view, and
+    /// a bar over it stays where it is. Its room is at its top and its start,
+    /// so that the scroll bar stands at the window's edge. A page that is a
+    /// few controls is a `scroll` with its own padding.
+    ///
+    /// The pane has the rows of the system's tools, a little lower than those
+    /// of `beside`.
+    ///
+    /// ```
+    /// use dukui::SetsValue;
+    /// use dukui::prelude::*;
+    /// use dukui::rich::RichText;
+    ///
+    /// fn reader<C>(open: usize, show: fn(usize) -> C, text: &RichText) -> Element<C>
+    /// where
+    ///     C: Commands + SetsValue<usize>,
+    /// {
+    ///     let rows = [
+    ///         nav_item("go-home", Text::verbatim("Start"), 0),
+    ///         nav_item("utilities-terminal", Text::verbatim("Commands"), 1)
+    ///             .apart()
+    ///             .count(254, Text::verbatim("254 pages")),
+    ///     ];
+    ///     let page = rich_text(text)
+    ///         .height(Length::Fill)
+    ///         .padding(Inset::page().end(0.0).bottom(0.0));
+    ///     nav_pane(&open, show, rows).beside_filling(page).into_element()
+    /// }
+    /// ```
+    #[must_use]
+    pub fn beside_filling(mut self, page: impl IntoElement<C>) -> NavPane<C> {
+        self.page = Some((page.into_element(), true));
+        self
+    }
+
+    /// The pane alone, which is a tool's or not.
+    fn pane(&self, of_tool: bool) -> Element<C> {
+        let metas = &self.metas;
+        let tree = metas.iter().any(|meta| meta.opens);
+        let grouped = metas.iter().any(|meta| meta.group);
+        let looks = Looks { grouped, of_tool };
+        let expansion = Rc::new(Expansion::default());
+        // Rows are keyed, so the keyboard stays with its row when rows appear
+        // or go above it. Rows of one name are told apart by their order.
+        let mut namesakes: HashMap<String, usize> = HashMap::new();
+        let rows: Vec<Element<C>> = metas
+            .iter()
+            .map(|meta| {
+                let kind = RowKind {
+                    meta: meta.clone(),
+                    group: meta.parent.map(|at| metas[at].label.clone()).filter(|_| grouped),
+                    tree,
+                    looks,
+                    gate: self.gate.clone(),
+                    expansion: Rc::clone(&expansion),
+                };
+                let namesake = namesakes.entry(meta.key.clone()).or_default();
+                *namesake += 1;
+                Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+                    .key((meta.key.clone(), *namesake))
+            })
+            .collect();
+        let pane = PaneKind {
+            tree,
+            grouped,
+            within: self.within,
+            gate: self.gate.clone(),
+            metas: Rc::clone(metas),
+            expansion,
+        };
+        let list = Element::new(Kind::Widget(Rc::new(pane)), rows, false);
+        let region = RegionKind { looks, within: self.within };
+        Element::new(Kind::Widget(Rc::new(region)), vec![list], false)
     }
 }
 
 impl<C> IntoElement<C> for NavPane<C> {
-    fn into_element(self) -> Element<C> {
-        let shown = match self.page {
-            None => self.pane,
-            Some(page) => pages::window(self.pane, self.gate, &self.metas, page),
+    fn into_element(mut self) -> Element<C> {
+        let page = self.page.take();
+        let pane = self.pane(page.as_ref().is_some_and(|(_, fills)| *fills));
+        let shown = match page {
+            None => pane,
+            Some((page, fills)) => pages::window(pane, self.gate, &self.metas, page, fills),
         };
         shown.made(self.made)
     }
@@ -363,7 +477,6 @@ where
         ));
     }
     let tree = metas.iter().any(|meta| meta.opens);
-    let grouped = metas.iter().any(|meta| meta.group);
     // A tree's row is counted among its siblings, as a reader says "2 of
     // 3" at its level; a flat pane's among every row that can be chosen.
     let group_of = |meta: &Meta| if tree { meta.parent } else { None };
@@ -380,34 +493,7 @@ where
             meta.position = (*place, counts.get(&group).copied().unwrap_or(*place));
         }
     }
-    let expansion = Rc::new(Expansion::default());
-    // Rows are keyed, so the keyboard stays with its row when rows appear
-    // or go above it. Rows of one name are told apart by their order.
-    let mut namesakes: HashMap<String, usize> = HashMap::new();
-    let rows: Vec<Element<C>> = metas
-        .iter()
-        .map(|meta| {
-            let kind = RowKind {
-                meta: meta.clone(),
-                group: meta.parent.map(|at| metas[at].label.clone()).filter(|_| grouped),
-                tree,
-                grouped,
-                gate: gate.clone(),
-                expansion: Rc::clone(&expansion),
-            };
-            let namesake = namesakes.entry(meta.key.clone()).or_default();
-            *namesake += 1;
-            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
-                .key((meta.key.clone(), *namesake))
-        })
-        .collect();
-    let metas = Rc::new(metas);
-    let pane =
-        PaneKind { tree, grouped, within, gate: gate.clone(), metas: Rc::clone(&metas), expansion };
-    let list = Element::new(Kind::Widget(Rc::new(pane)), rows, false);
-    let region = RegionKind { grouped, within };
-    let pane = Element::new(Kind::Widget(Rc::new(region)), vec![list], false);
-    NavPane { pane, gate, metas, page: None, made: MadeAt::here() }
+    NavPane { gate, metas: Rc::new(metas), within, page: None, made: MadeAt::here() }
 }
 
 /// Adds `item` and the rows inside it to `out`, in the order they show,
@@ -439,6 +525,8 @@ fn flatten<V: PartialEq>(
         act: item.value.as_ref().map(act_of),
         selected: item.value.as_ref().is_some_and(|own| own == current),
         deeper: item.deeper,
+        apart: item.apart,
+        count: item.count,
         opens: !item.children.is_empty() && (item.value.is_some() || item.group),
         group: item.group,
         holds_shown: false,
@@ -466,6 +554,10 @@ struct Meta {
     selected: bool,
     /// Choosing it goes somewhere though it is marked.
     deeper: bool,
+    /// Room is left over it.
+    apart: bool,
+    /// The number at its end, and what the reader says for it.
+    count: Option<(u32, Text)>,
     /// The row has rows inside it that the person opens and closes.
     opens: bool,
     /// It is a group's heading.
@@ -512,10 +604,43 @@ impl Expansion {
     }
 }
 
+/// What a pane is, which its rows look by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Looks {
+    /// It has groups.
+    grouped: bool,
+    /// It is the pane of a tool.
+    of_tool: bool,
+}
+
+/// How large the rows of a pane without groups are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Rows {
+    /// As high as a line of words.
+    #[default]
+    Line,
+    /// Those of a tool.
+    Tool,
+    /// Those of a window's few pages.
+    Large,
+}
+
+impl Looks {
+    /// The rows at the size `size` of controls.
+    fn rows(self, size: ControlSize) -> Rows {
+        match size {
+            _ if self.grouped => Rows::Line,
+            ControlSize::Large | ControlSize::Scene => Rows::Large,
+            _ if self.of_tool => Rows::Tool,
+            _ => Rows::Line,
+        }
+    }
+}
+
 /// The landmark around a pane: its ground, and the line along its end.
 #[derive(Clone, Copy)]
 struct RegionKind {
-    grouped: bool,
+    looks: Looks,
     within: Option<f64>,
 }
 
@@ -525,38 +650,32 @@ impl ElementKind for RegionKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(RegionWidget { kind: *self, large: false })
+        Box::new(RegionWidget { kind: *self, rows: Rows::default() })
     }
 }
 
 struct RegionWidget {
     kind: RegionKind,
-    /// Its rows are large.
-    large: bool,
-}
-
-/// Whether the rows of a pane that has groups or not, at `size`, are the
-/// large ones.
-fn is_large(grouped: bool, size: ControlSize) -> bool {
-    !grouped && matches!(size, ControlSize::Large | ControlSize::Scene)
+    rows: Rows,
 }
 
 impl AnyWidget for RegionWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<RegionKind>() else { return };
-        if (kind.grouped, kind.within) != (self.kind.grouped, self.kind.within) {
+        if (kind.looks, kind.within) != (self.kind.looks, self.kind.within) {
             self.kind = *kind;
             cx.relayout();
         }
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        self.large = is_large(self.kind.grouped, cx.control_size());
-        let padding = match self.kind.grouped {
-            true => GROUPED_PADDING,
-            false if self.large => LARGE_PADDING,
-            false => PADDING,
+        self.rows = self.kind.looks.rows(cx.control_size());
+        let padding = match self.rows {
+            _ if self.kind.looks.grouped => GROUPED_PADDING,
+            Rows::Line => PADDING,
+            Rows::Tool => TOOL_PADDING,
+            Rows::Large => LARGE_PADDING,
         };
         let inside = Constraints {
             min: Size::new(0.0, 0.0),
@@ -582,10 +701,10 @@ impl AnyWidget for RegionWidget {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        if self.kind.grouped {
+        if self.kind.looks.grouped || self.rows == Rows::Tool {
             paint_ground(cx, painter, bounds);
         } else {
-            let ground = if self.large { Token::Pane } else { Token::Background };
+            let ground = if self.rows == Rows::Large { Token::Pane } else { Token::Background };
             painter.fill(&bounds, cx.color(ground));
         }
         let left = from_start(bounds, cx.direction(), bounds.width() - 1.0, 1.0);
@@ -758,6 +877,8 @@ impl AnyWidget for PaneWidget {
                 if self.kind.metas[at].parent.is_none() && down > 0.0 {
                     down += GROUP_GAP;
                 }
+            } else if self.kind.metas[at].apart && down > 0.0 {
+                down += APART;
             } else if self.kind.metas[at].act.is_none() && down > 0.0 {
                 down += SECTION_GAP;
             }
@@ -858,7 +979,7 @@ impl PaneWidget {
     }
 }
 
-/// Draws the ground of a pane with groups: the blue of the window's frame
+/// Draws the ground of a pane with groups and of a tool's: the blue of the window's frame
 /// that falls off toward the page, in the dark scheme.
 fn paint_ground(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
     if cx.scheme() != Scheme::Dark {
@@ -951,8 +1072,7 @@ struct RowKind {
     group: Option<Text>,
     /// The pane has rows to open, so every row leaves room for a chevron.
     tree: bool,
-    /// The pane has groups.
-    grouped: bool,
+    looks: Looks,
     gate: Act,
     expansion: Rc<Expansion>,
 }
@@ -975,10 +1095,12 @@ struct RowWidget {
     text: Option<Arc<Laid>>,
     /// The row's icon, if the set has it.
     icon: Option<&'static str>,
+    /// The name it asked for where the set lacks it, which the log has told.
+    icon_missed: Option<&'static str>,
     /// How large the icon is drawn.
     icon_side: f64,
-    /// It is one of the large rows of a pane of pages.
-    large: bool,
+    rows: Rows,
+    count: Option<Arc<Laid>>,
 }
 
 impl RowWidget {
@@ -990,8 +1112,10 @@ impl RowWidget {
             touch: Touch::default(),
             text: None,
             icon: None,
+            icon_missed: None,
             icon_side: 0.0,
-            large: false,
+            rows: Rows::default(),
+            count: None,
         };
         widget.read(env);
         widget
@@ -1001,7 +1125,17 @@ impl RowWidget {
         self.words = env.text(&self.kind.meta.label);
         self.shown = Shown::of(env, &self.kind.gate);
         let icon = self.kind.meta.icon.filter(|_| !self.is_bare());
-        self.icon = icon.filter(|name| env.icons.get(name).is_some());
+        let found = icon.filter(|name| env.icons.get(name).is_some());
+        if let Some(name) = icon.filter(|_| found.is_none() && self.icon_missed != icon) {
+            // `icon(..)` panics for such a name, and a row does not: a folder's
+            // icon may come from what the person's files are.
+            log::debug(format_args!(
+                "the navigation row {:?} has no icon: the set has none named {name:?}",
+                self.words
+            ));
+        }
+        self.icon_missed = icon.filter(|_| found.is_none());
+        self.icon = found;
     }
 
     fn is_header(&self) -> bool {
@@ -1010,12 +1144,17 @@ impl RowWidget {
 
     /// Whether it stands beside the groups, in a pane that has any.
     fn is_heading(&self) -> bool {
-        self.kind.grouped && self.kind.meta.parent.is_none()
+        self.kind.looks.grouped && self.kind.meta.parent.is_none()
     }
 
     /// Whether it is the row shown, in a pane that has the ember line there.
     fn is_marked(&self) -> bool {
-        self.kind.meta.selected && (self.kind.grouped || self.large)
+        self.kind.meta.selected && self.is_roomy()
+    }
+
+    /// Whether the row has more height than a line of words.
+    fn is_roomy(&self) -> bool {
+        self.kind.looks.grouped || self.rows != Rows::Line
     }
 
     /// Whether the row is closed.
@@ -1032,11 +1171,11 @@ impl RowWidget {
         if self.is_heading() {
             return GROUPED_GAP - 1.0;
         }
-        if self.kind.grouped {
+        if self.kind.looks.grouped {
             return ON_LINE + GROUPED_INSET + INDENT * (self.kind.meta.depth - 1) as f64;
         }
         let chevron = if self.kind.tree { CHEVRON } else { 0.0 };
-        let inset = if self.large { GROUPED_INSET } else { INSET };
+        let inset = if self.rows == Rows::Line { INSET } else { GROUPED_INSET };
         inset + INDENT * self.kind.meta.depth as f64 + chevron
     }
 }
@@ -1048,6 +1187,8 @@ impl AnyWidget for RowWidget {
         let (words, icon) = (self.words.clone(), self.icon);
         let (selected, available) = (self.kind.meta.selected, self.shown.available);
         let (tree, position) = (self.kind.tree, self.kind.meta.position);
+        let recounted = kind.meta.count != self.kind.meta.count;
+        let relooked = kind.looks != self.kind.looks;
         let acted = match (&kind.meta.act, &self.kind.meta.act) {
             (Some(new), Some(old)) => !same_act(new, old),
             (None, None) => false,
@@ -1060,8 +1201,9 @@ impl AnyWidget for RowWidget {
         self.read(cx.env);
         // The row shown has its name in another weight in a pane with groups
         // and in one of large rows.
-        let weighed = selected != self.kind.meta.selected && (self.kind.grouped || self.large);
-        if words != self.words || icon != self.icon || tree != self.kind.tree || weighed {
+        let weighed = selected != self.kind.meta.selected && self.is_roomy();
+        let reshaped = icon != self.icon || tree != self.kind.tree || relooked;
+        if words != self.words || recounted || reshaped || weighed {
             cx.relayout();
             cx.accessibility_changed();
         } else if selected != self.kind.meta.selected || available != self.shown.available {
@@ -1073,22 +1215,33 @@ impl AnyWidget for RowWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        self.large = is_large(self.kind.grouped, cx.control_size());
-        self.icon_side = match self.kind.grouped {
-            true => cx.icon_size() + 2.0,
-            false if self.large => LARGE_ICON,
-            false => cx.icon_size(),
+        self.rows = self.kind.looks.rows(cx.control_size());
+        self.icon_side = match self.rows {
+            _ if self.kind.looks.grouped => cx.icon_size() + 2.0,
+            Rows::Large => LARGE_ICON,
+            Rows::Line | Rows::Tool => cx.icon_size(),
         };
         let side = if self.shows_icon() { self.icon_side } else { 0.0 };
         let mut height = cx.token_size("control-size.row").max(side);
-        if self.kind.grouped {
+        if self.kind.looks.grouped {
             height = height.max(GROUPED_ROW);
-        } else if self.large && !self.is_header() {
-            height = height.max(LARGE_ROW);
+        } else if !self.is_header() {
+            height = height.max(match self.rows {
+                Rows::Line => 0.0,
+                Rows::Tool => TOOL_ROW,
+                Rows::Large => LARGE_ROW,
+            });
         }
         let icon = if self.shows_icon() { self.icon_side + self.icon_gap() } else { 0.0 };
         let start = self.indent() + icon;
-        let end = if self.kind.meta.group { ARROW + 2.0 * INSET } else { INSET };
+        self.count = self.kind.meta.count.as_ref().map(|(count, _)| {
+            cx.line(&cx.env().text(&badge::words(*count)), &TextStyle::caption(), None)
+        });
+        let count = self
+            .count
+            .as_ref()
+            .map_or(0.0, |laid| COUNT_GAP + laid.size().width + self.count_end() - INSET);
+        let end = count + if self.kind.meta.group { ARROW + 2.0 * INSET } else { INSET };
         let available = room.max.width.is_finite().then(|| (room.max.width - start - end).max(0.0));
         let marked = self.is_marked();
         let style = if self.is_heading() {
@@ -1100,7 +1253,7 @@ impl AnyWidget for RowWidget {
         };
         let laid = cx.line(&self.words, &style, available);
         let width = start + laid.size().width + end;
-        if self.kind.grouped || self.large {
+        if self.is_roomy() {
             // Large text is higher than the least a row has.
             height = height.max(laid.size().height);
         }
@@ -1145,6 +1298,14 @@ impl AnyWidget for RowWidget {
             let x = from_start(bounds, direction, start, laid.size().width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
             laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
+            if let Some(count) = &self.count {
+                let size = count.size();
+                let start = bounds.width() - self.count_end() - size.width;
+                let x = from_start(bounds, direction, start, size.width);
+                let top = bounds.top() + ((bounds.height() - size.height) / 2.0).round();
+                let ink = if state.selected { ink } else { cx.color(Token::Muted) };
+                count.paint(painter, Point::new(x, top), ink, Antialias::Gray);
+            }
         });
     }
 
@@ -1209,6 +1370,9 @@ impl AnyWidget for RowWidget {
             }
             None => node.set_position(meta.position.0, meta.position.1),
         }
+        if let Some((_, words)) = &meta.count {
+            node.add_to_description([words.clone()]);
+        }
         if self.kind.tree {
             node.set_level(meta.depth + 1);
         }
@@ -1237,27 +1401,37 @@ impl RowWidget {
 
     /// Whether it is on a group's line, where a row has no icon.
     fn is_bare(&self) -> bool {
-        self.kind.grouped && self.kind.meta.parent.is_some()
+        self.kind.looks.grouped && self.kind.meta.parent.is_some()
     }
 
     /// The room between its icon and its name.
     fn icon_gap(&self) -> f64 {
-        match self.kind.grouped {
-            true => GROUPED_GAP,
-            false if self.large => LARGE_GAP,
-            false => INSET,
+        match self.rows {
+            _ if self.kind.looks.grouped => GROUPED_GAP,
+            Rows::Line => INSET,
+            Rows::Tool | Rows::Large => LARGE_GAP,
         }
     }
 
+    /// The room between the row's end and its count.
+    fn count_end(&self) -> f64 {
+        if self.is_roomy() { GROUPED_INSET } else { INSET }
+    }
+
     /// Where its plate is: a row on a group's line leaves the line free, and
-    /// a large row a little room above and below.
+    /// a large row and a tool's a little room above and below.
     fn plate(&self, bounds: Rect, direction: Direction) -> Rect {
-        if self.large {
-            let top = Point::new(bounds.left(), bounds.top() + LARGE_AROUND);
-            let height = bounds.height() - 2.0 * LARGE_AROUND;
+        let around = match self.rows {
+            Rows::Line => 0.0,
+            Rows::Tool => TOOL_AROUND,
+            Rows::Large => LARGE_AROUND,
+        };
+        if around > 0.0 {
+            let top = Point::new(bounds.left(), bounds.top() + around);
+            let height = bounds.height() - 2.0 * around;
             return Rect::new(top, Size::new(bounds.width(), height));
         }
-        if !self.kind.grouped || self.is_heading() {
+        if !self.kind.looks.grouped || self.is_heading() {
             return bounds;
         }
         let width = (bounds.width() - ON_LINE).max(0.0);
@@ -1344,3 +1518,6 @@ mod tests;
 
 #[cfg(all(test, feature = "testing"))]
 mod golden;
+
+#[cfg(all(test, feature = "testing"))]
+mod tool_tests;

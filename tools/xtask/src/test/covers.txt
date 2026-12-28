@@ -990,6 +990,9 @@ hardware-topology kernel/lib/hw/src/pcie.rs kernel/lib/hw/src/pci.rs kernel/lib/
 hardware-topology kernel/radix/src/mce.rs kernel/radix/src/fs/sysfs.rs kernel/radix/src/fs/sysfs/ kernel/radix/src/fs/disk/mod.rs
 hardware-topology userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/
 hardware-topology userspace/programs/systools/src/metricsd.rs userspace/programs/systools/src/metricsd/
+help userspace/programs/help/ userspace/programs/help-pack/ docs/help/ docs/man/ tools/xtask/src/manuals.rs
+help userspace/programs/settings/ userspace/programs/dukui/ userspace/programs/file-work/src/links.rs userspace/programs/docd/
+help userspace/programs/desktopd/src/super_menu.rs userspace/programs/desktop-reader/ userspace/programs/reading/
 help-session userspace/programs/systools/src/help_session.rs userspace/programs/systools/src/authd.rs
 help-session userspace/programs/systools/src/authd/ userspace/programs/sshd/ userspace/programs/accounts/
 help-session userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/signin.rs

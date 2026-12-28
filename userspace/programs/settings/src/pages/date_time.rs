@@ -76,7 +76,14 @@ fn rows() -> Vec<Row> {
         own_that_leaves("time-zone", [HOURS, DATE, FIRST_DAY], Clock::new)
             .words(t!("time-zone"))
             .words(t!("time-zone-words"))
+            .words(t!("over-network"))
+            .words(t!("by-hand"))
+            .words(t!("set-clock"))
             .words(t!("hours"))
+            .words(t!("hours-12"))
+            .words(t!("hours-24"))
+            .words(t!("dates"))
+            .words(t!("week-starts"))
             .words(t!("reading-words")),
         ticks([
             (Desktop("taskbar.date"), t!("clock-date")),

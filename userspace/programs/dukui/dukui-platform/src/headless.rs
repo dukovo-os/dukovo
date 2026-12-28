@@ -616,6 +616,12 @@ impl Headless {
         self.tell_key(key, Shortcut::Released)
     }
 
+    /// The person presses the button of `command` on the app's page in
+    /// Settings, which the app is told.
+    pub fn press_in_settings(&mut self, command: &str) {
+        self.events.push_back(Event::Shortcut(Shortcut::Run(command.to_owned())));
+    }
+
     /// Answers the proposals made since the app last listened: the key as
     /// proposed, or a refusal of a key that is kept.
     fn answer_proposals(&mut self) {

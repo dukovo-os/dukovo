@@ -57,10 +57,14 @@ struct Holds {
     values: Values,
     /// The settings that were written, as they were asked for.
     written: Vec<String>,
+    /// The buttons that were pressed.
+    pressed: Vec<String>,
     /// Why nothing is written, if nothing is.
     refuses: Option<&'static str>,
     /// Why the settings cannot be changed.
     fixed: Option<&'static str>,
+    /// The number of Water's maker among those that its ID had.
+    maker: u32,
 }
 
 /// bundled with the app of [`water`] and one that adds nothing, and what
@@ -86,8 +90,9 @@ fn plays(folder: &Folder, holds: Holds) -> Arc<Mutex<Holds>> {
 
 fn answer(asked: &str, holds: &mut Holds) -> String {
     let words: Vec<&str> = asked.trim_end_matches('\n').split('\t').collect();
+    let maker = holds.maker;
     let says = |values: &Values, fixed| {
-        let text = document(water().to_string().as_bytes(), WATER, values, fixed).unwrap();
+        let text = document(water().to_string().as_bytes(), (WATER, maker), values, fixed).unwrap();
         format!("document {}\n{text}ok 1 apps\n", text.len())
     };
     match words.as_slice() {
@@ -97,13 +102,14 @@ fn answer(asked: &str, holds: &mut Holds) -> String {
                     "launcher\t{id}/main\tme\tlisted\twindow\tcurrent\t1.2\tExample\t\t{name}\tIt\n"
                 )
             };
-            app(WATER, "Water") + &app(NOTES, "Notes") + "end\n"
+            let later = if maker == 0 { String::new() } else { format!("maker\t{maker}\n") };
+            app(WATER, "Water") + &later + &app(NOTES, "Notes") + "end\n"
         }
         ["settings"] => says(&Values::new(), None),
         ["settings", WATER] => says(&holds.values, holds.fixed),
         ["settings", NOTES] => {
             let plain = json!({"id": NOTES, "name": "Notes", "version": "1.2"}).to_string();
-            let text = document(plain.as_bytes(), NOTES, &Values::new(), None).unwrap();
+            let text = document(plain.as_bytes(), (NOTES, 0), &Values::new(), None).unwrap();
             format!("document {}\n{text}ok 1 apps\n", text.len())
         }
         ["set-setting", WATER, model, key, value] => {
@@ -119,6 +125,10 @@ fn answer(asked: &str, holds: &mut Holds) -> String {
             };
             holds.values.entry((*model).into()).or_default().insert((*key).into(), value);
             "ok\n".into()
+        }
+        ["press-button", WATER, words @ ..] => {
+            holds.pressed.push(words.join(" "));
+            holds.refuses.map_or("ok\n".into(), |why| format!("error {why}\n"))
         }
         _ => "error no such request\n".into(),
     }
@@ -295,6 +305,54 @@ fn keys_of_an_app_work_everywhere_once_the_person_allows_them_and_take_none_from
 }
 
 #[test]
+fn an_app_of_another_maker_has_nothing_of_what_was_said_of_the_one_before() {
+    const APPS: Key = Key::Windows("global_shortcuts");
+    const DRINK: &str = "Ctrl+Alt+D: Drink a glass";
+    let desktop = r#"{"session": {"startup": ["org.example.water/main"]}}"#;
+    let windows = r#"{"global_shortcuts": {"org.example.water": {"glass.drink": "Ctrl+Alt+W"}}}"#;
+    let folder = Folder::with(desktop, "");
+    fs::write(folder.files().windows.1, windows).unwrap();
+    let _holds = plays(&folder, Holds { maker: 1, ..Holds::default() });
+    let mut said = Settings::default();
+    let its = said.apps.entry(Sender::App(WATER.into())).or_default();
+    its.kinds_off.insert("drink".into());
+    let held = notifyd(&folder, said);
+    let mut stage = Stage::opened(folder);
+    stage.go("Installed apps");
+    stage.app.click(Role::Link, "Water");
+    stage.app.settle();
+    // It is asked for anew, and what is said now stands beside that.
+    assert!(!stage.app.find(Role::CheckBox, DRINK).is_checked());
+    stage.app.click(Role::CheckBox, DRINK);
+    assert!(stage.app.find(Role::CheckBox, "Time to drink").is_checked());
+    stage.app.click(Role::CheckBox, "Time to drink");
+    let starts = "When I sign in";
+    assert!(!stage.app.find(Role::CheckBox, starts).is_checked());
+    stage.app.click(Role::CheckBox, starts);
+    stage.app.settle();
+    let first = json!({"glass.drink": "Ctrl+Alt+W"});
+    let of_both = json!({"org.example.water": first,
+        "org.example.water~2": {"glass.drink": "Ctrl+Alt+D"}});
+    assert_eq!(stage.folder.has(APPS), Some(of_both));
+    let both = json!(["org.example.water/main", "org.example.water~2/main"]);
+    assert_eq!(stage.folder.has(STARTUP), Some(both));
+    let app = Sender::App("org.example.water~2".into());
+    let off = Change::Kind { app, kind: "drink".into(), on: false };
+    assert_eq!(held.lock().unwrap().1, [off]);
+}
+
+#[test]
+fn the_app_of_the_maker_before_is_a_name_without_an_app_in_the_list_of_those_that_start() {
+    let startup = r#"["org.example.water/main", "org.example.water~2/main"]"#;
+    let folder = Folder::with(&format!(r#"{{"session": {{"startup": {startup}}}}}"#), "");
+    let _holds = plays(&folder, Holds { maker: 1, ..Holds::default() });
+    let mut stage = Stage::opened(folder);
+    stage.go("Startup apps");
+    assert!(stage.app.find(Role::Switch, "Water").is_checked());
+    stage.app.expect(Role::Button, "Remove org.example.water/main");
+}
+
+#[test]
 fn how_an_app_s_notices_show_and_which_kinds_come_is_chosen_on_its_page() {
     let folder = Folder::with("", "");
     let _holds = plays(&folder, Holds::default());
@@ -354,6 +412,19 @@ fn a_change_is_written_by_bundled_and_what_the_app_changes_shows() {
     stage.app.advance(Duration::from_secs(4));
     stage.app.settle();
     assert!(!stage.app.find(Role::Switch, "Remind me").is_checked());
+}
+
+#[test]
+fn a_button_has_the_app_run_the_command_that_it_names() {
+    let (mut stage, holds) = on_general(Holds::default());
+    stage.app.click(Role::Button, "Open the log");
+    stage.app.settle();
+    // The last word is the number of the press, which a test's window has not.
+    assert_eq!(holds.lock().unwrap().pressed, ["general log log.open 0"]);
+    holds.lock().unwrap().refuses = Some("press it again");
+    stage.app.click(Role::Button, "Open the log");
+    stage.app.settle();
+    let _ = stage.app.find_containing(Role::Alert, "press it again");
 }
 
 #[test]

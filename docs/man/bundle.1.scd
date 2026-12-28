@@ -479,7 +479,10 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	stays unless *--purge*. Installing the bundle again gives each
 	account back its number, so the data is its own again. Kept data is
 	picked up by a later version from the same publisher; what you said
-	of its permissions goes with its data and stays with kept data.
+	of its permissions goes with its data and stays with kept data. An app of
+	another publisher that has the ID later has nothing of what you said of
+	this one: neither its permissions, nor its keys, its start at sign-in or
+	its notifications.
 	The ID stays bound to its publisher's key and catalog: *forget*.
 
 *forget* _id_ [*--for-everyone*]

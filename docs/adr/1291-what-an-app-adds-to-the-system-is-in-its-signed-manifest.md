@@ -20,11 +20,14 @@ remains after the app is gone.
   app. Nothing is added while an app runs.
 - **None of it gives a right.** A start at sign-in and a key that works everywhere are off
   until the person says so.
-- **What the person said is kept by the app's ID, apart from the app**: in the settings of the
-  desktop, of the window server and of the notices. An ID belongs to one key, so no other maker's
-  app comes by what was said of this one. An update takes its entries from its own
-  manifest and finds the person's word again, and an app that is gone has no entries, so its
-  word does nothing.
+- **What the person said is kept by the app's ID and its maker, apart from the app**: in the
+  settings of the desktop, of the window server and of the notices. An ID belongs to one key at a
+  time, and can go to another once the app is gone. So bundled numbers the makers that an ID had on
+  the computer, by their keys, for good. The first has its words under the ID alone and each later
+  one under a name of its own, `org.example.chat~2`: it starts with nothing allowed. An update takes
+  its entries from its own manifest and finds the person's word again, as does the app of a key that
+  the old one vouched for, and that of an earlier key that comes back. An app that is gone has no
+  entries, so its word does nothing.
 - **Whoever starts an app names a way and never the arguments.** `@sign-in` stands where the ID
   of a task does, and the arguments come from the manifest of the version that runs, as it
   starts. So neither a settings file nor a program can say what an app is started with. A line of
@@ -44,6 +47,10 @@ remains after the app is gone.
 
 ## Ways not taken
 
+- **bundled deletes the words as an ID goes to another key.** They stand in files of the person's
+  that other programs write, some in homes that are locked then, so one would be missed; and the
+  first maker's app would come back to nothing.
+- **The key beside each word.** A person who writes `windowd.json` by hand would have to find it out.
 - **Calls that register at run time.** Nothing to show before the install.
 - **Skipping what a system does not know.** An app would be installed without what it
   says it needs to be of use, and nobody told.

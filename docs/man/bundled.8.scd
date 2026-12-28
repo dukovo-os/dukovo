@@ -366,7 +366,8 @@ The service that answers AI clients on a person's desktop speaks to bundled
 on a connection that *authd*(8) opens for the account, on which it asks
 which app a process is (*run-of*, which *notifyd*(8) asks too, and whose
 answer ends in the word *critical* for an app that may send critical
-notifications), for a connection to an app that runs
+notifications, and in *maker-*_N_ for one of a later maker of its ID,
+_makers_ in FILES), for a connection to an app that runs
 (*reach*), and what a run that reaches an app's data asks (*asked* and
 *allow*, APPS' DATA). Asked *apps*, bundled answers with a line for each program
 of the system that AI clients use, then one for each bundle the
@@ -482,6 +483,15 @@ names the keys that were set in its extended attribute _user.dukui.set_ until th
 app writes the file again: DukUI hears by it that the person made the change. It
 is refused while the file has another form (_stored-version_) than the installed
 version's: the app brings it forward as it starts.
+
+*press-button* _ID_ _PAGE_ _ROW_ _COMMAND_ _SERIAL_ has a bundle's app run the
+command of a button on one of its pages. It is Settings' alone too, and the
+installed version has to have that button with that command, so that a press is
+never for another than the person saw. Whether they pressed it is not for
+Settings to say: bundled asks the window servers of the person's screen
+sessions, and the one whose window the press was in, by the serial of its event,
+tells the app or has it started (*windowd*(1), GLOBAL SHORTCUTS). Where none
+says so within three seconds, the app runs nothing.
 
 # WHAT OPENS FILES AND LINKS
 
@@ -1011,6 +1021,16 @@ _/system/state/bundled/first_
 _/system/state/bundled/names_
 	Each ID's folder name: a line of ID, name and since when, separated by
 	tabs. It is kept after a purge, as _bound_ is.
+
+_/system/state/bundled/makers_
+	The makers that each ID had on this computer: a line of ID, number and
+	key, separated by tabs, kept for good. The first is 0. What a person says
+	of an app, such as that it starts at sign-in, the keys it has everywhere
+	and which of its notifications come, is kept in their settings by the ID,
+	and for a later maker with a number behind it, _~2_ for the second (ADR
+	1291). So the app of another key with the ID of a removed one starts with
+	nothing allowed, and the first maker's finds its own again. A key that the
+	old one vouched for (*bundle*(1), *key rollover*) has the old one's number.
 
 _/system/state/bundled/catalog-bound_
 	Each ID installed from a catalog, and which, for everyone and for

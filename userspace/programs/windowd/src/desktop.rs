@@ -683,6 +683,30 @@ where
         &mut self.shell.permissions
     }
 
+    /// Has no app be given a key before bundled said which are of a later maker
+    /// of their ID, as it does on the link of a screen session.
+    pub fn await_makers(&mut self) {
+        self.shell.shortcuts.await_makers();
+    }
+
+    /// Has the keys that the person gave an app go by its maker as bundled said
+    /// it since this was last called.
+    pub fn hear_makers(&mut self, now_ns: u64) {
+        if let Some(makers) = self.shell.permissions.take_makers() {
+            self.shell.shortcuts.set_makers(now_ns, makers);
+        }
+    }
+
+    /// Has the apps run the commands of the buttons in Settings that bundled
+    /// asked about, those that the person pressed at most a second before
+    /// `now_ns`, and tells it which.
+    pub fn press_buttons(&mut self, now_ns: u64) {
+        for button in self.shell.permissions.take_pressed() {
+            let ran = self.shell.press_button(&button, now_ns);
+            self.shell.permissions.ran(button.number, ran);
+        }
+    }
+
     /// Whether the person did what authd asks about in `asked`, at most a
     /// second before `now_ns`. It is spent with the answer.
     pub fn person_did(&mut self, asked: PressAsked, now_ns: u64) -> Option<u64> {

@@ -190,6 +190,8 @@ pub struct TestApp {
     pub(super) direction: Option<Direction>,
     /// The window's size in points.
     pub(super) size: (u32, u32),
+    /// Whether the test said the size before the window opened.
+    sized: bool,
     workers: Option<usize>,
     /// How long `settle` waits for the app's tasks.
     pub(super) settle_most: Duration,
@@ -281,6 +283,7 @@ impl TestApp {
             look: Look { text_size: 100, ..Look::default() },
             direction: None,
             size: DEFAULT_SIZE,
+            sized: false,
             workers: None,
             settle_most: SETTLE_MOST,
             idle: None,
@@ -770,6 +773,7 @@ impl TestApp {
     /// Has the window server make the window `width` by `height` points.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = (width, height);
+        self.sized = self.engine.is_none();
         self.apply_look();
     }
 
@@ -1190,6 +1194,10 @@ impl TestApp {
             recording: None,
             played,
         });
+        if self.sized {
+            // The window opened at the size that the app gives it.
+            self.give_look();
+        }
         self.show();
     }
 

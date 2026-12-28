@@ -51,6 +51,7 @@ use crate::cards::{Button, Cards, Id, Owner, Part, Place, Sheet, Told, Words};
 use crate::clients::Peer;
 use crate::clipboard::input::Inputs;
 use crate::consent::shown;
+use crate::global_shortcuts::buttons::Button as PressedButton;
 use crate::global_shortcuts::pauses::Pauses;
 use crate::log;
 use crate::look::Dress;
@@ -225,6 +226,12 @@ pub struct Permissions {
     said: VecDeque<(u64, Why)>,
     /// The processes that the person said yes to, for what and when.
     yes: Vec<(u64, Kind, u64)>,
+    /// The buttons in Settings that bundled asks about.
+    pressed: Vec<PressedButton>,
+    /// The apps of a later maker of their ID that bundled says one by one, and
+    /// all of them once it said the last.
+    later: BTreeMap<String, u32>,
+    makers: Option<BTreeMap<String, u32>>,
     /// What bundled is to be told.
     says: Vec<Ask>,
     /// Whether bundled is there.
@@ -248,6 +255,9 @@ impl Permissions {
             pauses: Pauses::default(),
             said: VecDeque::new(),
             yes: Vec::new(),
+            pressed: Vec::new(),
+            later: BTreeMap::new(),
+            makers: None,
             says: Vec::new(),
             linked: false,
             locked: false,
@@ -262,6 +272,8 @@ impl Permissions {
         self.yes.clear();
         self.runs.clear();
         self.says.clear();
+        self.pressed.clear();
+        self.later.clear();
         for (object, _, kind) in std::mem::take(&mut self.answered) {
             self.done(&object, kind, Outcome::NotNow);
         }
@@ -273,6 +285,24 @@ impl Permissions {
             let apps = self.objects.iter().filter(|bound| bound.bundle.is_some());
             self.says.extend(apps.map(|bound| Ask::Follow { process: bound.process }));
         }
+    }
+
+    /// The buttons in Settings that bundled asked about since this was last
+    /// asked.
+    pub fn take_pressed(&mut self) -> Vec<PressedButton> {
+        std::mem::take(&mut self.pressed)
+    }
+
+    /// Which apps are of a later maker of their ID, by their full ID, if
+    /// bundled said it since this was last asked.
+    pub fn take_makers(&mut self) -> Option<BTreeMap<String, u32>> {
+        self.makers.take()
+    }
+
+    /// Tells bundled whether what it asked with `number` was the person's
+    /// press.
+    pub fn ran(&mut self, number: u64, ran: bool) {
+        self.says.push(Ask::Ran { number, ran });
     }
 
     /// What bundled is to be told since this was last asked.
@@ -441,13 +471,21 @@ impl Permissions {
 
     /// bundled said `heard`.
     pub fn hear(&mut self, heard: Heard) {
-        let (Heard::Run { process, .. } | Heard::NoRun { process } | Heard::State { process, .. }) =
-            &heard;
-        if !self.objects.iter().any(|bound| bound.process == *process) {
+        if let Heard::Run { process, .. } | Heard::NoRun { process } | Heard::State { process, .. } =
+            &heard
+            && !self.objects.iter().any(|bound| bound.process == *process)
+        {
             // It ended while bundled looked it up.
             return;
         }
         match heard {
+            Heard::Press { number, process, serial, id: bundle, command } => {
+                self.pressed.push(PressedButton { number, process, serial, bundle, command });
+            }
+            Heard::Maker { id, maker } => {
+                self.later.insert(id, maker);
+            }
+            Heard::Makers => self.makers = Some(std::mem::take(&mut self.later)),
             Heard::Run { process, id, name } => {
                 // Its runner said which app it is, and bundled as authd
                 // started it. Two answers are none.

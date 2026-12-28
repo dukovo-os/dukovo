@@ -3,8 +3,8 @@
 
 //! The calls that save a file of the system's by an administrator's yes, take
 //! that back, and have a text checked by the program that reads it (ADR
-//! 1351), and those that have other work of an administrator's done (ADR
-//! 1272).
+//! 1351), those that have other work of an administrator's done (ADR 1272), and
+//! the number of a press, by which the system's services know one.
 
 #[cfg(feature = "testing")]
 use std::sync::Arc;
@@ -226,6 +226,56 @@ impl<T: Component> Cx<T> {
     ) -> Spawning<'_, T::Command> {
         self.core.check_file(check, bytes.into(), make)
     }
+
+    /// Sends the command `make` builds with the number that the window server
+    /// gave what the person did last in the app, or with none in a chain that
+    /// the person did not begin. A service of the system that is told the number
+    /// asks the window server whether they did it a moment ago, once for each
+    /// press: 0 is an act that reached the app as no event, as from a screen
+    /// reader.
+    ///
+    /// It is for a program of the system's that such a service knows, as
+    /// Settings, whose button has an app run a command. To any other app the
+    /// number is good for nothing.
+    ///
+    /// ```
+    /// use dukui::prelude::*;
+    ///
+    /// struct Page;
+    ///
+    /// #[derive(Commands)]
+    /// enum PageCommand {
+    ///     /// Has the service do it.
+    ///     #[command(not_scriptable)]
+    ///     Do,
+    ///     #[command(internal)]
+    ///     Pressed(Option<u32>),
+    /// }
+    ///
+    /// impl Component for Page {
+    ///     type Command = PageCommand;
+    ///
+    ///     fn view(&self) -> Element<PageCommand> {
+    ///         button(PageCommand::Do).into_element()
+    ///     }
+    ///
+    ///     fn run(&mut self, command: PageCommand, cx: &mut Cx<Self>) {
+    ///         match command {
+    ///             PageCommand::Do => {
+    ///                 cx.last_press(PageCommand::Pressed);
+    ///             }
+    ///             PageCommand::Pressed(Some(serial)) => println!("tell the service {serial}"),
+    ///             PageCommand::Pressed(None) => {}
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn last_press(
+        &mut self,
+        make: impl FnOnce(Option<u32>) -> T::Command + 'static,
+    ) -> Spawning<'_, T::Command> {
+        self.core.last_press(make)
+    }
 }
 
 /// The same, for DukUI's own models as well.
@@ -306,6 +356,19 @@ impl CxCore {
                 self.spawn(TaskRecord::future(move |_| async { answer }, make, false))
             }
         }
+    }
+
+    /// [`Cx::last_press`].
+    fn last_press<C: Commands>(
+        &mut self,
+        make: impl FnOnce(Option<u32>) -> C + 'static,
+    ) -> Spawning<'_, C> {
+        if !self.chain.origin().is_person() || self.chain.leaves_marks() {
+            return self.spawn(TaskRecord::future(move |_| async { None }, make, false));
+        }
+        // The window that sends it knows the serial.
+        let make = |said: Result<u32, ()>| make(said.ok());
+        self.asks(|waits| Asks::Press { serial: 0, waits }, (), make)
     }
 
     /// Who has an administrator's work asked for in this chain.

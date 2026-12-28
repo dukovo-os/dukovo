@@ -167,7 +167,7 @@ fn names(differing: &[Difference]) -> String {
 /// What a program is told of a picture that differs.
 fn fields(one: &Difference) -> Vec<(&'static str, Value)> {
     let mut fields = vec![("name", json!(one.name)), ("now", json!(one.now))];
-    if one.change != Change::New {
+    if one.change != Change::New && one.sum.is_none() {
         fields.push(("before", json!(one.before)));
     }
     if let (Some(path), Change::Differs(differs)) = (&one.differs, &one.change) {

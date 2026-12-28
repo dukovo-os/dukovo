@@ -244,6 +244,8 @@ pub(super) struct Format {
     /// What stands under the descriptions of pictures that are on the web, by
     /// their blocks.
     pub(super) offers: Rc<HashMap<usize, Offer>>,
+    /// Whether the headings of sections are as large as the text.
+    pub(super) small_headings: bool,
 }
 
 impl Format {
@@ -253,6 +255,7 @@ impl Format {
             && self.options == other.options
             && self.names == other.names
             && self.offers == other.offers
+            && self.small_headings == other.small_headings
     }
 }
 
@@ -359,9 +362,11 @@ pub(super) fn options_of(words: &StyledText, base: &Options) -> Options {
     options
 }
 
-/// The style of the words of a heading.
-fn heading(level: u8) -> TextStyle {
+/// The style of the words of a heading, where those of sections are `small`
+/// or not.
+fn heading(level: u8, small: bool) -> TextStyle {
     match level {
+        2 if small => heading(3, small),
         1 => TextStyle::body().size(20.0).on_lines(26.0),
         2 => TextStyle::body().size(15.0).on_lines(21.0).weight(Weight::Semibold),
         _ => TextStyle::body().on_lines(LINE as f32).weight(Weight::Semibold),
@@ -805,7 +810,7 @@ impl Page {
             }
             (_, kind) => {
                 let style = match kind {
-                    BlockKind::Heading(level, _) => heading(*level),
+                    BlockKind::Heading(level, _) => heading(*level, format.small_headings),
                     _ => body.clone(),
                 };
                 let begins = self.places[block].first as usize == piece;

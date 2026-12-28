@@ -31,7 +31,8 @@ person does. `within` looks inside one element, `find_nth` gives one of several
 with the same name, and `run(command)` sends a command without a control.
 `tap`, `double_tap` and `long_press` do it with a finger.
 `has` says whether an element is there, for a test that waits for something
-from outside.
+from outside, and `names` gives the names of all elements of a role, for a test
+that holds each of them to a rule.
 
 ## Time and waiting
 
@@ -55,7 +56,8 @@ that reads the folder itself lets the time go by first, with
 
 Try what a computer does with `set_power`, `sleep`, `set_network` and `trim`,
 and what a person sets with `set_text_size`, `set_scheme`, `set_languages`
-and `resize`. `test_folder()` gives a folder that is removed when the test
+and `resize`, which gives the window its size from its first picture on when it
+comes before all else. `test_folder()` gives a folder that is removed when the test
 ends, for [files](dukui-files.md).
 
 A test also answers what the system would ask or tell, in a line each:
@@ -130,6 +132,15 @@ dukovo test --accept editor
 
 That takes the images whose names begin with `editor`. Where `CI` is set
 none is taken.
+
+A window in many forms would keep many images. `snapshot_sums("name",
+Variants::ALL)` draws the same and keeps a line of `name.sums` for each, 16
+letters that differ when the image does. When one differs, the test writes the
+new image and names it, and `--accept` takes it the same way. Keep one
+image of a window with `snapshot`, to see what it was, and the rest as sums.
+
+A test draws all letters with one weight, so a bold word looks like the ones
+beside it in an image. Look at the app itself for those.
 
 ## Random use
 

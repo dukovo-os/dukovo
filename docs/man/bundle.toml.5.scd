@@ -352,8 +352,9 @@ search = ["line length"]
 *keys*
 	The rows, at most 200 on all pages together, headings among them. A
 	setting is named by its field, in kebab case. Text after _#_ is a
-	heading. A command's ID, which has a dot, is a button that opens the app
-	and runs the command, which has no arguments.
+	heading. A command's ID, which has a dot, is a button: the app comes in
+	front, started if it does not run, and runs the command, which has no
+	arguments.
 
 *steps*
 	What one press changes a number by, where that is not 1.

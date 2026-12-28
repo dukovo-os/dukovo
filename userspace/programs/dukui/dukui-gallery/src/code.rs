@@ -52,7 +52,8 @@ const ENGLISH: &str = include_str!("../i18n/en-US/main.ftl");
 /// What other kits call some of the controls, by what makes each here: a
 /// person who comes from one of them looks for these words. They are names in
 /// code more than words of a language, as `range_slider` is.
-const ALSO_CALLED: [(&str, &str); 32] = [
+const ALSO_CALLED: [(&str, &str); 33] = [
+    ("address_bar", "location bar path"),
     ("avatar", "profile picture"),
     ("badge", "chip pill counter"),
     ("breadcrumb", "path bar"),

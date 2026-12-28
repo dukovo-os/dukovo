@@ -48,6 +48,9 @@
 //! they chose for one of its commands, and is sent the press once it has
 //! proposed the command again ([`waking`]).
 //!
+//! **A button of an app's page in Settings** reaches the app here as well, by an
+//! event of its own that needs no proposal ([`buttons`]).
+//!
 //! The tests are in `global_shortcuts/tests.rs`, and the keys' in
 //! `chord.rs`.
 
@@ -58,6 +61,7 @@ use std::sync::Arc;
 
 use input::abi::KEY_ESC;
 use keymap::Keymap;
+use manifest::bundle::{id_said, said_of};
 use smithay::input::keyboard::ModifiersState;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
@@ -79,6 +83,7 @@ use crate::session_protocol::names_of;
 use crate::settings;
 use crate::shell::Shell;
 
+pub mod buttons;
 mod chord;
 pub mod pauses;
 #[cfg(test)]
@@ -89,7 +94,8 @@ pub use chord::{Chord, Layout, Parsed, code_of, is_key};
 use pauses::Pauses;
 use waking::Waking;
 
-/// What the person has chosen, by bundle ID and then command ID: the
+/// What the person has chosen, by the name that goes with the bundle's ID and
+/// its maker ([`said_of`], ADR 1291) and then command ID: the
 /// key, or no text for a shortcut they did not allow.
 pub type Kept = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -309,6 +315,12 @@ pub struct Shortcuts {
     /// The apps that wait for their next card.
     pauses: Pauses,
     kept: Kept,
+    /// The apps of a later maker of their ID, by their full ID. None until
+    /// bundled(8) said them ([`Shortcuts::await_makers`]).
+    makers: Option<BTreeMap<String, u32>>,
+    /// The proposals that wait for that, each by its object, with the command,
+    /// the label and the key.
+    early: Vec<(ObjectId, [String; 3])>,
     /// What the person chose since this was last asked, for their
     /// settings file.
     chose: Vec<settings::Choice>,
@@ -333,6 +345,8 @@ impl Shortcuts {
             waking: Waking::default(),
             pauses: Pauses::default(),
             kept: Kept::new(),
+            makers: Some(BTreeMap::new()),
+            early: Vec::new(),
             chose: Vec::new(),
             locked: false,
             front: false,
@@ -375,16 +389,17 @@ impl Shortcuts {
     /// before ([`Shortcuts::set_own`]).
     pub fn set_kept(&mut self, kept: &Kept) {
         let before = std::mem::replace(&mut self.kept, kept.clone());
-        let chosen = |kept: &Kept, bundle: &str, command: &str| {
-            kept.get(bundle).and_then(|commands| commands.get(command)).cloned()
+        let chosen = |kept: &Kept, said: &str, command: &str| {
+            kept.get(said).and_then(|commands| commands.get(command)).cloned()
         };
         let mut told = Vec::new();
         for bound in &self.objects {
             let Some(bundle) = &bound.bundle else { continue };
+            let Some(said) = self.said(bundle) else { continue };
             for command in &bound.commands {
-                let key = chosen(kept, bundle, command);
+                let key = chosen(kept, &said, command);
                 // What was chosen on a card is kept before the file has it.
-                if key.is_some() && key != chosen(&before, bundle, command) {
+                if key.is_some() && key != chosen(&before, &said, command) {
                     told.push((bound.id.clone(), bundle.clone(), command.clone()));
                 }
             }
@@ -405,6 +420,30 @@ impl Shortcuts {
                 Chosen::Nothing => self.refuse(&id, &command, Reason::InvalidKey),
             }
         }
+    }
+
+    /// bundled says which apps are of a later maker of their ID, as in a screen
+    /// session: until it does no app has a key, as it might be one that the
+    /// person gave another maker's app.
+    pub fn await_makers(&mut self) {
+        self.makers = None;
+    }
+
+    /// The apps of a later maker of their ID are `makers`. Those that proposed
+    /// a key before this was known are answered at `now_ns`.
+    pub fn set_makers(&mut self, now_ns: u64, makers: BTreeMap<String, u32>) {
+        self.makers = Some(makers);
+        for (id, [command, label, key]) in std::mem::take(&mut self.early) {
+            // It was looked at as it came.
+            let _ = self.propose(now_ns, &id, [&command, &label, &key]);
+        }
+    }
+
+    /// The name by which what the person chose for the app of `bundle` is kept,
+    /// once it is known of whom the app is.
+    fn said(&self, bundle: &str) -> Option<String> {
+        let later = self.makers.as_ref()?.get(bundle);
+        Some(said_of(bundle, later.copied().unwrap_or(0)))
     }
 
     /// What the person chose since this was last asked, for their
@@ -430,6 +469,9 @@ impl Shortcuts {
     /// which the card calls `app`.
     pub fn bound(&mut self, id: ObjectId, bundle: Option<String>, app: &str) {
         let commands = Vec::new();
+        if let Some(bundle) = &bundle {
+            self.runs_waiting(&id, bundle, monotonic_ns());
+        }
         self.objects.push(Bound { id, bundle, app: shown(app), commands });
     }
 
@@ -443,6 +485,7 @@ impl Shortcuts {
         }
         self.entries.retain(|entry| entry.object != *id);
         self.held.retain(|held| held.object != *id);
+        self.early.retain(|(object, _)| object != id);
         self.drop_asked(now_ns, |asked| asked.object == *id);
     }
 
@@ -466,9 +509,10 @@ impl Shortcuts {
         }
         let other = |entry: &&Entry| entry.bundle != bundle || entry.command != command;
         let held = self.entries.iter().filter(other).any(|entry| entry.key.chord.clashes(chord));
+        let said = self.said(bundle);
         let chosen = self.kept.iter().any(|(kept_for, commands)| {
             commands.iter().any(|(kept_command, key)| {
-                (kept_for != bundle || kept_command != command)
+                (Some(kept_for) != said.as_ref() || kept_command != command)
                     && self.layout.read(key).is_ok_and(|kept| kept.chord.clashes(chord))
             })
         });
@@ -513,6 +557,10 @@ impl Shortcuts {
         };
         let app = bound.app.clone();
         self.withdraw(now_ns, id, command);
+        if self.makers.is_none() {
+            self.early.push((id.clone(), [command, label, key].map(str::to_owned)));
+            return Ok(());
+        }
         match self.layout.read(key) {
             Ok(proposed) => {
                 self.consider(now_ns, id, (&bundle, &app), (command, label), proposed);
@@ -525,7 +573,8 @@ impl Shortcuts {
     /// What the person chose of `command` of the bundle `bundle`
     /// before.
     fn chosen(&self, bundle: &str, command: &str) -> Chosen {
-        match self.kept.get(bundle).and_then(|commands| commands.get(command)) {
+        let commands = self.said(bundle).and_then(|said| self.kept.get(&said));
+        match commands.and_then(|commands| commands.get(command)) {
             None => Chosen::Nothing,
             Some(key) if key.is_empty() => Chosen::Declined,
             // A key that does not read, as in a file written by hand, is
@@ -594,6 +643,7 @@ impl Shortcuts {
         let same = |object: &ObjectId, other: &str| object == id && other == command;
         self.entries.retain(|entry| !same(&entry.object, &entry.command));
         self.held.retain(|held| !same(&held.object, &held.command));
+        self.early.retain(|(object, [early, ..])| !same(object, early));
         self.drop_asked(now_ns, |asked| same(&asked.object, &asked.command));
     }
 
@@ -625,10 +675,11 @@ impl Shortcuts {
     /// Keeps the person's answer for the command of the bundle: the
     /// key, or no text for a refusal.
     fn keep(&mut self, bundle: &str, command: &str, key: &str) {
-        self.kept.entry(bundle.to_owned()).or_default().insert(command.to_owned(), key.to_owned());
+        let Some(said) = self.said(bundle) else { return };
+        self.kept.entry(said.clone()).or_default().insert(command.to_owned(), key.to_owned());
         self.chose.push(settings::Choice {
             group: GROUP,
-            entry: Some(bundle.to_owned()),
+            entry: Some(said),
             key: command.to_owned(),
             value: key.into(),
             layout: None,
@@ -667,16 +718,20 @@ impl Shortcuts {
         if !(held.ctrl || held.alt || held.logo) {
             return None;
         }
-        let runs = |bundle: &String| {
-            self.objects.iter().any(|bound| bound.bundle.as_ref() == Some(bundle))
-        };
+        let runs =
+            |bundle: &str| self.objects.iter().any(|bound| bound.bundle.as_deref() == Some(bundle));
         let is_this = |key: &String| {
             let read = self.layout.read(key).map(|key| key.chord);
             read.is_ok_and(|chord| chord.is(held, code) && chord.refusal(&self.own).is_none())
         };
-        self.kept.iter().filter(|(bundle, _)| !runs(bundle)).find_map(|(bundle, commands)| {
+        self.kept.iter().find_map(|(said, commands)| {
+            let bundle = id_said(said);
+            // What was said of another maker's app starts no app.
+            if runs(bundle) || self.said(bundle).as_ref() != Some(said) {
+                return None;
+            }
             let (command, _) = commands.iter().find(|(_, key)| is_this(key))?;
-            Some(Fired { bundle: bundle.clone(), command: command.clone(), program: None })
+            Some(Fired { bundle: bundle.to_owned(), command: command.clone(), program: None })
         })
     }
 

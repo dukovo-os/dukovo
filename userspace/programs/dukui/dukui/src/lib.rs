@@ -250,8 +250,8 @@ pub use controls::{
 };
 pub use controls::{
     CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, NavPane,
-    Page, Pages, Tab, breadcrumb, disclosure, divider, info_bar, job_list, job_view, nav_group,
-    nav_item, nav_pane, nav_pane_within, nav_section, pages, tab, tabs, time_ruler,
+    Page, Pages, Tab, address_bar, breadcrumb, disclosure, divider, info_bar, job_list, job_view,
+    nav_group, nav_item, nav_pane, nav_pane_within, nav_section, pages, tab, tabs, time_ruler,
 };
 pub use controls::{
     Cover, CropFrame, Facts, Figure, FullView, Pager, Plate, Shelf, TextTable, Week, Zoomable,

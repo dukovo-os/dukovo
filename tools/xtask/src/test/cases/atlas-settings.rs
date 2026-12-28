@@ -20,7 +20,7 @@
 //!   whose folder had large icons, its first view back. "Show hidden files"
 //!   has the same window show one.
 //! - Each place of the Super menu opens: Atlas at the folders and at Computer,
-//!   Settings, and the manual in a terminal.
+//!   Settings, and Help.
 
 use super::super::*;
 use super::atlas_files::{
@@ -89,7 +89,7 @@ const PLACES: [(&str, &str); 8] = [
     ("Downloads", "Downloads, atlas, window"),
     ("Computer", "Computer, atlas, window"),
     ("Settings", "Settings, window"),
-    ("Help", " - Terminal, window"),
+    ("Help", "Help, window"),
 ];
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
@@ -108,8 +108,7 @@ fn settings(vm: &mut Vm, case: &Case) -> Result<(), String> {
     stays_during_a_copy(vm, alice)?;
     stops_in_the_middle(vm)?;
     shows_in_atlas(vm, alice)?;
-    // Settings is in front, and only the terminal is left behind it. The
-    // window that Help opens is to be the only terminal.
+    // Settings is in front, and only the terminal is left behind it.
     keys(vm, &["alt-f4"])?;
     vm.type_text("exit\n")?;
     std::thread::sleep(SHOWS);

@@ -5,25 +5,38 @@ use std::path::Path;
 use std::rc::Rc;
 
 use dukui::access::Role;
-use dukui::testing::TestApp;
+use dukui::testing::{TestApp, Variants};
 use help_pack::Pack;
 use help_pack::make::{Sources, pack};
 use serde_json::json;
 
 use super::app;
+use super::reader::{HelpCommand, Section};
 
-fn pages() -> Rc<Pack> {
+fn packed() -> Vec<u8> {
     let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs");
     let from = Sources {
         handbook: &docs.join("handbook/src"),
         man: &docs.join("man"),
         answers: &docs.join("help/answers"),
+        programs: None,
     };
-    Rc::new(Pack::read(pack(&from).expect("a pack")).expect("a pack that reads"))
+    pack(&from).expect("a pack")
+}
+
+fn pages() -> Rc<Pack> {
+    Rc::new(Pack::read(packed()).expect("a pack that reads"))
 }
 
 fn at(page: Option<&str>) -> TestApp {
-    TestApp::new(app(pages(), page.map(str::to_owned)))
+    TestApp::new(app(Ok(pages()), page.map(str::to_owned)))
+}
+
+/// The window as the drawing has it, at `page`.
+fn drawn(page: Option<&str>) -> TestApp {
+    let mut app = at(page);
+    app.resize(1078, 680);
+    app
 }
 
 #[test]
@@ -50,6 +63,17 @@ fn a_search_finds_a_page_that_opens_and_back_returns() {
 }
 
 #[test]
+fn a_search_that_the_window_opened_with_can_be_cleared() {
+    let mut app = at(Some("nosuchpage"));
+    app.expect(Role::Heading, "Results for “nosuchpage”");
+    app.click(Role::SearchField, "Ask in your own words");
+    app.press("Ctrl+A");
+    app.press("Delete");
+    app.expect(Role::Heading, "Things you may want to do");
+    app.expect_none(Role::Heading, "Results for “nosuchpage”");
+}
+
+#[test]
 fn a_topic_lists_its_pages_and_a_page_links_to_another() {
     let mut app = at(None);
     app.click(Role::ListItem, "Backups");
@@ -65,20 +89,86 @@ fn a_man_page_opens_by_its_name() {
 
 #[test]
 fn the_window_as_drawn() {
-    for (name, page) in [("start", None), ("answer", Some("get-a-deleted-file-back"))] {
-        let mut app = at(page);
-        app.resize(1024, 640);
-        app.snapshot(name);
+    for (name, page) in [
+        ("start", None),
+        ("answer", Some("get-a-deleted-file-back")),
+        ("manual", Some("backup(8)")),
+    ] {
+        drawn(page).snapshot(name);
     }
+    let mut app = drawn(None);
+    app.run(HelpCommand::Show(Section::Commands));
+    app.snapshot("commands");
+}
+
+/// In the light scheme, in high contrast, from right to left and with text
+/// twice as large, wide and as small as the window gets.
+#[test]
+fn the_window_in_every_look() {
+    drawn(Some("get-a-deleted-file-back")).snapshot_sums("answer-looks", Variants::ALL);
+    drawn(None).snapshot_sums("start-looks", Variants::ALL);
+    let mut app = at(Some("free-room-on-a-disk"));
+    app.resize(480, 360);
+    app.snapshot_sums("narrow-looks", Variants::ALL);
 }
 
 #[test]
 fn a_narrow_window_has_the_topics_above_the_page() {
     let mut app = at(Some("free-room-on-a-disk"));
     app.resize(480, 360);
-    app.snapshot("narrow");
     app.expect(Role::ComboBox, "Show a topic");
     app.expect(Role::Heading, "Free room on a drive");
+    app.expect_none(Role::Heading, "On this page");
+    app.snapshot("narrow");
+}
+
+#[test]
+fn the_first_page_has_every_answer_and_each_shows_its_icon() {
+    let pack = pages();
+    let answers: Vec<_> =
+        pack.pages().iter().filter(|page| page.kind == help_pack::Kind::Answer).collect();
+    assert!(answers.len() >= 12);
+    let mut app = drawn(None);
+    for answer in &answers {
+        app.click(Role::Link, &answer.title);
+        app.expect(Role::Heading, &answer.title);
+        app.expect(Role::Button, "Do it");
+        app.press("Alt+Left");
+    }
+    app.expect_none(Role::Link, "Introduction");
+}
+
+#[test]
+fn a_page_opens_again_where_the_person_left_it() {
+    let mut app = drawn(Some("backup(8)"));
+    app.click(Role::Link, "KEYS");
+    app.expect(Role::Heading, "KEYS");
+    app.expect_none(Role::Heading, "backup(8)");
+    app.click(Role::ListItem, "Network");
+    app.press("Alt+Left");
+    app.expect(Role::Heading, "KEYS");
+    app.expect_none(Role::Heading, "backup(8)");
+    // An answer begins at its top.
+    app.run(HelpCommand::OpenPage("get-a-deleted-file-back".into()));
+    app.click(Role::ListItem, "Network");
+    app.press("Alt+Left");
+    app.expect(Role::Heading, "Get a deleted file back");
+}
+
+#[test]
+fn a_file_of_pages_that_is_cut_short_or_missing_is_said_in_the_window() {
+    let folder = std::env::temp_dir().join(format!("help-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let cut = folder.join("cut.help");
+    std::fs::write(&cut, b"DKHELP1\n\xff\xff\0\0{").unwrap();
+    for (path, why) in [(cut, "wrong size"), (folder.join("none"), "No such file")] {
+        let read = super::pages(&path);
+        assert!(read.as_ref().is_err_and(|told| told.contains(why)));
+        let mut app = TestApp::new(app(read, None));
+        app.expect(Role::Heading, "Help's pages cannot be read");
+        app.snapshot_sums(&format!("unreadable-{}", why[..2].to_lowercase()), Variants::SCHEMES);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
@@ -109,4 +199,67 @@ fn a_client_runs_each_command_by_its_name_and_opens_no_page_of_settings() {
     app.expect(Role::Heading, "Change the wallpaper");
     app.mcp_call("help.do-it", json!({}));
     assert!(app.opened_settings().is_empty());
+}
+
+#[test]
+fn a_client_asks_for_pages_and_reads_one_and_nothing_moves_in_the_window() {
+    let mut app = at(None);
+    let words = json!({ "words": "how do I get a file back" });
+    let found = app.mcp_call("help.find-pages", words).result();
+    let found = found.structured().expect("pages").clone();
+    assert_eq!(found[0]["page"], json!("get-a-deleted-file-back"), "{found}");
+    assert_eq!(found[0]["title"], json!("Get a deleted file back"));
+
+    let read = |app: &mut TestApp, page: &str, from: Option<u32>| {
+        let asked = json!({ "page": page, "from": from });
+        app.mcp_call("help.page-text", asked).result()
+    };
+    let text = read(&mut app, "get-a-deleted-file-back", None);
+    let text = text.structured().expect("a page");
+    assert!(text["text"].as_str().unwrap().starts_with("# Get a deleted file back\n"));
+    assert_eq!(text["next"], json!(null));
+    let pack = pages();
+    let long = pack.pages().iter().max_by_key(|page| pack.markdown(page).lines().count());
+    let long = &long.expect("a page").id;
+    let first = read(&mut app, long, None);
+    assert_eq!(first.structured().expect("a page")["next"], json!(401));
+    let last = read(&mut app, long, Some(1_000_000));
+    assert_eq!(last.structured().expect("a page")["text"], json!(""));
+    let none = read(&mut app, "no-such-page", None);
+    assert!(none.is_error());
+    assert_eq!(none.text(), "There is no page called no-such-page.");
+    app.expect(Role::Heading, "Things you may want to do");
+}
+
+/// `cargo test --release -p help -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, run by hand in release"]
+fn the_first_picture_and_what_the_window_takes_of_the_memory() {
+    let kib = |key: &str| {
+        let all = std::fs::read_to_string("/proc/self/status").expect("what the process takes");
+        let line = all.lines().find_map(|line| line.strip_prefix(key)).expect("the line");
+        line.trim_end_matches("kB").trim().parse::<u32>().expect("a number")
+    };
+    // The kit's own fonts and icons are there before either count.
+    let mut other = TestApp::new(app(super::pages(Path::new("/none")), None));
+    other.snapshot_sums("unreadable-no", Variants::DEFAULT);
+    drop(other);
+    let file = std::env::temp_dir().join(format!("pages-{}.help", std::process::id()));
+    std::fs::write(&file, packed()).expect("the pages");
+    let before = kib("VmRSS:");
+
+    let begun = std::time::Instant::now();
+    let pack = super::pages(&file);
+    let read = begun.elapsed();
+    let mut app = TestApp::new(app(pack, None));
+    app.resize(1078, 680);
+    app.snapshot_sums("start-looks", Variants::DEFAULT);
+    let first = begun.elapsed();
+    println!("read in {read:?}, first picture in {first:?}, {} KiB more", kib("VmRSS:") - before);
+    for page in ["nukesh(1)", "files", "get-a-deleted-file-back"] {
+        let times = app.frame_times(|app| app.run(HelpCommand::OpenPage(page.into())));
+        println!("{page} in {:?}", times.build_p99());
+    }
+    std::fs::remove_file(&file).expect("the file goes");
+    assert!(first.as_millis() < 500, "{first:?}");
 }

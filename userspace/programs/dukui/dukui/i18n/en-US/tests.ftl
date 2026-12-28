@@ -132,3 +132,16 @@ desk-sync = Sync
 desk-move = Move
 desk-query-places =
     .card = read where you have been
+
+account-sign-in = Sign in
+account-take = Take
+
+topic-start = Start
+topic-network = Network
+topic-backups = Backups
+topic-commands = Commands
+tool-show = Go to
+tool-path = Go to
+tool-search = Search
+tool-back = Back
+tool-forward = Forward

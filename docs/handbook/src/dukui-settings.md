@@ -79,8 +79,11 @@ them into the signed manifest. The app draws nothing there and need not run. A `
 field's message is the line below its row.
 
 What fits no row, such as an account to sign in to, is a button: name a command without arguments
-by its ID, such as `account.sign-in`, and the button opens the app. It does not run the command
-yet.
+by its ID, such as `account.sign-in`. As the person presses it, the app starts if it does not run,
+its window comes in front, and the command runs with `cx.origin()` as the person, in the part of the
+app that would take it from the palette. It may be one that is `not_scriptable`, and not one that is
+`internal`. Only a press in Settings brings it, so no other program can have your app run anything
+this way. A test presses it with `app.press_in_settings("account.sign-in")`.
 
 A row is a `bool`, an integer of up to 32 bits, a number with a `range`, a `String` or an enum of
 plain variants. A model with `#[stored(check = ..)]` has no page, as Settings cannot know what the

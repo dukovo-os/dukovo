@@ -131,6 +131,18 @@ fn cards_in_their_variants() {
 }
 
 #[test]
+fn a_framed_card_lies_flat_with_a_line_in_the_accent_color() {
+    let view: E = col![
+        text(Text::verbatim("It is in the Trash.")),
+        card(row![text(Text::verbatim("See the Trash.")), super::button(Cmd::Save)].spacing(8.0))
+            .framed(),
+    ]
+    .padding(10.0)
+    .spacing(12.0);
+    sheets("card-framed", Size::new(260.0, 100.0), &view);
+}
+
+#[test]
 fn status_pages_in_their_variants() {
     let view: E = status_page::<Cmd>("document-save", Text::verbatim("Nothing here yet"))
         .description(Text::verbatim("Notes you make show up here."))

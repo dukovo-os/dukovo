@@ -254,6 +254,9 @@ pub enum Request {
     /// Writes the setting `key` of `model` of the app `id`, which Settings
     /// alone asks for. `value` is held to the row of the app's manifest.
     SetSetting { id: String, model: String, key: String, value: String },
+    /// Has an app run the command of a button on a page of its settings, which
+    /// Settings alone asks for, after a press that the window server knows of.
+    PressButton(adds::Pressed),
 }
 
 /// How an app that authd starts came to be started.
@@ -639,6 +642,7 @@ impl Request {
                 format!("develop-allow\t{}\n", if *on { "on" } else { "off" })
             }
             Request::Adds { id } => adds::request(id.as_deref()),
+            Request::PressButton(pressed) => adds::press_request(pressed),
             Request::SetSetting { id, model, key, value } => {
                 format!("{}\t{id}\t{model}\t{key}\t{value}\n", adds::SET)
             }
@@ -710,6 +714,7 @@ impl Request {
                 let [id, model, key, value] = adds::set_words(words)?.map(str::to_owned);
                 Ok(Request::SetSetting { id, model, key, value })
             }
+            [adds::PRESS, words @ ..] => Ok(Request::PressButton(adds::press_words(words)?)),
             ["lines", name] => Ok(Request::Lines { name: checked_name(name)? }),
             ["default", name, line, place] => Ok(Request::Default {
                 name: checked_name(name)?,
@@ -1030,6 +1035,10 @@ pub struct RunOf {
     /// It may reach the network, so what it saves may have come from there
     /// (ADR 1228).
     pub network: bool,
+    /// The number of its maker among those that its ID had on this computer,
+    /// from 0: what the person said of it is kept by that
+    /// (`manifest::bundle::said_of`, ADR 1291).
+    pub maker: u32,
 }
 
 /// An app the account can run, as `apps` says.
@@ -1351,13 +1360,14 @@ impl Answer {
             }
             Answer::Folder { id, name } => format!("folder\t{id}\t{name}\n").into_bytes(),
             Answer::Run(run) => format!(
-                "run\t{}\t{}\t{}\t{}{}{}\n",
+                "run\t{}\t{}\t{}\t{}{}{}{}\n",
                 run.id,
                 run.key.encoded(),
                 run.how.word(),
                 one_line(&run.version),
                 if run.critical { "\tcritical" } else { "" },
-                if run.network { "\tnetwork" } else { "" }
+                if run.network { "\tnetwork" } else { "" },
+                if run.maker == 0 { String::new() } else { format!("\tmaker-{}", run.maker) }
             )
             .into_bytes(),
             Answer::Asks(number) => format!("asks\t{number}\n").into_bytes(),
@@ -1585,7 +1595,9 @@ impl Answer {
             return Ok(Some(Answer::Changed));
         }
         if let ["run", id, key, how, version, rest @ ..] = words.as_slice() {
-            if rest.iter().any(|word| !matches!(*word, "critical" | "network")) {
+            let later = |word: &str| word.strip_prefix("maker-").and_then(|its| its.parse().ok());
+            let is_known = |word: &str| matches!(word, "critical" | "network");
+            if rest.iter().any(|word| !is_known(word) && later(word).is_none()) {
                 return Err(bad("words after a run's version"));
             }
             return Ok(Some(Answer::Run(RunOf {
@@ -1595,6 +1607,7 @@ impl Answer {
                 version: one_line(version),
                 critical: rest.contains(&"critical"),
                 network: rest.contains(&"network"),
+                maker: rest.iter().find_map(|word| later(word)).unwrap_or(0),
             })));
         }
         if let ["asks", number] = words.as_slice() {
@@ -1915,6 +1928,13 @@ mod tests {
                 key: "font-name".into(),
                 value: "\"Noto\\tSans\"".into(),
             },
+            Request::PressButton(adds::Pressed {
+                id: "org.example.notes".into(),
+                page: "general".into(),
+                row: "sign-in".into(),
+                command: "prefs.sign-in".into(),
+                serial: 31,
+            }),
             Request::Forget { id: "org.example.notes".into(), everyone: true },
             Request::Forget { id: "org.example.notes".into(), everyone: false },
             Request::Hold {
@@ -2341,6 +2361,7 @@ mod tests {
                 version: "1.2.0".into(),
                 critical: false,
                 network: true,
+                maker: 1,
             }),
             Answer::Run(RunOf {
                 id: "org.example.b".into(),
@@ -2349,6 +2370,7 @@ mod tests {
                 version: "1.2.0".into(),
                 critical: true,
                 network: false,
+                maker: 0,
             }),
             Answer::Asks(4),
             Answer::App(Offering {

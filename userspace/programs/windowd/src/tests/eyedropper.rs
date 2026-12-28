@@ -7,8 +7,8 @@
 
 use display_pattern::pattern;
 use input::abi::{
-    BTN_LEFT, BTN_RIGHT, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_LEFT, KEY_LEFTALT, KEY_LEFTSHIFT,
-    KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
+    BTN_RIGHT, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_LEFT, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_RIGHT,
+    KEY_TAB, KEY_UP,
 };
 use manifest::bundle::permissions::at_use::State;
 use window_protocols::capture::Reason;

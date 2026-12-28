@@ -64,6 +64,14 @@ read by an AI client.
   in Settings; any other change of the file stays one of the app's own. The attribute gives nothing
   to a program that could write it: it is in the app's folder already.
 
+- **A button has the app run the command that it names, for a press of the person's alone.** Settings
+  asks bundled, which looks that it is Settings and that the version that is installed has the button
+  with the command that the person saw. bundled asks the window server, on the link it has for
+  permissions (ADR 1270), whether the person pressed it: in an open window of that process, a moment
+  ago, once for each press. The window server then tells the app by an event that nobody else can
+  have it send, or starts the app as for a key that works everywhere (ADR 1087) and tells it as soon
+  as it hears. The person is the command's origin, for it is they who chose it.
+
 - **A value that a setting does not take is the default**, in the app as on the page, each with a
   line in the log: an update may take less than the version before, a smaller range or one choice
   fewer. The settings beside it are what the person chose. Only of a type that derives `Settings`
@@ -76,6 +84,11 @@ read by an AI client.
 
 ## Ways not taken
 
+- **The command as an argument of the app's start.** Any program of the person's starts an app with
+  what arguments it likes, and the app could not tell a press from a script.
+- **Settings asks the window server itself.** The window server knows no manifest, and would take a
+  command from whatever program calls itself Settings.
+- **Only a command that the code marks for it.** The page in the signed manifest is the mark.
 - **A call to the running app that says what changed.** The file is there for an app that does not
   run anyway, and two ways could disagree.
 - **Asking the running app to write.** It may not run, or hold another value back, and Settings

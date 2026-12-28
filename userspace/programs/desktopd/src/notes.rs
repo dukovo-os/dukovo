@@ -28,7 +28,6 @@ use notifications::{
     Switch, Told, Urgency,
 };
 use settings_file::files::Plugged;
-use uninstall::bundle_of;
 
 use crate::apps::Apps;
 use crate::desk::{Desk, DeskCommand};
@@ -302,7 +301,7 @@ impl Notes {
     pub fn launcher<'a>(note: &Notification, apps: &'a Apps) -> Option<&'a str> {
         let mut all = apps.all();
         let app = match note.group() {
-            Group::App(bundle) => all.find(|app| bundle_of(&app.launcher.id) == Some(&*bundle)),
+            Group::App(said) => all.find(|app| app.launcher.said_bundle().as_ref() == Some(&said)),
             Group::Program(name) => apps.get(&name).filter(|app| app.systems),
             Group::System => None,
         };
@@ -378,9 +377,10 @@ impl Notes {
     }
 
     /// The newest window of the sender of `note`.
-    fn window(note: &Notification, windows: &[ShellWindow]) -> Option<u64> {
+    fn window(note: &Notification, apps: &Apps, windows: &[ShellWindow]) -> Option<u64> {
+        let said = |id: &str| apps.get(id)?.launcher.said_bundle();
         let its = |window: &&ShellWindow| match &note.bundle {
-            Some(bundle) => window.launcher.as_deref().and_then(bundle_of) == Some(bundle),
+            Some(bundle) => window.launcher.as_deref().and_then(said).as_ref() == Some(bundle),
             None => window.program == note.name,
         };
         windows.iter().filter(its).max_by_key(|window| window.used).map(|window| window.id)
@@ -428,7 +428,7 @@ impl Notes {
                 plan.does = Some(Does::ShowWork);
                 return Some(plan);
             }
-            plan.raise = Notes::window(note, windows);
+            plan.raise = Notes::window(note, apps, windows);
             if plan.raise.is_none() {
                 plan.start = Notes::launcher(note, apps).map(str::to_owned);
             }

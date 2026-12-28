@@ -1,23 +1,21 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What bundled(8) is asked of an app: what it adds, what its settings are,
-//! and to write one. All of it waits, so none is for the thread that draws.
+//! What bundled(8) is asked of an app: what it adds, what its settings are, to
+//! write one, and to have it run a button's command. All of it waits, so none is for the thread that draws.
 
 use std::io::{self, BufReader, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use dukui::prelude::{Date, DateTime, Image};
-use launchers::adds::{self, Adds};
+use launchers::adds::{self, Adds, Pressed};
 use manifest::bundle::settings::value::SettingValue;
 use serde_json::Value;
 use sysapi::deadline::Deadline;
 
 use crate::computer;
-use crate::start::Starter;
 use crate::store::Store;
 
 /// How long bundled has to answer. A write waits for the app to end one of
@@ -28,12 +26,11 @@ const SAYS_IN: Duration = Duration::from_secs(10);
 /// three pixels to the point.
 const PIXELS: u16 = 120;
 
-/// Who is asked, and what starts an app.
+/// Who is asked.
 #[derive(Clone, Debug)]
 pub(super) struct Asked {
     socket: PathBuf,
     bundle: PathBuf,
-    starter: Starter,
 }
 
 /// The most characters of a maker's name.
@@ -77,11 +74,7 @@ pub(crate) fn all(socket: &Path) -> io::Result<Vec<Adds>> {
 impl Asked {
     pub(super) fn of(store: &Store) -> Asked {
         let computer = store.computer();
-        Asked {
-            socket: store.bundled().to_owned(),
-            bundle: computer.bundle.clone(),
-            starter: computer.starter.clone(),
-        }
+        Asked { socket: store.bundled().to_owned(), bundle: computer.bundle.clone() }
     }
 
     /// The app `id`, with what its settings are.
@@ -101,8 +94,18 @@ impl Asked {
         (model, key): &(String, String),
         value: &SettingValue,
     ) -> Result<(), String> {
+        self.has_done(&adds::set_request(id, model, key, value))
+    }
+
+    /// Has the app of `pressed` run the command of its button.
+    pub(super) fn press(&self, pressed: &Pressed) -> Result<(), String> {
+        self.has_done(&adds::press_request(pressed))
+    }
+
+    /// Has bundled do `request`, which it answers with no more than that.
+    fn has_done(&self, request: &str) -> Result<(), String> {
         let ask = || -> io::Result<()> {
-            let stream = said(&self.socket, &adds::set_request(id, model, key, value))?;
+            let stream = said(&self.socket, request)?;
             adds::read_set(&mut BufReader::new(Deadline::new(&stream, SAYS_IN)?))
         };
         ask().map_err(|why| why.to_string())
@@ -127,12 +130,5 @@ impl Asked {
         let said = computer::ask(&self.bundle, &["info", id, "--json"]).ok();
         let said = said.and_then(|said| serde_json::from_str(&said).ok());
         said.as_ref().map_or_else(Facts::default, facts_of)
-    }
-
-    /// Opens the app `id`.
-    pub(super) fn start(&self, id: &str) -> Result<(), String> {
-        let mut command = Command::new(&self.bundle);
-        command.args(["run", id]);
-        self.starter.begin(command)
     }
 }

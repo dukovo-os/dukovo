@@ -288,7 +288,7 @@ names = ["progress", "busy", "ring", "meter", "job_view", "job_list", "Job", "Jo
 title = "Ways through an app"
 names = [
     "tabs", "tab", "nav_pane", "nav_pane_within", "nav_item", "nav_group", "nav_section",
-    "pages", "Page", "breadcrumb", "Crumb",
+    "pages", "Page", "breadcrumb", "address_bar", "Crumb",
 ]
 
 [[group.topic]]

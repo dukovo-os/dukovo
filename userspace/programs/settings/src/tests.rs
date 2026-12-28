@@ -33,7 +33,9 @@ use settings_file::before::Kept;
 mod defaults;
 mod documents;
 mod drives;
+mod help;
 mod installed;
+mod names;
 mod search;
 mod shared;
 mod storage;
@@ -91,6 +93,9 @@ impl Folder {
     }
 }
 
+/// The pictures of the machine of [`Stage::on_machine`].
+const WALLPAPERS: [&str; 6] = ["twilight", "daybreak", "aurora", "ember", "ridgeline", "tide"];
+
 struct Stage {
     app: TestApp,
     folder: Folder,
@@ -122,8 +127,7 @@ impl Stage {
         let folder = Folder::with(desktop, "");
         let paths = folder.files().computer;
         fs::create_dir_all(&paths.wallpapers).unwrap();
-        let six = ["twilight", "daybreak", "aurora", "ember", "ridgeline", "tide"];
-        for (at, name) in six.iter().enumerate() {
+        for (at, name) in WALLPAPERS.iter().enumerate() {
             let color = format!("#{:02x}3060", 30 + at * 40);
             let svg = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"><rect width="16" height="9" fill="{color}"/></svg>"#

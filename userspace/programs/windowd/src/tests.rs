@@ -12,6 +12,7 @@ mod again;
 mod any;
 mod appearance;
 mod area;
+mod buttons;
 mod capture;
 mod checked;
 mod cleared;

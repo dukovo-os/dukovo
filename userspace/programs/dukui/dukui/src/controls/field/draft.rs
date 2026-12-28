@@ -63,6 +63,7 @@ pub(crate) fn draft_field(draft: Draft) -> Rc<Node> {
         unit: None,
         suggestions: None,
         tab_completes: false,
+        lens_at_end: false,
         pattern: None,
     };
     // The box shows the focus by its line: a ring around it would lie over

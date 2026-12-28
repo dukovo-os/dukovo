@@ -26,7 +26,7 @@ the person who wants to know what an app may and may not be given.
 # THE PROTOCOL
 
 The protocol's file is _dukovo-global-shortcuts-v1.xml_ of the window
-protocols. The program binds *dukovo_global_shortcuts_v1*, version 1,
+protocols. The program binds *dukovo_global_shortcuts_v1*, version 2,
 and proposes with *propose*(command, label, key):
 
 *command*
@@ -78,6 +78,10 @@ or take it away there.
 
 *released*(command)
 	The key, or one of its modifiers, was let go.
+
+*run*(command), since version 2
+	The person pressed the button of the command on the app's page in
+	*settings*(1). See *A BUTTON IN SETTINGS*.
 
 A program is told of its own commands and of no key it did not propose.
 Its proposal of a command it has already proposed replaces the earlier
@@ -156,6 +160,23 @@ A key that is held down does not repeat: a program is sent one
 *pressed*, and one *released* when the key or a modifier of it is let
 go.
 
+# A BUTTON IN SETTINGS
+
+An app's page in *settings*(1) can have buttons, each with a command of the
+app's (*bundle.toml*(5), ADR 1273). As the person presses one, the app is sent
+*run* with the command's ID. It needs no proposal and no key.
+
+The person alone can have it sent. *bundled*(8) says that Settings asks, and
+that the installed version's signed manifest has the button with that command.
+The window server says that the person pressed it: in a window of Settings that
+lay open to them, a second ago at most, once for each press, and not while the
+session is locked. No other program can ask, and no app hears of another's.
+
+An app that runs has the window that the person used last brought in front. One
+that does not run is started in front, and is sent *run* as it binds the
+protocol, if it does within 30 seconds. An app that knows version 1 alone comes
+in front and is told nothing.
+
 # SEE ALSO
 
-*windowd*(1), *windowd.json*(5), *dukovo-look*(7), *dukovo-frame-clock*(7)
+*windowd*(1), *windowd.json*(5), *bundled*(8), *dukovo-look*(7), *dukovo-frame-clock*(7)

@@ -67,7 +67,7 @@ impl TestApp {
                 Some(AdministratorQuestion::Plan { plan: plan.clone(), client })
             }
             Asks::Unlock { page, .. } => Some(AdministratorQuestion::Page(page.clone())),
-            Asks::Check { .. } | Asks::Work { .. } => None,
+            Asks::Check { .. } | Asks::Work { .. } | Asks::Press { .. } => None,
         })
         .map(|(_, question)| question)
     }

@@ -505,7 +505,10 @@ impl Link {
         if let Some(object) = &told.shortcuts {
             let heard = object.told();
             // The key went to no window of the app's.
-            let pressed = heard.iter().any(|told| matches!(told, ShortcutTold::Pressed(_)));
+            let pressed = |told: &ShortcutTold| {
+                matches!(told, ShortcutTold::Pressed(_) | ShortcutTold::Run(_))
+            };
+            let pressed = heard.iter().any(pressed);
             told.events.extend(heard.into_iter().map(shortcut_of).map(Event::Shortcut));
             if pressed {
                 told.person_acted();
@@ -608,6 +611,7 @@ fn shortcut_of(told: ShortcutTold) -> Shortcut {
         }
         ShortcutTold::Pressed(command) => Shortcut::Pressed(command),
         ShortcutTold::Released(command) => Shortcut::Released(command),
+        ShortcutTold::Run(command) => Shortcut::Run(command),
     }
 }
 

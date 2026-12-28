@@ -92,6 +92,7 @@ pub fn rich_text<C>(text: &RichText) -> RichTextView<C> {
         measure: Measure::default(),
         name: None,
         find: Find::default(),
+        small_headings: false,
         anchor: None,
         shown: Rc::new([]),
         web: Rc::new([]),
@@ -128,6 +129,14 @@ impl<C> RichTextView<C> {
     /// Sets how wide the lines are.
     pub fn measure(mut self, measure: Measure) -> RichTextView<C> {
         self.kind.measure = measure;
+        self
+    }
+
+    /// Sets the headings of sections as large as the text, for a page that is
+    /// short, or that has a list of its headings beside it. The page's own
+    /// heading stays large.
+    pub fn small_headings(mut self) -> RichTextView<C> {
+        self.kind.small_headings = true;
         self
     }
 
@@ -169,7 +178,14 @@ impl<C> RichTextView<C> {
 
     /// Sends the command that `make` gives for the heading under which the
     /// first words in view stand, when that is another than before: a list
-    /// of headings beside the text shows where the person reads.
+    /// of headings beside the text shows where the person reads, and a window
+    /// that goes back to the text opens it there with
+    /// [`RichTextView::scroll_to`].
+    ///
+    /// While the person scrolls, it is sent a few times a second at the most.
+    /// A heading that the text jumps to is sent at once, also one so near the
+    /// end that others stand above it. A text in a `scroll`, which does not
+    /// scroll itself, does not know what is in view and sends nothing.
     pub fn on_place<G>(mut self, make: impl Fn(&Heading) -> G + 'static) -> RichTextView<C>
     where
         C: Uses<G>,
@@ -242,6 +258,7 @@ struct RichKind {
     measure: Measure,
     name: Option<Text>,
     find: Find,
+    small_headings: bool,
     anchor: Option<Rc<str>>,
     /// The blocks whose pictures are the element's children, in their order.
     shown: Rc<[usize]>,

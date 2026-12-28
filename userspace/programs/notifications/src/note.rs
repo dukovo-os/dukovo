@@ -126,10 +126,10 @@ impl Notification {
     /// Who sent it, for showing: the program's name, then the name it said
     /// it goes by if that is another.
     pub fn from(&self) -> String {
-        let name = self.bundle.as_ref().unwrap_or(&self.name);
+        let name = self.bundle.as_deref().map_or(&*self.name, manifest::bundle::id_said);
         match &self.app {
             Some(app) if app != name => format!("{name} ({app})"),
-            _ => name.clone(),
+            _ => name.to_owned(),
         }
     }
 
@@ -192,7 +192,7 @@ impl FromStr for Group {
                 Ok(Group::Program(name))
             };
         }
-        manifest::bundle::check_id(text)?;
+        manifest::bundle::check_said(text)?;
         Ok(Group::App(text.to_owned()))
     }
 }

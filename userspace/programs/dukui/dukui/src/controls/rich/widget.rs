@@ -107,6 +107,9 @@ pub(crate) struct RichWidget {
     pub(super) rest: Option<Rest>,
     /// The heading that the app was last told the person is at, and when.
     told: Option<(usize, Duration)>,
+    /// The heading that the text jumped to, and the first piece in view since:
+    /// it is where the person is until they scroll.
+    jumped: Option<(usize, (usize, f64))>,
     sends: Vec<Act>,
     /// The code under the pointer, whose button shows, and whether the
     /// pointer is on the button.
@@ -153,6 +156,7 @@ impl RichWidget {
             in_sight: None,
             rest: None,
             told: None,
+            jumped: None,
             sends: Vec::new(),
             pointed: None,
             offers: false,
@@ -165,7 +169,7 @@ impl RichWidget {
         let page = Page::new(text, self.page.on_link.take());
         let before = std::mem::replace(&mut self.page, page);
         let (old, new) = (before.joined, self.page.joined.clone());
-        (self.pressed, self.pointed) = (None, None);
+        (self.pressed, self.pointed, self.jumped) = (None, None, None);
         (self.rest, self.in_sight) = (None, None);
         let same = Same::of(&old, &new);
         let stop = self.stop.take().zip(same).and_then(|(stop, same)| {
@@ -212,6 +216,9 @@ impl RichWidget {
             self.shown = 0..0;
             return;
         }
+        // Pieces that are laid out anew may move what is in view a little,
+        // which is not the person going on.
+        let still = self.jumped.filter(|(_, first)| *first == self.first);
         self.first.0 = self.first.0.min(count - 1);
         self.walk(0.0);
         let mut last = self.first.0;
@@ -226,6 +233,9 @@ impl RichWidget {
         }
         if bottom < self.view.height() && (self.first.0 > 0 || self.first.1 > 0.0) {
             self.walk(bottom - self.view.height());
+        }
+        if let Some((heading, _)) = still {
+            self.jumped = Some((heading, self.first));
         }
         self.shown = self.first.0..last;
         let near = self.first.0.saturating_sub(NEAR)..last + NEAR;
@@ -298,10 +308,23 @@ impl RichWidget {
         self.first != before
     }
 
+    /// Scrolls to `piece`, the first of `block`, for the person who asked for
+    /// it: at a heading, that is where they are.
+    pub(super) fn jump_to_piece(&mut self, piece: usize, block: usize) -> bool {
+        let moves = self.scroll_to_piece(piece);
+        let outline = self.kind.text.outline();
+        let heading = outline.iter().position(|heading| heading.block().place() == block);
+        self.jumped = heading.map(|heading| (heading, self.first));
+        moves
+    }
+
     /// Which heading of the outline the first words in view stand under, for
     /// a page that tells the app of it.
     fn at_heading(&self) -> Option<usize> {
-        self.kind.on_place.as_ref()?;
+        self.kind.on_place.as_ref().filter(|_| self.scrolls)?;
+        if let Some((heading, _)) = self.jumped.filter(|(_, first)| *first == self.first) {
+            return Some(heading);
+        }
         // A heading that shows whole at the top is the one the person is at.
         let first = self.first.0 + usize::from(self.first.1 > 0.0);
         let block = self.page.pieces.get(first.min(self.page.pieces.len().max(1) - 1))?.block;
@@ -314,7 +337,12 @@ impl RichWidget {
     /// another than it was told last.
     fn next_telling(&self) -> Option<Duration> {
         let told = self.told.filter(|(at, _)| self.at_heading().is_some_and(|now| now != *at));
-        told.map(|(_, since)| since + TELL_EVERY)
+        told.map(|(_, since)| if self.is_at_jumped() { since } else { since + TELL_EVERY })
+    }
+
+    /// Whether the person is still where the text jumped to.
+    fn is_at_jumped(&self) -> bool {
+        self.jumped.is_some_and(|(_, first)| first == self.first)
     }
 
     /// The bar beside the page.
@@ -537,7 +565,8 @@ impl AnyWidget for RichWidget {
             cx.relayout();
             cx.accessibility_changed();
         }
-        if kind.shown != self.kind.shown || kind.measure != self.kind.measure {
+        let headings = kind.small_headings != self.kind.small_headings;
+        if kind.shown != self.kind.shown || kind.measure != self.kind.measure || headings {
             cx.relayout();
         }
         if kind.find != self.kind.find {
@@ -581,6 +610,7 @@ impl AnyWidget for RichWidget {
             options,
             names: Rc::new(NOTES.map(|name| cx.words(&Text::message(name)))),
             offers: Rc::new(offers),
+            small_headings: self.kind.small_headings,
         });
         let mut sizes = HashMap::new();
         let own = self.kind.shown.iter().copied().enumerate();
@@ -659,7 +689,9 @@ impl AnyWidget for RichWidget {
 
     fn take_sends(&mut self, now: Duration) -> Vec<Act> {
         if let (Some(make), Some(at)) = (&self.kind.on_place, self.at_heading())
-            && self.told.is_none_or(|(told, since)| told != at && now >= since + TELL_EVERY)
+            && self.told.is_none_or(|(told, since)| {
+                told != at && (self.is_at_jumped() || now >= since + TELL_EVERY)
+            })
         {
             self.told = Some((at, now));
             self.sends.push(make(&self.kind.text.outline()[at]));

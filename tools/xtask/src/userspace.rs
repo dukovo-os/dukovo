@@ -1153,7 +1153,6 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     let search = ctx.out.join("sysroot").join(SETTINGS_SEARCH_PATH);
     process::copy(&ctx.root.join(SETTINGS_SEARCH), &search)?;
     files.push((SETTINGS_SEARCH_PATH.into(), search));
-    files.push((HELP_PAGES_PATH.into(), help_pages(ctx)?));
     install_tree(ctx, TYPES, TYPES_DIR, &[], &mut files)?;
     install_tree(ctx, TEXT, TEXT_DIR, &[], &mut files)?;
     install_tree(ctx, SCHEMAS, SCHEMAS_DIR, &[], &mut files)?;
@@ -1222,7 +1221,8 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
         let file = if *package == "spark" { spark.clone() } else { built.join(package) };
         files.push((path.to_string(), file));
     }
-    crate::manuals::install(ctx, &mut files)?;
+    let programs_pages = crate::manuals::install(ctx, &mut files)?;
+    files.push((HELP_PAGES_PATH.into(), help_pages(ctx, &programs_pages)?));
     // Dukovo's boot manager, which the system puts on the EFI system
     // partitions (ADR 0960), and which each release proves before it
     // replaces the one there, and the voice it speaks with, put there
@@ -1429,8 +1429,9 @@ fn install_tree(
     Ok(())
 }
 
-/// Makes Help's pages with `help-pack`, built for this machine.
-fn help_pages(ctx: &Ctx) -> Result<PathBuf> {
+/// Makes Help's pages with `help-pack`, built for this machine, with the
+/// manual pages of the ports that lie as HTML in `programs`.
+fn help_pages(ctx: &Ctx, programs: &Path) -> Result<PathBuf> {
     let mut build = host_cargo_of(ctx, "build", &["help-pack"])?;
     build.args(["--bin", "help-pack"]);
     process::run(ctx, &mut build)?;
@@ -1443,7 +1444,7 @@ fn help_pages(ctx: &Ctx) -> Result<PathBuf> {
     for folder in ["docs/handbook/src", "docs/man", "docs/help/answers"] {
         pack.arg(ctx.root.join(folder));
     }
-    pack.arg(&out);
+    pack.arg(&out).arg(programs);
     process::run(ctx, &mut pack)?;
     Ok(out)
 }

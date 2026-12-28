@@ -4,10 +4,12 @@
 //! "Also" on the page of an app: what else its signed manifest adds to the
 //! system (ADR 1291), as far as the person has a say in it. Nothing of it
 //! holds until they give it, and what they said is kept with the settings of
-//! the desktop, by the app's ID: it is there still for the next version, and
-//! for the app that is installed again.
+//! the desktop, by the app's ID and its maker ([`Adds::said_id`]): it is there
+//! still for the next version, and for the app that is installed again, and not
+//! for another maker's app that has the ID then.
 
 use dukui::prelude::*;
+use launchers::Launcher;
 use launchers::adds::Adds;
 use notifications::{Group as Sender, Show};
 
@@ -31,14 +33,14 @@ pub(super) struct KeyOf {
     pub(super) does: String,
 }
 
-/// The launcher that the app of `adds` starts with by itself, by the ID that
-/// the desktop knows it by, if the app can start so.
+/// The launcher that the app of `adds` starts with by itself, by the name that
+/// the settings have for it ([`Launcher::said_id`]), if the app can start so.
 pub(crate) fn starter(store: &Store, adds: &Adds) -> Option<String> {
     let its = adds.entries.start.as_ref()?.launcher.as_ref();
     let its = its.or_else(|| adds.entries.launchers.first().map(|first| &first.id));
     // One that names none has the launcher that bundled made for it.
-    let made = || launcher_of(store, &adds.id).map(|launcher| launcher.id.clone());
-    its.map(|its| format!("{}/{}", adds.id, its.0)).or_else(made)
+    let made = || launcher_of(store, &adds.id).map(Launcher::said_id);
+    its.map(|its| format!("{}/{}", adds.said_id(), its.0)).or_else(made)
 }
 
 /// The launcher whose start at sign-in is the person's to say on the page of
@@ -47,7 +49,7 @@ pub(crate) fn starter(store: &Store, adds: &Adds) -> Option<String> {
 fn starts(store: &Store, adds: &Adds) -> Option<String> {
     let listed = || {
         let its = store.bundles().iter().filter(|launcher| app_id(launcher) == adds.id);
-        its.map(|launcher| launcher.id.clone()).find(|id| startup::is_listed(store, id))
+        its.map(Launcher::said_id).find(|id| startup::is_listed(store, id))
     };
     starter(store, adds).or_else(listed)
 }
@@ -64,7 +66,7 @@ impl Installed {
                 .min_height(TARGET);
             labeled(Some(&t!("installed-starts")), tick.into_element()).key("start")
         });
-        let (languages, id) = (languages(), &adds.id);
+        let (languages, id) = (languages(), &adds.said_id());
         let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
         let keys = adds.entries.shortcuts.iter().enumerate().map(|(at, its)| {
             let has = shortcuts::keys_of(&store, id, &its.command.0);
@@ -91,7 +93,7 @@ impl Installed {
     /// manifest names. What notifyd says is not known at once.
     fn notices(&self, adds: &Adds) -> Vec<Element<InstalledCommand>> {
         let settings = self.notices.as_ref().and_then(|heard| heard.as_ref().ok());
-        let chosen = settings.and_then(|its| its.apps.get(&Sender::App(adds.id.clone())));
+        let chosen = settings.and_then(|its| its.apps.get(&Sender::App(adds.said_id())));
         let chosen = chosen.cloned().unwrap_or_default();
         let show = chosen.show.unwrap_or(Show::Banner);
         let ways = dukui::choice(show_word(show).to_owned(), InstalledCommand::Show)

@@ -131,6 +131,32 @@ fn a_picture_is_taken_or_left_and_is_gone_from_the_list() {
 }
 
 #[test]
+fn a_picture_kept_as_a_checksum_is_taken_into_its_file() {
+    let folder = Scratch::new("pictures-sums");
+    let pictures = Pictures::of(&package_of(&folder));
+    let place = Kind::Golden.folder(&folder.at("target/dukovo"), "notes");
+    let look = |shade| {
+        leave(&folder, Kind::Golden, "notes", "start", shade);
+        std::fs::write(&Kept::of(&place, "start").sum, "window").unwrap();
+        pictures.differing().unwrap()
+    };
+    let [new] = &look(1)[..] else { panic!("one differs") };
+    assert_eq!(new.change, Change::New);
+    new.take().unwrap();
+    let sums = folder.at("tests/golden/window.sums");
+    let first = std::fs::read_to_string(&sums).unwrap();
+    assert!(first.starts_with("start 2x2 "), "{first}");
+    assert_eq!(pictures.differing().unwrap(), []);
+    assert_eq!(pictures.count().unwrap(), 1);
+
+    let [other] = &look(2)[..] else { panic!("one differs") };
+    assert!(matches!(other.change, Change::Unread(_)));
+    other.take().unwrap();
+    assert_ne!(std::fs::read_to_string(&sums).unwrap(), first);
+    assert!(!folder.at("tests/golden/start.png").exists());
+}
+
+#[test]
 fn a_picture_that_cannot_be_written_leaves_the_project_as_it_was() {
     let folder = Scratch::new("pictures-refused");
     let pictures = Pictures::of(&package_of(&folder));
@@ -154,6 +180,7 @@ fn a_picture_is_of_the_preview_and_the_variant_that_its_name_says() {
             before: PathBuf::new(),
             now: PathBuf::new(),
             differs: None,
+            sum: None,
             change: Change::New,
         };
         let found = difference.preview(&previews);

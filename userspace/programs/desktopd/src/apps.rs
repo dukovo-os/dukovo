@@ -20,7 +20,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use launchers::own::Own;
-use launchers::{DEVELOPING, Launcher, System};
+use launchers::{DEVELOPING, Launcher, System, id_in};
 
 use crate::text::Language;
 
@@ -109,6 +109,15 @@ impl Apps {
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&App> {
         self.by_id.get(id).map(|&at| &self.apps[at])
+    }
+
+    /// The ID of the app that `said` is the settings' name of
+    /// ([`Launcher::said_id`]); none for what was said of an app that is not
+    /// here, also where another maker's has its ID now (ADR 1291).
+    #[must_use]
+    pub fn id_of(&self, said: &str) -> Option<&str> {
+        let launcher = &self.get(&id_in(said))?.launcher;
+        (launcher.said_id() == said).then_some(&*launcher.id)
     }
 
     /// Every app, in order, those no menu lists included.

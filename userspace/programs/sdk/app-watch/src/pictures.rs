@@ -20,6 +20,7 @@ use dukui_host::report::{Listed, stem};
 use dukui_render::kept::{FOLDER, KEEP, Kept, Kind, PICTURES, VARIANTS};
 use dukui_render::picture::Picture;
 pub use dukui_render::picture::{Differs, Place};
+use dukui_render::sums;
 
 use crate::previews::{self, End, Program, SILENT_MOST, Stop};
 use dukui_host::folder::Folder;
@@ -53,6 +54,9 @@ pub struct Difference {
     /// The same with a frame around each place that differs, if there was a
     /// picture before.
     pub differs: Option<PathBuf>,
+    /// The name of the file of checksums it is in, where the project keeps
+    /// no picture of it.
+    pub sum: Option<String>,
     /// How it changed.
     pub change: Change,
 }
@@ -163,6 +167,16 @@ impl Pictures {
         for name in names(&folder)? {
             let kept = Kept::of(&folder, &name);
             let before = images.join(format!("{name}.png"));
+            if let Ok(file) = fs::read_to_string(&kept.sum) {
+                let change = if sums::is_kept(&images, &file, &name) {
+                    Change::Unread("only its checksum is kept".to_owned())
+                } else {
+                    Change::New
+                };
+                let (now, sum) = (kept.now, Some(file));
+                differing.push(Difference { name, before, now, differs: None, sum, change });
+                continue;
+            }
             let change = match Picture::read(&before) {
                 Err(why) if why.kind() == io::ErrorKind::NotFound => Change::New,
                 Err(why) => Change::Unread(why.to_string()),
@@ -172,7 +186,7 @@ impl Pictures {
                 },
             };
             let differs = matches!(change, Change::Differs(_)).then_some(kept.differs);
-            differing.push(Difference { name, before, now: kept.now, differs, change });
+            differing.push(Difference { name, before, now: kept.now, differs, sum: None, change });
         }
         Ok(differing)
     }
@@ -188,8 +202,11 @@ impl Pictures {
     ///
     /// When a folder of them cannot be read.
     pub fn count(&self) -> io::Result<usize> {
-        let counts = Kind::OF_PICTURES.map(|kind| names(&self.images(kind)).map(|all| all.len()));
-        counts.into_iter().sum()
+        let mut count = 0;
+        for images in Kind::OF_PICTURES.map(|kind| self.images(kind)) {
+            count += names(&images)?.len() + checksums(&images)?;
+        }
+        Ok(count)
     }
 
     /// Has `programs`, built with the previews, compare the pictures of those
@@ -236,6 +253,10 @@ impl Difference {
     /// When it cannot be written. The one before is whole then.
     pub fn take(&self) -> io::Result<()> {
         let folder = self.before.parent().unwrap_or(Path::new(""));
+        if let Some(file) = &self.sum {
+            sums::write_sum(folder, file, &self.name, &Picture::read(&self.now)?)?;
+            return self.leave();
+        }
         fs::create_dir_all(folder)?;
         let part = self.before.with_extension("png.part");
         let taken = fs::copy(&self.now, &part).and_then(|_| fs::rename(&part, &self.before));
@@ -272,6 +293,22 @@ impl Difference {
             variant.or(Some(rest).filter(|rest| rest.is_empty())).map(|variant| (preview, variant))
         })
     }
+}
+
+/// How many pictures `folder` keeps the checksums of.
+fn checksums(folder: &Path) -> io::Result<usize> {
+    let files = match fs::read_dir(folder) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(0),
+        files => files?,
+    };
+    let mut count = 0;
+    for file in files {
+        let path = file?.path();
+        if path.extension().is_some_and(|ending| ending == "sums") {
+            count += sums::count(&fs::read_to_string(&path)?);
+        }
+    }
+    Ok(count)
 }
 
 /// The names of the pictures in `folder` and below it, with `/` between a

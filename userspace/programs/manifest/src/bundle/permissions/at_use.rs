@@ -12,6 +12,16 @@
 //! then says lines, tab-separated, at any time: windowd an [`Ask`], bundled a
 //! [`Told`]. Neither waits for the other, and an app never speaks here.
 //!
+//! The link carries one more question, the other way: whether the person pressed
+//! a button that an app has on its page in Settings ([`Told::Press`]). bundled
+//! knows the button and windowd the press, so the button's command runs only
+//! where both agree (ADR 1273).
+//!
+//! bundled also says which apps are of a later maker than their ID had first
+//! ([`Told::Maker`]), for windowd keeps the keys that the person gave an app
+//! under the name that goes with its maker ([`said_of`](crate::bundle::said_of),
+//! ADR 1291).
+//!
 //! What holds an app to a permission inside bundled reads it there. A
 //! service of its own, such as a camera's, will follow its apps on this link
 //! as windowd does.
@@ -195,6 +205,13 @@ pub enum Ask {
     },
     /// The session was locked: what holds once ends.
     Locked,
+    /// What came of [`Told::Press`] `number`.
+    Ran {
+        /// Which.
+        number: u64,
+        /// Whether the person pressed it, and the app was told or is started.
+        ran: bool,
+    },
 }
 
 /// What bundled says to windowd.
@@ -224,6 +241,35 @@ pub enum Told {
         /// Where it stands.
         state: State,
     },
+    /// Settings, the process `process`, says that the person pressed the
+    /// button of `command` on the page of the app `id`, by the event with
+    /// this serial. bundled knows that it is Settings, and that the app's
+    /// manifest has the button. [`Ask::Ran`] is the answer.
+    Press {
+        /// Its number, which no other on this link has.
+        number: u64,
+        /// The process of Settings.
+        process: u64,
+        /// The serial of the event that Settings was told of the press by, 0
+        /// for an act that reaches a program as no event.
+        serial: u32,
+        /// The app's ID.
+        id: String,
+        /// The command's ID.
+        command: String,
+    },
+    /// The person's app `id` is of a later maker than the first that the ID
+    /// had on this computer. It holds from the next [`Told::Makers`] on.
+    Maker {
+        /// The app's full ID.
+        id: String,
+        /// The number of its maker, from 0.
+        maker: u32,
+    },
+    /// Every app that came with no [`Told::Maker`] since the last of these is
+    /// of the first maker of its ID. It is said as the link opens and after
+    /// each change.
+    Makers,
 }
 
 /// The number of a process.
@@ -242,6 +288,9 @@ impl Ask {
             }
             Ask::Used { process, kind } => format!("used\t{process}\t{}\n", kind.name()),
             Ask::Locked => "locked\n".into(),
+            Ask::Ran { number, ran } => {
+                format!("ran\t{number}\t{}\n", if ran { "yes" } else { "no" })
+            }
         }
     }
 
@@ -261,6 +310,15 @@ impl Ask {
             }
             "used" => Ask::Used { process: number(words.next()?)?, kind: Kind::of(words.next()?)? },
             "locked" => Ask::Locked,
+            "ran" => {
+                let number = number(words.next()?)?;
+                let ran = match words.next()? {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return None,
+                };
+                Ask::Ran { number, ran }
+            }
             _ => return None,
         };
         words.next().is_none().then_some(ask)
@@ -280,6 +338,11 @@ impl Told {
             Told::State { process, kind, state } => {
                 format!("state\t{process}\t{}\t{}\n", kind.name(), state.word())
             }
+            Told::Press { number, process, serial, id, command } => {
+                format!("press\t{number}\t{process}\t{serial}\t{id}\t{command}\n")
+            }
+            Told::Maker { id, maker } => format!("maker\t{maker}\t{id}\n"),
+            Told::Makers => "makers\n".into(),
         }
     }
 
@@ -288,7 +351,11 @@ impl Told {
     #[must_use]
     pub fn read(line: &str) -> Option<Told> {
         let mut words = line.split('\t');
-        let (word, process) = (words.next()?, number(words.next()?)?);
+        let word = words.next()?;
+        if word == "makers" {
+            return words.next().is_none().then_some(Told::Makers);
+        }
+        let process = number(words.next()?)?;
         let told = match word {
             "run" => {
                 let (id, name) = (words.next()?.to_owned(), words.next()?.to_owned());
@@ -303,6 +370,24 @@ impl Told {
                 let (kind, state) = (Kind::of(words.next()?)?, words.next()?);
                 let state = State::ALL.into_iter().find(|one| one.word() == state)?;
                 Told::State { process, kind, state }
+            }
+            "maker" => {
+                // The number is the maker's.
+                let id = words.next().filter(|id| !id.is_empty())?.into();
+                Told::Maker { id, maker: u32::try_from(process).ok()? }
+            }
+            "press" => {
+                // The first number is the question's.
+                let (number, process) = (process, number(words.next()?)?);
+                let serial = words.next()?.parse().ok()?;
+                let (id, command) = (words.next()?.to_owned(), words.next()?.to_owned());
+                (!id.is_empty() && !command.is_empty()).then_some(Told::Press {
+                    number,
+                    process,
+                    serial,
+                    id,
+                    command,
+                })?
             }
             _ => return None,
         };
@@ -346,14 +431,19 @@ mod tests {
         let (process, kind) = (71, Kind::ScreenCapture);
         let follow = [Ask::Follow { process }, Ask::Used { process, kind }, Ask::Locked];
         let answers = Said::ALL.map(|said| Ask::Answer { process, kind, said });
-        for ask in follow.into_iter().chain(answers) {
+        let ran = [true, false].map(|ran| Ask::Ran { number: 7, ran });
+        for ask in follow.into_iter().chain(answers).chain(ran) {
             let line = ask.line();
             assert_eq!(line.strip_suffix('\n').and_then(Ask::read), Some(ask), "{line:?}");
         }
         let (id, name) = ("org.lantern.meeting".to_owned(), "Meeting".to_owned());
         let states = State::ALL.map(|state| Told::State { process, kind, state });
-        for told in [Told::Run { process, id, name }, Told::NoRun { process }].iter().chain(&states)
-        {
+        let command = "log.open".to_owned();
+        let press = Told::Press { number: 7, process, serial: 31, id: id.clone(), command };
+        let maker = Told::Maker { id: id.clone(), maker: 2 };
+        let run = Told::Run { process, id, name };
+        let others = [press, maker, Told::Makers, run, Told::NoRun { process }];
+        for told in others.iter().chain(&states) {
             let line = told.line();
             assert_eq!(line.strip_suffix('\n').and_then(Told::read).as_ref(), Some(told));
         }
@@ -381,10 +471,28 @@ mod tests {
             "used\t71\tdevices.camera",
             "answer\t71\tscreen.capture\talways",
             "answer\t71\tscreen.capture",
+            "ran\t7",
+            "ran\t7\tperhaps",
+            "ran\t7\tyes\tno",
         ] {
             assert_eq!(Ask::read(line), None, "{line:?}");
         }
-        for line in ["run\t71\t\tMeeting", "run\t71", "state\t71\tfonts\tyes", "no-run\t"] {
+        for line in [
+            "run\t71\t\tMeeting",
+            "run\t71",
+            "state\t71\tfonts\tyes",
+            "no-run\t",
+            "press\t7\t71\t31\torg.example.water",
+            "press\t7\t71\t-1\torg.example.water\tlog.open",
+            "press\t7\t71\t31\t\tlog.open",
+            "maker\t1",
+            "maker\t1\t",
+            "maker\t-1\torg.example.water",
+            "maker\t4294967296\torg.example.water",
+            "maker\t1\torg.example.water\t2",
+            "makers\t1",
+            "press\t7\t71\t31\torg.example.water\tlog.open\tmore",
+        ] {
             assert_eq!(Told::read(line), None, "{line:?}");
         }
         let long = format!("run\t71\torg.lantern.meeting\t{}", "x".repeat(NAME_MAX + 1));

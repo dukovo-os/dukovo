@@ -124,6 +124,7 @@ fn rows() -> Vec<Row> {
     vec![
         own("power", [LOCK_AFTER, LOCK_ON_LID], Power::new)
             .words(t!("lock-screen"))
+            .words(t!("lock-on-sleep"))
             .words(t!("power-mode"))
             .words(t!("what-uses-power"))
             .words(t!("power-search")),

@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 topic: files
 do-it: settings://default-apps
+icon: document-open
 says: See which app opens what, and change it.
+asks: default program open with type wrong association
 
 # Choose which app opens a file
 

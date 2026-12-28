@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the person's apps add to the system, as Settings asks for it, and an
-//! app's settings that Settings changes (ADRs 1273 and 1291).
+//! app's settings that Settings changes and buttons that are pressed there
+//! (ADRs 1273 and 1291).
 //!
 //! What an app adds is in its signed manifest, and what its settings are in
 //! its stored files, `MODEL.toml` in its data folder, which no program of the
@@ -29,6 +30,12 @@
 //! writes over what it did not read. An app that keeps the lock is waited for
 //! a moment, and then nothing is written.
 //!
+//! **A button** has the app run a command. bundled says no more of it than that
+//! Settings asks, and that the button is one of the version that is installed
+//! now, with the command that it had as the person saw it. Whether the person
+//! pressed it is for windowd(8) to say, which hears of the button on its link
+//! and tells the app or has it started ([`super::at_use::Links::press`]).
+//!
 //! When a change does not reach the app, look at `log bundled`, which names
 //! the app and why.
 
@@ -40,7 +47,7 @@ use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use launchers::adds::{self, Values};
+use launchers::adds::{self, Pressed, Values};
 use manifest::bundle::Manifest;
 use manifest::bundle::settings::value::SettingValue;
 use manifest::bundle::settings::{SettingsPage, SettingsRow};
@@ -102,12 +109,17 @@ const COMING: &str = ".setting.coming";
 /// no other program of theirs can have it do anything: in the domain that
 /// authd keeps for such programs, and in a POSIX session of its own.
 pub(super) fn is_settings(stream: &UnixStream, uid: u32) -> bool {
+    settings_process(stream, uid).is_some()
+}
+
+/// The process of the Settings at the other end of `stream`, if
+/// [`is_settings`].
+fn settings_process(stream: &UnixStream, uid: u32) -> Option<u64> {
     let theirs = started_by::who(stream, uid, SETTINGS, &[]).is_ok_and(|is| is == Is::Theirs);
     let slot = crate::sys::slot_of(stream.as_raw_fd());
-    let process = radix_abi::file::socket_state(&crate::sys::SYS, slot)
-        .ok()
-        .and_then(|state| proc::process(state.peer).ok());
-    theirs && process.is_some_and(|process| is_apart(&process))
+    let state = radix_abi::file::socket_state(&crate::sys::SYS, slot).ok()?;
+    let process = proc::process(state.peer).ok()?;
+    (theirs && is_apart(&process)).then_some(process.number)
 }
 
 /// Whether nothing else of its person's can signal `process`. authd alone
@@ -146,7 +158,8 @@ pub(super) fn list(
             Ok(values) => (values, None),
             Err(why) => (Values::new(), Some(why)),
         };
-        let document = adds::document(&text, id, &values, fixed.as_deref())?;
+        let maker = shared.lock().maker_for(asker, id);
+        let document = adds::document(&text, (id, maker), &values, fixed.as_deref())?;
         connection.send(&Answer::Document(document)).map_err(|e| e.to_string())?;
         return Ok("what it adds".into());
     }
@@ -161,7 +174,10 @@ pub(super) fn list(
     for id in ids {
         let document = match manifest_text(shared, asker, &id) {
             Ok((_, manifest)) if !adds_something(&manifest) => continue,
-            Ok((text, _)) => adds::document(&text, &id, &Values::new(), None),
+            Ok((text, _)) => {
+                let maker = shared.lock().maker_for(asker, &id);
+                adds::document(&text, (&id, maker), &Values::new(), None)
+            }
             Err(why) => Err(why),
         };
         let fits = |text: &String| {
@@ -264,6 +280,42 @@ fn set_checked(
     })?;
     written.ok_or("the person has no folder for the data of apps yet")?;
     Ok(format!("{id}: {model}.{key} is written"))
+}
+
+/// `press-button`: has the app run the command of the button that `pressed`
+/// names, for Settings.
+pub(super) fn press(
+    shared: &Shared,
+    stream: &UnixStream,
+    asker: u32,
+    pressed: &Pressed,
+) -> Result<String, String> {
+    let settings = settings_process(stream, asker)
+        .ok_or("only Settings, opened from the desktop, has an app run a command")?;
+    let done = (|| {
+        let (_, manifest) = manifest_text(shared, asker, &pressed.id)?;
+        has_button(pages(&manifest), pressed)?;
+        shared.links.press(asker, settings, pressed)
+    })();
+    match done {
+        Ok(()) => Ok(format!("{} runs {}", pressed.id, pressed.command)),
+        Err(why) => {
+            let Pressed { id, command, .. } = pressed;
+            eprintln!("bundled: {id}: a press in Settings does not run {command}: {why}");
+            Err(why)
+        }
+    }
+}
+
+/// Whether `pages` have the button that `pressed` names, with the command
+/// that it had as the person saw it.
+fn has_button(pages: &[SettingsPage], pressed: &Pressed) -> Result<(), String> {
+    let page = pages.iter().filter(|page| page.id == *pressed.page);
+    let mut rows = page.flat_map(|page| &page.rows).filter(|row| *row.id() == *pressed.row);
+    match rows.next() {
+        Some(SettingsRow::Button { command, .. }) if command.0 == pressed.command => Ok(()),
+        _ => Err("its page has no such button any more: look at it again".into()),
+    }
 }
 
 /// The page and the row of `pages` that show the setting `key` of `model`.

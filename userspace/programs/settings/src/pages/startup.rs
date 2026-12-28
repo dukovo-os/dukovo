@@ -12,6 +12,7 @@ use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::text::contains;
+use launchers::id_in;
 use serde_json::Value;
 
 use super::added::{STARTUP_MOST, in_list};
@@ -126,7 +127,8 @@ fn ids(store: &Store, key: Key) -> Vec<String> {
     serde_json::from_value(store.value(key)).unwrap_or_default()
 }
 
-/// Whether the launcher `id` is one that the person has had start.
+/// Whether the launcher that the settings call `id` ([`App::said`]) is one that
+/// the person has had start.
 pub(super) fn is_listed(store: &Store, id: &str) -> bool {
     ids(store, STARTUP).iter().any(|its| its == id)
 }
@@ -186,23 +188,24 @@ impl List {
         List { store, picks: false, asked: String::new() }
     }
 
-    /// The row of the launcher `id`, whose switch is `off` or not. One that
+    /// The row of the launcher that the settings call `id`, whose switch is `off` or not. One that
     /// only its app put here has nothing to be removed by.
     fn row(store: &Store, apps: &[App], id: &str, off: bool, listed: bool) -> Element<ListCommand> {
-        let app = apps.iter().find(|app| app.id == id);
+        let app = apps.iter().find(|app| app.said == id);
         let name = app.map_or(id, |app| &app.name);
         // One of the person's own is a file of theirs; of another it is only
         // sure that it is gone once the installed apps are known.
         let sure = id.starts_with("own/") || store.knows_installed() == Some(true);
-        if app.is_none() && sure && !store.has_app(id) {
+        if app.is_none() && sure && !store.has_said(id) {
             return Self::gone(id);
         }
-        let picture = icon(id, app.is_some_and(|app| app.own));
+        let of = app.map_or(id, |app| &app.id);
+        let picture = icon(of, app.is_some_and(|app| app.own));
         let its = id.to_owned();
         let tick = toggle(!off, move |on| ListCommand::Starts(its.clone(), on))
             .switch()
             .accessible_name(Text::data(name));
-        let time = store.took(id).filter(|_| !off).map(|ms| text(took(ms)).caption());
+        let time = store.took(of).filter(|_| !off).map(|ms| text(took(ms)).caption());
         let row = row![
             tick,
             decorative(picture).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
@@ -222,13 +225,14 @@ impl List {
     /// The row of an app that is not on the computer: nothing of it can
     /// start, so it has no switch.
     fn gone(id: &str) -> Element<ListCommand> {
+        let name = id_in(id);
         let row = row![
             Element::empty().width(Length::Fixed(SWITCH)),
-            decorative(icon(id, false)).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
-            text(Text::data(id)).single_line().width(Length::Fill),
+            decorative(icon(&name, false)).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
+            text(Text::data(&name)).single_line().width(Length::Fill),
             text(t!("startup-gone")).caption(),
             button(ListCommand::Remove(id.to_owned()))
-                .accessible_name(t!("startup-remove-app", name = Text::data(id))),
+                .accessible_name(t!("startup-remove-app", name = Text::data(&name))),
         ]
         .spacing(12.0)
         .align(Align::Center)
@@ -256,14 +260,14 @@ impl List {
         let asked = self.asked.trim();
         apps.iter()
             // One in the making is started from its folder's terminal.
-            .filter(|app| !marked.contains(&app.id) && !app.is_developed())
+            .filter(|app| !marked.contains(&app.said) && !app.is_developed())
             .filter(move |app| contains(&app.name, asked))
     }
 
     /// The apps that can be added and are called by what was typed.
     fn offers(&self, apps: &[App], marked: &[String]) -> Element<ListCommand> {
         let found = self.matching(apps, marked).map(|app| {
-            let add = button(ListCommand::Add(app.id.clone()))
+            let add = button(ListCommand::Add(app.said.clone()))
                 .content(text(Text::data(&app.name)).single_line())
                 .accessible_name(Text::data(&app.name))
                 .width(Length::Fill);

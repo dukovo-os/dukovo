@@ -51,7 +51,10 @@ impl Desk {
         let session = self.preferences.desktop().session.clone();
         // A window server that started again is no sign-in.
         let most = if found.signed_in { APPS_MOST } else { 0 };
-        let apps: Vec<&str> = session.starts().take(most).collect();
+        let starts = session.starts().take(most);
+        let apps: Vec<String> =
+            starts.filter_map(|said| self.apps.id_of(said)).map(str::to_owned).collect();
+        let apps: Vec<&str> = apps.iter().map(String::as_str).collect();
         let open: Vec<String> =
             found.open.into_iter().filter(|id| self.apps.get(id).is_some()).collect();
         let mut open = if session.open_again { open } else { Vec::new() };
@@ -74,7 +77,7 @@ impl Desk {
         }
         let session = &self.preferences.desktop().session;
         let known: Vec<&str> =
-            session.starts().take(APPS_MOST).filter(|id| self.apps.get(id).is_some()).collect();
+            session.starts().take(APPS_MOST).filter_map(|said| self.apps.id_of(said)).collect();
         self.startup.line_up(&[], &known);
     }
 

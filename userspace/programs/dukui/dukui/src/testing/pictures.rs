@@ -201,6 +201,14 @@ impl Variant {
     }
 }
 
+/// What the project keeps of the images it compares with.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Keeps {
+    Pictures,
+    /// Their checksums alone.
+    Sums,
+}
+
 /// The folder of the app's golden images of `kind`: `tests/golden/` or
 /// `tests/pictures/` beside the `Cargo.toml` of the crate whose test runs, as
 /// Cargo names it.
@@ -241,7 +249,34 @@ impl TestApp {
     /// As [`TestApp::snapshot`], once for every variant that differs.
     pub fn snapshot_in(&mut self, name: &str, variants: Variants) {
         let mut golden = golden(kept::Kind::Golden);
-        self.take(&mut golden, name, variants, None);
+        self.take(&mut golden, name, variants, None, Keeps::Pictures);
+        golden.finish();
+    }
+
+    /// Compares the window as [`TestApp::snapshot_in`] does, but keeps only
+    /// the checksums of the pictures, a line for each in
+    /// `tests/golden/<name>.sums`: as strict as a picture, and a few bytes in
+    /// your repository at each change. It is for the looks that say nothing
+    /// new to a person, and for a window full of words that change often.
+    ///
+    /// Look at the pictures before you take them. A test that fails leaves
+    /// them as `snapshot` does, and with `DUKUI_PICTURES=all` every test
+    /// leaves all that it draws.
+    ///
+    /// ```no_run
+    /// # use dukui::testing::{TestApp, Variants};
+    /// # fn test(app: &mut TestApp) {
+    /// app.snapshot("start");
+    /// app.snapshot_sums("start-looks", Variants::ALL);
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::snapshot`], once for every variant that differs.
+    pub fn snapshot_sums(&mut self, name: &str, variants: Variants) {
+        let mut golden = golden(kept::Kind::Golden);
+        self.take(&mut golden, name, variants, None, Keeps::Sums);
         golden.finish();
     }
 
@@ -267,6 +302,7 @@ impl TestApp {
         name: &str,
         variants: Variants,
         element: Option<u32>,
+        keeps: Keeps,
     ) {
         self.start();
         // A list's rows are in the picture, where the render thread would
@@ -286,7 +322,7 @@ impl TestApp {
             let (scene, size) = self.scene();
             let surfaces = self.engine().host.shown().hung_scenes();
             let crop = element.map(|id| self.pixels_of(id, &scene));
-            golden.check_with(&variant.name(name), THREADS, |renderer, workers| {
+            let draw = |renderer: &Renderer, workers: &dyn TileWorkers| {
                 let picture = golden::draw(&scene, size.0, size.1, renderer, workers);
                 let (picture, corner) = composed(picture, &surfaces, renderer, workers);
                 let mut picture = match crop {
@@ -297,7 +333,12 @@ impl TestApp {
                     filter.rgba(&mut picture.data);
                 }
                 picture
-            });
+            };
+            let looked = variant.name(name);
+            match keeps {
+                Keeps::Pictures => golden.check_with(&looked, THREADS, draw),
+                Keeps::Sums => golden.check_sum_with(name, &looked, THREADS, draw),
+            }
         }
         (self.look.scheme, self.look.text_size, self.direction, self.size) = kept;
         self.engine_mut().host.draw_flat(false);
@@ -493,7 +534,7 @@ impl Found<'_> {
     pub fn snapshot_in(&mut self, name: &str, variants: Variants) {
         let mut golden = golden(kept::Kind::Golden);
         let id = self.id();
-        self.app().take(&mut golden, name, variants, Some(id));
+        self.app().take(&mut golden, name, variants, Some(id), Keeps::Pictures);
         golden.finish();
     }
 }

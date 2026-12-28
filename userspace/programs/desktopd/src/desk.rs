@@ -22,7 +22,7 @@ use dukui::{Attributes, Declare, ModelCommands, Sender};
 use file_kit::list::Item;
 use file_kit::work::{Docd, Jobs};
 use file_work::apps::{Which, With};
-use launchers::{Launcher, System};
+use launchers::{Launcher, System, id_in};
 use settings_file::Change;
 use settings_file::desktop::{BarScreens, BarWindows, Desktop, Edge};
 use settings_file::windows::{self, Windows};
@@ -1464,7 +1464,11 @@ impl Desk {
         }
         let starts: Vec<String> = self.settings().session.startup.clone();
         let off = self.settings().session.startup_off.clone();
-        for id in starts.iter().chain(&off).filter(|id| gone.contains(id) || removed(id)) {
+        let is_gone = |said: &&String| {
+            let id = id_in(said);
+            gone.contains(&id) || removed(&&id)
+        };
+        for id in starts.iter().chain(&off).filter(is_gone) {
             // One that is fixed for everyone stays, and is not shown.
             if let Err(why) = self.preferences.start_at_sign_in(id, false) {
                 log::say(&english(&why));

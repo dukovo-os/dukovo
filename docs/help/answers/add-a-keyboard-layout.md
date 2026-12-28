@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 topic: desktop
 do-it: settings://layouts
+icon: input-keyboard
 says: Choose the computer's keyboard layout.
+asks: language type typing accents letters characters switch
 
 # Change the keyboard layout
 

@@ -60,10 +60,21 @@ in view. In a `scroll(..)` it is as tall as all of its text.
 | `.find(&find)` | The places a `Find` found, and the chosen one brought into sight |
 | `.scroll_to(anchor)` | The heading to show at the top, as for a page that opens at one |
 | `.on_place(make)` | The command that tells the app under which heading the person reads |
+| `.small_headings()` | Smaller headings, for a page in a tool's window |
 
 A list of headings goes to the one that the person picks with
 `cx.reveal("guide", heading.block())`, where `"guide"` is the text's `.id(..)`.
 It works in a `scroll(..)` too, and again for the heading picked last.
+
+To open a page where the person left it, keep the last heading that `.on_place`
+told, by the page, and give it to `.scroll_to` when the page shows again. A
+heading that `cx.reveal` goes to is told at once, also one so near the end that
+it cannot stand at the top. A text in a `scroll(..)` tells no place, since it
+does not know what of it is in view.
+
+A heading in the person's language over a text, such as "Results for", is a
+`text(t!(..)).title()` above the `rich_text`: words that are written into a
+`RichText` do not change with the language.
 
 A link for which the app has no command scrolls to its heading when it is one
 of the text (`#maps-on-your-computer`). One to a page (`https`, `http`) or to

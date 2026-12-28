@@ -7,10 +7,13 @@
 //! [`make`] writes it from the handbook, the man pages and the answers,
 //! and [`Pack`] reads it. When a page reads wrong, look at [`scd`] for a
 //! man page and at `make` for a chapter; when search finds the wrong page
-//! first, at [`Pack::search`].
+//! first, at `search`. A program's own page, which is not in the tree, is
+//! read by `html`.
 
+mod html;
 pub mod make;
 pub mod scd;
+mod search;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -23,15 +26,6 @@ const MAGIC: &[u8; 8] = b"DKHELP1\n";
 /// The most bytes of a pack that is read, several times what the system's
 /// own has.
 pub const MOST: usize = 64 << 20;
-
-/// The most words of a search that count.
-const MOST_WORDS: usize = 16;
-
-/// Words that a question has and a page's subject has not.
-const EVERYDAY: &[&str] = &[
-    "a", "an", "and", "can", "do", "does", "for", "how", "i", "in", "is", "it", "my", "of", "on",
-    "the", "to", "what", "why", "with",
-];
 
 /// Where a page is listed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -92,6 +86,8 @@ pub enum Kind {
 pub struct DoIt {
     /// What it opens: a `settings://` address or `page:ID`.
     pub link: String,
+    /// The name of the icon beside it.
+    pub icon: String,
     /// What the line beside the button says.
     pub says: String,
 }
@@ -200,41 +196,6 @@ impl Pack {
     #[must_use]
     pub fn markdown(&self, page: &Page) -> &str {
         self.text.get(page.at..page.at.saturating_add(page.len)).unwrap_or_default()
-    }
-
-    /// The pages that have every word of `asked`, or a word that begins with
-    /// it, the best first. Words such as "how" and "the" count only where
-    /// there are no others.
-    #[must_use]
-    pub fn search(&self, asked: &str, most: usize) -> Vec<&Page> {
-        let mut wanted: Vec<String> = words(asked).take(MOST_WORDS).collect();
-        if wanted.iter().any(|word| !EVERYDAY.contains(&word.as_str())) {
-            wanted.retain(|word| !EVERYDAY.contains(&word.as_str()));
-        }
-        let mut found: Option<BTreeMap<u32, u32>> = None;
-        for word in &wanted {
-            let mut here: BTreeMap<u32, u32> = BTreeMap::new();
-            let begins = self.index.words.range(word.clone()..);
-            for (known, pages) in begins.take_while(|(known, _)| known.starts_with(word)) {
-                // The word itself says more than one that only begins so.
-                let times = if known == word { 4 } else { 1 };
-                for &(page, weight) in pages {
-                    let score = here.entry(page).or_default();
-                    *score = (*score).max(u32::from(weight) * times);
-                }
-            }
-            found = Some(match found {
-                None => here,
-                Some(before) => before
-                    .into_iter()
-                    .filter_map(|(page, score)| Some((page, score + here.get(&page)?)))
-                    .collect(),
-            });
-        }
-        let mut found: Vec<(u32, u32)> = found.unwrap_or_default().into_iter().collect();
-        found.sort_by_key(|&(page, score)| (std::cmp::Reverse(score), page));
-        let page = |(at, _): (u32, u32)| self.index.pages.get(at as usize);
-        found.into_iter().filter_map(page).take(most).collect()
     }
 }
 

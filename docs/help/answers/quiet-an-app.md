@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 topic: desktop
 do-it: settings://notifications
+icon: notifications
 says: Turn an app's notifications off.
+asks: mute silence stop messages popups disturb notifications quiet
 
 # Turn off an app's notifications
 

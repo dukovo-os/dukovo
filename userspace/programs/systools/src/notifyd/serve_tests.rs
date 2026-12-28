@@ -617,6 +617,9 @@ fn an_app_goes_by_the_name_that_bundled_gives_it_and_waits_for_it_unread() {
     assert_eq!(sent(&run), (Some("org.example.clock".into()), Urgency::Critical));
     let run = format!("run\torg.example.clock\t{key}\tlaunched\t2.0\n");
     assert_eq!(sent(&run), (Some("org.example.clock".into()), Urgency::Normal));
+    // The app of another maker that has the ID of a removed one is its own.
+    let run = format!("run\torg.example.clock@2\t{key}\tlaunched\t2.0\tmaker-1\n");
+    assert_eq!(sent(&run), (Some("org.example.clock~2".into()), Urgency::Normal));
     // The first process of the lineage is no app, nor is the one that
     // started it.
     assert_eq!(sent(&no.repeat(2)), (None, Urgency::Normal));

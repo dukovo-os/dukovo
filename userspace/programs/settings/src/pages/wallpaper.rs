@@ -70,11 +70,14 @@ fn rows() -> Vec<Row> {
             ],
         ),
         ticks([(Desktop("wallpaper.match_theme"), t!("match-theme"))]).dimmed(one_sided),
-        own("screens", [SPAN, SCREENS], Screens::new).words(t!("screens-words")),
+        own("screens", [SPAN, SCREENS], Screens::new)
+            .words(t!("screens-words"))
+            .words(t!("span")),
         heading(t!("slide-show")),
         own("slides", [MINUTES, FOLDER], SlideShow::new)
             .words(t!("slide-show"))
-            .words(t!("slide-words")),
+            .words(t!("slide-words"))
+            .words(t!("slide-every")),
     ]
 }
 

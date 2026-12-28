@@ -1096,7 +1096,10 @@ impl Session {
             self.hear_launchers(time::monotonic_ns());
         }
         if let Some(link) = self.permissions.as_mut().filter(|_| woke.permissions) {
-            link.hear(time::monotonic_ns(), self.desktop.permissions());
+            let now = time::monotonic_ns();
+            link.hear(now, self.desktop.permissions());
+            self.desktop.hear_makers(now);
+            self.desktop.press_buttons(now);
         }
         if let Some(link) = self.presses.as_mut().filter(|_| woke.presses) {
             let now = time::monotonic_ns();

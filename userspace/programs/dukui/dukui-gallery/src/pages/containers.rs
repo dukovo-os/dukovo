@@ -276,6 +276,11 @@ impl Component for Containers {
                 breadcrumb(&folders, ContainersCommand::Crumbs),
                 breadcrumb(&folders, ContainersCommand::LockedCrumbs),
             ),
+            beside(
+                t!("caption-address-bar"),
+                address_bar("folder", &folders, ContainersCommand::Crumbs),
+                address_bar("folder", &folders, ContainersCommand::LockedCrumbs),
+            ),
             shown(
                 t!("caption-grid"),
                 grid([Length::Fixed(120.0), Length::Fill]).rows([

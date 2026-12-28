@@ -12,7 +12,7 @@
 
 use dukui_render::kept::Kind;
 
-use super::pictures::golden;
+use super::pictures::{Keeps, golden};
 use super::{TestApp, Variants};
 use crate::{App, Component};
 
@@ -88,7 +88,7 @@ pub fn run_preview<P: Preview>(what: &Previewed, make: fn() -> P) {
     app.settle();
     if what.golden {
         let mut golden = golden(Kind::Pictures);
-        app.take(&mut golden, &what.stem(), what.variants, None);
+        app.take(&mut golden, &what.stem(), what.variants, None, Keeps::Pictures);
         golden.finish();
     }
 }

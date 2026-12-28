@@ -10,6 +10,9 @@
 //! so that no page of an app's can be taken for one of the system's. One
 //! that is called as a page of the system has the app's name for its title.
 //!
+//! A button has the app run the command that it names, by bundled too and only
+//! for a press of the person's, which the window server knows of.
+//!
 //! What a setting is, bundled says too, and it writes what the person
 //! chooses into the app's file (ADR 1273). A change shows at once and is
 //! written after those before it; while one is written, the next of the same
@@ -27,7 +30,7 @@ use std::time::Duration;
 use dukui::prelude::*;
 use dukui::subscription::{at, every};
 use dukui::{Attributes, SetsValue};
-use launchers::adds::Adds;
+use launchers::adds::{Adds, Pressed};
 use launchers::{DEVELOPING, Launcher};
 use manifest::bundle::settings::value::SettingValue;
 use manifest::bundle::settings::{SettingsPage, SettingsRow};
@@ -127,10 +130,25 @@ enum InstalledCommand {
     Kind(notices::Notices, bool),
     /// notifyd made a change, or not, and why.
     Noticed(Result<(), Text>),
-    /// Opens the app that shows.
-    Start,
-    /// Why the app did not start.
-    Started(Result<(), String>),
+    /// The app that shows runs the command of a button of its page.
+    Press(ButtonOf),
+    /// The window server's number of that press, if the person made it.
+    Pressed(ButtonOf, Option<u32>),
+    /// Why the app does not run it.
+    Ran(Result<(), String>),
+}
+
+/// A button on a page of the app that shows.
+#[derive(Clone, Debug, PartialEq)]
+struct ButtonOf {
+    /// The page's ID.
+    page: String,
+    /// The button's.
+    row: String,
+    /// The command that it names.
+    command: String,
+    /// What it says.
+    label: String,
 }
 
 impl Commands for InstalledCommand {
@@ -154,8 +172,9 @@ impl Commands for InstalledCommand {
             InstalledCommand::Show(_) => "installed.show",
             InstalledCommand::Kind(..) => "installed.kind",
             InstalledCommand::Noticed(_) => "installed.noticed",
-            InstalledCommand::Start => "installed.start",
-            InstalledCommand::Started(_) => "installed.started",
+            InstalledCommand::Press(_) => "installed.press",
+            InstalledCommand::Pressed(..) => "installed.pressed",
+            InstalledCommand::Ran(_) => "installed.ran",
         }
     }
 
@@ -169,8 +188,9 @@ impl Commands for InstalledCommand {
             | InstalledCommand::Starts(..)
             | InstalledCommand::Key(..)
             | InstalledCommand::Show(_)
-            | InstalledCommand::Kind(..)
-            | InstalledCommand::Start => Attributes::new(),
+            | InstalledCommand::Kind(..) => Attributes::new(),
+            // Nobody but the person's own press has an app run anything.
+            InstalledCommand::Press(_) => Attributes::new().not_scriptable(),
             _ => Attributes::new().internal(),
         }
     }
@@ -187,7 +207,7 @@ impl Commands for InstalledCommand {
             InstalledCommand::Key(KeyOf { shows, does, .. }, _) => {
                 t!("installed-key", keys = Text::data(shows), does = Text::data(does))
             }
-            InstalledCommand::Start => t!("installed-open-app"),
+            InstalledCommand::Press(button) => Text::data(&button.label),
             _ => return None,
         })
     }
@@ -389,6 +409,12 @@ impl Installed {
         }
     }
 
+    /// The name by which the settings keep what the person says of the app that
+    /// shows, once it is known what it adds.
+    fn said(&self) -> Option<String> {
+        self.app.as_ref().map(Adds::said_id)
+    }
+
     /// Goes to `at`, and asks what the app there is.
     fn go(&mut self, to: At, cx: &mut Cx<Installed>) {
         self.rests(cx);
@@ -519,7 +545,7 @@ impl Installed {
     /// not. Those that something has already are left to it, which the page
     /// says.
     fn key(&mut self, key: &KeyOf, on: bool, cx: &mut Cx<Installed>) {
-        let Some(id) = self.open().map(str::to_owned) else { return };
+        let Some(id) = self.said() else { return };
         let store = self.store.get();
         let change = if on {
             shortcuts::allow(&store, &id, &key.command, &key.asks)
@@ -712,12 +738,12 @@ impl Component for Installed {
             InstalledCommand::Key(key, on) => self.key(&key, on, cx),
             InstalledCommand::Notices(heard) => self.notices = Some(heard),
             InstalledCommand::Show(word) => {
-                if let Some(app) = self.open().map(|id| Sender::App(id.to_owned())) {
+                if let Some(app) = self.said().map(Sender::App) {
                     self.notify(Change::Show { app, show: notices::show_of(&word) }, cx);
                 }
             }
             InstalledCommand::Kind(kind, on) => {
-                if let Some(app) = self.open().map(|id| Sender::App(id.to_owned())) {
+                if let Some(app) = self.said().map(Sender::App) {
                     self.notify(Change::Kind { app, kind: kind.id, on }, cx);
                 }
             }
@@ -729,15 +755,24 @@ impl Component for Installed {
                 }
                 self.ask(cx);
             }
-            InstalledCommand::Start => {
-                if let Some(id) = self.open().map(str::to_owned) {
-                    let asked = self.asked.clone();
-                    cx.spawn_blocking(move || asked.start(&id), InstalledCommand::Started);
-                }
+            InstalledCommand::Press(button) => {
+                self.why = None;
+                cx.last_press(|serial| InstalledCommand::Pressed(button, serial));
             }
-            InstalledCommand::Started(done) => {
+            InstalledCommand::Pressed(button, serial) => {
+                let Some((id, serial)) = self.open().map(str::to_owned).zip(serial) else { return };
+                let ButtonOf { page, row, command, .. } = button;
+                let pressed = Pressed { id, page, row, command, serial };
+                let asked = self.asked.clone();
+                cx.spawn_blocking(move || asked.press(&pressed), InstalledCommand::Ran);
+            }
+            InstalledCommand::Ran(done) => {
                 if let Err(why) = done {
-                    self.why = Some(t!("installed-not-started", why = Text::data(&why)));
+                    let why = t!("installed-not-run", why = Text::data(&why));
+                    cx.announce(why.clone());
+                    self.why = Some(why);
+                    // The app may have been updated.
+                    self.ask(cx);
                 }
             }
         }

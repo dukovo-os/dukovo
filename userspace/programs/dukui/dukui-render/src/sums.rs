@@ -11,13 +11,14 @@
 //!
 //! That is its name, its width and height in pixels and the checksum of
 //! [`Picture::checksum`]. The pixels are compared to the last bit in either
-//! form, so a checksum lets nothing pass that a picture would not.
+//! form, so a checksum lets nothing pass that a picture would not. A test
+//! reads the files (`golden`) and `dukovo test --accept` writes them.
 
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use super::Picture;
 use crate::kept::{ALL, PICTURES};
+use crate::picture::Picture;
 
 impl Picture {
     /// A checksum of the width, the height and the pixels, whatever file
@@ -59,6 +60,20 @@ fn is_sum(line: &str) -> bool {
     matches!(words[..], [_, size, sum] if size.contains('x') && sum.len() == 32)
 }
 
+/// Whether the file `file` (without its ending) of `folder` has a line for
+/// the image `name`.
+#[must_use]
+pub fn is_kept(folder: &Path, file: &str, name: &str) -> bool {
+    let sums = fs::read_to_string(path(folder, file)).unwrap_or_default();
+    sums.lines().any(|line| is_sum(line) && is_of(line, name))
+}
+
+/// How many images `text`, a file of checksums, holds.
+#[must_use]
+pub fn count(text: &str) -> usize {
+    text.lines().filter(|line| is_sum(line)).count()
+}
+
 /// Writes the line of `picture`, named `name`, into the file `file` (without
 /// its ending) of `folder`, in place of the one it had. The other lines stay,
 /// but for those of no image.
@@ -86,7 +101,8 @@ pub fn write_sum(folder: &Path, file: &str, name: &str, picture: &Picture) -> io
 
 /// Compares `drawn` with the line `name` of the file `file` of `folder`, and
 /// says what is wrong if it is not that one.
-pub(super) fn compared(folder: &Path, file: &str, name: &str, drawn: &Picture) -> Option<String> {
+#[cfg(feature = "testing")]
+pub(crate) fn compared(folder: &Path, file: &str, name: &str, drawn: &Picture) -> Option<String> {
     let path = path(folder, file);
     let sums = match fs::read_to_string(&path) {
         Ok(sums) => sums,
@@ -114,7 +130,7 @@ pub(super) fn compared(folder: &Path, file: &str, name: &str, drawn: &Picture) -
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::*;
 

@@ -90,6 +90,21 @@ fn picking_a_heading_brings_it_to_the_top_and_reading_tells_the_app_where() {
 }
 
 #[test]
+fn a_heading_that_the_text_jumps_to_is_told_at_once_also_near_the_end() {
+    let mut app = app(&long(293));
+    app.settle();
+    ran();
+    app.run(Help::Pick("part-29".into()));
+    assert_ne!(lines(&mut app)[0], "Part 29", "others stand above it");
+    assert_eq!(ran(), [Help::Read("part-29".into())]);
+    app.advance(std::time::Duration::from_secs(1));
+    assert_eq!(ran(), [], "the person is still there");
+    app.press("Home");
+    app.advance(std::time::Duration::from_secs(1));
+    assert_eq!(ran().last(), Some(&Help::Read("part-0".into())));
+}
+
+#[test]
 fn the_place_found_comes_into_sight() {
     let mut app = app(&long(300));
     app.run(Help::Look("paragraph 25".into()));

@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 topic: files
 do-it: settings://storage
+icon: user-trash
 says: See what the Trash holds and for how long it keeps it.
+asks: undelete restore recover lost missing removed accident trash bin
 
 # Get a deleted file back
 

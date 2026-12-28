@@ -191,13 +191,7 @@ impl Drawn {
 
     /// Draws the pixels around the pixel `at`, which is of `color` and on
     /// `still`, if they are not drawn.
-    pub fn settle(
-        &mut self,
-        dress: &Dress,
-        still: &Still,
-        at: At,
-        color: Option<[u8; 3]>,
-    ) {
+    pub fn settle(&mut self, dress: &Dress, still: &Still, at: At, color: Option<[u8; 3]>) {
         if self.large.as_ref().is_none_or(|(was, _)| *was != at) {
             self.large = Some((at, draw_large(dress, still, at.1, color)));
         }

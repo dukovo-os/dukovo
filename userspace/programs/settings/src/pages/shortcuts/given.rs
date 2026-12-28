@@ -15,6 +15,7 @@
 use desktop_keys::shortcut::Named;
 use desktop_keys::{Change, For, Group, Key as Pressed, Keys, Row, TABLE, Table, Why};
 use dukui::{Text, t};
+use manifest::bundle::id_said;
 use serde_json::{Map, Value, json};
 use settings_file::windows::{OWN_MOST, OwnKey};
 
@@ -50,7 +51,8 @@ pub(super) enum What {
     Row(&'static Row),
     /// The entry at this place of the person's list, from 1.
     Own(u32),
-    /// A command of an app, by the bundle's ID and the command's.
+    /// A command of an app, by the name of what is said of the app
+    /// (`Adds::said_id`) and the command's ID.
     App(String, String),
     /// What the person is about to add to their list.
     New,
@@ -145,7 +147,7 @@ fn asks(store: &Store) -> Vec<Asks> {
     let all = store.adds().iter().flat_map(|adds| {
         let languages = &languages;
         adds.entries.shortcuts.iter().map(move |its| {
-            let (bundle, command) = (adds.id.clone(), its.command.0.clone());
+            let (bundle, command) = (adds.said_id(), its.command.0.clone());
             let entry = format!("shortcuts.{command}");
             let name = adds.called(&entry, &its.name.0, languages).to_owned();
             Asks { bundle, command, name }
@@ -280,10 +282,10 @@ impl Given {
             ),
             What::App(bundle, command) => {
                 let of_bundle = |app: &&App| {
-                    app.id.strip_prefix(&bundle[..]).is_some_and(|rest| rest.starts_with('/'))
+                    app.said.strip_prefix(&bundle[..]).is_some_and(|rest| rest.starts_with('/'))
                 };
                 let app = self.apps.iter().find(of_bundle);
-                let app = app.map_or_else(|| shown_id(bundle), |app| app.name.clone());
+                let app = app.map_or_else(|| shown_id(id_said(bundle)), |app| app.name.clone());
                 let asks = |its: &&Asks| its.bundle == *bundle && its.command == *command;
                 if let Some(its) = self.asks.iter().find(asks) {
                     let does = Text::data(&its.name);

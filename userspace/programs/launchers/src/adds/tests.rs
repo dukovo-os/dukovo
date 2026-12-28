@@ -32,7 +32,7 @@ fn values() -> Values {
 }
 
 fn written(manifest: &Value, values: &Values) -> String {
-    document(manifest.to_string().as_bytes(), "org.example.water", values, None).unwrap()
+    document(manifest.to_string().as_bytes(), ("org.example.water", 0), values, None).unwrap()
 }
 
 #[test]
@@ -105,4 +105,45 @@ fn a_request_for_a_change_names_no_way_out_of_the_apps_file() {
         assert!(set_words(&words).is_err(), "{words:?}");
     }
     assert!(set_words(&["org.example.water", "prefs", "goal"]).is_err());
+}
+
+#[test]
+fn a_press_names_a_button_by_words_and_its_event_by_a_number() {
+    let pressed = Pressed {
+        id: "org.example.water".into(),
+        page: "general".into(),
+        row: "log".into(),
+        command: "log.open".into(),
+        serial: 31,
+    };
+    let line = press_request(&pressed);
+    let words: Vec<&str> = line.trim_end().split('\t').collect();
+    assert_eq!((words[0], press_words(&words[1..])), (PRESS, Ok(pressed)));
+    for words in [
+        ["../water", "general", "log", "log.open", "31"],
+        ["org.example.water", "../general", "log", "log.open", "31"],
+        ["org.example.water", "general", "", "log.open", "31"],
+        ["org.example.water", "general", "log", "log.open --all", "31"],
+        ["org.example.water", "general", "log", "Log.Open", "31"],
+        ["org.example.water", "general", "log", "log.open", "-1"],
+        ["org.example.water", "general", "log", "log.open", ""],
+    ] {
+        assert!(press_words(&words).is_err(), "{words:?}");
+    }
+    assert!(press_words(&["org.example.water", "general", "log", "log.open"]).is_err());
+}
+
+#[test]
+fn an_apps_later_maker_is_in_the_name_that_its_word_is_kept_by() {
+    let said = |maker: u32| {
+        let manifest = br#"{"name": "Water", "version": "1.0", "entries": {}}"#;
+        document(manifest, ("org.example.water", maker), &Values::new(), None).unwrap()
+    };
+    assert_eq!(Adds::of(&said(0)).unwrap().said_id(), "org.example.water");
+    assert_eq!(Adds::of(&said(1)).unwrap().said_id(), "org.example.water~2");
+    // Nobody takes an app for one of the first maker because it was not said.
+    for wrong in ["-1", "null", "4294967296", "\"1\""] {
+        let wrong = said(1).replace("\"maker\":1", &format!("\"maker\":{wrong}"));
+        assert!(Adds::of(&wrong).is_err(), "{wrong}");
+    }
 }

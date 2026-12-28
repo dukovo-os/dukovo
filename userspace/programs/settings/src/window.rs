@@ -330,6 +330,25 @@ struct RowOf(&'static str);
 /// The page that the window opens on before one was used.
 const FIRST: &str = "taskbar";
 
+/// What F1 opens in Help on the page `id`: the answer that speaks of it, or
+/// the program's own page.
+pub(crate) fn help_on(id: &str) -> &'static str {
+    match id {
+        "date-and-time" => "set-the-time",
+        "default-apps" => "choose-what-opens-a-file",
+        "display" => "make-text-larger",
+        "drives" => "take-a-drive-out",
+        "installed-apps" => "remove-an-app",
+        "layouts" => "add-a-keyboard-layout",
+        "notifications" => "quiet-an-app",
+        "shared-folders" => "share-a-folder",
+        "startup-apps" => "stop-an-app-starting-by-itself",
+        "storage" => "free-room-on-a-disk",
+        "wallpaper" => "change-the-wallpaper",
+        _ => "settings(1)",
+    }
+}
+
 /// The search box's name, where the keyboard goes.
 const SEARCH_BOX: &str = "search";
 
@@ -690,6 +709,7 @@ impl Component for Frame {
         col![bar, body]
             .spacing(0.0)
             .window_title(t!("settings"))
+            .help(help_on(self.page.id))
             .dialog(self.asks.map(|pins| self.question(pins)))
             .offer(WindowCommand::Search)
             .offer(WindowCommand::Back)

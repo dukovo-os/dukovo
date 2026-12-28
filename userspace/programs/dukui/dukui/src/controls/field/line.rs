@@ -285,6 +285,8 @@ pub struct Field<C, G, V> {
     suggestions: Option<Rc<dyn SuggestionSource>>,
     /// Whether Tab writes a suggestion into the field.
     tab_completes: bool,
+    /// Whether the magnifier stands at the end.
+    lens_at_end: bool,
     /// The form of the text, which shapes what is typed.
     pattern: Option<InputPattern>,
     /// Where the app's code made it.
@@ -408,6 +410,7 @@ where
         error: None,
         suggestions: None,
         tab_completes: false,
+        lens_at_end: false,
         pattern: None,
         made: MadeAt::here(),
         _commands: PhantomData,
@@ -567,6 +570,17 @@ impl<C, G: Commands> Field<C, G, String> {
         self.tab_completes = true;
         self
     }
+
+    /// Has the magnifier of a [`search_field`] stand at the end while the
+    /// field is empty, and the button that clears the field there once it
+    /// is not: for the head of a window, beside an
+    /// [`address_bar`](crate::address_bar).
+    #[must_use]
+    pub fn magnifier_at_end(mut self) -> Field<C, G, String> {
+        debug_assert!(self.look == Look::Search, "only a search field has a magnifier");
+        self.lens_at_end = true;
+        self
+    }
 }
 
 impl<C, G: Commands, V: Value> Field<C, G, V> {
@@ -646,6 +660,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             unit: None,
             suggestions: self.suggestions,
             tab_completes: self.tab_completes,
+            lens_at_end: self.lens_at_end,
             pattern: self.pattern,
         };
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
@@ -697,6 +712,8 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) suggestions: Option<Rc<dyn SuggestionSource>>,
     /// Whether Tab writes a suggestion into the field.
     pub(super) tab_completes: bool,
+    /// Whether a search field's magnifier stands at the end.
+    pub(super) lens_at_end: bool,
     /// The form of the text.
     pub(super) pattern: Option<InputPattern>,
 }
@@ -1097,6 +1114,7 @@ impl<V: Value> LineWidget<V> {
     /// the text reads: for its buttons, and for the unit after the text.
     fn sides(&self) -> (f64, f64) {
         let (start, end) = match self.kind.look {
+            Look::Search if self.kind.lens_at_end => (PAD_X, CLEAR_BUTTON),
             Look::Search => (PAD_X + SEARCH_ICON, CLEAR_BUTTON),
             Look::Stepper => (PAD_X, STEP_BUTTON),
             Look::Combo => (PAD_X, ARROW_BUTTON),
@@ -1848,8 +1866,9 @@ impl<V: Value> LineWidget<V> {
         }
     }
 
-    /// Draws the magnifier at the start of a search field and, when there
-    /// is text, the clear button at its end.
+    /// Draws the magnifier at the start of a search field, or at its end
+    /// where it stands there and gives way to the clear button, and, when
+    /// there is text, the clear button at the end.
     fn paint_search(
         &self,
         cx: &PaintCx<'_>,
@@ -1860,17 +1879,21 @@ impl<V: Value> LineWidget<V> {
         let ink = cx.color(Token::Muted);
         let style = StrokeStyle::new(1.5).cap(Cap::Round);
         let middle = outer.top() + outer.height() / 2.0;
-        let lens_x = from_start(outer, direction, PAD_X + 4.5, 0.0);
-        let sign = if direction == Direction::LeftToRight { 1.0 } else { -1.0 };
-        painter.stroke(
-            &dukui_render::geometry::Circle::new(Point::new(lens_x, middle - 1.0), 4.0),
-            ink,
-            &style,
-        );
-        let mut handle = Path::new();
-        handle.move_to(Point::new(lens_x + sign * 3.0, middle + 2.0));
-        handle.line_to(Point::new(lens_x + sign * 6.0, middle + 5.0));
-        painter.stroke(&handle, ink, &style);
+        let at_end = self.kind.lens_at_end;
+        if !at_end || self.text.is_empty() {
+            let start = if at_end { outer.width() - PAD_X - 10.5 } else { PAD_X + 4.5 };
+            let lens_x = from_start(outer, direction, start, 0.0);
+            let sign = if direction == Direction::LeftToRight { 1.0 } else { -1.0 };
+            painter.stroke(
+                &dukui_render::geometry::Circle::new(Point::new(lens_x, middle - 1.0), 4.0),
+                ink,
+                &style,
+            );
+            let mut handle = Path::new();
+            handle.move_to(Point::new(lens_x + sign * 3.0, middle + 2.0));
+            handle.line_to(Point::new(lens_x + sign * 6.0, middle + 5.0));
+            painter.stroke(&handle, ink, &style);
+        }
         if let Some(button) = self.button(Part::Clear, direction) {
             let at = Point::new(outer.left() + button.left() + button.width() / 2.0, middle);
             let held = if self.held == Some(Part::Clear) { cx.color(Token::Text) } else { ink };

@@ -106,6 +106,7 @@ them.
 | `tabs` | `TabList` | Left and Right, Home and End pick a tab; Ctrl+Tab picks the next one, from inside the page too |
 | `nav_pane` | `List` | Up and Down, Home and End go through the places, Enter and Space open one |
 | `breadcrumb` | `Navigation` | Tab goes to each link in it, Enter and Space follow one |
+| `address_bar` | `Navigation` | Tab goes to each link in it, Enter and Space follow one |
 | `command_bar!` | `Toolbar` | Left and Right, Home and End go through the buttons, Enter and Space press one |
 | `menu_bar!` | `MenuBar` | Arrows go through the menus, letters find an item, Enter picks it, Escape closes the menu |
 | `split!` | `Separator` | Left and Right move the line between two panes, Up and Down where one is below the other; Enter folds a pane that can fold |

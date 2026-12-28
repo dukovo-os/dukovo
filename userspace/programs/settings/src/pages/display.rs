@@ -130,7 +130,10 @@ fn rows() -> Vec<Row> {
         own("brightness", [], Brightness::new).label(t!("brightness")).only_with(has_backlight),
         own("night-light", [NIGHT, FROM, TO], Night::new)
             .label(t!("night-light"))
-            .words(t!("night-words")),
+            .words(t!("night-words"))
+            .words(t!("warmer-from"))
+            .words(t!("warmer-start"))
+            .words(t!("warmer-end")),
         slider(Windows("tint.warmth"), t!("warmth"))
             .ends(t!("cool"), t!("warm"))
             .dimmed(night_is_off),

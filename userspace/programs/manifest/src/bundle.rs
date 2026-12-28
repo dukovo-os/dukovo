@@ -1498,6 +1498,46 @@ pub fn is_developed(full: &str) -> bool {
     full.split_once('@').map_or(full, |(id, _)| id).ends_with(DEVELOPED)
 }
 
+/// What stands between an app's ID and the number of its maker in a name of
+/// [`said_of`]. No ID has it.
+const MAKER: char = '~';
+
+/// The name by which a program keeps what a person said of the app `id`, whose
+/// full ID may have a line: its ID alone for the first maker that the ID had on
+/// this computer, and with the number of the maker behind it for another, as
+/// `org.example.chat~2` (ADR 1291). `maker` counts from 0, as bundled(8) says
+/// it. So the app of another key with the ID of a removed one finds nothing
+/// that was said of that one, and the app of the first key that comes back
+/// finds it again.
+#[must_use]
+pub fn said_of(id: &str, maker: u32) -> String {
+    match maker {
+        0 => id.into(),
+        later => format!("{id}{MAKER}{}", u64::from(later) + 1),
+    }
+}
+
+/// The app's ID in `name`, a name of [`said_of`]. Whose the name is it leaves
+/// out, so it is for words that people read and never for what an app may.
+#[must_use]
+pub fn id_said(name: &str) -> &str {
+    name.split_once(MAKER).map_or(name, |(id, _)| id)
+}
+
+/// Checks a name of [`said_of`] for an app without a line.
+///
+/// # Errors
+///
+/// When it is none, saying what is wrong.
+pub fn check_said(name: &str) -> Result<(), String> {
+    let Some((id, maker)) = name.split_once(MAKER) else { return check_id(name) };
+    let number = maker.parse::<u64>().ok().filter(|number| *number >= 2);
+    if number.is_none_or(|number| number.to_string() != maker) {
+        return Err(format!("{maker:?} is not the number of a later maker"));
+    }
+    check_id(id)
+}
+
 /// What a project's file asks for of the lines `lines`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wish {

@@ -117,14 +117,17 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
 }
 
 /// The places that `image` shows in red, or else in green, from the first
-/// column and row of them on: the shape of a word.
+/// column and row of them on: the shape of a word. The words are in the left
+/// half of the screen, and the window's red button to close it is in the
+/// other. A color counts from less than the soft edges of a letter have,
+/// which are a little brighter in green than in red.
 fn shape(image: &Image, red: bool) -> BTreeSet<(usize, usize)> {
     let is_its = |&(x, y): &(usize, usize)| {
         let [r, g, b] = image.pixel(x, y);
         let (its, other) = if red { (r, g) } else { (g, r) };
-        its > 150 && other < 60 && b < 60
+        its > 130 && other < 60 && b < 60
     };
-    let places = (0..image.height).flat_map(|y| (0..image.width).map(move |x| (x, y)));
+    let places = (0..image.height).flat_map(|y| (0..image.width / 2).map(move |x| (x, y)));
     let places: Vec<_> = places.filter(is_its).collect();
     let left = places.iter().map(|(x, _)| *x).min().unwrap_or_default();
     let top = places.iter().map(|(_, y)| *y).min().unwrap_or_default();

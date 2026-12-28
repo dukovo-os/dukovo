@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The window: the topics at the side, the way to the page above it, the
-//! page, and the way back and forward.
+//! The window: the way back and forward, where the person is and the search
+//! in its head, the topics at the side, the page, and beside it the page's
+//! headings and what is near it.
 //!
 //! Where the person is is one [`Place`] of a history. What the window shows
 //! of it is made once, when the person goes there (`show`), and never in
@@ -14,20 +15,40 @@ use std::rc::Rc;
 use dukui::Measure;
 use dukui::prelude::*;
 use dukui::rich::{BlockId, Heading, Link, RichText};
-use help_pack::{Kind, Pack, Topic};
+use dukui::style::Token;
+use dukui::{NavItem, Standard, TextStyle, icon};
+use help_pack::{Kind, Pack, Page, Topic};
 
 use crate::book;
 
 /// The most places that Back goes through.
 const MOST_PLACES: usize = 100;
 
-/// The window's widths below which the topics stand above the page, and from
-/// which the page's headings stand beside it.
-const NARROW: f64 = 640.0;
-const WIDE: f64 = 880.0;
+/// The width of the page and what is beside it from which the page's headings
+/// stand beside it, and how wide they are.
+const WIDE: f64 = 660.0;
+const ASIDE: f64 = 212.0;
 
-/// How wide the topics are.
-const PANE: f64 = 200.0;
+/// How wide the field for a search is, and the least column of the first
+/// page.
+const SEARCH: f64 = 190.0;
+const COLUMN: f64 = 290.0;
+
+/// The icon of an answer's button and of a group of the first page.
+const LARGE_ICON: f64 = 24.0;
+
+/// The room between two links of a list, and between two such lists.
+const LINKS: f64 = 8.0;
+const GROUPS: f64 = 22.0;
+
+/// The most headings and the most answers beside a page.
+const MOST_HEADINGS: usize = 40;
+const MOST_NEAR: usize = 6;
+
+/// The most pages that a search of an AI client finds, and the most lines of
+/// a page that it reads at once.
+const MOST_TOLD: usize = 20;
+const MOST_LINES: usize = 400;
 
 /// A topic as a command names it.
 #[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,9 +70,9 @@ impl Section {
         (Section::Start, Topic::Start, "go-home"),
         (Section::Desktop, Topic::Desktop, "computer"),
         (Section::Files, Topic::Files, "folder"),
-        (Section::Apps, Topic::Apps, "folder-download"),
+        (Section::Apps, Topic::Apps, "software-store"),
         (Section::Network, Topic::Network, "network-workgroup"),
-        (Section::Backups, Topic::Backups, "folder-snapshots"),
+        (Section::Backups, Topic::Backups, "backup"),
         (Section::Privacy, Topic::Privacy, "shield"),
         (Section::Accessibility, Topic::Accessibility, "accessibility"),
         (Section::Commands, Topic::Commands, "utilities-terminal"),
@@ -112,7 +133,7 @@ enum Place {
 
 /// What a person can do in Help.
 #[derive(Commands)]
-#[commands(prefix = "help")]
+#[commands(prefix = "help", component = Help)]
 pub enum HelpCommand {
     /// Opens a page by its name: `backup(8)`, `desktop`.
     #[command(view)]
@@ -222,6 +243,8 @@ impl Help {
         self.rest = None;
         self.anchor = None;
         self.text = match self.places[self.at].clone() {
+            // It is made of the answers' links, in groups.
+            Place::Topic(Section::Start) => RichText::default(),
             Place::Topic(section) => book::topic(&self.pack, section.topic()),
             Place::Search(words) => book::found(&self.pack, &words),
             Place::Page(id) => {
@@ -237,18 +260,6 @@ impl Help {
                 }
             }
         };
-    }
-
-    /// The heading above a list of pages, in the person's language, which a
-    /// page has as part of its text.
-    fn heading(&self) -> Option<Element<HelpCommand>> {
-        let heading = match self.place() {
-            Place::Topic(Section::Start) => t!("help-answers"),
-            Place::Topic(section) => section.label(),
-            Place::Search(words) => t!("help-results", words = words.clone()),
-            Place::Page(_) => return None,
-        };
-        Some(text(heading).title().into_element())
     }
 
     /// The command of a link: to a page of Help, by its name or by the file
@@ -280,118 +291,246 @@ impl Help {
         let pack = self.pack.clone();
         let view = rich_text(text)
             .measure(Measure::Start)
+            .small_headings()
             .on_link(move |link| Help::link(&pack, link))
             .on_place(|heading: &Heading| HelpCommand::Read(heading.anchor().to_owned()))
             .scroll_to(self.anchor.as_deref());
         view.id(id)
     }
 
+    /// The back and the forward button, the way to the page, and the search.
+    fn head(&self) -> Element<HelpCommand> {
+        let query = match self.place() {
+            Place::Search(words) => words.as_str(),
+            _ => "",
+        };
+        let search = search_field(query, HelpCommand::Search)
+            .magnifier_at_end()
+            .placeholder(t!("help-search"));
+        row![
+            button(HelpCommand::Back).ball(),
+            button(HelpCommand::Forward).ball(),
+            address_bar("help-browser", &self.path(), HelpCommand::Path).width(Length::Fill),
+            search.id("search").width(Length::Fixed(SEARCH)),
+        ]
+        .spacing(Space::Related)
+        .align(Align::Center)
+        .padding(Inset::default().horizontal(4.0).bottom(6.0))
+        .extend_glass()
+    }
+
     fn body(&self) -> Element<HelpCommand> {
         // Each place has a text of its own, which starts at its top.
         let key = format!("{:?}", self.place());
-        let Some(rest) = &self.rest else {
-            let nothing = (self.text.is_empty() && matches!(self.place(), Place::Search(_)))
-                .then(|| text(t!("help-nothing")));
+        // The room at the end is the scroll bar's.
+        let around = Inset::page().end(0.0).bottom(0.0);
+        let list = |heading: Text| {
+            let nothing = self.text.is_empty().then(|| text(t!("help-nothing")));
             let shown = self.reader(&self.text, "text").height(Length::Fill);
-            return col![self.heading(), nothing, shown].key(key).height(Length::Fill);
+            col![title(heading), nothing, shown].spacing(Space::Margin).padding(around)
         };
-        let do_it = self.page().and_then(|page| page.do_it.as_ref());
-        let says = do_it.map_or_else(String::new, |do_it| do_it.says.clone());
-        let button_line = card(row_ends(text(Text::data(&says)), button(HelpCommand::DoIt)));
-        scroll(col![self.reader(&self.text, "text"), button_line, self.reader(rest, "rest")])
-            .key(key)
-            .height(Length::Fill)
+        let body = match (self.place(), &self.rest) {
+            (Place::Topic(Section::Start), _) => self.start(),
+            (Place::Topic(section), _) => list(section.label()),
+            (Place::Search(words), _) => list(t!("help-results", words = words.clone())),
+            (Place::Page(_), None) => self.reader(&self.text, "text").padding(around),
+            (Place::Page(_), Some(rest)) => scroll(
+                col![self.reader(&self.text, "text"), self.offer(), self.reader(rest, "rest")]
+                    .spacing(Space::Margin),
+            )
+            .around(Inset::page())
+            .into_element(),
+        };
+        body.key(key).height(Length::Fill)
+    }
+
+    /// The first page: what people ask for most, in groups.
+    fn start(&self) -> Element<HelpCommand> {
+        let groups = Section::ALL.iter().filter_map(|(section, topic, icon)| {
+            let answers = self.answers().filter(|page| page.topic == *topic);
+            let links: Vec<_> = answers.map(link_to).collect();
+            if links.is_empty() {
+                return None;
+            }
+            let head = text(section.label()).subheading();
+            let group = col![head, col(links).spacing(LINKS)].spacing(LINKS);
+            Some(row![large(icon), group].spacing(LINKS).align(Align::Start).key(*icon))
+        });
+        let more = text(t!("help-start-more"));
+        let groups = grid_auto(COLUMN, groups).spacing(GROUPS).line_spacing(GROUPS);
+        scroll(col![title(t!("help-answers")), more, groups].spacing(GROUPS))
+            .around(Inset::page())
+            .into_element()
+    }
+
+    /// The answers of the pack.
+    fn answers(&self) -> impl Iterator<Item = &Page> {
+        self.pack.pages().iter().filter(|page| page.kind == Kind::Answer)
+    }
+
+    /// What the answer is about, with the button that opens it.
+    fn offer(&self) -> Option<Element<HelpCommand>> {
+        let do_it = self.page()?.do_it.as_ref()?;
+        let says = text(Text::data(&do_it.says)).width(Length::Fill);
+        let line = row![large(&do_it.icon), says, button(HelpCommand::DoIt)];
+        Some(card(line.spacing(Space::Margin).align(Align::Center)).framed().width(Length::Fill))
     }
 
     /// The headings of the page and the answers near it, beside it.
     fn aside(&self) -> Option<Element<HelpCommand>> {
         let page = self.page()?;
         let whole = self.rest.as_ref().unwrap_or(&self.text);
-        let headings: Vec<Element<HelpCommand>> = whole
-            .outline()
-            .iter()
-            .filter(|heading| heading.level() == 2)
-            .take(12)
-            .map(|heading| {
-                let block = u32::try_from(heading.block().place()).unwrap_or(0);
-                link(HelpCommand::Follow(block)).words(Text::data(heading.words())).into_element()
-            })
-            .collect();
-        let near: Vec<Element<HelpCommand>> = self
-            .pack
-            .pages()
-            .iter()
-            .filter(|other| other.topic == page.topic && other.id != page.id)
-            .filter(|other| other.kind == Kind::Answer)
-            .take(4)
-            .map(|other| {
-                link(HelpCommand::OpenPage(other.id.clone()))
-                    .words(Text::data(&other.title))
-                    .into_element()
-            })
-            .collect();
+        let sections = whole.outline().iter().filter(|heading| heading.level() == 2);
+        let headings = sections.take(MOST_HEADINGS).map(|heading| {
+            let block = u32::try_from(heading.block().place()).unwrap_or(0);
+            link(HelpCommand::Follow(block)).words(Text::data(heading.words())).into_element()
+        });
+        let headings: Vec<_> = headings.collect();
+        let near = self.answers().filter(|other| other.topic == page.topic && other.id != page.id);
+        let near: Vec<_> = near.take(MOST_NEAR).map(link_to).collect();
         if headings.is_empty() && near.is_empty() {
             return None;
         }
-        let part = |title: Text, links: Vec<Element<HelpCommand>>| {
-            (!links.is_empty()).then(|| {
-                col![text(title).heading(), col(links).spacing(Space::Related)]
-                    .spacing(Space::Related)
-            })
+        let part = |head: Text, links: Vec<Element<HelpCommand>>| {
+            (!links.is_empty())
+                .then(|| col![text(head).subheading(), col(links).spacing(LINKS)].spacing(LINKS))
         };
+        let parts = col![part(t!("help-on-this-page"), headings), part(t!("help-near-this"), near)];
+        let line = divider().width(Length::Fixed(1.0)).height(Length::Fill);
+        let around = Inset::vertical(18.0).horizontal(Space::Margin);
         Some(
-            col![part(t!("help-on-this-page"), headings), part(t!("help-near-this"), near)]
-                .spacing(Space::Margin)
-                .padding(Space::Related)
-                .width(Length::Fixed(220.0))
-                .align_self(Align::Start),
+            row![
+                line.padding(Inset::vertical(14.0)),
+                scroll(parts.spacing(GROUPS))
+                    .around(around)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            ]
+            .spacing(0.0)
+            .width(Length::Fixed(ASIDE))
+            .height(Length::Fill),
         )
     }
 
-    /// The topics with the page beside them. `nav_pane(..).beside(..)`
-    /// scrolls its page as a whole, and a text to read scrolls itself, which
-    /// lays out only what is in view: so the two stand in a row, and only a
-    /// narrow window has the topics in a list above the page.
-    fn below(&self, room: Room) -> Element<HelpCommand> {
-        let section = self.section();
-        let items = Section::ALL.map(|(section, _, icon)| nav_item(icon, section.label(), section));
-        let pane = nav_pane(&section, HelpCommand::Show, items);
-        if room.width() < NARROW {
-            return pane.beside(self.body()).into_element();
-        }
+    /// The page, with its headings beside it where there is room.
+    fn page_beside(&self, room: Room) -> Element<HelpCommand> {
         let aside = (room.width() >= WIDE).then(|| self.aside()).flatten();
-        row![
-            pane.into_element().width(Length::Fixed(PANE)),
-            self.body().width(Length::Fill),
-            aside,
-        ]
-        .spacing(Space::Margin)
-        .height(Length::Fill)
+        row![self.body().width(Length::Fill), aside].spacing(0.0).height(Length::Fill)
     }
+
+    /// The topics. Commands are too many to guess from their name.
+    fn topics(&self) -> impl Iterator<Item = NavItem<Section>> {
+        Section::ALL.into_iter().map(|(section, topic, icon)| {
+            let row = nav_item(icon, section.label(), section);
+            match section {
+                Section::Desktop | Section::Reference => row.apart(),
+                Section::Commands => {
+                    let pages = self.pack.pages().iter().filter(|page| page.topic == topic);
+                    let count = u32::try_from(pages.count()).unwrap_or(u32::MAX);
+                    row.count(count, t!("help-pages", count = count))
+                }
+                _ => row,
+            }
+        })
+    }
+}
+
+/// The name of a page that is not written in it, as large as those that are.
+fn title(words: Text) -> Element<HelpCommand> {
+    let style = TextStyle::body().size(20.0).on_lines(26.0);
+    text(words).style(style).color(Token::Instruction).into_element().heading_level(1)
+}
+
+fn link_to(page: &Page) -> Element<HelpCommand> {
+    link(HelpCommand::OpenPage(page.id.clone())).words(Text::data(&page.title)).key(page.id.clone())
+}
+
+fn large(name: &str) -> Element<HelpCommand> {
+    icon::decorative(name).width(Length::Fixed(LARGE_ICON)).height(Length::Fixed(LARGE_ICON))
+}
+
+/// A page that a search of an AI client found.
+#[derive(QueryValue)]
+pub struct FoundPage {
+    /// Its name, by which it is opened and read.
+    pub page: String,
+    pub title: String,
+    /// What it is about, where its title does not say it.
+    pub about: String,
+}
+
+/// A part of a page's text.
+#[derive(QueryValue)]
+pub struct PageText {
+    pub title: String,
+    /// Its lines, as Markdown.
+    pub text: String,
+    /// The line to go on from, where there are more.
+    pub next: Option<u32>,
+}
+
+#[queries]
+impl Help {
+    /// The pages of Help for a question or for words, the best first.
+    #[query(local)]
+    #[expect(clippy::needless_pass_by_value, reason = "a query is given its own words")]
+    fn find_pages(&self, words: String) -> Vec<FoundPage> {
+        let found = self.pack.search(&words, MOST_TOLD).into_iter();
+        let told = found.map(|page| FoundPage {
+            page: page.id.clone(),
+            title: page.title.clone(),
+            about: page.summary.clone(),
+        });
+        told.collect()
+    }
+
+    /// The text of a page of Help by its name, such as `backup(8)`, 400 lines
+    /// at a time.
+    #[query(local)]
+    fn page_text(&self, page: String, from: Option<u32>) -> Result<PageText, Text> {
+        let Some(found) = self.pack.page(&page) else {
+            return Err(t!("help-no-page", name = page));
+        };
+        let from = from.unwrap_or(1).max(1) as usize;
+        let mut lines = self.pack.markdown(found).lines().skip(from - 1);
+        let text: Vec<&str> = lines.by_ref().take(MOST_LINES).collect();
+        let next = lines.next().and_then(|_| u32::try_from(from + MOST_LINES).ok());
+        Ok(PageText { title: found.title.clone(), text: text.join("\n"), next })
+    }
+}
+
+/// The window where the pages cannot be read, which says so.
+pub struct Unreadable {
+    /// Why, as the log has it.
+    pub why: String,
+}
+
+impl Component for Unreadable {
+    /// It has none of its own.
+    type Command = Standard;
+
+    fn view(&self) -> Element<Standard> {
+        status_page("dialog-warning", t!("help-unreadable"))
+            .description(t!("help-unreadable-more", why = self.why.clone()))
+            .into_element()
+            .window_title(t!("app-name"))
+    }
+
+    fn run(&mut self, _command: Standard, _cx: &mut Cx<Unreadable>) {}
 }
 
 impl Component for Help {
     type Command = HelpCommand;
 
+    fn declare(d: &mut Declare<Help>) {
+        d.queries();
+    }
+
     fn view(&self) -> Element<HelpCommand> {
-        let query = match self.place() {
-            Place::Search(words) => words.as_str(),
-            _ => "",
-        };
-        let path = self.path();
-        let top = row![
-            button(HelpCommand::Back).icon_only(),
-            button(HelpCommand::Forward).icon_only(),
-            breadcrumb(&path, HelpCommand::Path).width(Length::Fill),
-            search_field(query, HelpCommand::Search)
-                .placeholder(t!("help-search"))
-                .id("search")
-                .width(Length::Fixed(260.0)),
-        ]
-        .spacing(Space::Related)
-        .padding(Space::Related);
-        let body = responsive(Help::below).height(Length::Fill);
-        col![top, body].window_title(t!("app-name"))
+        let pane = nav_pane(&self.section(), HelpCommand::Show, self.topics())
+            .beside_filling(responsive(Help::page_beside).height(Length::Fill))
+            .height(Length::Fill);
+        col![self.head(), pane].spacing(0.0).window_title(t!("app-name"))
     }
 
     fn run(&mut self, command: HelpCommand, cx: &mut Cx<Help>) {
@@ -404,8 +543,14 @@ impl Component for Help {
                 None => cx.announce(t!("help-no-page", name = name)),
             },
             HelpCommand::Search(words) if words.trim().is_empty() => {
-                if matches!(self.place(), Place::Search(_)) {
-                    self.go_to(self.at.saturating_sub(1));
+                match (self.place(), self.at) {
+                    // The window opened with a search, so nothing lies before.
+                    (Place::Search(_), 0) => {
+                        self.places[0] = Place::Topic(Section::Start);
+                        self.show();
+                    }
+                    (Place::Search(_), at) => self.go_to(at - 1),
+                    _ => {}
                 }
             }
             HelpCommand::Search(words) => self.go(Place::Search(words)),

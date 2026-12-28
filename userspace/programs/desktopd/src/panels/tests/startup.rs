@@ -75,6 +75,30 @@ fn an_installed_app_that_starts_by_itself_is_started_as_its_manifest_says() {
 }
 
 #[test]
+fn an_app_of_another_maker_with_the_id_of_one_that_starts_does_not_start_by_itself() {
+    let id = |name: &str| format!("org.example.{name}/main");
+    let app = |name: &str, maker: u32| Launcher {
+        id: id(name),
+        listed: true,
+        maker,
+        ..Launcher::default()
+    };
+    // Zed was replaced by another's Zed, and the first maker's Yak came back
+    // after another's that started as well.
+    let startup = [id("zed"), "org.example.yak~2/main".to_owned(), id("yak"), id("ant")];
+    let settings = serde_json::json!({"session": {"startup": startup}});
+    let apps = vec![app("zed", 1), app("yak", 0)];
+    let mut stage = sign_in_with(&settings.to_string(), &[], true, apps);
+    assert_eq!(starts(&mut stage), quietly(&[&id("yak")]));
+    drop(stage);
+    let startup = ["org.example.zed~2/main".to_owned(), id("yak")];
+    let settings = serde_json::json!({"session": {"startup": startup}});
+    let apps = vec![app("zed", 1), app("yak", 2)];
+    let mut stage = sign_in_with(&settings.to_string(), &[], true, apps);
+    assert_eq!(starts(&mut stage), quietly(&[&id("zed")]));
+}
+
+#[test]
 fn with_open_again_off_only_the_startup_apps_start() {
     let settings = r#"{"session": {"open_again": false, "startup": ["notes"]}}"#;
     let mut stage = sign_in(settings, &["paint"], false);

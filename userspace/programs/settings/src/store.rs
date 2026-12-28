@@ -80,6 +80,9 @@ pub struct Changes {
 pub struct App {
     /// Its launcher's ID.
     pub id: String,
+    /// The name by which the settings keep what the person said of it
+    /// ([`Launcher::said_id`]).
+    pub said: String,
     /// What the menus call it.
     pub name: String,
     /// The other ways to start it.
@@ -636,6 +639,15 @@ impl Store {
             || self.bundles.iter().any(|bundle| bundle.id == id)
     }
 
+    /// Whether an app is here that the settings call `said`
+    /// ([`Launcher::said_id`]), in the menus or not.
+    #[must_use]
+    pub fn has_said(&self, said: &str) -> bool {
+        self.system_apps.iter().any(|system| system.id == said)
+            || self.own.iter().any(|own| own.id() == said)
+            || self.bundles.iter().any(|bundle| bundle.said_id() == said)
+    }
+
     /// Whether the app `id` is one of the system's own.
     #[must_use]
     pub fn is_systems(&self, id: &str) -> bool {
@@ -649,6 +661,7 @@ impl Store {
     pub fn apps(&self) -> Vec<App> {
         let app = |launcher: &Launcher, own| App {
             id: launcher.id.clone(),
+            said: launcher.said_id(),
             name: launcher.name.clone(),
             tasks: launcher.tasks.clone(),
             own,

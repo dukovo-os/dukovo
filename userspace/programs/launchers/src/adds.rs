@@ -9,16 +9,18 @@
 //! `settings` asks for every app that adds something, and `settings ID` for
 //! one, with the values it stores. bundled answers with a `document` for each
 //! and `ok` at the end, or `error`. `set-setting ID MODEL KEY VALUE` has one
-//! value written. The words are bundled's protocol, whose other end is here,
-//! because Settings asks and bundled answers with the same types.
+//! value written, and `press-button ID PAGE ROW COMMAND SERIAL` has the app run
+//! the command of a button that the person pressed. The words are bundled's
+//! protocol, whose other end is here, because Settings asks and bundled answers
+//! with the same types.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead};
 
 use manifest::bundle::launchers::Entries;
 use manifest::bundle::settings::value::{SettingValue, translations_for};
-use manifest::bundle::settings::{SettingId, SettingsPage};
-use manifest::bundle::{Language, Line, Map, Translation, check_full_id};
+use manifest::bundle::settings::{ActionName, SettingId, SettingsPage};
+use manifest::bundle::{Language, Line, Map, Translation, check_full_id, said_of};
 use serde_json::{Value, json};
 
 use super::{LINE_MAX, bad, line};
@@ -27,6 +29,8 @@ use super::{LINE_MAX, bad, line};
 pub const ASK: &str = "settings";
 /// The first word of a [`set_request`].
 pub const SET: &str = "set-setting";
+/// The first word of a [`press_request`].
+pub const PRESS: &str = "press-button";
 
 /// The most apps that a list has, and that Settings takes.
 pub const APPS_MAX: usize = 512;
@@ -49,6 +53,9 @@ pub struct Adds {
     pub id: String,
     /// What it is called.
     pub name: String,
+    /// The number of its maker among those that its ID had on this computer,
+    /// from 0 ([`Adds::said_id`]).
+    pub maker: u32,
     /// The version that is installed.
     pub version: String,
     /// What its manifest says that it adds.
@@ -79,16 +86,41 @@ pub fn set_request(id: &str, model: &str, key: &str, value: &SettingValue) -> St
     format!("{SET}\t{id}\t{model}\t{key}\t{}\n", value.to_line())
 }
 
-/// The document of an app. `manifest` is the text of its manifest, which was
-/// checked: what it adds is taken from it as it stands, so that Settings
-/// reads what was signed.
+/// A button on a page of an app's settings that the person pressed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pressed {
+    /// The app's ID.
+    pub id: String,
+    /// The page's ID.
+    pub page: String,
+    /// The button's ID.
+    pub row: String,
+    /// The command that the button had as it showed. The app may have been
+    /// updated since, and a press is for what the person saw.
+    pub command: String,
+    /// The serial of the event that Settings was told of the press by, 0 for
+    /// an act that reaches a program as no event.
+    pub serial: u32,
+}
+
+/// The request that the app of `pressed` run the command of its button, with
+/// its newline.
+#[must_use]
+pub fn press_request(pressed: &Pressed) -> String {
+    let Pressed { id, page, row, command, serial } = pressed;
+    format!("{PRESS}\t{id}\t{page}\t{row}\t{command}\t{serial}\n")
+}
+
+/// The document of the app `id`, whose maker has the number `maker`. `manifest`
+/// is the text of its manifest, which was checked: what it adds is taken from it
+/// as it stands, so that Settings reads what was signed.
 ///
 /// # Errors
 ///
 /// When the text is no object of JSON.
 pub fn document(
     manifest: &[u8],
-    id: &str,
+    (id, maker): (&str, u32),
     values: &Values,
     fixed: Option<&str>,
 ) -> Result<String, String> {
@@ -112,6 +144,7 @@ pub fn document(
         values.iter().map(|(model, its)| (model.clone(), lines(its))).collect();
     let document = json!({
         "id": id,
+        "maker": maker,
         "name": take("name"),
         "version": take("version"),
         "entries": take("entries"),
@@ -136,6 +169,8 @@ impl Adds {
         };
         let (id, name, version) = (line(take("id"))?, line(take("name"))?, line(take("version"))?);
         check_full_id(&id)?;
+        let maker = take("maker").as_u64().and_then(|maker| u32::try_from(maker).ok());
+        let maker = maker.ok_or("the maker has no number")?;
         let entries: Entries =
             serde_json::from_value(take("entries")).map_err(|why| why.to_string())?;
         let translations =
@@ -155,7 +190,14 @@ impl Adds {
             }
         }
         let fixed = take("fixed").as_str().map(|why| why.chars().take(WHY_MAX).collect());
-        Ok(Adds { id, name, version, entries, translations, values, fixed })
+        Ok(Adds { id, name, maker, version, entries, translations, values, fixed })
+    }
+
+    /// The name by which programs keep what the person said of it
+    /// ([`said_of`], ADR 1291).
+    #[must_use]
+    pub fn said_id(&self) -> String {
+        said_of(&self.id, self.maker)
     }
 
     /// Its pages in the first of `languages` that has each word.
@@ -202,11 +244,11 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Adds>> {
     Err(bad("the list of what the apps add ends before its end"))
 }
 
-/// Reads bundled's answer to a [`set_request`].
+/// Reads bundled's answer to a [`set_request`] or a [`press_request`].
 ///
 /// # Errors
 ///
-/// When `input` fails, and when the value was not written, with why.
+/// When `input` fails, and when it was not done, with why.
 pub fn read_set(input: &mut impl BufRead) -> io::Result<()> {
     let said = line(input)?.ok_or_else(|| bad("bundled did not answer"))?;
     ended(&said)
@@ -241,6 +283,25 @@ pub fn set_words<'a>(words: &[&'a str]) -> Result<[&'a str; 4], String> {
         serde_json::from_value::<SettingId>(json!(word)).map_err(|why| why.to_string())?;
     }
     Ok([id, model, key, value])
+}
+
+/// The words of a [`press_request`] after its first, as bundled reads them.
+///
+/// # Errors
+///
+/// What is wrong with one of them.
+pub fn press_words(words: &[&str]) -> Result<Pressed, String> {
+    let &[id, page, row, command, serial] = words else {
+        return Err("a press is said with its app, page, button, command and serial".into());
+    };
+    check_full_id(id)?;
+    for word in [page, row] {
+        serde_json::from_value::<SettingId>(json!(word)).map_err(|why| why.to_string())?;
+    }
+    serde_json::from_value::<ActionName>(json!(command)).map_err(|why| why.to_string())?;
+    let serial = serial.parse().map_err(|_| "the serial of a press is a number".to_owned())?;
+    let [id, page, row, command] = [id, page, row, command].map(str::to_owned);
+    Ok(Pressed { id, page, row, command, serial })
 }
 
 #[cfg(test)]

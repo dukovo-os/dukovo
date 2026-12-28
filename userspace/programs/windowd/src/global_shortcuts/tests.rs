@@ -382,6 +382,82 @@ fn the_choice_is_kept_for_the_bundle_and_the_app_is_not_asked_again() {
     assert!(again.shortcuts.take_chose().is_empty());
 }
 
+/// A person who gave the Notes that they have now removed the keys Ctrl+Alt+N,
+/// with an app of another maker in its place, before bundled said so.
+fn taken_over() -> Rig {
+    let mut rig = Rig::new();
+    let quick = [("quick".to_owned(), "Ctrl+Alt+N".to_owned())].into();
+    rig.shortcuts.await_makers();
+    rig.shortcuts.set_kept(&[("org.example.notes".to_owned(), quick)].into());
+    rig.shortcuts.set_session(false, true);
+    rig
+}
+
+fn of_another() -> BTreeMap<String, u32> {
+    [("org.example.notes".to_owned(), 1)].into()
+}
+
+#[test]
+fn the_app_of_another_maker_with_a_removed_apps_id_has_none_of_its_keys() {
+    let mut rig = taken_over();
+    rig.shortcuts.set_makers(rig.now, of_another());
+    // The key starts nothing.
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
+    let (mut notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+M");
+    rig.settle();
+    rig.flush();
+    assert_eq!(notes.heard(), vec![]);
+    rig.click(Choice::Allow);
+    rig.flush();
+    assert_eq!(notes.heard(), vec![accepted("quick", "Ctrl+Alt+M")]);
+    // What is said of it is kept beside what was said of the first.
+    let chose = rig.shortcuts.take_chose();
+    assert_eq!(chose[0].entry.as_deref(), Some("org.example.notes~2"));
+    assert_eq!(rig.shortcuts.kept["org.example.notes"]["quick"], "Ctrl+Alt+N");
+}
+
+#[test]
+fn the_first_makers_app_that_comes_back_has_its_keys_again() {
+    let mut rig = taken_over();
+    rig.shortcuts.set_makers(rig.now, of_another());
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
+    rig.shortcuts.set_makers(rig.now, BTreeMap::new());
+    let fired = rig.shortcuts.fired(&ctrl_alt(), KEY_N).unwrap();
+    assert_eq!((&*fired.bundle, &*fired.command), ("org.example.notes", "quick"));
+}
+
+#[test]
+fn an_app_is_given_no_key_before_it_is_known_of_whom_it_is_and_is_answered_then() {
+    for (makers, told) in
+        [(of_another(), vec![]), (BTreeMap::new(), vec![accepted("quick", "Ctrl+Alt+N")])]
+    {
+        let mut rig = taken_over();
+        let (mut notes, id) = rig.app("org.example.notes");
+        // It proposes again and again, and takes one back.
+        for _ in 0..1000 {
+            rig.propose(&id, "quick", "Ctrl+Alt+N");
+        }
+        rig.propose(&id, "jot", "Ctrl+Alt+M");
+        rig.shortcuts.withdraw(rig.now, &id, "jot");
+        assert_eq!(rig.shortcuts.early.len(), 1);
+        rig.settle();
+        rig.flush();
+        assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
+        assert_eq!((notes.heard(), rig.cards.over().is_none()), (vec![], true));
+        rig.shortcuts.set_makers(rig.now, makers);
+        rig.settle();
+        rig.flush();
+        assert_eq!(notes.heard(), told);
+        assert_eq!(rig.cards.over().is_some(), told.is_empty(), "the person is asked");
+    }
+    let mut rig = taken_over();
+    let (_notes, id) = rig.app("org.example.notes");
+    rig.propose(&id, "quick", "Ctrl+Alt+N");
+    rig.shortcuts.unbound(rig.now, &id);
+    assert!(rig.shortcuts.early.is_empty());
+}
+
 #[test]
 fn what_the_person_chose_in_place_of_the_proposal_is_told_as_changed() {
     let mut rig = Rig::new();

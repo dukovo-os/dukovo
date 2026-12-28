@@ -6,19 +6,14 @@
 //! where it is in view, and Tab goes through its links.
 
 use dukui::rich::{ListMark, RichText, StyledText};
-use help_pack::{Kind, Pack, Page, Topic};
+use help_pack::{Pack, Page, Topic};
 
 /// The most pages that a search shows.
 const MOST_FOUND: usize = 50;
 
 /// The list of the pages of `topic`.
 pub fn topic(pack: &Pack, topic: Topic) -> RichText {
-    let listed = |page: &&Page| match topic {
-        // The first page has what people ask for, from every topic.
-        Topic::Start => page.kind == Kind::Answer || page.topic == Topic::Start,
-        _ => page.topic == topic,
-    };
-    list(pack.pages().iter().filter(listed))
+    list(pack.pages().iter().filter(|page| page.topic == topic))
 }
 
 /// What a search for `asked` found.

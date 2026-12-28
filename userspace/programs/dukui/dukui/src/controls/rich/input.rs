@@ -671,7 +671,7 @@ impl RichWidget {
     pub(super) fn go_to_block(&mut self, block: usize) -> bool {
         let Some(piece) = self.page.first_of(block) else { return false };
         if self.scrolls {
-            return self.scroll_to_piece(piece);
+            return self.jump_to_piece(piece, block);
         }
         let place = self.page.frame(block).rect;
         let above = Vector::new(0.0, LINE / 2.0);

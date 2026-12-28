@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 topic: desktop
 do-it: settings://date-and-time
+icon: clock
 says: Set the time, the date and the time zone.
+asks: clock wrong zone hour change calendar timezone
 
 # Set the time and the date
 

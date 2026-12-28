@@ -167,7 +167,9 @@ of JSON each, and with *follow* goes on sending each new one as it comes:
 It has what was sent and besides: *user*, the number of the account the
 sender acted for, 0 for the system's own programs, left out if the kernel
 did not say; *desktop*, that *windowd*(1) of the account's desktop sent it (THE
-DESKTOP); *bundle*, the app's ID; *timed*, that the sender said how long
+DESKTOP); *bundle*, the app's ID,
+with the number of its maker behind it where another maker's app had the ID
+before (*bundled*(8), _makers_ in FILES); *timed*, that the sender said how long
 it shows, without which *seconds* is notifyd's 8 and a program that shows
 notifications may use a time of its own; *banner*, whether it shows as one;
 *crowded*, how many of its sender's have come too fast for one; *asks*, that
