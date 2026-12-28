@@ -195,6 +195,7 @@ mod tests {
             "parley",
             "reedline",
             "image-webp",
+            "smb2",
         ] {
             assert!(crates.iter().any(|krate| krate.name == name), "{name}");
         }

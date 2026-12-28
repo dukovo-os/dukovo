@@ -21,7 +21,7 @@ use file_work::lines;
 use file_work::network::Secret;
 use russh::keys::signature::Signer;
 use russh::keys::ssh_encoding::Encode;
-use russh::keys::ssh_key::known_hosts::{Entry, HostPatterns, Marker};
+use russh::keys::ssh_key::known_hosts::HostPatterns;
 use russh::keys::ssh_key::{Algorithm, PrivateKey, PublicKey};
 use serde::{Deserialize, Serialize};
 use sysapi::deadline::Deadline;
@@ -88,7 +88,8 @@ pub enum Say {
 /// A key that a computer had.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Met {
-    /// The key, as `ssh-ed25519 AAAA...`.
+    /// The key, as `ssh-ed25519 AAAA...`. Empty if the line has one that
+    /// cannot be read, or of a kind that is not known here.
     pub key: String,
     /// Whether it is written down as one that nobody is to trust.
     pub is_revoked: bool,
@@ -167,26 +168,32 @@ fn is_about(patterns: &HostPatterns, name: &str) -> bool {
     }
 }
 
-/// The keys that the lines of `text`, from `file`, have for `name`.
+/// The keys that the lines of `text`, from `file`, have for `name`. A line
+/// about it whose key cannot be read is told as well: the computer had
+/// another key than the one that it shows.
 fn met(text: &str, file: &str, name: &str) -> Vec<Met> {
     let about = |(at, line): (usize, &str)| {
-        let line = line.trim();
+        // ssh(1) takes any blanks between the fields.
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
         if line.is_empty() || line.starts_with('#') {
             return None;
         }
-        // A key of a kind that is not known here is none that the computer
-        // can show.
-        let entry: Entry = line.parse().ok()?;
-        let is_revoked = match entry.marker() {
-            None => false,
-            Some(Marker::Revoked) => true,
-            // Who signs the keys of other computers has none of their keys.
-            Some(Marker::CertAuthority) => return None,
+        let (marker, rest) = match line.split_once(' ') {
+            Some((marker, rest)) if marker.starts_with('@') => (Some(marker), rest),
+            _ => (None, line.as_str()),
         };
-        if !is_about(entry.host_patterns(), name) {
+        let is_revoked = match marker {
+            None => false,
+            Some("@revoked") => true,
+            // Who signs the keys of other computers has none of their keys,
+            // and a line with another mark is none to ssh(1) either.
+            Some(_) => return None,
+        };
+        let (patterns, key) = rest.split_once(' ').unwrap_or((rest, ""));
+        if !is_about(&patterns.parse().ok()?, name) {
             return None;
         }
-        let key = bare(entry.public_key())?;
+        let key = PublicKey::from_openssh(key).ok().as_ref().and_then(bare).unwrap_or_default();
         Some(Met { key, is_revoked, file: file.into(), line: u32::try_from(at + 1).ok()? })
     };
     text.lines().enumerate().filter_map(about).collect()
@@ -424,7 +431,7 @@ pub(crate) mod tests {
         let hashed = HostPatterns::HashedName { salt, hash }.to_string();
         let text = format!(
             "# mine\n\nnas,10.0.0.7 {key} dana@desk\n*.lan,!old.lan {key}\n[nas]:2222 {key}\n\
-             {hashed} {key}\n@revoked nas {key}\n@cert-authority nas {key}\nnas ssh-new AAAA\n"
+             {hashed} {key}\n@revoked nas {key}\n@cert-authority nas {key}\n"
         );
         assert_eq!(lines_about(&text, "nas"), [(3, false), (6, false), (7, true)]);
         assert_eq!(lines_about(&text, "NAS"), [(3, false), (6, false), (7, true)]);
@@ -432,6 +439,21 @@ pub(crate) mod tests {
         assert_eq!(lines_about(&text, "old.lan"), []);
         assert_eq!(lines_about(&text, "[nas]:2222"), [(5, false)]);
         assert_eq!(lines_about(&text, "nas2"), []);
+    }
+
+    #[test]
+    fn a_line_is_read_as_ssh_reads_it_and_one_that_cannot_be_is_told() {
+        let key = public(&key(1));
+        let parted = key.replace(' ', "  ");
+        let text = format!(
+            "nas\t{key}\nnas  {parted}\tdana@desk\n@revoked\tnas {key}\nnas ssh-new AAAA\n\
+             nas ssh-ed25519 AAAA\nother ssh-new AAAA\nnas\n@else nas {key}\n"
+        );
+        let met = met(&text, "f", "nas");
+        let keys: Vec<_> = met.iter().map(|met| (met.line, met.key.as_str())).collect();
+        let key = key.as_str();
+        assert_eq!(keys, [(1, key), (2, key), (3, key), (4, ""), (5, ""), (7, "")]);
+        assert!(met[2].is_revoked);
     }
 
     #[test]

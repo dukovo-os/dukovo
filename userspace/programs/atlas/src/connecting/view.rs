@@ -188,7 +188,7 @@ impl Connecting {
 
 /// `content` beside the sign of a key.
 fn keyed(content: Element<AtlasCommand>) -> Dialog<AtlasCommand> {
-    let sign = sized(icon::decorative("lock"), 2.0 * SIGN);
+    let sign = sized(icon::decorative("application-pgp-keys"), 2.0 * SIGN);
     dialog(row![sign, content.width(Length::Fill)].spacing(Space::Unrelated))
 }
 

@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A share: an SMB session, signed or encrypted as the server asks, and
-//! the share's tree, with the calls a filesystem makes of it.
+//! A share: an SMB session, signed, encrypted if the server can, and the
+//! share's tree, with the calls a filesystem makes of it.
+//!
+//! SMB 3.1.1 signs in by all that was said before, so nobody on the way can
+//! have the two sides settle on less than both can do. For the versions
+//! before it, the server is asked once more over the signed session.
 //!
 //! smb2 has a call for each path operation (a listing, a stat, a
 //! rename); a filesystem also reads and writes at an offset through a
@@ -23,21 +27,23 @@ use std::time::Duration;
 
 use folder_server::{ANSWER_MAX, Known, ListingBound, is_name};
 use libc::c_int;
-use smb2::client::connection::{Connection, NegotiatedParams, ReconnectPolicy};
+use smb2::client::connection::{
+    CLIENT_CAPABILITIES, Connection, NegotiatedParams, ReconnectPolicy,
+};
 use smb2::msg::close::CloseRequest;
 use smb2::msg::create::{
     CreateDisposition, CreateRequest, CreateResponse, ImpersonationLevel, ShareAccess,
 };
 use smb2::msg::flush::FlushRequest;
-use smb2::msg::ioctl::{IoctlRequest, IoctlResponse};
-use smb2::msg::query_info::InfoType;
+use smb2::msg::ioctl::{FSCTL_VALIDATE_NEGOTIATE_INFO, IoctlRequest, IoctlResponse};
+use smb2::msg::query_info::{InfoType, QueryInfoRequest, QueryInfoResponse};
 use smb2::msg::read::{ReadRequest, ReadResponse, SMB2_CHANNEL_NONE};
 use smb2::msg::set_info::SetInfoRequest;
 use smb2::msg::write::{WriteRequest, WriteResponse};
-use smb2::pack::{Pack, ReadCursor, Unpack};
-use smb2::types::flags::{Capabilities, FileAccessMask, FileAttributes};
+use smb2::pack::{FileTime, Guid, Pack, ReadCursor, Unpack, WriteCursor};
+use smb2::types::flags::{Capabilities, FileAccessMask, FileAttributes, SecurityMode};
 use smb2::types::status::NtStatus;
-use smb2::types::{Command, CreditCharge, FileId, OplockLevel};
+use smb2::types::{Command, CreditCharge, Dialect, FileId, OplockLevel};
 use smb2::{
     ClientConfig, DirectoryEntry, ErrorKind, FileInfo, FileTimes, FsInfo, RenameOptions, ShareInfo,
     SmbClient, Tree,
@@ -58,6 +64,10 @@ const LEAVE_WITHIN: Duration = Duration::from_secs(3);
 
 /// SET_INFO's `FileEndOfFileInformation` (MS-FSCC 2.4.14).
 const FILE_END_OF_FILE_INFORMATION: u8 = 20;
+
+/// QUERY_INFO's `FileNetworkOpenInformation` (MS-FSCC 2.4.34), and its bytes.
+const FILE_NETWORK_OPEN_INFORMATION: u8 = 34;
+const NETWORK_OPEN_LENGTH: u32 = 56;
 
 /// STATUS_NOT_SAME_DEVICE, which smb2 does not name: a rename to
 /// another volume of the server's.
@@ -202,6 +212,48 @@ pub(crate) struct File {
     pub(crate) known: Known,
 }
 
+/// What the server says of an open file.
+#[derive(Clone, Copy)]
+pub(crate) struct Look {
+    pub(crate) size: u64,
+    /// `FILE_ATTRIBUTE_` bits.
+    pub(crate) attributes: u32,
+    pub(crate) accessed: FileTime,
+    pub(crate) modified: FileTime,
+    pub(crate) changed: FileTime,
+    pub(crate) created: FileTime,
+}
+
+impl Look {
+    fn of(opened: &CreateResponse) -> Look {
+        Look {
+            size: opened.end_of_file,
+            attributes: opened.file_attributes,
+            accessed: opened.last_access_time,
+            modified: opened.last_write_time,
+            changed: opened.change_time,
+            created: opened.creation_time,
+        }
+    }
+
+    /// Of a `FileNetworkOpenInformation`.
+    fn read(info: &[u8]) -> smb2::Result<Look> {
+        let mut cursor = ReadCursor::new(info);
+        let mut long = || cursor.read_u64_le();
+        let [created, accessed, modified, changed] =
+            [long()?, long()?, long()?, long()?].map(FileTime);
+        // Between the times and the size is the room it takes.
+        let (_, size) = (long()?, long()?);
+        let attributes = cursor.read_u32_le()?;
+        Ok(Look { size, attributes, accessed, modified, changed, created })
+    }
+
+    /// By what the file is told from another at its path.
+    pub(crate) fn known(&self) -> Known {
+        Known::new(Some(self.size), Some(self.modified.0), Some(self.created.0))
+    }
+}
+
 /// What an error of smb2 is as an errno.
 pub(crate) fn errno(err: &smb2::Error) -> c_int {
     match err.status() {
@@ -294,6 +346,7 @@ fn sign_in(
         auto_reconnect: true,
         // A path is the share's own: a DFS link is not followed off it.
         dfs_enabled: false,
+        encryption: true,
         ..ClientConfig::default()
     };
     let client = until(&rt, deadline, SmbClient::connect(config))
@@ -343,8 +396,12 @@ impl Share {
     ) -> Result<Share, Fault> {
         let deadline = Instant::now() + within;
         let (rt, mut client) = sign_in(account, answer_max, deadline)?;
-        let tree = until(&rt, deadline, client.connect_share(name))
-            .map_err(|error| Fault::Connect { share: name.to_string(), error })?;
+        let connected = until(&rt, deadline, async {
+            let tree = client.connect_share(name).await?;
+            agreed(&client, &tree).await?;
+            Ok(tree)
+        });
+        let tree = connected.map_err(|error| Fault::Connect { share: name.to_string(), error })?;
         if tree.is_dfs {
             return Err(Fault::Namespace { share: name.to_string() });
         }
@@ -370,6 +427,13 @@ impl Share {
         self.client.connection().should_encrypt() || self.tree.encrypt_data
     }
 
+    /// Whether the server took the account for a guest, as one that is named
+    /// so: nothing is signed then, and no password was looked at.
+    #[must_use]
+    pub fn is_guest(&self) -> bool {
+        !self.client.session().should_sign
+    }
+
     fn deadline(&self) -> Instant {
         Instant::now() + self.answer_max
     }
@@ -383,7 +447,11 @@ impl Share {
         }
         if conn.generation() != self.generation {
             let name = self.tree.share_name.clone();
-            self.tree = within(&self.rt, &conn, deadline, self.client.connect_share(&name))?;
+            self.tree = within(&self.rt, &conn, deadline, async {
+                let tree = self.client.connect_share(&name).await?;
+                agreed(&self.client, &tree).await?;
+                Ok(tree)
+            })?;
             self.generation = conn.generation();
         }
         Ok(conn)
@@ -519,7 +587,7 @@ impl Share {
                 options: FILE_OPEN_REPARSE_POINT,
                 attributes: FileAttributes::NORMAL,
             };
-            let (file_id, _) = create(conn, tree, path, asked).await?;
+            let file_id = create(conn, tree, path, asked).await?.file_id;
             let ioctl = IoctlRequest {
                 ctl_code: FSCTL_GET_REPARSE_POINT,
                 file_id,
@@ -538,23 +606,24 @@ impl Share {
     /// Opens the file `path`, to read and to write if `write`, made if
     /// `disposition` says, and marked read-only if made and `read_only`,
     /// as Linux's cifs makes a file whose mode has no write bits: this
-    /// handle writes it still.
+    /// handle writes it still. The server says what the file is.
     pub(crate) fn open(
         &mut self,
         path: &str,
         write: bool,
         disposition: CreateDisposition,
         read_only: bool,
-    ) -> smb2::Result<File> {
+    ) -> smb2::Result<(File, Look)> {
         let asked = Create::file(write, disposition, read_only);
         let call = async |conn: &mut Connection, tree: &Tree| create(conn, tree, path, asked).await;
-        let (id, known) = if disposition == CreateDisposition::FileOpen {
+        let opened = if disposition == CreateDisposition::FileOpen {
             let deadline = self.deadline();
             self.twice(Some(deadline), &call)?
         } else {
             self.single(&call)?
         };
-        Ok(File { id, write, generation: self.generation, known })
+        let (id, look) = (opened.file_id, Look::of(&opened));
+        Ok((File { id, write, generation: self.generation, known: look.known() }, look))
     }
 
     /// Makes `call` on `file`. On a new session it is opened again first,
@@ -586,11 +655,12 @@ impl Share {
             let asked = Create::file(file.write, CreateDisposition::FileOpen, false);
             let opened = self
                 .once(Some(deadline), &async |conn, tree| create(conn, tree, path, asked).await);
-            let (id, now) = opened.map_err(|err| match err.kind() {
+            let opened = opened.map_err(|err| match err.kind() {
                 ErrorKind::NotFound => gone(),
                 _ => err,
             })?;
-            if file.known.is_again(&now).is_err() {
+            let id = opened.file_id;
+            if file.known.is_again(&Look::of(&opened).known()).is_err() {
                 // That another file is there is the error to tell.
                 let _ = self.once(Some(deadline), &async |conn, tree| close(conn, tree, id).await);
                 return Err(gone());
@@ -599,6 +669,23 @@ impl Share {
         }
         let id = file.id;
         self.once(Some(deadline), &async |conn, tree| call(conn, tree, id).await)
+    }
+
+    /// What `file` is.
+    pub(crate) fn look(&mut self, file: &mut File, path: Option<&str>) -> smb2::Result<Look> {
+        self.on_file(file, path, &async |conn, tree, file_id| {
+            let query = QueryInfoRequest {
+                info_type: InfoType::File,
+                file_info_class: FILE_NETWORK_OPEN_INFORMATION,
+                output_buffer_length: NETWORK_OPEN_LENGTH,
+                additional_information: 0,
+                flags: 0,
+                file_id,
+                input_buffer: vec![],
+            };
+            let body = request(conn, tree, Command::QueryInfo, &query, CreditCharge(1)).await?;
+            Look::read(&QueryInfoResponse::unpack(&mut ReadCursor::new(&body))?.output_buffer)
+        })
     }
 
     /// Reads `len` bytes of `file` at `offset`: fewer only at its end.
@@ -760,6 +847,59 @@ async fn request(
     Ok(frame.body)
 }
 
+/// Makes sure that the version and the capabilities agreed on are those that
+/// the server chose of what this side offered (MS-SMB2 3.2.5.5).
+///
+/// # Errors
+///
+/// When somebody on the way changed them, or the server does not answer.
+async fn agreed(client: &SmbClient, tree: &Tree) -> smb2::Result<()> {
+    let conn = client.connection();
+    let Some(params) = conn.params() else { return Ok(()) };
+    // A guest's session has no key by which an answer could be believed.
+    if params.dialect == Dialect::Smb3_1_1 || !client.session().should_sign {
+        return Ok(());
+    }
+    let mut asked = WriteCursor::new();
+    asked.write_u32_le(CLIENT_CAPABILITIES);
+    conn.client_guid().pack(&mut asked);
+    asked.write_u16_le(SecurityMode::SIGNING_ENABLED);
+    asked.write_u16_le(Dialect::ALL.len() as u16);
+    Dialect::ALL.iter().for_each(|&dialect| asked.write_u16_le(dialect.into()));
+    let ioctl = IoctlRequest {
+        ctl_code: FSCTL_VALIDATE_NEGOTIATE_INFO,
+        file_id: FileId { persistent: u64::MAX, volatile: u64::MAX },
+        max_input_response: 0,
+        max_output_response: 24,
+        flags: 1, // SMB2_0_IOCTL_IS_FSCTL
+        input_data: asked.into_inner(),
+    };
+    let body = match request(conn, tree, Command::Ioctl, &ioctl, CreditCharge(1)).await {
+        Ok(body) => body,
+        // One that does not know the question says so, signed like every
+        // answer.
+        Err(smb2::Error::Protocol { status, .. }) if status != NtStatus::ACCESS_DENIED => {
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
+    let answer = IoctlResponse::unpack(&mut ReadCursor::new(&body))?.output_data;
+    let mut answer = ReadCursor::new(&answer);
+    let (capabilities, guid) = (answer.read_u32_le()?, Guid::unpack(&mut answer)?);
+    let (mode, dialect) = (answer.read_u16_le()?, answer.read_u16_le()?);
+    let requires_signing = mode & SecurityMode::SIGNING_REQUIRED != 0;
+    let is_same = capabilities == params.capabilities.0
+        && guid == params.server_guid
+        && requires_signing == params.signing_required
+        && dialect == u16::from(params.dialect);
+    if is_same {
+        return Ok(());
+    }
+    conn.mark_dead();
+    let message = "what the server agreed to was changed on the way".into();
+    Err(smb2::Error::InvalidData { message })
+}
+
 /// Opens `path`, whose characters that SMB2 forbids in names are mapped
 /// as macOS maps them (smb2's `encode_path`).
 async fn create(
@@ -767,7 +907,7 @@ async fn create(
     tree: &Tree,
     path: &str,
     asked: Create,
-) -> smb2::Result<(FileId, Known)> {
+) -> smb2::Result<CreateResponse> {
     let create = CreateRequest {
         requested_oplock_level: OplockLevel::None,
         impersonation_level: ImpersonationLevel::Impersonation,
@@ -784,9 +924,7 @@ async fn create(
         create_contexts: vec![],
     };
     let body = request(conn, tree, Command::Create, &create, CreditCharge(1)).await?;
-    let opened = CreateResponse::unpack(&mut ReadCursor::new(&body))?;
-    let (modified, created) = (opened.last_write_time.0, opened.creation_time.0);
-    Ok((opened.file_id, Known::new(Some(opened.end_of_file), Some(modified), Some(created))))
+    CreateResponse::unpack(&mut ReadCursor::new(&body))
 }
 
 async fn close(conn: &Connection, tree: &Tree, file_id: FileId) -> smb2::Result<()> {

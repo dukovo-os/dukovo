@@ -70,6 +70,12 @@ impl Paths {
         Some((*folder, name))
     }
 
+    /// The number that the kernel holds of `name` in `folder`.
+    #[must_use]
+    pub fn at(&self, folder: u64, name: &OsStr) -> Option<u64> {
+        self.nodes.get(&folder)?.children.get(name).copied()
+    }
+
     /// The path of the folder that node `node` is in, and whether both were
     /// there for as long as the kernel has them: who follows a path may have
     /// come by the old one. For [`Links::text`](crate::Links::text).

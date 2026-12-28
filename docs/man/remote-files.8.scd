@@ -44,7 +44,8 @@ after that as long, and never longer than it takes to stop the program that
 waits.
 
 Names, dates and lists are kept for 5 seconds, so what somebody else changes on
-the other computer shows after that.
+the other computer shows after that. A file that is opened is asked for anew,
+and what a program asks of an open file is what the other computer says of it.
 
 # WRITING
 
@@ -56,17 +57,22 @@ server has all that was written.
 
 A connection that is lost comes back by itself, and open files with it. If a
 file there is another one by then, or if what was written before may be lost,
-the program is told so (ESTALE or EIO), and opens it again.
+the program is told so (ESTALE or EIO), and opens it again. A computer that does
+not let the person in again, as with a password that was changed, waits in Atlas
+for them to sign in. One that came back with another key is not connected to
+(see *SSH*).
 
 # WINDOWS FILE SHARING
 
 SMB 2 and 3, never version 1, which protects nothing. Everything is signed,
-except for a guest, whom nobody can tell from another, and encrypted where the
-other computer can. A name may be with its domain, _HOME\\dana_ or
-_dana@home.example_.
+except for a guest, whom nobody can tell from another, and with SMB 3 encrypted
+where the other computer can, whether it asks for that or not. SMB 2 cannot
+encrypt. If what the two computers agreed on was changed on the way, nothing is
+connected. A name may be with its domain, _HOME\\dana_ or _dana@home.example_.
 
 Whether a computer lets guests in is asked only when it wants to know who comes.
-What a guest reads and writes can be read and changed on the way.
+Some take whoever they do not know for a guest, and Settings says so of the
+place then. What a guest reads and writes can be read and changed on the way.
 
 # NFS
 
