@@ -15,7 +15,7 @@ use file_kit::order::Group;
 use file_kit::paste::{self, Paste};
 use file_kit::places::Where;
 use file_kit::work::{Asked, Step, Then, Told, UNDO_FOR, words};
-use file_work::ask::{Doing, End, Saying};
+use file_work::ask::{End, Saying};
 use file_work::plan::{Act, Item as Planned};
 use file_work::said::Why;
 use file_work::{join, split};
@@ -150,7 +150,7 @@ impl Atlas {
             return;
         }
         match asked.then {
-            Then::Rest => self.offer_undo(&asked.doing, end, cx),
+            Then::Rest => self.offer_undo(&asked, end, cx),
             Then::Name => {}
             Then::Fill(these) => {
                 if let Some(folder) = end.made.first() {
@@ -204,9 +204,8 @@ impl Atlas {
     }
 
     /// Says at the bottom what was done, with Undo where it can be undone.
-    fn offer_undo(&self, doing: &Doing, end: &End, cx: &mut Cx<Atlas>) {
-        let common = self.common.get();
-        let Some(said) = words::ended_here(doing, end, common.places()) else { return };
+    fn offer_undo(&self, asked: &Asked, end: &End, cx: &mut Cx<Atlas>) {
+        let Some(said) = asked.said(end, self.common.get().places()) else { return };
         let note = cx.show_note(said);
         if let Some(act) = end.act {
             note.stays(UNDO_FOR).command(AtlasCommand::TakeBack(act));

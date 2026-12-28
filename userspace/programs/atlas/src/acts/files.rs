@@ -32,7 +32,7 @@ impl Atlas {
     }
 
     /// Asks docd for the work `asked` with `items`.
-    pub(super) fn ask_for(&mut self, asked: Asked, items: Vec<Planned>, cx: &mut Cx<Atlas>) {
+    pub(crate) fn ask_for(&mut self, asked: Asked, items: Vec<Planned>, cx: &mut Cx<Atlas>) {
         let act = &asked.doing.act;
         let shares = SharesEnded::by(act, &items, self.common.get().shares_file());
         match shares {

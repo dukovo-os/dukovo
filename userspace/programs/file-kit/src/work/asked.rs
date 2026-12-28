@@ -8,14 +8,15 @@
 //! to every window in the list of [`jobs`](super::Docd::jobs).
 //! Here is only what this window knows beside that.
 
+use dukui::prelude::*;
 use file_work::ask::{Doing, End};
 use file_work::plan::{Act, Item as Planned};
 use file_work::said::Why;
 
 use crate::content::Draft;
 use crate::names::Name;
-use crate::places::Where;
-use crate::work::Jobs;
+use crate::places::{Places, Where};
+use crate::work::{Jobs, words};
 
 /// Work that was asked for.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +42,9 @@ pub struct Asked {
     /// Whether it moves files that were cut and are on the clipboard until
     /// docd has taken it.
     pub cut: bool,
+    /// What the window did before, of which this is the rest: both are said
+    /// once this is done.
+    pub before: Option<Text>,
 }
 
 /// What follows work that is done.
@@ -72,6 +76,7 @@ impl Asked {
             draft: None,
             makes_room: false,
             cut: false,
+            before: None,
         }
     }
 
@@ -106,6 +111,13 @@ impl Asked {
         Asked { cut, ..self }
     }
 
+    /// The same, which is the rest of what the window did `before`, as that
+    /// says.
+    #[must_use]
+    pub fn after(self, before: Text) -> Asked {
+        Asked { before: Some(before), ..self }
+    }
+
     /// Undoing what was done last, asked for in `place`.
     #[must_use]
     pub fn undoing(place: Where) -> Asked {
@@ -129,6 +141,17 @@ impl Asked {
     #[must_use]
     pub fn needs_administrator(&self, end: &End) -> bool {
         !self.administrator && end.left.iter().any(|left| left.why == Why::Denied)
+    }
+
+    /// What the window says at its bottom of work that ended as `end` says.
+    /// None where the person sees all of it.
+    #[must_use]
+    pub fn said(&self, end: &End, places: &Places) -> Option<Text> {
+        let done = words::ended_here(&self.doing, end, places)?;
+        Some(match &self.before {
+            Some(before) => t!("file-kit-ended-after", before = before.clone(), done = done),
+            None => done,
+        })
     }
 
     /// Whether its rows stay where they are, dimmed, until it is done with

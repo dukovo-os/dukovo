@@ -402,8 +402,7 @@ impl Desktop {
         }
         match asked.then {
             Then::Rest => {
-                let said = words::ended_here(&asked.doing, end, self.files.get().places());
-                let Some(said) = said else { return };
+                let Some(said) = asked.said(end, self.files.get().places()) else { return };
                 let note = cx.show_note(said).stays(UNDO_FOR);
                 if let Some(act) = end.act {
                     note.command(DesktopCommand::TakeBack(act));

@@ -616,6 +616,8 @@ file-kit-held-other = It cannot go on: { $why }
 
 file-kit-ended-back = Undone: { $what }
 file-kit-ended-stopped = Stopped after { $done } of { $of }
+# "Meander was installed. meander.dkv moved to the Trash".
+file-kit-ended-after = { $before }. { $done }
 file-kit-ended-checked = { $done } and checked
 file-kit-ended-some-checked = { $done }, { $count } of them checked
 file-kit-ended-some-copied = { $done ->
