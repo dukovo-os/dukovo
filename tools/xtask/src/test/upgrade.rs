@@ -549,7 +549,8 @@ fn stage(vm: &mut Vm, version: &str) -> Result<(), String> {
     run(
         vm,
         &as_root(&format!("sysupdate stage {UPDATES}/{FULL}")),
-        &[&format!("sysupdate: staged Dukovo {version} in slot B: it starts at the next restart")],
+        // As much of the line as a screen of 80 columns shows on one row.
+        &[&format!("sysupdate: staged Dukovo {version} in slot B: it starts at the next")],
     )
     .map_err(|err| format!("{err}\n{}", what_is_there(vm)))
 }
@@ -751,10 +752,8 @@ fn update_and_back(vm: &mut Vm, case: &Case) -> Result<(), String> {
     run(
         vm,
         &as_root("sysupdate rollback --keep-settings"),
-        &[&format!(
-            "sysupdate: slot A (Dukovo {old}) starts from the next restart on; restart to go \
-             back to it"
-        )],
+        // The rest of the line is on the next row of a screen of 80 columns.
+        &[&format!("sysupdate: slot A (Dukovo {old}) starts from the next restart on;")],
     )?;
     restart(vm)?;
     start(vm, 'a')?;
