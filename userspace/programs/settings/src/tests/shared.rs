@@ -68,6 +68,7 @@ impl Sharing {
         let share_of = Share {
             name: "lake".into(),
             folder: text(&lake),
+            inode: None,
             comment: String::new(),
             read_only: true,
             smb: true,

@@ -300,6 +300,7 @@ mod tests {
         Share {
             name: name.into(),
             folder: format!("/shared/{name}"),
+            inode: None,
             comment: String::new(),
             read_only: false,
             smb,
