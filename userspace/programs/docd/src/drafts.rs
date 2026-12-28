@@ -85,7 +85,11 @@ impl Drafts {
     pub fn all(&self) -> Vec<Drafted> {
         let apps = self.apps();
         let drafts = apps.iter().flat_map(|(key, has)| {
-            has.drafts.iter().map(|draft| Drafted { app: key.id.clone(), draft: draft.clone() })
+            has.drafts.iter().map(|draft| Drafted {
+                app: key.id.clone(),
+                key: key.key.clone(),
+                draft: draft.clone(),
+            })
         });
         let mut drafts: Vec<Drafted> = drafts.collect();
         drafts.sort_by_key(|drafted| Reverse(drafted.draft.changed));
@@ -93,10 +97,12 @@ impl Drafts {
     }
 
     /// Takes that the person deleted the draft `id` of the app with the ID
-    /// `app`, whoever published it.
-    pub fn drop_one(&self, app: &str, id: &str) {
+    /// `app` and the publisher's key `of`; of each with that ID if none is
+    /// said.
+    pub fn drop_one(&self, app: &str, of: Option<&str>, id: &str) {
+        let is_it = |key: &AppKey| key.id == app && of.is_none_or(|of| key.key == of);
         let mut changed = Vec::new();
-        for (key, has) in self.apps().iter_mut().filter(|(key, _)| key.id == app) {
+        for (key, has) in self.apps().iter_mut().filter(|(key, _)| is_it(key)) {
             let gone = has.drafts.extract_if(.., |draft| draft.id == id).last();
             if let Some(gone) = gone {
                 has.dropped.insert(gone.id, gone.changed);
@@ -143,8 +149,8 @@ mod tests {
         let named = |app: &str, id: &str| (app.to_owned(), id.to_owned());
         assert_eq!(all(), [named("org.one", "b"), named("org.two", "a"), named("org.one", "a")]);
         assert_eq!(hears.try_iter().count(), 2);
-        drafts.drop_one("org.one", "a");
-        drafts.drop_one("org.one", "x");
+        drafts.drop_one("org.one", Some("k"), "a");
+        drafts.drop_one("org.one", Some("k"), "x");
         assert_eq!(hears.try_iter().count(), 1);
         assert_eq!(all(), [named("org.one", "b"), named("org.two", "a")]);
         // The app is told as long as it still has it, and not of others'.
@@ -156,10 +162,26 @@ mod tests {
         // The person went on with it meanwhile: it is not to go.
         assert_eq!(drafts.set(&one, vec![draft("a", 4), draft("b", 3)]), none);
         assert_eq!(all()[0], named("org.one", "a"));
-        drafts.drop_one("org.one", "a");
+        drafts.drop_one("org.one", None, "a");
         assert_eq!(drafts.set(&one, vec![draft("b", 3)]), none);
         assert_eq!(drafts.set(&one, Vec::new()), none);
         assert_eq!((drafts.to_write(&one), all().len()), (None, 1));
+    }
+
+    #[test]
+    fn a_draft_of_one_app_is_not_that_of_another_with_its_id() {
+        let (changed, _hears) = channel();
+        let drafts = Drafts::new(BTreeMap::new(), changed);
+        let [one, other] = ["k", "l"].map(|key| AppKey { id: "org.one".into(), key: key.into() });
+        for key in [&one, &other] {
+            assert!(drafts.set(key, vec![draft("a", 1)]).is_empty());
+        }
+        let keys = || drafts.all().into_iter().map(|one| one.key).collect::<Vec<_>>();
+        drafts.drop_one("org.one", Some("k"), "a");
+        assert_eq!(keys(), ["l"]);
+        // Who names no publisher means all of them.
+        drafts.drop_one("org.one", None, "a");
+        assert!(keys().is_empty());
     }
 
     #[test]

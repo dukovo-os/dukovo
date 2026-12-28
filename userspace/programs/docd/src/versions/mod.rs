@@ -198,6 +198,14 @@ fn failed(error: &io::Error) -> Refused {
     Refused::Failed(why(error))
 }
 
+/// Reports `why` the versions in `store` cannot be read. That they are too many
+/// it said itself, once.
+fn says(store: &Store, why: &io::Error) {
+    if why.kind() != io::ErrorKind::FileTooLarge {
+        report(&format!("{}: {why}", store.place.store));
+    }
+}
+
 fn not_kept(error: &io::Error) -> Refused {
     Refused::NotKept(NoVersions::Drive(why(error)))
 }
@@ -223,7 +231,8 @@ impl Versions {
     // What apps ask.
 
     /// Keeps the file at `path` as it is now, for `app`. It is on the disk
-    /// once this returns.
+    /// once this returns. Whether the one who asks is `confined` decides, here
+    /// as below, what counts as this file's ([`Named::by_content`]).
     ///
     /// # Errors
     ///
@@ -234,6 +243,7 @@ impl Versions {
         app: &str,
         why: Kept,
         left_out: Option<&fs::File>,
+        confined: bool,
     ) -> Result<(), Refused> {
         let inner = &self.0;
         let versions = inner.settings().versions;
@@ -243,7 +253,7 @@ impl Versions {
         let now = Now::at(path).map_err(|e| failed(&e))?;
         let place = inner.finds.of(&now.folder, true).map_err(|e| not_kept(&e))?;
         let name = place.name_of(path).ok_or(Refused::Failed(Why::Missing))?;
-        let named = Named { name: &name, identity: now.identity };
+        let named = Named { name: &name, identity: now.identity, by_content: !confined };
         let asks = Asks {
             app,
             why,
@@ -261,7 +271,11 @@ impl Versions {
     /// # Errors
     ///
     /// Why they cannot be listed.
-    pub fn list(&self, path: &str) -> Result<(Vec<Row>, Option<NoVersions>), Refused> {
+    pub fn list(
+        &self,
+        path: &str,
+        confined: bool,
+    ) -> Result<(Vec<Row>, Option<NoVersions>), Refused> {
         let inner = &self.0;
         let now = Now::at(path).map_err(|e| failed(&e))?;
         let place = match inner.finds.of(&now.folder, false) {
@@ -270,7 +284,8 @@ impl Versions {
         };
         let name = place.name_of(path).ok_or(Refused::Failed(Why::Missing))?;
         let store = inner.store(place);
-        let rows = store.list(Named { name: &name, identity: now.identity });
+        let named = Named { name: &name, identity: now.identity, by_content: !confined };
+        let rows = store.list(named);
         let rows = rows.map_err(|e| failed(&e))?;
         let versions = inner.settings().versions;
         let none = if versions.keep {
@@ -286,13 +301,13 @@ impl Versions {
     /// # Errors
     ///
     /// Why it cannot be.
-    pub fn open(&self, path: &str, id: &str) -> Result<(Row, fs::File), Refused> {
+    pub fn open(&self, path: &str, id: &str, confined: bool) -> Result<(Row, fs::File), Refused> {
         let missing = || Refused::Failed(Why::Missing);
         let number = id.parse().map_err(|_| missing())?;
         let now = Now::at(path).map_err(|e| failed(&e))?;
         let place = self.0.finds.of(&now.folder, false).map_err(|e| failed(&e))?;
         let name = place.name_of(path).ok_or_else(missing)?;
-        let named = Named { name: &name, identity: now.identity };
+        let named = Named { name: &name, identity: now.identity, by_content: !confined };
         self.0.store(place).open(named, number).map_err(|e| failed(&e))
     }
 
@@ -318,7 +333,7 @@ impl Versions {
             let used = match store.used() {
                 Ok(used) => used,
                 Err(why) => {
-                    report(&format!("{}: {why}", store.place.store));
+                    says(&store, &why);
                     failed = Some(why);
                     continue;
                 }
@@ -326,21 +341,22 @@ impl Versions {
             are_read = true;
             for (app, (bytes, count)) in used {
                 let (all_bytes, all_count) = all.entry(app).or_default();
-                *all_bytes += bytes;
+                *all_bytes = all_bytes.saturating_add(bytes);
                 *all_count += count;
             }
         }
         if let Some(why) = failed.filter(|_| !are_read) {
             return Err(why);
         }
-        let bytes = all.values().map(|(bytes, _)| bytes).sum();
+        let bytes = all.values().fold(0, |all: u64, (bytes, _)| all.saturating_add(*bytes));
         let mut apps: Vec<AppUse> =
             all.into_iter().map(|(app, (bytes, count))| AppUse { app, bytes, count }).collect();
         apps.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.app.cmp(&b.app)));
         Ok(VersionsUse { apps, bytes, most: inner.most() })
     }
 
-    /// Removes all versions that `app` kept on the drives that are here.
+    /// Removes all versions that count for `app` on the drives that are here
+    /// ([`Keeper::app`](file_work::versions::Keeper::app)).
     ///
     /// # Errors
     ///
@@ -404,7 +420,7 @@ impl Versions {
         let percent = inner.settings().versions.percent;
         for store in inner.all() {
             if let Err(why) = store.look(now, percent) {
-                report(&format!("{}: {why}", store.place.store));
+                says(&store, &why);
             }
         }
         if let (Some(installed), Some(now)) = (installed, now)
@@ -418,8 +434,16 @@ impl Versions {
     /// for [`GONE_FOR`].
     fn look_at_apps(&self, installed: &HashSet<String>, now: i64) -> io::Result<()> {
         let inner = &self.0;
-        let text = fs::read(&inner.known).unwrap_or_default();
-        let mut known: Known = serde_json::from_slice(&text).unwrap_or_default();
+        let mut known = Known::default();
+        if let Ok(text) = fs::read(&inner.known) {
+            // Then nobody knows which of those that are gone were an app's and
+            // not a program's of the system. They stay until the person clears
+            // them.
+            known = serde_json::from_slice(&text).unwrap_or_else(|why| {
+                report(&format!("{}: {why}", inner.known.display()));
+                Known::default()
+            });
+        }
         let mut gone = Vec::new();
         for app in self.used()?.apps.into_iter().map(|used| used.app) {
             if installed.contains(&app) {
@@ -543,7 +567,7 @@ impl Inner {
             Follow::Did(moved) => moved.iter().try_for_each(|moved| store.follow(moved, self)),
         };
         if let Err(why) = followed {
-            report(&format!("{}: {why}", store.place.store));
+            says(store, &why);
         }
     }
 }
@@ -567,6 +591,10 @@ impl Others for Inner {
 
     fn is_on(&self, folder: &str, place: &Place) -> io::Result<bool> {
         self.finds.is_on(folder, place.top.as_deref())
+    }
+
+    fn percent(&self) -> u32 {
+        self.settings().versions.percent
     }
 }
 

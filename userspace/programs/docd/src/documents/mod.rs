@@ -43,9 +43,10 @@ use std::fs::{self, File, FileTimes, Permissions};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use file_job::files::{Facts, Files, Held, Kind, reach};
+use file_job::files::{Facts, Files, Held, Kind, reach, way_of_app};
 use file_job::system::System;
 use file_job::why::error;
 use file_work::plan::Moment;
@@ -60,6 +61,7 @@ use crate::drafts::Drafts;
 use crate::guarded::Guarded;
 use crate::hands::{Changing, Entry, Hands, number};
 use crate::recent::Recents;
+use crate::versions::disk::{Direct, Disk};
 use crate::who::App;
 
 /// The most bytes one read gives.
@@ -164,6 +166,8 @@ pub struct Tree {
     nodes: Nodes,
     opens: HashMap<u64, Open>,
     opened_last: u64,
+    /// Does what puts a saved file on the disk.
+    disk: Arc<dyn Disk>,
 }
 
 /// What an app gets for what it may not do.
@@ -202,6 +206,7 @@ impl Tree {
             nodes: Nodes::new(after),
             opens: HashMap::new(),
             opened_last: 0,
+            disk: Arc::new(Direct),
         })
     }
 
@@ -260,9 +265,9 @@ impl Tree {
         if self.common.is_hidden(&entry, &path) {
             return Err(missing());
         }
-        entry.change &= !self.guarded.keeps(&entry.place, &path);
-        let (folder, name) = split(&path).ok_or_else(|| error(libc::EINVAL))?;
-        let (folder, name) = (reach(&System, folder)?, name.to_owned());
+        entry.change = entry.change && !self.guarded.keeps(&entry.place, &path);
+        let (folder, name) = way_of_app(&System, &path, &self.common.home)?;
+        let name = name.to_owned();
         Ok(Place { number, entry, folder, name, path, made: false })
     }
 

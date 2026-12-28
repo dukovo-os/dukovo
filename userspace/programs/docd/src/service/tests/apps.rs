@@ -537,6 +537,7 @@ fn an_app_trashes_what_it_may_change_and_hears_of_its_own_paths() {
     let started = std::mem::take(&mut world.does);
     let [Does::Start { job, order }] = &started[..] else { panic!("{started:?}") };
     assert_eq!(order.items, [Item::new(home("work/x")), Item::new(home("work/y"))]);
+    assert!(order.plan.through_none);
     // It is nobody's business of an app that this is a job, or how far.
     world.pass(Duration::from_secs(2));
     assert!(world.answers(DRAW, 1).is_empty());
@@ -550,6 +551,15 @@ fn an_app_trashes_what_it_may_change_and_hears_of_its_own_paths() {
     ];
     assert_eq!(world.told_app(DRAW, 1), [apps::Answer::Left(left)]);
     assert!(world.service.apps.trashes.is_empty());
+    // Nor does the rest of it go through one, if the person has it tried
+    // again.
+    world.does.clear();
+    let again = Saying::Again { administrator: false };
+    world.asks(ONE, 7, Ask::Say(Say { job: *job, say: again }));
+    let does = std::mem::take(&mut world.does);
+    let [.., Does::Start { order, .. }] = &does[..] else { panic!("{does:?}") };
+    assert_eq!(order.items, [Item::new(home("work/y/deep"))]);
+    assert!(order.plan.through_none);
 }
 
 #[test]

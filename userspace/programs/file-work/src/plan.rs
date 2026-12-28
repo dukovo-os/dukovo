@@ -6,8 +6,10 @@
 //! A job reads its [`Plan`] as the first line, then its items or steps and
 //! [`Word::Begin`], and after that what the person says while it runs.
 //! Paths are absolute, and a job goes along them one part at a time and
-//! never through a link, so whoever writes a plan follows the links on the
-//! way to a folder first. The last part is the thing itself, a link too.
+//! never through a link. A person may have come to a folder by one, so the
+//! links on the way to it are followed before the work begins, unless the plan
+//! says that there are none ([`Plan::through_none`]). The last part is the
+//! thing itself, a link too.
 
 use std::collections::BTreeMap;
 #[cfg(unix)]
@@ -316,6 +318,11 @@ pub struct Plan {
     /// added to. A plan done as root has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger: Option<String>,
+    /// Whether the paths go through no link, as those that an app names do:
+    /// where a folder on the way is a link by the time that the work is done,
+    /// nothing is done there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub through_none: bool,
 }
 
 impl Plan {
@@ -332,6 +339,7 @@ impl Plan {
             mark: 0,
             as_of: None,
             ledger: None,
+            through_none: false,
         }
     }
 }

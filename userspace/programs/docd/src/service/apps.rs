@@ -315,10 +315,10 @@ impl Service {
                 Some(app) => self.task(asker, Task::Wish(app.run)),
                 None => Err(Refused::NotAllowed.into()),
             },
-            Ask::Keep { file, why, app } => {
+            Ask::Keep { file, why, beside, app } => {
                 let app = whose(who, app)?.id;
                 let file = self.apps.document(who, &file)?;
-                self.task(asker, Task::Keep { file, app, why })
+                self.task(asker, Task::Keep { file, app, why, beside })
             }
             Ask::Versions { file } => {
                 let file = self.apps.document(who, &file)?;
@@ -439,8 +439,8 @@ impl Service {
                 self.answer_rows(asker.0, asker.1, self.apps.common.drafts.all(), size, answer);
                 Ok(())
             }
-            Manage::DropDraft { app, id } => {
-                self.apps.common.drafts.drop_one(&app, &id);
+            Manage::DropDraft { app, key, id } => {
+                self.apps.common.drafts.drop_one(&app, key.as_deref(), &id);
                 self.tell_app(asker, apps::Answer::Ok);
                 Ok(())
             }
@@ -624,8 +624,9 @@ impl Service {
             return Ok(());
         }
         let items = named.iter().map(|(place, _)| Item::new(place)).collect();
-        let order = self.items(Act::Trash, items);
+        let mut order = self.items(Act::Trash, items);
         let is_outside = self.desks.get(&asker.0).is_some_and(|desk| desk.who.app().is_none());
+        order.plan.through_none = !is_outside;
         self.apps.trashes.insert(asker, Trashing { named, left, is_outside });
         let work = self.work(asker, order, For::New);
         if work.is_err() {

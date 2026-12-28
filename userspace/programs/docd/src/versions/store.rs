@@ -11,6 +11,19 @@
 //! listed is there whole, and what is not listed was never promised to
 //! anybody: it is removed when the store is looked through the next time.
 //!
+//! A drive with FAT does not replace in one step: pulled out in that moment
+//! it has neither list. So where there is none, all versions stay. The list
+//! ([`Store::list_of`]) is the one that was to be the new one, or is made of
+//! the versions themselves and of what is in memory. If that is nothing, only
+//! the content is left to say which file the document is: the file that holds
+//! what the newest version does, for whoever may read every file. A list that
+//! cannot be written is made again each time. Only one that was given away
+//! says that all of it goes.
+//!
+//! **Anybody's drive can be attached.** What lies in a store and is no
+//! document is left alone, and one whose lists would take too much memory is
+//! not read at all.
+//!
 //! **What is in memory** ([`Table`]) is what the indexes say, to find a
 //! document by its path or by which file it is. It is held for a moment only,
 //! and never while the disk is waited for. Whoever changes a document has its
@@ -41,9 +54,10 @@ use sysapi::fs::may_access;
 
 use super::Moved;
 use super::disk::Disk;
-use super::index::{Identity, Index, Row};
+use super::index::{Identity, Index, LAST_MAX, Row};
 use super::place::Place;
 use super::thin;
+use crate::documents::open_file;
 use crate::report::report;
 
 /// The file of a document's folder that says what is in it.
@@ -52,8 +66,24 @@ const INDEX: &str = "index.json";
 /// The one that is written beside it.
 const NEW: &str = "index.new";
 
+/// What the index is called of a document that goes with all its versions,
+/// until the last one is gone.
+const GONE: &str = "index.gone";
+
 /// The largest index that is read. One has some hundred versions.
 const INDEX_MAX: u64 = 16 << 20;
+
+/// The most memory that the lists of one store may take, in bytes: a drive of
+/// anybody's can be attached. Those of a million versions take less.
+const ALL_MAX: u64 = if cfg!(test) { 16 << 20 } else { 256 << 20 };
+
+/// What a document takes in memory beside its list, in bytes, whether or not
+/// it can be read.
+const DOCUMENT: u64 = 256;
+
+/// The most files that a document's folder has: its versions, and what a crash
+/// left of some.
+const FILES_MAX: usize = 2 * thin::ROWS;
 
 /// Marks the parts of versions, as a job's have its own mark.
 const MARK: u32 = 0x7665_7273;
@@ -109,6 +139,8 @@ struct Tag {
 struct Table {
     /// The folder as it was then; none before it was looked through.
     tag: Option<Tag>,
+    /// The folder as it was when its lists were too much to be read.
+    too_large: Option<Tag>,
     documents: HashMap<Id, Arc<Index>>,
     /// The documents that are not away, by their paths.
     paths: BTreeMap<String, Id>,
@@ -142,6 +174,9 @@ pub struct Named<'a> {
     pub name: &'a str,
     /// None if the drive does not say.
     pub identity: Option<Identity>,
+    /// Whether it may be known by its content alone: for a program outside a
+    /// sandbox. What a file holds does not say that it is a confined app's own.
+    pub by_content: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -159,6 +194,23 @@ fn try_lock(turn: &Turn) -> Option<MutexGuard<'_, ()>> {
 
 fn is_missing(error: &io::Error) -> bool {
     error.raw_os_error() == Some(libc::ENOENT)
+}
+
+/// Why a store is not read whose lists would take more than [`ALL_MAX`].
+fn too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::FileTooLarge, "the lists of versions are too large")
+}
+
+/// `why` something could not be read, as `InvalidData` where it is no document
+/// and stays none until somebody changes it.
+fn as_odd(why: io::Error) -> io::Error {
+    use libc::{EACCES, EISDIR, ELOOP, ENOTDIR, ENXIO, EPERM};
+    let is_odd = match why.raw_os_error() {
+        Some(number) => matches!(number, EACCES | EISDIR | ELOOP | ENOTDIR | ENXIO | EPERM),
+        // What is no file, or is too large.
+        None => why.kind() == io::ErrorKind::Other,
+    };
+    if is_odd { io::Error::new(io::ErrorKind::InvalidData, why) } else { why }
 }
 
 fn no_versions(error: &io::Error) -> Refused {
@@ -264,11 +316,19 @@ impl Store {
 
     /// Reads all indexes, and removes what a crash left.
     fn look_through(&self, folder: &Dir, tag: Tag) -> io::Result<()> {
+        if self.table().too_large == Some(tag) {
+            return Err(too_large());
+        }
         let (mut there, mut lost) = (HashSet::new(), Vec::new());
-        let mut is_all = true;
-        for name in System.names(folder)? {
-            if !is_id(&name) {
-                continue;
+        let (mut is_all, mut weight) = (true, 0);
+        let mut names = folder.names_iter()?;
+        while let Some(name) = names.read()? {
+            let Some(name) = name.into_string().ok().filter(|name| is_id(name)) else { continue };
+            weight += DOCUMENT;
+            if weight > ALL_MAX {
+                *self.table() = Table { too_large: Some(tag), ..Table::default() };
+                report(&format!("{}: {}", self.place.store, too_large()));
+                return Err(too_large());
             }
             let turn = self.turn(&name);
             // Whoever has it writes down what they find themselves.
@@ -278,6 +338,7 @@ impl Store {
             };
             match self.look_into(folder, &name) {
                 Ok(Some(index)) => {
+                    weight += index.weight();
                     // A power cut came before the one that lost its path
                     // was written down.
                     let rival = self.rival(&name, &index);
@@ -330,20 +391,36 @@ impl Store {
     }
 
     /// Reads the index of the document `id` and removes what is not in it;
-    /// none if there is none, and then the folder is gone too.
+    /// none if there is no version, and then the folder is gone too.
     fn look_into(&self, folder: &Dir, id: &str) -> io::Result<Option<Index>> {
-        let at = folder.dir_at(id)?;
-        let index = read_index(&at)?;
+        let at = folder.dir_at(id).map_err(as_odd)?;
+        let names = names_in(&at)?;
+        let has = |name: &str| names.iter().any(|there| there == name);
+        let is_lost = !has(INDEX) && !has(GONE);
+        let is_new = self.known(id).is_none();
+        if is_lost && is_new && names.iter().any(|name| self.may_be_in_work(&at, name)) {
+            // Another computer that is at work here has its first list written
+            // soon. Until then nobody can say what is not in it.
+            return Ok(None);
+        }
+        let index = self.list_of(&at, id)?;
+        let goes = index.is_none() && has(GONE);
         let (mut is_empty, mut is_written) = (true, None);
-        for name in System.names(&at)? {
+        for name in names.into_iter().filter(|name| !goes || name != GONE) {
             let is_listed = match &index {
                 Some(index) => {
                     let number = name.parse().ok();
-                    name == INDEX || number.is_some_and(|number| index.row(number).is_some())
+                    // As long as a lost list is not written, the one beside
+                    // it is all there is.
+                    name == INDEX
+                        || is_lost && name == NEW
+                        || number.is_some_and(|number| index.row(number).is_some())
                 }
                 None => false,
             };
-            let is_ours = is_version(&name) || name == NEW || names::is_part_of(&name, MARK);
+            let is_ours = is_version(&name)
+                || [NEW, GONE].contains(&&*name)
+                || names::is_part_of(&name, MARK);
             if is_listed || !is_ours || self.may_be_in_work(&at, &name) {
                 is_empty = false;
                 continue;
@@ -356,9 +433,92 @@ impl Store {
             }
         }
         if index.is_none() && is_empty && !self.may_be_in_work(folder, id) {
-            self.disk.remove_folder(folder, id)?;
+            self.remove_last(folder, id, &at, goes)?;
         }
         Ok(index)
+    }
+
+    /// Removes the folder `at` of the document `id`, which has no version any
+    /// more; if it `goes` by [`GONE`], that has to be the last in it.
+    fn remove_last(&self, folder: &Dir, id: &str, at: &Dir, goes: bool) -> io::Result<()> {
+        if goes {
+            self.disk.sync_folder(at)?;
+            self.disk.remove(at, GONE)?;
+        }
+        self.disk.remove_folder(folder, id)
+    }
+
+    /// What is in memory of the document `id`, if that says which file it is.
+    fn known(&self, id: &str) -> Option<Arc<Index>> {
+        self.table().documents.get(id).filter(|known| !known.is_found()).cloned()
+    }
+
+    /// The list of the document `id`, whose folder is `at`: the one that is
+    /// written there, or made again if it was lost. None if the document has no
+    /// version, or goes with all of them. The caller has its turn.
+    fn list_of(&self, at: &Dir, id: &str) -> io::Result<Option<Index>> {
+        if let Some(index) = read_index(at)? {
+            return Ok(Some(index));
+        }
+        let names = names_in(at)?;
+        if names.iter().any(|name| name == GONE) {
+            return Ok(None);
+        }
+        self.list_again(at, id, &names)
+    }
+
+    /// As [`Store::list_of`], for a caller that has not its turn. There is none
+    /// yet while whoever has it writes the first.
+    fn list_to_show(&self, at: &Dir, id: &str) -> io::Result<Option<Index>> {
+        if let Some(index) = read_index(at)? {
+            return Ok(Some(index));
+        }
+        let turn = self.turn(id);
+        let Some(_turn) = try_lock(&turn) else { return Ok(None) };
+        self.list_of(at, id)
+    }
+
+    /// The list of the document `id` that lost its own, whose folder `at` has
+    /// `names`; none if it has no version.
+    fn list_again(&self, at: &Dir, id: &str, names: &[String]) -> io::Result<Option<Index>> {
+        let is_one = |name: &&String| is_version(name) && !name.starts_with('0');
+        let numbers = names.iter().filter(is_one).filter_map(|name| name.parse().ok());
+        let numbers: BTreeSet<u64> = numbers.collect();
+        if numbers.is_empty() {
+            return Ok(None);
+        }
+        let new = at.read(NEW, INDEX_MAX).ok().and_then(|(text, _)| Index::read(&text).ok());
+        if let Some(mut index) = new {
+            index.rows.retain(|row| numbers.contains(&row.number));
+            if !index.rows.is_empty() {
+                // If it cannot be written, as on a drive that is full or only
+                // to be read, it is made again the next time.
+                let _ = self.take_new(at);
+                return Ok(Some(index));
+            }
+        }
+        let known = self.known(id);
+        let mut rows = Vec::with_capacity(numbers.len());
+        for number in numbers {
+            let facts = System.facts(at, &number.to_string())?;
+            let Some(facts) = facts.filter(|facts| facts.kind == Kind::File) else { continue };
+            let (moment, size) = (facts.seen.modified, facts.seen.size);
+            let row = known.as_ref().and_then(|known| known.row(number)).cloned();
+            let row = row.filter(|row| row.size == size);
+            let found = || Row { number, moment, since: None, size, why: None, by: Keeper::Found };
+            rows.push(row.unwrap_or_else(found));
+        }
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let mut index = Index::found(rows);
+        if let Some(known) = known {
+            let last = index.last.max(known.last);
+            index = Index { last, changed: None, rows: index.rows, ..Index::clone(&known) };
+        }
+        // As above, it is made again if it cannot be written.
+        let _ = self.write_index(at, &index);
+        Ok(Some(index))
     }
 
     /// Whether another computer may be about to list `name`.
@@ -412,7 +572,7 @@ impl Store {
     /// What the folder `at` of the document `id` says, and what is known
     /// since: another document can have its path or its file.
     fn read(&self, at: &Dir, id: &str) -> io::Result<Option<Index>> {
-        let Some(mut index) = read_index(at)? else { return Ok(None) };
+        let Some(mut index) = self.list_of(at, id)? else { return Ok(None) };
         let table = self.table();
         let is_anothers = |of: Option<&Id>| of.is_some_and(|of| of != id);
         index.away |= is_anothers(table.paths.get(&index.path));
@@ -463,6 +623,54 @@ impl Store {
         }
     }
 
+    /// Has the list that was written beside the old one in `at` be the list.
+    fn take_new(&self, at: &Dir) -> io::Result<()> {
+        // Nobody knows whether it is on the disk whole.
+        self.disk.sync(&at.open_at(NEW, false)?.into())?;
+        self.disk.replace(at, NEW, INDEX)?;
+        self.disk.sync_folder(at)
+    }
+
+    /// The document that the file `named` is, also if it lost its list and
+    /// with that its name: its newest version holds what the file does
+    /// ([`Named::by_content`]).
+    fn know(&self, folder: &Dir, named: Named<'_>) -> Option<Id> {
+        let found = self.find(named);
+        if found.is_some() || !named.by_content {
+            return found;
+        }
+        let nobodys = self.documents(Index::is_found);
+        if nobodys.is_empty() {
+            return None;
+        }
+        let path = self.place.path_of(named.name);
+        let (above, name) = split(&path)?;
+        let file = open_file(&reach(&System, above).ok()?, name, false).ok()?;
+        let size = System.facts_of(Held::File(&file)).ok()?.seen.size;
+        if size == 0 {
+            // Any file can be as empty.
+            return None;
+        }
+        nobodys.into_iter().find(|id| {
+            let index = self.table().documents.get(id).cloned();
+            let newest = index.as_ref().and_then(|index| index.rows.last());
+            newest.filter(|newest| newest.size == size).is_some_and(|newest| {
+                let at = folder.dir_at(id);
+                let version = at.and_then(|at| at.open_at(newest.number.to_string(), false));
+                version.and_then(|version| is_same(&file, &version.into())).unwrap_or(false)
+            })
+        })
+    }
+
+    /// Whether the document `id`, as which the file `named` was known, still is
+    /// that file, or nobody's.
+    fn may_be(&self, id: &str, named: Named<'_>) -> bool {
+        let is_found = self.table().documents.get(id).map(|index| index.is_found());
+        is_found.is_some_and(|is_found| {
+            is_found && named.by_content || self.find(named).as_deref() == Some(id)
+        })
+    }
+
     /// Whether a file is at the place `name`.
     ///
     /// # Errors
@@ -488,8 +696,9 @@ impl Store {
     /// What reading them fails with.
     pub fn list(&self, named: Named<'_>) -> io::Result<Vec<Row>> {
         let Some(folder) = self.folder()? else { return Ok(Vec::new()) };
-        let Some(id) = self.find(named) else { return Ok(Vec::new()) };
-        let mut index = match folder.dir_at(&id).and_then(|at| read_index(&at)) {
+        let Some(id) = self.know(&folder, named) else { return Ok(Vec::new()) };
+        let listed = folder.dir_at(&id).and_then(|at| self.list_to_show(&at, &id));
+        let mut index = match listed {
             Ok(index) => index.unwrap_or_else(|| Index::new(String::new(), None)),
             Err(why) if is_missing(&why) => return Ok(Vec::new()),
             Err(why) => return Err(why),
@@ -506,8 +715,9 @@ impl Store {
     pub fn open(&self, named: Named<'_>, number: u64) -> io::Result<(Row, File)> {
         let missing = || error(libc::ENOENT);
         let folder = self.folder()?.ok_or_else(missing)?;
-        let at = folder.dir_at(self.find(named).ok_or_else(missing)?)?;
-        let index = read_index(&at)?.ok_or_else(missing)?;
+        let id = self.know(&folder, named).ok_or_else(missing)?;
+        let at = folder.dir_at(&id)?;
+        let index = self.list_to_show(&at, &id)?.ok_or_else(missing)?;
         let row = index.row(number).ok_or_else(missing)?.clone();
         at.open_at(number.to_string(), false).map(|file| (row, File::from(file)))
     }
@@ -551,11 +761,13 @@ impl Store {
         let seen = System.facts_of(Held::File(file)).map_err(failed)?.seen;
         let room = self.most(&folder, asks.percent);
         let (id, others) = loop {
-            let Some(id) = self.find(named).or_else(|| self.new_document(named)) else { continue };
+            let known = self.know(&folder, named);
+            let Some(id) = known.or_else(|| self.new_document(named)) else { continue };
             let turn = self.turn(&id);
             let _turn = lock(&turn);
-            // It may have gone while somebody else had the turn.
-            if !self.table().documents.contains_key(&id) {
+            // It may have gone, or be another file's, since somebody else had
+            // the turn.
+            if !self.may_be(&id, named) {
                 continue;
             }
             let kept = self.keep_in(&folder, &id, named, (file, &seen), (asks, room));
@@ -568,7 +780,7 @@ impl Store {
             }
         };
         self.write_down(&folder, &others);
-        self.make_room(&folder, asks.app, room, Some(&id));
+        self.make_room(&folder, &Keeper::App(asks.app.to_owned()), room, Some(&id));
         Ok(())
     }
 
@@ -628,7 +840,7 @@ impl Store {
             Err(why) if is_missing(&why) && size > room => return too_large,
             _ => self.enter(folder, id).map_err(failed)?,
         };
-        let was = read_index(&at).map_err(failed)?;
+        let was = self.list_of(&at, id).map_err(failed)?;
         let mut index = was.clone().unwrap_or_else(|| {
             // Those of a document that comes from another drive and turns out
             // to be this one have lower numbers (see `adopt`).
@@ -676,9 +888,13 @@ impl Store {
                 why: Some(asks.why),
                 by: Keeper::App(asks.app.to_owned()),
             });
-            goes = thinned(&mut index.rows, size, asks.is_set.then_some(asks.now.0));
+            let by = Keeper::App(asks.app.to_owned());
+            goes = thinned(&mut index.rows, size, asks.is_set.then_some(asks.now.0), &by);
         }
-        if was.as_ref() != Some(&index) {
+        // One that was made again is perhaps in memory alone.
+        let is_written =
+            was.as_ref() == Some(&index) && System.facts(&at, INDEX).map_err(failed)?.is_some();
+        if !is_written {
             self.write_index(&at, &index).map_err(failed)?;
         }
         self.remove_files(&at, &goes);
@@ -744,6 +960,9 @@ impl Store {
     /// that is not listed may be there after a crash.
     fn name_part(&self, at: &Dir, part: &str, mut number: u64) -> io::Result<u64> {
         loop {
+            if number > LAST_MAX {
+                return Err(error(libc::EOVERFLOW));
+            }
             match self.disk.rename(at, part, &number.to_string()) {
                 Err(why) if why.kind() == io::ErrorKind::AlreadyExists => number += 1,
                 Err(why) => return Err(why),
@@ -764,14 +983,14 @@ impl Store {
 
     // What goes.
 
-    /// Has the versions of `app` take no more than `most` bytes. A document
-    /// that somebody is at work on is passed over. The newest version of
-    /// `kept` stays.
-    fn make_room(&self, folder: &Dir, app: &str, most: u64, kept: Option<&str>) {
+    /// Has the versions that `by` kept take no more than `most` bytes. A
+    /// document that somebody is at work on is passed over. The newest version
+    /// of `kept` stays.
+    fn make_room(&self, folder: &Dir, by: &Keeper, most: u64, kept: Option<&str>) {
         let mut rows = Vec::new();
         for (id, index) in &self.table().documents {
             let newest = index.rows.last().map(|row| row.number);
-            let theirs = index.rows.iter().filter(|row| row.is_of(app));
+            let theirs = index.rows.iter().filter(|row| row.by == *by);
             rows.extend(theirs.map(|row| thin::OfApp {
                 document: id.clone(),
                 number: row.number,
@@ -822,17 +1041,21 @@ impl Store {
     /// turn.
     fn remove(&self, folder: &Dir, id: &str) -> io::Result<()> {
         let at = folder.dir_at(id)?;
-        // Without it the rest is what a crash leaves.
-        self.disk.remove(&at, INDEX)?;
+        // By this the rest goes after a crash too.
+        match self.disk.replace(&at, INDEX, GONE) {
+            // The list was lost, and there may be no room for another one.
+            Err(why) if is_missing(&why) => _ = self.disk.create(&at, GONE)?,
+            given => given?,
+        }
         self.disk.sync_folder(&at)?;
         self.table().remove(id);
-        for name in System.names(&at)? {
-            self.disk.remove(&at, &name)?;
+        for name in names_in(&at)?.iter().filter(|name| *name != GONE) {
+            self.disk.remove(&at, name)?;
         }
-        self.with_folders(folder, || self.disk.remove_folder(folder, id))
+        self.with_folders(folder, || self.remove_last(folder, id, &at, true))
     }
 
-    /// Removes all versions that `app` kept.
+    /// Removes all versions that count for `app` ([`Keeper::app`]).
     ///
     /// # Errors
     ///
@@ -849,7 +1072,7 @@ impl Store {
         cleared
     }
 
-    /// How many bytes and versions each app has here.
+    /// How many bytes and versions each app has here ([`Keeper::app`]).
     ///
     /// # Errors
     ///
@@ -860,13 +1083,19 @@ impl Store {
             return Ok(used);
         }
         for row in self.table().documents.values().flat_map(|index| &index.rows) {
-            if let Keeper::App(app) = &row.by {
-                let (bytes, count) = used.entry(app.clone()).or_insert((0, 0));
-                *bytes += row.size;
+            if let Some(app) = row.by.app() {
+                let (bytes, count) = used.entry(app.to_owned()).or_insert((0, 0));
+                *bytes = row.size.saturating_add(*bytes);
                 *count += 1;
             }
         }
         Ok(used)
+    }
+
+    /// All who kept a version that is here.
+    fn keepers(&self) -> HashSet<Keeper> {
+        let table = self.table();
+        table.documents.values().flat_map(|index| &index.rows).map(|row| row.by.clone()).collect()
     }
 
     /// The documents of which `is` is true.
@@ -894,8 +1123,8 @@ impl Store {
             }
         }
         let most = self.most(&folder, percent);
-        for app in self.used()?.into_keys() {
-            self.make_room(&folder, &app, most, None);
+        for by in self.keepers() {
+            self.make_room(&folder, &by, most, None);
         }
         Ok(())
     }
@@ -964,12 +1193,13 @@ impl Store {
             if *joins && other.has(&name) {
                 continue;
             }
-            let named = Named { name: &name, identity: identity_at(&path) };
+            let identity = identity_at(&path);
+            let named = Named { name: &name, identity, by_content: false };
             if other.place.store == self.place.store {
                 self.rename(&folder, &id, named);
                 continue;
             }
-            match other.adopt(&folder, &id, named) {
+            match other.adopt((self, &folder), &id, named, others.percent()) {
                 Ok(()) => {
                     let turn = self.turn(&id);
                     let _turn = lock(&turn);
@@ -996,7 +1226,7 @@ impl Store {
         {
             let _turn = lock(&turn);
             let renamed = folder.dir_at(id).and_then(|at| {
-                let Some(index) = read_index(&at)? else { return Ok(()) };
+                let Some(index) = self.list_of(&at, id)? else { return Ok(()) };
                 let identity = named.identity.or(index.identity);
                 let index = Index { path: named.name.into(), away: false, identity, ..index };
                 // In memory all the same: it is where it is now, and is found
@@ -1011,14 +1241,27 @@ impl Store {
         self.write_down(folder, &lost);
     }
 
-    /// Takes in the document `id` of another store, whose folder is `theirs`,
+    /// Takes in the document `id` of the store `from`, whose folder is `theirs`,
     /// with its versions: it is on this drive now, `named` so. The newest
     /// come first, and the turn is free after each, so that something can be
     /// kept meanwhile. If something was, before this began, there is a
-    /// document for that file already, and the versions join its own.
-    fn adopt(&self, theirs: &Dir, id: &str, named: Named<'_>) -> io::Result<()> {
+    /// document for that file already, and the versions join its own. They get
+    /// no more room than those that are kept here; `percent` is as in
+    /// [`Asks`].
+    fn adopt(
+        &self,
+        (from, theirs): (&Store, &Dir),
+        id: &str,
+        named: Named<'_>,
+        percent: u32,
+    ) -> io::Result<()> {
         let theirs = theirs.dir_at(id)?;
-        let Some(source) = read_index(&theirs)? else { return Ok(()) };
+        let source = {
+            let turn = from.turn(id);
+            let _turn = lock(&turn);
+            from.list_of(&theirs, id)?
+        };
+        let Some(source) = source else { return Ok(()) };
         let folder = self.folder()?.ok_or_else(|| error(libc::ENOENT))?;
         let there = {
             let table = self.table();
@@ -1031,39 +1274,55 @@ impl Store {
         };
         let id = there.as_deref().unwrap_or(id);
         let turn = self.turn(id);
-        let with = |change: &dyn Fn(&Dir, &mut Index) -> io::Result<()>| {
+        let with = |change: &dyn Fn(&Dir, &mut Index) -> io::Result<BTreeSet<u64>>| {
             let _turn = lock(&turn);
             let done = self.enter(&folder, id).and_then(|at| {
-                let known = read_index(&at)?;
+                let known = self.list_of(&at, id)?;
                 let mut index = known.unwrap_or_else(|| Index::new(named.name.into(), None));
-                change(&at, &mut index)?;
+                let goes = change(&at, &mut index)?;
                 self.write_index(&at, &index)?;
+                self.remove_files(&at, &goes);
                 Ok(self.put(id, index))
             });
             done.inspect_err(|_| self.read_again(&folder, id))
         };
-        let lost = with(&|_, index| {
+        let lost = with(&|at, index| {
             named.name.clone_into(&mut index.path);
             (index.away, index.identity) = (false, named.identity);
+            let goes = self.make_way(at, index, &source)?;
             // What is kept from now on is later than all that comes.
             index.last = index.last.max(source.last);
-            Ok(())
+            Ok(goes)
         })?;
         self.write_down(&folder, &lost);
         for row in source.rows.iter().rev() {
+            let there = self.table().documents.get(id).cloned();
+            let has_room =
+                |index: &Index| index.row(row.number).is_some() || thin::has_room(&index.rows, row);
+            // The older ones would be the first to go.
+            if !there.is_none_or(|index| has_room(&index)) {
+                break;
+            }
             with(&|at, index| {
                 if index.row(row.number).is_some() {
-                    return Ok(());
+                    return Ok(BTreeSet::new());
                 }
                 let version = match theirs.open_at(row.number.to_string(), false) {
                     // It was thinned out meanwhile.
-                    Err(why) if is_missing(&why) => return Ok(()),
+                    Err(why) if is_missing(&why) => return Ok(BTreeSet::new()),
                     version => File::from(version?),
                 };
-                let part = names::part(&row.number.to_string(), MARK, System.random());
+                let number = row.number.to_string();
+                if System.facts(at, &number)?.is_some() {
+                    // It is listed no more. An older list, which has it still,
+                    // is not to come back.
+                    self.disk.sync_folder(at)?;
+                    self.disk.remove(at, &number)?;
+                }
+                let part = names::part(&number, MARK, System.random());
                 let copied = self
                     .copy_as(at, &version, &part, row.size)
-                    .and_then(|_| self.disk.rename(at, &part, &row.number.to_string()))
+                    .and_then(|_| self.disk.rename(at, &part, &number))
                     .and_then(|()| self.disk.sync_folder(at));
                 if let Err(why) = copied {
                     let _ = self.disk.remove(at, &part);
@@ -1071,10 +1330,44 @@ impl Store {
                 }
                 let next = index.rows.partition_point(|there| there.number < row.number);
                 index.rows.insert(next, row.clone());
-                Ok(())
+                Ok(BTreeSet::new())
             })?;
         }
+        let most = self.most(&folder, percent);
+        let keepers: HashSet<&Keeper> = source.rows.iter().map(|row| &row.by).collect();
+        keepers.into_iter().for_each(|by| self.make_room(&folder, by, most, None));
         Ok(())
+    }
+
+    /// Gives the versions in `index`, whose files are in `at`, higher numbers
+    /// than all of `source` where both have a number: without a clock each
+    /// drive begins at the first. They were kept once the document was here,
+    /// so after all of `source`. Gives the numbers that go.
+    fn make_way(&self, at: &Dir, index: &mut Index, source: &Index) -> io::Result<BTreeSet<u64>> {
+        // One that came with an earlier try is there already.
+        let came = |row: &Row| {
+            let other = source.row(row.number);
+            other.is_some_and(|other| {
+                (row.moment, row.size, &row.by) == (other.moment, other.size, &other.by)
+            })
+        };
+        let is_taken = |row: &Row| source.row(row.number).is_some() && !came(row);
+        let mut goes = BTreeSet::new();
+        if !index.rows.iter().any(is_taken) {
+            return Ok(goes);
+        }
+        let mut last = index.last.max(source.last);
+        for row in index.rows.iter_mut().filter(|row| !came(row)) {
+            let version = File::from(at.open_at(row.number.to_string(), false)?);
+            let part = names::part(&row.number.to_string(), MARK, System.random());
+            let copied = self.copy_as(at, &version, &part, row.size);
+            let named = copied.and_then(|_| self.name_part(at, &part, last + 1));
+            last = named.inspect_err(|_| _ = self.disk.remove(at, &part))?;
+            goes.insert(std::mem::replace(&mut row.number, last));
+        }
+        index.rows.sort_by_key(|row| row.number);
+        index.last = last;
+        Ok(goes)
     }
 
     /// Notes the documents that the job `job` may delete for good: those of
@@ -1154,14 +1447,18 @@ pub trait Others {
     ///
     /// What looking fails with.
     fn is_on(&self, folder: &str, place: &Place) -> io::Result<bool>;
+
+    /// How much of a drive the versions of one app may take, in percent.
+    fn percent(&self) -> u32;
 }
 
 /// Takes those of `rows` out that go for their age or for the room of their
-/// document, of `size` bytes, and gives their numbers.
-fn thinned(rows: &mut Vec<Row>, size: u64, now: Option<i64>) -> BTreeSet<u64> {
+/// document, of `size` bytes, and gives their numbers. For the room those of
+/// `by`, who keeps one more, go first.
+fn thinned(rows: &mut Vec<Row>, size: u64, now: Option<i64>, by: &Keeper) -> BTreeSet<u64> {
     let mut goes = now.map_or_default(|now| thin::by_age(rows, now));
     rows.retain(|row| !goes.contains(&row.number));
-    let too_much = thin::by_room(rows, thin::most(rows, size));
+    let too_much = thin::by_room(rows, thin::most(rows, size), by);
     rows.retain(|row| !too_much.contains(&row.number));
     goes.extend(too_much);
     goes
@@ -1181,8 +1478,25 @@ fn is_version(name: &str) -> bool {
 fn read_index(at: &Dir) -> io::Result<Option<Index>> {
     match at.read(INDEX, INDEX_MAX) {
         Err(why) if is_missing(&why) => Ok(None),
-        text => Index::read(&text?.0).map(Some),
+        text => Index::read(&text.map_err(as_odd)?.0).map(Some),
     }
+}
+
+/// The names in the document's folder `at`.
+///
+/// # Errors
+///
+/// `InvalidData` when there are more than of any document, and what reading
+/// them fails with.
+fn names_in(at: &Dir) -> io::Result<Vec<String>> {
+    let (mut all, mut names) = (Vec::new(), at.names_iter()?);
+    while let Some(name) = names.read()? {
+        if all.len() == FILES_MAX {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "it has too many files"));
+        }
+        all.extend(name.into_string());
+    }
+    Ok(all)
 }
 
 /// Which file `name` in `folder` is; none if the drive does not say.
@@ -1249,4 +1563,4 @@ fn fill(file: &File, at: u64, to: &mut [u8]) -> io::Result<usize> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

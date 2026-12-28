@@ -5,6 +5,7 @@ use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 use std::thread::JoinHandle;
 
+use file_work::apps;
 use file_work::ask::{Answer, Answered, Asked, Doing, Hello, Refusal, Row as Job, Say, Saying};
 use file_work::ask::{State, VERSION};
 use file_work::lines;
@@ -35,6 +36,20 @@ fn played(turns: Vec<Turn>) -> (Service, JoinHandle<()>) {
         assert!(lines::read::<Asked>(&mut from).unwrap().is_none(), "nothing else is asked");
     });
     (Service::over(ours).unwrap(), plays)
+}
+
+#[test]
+fn an_app_gives_back_all_that_it_was_handed() {
+    let ask =
+        |app: &str| Ask::Manage(apps::Manage::TakeBack { app: app.into(), files: Vec::new() });
+    let (mut docd, plays) = played(vec![
+        (ask("org.a"), vec![Answer::App(apps::Answer::Ok)]),
+        (ask("org.b"), vec![Answer::Refused(Refusal::TooMany)]),
+    ]);
+    docd.take_back_all("org.a").unwrap();
+    assert!(docd.take_back_all("org.b").is_err());
+    drop(docd);
+    plays.join().unwrap();
 }
 
 fn end(done: u64, stayed: u64, left: Vec<Left>) -> Answer {

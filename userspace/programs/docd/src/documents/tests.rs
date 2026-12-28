@@ -7,6 +7,7 @@
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime};
 
@@ -20,6 +21,7 @@ use crate::hands::{Entry, Hands};
 use crate::kept::Changed;
 use crate::kept::tests::Folder;
 use crate::recent::Recents;
+use crate::versions::store::tests::faulty::Faulty;
 use crate::who::{App, AppKey};
 
 const NOW: Moment = Moment(1_000, 0);
@@ -309,6 +311,91 @@ fn a_folder_where_nothing_can_be_made_is_written_in_place() {
     assert_eq!(world.text("home/work/a.txt"), "short");
 }
 
+/// Has `name`, a file of the person's, belong to somebody else, so that it is
+/// written in place. False if this process may not.
+fn is_anothers(world: &World, name: &str) -> bool {
+    let is_root = sysapi::process::euid() == 0;
+    if is_root {
+        chown(world.path(name), Some(1000), None).unwrap();
+        fs::set_permissions(world.path(name), fs::Permissions::from_mode(0o666)).unwrap();
+    }
+    is_root
+}
+
+#[test]
+fn a_saved_file_has_the_time_that_the_app_s_own_had() {
+    let mut world = World::new("times");
+    let at = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 120_000_000);
+    for name in ["new.txt", "old.txt", "in-place.txt"] {
+        let file = format!("home/work/{name}");
+        if name != "new.txt" {
+            world.write(&file, "old");
+        }
+        if name == "in-place.txt" && !is_anothers(&world, &file) {
+            continue;
+        }
+        let number = world.hand(&file, true);
+        let _ = world.make(number, "part", "text");
+        let part = world.walk(number, "part").unwrap();
+        let change = Changes { modified: Some(TimeOrNow::SpecificTime(at)), ..Changes::default() };
+        world.tree.change(part, &change).unwrap();
+        world.tree.rename((number, "part"), (number, name), true).unwrap();
+        let saved = world.walk(number, name).unwrap();
+        assert_eq!(world.tree.attr(saved).unwrap().mtime, at, "{name}");
+        assert_eq!(world.text(&file), "text");
+    }
+}
+
+#[test]
+fn what_another_program_writes_while_a_file_is_saved_stays() {
+    for case in ["new", "old", "in place"] {
+        let mut world = World::new("meanwhile");
+        if case != "new" {
+            world.write("home/work/a.txt", "old");
+        }
+        if case == "in place" && !is_anothers(&world, "home/work/a.txt") {
+            continue;
+        }
+        let number = world.hand("home/work/a.txt", true);
+        let _ = world.make(number, "part", "mine");
+        let disk = Arc::new(Faulty::default());
+        world.tree.disk = disk.clone();
+        let place = world.path("home/work/a.txt");
+        disk.hook(move |what| {
+            if what == "sync" {
+                fs::write(&place, "another's").unwrap();
+            }
+        });
+        let saved = world.tree.rename((number, "part"), (number, "a.txt"), true);
+        assert_eq!((refused(saved), &*world.text("home/work/a.txt")), (libc::EBUSY, "another's"));
+        assert_eq!(fs::read_dir(world.path("home/work")).unwrap().count(), 1, "no part stays");
+        assert_eq!(fs::read_dir(world.path("store/1")).unwrap().count(), 1, "nor what it held");
+        // Whoever knows of that may have theirs there all the same.
+        disk.no_hook();
+        world.tree.rename((number, "part"), (number, "a.txt"), true).unwrap();
+        assert_eq!(world.text("home/work/a.txt"), "mine");
+    }
+}
+
+#[test]
+fn a_file_is_saved_once_its_name_is_on_the_disk() {
+    let mut world = World::new("unsure");
+    let disk = Arc::new(Faulty::default());
+    world.tree.disk = disk.clone();
+    // The last thing that is done fails, for a new file and for an old one.
+    for text in ["one", "two"] {
+        let number = world.hand("home/work/a.txt", true);
+        let _ = world.make(number, "part", text);
+        disk.fails_after(2, libc::EIO);
+        let saved = world.tree.rename((number, "part"), (number, "a.txt"), true);
+        assert_eq!(refused(saved), libc::EIO, "{text}");
+        assert!(disk.works());
+        world.tree.rename((number, "part"), (number, "a.txt"), true).unwrap();
+        assert_eq!(world.text("home/work/a.txt"), text);
+        assert_eq!(fs::read_dir(world.path("store/1")).unwrap().count(), 0);
+    }
+}
+
 #[test]
 fn a_saved_file_stays_in_its_group_and_with_its_owner() {
     if sysapi::process::euid() != 0 {
@@ -465,6 +552,46 @@ fn what_the_desktop_runs_stays_as_it_is_wherever_the_person_keeps_it() {
     let number = world.hand("home/dotfiles/config/desktop.json", true);
     let file = world.walk(number, "desktop.json").unwrap();
     assert!(world.tree.open(file, true).is_ok());
+}
+
+#[test]
+fn what_the_desktop_goes_by_is_guarded_by_whatever_name_it_is_reached() {
+    let mut world = World::new("guarded-names");
+    fs::create_dir_all(world.path("volume/settings")).unwrap();
+    symlink("../volume/settings", world.path("home/.config")).unwrap();
+    world.write("volume/settings/desktop.json", "{}");
+    // As on a drive that finds one file by two names.
+    let also = world.path("volume/settings/DESKTO~1.JSO");
+    fs::hard_link(world.path("volume/settings/desktop.json"), also).unwrap();
+    let store = world.folder.0.join("store/2");
+    world.app.run = 2;
+    world.tree = Tree::new(world.common.clone(), world.app.clone(), store, 0).unwrap();
+    let number = world.hand("volume", true);
+    let settings = world.walk(number, "volume/settings").unwrap();
+    let file = world.walk(settings, "DESKTO~1.JSO").unwrap();
+    assert_eq!(refused(world.tree.open(file, true)), libc::EACCES);
+    assert_eq!(refused(world.tree.remove(settings, "DESKTO~1.JSO", false)), libc::EACCES);
+    // To such a drive the long s is an S.
+    for name in ["de\u{17f}ktop.json", "WINDOWD.json"] {
+        assert_eq!(refused(world.tree.create(settings, name, 0o600)), libc::EACCES, "{name}");
+    }
+    assert!(world.tree.create(settings, "mine.json", 0o600).is_ok());
+    // They chose that very file, by either name.
+    let number = world.hand("volume/settings/DESKTO~1.JSO", true);
+    let file = world.walk(number, "DESKTO~1.JSO").unwrap();
+    assert!(world.tree.open(file, true).is_ok());
+}
+
+#[test]
+fn versions_are_shown_to_no_app_in_whatever_letters() {
+    let mut world = World::new("versions-hidden");
+    let number = world.hand("home/work", true);
+    for name in [".Versions-1000", ".VERSIONS-1001"] {
+        fs::create_dir_all(world.path(&format!("home/work/{name}/0a"))).unwrap();
+        let work = world.walk(number, "work").unwrap();
+        assert_eq!(refused(world.walk(work, name)), libc::ENOENT, "{name}");
+        assert_eq!(world.names(work), [""; 0], "{name}");
+    }
 }
 
 #[test]

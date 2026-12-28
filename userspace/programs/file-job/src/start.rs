@@ -75,7 +75,11 @@ pub fn run<F: Files>(
     let mut talk = Lines::new(words.unwrap_or(from), to);
     // authd(8) did the same before it asked the administrator.
     if !as_root {
-        asked.follow_links(files);
+        // An app has what it was handed, and nothing that a link on the way
+        // leads to.
+        if !asked.plan.through_none {
+            asked.follow_links(files);
+        }
         if let Some(kept) = asked.kept() {
             talk.say(Report::Kept(kept.to_owned()));
             return Ok(());
@@ -139,7 +143,7 @@ impl Asked {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::io::Cursor;
+    use std::io::{BufReader, Cursor, PipeWriter, Write};
 
     use file_work::plan::{Act, Item, Moment, Person, Plan, Word};
     use file_work::said::Report;
@@ -158,6 +162,28 @@ mod tests {
 
     fn dana() -> Person {
         Person { uid: 1000, home: "/users/dana".into() }
+    }
+
+    /// Whoever asked for a job, and stops it at the first question it has.
+    struct Asks {
+        said: Vec<u8>,
+        waits: Option<PipeWriter>,
+    }
+
+    impl Write for Asks {
+        fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+            self.said.extend(line);
+            let last = self.said.split_inclusive(|&byte| byte == b'\n').next_back();
+            let report = last.and_then(|line| serde_json::from_slice(line).ok());
+            if let Some(Report::Held { .. } | Report::Clashes { .. }) = report {
+                self.waits = None;
+            }
+            Ok(line.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
@@ -229,6 +255,43 @@ mod tests {
         let into = Item::going("/users/dana/a", "/system/a");
         assert_eq!(first(Act::Copy, into), Report::Kept("/system/a".into()));
         assert!(model.now().look("/applications/meander").is_some());
+    }
+
+    #[test]
+    fn a_job_for_an_app_does_nothing_where_a_link_is_on_the_way() {
+        let files = || {
+            let mut computer = Computer::new(1);
+            computer.attach("/", "system", DiskKind::default());
+            for file in ["/users/dana/work/a", "/users/dana/else/key"] {
+                computer.put(file, What::File(b"text".to_vec()));
+            }
+            computer.put("/users/dana/work/sub", What::Link("/users/dana/else".into()));
+            Model::new(computer)
+        };
+        let runs = |model: &Model, act: Act, item: Item, through_none: bool| {
+            let plan = Plan { through_none, ..Plan::new(act, dana()) };
+            let (words, waits) = std::io::pipe().unwrap();
+            let mut asks = Asks { said: Vec::new(), waits: Some(waits) };
+            let from = lines(&plan, &[Word::Items(vec![item]), Word::Begin]);
+            run(model, Box::new(from), Some(Box::new(BufReader::new(words))), &mut asks).unwrap();
+            let last = asks.said.split_inclusive(|&byte| byte == b'\n').next_back().unwrap();
+            let Report::Ended(ended) = serde_json::from_slice(last).unwrap() else { panic!() };
+            ended.done
+        };
+        let out = || Item::going("/users/dana/work/sub/key", "/users/dana/work/x");
+        let into = || Item::going("/users/dana/work/a", "/users/dana/work/sub/a");
+        let away = || Item::new("/users/dana/work/sub/key");
+        for (act, item) in [(Act::Move, out()), (Act::Move, into()), (Act::Trash, away())] {
+            let model = files();
+            assert_eq!(runs(&model, act.clone(), item, true), 0, "{act:?}");
+            for path in ["/users/dana/work/a", "/users/dana/else/key"] {
+                assert!(model.now().look(path).is_some(), "{act:?}: {path}");
+            }
+        }
+        // A person may have come to a folder by a link.
+        let model = files();
+        assert_eq!(runs(&model, Act::Move, out(), false), 1);
+        assert!(model.now().look("/users/dana/work/x").is_some());
     }
 
     #[test]

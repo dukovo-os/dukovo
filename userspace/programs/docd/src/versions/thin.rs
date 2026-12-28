@@ -16,6 +16,8 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use file_work::versions::Keeper;
+
 use super::index::Row;
 
 const HOUR: i64 = 60 * 60;
@@ -24,11 +26,11 @@ const WEEK: i64 = 7 * DAY;
 const MONTH: i64 = 30 * DAY;
 
 /// How many times its own size the versions of a document may take.
-const TIMES: u64 = 10;
+pub(super) const TIMES: u64 = 10;
 
 /// The size that the smallest document counts as: ten versions of a short
 /// note would be few.
-const LEAST: u64 = 1 << 20;
+pub(super) const LEAST: u64 = 1 << 20;
 
 /// The most versions of a document, however small they are. Their list is
 /// written anew with each one.
@@ -83,20 +85,35 @@ pub fn most(rows: &[Row], size: u64) -> u64 {
 
 /// The numbers of those of `rows` that go so that the rest take no more than
 /// `most` bytes and are no more than [`ROWS`]: the oldest, and never the
-/// newest.
+/// newest. Those of `by`, who keeps one more, go before all others: no app
+/// has what another one kept go by keeping much.
 #[must_use]
-pub fn by_room(rows: &[Row], most: u64) -> BTreeSet<u64> {
-    let mut bytes: u64 = rows.iter().map(|row| row.size).sum();
+pub fn by_room(rows: &[Row], most: u64, by: &Keeper) -> BTreeSet<u64> {
+    let mut bytes = all_of(rows.iter().map(|row| row.size));
     let older = rows.split_last().map_or(&[][..], |(_, older)| older);
+    let (own, others): (Vec<&Row>, Vec<&Row>) = older.iter().partition(|row| row.by == *by);
     let mut goes = BTreeSet::new();
-    for row in older {
-        if bytes <= most && rows.len() - goes.len() <= ROWS {
+    for row in own.into_iter().chain(others) {
+        if bytes <= u128::from(most) && rows.len() - goes.len() <= ROWS {
             break;
         }
-        bytes -= row.size;
+        bytes -= u128::from(row.size);
         goes.insert(row.number);
     }
     goes
+}
+
+/// The sum of `sizes`, each of which a list may say as it likes.
+fn all_of(sizes: impl Iterator<Item = u64>) -> u128 {
+    sizes.map(u128::from).sum()
+}
+
+/// Whether a document whose versions are `rows` has room for `row`, an older
+/// one.
+#[must_use]
+pub fn has_room(rows: &[Row], row: &Row) -> bool {
+    let sizes = rows.iter().map(|row| row.size).chain([row.size]);
+    rows.len() < ROWS && all_of(sizes) <= u128::from(most(rows, row.size))
 }
 
 /// A version among all those of an app on a drive.
@@ -120,16 +137,16 @@ pub struct OfApp<D> {
 /// rest take no more than `most` bytes: the oldest first, and the newest one
 /// of a document only when nothing else is left.
 pub fn of_app<D: Clone>(mut rows: Vec<OfApp<D>>, most: u64) -> Vec<OfApp<D>> {
-    let mut bytes: u64 = rows.iter().map(|row| row.size).sum();
+    let mut bytes = all_of(rows.iter().map(|row| row.size));
     // One that no clock saw is as good as new.
     rows.sort_by_key(|row| (row.newest, row.since.unwrap_or(i64::MAX), row.number));
     let mut goes = Vec::new();
     for row in rows {
-        if bytes <= most {
+        if bytes <= u128::from(most) {
             break;
         }
         if !row.stays {
-            bytes -= row.size;
+            bytes -= u128::from(row.size);
             goes.push(row);
         }
     }
@@ -141,6 +158,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use file_work::plan::Moment;
+    use file_work::versions::Keeper;
 
     use super::{DAY, HOUR, LEAST, MONTH, OfApp, Row, TIMES, WEEK, by_age, by_room, most, of_app};
     use crate::versions::index::tests::row;
@@ -293,12 +311,41 @@ mod tests {
         let rows: Vec<Row> = (1..=20).map(|number| row(number, START, 3 * LEAST)).collect();
         let room = most(&rows, 2 * LEAST);
         assert_eq!(room, TIMES * 3 * LEAST);
-        assert_eq!(by_room(&rows, room), (1..=10).collect());
-        assert_eq!(by_room(&rows, 0), (1..=19).collect());
-        assert_eq!(by_room(&rows, u64::MAX), BTreeSet::new());
+        let one = Keeper::App("org.one".into());
+        assert_eq!(by_room(&rows, room, &one), (1..=10).collect());
+        assert_eq!(by_room(&rows, 0, &one), (1..=19).collect());
+        assert_eq!(by_room(&rows, u64::MAX, &one), BTreeSet::new());
         // A note of a few bytes is not held to a hundred.
         assert_eq!(most(&[row(1, START, 5)], 3), TIMES * LEAST);
         assert_eq!(most(&[], u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn those_of_the_app_that_keeps_one_go_before_those_of_others() {
+        let (one, two) = (Keeper::App("org.one".into()), Keeper::App("org.two".into()));
+        let mut rows: Vec<Row> = (1..=6).map(|number| row(number, START, 10)).collect();
+        rows.extend((7..=12).map(|number| Row { by: two.clone(), ..row(number, START, 10) }));
+        assert_eq!(by_room(&rows, 100, &two), BTreeSet::from([7, 8]));
+        assert_eq!(by_room(&rows, 100, &one), BTreeSet::from([1, 2]));
+        // It has no more to give than its own.
+        assert_eq!(by_room(&rows, 60, &two), BTreeSet::from([1, 7, 8, 9, 10, 11]));
+    }
+
+    #[test]
+    fn a_list_says_any_size_and_the_oldest_go_all_the_same() {
+        let one = Keeper::App("org.one".into());
+        let rows: Vec<Row> = (1..=4).map(|number| row(number, START, u64::MAX)).collect();
+        assert_eq!(by_room(&rows, u64::MAX, &one), BTreeSet::from([1, 2, 3]));
+        let of = rows.iter().map(|row| OfApp {
+            document: 'a',
+            number: row.number,
+            since: row.since,
+            size: row.size,
+            newest: row.number == 4,
+            stays: false,
+        });
+        let gone = of_app(of.collect(), u64::MAX).into_iter().map(|row| row.number);
+        assert_eq!(gone.collect::<Vec<_>>(), [1, 2, 3]);
     }
 
     #[test]

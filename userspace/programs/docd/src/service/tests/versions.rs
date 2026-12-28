@@ -24,7 +24,8 @@ use crate::versions::{Follow, Moved};
 const ITS: &str = "/documents/1/work/x.txt";
 
 fn keep(file: &str, app: Option<&str>) -> apps::Ask {
-    apps::Ask::Keep { file: file.into(), why: Kept::Saved, app: app.map(str::to_owned) }
+    let app = app.map(str::to_owned);
+    apps::Ask::Keep { file: file.into(), why: Kept::Saved, beside: false, app }
 }
 
 fn rename(file: &str, name: &str) -> apps::Ask {
@@ -127,7 +128,8 @@ fn versions_are_a_threads_to_keep_for_whoever_asks() {
     world.asks_app(DRAW, 1, keep(ITS, Some("org.play")));
     world.asks_app(DRAW, 2, apps::Ask::Versions { file: ITS.into() });
     world.asks_app(DRAW, 3, apps::Ask::Version { file: ITS.into(), id: "7".into() });
-    let kept = |app: &str| Task::Keep { file: file(), app: app.into(), why: Kept::Saved };
+    let kept =
+        |app: &str| Task::Keep { file: file(), app: app.into(), why: Kept::Saved, beside: false };
     assert_eq!(
         world.tasks(),
         [
@@ -176,13 +178,13 @@ fn drafts_are_listed_until_the_person_deletes_them() {
     let [apps::Answer::Drafts(Group { rows, more: false })] = &told[..] else { panic!("{told:?}") };
     let mut listed: Vec<(&str, &str, usize)> = rows
         .iter()
-        .map(|Drafted { app, draft }| (&app[..], &draft.id[..], draft.title.len()))
+        .map(|Drafted { app, draft, .. }| (&app[..], &draft.id[..], draft.title.len()))
         .collect();
     listed.sort_unstable();
     assert_eq!(listed, [("org.draw", "1", 8), ("org.draw", "2", 200), ("text-editor", "1", 4)]);
     assert!(rows.iter().all(|row| row.draft.detail == "Text"));
 
-    world.manages(ONE, 3, Manage::DropDraft { app: "org.draw".into(), id: "2".into() });
+    world.manages(ONE, 3, Manage::DropDraft { app: "org.draw".into(), key: None, id: "2".into() });
     assert_eq!(world.told_app(ONE, 3), [apps::Answer::Ok]);
     // The app hears of it as it says again what it has, until it is gone.
     assert_eq!(says(&mut world, DRAW, 2, two(), None), dropped(&["2"]));
@@ -284,6 +286,38 @@ fn a_file_goes_to_another_folder_that_the_app_has() {
     let tasks = world.tasks();
     let [(DRAW, 3, Task::Moved(none, Some(given)))] = &tasks[..] else { panic!("{tasks:?}") };
     assert_eq!((none.len(), Given::path(given)), (0, ITS.into()));
+}
+
+#[test]
+fn what_an_app_asks_for_goes_through_no_link() {
+    let mut world = world();
+    let order = |world: &mut World| {
+        let does = world.does();
+        let [.., Does::Start { job, order }] = &does[..] else { panic!("{does:?}") };
+        (*job, order.clone())
+    };
+    let came = |world: &mut World, conn, id, moves: Moves| {
+        assert!(world.hands().begin_move(&moves.from));
+        world.does.clear();
+        world.hears(Heard::Came { conn, id, came: Came::Moves(Ok(moves)) });
+    };
+    world.asks_app(DRAW, 1, rename(ITS, "y.txt"));
+    came(&mut world, DRAW, 1, moves("work/x.txt", "work/y.txt"));
+    let (job, moved) = order(&mut world);
+    assert!(moved.plan.through_none);
+    world.ends(job, vec![step("work/x.txt", "work/y.txt")]);
+    // Where it goes back to is what docd saw, whatever the Trash says later.
+    let (bin, to) = (home(".local/share/Trash/files/x.txt"), home("work/x.txt"));
+    world.asks_app(DRAW, 2, put_back(ITS));
+    came(&mut world, DRAW, 2, Moves { from: bin.clone(), to: to.clone(), back: true });
+    let (job, back) = order(&mut world);
+    assert!(back.plan.through_none);
+    assert_eq!(back.items, [Item::going(&*bin, &*to)]);
+    world.ends(job, vec![Step::Back { at: bin, path: to, seen: seen() }]);
+    // A program outside a sandbox may come by a link.
+    world.asks_app(ONE, 1, rename(&home("x"), "y"));
+    came(&mut world, ONE, 1, moves("x", "y"));
+    assert!(!order(&mut world).1.plan.through_none);
 }
 
 #[test]

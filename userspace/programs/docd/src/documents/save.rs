@@ -15,6 +15,10 @@
 //! place. Docd's own folder has what it held until all of the new is on the
 //! disk or all of the old is back there, so that a full disk, a power cut or
 //! a drive that is pulled out halfway costs nobody the file.
+//!
+//! All of this takes its time on a slow drive. What another program made of
+//! the file meanwhile stays, and the app hears EBUSY ([`changed`]). The file
+//! has the time that the app's own had, by which the app knows it again.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -26,11 +30,12 @@ use std::time::{Duration, SystemTime};
 
 use file_job::files::{Dress, Facts, Files, Held, Kind, ListsFrom, reach};
 use file_job::system::System;
-use file_job::why::{error, is_unsupported};
+use file_job::why::error;
 use file_types::marks::mark_saved;
-use file_work::plan::Seen;
+use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
 use file_work::{names, split};
+use sysapi::fs::{Time, set_times_of};
 
 use super::{Place, Tree, open_file};
 use crate::report::report;
@@ -73,7 +78,9 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// Why it cannot be. Then the old file is as it was.
+    /// Why it cannot be. Then the old file is as it was, unless the drive
+    /// fails at last, as its name is written out: then the new one is there,
+    /// and may not be on the disk.
     pub(super) fn save(
         &self,
         made: &Place,
@@ -88,7 +95,7 @@ impl Tree {
             Some(old) if old.kind != Kind::File => return Err(error(libc::EISDIR)),
             Some(_) if !replace => return Err(error(libc::EEXIST)),
             Some(old) if old.owner.0 != sysapi::process::uid() => {
-                self.write_in_place(&from, facts.seen.size, target)?;
+                self.write_in_place(&from, facts, target, old)?;
                 self.is_saved(target);
                 return Ok(());
             }
@@ -97,11 +104,13 @@ impl Tree {
         match self.put_beside(&from, facts, target, old.as_ref()) {
             // A folder where nothing new can be made, or whose files cannot
             // get the group of this one, but the file can be written.
-            Err(why)
-                if old.is_some()
-                    && matches!(why.raw_os_error(), Some(libc::EACCES | libc::EPERM)) =>
-            {
-                self.write_in_place(&from, facts.seen.size, target)?;
+            Err(why) if matches!(why.raw_os_error(), Some(libc::EACCES | libc::EPERM)) => {
+                let old = old.as_ref().ok_or(why)?;
+                self.write_in_place(&from, facts, target, old)?;
+            }
+            // Another program made one there meanwhile.
+            Err(why) if replace && why.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(changed());
             }
             put => put?,
         }
@@ -122,8 +131,15 @@ impl Tree {
         self.common.recents.used(std::slice::from_ref(&target.path), Some(&self.app.key.id), now);
     }
 
-    /// Writes `from` over what `target` holds.
-    fn write_in_place(&self, from: &File, size: u64, target: &Place) -> io::Result<()> {
+    /// Writes `from`, which has `facts`, over what `target` holds, as long as
+    /// that is the file `old`.
+    fn write_in_place(
+        &self,
+        from: &File,
+        facts: &Facts,
+        target: &Place,
+        old: &Facts,
+    ) -> io::Result<()> {
         let to = open_file(&target.folder, &target.name, true)?;
         // One that an error left half written is still to be put back, unless
         // somebody mended it since.
@@ -136,16 +152,24 @@ impl Tree {
         });
         let number = match before {
             Some((number, _)) => {
+                is_still(target, old)?;
                 writes_again(&self.store, &number)?;
                 Some(number)
             }
             // What the person may write and not read cannot be kept.
             None => {
-                let old = open_file(&target.folder, &target.name, false).ok();
-                old.map(|old| self.keep(&old, &target.path)).transpose()?
+                let held = open_file(&target.folder, &target.name, false).ok();
+                let number = held.map(|held| self.keep(&held, &target.path)).transpose()?;
+                is_still(target, old).inspect_err(|_| {
+                    number.iter().for_each(|number| forget(&self.store, number));
+                })?;
+                number
             }
         };
-        let written = write_over(from, &to, size).and_then(|()| to.sync_all());
+        let written = write_over(from, &to, facts.seen.size).and_then(|()| {
+            has_time(&to, facts);
+            to.sync_all()
+        });
         if let Some(number) = number {
             if written.is_ok() {
                 forget(&self.store, &number);
@@ -164,7 +188,7 @@ impl Tree {
         let keep = || {
             let to = File::create_new(self.store.join(format!("{OLD}{number}")))?;
             copy(old, &to, System.facts_of(Held::File(old))?.seen.size)?;
-            to.sync_all()?;
+            self.disk.sync(&to)?;
             let mut over = File::create_new(self.store.join(format!("{OVER}{number}")))?;
             over.write_all(path.as_bytes())?;
             over.sync_all()?;
@@ -236,27 +260,40 @@ impl Tree {
             }
         } else {
             is_new(&self.app, &to);
+            has_time(&to, facts);
         }
-        to.sync_all()?;
+        self.disk.sync(&to)?;
         drop(to);
-        if old.is_some() {
-            System.replace(&target.folder, part, &target.name)?;
+        if let Some(old) = old {
+            is_still(target, old)?;
+            self.disk.replace(&target.folder, part, &target.name)?;
         } else {
-            let named = System.rename(&target.folder, part, &target.folder, &target.name);
-            named.or_else(|why| {
-                // A drive that cannot promise to replace nothing.
-                if is_unsupported(&why) && why.raw_os_error() != Some(libc::EXDEV) {
-                    System.replace(&target.folder, part, &target.name)
-                } else {
-                    Err(why)
-                }
-            })?;
+            self.disk.rename(&target.folder, part, &target.name)?;
         }
-        // The new name is on the disk with the next write of the drive at
-        // the latest.
-        let _ = target.folder.sync();
-        Ok(())
+        self.disk.sync_folder(&target.folder)
     }
+}
+
+/// Whether `target` is still the file `old`, as nobody changed it since.
+fn is_still(target: &Place, old: &Facts) -> io::Result<()> {
+    let is = System.facts(&target.folder, &target.name)?;
+    is.filter(|is| is.seen == old.seen).map(|_| ()).ok_or_else(changed)
+}
+
+/// What the app hears where another program changed the file meanwhile. The
+/// kernel has a name for this number, so it reaches the app as it is, and a
+/// save fails with it for no other reason.
+fn changed() -> io::Error {
+    error(libc::EBUSY)
+}
+
+/// Has `file` say that it was changed when that with `facts` was.
+fn has_time(file: &File, facts: &Facts) {
+    let Moment(seconds, nanoseconds) = facts.seen.modified;
+    let at = Time::At { seconds, nanoseconds };
+    // Only its owner can say that of a file, and some drives keep no times:
+    // what is in it counts.
+    let _ = set_times_of(file, at, at);
 }
 
 /// Has `to`, which is empty, hold the `size` bytes of `from`.
